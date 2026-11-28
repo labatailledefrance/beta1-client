@@ -47,9 +47,11 @@ const OUBLI_DENSITES: f32 = 12_000.0;
 
 /// Vitesse de déplacement au clavier (pixels par seconde).
 const VITESSE_CLAVIER: f32 = 600.0;
-/// Rayon affiché d'un zombie : au moins 0,4 m, au moins 2 pixels.
+/// Rayon affiché d'un zombie : au moins 0,4 m, au moins 1 pixel.
 const RAYON_ZOMBIE: f32 = 0.4;
-const PIXELS_ZOMBIE: f32 = 2.0;
+const PIXELS_ZOMBIE: f32 = 1.0;
+/// Au-delà de cette échelle (m par pixel), plus de zombies individuels : la densité partout.
+const ECHELLE_FOULE: f32 = 5.0;
 
 /// Police de l'interface, une fois sa publication connue.
 #[derive(Resource)]
@@ -299,6 +301,9 @@ fn dessiner(vue: Res<VueRes>, state: Res<StateRes>, fenetres: Query<&Window>, mu
             y += 1000.0;
         }
     }
+    if v.echelle > ECHELLE_FOULE {
+        return;
+    }
     // Disque de 1 km : au-delà, pas de zombies individuels.
     gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(c[0], c[1])), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
@@ -319,7 +324,7 @@ fn peindre_densites(
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(v) = &vue.0 else { return };
-    let masque = state.0.rayon_individuel(v.centre);
+    let masque = if v.echelle > ECHELLE_FOULE { 0.0 } else { state.0.rayon_individuel(v.centre) };
     let version = state.0.version_densites;
     if let Some((ver, centre, m)) = couches.peinte
         && ver == version
