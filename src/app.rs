@@ -20,6 +20,7 @@ use bevy::window::WindowPlugin;
 
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
+use crate::population::Population;
 use crate::state::{ClientState, ConnectionStatus, hello};
 use crate::vue::Vue;
 use crate::web::{Connection, NetEvent, Requetes, server_url};
@@ -40,6 +41,15 @@ struct Couches {
     tiles: BTreeMap<TileId, (Entity, Handle<Image>)>,
     /// (version des densités, centre, rayon masqué) de la dernière peinture.
     peinte: Option<(u64, Pos, f32)>,
+}
+
+/// Population de toutes les tiles : une image par zone de projection.
+#[derive(Resource, Default)]
+struct CouchesPopulation {
+    population: Option<Population>,
+    zones: BTreeMap<u8, (Entity, Handle<Image>)>,
+    /// (version des comptes, version des densités) de la dernière peinture.
+    peinte: Option<(u64, u64)>,
 }
 
 /// Densités gardées jusqu'à cette distance de la caméra (m).
@@ -63,6 +73,7 @@ enum Requete {
     Publications,
     ManifesteTiles,
     ManifesteAssets,
+    Index,
 }
 
 #[derive(Component)]
@@ -93,6 +104,7 @@ pub fn run() {
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
     .init_resource::<Couches>()
+    .init_resource::<CouchesPopulation>()
     .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
     .add_systems(Startup, setup)
     .add_systems(
@@ -101,9 +113,19 @@ pub fn run() {
             (poll_network, update_status_line).chain(),
             (poll_requetes, update_data_line).chain(),
             apply_font,
-            (camera_de_depart, commandes, envoyer_vue, placer_camera, peindre_densites, placer_densites, dessiner)
+            (
+                camera_de_depart,
+                commandes,
+                envoyer_vue,
+                placer_camera,
+                peindre_densites,
+                peindre_population,
+                placer_densites,
+                dessiner,
+            )
                 .chain()
-                .after(poll_network),
+                .after(poll_network)
+                .after(poll_requetes),
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -157,7 +179,7 @@ fn poll_requetes(
     mut etat: ResMut<DonneesRes>,
 ) {
     for (cle, r) in requetes.drain() {
-        let texte = match r {
+        let octets = match r {
             Ok(t) => t,
             Err(e) => {
                 warn!("données : {e}");
@@ -165,6 +187,18 @@ fn poll_requetes(
                 continue;
             }
         };
+        if let Requete::Index = cle {
+            let empreinte = etat.0.empreinte_index.clone().unwrap_or_default();
+            match donnees::lire_index(&octets, &empreinte) {
+                Ok(x) => {
+                    info!("index national : {} tiles", x.len());
+                    etat.0.index = Some(x);
+                }
+                Err(e) => etat.0.erreur = Some(e),
+            }
+            continue;
+        }
+        let texte = String::from_utf8_lossy(&octets);
         match cle {
             Requete::Publications => match Publications::lire(&texte) {
                 Ok(p) => {
@@ -176,8 +210,18 @@ fn poll_requetes(
                 }
                 Err(e) => etat.0.erreur = Some(e),
             },
-            Requete::ManifesteTiles => etat.0.departements = Some(donnees::departements(&texte)),
+            Requete::ManifesteTiles => {
+                etat.0.departements = Some(donnees::departements(&texte));
+                match (donnees::empreinte_index(&texte), &etat.0.publications) {
+                    (Some(e), Some(p)) => {
+                        requetes.get(Requete::Index, &p.url_tiles("index.bin"));
+                        etat.0.empreinte_index = Some(e.to_owned());
+                    }
+                    _ => etat.0.erreur = Some("publication sans index national".to_owned()),
+                }
+            }
             Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&texte)),
+            Requete::Index => {}
         }
     }
 }
@@ -394,13 +438,84 @@ fn peindre_densites(
     couches.peinte = Some((version, v.centre, masque));
 }
 
-/// Place les couches au centre de leur tile, sous les zombies (l'origine peut avoir été recalée).
-fn placer_densites(vue: Res<VueRes>, couches: Res<Couches>, mut sprites: Query<&mut Transform, With<Sprite>>) {
+/// Repeint la population de toutes les tiles quand des comptes arrivent, ou
+/// quand les tiles à densité de 50 m (qui la masquent) changent.
+fn peindre_population(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    mut donnees: ResMut<DonneesRes>,
+    mut couches: ResMut<CouchesPopulation>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if couches.population.is_none() {
+        let (Some(depart), Some(index), Some(p)) = (&state.0.depart, &donnees.0.index, &donnees.0.publications) else {
+            return;
+        };
+        if depart.publication != p.id_tiles() {
+            // Pendant une mise à jour, le serveur peut jouer une autre publication que celle des données.
+            donnees.0.erreur = Some(format!(
+                "le serveur joue la publication {}, les données sont {} : rechargez la page",
+                depart.publication,
+                p.id_tiles()
+            ));
+            return;
+        }
+        let pop = Population::new(index.clone(), depart.clone());
+        info!("population : {} zombies au départ, {} zones", pop.total_depart(), pop.etendues.len());
+        couches.population = Some(pop);
+    }
+    let versions = (state.0.version_comptes, state.0.version_densites);
+    if couches.peinte == Some(versions) {
+        return;
+    }
+    let CouchesPopulation { population: Some(pop), zones, peinte } = &mut *couches else { return };
+    for (&zone, e) in &pop.etendues {
+        let px = pop.pixels(zone, &state.0.comptes, |t| state.0.densites.contains_key(&t));
+        match zones.get(&zone) {
+            Some((_, h)) => {
+                if let Some(mut img) = images.get_mut(h) {
+                    img.data = Some(px);
+                }
+            }
+            None => {
+                let mut img = Image::new(
+                    Extent3d { width: e.taille[0], height: e.taille[1], depth_or_array_layers: 1 },
+                    TextureDimension::D2,
+                    px,
+                    TextureFormat::Rgba8UnormSrgb,
+                    RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+                );
+                img.sampler = ImageSampler::nearest();
+                let h = images.add(img);
+                let taille = Vec2::new(e.taille[0] as f32, e.taille[1] as f32) * 1000.0;
+                let s = commands
+                    .spawn((Sprite { image: h.clone(), custom_size: Some(taille), ..default() }, Transform::default()));
+                zones.insert(zone, (s.id(), h));
+            }
+        }
+    }
+    *peinte = Some(versions);
+}
+
+/// Place les couches au centre de leur tile ou de leur zone, la population
+/// sous les densités, sous les zombies (l'origine peut avoir été recalée).
+fn placer_densites(
+    vue: Res<VueRes>,
+    couches: Res<Couches>,
+    population: Res<CouchesPopulation>,
+    mut sprites: Query<&mut Transform, With<Sprite>>,
+) {
     let Some(v) = &vue.0 else { return };
     for (t, (e, _)) in &couches.tiles {
         if let Ok(mut tr) = sprites.get_mut(*e) {
             let m = v.monde(Pos { tile: *t, local: [0.0, 0.0] });
             tr.translation = Vec3::new(m[0], m[1], -1.0);
         }
+    }
+    let Some(pop) = &population.population else { return };
+    for (zone, (e, _)) in &population.zones {
+        let (Some(et), Ok(mut tr)) = (pop.etendues.get(zone), sprites.get_mut(*e)) else { continue };
+        let m = v.monde(et.centre());
+        tr.translation = Vec3::new(m[0], m[1], -2.0);
     }
 }

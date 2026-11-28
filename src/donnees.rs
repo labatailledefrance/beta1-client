@@ -6,6 +6,7 @@
 //! Logique pure (lecture, validation, ligne d'état), testée en natif ; les
 //! requêtes HTTP sont dans `web`.
 
+use beta1_common::index::NationalIndex;
 use serde::Deserialize;
 
 /// URL des publications courantes (même hôte que la page).
@@ -95,6 +96,23 @@ fn est_departement(d: &str) -> bool {
     d.len() == 4 && d.starts_with('D') && d[1..].bytes().all(|o| o.is_ascii_digit() || o == b'A' || o == b'B')
 }
 
+/// Empreinte de l'index national annoncée par le MANIFESTE des tiles (ligne `index <empreinte>`).
+pub fn empreinte_index(manifeste: &str) -> Option<&str> {
+    entrees(manifeste)
+        .find_map(|l| l.strip_prefix("index "))
+        .map(str::trim)
+        .filter(|e| e.len() >= 16 && e.bytes().all(|o| o.is_ascii_hexdigit()))
+}
+
+/// Lit `index.bin` : empreinte annoncée par le MANIFESTE, puis décodage strict.
+pub fn lire_index(octets: &[u8], empreinte: &str) -> Result<NationalIndex, String> {
+    let obtenue = blake3::hash(octets).to_hex();
+    if !obtenue.starts_with(empreinte) {
+        return Err(format!("index.bin : empreinte {} au lieu de {empreinte}", &obtenue[..16]));
+    }
+    NationalIndex::decode(octets).map_err(|_| "index.bin illisible".to_owned())
+}
+
 /// Nombre de fichiers d'une publication d'assets (`<sha256>  <chemin>` par ligne).
 pub fn fichiers(manifeste: &str) -> usize {
     entrees(manifeste).count()
@@ -105,6 +123,10 @@ pub fn fichiers(manifeste: &str) -> usize {
 pub struct EtatDonnees {
     pub publications: Option<Publications>,
     pub departements: Option<Vec<String>>,
+    /// Empreinte de l'index national (MANIFESTE des tiles).
+    pub empreinte_index: Option<String>,
+    /// Index national, une fois téléchargé et vérifié.
+    pub index: Option<NationalIndex>,
     pub fichiers: Option<usize>,
     pub erreur: Option<String>,
 }
@@ -117,11 +139,14 @@ impl EtatDonnees {
         }
         let Some(p) = &self.publications else { return "Données : chargement…".to_owned() };
         let court = |id: &str| id.chars().take(8).collect::<String>();
-        let tiles = match &self.departements {
+        let mut tiles = match &self.departements {
             None => "…".to_owned(),
             Some(d) if d.len() <= 4 => d.join(", "),
             Some(d) => format!("{} départements", d.len()),
         };
+        if let Some(x) = &self.index {
+            tiles.push_str(&format!(", {} tiles", x.len()));
+        }
         let assets = match self.fichiers {
             None => "…".to_owned(),
             Some(n) => format!("{n} fichiers"),
@@ -167,8 +192,29 @@ mod tests {
     fn manifestes() {
         let t = "publication 4cf1f60562e68f79\nversion 0.1.0\nD029 eb1c48\nD02A bb\nD974 aa\ngraphe c52bd1a41982396f\n";
         assert_eq!(departements(t), ["D029", "D02A", "D974"]);
+        assert_eq!(empreinte_index(t), None);
+        let t = format!("{t}index 382b9db6312ec2cf\n");
+        assert_eq!(departements(&t), ["D029", "D02A", "D974"]);
+        assert_eq!(empreinte_index(&t), Some("382b9db6312ec2cf"));
+        assert_eq!(empreinte_index("publication a\nindex ../../x\n"), None);
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
         assert_eq!(fichiers(a), 2);
+    }
+
+    #[test]
+    fn index_verifie() {
+        let x = NationalIndex::new(Vec::new()).unwrap_or_default();
+        // Trame zstd d'un bloc brut vide.
+        let b = x.encode(|c| {
+            let mut o = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, c.len() as u8];
+            o.extend_from_slice(&(1 | (c.len() as u32) << 3).to_le_bytes()[..3]);
+            o.extend_from_slice(c);
+            o
+        });
+        let e = blake3::hash(&b).to_hex()[..16].to_owned();
+        assert_eq!(lire_index(&b, &e), Ok(x));
+        assert!(lire_index(&b, "0000000000000000").is_err());
+        assert!(lire_index(b"faux", &blake3::hash(b"faux").to_hex()[..16]).is_err());
     }
 
     #[test]
