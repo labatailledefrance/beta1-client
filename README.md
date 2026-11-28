@@ -18,7 +18,7 @@ Puis ouvrir `http://127.0.0.1:8000/?server=ws://127.0.0.1:7425` (serveur local).
 
 ## Vue
 
-Vue de dessus, centrée au départ sur la caméra donnée par le serveur au handshake (Brest dans le scénario officiel) : grille des tiles de 1 km, zombies à moins de 1 km du centre (les 1 200 plus proches, budget du protocole). Flèches ou ZQSD (WASD en QWERTY) pour se déplacer, glisser à la souris, molette pour l'échelle (5 cm à 20 m par pixel). La vue est renvoyée au serveur quand la caméra a bougé de plus de 25 m ; l'origine du rendu est recalée au-delà de 5 km (C-01).
+Vue de dessus, centrée au départ sur la caméra donnée par le serveur au handshake (Brest dans le scénario officiel) : grille des tiles de 1 km, zombies à moins de 1 km du centre (les 1 200 plus proches, budget du protocole). Flèches ou ZQSD (WASD en QWERTY) pour se déplacer, glisser à la souris, molette pour l'échelle (5 cm à 20 m par pixel). Au-delà, la densité de la foule par case de 50 m (une image de 20 × 20 pixels par tile, reçue toutes les 2 s), transparente là où les zombies sont dessinés un par un. La vue est renvoyée au serveur quand la caméra a bougé de plus de 25 m ; l'origine du rendu est recalée au-delà de 5 km (C-01).
 
 ## Données
 

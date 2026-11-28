@@ -1,7 +1,9 @@
 //! Ce que le client sait du serveur : statut de la connexion, dernier tick,
 //! caméra de départ, zombies proches de sa vue.
 
-use beta1_common::geo::Pos;
+use std::collections::BTreeMap;
+
+use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{ClientMessage, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND};
 
 /// Statut de la connexion.
@@ -39,6 +41,10 @@ pub struct ClientState {
     pub camera: Option<Pos>,
     /// Zombies proches de la vue.
     pub zombies: ZombiesVus,
+    /// Densité par tile : niveaux des 400 cases de 50 m (dernière reçue pour chaque tile).
+    pub densites: BTreeMap<TileId, Vec<u8>>,
+    /// Incrémenté à chaque message de densités (la couche se repeint).
+    pub version_densites: u64,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
 }
@@ -50,6 +56,8 @@ impl Default for ClientState {
             tick: None,
             camera: None,
             zombies: ZombiesVus::default(),
+            densites: BTreeMap::new(),
+            version_densites: 0,
             invalid: 0,
         }
     }
@@ -77,10 +85,31 @@ impl ClientState {
                 self.zombies =
                     ZombiesVus { tick, total, zombies: zombies.iter().map(|z| (z.pos(ancre), z.cap())).collect() };
             }
+            (Ok(ServerMessage::Densites { tiles, .. }), ConnectionStatus::Connected) => {
+                for t in tiles {
+                    self.densites.insert(t.tile, t.niveaux);
+                }
+                self.version_densites += 1;
+            }
             // Message valide hors de propos, ou invalide : ignoré, compté.
             _ => self.invalid += 1,
         }
     }
+    /// Oublie les densités des tiles à plus de `distance` mètres de `centre`.
+    pub fn oublier_densites(&mut self, centre: Pos, distance: f32) {
+        self.densites.retain(|t, _| centre.distance(Pos { tile: *t, local: [0.0, 0.0] }) <= distance);
+    }
+
+    /// Rayon dans lequel les zombies sont dessinés un par un (m depuis `centre`) :
+    /// tout le kilomètre si le budget a suffi, sinon jusqu'au plus lointain reçu.
+    pub fn rayon_individuel(&self, centre: Pos) -> f32 {
+        let z = &self.zombies;
+        if z.zombies.is_empty() || z.total as usize <= z.zombies.len() {
+            return beta1_common::protocol::RAYON_MAX;
+        }
+        z.zombies.iter().map(|(p, _)| centre.distance(*p)).fold(0.0, f32::max)
+    }
+
     /// Connexion fermée.
     pub fn close(&mut self) {
         if !matches!(self.status, ConnectionStatus::Rejected(_)) {
@@ -125,6 +154,24 @@ mod tests {
     use beta1_common::protocol::ZombieVu;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
+
+    #[test]
+    fn densites_recues_puis_oubliees() {
+        use beta1_common::protocol::DensiteTile;
+        let mut s = ClientState::default();
+        s.receive(&ServerMessage::Welcome { tick: 1, camera: BREST }.encode());
+        let loin = TileId { ix: 160, iy: 6839 };
+        let tiles = [BREST.tile, loin].map(|tile| DensiteTile { tile, niveaux: vec![3; 400] }).to_vec();
+        s.receive(&ServerMessage::Densites { tick: 40, tiles }.encode());
+        assert_eq!((s.densites.len(), s.version_densites), (2, 1));
+        s.oublier_densites(BREST, 10_000.0);
+        assert_eq!(s.densites.keys().copied().collect::<Vec<_>>(), [BREST.tile]);
+        // Budget suffisant : tout le kilomètre ; sinon, jusqu'au plus lointain reçu.
+        assert_eq!(s.rayon_individuel(BREST), 1000.0);
+        let z = ZombieVu::new(BREST.tile, BREST.offset([300.0, 0.0]), 0.0).unwrap();
+        s.receive(&ServerMessage::Zombies { tick: 2, ancre: BREST.tile, total: 9, zombies: vec![z] }.encode());
+        assert!((s.rayon_individuel(BREST) - 300.0).abs() < 0.1);
+    }
 
     #[test]
     fn camera_puis_zombies() {
