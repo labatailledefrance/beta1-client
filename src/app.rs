@@ -5,12 +5,20 @@
 //! Commandes : flèches ou ZQSD pour se déplacer, glisser à la souris, molette
 //! pour l'échelle.
 
-use bevy::asset::AssetMetaCheck;
+use std::collections::BTreeMap;
+
+use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
+use bevy::image::ImageSampler;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+use beta1_common::geo::{Pos, TileId};
+use beta1_common::protocol::CASES_DENSITE;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
 use bevy::window::WindowPlugin;
 
+use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::state::{ClientState, ConnectionStatus, hello};
 use crate::vue::Vue;
@@ -25,6 +33,17 @@ struct DonneesRes(EtatDonnees);
 /// Caméra, une fois la position de départ reçue du serveur.
 #[derive(Resource, Default)]
 struct VueRes(Option<Vue>);
+
+/// Couche de densité : image et sprite de chaque tile reçue.
+#[derive(Resource, Default)]
+struct Couches {
+    tiles: BTreeMap<TileId, (Entity, Handle<Image>)>,
+    /// (version des densités, centre, rayon masqué) de la dernière peinture.
+    peinte: Option<(u64, Pos, f32)>,
+}
+
+/// Densités gardées jusqu'à cette distance de la caméra (m).
+const OUBLI_DENSITES: f32 = 12_000.0;
 
 /// Vitesse de déplacement au clavier (pixels par seconde).
 const VITESSE_CLAVIER: f32 = 600.0;
@@ -71,6 +90,7 @@ pub fn run() {
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
+    .init_resource::<Couches>()
     .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
     .add_systems(Startup, setup)
     .add_systems(
@@ -79,7 +99,9 @@ pub fn run() {
             (poll_network, update_status_line).chain(),
             (poll_requetes, update_data_line).chain(),
             apply_font,
-            (camera_de_depart, commandes, envoyer_vue, placer_camera, dessiner).chain().after(poll_network),
+            (camera_de_depart, commandes, envoyer_vue, placer_camera, peindre_densites, placer_densites, dessiner)
+                .chain()
+                .after(poll_network),
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -284,5 +306,76 @@ fn dessiner(vue: Res<VueRes>, state: Res<StateRes>, fenetres: Query<&Window>, mu
     for (p, _) in &state.0.zombies.zombies {
         let m = v.monde(*p);
         gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(m[0], m[1])), rayon, rouge).resolution(8);
+    }
+}
+
+/// Repeint la couche de densité quand des densités arrivent, ou quand la vue
+/// ou la zone des zombies individuels a bougé.
+fn peindre_densites(
+    mut commands: Commands,
+    mut state: ResMut<StateRes>,
+    vue: Res<VueRes>,
+    mut couches: ResMut<Couches>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Some(v) = &vue.0 else { return };
+    let masque = state.0.rayon_individuel(v.centre);
+    let version = state.0.version_densites;
+    if let Some((ver, centre, m)) = couches.peinte
+        && ver == version
+        && centre.distance(v.centre) < 25.0
+        && (m - masque).abs() < 10.0
+    {
+        return;
+    }
+    // `bypass_change_detection` : oublier les tiles lointaines ne doit pas repeindre la ligne d'état.
+    state.bypass_change_detection().0.oublier_densites(v.centre, OUBLI_DENSITES);
+    let parties: Vec<TileId> = couches.tiles.keys().filter(|t| !state.0.densites.contains_key(t)).copied().collect();
+    for t in parties {
+        if let Some((e, h)) = couches.tiles.remove(&t) {
+            commands.entity(e).despawn();
+            images.remove(&h);
+        }
+    }
+    let cote = CASES_DENSITE as u32;
+    for (t, niveaux) in &state.0.densites {
+        let px = densite::pixels(*t, niveaux, v.centre, masque);
+        match couches.tiles.get(t) {
+            Some((_, h)) => {
+                if let Some(mut img) = images.get_mut(h) {
+                    img.data = Some(px);
+                }
+            }
+            None => {
+                let mut img = Image::new(
+                    Extent3d { width: cote, height: cote, depth_or_array_layers: 1 },
+                    TextureDimension::D2,
+                    px,
+                    TextureFormat::Rgba8UnormSrgb,
+                    RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+                );
+                img.sampler = ImageSampler::nearest();
+                let h = images.add(img);
+                let e = commands
+                    .spawn((
+                        Sprite { image: h.clone(), custom_size: Some(Vec2::splat(1000.0)), ..default() },
+                        Transform::default(),
+                    ))
+                    .id();
+                couches.tiles.insert(*t, (e, h));
+            }
+        }
+    }
+    couches.peinte = Some((version, v.centre, masque));
+}
+
+/// Place les couches au centre de leur tile, sous les zombies (l'origine peut avoir été recalée).
+fn placer_densites(vue: Res<VueRes>, couches: Res<Couches>, mut sprites: Query<&mut Transform, With<Sprite>>) {
+    let Some(v) = &vue.0 else { return };
+    for (t, (e, _)) in &couches.tiles {
+        if let Ok(mut tr) = sprites.get_mut(*e) {
+            let m = v.monde(Pos { tile: *t, local: [0.0, 0.0] });
+            tr.translation = Vec3::new(m[0], m[1], -1.0);
+        }
     }
 }

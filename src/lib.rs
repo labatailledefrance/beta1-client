@@ -3,9 +3,11 @@
 //!
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
 //! - [`donnees`] : publications de tiles et d'assets du serveur de données (logique pure) ;
+//! - [`densite`] : couche de densité des zombies (logique pure) ;
 //! - [`vue`] : caméra, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
 
+pub mod densite;
 pub mod donnees;
 pub mod state;
 pub mod vue;
