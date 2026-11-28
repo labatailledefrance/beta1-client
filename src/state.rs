@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{ClientMessage, Estime, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND};
+use beta1_common::protocol::{
+    ClientMessage, Depart, Estime, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND,
+};
 
 /// Statut de la connexion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,12 @@ pub struct ClientState {
     pub tick: Option<u64>,
     /// Caméra de départ donnée par le serveur.
     pub camera: Option<Pos>,
+    /// Population de départ des tiles, donnée par le serveur.
+    pub depart: Option<Depart>,
+    /// Niveau de population des tiles qui ne sont plus au départ (derniers comptes reçus).
+    pub comptes: BTreeMap<TileId, u8>,
+    /// Incrémenté à chaque message de comptes (la carte de population se repeint).
+    pub version_comptes: u64,
     /// Zombies proches de la vue.
     pub zombies: ZombiesSuivis,
     /// Densité par tile : niveaux des 400 cases de 50 m (dernière reçue pour chaque tile).
@@ -64,6 +72,9 @@ impl Default for ClientState {
             status: ConnectionStatus::Connecting,
             tick: None,
             camera: None,
+            depart: None,
+            comptes: BTreeMap::new(),
+            version_comptes: 0,
             zombies: ZombiesSuivis::default(),
             densites: BTreeMap::new(),
             version_densites: 0,
@@ -81,10 +92,11 @@ impl ClientState {
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
-            (Ok(ServerMessage::Welcome { tick, camera }), ConnectionStatus::Connecting) => {
+            (Ok(ServerMessage::Welcome { tick, camera, depart }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Connected;
                 self.tick = Some(tick);
                 self.camera = Some(camera);
+                self.depart = Some(depart);
             }
             (Ok(ServerMessage::Rejected { reason }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Rejected(reason)
@@ -114,6 +126,12 @@ impl ClientState {
                     self.densites.insert(t.tile, t.niveaux);
                 }
                 self.version_densites += 1;
+            }
+            (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
+                // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
+                // une tile revenue au départ qu'une fois.
+                self.comptes.extend(tiles);
+                self.version_comptes += 1;
             }
             // Message valide hors de propos, ou invalide : ignoré, compté.
             _ => self.invalid += 1,
@@ -183,11 +201,28 @@ mod tests {
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
+    fn welcome(tick: u64) -> Vec<u8> {
+        let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1 };
+        ServerMessage::Welcome { tick, camera: BREST, depart }.encode()
+    }
+
+    #[test]
+    fn depart_puis_comptes() {
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        assert_eq!(s.depart.as_ref().map(|d| d.densite), Some(0.75));
+        let loin = TileId { ix: 600, iy: 6500 };
+        s.receive(&ServerMessage::Comptes { tick: 40, tiles: vec![(loin, 70)] }.encode());
+        s.receive(&ServerMessage::Comptes { tick: 80, tiles: vec![(loin, 64)] }.encode());
+        assert_eq!(s.comptes.get(&loin), Some(&64));
+        assert_eq!(s.version_comptes, 2);
+    }
+
     #[test]
     fn densites_recues_puis_oubliees() {
         use beta1_common::protocol::DensiteTile;
         let mut s = ClientState::default();
-        s.receive(&ServerMessage::Welcome { tick: 1, camera: BREST }.encode());
+        s.receive(&welcome(1));
         let loin = TileId { ix: 160, iy: 6839 };
         let tiles = [BREST.tile, loin].map(|tile| DensiteTile { tile, niveaux: vec![3; 400] }).to_vec();
         s.receive(&ServerMessage::Densites { tick: 40, tiles }.encode());
@@ -204,7 +239,7 @@ mod tests {
     #[test]
     fn camera_puis_zombies() {
         let mut s = ClientState::default();
-        s.receive(&ServerMessage::Welcome { tick: 10, camera: BREST }.encode());
+        s.receive(&welcome(10));
         assert_eq!(s.camera, Some(BREST));
         // Pose d'un zombie qui va vers l'est à 1 m/s : 1 m plus loin 20 ticks après.
         let p = Pose::new(7, BREST.tile, BREST.offset([12.3, -4.5]), 0, vitesse_etat(1.0, 0)).unwrap();
@@ -231,7 +266,7 @@ mod tests {
         assert_eq!(ClientMessage::decode(&hello()), Ok(ClientMessage::Hello { fingerprint: FINGERPRINT }));
         s.receive(&ServerMessage::State { tick: 3 }.encode());
         assert_eq!((s.status, s.tick, s.invalid), (ConnectionStatus::Connecting, None, 1));
-        s.receive(&ServerMessage::Welcome { tick: 10, camera: BREST }.encode());
+        s.receive(&welcome(10));
         s.receive(&ServerMessage::State { tick: 12 }.encode());
         assert_eq!((s.status, s.tick), (ConnectionStatus::Connected, Some(12)));
         assert!(s.status_line().contains("tick 12"));

@@ -374,6 +374,7 @@ version = "0.1.0"
 dependencies = [
  "beta1-common",
  "bevy",
+ "blake3",
  "js-sys",
  "serde",
  "serde_json",
@@ -383,8 +384,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.8.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.8.0#d3ffb22c3b608869af06d02352f2e87d01cad338"
+version = "0.10.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.10.0#0c1f67b20f8edbcf3e839b0183cdc56725079e9e"
 dependencies = [
  "blake3",
  "ruzstd",

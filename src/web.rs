@@ -84,11 +84,12 @@ pub fn server_url() -> String {
     format!("{scheme}://{}/ws", location.host().unwrap_or_default())
 }
 
-type Reponses<K> = Rc<RefCell<VecDeque<(K, Result<String, String>)>>>;
+type Reponses<K> = Rc<RefCell<VecDeque<(K, Result<Vec<u8>, String>)>>>;
 type Rappels = Rc<RefCell<Vec<Closure<dyn FnMut(JsValue)>>>>;
 
-/// Requêtes HTTP GET vers le même hôte (`fetch` du navigateur). Comme pour le
-/// WebSocket, les callbacks remplissent une queue vidée à chaque frame.
+/// Requêtes HTTP GET vers le même hôte (`fetch` du navigateur), réponses en
+/// octets (texte ou binaire, à l'appelant de lire). Comme pour le WebSocket,
+/// les callbacks remplissent une queue vidée à chaque frame.
 pub struct Requetes<K> {
     reponses: Reponses<K>,
     // Callbacks gardés vivants jusqu'à la fin de l'application : quelques
@@ -101,7 +102,7 @@ impl<K: Copy + 'static> Requetes<K> {
         Requetes { reponses: Rc::default(), rappels: Rc::default() }
     }
 
-    /// Lance `GET url` ; la réponse (texte, ou erreur) arrive avec la clé `cle`.
+    /// Lance `GET url` ; la réponse (octets, ou erreur) arrive avec la clé `cle`.
     pub fn get(&self, cle: K, url: &str) {
         let Some(window) = web_sys::window() else {
             self.reponses.borrow_mut().push_back((cle, Err("pas de fenêtre".to_owned())));
@@ -114,19 +115,20 @@ impl<K: Copy + 'static> Requetes<K> {
                 Ok(r) => return q.borrow_mut().push_back((cle, Err(format!("HTTP {}", r.status())))),
                 Err(_) => return q.borrow_mut().push_back((cle, Err("réponse invalide".to_owned()))),
             };
-            let texte = match r.text() {
+            let corps = match r.array_buffer() {
                 Ok(p) => p,
                 Err(e) => return q.borrow_mut().push_back((cle, Err(format!("{e:?}")))),
             };
             let q1 = q.clone();
             let sur_texte = Closure::<dyn FnMut(JsValue)>::new(move |t: JsValue| {
-                q1.borrow_mut().push_back((cle, t.as_string().ok_or_else(|| "texte invalide".to_owned())));
+                let octets = t.dyn_into::<ArrayBuffer>().map(|b| Uint8Array::new(&b).to_vec());
+                q1.borrow_mut().push_back((cle, octets.map_err(|_| "corps invalide".to_owned())));
             });
             let q2 = q.clone();
             let sur_erreur = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
                 q2.borrow_mut().push_back((cle, Err(format!("lecture : {e:?}"))));
             });
-            let _ = texte.then2(&sur_texte, &sur_erreur);
+            let _ = corps.then2(&sur_texte, &sur_erreur);
             rappels.borrow_mut().extend([sur_texte, sur_erreur]);
         });
         let q = self.reponses.clone();
@@ -138,7 +140,7 @@ impl<K: Copy + 'static> Requetes<K> {
     }
 
     /// Réponses reçues depuis le dernier appel.
-    pub fn drain(&self) -> Vec<(K, Result<String, String>)> {
+    pub fn drain(&self) -> Vec<(K, Result<Vec<u8>, String>)> {
         self.reponses.borrow_mut().drain(..).collect()
     }
 }

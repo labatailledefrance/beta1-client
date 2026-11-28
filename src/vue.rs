@@ -10,10 +10,10 @@ use beta1_common::protocol::{ClientMessage, RAYON_MAX};
 
 /// Échelle de départ (m par pixel).
 pub const ECHELLE_DEPART: f32 = 0.5;
-/// Échelles extrêmes (m par pixel) : de la rue (5 cm) à la région (20 m).
+/// Échelles extrêmes (m par pixel) : de la rue (5 cm) au pays (2 km : la métropole tient dans 600 pixels).
 pub const ECHELLE_MIN: f32 = 0.05;
 /// Voir [`ECHELLE_MIN`].
-pub const ECHELLE_MAX: f32 = 20.0;
+pub const ECHELLE_MAX: f32 = 2000.0;
 /// Déplacement de la caméra au-delà duquel on renvoie la vue au serveur (m).
 pub const RENVOI: f32 = 25.0;
 /// Distance de l'origine au-delà de laquelle on la recale (m).
