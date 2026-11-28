@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{ClientMessage, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND};
+use beta1_common::protocol::{ClientMessage, Estime, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND};
 
 /// Statut de la connexion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,15 +19,24 @@ pub enum ConnectionStatus {
     Closed,
 }
 
-/// Zombies reçus au dernier état.
+/// Zombies suivis, à l'estime : le serveur n'envoie que les retraits, les
+/// poses et les corrections ; entre deux messages, chaque zombie avance selon
+/// son cap et sa vitesse.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ZombiesVus {
-    /// Tick de ces positions.
+pub struct ZombiesSuivis {
+    /// Tick du dernier message.
     pub tick: u64,
-    /// Positions et caps (radians).
-    pub zombies: Vec<(Pos, f32)>,
-    /// Zombies dans le rayon de la vue, y compris ceux que le budget a laissés de côté.
+    /// Estime de chaque zombie suivi, par numéro court.
+    pub estimes: BTreeMap<u16, Estime>,
+    /// Zombies dans le rayon de la vue, suivis ou non.
     pub total: u32,
+}
+
+impl ZombiesSuivis {
+    /// Positions estimées `dt` ticks après le dernier message (fraction comprise).
+    pub fn positions(&self, dt: f32) -> impl Iterator<Item = Pos> + '_ {
+        self.estimes.values().map(move |e| e.apres(self.tick.saturating_sub(e.tick) as f32 + dt))
+    }
 }
 
 /// État connu du client.
@@ -40,7 +49,7 @@ pub struct ClientState {
     /// Caméra de départ donnée par le serveur.
     pub camera: Option<Pos>,
     /// Zombies proches de la vue.
-    pub zombies: ZombiesVus,
+    pub zombies: ZombiesSuivis,
     /// Densité par tile : niveaux des 400 cases de 50 m (dernière reçue pour chaque tile).
     pub densites: BTreeMap<TileId, Vec<u8>>,
     /// Incrémenté à chaque message de densités (la couche se repeint).
@@ -55,7 +64,7 @@ impl Default for ClientState {
             status: ConnectionStatus::Connecting,
             tick: None,
             camera: None,
-            zombies: ZombiesVus::default(),
+            zombies: ZombiesSuivis::default(),
             densites: BTreeMap::new(),
             version_densites: 0,
             invalid: 0,
@@ -81,9 +90,24 @@ impl ClientState {
                 self.status = ConnectionStatus::Rejected(reason)
             }
             (Ok(ServerMessage::State { tick }), ConnectionStatus::Connected) => self.tick = Some(tick),
-            (Ok(ServerMessage::Zombies { tick, ancre, total, zombies }), ConnectionStatus::Connected) => {
-                self.zombies =
-                    ZombiesVus { tick, total, zombies: zombies.iter().map(|z| (z.pos(ancre), z.cap())).collect() };
+            (
+                Ok(ServerMessage::Zombies { tick, ancre, total, retraits, poses, corrections }),
+                ConnectionStatus::Connected,
+            ) => {
+                let z = &mut self.zombies;
+                (z.tick, z.total) = (tick, total);
+                for n in retraits {
+                    z.estimes.remove(&n);
+                }
+                for p in poses {
+                    z.estimes.insert(p.n, Estime { pos: p.pos(ancre), tick, cap: p.cap, ve: p.ve });
+                }
+                for c in corrections {
+                    // Correction d'un numéro inconnu : message perdu en route ; ignorée.
+                    if let Some(e) = z.estimes.get_mut(&c.n) {
+                        *e = Estime { pos: c.pos(e.a(tick)), tick, cap: c.cap, ve: c.ve };
+                    }
+                }
             }
             (Ok(ServerMessage::Densites { tiles, .. }), ConnectionStatus::Connected) => {
                 for t in tiles {
@@ -101,13 +125,13 @@ impl ClientState {
     }
 
     /// Rayon dans lequel les zombies sont dessinés un par un (m depuis `centre`) :
-    /// tout le kilomètre si le budget a suffi, sinon jusqu'au plus lointain reçu.
+    /// tout le kilomètre si tous sont suivis, sinon jusqu'au plus lointain suivi.
     pub fn rayon_individuel(&self, centre: Pos) -> f32 {
         let z = &self.zombies;
-        if z.zombies.is_empty() || z.total as usize <= z.zombies.len() {
+        if z.estimes.is_empty() || z.total as usize <= z.estimes.len() {
             return beta1_common::protocol::RAYON_MAX;
         }
-        z.zombies.iter().map(|(p, _)| centre.distance(*p)).fold(0.0, f32::max)
+        z.positions(0.0).map(|p| centre.distance(p)).fold(0.0, f32::max)
     }
 
     /// Connexion fermée.
@@ -123,8 +147,8 @@ impl ClientState {
             ConnectionStatus::Connected => match self.tick {
                 Some(t) => {
                     let z = &self.zombies;
-                    let vus = if z.total as usize > z.zombies.len() {
-                        format!("{} sur {} à moins de 1 km", zombies(z.zombies.len() as u32), z.total)
+                    let vus = if z.total as usize > z.estimes.len() {
+                        format!("{} suivis sur {} à moins de 1 km", zombies(z.estimes.len() as u32), z.total)
                     } else {
                         format!("{} à moins de 1 km", zombies(z.total))
                     };
@@ -151,7 +175,11 @@ fn zombies(n: u32) -> String {
 mod tests {
     use super::*;
     use beta1_common::geo::TileId;
-    use beta1_common::protocol::ZombieVu;
+    use beta1_common::protocol::{Correction, Pose, vitesse_etat};
+
+    fn zombies(tick: u64, total: u32, retraits: Vec<u16>, poses: Vec<Pose>, corrections: Vec<Correction>) -> Vec<u8> {
+        ServerMessage::Zombies { tick, ancre: BREST.tile, total, retraits, poses, corrections }.encode()
+    }
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
@@ -168,8 +196,8 @@ mod tests {
         assert_eq!(s.densites.keys().copied().collect::<Vec<_>>(), [BREST.tile]);
         // Budget suffisant : tout le kilomètre ; sinon, jusqu'au plus lointain reçu.
         assert_eq!(s.rayon_individuel(BREST), 1000.0);
-        let z = ZombieVu::new(BREST.tile, BREST.offset([300.0, 0.0]), 0.0).unwrap();
-        s.receive(&ServerMessage::Zombies { tick: 2, ancre: BREST.tile, total: 9, zombies: vec![z] }.encode());
+        let p = Pose::new(0, BREST.tile, BREST.offset([300.0, 0.0]), 0, 0).unwrap();
+        s.receive(&zombies(2, 9, vec![], vec![p], vec![]));
         assert!((s.rayon_individuel(BREST) - 300.0).abs() < 0.1);
     }
 
@@ -178,12 +206,23 @@ mod tests {
         let mut s = ClientState::default();
         s.receive(&ServerMessage::Welcome { tick: 10, camera: BREST }.encode());
         assert_eq!(s.camera, Some(BREST));
-        let z = ZombieVu::new(BREST.tile, BREST.offset([12.3, -4.5]), 1.0).unwrap();
-        s.receive(&ServerMessage::Zombies { tick: 12, ancre: BREST.tile, total: 3, zombies: vec![z] }.encode());
-        assert_eq!((s.zombies.tick, s.zombies.total, s.zombies.zombies.len()), (12, 3, 1));
-        assert!(s.zombies.zombies[0].0.distance(BREST.offset([12.3, -4.5])) < 0.08);
-        s.receive(&ServerMessage::State { tick: 12 }.encode());
-        assert!(s.status_line().contains("1 zombie sur 3 à moins de 1 km"), "{}", s.status_line());
+        // Pose d'un zombie qui va vers l'est à 1 m/s : 1 m plus loin 20 ticks après.
+        let p = Pose::new(7, BREST.tile, BREST.offset([12.3, -4.5]), 0, vitesse_etat(1.0, 0)).unwrap();
+        s.receive(&zombies(12, 3, vec![], vec![p], vec![]));
+        assert_eq!((s.zombies.tick, s.zombies.total, s.zombies.estimes.len()), (12, 3, 1));
+        let a = s.zombies.positions(20.0).next().unwrap();
+        assert!(a.distance(BREST.offset([13.3, -4.5])) < 0.08);
+        // Correction au tick 22 : la position estimée (+0,5 m) décalée de 2 m vers le nord.
+        let c = Correction { n: 7, d: [0, 20], cap: 64, ve: 0 };
+        s.receive(&zombies(22, 3, vec![], vec![], vec![c]));
+        let a = s.zombies.positions(0.0).next().unwrap();
+        assert!(a.distance(BREST.offset([12.8, -2.5])) < 0.08, "{a:?}");
+        // Correction d'un numéro inconnu : ignorée ; retrait.
+        s.receive(&zombies(24, 3, vec![], vec![], vec![Correction { n: 99, d: [0, 0], cap: 0, ve: 0 }]));
+        s.receive(&ServerMessage::State { tick: 24 }.encode());
+        assert!(s.status_line().contains("1 zombie suivis sur 3"), "{}", s.status_line());
+        s.receive(&zombies(26, 0, vec![7], vec![], vec![]));
+        assert!(s.zombies.estimes.is_empty());
     }
 
     #[test]
