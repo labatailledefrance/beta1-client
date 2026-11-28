@@ -12,7 +12,7 @@ use bevy::image::ImageSampler;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::CASES_DENSITE;
+use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
@@ -280,7 +280,27 @@ fn placer_camera(vue: Res<VueRes>, mut cameras: Query<(&mut Transform, &mut Proj
 }
 
 /// Grille des tiles et zombies, en gizmos.
-fn dessiner(vue: Res<VueRes>, state: Res<StateRes>, fenetres: Query<&Window>, mut gizmos: Gizmos) {
+/// Tick du dernier message de zombies, et instant (s) de sa réception.
+#[derive(Default)]
+struct HorlogeZombies {
+    tick: u64,
+    recu: f32,
+}
+
+fn dessiner(
+    vue: Res<VueRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    temps: Res<Time>,
+    mut horloge: Local<HorlogeZombies>,
+    mut gizmos: Gizmos,
+) {
+    let maintenant = temps.elapsed_secs();
+    if state.0.zombies.tick != horloge.tick {
+        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
+    }
+    // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
+    let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
     let Ok(f) = fenetres.single() else { return };
     let demi = Vec2::new(f.width(), f.height()) * 0.5 * v.echelle;
@@ -308,8 +328,8 @@ fn dessiner(vue: Res<VueRes>, state: Res<StateRes>, fenetres: Query<&Window>, mu
     gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(c[0], c[1])), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
     let rouge = Color::srgb(0.85, 0.2, 0.15);
-    for (p, _) in &state.0.zombies.zombies {
-        let m = v.monde(*p);
+    for p in state.0.zombies.positions(dt) {
+        let m = v.monde(p);
         gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(m[0], m[1])), rayon, rouge).resolution(8);
     }
 }
