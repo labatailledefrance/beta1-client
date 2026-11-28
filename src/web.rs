@@ -65,6 +65,11 @@ impl Connection {
     pub fn drain(&self) -> Vec<NetEvent> {
         self.queue.borrow_mut().drain(..).collect()
     }
+
+    /// Envoie un message, si la connexion est ouverte (sinon il est perdu : la vue se renverra).
+    pub fn send(&self, b: &[u8]) -> bool {
+        self._ws.ready_state() == WebSocket::OPEN && self._ws.send_with_u8_array(b).is_ok()
+    }
 }
 
 /// URL du serveur : `?server=ws://…` dans l'URL de la page, sinon `/ws` sur

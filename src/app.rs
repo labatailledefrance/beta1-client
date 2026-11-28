@@ -1,14 +1,19 @@
-//! Application Bevy du navigateur (squelette) : ligne d'état du serveur et
-//! ligne d'état des données, dans la police de l'interface chargée depuis la
-//! publication d'assets.
+//! Application Bevy du navigateur : vue de dessus des zombies proches (grille
+//! des tiles de 1 km), ligne d'état du serveur et ligne d'état des données,
+//! dans la police de l'interface chargée depuis la publication d'assets.
+//!
+//! Commandes : flèches ou ZQSD pour se déplacer, glisser à la souris, molette
+//! pour l'échelle.
 
 use bevy::asset::AssetMetaCheck;
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
 use bevy::window::WindowPlugin;
 
 use crate::donnees::{self, EtatDonnees, Publications};
-use crate::state::{ClientState, hello};
+use crate::state::{ClientState, ConnectionStatus, hello};
+use crate::vue::Vue;
 use crate::web::{Connection, NetEvent, Requetes, server_url};
 
 #[derive(Resource, Default)]
@@ -16,6 +21,16 @@ struct StateRes(ClientState);
 
 #[derive(Resource, Default)]
 struct DonneesRes(EtatDonnees);
+
+/// Caméra, une fois la position de départ reçue du serveur.
+#[derive(Resource, Default)]
+struct VueRes(Option<Vue>);
+
+/// Vitesse de déplacement au clavier (pixels par seconde).
+const VITESSE_CLAVIER: f32 = 600.0;
+/// Rayon affiché d'un zombie : au moins 0,4 m, au moins 2 pixels.
+const RAYON_ZOMBIE: f32 = 0.4;
+const PIXELS_ZOMBIE: f32 = 2.0;
 
 /// Police de l'interface, une fois sa publication connue.
 #[derive(Resource)]
@@ -55,10 +70,17 @@ pub fn run() {
     )
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
+    .init_resource::<VueRes>()
+    .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
     .add_systems(Startup, setup)
     .add_systems(
         Update,
-        ((poll_network, update_status_line).chain(), (poll_requetes, update_data_line).chain(), apply_font),
+        (
+            (poll_network, update_status_line).chain(),
+            (poll_requetes, update_data_line).chain(),
+            apply_font,
+            (camera_de_depart, commandes, envoyer_vue, placer_camera, dessiner).chain().after(poll_network),
+        ),
     );
     match Connection::open(&server_url(), hello()) {
         Ok(c) => {
@@ -161,4 +183,106 @@ fn apply_font(
         f.font_smoothing = FontSmoothing::None;
     }
     *faite = true;
+}
+
+/// Crée la caméra à la position donnée par le serveur au handshake.
+fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>) {
+    if vue.0.is_none()
+        && let Some(c) = state.0.camera
+    {
+        vue.0 = Some(Vue::new(c));
+    }
+}
+
+/// Clavier, glisser à la souris, molette.
+fn commandes(
+    mut vue: ResMut<VueRes>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    boutons: Res<ButtonInput<MouseButton>>,
+    mouvement: Res<AccumulatedMouseMotion>,
+    molette: Res<AccumulatedMouseScroll>,
+    temps: Res<Time>,
+) {
+    let Some(v) = &mut vue.0 else { return };
+    let mut d = Vec2::ZERO;
+    for (touches, dir) in [
+        ([KeyCode::ArrowLeft, KeyCode::KeyA], Vec2::NEG_X),
+        ([KeyCode::ArrowRight, KeyCode::KeyD], Vec2::X),
+        ([KeyCode::ArrowUp, KeyCode::KeyW], Vec2::Y),
+        ([KeyCode::ArrowDown, KeyCode::KeyS], Vec2::NEG_Y),
+    ] {
+        // KeyCode suit la position physique : W, A, S, D sont Z, Q, S, D sur un clavier AZERTY.
+        if clavier.any_pressed(touches) {
+            d += dir;
+        }
+    }
+    d *= VITESSE_CLAVIER * temps.delta_secs();
+    if boutons.pressed(MouseButton::Left) {
+        // Écran : y vers le bas ; monde : y vers le nord.
+        d += Vec2::new(-mouvement.delta.x, mouvement.delta.y);
+    }
+    if d != Vec2::ZERO {
+        v.deplacer([d.x, d.y]);
+    }
+    if molette.delta.y != 0.0 {
+        v.zoomer(1.15f32.powf(-molette.delta.y.signum()));
+    }
+    v.recaler();
+}
+
+/// Envoie la vue au serveur quand la caméra a bougé.
+fn envoyer_vue(connection: Option<NonSend<Connection>>, state: Res<StateRes>, mut vue: ResMut<VueRes>) {
+    let (Some(connection), Some(v)) = (connection, &mut vue.0) else { return };
+    if state.0.status != ConnectionStatus::Connected {
+        return;
+    }
+    if let Some(m) = v.message()
+        && !connection.send(&m.encode())
+    {
+        warn!("vue non envoyée");
+    }
+}
+
+/// Place la caméra de Bevy : translation en mètres depuis l'origine, échelle en m par pixel.
+fn placer_camera(vue: Res<VueRes>, mut cameras: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
+    let Some(v) = &vue.0 else { return };
+    let c = v.monde(v.centre);
+    for (mut t, mut p) in &mut cameras {
+        t.translation = Vec3::new(c[0], c[1], 0.0);
+        if let Projection::Orthographic(o) = &mut *p {
+            o.scale = v.echelle;
+        }
+    }
+}
+
+/// Grille des tiles et zombies, en gizmos.
+fn dessiner(vue: Res<VueRes>, state: Res<StateRes>, fenetres: Query<&Window>, mut gizmos: Gizmos) {
+    let Some(v) = &vue.0 else { return };
+    let Ok(f) = fenetres.single() else { return };
+    let demi = Vec2::new(f.width(), f.height()) * 0.5 * v.echelle;
+    let c = v.monde(v.centre);
+    let (bas, haut) = (Vec2::new(c[0], c[1]) - demi, Vec2::new(c[0], c[1]) + demi);
+    // Bords des tiles : l'origine est au centre de sa tile, les bords tombent sur ±500 + k × 1 000.
+    if v.echelle < 15.0 {
+        let grille = Color::srgb(0.2, 0.24, 0.2);
+        let premier = |x: f32| ((x + 500.0) / 1000.0).floor() * 1000.0 - 500.0;
+        let mut x = premier(bas.x);
+        while x <= haut.x {
+            gizmos.line_2d(Vec2::new(x, bas.y), Vec2::new(x, haut.y), grille);
+            x += 1000.0;
+        }
+        let mut y = premier(bas.y);
+        while y <= haut.y {
+            gizmos.line_2d(Vec2::new(bas.x, y), Vec2::new(haut.x, y), grille);
+            y += 1000.0;
+        }
+    }
+    // Disque de 1 km : au-delà, pas de zombies individuels.
+    gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(c[0], c[1])), 1000.0, Color::srgb(0.3, 0.3, 0.25));
+    let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
+    let rouge = Color::srgb(0.85, 0.2, 0.15);
+    for (p, _) in &state.0.zombies.zombies {
+        let m = v.monde(*p);
+        gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(m[0], m[1])), rayon, rouge).resolution(8);
+    }
 }
