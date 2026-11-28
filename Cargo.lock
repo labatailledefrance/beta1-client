@@ -379,13 +379,14 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
 [[package]]
 name = "beta1-common"
-version = "0.10.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.10.0#0c1f67b20f8edbcf3e839b0183cdc56725079e9e"
+version = "0.11.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.11.0#6b893abca44da15aba7d61918b8a11d7a74d2d1b"
 dependencies = [
  "blake3",
  "ruzstd",

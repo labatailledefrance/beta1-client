@@ -3,12 +3,14 @@
 //!
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
 //! - [`donnees`] : publications de tiles et d'assets du serveur de données (logique pure) ;
+//! - [`carte`] : carte de fond, tuiles de la pyramide à demander et leurs pixels (logique pure) ;
 //! - [`densite`] : couche de densité des zombies (logique pure) ;
 //! - [`population`] : population de toutes les tiles, la France vue de loin (logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
 //! - [`vue`] : caméra, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
 
+pub mod carte;
 pub mod densite;
 pub mod donnees;
 pub mod population;

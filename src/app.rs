@@ -19,13 +19,14 @@ use bevy::text::{FontSize, FontSmoothing};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::WindowPlugin;
 
+use crate::carte;
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::population::Population;
 use crate::state::{ClientState, ConnectionStatus, hello};
 use crate::territoires::{self, Territoire};
 use crate::vue::Vue;
-use crate::web::{Connection, NetEvent, Requetes, server_url};
+use crate::web::{Connection, NetEvent, Reponse, Requetes, server_url};
 
 #[derive(Resource, Default)]
 struct StateRes(ClientState);
@@ -76,7 +77,36 @@ enum Requete {
     ManifesteTiles,
     ManifesteAssets,
     Index,
+    /// Index d'un paquet de la carte (niveau, bx, by).
+    PaquetCarte(u32, i32, i32),
+    /// Tuile de la carte (niveau, x, y).
+    TuileCarte(u32, i32, i32),
 }
+
+/// Index d'un paquet de la carte : demandé, absent, ou (x, y) → (décalage, taille).
+enum IndexPaquet {
+    Demande,
+    Absent,
+    Pret(BTreeMap<(i32, i32), (u64, u64)>),
+}
+
+/// Carte de fond : paquets connus, tuiles en cache (une image et un sprite chacune).
+#[derive(Resource, Default)]
+struct CarteRes {
+    /// Paquets qui existent (depuis l'index national) ; `None` tant qu'il n'est pas lu.
+    existants: Option<std::collections::BTreeSet<(u32, i32, i32)>>,
+    paquets: BTreeMap<(u32, i32, i32), IndexPaquet>,
+    tuiles: carte::Cache<(Entity, Handle<Image>)>,
+    en_cours: std::collections::BTreeSet<carte::Cle>,
+    absentes: std::collections::BTreeSet<carte::Cle>,
+    /// Réponses reçues, traitées par `carte_recevoir`.
+    recues: Vec<(Requete, Reponse)>,
+}
+
+/// Tuiles de la carte gardées (≈ 250 ko de mémoire graphique chacune).
+const TUILES_MAX: usize = 300;
+/// Requêtes de la carte en vol au plus.
+const EN_VOL_MAX: usize = 24;
 
 #[derive(Component)]
 struct StatusLine;
@@ -115,6 +145,7 @@ pub fn run() {
     .init_resource::<VueRes>()
     .init_resource::<Couches>()
     .init_resource::<CouchesPopulation>()
+    .init_resource::<CarteRes>()
     .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
     .add_systems(Startup, setup)
     .add_systems(
@@ -130,6 +161,8 @@ pub fn run() {
                 placer_camera,
                 peindre_densites,
                 peindre_population,
+                carte_demander,
+                carte_recevoir,
                 liste_territoires,
                 choisir_territoire,
                 placer_densites,
@@ -189,10 +222,27 @@ fn poll_requetes(
     requetes: NonSend<Requetes<Requete>>,
     assets: Res<AssetServer>,
     mut etat: ResMut<DonneesRes>,
+    mut carte_res: ResMut<CarteRes>,
 ) {
     for (cle, r) in requetes.drain() {
+        // Carte : traitée à part (une tuile absente n'est pas une erreur des données).
+        if let Requete::PaquetCarte(n, x, y) | Requete::TuileCarte(n, x, y) = cle {
+            match r {
+                Ok(rep) => carte_res.recues.push((cle, rep)),
+                Err(e) => {
+                    debug!("carte ({n}, {x}, {y}) : {e}");
+                    if let Requete::PaquetCarte(..) = cle {
+                        carte_res.paquets.insert((n, x, y), IndexPaquet::Absent);
+                    } else {
+                        carte_res.en_cours.remove(&(n, x, y));
+                        carte_res.absentes.insert((n, x, y));
+                    }
+                }
+            }
+            continue;
+        }
         let octets = match r {
-            Ok(t) => t,
+            Ok(t) => t.octets,
             Err(e) => {
                 warn!("données : {e}");
                 etat.0.erreur = Some(e);
@@ -204,6 +254,7 @@ fn poll_requetes(
             match donnees::lire_index(&octets, &empreinte) {
                 Ok(x) => {
                     info!("index national : {} tiles", x.len());
+                    carte_res.existants = Some(carte::paquets_existants(&x));
                     etat.0.index = Some(x);
                 }
                 Err(e) => etat.0.erreur = Some(e),
@@ -224,6 +275,7 @@ fn poll_requetes(
             },
             Requete::ManifesteTiles => {
                 etat.0.departements = Some(donnees::departements(&texte));
+                etat.0.carte = donnees::a_une_carte(&texte);
                 match (donnees::empreinte_index(&texte), &etat.0.publications) {
                     (Some(e), Some(p)) => {
                         requetes.get(Requete::Index, &p.url_tiles("index.bin"));
@@ -233,7 +285,7 @@ fn poll_requetes(
                 }
             }
             Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&texte)),
-            Requete::Index => {}
+            Requete::Index | Requete::PaquetCarte(..) | Requete::TuileCarte(..) => {}
         }
     }
 }
@@ -513,6 +565,109 @@ fn peindre_population(
     *peinte = Some(versions);
 }
 
+/// Demande les tuiles de la carte qui manquent à l'écran (niveau selon
+/// l'échelle), les plus proches du centre d'abord.
+fn carte_demander(
+    vue: Res<VueRes>,
+    donnees: Res<DonneesRes>,
+    fenetres: Query<&Window>,
+    requetes: NonSend<Requetes<Requete>>,
+    mut carte_res: ResMut<CarteRes>,
+) {
+    let (Some(v), Some(p)) = (&vue.0, &donnees.0.publications) else { return };
+    if !donnees.0.carte || carte_res.existants.is_none() {
+        return;
+    }
+    let Ok(f) = fenetres.single() else { return };
+    let demi = [f.width() * 0.5 * v.echelle, f.height() * 0.5 * v.echelle];
+    let n = carte::niveau(v.echelle);
+    let CarteRes { existants: Some(existants), paquets, tuiles, en_cours, absentes, .. } = &mut *carte_res else {
+        return;
+    };
+    for k in carte::visibles(v.centre, demi, n) {
+        if tuiles.toucher(&k) || en_cours.contains(&k) || absentes.contains(&k) {
+            continue;
+        }
+        if en_cours.len() >= EN_VOL_MAX {
+            break;
+        }
+        let pq = carte::paquet(k);
+        if !existants.contains(&pq) {
+            continue;
+        }
+        match paquets.get(&pq) {
+            None => {
+                let fin = beta1_common::tile::pack_index_len((carte::BLOC * carte::BLOC) as usize) as u64;
+                requetes.get_plage(Requete::PaquetCarte(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)), 0, fin);
+                paquets.insert(pq, IndexPaquet::Demande);
+            }
+            Some(IndexPaquet::Pret(m)) => match m.get(&(k.1, k.2)) {
+                Some(&(o, l)) => {
+                    requetes.get_plage(Requete::TuileCarte(k.0, k.1, k.2), &p.url_tiles(&carte::chemin(pq)), o, o + l);
+                    en_cours.insert(k);
+                }
+                None => {
+                    absentes.insert(k);
+                }
+            },
+            Some(_) => {}
+        }
+    }
+}
+
+/// Index de paquets et tuiles reçus : décodés, peints, mis en cache.
+fn carte_recevoir(mut commands: Commands, mut carte_res: ResMut<CarteRes>, mut images: ResMut<Assets<Image>>) {
+    for (cle, rep) in std::mem::take(&mut carte_res.recues) {
+        match cle {
+            Requete::PaquetCarte(n, bx, by) => {
+                let e = beta1_common::tile::decode_pack_index(
+                    rep.plage(0, rep.debut + rep.octets.len() as u64).unwrap_or(&[]),
+                );
+                let etat = match e {
+                    Ok(e) => {
+                        IndexPaquet::Pret(e.into_iter().map(|p| ((p.ix, p.iy), (p.offset, u64::from(p.len)))).collect())
+                    }
+                    Err(_) => IndexPaquet::Absent,
+                };
+                carte_res.paquets.insert((n, bx, by), etat);
+            }
+            Requete::TuileCarte(n, x, y) => {
+                let k = (n, x, y);
+                carte_res.en_cours.remove(&k);
+                let pq = carte::paquet(k);
+                let Some(IndexPaquet::Pret(m)) = carte_res.paquets.get(&pq) else { continue };
+                let Some(&(o, l)) = m.get(&(x, y)) else { continue };
+                let tuile = rep.plage(o, o + l).and_then(|b| beta1_common::carte::Tuile::decode(b).ok());
+                let Some(tuile) = tuile else {
+                    warn!("carte : tuile ({n}, {x}, {y}) illisible");
+                    carte_res.absentes.insert(k);
+                    continue;
+                };
+                let cote = beta1_common::carte::N as u32;
+                let mut img = Image::new(
+                    Extent3d { width: cote, height: cote, depth_or_array_layers: 1 },
+                    TextureDimension::D2,
+                    carte::pixels(&tuile, n),
+                    TextureFormat::Rgba8UnormSrgb,
+                    // Envoyée au GPU puis oubliée côté CPU.
+                    RenderAssetUsages::RENDER_WORLD,
+                );
+                img.sampler = ImageSampler::nearest();
+                let h = images.add(img);
+                let taille = Vec2::splat(1000.0 * (1u32 << n) as f32);
+                let e = commands
+                    .spawn((Sprite { image: h.clone(), custom_size: Some(taille), ..default() }, Transform::default()))
+                    .id();
+                for (e, h) in carte_res.tuiles.garder(k, (e, h), TUILES_MAX) {
+                    commands.entity(e).despawn();
+                    images.remove(&h);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Liste des territoires, en haut à droite, dès que la population est connue.
 fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mut faite: Local<bool>) {
     let (false, Some(pop)) = (*faite, &couches.population) else { return };
@@ -576,18 +731,37 @@ fn placer_densites(
     vue: Res<VueRes>,
     couches: Res<Couches>,
     population: Res<CouchesPopulation>,
-    mut sprites: Query<(&mut Transform, &mut Visibility), With<Sprite>>,
+    carte_res: Res<CarteRes>,
+    mut sprites: Query<(&mut Transform, &mut Visibility, &mut Sprite)>,
 ) {
     let Some(v) = &vue.0 else { return };
     for (t, (e, _)) in &couches.tiles {
-        if let Ok((mut tr, _)) = sprites.get_mut(*e) {
+        if let Ok((mut tr, _, _)) = sprites.get_mut(*e) {
             let m = v.monde(Pos { tile: *t, local: [0.0, 0.0] });
             tr.translation = Vec3::new(m[0], m[1], -1.0);
         }
     }
+    // Carte de fond : sous tout, les niveaux fins au-dessus des grossiers ; seule la zone de la caméra.
+    for (&(n, x, y), (e, _)) in carte_res.tuiles.iter() {
+        let Ok((mut tr, mut vis, _)) = sprites.get_mut(*e) else { continue };
+        let m = v.monde(carte::centre((n, x, y)));
+        tr.translation = Vec3::new(m[0], m[1], -3.0 - n as f32 * 0.01);
+        let zone = (x * (1 << n)).div_euclid(beta1_common::geo::ZONE_STRIDE);
+        let voulue = if zone == i32::from(v.zone()) { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != voulue {
+            *vis = voulue;
+        }
+    }
+    // Population : pleine de loin, estompée de près pour laisser voir la carte.
+    let alpha = ((v.echelle.max(1.0).log2() - 3.0) / 5.0).clamp(0.0, 1.0) * 0.65 + 0.35;
     let Some(pop) = &population.population else { return };
     for (zone, (e, _)) in &population.zones {
-        let (Some(et), Ok((mut tr, mut vis))) = (pop.etendues.get(zone), sprites.get_mut(*e)) else { continue };
+        let (Some(et), Ok((mut tr, mut vis, mut sprite))) = (pop.etendues.get(zone), sprites.get_mut(*e)) else {
+            continue;
+        };
+        if (sprite.color.alpha() - alpha).abs() > 0.01 {
+            sprite.color = Color::srgba(1.0, 1.0, 1.0, alpha);
+        }
         let m = v.monde(et.centre());
         tr.translation = Vec3::new(m[0], m[1], -2.0);
         // Une projection à la fois : les autres zones n'ont pas de position dans celle-ci.
