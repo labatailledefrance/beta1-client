@@ -104,6 +104,11 @@ pub fn empreinte_index(manifeste: &str) -> Option<&str> {
         .filter(|e| e.len() >= 16 && e.bytes().all(|o| o.is_ascii_hexdigit()))
 }
 
+/// La publication de tiles a une carte de fond (ligne `carte <empreinte>` du MANIFESTE).
+pub fn a_une_carte(manifeste: &str) -> bool {
+    entrees(manifeste).any(|l| l.starts_with("carte "))
+}
+
 /// Lit `index.bin` : empreinte annoncée par le MANIFESTE, puis décodage strict.
 pub fn lire_index(octets: &[u8], empreinte: &str) -> Result<NationalIndex, String> {
     let obtenue = blake3::hash(octets).to_hex();
@@ -127,6 +132,8 @@ pub struct EtatDonnees {
     pub empreinte_index: Option<String>,
     /// Index national, une fois téléchargé et vérifié.
     pub index: Option<NationalIndex>,
+    /// La publication a une carte de fond (ligne `carte` du MANIFESTE).
+    pub carte: bool,
     pub fichiers: Option<usize>,
     pub erreur: Option<String>,
 }
@@ -197,6 +204,8 @@ mod tests {
         assert_eq!(departements(&t), ["D029", "D02A", "D974"]);
         assert_eq!(empreinte_index(&t), Some("382b9db6312ec2cf"));
         assert_eq!(empreinte_index("publication a\nindex ../../x\n"), None);
+        assert!(!a_une_carte(&t));
+        assert!(a_une_carte("publication a\ncarte 1b192b38371751e7\n"));
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
         assert_eq!(fichiers(a), 2);
     }
