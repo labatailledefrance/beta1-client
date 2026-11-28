@@ -3,7 +3,7 @@
 //! dans la police de l'interface chargée depuis la publication d'assets.
 //!
 //! Commandes : flèches ou ZQSD pour se déplacer, glisser à la souris, molette
-//! pour l'échelle.
+//! pour l'échelle, liste ou touches 1 à 6 pour changer de territoire.
 
 use std::collections::BTreeMap;
 
@@ -16,12 +16,14 @@ use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
+use bevy::ui::RelativeCursorPosition;
 use bevy::window::WindowPlugin;
 
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::population::Population;
 use crate::state::{ClientState, ConnectionStatus, hello};
+use crate::territoires::{self, Territoire};
 use crate::vue::Vue;
 use crate::web::{Connection, NetEvent, Requetes, server_url};
 
@@ -82,6 +84,14 @@ struct StatusLine;
 #[derive(Component)]
 struct DataLine;
 
+/// Bouton d'un territoire de la liste.
+#[derive(Component)]
+struct BoutonTerritoire(Territoire);
+
+/// Fond des boutons de territoire : courant, autre.
+const FOND_COURANT: Color = Color::srgba(0.35, 0.16, 0.1, 0.9);
+const FOND_AUTRE: Color = Color::srgba(0.1, 0.11, 0.1, 0.75);
+
 /// Lance l'application dans le canvas `#jeu` de la page.
 pub fn run() {
     let mut app = App::new();
@@ -120,6 +130,8 @@ pub fn run() {
                 placer_camera,
                 peindre_densites,
                 peindre_population,
+                liste_territoires,
+                choisir_territoire,
                 placer_densites,
                 dessiner,
             )
@@ -243,10 +255,14 @@ fn apply_font(
     mut faite: Local<bool>,
 ) {
     let Some(police) = police else { return };
-    if *faite || !assets.is_loaded(&police.0) {
+    if !assets.is_loaded(&police.0) {
         return;
     }
+    // Une fois la police posée, seulement les textes apparus depuis (liste des territoires).
     for mut f in &mut textes {
+        if *faite && !f.is_added() {
+            continue;
+        }
         *f = TextFont::from_font_size(FontSize::Px(16.0)).with_font(police.0.clone());
         f.font_smoothing = FontSmoothing::None;
     }
@@ -497,25 +513,87 @@ fn peindre_population(
     *peinte = Some(versions);
 }
 
+/// Liste des territoires, en haut à droite, dès que la population est connue.
+fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mut faite: Local<bool>) {
+    let (false, Some(pop)) = (*faite, &couches.population) else { return };
+    let liste = territoires::territoires(&pop.etendues);
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            top: px(12),
+            right: px(12),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(4),
+            ..default()
+        })
+        .with_children(|c| {
+            for (k, t) in liste.into_iter().enumerate() {
+                c.spawn((
+                    RelativeCursorPosition::default(),
+                    BoutonTerritoire(t),
+                    BackgroundColor(FOND_AUTRE),
+                    Node { padding: UiRect::axes(px(8), px(2)), ..default() },
+                ))
+                .with_child(Text::new(format!("{} {}", k + 1, t.nom)));
+            }
+        });
+    *faite = true;
+}
+
+/// Clic sur un territoire, ou touches 1 à 6 : la caméra saute et le cadre.
+fn choisir_territoire(
+    mut vue: ResMut<VueRes>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    souris: Res<ButtonInput<MouseButton>>,
+    fenetres: Query<&Window>,
+    mut boutons: Query<(&BoutonTerritoire, &RelativeCursorPosition, &mut BackgroundColor)>,
+) {
+    let Some(v) = &mut vue.0 else { return };
+    let touches =
+        [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6];
+    let mut choisi = None;
+    let clic = souris.just_pressed(MouseButton::Left);
+    for (k, (b, curseur, _)) in boutons.iter().enumerate() {
+        if (clic && curseur.cursor_over()) || touches.get(k).is_some_and(|t| clavier.just_pressed(*t)) {
+            choisi = Some(b.0);
+        }
+    }
+    if let Some(t) = choisi {
+        let fenetre = fenetres.single().map_or([1280.0, 720.0], |f| [f.width(), f.height()]);
+        v.aller(t.centre, t.echelle(fenetre));
+    }
+    for (b, _, mut fond) in &mut boutons {
+        let f = if b.0.zone == v.zone() { FOND_COURANT } else { FOND_AUTRE };
+        if fond.0 != f {
+            fond.0 = f;
+        }
+    }
+}
+
 /// Place les couches au centre de leur tile ou de leur zone, la population
 /// sous les densités, sous les zombies (l'origine peut avoir été recalée).
 fn placer_densites(
     vue: Res<VueRes>,
     couches: Res<Couches>,
     population: Res<CouchesPopulation>,
-    mut sprites: Query<&mut Transform, With<Sprite>>,
+    mut sprites: Query<(&mut Transform, &mut Visibility), With<Sprite>>,
 ) {
     let Some(v) = &vue.0 else { return };
     for (t, (e, _)) in &couches.tiles {
-        if let Ok(mut tr) = sprites.get_mut(*e) {
+        if let Ok((mut tr, _)) = sprites.get_mut(*e) {
             let m = v.monde(Pos { tile: *t, local: [0.0, 0.0] });
             tr.translation = Vec3::new(m[0], m[1], -1.0);
         }
     }
     let Some(pop) = &population.population else { return };
     for (zone, (e, _)) in &population.zones {
-        let (Some(et), Ok(mut tr)) = (pop.etendues.get(zone), sprites.get_mut(*e)) else { continue };
+        let (Some(et), Ok((mut tr, mut vis))) = (pop.etendues.get(zone), sprites.get_mut(*e)) else { continue };
         let m = v.monde(et.centre());
         tr.translation = Vec3::new(m[0], m[1], -2.0);
+        // Une projection à la fois : les autres zones n'ont pas de position dans celle-ci.
+        let voulue = if *zone == v.zone() { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != voulue {
+            *vis = voulue;
+        }
     }
 }

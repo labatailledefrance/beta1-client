@@ -54,6 +54,20 @@ impl Vue {
         }
     }
 
+    /// Saute à `centre` (autre territoire), à l'échelle `echelle` bornée ; la vue sera renvoyée.
+    pub fn aller(&mut self, centre: Pos, echelle: f32) {
+        self.centre = centre;
+        self.origine = centre.tile;
+        self.envoyee = None;
+        self.echelle = ECHELLE_DEPART;
+        self.zoomer(echelle / ECHELLE_DEPART);
+    }
+
+    /// Zone de projection de la caméra.
+    pub fn zone(&self) -> u8 {
+        self.centre.tile.zone()
+    }
+
     /// Recale l'origine si la caméra s'en est trop éloignée ; rend vrai s'il l'a fait.
     pub fn recaler(&mut self) -> bool {
         let m = self.monde(self.centre);
@@ -102,6 +116,17 @@ mod tests {
         assert_eq!(v.message(), None, "5 m : pas de renvoi");
         v.deplacer([50.0, 0.0]);
         assert!(v.message().is_some(), "30 m : renvoi");
+    }
+
+    #[test]
+    fn saut_vers_un_autre_territoire() {
+        let mut v = Vue::new(BREST);
+        let _ = v.message();
+        let reunion = Pos { tile: TileId::from_zone(3, 340, 7660).unwrap_or(BREST.tile), local: [0.0, 0.0] };
+        v.aller(reunion, 1e9);
+        assert_eq!((v.zone(), v.origine, v.echelle), (3, reunion.tile, ECHELLE_MAX));
+        assert_eq!(v.monde(v.centre), [0.0, 0.0]);
+        assert!(v.message().is_some(), "vue renvoyée après le saut");
     }
 
     #[test]
