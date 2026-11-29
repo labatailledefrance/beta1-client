@@ -22,6 +22,8 @@ pub const NIVEAUX: [f32; 3] = [850.0, 3000.0, 5000.0];
 const SAUT: [usize; 3] = [1, 2, 4];
 /// Marge avant de passer à un niveau moins fin (part de la distance).
 const HYSTERESIS: f32 = 1.12;
+/// Altitude (m) donnée aux nœuds sans relief (mer) : sous la carte à plat.
+pub const MER: f32 = -3.0;
 /// Au-delà de cette distance de la caméra au point visé (m), pas de relief :
 /// la carte. Au-delà des tiles maillées, la carte à plat sert de fond.
 pub const VISIBLE: f32 = 4000.0;
@@ -89,7 +91,9 @@ impl Sol {
         for j in 0..COTE {
             for i in 0..COTE {
                 let v = relief.get(2 * i, 2 * j);
-                alt.push(if v == NONE { 0.0 } else { v as f32 / 100.0 });
+                // Sans relief (pleine mer) : sous la carte à plat, qui dessine la mer partout
+                // de la même façon (à 0 m, les deux surfaces se disputeraient les pixels).
+                alt.push(if v == NONE { MER } else { v as f32 / 100.0 });
                 let (ci, cj) = ((2 * i).min(499), (2 * j).min(499));
                 let occ = occupation.and_then(|o| o.get(cj * 500 + ci)).copied().unwrap_or(OCC_SEA);
                 couleurs.push(couleur(occ));
