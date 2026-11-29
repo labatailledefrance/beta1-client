@@ -178,6 +178,10 @@ fn dessiner(
     let oeil = gt.translation();
     let pixel = 2.0 * (crate::vue::FOV / 2.0).tan() / h.max(1.0);
     let actif = globe.globe.as_ref().filter(|g| g.actif);
+    // À plat, seulement les lieux proches de l'écran : de près, les catégories
+    // denses comptent des milliers de lieux sur le territoire.
+    let largeur = fenetres.single().map_or(1280.0, |f| f.width().max(f.height()));
+    let portee = largeur * v.echelle * 2.0;
     let ou = |k: usize| -> Option<Vec3> {
         let lieu = &l.lieux()[k];
         if !c.boutons.affiche(lieu.categorie, v.echelle) {
@@ -188,7 +192,7 @@ fn dessiner(
                 let geo = geodesie::geo_de(lieu.pos)?;
                 g.face(geo, oeil.as_dvec3()).then(|| g.scene(geodesie::ecef(geo)).as_vec3())
             }
-            None if lieu.pos.tile.zone() == v.zone() => {
+            None if lieu.pos.tile.zone() == v.zone() && lieu.pos.distance(v.centre) <= portee => {
                 let m = v.monde(lieu.pos);
                 Some(Vec3::new(m[0], m[1], terrain.altitude(lieu.pos).unwrap_or(0.0)))
             }
