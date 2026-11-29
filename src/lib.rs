@@ -11,6 +11,7 @@
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
+//! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
 //! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
 
@@ -18,6 +19,7 @@ pub mod carte;
 pub mod densite;
 pub mod donnees;
 pub mod globe;
+pub mod lieux;
 pub mod maillage;
 pub mod population;
 pub mod relief;
@@ -33,6 +35,8 @@ use bevy as _;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
+#[cfg(target_arch = "wasm32")]
+mod carte_lieux;
 #[cfg(target_arch = "wasm32")]
 mod rendu;
 #[cfg(target_arch = "wasm32")]

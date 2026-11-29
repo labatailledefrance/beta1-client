@@ -55,7 +55,7 @@ pub(crate) struct VueRes(pub(crate) Option<Vue>);
 /// Globe : repère, vol en cours, morceaux posés.
 #[derive(Resource, Default)]
 pub(crate) struct GlobeRes {
-    globe: Option<Globe>,
+    pub(crate) globe: Option<Globe>,
     vol: Option<Vol>,
     /// Morceaux du globe et leur centre ECEF, une fois le masque des terres reçu.
     morceaux: Vec<(Entity, DVec3)>,
@@ -206,6 +206,7 @@ pub fn run() {
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
         crate::terrain::TerrainPlugin,
+        crate::carte_lieux::CarteLieuxPlugin,
     ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
@@ -445,6 +446,7 @@ fn poll_requetes(
                 }
                 // Le globe est un plus : une publication sans masque des terres reste jouable.
                 etat.0.empreinte_paquets = donnees::empreinte(&texte, "paquets").map(str::to_owned);
+                etat.0.empreinte_lieux = donnees::empreinte(&texte, "lieux").map(str::to_owned);
                 if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
                     requetes.get(Requete::Monde, &p.url_tiles("monde.bin"));
                     etat.0.empreinte_monde = Some(e.to_owned());

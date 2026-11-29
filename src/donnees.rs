@@ -150,6 +150,8 @@ pub struct EtatDonnees {
     pub empreinte_index: Option<String>,
     /// Empreinte du masque des terres du globe (ligne `monde` du MANIFESTE), s'il y en a un.
     pub empreinte_monde: Option<String>,
+    /// Empreinte des lieux d'intérêt (ligne `lieux` du MANIFESTE).
+    pub empreinte_lieux: Option<String>,
     /// Empreinte de la liste des paquets (ligne `paquets` du MANIFESTE), pour le relief.
     pub empreinte_paquets: Option<String>,
     /// Index national, une fois téléchargé et vérifié.
