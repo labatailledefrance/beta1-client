@@ -3,7 +3,9 @@
 //! dans la police de l'interface chargée depuis la publication d'assets.
 //!
 //! Commandes : flèches ou ZQSD pour se déplacer, glisser à la souris, molette
-//! pour l'échelle, liste ou touches 1 à 6 pour changer de territoire.
+//! pour l'échelle, liste ou touches 1 à 6 pour changer de territoire. Unités :
+//! clic pour en choisir une, Maj + clic pour ajouter, Maj + glisser pour un
+//! rectangle ; clic droit pour y envoyer la sélection, T pour qu'elle tienne.
 
 use std::collections::BTreeMap;
 
@@ -23,7 +25,8 @@ use crate::carte;
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::population::Population;
-use crate::state::{ClientState, ConnectionStatus, hello};
+use crate::selection::{Selection, Textes};
+use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
 use crate::territoires::{self, Territoire};
 use crate::vue::Vue;
 use crate::web::{Connection, NetEvent, Reponse, Requetes, server_url};
@@ -108,8 +111,25 @@ const TUILES_MAX: usize = 300;
 /// Requêtes de la carte en vol au plus.
 const EN_VOL_MAX: usize = 24;
 
+/// Unités sélectionnées, textes du catalogue, rectangle de sélection en cours.
+#[derive(Resource, Default)]
+struct SelectionRes {
+    selection: Selection,
+    textes: Option<Textes>,
+    rectangle: Option<(Pos, Pos)>,
+}
+
+/// Rayon de clic sur une unité (pixels).
+const PIXELS_CLIC: f32 = 10.0;
+/// Rayon affiché d'une unité : au moins 0,5 m, au moins 3 pixels.
+const RAYON_UNITE: f32 = 0.5;
+const PIXELS_UNITE: f32 = 3.0;
+
 #[derive(Component)]
 struct StatusLine;
+
+#[derive(Component)]
+struct SelectionLine;
 
 #[derive(Component)]
 struct DataLine;
@@ -146,6 +166,7 @@ pub fn run() {
     .init_resource::<Couches>()
     .init_resource::<CouchesPopulation>()
     .init_resource::<CarteRes>()
+    .init_resource::<SelectionRes>()
     .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
     .add_systems(Startup, setup)
     .add_systems(
@@ -157,6 +178,8 @@ pub fn run() {
             (
                 camera_de_depart,
                 commandes,
+                souris_unites,
+                ligne_selection,
                 envoyer_vue,
                 placer_camera,
                 peindre_densites,
@@ -196,6 +219,11 @@ fn setup(mut commands: Commands) {
         DataLine,
         Text::new(""),
         Node { position_type: PositionType::Absolute, top: px(36), left: px(12), ..default() },
+    ));
+    commands.spawn((
+        SelectionLine,
+        Text::new(""),
+        Node { position_type: PositionType::Absolute, bottom: px(12), left: px(12), ..default() },
     ));
 }
 
@@ -353,7 +381,9 @@ fn commandes(
         }
     }
     d *= VITESSE_CLAVIER * temps.delta_secs();
-    if boutons.pressed(MouseButton::Left) {
+    // Maj + glisser : rectangle de sélection, pas de déplacement.
+    let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if boutons.pressed(MouseButton::Left) && !maj {
         // Écran : y vers le bas ; monde : y vers le nord.
         d += Vec2::new(-mouvement.delta.x, mouvement.delta.y);
     }
@@ -364,6 +394,102 @@ fn commandes(
         v.zoomer(1.15f32.powf(-molette.delta.y.signum()));
     }
     v.recaler();
+}
+
+/// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller ; T : tenir.
+#[allow(clippy::too_many_arguments)]
+fn souris_unites(
+    connection: Option<NonSend<Connection>>,
+    vue: Res<VueRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    boutons: Res<ButtonInput<MouseButton>>,
+    mut sel: ResMut<SelectionRes>,
+    mut appui: Local<Option<(Vec2, bool)>>,
+) {
+    let Some(v) = &vue.0 else { return };
+    let Ok(f) = fenetres.single() else { return };
+    let taille = [f.width(), f.height()];
+    let curseur = f.cursor_position();
+    let monde = |c: Vec2| v.depuis_ecran([c.x, c.y], taille);
+    let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if state.is_changed() && !sel.selection.0.is_empty() {
+        let unites = &state.0.unites;
+        sel.selection.garder_vues(unites);
+    }
+    if boutons.just_pressed(MouseButton::Left)
+        && let Some(c) = curseur
+    {
+        *appui = Some((c, false));
+    }
+    if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur)
+        && boutons.pressed(MouseButton::Left)
+    {
+        *bouge |= debut.distance(c) > 4.0;
+        if *bouge && maj {
+            let r = (monde(*debut), monde(c));
+            sel.rectangle = Some(r);
+        }
+    }
+    if boutons.just_released(MouseButton::Left)
+        && let Some((debut, bouge)) = appui.take()
+    {
+        let unites = &state.0.unites;
+        match (bouge, maj, curseur) {
+            (false, _, Some(c)) => {
+                let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
+                sel.selection.cliquer(unites, monde(c), rayon, maj);
+            }
+            (true, true, Some(c)) => sel.selection.rectangle(unites, monde(debut), monde(c), false),
+            _ => {}
+        }
+        sel.rectangle = None;
+    }
+    let Some(connection) = connection else { return };
+    if state.0.status != ConnectionStatus::Connected {
+        return;
+    }
+    let consigne = if boutons.just_pressed(MouseButton::Right) {
+        curseur.map(|c| beta1_common::protocol::Consigne::Rejoindre { but: monde(c) })
+    } else if clavier.just_pressed(KeyCode::KeyT) {
+        Some(beta1_common::protocol::Consigne::Tenir)
+    } else {
+        None
+    };
+    if let Some(consigne) = consigne
+        && let Some(m) = ordre(sel.selection.numeros(), consigne)
+        && !connection.send(&m)
+    {
+        warn!("ordre non envoyé");
+    }
+}
+
+/// Ligne de la sélection, en bas de l'écran.
+fn ligne_selection(
+    state: Res<StateRes>,
+    mut sel: ResMut<SelectionRes>,
+    mut lignes: Query<&mut Text, With<SelectionLine>>,
+) {
+    if sel.textes.is_none()
+        && let Some(c) = &state.0.catalogue
+    {
+        sel.textes = Some(Textes::new(c));
+    }
+    if !state.is_changed() && !sel.is_changed() {
+        return;
+    }
+    let textes = sel.textes.clone().unwrap_or_default();
+    let texte = if state.0.unites.is_empty() && sel.selection.0.is_empty() {
+        String::new()
+    } else {
+        sel.selection.resume(&state.0.unites, state.0.catalogue.as_ref(), &textes)
+    };
+    for mut t in &mut lignes {
+        if t.0 != texte {
+            t.0 = texte.clone();
+        }
+    }
 }
 
 /// Envoie la vue au serveur quand la caméra a bougé.
@@ -399,9 +525,11 @@ struct HorlogeZombies {
     recu: f32,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dessiner(
     vue: Res<VueRes>,
     state: Res<StateRes>,
+    sel: Res<SelectionRes>,
     fenetres: Query<&Window>,
     temps: Res<Time>,
     mut horloge: Local<HorlogeZombies>,
@@ -433,6 +561,7 @@ fn dessiner(
             y += 1000.0;
         }
     }
+    dessiner_unites(v, &state.0, &sel, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -440,9 +569,54 @@ fn dessiner(
     gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(c[0], c[1])), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
     let rouge = Color::srgb(0.85, 0.2, 0.15);
-    for p in state.0.zombies.positions(dt) {
+    // En chasse : plus vif.
+    let orange = Color::srgb(1.0, 0.55, 0.1);
+    for (p, etat) in state.0.zombies.positions_etats(dt) {
         let m = v.monde(p);
-        gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(m[0], m[1])), rayon, rouge).resolution(8);
+        let couleur = if etat == beta1_common::protocol::ETAT_CHASSE { orange } else { rouge };
+        gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(m[0], m[1])), rayon, couleur).resolution(8);
+    }
+}
+
+/// Unités (sélection, but, mordues), tirs récents, rectangle de sélection.
+fn dessiner_unites(v: &Vue, state: &ClientState, sel: &SelectionRes, gizmos: &mut Gizmos) {
+    let pt = |p: Pos| {
+        let m = v.monde(p);
+        Vec2::new(m[0], m[1])
+    };
+    let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
+    let vert = Color::srgb(0.35, 0.9, 0.45);
+    let violet = Color::srgb(0.75, 0.35, 0.95);
+    let jaune = Color::srgb(1.0, 0.9, 0.3);
+    for u in &state.unites {
+        let c = pt(u.pos);
+        let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
+        let couleur = if mordue { violet } else { vert };
+        gizmos.circle_2d(Isometry2d::from_translation(c), rayon, couleur).resolution(12);
+        let a = f32::from(u.cap) / 256.0 * std::f32::consts::TAU;
+        gizmos.line_2d(c, c + Vec2::new(a.cos(), a.sin()) * rayon * 2.0, couleur);
+        if sel.selection.0.contains(&u.numero) {
+            gizmos.circle_2d(Isometry2d::from_translation(c), rayon * 1.8, jaune).resolution(16);
+            if let Some(b) = u.but {
+                let b = pt(b);
+                gizmos.line_2d(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                let x = rayon;
+                gizmos.line_2d(b - Vec2::new(x, x), b + Vec2::new(x, x), jaune);
+                gizmos.line_2d(b - Vec2::new(x, -x), b + Vec2::new(x, -x), jaune);
+            }
+        }
+    }
+    for (t, recu) in &state.tirs {
+        // Les tirs s'estompent en DUREE_TIRS ticks.
+        let age = state.tick_unites.saturating_sub(*recu) as f32 / DUREE_TIRS as f32;
+        let alpha = (1.0 - age).clamp(0.2, 1.0);
+        let couleur =
+            if t.abat { Color::srgba(1.0, 0.95, 0.5, alpha) } else { Color::srgba(1.0, 0.8, 0.4, alpha * 0.5) };
+        gizmos.line_2d(pt(t.de), pt(t.vers()), couleur);
+    }
+    if let Some((a, b)) = sel.rectangle {
+        let (a, b) = (pt(a), pt(b));
+        gizmos.rect_2d(Isometry2d::from_translation((a + b) / 2.0), (b - a).abs(), jaune);
     }
 }
 

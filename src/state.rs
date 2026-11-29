@@ -7,7 +7,7 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    ClientMessage, Depart, Estime, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND,
+    ClientMessage, Depart, Estime, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -39,7 +39,11 @@ pub struct ZombiesSuivis {
 impl ZombiesSuivis {
     /// Positions estimées `dt` ticks après le dernier message (fraction comprise).
     pub fn positions(&self, dt: f32) -> impl Iterator<Item = Pos> + '_ {
-        self.estimes.values().map(move |e| e.apres(self.tick.saturating_sub(e.tick) as f32 + dt))
+        self.positions_etats(dt).map(|(p, _)| p)
+    }
+    /// Positions estimées et états (`ETAT_*`).
+    pub fn positions_etats(&self, dt: f32) -> impl Iterator<Item = (Pos, u8)> + '_ {
+        self.estimes.values().map(move |e| (e.apres(self.tick.saturating_sub(e.tick) as f32 + dt), e.etat()))
     }
 }
 
@@ -66,9 +70,18 @@ pub struct ClientState {
     pub densites: BTreeMap<TileId, Vec<u8>>,
     /// Incrémenté à chaque message de densités (la couche se repeint).
     pub version_densites: u64,
+    /// Unités proches de la vue (dernier message), numéros croissants.
+    pub unites: Vec<UniteVue>,
+    /// Tick du dernier message d'unités.
+    pub tick_unites: u64,
+    /// Tirs récents : (tir, tick de réception), gardés [`DUREE_TIRS`] ticks.
+    pub tirs: Vec<(TirVue, u64)>,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
 }
+
+/// Ticks pendant lesquels un tir reste affiché.
+pub const DUREE_TIRS: u64 = 6;
 
 impl Default for ClientState {
     fn default() -> Self {
@@ -83,6 +96,9 @@ impl Default for ClientState {
             zombies: ZombiesSuivis::default(),
             densites: BTreeMap::new(),
             version_densites: 0,
+            unites: Vec::new(),
+            tick_unites: 0,
+            tirs: Vec::new(),
             invalid: 0,
         }
     }
@@ -145,6 +161,12 @@ impl ClientState {
                 }
                 self.version_densites += 1;
             }
+            (Ok(ServerMessage::Unites { tick, unites, tirs }), ConnectionStatus::Connected) => {
+                self.unites = unites;
+                self.tick_unites = tick;
+                self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
+                self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
+            }
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
                 // une tile revenue au départ qu'une fois.
@@ -188,7 +210,15 @@ impl ClientState {
                     } else {
                         format!("{} à moins de 1 km", zombies(z.total))
                     };
-                    format!("Connecté — tick {t} ({:.1} s de jeu) — {vus}", t as f64 / f64::from(TICKS_PER_SECOND))
+                    let unites = match self.unites.len() {
+                        0 => String::new(),
+                        1 => " — 1 unité".to_owned(),
+                        n => format!(" — {n} unités"),
+                    };
+                    format!(
+                        "Connecté — tick {t} ({:.1} s de jeu) — {vus}{unites}",
+                        t as f64 / f64::from(TICKS_PER_SECOND)
+                    )
                 }
                 None => "Connecté".to_owned(),
             },
@@ -228,6 +258,22 @@ mod tests {
         let contenu =
             beta1_common::catalogue::Contenu { mods: vec![("base".into(), "0.1.0".into())], ..Default::default() };
         Catalogue::new(contenu).unwrap()
+    }
+
+    #[test]
+    fn unites_et_tirs_recus() {
+        use beta1_common::protocol::{TirVue, UniteVue};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let u = UniteVue { numero: 4, genre: 0, pos: BREST, cap: 0, drapeaux: 0, but: None };
+        let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true).unwrap();
+        s.receive(&ServerMessage::Unites { tick: 10, unites: vec![u], tirs: vec![tir] }.encode());
+        assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
+        s.receive(&ServerMessage::Unites { tick: 12, unites: vec![], tirs: vec![] }.encode());
+        assert_eq!((s.unites.len(), s.tirs.len()), (0, 1), "tir encore affiché");
+        s.receive(&ServerMessage::Unites { tick: 16, unites: vec![], tirs: vec![] }.encode());
+        assert!(s.tirs.is_empty());
+        assert_eq!(s.invalid, 0);
     }
 
     #[test]
