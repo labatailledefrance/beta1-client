@@ -1,7 +1,9 @@
 //! Ce que le client sait du serveur : statut de la connexion, dernier tick,
-//! caméra de départ, zombies proches de sa vue.
+//! caméra de départ, catalogue, zombies proches de sa vue.
 
 use std::collections::BTreeMap;
+
+use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
@@ -52,6 +54,8 @@ pub struct ClientState {
     pub camera: Option<Pos>,
     /// Population de départ des tiles, donnée par le serveur.
     pub depart: Option<Depart>,
+    /// Catalogue du serveur (types, textes), reçu au `Welcome` ; `None` s'il ne se décode pas.
+    pub catalogue: Option<Catalogue>,
     /// Niveau de population des tiles qui ne sont plus au départ (derniers comptes reçus).
     pub comptes: BTreeMap<TileId, u8>,
     /// Incrémenté à chaque message de comptes (la carte de population se repeint).
@@ -73,6 +77,7 @@ impl Default for ClientState {
             tick: None,
             camera: None,
             depart: None,
+            catalogue: None,
             comptes: BTreeMap::new(),
             version_comptes: 0,
             zombies: ZombiesSuivis::default(),
@@ -92,11 +97,16 @@ impl ClientState {
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
-            (Ok(ServerMessage::Welcome { tick, camera, depart }), ConnectionStatus::Connecting) => {
+            (Ok(ServerMessage::Welcome { tick, camera, depart, catalogue }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Connected;
                 self.tick = Some(tick);
                 self.camera = Some(camera);
                 self.depart = Some(depart);
+                // Un catalogue illisible est un défaut du serveur : on le compte, la carte reste utilisable.
+                self.catalogue = Catalogue::decode(&catalogue).ok();
+                if self.catalogue.is_none() {
+                    self.invalid += 1;
+                }
             }
             (Ok(ServerMessage::Rejected { reason }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Rejected(reason)
@@ -203,7 +213,25 @@ mod tests {
 
     fn welcome(tick: u64) -> Vec<u8> {
         let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1 };
-        ServerMessage::Welcome { tick, camera: BREST, depart }.encode()
+        ServerMessage::Welcome { tick, camera: BREST, depart, catalogue: catalogue().octets().to_vec() }.encode()
+    }
+
+    fn catalogue() -> Catalogue {
+        let contenu =
+            beta1_common::catalogue::Contenu { mods: vec![("base".into(), "0.1.0".into())], ..Default::default() };
+        Catalogue::new(contenu).unwrap()
+    }
+
+    #[test]
+    fn catalogue_au_welcome() {
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        assert_eq!(s.catalogue.as_ref().map(Catalogue::hash), Some(catalogue().hash()));
+        assert_eq!(s.invalid, 0);
+        let mut t = ClientState::default();
+        let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1 };
+        t.receive(&ServerMessage::Welcome { tick: 1, camera: BREST, depart, catalogue: b"CATA".to_vec() }.encode());
+        assert_eq!((t.status, t.catalogue.is_none(), t.invalid), (ConnectionStatus::Connected, true, 1));
     }
 
     #[test]
