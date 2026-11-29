@@ -63,6 +63,13 @@ impl Vue {
         self.zoomer(echelle / ECHELLE_DEPART);
     }
 
+    /// Position sous le curseur : `curseur` en pixels depuis le coin haut gauche
+    /// d'une fenêtre de `taille` pixels.
+    pub fn depuis_ecran(&self, curseur: [f32; 2], taille: [f32; 2]) -> Pos {
+        let d = [(curseur[0] - taille[0] / 2.0) * self.echelle, (taille[1] / 2.0 - curseur[1]) * self.echelle];
+        self.centre.offset(d)
+    }
+
     /// Zone de projection de la caméra.
     pub fn zone(&self) -> u8 {
         self.centre.tile.zone()
@@ -127,6 +134,14 @@ mod tests {
         assert_eq!((v.zone(), v.origine, v.echelle), (3, reunion.tile, ECHELLE_MAX));
         assert_eq!(v.monde(v.centre), [0.0, 0.0]);
         assert!(v.message().is_some(), "vue renvoyée après le saut");
+    }
+
+    #[test]
+    fn curseur_vers_le_monde() {
+        let v = Vue::new(BREST);
+        assert_eq!(v.depuis_ecran([400.0, 300.0], [800.0, 600.0]), BREST);
+        // 100 pixels à droite et 40 vers le haut, à 0,5 m par pixel.
+        assert_eq!(v.depuis_ecran([500.0, 260.0], [800.0, 600.0]), BREST.offset([50.0, 20.0]));
     }
 
     #[test]

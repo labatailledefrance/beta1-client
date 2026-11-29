@@ -1,6 +1,7 @@
 //! La Bataille de France, beta 1 : client navigateur. Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
+//! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
 //! - [`donnees`] : publications de tiles et d'assets du serveur de données (logique pure) ;
 //! - [`carte`] : carte de fond, tuiles de la pyramide à demander et leurs pixels (logique pure) ;
@@ -14,6 +15,7 @@ pub mod carte;
 pub mod densite;
 pub mod donnees;
 pub mod population;
+pub mod selection;
 pub mod state;
 pub mod territoires;
 pub mod vue;
