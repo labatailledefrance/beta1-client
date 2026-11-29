@@ -86,12 +86,12 @@ impl Population {
 
     /// Niveau de départ d'une tile.
     pub fn niveau_depart(&self, t: &TileInfo) -> u8 {
-        niveau(self.depart.zombies(t.tile.zone(), t.inhabitants))
+        niveau(self.depart.zombies(t.tile, t.inhabitants))
     }
 
     /// Zombies de toute la France au départ.
     pub fn total_depart(&self) -> u64 {
-        self.index.tiles().iter().map(|t| u64::from(self.depart.zombies(t.tile.zone(), t.inhabitants))).sum()
+        self.index.tiles().iter().map(|t| u64::from(self.depart.zombies(t.tile, t.inhabitants))).sum()
     }
 
     /// Pixels RGBA (sRGB) de la zone `zone`, ligne du haut (nord) en premier :
@@ -132,7 +132,7 @@ mod tests {
             info(guadeloupe.ix, guadeloupe.iy, 1, 5000),
         ];
         let index = NationalIndex::new(tiles).unwrap_or_default();
-        Population::new(index, Depart { publication: "ab".into(), densite: 1.0, zones: 1 })
+        Population::new(index, Depart { publication: "ab".into(), densite: 1.0, zones: 1, sans_zombie: Vec::new() })
     }
 
     #[test]
@@ -144,6 +144,15 @@ mod tests {
         assert_eq!(c.tile, TileId { ix: 146, iy: 6839 });
         assert_eq!(p.etendues[&1].taille, [1, 1]);
         assert_eq!(p.total_depart(), 4000, "outre-mer humain");
+    }
+
+    #[test]
+    fn tiles_sans_zombie() {
+        // FOB Ouessant (G-06) : le client retire les mêmes tiles que le serveur.
+        let p = population();
+        let sans = Depart { sans_zombie: vec![TileId { ix: 145, iy: 6838 }], ..p.depart.clone() };
+        let q = Population::new(p.index.clone(), sans);
+        assert_eq!(q.total_depart(), 0);
     }
 
     #[test]
