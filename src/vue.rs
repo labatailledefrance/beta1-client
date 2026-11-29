@@ -1,40 +1,73 @@
-//! Caméra du client : centre, échelle, origine du rendu, et vue envoyée au serveur.
+//! Caméra du client : point visé au sol, échelle, inclinaison, cap, origine du
+//! rendu, et vue envoyée au serveur.
+//!
+//! La caméra est en perspective et tourne autour d'un point visé au sol (une
+//! orbite, comme dans P-26). Le zoom se règle en **mètres par pixel** au centre
+//! de l'écran ; la distance de la caméra s'en déduit avec la hauteur de la
+//! fenêtre. De près, on voit le sol en biais ; de loin (au-delà de 6 km), la
+//! caméra est d'aplomb et le nord en haut : la carte d'état-major (C-02).
 //!
 //! Le rendu travaille en mètres relatifs à une **origine** (une tile) proche de
 //! la caméra : des f32 précis au millimètre. Au-delà de 5 km, l'origine est
-//! recalée sur la tile de la caméra (C-01), comme on renumérote un sous-réseau
-//! quand il déborde.
+//! recalée sur la tile visée (C-01), comme on renumérote un sous-réseau quand
+//! il déborde. Repère du rendu : x vers l'est, y vers le nord de la grille,
+//! z vers le haut.
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{ClientMessage, RAYON_MAX};
 
 /// Échelle de départ (m par pixel).
 pub const ECHELLE_DEPART: f32 = 0.5;
-/// Échelles extrêmes (m par pixel) : de la rue (5 cm) au pays (2 km : la métropole tient dans 600 pixels).
+/// Échelles extrêmes (m par pixel) : de la rue (5 cm) au globe entier (20 km).
 pub const ECHELLE_MIN: f32 = 0.05;
 /// Voir [`ECHELLE_MIN`].
-pub const ECHELLE_MAX: f32 = 2000.0;
+pub const ECHELLE_MAX: f32 = 20_000.0;
 /// Déplacement de la caméra au-delà duquel on renvoie la vue au serveur (m).
 pub const RENVOI: f32 = 25.0;
 /// Distance de l'origine au-delà de laquelle on la recale (m).
 pub const RECALAGE: f32 = 5000.0;
+/// Champ vertical de la caméra (radians) : 40°, comme P-26.
+pub const FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
+/// Cap de départ : la caméra au sud du point visé, qui regarde le nord.
+pub const CAP_NORD: f32 = -std::f32::consts::FRAC_PI_2;
+/// Inclinaison de départ (radians au-dessus de l'horizon).
+pub const INCLINAISON_DEPART: f32 = 0.9;
+/// Inclinaison d'aplomb (un peu moins que π/2 : `looking_at` garde un haut défini).
+pub const APLOMB: f32 = 1.5607;
+
+/// Interpolation douce de 0 (x ≤ a) à 1 (x ≥ b).
+pub fn lisse(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// Caméra.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vue {
-    /// Centre de l'écran.
+    /// Point visé au sol (centre de l'écran).
     pub centre: Pos,
-    /// Mètres par pixel.
+    /// Mètres par pixel au centre de l'écran.
     pub echelle: f32,
     /// Origine des coordonnées du rendu.
     pub origine: TileId,
+    /// Cap de la caméra vue du point visé (radians, 0 : la caméra est à l'est).
+    pub cap: f32,
+    /// Inclinaison voulue de près (radians au-dessus de l'horizon).
+    pub inclinaison: f32,
     envoyee: Option<Pos>,
 }
 
 impl Vue {
     /// Caméra centrée sur `centre`.
     pub fn new(centre: Pos) -> Vue {
-        Vue { centre, echelle: ECHELLE_DEPART, origine: centre.tile, envoyee: None }
+        Vue {
+            centre,
+            echelle: ECHELLE_DEPART,
+            origine: centre.tile,
+            cap: CAP_NORD,
+            inclinaison: INCLINAISON_DEPART,
+            envoyee: None,
+        }
     }
 
     /// Coordonnées de rendu (m depuis le centre de la tile d'origine).
@@ -42,9 +75,61 @@ impl Vue {
         Pos { tile: self.origine, local: [0.0, 0.0] }.vector_to(p)
     }
 
-    /// Déplace la caméra de `pixels` (x vers la droite, y vers le haut de l'écran).
-    pub fn deplacer(&mut self, pixels: [f32; 2]) {
-        self.centre = self.centre.offset([pixels[0] * self.echelle, pixels[1] * self.echelle]);
+    /// Position d'un point du rendu (inverse de [`monde`](Self::monde)).
+    pub fn position(&self, m: [f32; 2]) -> Pos {
+        Pos { tile: self.origine, local: [0.0, 0.0] }.offset(m)
+    }
+
+    /// Distance de la caméra au point visé (m) pour une fenêtre de `hauteur` pixels.
+    pub fn distance(&self, hauteur: f32) -> f32 {
+        self.echelle * hauteur.max(1.0) / (2.0 * (FOV / 2.0).tan())
+    }
+
+    /// Échelle (m par pixel) qui place la caméra à `distance` m.
+    pub fn echelle_de(distance: f32, hauteur: f32) -> f32 {
+        distance * 2.0 * (FOV / 2.0).tan() / hauteur.max(1.0)
+    }
+
+    /// Cap et inclinaison effectifs à `distance` m : d'aplomb au-delà de 6 km,
+    /// nord en haut au-delà de 7 km (carte d'état-major).
+    pub fn angles(&self, distance: f32) -> (f32, f32) {
+        let p = self.inclinaison + (APLOMB - self.inclinaison) * lisse(1200.0, 6000.0, distance);
+        let mut d = (CAP_NORD - self.cap) % std::f32::consts::TAU;
+        if d > std::f32::consts::PI {
+            d -= std::f32::consts::TAU;
+        } else if d < -std::f32::consts::PI {
+            d += std::f32::consts::TAU;
+        }
+        (self.cap + d * lisse(2500.0, 7000.0, distance), p)
+    }
+
+    /// Œil de la caméra dans le repère du rendu, pour un point visé à l'altitude `z`.
+    pub fn oeil(&self, distance: f32, z: f32) -> [f32; 3] {
+        let (cap, p) = self.angles(distance);
+        let c = self.monde(self.centre);
+        let (sc, cc) = cap.sin_cos();
+        let (sp, cp) = p.sin_cos();
+        [c[0] + cc * cp * distance, c[1] + sc * cp * distance, z + sp * distance]
+    }
+
+    /// Déplace la caméra de `pixels` (x vers la droite, y vers le haut de
+    /// l'écran), dans le sens de l'écran.
+    pub fn deplacer(&mut self, pixels: [f32; 2], distance: f32) {
+        let (cap, _) = self.angles(distance);
+        // Devant (vers le haut de l'écran) : de la caméra vers le point visé ; droite : devant tourné de -90°.
+        let (s, c) = cap.sin_cos();
+        let (devant, droite) = ([-c, -s], [-s, c]);
+        let d = [
+            (droite[0] * pixels[0] + devant[0] * pixels[1]) * self.echelle,
+            (droite[1] * pixels[0] + devant[1] * pixels[1]) * self.echelle,
+        ];
+        self.centre = self.centre.offset(d);
+    }
+
+    /// Tourne la caméra autour du point visé (radians).
+    pub fn orbiter(&mut self, cap: f32, inclinaison: f32) {
+        self.cap = (self.cap + cap) % std::f32::consts::TAU;
+        self.inclinaison = (self.inclinaison + inclinaison).clamp(0.2, APLOMB);
     }
 
     /// Multiplie l'échelle par `facteur` (> 1 : on s'éloigne), dans les bornes.
@@ -63,11 +148,13 @@ impl Vue {
         self.zoomer(echelle / ECHELLE_DEPART);
     }
 
-    /// Position sous le curseur : `curseur` en pixels depuis le coin haut gauche
-    /// d'une fenêtre de `taille` pixels.
-    pub fn depuis_ecran(&self, curseur: [f32; 2], taille: [f32; 2]) -> Pos {
-        let d = [(curseur[0] - taille[0] / 2.0) * self.echelle, (taille[1] / 2.0 - curseur[1]) * self.echelle];
-        self.centre.offset(d)
+    /// Point du sol plat (z = 0) sous un rayon du rendu ; `None` s'il ne descend pas.
+    pub fn sol(&self, origine: [f32; 3], direction: [f32; 3]) -> Option<Pos> {
+        if direction[2] > -1e-4 {
+            return None;
+        }
+        let t = origine[2] / -direction[2];
+        Some(self.position([origine[0] + direction[0] * t, origine[1] + direction[1] * t]))
     }
 
     /// Zone de projection de la caméra.
@@ -101,12 +188,17 @@ mod tests {
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
+    fn proche(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
+    }
+
     #[test]
     fn deplacement_et_echelle() {
         let mut v = Vue::new(BREST);
-        v.deplacer([100.0, -40.0]);
-        assert_eq!(v.monde(v.centre), [50.0, -20.0]);
-        v.zoomer(1e6);
+        // De loin, nord en haut : 100 px à droite = vers l'est.
+        v.deplacer([100.0, -40.0], 50_000.0);
+        assert!(proche(v.monde(v.centre), [50.0, -20.0]), "{:?}", v.monde(v.centre));
+        v.zoomer(1e9);
         assert_eq!(v.echelle, ECHELLE_MAX);
         v.zoomer(0.0);
         assert_eq!(v.echelle, ECHELLE_MAX);
@@ -115,13 +207,47 @@ mod tests {
     }
 
     #[test]
+    fn deplacement_selon_le_cap() {
+        let mut v = Vue::new(BREST);
+        // Caméra à l'ouest du point visé (cap π), de près : le haut de l'écran est l'est.
+        v.cap = std::f32::consts::PI;
+        v.deplacer([0.0, 10.0], 100.0);
+        assert!(proche(v.monde(v.centre), [5.0, 0.0]), "{:?}", v.monde(v.centre));
+    }
+
+    #[test]
+    fn distance_et_angles() {
+        let v = Vue::new(BREST);
+        let d = v.distance(900.0);
+        assert!((Vue::echelle_de(d, 900.0) - v.echelle).abs() < 1e-6);
+        // De près : l'inclinaison voulue ; de loin : d'aplomb, nord en haut.
+        assert_eq!(v.angles(500.0), (CAP_NORD, INCLINAISON_DEPART));
+        let mut w = v.clone();
+        w.cap = 0.3;
+        let (cap, p) = w.angles(10_000.0);
+        assert!((cap - CAP_NORD).abs() < 1e-5 && (p - APLOMB).abs() < 1e-6);
+        // L'œil d'aplomb est au-dessus du point visé (à 1 % près : l'aplomb n'est pas tout à fait π/2), au sud.
+        let o = w.oeil(10_000.0, 0.0);
+        assert!(o[0].abs() < 1.0 && (-110.0..0.0).contains(&o[1]) && (o[2] - 10_000.0).abs() < 1.0, "{o:?}");
+    }
+
+    #[test]
+    fn sol_sous_un_rayon() {
+        let v = Vue::new(BREST);
+        assert_eq!(v.sol([10.0, 20.0, 100.0], [0.0, 0.0, -1.0]), Some(BREST.offset([10.0, 20.0])));
+        let p = v.sol([0.0, 0.0, 100.0], [0.6, 0.0, -0.8]);
+        assert!(p.is_some_and(|p| (p.distance(BREST) - 75.0).abs() < 1e-3));
+        assert_eq!(v.sol([0.0, 0.0, 100.0], [1.0, 0.0, 0.0]), None);
+    }
+
+    #[test]
     fn vue_renvoyee_seulement_quand_elle_bouge() {
         let mut v = Vue::new(BREST);
         assert_eq!(v.message(), Some(ClientMessage::Vue { centre: BREST, rayon: RAYON_MAX }));
         assert_eq!(v.message(), None);
-        v.deplacer([10.0, 0.0]);
+        v.deplacer([10.0, 0.0], 1e5);
         assert_eq!(v.message(), None, "5 m : pas de renvoi");
-        v.deplacer([50.0, 0.0]);
+        v.deplacer([50.0, 0.0], 1e5);
         assert!(v.message().is_some(), "30 m : renvoi");
     }
 
@@ -137,20 +263,12 @@ mod tests {
     }
 
     #[test]
-    fn curseur_vers_le_monde() {
-        let v = Vue::new(BREST);
-        assert_eq!(v.depuis_ecran([400.0, 300.0], [800.0, 600.0]), BREST);
-        // 100 pixels à droite et 40 vers le haut, à 0,5 m par pixel.
-        assert_eq!(v.depuis_ecran([500.0, 260.0], [800.0, 600.0]), BREST.offset([50.0, 20.0]));
-    }
-
-    #[test]
     fn recalage_au_dela_de_5_km() {
         let mut v = Vue::new(BREST);
         v.echelle = 10.0;
-        v.deplacer([400.0, 0.0]);
+        v.deplacer([400.0, 0.0], 1e5);
         assert!(!v.recaler(), "4 km : on garde l'origine");
-        v.deplacer([200.0, 0.0]);
+        v.deplacer([200.0, 0.0], 1e5);
         assert!(v.recaler());
         assert_eq!(v.origine, TileId { ix: 152, iy: 6839 });
         assert!(v.monde(v.centre)[0].abs() < 500.0);

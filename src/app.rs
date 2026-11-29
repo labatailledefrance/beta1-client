@@ -1,19 +1,26 @@
-//! Application Bevy du navigateur : vue de dessus des zombies proches (grille
-//! des tiles de 1 km), ligne d'état du serveur et ligne d'état des données,
-//! dans la police de l'interface chargée depuis la publication d'assets.
+//! Application Bevy du navigateur : caméra 3D en orbite au-dessus du
+//! territoire, carte d'état-major, population et densités en couches plates,
+//! globe au dézoom (C-02, C-03) ; zombies et unités en traits ; ligne d'état du
+//! serveur et des données, dans la police de l'interface chargée depuis la
+//! publication d'assets.
 //!
 //! Commandes : flèches ou ZQSD pour se déplacer, glisser à la souris, molette
-//! pour l'échelle, liste ou touches 1 à 6 pour changer de territoire. Unités :
-//! clic pour en choisir une, Maj + clic pour ajouter, Maj + glisser pour un
-//! rectangle ; clic droit pour y envoyer la sélection, T pour qu'elle tienne.
+//! pour l'échelle (vers le curseur), bouton du milieu pour tourner autour du
+//! point visé (de près) ; liste ou touches 1 à 6 pour voler vers un
+//! territoire, par le globe. Unités : clic pour en choisir une, Maj + clic
+//! pour ajouter, Maj + glisser pour un rectangle ; clic droit pour y envoyer la
+//! sélection, T pour qu'elle tienne.
 
 use std::collections::BTreeMap;
 
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
 use bevy::image::ImageSampler;
+use bevy::math::DVec3;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
+use beta1_common::geodesie;
 use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
@@ -24,11 +31,14 @@ use bevy::window::WindowPlugin;
 use crate::carte;
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
+use crate::globe::{self, G0, Globe, Passage, Vol};
+use crate::maillage::{self, Brut};
 use crate::population::Population;
+use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::selection::{Selection, Textes};
 use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
 use crate::territoires::{self, Territoire};
-use crate::vue::Vue;
+use crate::vue::{Vue, lisse};
 use crate::web::{Connection, NetEvent, Reponse, Requetes, server_url};
 
 #[derive(Resource, Default)]
@@ -41,22 +51,49 @@ struct DonneesRes(EtatDonnees);
 #[derive(Resource, Default)]
 struct VueRes(Option<Vue>);
 
-/// Couche de densité : image et sprite de chaque tile reçue.
+/// Globe : repère, vol en cours, morceaux posés.
+#[derive(Resource, Default)]
+struct GlobeRes {
+    globe: Option<Globe>,
+    vol: Option<Vol>,
+    /// Morceaux du globe et leur centre ECEF, une fois le masque des terres reçu.
+    morceaux: Vec<(Entity, DVec3)>,
+}
+
+impl GlobeRes {
+    fn actif(&self) -> bool {
+        self.globe.as_ref().is_some_and(|g| g.actif)
+    }
+}
+
+/// Une couche plate : entité, image, matériau, et maillage drapé (s'il a été fait).
+struct Couche {
+    entite: Entity,
+    image: Handle<Image>,
+    materiau: Handle<MatPlat>,
+    drape: Option<(Handle<Mesh>, DVec3)>,
+}
+
+/// Couche de densité : une couche par tile reçue.
 #[derive(Resource, Default)]
 struct Couches {
-    tiles: BTreeMap<TileId, (Entity, Handle<Image>)>,
+    tiles: BTreeMap<TileId, Couche>,
     /// (version des densités, centre, rayon masqué) de la dernière peinture.
     peinte: Option<(u64, Pos, f32)>,
 }
 
-/// Population de toutes les tiles : une image par zone de projection.
+/// Population de toutes les tiles : une couche par zone de projection.
 #[derive(Resource, Default)]
 struct CouchesPopulation {
     population: Option<Population>,
-    zones: BTreeMap<u8, (Entity, Handle<Image>)>,
+    zones: BTreeMap<u8, Couche>,
     /// (version des comptes, version des densités) de la dernière peinture.
     peinte: Option<(u64, u64)>,
 }
+
+/// Carré unité (1 × 1 m dans le plan XY, tourné vers +Z), partagé par les couches à plat.
+#[derive(Resource)]
+struct Quad(Handle<Mesh>);
 
 /// Densités gardées jusqu'à cette distance de la caméra (m).
 const OUBLI_DENSITES: f32 = 12_000.0;
@@ -68,6 +105,12 @@ const RAYON_ZOMBIE: f32 = 0.4;
 const PIXELS_ZOMBIE: f32 = 1.0;
 /// Au-delà de cette échelle (m par pixel), plus de zombies individuels : la densité partout.
 const ECHELLE_FOULE: f32 = 5.0;
+/// Premier niveau de la carte drapé sur le globe (32 km) : en dessous, il serait trop fin pour la vue.
+const N_DRAPE: u32 = 5;
+/// Tuiles de la carte au plus par territoire sur le globe.
+const TUILES_GLOBE: usize = 96;
+/// Sous cette distance (m), le globe n'est pas dessiné (la carte le couvre).
+const GLOBE_MIN: f32 = 30_000.0;
 
 /// Police de l'interface, une fois sa publication connue.
 #[derive(Resource)]
@@ -80,6 +123,7 @@ enum Requete {
     ManifesteTiles,
     ManifesteAssets,
     Index,
+    Monde,
     /// Index d'un paquet de la carte (niveau, bx, by).
     PaquetCarte(u32, i32, i32),
     /// Tuile de la carte (niveau, x, y).
@@ -93,13 +137,13 @@ enum IndexPaquet {
     Pret(BTreeMap<(i32, i32), (u64, u64)>),
 }
 
-/// Carte de fond : paquets connus, tuiles en cache (une image et un sprite chacune).
+/// Carte de fond : paquets connus, tuiles en cache (une couche chacune).
 #[derive(Resource, Default)]
 struct CarteRes {
     /// Paquets qui existent (depuis l'index national) ; `None` tant qu'il n'est pas lu.
     existants: Option<std::collections::BTreeSet<(u32, i32, i32)>>,
     paquets: BTreeMap<(u32, i32, i32), IndexPaquet>,
-    tuiles: carte::Cache<(Entity, Handle<Image>)>,
+    tuiles: carte::Cache<Couche>,
     en_cours: std::collections::BTreeSet<carte::Cle>,
     absentes: std::collections::BTreeSet<carte::Cle>,
     /// Réponses reçues, traitées par `carte_recevoir`.
@@ -145,7 +189,7 @@ const FOND_AUTRE: Color = Color::srgba(0.1, 0.11, 0.1, 0.75);
 /// Lance l'application dans le canvas `#jeu` de la page.
 pub fn run() {
     let mut app = App::new();
-    app.add_plugins(
+    app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
                 primary_window: Some(Window {
@@ -159,10 +203,12 @@ pub fn run() {
             // Racine web « assets/ » (défaut) : /assets/<id>/… est la
             // publication d'assets du serveur de données. Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
-    )
+        RenduPlugin,
+    ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
+    .init_resource::<GlobeRes>()
     .init_resource::<Couches>()
     .init_resource::<CouchesPopulation>()
     .init_resource::<CarteRes>()
@@ -178,6 +224,8 @@ pub fn run() {
             (
                 camera_de_depart,
                 commandes,
+                voler,
+                passer_globe,
                 souris_unites,
                 ligne_selection,
                 envoyer_vue,
@@ -188,7 +236,7 @@ pub fn run() {
                 carte_recevoir,
                 liste_territoires,
                 choisir_territoire,
-                placer_densites,
+                placer_couches,
                 dessiner,
             )
                 .chain()
@@ -208,8 +256,26 @@ pub fn run() {
     app.run();
 }
 
-fn setup(mut commands: Commands) {
-    commands.spawn(Camera2d);
+/// Calque des traits (zombies, unités), dessinés par la caméra des traits.
+const CALQUE_TRAITS: usize = 1;
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: ResMut<GizmoConfigStore>) {
+    let projection =
+        Projection::Perspective(PerspectiveProjection { fov: crate::vue::FOV, near: 0.5, far: 60_000.0, ..default() });
+    let t = Transform::from_xyz(0.0, 0.0, 1000.0).looking_at(Vec3::ZERO, Vec3::Y);
+    commands.spawn((Camera3d::default(), projection.clone(), t, IsDefaultUiCamera));
+    // Traits par-dessus tout : une seconde caméra, même vue, dessinée après la
+    // première sans effacer l'image (les couches plates ignorent la profondeur).
+    commands.spawn((
+        Camera3d::default(),
+        Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
+        projection,
+        t,
+        bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS),
+    ));
+    commands.insert_resource(Quad(meshes.add(Rectangle::new(1.0, 1.0))));
+    gizmos.config_mut::<DefaultGizmoConfigGroup>().0.render_layers =
+        bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS);
     commands.spawn((
         StatusLine,
         Text::new(""),
@@ -245,12 +311,55 @@ fn update_status_line(state: Res<StateRes>, mut lines: Query<&mut Text, With<Sta
     }
 }
 
+/// Maillage Bevy d'un maillage brut.
+fn mesh(b: Brut) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.normales)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, b.uv)
+        .with_inserted_indices(Indices::U32(b.indices))
+}
+
+/// Pose les morceaux du globe, avec le masque des terres en texture.
+fn poser_globe(
+    commands: &mut Commands,
+    monde: &beta1_common::monde::Monde,
+    images: &mut Assets<Image>,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<MatGlobe>,
+    globe: &mut GlobeRes,
+) {
+    let mut img = Image::new(
+        Extent3d { width: monde.largeur() as u32, height: monde.hauteur() as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        monde.octets(),
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::linear();
+    let m = mats.add(MatGlobe { reglage: Vec4::new(1.0, 0.0, 0.0, 0.0), terres: images.add(img) });
+    for (lat, lon) in maillage::morceaux() {
+        let b = maillage::morceau_globe(lat, lon);
+        let c = b.centre;
+        let e = commands
+            .spawn((Mesh3d(meshes.add(mesh(b))), MeshMaterial3d(m.clone()), Transform::default(), Visibility::Hidden))
+            .id();
+        globe.morceaux.push((e, c));
+    }
+    info!("globe : {} morceaux", globe.morceaux.len());
+}
+
+#[allow(clippy::too_many_arguments)]
 fn poll_requetes(
     mut commands: Commands,
     requetes: NonSend<Requetes<Requete>>,
     assets: Res<AssetServer>,
     mut etat: ResMut<DonneesRes>,
     mut carte_res: ResMut<CarteRes>,
+    mut globe: ResMut<GlobeRes>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<MatGlobe>>,
 ) {
     for (cle, r) in requetes.drain() {
         // Carte : traitée à part (une tuile absente n'est pas une erreur des données).
@@ -277,17 +386,28 @@ fn poll_requetes(
                 continue;
             }
         };
-        if let Requete::Index = cle {
-            let empreinte = etat.0.empreinte_index.clone().unwrap_or_default();
-            match donnees::lire_index(&octets, &empreinte) {
-                Ok(x) => {
-                    info!("index national : {} tiles", x.len());
-                    carte_res.existants = Some(carte::paquets_existants(&x));
-                    etat.0.index = Some(x);
+        match cle {
+            Requete::Index => {
+                let empreinte = etat.0.empreinte_index.clone().unwrap_or_default();
+                match donnees::lire_index(&octets, &empreinte) {
+                    Ok(x) => {
+                        info!("index national : {} tiles", x.len());
+                        carte_res.existants = Some(carte::paquets_existants(&x));
+                        etat.0.index = Some(x);
+                    }
+                    Err(e) => etat.0.erreur = Some(e),
                 }
-                Err(e) => etat.0.erreur = Some(e),
+                continue;
             }
-            continue;
+            Requete::Monde => {
+                let empreinte = etat.0.empreinte_monde.clone().unwrap_or_default();
+                match donnees::lire_monde(&octets, &empreinte) {
+                    Ok(m) => poser_globe(&mut commands, &m, &mut images, &mut meshes, &mut mats, &mut globe),
+                    Err(e) => etat.0.erreur = Some(e),
+                }
+                continue;
+            }
+            _ => {}
         }
         let texte = String::from_utf8_lossy(&octets);
         match cle {
@@ -311,9 +431,14 @@ fn poll_requetes(
                     }
                     _ => etat.0.erreur = Some("publication sans index national".to_owned()),
                 }
+                // Le globe est un plus : une publication sans masque des terres reste jouable.
+                if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
+                    requetes.get(Requete::Monde, &p.url_tiles("monde.bin"));
+                    etat.0.empreinte_monde = Some(e.to_owned());
+                }
             }
             Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&texte)),
-            Requete::Index | Requete::PaquetCarte(..) | Requete::TuileCarte(..) => {}
+            Requete::Index | Requete::Monde | Requete::PaquetCarte(..) | Requete::TuileCarte(..) => {}
         }
     }
 }
@@ -349,25 +474,53 @@ fn apply_font(
     *faite = true;
 }
 
-/// Crée la caméra à la position donnée par le serveur au handshake.
-fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>) {
+/// Crée la caméra et le globe à la position donnée par le serveur au handshake.
+fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>, mut globe: ResMut<GlobeRes>) {
     if vue.0.is_none()
         && let Some(c) = state.0.camera
     {
         vue.0 = Some(Vue::new(c));
+        globe.globe = Some(Globe::new(c));
     }
 }
 
-/// Clavier, glisser à la souris, molette.
+/// Hauteur de la fenêtre (pixels logiques).
+fn hauteur(fenetres: &Query<&Window>) -> f32 {
+    fenetres.single().map_or(720.0, |f| f.height())
+}
+
+/// Point visé par la caméra sous le curseur : au sol (carte du territoire) ou sur le globe.
+enum Sous {
+    Sol(Pos),
+    Globe(geodesie::Geo),
+}
+
+/// Ce qui est sous un point de l'écran.
+fn sous(curseur: Vec2, vue: &Vue, globe: &GlobeRes, cameras: &Query<(&Camera, &GlobalTransform)>) -> Option<Sous> {
+    let (cam, gt) = cameras.iter().find(|(c, _)| c.order == 0)?;
+    let r = cam.viewport_to_world(gt, curseur).ok()?;
+    match &globe.globe {
+        Some(g) if g.actif => g.sous(r.origin.as_dvec3(), r.direction.as_dvec3()).map(Sous::Globe),
+        _ => vue.sol(r.origin.to_array(), r.direction.to_array()).map(Sous::Sol),
+    }
+}
+
+/// Clavier, glisser à la souris, molette (vers le curseur), orbite au bouton du milieu.
+#[allow(clippy::too_many_arguments)]
 fn commandes(
     mut vue: ResMut<VueRes>,
+    mut globe: ResMut<GlobeRes>,
     clavier: Res<ButtonInput<KeyCode>>,
     boutons: Res<ButtonInput<MouseButton>>,
     mouvement: Res<AccumulatedMouseMotion>,
     molette: Res<AccumulatedMouseScroll>,
     temps: Res<Time>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
 ) {
     let Some(v) = &mut vue.0 else { return };
+    let h = hauteur(&fenetres);
+    let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let mut d = Vec2::ZERO;
     for (touches, dir) in [
         ([KeyCode::ArrowLeft, KeyCode::KeyA], Vec2::NEG_X),
@@ -387,13 +540,84 @@ fn commandes(
         // Écran : y vers le bas ; monde : y vers le nord.
         d += Vec2::new(-mouvement.delta.x, mouvement.delta.y);
     }
+    let dist = v.distance(h);
+    let actif = globe.actif();
     if d != Vec2::ZERO {
-        v.deplacer([d.x, d.y]);
+        // Un geste du joueur interrompt un vol.
+        globe.vol = None;
+        match &mut globe.globe {
+            Some(g) if g.actif => g.pousser(f64::from(d.x * v.echelle), f64::from(d.y * v.echelle)),
+            _ => v.deplacer([d.x, d.y], dist),
+        }
+    }
+    if boutons.pressed(MouseButton::Middle) && !actif && dist < 6000.0 {
+        v.orbiter(-mouvement.delta.x * 0.005, mouvement.delta.y * 0.005);
     }
     if molette.delta.y != 0.0 {
-        v.zoomer(1.15f32.powf(-molette.delta.y.signum()));
+        globe.vol = None;
+        let f = 1.19f32.powf(-molette.delta.y.signum());
+        let avant = curseur.and_then(|c| sous(c, v, &globe, &cameras));
+        v.zoomer(f);
+        v.echelle = v.echelle.min(Vue::echelle_de(globe::DIST_MAX, h));
+        // Vers le curseur : le point sous la souris s'éloigne du centre comme l'échelle.
+        match (avant, &mut globe.globe) {
+            (Some(Sous::Sol(p)), Some(g)) if !g.actif => {
+                let e = v.centre.vector_to(p);
+                v.centre = v.centre.offset([e[0] * (1.0 - f), e[1] * (1.0 - f)]);
+            }
+            (Some(Sous::Globe(p)), Some(g)) if g.actif => {
+                g.g = geodesie::entre(g.g, p, f64::from(1.0 - f));
+            }
+            _ => {}
+        }
     }
     v.recaler();
+}
+
+/// Vol en cours vers un territoire : par le globe, puis descente sur la carte.
+fn voler(mut vue: ResMut<VueRes>, mut globe: ResMut<GlobeRes>, temps: Res<Time>, fenetres: Query<&Window>) {
+    let GlobeRes { globe: Some(g), vol, .. } = &mut *globe else { return };
+    let (Some(v), Some(w)) = (&mut vue.0, vol.as_mut()) else { return };
+    let h = hauteur(&fenetres);
+    let (p, d, fin) = w.avancer(temps.delta_secs());
+    let arrivee = w.arrivee;
+    if d > G0 {
+        g.actif = true;
+        g.g = p;
+    } else if w.passe() {
+        // Descente : à plat sur le territoire d'arrivée.
+        g.actif = false;
+        if v.zone() != arrivee.tile.zone() || v.centre.distance(arrivee) > 1.0 {
+            v.aller(arrivee, v.echelle);
+        }
+    }
+    v.echelle = Vue::echelle_de(d, h);
+    if fin {
+        *vol = None;
+    }
+}
+
+/// Entre et sort du mode globe selon la distance de la caméra.
+fn passer_globe(
+    mut vue: ResMut<VueRes>,
+    mut globe: ResMut<GlobeRes>,
+    population: Res<CouchesPopulation>,
+    fenetres: Query<&Window>,
+) {
+    if globe.vol.is_some() {
+        return;
+    }
+    let (Some(v), Some(g), Some(pop)) = (&mut vue.0, &mut globe.globe, &population.population) else { return };
+    let h = hauteur(&fenetres);
+    match g.passer(v.centre, v.distance(h), &pop.etendues) {
+        Passage::Descend(p) => {
+            let e = v.echelle;
+            v.aller(p, e);
+        }
+        Passage::Reste => {}
+        // Pleine mer ou étranger : on ne descend pas plus bas.
+        Passage::Bloque => v.echelle = Vue::echelle_de(G0 * 1.001, h),
+    }
 }
 
 /// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller ; T : tenir.
@@ -401,8 +625,10 @@ fn commandes(
 fn souris_unites(
     connection: Option<NonSend<Connection>>,
     vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
     state: Res<StateRes>,
     fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
     clavier: Res<ButtonInput<KeyCode>>,
     boutons: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
@@ -410,9 +636,12 @@ fn souris_unites(
 ) {
     let Some(v) = &vue.0 else { return };
     let Ok(f) = fenetres.single() else { return };
-    let taille = [f.width(), f.height()];
     let curseur = f.cursor_position();
-    let monde = |c: Vec2| v.depuis_ecran([c.x, c.y], taille);
+    // Sur le globe, pas d'unités sous le curseur.
+    let monde = |c: Vec2| match sous(c, v, &globe, &cameras) {
+        Some(Sous::Sol(p)) => Some(p),
+        _ => None,
+    };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() && !sel.selection.0.is_empty() {
         let unites = &state.0.unites;
@@ -428,8 +657,7 @@ fn souris_unites(
     {
         *bouge |= debut.distance(c) > 4.0;
         if *bouge && maj {
-            let r = (monde(*debut), monde(c));
-            sel.rectangle = Some(r);
+            sel.rectangle = monde(*debut).zip(monde(c));
         }
     }
     if boutons.just_released(MouseButton::Left)
@@ -438,10 +666,16 @@ fn souris_unites(
         let unites = &state.0.unites;
         match (bouge, maj, curseur) {
             (false, _, Some(c)) => {
-                let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
-                sel.selection.cliquer(unites, monde(c), rayon, maj);
+                if let Some(p) = monde(c) {
+                    let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
+                    sel.selection.cliquer(unites, p, rayon, maj);
+                }
             }
-            (true, true, Some(c)) => sel.selection.rectangle(unites, monde(debut), monde(c), false),
+            (true, true, Some(c)) => {
+                if let (Some(a), Some(b)) = (monde(debut), monde(c)) {
+                    sel.selection.rectangle(unites, a, b, false);
+                }
+            }
             _ => {}
         }
         sel.rectangle = None;
@@ -451,7 +685,7 @@ fn souris_unites(
         return;
     }
     let consigne = if boutons.just_pressed(MouseButton::Right) {
-        curseur.map(|c| beta1_common::protocol::Consigne::Rejoindre { but: monde(c) })
+        curseur.and_then(monde).map(|but| beta1_common::protocol::Consigne::Rejoindre { but })
     } else if clavier.just_pressed(KeyCode::KeyT) {
         Some(beta1_common::protocol::Consigne::Tenir)
     } else {
@@ -505,19 +739,38 @@ fn envoyer_vue(connection: Option<NonSend<Connection>>, state: Res<StateRes>, mu
     }
 }
 
-/// Place la caméra de Bevy : translation en mètres depuis l'origine, échelle en m par pixel.
-fn placer_camera(vue: Res<VueRes>, mut cameras: Query<(&mut Transform, &mut Projection), With<Camera2d>>) {
+/// Place la caméra (orbite autour du point visé), le repère du globe et le fond.
+fn placer_camera(
+    vue: Res<VueRes>,
+    mut globe: ResMut<GlobeRes>,
+    fenetres: Query<&Window>,
+    mut fond: ResMut<ClearColor>,
+    mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
     let Some(v) = &vue.0 else { return };
+    let dist = v.distance(hauteur(&fenetres));
     let c = v.monde(v.centre);
+    let actif = globe.actif();
+    if let Some(g) = &mut globe.globe {
+        g.poser(dist, c);
+    }
     for (mut t, mut p) in &mut cameras {
-        t.translation = Vec3::new(c[0], c[1], 0.0);
-        if let Projection::Orthographic(o) = &mut *p {
-            o.scale = v.echelle;
+        let o = v.oeil(dist, 0.0);
+        *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], 0.0), Vec3::Z);
+        if let Projection::Perspective(p) = &mut *p {
+            p.near = (dist * 0.01).clamp(0.5, 50_000.0);
+            p.far = dist * 1.6 + if actif { 2.0e7 } else { 0.0 };
         }
+    }
+    // Du fond sombre de la carte à l'espace.
+    let n = lisse(G0 * 2.0, 6.0e6, dist);
+    let m = |a: f32, b: f32| a + (b - a) * n;
+    let voulu = Color::srgb(m(0.07, 0.01), m(0.08, 0.012), m(0.07, 0.02));
+    if fond.0 != voulu {
+        fond.0 = voulu;
     }
 }
 
-/// Grille des tiles et zombies, en gizmos.
 /// Tick du dernier message de zombies, et instant (s) de sa réception.
 #[derive(Default)]
 struct HorlogeZombies {
@@ -525,9 +778,17 @@ struct HorlogeZombies {
     recu: f32,
 }
 
+/// Point du rendu au sol.
+fn sol(v: &Vue, p: Pos) -> Vec3 {
+    let m = v.monde(p);
+    Vec3::new(m[0], m[1], 0.0)
+}
+
+/// Grille des tiles, zombies et unités, en traits posés au sol.
 #[allow(clippy::too_many_arguments)]
 fn dessiner(
     vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     fenetres: Query<&Window>,
@@ -542,8 +803,12 @@ fn dessiner(
     // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
     let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
+    if globe.actif() {
+        return;
+    }
     let Ok(f) = fenetres.single() else { return };
-    let demi = Vec2::new(f.width(), f.height()) * 0.5 * v.echelle;
+    // Grille des tiles : un carré autour du point visé, assez grand pour l'écran.
+    let demi = Vec2::new(f.width(), f.height()).max_element() * v.echelle;
     let c = v.monde(v.centre);
     let (bas, haut) = (Vec2::new(c[0], c[1]) - demi, Vec2::new(c[0], c[1]) + demi);
     // Bords des tiles : l'origine est au centre de sa tile, les bords tombent sur ±500 + k × 1 000.
@@ -552,12 +817,12 @@ fn dessiner(
         let premier = |x: f32| ((x + 500.0) / 1000.0).floor() * 1000.0 - 500.0;
         let mut x = premier(bas.x);
         while x <= haut.x {
-            gizmos.line_2d(Vec2::new(x, bas.y), Vec2::new(x, haut.y), grille);
+            gizmos.line(Vec3::new(x, bas.y, 0.0), Vec3::new(x, haut.y, 0.0), grille);
             x += 1000.0;
         }
         let mut y = premier(bas.y);
         while y <= haut.y {
-            gizmos.line_2d(Vec2::new(bas.x, y), Vec2::new(haut.x, y), grille);
+            gizmos.line(Vec3::new(bas.x, y, 0.0), Vec3::new(haut.x, y, 0.0), grille);
             y += 1000.0;
         }
     }
@@ -566,24 +831,20 @@ fn dessiner(
         return;
     }
     // Disque de 1 km : au-delà, pas de zombies individuels.
-    gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(c[0], c[1])), 1000.0, Color::srgb(0.3, 0.3, 0.25));
+    gizmos.circle(Isometry3d::from_translation(Vec3::new(c[0], c[1], 0.0)), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
     let rouge = Color::srgb(0.85, 0.2, 0.15);
     // En chasse : plus vif.
     let orange = Color::srgb(1.0, 0.55, 0.1);
     for (p, etat) in state.0.zombies.positions_etats(dt) {
-        let m = v.monde(p);
         let couleur = if etat == beta1_common::protocol::ETAT_CHASSE { orange } else { rouge };
-        gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(m[0], m[1])), rayon, couleur).resolution(8);
+        gizmos.circle(Isometry3d::from_translation(sol(v, p)), rayon, couleur).resolution(8);
     }
 }
 
 /// Unités (sélection, but, mordues), tirs récents, rectangle de sélection.
 fn dessiner_unites(v: &Vue, state: &ClientState, sel: &SelectionRes, gizmos: &mut Gizmos) {
-    let pt = |p: Pos| {
-        let m = v.monde(p);
-        Vec2::new(m[0], m[1])
-    };
+    let pt = |p: Pos| sol(v, p);
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
     let vert = Color::srgb(0.35, 0.9, 0.45);
     let violet = Color::srgb(0.75, 0.35, 0.95);
@@ -592,17 +853,17 @@ fn dessiner_unites(v: &Vue, state: &ClientState, sel: &SelectionRes, gizmos: &mu
         let c = pt(u.pos);
         let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
         let couleur = if mordue { violet } else { vert };
-        gizmos.circle_2d(Isometry2d::from_translation(c), rayon, couleur).resolution(12);
+        gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
         let a = f32::from(u.cap) / 256.0 * std::f32::consts::TAU;
-        gizmos.line_2d(c, c + Vec2::new(a.cos(), a.sin()) * rayon * 2.0, couleur);
+        gizmos.line(c, c + Vec3::new(a.cos(), a.sin(), 0.0) * rayon * 2.0, couleur);
         if sel.selection.0.contains(&u.numero) {
-            gizmos.circle_2d(Isometry2d::from_translation(c), rayon * 1.8, jaune).resolution(16);
+            gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
             if let Some(b) = u.but {
                 let b = pt(b);
-                gizmos.line_2d(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                gizmos.line(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
                 let x = rayon;
-                gizmos.line_2d(b - Vec2::new(x, x), b + Vec2::new(x, x), jaune);
-                gizmos.line_2d(b - Vec2::new(x, -x), b + Vec2::new(x, -x), jaune);
+                gizmos.line(b - Vec3::new(x, x, 0.0), b + Vec3::new(x, x, 0.0), jaune);
+                gizmos.line(b - Vec3::new(x, -x, 0.0), b + Vec3::new(x, -x, 0.0), jaune);
             }
         }
     }
@@ -612,22 +873,69 @@ fn dessiner_unites(v: &Vue, state: &ClientState, sel: &SelectionRes, gizmos: &mu
         let alpha = (1.0 - age).clamp(0.2, 1.0);
         let couleur =
             if t.abat { Color::srgba(1.0, 0.95, 0.5, alpha) } else { Color::srgba(1.0, 0.8, 0.4, alpha * 0.5) };
-        gizmos.line_2d(pt(t.de), pt(t.vers()), couleur);
+        gizmos.line(pt(t.de), pt(t.vers()), couleur);
     }
     if let Some((a, b)) = sel.rectangle {
         let (a, b) = (pt(a), pt(b));
-        gizmos.rect_2d(Isometry2d::from_translation((a + b) / 2.0), (b - a).abs(), jaune);
+        gizmos.rect(Isometry3d::from_translation((a + b) / 2.0), (b - a).truncate().abs(), jaune);
+    }
+}
+
+/// Image RGBA (sRGB) d'une couche.
+fn image(largeur: u32, hauteur: u32, px: Vec<u8>, garder: bool) -> Image {
+    let usage = if garder {
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD
+    } else {
+        // Envoyée au GPU puis oubliée côté CPU.
+        RenderAssetUsages::RENDER_WORLD
+    };
+    let mut img = Image::new(
+        Extent3d { width: largeur, height: hauteur, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        px,
+        TextureFormat::Rgba8UnormSrgb,
+        usage,
+    );
+    img.sampler = ImageSampler::nearest();
+    img
+}
+
+/// Crée une couche plate (cachée jusqu'à ce que `placer_couches` la pose).
+fn couche(
+    commands: &mut Commands,
+    quad: &Quad,
+    mats: &mut Assets<MatPlat>,
+    image: Handle<Image>,
+    ordre: f32,
+) -> Couche {
+    let materiau = mats.add(MatPlat::new(image.clone(), ordre));
+    let entite = commands
+        .spawn((Mesh3d(quad.0.clone()), MeshMaterial3d(materiau.clone()), Transform::default(), Visibility::Hidden))
+        .id();
+    Couche { entite, image, materiau, drape: None }
+}
+
+/// Oublie une couche : entité et image.
+fn oublier(commands: &mut Commands, images: &mut Assets<Image>, meshes: &mut Assets<Mesh>, c: Couche) {
+    commands.entity(c.entite).despawn();
+    images.remove(&c.image);
+    if let Some((m, _)) = c.drape {
+        meshes.remove(&m);
     }
 }
 
 /// Repeint la couche de densité quand des densités arrivent, ou quand la vue
 /// ou la zone des zombies individuels a bougé.
+#[allow(clippy::too_many_arguments)]
 fn peindre_densites(
     mut commands: Commands,
     mut state: ResMut<StateRes>,
     vue: Res<VueRes>,
+    quad: Res<Quad>,
     mut couches: ResMut<Couches>,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<MatPlat>>,
 ) {
     let Some(v) = &vue.0 else { return };
     let masque = if v.echelle > ECHELLE_FOULE { 0.0 } else { state.0.rayon_individuel(v.centre) };
@@ -643,37 +951,23 @@ fn peindre_densites(
     state.bypass_change_detection().0.oublier_densites(v.centre, OUBLI_DENSITES);
     let parties: Vec<TileId> = couches.tiles.keys().filter(|t| !state.0.densites.contains_key(t)).copied().collect();
     for t in parties {
-        if let Some((e, h)) = couches.tiles.remove(&t) {
-            commands.entity(e).despawn();
-            images.remove(&h);
+        if let Some(c) = couches.tiles.remove(&t) {
+            oublier(&mut commands, &mut images, &mut meshes, c);
         }
     }
     let cote = CASES_DENSITE as u32;
     for (t, niveaux) in &state.0.densites {
         let px = densite::pixels(*t, niveaux, v.centre, masque);
         match couches.tiles.get(t) {
-            Some((_, h)) => {
-                if let Some(mut img) = images.get_mut(h) {
+            Some(c) => {
+                if let Some(mut img) = images.get_mut(&c.image) {
                     img.data = Some(px);
                 }
             }
             None => {
-                let mut img = Image::new(
-                    Extent3d { width: cote, height: cote, depth_or_array_layers: 1 },
-                    TextureDimension::D2,
-                    px,
-                    TextureFormat::Rgba8UnormSrgb,
-                    RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-                );
-                img.sampler = ImageSampler::nearest();
-                let h = images.add(img);
-                let e = commands
-                    .spawn((
-                        Sprite { image: h.clone(), custom_size: Some(Vec2::splat(1000.0)), ..default() },
-                        Transform::default(),
-                    ))
-                    .id();
-                couches.tiles.insert(*t, (e, h));
+                let h = images.add(image(cote, cote, px, true));
+                let c = couche(&mut commands, &quad, &mut mats, h, rendu::ORDRE_DENSITES);
+                couches.tiles.insert(*t, c);
             }
         }
     }
@@ -682,12 +976,15 @@ fn peindre_densites(
 
 /// Repeint la population de toutes les tiles quand des comptes arrivent, ou
 /// quand les tiles à densité de 50 m (qui la masquent) changent.
+#[allow(clippy::too_many_arguments)]
 fn peindre_population(
     mut commands: Commands,
     state: Res<StateRes>,
+    quad: Res<Quad>,
     mut donnees: ResMut<DonneesRes>,
     mut couches: ResMut<CouchesPopulation>,
     mut images: ResMut<Assets<Image>>,
+    mut mats: ResMut<Assets<MatPlat>>,
 ) {
     if couches.population.is_none() {
         let (Some(depart), Some(index), Some(p)) = (&state.0.depart, &donnees.0.index, &donnees.0.publications) else {
@@ -714,37 +1011,54 @@ fn peindre_population(
     for (&zone, e) in &pop.etendues {
         let px = pop.pixels(zone, &state.0.comptes, |t| state.0.densites.contains_key(&t));
         match zones.get(&zone) {
-            Some((_, h)) => {
-                if let Some(mut img) = images.get_mut(h) {
+            Some(c) => {
+                if let Some(mut img) = images.get_mut(&c.image) {
                     img.data = Some(px);
                 }
             }
             None => {
-                let mut img = Image::new(
-                    Extent3d { width: e.taille[0], height: e.taille[1], depth_or_array_layers: 1 },
-                    TextureDimension::D2,
-                    px,
-                    TextureFormat::Rgba8UnormSrgb,
-                    RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-                );
-                img.sampler = ImageSampler::nearest();
-                let h = images.add(img);
-                let taille = Vec2::new(e.taille[0] as f32, e.taille[1] as f32) * 1000.0;
-                let s = commands
-                    .spawn((Sprite { image: h.clone(), custom_size: Some(taille), ..default() }, Transform::default()));
-                zones.insert(zone, (s.id(), h));
+                let h = images.add(image(e.taille[0], e.taille[1], px, true));
+                let c = couche(&mut commands, &quad, &mut mats, h, rendu::ORDRE_POPULATION);
+                zones.insert(zone, c);
             }
         }
     }
     *peinte = Some(versions);
 }
 
+/// Tuiles de la carte voulues sur le globe : par territoire tourné vers la
+/// caméra, le niveau le plus fin qui tient en `TUILES_GLOBE` tuiles.
+fn voulues_globe(v: &Vue, g: &Globe, pop: &Population, oeil: DVec3) -> Vec<carte::Cle> {
+    let mut out = Vec::new();
+    for e in pop.etendues.values() {
+        let Some(centre) = geodesie::geo_de(e.centre()) else { continue };
+        let demi = f64::from(e.taille[0]).hypot(f64::from(e.taille[1])) * 500.0;
+        // Face cachée (au-delà d'un quart de tour) : rien.
+        if !g.face(centre, oeil) && geodesie::distance(centre, g.g) > demi {
+            continue;
+        }
+        let mut n = carte::niveau(v.echelle).max(N_DRAPE);
+        let mut k = carte::couvrant(e.sud_ouest, e.taille, n);
+        while k.len() > TUILES_GLOBE && n + 1 < beta1_common::carte::NIVEAUX {
+            n += 1;
+            k = carte::couvrant(e.sud_ouest, e.taille, n);
+        }
+        out.extend(k);
+    }
+    out
+}
+
 /// Demande les tuiles de la carte qui manquent à l'écran (niveau selon
-/// l'échelle), les plus proches du centre d'abord.
+/// l'échelle), les plus proches du centre d'abord ; sur le globe, celles des
+/// territoires visibles.
+#[allow(clippy::too_many_arguments)]
 fn carte_demander(
     vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    population: Res<CouchesPopulation>,
     donnees: Res<DonneesRes>,
     fenetres: Query<&Window>,
+    cameras: Query<&GlobalTransform, With<IsDefaultUiCamera>>,
     requetes: NonSend<Requetes<Requete>>,
     mut carte_res: ResMut<CarteRes>,
 ) {
@@ -753,12 +1067,21 @@ fn carte_demander(
         return;
     }
     let Ok(f) = fenetres.single() else { return };
-    let demi = [f.width() * 0.5 * v.echelle, f.height() * 0.5 * v.echelle];
-    let n = carte::niveau(v.echelle);
+    let voulues = match (&globe.globe, &population.population, cameras.single()) {
+        (Some(g), Some(pop), Ok(cam)) if g.actif => voulues_globe(v, g, pop, cam.translation().as_dvec3()),
+        (Some(g), _, _) if g.actif => return,
+        _ => {
+            // La vue inclinée voit plus loin que le rectangle de l'écran : marge selon l'inclinaison.
+            let (_, p) = v.angles(v.distance(f.height()));
+            let k = 1.0 / p.sin().max(0.35);
+            let demi = [f.width() * 0.5 * v.echelle * k, f.height() * 0.5 * v.echelle * k];
+            carte::visibles(v.centre, demi, carte::niveau(v.echelle))
+        }
+    };
     let CarteRes { existants: Some(existants), paquets, tuiles, en_cours, absentes, .. } = &mut *carte_res else {
         return;
     };
-    for k in carte::visibles(v.centre, demi, n) {
+    for k in voulues {
         if tuiles.toucher(&k) || en_cours.contains(&k) || absentes.contains(&k) {
             continue;
         }
@@ -790,7 +1113,15 @@ fn carte_demander(
 }
 
 /// Index de paquets et tuiles reçus : décodés, peints, mis en cache.
-fn carte_recevoir(mut commands: Commands, mut carte_res: ResMut<CarteRes>, mut images: ResMut<Assets<Image>>) {
+#[allow(clippy::too_many_arguments)]
+fn carte_recevoir(
+    mut commands: Commands,
+    quad: Res<Quad>,
+    mut carte_res: ResMut<CarteRes>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<MatPlat>>,
+) {
     for (cle, rep) in std::mem::take(&mut carte_res.recues) {
         match cle {
             Requete::PaquetCarte(n, bx, by) => {
@@ -818,23 +1149,10 @@ fn carte_recevoir(mut commands: Commands, mut carte_res: ResMut<CarteRes>, mut i
                     continue;
                 };
                 let cote = beta1_common::carte::N as u32;
-                let mut img = Image::new(
-                    Extent3d { width: cote, height: cote, depth_or_array_layers: 1 },
-                    TextureDimension::D2,
-                    carte::pixels(&tuile, n),
-                    TextureFormat::Rgba8UnormSrgb,
-                    // Envoyée au GPU puis oubliée côté CPU.
-                    RenderAssetUsages::RENDER_WORLD,
-                );
-                img.sampler = ImageSampler::nearest();
-                let h = images.add(img);
-                let taille = Vec2::splat(1000.0 * (1u32 << n) as f32);
-                let e = commands
-                    .spawn((Sprite { image: h.clone(), custom_size: Some(taille), ..default() }, Transform::default()))
-                    .id();
-                for (e, h) in carte_res.tuiles.garder(k, (e, h), TUILES_MAX) {
-                    commands.entity(e).despawn();
-                    images.remove(&h);
+                let h = images.add(image(cote, cote, carte::pixels(&tuile, n), false));
+                let c = couche(&mut commands, &quad, &mut mats, h, rendu::ordre_carte(n));
+                for c in carte_res.tuiles.garder(k, c, TUILES_MAX) {
+                    oublier(&mut commands, &mut images, &mut meshes, c);
                 }
             }
             _ => {}
@@ -869,15 +1187,16 @@ fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mu
     *faite = true;
 }
 
-/// Clic sur un territoire, ou touches 1 à 6 : la caméra saute et le cadre.
+/// Clic sur un territoire, ou touches 1 à 6 : la caméra y vole, par le globe, et le cadre.
 fn choisir_territoire(
-    mut vue: ResMut<VueRes>,
+    vue: Res<VueRes>,
+    mut globe: ResMut<GlobeRes>,
     clavier: Res<ButtonInput<KeyCode>>,
     souris: Res<ButtonInput<MouseButton>>,
     fenetres: Query<&Window>,
     mut boutons: Query<(&BoutonTerritoire, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
-    let Some(v) = &mut vue.0 else { return };
+    let Some(v) = &vue.0 else { return };
     let touches =
         [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6];
     let mut choisi = None;
@@ -889,7 +1208,17 @@ fn choisir_territoire(
     }
     if let Some(t) = choisi {
         let fenetre = fenetres.single().map_or([1280.0, 720.0], |f| [f.width(), f.height()]);
-        v.aller(t.centre, t.echelle(fenetre));
+        let h = fenetre[1];
+        let de = match &globe.globe {
+            Some(g) if g.actif => Some(g.g),
+            _ => geodesie::geo_de(v.centre),
+        };
+        let mut arrivee = v.clone();
+        arrivee.echelle = t.echelle(fenetre);
+        let d1 = arrivee.distance(h);
+        if let Some(de) = de {
+            globe.vol = Vol::new(de, v.distance(h), t.centre, d1);
+        }
     }
     for (b, _, mut fond) in &mut boutons {
         let f = if b.0.zone == v.zone() { FOND_COURANT } else { FOND_AUTRE };
@@ -899,49 +1228,128 @@ fn choisir_territoire(
     }
 }
 
-/// Place les couches au centre de leur tile ou de leur zone, la population
-/// sous les densités, sous les zombies (l'origine peut avoir été recalée).
-fn placer_densites(
+/// Pose une couche : à plat dans le territoire de la caméra, ou drapée sur le
+/// globe en `subdiv × subdiv` cases (maillage fait la première fois ; 0 : pas
+/// sur le globe) ; cachée sinon.
+#[allow(clippy::too_many_arguments)]
+fn poser_couche(
+    c: &mut Couche,
+    rect: (u8, f64, f64, f64, f64),
+    subdiv: u32,
+    v: &Vue,
+    g: Option<&Globe>,
+    quad: &Quad,
+    meshes: &mut Assets<Mesh>,
+    q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>,
+) {
+    let Ok((mut tr, mut vis, mut mesh3d)) = q.get_mut(c.entite) else { return };
+    let (zone, x0, y0, l, h) = rect;
+    let voulue = match g {
+        Some(g) if g.actif => {
+            if subdiv == 0 {
+                Visibility::Hidden
+            } else {
+                if c.drape.is_none()
+                    && let Some(b) = maillage::draper(zone, x0, y0, l, h, subdiv)
+                {
+                    let ce = b.centre;
+                    c.drape = Some((meshes.add(mesh(b)), ce));
+                }
+                match &c.drape {
+                    Some((m, ce)) => {
+                        let (t, r, k) = g.pose(*ce);
+                        *tr = Transform { translation: t, rotation: r, scale: Vec3::splat(k) };
+                        if mesh3d.0 != *m {
+                            mesh3d.0 = m.clone();
+                        }
+                        Visibility::Inherited
+                    }
+                    None => Visibility::Hidden,
+                }
+            }
+        }
+        _ if zone != v.zone() => Visibility::Hidden,
+        _ => {
+            // Centre du rectangle, en position de jeu de la zone.
+            let t = TileId::from_zone(zone, 0, 0).unwrap_or(v.origine);
+            let centre =
+                Pos { tile: t, local: [-500.0, -500.0] }.offset([(x0 + l / 2.0) as f32, (y0 + h / 2.0) as f32]);
+            let m = v.monde(centre);
+            *tr = Transform::from_xyz(m[0], m[1], 0.0).with_scale(Vec3::new(l as f32, h as f32, 1.0));
+            if mesh3d.0 != quad.0 {
+                mesh3d.0 = quad.0.clone();
+            }
+            Visibility::Inherited
+        }
+    };
+    if *vis != voulue {
+        *vis = voulue;
+    }
+}
+
+/// Place les couches (l'origine peut avoir été recalée, le globe tourne) et le globe.
+#[allow(clippy::too_many_arguments)]
+fn placer_couches(
     vue: Res<VueRes>,
-    couches: Res<Couches>,
-    population: Res<CouchesPopulation>,
-    carte_res: Res<CarteRes>,
-    mut sprites: Query<(&mut Transform, &mut Visibility, &mut Sprite)>,
+    globe: Res<GlobeRes>,
+    quad: Res<Quad>,
+    fenetres: Query<&Window>,
+    mut couches: ResMut<Couches>,
+    mut population: ResMut<CouchesPopulation>,
+    mut carte_res: ResMut<CarteRes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<MatPlat>>,
+    mut q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>,
 ) {
     let Some(v) = &vue.0 else { return };
-    for (t, (e, _)) in &couches.tiles {
-        if let Ok((mut tr, _, _)) = sprites.get_mut(*e) {
-            let m = v.monde(Pos { tile: *t, local: [0.0, 0.0] });
-            tr.translation = Vec3::new(m[0], m[1], -1.0);
-        }
-    }
-    // Carte de fond : sous tout, les niveaux fins au-dessus des grossiers ; seule la zone de la caméra.
-    for (&(n, x, y), (e, _)) in carte_res.tuiles.iter() {
-        let Ok((mut tr, mut vis, _)) = sprites.get_mut(*e) else { continue };
-        let m = v.monde(carte::centre((n, x, y)));
-        tr.translation = Vec3::new(m[0], m[1], -3.0 - n as f32 * 0.01);
-        let zone = (x * (1 << n)).div_euclid(beta1_common::geo::ZONE_STRIDE);
-        let voulue = if zone == i32::from(v.zone()) { Visibility::Inherited } else { Visibility::Hidden };
+    let g = globe.globe.as_ref();
+    let dist = v.distance(hauteur(&fenetres));
+    // Globe : derrière tout, à partir de quelques dizaines de kilomètres.
+    for &(e, ce) in &globe.morceaux {
+        let Ok((mut tr, mut vis, _)) = q.get_mut(e) else { continue };
+        let voulue = match g {
+            Some(g) if dist > GLOBE_MIN => {
+                let (t, r, k) = g.pose(ce);
+                *tr = Transform { translation: t, rotation: r, scale: Vec3::splat(k) };
+                Visibility::Inherited
+            }
+            _ => Visibility::Hidden,
+        };
         if *vis != voulue {
             *vis = voulue;
         }
+    }
+    // Densités : à plat seulement (5 km autour de la vue).
+    let actif = g.is_some_and(|g| g.actif);
+    for (t, c) in &mut couches.tiles {
+        let rect = (t.zone(), f64::from(t.zone_ix()) * 1000.0, f64::from(t.iy) * 1000.0, 1000.0, 1000.0);
+        poser_couche(c, rect, 0, v, g, &quad, &mut meshes, &mut q);
+    }
+    // Carte de fond : les niveaux fins sur le territoire, à partir de 32 km sur le globe.
+    for (&k, c) in carte_res.tuiles.iter_mut() {
+        let (zone, x0, y0, l) = carte::emprise(k);
+        let subdiv = if k.0 >= N_DRAPE { 16 } else { 0 };
+        poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
     }
     // Population : pleine de loin, estompée de près pour laisser voir la carte.
     let alpha = ((v.echelle.max(1.0).log2() - 3.0) / 5.0).clamp(0.0, 1.0) * 0.65 + 0.35;
-    let Some(pop) = &population.population else { return };
-    for (zone, (e, _)) in &population.zones {
-        let (Some(et), Ok((mut tr, mut vis, mut sprite))) = (pop.etendues.get(zone), sprites.get_mut(*e)) else {
-            continue;
-        };
-        if (sprite.color.alpha() - alpha).abs() > 0.01 {
-            sprite.color = Color::srgba(1.0, 1.0, 1.0, alpha);
-        }
-        let m = v.monde(et.centre());
-        tr.translation = Vec3::new(m[0], m[1], -2.0);
-        // Une projection à la fois : les autres zones n'ont pas de position dans celle-ci.
-        let voulue = if *zone == v.zone() { Visibility::Inherited } else { Visibility::Hidden };
-        if *vis != voulue {
-            *vis = voulue;
+    let CouchesPopulation { population: Some(pop), zones, .. } = &mut *population else { return };
+    for (zone, c) in zones.iter_mut() {
+        let Some(e) = pop.etendues.get(zone) else { continue };
+        let rect = (
+            *zone,
+            f64::from(e.sud_ouest.zone_ix()) * 1000.0,
+            f64::from(e.sud_ouest.iy) * 1000.0,
+            f64::from(e.taille[0]) * 1000.0,
+            f64::from(e.taille[1]) * 1000.0,
+        );
+        poser_couche(c, rect, 48, v, g, &quad, &mut meshes, &mut q);
+        // Sur le globe, la population est la seule vue des zombies : pleine.
+        let a = if actif { 0.85 } else { alpha };
+        if mats.get(&c.materiau).is_some_and(|m| (m.reglage.x - a).abs() > 0.01)
+            && let Some(mut m) = mats.get_mut(&c.materiau)
+        {
+            m.reglage.x = a;
         }
     }
 }

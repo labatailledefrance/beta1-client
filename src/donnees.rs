@@ -96,12 +96,33 @@ fn est_departement(d: &str) -> bool {
     d.len() == 4 && d.starts_with('D') && d[1..].bytes().all(|o| o.is_ascii_digit() || o == b'A' || o == b'B')
 }
 
-/// Empreinte de l'index national annoncée par le MANIFESTE des tiles (ligne `index <empreinte>`).
-pub fn empreinte_index(manifeste: &str) -> Option<&str> {
+/// Empreinte d'un fichier national annoncée par le MANIFESTE des tiles (ligne `<cle> <empreinte>`).
+pub fn empreinte<'a>(manifeste: &'a str, cle: &str) -> Option<&'a str> {
     entrees(manifeste)
-        .find_map(|l| l.strip_prefix("index "))
+        .find_map(|l| l.strip_prefix(cle).and_then(|r| r.strip_prefix(' ')))
         .map(str::trim)
         .filter(|e| e.len() >= 16 && e.bytes().all(|o| o.is_ascii_hexdigit()))
+}
+
+/// Empreinte de l'index national annoncée par le MANIFESTE des tiles (ligne `index <empreinte>`).
+pub fn empreinte_index(manifeste: &str) -> Option<&str> {
+    empreinte(manifeste, "index")
+}
+
+/// Vérifie qu'un fichier a l'empreinte annoncée par le MANIFESTE (préfixe BLAKE3 hexadécimal).
+pub fn verifier(nom: &str, octets: &[u8], empreinte: &str) -> Result<(), String> {
+    let obtenue = blake3::hash(octets).to_hex();
+    if obtenue.starts_with(empreinte) {
+        Ok(())
+    } else {
+        Err(format!("{nom} : empreinte {} au lieu de {empreinte}", &obtenue[..16]))
+    }
+}
+
+/// Lit `monde.bin` (masque des terres du globe) : empreinte, puis décodage strict.
+pub fn lire_monde(octets: &[u8], empreinte: &str) -> Result<beta1_common::monde::Monde, String> {
+    verifier("monde.bin", octets, empreinte)?;
+    beta1_common::monde::Monde::decode(octets).map_err(|_| "monde.bin illisible".to_owned())
 }
 
 /// La publication de tiles a une carte de fond (ligne `carte <empreinte>` du MANIFESTE).
@@ -111,10 +132,7 @@ pub fn a_une_carte(manifeste: &str) -> bool {
 
 /// Lit `index.bin` : empreinte annoncée par le MANIFESTE, puis décodage strict.
 pub fn lire_index(octets: &[u8], empreinte: &str) -> Result<NationalIndex, String> {
-    let obtenue = blake3::hash(octets).to_hex();
-    if !obtenue.starts_with(empreinte) {
-        return Err(format!("index.bin : empreinte {} au lieu de {empreinte}", &obtenue[..16]));
-    }
+    verifier("index.bin", octets, empreinte)?;
     NationalIndex::decode(octets).map_err(|_| "index.bin illisible".to_owned())
 }
 
@@ -130,6 +148,8 @@ pub struct EtatDonnees {
     pub departements: Option<Vec<String>>,
     /// Empreinte de l'index national (MANIFESTE des tiles).
     pub empreinte_index: Option<String>,
+    /// Empreinte du masque des terres du globe (ligne `monde` du MANIFESTE), s'il y en a un.
+    pub empreinte_monde: Option<String>,
     /// Index national, une fois téléchargé et vérifié.
     pub index: Option<NationalIndex>,
     /// La publication a une carte de fond (ligne `carte` du MANIFESTE).
@@ -204,6 +224,8 @@ mod tests {
         assert_eq!(departements(&t), ["D029", "D02A", "D974"]);
         assert_eq!(empreinte_index(&t), Some("382b9db6312ec2cf"));
         assert_eq!(empreinte_index("publication a\nindex ../../x\n"), None);
+        assert_eq!(empreinte("index 382b9db6312ec2cf\nmonde 02e30c0f961de622\n", "monde"), Some("02e30c0f961de622"));
+        assert_eq!(empreinte("mondes 02e30c0f961de622\n", "monde"), None);
         assert!(!a_une_carte(&t));
         assert!(a_une_carte("publication a\ncarte 1b192b38371751e7\n"));
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
