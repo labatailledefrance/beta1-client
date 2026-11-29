@@ -1,0 +1,343 @@
+//! Relief en 3D (wasm32) : tiles lues par plages HTTP autour du point visé,
+//! décodées et maillées quelques-unes par image, posées relativement à
+//! l'origine du rendu. Logique pure dans [`crate::relief`].
+//!
+//! Le navigateur n'a qu'un thread pour Bevy (F-04) : au plus deux tiles
+//! décodées et deux maillages faits par image, comme un serveur qui limite le
+//! débit d'un client pour garder la main.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+
+use beta1_common::geo::{Pos, TileId};
+use beta1_common::paquets::Paquets;
+use beta1_common::tile::{self, SectionId, relief as rel, sections};
+
+use crate::app::{DonneesRes, GlobeRes, VueRes};
+use crate::donnees;
+use crate::relief::{self, Sol};
+use crate::web::Requetes;
+
+/// Requêtes du relief.
+#[derive(Clone, Copy)]
+enum Req {
+    Paquets,
+    /// Index d'un paquet : (rang du département dans la liste, bx, by).
+    Index(u16, i32, i32),
+    /// Tile (ix, iy) avec la zone.
+    Tile(i32, i32),
+}
+
+/// Index d'un paquet de tiles : demandé, absent, ou (ix, iy dans la zone) → (décalage, taille).
+enum Index {
+    Demande,
+    Absent,
+    Pret(BTreeMap<(i32, i32), (u64, u64)>),
+}
+
+/// Une tile du relief.
+enum Tuile {
+    Demandee,
+    /// Mer, ou hors des données.
+    Absente,
+    Prete {
+        sol: Box<Sol>,
+        niveau: Option<u8>,
+        entite: Option<Entity>,
+        mesh: Option<Handle<Mesh>>,
+    },
+}
+
+/// Relief : liste des paquets, index des paquets, tiles.
+#[derive(Resource, Default)]
+pub struct Terrain {
+    paquets: Option<Paquets>,
+    paquets_demandes: bool,
+    index: BTreeMap<(u16, i32, i32), Index>,
+    tiles: BTreeMap<TileId, Tuile>,
+    recues: VecDeque<(TileId, Vec<u8>)>,
+    en_vol: usize,
+    materiau: Option<Handle<StandardMaterial>>,
+}
+
+/// Requêtes du relief en vol au plus.
+const EN_VOL_MAX: usize = 16;
+/// Tiles décodées, et maillages faits, par image au plus.
+const PAR_IMAGE: usize = 2;
+/// Hauteur des jupes sous les bords des tiles (m).
+const JUPE: f32 = 30.0;
+/// Tiles oubliées au-delà de cette distance du point visé (m).
+const OUBLI: f32 = 9000.0;
+
+impl Terrain {
+    /// Altitude du sol (m) en `p`, si sa tile est chargée.
+    pub fn altitude(&self, p: Pos) -> Option<f32> {
+        match self.tiles.get(&p.tile) {
+            Some(Tuile::Prete { sol, .. }) => Some(sol.altitude(p.local)),
+            Some(Tuile::Absente) => Some(0.0),
+            _ => None,
+        }
+    }
+}
+
+/// Relief des tiles.
+pub struct TerrainPlugin;
+
+impl Plugin for TerrainPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Terrain>()
+            .insert_non_send(Requetes::<Req>::new())
+            .add_systems(Update, (demander, recevoir, mailler).chain().after(crate::app::placer_camera));
+    }
+}
+
+/// Distance de la caméra au point visé (m).
+fn distance(v: &crate::vue::Vue, fenetres: &Query<&Window>) -> f32 {
+    v.distance(fenetres.single().map_or(720.0, |f| f.height()))
+}
+
+/// Demande la liste des paquets, les index des paquets et les tiles autour du point visé.
+fn demander(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    donnees: Res<DonneesRes>,
+    fenetres: Query<&Window>,
+    requetes: NonSend<Requetes<Req>>,
+    mut terrain: ResMut<Terrain>,
+) {
+    let (Some(p), Some(e)) = (&donnees.0.publications, &donnees.0.empreinte_paquets) else { return };
+    let t = &mut *terrain;
+    if !t.paquets_demandes {
+        requetes.get(Req::Paquets, &p.url_tiles("paquets.bin"));
+        t.paquets_demandes = true;
+        let _ = e;
+    }
+    let (Some(v), Some(paquets)) = (&vue.0, &t.paquets) else { return };
+    if globe.actif() || distance(v, &fenetres) > relief::VISIBLE {
+        return;
+    }
+    for tile in relief::autour(v.centre, relief::NIVEAUX[2] * 1.12) {
+        if t.en_vol >= EN_VOL_MAX {
+            break;
+        }
+        if t.tiles.contains_key(&tile) {
+            continue;
+        }
+        let (zone, zi, iy) = (tile.zone(), tile.zone_ix(), tile.iy);
+        let bloc = tile::pack_of(zi, iy);
+        let mut attente = false;
+        let mut trouve = None;
+        for (k, (d, blocs)) in paquets.departements().iter().enumerate() {
+            if relief::zone_departement(d) != zone || blocs.binary_search(&bloc).is_err() {
+                continue;
+            }
+            let cle = (k as u16, bloc.0, bloc.1);
+            match t.index.get(&cle) {
+                None => {
+                    let fin = tile::pack_index_len((tile::PACK_SIDE * tile::PACK_SIDE) as usize) as u64;
+                    requetes.get_plage(
+                        Req::Index(cle.0, bloc.0, bloc.1),
+                        &p.url_tiles(&relief::chemin_paquet(d, bloc)),
+                        0,
+                        fin,
+                    );
+                    t.index.insert(cle, Index::Demande);
+                    t.en_vol += 1;
+                    attente = true;
+                }
+                Some(Index::Demande) => attente = true,
+                Some(Index::Absent) => {}
+                Some(Index::Pret(m)) => {
+                    if let Some(&(o, l)) = m.get(&(zi, iy)) {
+                        trouve = Some((d.clone(), o, l));
+                    }
+                }
+            }
+        }
+        match trouve {
+            Some((d, o, l)) => {
+                requetes.get_plage(
+                    Req::Tile(tile.ix, tile.iy),
+                    &p.url_tiles(&relief::chemin_paquet(&d, bloc)),
+                    o,
+                    o + l,
+                );
+                t.tiles.insert(tile, Tuile::Demandee);
+                t.en_vol += 1;
+            }
+            None if !attente => {
+                t.tiles.insert(tile, Tuile::Absente);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Décode une tile : relief de 2 m et occupation du sol ; `Ok(None)` pour une
+/// tile sans relief (pleine mer : la carte suffit).
+fn decoder(b: &[u8]) -> Result<Option<Sol>, ()> {
+    let t = tile::decode(b, true).map_err(|_| ())?;
+    let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
+    let r = rel::decode(&r, 2).map_err(|_| ())?;
+    let occ = t.section(SectionId::Occupation).ok().flatten();
+    Ok(Sol::new(&r, occ.as_deref().and_then(|o| sections::occupation(o).ok())))
+}
+
+/// Réponses reçues ; quelques tiles décodées par image.
+fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
+    let t = &mut *terrain;
+    for (cle, r) in requetes.drain() {
+        if !matches!(cle, Req::Paquets) {
+            t.en_vol = t.en_vol.saturating_sub(1);
+        }
+        match (cle, r) {
+            (Req::Paquets, Ok(rep)) => {
+                let e = donnees.0.empreinte_paquets.clone().unwrap_or_default();
+                match donnees::verifier("paquets.bin", &rep.octets, &e)
+                    .and_then(|()| Paquets::decode(&rep.octets).map_err(|_| "paquets.bin illisible".to_owned()))
+                {
+                    Ok(p) => {
+                        info!("relief : {} paquets dans {} départements", p.len(), p.departements().len());
+                        t.paquets = Some(p);
+                    }
+                    Err(e) => donnees.0.erreur = Some(e),
+                }
+            }
+            (Req::Paquets, Err(e)) => warn!("paquets.bin : {e}"),
+            (Req::Index(d, bx, by), r) => {
+                let etat = match r.ok().and_then(|rep| {
+                    tile::decode_pack_index(rep.plage(0, rep.debut + rep.octets.len() as u64).unwrap_or(&[])).ok()
+                }) {
+                    Some(e) => {
+                        Index::Pret(e.into_iter().map(|p| ((p.ix, p.iy), (p.offset, u64::from(p.len)))).collect())
+                    }
+                    None => Index::Absent,
+                };
+                t.index.insert((d, bx, by), etat);
+            }
+            (Req::Tile(ix, iy), Ok(rep)) => {
+                let o = rep.debut;
+                t.recues
+                    .push_back((TileId { ix, iy }, rep.plage(o, o + rep.octets.len() as u64).unwrap_or(&[]).to_vec()));
+            }
+            (Req::Tile(ix, iy), Err(e)) => {
+                debug!("relief ({ix}, {iy}) : {e}");
+                t.tiles.insert(TileId { ix, iy }, Tuile::Absente);
+            }
+        }
+    }
+    for _ in 0..PAR_IMAGE {
+        let Some((id, b)) = t.recues.pop_front() else { break };
+        let etat = match decoder(&b) {
+            Ok(Some(sol)) => Tuile::Prete { sol: Box::new(sol), niveau: None, entite: None, mesh: None },
+            Ok(None) => Tuile::Absente,
+            Err(()) => {
+                warn!("relief : tile ({}, {}) illisible", id.ix, id.iy);
+                Tuile::Absente
+            }
+        };
+        t.tiles.insert(id, etat);
+    }
+}
+
+/// Maillage Bevy d'un maillage du relief.
+fn mesh(m: relief::Maillage) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normales)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, m.couleurs)
+        .with_inserted_indices(Indices::U32(m.indices))
+}
+
+/// Niveau de détail de chaque tile prête ; maillages refaits (quelques-uns par
+/// image) ; tiles posées, cachées de loin ou sur le globe, oubliées au-delà de 9 km.
+#[allow(clippy::too_many_arguments)]
+fn mailler(
+    mut commands: Commands,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    fenetres: Query<&Window>,
+    cameras: Query<&Transform, With<IsDefaultUiCamera>>,
+    mut terrain: ResMut<Terrain>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+) {
+    let Some(v) = &vue.0 else { return };
+    let Ok(cam) = cameras.single() else { return };
+    let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
+    let t = &mut *terrain;
+    let materiau = t
+        .materiau
+        .get_or_insert_with(|| {
+            mats.add(StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: 1.0,
+                reflectance: 0.1,
+                ..default()
+            })
+        })
+        .clone();
+    // Oubli des tiles lointaines (données et maillages).
+    let loin: Vec<TileId> =
+        t.tiles.keys().filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > OUBLI).copied().collect();
+    for id in loin {
+        if let Some(Tuile::Prete { entite, mesh, .. }) = t.tiles.remove(&id) {
+            if let Some(e) = entite {
+                commands.entity(e).despawn();
+            }
+            if let Some(m) = mesh {
+                meshes.remove(&m);
+            }
+        }
+    }
+    let mut faits = 0;
+    for (id, tuile) in &mut t.tiles {
+        let Tuile::Prete { sol, niveau, entite, mesh: m } = tuile else { continue };
+        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
+        let centre = Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0]));
+        let voulu = if visible { relief::niveau(cam.translation.distance(centre), *niveau) } else { *niveau };
+        if voulu != *niveau && (voulu.is_none() || faits < PAR_IMAGE) {
+            if let Some(old) = m.take() {
+                meshes.remove(&old);
+            }
+            match voulu {
+                Some(n) => {
+                    let h = meshes.add(mesh(relief::mailler(sol, n, JUPE)));
+                    faits += 1;
+                    match entite {
+                        Some(e) => {
+                            commands.entity(*e).insert(Mesh3d(h.clone()));
+                        }
+                        None => {
+                            *entite = Some(
+                                commands
+                                    .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::default()))
+                                    .id(),
+                            );
+                        }
+                    }
+                    *m = Some(h);
+                }
+                None => {
+                    if let Some(e) = entite.take() {
+                        commands.entity(e).despawn();
+                    }
+                }
+            }
+            *niveau = voulu;
+        }
+        if let Some(e) = entite
+            && let Ok((mut tr, mut vis)) = poses.get_mut(*e)
+        {
+            tr.translation = Vec3::new(c[0], c[1], 0.0);
+            let voulue = if visible { Visibility::Inherited } else { Visibility::Hidden };
+            if *vis != voulue {
+                *vis = voulue;
+            }
+        }
+    }
+}

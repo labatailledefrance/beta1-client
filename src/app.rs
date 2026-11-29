@@ -37,6 +37,7 @@ use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::selection::{Selection, Textes};
 use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
+use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
 use crate::web::{Connection, NetEvent, Reponse, Requetes, server_url};
@@ -45,15 +46,15 @@ use crate::web::{Connection, NetEvent, Reponse, Requetes, server_url};
 struct StateRes(ClientState);
 
 #[derive(Resource, Default)]
-struct DonneesRes(EtatDonnees);
+pub(crate) struct DonneesRes(pub(crate) EtatDonnees);
 
 /// Caméra, une fois la position de départ reçue du serveur.
 #[derive(Resource, Default)]
-struct VueRes(Option<Vue>);
+pub(crate) struct VueRes(pub(crate) Option<Vue>);
 
 /// Globe : repère, vol en cours, morceaux posés.
 #[derive(Resource, Default)]
-struct GlobeRes {
+pub(crate) struct GlobeRes {
     globe: Option<Globe>,
     vol: Option<Vol>,
     /// Morceaux du globe et leur centre ECEF, une fois le masque des terres reçu.
@@ -61,7 +62,7 @@ struct GlobeRes {
 }
 
 impl GlobeRes {
-    fn actif(&self) -> bool {
+    pub(crate) fn actif(&self) -> bool {
         self.globe.as_ref().is_some_and(|g| g.actif)
     }
 }
@@ -204,6 +205,7 @@ pub fn run() {
             // publication d'assets du serveur de données. Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
+        crate::terrain::TerrainPlugin,
     ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
@@ -274,6 +276,16 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS),
     ));
     commands.insert_resource(Quad(meshes.add(Rectangle::new(1.0, 1.0))));
+    // Soleil bas du sud-ouest, ambiante froide (réglages de P-24, sans ombres pour l'instant).
+    commands.spawn((
+        DirectionalLight { illuminance: 9000.0, color: Color::srgb(1.0, 0.95, 0.85), ..default() },
+        Transform::from_xyz(-1.0, -1.0, 1.2).looking_at(Vec3::ZERO, Vec3::Z),
+    ));
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.75, 0.8, 0.95),
+        brightness: 900.0,
+        ..default()
+    });
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.render_layers =
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS);
     commands.spawn((
@@ -432,6 +444,7 @@ fn poll_requetes(
                     _ => etat.0.erreur = Some("publication sans index national".to_owned()),
                 }
                 // Le globe est un plus : une publication sans masque des terres reste jouable.
+                etat.0.empreinte_paquets = donnees::empreinte(&texte, "paquets").map(str::to_owned);
                 if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
                     requetes.get(Requete::Monde, &p.url_tiles("monde.bin"));
                     etat.0.empreinte_monde = Some(e.to_owned());
@@ -496,12 +509,27 @@ enum Sous {
 }
 
 /// Ce qui est sous un point de l'écran.
-fn sous(curseur: Vec2, vue: &Vue, globe: &GlobeRes, cameras: &Query<(&Camera, &GlobalTransform)>) -> Option<Sous> {
+fn sous(
+    curseur: Vec2,
+    vue: &Vue,
+    globe: &GlobeRes,
+    terrain: &Terrain,
+    cameras: &Query<(&Camera, &GlobalTransform)>,
+) -> Option<Sous> {
     let (cam, gt) = cameras.iter().find(|(c, _)| c.order == 0)?;
     let r = cam.viewport_to_world(gt, curseur).ok()?;
     match &globe.globe {
         Some(g) if g.actif => g.sous(r.origin.as_dvec3(), r.direction.as_dvec3()).map(Sous::Globe),
-        _ => vue.sol(r.origin.to_array(), r.direction.to_array()).map(Sous::Sol),
+        _ => {
+            // Plan à l'altitude du sol trouvé, quatre fois : assez pour un relief doux.
+            let (o, d) = (r.origin.to_array(), r.direction.to_array());
+            let mut p = vue.sol(o, d)?;
+            for _ in 0..4 {
+                let h = terrain.altitude(p).unwrap_or(0.0);
+                p = vue.sol([o[0], o[1], o[2] - h], d)?;
+            }
+            Some(Sous::Sol(p))
+        }
     }
 }
 
@@ -517,6 +545,7 @@ fn commandes(
     temps: Res<Time>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
+    terrain: Res<Terrain>,
 ) {
     let Some(v) = &mut vue.0 else { return };
     let h = hauteur(&fenetres);
@@ -556,7 +585,7 @@ fn commandes(
     if molette.delta.y != 0.0 {
         globe.vol = None;
         let f = 1.19f32.powf(-molette.delta.y.signum());
-        let avant = curseur.and_then(|c| sous(c, v, &globe, &cameras));
+        let avant = curseur.and_then(|c| sous(c, v, &globe, &terrain, &cameras));
         v.zoomer(f);
         v.echelle = v.echelle.min(Vue::echelle_de(globe::DIST_MAX, h));
         // Vers le curseur : le point sous la souris s'éloigne du centre comme l'échelle.
@@ -629,6 +658,7 @@ fn souris_unites(
     state: Res<StateRes>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
+    terrain: Res<Terrain>,
     clavier: Res<ButtonInput<KeyCode>>,
     boutons: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
@@ -638,7 +668,7 @@ fn souris_unites(
     let Ok(f) = fenetres.single() else { return };
     let curseur = f.cursor_position();
     // Sur le globe, pas d'unités sous le curseur.
-    let monde = |c: Vec2| match sous(c, v, &globe, &cameras) {
+    let monde = |c: Vec2| match sous(c, v, &globe, &terrain, &cameras) {
         Some(Sous::Sol(p)) => Some(p),
         _ => None,
     };
@@ -740,23 +770,30 @@ fn envoyer_vue(connection: Option<NonSend<Connection>>, state: Res<StateRes>, mu
 }
 
 /// Place la caméra (orbite autour du point visé), le repère du globe et le fond.
-fn placer_camera(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn placer_camera(
     vue: Res<VueRes>,
     mut globe: ResMut<GlobeRes>,
     fenetres: Query<&Window>,
+    terrain: Res<Terrain>,
+    temps: Res<Time>,
+    mut z: Local<f32>,
     mut fond: ResMut<ClearColor>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     let Some(v) = &vue.0 else { return };
     let dist = v.distance(hauteur(&fenetres));
+    // Point visé à l'altitude du sol (lissée : pas de saut quand une tile arrive).
+    let voulu = if dist <= crate::relief::VISIBLE { terrain.altitude(v.centre).unwrap_or(*z) } else { 0.0 };
+    *z += (voulu - *z) * (1.0 - (-temps.delta_secs() * 8.0).exp());
     let c = v.monde(v.centre);
     let actif = globe.actif();
     if let Some(g) = &mut globe.globe {
         g.poser(dist, c);
     }
     for (mut t, mut p) in &mut cameras {
-        let o = v.oeil(dist, 0.0);
-        *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], 0.0), Vec3::Z);
+        let o = v.oeil(dist, *z);
+        *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], *z), Vec3::Z);
         if let Projection::Perspective(p) = &mut *p {
             p.near = (dist * 0.01).clamp(0.5, 50_000.0);
             p.far = dist * 1.6 + if actif { 2.0e7 } else { 0.0 };
@@ -778,10 +815,11 @@ struct HorlogeZombies {
     recu: f32,
 }
 
-/// Point du rendu au sol.
-fn sol(v: &Vue, p: Pos) -> Vec3 {
+/// Point du rendu au sol (au-dessus du relief, s'il est chargé).
+fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
-    Vec3::new(m[0], m[1], 0.0)
+    let z = terrain.and_then(|t| t.altitude(p)).map_or(0.0, |h| h + 0.3);
+    Vec3::new(m[0], m[1], z)
 }
 
 /// Grille des tiles, zombies et unités, en traits posés au sol.
@@ -793,6 +831,7 @@ fn dessiner(
     sel: Res<SelectionRes>,
     fenetres: Query<&Window>,
     temps: Res<Time>,
+    terrain: Res<Terrain>,
     mut horloge: Local<HorlogeZombies>,
     mut gizmos: Gizmos,
 ) {
@@ -807,12 +846,14 @@ fn dessiner(
         return;
     }
     let Ok(f) = fenetres.single() else { return };
+    // De près, sur le relief ; de loin, sur la carte.
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     // Grille des tiles : un carré autour du point visé, assez grand pour l'écran.
     let demi = Vec2::new(f.width(), f.height()).max_element() * v.echelle;
     let c = v.monde(v.centre);
     let (bas, haut) = (Vec2::new(c[0], c[1]) - demi, Vec2::new(c[0], c[1]) + demi);
     // Bords des tiles : l'origine est au centre de sa tile, les bords tombent sur ±500 + k × 1 000.
-    if v.echelle < 15.0 {
+    if v.echelle < 15.0 && relief.is_none() {
         let grille = Color::srgb(0.2, 0.24, 0.2);
         let premier = |x: f32| ((x + 500.0) / 1000.0).floor() * 1000.0 - 500.0;
         let mut x = premier(bas.x);
@@ -826,7 +867,7 @@ fn dessiner(
             y += 1000.0;
         }
     }
-    dessiner_unites(v, &state.0, &sel, &mut gizmos);
+    dessiner_unites(v, relief, &state.0, &sel, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -838,13 +879,13 @@ fn dessiner(
     let orange = Color::srgb(1.0, 0.55, 0.1);
     for (p, etat) in state.0.zombies.positions_etats(dt) {
         let couleur = if etat == beta1_common::protocol::ETAT_CHASSE { orange } else { rouge };
-        gizmos.circle(Isometry3d::from_translation(sol(v, p)), rayon, couleur).resolution(8);
+        gizmos.circle(Isometry3d::from_translation(sol(v, relief, p)), rayon, couleur).resolution(8);
     }
 }
 
 /// Unités (sélection, but, mordues), tirs récents, rectangle de sélection.
-fn dessiner_unites(v: &Vue, state: &ClientState, sel: &SelectionRes, gizmos: &mut Gizmos) {
-    let pt = |p: Pos| sol(v, p);
+fn dessiner_unites(v: &Vue, relief: Option<&Terrain>, state: &ClientState, sel: &SelectionRes, gizmos: &mut Gizmos) {
+    let pt = |p: Pos| sol(v, relief, p);
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
     let vert = Color::srgb(0.35, 0.9, 0.45);
     let violet = Color::srgb(0.75, 0.35, 0.95);

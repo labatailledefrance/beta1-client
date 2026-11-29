@@ -1,0 +1,272 @@
+//! Relief des tiles (B-01, C-02), en logique pure : où lire une tile, niveau
+//! de détail selon la distance, altitude au sol, maillage. Porté de P-26
+//! (`client/flux.rs`, `client/scene.rs`), relief seul (sans bâtiments).
+//!
+//! Le client lit la tile par plages HTTP (index du paquet, puis la tile),
+//! garde le relief de 2 m réduit à 4 m et l'occupation du sol, et en fait un
+//! maillage par tile : 4 m de près, 8 m plus loin, avec des jupes sur les
+//! bords pour cacher les écarts entre niveaux voisins. Comme un cache à deux
+//! niveaux : la donnée reste, le maillage se refait au besoin.
+
+use beta1_common::geo::{Pos, TileId};
+use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
+use beta1_common::tile::relief::{NONE, Nodes};
+
+/// Pas de la grille gardée (m) et nœuds par côté.
+pub const PAS: f32 = 4.0;
+/// Nœuds par côté de la grille gardée (1 000 m / 4 m + 1).
+pub const COTE: usize = 251;
+/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 16 m.
+pub const NIVEAUX: [f32; 3] = [850.0, 3000.0, 5000.0];
+/// Pas du maillage de chaque niveau, en nœuds de la grille gardée.
+const SAUT: [usize; 3] = [1, 2, 4];
+/// Marge avant de passer à un niveau moins fin (part de la distance).
+const HYSTERESIS: f32 = 1.12;
+/// Au-delà de cette distance de la caméra au point visé (m), pas de relief :
+/// la carte. Au-delà des tiles maillées, la carte à plat sert de fond.
+pub const VISIBLE: f32 = 4000.0;
+
+/// Zone de projection d'un département : métropole, ou l'outre-mer d'après son code.
+pub fn zone_departement(d: &str) -> u8 {
+    match d {
+        "D971" | "D972" | "D977" | "D978" => 1,
+        "D973" => 2,
+        "D974" => 3,
+        "D976" => 4,
+        "D975" => 5,
+        _ => 0,
+    }
+}
+
+/// Chemin d'un paquet de tiles dans la publication.
+pub fn chemin_paquet(departement: &str, (bx, by): (i32, i32)) -> String {
+    format!("departements/{departement}/paquets/bloc_x{bx}_y{by}.p07")
+}
+
+/// Niveau voulu à `distance` m de l'œil, sachant le niveau `actuel` (hystérésis) ; `None` au-delà.
+pub fn niveau(distance: f32, actuel: Option<u8>) -> Option<u8> {
+    let marge =
+        |k: usize| if actuel.is_some_and(|a| usize::from(a) <= k) { NIVEAUX[k] * HYSTERESIS } else { NIVEAUX[k] };
+    (0..NIVEAUX.len()).find(|&k| distance < marge(k)).map(|k| k as u8)
+}
+
+/// Couleur (sRGB) d'une case d'occupation, dans la palette d'état-major.
+pub fn couleur(occ: u8) -> [u8; 3] {
+    if occ & OCC_SEA != 0 || occ & OCC_SALT != 0 {
+        [54, 70, 84]
+    } else if occ & OCC_FORESHORE != 0 {
+        [120, 116, 96]
+    } else if occ & OCC_WATER != 0 {
+        [70, 96, 120]
+    } else {
+        match occ & 15 {
+            0 => [128, 124, 100],
+            // Forêts, bois, peupleraie, forêt ouverte.
+            1..=4 | 9 | 10 => [66, 88, 62],
+            OCC_FOREIGN => [90, 90, 90],
+            _ => [104, 118, 86],
+        }
+    }
+}
+
+/// Sol d'une tile : altitudes (m) au pas de 4 m (ligne 0 au sud) et couleur de chaque nœud.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sol {
+    /// Altitudes, `COTE × COTE`.
+    pub alt: Vec<f32>,
+    /// Couleurs sRGB, `COTE × COTE`.
+    pub couleurs: Vec<[u8; 3]>,
+}
+
+impl Sol {
+    /// Depuis le relief de 2 m (501 nœuds par côté) et l'occupation à 2 m (500 × 500, ligne 0 au sud).
+    pub fn new(relief: &Nodes, occupation: Option<&[u8]>) -> Option<Sol> {
+        if relief.step != 2 || relief.side != 501 {
+            return None;
+        }
+        let mut alt = Vec::with_capacity(COTE * COTE);
+        let mut couleurs = Vec::with_capacity(COTE * COTE);
+        for j in 0..COTE {
+            for i in 0..COTE {
+                let v = relief.get(2 * i, 2 * j);
+                alt.push(if v == NONE { 0.0 } else { v as f32 / 100.0 });
+                let (ci, cj) = ((2 * i).min(499), (2 * j).min(499));
+                let occ = occupation.and_then(|o| o.get(cj * 500 + ci)).copied().unwrap_or(OCC_SEA);
+                couleurs.push(couleur(occ));
+            }
+        }
+        Some(Sol { alt, couleurs })
+    }
+
+    /// Altitude (m) au point local `l` (m depuis le centre de la tile), interpolée sur le triangle du maillage fin.
+    pub fn altitude(&self, l: [f32; 2]) -> f32 {
+        let x = ((l[0] + 500.0) / PAS).clamp(0.0, (COTE - 1) as f32);
+        let y = ((l[1] + 500.0) / PAS).clamp(0.0, (COTE - 1) as f32);
+        let (i, j) = ((x as usize).min(COTE - 2), (y as usize).min(COTE - 2));
+        let (fx, fy) = (x - i as f32, y - j as f32);
+        let a = |i: usize, j: usize| self.alt[j * COTE + i];
+        // Même diagonale que le maillage (sud-ouest → nord-est).
+        if fx >= fy {
+            a(i, j) + fx * (a(i + 1, j) - a(i, j)) + fy * (a(i + 1, j + 1) - a(i + 1, j))
+        } else {
+            a(i, j) + fy * (a(i, j + 1) - a(i, j)) + fx * (a(i + 1, j + 1) - a(i, j + 1))
+        }
+    }
+}
+
+/// Maillage d'une tile : positions relatives au centre de la tile, normales, couleurs (linéaires), indices.
+#[derive(Debug, Default, Clone)]
+pub struct Maillage {
+    /// Positions (m).
+    pub positions: Vec<[f32; 3]>,
+    /// Normales.
+    pub normales: Vec<[f32; 3]>,
+    /// Couleurs RGBA linéaires.
+    pub couleurs: Vec<[f32; 4]>,
+    /// Triangles, sens direct vu d'en haut.
+    pub indices: Vec<u32>,
+}
+
+/// sRGB → linéaire.
+fn lineaire(c: u8) -> f32 {
+    let c = f32::from(c) / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Maillage du niveau `niveau`, avec des jupes de `jupe` m sous les bords.
+pub fn mailler(sol: &Sol, niveau: u8, jupe: f32) -> Maillage {
+    let s = SAUT[usize::from(niveau).min(SAUT.len() - 1)];
+    let n = (COTE - 1) / s + 1;
+    let pas = PAS * s as f32;
+    let a = |i: usize, j: usize| sol.alt[(j * s).min(COTE - 1) * COTE + (i * s).min(COTE - 1)];
+    let mut m = Maillage::default();
+    for j in 0..n {
+        for i in 0..n {
+            let (x, y) = (i as f32 * pas - 500.0, j as f32 * pas - 500.0);
+            let z = a(i, j);
+            // Normale par différences centrées.
+            let dx = (a((i + 1).min(n - 1), j) - a(i.saturating_sub(1), j))
+                / (pas * ((i + 1).min(n - 1) - i.saturating_sub(1)) as f32);
+            let dy = (a(i, (j + 1).min(n - 1)) - a(i, j.saturating_sub(1)))
+                / (pas * ((j + 1).min(n - 1) - j.saturating_sub(1)) as f32);
+            let l = (dx * dx + dy * dy + 1.0).sqrt();
+            m.positions.push([x, y, z]);
+            m.normales.push([-dx / l, -dy / l, 1.0 / l]);
+            let c = sol.couleurs[(j * s).min(COTE - 1) * COTE + (i * s).min(COTE - 1)];
+            m.couleurs.push([lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0]);
+        }
+    }
+    let n32 = n as u32;
+    for j in 0..n32 - 1 {
+        for i in 0..n32 - 1 {
+            let k = j * n32 + i;
+            m.indices.extend_from_slice(&[k, k + 1, k + n32 + 1, k, k + n32 + 1, k + n32]);
+        }
+    }
+    // Jupes : chaque bord, parcouru dans le sens direct vu de l'extérieur de la tile, descend de `jupe` m.
+    let bords: [Vec<u32>; 4] = [
+        (0..n32).collect(),                                    // sud, d'ouest en est
+        (0..n32).map(|j| j * n32 + n32 - 1).collect(),         // est, du sud au nord
+        (0..n32).rev().map(|i| (n32 - 1) * n32 + i).collect(), // nord, d'est en ouest
+        (0..n32).rev().map(|j| j * n32).collect(),             // ouest, du nord au sud
+    ];
+    for bord in bords {
+        let base = m.positions.len() as u32;
+        for &k in &bord {
+            let p = m.positions[k as usize];
+            m.positions.push([p[0], p[1], p[2] - jupe]);
+            m.normales.push(m.normales[k as usize]);
+            m.couleurs.push(m.couleurs[k as usize]);
+        }
+        for w in 0..bord.len() as u32 - 1 {
+            let (a, b) = (bord[w as usize], bord[w as usize + 1]);
+            let (c, d) = (base + w, base + w + 1);
+            m.indices.extend_from_slice(&[a, c, d, a, d, b]);
+        }
+    }
+    m
+}
+
+/// Tiles à moins de `rayon` m de `centre`, dans sa zone, les plus proches d'abord.
+pub fn autour(centre: Pos, rayon: f32) -> Vec<TileId> {
+    let r = (rayon / 1000.0).ceil() as i32 + 1;
+    let mut v: Vec<(f32, TileId)> = Vec::new();
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let t = TileId { ix: centre.tile.ix + dx, iy: centre.tile.iy + dy };
+            if t.zone() != centre.tile.zone() {
+                continue;
+            }
+            let d = centre.distance(Pos { tile: t, local: [0.0, 0.0] });
+            if d < rayon + 710.0 {
+                v.push((d, t));
+            }
+        }
+    }
+    v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    v.into_iter().map(|e| e.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pente() -> Sol {
+        // Plan incliné : 1 m par 100 m vers l'est, mer au nord de y = 0.
+        let mut r = Nodes::new(2);
+        for j in 0..501 {
+            for i in 0..501 {
+                r.cm[j * 501 + i] = (i as i32) * 2;
+            }
+        }
+        let mut occ = vec![0u8; 250_000];
+        for c in occ.iter_mut().skip(250 * 500) {
+            *c = OCC_SEA;
+        }
+        Sol::new(&r, Some(&occ)).unwrap_or_else(|| panic!())
+    }
+
+    #[test]
+    fn altitude_et_couleur() {
+        let s = pente();
+        assert!((s.altitude([-500.0, 0.0]) - 0.0).abs() < 1e-4);
+        assert!((s.altitude([500.0, 0.0]) - 10.0).abs() < 1e-4);
+        assert!((s.altitude([1.0, 3.0]) - 5.01).abs() < 1e-3);
+        assert_eq!(s.couleurs[0], couleur(0));
+        assert_eq!(s.couleurs[COTE * COTE - 1], couleur(OCC_SEA));
+        assert_eq!(Sol::new(&Nodes::new(4), None), None);
+    }
+
+    #[test]
+    fn maillages() {
+        let s = pente();
+        let fin = mailler(&s, 0, 20.0);
+        let n = COTE;
+        assert_eq!(fin.positions.len(), n * n + 4 * n);
+        assert_eq!(fin.indices.len(), (n - 1) * (n - 1) * 6 + 4 * (n - 1) * 6);
+        let gros = mailler(&s, 1, 20.0);
+        assert_eq!(gros.positions.len(), 126 * 126 + 4 * 126);
+        // Normale du plan incliné vers l'est : tournée vers l'ouest.
+        assert!(fin.normales[n * 100 + 100][0] < 0.0 && fin.normales[n * 100 + 100][2] > 0.99);
+        // Premier triangle en sens direct vu d'en haut.
+        let [a, b, c] = [0, 1, n + 1].map(|k| fin.positions[k]);
+        let z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        assert!(z > 0.0);
+    }
+
+    #[test]
+    fn niveaux_et_voisins() {
+        assert_eq!(niveau(500.0, None), Some(0));
+        assert_eq!(niveau(900.0, None), Some(1));
+        // Hystérésis : on garde le niveau fin un peu au-delà.
+        assert_eq!(niveau(900.0, Some(0)), Some(0));
+        assert_eq!(niveau(4000.0, None), Some(2));
+        assert_eq!(niveau(5100.0, None), None);
+        let brest = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
+        let v = autour(brest, 1500.0);
+        assert_eq!(v[0], brest.tile);
+        assert!(v.len() >= 9 && v.len() <= 25, "{}", v.len());
+        assert_eq!(zone_departement("D974"), 3);
+        assert_eq!(chemin_paquet("D029", (9, 427)), "departements/D029/paquets/bloc_x9_y427.p07");
+    }
+}
