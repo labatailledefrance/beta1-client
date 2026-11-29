@@ -8,10 +8,20 @@
     html, body { margin: 0; height: 100%; background: #101010; color: #e8e4dc; font-family: system-ui, sans-serif; }
     #jeu { display: block; width: 100%; height: 100%; }
     #message { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+    /* Téléchargement du wasm ; retiré par le jeu quand son propre écran s'affiche. */
+    #chargement { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 16px;
+                  align-items: center; justify-content: center; padding: 16px; background: #121412; }
+    #chargement .barre { width: min(320px, 100%); height: 8px; border: 1px solid #8c806b; box-sizing: border-box; }
+    #chargement .barre > div { width: 0; height: 100%; background: #d97333; }
   </style>
 </head>
 <body>
   <canvas id="jeu"></canvas>
+  <div id="chargement">
+    <div>La Bataille de France</div>
+    <div class="barre"><div></div></div>
+    <div class="texte">Téléchargement du jeu…</div>
+  </div>
   <div id="message"></div>
   <script type="module" src="./start.js"></script>
 </body>

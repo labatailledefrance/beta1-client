@@ -9,7 +9,8 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geodesie;
 use beta1_common::lieux::Lieux;
 
-use crate::app::{DonneesRes, GlobeRes, VueRes};
+use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::chargement::Etape;
 use crate::donnees;
 use crate::lieux::{Boutons, COULEURS, NOMS, nommee};
 use crate::terrain::Terrain;
@@ -45,7 +46,12 @@ impl Plugin for CarteLieuxPlugin {
         app.init_resource::<CarteLieux>()
             .insert_non_send(Requetes::<Req>::new())
             .add_systems(Startup, lire_boutons)
-            .add_systems(Update, (charger, panneau, cliquer, dessiner).chain().after(crate::app::placer_camera));
+            .add_systems(
+                Update,
+                (charger, panneau, cliquer.run_if(crate::app::jeu_ouvert), dessiner)
+                    .chain()
+                    .after(crate::app::placer_camera),
+            );
     }
 }
 
@@ -60,7 +66,19 @@ fn lire_boutons(mut c: ResMut<CarteLieux>) {
 }
 
 /// Demande `lieux.bin`, puis le lit (empreinte du MANIFESTE).
-fn charger(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut c: ResMut<CarteLieux>) {
+fn charger(
+    requetes: NonSend<Requetes<Req>>,
+    mut donnees: ResMut<DonneesRes>,
+    mut c: ResMut<CarteLieux>,
+    mut chargement: ResMut<ChargementRes>,
+) {
+    // Écran de chargement : rien à attendre si la publication n'a pas de lieux.
+    if donnees.0.departements.is_some() {
+        match donnees.0.empreinte_lieux {
+            Some(_) => chargement.0.noter(Etape::Lieux, u32::from(c.lieux.is_some()), 1),
+            None => chargement.0.noter(Etape::Lieux, 0, 0),
+        }
+    }
     if !c.demande
         && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_lieux)
     {

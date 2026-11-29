@@ -11,6 +11,7 @@ cargo build --release --target wasm32-unknown-unknown
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir dist \
   target/wasm32-unknown-unknown/release/beta1_client.wasm
 cp web/index.html web/start.js dist/
+sed -i "s/@TAILLE_WASM@/$(stat -c %s dist/beta1_client_bg.wasm)/" dist/start.js   # facultatif : avancement en %
 python3 -m http.server -d dist 8000
 ```
 
@@ -26,7 +27,9 @@ Au démarrage, le client lit `/publications.json` sur le même hôte. Ce fichier
 
 **Lieux** (C-02) : `lieux.bin` de la publication (ligne `lieux` du MANIFESTE) ; un symbole par lieu, face à la caméra, à plat ou sur le globe ; le nom de la FOB, du CTM et des poches de survivants écrit sur la carte ; un bouton par catégorie en bas à droite, gardé dans le navigateur (`localStorage`) ; mairies masquées par défaut, catégories denses seulement sous 60 m/px.
 
-En local, sans serveur de données, la ligne des données affiche l'erreur et le reste fonctionne.
+**Chargement** (C-04, H-05, H-06) : la page affiche l'avancement du téléchargement du wasm (taille écrite dans `start.js` à la construction de l'image ; la réponse est compressée à la volée, sans `Content-Length` utile), puis l'écran de chargement du jeu prend le relais. Il attend le `Welcome` du serveur, les fichiers nationaux (publications, manifestes, index, police), le globe, les lieux, les **paquets entiers de la carte de 32 km et plus** (44 fichiers, 15 Mo pour la France, une requête chacun sans plages : le pays et le globe se lisent ensuite en mémoire, huit tuiles par image, sans requête), les tuiles de la carte visibles au départ et le relief à moins de 3 km de la caméra de départ. Tant qu'il est ouvert, les commandes du joueur et les traits sont coupés ; Entrée le ferme sans attendre (une erreur s'y affiche aussi). Une fois fermé, il ne revient plus : en jeu, tout se charge à la volée.
+
+En local, sans serveur de données, l'écran de chargement et la ligne des données affichent l'erreur ; Entrée ouvre le jeu, et le reste fonctionne.
 
 En natif, seule la logique (`state`, `donnees`, `vue`, `globe`, `maillage`, `carte`, `selection`…) se compile et se teste : `cargo test`. Le rendu (`app`, `rendu`, shaders WESL intégrés au wasm) ne se compile qu'en wasm32. Le wasm passe de 35 à 46 Mo (9,8 Mo en gzip) avec le rendu 3D de Bevy.
 

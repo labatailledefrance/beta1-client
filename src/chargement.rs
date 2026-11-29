@@ -1,0 +1,167 @@
+//! Écran de chargement au démarrage (C-04, H-05, H-06) : avant d'ouvrir le
+//! jeu, le client reçoit le `Welcome`, lit les fichiers nationaux, la carte de
+//! 32 km et plus (le pays et le globe, sans requête ensuite) et ce qui entoure
+//! la caméra de départ (carte et relief). Comme un service qui ne se déclare
+//! prêt qu'une fois ses dépendances jointes, le jeu ne s'ouvre qu'une fois ce
+//! socle là ; ensuite tout se charge à la volée et l'écran ne revient plus.
+//!
+//! Chaque module note l'avancement de son étape ; ce module en tire la
+//! décision et les lignes affichées (logique pure, testée en natif).
+
+/// Une étape du chargement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Etape {
+    /// `Welcome` du serveur (caméra de départ, catalogue).
+    Serveur,
+    /// Publications, manifestes, index national, police.
+    Donnees,
+    /// Masque des terres du globe.
+    Globe,
+    /// Lieux d'intérêt.
+    Lieux,
+    /// Paquets de la carte de 32 km et plus, entiers.
+    CarteNationale,
+    /// Tuiles de la carte visibles depuis la caméra de départ.
+    CarteDepart,
+    /// Tiles du relief autour de la caméra de départ.
+    ReliefDepart,
+}
+
+/// Toutes les étapes, dans l'ordre affiché.
+pub const ETAPES: [Etape; 7] = [
+    Etape::Serveur,
+    Etape::Donnees,
+    Etape::Globe,
+    Etape::Lieux,
+    Etape::CarteNationale,
+    Etape::CarteDepart,
+    Etape::ReliefDepart,
+];
+
+impl Etape {
+    fn rang(self) -> usize {
+        ETAPES.iter().position(|e| *e == self).unwrap_or_default()
+    }
+
+    /// Nom affiché.
+    pub fn nom(self) -> &'static str {
+        match self {
+            Etape::Serveur => "Serveur",
+            Etape::Donnees => "Données nationales",
+            Etape::Globe => "Globe",
+            Etape::Lieux => "Lieux d'intérêt",
+            Etape::CarteNationale => "Carte du pays",
+            Etape::CarteDepart => "Carte du point de départ",
+            Etape::ReliefDepart => "Relief du point de départ",
+        }
+    }
+}
+
+/// Avancement du chargement.
+#[derive(Debug, Default)]
+pub struct Chargement {
+    /// (faits, total) de chaque étape ; `None` tant que le total n'est pas connu.
+    avancements: [Option<(u32, u32)>; ETAPES.len()],
+    /// Erreur qui empêche de finir (données, connexion) ; le joueur peut passer outre.
+    pub erreur: Option<String>,
+    /// Écran fermé : il ne revient plus.
+    pub ferme: bool,
+}
+
+impl Chargement {
+    /// Note l'avancement d'une étape (un total nul : rien à charger).
+    pub fn noter(&mut self, e: Etape, faits: u32, total: u32) {
+        if !self.ferme {
+            self.avancements[e.rang()] = Some((faits.min(total), total));
+        }
+    }
+
+    pub fn finie(&self, e: Etape) -> bool {
+        matches!(self.avancements[e.rang()], Some((f, t)) if f >= t)
+    }
+
+    /// Toutes les étapes finies.
+    pub fn fini(&self) -> bool {
+        ETAPES.iter().all(|e| self.finie(*e))
+    }
+
+    /// Part faite, de 0 à 1 : moyenne des étapes (une étape au total inconnu compte 0).
+    pub fn part(&self) -> f32 {
+        let s: f32 = self
+            .avancements
+            .iter()
+            .map(|a| match a {
+                Some((_, 0)) => 1.0,
+                Some((f, t)) => *f as f32 / *t as f32,
+                None => 0.0,
+            })
+            .sum();
+        s / ETAPES.len() as f32
+    }
+
+    /// Ferme l'écran si tout est chargé, ou si le joueur passe outre ; vrai à la fermeture.
+    pub fn fermer(&mut self, passer: bool) -> bool {
+        if !self.ferme && (passer || self.fini()) {
+            self.ferme = true;
+            return true;
+        }
+        false
+    }
+
+    /// Une ligne par étape : nom, puis « fait », compte ou « … ».
+    pub fn lignes(&self) -> Vec<String> {
+        ETAPES
+            .iter()
+            .map(|e| {
+                let etat = match self.avancements[e.rang()] {
+                    None => "…".to_owned(),
+                    Some((_, 0)) => "rien à charger".to_owned(),
+                    Some((f, t)) if f >= t => "prêt".to_owned(),
+                    Some((f, t)) => format!("{f} / {t}"),
+                };
+                format!("{} : {etat}", e.nom())
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avancement() {
+        let mut c = Chargement::default();
+        assert!(!c.fini());
+        assert_eq!(c.part(), 0.0);
+        assert!(c.lignes().iter().all(|l| l.ends_with('…')));
+        for e in ETAPES {
+            c.noter(e, 0, 4);
+        }
+        c.noter(Etape::Serveur, 1, 1);
+        c.noter(Etape::Globe, 0, 0);
+        assert!(c.finie(Etape::Serveur) && c.finie(Etape::Globe) && !c.finie(Etape::Donnees));
+        assert!((c.part() - 2.0 / 7.0).abs() < 1e-6);
+        c.noter(Etape::Lieux, 2, 4);
+        assert!(c.lignes().iter().any(|l| l.starts_with("Lieux") && l.ends_with("2 / 4")));
+        assert!(c.lignes().iter().any(|l| l.ends_with("rien à charger")));
+        assert!(!c.fermer(false));
+        for e in ETAPES {
+            c.noter(e, 9, 4);
+        }
+        assert!(c.fini());
+        assert_eq!(c.part(), 1.0);
+        assert!(c.fermer(false));
+        // Fermé : il ne rouvre pas, et ne bouge plus.
+        assert!(!c.fermer(false));
+        c.noter(Etape::Serveur, 0, 1);
+        assert!(c.finie(Etape::Serveur));
+    }
+
+    #[test]
+    fn passer_outre() {
+        let mut c = Chargement { erreur: Some("HTTP 404".into()), ..Default::default() };
+        assert!(c.fermer(true));
+        assert!(c.ferme);
+    }
+}
