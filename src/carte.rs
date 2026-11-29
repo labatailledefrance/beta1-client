@@ -81,6 +81,23 @@ pub fn visibles(centre: Pos, demi: [f32; 2], n: u32) -> Vec<Cle> {
     v.into_iter().map(|e| e.1).collect()
 }
 
+/// Tuiles du niveau `n` qui couvrent un territoire (coin sud-ouest et taille
+/// en tiles), pour le globe.
+pub fn couvrant(sud_ouest: TileId, taille: [u32; 2], n: u32) -> Vec<Cle> {
+    let k = 1i32 << n;
+    let (x0, y0) = (sud_ouest.ix.div_euclid(k), sud_ouest.iy.div_euclid(k));
+    let (x1, y1) =
+        ((sud_ouest.ix + taille[0] as i32 - 1).div_euclid(k), (sud_ouest.iy + taille[1] as i32 - 1).div_euclid(k));
+    (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (n, x, y))).collect()
+}
+
+/// Zone et emprise d'une tuile dans la grille de sa zone : (zone, x0, y0, côté), en mètres.
+pub fn emprise((n, x, y): Cle) -> (u8, f64, f64, f64) {
+    let k = 1i32 << n;
+    let t = TileId { ix: x * k, iy: y * k };
+    (t.zone(), f64::from(t.zone_ix()) * 1000.0, f64::from(t.iy) * 1000.0, f64::from(k) * 1000.0)
+}
+
 /// Couleurs de la carte d'état-major : mer, estran, champ, pré, bois, eau, bâti, routes.
 const COULEURS: [[u8; 3]; 10] = [
     [54, 70, 84],    // mer
@@ -165,6 +182,11 @@ impl<V> Cache<V> {
         self.entrees.iter().map(|(k, v)| (k, &v.1))
     }
 
+    /// Tuiles et valeurs, modifiables.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Cle, &mut V)> {
+        self.entrees.iter_mut().map(|(k, v)| (k, &mut v.1))
+    }
+
     /// Nombre de tuiles.
     pub fn len(&self) -> usize {
         self.entrees.len()
@@ -179,6 +201,17 @@ impl<V> Cache<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn couverture_et_emprise() {
+        // Métropole : 1 200 × 1 060 km au niveau 8 (256 km) : 5 × 5 tuiles.
+        let v = couvrant(TileId { ix: 60, iy: 6040 }, [1200, 1060], 8);
+        assert_eq!(v.len(), 5 * 5);
+        assert_eq!(v[0], (8, 0, 23));
+        let r = TileId::from_zone(3, 320, 7640).unwrap_or(TileId { ix: 0, iy: 0 });
+        let (z, x0, y0, c) = emprise((5, r.ix / 32, r.iy / 32));
+        assert_eq!((z, x0, y0, c), (3, 320_000.0, 7_616_000.0, 32_000.0));
+    }
     use beta1_common::index::TileInfo;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
