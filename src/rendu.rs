@@ -1,10 +1,11 @@
 //! Matériaux du client (wasm32) : couches plates (carte, population,
 //! densités) et globe. Portés de P-26 (`MatCarte`, `MatGlobe`).
 //!
-//! Ces couches sont dessinées dans l'ordre, sans test de profondeur : l'ordre
+//! Ces couches sont dessinées dans l'ordre, sans écrire la profondeur : l'ordre
 //! vient de `depth_bias`, qui trie aussi les objets transparents (le globe
 //! d'abord, puis la carte des niveaux grossiers aux fins, la population, les
-//! densités). Comme des calques empilés : le dernier posé est au-dessus.
+//! densités). Comme des calques empilés : le dernier posé est au-dessus. Le
+//! relief, opaque, cache les couches plates (posées à z = 0) là où il est.
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
@@ -45,10 +46,10 @@ impl MatPlat {
     }
 }
 
-/// Sans test ni biais de profondeur : l'ordre seul décide.
-fn par_dessus(d: &mut RenderPipelineDescriptor) {
+/// Sans écriture ni biais de profondeur, test `test` : l'ordre décide entre couches.
+fn couche(d: &mut RenderPipelineDescriptor, test: CompareFunction) {
     if let Some(s) = d.depth_stencil.as_mut() {
-        s.depth_compare = Some(CompareFunction::Always);
+        s.depth_compare = Some(test);
         s.depth_write_enabled = Some(false);
         s.bias.constant = 0;
     }
@@ -76,7 +77,8 @@ impl Material for MatPlat {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        par_dessus(d);
+        // Le relief (opaque) cache la carte à plat ; au-delà du relief, la carte se voit.
+        couche(d, CompareFunction::GreaterEqual);
         Ok(())
     }
 }
@@ -114,7 +116,7 @@ impl Material for MatGlobe {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        par_dessus(d);
+        couche(d, CompareFunction::Always);
         Ok(())
     }
 }

@@ -7,6 +7,7 @@
 //! - [`carte`] : carte de fond, tuiles de la pyramide à demander et leurs pixels (logique pure) ;
 //! - [`densite`] : couche de densité des zombies (logique pure) ;
 //! - [`population`] : population de toutes les tiles, la France vue de loin (logique pure) ;
+//! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
@@ -19,6 +20,7 @@ pub mod donnees;
 pub mod globe;
 pub mod maillage;
 pub mod population;
+pub mod relief;
 pub mod selection;
 pub mod state;
 pub mod territoires;
@@ -33,6 +35,8 @@ use bevy as _;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod rendu;
+#[cfg(target_arch = "wasm32")]
+mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
