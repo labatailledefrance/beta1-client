@@ -93,6 +93,14 @@ pub fn hello() -> Vec<u8> {
     ClientMessage::Hello { fingerprint: FINGERPRINT }.encode()
 }
 
+/// Ordre à des unités (D-02) : numéros triés, sans doublon, 256 au plus ; `None` sans unité.
+pub fn ordre(mut unites: Vec<u32>, consigne: beta1_common::protocol::Consigne) -> Option<Vec<u8>> {
+    unites.sort_unstable();
+    unites.dedup();
+    unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
+    (!unites.is_empty()).then(|| ClientMessage::Ordre { unites, consigne }.encode())
+}
+
 impl ClientState {
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
@@ -220,6 +228,18 @@ mod tests {
         let contenu =
             beta1_common::catalogue::Contenu { mods: vec![("base".into(), "0.1.0".into())], ..Default::default() };
         Catalogue::new(contenu).unwrap()
+    }
+
+    #[test]
+    fn ordre_valide() {
+        use beta1_common::protocol::{Consigne, MAX_UNITES_ORDRE};
+        assert_eq!(ordre(Vec::new(), Consigne::Tenir), None);
+        let b = ordre(vec![5, 2, 5, 9], Consigne::Rejoindre { but: BREST }).unwrap();
+        let attendu = ClientMessage::Ordre { unites: vec![2, 5, 9], consigne: Consigne::Rejoindre { but: BREST } };
+        assert_eq!(ClientMessage::decode(&b), Ok(attendu));
+        let b = ordre((0..1000).rev().collect(), Consigne::Tenir).unwrap();
+        let Ok(ClientMessage::Ordre { unites, .. }) = ClientMessage::decode(&b) else { panic!("illisible") };
+        assert_eq!(unites.len(), MAX_UNITES_ORDRE);
     }
 
     #[test]
