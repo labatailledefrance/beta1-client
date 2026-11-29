@@ -1,0 +1,224 @@
+//! Lieux d'intérêt sur la carte et le globe (wasm32) : `lieux.bin` de la
+//! publication, un symbole par lieu (disque face à la caméra), le nom des lieux
+//! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à
+//! droite, gardé dans le navigateur. Logique pure dans [`crate::lieux`].
+
+use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
+
+use beta1_common::geodesie;
+use beta1_common::lieux::Lieux;
+
+use crate::app::{DonneesRes, GlobeRes, VueRes};
+use crate::donnees;
+use crate::lieux::{Boutons, COULEURS, NOMS, nommee};
+use crate::terrain::Terrain;
+use crate::web::Requetes;
+
+/// Clé du stockage du navigateur.
+const CLE: &str = "lieux.boutons";
+/// Rayon d'un symbole (pixels).
+const PIXELS: f32 = 5.0;
+
+#[derive(Clone, Copy)]
+struct Req;
+
+/// Lieux et boutons.
+#[derive(Resource, Default)]
+struct CarteLieux {
+    lieux: Option<Lieux>,
+    demande: bool,
+    boutons: Boutons,
+    panneau: bool,
+    /// Étiquettes : entité du texte, rang du lieu.
+    etiquettes: Vec<(Entity, usize)>,
+}
+
+#[derive(Component)]
+struct BoutonCategorie(u8);
+
+/// Lieux d'intérêt.
+pub struct CarteLieuxPlugin;
+
+impl Plugin for CarteLieuxPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<CarteLieux>()
+            .insert_non_send(Requetes::<Req>::new())
+            .add_systems(Startup, lire_boutons)
+            .add_systems(Update, (charger, panneau, cliquer, dessiner).chain().after(crate::app::placer_camera));
+    }
+}
+
+fn stockage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+fn lire_boutons(mut c: ResMut<CarteLieux>) {
+    if let Some(s) = stockage().and_then(|s| s.get_item(CLE).ok().flatten()) {
+        c.boutons = Boutons::lire(&s);
+    }
+}
+
+/// Demande `lieux.bin`, puis le lit (empreinte du MANIFESTE).
+fn charger(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut c: ResMut<CarteLieux>) {
+    if !c.demande
+        && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_lieux)
+    {
+        requetes.get(Req, &p.url_tiles("lieux.bin"));
+        c.demande = true;
+    }
+    for (_, r) in requetes.drain() {
+        let e = donnees.0.empreinte_lieux.clone().unwrap_or_default();
+        match r.and_then(|rep| {
+            donnees::verifier("lieux.bin", &rep.octets, &e)?;
+            Lieux::decode(&rep.octets).map_err(|_| "lieux.bin illisible".to_owned())
+        }) {
+            Ok(l) => {
+                info!("lieux : {}", l.lieux().len());
+                c.lieux = Some(l);
+            }
+            Err(e) => donnees.0.erreur = Some(e),
+        }
+    }
+}
+
+fn couleur(cat: u8) -> Color {
+    let [r, g, b] = COULEURS[usize::from(cat).min(COULEURS.len() - 1)];
+    Color::srgb_u8(r, g, b)
+}
+
+/// Boutons des catégories présentes, en bas à droite ; étiquettes des lieux nommés.
+fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>) {
+    let Some(l) = &c.lieux else { return };
+    if c.panneau {
+        return;
+    }
+    let mut presentes: Vec<u8> = l.lieux().iter().map(|l| l.categorie).collect();
+    presentes.sort_unstable();
+    presentes.dedup();
+    let etiquettes: Vec<(usize, String, u8)> = l
+        .lieux()
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| nommee(l.categorie) && !l.nom.is_empty())
+        .map(|(k, l)| (k, l.nom.clone(), l.categorie))
+        .collect();
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            bottom: px(12),
+            right: px(12),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(2),
+            ..default()
+        })
+        .with_children(|p| {
+            for cat in presentes {
+                p.spawn((
+                    RelativeCursorPosition::default(),
+                    BoutonCategorie(cat),
+                    BackgroundColor(Color::srgba(0.1, 0.11, 0.1, 0.75)),
+                    Node { padding: UiRect::axes(px(8), px(1)), ..default() },
+                ))
+                .with_child((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
+            }
+        });
+    for (k, nom, cat) in etiquettes {
+        let e = commands
+            .spawn((
+                Text::new(nom),
+                TextColor(couleur(cat)),
+                Node { position_type: PositionType::Absolute, ..default() },
+                Visibility::Hidden,
+            ))
+            .id();
+        c.etiquettes.push((e, k));
+    }
+    c.panneau = true;
+}
+
+/// Clic sur un bouton : la catégorie est affichée ou masquée, et gardée.
+fn cliquer(
+    souris: Res<ButtonInput<MouseButton>>,
+    mut c: ResMut<CarteLieux>,
+    mut boutons: Query<(&BoutonCategorie, &RelativeCursorPosition, &mut BackgroundColor)>,
+) {
+    let clic = souris.just_pressed(MouseButton::Left);
+    let mut change = false;
+    for (b, curseur, mut fond) in &mut boutons {
+        let k = usize::from(b.0);
+        if clic && curseur.cursor_over() {
+            c.boutons.0[k] = !c.boutons.0[k];
+            change = true;
+        }
+        let f = if c.boutons.0[k] { Color::srgba(0.1, 0.11, 0.1, 0.75) } else { Color::srgba(0.1, 0.11, 0.1, 0.25) };
+        if fond.0 != f {
+            fond.0 = f;
+        }
+    }
+    if change && let Some(s) = stockage() {
+        let _ = s.set_item(CLE, &c.boutons.ecrire());
+    }
+}
+
+/// Symboles et étiquettes : à plat dans le territoire de la caméra, ou sur le globe (face visible).
+#[allow(clippy::too_many_arguments)]
+fn dessiner(
+    c: Res<CarteLieux>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    terrain: Res<Terrain>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
+    mut textes: Query<(&mut Node, &mut Visibility), With<Text>>,
+    mut gizmos: Gizmos,
+) {
+    let (Some(l), Some(v), Ok((cam, gt))) = (&c.lieux, &vue.0, cameras.single()) else { return };
+    let h = fenetres.single().map_or(720.0, |f| f.height());
+    let oeil = gt.translation();
+    let pixel = 2.0 * (crate::vue::FOV / 2.0).tan() / h.max(1.0);
+    let actif = globe.globe.as_ref().filter(|g| g.actif);
+    let ou = |k: usize| -> Option<Vec3> {
+        let lieu = &l.lieux()[k];
+        if !c.boutons.affiche(lieu.categorie, v.echelle) {
+            return None;
+        }
+        match actif {
+            Some(g) => {
+                let geo = geodesie::geo_de(lieu.pos)?;
+                g.face(geo, oeil.as_dvec3()).then(|| g.scene(geodesie::ecef(geo)).as_vec3())
+            }
+            None if lieu.pos.tile.zone() == v.zone() => {
+                let m = v.monde(lieu.pos);
+                Some(Vec3::new(m[0], m[1], terrain.altitude(lieu.pos).unwrap_or(0.0)))
+            }
+            None => None,
+        }
+    };
+    for (k, lieu) in l.lieux().iter().enumerate() {
+        let Some(p) = ou(k) else { continue };
+        let d = (oeil - p).length();
+        let r = PIXELS * pixel * d;
+        let q = Quat::from_rotation_arc(Vec3::Z, (oeil - p).normalize_or(Vec3::Z));
+        gizmos.circle(Isometry3d::new(p, q), r, couleur(lieu.categorie)).resolution(10);
+        gizmos.circle(Isometry3d::new(p, q), r * 0.45, couleur(lieu.categorie)).resolution(8);
+    }
+    for &(e, k) in &c.etiquettes {
+        let Ok((mut n, mut vis)) = textes.get_mut(e) else { continue };
+        let ecran = ou(k).and_then(|p| cam.world_to_viewport(gt, p).ok());
+        match ecran {
+            Some(s) => {
+                n.left = px(s.x + 8.0);
+                n.top = px(s.y - 9.0);
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+            }
+            None => {
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+            }
+        }
+    }
+}
