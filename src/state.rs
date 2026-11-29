@@ -250,7 +250,7 @@ mod tests {
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
     fn welcome(tick: u64) -> Vec<u8> {
-        let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1 };
+        let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1, sans_zombie: Vec::new() };
         ServerMessage::Welcome { tick, camera: BREST, depart, catalogue: catalogue().octets().to_vec() }.encode()
     }
 
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(s.catalogue.as_ref().map(Catalogue::hash), Some(catalogue().hash()));
         assert_eq!(s.invalid, 0);
         let mut t = ClientState::default();
-        let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1 };
+        let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1, sans_zombie: Vec::new() };
         t.receive(&ServerMessage::Welcome { tick: 1, camera: BREST, depart, catalogue: b"CATA".to_vec() }.encode());
         assert_eq!((t.status, t.catalogue.is_none(), t.invalid), (ConnectionStatus::Connected, true, 1));
     }
