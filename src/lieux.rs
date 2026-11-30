@@ -1,7 +1,7 @@
 //! Lieux d'intérêt sur la carte et le globe (C-02), en logique pure :
 //! catégories affichées, boutons, ce qu'on écrit en clair.
 //!
-//! Un bouton par catégorie ; l'état est gardé dans le navigateur du joueur,
+//! Un bouton par catégorie ; l'état est gardé dans les préférences du joueur,
 //! rien côté serveur. Les catégories denses (mairies, gares, pistes, ports,
 //! hôpitaux) ne s'affichent qu'à une échelle assez fine, faute encore de
 //! critère d'importance dans les données ; les mairies sont masquées par défaut.
@@ -78,7 +78,7 @@ impl Default for Boutons {
 }
 
 impl Boutons {
-    /// Depuis le texte gardé dans le navigateur (`1` ou `0` par catégorie) ; défaut si illisible.
+    /// Depuis le texte gardé dans les préférences (`1` ou `0` par catégorie) ; défaut si illisible.
     pub fn lire(s: &str) -> Boutons {
         let b: Vec<bool> = s.bytes().map(|o| o == b'1').collect();
         if b.len() == 14 && s.bytes().all(|o| o == b'0' || o == b'1') {

@@ -3,7 +3,7 @@
 //! À partir de l'heure UTC du jeu, du point visé et de la météo reçue, on
 //! calcule tout ce que le rendu applique : direction et force de la lumière
 //! (soleil, ou lune la nuit), lumière ambiante, couleurs du ciel, nuages,
-//! étoiles, brume. Le rendu (`ciel_rendu`, wasm) ne fait que poser ces
+//! étoiles, brume. Le rendu (`ciel_rendu`) ne fait que poser ces
 //! valeurs, comme un template qui reçoit ses variables.
 //!
 //! Repère du rendu : x et y sont ceux de la grille de la zone (Lambert-93 ou

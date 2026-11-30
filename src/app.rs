@@ -1,4 +1,4 @@
-//! Application Bevy du navigateur : caméra 3D en orbite au-dessus du
+//! Application Bevy du client : caméra 3D en orbite au-dessus du
 //! territoire, carte d'état-major, population et densités en couches plates,
 //! globe au dézoom (C-02, C-03) ; zombies et unités en traits ; ligne d'état du
 //! serveur et des données, dans la police de l'interface chargée depuis la
@@ -238,18 +238,13 @@ struct BoutonTerritoire(Territoire);
 const FOND_COURANT: Color = Color::srgba(0.35, 0.16, 0.1, 0.9);
 const FOND_AUTRE: Color = Color::srgba(0.1, 0.11, 0.1, 0.75);
 
-/// Lance l'application dans le canvas `#jeu` de la page.
+/// Lance l'application dans sa fenêtre.
 pub fn run() {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "La Bataille de France".into(),
-                    canvas: Some("#jeu".into()),
-                    fit_canvas_to_parent: true,
-                    ..default()
-                }),
+                primary_window: Some(Window { title: "La Bataille de France".into(), ..default() }),
                 ..default()
             })
             // Racine web « assets/ » (défaut) : /assets/<id>/… est la
@@ -408,7 +403,6 @@ fn chargement(
     mut lignes: Query<&mut Text, With<EcranLignes>>,
     mut barre: Query<&mut Node, With<EcranBarre>>,
     mut gizmos: ResMut<GizmoConfigStore>,
-    mut page: Local<bool>,
 ) {
     if c.0.ferme {
         return;
@@ -416,14 +410,7 @@ fn chargement(
     // Les traits sont dessinés par la seconde caméra, après l'interface : cachés derrière l'écran.
     let traits = &mut gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled;
     *traits = false;
-    // L'écran de Bevy prend le relais de celui de la page (téléchargement du wasm).
-    if !*page {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(e) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("chargement")) {
-            e.remove();
-        }
-        *page = true;
-    }
+
     let (d, ch) = (&donnees.0, &mut c.0);
     ch.noter(Etape::Serveur, u32::from(state.0.camera.is_some()), 1);
     let police_prete = police.is_some_and(|p| assets.is_loaded(&p.0));
@@ -634,10 +621,7 @@ fn poll_requetes(
                     crate::opfs::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
                     requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
                     requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
-                    // Navigateur : racine web « assets/ » ; natif : URL complète (AssetServer en HTTP).
-                    #[cfg(target_arch = "wasm32")]
-                    let police = p.chemin_asset(donnees::POLICE);
-                    #[cfg(not(target_arch = "wasm32"))]
+                    // URL complète : l'AssetServer de Bevy lit en HTTP.
                     let police = crate::web::url_complete(&p.url_assets(donnees::POLICE));
                     commands.insert_resource(Police(assets.load(police)));
                     info!("publications : {} et {}", p.tiles, p.assets);
@@ -1289,7 +1273,7 @@ fn peindre_population(
         if depart.publication != p.id_tiles() {
             // Pendant une mise à jour, le serveur peut jouer une autre publication que celle des données.
             donnees.0.erreur = Some(format!(
-                "le serveur joue la publication {}, les données sont {} : rechargez la page",
+                "le serveur joue la publication {}, les données sont {} : redémarrez le jeu",
                 depart.publication,
                 p.id_tiles()
             ));

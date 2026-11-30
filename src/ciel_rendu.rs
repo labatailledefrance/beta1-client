@@ -1,4 +1,4 @@
-//! Ciel, lumière, ombres, brouillard, pluie et neige (wasm32) : pose chaque
+//! Ciel, lumière, ombres, brouillard, pluie et neige : pose chaque
 //! image l'[`Eclairage`](crate::ciel::Eclairage) de l'heure, du lieu et de la
 //! météo reçus du serveur (A-11). Logique pure dans [`crate::ciel`].
 //!

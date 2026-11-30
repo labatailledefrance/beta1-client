@@ -1,4 +1,4 @@
-//! Matériaux du client (wasm32) : couches plates (carte, population,
+//! Matériaux du client : couches plates (carte, population,
 //! densités) et globe. Portés de P-26 (`MatCarte`, `MatGlobe`).
 //!
 //! Ces couches sont dessinées dans l'ordre, sans écrire la profondeur : l'ordre
@@ -248,7 +248,7 @@ impl MaterialExtension for Vent {
 /// Matériau des arbres.
 pub type MatArbre = ExtendedMaterial<StandardMaterial, Vent>;
 
-/// Matériaux et shaders (intégrés au wasm).
+/// Matériaux et shaders (intégrés au binaire).
 pub struct RenduPlugin;
 
 impl Plugin for RenduPlugin {

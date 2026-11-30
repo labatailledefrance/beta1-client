@@ -1,7 +1,7 @@
-//! Lieux d'intérêt sur la carte et le globe (wasm32) : `lieux.bin` de la
+//! Lieux d'intérêt sur la carte et le globe : `lieux.bin` de la
 //! publication, un symbole par lieu (disque face à la caméra), le nom des lieux
 //! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à
-//! droite, gardé dans le navigateur. Logique pure dans [`crate::lieux`].
+//! droite, gardé dans les préférences du joueur. Logique pure dans [`crate::lieux`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -16,7 +16,7 @@ use crate::lieux::{Boutons, COULEURS, NOMS, nommee};
 use crate::terrain::Terrain;
 use crate::web::Requetes;
 
-/// Clé du stockage du navigateur.
+/// Nom du fichier de préférence.
 const CLE: &str = "lieux.boutons";
 /// Rayon d'un symbole (pixels).
 const PIXELS: f32 = 5.0;
@@ -55,21 +55,7 @@ impl Plugin for CarteLieuxPlugin {
     }
 }
 
-/// Préférence gardée : `localStorage` du navigateur.
-#[cfg(target_arch = "wasm32")]
-fn lire_pref() -> Option<String> {
-    web_sys::window()?.local_storage().ok()??.get_item(CLE).ok()?
-}
-
-#[cfg(target_arch = "wasm32")]
-fn ecrire_pref(v: &str) {
-    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = s.set_item(CLE, v);
-    }
-}
-
-/// Préférence gardée : fichier de `$XDG_CONFIG_HOME/labatailledefrance/` (client natif).
-#[cfg(not(target_arch = "wasm32"))]
+/// Préférence gardée : fichier de `$XDG_CONFIG_HOME/labatailledefrance/`.
 fn fichier_pref() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -77,12 +63,10 @@ fn fichier_pref() -> Option<std::path::PathBuf> {
     Some(base.join("labatailledefrance").join(CLE))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn lire_pref() -> Option<String> {
     std::fs::read_to_string(fichier_pref()?).ok()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ecrire_pref(v: &str) {
     if let Some(f) = fichier_pref() {
         let _ = f.parent().map(std::fs::create_dir_all);
