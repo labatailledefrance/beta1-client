@@ -18,7 +18,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::cache;
-use crate::opfs;
+use crate::disque;
 use crate::repli::{self, Repli};
 
 /// Serveur par défaut.
@@ -275,7 +275,7 @@ impl<K: Copy + Send + 'static> Requetes<K> {
         let url = url.to_owned();
         lancer(&self.reponses, move || {
             let entree = cache::fichier(&url);
-            if let Some(octets) = entree.as_ref().and_then(opfs::lire) {
+            if let Some(octets) = entree.as_ref().and_then(disque::lire) {
                 return (cle, Ok(Reponse { debut: 0, octets }));
             }
             let mut r = Err(Echec::Sature);
@@ -289,7 +289,7 @@ impl<K: Copy + Send + 'static> Requetes<K> {
             if let (Some(e), Ok(rep)) = (entree, &r)
                 && rep.debut == 0
             {
-                opfs::ecrire(e, &rep.octets);
+                disque::ecrire(e, &rep.octets);
             }
             (cle, r)
         });
@@ -300,14 +300,14 @@ impl<K: Copy + Send + 'static> Requetes<K> {
         let url = url.to_owned();
         lancer(&self.reponses, move || {
             let entree = cache::morceau(&url, a, b);
-            if let Some(octets) = entree.as_ref().and_then(opfs::lire) {
+            if let Some(octets) = entree.as_ref().and_then(disque::lire) {
                 return (cle, Ok(Reponse { debut: a, octets }));
             }
             let r = chercher(&url, Some((a, b)));
             if let (Some(e), Ok(rep)) = (entree, &r)
                 && let Some(o) = rep.plage(a, (rep.debut + rep.octets.len() as u64).min(b))
             {
-                opfs::ecrire(e, o);
+                disque::ecrire(e, o);
             }
             (cle, r)
         });
@@ -323,7 +323,7 @@ impl<K: Copy + Send + 'static> Requetes<K> {
             if let Some(entrees) = &entrees {
                 let mut octets = vec![0; (b - a) as usize];
                 let tous = entrees.iter().zip(&morceaux).all(|(e, &(o, l))| {
-                    match (opfs::lire(e), octets.get_mut((o - a) as usize..(o + l - a) as usize)) {
+                    match (disque::lire(e), octets.get_mut((o - a) as usize..(o + l - a) as usize)) {
                         (Some(v), Some(dest)) if v.len() == dest.len() => {
                             dest.copy_from_slice(&v);
                             true
@@ -339,7 +339,7 @@ impl<K: Copy + Send + 'static> Requetes<K> {
             if let (Some(entrees), Ok(rep)) = (entrees, &r) {
                 for (e, (o, l)) in entrees.into_iter().zip(morceaux) {
                     if let Some(v) = rep.plage(o, o + l) {
-                        opfs::ecrire(e, v);
+                        disque::ecrire(e, v);
                     }
                 }
             }

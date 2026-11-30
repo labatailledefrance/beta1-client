@@ -37,12 +37,12 @@ use crate::maillage::{self, Brut};
 use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
+use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 use crate::selection::{Selection, Textes};
 use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
-use crate::web::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 
 #[derive(Resource, Default)]
 pub(crate) struct StateRes(pub(crate) ClientState);
@@ -622,11 +622,11 @@ fn poll_requetes(
             Requete::Publications => match Publications::lire(&texte) {
                 Ok(p) => {
                     // Cache : seules les publications courantes restent.
-                    crate::opfs::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
+                    crate::disque::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
                     requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
                     requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
                     // URL complète : l'AssetServer de Bevy lit en HTTP.
-                    let police = crate::web::url_complete(&p.url_assets(donnees::POLICE));
+                    let police = crate::reseau::url_complete(&p.url_assets(donnees::POLICE));
                     commands.insert_resource(Police(assets.load(police)));
                     info!("publications : {} et {}", p.tiles, p.assets);
                     etat.0.publications = Some(p);
@@ -664,8 +664,8 @@ fn poll_requetes(
 
 fn update_data_line(etat: Res<DonneesRes>, mut lines: Query<&mut Text, With<DataLine>>, mut vu: Local<(u32, u64)>) {
     // Pause du repli (429) : la ligne le dit, seconde par seconde ; relu du cache, par 0,1 Mo.
-    let reste = crate::web::reprise_dans().ceil() as u32;
-    let relu = crate::opfs::bilan().0 / 100_000;
+    let reste = crate::reseau::reprise_dans().ceil() as u32;
+    let relu = crate::disque::bilan().0 / 100_000;
     if etat.is_changed() || (reste, relu) != *vu {
         *vu = (reste, relu);
         let mut ligne = etat.0.ligne();
@@ -1479,7 +1479,7 @@ fn carte_demander(
     let mut locales = 0;
     // Pause du repli (429) : rien de nouveau sur le réseau ; les tuiles
     // préchargées restent servies, et le niveau grossier reste affiché.
-    let pause = crate::web::en_pause();
+    let pause = crate::reseau::en_pause();
     // Tuiles à lire sur le réseau, par paquet, dans l'ordre de priorité.
     let mut a_lire: Vec<((u32, i32, i32), Morceaux)> = Vec::new();
     let mut examinees = 0;

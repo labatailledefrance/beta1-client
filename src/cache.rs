@@ -12,7 +12,7 @@
 //! ignorée et retéléchargée.
 //!
 //! Logique pure (clés, noms, intégrité, ménage), testée en natif ; les accès
-//! au disque sont dans `opfs`.
+//! au disque sont dans `disque`.
 
 /// Dossier racine du cache.
 pub const RACINE: &str = "cache";
