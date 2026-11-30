@@ -392,7 +392,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
 }
 
 /// Écran de chargement : note les étapes de ce module, affiche l'avancement,
-/// se ferme une fois tout prêt (ou sur Entrée), une fois pour toutes.
+/// se ferme une fois tout prêt, une fois pour toutes ; une erreur y reste affichée.
 #[allow(clippy::too_many_arguments)]
 fn chargement(
     mut commands: Commands,
@@ -402,7 +402,6 @@ fn chargement(
     carte_res: Res<CarteRes>,
     police: Option<Res<Police>>,
     assets: Res<AssetServer>,
-    clavier: Res<ButtonInput<KeyCode>>,
     mut c: ResMut<ChargementRes>,
     ecran: Query<Entity, With<Ecran>>,
     mut lignes: Query<&mut Text, With<EcranLignes>>,
@@ -454,7 +453,6 @@ fn chargement(
     if let Some(e) = &ch.erreur {
         texte.push_str(&format!("\n\n{e}"));
     }
-    texte.push_str("\n\nEntrée : jouer sans attendre");
     for mut t in &mut lignes {
         if t.0 != texte {
             t.0.clone_from(&texte);
@@ -463,8 +461,8 @@ fn chargement(
     for mut n in &mut barre {
         n.width = percent(100.0 * ch.part());
     }
-    if ch.fermer(clavier.just_pressed(KeyCode::Enter)) {
-        info!("chargement terminé ({})", if ch.fini() { "tout prêt" } else { "passé par le joueur" });
+    if ch.fermer() {
+        info!("chargement terminé");
         gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled = true;
         for e in &ecran {
             commands.entity(e).despawn();

@@ -62,7 +62,7 @@ impl Etape {
 pub struct Chargement {
     /// (faits, total) de chaque étape ; `None` tant que le total n'est pas connu.
     avancements: [Option<(u32, u32)>; ETAPES.len()],
-    /// Erreur qui empêche de finir (données, connexion) ; le joueur peut passer outre.
+    /// Erreur qui empêche de finir (données, connexion) : affichée, l'écran reste.
     pub erreur: Option<String>,
     /// Écran fermé : il ne revient plus.
     pub ferme: bool,
@@ -99,9 +99,9 @@ impl Chargement {
         s / ETAPES.len() as f32
     }
 
-    /// Ferme l'écran si tout est chargé, ou si le joueur passe outre ; vrai à la fermeture.
-    pub fn fermer(&mut self, passer: bool) -> bool {
-        if !self.ferme && (passer || self.fini()) {
+    /// Ferme l'écran si tout est chargé ; vrai à la fermeture.
+    pub fn fermer(&mut self) -> bool {
+        if !self.ferme && self.fini() {
             self.ferme = true;
             return true;
         }
@@ -145,23 +145,23 @@ mod tests {
         c.noter(Etape::Lieux, 2, 4);
         assert!(c.lignes().iter().any(|l| l.starts_with("Lieux") && l.ends_with("2 / 4")));
         assert!(c.lignes().iter().any(|l| l.ends_with("rien à charger")));
-        assert!(!c.fermer(false));
+        assert!(!c.fermer());
         for e in ETAPES {
             c.noter(e, 9, 4);
         }
         assert!(c.fini());
         assert_eq!(c.part(), 1.0);
-        assert!(c.fermer(false));
+        assert!(c.fermer());
         // Fermé : il ne rouvre pas, et ne bouge plus.
-        assert!(!c.fermer(false));
+        assert!(!c.fermer());
         c.noter(Etape::Serveur, 0, 1);
         assert!(c.finie(Etape::Serveur));
     }
 
     #[test]
-    fn passer_outre() {
+    fn erreur_sans_fermeture() {
         let mut c = Chargement { erreur: Some("HTTP 404".into()), ..Default::default() };
-        assert!(c.fermer(true));
-        assert!(c.ferme);
+        assert!(!c.fermer());
+        assert!(!c.ferme);
     }
 }
