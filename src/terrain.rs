@@ -21,7 +21,7 @@ use crate::chargement::Etape;
 use crate::donnees;
 use crate::plages;
 use crate::relief::{self, Sol};
-use crate::web::Requetes;
+use crate::web::{Echec, Requetes};
 
 /// Requêtes du relief.
 #[derive(Clone, Copy)]
@@ -128,7 +128,7 @@ fn demander(
     let (Some(p), Some(e)) = (&donnees.0.publications, &donnees.0.empreinte_paquets) else { return };
     let t = &mut *terrain;
     if !t.paquets_demandes {
-        requetes.get(Req::Paquets, &p.url_tiles("paquets.bin"));
+        requetes.get_essentiel(Req::Paquets, &p.url_tiles("paquets.bin"));
         t.paquets_demandes = true;
         let _ = e;
     }
@@ -145,7 +145,8 @@ fn demander(
         }
         chargement.0.noter(Etape::ReliefDepart, pretes, total);
     }
-    if !visible {
+    // Pause du repli (429) : rien de nouveau sur le réseau.
+    if !visible || crate::web::en_pause() {
         return;
     }
     // Tiles à lire sur le réseau, par paquet (rang du département, bloc), dans l'ordre de priorité.
@@ -252,6 +253,10 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 }
             }
             (Req::Paquets, Err(e)) => warn!("paquets.bin : {e}"),
+            // Refusé par la limite de débit : redemandé après la pause.
+            (Req::Index(d, bx, by), Err(Echec::Sature)) => {
+                t.index.remove(&(d, bx, by));
+            }
             (Req::Index(d, bx, by), r) => {
                 let etat = match r.ok().and_then(|rep| {
                     tile::decode_pack_index(rep.plage(0, rep.debut + rep.octets.len() as u64).unwrap_or(&[])).ok()
@@ -270,6 +275,10 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                     debug!("relief : plage de {} tiles : {e}", morceaux.len());
                 }
                 for (tile, o, l) in morceaux {
+                    if let Err(Echec::Sature) = r {
+                        t.tiles.remove(&tile);
+                        continue;
+                    }
                     match r.as_ref().ok().and_then(|rep| rep.plage(o, o + l)) {
                         Some(b) => t.recues.push_back((tile, b.to_vec())),
                         None => {

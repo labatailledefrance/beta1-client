@@ -82,12 +82,12 @@ fn charger(
     if !c.demande
         && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_lieux)
     {
-        requetes.get(Req, &p.url_tiles("lieux.bin"));
+        requetes.get_essentiel(Req, &p.url_tiles("lieux.bin"));
         c.demande = true;
     }
     for (_, r) in requetes.drain() {
         let e = donnees.0.empreinte_lieux.clone().unwrap_or_default();
-        match r.and_then(|rep| {
+        match r.map_err(|e| e.to_string()).and_then(|rep| {
             donnees::verifier("lieux.bin", &rep.octets, &e)?;
             Lieux::decode(&rep.octets).map_err(|_| "lieux.bin illisible".to_owned())
         }) {
