@@ -32,8 +32,6 @@ const SOCLE_MAX: f32 = 3.0;
 const ENFOUI: f32 = 1.5;
 /// Toit plat sous cette hauteur de toit connue (m).
 const TOIT_PLAT: f32 = 0.5;
-/// Largeur visée d'une travée de fenêtres (m) : chaque mur en compte un nombre entier.
-const TRAVEE: f32 = 3.0;
 
 /// Code de façade d'un mur, lu par le shader (`facade.wesl`) dans `uv_b` :
 /// x = graine du bâtiment (11 bits), plus 2 048 fois les drapeaux ; y = case
@@ -411,6 +409,8 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
         drapeaux |= facade::COMMERCE;
     }
     let porte = point_de_porte(b);
+    // Largeur visée d'une travée (style) : chaque mur en compte un nombre entier.
+    let travee = f32::from(style.facade.travee_dm) / 10.0;
     for poly in &b.polygons {
         let Some(ext) = poly.first().filter(|r| r.len() >= 3) else { continue };
         let sols: Vec<f32> = ext.iter().map(|p| sol.altitude(*p)).collect();
@@ -440,7 +440,7 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
                 ts.sort_by(f32::total_cmp);
                 // Un nombre entier de travées par mur ; trop court : sans fenêtres.
                 let l = (bb[0] - a[0]).hypot(bb[1] - a[1]);
-                let tr = (l / TRAVEE).round();
+                let tr = (l / travee).round();
                 let d = if tr >= 1.0 { drapeaux } else { 0 };
                 let case =
                     porte.and_then(|p| sur_segment(p, a, bb)).map(|s| ((s * tr) as u32).min(tr.max(1.0) as u32 - 1));
@@ -583,6 +583,7 @@ pub(crate) mod tests {
             departements: Vec::new(),
             murs: [0u8, 1, 2, 3, 4, 5, 6].map(|k| vec![[k * 20, 0, 0]]),
             toits: [0u8, 1, 2, 3, 4].map(|k| vec![[0, k * 20, 0]]),
+            facade: beta1_common::affichage::Facade::default(),
         };
         Affichage::new(Contenu { styles: vec![s] }).unwrap_or_else(|_| panic!())
     }

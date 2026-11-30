@@ -122,20 +122,39 @@ impl Material for MatGlobe {
 }
 
 /// Façades des bâtiments (B-02) : extension du matériau standard, dont le
-/// shader (`facade.wesl`) dessine fenêtres, portes et vitrines.
+/// shader (`facade.wesl`) dessine fenêtres, portes et vitrines. Un matériau
+/// par style régional : ses paramètres de façade sont des uniformes.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Facade {
-    /// x, y : fondu entre ces tailles d'une case à l'écran (pixels) ; z : part
-    /// de volets fermés ; w : part de vitres brisées ou murées.
+    /// x, y : fondu entre ces tailles d'une case à l'écran (pixels).
     #[uniform(100)]
     pub reglage: Vec4,
+    /// Parts : volets fermés, vitres brisées, fenêtres murées, bâtiments à balcons.
+    #[uniform(101)]
+    pub parts: Vec4,
+    /// x, y : largeur et hauteur moyennes d'une fenêtre (part de la case) ; z : nombre de couleurs de volets.
+    #[uniform(102)]
+    pub fenetre: Vec4,
+    /// Couleurs des volets (linéaires).
+    #[uniform(103)]
+    pub volets: [Vec4; 4],
 }
 
-impl Default for Facade {
-    fn default() -> Facade {
-        // Fondu entre 4 et 10 pixels par case ; un volet fermé sur cinq, une
-        // vitre brisée ou murée sur dix (valeurs de départ, réglées en jeu).
-        Facade { reglage: Vec4::new(4.0, 10.0, 0.2, 0.1) }
+impl Facade {
+    /// Matériau d'un style : fondu entre 4 et 10 pixels par case.
+    pub fn new(f: &beta1_common::affichage::Facade) -> Facade {
+        let pc = |v: u8| f32::from(v) / 100.0;
+        let mut volets = [Vec4::ONE; 4];
+        for (v, t) in volets.iter_mut().zip(&f.volets) {
+            let c = Color::srgb_u8(t[0], t[1], t[2]).to_linear();
+            *v = Vec4::new(c.red, c.green, c.blue, 1.0);
+        }
+        Facade {
+            reglage: Vec4::new(4.0, 10.0, 0.0, 0.0),
+            parts: Vec4::new(pc(f.volets_fermes), pc(f.vitres_brisees), pc(f.fenetres_murees), pc(f.balcons)),
+            fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, 0.0),
+            volets,
+        }
     }
 }
 

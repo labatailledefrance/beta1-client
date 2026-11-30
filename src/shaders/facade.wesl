@@ -28,9 +28,15 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
-// x, y : début et fin du fondu (taille d'une cellule à l'écran, en pixels) ;
-// z : part de volets fermés ; w : part de vitres brisées ou murées.
+// Paramètres du style régional (un matériau par style, `rendu::Facade`).
+// x, y : début et fin du fondu (taille d'une cellule à l'écran, en pixels).
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reglage: vec4<f32>;
+// Parts : volets fermés, vitres brisées, fenêtres murées, bâtiments à balcons filants.
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> parts: vec4<f32>;
+// x, y : largeur et hauteur moyennes d'une fenêtre (part de la cellule) ; z : couleurs de volets.
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> fenetre: vec4<f32>;
+// Couleurs des volets (linéaires).
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> volets: array<vec4<f32>, 4>;
 
 const FENETRES: u32 = 1u;
 const COMMERCE: u32 = 2u;
@@ -93,26 +99,31 @@ fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: 
                 part_verre = v;
             }
         } else {
-            // Fenêtre : largeur et hauteur propres au bâtiment, état propre à la cellule.
-            let lg = 0.34 + 0.12 * tirage(graine, 0, 0, 2u);
-            let ht = 0.5 + 0.12 * tirage(graine, 0, 0, 3u);
+            // Fenêtre : taille du style, variée par bâtiment ; état propre à la cellule.
+            let lg = clamp(fenetre.x + 0.12 * (tirage(graine, 0, 0, 2u) - 0.5), 0.12, 0.84);
+            let ht = clamp(fenetre.y + 0.12 * (tirage(graine, 0, 0, 3u) - 0.5), 0.18, 0.7);
+            // Couleur des volets du bâtiment, parmi celles du style.
+            let k = min(u32(tirage(graine, 0, 0, 4u) * fenetre.z), 3u);
+            let teinte_volet = volets[k].rgb;
+            // Balcon filant : au deuxième et au dernier étage des bâtiments qui en ont.
+            let dernier = i32(floor(niveaux + 0.15)) - 1;
+            let balcon = tirage(graine, 0, 0, 5u) < parts.w && cellule.y >= 2 && (cellule.y == 2 || cellule.y == dernier);
             let a = vec2(0.5 - lg * 0.5, 0.22);
             let b = vec2(0.5 + lg * 0.5, 0.22 + ht);
             let fen = rect(f, a, b, aa);
             let encadre = rect(f, a - vec2(0.04), b + vec2(0.04, 0.04), aa);
             let appui = rect(f, vec2(a.x - 0.06, a.y - 0.06), vec2(b.x + 0.06, a.y - 0.01), aa);
             c = mix(c, cadre, max(encadre, appui));
-            if r < reglage.z {
+            if r < parts.x {
                 // Volets fermés : deux battants, le second un peu plus sombre.
-                let teinte = mix(mur * 0.55, vec3(0.16, 0.2, 0.16), tirage(graine, 0, 0, 4u));
                 let battant = smoothstep(0.5 - aa.x, 0.5 + aa.x, f.x);
-                c = mix(c, teinte * (1.0 - 0.12 * battant), fen);
-            } else if r < reglage.z + reglage.w * 0.6 {
+                c = mix(c, teinte_volet * (1.0 - 0.12 * battant), fen);
+            } else if r < parts.x + parts.y {
                 // Vitre brisée : trou noir, un éclat de verre resté dans un coin.
                 let g = (f - a) / (b - a);
                 let eclat = 1.0 - smoothstep(0.3 - aa.x * 3.0, 0.3 + aa.x * 3.0, g.x + (1.0 - g.y) * 0.8);
                 c = mix(c, mix(vec3(0.008), verre * 3.0, eclat), fen);
-            } else if r < reglage.z + reglage.w {
+            } else if r < parts.x + parts.y + parts.z {
                 // Fenêtre murée : parpaings gris.
                 c = mix(c, vec3(0.36, 0.36, 0.34), fen);
             } else {
@@ -120,6 +131,19 @@ fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: 
                 let croisee = max(rect(f, vec2(0.49, a.y), vec2(0.51, b.y), aa), rect(f, vec2(a.x, 0.22 + ht * 0.62), vec2(b.x, 0.24 + ht * 0.62), aa));
                 c = mix(c, mix(verre, cadre, croisee), fen);
                 part_verre = fen * (1.0 - croisee);
+                // Volets ouverts, rabattus de part et d'autre (sept bâtiments sur dix en ont).
+                if tirage(graine, 0, 0, 6u) < 0.7 {
+                    let lv = min(lg * 0.5, a.x - 0.03);
+                    let ouverts = max(rect(f, vec2(a.x - 0.03 - lv, a.y), vec2(a.x - 0.03, b.y), aa), rect(f, vec2(b.x + 0.03, a.y), vec2(b.x + 0.03 + lv, b.y), aa));
+                    c = mix(c, teinte_volet * 0.95, ouverts);
+                }
+            }
+            if balcon {
+                // Dalle claire et garde-corps sombre sur toute la largeur.
+                let dalle = rect(f, vec2(-1.0, 0.16), vec2(2.0, 0.2), aa);
+                let garde = rect(f, vec2(-1.0, 0.2), vec2(2.0, 0.36), aa);
+                c = mix(c, vec3(0.05, 0.05, 0.055), garde * 0.85);
+                c = mix(c, cadre, dalle);
             }
         }
     }

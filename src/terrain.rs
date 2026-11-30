@@ -89,8 +89,8 @@ pub struct Terrain {
     plages: BTreeMap<u32, (usize, Morceaux)>,
     prochaine: u32,
     materiau: Option<Handle<StandardMaterial>>,
-    /// Matériau des bâtiments (façades dessinées par le shader).
-    materiau_bati: Option<Handle<MatBatiment>>,
+    /// Matériaux des bâtiments, un par style (façades dessinées par le shader).
+    materiaux_bati: BTreeMap<String, Handle<MatBatiment>>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -403,20 +403,6 @@ fn mailler(
             })
         })
         .clone();
-    let materiau_bati = t
-        .materiau_bati
-        .get_or_insert_with(|| {
-            mats_bati.add(MatBatiment {
-                base: StandardMaterial {
-                    base_color: Color::WHITE,
-                    perceptual_roughness: 1.0,
-                    reflectance: 0.1,
-                    ..default()
-                },
-                extension: Facade::default(),
-            })
-        })
-        .clone();
     // Oubli des tiles lointaines (données et maillages).
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > OUBLI).copied().collect();
@@ -477,7 +463,7 @@ fn mailler(
             }
         }
     }
-    batir(&mut commands, v, visible, &materiau_bati, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
+    batir(&mut commands, v, visible, &mut mats_bati, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
 }
 
 /// Rend les maillages des bâtiments d'une tile.
@@ -496,7 +482,7 @@ fn batir(
     commands: &mut Commands,
     v: &crate::vue::Vue,
     visible: bool,
-    materiau: &Handle<MatBatiment>,
+    mats_bati: &mut Assets<MatBatiment>,
     t: &mut Terrain,
     affichage: Option<&Affichage>,
     meshes: &mut Assets<Mesh>,
@@ -544,6 +530,21 @@ fn batir(
         };
         let d = t.paquets.as_ref().and_then(|p| p.departements().get(*departement)).map_or("", |(d, _)| d.as_str());
         let style = affichage.style(d);
+        let materiau = t
+            .materiaux_bati
+            .entry(style.id.clone())
+            .or_insert_with(|| {
+                mats_bati.add(MatBatiment {
+                    base: StandardMaterial {
+                        base_color: Color::WHITE,
+                        perceptual_roughness: 1.0,
+                        reflectance: 0.1,
+                        ..default()
+                    },
+                    extension: Facade::new(&style.facade),
+                })
+            })
+            .clone();
         let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
         while *bati_faits < batiments::MORCEAUX && budget > 0 {
             let k = *bati_faits;
