@@ -34,6 +34,7 @@ use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::globe::{self, G0, Globe, Passage, Vol};
 use crate::maillage::{self, Brut};
+use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::selection::{Selection, Textes};
@@ -151,6 +152,8 @@ enum Requete {
     TuileCarte(u32, i32, i32),
     /// Paquet entier de la carte (niveau, bx, by), préchargé au démarrage.
     PaquetComplet(u32, i32, i32),
+    /// Plage regroupant plusieurs tuiles d'un paquet (numéro dans `CarteRes::plages`).
+    PlageCarte(u32),
 }
 
 /// Index d'un paquet de la carte : demandé, absent, ou (x, y) → (décalage, taille).
@@ -178,15 +181,25 @@ struct CarteRes {
     nationaux: Option<(u32, u32)>,
     /// Tuiles prêtes sur les tuiles voulues, tant que l'écran de chargement est ouvert.
     depart: Option<(u32, u32)>,
+    /// Requêtes HTTP en vol (index de paquets et plages).
+    en_vol: usize,
+    /// Plages en vol : numéro → (tuile, décalage, taille) de chaque tuile couverte.
+    plages: BTreeMap<u32, Morceaux>,
+    prochaine: u32,
 }
 
 /// Tuiles lues dans les paquets entiers par image au plus (décodage et image chacune).
 const LOCALES_PAR_IMAGE: usize = 8;
 
+/// Tuiles d'une plage : (tuile, décalage, taille).
+type Morceaux = Vec<(carte::Cle, u64, u64)>;
+
 /// Tuiles de la carte gardées (≈ 250 ko de mémoire graphique chacune).
 const TUILES_MAX: usize = 300;
-/// Requêtes de la carte en vol au plus.
-const EN_VOL_MAX: usize = 24;
+/// Requêtes de la carte en vol au plus (index de paquets et plages).
+const EN_VOL_MAX: usize = 12;
+/// Tuiles manquantes examinées par image au plus, avant d'être regroupées en plages.
+const TUILES_PAR_PASSE: usize = 64;
 
 /// Unités sélectionnées, textes du catalogue, rectangle de sélection en cours.
 #[derive(Resource, Default)]
@@ -523,6 +536,29 @@ fn poll_requetes(
 ) {
     for (cle, r) in requetes.drain() {
         // Carte : traitée à part (une tuile absente n'est pas une erreur des données).
+        // Plage de la carte : redécoupée en tuiles, chacune traitée comme avant.
+        if let Requete::PlageCarte(id) = cle {
+            carte_res.en_vol = carte_res.en_vol.saturating_sub(1);
+            let morceaux = carte_res.plages.remove(&id).unwrap_or_default();
+            if let Err(e) = &r {
+                debug!("carte : plage de {} tuiles : {e}", morceaux.len());
+            }
+            for (k, o, l) in morceaux {
+                match r.as_ref().ok().and_then(|rep| rep.plage(o, o + l)) {
+                    Some(b) => carte_res
+                        .recues
+                        .push((Requete::TuileCarte(k.0, k.1, k.2), Reponse { debut: o, octets: b.to_vec() })),
+                    None => {
+                        carte_res.en_cours.remove(&k);
+                        carte_res.absentes.insert(k);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Requete::PaquetCarte(..) = cle {
+            carte_res.en_vol = carte_res.en_vol.saturating_sub(1);
+        }
         if let Requete::PaquetCarte(n, x, y) | Requete::TuileCarte(n, x, y) | Requete::PaquetComplet(n, x, y) = cle {
             match r {
                 Ok(rep) => carte_res.recues.push((cle, rep)),
@@ -610,7 +646,8 @@ fn poll_requetes(
             | Requete::Monde
             | Requete::PaquetCarte(..)
             | Requete::TuileCarte(..)
-            | Requete::PaquetComplet(..) => {}
+            | Requete::PaquetComplet(..)
+            | Requete::PlageCarte(..) => {}
         }
     }
 }
@@ -1296,8 +1333,20 @@ fn carte_demander(
             carte::visibles(v.centre, demi, carte::niveau(v.echelle))
         }
     };
-    let CarteRes { existants: Some(existants), paquets, tuiles, en_cours, absentes, recues, complets, depart, .. } =
-        &mut *carte_res
+    let CarteRes {
+        existants: Some(existants),
+        paquets,
+        tuiles,
+        en_cours,
+        absentes,
+        recues,
+        complets,
+        depart,
+        en_vol,
+        plages,
+        prochaine,
+        ..
+    } = &mut *carte_res
     else {
         return;
     };
@@ -1320,22 +1369,30 @@ fn carte_demander(
         *depart = Some((pretes as u32, voulues.len() as u32));
     }
     let mut locales = 0;
+    // Tuiles à lire sur le réseau, par paquet, dans l'ordre de priorité.
+    let mut a_lire: Vec<((u32, i32, i32), Morceaux)> = Vec::new();
+    let mut examinees = 0;
     for k in voulues {
         if tuiles.toucher(&k) || en_cours.contains(&k) || absentes.contains(&k) {
             continue;
         }
-        if en_cours.len() >= EN_VOL_MAX {
+        if examinees >= TUILES_PAR_PASSE {
             break;
         }
+        examinees += 1;
         let pq = carte::paquet(k);
         if !existants.contains(&pq) {
             continue;
         }
         match paquets.get(&pq) {
             None => {
+                if *en_vol >= EN_VOL_MAX {
+                    continue;
+                }
                 let fin = beta1_common::tile::pack_index_len((carte::BLOC * carte::BLOC) as usize) as u64;
                 requetes.get_plage(Requete::PaquetCarte(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)), 0, fin);
                 paquets.insert(pq, IndexPaquet::Demande);
+                *en_vol += 1;
             }
             Some(IndexPaquet::Pret(m)) => match m.get(&(k.1, k.2)) {
                 Some(&(o, l)) => {
@@ -1349,16 +1406,33 @@ fn carte_demander(
                             locales += 1;
                             let octets = b.get(o as usize..(o + l) as usize).map(<[u8]>::to_vec).unwrap_or_default();
                             recues.push((cle, Reponse { debut: o, octets }));
+                            en_cours.insert(k);
                         }
-                        None => requetes.get_plage(cle, &p.url_tiles(&carte::chemin(pq)), o, o + l),
+                        None => match a_lire.iter_mut().find(|(q, _)| *q == pq) {
+                            Some((_, v)) => v.push((k, o, l)),
+                            None => a_lire.push((pq, vec![(k, o, l)])),
+                        },
                     }
-                    en_cours.insert(k);
                 }
                 None => {
                     absentes.insert(k);
                 }
             },
             Some(_) => {}
+        }
+    }
+    // Une requête par plage de tuiles voisines dans le fichier du paquet.
+    'paquets: for (pq, morceaux) in a_lire {
+        for plage in plages::regrouper(morceaux, plages::ECART, plages::MAX) {
+            if *en_vol >= EN_VOL_MAX {
+                break 'paquets;
+            }
+            let id = *prochaine;
+            *prochaine = prochaine.wrapping_add(1);
+            requetes.get_plage(Requete::PlageCarte(id), &p.url_tiles(&carte::chemin(pq)), plage.debut, plage.fin);
+            en_cours.extend(plage.morceaux.iter().map(|m| m.0));
+            plages.insert(id, plage.morceaux);
+            *en_vol += 1;
         }
     }
 }

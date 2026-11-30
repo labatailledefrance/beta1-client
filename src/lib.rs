@@ -7,6 +7,7 @@
 //! - [`donnees`] : publications de tiles et d'assets du serveur de données (logique pure) ;
 //! - [`carte`] : carte de fond, tuiles de la pyramide à demander et leurs pixels (logique pure) ;
 //! - [`densite`] : couche de densité des zombies (logique pure) ;
+//! - [`plages`] : plages HTTP regroupées par paquet (logique pure) ;
 //! - [`population`] : population de toutes les tiles, la France vue de loin (logique pure) ;
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
@@ -23,6 +24,7 @@ pub mod donnees;
 pub mod globe;
 pub mod lieux;
 pub mod maillage;
+pub mod plages;
 pub mod population;
 pub mod relief;
 pub mod selection;
