@@ -74,7 +74,7 @@ pub struct Terrain {
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
-const EN_VOL_MAX: usize = 8;
+const EN_VOL_MAX: usize = 4;
 /// Tiles manquantes examinées par image au plus, avant d'être regroupées en plages.
 const TILES_PAR_PASSE: usize = 48;
 /// Tiles décodées, et maillages faits, par image au plus.
