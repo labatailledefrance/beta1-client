@@ -4,7 +4,7 @@ Client de la beta 1 de **La Bataille de France** : application **native Linux** 
 
 ## Installer
 
-Chaque version est publiée en release GitHub (`labatailledefrance-<version>-linux-x86_64.tar.gz`), signée par cosign (bundle Sigstore) et attestée (provenance SLSA). Vérifier avant de lancer :
+Chaque version est publiée en release GitHub (`labatailledefrance-<version>-linux-x86_64.tar.gz`, qui se décompresse dans `labatailledefrance/` : une nouvelle version se décompresse par-dessus l'ancienne et garde le cache), signée par cosign (bundle Sigstore) et attestée (provenance SLSA). Vérifier avant de lancer :
 
 ```
 cosign verify-blob labatailledefrance-<version>-linux-x86_64.tar.gz \
@@ -13,7 +13,7 @@ cosign verify-blob labatailledefrance-<version>-linux-x86_64.tar.gz \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify labatailledefrance-<version>-linux-x86_64.tar.gz --owner labatailledefrance
 tar xzf labatailledefrance-<version>-linux-x86_64.tar.gz
-./labatailledefrance-<version>-linux-x86_64/labatailledefrance
+./labatailledefrance/labatailledefrance
 ```
 
 Il faut un pilote Vulkan et une session Wayland ou X11. Sur une machine à deux cartes graphiques, `WGPU_ADAPTER_NAME="RTX 3060"` choisit celle de l'écran.
