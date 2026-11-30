@@ -8,7 +8,7 @@
 //! relief, opaque, cache les couches plates (posées à z = 0) là où il est.
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
@@ -121,6 +121,33 @@ impl Material for MatGlobe {
     }
 }
 
+/// Façades des bâtiments (B-02) : extension du matériau standard, dont le
+/// shader (`facade.wesl`) dessine fenêtres, portes et vitrines.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct Facade {
+    /// x, y : fondu entre ces tailles d'une case à l'écran (pixels) ; z : part
+    /// de volets fermés ; w : part de vitres brisées ou murées.
+    #[uniform(100)]
+    pub reglage: Vec4,
+}
+
+impl Default for Facade {
+    fn default() -> Facade {
+        // Fondu entre 4 et 10 pixels par case ; un volet fermé sur cinq, une
+        // vitre brisée ou murée sur dix (valeurs de départ, réglées en jeu).
+        Facade { reglage: Vec4::new(4.0, 10.0, 0.2, 0.1) }
+    }
+}
+
+impl MaterialExtension for Facade {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/facade.wesl".into()
+    }
+}
+
+/// Matériau des bâtiments.
+pub type MatBatiment = ExtendedMaterial<StandardMaterial, Facade>;
+
 /// Matériaux et shaders (intégrés au wasm).
 pub struct RenduPlugin;
 
@@ -128,6 +155,11 @@ impl Plugin for RenduPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "shaders/plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/globe.wesl");
-        app.add_plugins((MaterialPlugin::<MatPlat>::default(), MaterialPlugin::<MatGlobe>::default()));
+        bevy::asset::embedded_asset!(app, "shaders/facade.wesl");
+        app.add_plugins((
+            MaterialPlugin::<MatPlat>::default(),
+            MaterialPlugin::<MatGlobe>::default(),
+            MaterialPlugin::<MatBatiment>::default(),
+        ));
     }
 }
