@@ -1,6 +1,7 @@
 //! La Bataille de France, beta 1 : client navigateur. Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
+//! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
 //! - [`donnees`] : publications de tiles et d'assets du serveur de données (logique pure) ;
@@ -16,6 +17,7 @@
 //! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
 
 pub mod carte;
+pub mod chargement;
 pub mod densite;
 pub mod donnees;
 pub mod globe;

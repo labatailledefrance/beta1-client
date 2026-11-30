@@ -29,6 +29,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::WindowPlugin;
 
 use crate::carte;
+use crate::chargement::{Chargement, Etape};
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::globe::{self, G0, Globe, Passage, Vol};
@@ -47,6 +48,25 @@ struct StateRes(ClientState);
 
 #[derive(Resource, Default)]
 pub(crate) struct DonneesRes(pub(crate) EtatDonnees);
+
+/// Écran de chargement du démarrage ; chaque module y note son étape.
+#[derive(Resource, Default)]
+pub(crate) struct ChargementRes(pub(crate) Chargement);
+
+/// Condition des commandes du joueur : l'écran de chargement est fermé.
+pub(crate) fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
+    c.0.ferme
+}
+
+/// Écran de chargement : racine, lignes des étapes, barre d'avancement.
+#[derive(Component)]
+struct Ecran;
+
+#[derive(Component)]
+struct EcranLignes;
+
+#[derive(Component)]
+struct EcranBarre;
 
 /// Caméra, une fois la position de départ reçue du serveur.
 #[derive(Resource, Default)]
@@ -129,6 +149,8 @@ enum Requete {
     PaquetCarte(u32, i32, i32),
     /// Tuile de la carte (niveau, x, y).
     TuileCarte(u32, i32, i32),
+    /// Paquet entier de la carte (niveau, bx, by), préchargé au démarrage.
+    PaquetComplet(u32, i32, i32),
 }
 
 /// Index d'un paquet de la carte : demandé, absent, ou (x, y) → (décalage, taille).
@@ -149,7 +171,17 @@ struct CarteRes {
     absentes: std::collections::BTreeSet<carte::Cle>,
     /// Réponses reçues, traitées par `carte_recevoir`.
     recues: Vec<(Requete, Reponse)>,
+    /// Paquets entiers des niveaux de 32 km et plus (15 Mo pour la France),
+    /// préchargés au démarrage : leurs tuiles se lisent ici, sans requête.
+    complets: BTreeMap<(u32, i32, i32), Vec<u8>>,
+    /// Paquets entiers demandés, et reçus (ou absents) ; `None` avant le lancement.
+    nationaux: Option<(u32, u32)>,
+    /// Tuiles prêtes sur les tuiles voulues, tant que l'écran de chargement est ouvert.
+    depart: Option<(u32, u32)>,
 }
+
+/// Tuiles lues dans les paquets entiers par image au plus (décodage et image chacune).
+const LOCALES_PAR_IMAGE: usize = 8;
 
 /// Tuiles de la carte gardées (≈ 250 ko de mémoire graphique chacune).
 const TUILES_MAX: usize = 300;
@@ -216,6 +248,7 @@ pub fn run() {
     .init_resource::<CouchesPopulation>()
     .init_resource::<CarteRes>()
     .init_resource::<SelectionRes>()
+    .init_resource::<ChargementRes>()
     .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
     .add_systems(Startup, setup)
     .add_systems(
@@ -226,10 +259,12 @@ pub fn run() {
             apply_font,
             (
                 camera_de_depart,
-                commandes,
+                // Pas de commandes du joueur derrière l'écran de chargement :
+                // la caméra reste au départ, là où tout est préchargé.
+                commandes.run_if(jeu_ouvert),
                 voler,
                 passer_globe,
-                souris_unites,
+                souris_unites.run_if(jeu_ouvert),
                 ligne_selection,
                 envoyer_vue,
                 placer_camera,
@@ -238,13 +273,14 @@ pub fn run() {
                 carte_demander,
                 carte_recevoir,
                 liste_territoires,
-                choisir_territoire,
+                choisir_territoire.run_if(jeu_ouvert),
                 placer_couches,
                 dessiner,
             )
                 .chain()
                 .after(poll_network)
                 .after(poll_requetes),
+            chargement.after(dessiner),
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -304,6 +340,117 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         Text::new(""),
         Node { position_type: PositionType::Absolute, bottom: px(12), left: px(12), ..default() },
     ));
+    // Écran de chargement, opaque, par-dessus tout le reste de l'interface.
+    commands
+        .spawn((
+            Ecran,
+            GlobalZIndex(1000),
+            BackgroundColor(Color::srgb(0.07, 0.08, 0.07)),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(16),
+                ..default()
+            },
+        ))
+        .with_children(|c| {
+            c.spawn(Text::new("La Bataille de France"));
+            c.spawn((
+                Node { width: px(320), height: px(8), border: UiRect::all(px(1)), ..default() },
+                BorderColor::all(Color::srgb(0.55, 0.5, 0.42)),
+            ))
+            .with_child((
+                EcranBarre,
+                Node { width: percent(0), height: percent(100), ..default() },
+                BackgroundColor(Color::srgb(0.85, 0.45, 0.2)),
+            ));
+            c.spawn((EcranLignes, Text::new(""), Node { width: px(420), ..default() }));
+        });
+}
+
+/// Écran de chargement : note les étapes de ce module, affiche l'avancement,
+/// se ferme une fois tout prêt (ou sur Entrée), une fois pour toutes.
+#[allow(clippy::too_many_arguments)]
+fn chargement(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    donnees: Res<DonneesRes>,
+    globe: Res<GlobeRes>,
+    carte_res: Res<CarteRes>,
+    police: Option<Res<Police>>,
+    assets: Res<AssetServer>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    mut c: ResMut<ChargementRes>,
+    ecran: Query<Entity, With<Ecran>>,
+    mut lignes: Query<&mut Text, With<EcranLignes>>,
+    mut barre: Query<&mut Node, With<EcranBarre>>,
+    mut gizmos: ResMut<GizmoConfigStore>,
+    mut page: Local<bool>,
+) {
+    if c.0.ferme {
+        return;
+    }
+    // Les traits sont dessinés par la seconde caméra, après l'interface : cachés derrière l'écran.
+    let traits = &mut gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled;
+    *traits = false;
+    // L'écran de Bevy prend le relais de celui de la page (téléchargement du wasm).
+    if !*page {
+        if let Some(e) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("chargement")) {
+            e.remove();
+        }
+        *page = true;
+    }
+    let (d, ch) = (&donnees.0, &mut c.0);
+    ch.noter(Etape::Serveur, u32::from(state.0.camera.is_some()), 1);
+    let police_prete = police.is_some_and(|p| assets.is_loaded(&p.0));
+    let faits =
+        [d.publications.is_some(), d.departements.is_some(), d.fichiers.is_some(), d.index.is_some(), police_prete];
+    ch.noter(Etape::Donnees, faits.iter().filter(|f| **f).count() as u32, faits.len() as u32);
+    // Manifeste des tiles lu : on sait ce que la publication contient.
+    if d.departements.is_some() {
+        match d.empreinte_monde {
+            Some(_) => ch.noter(Etape::Globe, u32::from(!globe.morceaux.is_empty()), 1),
+            None => ch.noter(Etape::Globe, 0, 0),
+        }
+        if !d.carte {
+            ch.noter(Etape::CarteNationale, 0, 0);
+            ch.noter(Etape::CarteDepart, 0, 0);
+        }
+    }
+    if let Some((demandes, recus)) = carte_res.nationaux {
+        ch.noter(Etape::CarteNationale, recus, demandes);
+    }
+    if let Some((f, t)) = carte_res.depart {
+        ch.noter(Etape::CarteDepart, f, t);
+    }
+    ch.erreur = d.erreur.clone().or_else(|| {
+        matches!(state.0.status, ConnectionStatus::Rejected(_) | ConnectionStatus::Closed)
+            .then(|| state.0.status_line())
+    });
+    let mut texte = ch.lignes().join("\n");
+    if let Some(e) = &ch.erreur {
+        texte.push_str(&format!("\n\n{e}"));
+    }
+    texte.push_str("\n\nEntrée : jouer sans attendre");
+    for mut t in &mut lignes {
+        if t.0 != texte {
+            t.0.clone_from(&texte);
+        }
+    }
+    for mut n in &mut barre {
+        n.width = percent(100.0 * ch.part());
+    }
+    if ch.fermer(clavier.just_pressed(KeyCode::Enter)) {
+        info!("chargement terminé ({})", if ch.fini() { "tout prêt" } else { "passé par le joueur" });
+        gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled = true;
+        for e in &ecran {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 fn poll_network(connection: Option<NonSend<Connection>>, mut state: ResMut<StateRes>) {
@@ -376,16 +523,22 @@ fn poll_requetes(
 ) {
     for (cle, r) in requetes.drain() {
         // Carte : traitée à part (une tuile absente n'est pas une erreur des données).
-        if let Requete::PaquetCarte(n, x, y) | Requete::TuileCarte(n, x, y) = cle {
+        if let Requete::PaquetCarte(n, x, y) | Requete::TuileCarte(n, x, y) | Requete::PaquetComplet(n, x, y) = cle {
             match r {
                 Ok(rep) => carte_res.recues.push((cle, rep)),
                 Err(e) => {
                     debug!("carte ({n}, {x}, {y}) : {e}");
-                    if let Requete::PaquetCarte(..) = cle {
-                        carte_res.paquets.insert((n, x, y), IndexPaquet::Absent);
-                    } else {
-                        carte_res.en_cours.remove(&(n, x, y));
-                        carte_res.absentes.insert((n, x, y));
+                    match cle {
+                        Requete::TuileCarte(..) => {
+                            carte_res.en_cours.remove(&(n, x, y));
+                            carte_res.absentes.insert((n, x, y));
+                        }
+                        _ => {
+                            carte_res.paquets.insert((n, x, y), IndexPaquet::Absent);
+                        }
+                    }
+                    if let (Requete::PaquetComplet(..), Some((_, recus))) = (cle, &mut carte_res.nationaux) {
+                        *recus += 1;
                     }
                 }
             }
@@ -453,7 +606,11 @@ fn poll_requetes(
                 }
             }
             Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&texte)),
-            Requete::Index | Requete::Monde | Requete::PaquetCarte(..) | Requete::TuileCarte(..) => {}
+            Requete::Index
+            | Requete::Monde
+            | Requete::PaquetCarte(..)
+            | Requete::TuileCarte(..)
+            | Requete::PaquetComplet(..) => {}
         }
     }
 }
@@ -1103,10 +1260,28 @@ fn carte_demander(
     fenetres: Query<&Window>,
     cameras: Query<&GlobalTransform, With<IsDefaultUiCamera>>,
     requetes: NonSend<Requetes<Requete>>,
+    chargement: Res<ChargementRes>,
     mut carte_res: ResMut<CarteRes>,
 ) {
-    let (Some(v), Some(p)) = (&vue.0, &donnees.0.publications) else { return };
-    if !donnees.0.carte || carte_res.existants.is_none() {
+    let Some(p) = &donnees.0.publications else { return };
+    if !donnees.0.carte {
+        return;
+    }
+    // Dès l'index connu : les paquets de 32 km et plus, entiers (une requête
+    // chacun, sans plages), pour le pays et le globe.
+    if carte_res.nationaux.is_none()
+        && let Some(existants) = &carte_res.existants
+    {
+        let complets: Vec<_> = existants.iter().filter(|pq| pq.0 >= N_DRAPE).copied().collect();
+        for &pq in &complets {
+            requetes.get(Requete::PaquetComplet(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)));
+            carte_res.paquets.insert(pq, IndexPaquet::Demande);
+        }
+        info!("carte : {} paquets de 32 km et plus demandés", complets.len());
+        carte_res.nationaux = Some((complets.len() as u32, 0));
+    }
+    let Some(v) = &vue.0 else { return };
+    if carte_res.existants.is_none() {
         return;
     }
     let Ok(f) = fenetres.single() else { return };
@@ -1121,9 +1296,30 @@ fn carte_demander(
             carte::visibles(v.centre, demi, carte::niveau(v.echelle))
         }
     };
-    let CarteRes { existants: Some(existants), paquets, tuiles, en_cours, absentes, .. } = &mut *carte_res else {
+    let CarteRes { existants: Some(existants), paquets, tuiles, en_cours, absentes, recues, complets, depart, .. } =
+        &mut *carte_res
+    else {
         return;
     };
+    // Écran de chargement : tuiles voulues déjà là, ou qui n'existent pas.
+    if !chargement.0.ferme {
+        let pretes = voulues
+            .iter()
+            .filter(|&&k| {
+                let pq = carte::paquet(k);
+                tuiles.toucher(&k)
+                    || absentes.contains(&k)
+                    || !existants.contains(&pq)
+                    || match paquets.get(&pq) {
+                        Some(IndexPaquet::Absent) => true,
+                        Some(IndexPaquet::Pret(m)) => !m.contains_key(&(k.1, k.2)),
+                        _ => false,
+                    }
+            })
+            .count();
+        *depart = Some((pretes as u32, voulues.len() as u32));
+    }
+    let mut locales = 0;
     for k in voulues {
         if tuiles.toucher(&k) || en_cours.contains(&k) || absentes.contains(&k) {
             continue;
@@ -1143,7 +1339,19 @@ fn carte_demander(
             }
             Some(IndexPaquet::Pret(m)) => match m.get(&(k.1, k.2)) {
                 Some(&(o, l)) => {
-                    requetes.get_plage(Requete::TuileCarte(k.0, k.1, k.2), &p.url_tiles(&carte::chemin(pq)), o, o + l);
+                    let cle = Requete::TuileCarte(k.0, k.1, k.2);
+                    match complets.get(&pq) {
+                        // Paquet préchargé : la tuile est déjà là, décodée par `carte_recevoir`.
+                        Some(b) => {
+                            if locales >= LOCALES_PAR_IMAGE {
+                                continue;
+                            }
+                            locales += 1;
+                            let octets = b.get(o as usize..(o + l) as usize).map(<[u8]>::to_vec).unwrap_or_default();
+                            recues.push((cle, Reponse { debut: o, octets }));
+                        }
+                        None => requetes.get_plage(cle, &p.url_tiles(&carte::chemin(pq)), o, o + l),
+                    }
                     en_cours.insert(k);
                 }
                 None => {
@@ -1178,6 +1386,25 @@ fn carte_recevoir(
                     Err(_) => IndexPaquet::Absent,
                 };
                 carte_res.paquets.insert((n, bx, by), etat);
+            }
+            Requete::PaquetComplet(n, bx, by) => {
+                // Fichier entier (requête sans plage) : index en tête, décalages absolus.
+                let pq = (n, bx, by);
+                let etat = match (rep.debut, beta1_common::tile::decode_pack_index(&rep.octets)) {
+                    (0, Ok(e)) => {
+                        let m = e.into_iter().map(|p| ((p.ix, p.iy), (p.offset, u64::from(p.len)))).collect();
+                        carte_res.complets.insert(pq, rep.octets);
+                        IndexPaquet::Pret(m)
+                    }
+                    _ => {
+                        warn!("carte : paquet ({n}, {bx}, {by}) illisible");
+                        IndexPaquet::Absent
+                    }
+                };
+                carte_res.paquets.insert(pq, etat);
+                if let Some((_, recus)) = &mut carte_res.nationaux {
+                    *recus += 1;
+                }
             }
             Requete::TuileCarte(n, x, y) => {
                 let k = (n, x, y);

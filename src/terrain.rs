@@ -16,7 +16,8 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::paquets::Paquets;
 use beta1_common::tile::{self, SectionId, relief as rel, sections};
 
-use crate::app::{DonneesRes, GlobeRes, VueRes};
+use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::chargement::Etape;
 use crate::donnees;
 use crate::relief::{self, Sol};
 use crate::web::Requetes;
@@ -107,7 +108,12 @@ fn demander(
     fenetres: Query<&Window>,
     requetes: NonSend<Requetes<Req>>,
     mut terrain: ResMut<Terrain>,
+    mut chargement: ResMut<ChargementRes>,
 ) {
+    // Publication sans relief (pas de ligne `paquets`) : rien à attendre.
+    if donnees.0.departements.is_some() && donnees.0.empreinte_paquets.is_none() {
+        chargement.0.noter(Etape::ReliefDepart, 0, 0);
+    }
     let (Some(p), Some(e)) = (&donnees.0.publications, &donnees.0.empreinte_paquets) else { return };
     let t = &mut *terrain;
     if !t.paquets_demandes {
@@ -116,7 +122,19 @@ fn demander(
         let _ = e;
     }
     let (Some(v), Some(paquets)) = (&vue.0, &t.paquets) else { return };
-    if globe.actif() || distance(v, &fenetres) > relief::VISIBLE {
+    let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
+    if !chargement.0.ferme {
+        // Écran de chargement : tiles décodées (ou sans relief) à moins de 3 km du départ.
+        let (mut pretes, mut total) = (0, 0);
+        if visible {
+            for tile in relief::autour(v.centre, relief::NIVEAUX[1]) {
+                total += 1;
+                pretes += u32::from(matches!(t.tiles.get(&tile), Some(Tuile::Prete { .. } | Tuile::Absente)));
+            }
+        }
+        chargement.0.noter(Etape::ReliefDepart, pretes, total);
+    }
+    if !visible {
         return;
     }
     for tile in relief::autour(v.centre, relief::NIVEAUX[2] * 1.12) {
