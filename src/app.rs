@@ -45,7 +45,7 @@ use crate::vue::{Vue, lisse};
 use crate::web::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 
 #[derive(Resource, Default)]
-struct StateRes(ClientState);
+pub(crate) struct StateRes(pub(crate) ClientState);
 
 #[derive(Resource, Default)]
 pub(crate) struct DonneesRes(pub(crate) EtatDonnees);

@@ -392,8 +392,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.21.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.21.0#e177d96242f24dd4ce2941bb3a76150da0ec4eb5"
+version = "0.22.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.22.0#f87a9b39c6dd83dd3dfe00a885768f9286a84758"
 dependencies = [
  "blake3",
  "ruzstd",
