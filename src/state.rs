@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
@@ -60,6 +61,8 @@ pub struct ClientState {
     pub depart: Option<Depart>,
     /// Catalogue du serveur (types, textes), reçu au `Welcome` ; `None` s'il ne se décode pas.
     pub catalogue: Option<Catalogue>,
+    /// Affichage du serveur (styles régionaux), reçu au `Welcome` ; `None` s'il ne se décode pas.
+    pub affichage: Option<Affichage>,
     /// Niveau de population des tiles qui ne sont plus au départ (derniers comptes reçus).
     pub comptes: BTreeMap<TileId, u8>,
     /// Incrémenté à chaque message de comptes (la carte de population se repeint).
@@ -91,6 +94,7 @@ impl Default for ClientState {
             camera: None,
             depart: None,
             catalogue: None,
+            affichage: None,
             comptes: BTreeMap::new(),
             version_comptes: 0,
             zombies: ZombiesSuivis::default(),
@@ -121,7 +125,10 @@ impl ClientState {
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
-            (Ok(ServerMessage::Welcome { tick, camera, depart, catalogue }), ConnectionStatus::Connecting) => {
+            (
+                Ok(ServerMessage::Welcome { tick, camera, depart, catalogue, affichage }),
+                ConnectionStatus::Connecting,
+            ) => {
                 self.status = ConnectionStatus::Connected;
                 self.tick = Some(tick);
                 self.camera = Some(camera);
@@ -129,6 +136,11 @@ impl ClientState {
                 // Un catalogue illisible est un défaut du serveur : on le compte, la carte reste utilisable.
                 self.catalogue = Catalogue::decode(&catalogue).ok();
                 if self.catalogue.is_none() {
+                    self.invalid += 1;
+                }
+                // Affichage illisible : pas de bâtiments, le reste fonctionne.
+                self.affichage = Affichage::decode(&affichage).ok();
+                if self.affichage.is_none() {
                     self.invalid += 1;
                 }
             }
@@ -251,7 +263,14 @@ mod tests {
 
     fn welcome(tick: u64) -> Vec<u8> {
         let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1, sans_zombie: Vec::new() };
-        ServerMessage::Welcome { tick, camera: BREST, depart, catalogue: catalogue().octets().to_vec() }.encode()
+        ServerMessage::Welcome {
+            tick,
+            camera: BREST,
+            depart,
+            catalogue: catalogue().octets().to_vec(),
+            affichage: crate::batiments::tests::affichage().octets().to_vec(),
+        }
+        .encode()
     }
 
     fn catalogue() -> Catalogue {
@@ -293,11 +312,22 @@ mod tests {
         let mut s = ClientState::default();
         s.receive(&welcome(1));
         assert_eq!(s.catalogue.as_ref().map(Catalogue::hash), Some(catalogue().hash()));
+        assert!(s.affichage.as_ref().is_some_and(|a| a.style("D029").id == "defaut"));
         assert_eq!(s.invalid, 0);
         let mut t = ClientState::default();
         let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1, sans_zombie: Vec::new() };
-        t.receive(&ServerMessage::Welcome { tick: 1, camera: BREST, depart, catalogue: b"CATA".to_vec() }.encode());
-        assert_eq!((t.status, t.catalogue.is_none(), t.invalid), (ConnectionStatus::Connected, true, 1));
+        let w = ServerMessage::Welcome {
+            tick: 1,
+            camera: BREST,
+            depart,
+            catalogue: b"CATA".to_vec(),
+            affichage: b"AFFI".to_vec(),
+        };
+        t.receive(&w.encode());
+        assert_eq!(
+            (t.status, t.catalogue.is_none(), t.affichage.is_none(), t.invalid),
+            (ConnectionStatus::Connected, true, true, 2)
+        );
     }
 
     #[test]

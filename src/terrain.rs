@@ -20,7 +20,9 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::paquets::Paquets;
 use beta1_common::tile::{self, SectionId, relief as rel, sections};
 
-use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::app::{ChargementRes, DonneesRes, GlobeRes, StateRes, VueRes};
+use beta1_common::affichage::Affichage;
+
 use crate::batiments::{self, Bati};
 use crate::chargement::Etape;
 use crate::donnees;
@@ -62,6 +64,8 @@ enum Tuile {
         mesh: Option<Handle<Mesh>>,
         /// Bâtiments de la tile (absents en mer ou à la campagne vide).
         bati: Option<Box<Bati>>,
+        /// Rang du département de la tile dans `paquets.bin` : il choisit le style (B-02).
+        departement: usize,
         /// Morceaux de bâtiments déjà maillés (0 à 16).
         bati_faits: usize,
         /// Entités des morceaux maillés non vides.
@@ -76,10 +80,12 @@ pub struct Terrain {
     paquets_demandes: bool,
     index: BTreeMap<(u16, i32, i32), Index>,
     tiles: BTreeMap<TileId, Tuile>,
-    recues: VecDeque<(TileId, Vec<u8>)>,
+    /// Tiles reçues, à décoder : (tile, rang du département, octets).
+    recues: VecDeque<(TileId, usize, Vec<u8>)>,
     /// Requêtes en vol (index de paquets et plages).
     en_vol: usize,
-    plages: BTreeMap<u32, Morceaux>,
+    /// Plages en vol : (rang du département, tiles).
+    plages: BTreeMap<u32, (usize, Morceaux)>,
     prochaine: u32,
     materiau: Option<Handle<StandardMaterial>>,
 }
@@ -239,7 +245,7 @@ fn demander(
             for m in &plage.morceaux {
                 t.tiles.insert(m.0, Tuile::Demandee);
             }
-            t.plages.insert(id, plage.morceaux);
+            t.plages.insert(id, (k, plage.morceaux));
             t.en_vol += 1;
         }
     }
@@ -306,7 +312,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
             }
             (Req::Plage(id), r) => {
                 // Redécoupée en tiles, décodées ensuite quelques-unes par image.
-                let morceaux = t.plages.remove(&id).unwrap_or_default();
+                let (k, morceaux) = t.plages.remove(&id).unwrap_or_default();
                 if let Err(e) = &r {
                     debug!("relief : plage de {} tiles : {e}", morceaux.len());
                 }
@@ -316,7 +322,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                         continue;
                     }
                     match r.as_ref().ok().and_then(|rep| rep.plage(o, o + l)) {
-                        Some(b) => t.recues.push_back((tile, b.to_vec())),
+                        Some(b) => t.recues.push_back((tile, k, b.to_vec())),
                         None => {
                             t.tiles.insert(tile, Tuile::Absente);
                         }
@@ -326,7 +332,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
         }
     }
     for _ in 0..PAR_IMAGE {
-        let Some((id, b)) = t.recues.pop_front() else { break };
+        let Some((id, k, b)) = t.recues.pop_front() else { break };
         let etat = match decoder(&b) {
             Ok(Some((sol, bati))) => Tuile::Prete {
                 sol: Box::new(sol),
@@ -334,6 +340,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 entite: None,
                 mesh: None,
                 bati: bati.map(Box::new),
+                departement: k,
                 bati_faits: 0,
                 bati_entites: Vec::new(),
             },
@@ -369,6 +376,7 @@ fn mailler(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+    etat: Res<StateRes>,
 ) {
     let Some(v) = &vue.0 else { return };
     let Ok(cam) = cameras.single() else { return };
@@ -445,7 +453,7 @@ fn mailler(
             }
         }
     }
-    batir(&mut commands, v, visible, &materiau, t, &mut meshes, &mut poses);
+    batir(&mut commands, v, visible, &materiau, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
 }
 
 /// Rend les maillages des bâtiments d'une tile.
@@ -457,13 +465,16 @@ fn rendre(commands: &mut Commands, meshes: &mut Assets<Mesh>, entites: &mut Vec<
 }
 
 /// Bâtiments : morceaux maillés près du point visé (budget par image, tiles
-/// les plus proches d'abord), rendus plus loin, posés comme le relief.
+/// les plus proches d'abord), aux teintes du style du département ; rendus
+/// plus loin, posés comme le relief. Sans affichage du serveur, rien n'est maillé.
+#[allow(clippy::too_many_arguments)]
 fn batir(
     commands: &mut Commands,
     v: &crate::vue::Vue,
     visible: bool,
     materiau: &Handle<StandardMaterial>,
     t: &mut Terrain,
+    affichage: Option<&Affichage>,
     meshes: &mut Assets<Mesh>,
     poses: &mut Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
 ) {
@@ -498,12 +509,17 @@ fn batir(
             a_faire.push((v.centre.distance(Pos { tile: *id, local: [0.0, 0.0] }), *id));
         }
     }
+    let Some(affichage) = affichage else { return };
     a_faire.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut budget = BATIS_PAR_IMAGE;
     for (_, id) in a_faire {
-        let Some(Tuile::Prete { sol, bati: Some(bati), bati_faits, bati_entites, .. }) = t.tiles.get_mut(&id) else {
+        let Some(Tuile::Prete { sol, bati: Some(bati), departement, bati_faits, bati_entites, .. }) =
+            t.tiles.get_mut(&id)
+        else {
             continue;
         };
+        let d = t.paquets.as_ref().and_then(|p| p.departements().get(*departement)).map_or("", |(d, _)| d.as_str());
+        let style = affichage.style(d);
         let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
         while *bati_faits < batiments::MORCEAUX && budget > 0 {
             let k = *bati_faits;
@@ -513,7 +529,7 @@ fn batir(
                 continue;
             }
             budget = budget.saturating_sub(n);
-            let h = meshes.add(mesh(bati.mailler(k, sol)));
+            let h = meshes.add(mesh(bati.mailler(k, sol, style)));
             let e = commands
                 .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0)))
                 .id();

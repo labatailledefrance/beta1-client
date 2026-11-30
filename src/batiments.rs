@@ -8,11 +8,14 @@
 //! (graine = identifiant du bâtiment). Comme un `helm template` : les values
 //! viennent de la tile, le template est ici.
 //!
-//! Première étape (BETA1) : couleurs unies par matériau, sans texture ni
-//! fenêtres ; styles régionaux, façades et passe pixel art viendront ensuite.
+//! Teintes : style régional du département de la tile (B-02), reçu du
+//! serveur dans l'affichage (`beta1_common::affichage`), une teinte tirée par
+//! bâtiment et par matériau. Pas encore de textures ni de fenêtres : façades
+//! et passe pixel art viendront ensuite.
 
 use std::collections::BTreeMap;
 
+use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
 use beta1_common::tile::sections::Building;
 
 use crate::relief::{Maillage, Sol, lineaire};
@@ -104,8 +107,8 @@ impl Repli {
                 u.entry(b.usage1).or_default().push(h);
             }
             if let Some((m, t)) = b.materials {
-                murs.extend(principal(m));
-                toits.extend(principal(t).filter(|t| *t <= 4));
+                murs.extend(principal(m).filter(|m| usize::from(*m) < MURS.len()));
+                toits.extend(principal(t).filter(|t| usize::from(*t) < TOITS.len()));
             }
         }
         let mediane = |mut v: Vec<u32>| {
@@ -149,39 +152,20 @@ impl Repli {
     /// Matériaux (murs, toit) : ceux du bâtiment, sinon tirés, toujours les
     /// mêmes, parmi ceux connus de la tile ; 0 si la tile n'en connaît aucun.
     pub fn materiaux(&self, b: &Building, g: u64) -> (u8, u8) {
-        let (m, t) = b.materials.map_or((None, None), |(m, t)| (principal(m), principal(t).filter(|t| *t <= 4)));
+        let (m, t) = b.materials.map_or((None, None), |(m, t)| {
+            (
+                principal(m).filter(|m| usize::from(*m) < MURS.len()),
+                principal(t).filter(|t| usize::from(*t) < TOITS.len()),
+            )
+        });
         let tirer = |v: &[u8], k: u64| if v.is_empty() { 0 } else { v[(hacher(g ^ k) % v.len() as u64) as usize] };
         (m.unwrap_or_else(|| tirer(&self.murs, 1)), t.unwrap_or_else(|| tirer(&self.toits, 2)))
     }
 }
 
-/// Teinte d'un mur (sRGB), selon le matériau ; un matériau inconnu partout prend une teinte au hasard.
-fn teinte_mur(m: u8, g: u64) -> [u8; 3] {
-    match m {
-        1 => [168, 158, 140],
-        2 => [182, 158, 118],
-        3 | 5 => {
-            // Enduits sur béton et parpaing : quelques teintes.
-            const T: [[u8; 3]; 6] =
-                [[214, 206, 190], [226, 220, 206], [204, 188, 160], [196, 200, 198], [222, 196, 160], [188, 170, 152]];
-            T[(hacher(g ^ 5) % 6) as usize]
-        }
-        4 => [160, 98, 74],
-        6 => [136, 108, 80],
-        _ => [[170, 160, 142], [208, 200, 184], [188, 176, 152], [162, 112, 88]][(g % 4) as usize],
-    }
-}
-
-/// Teinte d'un toit (sRGB) ; inconnu : ardoise deux fois sur trois, sinon tuile.
-fn teinte_toit(t: u8, g: u64) -> [u8; 3] {
-    match t {
-        1 => [156, 92, 68],
-        2 => [92, 98, 110],
-        3 => [138, 146, 152],
-        4 => [150, 148, 142],
-        _ if !g.is_multiple_of(3) => [92, 98, 110],
-        _ => [148, 88, 66],
-    }
+/// Teinte tirée dans une liste du style, toujours la même pour un bâtiment.
+fn teinte(l: &[Teinte], g: u64, k: u64) -> Teinte {
+    if l.is_empty() { [128, 128, 128] } else { l[(hacher(g ^ k) % l.len() as u64) as usize] }
 }
 
 /// Couleur linéaire, variée de ±13 % par bâtiment.
@@ -363,11 +347,11 @@ fn forme(b: &Building, toit: u8, o: &Obb, surface: f32) -> (Forme, f32) {
 }
 
 /// Ajoute un bâtiment au maillage, posé sur `sol` (repère de la tile).
-pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol) {
+pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style: &Style) {
     let g = hacher(b.id);
     let (mat_mur, mat_toit) = repli.materiaux(b, g);
-    let mur = varier(teinte_mur(mat_mur, g), g, 1);
-    let toit_c = varier(teinte_toit(mat_toit, g), g, 2);
+    let mur = varier(teinte(&style.murs[usize::from(mat_mur)], g, 5), g, 1);
+    let toit_c = varier(teinte(&style.toits[usize::from(mat_toit)], g, 9), g, 2);
     let h = repli.hauteur(b);
     for poly in &b.polygons {
         let Some(ext) = poly.first().filter(|r| r.len() >= 3) else { continue };
@@ -480,19 +464,35 @@ impl Bati {
         Bati { bats, repli, morceaux }
     }
 
-    /// Maillage du morceau `k`.
-    pub fn mailler(&self, k: usize, sol: &Sol) -> Maillage {
+    /// Maillage du morceau `k`, aux teintes de `style`.
+    pub fn mailler(&self, k: usize, sol: &Sol, style: &Style) -> Maillage {
         let mut m = Maillage::default();
         for &i in self.morceaux.get(k).map_or(&[][..], |v| &v[..]) {
-            batiment(&mut m, &self.bats[i as usize], &self.repli, sol);
+            batiment(&mut m, &self.bats[i as usize], &self.repli, sol, style);
         }
         m
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use beta1_common::affichage::{Affichage, Contenu, DEFAUT};
+
+    /// Affichage d'essai : un style par défaut, une teinte par matériau.
+    pub fn affichage() -> Affichage {
+        let s = Style {
+            id: DEFAUT.into(),
+            departements: Vec::new(),
+            murs: [0u8, 1, 2, 3, 4, 5, 6].map(|k| vec![[k * 20, 0, 0]]),
+            toits: [0u8, 1, 2, 3, 4].map(|k| vec![[0, k * 20, 0]]),
+        };
+        Affichage::new(Contenu { styles: vec![s] }).unwrap_or_else(|_| panic!())
+    }
+
+    fn style() -> Style {
+        affichage().style("D029").clone()
+    }
     use beta1_common::tile::relief::Nodes;
 
     fn plat_a(z_cm: i32) -> Sol {
@@ -546,7 +546,7 @@ mod tests {
         b.roof_dm = Some(40);
         let r = Repli::new(std::slice::from_ref(&b));
         let mut m = Maillage::default();
-        batiment(&mut m, &b, &r, &sol);
+        batiment(&mut m, &b, &r, &sol, &style());
         assert_eq!(m.positions.len(), m.normales.len());
         assert_eq!(m.positions.len(), m.couleurs.len());
         assert_eq!(m.indices.len() % 3, 0);
@@ -561,6 +561,14 @@ mod tests {
             assert!(((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3);
             if p[2] > 19.5 {
                 assert!(n[2] >= -1e-3);
+            }
+        }
+        // Teintes du style : murs de brique (rouge seul), toit d'ardoise (vert seul).
+        for (n, c) in m.normales.iter().zip(&m.couleurs) {
+            if n[2].abs() < 1e-3 {
+                assert!(c[0] > 0.0 && c[1] == 0.0 && c[2] == 0.0, "{c:?}");
+            } else if n[2] > 0.1 {
+                assert!(c[0] == 0.0 && c[1] > 0.0 && c[2] == 0.0, "{c:?}");
             }
         }
         // Triangles des murs tournés vers l'extérieur (le centre est en 10, 5).
@@ -583,7 +591,7 @@ mod tests {
         b.polygons[0].push(rect(-40.0, -40.0, 20.0, 20.0).into_iter().rev().collect());
         let r = Repli::new(std::slice::from_ref(&b));
         let mut m = Maillage::default();
-        batiment(&mut m, &b, &r, &sol);
+        batiment(&mut m, &b, &r, &sol, &style());
         assert!((zmax(&m) - 9.0).abs() < 1e-3);
         // Aire du toit = 1 600 - 400 m².
         let mut a = 0.0;
@@ -619,7 +627,7 @@ mod tests {
         assert_eq!(morceau(&sans), 3 * 4);
         assert_eq!(bati.morceaux[2 * 4 + 2].len(), 6);
         let sol = plat_a(0);
-        assert!(!bati.mailler(10, &sol).indices.is_empty());
-        assert!(bati.mailler(0, &sol).indices.is_empty());
+        assert!(!bati.mailler(10, &sol, &style()).indices.is_empty());
+        assert!(bati.mailler(0, &sol, &style()).indices.is_empty());
     }
 }
