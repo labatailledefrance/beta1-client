@@ -258,6 +258,7 @@ pub fn run() {
         RenduPlugin,
         crate::terrain::TerrainPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
+        crate::ciel_rendu::CielPlugin,
     ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
@@ -332,7 +333,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS),
     ));
     commands.insert_resource(Quad(meshes.add(Rectangle::new(1.0, 1.0))));
-    // Soleil bas du sud-ouest, ambiante froide (réglages de P-24, sans ombres pour l'instant).
+    // Soleil (ou lune) : posé à chaque image par `ciel_rendu` selon l'heure, le lieu et la météo.
     commands.spawn((
         DirectionalLight { illuminance: 9000.0, color: Color::srgb(1.0, 0.95, 0.85), ..default() },
         Transform::from_xyz(-1.0, -1.0, 1.2).looking_at(Vec3::ZERO, Vec3::Z),

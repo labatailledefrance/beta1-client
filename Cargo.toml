@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 # Versions exactes, publiées depuis au moins deux semaines.
 [dependencies]
-beta1-common = { version = "=0.23.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.23.0" }
+beta1-common = { version = "=0.24.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.24.0" }
 # Empreinte de l'index national, vérifiée contre le MANIFESTE (même version que beta1-common).
 blake3 = "=1.8.7"
 # Déclaré ici, réduit, pour que les derive de Bevy le trouvent ; la cible wasm32

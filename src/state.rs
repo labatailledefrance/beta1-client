@@ -8,7 +8,8 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    ClientMessage, Depart, Estime, FINGERPRINT, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    ClientMessage, Depart, Estime, FINGERPRINT, MeteoLocale, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue,
+    UniteVue,
 };
 
 /// Statut de la connexion.
@@ -79,6 +80,10 @@ pub struct ClientState {
     pub tick_unites: u64,
     /// Tirs récents : (tir, tick de réception), gardés [`DUREE_TIRS`] ticks.
     pub tirs: Vec<(TirVue, u64)>,
+    /// Heure UTC (ms) d'un tick connu : (tick, heure), donnée au `Welcome`.
+    pub horloge: Option<(u64, i64)>,
+    /// Météo au centre de la vue (dernière reçue ; calme avant).
+    pub meteo: MeteoLocale,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
 }
@@ -103,6 +108,8 @@ impl Default for ClientState {
             unites: Vec::new(),
             tick_unites: 0,
             tirs: Vec::new(),
+            horloge: None,
+            meteo: MeteoLocale::CALME,
             invalid: 0,
         }
     }
@@ -126,11 +133,12 @@ impl ClientState {
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
             (
-                Ok(ServerMessage::Welcome { tick, camera, depart, catalogue, affichage }),
+                Ok(ServerMessage::Welcome { tick, heure, camera, depart, catalogue, affichage }),
                 ConnectionStatus::Connecting,
             ) => {
                 self.status = ConnectionStatus::Connected;
                 self.tick = Some(tick);
+                self.horloge = Some((tick, heure));
                 self.camera = Some(camera);
                 self.depart = Some(depart);
                 // Un catalogue illisible est un défaut du serveur : on le compte, la carte reste utilisable.
@@ -179,6 +187,7 @@ impl ClientState {
                 self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
                 self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
             }
+            (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
                 // une tile revenue au départ qu'une fois.
@@ -188,6 +197,13 @@ impl ClientState {
             // Message valide hors de propos, ou invalide : ignoré, compté.
             _ => self.invalid += 1,
         }
+    }
+    /// Heure UTC (ms) du dernier tick reçu, plus `secondes` ; `None` avant le `Welcome`.
+    pub fn heure(&self, secondes: f32) -> Option<i64> {
+        let (t0, h0) = self.horloge?;
+        let t = self.tick.unwrap_or(t0);
+        let ms = (t as i64 - t0 as i64) * 1000 / i64::from(TICKS_PER_SECOND);
+        Some(h0 + ms + (secondes * 1000.0) as i64)
     }
     /// Oublie les densités des tiles à plus de `distance` mètres de `centre`.
     pub fn oublier_densites(&mut self, centre: Pos, distance: f32) {
@@ -265,6 +281,7 @@ mod tests {
         let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1, sans_zombie: Vec::new() };
         ServerMessage::Welcome {
             tick,
+            heure: 1_796_040_000_000,
             camera: BREST,
             depart,
             catalogue: catalogue().octets().to_vec(),
@@ -318,6 +335,7 @@ mod tests {
         let depart = Depart { publication: "abcd".into(), densite: 0.75, zones: 1, sans_zombie: Vec::new() };
         let w = ServerMessage::Welcome {
             tick: 1,
+            heure: 0,
             camera: BREST,
             depart,
             catalogue: b"CATA".to_vec(),
@@ -411,5 +429,29 @@ mod tests {
         s.receive(&[0xFF, 1, 2]);
         s.receive(&[]);
         assert_eq!((s.status, s.invalid), (ConnectionStatus::Connecting, 2));
+    }
+}
+
+#[cfg(test)]
+mod tests_meteo {
+    use super::*;
+
+    #[test]
+    fn heure_et_meteo() {
+        let mut s = ClientState::default();
+        assert_eq!(s.heure(0.0), None);
+        let depart = Depart { publication: "abcd".into(), densite: 0.0, zones: 1, sans_zombie: Vec::new() };
+        let camera = beta1_common::geo::Pos { tile: beta1_common::geo::TileId { ix: 146, iy: 6839 }, local: [0.0; 2] };
+        s.receive(
+            &ServerMessage::Welcome { tick: 100, heure: 5_000, camera, depart, catalogue: vec![], affichage: vec![] }
+                .encode(),
+        );
+        assert_eq!(s.heure(0.0), Some(5_000));
+        s.receive(&ServerMessage::State { tick: 140 }.encode());
+        assert_eq!(s.heure(0.5), Some(7_500));
+        assert_eq!(s.meteo, MeteoLocale::CALME);
+        let pluie = MeteoLocale { pluie: 30, ..MeteoLocale::CALME };
+        s.receive(&ServerMessage::Meteo { tick: 140, meteo: pluie }.encode());
+        assert_eq!(s.meteo, pluie);
     }
 }

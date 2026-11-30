@@ -3,6 +3,7 @@
 //!
 //! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
 //! - [`cache`] : cache persistant (OPFS) des fichiers immuables, clés et intégrité (logique pure) ;
+//! - [`ciel`] : jour et nuit, soleil, lune, nuages, brume, heure légale, résumé de la météo (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
@@ -26,6 +27,7 @@ pub mod batiments;
 pub mod cache;
 pub mod carte;
 pub mod chargement;
+pub mod ciel;
 pub mod densite;
 pub mod donnees;
 pub mod extrapolation;
@@ -52,6 +54,8 @@ use bevy as _;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod carte_lieux;
+#[cfg(target_arch = "wasm32")]
+mod ciel_rendu;
 #[cfg(target_arch = "wasm32")]
 mod opfs;
 #[cfg(target_arch = "wasm32")]

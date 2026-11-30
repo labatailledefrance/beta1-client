@@ -1,0 +1,365 @@
+//! Ciel, lumière, ombres, brouillard, pluie et neige (wasm32) : pose chaque
+//! image l'[`Eclairage`](crate::ciel::Eclairage) de l'heure, du lieu et de la
+//! météo reçus du serveur (A-11). Logique pure dans [`crate::ciel`].
+//!
+//! - **Ciel** : dôme autour de la caméra, au plan lointain (`ciel.wesl`).
+//! - **Lumière** : le soleil (ou la lune) est la seule lumière directionnelle ;
+//!   ses ombres en cascades suivent la distance de la caméra au sol.
+//! - **Brouillard** : de la couleur de l'horizon, à la visibilité du jour ; il
+//!   cache aussi la fin du rendu (plan lointain).
+//! - **Pluie et neige** : particules dans une boîte autour de la caméra (`pluie.wesl`).
+//!
+//! Tout cela n'existe qu'au sol (relief visible) : sur la carte et le globe, rien ne change.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    AsBindGroup, CompareFunction, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
+use bevy::shader::ShaderRef;
+
+use beta1_common::geodesie::geo_de;
+
+use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::ciel::{self, Eclairage};
+
+/// Particules de pluie ou de neige au plus.
+const PARTICULES: u32 = 6000;
+/// Côté de la boîte des particules (m).
+const BOITE: f32 = 36.0;
+/// Pluie et neige visibles seulement sous cette distance de la caméra au point visé (m).
+const PRES: f32 = 900.0;
+/// Taille des cartes d'ombres (une par cascade).
+const OMBRES: usize = 2048;
+
+/// Dôme du ciel.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct MatCiel {
+    #[uniform(0)]
+    soleil: Vec4,
+    #[uniform(1)]
+    lune: Vec4,
+    #[uniform(2)]
+    zenith: Vec4,
+    #[uniform(3)]
+    horizon: Vec4,
+    #[uniform(4)]
+    nuages: Vec4,
+    #[uniform(5)]
+    defile: Vec4,
+}
+
+impl Material for MatCiel {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/ciel.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/ciel.wesl".into()
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(
+        _: &MaterialPipeline,
+        d: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        d.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)])?];
+        d.primitive.cull_mode = None;
+        // Au plan lointain, sans écrire la profondeur : visible là où rien n'est dessiné.
+        if let Some(s) = d.depth_stencil.as_mut() {
+            s.depth_compare = Some(CompareFunction::GreaterEqual);
+            s.depth_write_enabled = Some(false);
+        }
+        Ok(())
+    }
+}
+
+/// Pluie ou neige.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct MatPluie {
+    /// x : part visible ; y : neige ; z : temps (s) ; w : côté de la boîte (m).
+    #[uniform(0)]
+    reglage: Vec4,
+    /// Vitesse (m/s, repère du rendu) ; w : longueur d'un trait (m).
+    #[uniform(1)]
+    chute: Vec4,
+    /// Teinte ; w : opacité.
+    #[uniform(2)]
+    teinte: Vec4,
+}
+
+impl Material for MatPluie {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/pluie.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/pluie.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(
+        _: &MaterialPipeline,
+        d: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        d.vertex.buffers = vec![layout.0.get_layout(&[
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
+            Mesh::ATTRIBUTE_UV_1.at_shader_location(2),
+        ])?];
+        d.primitive.cull_mode = None::<Face>;
+        Ok(())
+    }
+}
+
+#[derive(Component)]
+struct Ciel;
+
+#[derive(Component)]
+struct Pluie;
+
+#[derive(Component)]
+struct LigneMeteo;
+
+/// Phases des animations (bornées : pas de temps absolu dans les shaders, C-01).
+#[derive(Resource, Default)]
+struct Phases {
+    /// Défilement des nuages.
+    nuages: Vec2,
+    /// Temps de la pluie (s).
+    pluie: f32,
+    /// Portée des ombres en vigueur (m).
+    ombres: f32,
+}
+
+/// Ciel, lumière, brouillard, pluie et neige.
+pub struct CielPlugin;
+
+impl Plugin for CielPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "shaders/ciel.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/pluie.wesl");
+        app.add_plugins((MaterialPlugin::<MatCiel>::default(), MaterialPlugin::<MatPluie>::default()))
+            .insert_resource(DirectionalLightShadowMap { size: OMBRES })
+            .init_resource::<Phases>()
+            .add_systems(Startup, creer)
+            .add_systems(Update, appliquer.after(crate::app::placer_camera));
+    }
+}
+
+/// Maillage des particules : un quad par particule, graines tirées une fois pour toutes.
+fn particules() -> Mesh {
+    let n = PARTICULES as usize;
+    let (mut coins, mut a, mut b, mut idx) =
+        (Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(6 * n));
+    let hasard = |k: u64| (crate::batiments::hacher(k) >> 40) as f32 / (1u64 << 24) as f32;
+    for k in 0..n as u64 {
+        let g = [hasard(4 * k), hasard(4 * k + 1), hasard(4 * k + 2), hasard(4 * k + 3)];
+        let base = (4 * k) as u32;
+        for c in [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]] {
+            coins.push(c);
+            a.push([g[0], g[1]]);
+            b.push([g[2], g[3]]);
+        }
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, coins)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, a)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, b)
+        .with_inserted_indices(Indices::U32(idx))
+}
+
+fn creer(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats_ciel: ResMut<Assets<MatCiel>>,
+    mut mats_pluie: ResMut<Assets<MatPluie>>,
+) {
+    commands.spawn((
+        Mesh3d(meshes.add(Sphere::new(100.0).mesh().uv(48, 24))),
+        MeshMaterial3d(mats_ciel.add(MatCiel::default())),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+        NotShadowCaster,
+        NotShadowReceiver,
+        Ciel,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(particules())),
+        MeshMaterial3d(mats_pluie.add(MatPluie::default())),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+        NotShadowCaster,
+        NotShadowReceiver,
+        Pluie,
+    ));
+    commands.spawn((
+        LigneMeteo,
+        Text::new(""),
+        Node { position_type: PositionType::Absolute, top: px(44), right: px(12), ..default() },
+    ));
+}
+
+fn v4(c: [f32; 3], w: f32) -> Vec4 {
+    Vec4::new(c[0], c[1], c[2], w)
+}
+
+/// Pose l'éclairage de l'heure, du lieu et de la météo.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn appliquer(
+    mut commands: Commands,
+    etat: Res<StateRes>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    temps: Res<Time>,
+    fenetres: Query<&Window>,
+    mut phases: ResMut<Phases>,
+    mut ambiante: ResMut<GlobalAmbientLight>,
+    mut lumieres: Query<(Entity, &mut DirectionalLight, &mut Transform), (Without<Ciel>, Without<Pluie>)>,
+    cameras: Query<
+        (Entity, &Transform, &Projection),
+        (With<IsDefaultUiCamera>, With<Camera>, Without<DirectionalLight>),
+    >,
+    mut ciels: Query<(&mut Transform, &mut Visibility, &MeshMaterial3d<MatCiel>), (With<Ciel>, Without<Camera>)>,
+    mut pluies: Query<
+        (&mut Visibility, &MeshMaterial3d<MatPluie>),
+        (With<Pluie>, Without<Ciel>, Without<DirectionalLight>),
+    >,
+    mut mats_ciel: ResMut<Assets<MatCiel>>,
+    mut mats_pluie: ResMut<Assets<MatPluie>>,
+    mut lignes: Query<&mut Text, With<LigneMeteo>>,
+) {
+    let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
+    let Some(g) = geo_de(v.centre) else { return };
+    let zone = v.centre.tile.zone();
+    let m = etat.0.meteo;
+    let e: Eclairage = ciel::eclairage(heure, zone, g, &m);
+    let dist = v.distance(fenetres.single().map_or(720.0, |f| f.height()));
+    let au_sol = !globe.actif() && dist <= crate::relief::VISIBLE;
+    let dt = temps.delta_secs();
+    // Vent dans le repère du rendu.
+    let (est, nord) = ciel::repere(zone, g);
+    let [u, w] = m.vent_ms();
+    let vent = Vec2::new(u * est[0] + w * nord[0], u * est[1] + w * nord[1]);
+    phases.nuages = (phases.nuages + vent * dt * 0.0025 * 3.0).map(|x| x.rem_euclid(1000.0));
+    phases.pluie = (phases.pluie + dt).rem_euclid(1000.0);
+
+    // Lumière : soleil ou lune, ombres au sol seulement.
+    for (ent, mut l, mut t) in &mut lumieres {
+        l.illuminance = e.lux;
+        l.color = Color::linear_rgb(e.couleur[0], e.couleur[1], e.couleur[2]);
+        let d = Vec3::from(e.lumiere);
+        let haut = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+        *t = Transform::default().looking_to(-d, haut);
+        let ombres = au_sol && e.lux > 30.0 && d.z > 0.02;
+        if l.shadow_maps_enabled != ombres {
+            l.shadow_maps_enabled = ombres;
+        }
+        // Portée des cascades : selon la distance de la caméra, refaite par paliers.
+        let portee = (dist * 3.0).clamp(250.0, 3000.0);
+        if ombres && (portee / phases.ombres.max(1.0) - 1.0).abs() > 0.25 {
+            phases.ombres = portee;
+            commands.entity(ent).insert(
+                CascadeShadowConfigBuilder {
+                    num_cascades: 3,
+                    minimum_distance: 0.5,
+                    maximum_distance: portee,
+                    first_cascade_far_bound: portee / 8.0,
+                    overlap_proportion: 0.2,
+                }
+                .build(),
+            );
+        }
+    }
+    ambiante.brightness = e.ambiante;
+    ambiante.color = Color::linear_rgb(e.couleur_ambiante[0], e.couleur_ambiante[1], e.couleur_ambiante[2]);
+
+    // Brouillard de la couleur de l'horizon : visibilité du jour, et fin du rendu cachée.
+    if let Ok((cam, ct, proj)) = cameras.single() {
+        let far = match proj {
+            Projection::Perspective(p) => p.far,
+            _ => 60_000.0,
+        };
+        if au_sol {
+            // Météo d'abord ; au plus trois fois le plan lointain (la fin du rendu s'y fond).
+            let visibilite = e.visibilite.min((far * 3.0).max(2500.0)).max(150.0);
+            commands.entity(cam).insert(DistanceFog {
+                color: Color::linear_rgb(e.horizon[0], e.horizon[1], e.horizon[2]),
+                falloff: FogFalloff::from_visibility_squared(visibilite),
+                ..default()
+            });
+        } else {
+            commands.entity(cam).remove::<DistanceFog>();
+        }
+        // Ciel autour de la caméra.
+        for (mut t, mut vis, mat) in &mut ciels {
+            t.translation = ct.translation;
+            let voulue = if au_sol { Visibility::Inherited } else { Visibility::Hidden };
+            if *vis != voulue {
+                *vis = voulue;
+            }
+            if let Some(mut mc) = mats_ciel.get_mut(&mat.0) {
+                mc.soleil = v4(e.soleil, e.jour);
+                mc.lune = v4(e.lune, e.lune_eclairee);
+                mc.zenith = v4(e.zenith, (1.0 - e.jour) * (1.0 - e.nuages));
+                mc.horizon = v4(e.horizon, 1.0);
+                mc.nuages = v4(e.nuages_couleur, e.nuages);
+                mc.defile = Vec4::new(phases.nuages.x, phases.nuages.y, 0.0, 0.0);
+            }
+        }
+    }
+
+    // Pluie ou neige, de près.
+    let (pluie, neige) = (m.pluie_mmh(), m.neige_mmh());
+    let intensite = (pluie / 6.0).max(neige / 1.5).min(1.0);
+    for (mut vis, mat) in &mut pluies {
+        let voulue = if au_sol && dist < PRES && intensite > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != voulue {
+            *vis = voulue;
+        }
+        if voulue == Visibility::Hidden {
+            continue;
+        }
+        if let Some(mut mp) = mats_pluie.get_mut(&mat.0) {
+            let est_neige = neige > pluie;
+            let chute = if est_neige { 1.2 } else { 8.0 };
+            let d = if est_neige { 0.8 } else { 1.0 };
+            mp.reglage = Vec4::new(0.08 + 0.92 * intensite, if est_neige { 1.0 } else { 0.0 }, phases.pluie, BOITE);
+            mp.chute = Vec4::new(vent.x * d, vent.y * d, -chute, if est_neige { 0.0 } else { 0.9 });
+            let clair = 0.35 + 0.65 * e.jour;
+            mp.teinte = if est_neige {
+                Vec4::new(0.95 * clair, 0.95 * clair, clair, 0.85)
+            } else {
+                Vec4::new(0.6 * clair, 0.65 * clair, 0.72 * clair, 0.32)
+            };
+        }
+    }
+
+    // Heure légale et météo, en haut à droite.
+    if let Ok(mut texte) = lignes.single_mut() {
+        let s = format!("{} — {}", ciel::heure_locale(zone, heure), ciel::resume(&m));
+        if texte.0 != s {
+            texte.0 = s;
+        }
+    }
+}
