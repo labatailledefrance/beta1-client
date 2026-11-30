@@ -1,5 +1,5 @@
 //! Cache persistant des fichiers immuables (C-04, H-06), sur disque
-//! (`$XDG_CACHE_HOME/labatailledefrance/`). Tout ce qui est sous
+//! (`cache/` à côté de l'exécutable). Tout ce qui est sous
 //! `/tiles/<id>/` et `/assets/<id>/` est immuable : l'identifiant de la
 //! publication est dans l'URL, comme un artefact adressé par son digest. Une
 //! région déjà visitée ne se retélécharge pas ; `/publications.json`, qui

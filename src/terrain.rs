@@ -7,15 +7,15 @@
 //! garder la main (hérité du navigateur, qui n'avait qu'un thread : à passer
 //! en tâches de fond).
 //!
-//! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 3 km,
+//! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 7 km,
 //! par morceaux de 250 m, les tiles les plus proches d'abord, avec un budget
 //! de bâtiments par image ; plus loin, leurs maillages sont rendus.
 //!
 //! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile et
 //! posés par morceaux de 125 m avec les modèles d'`arbres.p24a`
 //! ([`crate::modeles_arbres`], téléchargés au chargement) : de près, une
-//! instance du modèle complet par arbre ; jusqu'à 450 m, ses enveloppes
-//! fusionnées par morceau, sous-étage compris ; jusqu'à 1,8 km, l'étage
+//! instance du modèle complet par arbre ; jusqu'à 700 m, ses enveloppes
+//! fusionnées par morceau, sous-étage compris ; jusqu'à 2,5 km, l'étage
 //! dominant seul en enveloppes simples ; rien au-delà. Un seul matériau, que
 //! le vent reçu du serveur plie (A-11).
 
@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, VecDeque};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::paquets::Paquets;
@@ -120,6 +121,8 @@ pub struct Terrain {
     tiles: BTreeMap<TileId, Tuile>,
     /// Tiles reçues, à décoder : (tile, rang du département, octets).
     recues: VecDeque<(TileId, usize, Vec<u8>)>,
+    /// Tiles en cours de décodage, en tâches de fond : (tile, rang du département, tâche).
+    decodages: Vec<(TileId, usize, Decodage)>,
     /// Requêtes en vol (index de paquets et plages).
     en_vol: usize,
     /// Plages en vol : (rang du département, tiles).
@@ -147,27 +150,29 @@ pub struct Terrain {
 const EN_VOL_MAX: usize = 4;
 /// Tiles manquantes examinées par image au plus, avant d'être regroupées en plages.
 const TILES_PAR_PASSE: usize = 48;
-/// Tiles décodées, et maillages faits, par image au plus.
-const PAR_IMAGE: usize = 2;
+/// Maillages du relief faits par image au plus.
+const PAR_IMAGE: usize = 6;
+/// Tiles décodées en même temps, en tâches de fond.
+const DECODAGES_EN_VOL: usize = 16;
 /// Hauteur des jupes sous les bords des tiles (m).
 const JUPE: f32 = 30.0;
 /// Tiles oubliées au-delà de cette distance du point visé (m).
-const OUBLI: f32 = 9000.0;
+const OUBLI: f32 = 16_000.0;
 /// Bâtiments maillés par image au plus (au moins un morceau) : quelques
 /// millisecondes sur le thread principal.
-const BATIS_PAR_IMAGE: usize = 400;
-/// Niveau de relief le moins fin qui porte des bâtiments (8 m : jusqu'à 3 km).
-const NIVEAU_BATI: u8 = 1;
+const BATIS_PAR_IMAGE: usize = 1500;
+/// Niveau de relief le moins fin qui porte des bâtiments (16 m : jusqu'à 7 km).
+const NIVEAU_BATI: u8 = 2;
 /// Arbres en instances des modèles sous cette distance de la caméra au centre
 /// du morceau (m), et retour plus loin (hystérésis).
-const ARBRES_PRES: (f32, f32) = (150.0, 190.0);
+const ARBRES_PRES: (f32, f32) = (220.0, 270.0);
 /// Enveloppes, sous-étage compris, sous cette distance (m).
-const ARBRES_MOYEN: (f32, f32) = (450.0, 520.0);
+const ARBRES_MOYEN: (f32, f32) = (700.0, 780.0);
 /// Étage dominant en enveloppes simples sous cette distance (m), et oubli plus loin.
-const ARBRES_LOIN: (f32, f32) = (1800.0, 1950.0);
+const ARBRES_LOIN: (f32, f32) = (2500.0, 2700.0);
 /// Travail des arbres par image au plus (au moins un morceau) : triangles
 /// fusionnés, et instances comptées pour `COUT_INSTANCE` chacune.
-const ARBRES_PAR_IMAGE: usize = 250_000;
+const ARBRES_PAR_IMAGE: usize = 500_000;
 const COUT_INSTANCE: usize = 40;
 
 impl Terrain {
@@ -244,7 +249,7 @@ fn demander(
     // Tiles à lire sur le réseau, par paquet (rang du département, bloc), dans l'ordre de priorité.
     let mut a_lire: Vec<(PaquetTiles, Morceaux)> = Vec::new();
     let mut examinees = 0;
-    for tile in relief::autour(v.centre, relief::NIVEAUX[2] * 1.12) {
+    for tile in relief::autour(v.centre, relief::NIVEAUX[relief::NIVEAUX.len() - 1] * 1.12) {
         if t.tiles.contains_key(&tile) {
             continue;
         }
@@ -320,6 +325,9 @@ fn demander(
         }
     }
 }
+
+/// Décodage d'une tile en tâche de fond.
+type Decodage = Task<Result<Option<Decodee>, ()>>;
 
 /// Tile décodée : sol, bâtiments, classes du sol, arbres.
 type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>);
@@ -435,12 +443,24 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
             }
         }
     }
-    for _ in 0..PAR_IMAGE {
+    // Décodage en tâches de fond (relief, sol, bâtiments, semis des arbres :
+    // quelques millisecondes par tile), sur tous les cœurs.
+    while t.decodages.len() < DECODAGES_EN_VOL {
         let Some((id, k, b)) = t.recues.pop_front() else { break };
         // Région forestière du département de la tile (modèles d'arbres pondérés).
         let region =
             t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
-        let etat = match decoder(id, &b, region) {
+        let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region) });
+        t.decodages.push((id, k, tache));
+    }
+    let mut i = 0;
+    while i < t.decodages.len() {
+        let Some(r) = block_on(future::poll_once(&mut t.decodages[i].2)) else {
+            i += 1;
+            continue;
+        };
+        let (id, k, _) = t.decodages.swap_remove(i);
+        let etat = match r {
             Ok(Some((sol, bati, classes, foret))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
@@ -461,7 +481,10 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 Tuile::Absente
             }
         };
-        t.tiles.insert(id, etat);
+        // Tile oubliée entre-temps (caméra partie) : le résultat est jeté.
+        if t.tiles.contains_key(&id) {
+            t.tiles.insert(id, etat);
+        }
     }
 }
 
@@ -920,6 +943,8 @@ fn image_grain(g: grain::Tableau) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
+        // Filtrage anisotrope : le grain du sol reste net en vue rasante.
+        anisotropy_clamp: 16,
         ..Default::default()
     });
     image

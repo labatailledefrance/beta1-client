@@ -254,6 +254,7 @@ pub fn run() {
         crate::terrain::TerrainPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
         crate::ciel_rendu::CielPlugin,
+        crate::pixel::PixelPlugin,
     ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
@@ -296,6 +297,7 @@ pub fn run() {
                 .after(poll_network)
                 .after(poll_requetes),
             chargement.after(dessiner),
+            capture_essai,
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -317,12 +319,14 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     let projection =
         Projection::Perspective(PerspectiveProjection { fov: crate::vue::FOV, near: 0.5, far: 60_000.0, ..default() });
     let t = Transform::from_xyz(0.0, 0.0, 1000.0).looking_at(Vec3::ZERO, Vec3::Y);
-    commands.spawn((Camera3d::default(), projection.clone(), t, IsDefaultUiCamera));
+    crate::pixel::poser(&mut commands.spawn((Camera3d::default(), projection.clone(), t, IsDefaultUiCamera)));
     // Traits par-dessus tout : une seconde caméra, même vue, dessinée après la
     // première sans effacer l'image (les couches plates ignorent la profondeur).
     commands.spawn((
         Camera3d::default(),
         Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
+        // Même MSAA que la caméra principale (coupé par la passe pixel art) : même cible.
+        Msaa::Off,
         projection,
         t,
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS),
@@ -705,8 +709,58 @@ fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>, mut globe: Re
     if vue.0.is_none()
         && let Some(c) = state.0.camera
     {
-        vue.0 = Some(Vue::new(c));
+        let mut v = Vue::new(c);
+        depart_essai(&mut v);
+        let c = v.centre;
+        vue.0 = Some(v);
         globe.globe = Some(Globe::new(c));
+    }
+}
+
+/// Essais : `LBDF_DEPART=ix,iy[,échelle m/px[,inclinaison °[,cap °]]]` remplace
+/// la caméra de départ donnée par le serveur.
+fn depart_essai(v: &mut Vue) {
+    let Ok(d) = std::env::var("LBDF_DEPART") else { return };
+    let n: Vec<f32> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    if n.len() < 2 {
+        return;
+    }
+    *v = Vue::new(Pos { tile: TileId { ix: n[0] as i32, iy: n[1] as i32 }, local: [0.0, 0.0] });
+    if let Some(e) = n.get(2) {
+        v.echelle = *e;
+    }
+    if let Some(i) = n.get(3) {
+        v.inclinaison = i.to_radians();
+    }
+    if let Some(c) = n.get(4) {
+        v.cap = c.to_radians();
+    }
+}
+
+/// Essais : `LBDF_CAPTURE=fichier.png[,secondes]` enregistre une capture de
+/// la fenêtre après le chargement (20 s par défaut), puis quitte.
+fn capture_essai(
+    mut commands: Commands,
+    temps: Res<Time>,
+    c: Res<ChargementRes>,
+    mut debut: Local<Option<f32>>,
+    mut faite: Local<bool>,
+    mut sortie: MessageWriter<AppExit>,
+) {
+    let Ok(v) = std::env::var("LBDF_CAPTURE") else { return };
+    if !c.0.ferme {
+        return;
+    }
+    let (fichier, attente) = v.split_once(',').map_or((v.as_str(), 20.0), |(f, s)| (f, s.parse().unwrap_or(20.0)));
+    let t0 = *debut.get_or_insert(temps.elapsed_secs());
+    let ecoule = temps.elapsed_secs() - t0;
+    if !*faite && ecoule > attente {
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(bevy::render::view::screenshot::save_to_disk(std::path::PathBuf::from(fichier)));
+        *faite = true;
+    } else if *faite && ecoule > attente + 3.0 {
+        sortie.write(AppExit::Success);
     }
 }
 
@@ -1009,7 +1063,9 @@ pub(crate) fn placer_camera(
         *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], *z), Vec3::Z);
         if let Projection::Perspective(p) = &mut *p {
             p.near = (dist * 0.01).clamp(0.5, 50_000.0);
-            p.far = dist * 1.6 + if actif { 2.0e7 } else { 0.0 };
+            // Au sol, au moins jusqu'à l'horizon (relief lointain) ; au-dessus, selon la distance.
+            let horizon = if dist <= crate::relief::VISIBLE { crate::relief::HORIZON } else { 0.0 };
+            p.far = (dist * 1.6).max(horizon) + if actif { 2.0e7 } else { 0.0 };
         }
     }
     // Du fond sombre de la carte à l'espace.
