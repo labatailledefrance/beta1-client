@@ -7,8 +7,17 @@
 //! taille et son orientation. Même tile → mêmes arbres, sur toutes les
 //! machines, comme une graine de génération procédurale.
 //!
-//! Rendu : maillages low-poly fusionnés par morceau de 250 m (comme les
-//! bâtiments), en deux niveaux de détail ; chaque sommet porte son poids de
+//! Densité réaliste : l'IGN compte environ 650 arbres recensables par hectare
+//! de forêt en moyenne. Une forêt fermée en reçoit ici environ 750 : un étage
+//! dominant d'environ 200 grands arbres et un sous-étage d'environ 550 arbres
+//! de 3 à 9 m, dessiné de près seulement (de loin, la canopée le cache).
+//!
+//! Rendu : un modèle d'essence de France tiré pour chaque arbre
+//! ([`crate::modeles_arbres`]), mis à l'échelle et tourné. Trois paliers
+//! selon la distance d'un morceau de 125 m à la caméra : de près, une instance
+//! du modèle complet par arbre (le GPU dessine d'un coup toutes les instances
+//! d'un même modèle) ; plus loin, les niveaux simplifiés fusionnés en un
+//! maillage par morceau, comme les bâtiments. Chaque sommet porte son poids de
 //! flexion (0 au pied, 1 à la cime) et la phase de son arbre, que le shader
 //! `arbres.wesl` plie dans le sens du vent.
 
@@ -16,27 +25,30 @@ use beta1_common::geo::TileId;
 use beta1_common::tile::codes::{OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
 
 use crate::batiments::hacher;
-use crate::relief::{Maillage, Sol, lineaire};
+use crate::modeles_arbres::Modeles;
+use crate::relief::{Maillage, Sol};
 use crate::sol::{COTE, classe};
 
 /// Côté d'un morceau (m).
-pub const MORCEAU: f32 = 250.0;
-/// Morceaux par tile (4 × 4).
-pub const MORCEAUX: usize = 16;
+pub const MORCEAU: f32 = 125.0;
+/// Morceaux par côté de tile, et par tile (8 × 8).
+pub const COTE_MORCEAUX: usize = 8;
+pub const MORCEAUX: usize = COTE_MORCEAUX * COTE_MORCEAUX;
 
-/// Essence, d'après la classe de végétation.
+/// Essence, d'après la classe de végétation ; l'ordre est celui des codes de
+/// `arbres.p24a`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Essence {
-    /// Chêne, hêtre, châtaignier… : houppe ronde.
-    Feuillu,
-    /// Pin, sapin, épicéa : étages de cônes.
-    Conifere,
-    /// Peuplier : houppe étroite et haute.
-    Peuplier,
-    /// Arbre fruitier : petit, houppe ronde.
-    Fruitier,
+    /// Chêne, hêtre, frêne, orme, sycomore, bouleau.
+    Feuillu = 0,
+    /// Sapin, épicéa, pin.
+    Conifere = 1,
+    /// Peuplier.
+    Peuplier = 2,
+    /// Poirier, pommier.
+    Fruitier = 3,
     /// Arbuste de lande ou de haie.
-    Buisson,
+    Buisson = 4,
 }
 
 /// Un arbre : position (m depuis le centre de la tile), essence, hauteur (m), rotation (rad).
@@ -46,8 +58,10 @@ pub struct Arbre {
     pub essence: Essence,
     pub hauteur: f32,
     pub rotation: f32,
-    /// Graine : teinte et phase du vent.
+    /// Graine : modèle, largeur et phase du vent.
     pub graine: u32,
+    /// Sous-étage : dessiné de près seulement.
+    pub sous_etage: bool,
 }
 
 /// Tirage dans [0, 1[.
@@ -55,11 +69,11 @@ fn tirage(h: u64, k: u64) -> f32 {
     (hacher(h ^ k.wrapping_mul(0x9E37_79B9)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// Règle de semis d'une classe de végétation (quartet bas de l'occupation) :
-/// pas de la grille des candidats (cases de 2 m), probabilité, essences.
+/// Règle de semis de l'étage dominant d'une classe de végétation (quartet bas
+/// de l'occupation) : pas de la grille des candidats (cases de 2 m), probabilité.
 fn regle(vegetation: u8) -> Option<(usize, f32)> {
     Some(match vegetation {
-        // Forêts fermées : un candidat tous les 6 m.
+        // Forêts fermées : un candidat tous les 6 m, environ 200 arbres à l'hectare.
         1..=3 => (3, 0.72),
         // Bois.
         4 => (3, 0.55),
@@ -76,6 +90,17 @@ fn regle(vegetation: u8) -> Option<(usize, f32)> {
         // Vigne et le reste : rien.
         _ => return None,
     })
+}
+
+/// Probabilité d'un arbre du sous-étage par case de 2 m (hors grille de l'étage
+/// dominant) : environ 550 à l'hectare en forêt fermée.
+fn sous_etage(vegetation: u8) -> f32 {
+    match vegetation {
+        1..=3 => 0.25,
+        4 => 0.16,
+        10 => 0.07,
+        _ => 0.0,
+    }
 }
 
 /// Essence et hauteur d'un arbre de la classe `vegetation`, tirées par `h`.
@@ -115,211 +140,170 @@ pub fn semer(tile: TileId, occupation: &[u8], classes: &[u8]) -> Vec<Arbre> {
             }
             let veg = o & 15;
             let Some((pas, p)) = regle(veg) else { continue };
-            if i % pas != 0 || j % pas != 0 {
-                continue;
-            }
             let h = hacher(graine_tile ^ (k as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
-            if tirage(h, 1) >= p {
-                continue;
-            }
-            // Vergers et peupleraies en rangs, le reste dispersé dans sa case.
-            let jeu = if matches!(veg, 7 | 9) { 0.3 } else { pas as f32 * 2.0 * 0.9 };
+            let dominant = i % pas == 0 && j % pas == 0;
+            let (jeu, sous) = if dominant {
+                if tirage(h, 1) >= p {
+                    continue;
+                }
+                // Vergers et peupleraies en rangs, le reste dispersé dans sa case.
+                (if matches!(veg, 7 | 9) { 0.3 } else { pas as f32 * 2.0 * 0.9 }, false)
+            } else {
+                if tirage(h, 5) >= sous_etage(veg) {
+                    continue;
+                }
+                (1.8, true)
+            };
             let x = i as f32 * 2.0 - 500.0 + 1.0 + (tirage(h, 2) - 0.5) * jeu;
             let y = j as f32 * 2.0 - 500.0 + 1.0 + (tirage(h, 3) - 0.5) * jeu;
-            let (essence, hauteur) = essence(veg, h);
+            let (essence, mut hauteur) = essence(veg, h);
+            if sous {
+                // Jeune arbre de la même essence.
+                hauteur = 3.0 + 6.0 * tirage(h, 6);
+            }
             v.push(Arbre {
                 pos: [x.clamp(-499.9, 499.9), y.clamp(-499.9, 499.9)],
                 essence,
                 hauteur,
                 rotation: tirage(h, 4) * std::f32::consts::TAU,
                 graine: (h >> 7) as u32,
+                sous_etage: sous,
             });
         }
     }
     v
 }
 
-/// Morceau (0 à 15) d'un point de la tile.
+/// Morceau (0 à 63) d'un point de la tile.
 pub fn morceau(p: [f32; 2]) -> usize {
-    let c = |v: f32| (((v + 500.0) / MORCEAU) as usize).min(3);
-    c(p[1]) * 4 + c(p[0])
+    let c = |v: f32| (((v + 500.0) / MORCEAU) as usize).min(COTE_MORCEAUX - 1);
+    c(p[1]) * COTE_MORCEAUX + c(p[0])
 }
 
 /// Centre d'un morceau (m depuis le centre de la tile).
 pub fn centre_morceau(k: usize) -> [f32; 2] {
-    [(k % 4) as f32 * MORCEAU - 375.0, (k / 4) as f32 * MORCEAU - 375.0]
+    let c = |i: usize| i as f32 * MORCEAU + MORCEAU / 2.0 - 500.0;
+    [c(k % COTE_MORCEAUX), c(k / COTE_MORCEAUX)]
+}
+
+/// Palier de rendu d'un morceau, selon sa distance à la caméra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Palier {
+    /// Instances des modèles : complet pour l'étage dominant, simplifié pour le sous-étage.
+    Pres,
+    /// Maillage fusionné : niveau 1 pour l'étage dominant, 2 pour le sous-étage.
+    Moyen,
+    /// Maillage fusionné : niveau 2, étage dominant seul.
+    Loin,
+}
+
+/// Une instance d'un modèle : rang du modèle, niveau, pied (m, repère de la
+/// tile, altitude comprise), rotation autour de la verticale, échelle (x, y, z).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Instance {
+    pub modele: u16,
+    pub niveau: u8,
+    pub pied: [f32; 3],
+    pub rotation: f32,
+    pub echelle: [f32; 3],
 }
 
 /// Arbres d'une tile, rangés par morceau.
 #[derive(Debug, Clone, Default)]
 pub struct Foret {
     pub arbres: Vec<Arbre>,
-    pub morceaux: [Vec<u32>; MORCEAUX],
+    pub morceaux: Vec<Vec<u32>>,
 }
 
 impl Foret {
     /// Range des arbres par morceau.
     pub fn new(arbres: Vec<Arbre>) -> Foret {
-        let mut morceaux: [Vec<u32>; MORCEAUX] = Default::default();
+        let mut morceaux = vec![Vec::new(); MORCEAUX];
         for (k, a) in arbres.iter().enumerate() {
             morceaux[morceau(a.pos)].push(k as u32);
         }
         Foret { arbres, morceaux }
     }
 
-    /// Maillage du morceau `k` posé sur `sol` ; `detail` : niveau fin (sinon une forme par arbre).
-    pub fn mailler(&self, k: usize, sol: &Sol, detail: bool) -> Maillage {
-        let mut m = Maillage::default();
-        for &i in &self.morceaux[k] {
+    /// Instance de l'arbre `a` au niveau `niveau`, pied enfoncé de 20 cm.
+    fn instance(a: &Arbre, sol: &Sol, modeles: &Modeles, niveau: u8) -> Instance {
+        let g = u64::from(a.graine);
+        let largeur = a.hauteur * (0.85 + 0.3 * tirage(g, 1));
+        Instance {
+            modele: modeles.choisir(a.essence, a.graine),
+            niveau,
+            pied: [a.pos[0], a.pos[1], sol.altitude(a.pos) - 0.2],
+            rotation: a.rotation,
+            echelle: [largeur, largeur, a.hauteur],
+        }
+    }
+
+    /// Instances du morceau `k` (palier proche) : modèle complet pour l'étage
+    /// dominant, niveau 1 pour le sous-étage, que la canopée cache en partie.
+    pub fn instances(&self, k: usize, sol: &Sol, modeles: &Modeles) -> Vec<Instance> {
+        self.morceaux[k]
+            .iter()
+            .map(|&i| {
+                let a = &self.arbres[i as usize];
+                Foret::instance(a, sol, modeles, if a.sous_etage { 1 } else { 0 })
+            })
+            .collect()
+    }
+
+    /// Arbres du morceau `k` à fusionner au palier `palier` (moyen ou loin), avec leur niveau.
+    fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (&Arbre, u8)> {
+        self.morceaux[k].iter().filter_map(move |&i| {
             let a = &self.arbres[i as usize];
-            let z = sol.altitude(a.pos) - 0.2;
-            arbre(&mut m, a, z, detail);
+            match (palier, a.sous_etage) {
+                (Palier::Loin, true) => None,
+                (Palier::Moyen, false) => Some((a, 1)),
+                _ => Some((a, 2)),
+            }
+        })
+    }
+
+    /// Triangles du maillage fusionné du morceau `k` au palier `palier` (budget par image).
+    pub fn triangles(&self, k: usize, palier: Palier, modeles: &Modeles) -> usize {
+        self.a_fusionner(k, palier)
+            .map(|(a, n)| {
+                let m = modeles.choisir(a.essence, a.graine) as usize;
+                modeles.modeles.get(m).map_or(0, |m| m.niveaux[n as usize].triangles())
+            })
+            .sum()
+    }
+
+    /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen ou loin).
+    pub fn mailler(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles) -> Maillage {
+        let mut m = Maillage::default();
+        for (a, n) in self.a_fusionner(k, palier) {
+            let inst = Foret::instance(a, sol, modeles, n);
+            let Some(modele) = modeles.modeles.get(inst.modele as usize) else { continue };
+            let niv = &modele.niveaux[n as usize];
+            let (s, c) = inst.rotation.sin_cos();
+            let phase = tirage(u64::from(a.graine), 2);
+            let base = m.positions.len() as u32;
+            for (p, col) in niv.positions.iter().zip(&niv.couleurs) {
+                let (x, y) = (p[0] * inst.echelle[0], p[1] * inst.echelle[1]);
+                m.positions.push([
+                    inst.pied[0] + x * c - y * s,
+                    inst.pied[1] + x * s + y * c,
+                    inst.pied[2] + p[2] * inst.echelle[2],
+                ]);
+                // La normale vient du fragment shader (faces plates) : celle-ci ne sert qu'au format.
+                m.normales.push([0.0, 0.0, 1.0]);
+                m.couleurs.push(*col);
+                m.uv.push([p[2].clamp(0.0, 1.0), phase]);
+            }
+            m.indices.extend(niv.indices.iter().map(|i| base + i));
         }
         m
-    }
-}
-
-fn teinte(c: [u8; 3], f: f32) -> [f32; 4] {
-    [lineaire(c[0]) * f, lineaire(c[1]) * f, lineaire(c[2]) * f, 1.0]
-}
-
-/// Constructeur de faces plates (low-poly) : chaque triangle a ses sommets.
-struct Pose<'a> {
-    m: &'a mut Maillage,
-    base: f32,
-    hauteur: f32,
-    phase: f32,
-}
-
-impl Pose<'_> {
-    fn triangle(&mut self, p: [[f32; 3]; 3], c: [f32; 4]) {
-        let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
-        let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
-        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-9);
-        let n = [n[0] / l, n[1] / l, n[2] / l];
-        let i0 = self.m.positions.len() as u32;
-        for q in p {
-            self.m.positions.push(q);
-            self.m.normales.push(n);
-            self.m.couleurs.push(c);
-            let poids = ((q[2] - self.base) / self.hauteur).clamp(0.0, 1.0);
-            self.m.uv.push([poids, self.phase]);
-        }
-        self.m.indices.extend_from_slice(&[i0, i0 + 1, i0 + 2]);
-    }
-
-    /// Cône de `n` côtés : anneau de rayon `r` à `z0`, pointe à `z1` (vers le haut ou le bas).
-    #[allow(clippy::too_many_arguments)]
-    fn cone(&mut self, c: [f32; 2], r: f32, n: usize, z0: f32, z1: f32, rot: f32, couleur: [f32; 4]) {
-        let pt = |k: usize| {
-            let a = rot + k as f32 * std::f32::consts::TAU / n as f32;
-            [c[0] + r * a.cos(), c[1] + r * a.sin(), z0]
-        };
-        let pointe = [c[0], c[1], z1];
-        for k in 0..n {
-            let (a, b) = (pt(k), pt(k + 1));
-            // Sens direct vu de l'extérieur.
-            if z1 >= z0 { self.triangle([a, b, pointe], couleur) } else { self.triangle([b, a, pointe], couleur) }
-        }
-    }
-
-    /// Tronc : prisme de `n` côtés.
-    fn tronc(&mut self, c: [f32; 2], r: f32, z0: f32, z1: f32, couleur: [f32; 4]) {
-        let n = 4;
-        let pt = |k: usize, z: f32| {
-            let a = k as f32 * std::f32::consts::TAU / n as f32 + 0.4;
-            [c[0] + r * a.cos(), c[1] + r * a.sin(), z]
-        };
-        for k in 0..n {
-            let (a, b, c2, d) = (pt(k, z0), pt(k + 1, z0), pt(k + 1, z1), pt(k, z1));
-            self.triangle([a, b, c2], couleur);
-            self.triangle([a, c2, d], couleur);
-        }
-    }
-}
-
-/// Un arbre dans `m`, pied à l'altitude `z`.
-fn arbre(m: &mut Maillage, a: &Arbre, z: f32, detail: bool) {
-    let g = u64::from(a.graine);
-    let f = 0.8 + 0.4 * tirage(g, 1);
-    let h = a.hauteur;
-    let c = a.pos;
-    let rot = a.rotation;
-    let mut p = Pose { m, base: z, hauteur: h, phase: tirage(g, 2) };
-    let bois = teinte([84, 66, 48], 1.0);
-    match a.essence {
-        Essence::Feuillu | Essence::Fruitier | Essence::Buisson => {
-            let (couleur, fut, large) = match a.essence {
-                Essence::Fruitier => ([96, 116, 58], 0.35f32, 0.5),
-                Essence::Buisson => ([82, 94, 52], 0.0, 0.55),
-                _ => ([70, 92, 46], 0.3, 0.33),
-            };
-            let (haut, bas) = (teinte(couleur, f), teinte(couleur, f * 0.72));
-            let r = h * large;
-            // Houppe : deux cônes opposés, du fût à la cime.
-            let (z0, z1) = (z + h * fut.max(0.05), z + h);
-            let zm = z0 + (z1 - z0) * 0.45;
-            let n = if detail { 6 } else { 4 };
-            p.cone(c, r, n, zm, z1, rot, haut);
-            p.cone(c, r, n, zm, z0, rot, bas);
-            if detail {
-                if fut > 0.0 {
-                    p.tronc(c, (h * 0.025).max(0.12), z - 0.3, z0 + 0.5, bois);
-                }
-                if a.essence == Essence::Feuillu {
-                    // Seconde houppe, décalée : silhouette moins régulière.
-                    let d = r * 0.5;
-                    let c2 = [c[0] + d * rot.cos(), c[1] + d * rot.sin()];
-                    let (y0, y1) = (z0 + (z1 - z0) * 0.3, z1 - (z1 - z0) * 0.1);
-                    let ym = y0 + (y1 - y0) * 0.5;
-                    let clair = teinte(couleur, f * 1.12);
-                    p.cone(c2, r * 0.7, 5, ym, y1, rot + 0.5, clair);
-                    p.cone(c2, r * 0.7, 5, ym, y0, rot + 0.5, haut);
-                }
-            }
-        }
-        Essence::Conifere => {
-            let vert = [44, 70, 48];
-            let r = h * 0.2;
-            if detail {
-                p.tronc(c, (h * 0.02).max(0.12), z - 0.3, z + h * 0.3, bois);
-                // Trois étages, du plus large au plus étroit.
-                for (k, (y0, y1, rr)) in
-                    [(0.18, 0.62, 1.0), (0.42, 0.85, 0.75), (0.65, 1.0, 0.5)].into_iter().enumerate()
-                {
-                    p.cone(
-                        c,
-                        r * rr,
-                        6,
-                        z + h * y0,
-                        z + h * y1,
-                        rot + k as f32,
-                        teinte(vert, f * (0.85 + 0.1 * k as f32)),
-                    );
-                }
-            } else {
-                p.cone(c, r, 4, z + h * 0.15, z + h, rot, teinte(vert, f));
-            }
-        }
-        Essence::Peuplier => {
-            let (haut, bas) = (teinte([88, 108, 52], f), teinte([88, 108, 52], f * 0.75));
-            let r = h * 0.11;
-            let (z0, z1) = (z + h * 0.2, z + h);
-            let zm = z0 + (z1 - z0) * 0.35;
-            let n = if detail { 6 } else { 4 };
-            p.cone(c, r, n, zm, z1, rot, haut);
-            p.cone(c, r, n, zm, z0, rot, bas);
-            if detail {
-                p.tronc(c, 0.18, z - 0.3, z0 + 0.5, bois);
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modeles_arbres::tests::fichier;
     use beta1_common::tile::relief::Nodes;
 
     const TILE: TileId = TileId { ix: 102, iy: 6848 };
@@ -334,12 +318,19 @@ mod tests {
         let (o, c) = uniforme(1);
         let a = semer(TILE, &o, &c);
         assert_eq!(a, semer(TILE, &o, &c));
-        // Forêt fermée : un candidat tous les 6 m, 72 % : environ 20 000 arbres au km².
-        assert!((17_000..23_000).contains(&a.len()), "{}", a.len());
-        assert!(a.iter().all(|x| x.essence == Essence::Feuillu && (10.0..=20.0).contains(&x.hauteur)));
+        // Forêt fermée : environ 200 dominants et 550 jeunes arbres à l'hectare (100 ha par tile).
+        let dominants = a.iter().filter(|x| !x.sous_etage).count();
+        assert!((17_000..23_000).contains(&dominants), "{dominants}");
+        assert!((68_000..82_000).contains(&a.len()), "{}", a.len());
+        assert!(a.iter().all(|x| x.essence == Essence::Feuillu));
+        assert!(a.iter().filter(|x| !x.sous_etage).all(|x| (10.0..=20.0).contains(&x.hauteur)));
+        assert!(a.iter().filter(|x| x.sous_etage).all(|x| (3.0..=9.0).contains(&x.hauteur)));
         assert!(a.iter().all(|x| x.pos[0].abs() < 500.0 && x.pos[1].abs() < 500.0));
         // Autre tile, autres arbres.
         assert_ne!(semer(TileId { ix: 103, iy: 6848 }, &o, &c)[..10], a[..10]);
+        // Peupleraie : pas de sous-étage.
+        let (o, c) = uniforme(9);
+        assert!(semer(TILE, &o, &c).iter().all(|x| !x.sous_etage && x.essence == Essence::Peuplier));
     }
 
     #[test]
@@ -367,27 +358,43 @@ mod tests {
     }
 
     #[test]
-    fn morceaux_et_maillage() {
+    fn morceaux_paliers_et_maillage() {
         assert_eq!(morceau([-499.0, -499.0]), 0);
-        assert_eq!(morceau([499.0, 499.0]), 15);
-        assert_eq!(morceau([-100.0, 300.0]), 13);
-        assert_eq!(centre_morceau(0), [-375.0, -375.0]);
+        assert_eq!(morceau([499.0, 499.0]), MORCEAUX - 1);
+        assert_eq!(morceau([-100.0, 300.0]), 6 * 8 + 3);
+        assert_eq!(centre_morceau(0), [-437.5, -437.5]);
+        assert_eq!(morceau(centre_morceau(37)), 37);
+        let modeles = Modeles::lire(&fichier(&[0, 1, 0])).unwrap();
         let (o, c) = uniforme(3);
         let f = Foret::new(semer(TILE, &o, &c));
         assert_eq!(f.morceaux.iter().map(Vec::len).sum::<usize>(), f.arbres.len());
         let nodes = Nodes { side: 501, step: 2, cm: vec![1000; 501 * 501] };
         let sol = Sol::new(&nodes, Some(&o)).unwrap();
-        let fin = f.mailler(5, &sol, true);
-        let gros = f.mailler(5, &sol, false);
-        let n = f.morceaux[5].len();
-        assert!(fin.indices.len() > gros.indices.len() * 2);
-        assert!(gros.indices.len() / 3 <= n * 8);
+        let k = 20;
+        let n = f.morceaux[k].len();
+        let dominants = f.morceaux[k].iter().filter(|&&i| !f.arbres[i as usize].sous_etage).count();
+        // De près : une instance par arbre, modèle complet pour les dominants.
+        let inst = f.instances(k, &sol, &modeles);
+        assert_eq!(inst.len(), n);
+        assert_eq!(inst.iter().filter(|i| i.niveau == 0).count(), dominants);
+        assert!(inst.iter().all(|i| (i.pied[2] - 9.8).abs() < 1e-3 && i.echelle[2] >= 3.0));
+        // Loin : dominants seuls.
+        let moyen = f.mailler(k, &sol, Palier::Moyen, &modeles);
+        let loin = f.mailler(k, &sol, Palier::Loin, &modeles);
+        assert_eq!(moyen.indices.len() / 3, n * 4);
+        assert_eq!(loin.indices.len() / 3, dominants * 4);
+        assert_eq!(f.triangles(k, Palier::Loin, &modeles), dominants * 4);
         // Sol à 10 m : pieds au sol, poids de flexion 0 en bas et 1 à la cime.
-        assert!(fin.positions.iter().all(|p| p[2] >= 9.4));
-        assert!(fin.uv.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1])));
-        assert!(fin.uv.iter().any(|u| u[0] == 1.0) && fin.uv.iter().any(|u| u[0] == 0.0));
-        assert_eq!(fin.positions.len(), fin.normales.len());
-        assert_eq!(fin.positions.len(), fin.couleurs.len());
-        assert_eq!(fin.indices.len(), fin.positions.len());
+        assert!(moyen.positions.iter().all(|p| p[2] >= 9.7));
+        assert!(moyen.uv.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1])));
+        assert!(moyen.uv.iter().any(|u| u[0] == 1.0));
+        assert_eq!(moyen.positions.len(), moyen.normales.len());
+        assert_eq!(moyen.positions.len(), moyen.couleurs.len());
+        assert!(moyen.indices.iter().all(|&i| (i as usize) < moyen.positions.len()));
+        // Arbres dans leur morceau, à l'échelle : dominants de 10 à 22 m sur un sol à 10 m.
+        let c = centre_morceau(k);
+        assert!(loin.positions.iter().all(|p| (p[0] - c[0]).abs() < 62.5 + 25.0 && (p[1] - c[1]).abs() < 62.5 + 25.0));
+        let haut = loin.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
+        assert!((19.0..=32.0).contains(&haut), "{haut}");
     }
 }

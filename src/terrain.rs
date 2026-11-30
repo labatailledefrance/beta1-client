@@ -11,9 +11,12 @@
 //! de bâtiments par image ; plus loin, leurs maillages sont rendus.
 //!
 //! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile et
-//! maillés par morceaux de 250 m : en détail sous 450 m de la caméra, une
-//! forme par arbre sous 1,8 km, rien au-delà. Un seul matériau, que le vent
-//! reçu du serveur plie (A-11).
+//! posés par morceaux de 125 m avec les modèles d'`arbres.p24a`
+//! ([`crate::modeles_arbres`], téléchargés au chargement) : de près, une
+//! instance du modèle complet par arbre ; jusqu'à 450 m, ses enveloppes
+//! fusionnées par morceau, sous-étage compris ; jusqu'à 1,8 km, l'étage
+//! dominant seul en enveloppes simples ; rien au-delà. Un seul matériau, que
+//! le vent reçu du serveur plie (A-11).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -28,11 +31,12 @@ use beta1_common::tile::{self, SectionId, relief as rel, sections};
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, StateRes, VueRes};
 use beta1_common::affichage::Affichage;
 
-use crate::arbres::{self, Foret};
+use crate::arbres::{self, Foret, Palier};
 use crate::batiments::{self, Bati};
 use crate::chargement::Etape;
 use crate::donnees;
 use crate::grain;
+use crate::modeles_arbres::{self, Modeles};
 use crate::plages;
 use crate::relief::{self, Sol};
 use crate::rendu::{Facade, MatArbre, MatBatiment, MatSol, SolExt, Vent};
@@ -47,6 +51,8 @@ enum Req {
     GrainSol,
     /// Grain des matériaux des bâtiments (`batiments.p24t`, publication d'assets).
     Grain,
+    /// Modèles d'arbres (`arbres.p24a`, publication d'assets).
+    Arbres,
     /// Index d'un paquet : (rang du département dans la liste, bx, by).
     Index(u16, i32, i32),
     /// Plage de tiles voisines d'un paquet (numéro dans `Terrain::plages`).
@@ -65,8 +71,15 @@ enum Index {
     Pret(BTreeMap<(i32, i32), (u64, u64)>),
 }
 
-/// Morceau d'arbres maillé : entité, maillage, détail.
-type MorceauArbres = (Entity, Handle<Mesh>, bool);
+/// Morceau d'arbres posé : entité, maillage fusionné (aucun au palier proche,
+/// où les arbres sont des instances enfants de l'entité), palier.
+type MorceauArbres = (Entity, Option<Handle<Mesh>>, Palier);
+
+/// Modèles d'arbres prêts : données et maillages de leurs niveaux 0 et 1 (instances).
+struct ModelesArbres {
+    modeles: Modeles,
+    meshes: Vec<[Handle<Mesh>; 2]>,
+}
 
 /// Une tile du relief.
 enum Tuile {
@@ -92,8 +105,8 @@ enum Tuile {
         bati_entites: Vec<(Entity, Handle<Mesh>)>,
         /// Arbres de la tile (absents sans végétation).
         foret: Option<Box<Foret>>,
-        /// Morceaux d'arbres maillés : entité, maillage, détail.
-        arbres_faits: Box<[Option<MorceauArbres>; arbres::MORCEAUX]>,
+        /// Morceaux d'arbres posés (`arbres::MORCEAUX`).
+        arbres_faits: Vec<Option<MorceauArbres>>,
     },
 }
 
@@ -123,6 +136,10 @@ pub struct Terrain {
     grain_sol_recu: Option<Option<grain::Tableau>>,
     /// Matériau des arbres (un seul : le vent est le même pour tous).
     mat_arbres: Option<Handle<MatArbre>>,
+    /// Modèles d'arbres reçus, à poser (il faut `Assets<Mesh>`) ; `Some(None)` : absents.
+    arbres_recus: Option<Option<Modeles>>,
+    /// Modèles d'arbres prêts ; `Some(None)` : absents, pas d'arbres.
+    modeles_arbres: Option<Option<ModelesArbres>>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -140,12 +157,17 @@ const OUBLI: f32 = 9000.0;
 const BATIS_PAR_IMAGE: usize = 400;
 /// Niveau de relief le moins fin qui porte des bâtiments (8 m : jusqu'à 3 km).
 const NIVEAU_BATI: u8 = 1;
-/// Arbres en détail sous cette distance de la caméra au centre du morceau (m), et retour plus loin.
-const ARBRES_DETAIL: (f32, f32) = (450.0, 520.0);
-/// Arbres simplifiés sous cette distance (m), et oubli plus loin.
+/// Arbres en instances des modèles sous cette distance de la caméra au centre
+/// du morceau (m), et retour plus loin (hystérésis).
+const ARBRES_PRES: (f32, f32) = (150.0, 190.0);
+/// Enveloppes, sous-étage compris, sous cette distance (m).
+const ARBRES_MOYEN: (f32, f32) = (450.0, 520.0);
+/// Étage dominant en enveloppes simples sous cette distance (m), et oubli plus loin.
 const ARBRES_LOIN: (f32, f32) = (1800.0, 1950.0);
-/// Arbres maillés par image au plus (au moins un morceau).
-const ARBRES_PAR_IMAGE: usize = 6000;
+/// Travail des arbres par image au plus (au moins un morceau) : triangles
+/// fusionnés, et instances comptées pour `COUT_INSTANCE` chacune.
+const ARBRES_PAR_IMAGE: usize = 250_000;
+const COUT_INSTANCE: usize = 40;
 
 impl Terrain {
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
@@ -193,6 +215,7 @@ fn demander(
     if !t.grain_demande {
         requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
         requetes.get_essentiel(Req::GrainSol, &p.url_assets(sol::CHEMIN));
+        requetes.get_essentiel(Req::Arbres, &p.url_assets(modeles_arbres::CHEMIN));
         t.grain_demande = true;
     }
     if !t.paquets_demandes {
@@ -331,7 +354,7 @@ fn decoder(id: TileId, b: &[u8]) -> Result<Option<Decodee>, ()> {
 fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
     let t = &mut *terrain;
     for (cle, r) in requetes.drain() {
-        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol) {
+        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol | Req::Arbres) {
             t.en_vol = t.en_vol.saturating_sub(1);
         }
         match (cle, r) {
@@ -361,6 +384,19 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                     warn!("{} absent ou illisible : sol sans grain", sol::CHEMIN);
                 }
                 t.grain_sol_recu = Some(tableau);
+            }
+            (Req::Arbres, r) => {
+                let m = match r.map_err(|e| e.to_string()).and_then(|rep| Modeles::lire(&rep.octets)) {
+                    Ok(m) => {
+                        info!("arbres : {} modèles", m.modeles.len());
+                        Some(m)
+                    }
+                    Err(e) => {
+                        warn!("{} absent ou illisible ({e}) : pas d'arbres", modeles_arbres::CHEMIN);
+                        None
+                    }
+                };
+                t.arbres_recus = Some(m);
             }
             // Refusé par la limite de débit : redemandé après la pause.
             (Req::Index(d, bx, by), Err(Echec::Sature)) => {
@@ -413,7 +449,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 bati_faits: 0,
                 bati_entites: Vec::new(),
                 foret: foret.map(Box::new),
-                arbres_faits: Default::default(),
+                arbres_faits: vec![None; arbres::MORCEAUX],
             },
             Ok(None) => Tuile::Absente,
             Err(()) => {
@@ -476,7 +512,9 @@ fn mailler(
         if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, arbres_faits, .. }) = t.tiles.remove(&id) {
             for (e, h, _) in arbres_faits.into_iter().flatten() {
                 commands.entity(e).despawn();
-                meshes.remove(&h);
+                if let Some(h) = h {
+                    meshes.remove(&h);
+                }
             }
             if let Some((m, i)) = mat_sol {
                 mats_sol.remove(&m);
@@ -572,12 +610,49 @@ fn mailler(
             })
         })
         .clone();
+    if let Some(recu) = t.arbres_recus.take() {
+        t.modeles_arbres = Some(recu.map(|modeles| {
+            let meshes =
+                modeles.modeles.iter().map(|m| [0, 1].map(|n| meshes.add(mesh_modele(&m.niveaux[n])))).collect();
+            ModelesArbres { modeles, meshes }
+        }));
+    }
     boiser(&mut commands, v, visible, cam.translation, t, &materiau, &mut meshes, &mut poses);
 }
 
-/// Arbres : morceaux maillés selon leur distance à la caméra (détail, simplifiés,
-/// rien), les plus proches d'abord, avec un budget d'arbres par image ; posés
-/// comme le relief, cachés sur la carte et le globe.
+/// Maillage d'un niveau d'un modèle d'arbre (instances) : pied à l'origine,
+/// hauteur 1 ; poids de flexion (uv.x) = hauteur du sommet, phase (uv.y) nulle
+/// (le shader la tire de la position de l'instance).
+fn mesh_modele(n: &modeles_arbres::Niveau) -> Mesh {
+    mesh(relief::Maillage {
+        positions: n.positions.clone(),
+        normales: vec![[0.0, 0.0, 1.0]; n.positions.len()],
+        couleurs: n.couleurs.clone(),
+        uv: n.positions.iter().map(|p| [p[2].clamp(0.0, 1.0), 0.0]).collect(),
+        indices: n.indices.clone(),
+        ..default()
+    })
+}
+
+/// Palier voulu d'un morceau à la distance `d`, avec hystérésis : on ne
+/// repasse au palier plus fin, ou on ne garde le palier actuel, qu'un peu plus loin.
+fn palier(d: f32, present: Option<Palier>) -> Option<Palier> {
+    let garde = |p: Palier, (entree, sortie): (f32, f32)| d < entree || (present == Some(p) && d < sortie);
+    if garde(Palier::Pres, ARBRES_PRES) {
+        Some(Palier::Pres)
+    } else if garde(Palier::Moyen, ARBRES_MOYEN) || (present == Some(Palier::Pres) && d < ARBRES_MOYEN.1) {
+        Some(Palier::Moyen)
+    } else if d < ARBRES_LOIN.0 || (present.is_some() && d < ARBRES_LOIN.1) {
+        Some(Palier::Loin)
+    } else {
+        None
+    }
+}
+
+/// Arbres : morceaux posés selon leur distance à la caméra (instances,
+/// enveloppes, enveloppes simples, rien), les plus proches d'abord, avec un
+/// budget de travail par image ; posés comme le relief, cachés sur la carte et
+/// le globe. Rien tant que les modèles ne sont pas là.
 #[allow(clippy::too_many_arguments)]
 fn boiser(
     commands: &mut Commands,
@@ -589,8 +664,9 @@ fn boiser(
     meshes: &mut Assets<Mesh>,
     poses: &mut Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
 ) {
-    // (distance, tile, morceau, détail voulu) des morceaux à refaire.
-    let mut a_faire: Vec<(f32, TileId, usize, bool)> = Vec::new();
+    let Some(Some(modeles)) = &t.modeles_arbres else { return };
+    // (distance, tile, morceau, palier voulu) des morceaux à refaire.
+    let mut a_faire: Vec<(f32, TileId, usize, Palier)> = Vec::new();
     for (id, tuile) in &mut t.tiles {
         let Tuile::Prete { sol, niveau, foret: Some(foret), arbres_faits, .. } = tuile else { continue };
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
@@ -602,16 +678,7 @@ fn boiser(
             let centre = Vec3::new(c[0] + m[0], c[1] + m[1], sol.altitude(m));
             let d = camera.distance(centre);
             let present = fait.as_ref().map(|f| f.2);
-            // Hystérésis : on ne repasse au niveau précédent qu'un peu plus loin.
-            let voulu = if !visible || niveau.is_none() {
-                None
-            } else if d < ARBRES_DETAIL.0 || (present == Some(true) && d < ARBRES_DETAIL.1) {
-                Some(true)
-            } else if d < ARBRES_LOIN.0 || (present.is_some() && d < ARBRES_LOIN.1) {
-                Some(false)
-            } else {
-                None
-            };
+            let voulu = if !visible || niveau.is_none() { None } else { palier(d, present) };
             if !visible && present.is_some() {
                 // Globe ou carte : cachés, gardés pour le retour au sol.
                 if let Some((e, ..)) = fait
@@ -625,10 +692,12 @@ fn boiser(
                 (Some(_), None) => {
                     if let Some((e, h, _)) = fait.take() {
                         commands.entity(e).despawn();
-                        meshes.remove(&h);
+                        if let Some(h) = h {
+                            meshes.remove(&h);
+                        }
                     }
                 }
-                (p, Some(dv)) if p != Some(dv) => a_faire.push((d, *id, k, dv)),
+                (p, Some(pv)) if p != Some(pv) => a_faire.push((d, *id, k, pv)),
                 _ => {}
             }
             if let Some((e, ..)) = fait
@@ -643,29 +712,52 @@ fn boiser(
     }
     a_faire.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut budget = ARBRES_PAR_IMAGE;
-    for (_, id, k, detail) in a_faire {
+    for (_, id, k, palier) in a_faire {
         if budget == 0 {
             break;
         }
         let Some(Tuile::Prete { sol, foret: Some(foret), arbres_faits, .. }) = t.tiles.get_mut(&id) else { continue };
-        budget = budget.saturating_sub(foret.morceaux[k].len());
-        let h = meshes.add(mesh(foret.mailler(k, sol, detail)));
         let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
-        // Le nouveau maillage remplace l'ancien sur la même entité : pas de trou d'une image.
-        match &mut arbres_faits[k] {
-            Some((e, ancien, d)) => {
-                commands.entity(*e).insert(Mesh3d(h.clone()));
-                meshes.remove(&*ancien);
-                *ancien = h;
-                *d = detail;
-            }
-            vide => {
-                let e = commands
-                    .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0)))
-                    .id();
-                *vide = Some((e, h, detail));
-            }
+        let e = match &arbres_faits[k] {
+            Some((e, ..)) => *e,
+            // Visibility explicite : au palier proche, l'entité n'a pas de maillage
+            // (qui l'apporterait) mais porte les instances, qui en héritent.
+            None => commands
+                .spawn((MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0), Visibility::default()))
+                .id(),
+        };
+        let ancien = arbres_faits[k].as_mut().and_then(|f| f.1.take());
+        // Instances du palier précédent : remplacées en même temps que le maillage.
+        commands.entity(e).despawn_related::<Children>();
+        let nouveau = if palier == Palier::Pres {
+            let inst = foret.instances(k, sol, &modeles.modeles);
+            budget = budget.saturating_sub(inst.len() * COUT_INSTANCE);
+            commands.entity(e).remove::<Mesh3d>().with_children(|parent| {
+                for i in inst {
+                    let Some(h) = modeles.meshes.get(i.modele as usize) else { continue };
+                    parent.spawn((
+                        Mesh3d(h[i.niveau as usize].clone()),
+                        MeshMaterial3d(materiau.clone()),
+                        Transform {
+                            translation: Vec3::from(i.pied),
+                            rotation: Quat::from_rotation_z(i.rotation),
+                            scale: Vec3::from(i.echelle),
+                        },
+                    ));
+                }
+            });
+            None
+        } else {
+            budget = budget.saturating_sub(foret.triangles(k, palier, &modeles.modeles).max(1));
+            let h = meshes.add(mesh(foret.mailler(k, sol, palier, &modeles.modeles)));
+            // Le nouveau maillage remplace l'ancien sur la même entité : pas de trou d'une image.
+            commands.entity(e).insert(Mesh3d(h.clone()));
+            Some(h)
+        };
+        if let Some(h) = ancien {
+            meshes.remove(&h);
         }
+        arbres_faits[k] = Some((e, nouveau, palier));
     }
 }
 
