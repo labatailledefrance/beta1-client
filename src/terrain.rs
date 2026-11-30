@@ -28,6 +28,7 @@ use crate::chargement::Etape;
 use crate::donnees;
 use crate::plages;
 use crate::relief::{self, Sol};
+use crate::rendu::{Facade, MatBatiment};
 use crate::web::{Echec, Requetes};
 
 /// Requêtes du relief.
@@ -88,6 +89,8 @@ pub struct Terrain {
     plages: BTreeMap<u32, (usize, Morceaux)>,
     prochaine: u32,
     materiau: Option<Handle<StandardMaterial>>,
+    /// Matériau des bâtiments (façades dessinées par le shader).
+    materiau_bati: Option<Handle<MatBatiment>>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -356,11 +359,17 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
 
 /// Maillage Bevy d'un maillage du relief.
 fn mesh(m: relief::Maillage) -> Mesh {
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normales)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, m.couleurs)
-        .with_inserted_indices(Indices::U32(m.indices))
+        .with_inserted_indices(Indices::U32(m.indices));
+    // Bâtiments : repère et code de façade (shader `facade.wesl`).
+    if !m.uv.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uv);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.uv_b);
+    }
+    mesh
 }
 
 /// Niveau de détail de chaque tile prête ; maillages refaits (quelques-uns par
@@ -375,6 +384,7 @@ fn mailler(
     mut terrain: ResMut<Terrain>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats_bati: ResMut<Assets<MatBatiment>>,
     mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
     etat: Res<StateRes>,
 ) {
@@ -390,6 +400,20 @@ fn mailler(
                 perceptual_roughness: 1.0,
                 reflectance: 0.1,
                 ..default()
+            })
+        })
+        .clone();
+    let materiau_bati = t
+        .materiau_bati
+        .get_or_insert_with(|| {
+            mats_bati.add(MatBatiment {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
+                    perceptual_roughness: 1.0,
+                    reflectance: 0.1,
+                    ..default()
+                },
+                extension: Facade::default(),
             })
         })
         .clone();
@@ -453,7 +477,7 @@ fn mailler(
             }
         }
     }
-    batir(&mut commands, v, visible, &materiau, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
+    batir(&mut commands, v, visible, &materiau_bati, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
 }
 
 /// Rend les maillages des bâtiments d'une tile.
@@ -472,7 +496,7 @@ fn batir(
     commands: &mut Commands,
     v: &crate::vue::Vue,
     visible: bool,
-    materiau: &Handle<StandardMaterial>,
+    materiau: &Handle<MatBatiment>,
     t: &mut Terrain,
     affichage: Option<&Affichage>,
     meshes: &mut Assets<Mesh>,

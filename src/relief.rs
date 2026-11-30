@@ -127,6 +127,10 @@ pub struct Maillage {
     pub normales: Vec<[f32; 3]>,
     /// Couleurs RGBA linéaires.
     pub couleurs: Vec<[f32; 4]>,
+    /// Repère de façade (bâtiments seulement, sinon vide) : travées, niveaux.
+    pub uv: Vec<[f32; 2]>,
+    /// Code de façade (bâtiments seulement, sinon vide) : graine, gouttière, drapeaux.
+    pub uv_b: Vec<[f32; 2]>,
     /// Triangles, sens direct vu d'en haut.
     pub indices: Vec<u32>,
 }

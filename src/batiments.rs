@@ -32,9 +32,44 @@ const SOCLE_MAX: f32 = 3.0;
 const ENFOUI: f32 = 1.5;
 /// Toit plat sous cette hauteur de toit connue (m).
 const TOIT_PLAT: f32 = 0.5;
+/// Largeur visée d'une travée de fenêtres (m) : chaque mur en compte un nombre entier.
+const TRAVEE: f32 = 3.0;
+
+/// Code de façade d'un mur, lu par le shader (`facade.wesl`) dans `uv_b` :
+/// x = graine du bâtiment (11 bits), plus 2 048 fois les drapeaux ; y = case
+/// de la porte, plus 256 fois la gouttière en demi-niveaux (1,5 m, au plus
+/// 127) au-dessus du rez-de-chaussée. Chaque composante reste sous 32 768 : interpolée sur le
+/// triangle, une valeur constante dérive de quelques millionièmes de sa
+/// grandeur ; un code de plusieurs millions changerait d'une unité d'un pixel
+/// à l'autre (graine et drapeaux tirés au hasard : du bruit). Le shader arrondit.
+pub mod facade {
+    /// Le mur porte des fenêtres.
+    pub const FENETRES: u32 = 1;
+    /// Commerce au rez-de-chaussée : vitrines.
+    pub const COMMERCE: u32 = 2;
+    /// La porte du bâtiment est sur ce mur, à la case donnée.
+    pub const PORTE: u32 = 4;
+    /// Pas de porte sur ce mur.
+    pub const SANS_PORTE: u32 = 255;
+
+    /// Code `uv_b` d'un mur.
+    pub fn code(graine: u64, gouttiere_m: f32, porte: Option<u32>, drapeaux: u32) -> [f32; 2] {
+        let demi = (gouttiere_m / 1.5).floor().clamp(0.0, 127.0) as u32;
+        let case = porte.map_or(SANS_PORTE, |c| c.min(SANS_PORTE - 1));
+        let d = drapeaux | if porte.is_some() { PORTE } else { 0 };
+        [((graine & 2047) as u32 + 2048 * d) as f32, (case + 256 * demi) as f32]
+    }
+
+    /// Décode un code `uv_b` : graine, gouttière (m, au demi-niveau), case de la porte, drapeaux.
+    pub fn decoder(c: [f32; 2]) -> (u32, f32, u32, u32) {
+        let (x, y) = (c[0].round() as u32, c[1].round() as u32);
+        (x & 2047, (y >> 8) as f32 * 1.5, y & 255, x >> 11)
+    }
+}
 
 // Codes de la BD TOPO (`codes::USAGES`, `codes::BUILDING_NATURES`), dans l'ordre du format.
 const RESIDENTIEL: u8 = 0;
+const INDIFFERENCIE: u8 = 1;
 const ANNEXE: u8 = 2;
 const COMMERCE: u8 = 3;
 const INDUSTRIEL: u8 = 4;
@@ -288,6 +323,8 @@ impl Maillage {
             self.positions.push(*p);
             self.normales.push(n);
             self.couleurs.push(c);
+            self.uv.push([0.0, 0.0]);
+            self.uv_b.push([0.0, 0.0]);
         }
         for k in 1..pts.len() as u32 - 1 {
             if retour {
@@ -298,8 +335,20 @@ impl Maillage {
         }
     }
 
-    /// Mur vertical de `a` à `b`, extérieur à droite, du pied `z0` au haut `za`, `zb`.
-    fn mur(&mut self, a: [f32; 2], b: [f32; 2], z0: f32, za: f32, zb: f32, c: [f32; 4]) {
+    /// Mur vertical de `a` à `b`, extérieur à droite, du pied `z0` au haut `za`, `zb` ;
+    /// repère de façade : travées `ua` à `ub`, niveaux depuis `rdc`, code `code`.
+    #[allow(clippy::too_many_arguments)]
+    fn mur(
+        &mut self,
+        a: [f32; 2],
+        b: [f32; 2],
+        z0: f32,
+        za: f32,
+        zb: f32,
+        c: [f32; 4],
+        (ua, ub, rdc): (f32, f32, f32),
+        code: [f32; 2],
+    ) {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let l = dx.hypot(dy);
         if l < 1e-3 {
@@ -307,10 +356,12 @@ impl Maillage {
         }
         let n = [dy / l, -dx / l, 0.0];
         let i = self.positions.len() as u32;
-        for p in [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], zb], [a[0], a[1], za]] {
+        for (p, u) in [([a[0], a[1], z0], ua), ([b[0], b[1], z0], ub), ([b[0], b[1], zb], ub), ([a[0], a[1], za], ua)] {
             self.positions.push(p);
             self.normales.push(n);
             self.couleurs.push(c);
+            self.uv.push([u, (p[2] - rdc) / ETAGE]);
+            self.uv_b.push(code);
         }
         self.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
     }
@@ -353,6 +404,13 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
     let mur = varier(teinte(&style.murs[usize::from(mat_mur)], g, 5), g, 1);
     let toit_c = varier(teinte(&style.toits[usize::from(mat_toit)], g, 9), g, 2);
     let h = repli.hauteur(b);
+    // Fenêtres : logements, commerces, bâti indifférencié ; pas les annexes, hangars, tours ni églises.
+    let fenetres = !b.light && b.nature == 0 && matches!(b.usage1, RESIDENTIEL | INDIFFERENCIE | COMMERCE);
+    let mut drapeaux = if fenetres { facade::FENETRES } else { 0 };
+    if fenetres && (b.usage1 == COMMERCE || b.usage2 == COMMERCE) {
+        drapeaux |= facade::COMMERCE;
+    }
+    let porte = point_de_porte(b);
     for poly in &b.polygons {
         let Some(ext) = poly.first().filter(|r| r.len() >= 3) else { continue };
         let sols: Vec<f32> = ext.iter().map(|p| sol.altitude(*p)).collect();
@@ -380,10 +438,17 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
                     }
                 }
                 ts.sort_by(f32::total_cmp);
+                // Un nombre entier de travées par mur ; trop court : sans fenêtres.
+                let l = (bb[0] - a[0]).hypot(bb[1] - a[1]);
+                let tr = (l / TRAVEE).round();
+                let d = if tr >= 1.0 { drapeaux } else { 0 };
+                let case =
+                    porte.and_then(|p| sur_segment(p, a, bb)).map(|s| ((s * tr) as u32).min(tr.max(1.0) as u32 - 1));
+                let code = facade::code(g, t.z0 - rdc, case, d);
                 for w in ts.windows(2) {
                     let pt = |s: f32| [a[0] + (bb[0] - a[0]) * s, a[1] + (bb[1] - a[1]) * s];
                     let (q0, q1) = (pt(w[0]), pt(w[1]));
-                    m.mur(q0, q1, bas - ENFOUI, t.z(q0), t.z(q1), mur);
+                    m.mur(q0, q1, bas - ENFOUI, t.z(q0), t.z(q1), mur, (tr * w[0], tr * w[1], rdc), code);
                 }
             }
         }
@@ -433,6 +498,38 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
             m.face(&q, [0.0, 0.0, 1.0], c);
         }
     }
+}
+
+/// Point de la porte (repère de la tile) : arête `door.0` parmi les arêtes des
+/// anneaux extérieurs dans l'ordre stocké, abscisse `door.1` en huitièmes de m (chaîne, P-08).
+fn point_de_porte(b: &Building) -> Option<[f32; 2]> {
+    let (arete, abscisse) = b.door?;
+    let mut k = 0u32;
+    for poly in &b.polygons {
+        let ext = poly.first()?;
+        let n = ext.len() as u32;
+        if arete < k + n {
+            let i = (arete - k) as usize;
+            let (a, c) = (ext[i], ext[(i + 1) % ext.len()]);
+            let l = (c[0] - a[0]).hypot(c[1] - a[1]).max(1e-3);
+            let s = (abscisse as f32 / 8.0 / l).clamp(0.0, 1.0);
+            return Some([a[0] + (c[0] - a[0]) * s, a[1] + (c[1] - a[1]) * s]);
+        }
+        k += n;
+    }
+    None
+}
+
+/// Abscisse relative (0..1) de `p` sur le segment `a`–`b`, s'il y est (à 5 cm près).
+fn sur_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    if l2 < 1e-6 {
+        return None;
+    }
+    let s = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
+    let ecart = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / l2.sqrt();
+    ((-1e-3..=1.0 + 1e-3).contains(&s) && ecart < 0.05).then_some(s.clamp(0.0, 1.0))
 }
 
 /// Morceau (0..16, ligne 0 au sud) d'un bâtiment : celui de son premier point.
@@ -580,6 +677,39 @@ pub(crate) mod tests {
                 assert!(n[0] * vers[0] + n[1] * vers[1] > 0.0, "{p:?} {n:?}");
             }
         }
+    }
+
+    #[test]
+    fn repere_et_code_de_facade() {
+        let c = facade::code(0x1234_5678, 9.0, Some(2), facade::FENETRES);
+        assert_eq!(facade::decoder(c), (0x678, 9.0, 2, facade::FENETRES | facade::PORTE));
+        let haut = facade::code(u64::MAX, 800.0, None, 7);
+        assert_eq!(facade::decoder(haut), (2047, 190.5, facade::SANS_PORTE, 7));
+        assert!(haut[0] < 32768.0 && haut[1] < 32768.0);
+        let sol = plat_a(0);
+        let mut b = bat(3, rect(0.0, 0.0, 20.0, 10.0));
+        // Porte sur la première arête (0, 0) → (20, 0), à 5 m.
+        b.door = Some((0, 40));
+        let r = Repli::new(std::slice::from_ref(&b));
+        let mut m = Maillage::default();
+        batiment(&mut m, &b, &r, &sol, &style());
+        assert_eq!((m.uv.len(), m.uv_b.len()), (m.positions.len(), m.positions.len()));
+        let mut portes = 0;
+        for ((p, n), (uv, code)) in m.positions.iter().zip(&m.normales).zip(m.uv.iter().zip(&m.uv_b)) {
+            if n[2].abs() > 1e-3 {
+                continue;
+            }
+            let (_, gouttiere, case, d) = facade::decoder(*code);
+            assert!(d & facade::FENETRES != 0 && (gouttiere - 9.0).abs() < 1.5);
+            // Niveaux depuis le rez-de-chaussée (sol plat à 0 m), travées entières.
+            assert!((uv[1] - p[2] / 3.0).abs() < 1e-4);
+            if d & facade::PORTE != 0 {
+                // 20 m : 7 travées ; 5 m depuis le coin → case 1.
+                assert_eq!((case, p[1].abs() < 1e-3), (1, true));
+                portes += 1;
+            }
+        }
+        assert_eq!(portes, 4, "les quatre sommets du mur de la porte");
     }
 
     #[test]
