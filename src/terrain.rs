@@ -2,10 +2,9 @@
 //! décodées et maillées quelques-unes par image, posées relativement à
 //! l'origine du rendu. Logique pure dans [`crate::relief`].
 //!
-//! Au plus deux tiles décodées et deux maillages faits par image, sur le
-//! thread principal, comme un serveur qui limite le débit d'un client pour
-//! garder la main (hérité du navigateur, qui n'avait qu'un thread : à passer
-//! en tâches de fond).
+//! Tiles décodées en tâches de fond, sur tous les cœurs (seize à la fois) ;
+//! quelques maillages par image sur le thread principal, comme un serveur qui
+//! limite le débit d'un client pour garder la main.
 //!
 //! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 7 km,
 //! par morceaux de 250 m, les tiles les plus proches d'abord, avec un budget
@@ -42,8 +41,8 @@ use crate::modeles_arbres::{self, Modeles, Region};
 use crate::plages;
 use crate::relief::{self, Sol};
 use crate::rendu::{Facade, MatArbre, MatBatiment, MatSol, SolExt, Vent};
+use crate::reseau::{Echec, Requetes};
 use crate::sol;
-use crate::web::{Echec, Requetes};
 
 /// Requêtes du relief.
 #[derive(Clone, Copy)]
@@ -243,7 +242,7 @@ fn demander(
         chargement.0.noter(Etape::ReliefDepart, pretes, total);
     }
     // Pause du repli (429) : rien de nouveau sur le réseau.
-    if !visible || crate::web::en_pause() {
+    if !visible || crate::reseau::en_pause() {
         return;
     }
     // Tiles à lire sur le réseau, par paquet (rang du département, bloc), dans l'ordre de priorité.

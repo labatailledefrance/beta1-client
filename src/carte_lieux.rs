@@ -13,8 +13,8 @@ use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
 use crate::chargement::Etape;
 use crate::donnees;
 use crate::lieux::{Boutons, COULEURS, NOMS, nommee};
+use crate::reseau::Requetes;
 use crate::terrain::Terrain;
-use crate::web::Requetes;
 
 /// Nom du fichier de préférence.
 const CLE: &str = "lieux.boutons";

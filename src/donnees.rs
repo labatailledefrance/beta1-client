@@ -4,7 +4,7 @@
 //! reste se lit sous ces chemins et se garde en cache sans expiration.
 //!
 //! Logique pure (lecture, validation, ligne d'état), testée en natif ; les
-//! requêtes HTTP sont dans `web`.
+//! requêtes HTTP sont dans `reseau`.
 
 use beta1_common::index::NationalIndex;
 use serde::Deserialize;

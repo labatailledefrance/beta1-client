@@ -23,7 +23,7 @@
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
-//! - `web`, `opfs` et `app` : réseau, cache sur disque et application Bevy.
+//! - `reseau`, `disque` et `app` : réseau, cache sur disque et application Bevy.
 
 pub mod arbres;
 pub mod batiments;
@@ -53,12 +53,12 @@ mod app;
 mod carte_lieux;
 mod ciel_rendu;
 /// Cache sur disque des fichiers immuables.
-mod opfs;
+mod disque;
 mod pixel;
 mod rendu;
-mod terrain;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
-mod web;
+mod reseau;
+mod terrain;
 
 /// Point d'entrée du client (`src/main.rs`).
 pub fn lancer() {
