@@ -19,6 +19,7 @@ use beta1_common::tile::{self, SectionId, relief as rel, sections};
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
 use crate::chargement::Etape;
 use crate::donnees;
+use crate::plages;
 use crate::relief::{self, Sol};
 use crate::web::Requetes;
 
@@ -28,9 +29,14 @@ enum Req {
     Paquets,
     /// Index d'un paquet : (rang du département dans la liste, bx, by).
     Index(u16, i32, i32),
-    /// Tile (ix, iy) avec la zone.
-    Tile(i32, i32),
+    /// Plage de tiles voisines d'un paquet (numéro dans `Terrain::plages`).
+    Plage(u32),
 }
+
+/// Tiles d'une plage : (tile, décalage, taille).
+type Morceaux = Vec<(TileId, u64, u64)>;
+/// Paquet de tiles : (rang du département dans la liste, bloc).
+type PaquetTiles = (usize, (i32, i32));
 
 /// Index d'un paquet de tiles : demandé, absent, ou (ix, iy dans la zone) → (décalage, taille).
 enum Index {
@@ -60,12 +66,17 @@ pub struct Terrain {
     index: BTreeMap<(u16, i32, i32), Index>,
     tiles: BTreeMap<TileId, Tuile>,
     recues: VecDeque<(TileId, Vec<u8>)>,
+    /// Requêtes en vol (index de paquets et plages).
     en_vol: usize,
+    plages: BTreeMap<u32, Morceaux>,
+    prochaine: u32,
     materiau: Option<Handle<StandardMaterial>>,
 }
 
-/// Requêtes du relief en vol au plus.
-const EN_VOL_MAX: usize = 16;
+/// Requêtes du relief en vol au plus (index de paquets et plages).
+const EN_VOL_MAX: usize = 8;
+/// Tiles manquantes examinées par image au plus, avant d'être regroupées en plages.
+const TILES_PAR_PASSE: usize = 48;
 /// Tiles décodées, et maillages faits, par image au plus.
 const PAR_IMAGE: usize = 2;
 /// Hauteur des jupes sous les bords des tiles (m).
@@ -137,13 +148,17 @@ fn demander(
     if !visible {
         return;
     }
+    // Tiles à lire sur le réseau, par paquet (rang du département, bloc), dans l'ordre de priorité.
+    let mut a_lire: Vec<(PaquetTiles, Morceaux)> = Vec::new();
+    let mut examinees = 0;
     for tile in relief::autour(v.centre, relief::NIVEAUX[2] * 1.12) {
-        if t.en_vol >= EN_VOL_MAX {
-            break;
-        }
         if t.tiles.contains_key(&tile) {
             continue;
         }
+        if examinees >= TILES_PAR_PASSE {
+            break;
+        }
+        examinees += 1;
         let (zone, zi, iy) = (tile.zone(), tile.zone_ix(), tile.iy);
         let bloc = tile::pack_of(zi, iy);
         let mut attente = false;
@@ -154,6 +169,7 @@ fn demander(
             }
             let cle = (k as u16, bloc.0, bloc.1);
             match t.index.get(&cle) {
+                None if t.en_vol >= EN_VOL_MAX => attente = true,
                 None => {
                     let fin = tile::pack_index_len((tile::PACK_SIDE * tile::PACK_SIDE) as usize) as u64;
                     requetes.get_plage(
@@ -170,26 +186,37 @@ fn demander(
                 Some(Index::Absent) => {}
                 Some(Index::Pret(m)) => {
                     if let Some(&(o, l)) = m.get(&(zi, iy)) {
-                        trouve = Some((d.clone(), o, l));
+                        trouve = Some((k, o, l));
                     }
                 }
             }
         }
         match trouve {
-            Some((d, o, l)) => {
-                requetes.get_plage(
-                    Req::Tile(tile.ix, tile.iy),
-                    &p.url_tiles(&relief::chemin_paquet(&d, bloc)),
-                    o,
-                    o + l,
-                );
-                t.tiles.insert(tile, Tuile::Demandee);
-                t.en_vol += 1;
-            }
+            Some((k, o, l)) => match a_lire.iter_mut().find(|(q, _)| *q == (k, bloc)) {
+                Some((_, v)) => v.push((tile, o, l)),
+                None => a_lire.push(((k, bloc), vec![(tile, o, l)])),
+            },
             None if !attente => {
                 t.tiles.insert(tile, Tuile::Absente);
             }
             None => {}
+        }
+    }
+    // Une requête par plage de tiles voisines dans le fichier du paquet.
+    'paquets: for ((k, bloc), morceaux) in a_lire {
+        let Some((d, _)) = paquets.departements().get(k) else { continue };
+        for plage in plages::regrouper(morceaux, plages::ECART, plages::MAX) {
+            if t.en_vol >= EN_VOL_MAX {
+                break 'paquets;
+            }
+            let id = t.prochaine;
+            t.prochaine = t.prochaine.wrapping_add(1);
+            requetes.get_plage(Req::Plage(id), &p.url_tiles(&relief::chemin_paquet(d, bloc)), plage.debut, plage.fin);
+            for m in &plage.morceaux {
+                t.tiles.insert(m.0, Tuile::Demandee);
+            }
+            t.plages.insert(id, plage.morceaux);
+            t.en_vol += 1;
         }
     }
 }
@@ -236,14 +263,20 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 };
                 t.index.insert((d, bx, by), etat);
             }
-            (Req::Tile(ix, iy), Ok(rep)) => {
-                let o = rep.debut;
-                t.recues
-                    .push_back((TileId { ix, iy }, rep.plage(o, o + rep.octets.len() as u64).unwrap_or(&[]).to_vec()));
-            }
-            (Req::Tile(ix, iy), Err(e)) => {
-                debug!("relief ({ix}, {iy}) : {e}");
-                t.tiles.insert(TileId { ix, iy }, Tuile::Absente);
+            (Req::Plage(id), r) => {
+                // Redécoupée en tiles, décodées ensuite quelques-unes par image.
+                let morceaux = t.plages.remove(&id).unwrap_or_default();
+                if let Err(e) = &r {
+                    debug!("relief : plage de {} tiles : {e}", morceaux.len());
+                }
+                for (tile, o, l) in morceaux {
+                    match r.as_ref().ok().and_then(|rep| rep.plage(o, o + l)) {
+                        Some(b) => t.recues.push_back((tile, b.to_vec())),
+                        None => {
+                            t.tiles.insert(tile, Tuile::Absente);
+                        }
+                    }
+                }
             }
         }
     }
