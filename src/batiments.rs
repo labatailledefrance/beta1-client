@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
 use beta1_common::tile::sections::Building;
 
+use crate::grain;
 use crate::relief::{Maillage, Sol, lineaire};
 
 /// Côté d'un morceau (m) : la tile de 1 km en 4 × 4 (B-02, rendu en morceaux fusionnés).
@@ -321,7 +322,8 @@ impl Maillage {
             self.positions.push(*p);
             self.normales.push(n);
             self.couleurs.push(c);
-            self.uv.push([0.0, 0.0]);
+            // Toit : repère en mètres de la tile, pour le grain.
+            self.uv.push([p[0], p[1]]);
             self.uv_b.push([0.0, 0.0]);
         }
         for k in 1..pts.len() as u32 - 1 {
@@ -399,8 +401,14 @@ fn forme(b: &Building, toit: u8, o: &Obb, surface: f32) -> (Forme, f32) {
 pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style: &Style) {
     let g = hacher(b.id);
     let (mat_mur, mat_toit) = repli.materiaux(b, g);
-    let mur = varier(teinte(&style.murs[usize::from(mat_mur)], g, 5), g, 1);
-    let toit_c = varier(teinte(&style.toits[usize::from(mat_toit)], g, 9), g, 2);
+    let teinte_toit = teinte(&style.toits[usize::from(mat_toit)], g, 9);
+    // L'alpha porte la couche du grain (`grain::alpha`), relue par le shader.
+    let mut mur = varier(teinte(&style.murs[usize::from(mat_mur)], g, 5), g, 1);
+    mur[3] = grain::alpha(grain::couche_mur(mat_mur), false);
+    let mut toit_c = varier(teinte_toit, g, 2);
+    toit_c[3] = grain::alpha(grain::couche_toit(mat_toit, teinte_toit, false), true);
+    let mut terrasse = mur;
+    terrasse[3] = grain::alpha(grain::couche_toit(mat_toit, teinte_toit, true), true);
     let h = repli.hauteur(b);
     // Fenêtres : logements, commerces, bâti indifférencié ; pas les annexes, hangars, tours ni églises.
     let fenetres = !b.light && b.nature == 0 && matches!(b.usage1, RESIDENTIEL | INDIFFERENCIE | COMMERCE);
@@ -492,7 +500,7 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
             morceaux = out;
         }
         // Toit plat sans matériau de toiture connu : couleur du mur (terrasse).
-        let c = if f == Forme::Plat && mat_toit == 0 { mur } else { toit_c };
+        let c = if f == Forme::Plat && mat_toit == 0 { terrasse } else { toit_c };
         for p in morceaux {
             let q: Vec<[f32; 3]> = p.iter().map(|p| [p[0], p[1], t.z(*p)]).collect();
             m.face(&q, [0.0, 0.0, 1.0], c);
