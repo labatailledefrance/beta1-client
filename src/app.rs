@@ -179,6 +179,9 @@ struct CarteRes {
     complets: BTreeMap<(u32, i32, i32), Vec<u8>>,
     /// Paquets entiers demandés, et reçus (ou absents) ; `None` avant le lancement.
     nationaux: Option<(u32, u32)>,
+    /// Paquets entiers encore à demander (les plus grossiers à la fin, pris d'abord), et demandés.
+    a_precharger: Vec<(u32, i32, i32)>,
+    lances: u32,
     /// Tuiles prêtes sur les tuiles voulues, tant que l'écran de chargement est ouvert.
     depart: Option<(u32, u32)>,
     /// Requêtes HTTP en vol (index de paquets et plages).
@@ -197,7 +200,10 @@ type Morceaux = Vec<(carte::Cle, u64, u64)>;
 /// Tuiles de la carte gardées (≈ 250 ko de mémoire graphique chacune).
 const TUILES_MAX: usize = 300;
 /// Requêtes de la carte en vol au plus (index de paquets et plages).
-const EN_VOL_MAX: usize = 12;
+const EN_VOL_MAX: usize = 6;
+/// Paquets entiers en vol au plus : avec la carte, le relief et les fichiers
+/// nationaux, 16 requêtes au plus, la limite du serveur de données par adresse IP.
+const COMPLETS_EN_VOL: u32 = 3;
 /// Tuiles manquantes examinées par image au plus, avant d'être regroupées en plages.
 const TUILES_PAR_PASSE: usize = 64;
 
@@ -1327,11 +1333,20 @@ fn carte_demander(
     {
         let complets: Vec<_> = existants.iter().filter(|pq| pq.0 >= N_DRAPE).copied().collect();
         for &pq in &complets {
-            requetes.get_essentiel(Requete::PaquetComplet(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)));
             carte_res.paquets.insert(pq, IndexPaquet::Demande);
         }
-        info!("carte : {} paquets de 32 km et plus demandés", complets.len());
+        info!("carte : {} paquets de 32 km et plus à demander", complets.len());
         carte_res.nationaux = Some((complets.len() as u32, 0));
+        carte_res.a_precharger = complets;
+    }
+    // Trois à la fois, les plus grossiers d'abord (le globe et le pays entier).
+    if let Some((_, recus)) = carte_res.nationaux {
+        while carte_res.lances.saturating_sub(recus) < COMPLETS_EN_VOL
+            && let Some(pq) = carte_res.a_precharger.pop()
+        {
+            requetes.get_essentiel(Requete::PaquetComplet(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)));
+            carte_res.lances += 1;
+        }
     }
     let Some(v) = &vue.0 else { return };
     if carte_res.existants.is_none() {
