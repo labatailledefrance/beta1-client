@@ -50,28 +50,38 @@ pub mod territoires;
 pub mod vue;
 
 // bevy est déclaré pour toutes les cibles (les derive de Bevy le cherchent là),
-// mais seul le code wasm32 s'en sert.
-#[cfg(not(target_arch = "wasm32"))]
+// mais seul le code du rendu (wasm32, ou natif avec la fonction `natif`) s'en sert.
+#[cfg(not(any(target_arch = "wasm32", feature = "natif")))]
 use bevy as _;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
 mod app;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
 mod carte_lieux;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
 mod ciel_rendu;
-#[cfg(target_arch = "wasm32")]
+// Navigateur : OPFS ; natif : dossier de cache sur disque.
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
+#[cfg_attr(not(target_arch = "wasm32"), path = "natif/opfs.rs")]
 mod opfs;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
 mod rendu;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
 mod terrain;
-#[cfg(target_arch = "wasm32")]
+// Navigateur : fetch et WebSocket de la page ; natif : threads, ureq, tungstenite.
+#[cfg(any(target_arch = "wasm32", feature = "natif"))]
+#[cfg_attr(not(target_arch = "wasm32"), path = "natif/web.rs")]
 mod web;
 
 /// Point d'entrée appelé par la page.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
+    app::run();
+}
+
+/// Point d'entrée du client natif (`src/bin/natif.rs`).
+#[cfg(all(not(target_arch = "wasm32"), feature = "natif"))]
+pub fn lancer() {
     app::run();
 }

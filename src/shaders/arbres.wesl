@@ -50,9 +50,10 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let v = decompress_vertex(vertex_in, vertex_in.instance_index);
     let m = mesh_functions::get_world_from_local(vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0));
+    // `@if` ne garde que l'instruction qui suit : une seule, sinon la variante
+    // sans uv (maillage vide) ne compile pas.
 @if(VERTEX_UVS_A)
-    let phase = fract(v.uv.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453));
-    wp = vec4(wp.xyz + flexion(v.uv.x, phase), 1.0);
+    wp = vec4(wp.xyz + flexion(v.uv.x, fract(v.uv.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {

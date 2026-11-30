@@ -55,12 +55,43 @@ impl Plugin for CarteLieuxPlugin {
     }
 }
 
-fn stockage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
+/// Préférence gardée : `localStorage` du navigateur.
+#[cfg(target_arch = "wasm32")]
+fn lire_pref() -> Option<String> {
+    web_sys::window()?.local_storage().ok()??.get_item(CLE).ok()?
+}
+
+#[cfg(target_arch = "wasm32")]
+fn ecrire_pref(v: &str) {
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(CLE, v);
+    }
+}
+
+/// Préférence gardée : fichier de `$XDG_CONFIG_HOME/labatailledefrance/` (client natif).
+#[cfg(not(target_arch = "wasm32"))]
+fn fichier_pref() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("labatailledefrance").join(CLE))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lire_pref() -> Option<String> {
+    std::fs::read_to_string(fichier_pref()?).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ecrire_pref(v: &str) {
+    if let Some(f) = fichier_pref() {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, v);
+    }
 }
 
 fn lire_boutons(mut c: ResMut<CarteLieux>) {
-    if let Some(s) = stockage().and_then(|s| s.get_item(CLE).ok().flatten()) {
+    if let Some(s) = lire_pref() {
         c.boutons = Boutons::lire(&s);
     }
 }
@@ -174,8 +205,8 @@ fn cliquer(
             fond.0 = f;
         }
     }
-    if change && let Some(s) = stockage() {
-        let _ = s.set_item(CLE, &c.boutons.ecrire());
+    if change {
+        ecrire_pref(&c.boutons.ecrire());
     }
 }
 

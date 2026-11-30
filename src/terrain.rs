@@ -752,10 +752,17 @@ fn boiser(
             None
         } else {
             budget = budget.saturating_sub(foret.triangles(k, palier, &modeles.modeles).max(1));
-            let h = meshes.add(mesh(foret.mailler(k, sol, palier, &modeles.modeles)));
-            // Le nouveau maillage remplace l'ancien sur la même entité : pas de trou d'une image.
-            commands.entity(e).insert(Mesh3d(h.clone()));
-            Some(h)
+            let m = foret.mailler(k, sol, palier, &modeles.modeles);
+            if m.indices.is_empty() {
+                // Rien à ce palier (au loin, un morceau de sous-étage seul) : pas de maillage vide.
+                commands.entity(e).remove::<Mesh3d>();
+                None
+            } else {
+                let h = meshes.add(mesh(m));
+                // Le nouveau maillage remplace l'ancien sur la même entité : pas de trou d'une image.
+                commands.entity(e).insert(Mesh3d(h.clone()));
+                Some(h)
+            }
         };
         if let Some(h) = ancien {
             meshes.remove(&h);

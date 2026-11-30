@@ -418,6 +418,7 @@ fn chargement(
     *traits = false;
     // L'écran de Bevy prend le relais de celui de la page (téléchargement du wasm).
     if !*page {
+        #[cfg(target_arch = "wasm32")]
         if let Some(e) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("chargement")) {
             e.remove();
         }
@@ -633,7 +634,12 @@ fn poll_requetes(
                     crate::opfs::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
                     requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
                     requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
-                    commands.insert_resource(Police(assets.load(p.chemin_asset(donnees::POLICE))));
+                    // Navigateur : racine web « assets/ » ; natif : URL complète (AssetServer en HTTP).
+                    #[cfg(target_arch = "wasm32")]
+                    let police = p.chemin_asset(donnees::POLICE);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let police = crate::web::url_complete(&p.url_assets(donnees::POLICE));
+                    commands.insert_resource(Police(assets.load(police)));
                     info!("publications : {} et {}", p.tiles, p.assets);
                     etat.0.publications = Some(p);
                 }
