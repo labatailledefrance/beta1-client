@@ -4,7 +4,8 @@
 // arbre plie avec lui.
 //
 // Chaque sommet porte (uv) son poids de flexion (0 au pied, 1 à la cime) et la
-// phase de son arbre. L'arbre penche dans le sens où va l'air, d'autant plus
+// phase de son arbre ; s'y ajoute une phase tirée de l'origine de l'instance
+// (arbres proches : une instance par arbre, phase nulle dans le maillage). L'arbre penche dans le sens où va l'air, d'autant plus
 // que le vent est fort (carré du poids : le tronc reste droit), et oscille
 // autour de cette position avec les rafales.
 
@@ -50,7 +51,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let m = mesh_functions::get_world_from_local(vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0));
 @if(VERTEX_UVS_A)
-    wp = vec4(wp.xyz + flexion(v.uv.x, v.uv.y), 1.0);
+    let phase = fract(v.uv.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453));
+    wp = vec4(wp.xyz + flexion(v.uv.x, phase), 1.0);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
