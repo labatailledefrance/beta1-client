@@ -36,7 +36,7 @@ use crate::batiments::{self, Bati};
 use crate::chargement::Etape;
 use crate::donnees;
 use crate::grain;
-use crate::modeles_arbres::{self, Modeles};
+use crate::modeles_arbres::{self, Modeles, Region};
 use crate::plages;
 use crate::relief::{self, Sol};
 use crate::rendu::{Facade, MatArbre, MatBatiment, MatSol, SolExt, Vent};
@@ -325,7 +325,7 @@ type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol ; `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
-fn decoder(id: TileId, b: &[u8]) -> Result<Option<Decodee>, ()> {
+fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
@@ -346,7 +346,7 @@ fn decoder(id: TileId, b: &[u8]) -> Result<Option<Decodee>, ()> {
     };
     let reseau = t.section(SectionId::Network).ok().flatten().and_then(|n| sections::network(&n).ok());
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
-    let foret = occ.map(|o| arbres::semer(id, o, &classes)).filter(|a| !a.is_empty()).map(Foret::new);
+    let foret = occ.map(|o| arbres::semer(id, o, &classes)).filter(|a| !a.is_empty()).map(|a| Foret::new(a, region));
     Ok(Some((sol, bati, classes, foret)))
 }
 
@@ -436,7 +436,10 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
     }
     for _ in 0..PAR_IMAGE {
         let Some((id, k, b)) = t.recues.pop_front() else { break };
-        let etat = match decoder(id, &b) {
+        // Région forestière du département de la tile (modèles d'arbres pondérés).
+        let region =
+            t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
+        let etat = match decoder(id, &b, region) {
             Ok(Some((sol, bati, classes, foret))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,

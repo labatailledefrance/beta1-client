@@ -25,7 +25,7 @@ use beta1_common::geo::TileId;
 use beta1_common::tile::codes::{OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
 
 use crate::batiments::hacher;
-use crate::modeles_arbres::Modeles;
+use crate::modeles_arbres::{Modeles, Region};
 use crate::relief::{Maillage, Sol};
 use crate::sol::{COTE, classe};
 
@@ -39,9 +39,9 @@ pub const MORCEAUX: usize = COTE_MORCEAUX * COTE_MORCEAUX;
 /// `arbres.p24a`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Essence {
-    /// Chêne, hêtre, frêne, orme, sycomore, bouleau.
+    /// Chêne, hêtre, frêne, orme, sycomore, bouleau ; arbres tropicaux en outre-mer.
     Feuillu = 0,
-    /// Sapin, épicéa, pin.
+    /// Sapin, épicéa, pin ; arbres tropicaux en outre-mer.
     Conifere = 1,
     /// Peuplier.
     Peuplier = 2,
@@ -213,24 +213,26 @@ pub struct Instance {
 pub struct Foret {
     pub arbres: Vec<Arbre>,
     pub morceaux: Vec<Vec<u32>>,
+    /// Région forestière du département de la tile : elle pondère les modèles.
+    pub region: Region,
 }
 
 impl Foret {
     /// Range des arbres par morceau.
-    pub fn new(arbres: Vec<Arbre>) -> Foret {
+    pub fn new(arbres: Vec<Arbre>, region: Region) -> Foret {
         let mut morceaux = vec![Vec::new(); MORCEAUX];
         for (k, a) in arbres.iter().enumerate() {
             morceaux[morceau(a.pos)].push(k as u32);
         }
-        Foret { arbres, morceaux }
+        Foret { arbres, morceaux, region }
     }
 
     /// Instance de l'arbre `a` au niveau `niveau`, pied enfoncé de 20 cm.
-    fn instance(a: &Arbre, sol: &Sol, modeles: &Modeles, niveau: u8) -> Instance {
+    fn instance(&self, a: &Arbre, sol: &Sol, modeles: &Modeles, niveau: u8) -> Instance {
         let g = u64::from(a.graine);
         let largeur = a.hauteur * (0.85 + 0.3 * tirage(g, 1));
         Instance {
-            modele: modeles.choisir(a.essence, a.graine),
+            modele: modeles.choisir(a.essence, a.graine, self.region),
             niveau,
             pied: [a.pos[0], a.pos[1], sol.altitude(a.pos) - 0.2],
             rotation: a.rotation,
@@ -245,7 +247,7 @@ impl Foret {
             .iter()
             .map(|&i| {
                 let a = &self.arbres[i as usize];
-                Foret::instance(a, sol, modeles, if a.sous_etage { 1 } else { 0 })
+                self.instance(a, sol, modeles, if a.sous_etage { 1 } else { 0 })
             })
             .collect()
     }
@@ -266,7 +268,7 @@ impl Foret {
     pub fn triangles(&self, k: usize, palier: Palier, modeles: &Modeles) -> usize {
         self.a_fusionner(k, palier)
             .map(|(a, n)| {
-                let m = modeles.choisir(a.essence, a.graine) as usize;
+                let m = modeles.choisir(a.essence, a.graine, self.region) as usize;
                 modeles.modeles.get(m).map_or(0, |m| m.niveaux[n as usize].triangles())
             })
             .sum()
@@ -276,7 +278,7 @@ impl Foret {
     pub fn mailler(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles) -> Maillage {
         let mut m = Maillage::default();
         for (a, n) in self.a_fusionner(k, palier) {
-            let inst = Foret::instance(a, sol, modeles, n);
+            let inst = self.instance(a, sol, modeles, n);
             let Some(modele) = modeles.modeles.get(inst.modele as usize) else { continue };
             let niv = &modele.niveaux[n as usize];
             let (s, c) = inst.rotation.sin_cos();
@@ -366,7 +368,7 @@ mod tests {
         assert_eq!(morceau(centre_morceau(37)), 37);
         let modeles = Modeles::lire(&fichier(&[0, 1, 0])).unwrap();
         let (o, c) = uniforme(3);
-        let f = Foret::new(semer(TILE, &o, &c));
+        let f = Foret::new(semer(TILE, &o, &c), Region::Atlantique);
         assert_eq!(f.morceaux.iter().map(Vec::len).sum::<usize>(), f.arbres.len());
         let nodes = Nodes { side: 501, step: 2, cm: vec![1000; 501 * 501] };
         let sol = Sol::new(&nodes, Some(&o)).unwrap();

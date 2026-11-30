@@ -7,7 +7,9 @@
 //! (quelques centaines de triangles), 1 et 2 les enveloppes de ses morceaux
 //! (une centaine, une vingtaine). Le client les met à l'échelle de chaque
 //! arbre ; pour une essence, il tire un modèle parmi ceux du fichier, comme
-//! un tirage dans un pool.
+//! un tirage dans un pool, pondéré selon la région forestière du département
+//! ([`Region`] : pins des Landes, sapins et épicéas des montagnes, arbres
+//! tropicaux de l'outre-mer…).
 
 use crate::arbres::Essence;
 use crate::relief::lineaire;
@@ -38,10 +40,17 @@ impl Niveau {
     }
 }
 
-/// Un modèle : essence, nom (pour les journaux), niveaux.
+/// Codes de modèle d'`arbres.p24a` : les cinq essences du semis ([`Essence`]),
+/// puis arbre de forêt tropicale, palmier et arbre brûlé (feu, A-06).
+pub const TROPICAL: u8 = 5;
+pub const PALMIER: u8 = 6;
+pub const BRULE: u8 = 7;
+const CODES: usize = 8;
+
+/// Un modèle : code, nom (celui du manifeste de beta1-assets, sans l'auteur), niveaux.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Modele {
-    pub essence: Essence,
+    pub code: u8,
     pub nom: String,
     pub niveaux: [Niveau; NIVEAUX],
 }
@@ -50,18 +59,84 @@ pub struct Modele {
 #[derive(Debug, Clone, Default)]
 pub struct Modeles {
     pub modeles: Vec<Modele>,
-    pools: [Vec<u16>; 5],
+    pools: [Vec<u16>; CODES],
 }
 
-fn essence(code: u8) -> Option<Essence> {
-    Some(match code {
-        0 => Essence::Feuillu,
-        1 => Essence::Conifere,
-        2 => Essence::Peuplier,
-        3 => Essence::Fruitier,
-        4 => Essence::Buisson,
-        _ => return None,
-    })
+/// Région forestière d'un département : elle pondère les modèles tirés pour
+/// chaque essence (la BD TOPO dit feuillu ou conifère, pas quelle espèce).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Region {
+    /// Reste de la métropole : chênes et hêtres, pins et quelques sapins.
+    #[default]
+    Atlantique,
+    /// Massif des Landes de Gascogne : pin maritime.
+    Landes,
+    /// Alpes, Pyrénées, Massif central, Jura, Vosges : sapins, épicéas, hêtres.
+    Montagne,
+    /// Pourtour méditerranéen et Corse : pins, chênes.
+    Mediterranee,
+    /// Antilles, Guyane, La Réunion, Mayotte.
+    Tropicale,
+    /// Saint-Pierre-et-Miquelon : sapins, épicéas, bouleaux.
+    Boreale,
+}
+
+impl Region {
+    /// Région d'un code de département du MANIFESTE (`D040`, `D02A`, `D974`).
+    pub fn de(departement: &str) -> Region {
+        match departement.strip_prefix('D').unwrap_or(departement) {
+            "033" | "040" | "047" => Region::Landes,
+            "004" | "005" | "009" | "015" | "019" | "023" | "025" | "038" | "039" | "043" | "048" | "063" | "064"
+            | "065" | "067" | "068" | "073" | "074" | "088" | "090" => Region::Montagne,
+            "006" | "011" | "013" | "02A" | "02B" | "030" | "034" | "066" | "083" | "084" => Region::Mediterranee,
+            "971" | "972" | "973" | "974" | "976" => Region::Tropicale,
+            "975" => Region::Boreale,
+            _ => Region::Atlantique,
+        }
+    }
+
+    /// Modèles (noms) et poids pour une essence ; vide : tous les modèles de l'essence, à parts égales.
+    fn poids(self, essence: Essence) -> &'static [(&'static str, u32)] {
+        use Essence::*;
+        use Region::*;
+        const TROPICAUX: &[(&str, u32)] = &[
+            ("hevea", 2),
+            ("noyer-bresil", 2),
+            ("macassar", 2),
+            ("balsa", 1),
+            ("corymbia", 2),
+            ("arbre-tropical", 3),
+            ("cocotier", 1),
+            ("palmier-royal", 1),
+        ];
+        match (self, essence) {
+            (Tropicale, Feuillu | Conifere) => TROPICAUX,
+            (Tropicale, Peuplier) => &[("palmier-royal", 1), ("cocotier", 1)],
+            (Tropicale, Fruitier) => &[("bananier", 3), ("cocotier", 1)],
+            (Tropicale, Buisson) => &[("palmier-eventail", 2), ("arbuste", 1)],
+            (Atlantique, Feuillu) => &[
+                ("chene", 5),
+                ("hetre", 2),
+                ("hetre-large", 1),
+                ("frene", 2),
+                ("bouleau", 2),
+                ("sycomore", 1),
+                ("orme", 1),
+            ],
+            (Atlantique, Conifere) => &[("pin", 3), ("sapin", 1), ("epicea", 1)],
+            (Landes, Feuillu) => &[("chene", 5), ("bouleau", 1)],
+            (Landes, Conifere) => &[("pin", 1)],
+            (Montagne, Feuillu) => {
+                &[("hetre", 4), ("hetre-large", 2), ("sycomore", 2), ("frene", 1), ("bouleau", 1), ("chene", 1)]
+            }
+            (Montagne, Conifere) => &[("sapin", 4), ("epicea", 4), ("pin", 1)],
+            (Mediterranee, Feuillu) => &[("chene", 6), ("frene", 1), ("orme", 1)],
+            (Mediterranee, Conifere) => &[("pin", 1)],
+            (Boreale, Feuillu) => &[("bouleau", 3), ("sycomore", 1)],
+            (Boreale, Conifere) => &[("sapin", 1), ("epicea", 1)],
+            _ => &[],
+        }
+    }
 }
 
 /// Lecteur borné : toute lecture hors du fichier est une erreur.
@@ -140,7 +215,9 @@ impl Modeles {
         let mut m = Modeles::default();
         for _ in 0..n {
             let code = l.u8()?;
-            let essence = essence(code).ok_or_else(|| format!("arbres.p24a : essence {code} inconnue"))?;
+            if usize::from(code) >= CODES {
+                return Err(format!("arbres.p24a : code de modèle {code} inconnu"));
+            }
             let ln = usize::from(l.u8()?);
             let nom = String::from_utf8_lossy(l.octets(ln)?).into_owned();
             let mut niveaux: [Niveau; NIVEAUX] = Default::default();
@@ -171,7 +248,7 @@ impl Modeles {
                 *niv = indexer(&pos, &cols, k > 0);
             }
             m.pools[code as usize].push(m.modeles.len() as u16);
-            m.modeles.push(Modele { essence, nom, niveaux });
+            m.modeles.push(Modele { code, nom, niveaux });
         }
         if l.i != b.len() {
             return Err("arbres.p24a : octets en trop".into());
@@ -179,12 +256,35 @@ impl Modeles {
         Ok(m)
     }
 
-    /// Modèle d'une essence tiré par `graine` ; à défaut de modèle de cette
-    /// essence, un modèle de feuillu, puis le premier.
-    pub fn choisir(&self, essence: Essence, graine: u32) -> u16 {
+    /// Modèle d'une essence tiré par `graine` dans la région `region`, selon
+    /// les poids de la région (modèles absents du fichier ignorés) ; à défaut,
+    /// un modèle de l'essence, puis un feuillu, puis le premier.
+    pub fn choisir(&self, essence: Essence, graine: u32, region: Region) -> u16 {
+        // Tirage décorrélé des autres usages de la graine (largeur, phase).
+        let t = (crate::batiments::hacher(u64::from(graine) ^ 0x5EED_A4B4) >> 32) as u32;
+        let ponderes: Vec<(u16, u32)> = region
+            .poids(essence)
+            .iter()
+            .filter_map(|(nom, p)| Some((self.modeles.iter().position(|m| m.nom == *nom)? as u16, *p)))
+            .collect();
+        let total: u32 = ponderes.iter().map(|(_, p)| p).sum();
+        if total > 0 {
+            let mut r = t % total;
+            for (i, p) in &ponderes {
+                if r < *p {
+                    return *i;
+                }
+                r -= p;
+            }
+        }
         let pool = &self.pools[essence as usize];
         let pool = if pool.is_empty() { &self.pools[Essence::Feuillu as usize] } else { pool };
-        if pool.is_empty() { 0 } else { pool[graine as usize % pool.len()] }
+        if pool.is_empty() { 0 } else { pool[t as usize % pool.len()] }
+    }
+
+    /// Modèles d'un code (`BRULE` : arbres brûlés, pour le feu).
+    pub fn de_code(&self, code: u8) -> &[u16] {
+        self.pools.get(usize::from(code)).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -195,13 +295,19 @@ pub mod tests {
     /// Fichier minimal : un modèle par essence de `essences`, chaque niveau un
     /// tétraèdre (4 triangles) de hauteur 1.
     pub fn fichier(essences: &[u8]) -> Vec<u8> {
+        let noms: Vec<String> = (0..essences.len()).map(|k| format!("m{k}")).collect();
+        let v: Vec<(u8, &str)> = essences.iter().zip(&noms).map(|(e, n)| (*e, n.as_str())).collect();
+        fichier_noms(&v)
+    }
+
+    /// Fichier minimal de modèles nommés : (code, nom).
+    pub fn fichier_noms(modeles: &[(u8, &str)]) -> Vec<u8> {
         let mut b = b"P24A".to_vec();
         b.extend(1u32.to_le_bytes());
-        b.extend((essences.len() as u32).to_le_bytes());
+        b.extend((modeles.len() as u32).to_le_bytes());
         let s = [[0.3f32, 0.0, 0.2], [-0.2, 0.25, 0.2], [-0.2, -0.25, 0.2], [0.0, 0.0, 1.0]];
         let faces = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
-        for (k, &e) in essences.iter().enumerate() {
-            let nom = format!("m{k}");
+        for &(e, nom) in modeles {
             b.push(e);
             b.push(nom.len() as u8);
             b.extend(nom.as_bytes());
@@ -226,7 +332,7 @@ pub mod tests {
     fn lecture_et_soudure() {
         let m = Modeles::lire(&fichier(&[0, 1, 0, 4])).unwrap();
         assert_eq!(m.modeles.len(), 4);
-        assert_eq!(m.modeles[1].essence, Essence::Conifere);
+        assert_eq!(m.modeles[1].code, Essence::Conifere as u8);
         let fin = &m.modeles[0].niveaux[0];
         assert_eq!((fin.triangles(), fin.positions.len()), (4, 12));
         // Soudés : 4 sommets pour 4 triangles, couleur moyenne des faces voisines.
@@ -239,11 +345,50 @@ pub mod tests {
     #[test]
     fn pools() {
         let m = Modeles::lire(&fichier(&[0, 1, 0, 4])).unwrap();
-        let feuillus: std::collections::BTreeSet<u16> = (0..50).map(|g| m.choisir(Essence::Feuillu, g)).collect();
+        let r = Region::Atlantique;
+        let feuillus: std::collections::BTreeSet<u16> = (0..50).map(|g| m.choisir(Essence::Feuillu, g, r)).collect();
         assert_eq!(feuillus, [0, 2].into());
-        assert_eq!(m.choisir(Essence::Buisson, 7), 3);
+        assert_eq!(m.choisir(Essence::Buisson, 7, r), 3);
         // Pas de peuplier dans ce fichier : un feuillu.
-        assert!([0, 2].contains(&m.choisir(Essence::Peuplier, 3)));
+        assert!([0, 2].contains(&m.choisir(Essence::Peuplier, 3, r)));
+    }
+
+    #[test]
+    fn regions() {
+        assert_eq!(Region::de("D040"), Region::Landes);
+        assert_eq!(Region::de("D074"), Region::Montagne);
+        assert_eq!(Region::de("D02A"), Region::Mediterranee);
+        assert_eq!(Region::de("D973"), Region::Tropicale);
+        assert_eq!(Region::de("D975"), Region::Boreale);
+        assert_eq!(Region::de("D029"), Region::Atlantique);
+        let m = Modeles::lire(&fichier_noms(&[
+            (0, "chene"),
+            (0, "hetre"),
+            (1, "pin"),
+            (1, "sapin"),
+            (1, "epicea"),
+            (TROPICAL, "hevea"),
+            (PALMIER, "cocotier"),
+            (3, "pommier"),
+            (3, "bananier"),
+            (BRULE, "mort"),
+        ]))
+        .unwrap();
+        let tirages =
+            |e, r| -> Vec<&str> { (0..400).map(|g| m.modeles[m.choisir(e, g, r) as usize].nom.as_str()).collect() };
+        // Landes : que des pins ; montagne : surtout sapins et épicéas.
+        assert!(tirages(Essence::Conifere, Region::Landes).iter().all(|n| *n == "pin"));
+        let mont = tirages(Essence::Conifere, Region::Montagne);
+        assert!(mont.iter().filter(|n| **n != "pin").count() > 300);
+        // Outre-mer : arbres tropicaux et palmiers, jamais de chêne ; bananiers pour les fruitiers.
+        let trop = tirages(Essence::Feuillu, Region::Tropicale);
+        assert!(trop.iter().all(|n| ["hevea", "cocotier"].contains(n)), "{trop:?}");
+        assert!(trop.contains(&"hevea") && trop.contains(&"cocotier"));
+        assert!(tirages(Essence::Fruitier, Region::Tropicale).iter().all(|n| ["bananier", "cocotier"].contains(n)));
+        // Métropole : jamais de modèle tropical ni brûlé.
+        let atl = tirages(Essence::Feuillu, Region::Atlantique);
+        assert!(atl.iter().all(|n| ["chene", "hetre"].contains(n)));
+        assert_eq!(m.de_code(BRULE), [9]);
     }
 
     #[test]
@@ -259,7 +404,7 @@ pub mod tests {
         assert!(Modeles::lire(&sig).is_err());
         let mut ess = bon.clone();
         ess[12] = 9;
-        assert!(Modeles::lire(&ess).is_err(), "essence inconnue");
+        assert!(Modeles::lire(&ess).is_err(), "code inconnu");
         let mut n = bon.clone();
         n[8..12].copy_from_slice(&100_000u32.to_le_bytes());
         assert!(Modeles::lire(&n).is_err(), "trop de modèles");
