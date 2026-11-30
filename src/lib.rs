@@ -54,6 +54,7 @@ mod carte_lieux;
 mod ciel_rendu;
 /// Cache sur disque des fichiers immuables.
 mod opfs;
+mod pixel;
 mod rendu;
 mod terrain;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.

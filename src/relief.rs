@@ -16,17 +16,20 @@ use beta1_common::tile::relief::{NONE, Nodes};
 pub const PAS: f32 = 4.0;
 /// Nœuds par côté de la grille gardée (1 000 m / 4 m + 1).
 pub const COTE: usize = 251;
-/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 16 m.
-pub const NIVEAUX: [f32; 3] = [850.0, 3000.0, 5000.0];
+/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 16 m, 40 m.
+pub const NIVEAUX: [f32; 4] = [1000.0, 3500.0, 7000.0, 12_000.0];
 /// Pas du maillage de chaque niveau, en nœuds de la grille gardée.
-const SAUT: [usize; 3] = [1, 2, 4];
+const SAUT: [usize; 4] = [1, 2, 4, 10];
+/// Horizon (m) : plan lointain de la caméra au sol, un peu au-delà du dernier
+/// niveau ; le brouillard fond la fin du rendu avant lui.
+pub const HORIZON: f32 = 14_000.0;
 /// Marge avant de passer à un niveau moins fin (part de la distance).
 const HYSTERESIS: f32 = 1.12;
 /// Altitude (m) donnée aux nœuds sans relief (mer) : sous la carte à plat.
 pub const MER: f32 = -3.0;
 /// Au-delà de cette distance de la caméra au point visé (m), pas de relief :
 /// la carte. Au-delà des tiles maillées, la carte à plat sert de fond.
-pub const VISIBLE: f32 = 4000.0;
+pub const VISIBLE: f32 = 8000.0;
 
 /// Zone de projection d'un département : métropole, ou l'outre-mer d'après son code.
 pub fn zone_departement(d: &str) -> u8 {
@@ -267,11 +270,12 @@ mod tests {
     #[test]
     fn niveaux_et_voisins() {
         assert_eq!(niveau(500.0, None), Some(0));
-        assert_eq!(niveau(900.0, None), Some(1));
+        assert_eq!(niveau(1100.0, None), Some(1));
         // Hystérésis : on garde le niveau fin un peu au-delà.
-        assert_eq!(niveau(900.0, Some(0)), Some(0));
-        assert_eq!(niveau(4000.0, None), Some(2));
-        assert_eq!(niveau(5100.0, None), None);
+        assert_eq!(niveau(1100.0, Some(0)), Some(0));
+        assert_eq!(niveau(5000.0, None), Some(2));
+        assert_eq!(niveau(9000.0, None), Some(3));
+        assert_eq!(niveau(13_500.0, None), None);
         let brest = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
         let v = autour(brest, 1500.0);
         assert_eq!(v[0], brest.tile);

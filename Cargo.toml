@@ -18,7 +18,7 @@ blake3 = "=1.8.7"
 # rendu Vulkan, plusieurs threads. Ni audio ni manettes pour le moment.
 bevy = { version = "=0.20.1", default-features = false, features = [
   "std", "async_executor", "bevy_log", "bevy_winit", "wayland", "x11", "3d_bevy_render",
-  "ui_bevy_render", "default_font", "multi_threaded", "http", "https",
+  "ui_bevy_render", "default_font", "multi_threaded", "http", "https", "png",
 ] }
 # Triangulation des toits (emprises à trous), comme P-26 ; licence ISC.
 earcutr = "=0.5.0"
