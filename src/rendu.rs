@@ -172,6 +172,57 @@ impl MaterialExtension for Facade {
 /// Matériau des bâtiments.
 pub type MatBatiment = ExtendedMaterial<StandardMaterial, Facade>;
 
+/// Sol du relief (E-01) : extension du matériau standard, dont le shader
+/// (`sol.wesl`) mélange teintes et grains des classes des quatre cases de 2 m
+/// voisines (`sol::classes`). Un matériau par tile : sa carte des classes.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct SolExt {
+    /// z : force du grain (0 sans le tableau).
+    #[uniform(100)]
+    pub reglage: Vec4,
+    /// Par classe : teinte linéaire, force du grain.
+    #[uniform(101)]
+    pub teintes: [Vec4; 16],
+    /// Par classe : couche du grain, répétition (m).
+    #[uniform(102)]
+    pub couches: [Vec4; 16],
+    /// Carte des classes de la tile (`R8Uint`, 500 × 500, ligne 0 au sud).
+    #[texture(103, sample_type = "u_int")]
+    pub classes: Handle<Image>,
+    /// Grain du sol (`sol.p24t`).
+    #[texture(104, dimension = "2d_array")]
+    #[sampler(105)]
+    pub grain: Option<Handle<Image>>,
+}
+
+impl SolExt {
+    /// Sol d'une tile.
+    pub fn new(classes: Handle<Image>, grain: Option<Handle<Image>>) -> SolExt {
+        let (mut teintes, mut couches) = ([Vec4::ZERO; 16], [Vec4::ONE; 16]);
+        for (k, r) in crate::sol::CLASSES.iter().enumerate() {
+            let c = Color::srgb_u8(r.teinte[0], r.teinte[1], r.teinte[2]).to_linear();
+            teintes[k] = Vec4::new(c.red, c.green, c.blue, r.force);
+            couches[k] = Vec4::new(f32::from(r.couche), r.echelle, 0.0, 0.0);
+        }
+        SolExt {
+            reglage: Vec4::new(0.0, 0.0, if grain.is_some() { 1.0 } else { 0.0 }, 0.0),
+            teintes,
+            couches,
+            classes,
+            grain,
+        }
+    }
+}
+
+impl MaterialExtension for SolExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/sol.wesl".into()
+    }
+}
+
+/// Matériau du sol.
+pub type MatSol = ExtendedMaterial<StandardMaterial, SolExt>;
+
 /// Matériaux et shaders (intégrés au wasm).
 pub struct RenduPlugin;
 
@@ -180,10 +231,12 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/globe.wesl");
         bevy::asset::embedded_asset!(app, "shaders/facade.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),
             MaterialPlugin::<MatBatiment>::default(),
+            MaterialPlugin::<MatSol>::default(),
         ));
     }
 }

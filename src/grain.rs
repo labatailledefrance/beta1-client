@@ -59,14 +59,15 @@ pub struct Tableau {
     pub octets: Vec<u8>,
 }
 
-/// Décode un tableau P24T ; `None` s'il est mal formé ou n'a pas les couches attendues.
-pub fn decoder(b: &[u8]) -> Option<Tableau> {
+/// Décode un tableau P24T de `attendues` couches ; `None` s'il est mal formé.
+/// Sert aussi au sol (`sol::CHEMIN`).
+pub fn decoder(b: &[u8], attendues: u32) -> Option<Tableau> {
     let u32_a = |i: usize| b.get(i..i + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
     if b.get(..4)? != b"P24T" {
         return None;
     }
     let (cote, couches) = (u32_a(4)?, u32_a(8)?);
-    if !cote.is_power_of_two() || cote > COTE_MAX || couches != COUCHES {
+    if !cote.is_power_of_two() || cote > COTE_MAX || couches != attendues {
         return None;
     }
     let niveaux = cote.trailing_zeros() + 1;
@@ -100,15 +101,16 @@ mod tests {
 
     #[test]
     fn lecture() {
-        let t = decoder(&fichier(8, COUCHES)).unwrap_or_else(|| panic!());
+        let t = decoder(&fichier(8, COUCHES), COUCHES).unwrap_or_else(|| panic!());
         assert_eq!((t.cote, t.couches, t.niveaux), (8, 9, 4));
         assert_eq!(t.octets.len(), (64 + 16 + 4 + 1) * 4 * 9);
-        assert_eq!(decoder(&fichier(8, 12)), None);
-        assert_eq!(decoder(&fichier(6, COUCHES)), None);
+        assert_eq!(decoder(&fichier(8, 12), COUCHES), None);
+        assert!(decoder(&fichier(8, 8), 8).is_some());
+        assert_eq!(decoder(&fichier(6, COUCHES), COUCHES), None);
         let mut b = fichier(8, COUCHES);
         b.pop();
-        assert_eq!(decoder(&b), None);
-        assert_eq!(decoder(b"P24"), None);
+        assert_eq!(decoder(&b, COUCHES), None);
+        assert_eq!(decoder(b"P24", COUCHES), None);
     }
 
     #[test]
