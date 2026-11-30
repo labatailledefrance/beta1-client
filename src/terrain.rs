@@ -5,6 +5,10 @@
 //! Le navigateur n'a qu'un thread pour Bevy (F-04) : au plus deux tiles
 //! décodées et deux maillages faits par image, comme un serveur qui limite le
 //! débit d'un client pour garder la main.
+//!
+//! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 3 km,
+//! par morceaux de 250 m, les tiles les plus proches d'abord, avec un budget
+//! de bâtiments par image ; plus loin, leurs maillages sont rendus.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -17,6 +21,7 @@ use beta1_common::paquets::Paquets;
 use beta1_common::tile::{self, SectionId, relief as rel, sections};
 
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::batiments::{self, Bati};
 use crate::chargement::Etape;
 use crate::donnees;
 use crate::plages;
@@ -55,6 +60,12 @@ enum Tuile {
         niveau: Option<u8>,
         entite: Option<Entity>,
         mesh: Option<Handle<Mesh>>,
+        /// Bâtiments de la tile (absents en mer ou à la campagne vide).
+        bati: Option<Box<Bati>>,
+        /// Morceaux de bâtiments déjà maillés (0 à 16).
+        bati_faits: usize,
+        /// Entités des morceaux maillés non vides.
+        bati_entites: Vec<(Entity, Handle<Mesh>)>,
     },
 }
 
@@ -83,6 +94,11 @@ const PAR_IMAGE: usize = 2;
 const JUPE: f32 = 30.0;
 /// Tiles oubliées au-delà de cette distance du point visé (m).
 const OUBLI: f32 = 9000.0;
+/// Bâtiments maillés par image au plus (au moins un morceau) : quelques
+/// millisecondes sur le thread unique du navigateur.
+const BATIS_PAR_IMAGE: usize = 400;
+/// Niveau de relief le moins fin qui porte des bâtiments (8 m : jusqu'à 3 km).
+const NIVEAU_BATI: u8 = 1;
 
 impl Terrain {
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
@@ -229,14 +245,27 @@ fn demander(
     }
 }
 
-/// Décode une tile : relief de 2 m et occupation du sol ; `Ok(None)` pour une
-/// tile sans relief (pleine mer : la carte suffit).
-fn decoder(b: &[u8]) -> Result<Option<Sol>, ()> {
+/// Décode une tile : relief de 2 m, occupation du sol et bâtiments ;
+/// `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
+fn decoder(b: &[u8]) -> Result<Option<(Sol, Option<Bati>)>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
     let occ = t.section(SectionId::Occupation).ok().flatten();
-    Ok(Sol::new(&r, occ.as_deref().and_then(|o| sections::occupation(o).ok())))
+    let Some(sol) = Sol::new(&r, occ.as_deref().and_then(|o| sections::occupation(o).ok())) else { return Ok(None) };
+    // Bâtiments illisibles : la tile reste, sans eux.
+    let bati = match t.section(SectionId::Buildings) {
+        Ok(Some(b)) => match sections::buildings(&b) {
+            Ok(v) if !v.is_empty() => Some(Bati::new(v)),
+            Ok(_) => None,
+            Err(_) => {
+                warn!("bâtiments illisibles");
+                None
+            }
+        },
+        _ => None,
+    };
+    Ok(Some((sol, bati)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
@@ -299,7 +328,15 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
     for _ in 0..PAR_IMAGE {
         let Some((id, b)) = t.recues.pop_front() else { break };
         let etat = match decoder(&b) {
-            Ok(Some(sol)) => Tuile::Prete { sol: Box::new(sol), niveau: None, entite: None, mesh: None },
+            Ok(Some((sol, bati))) => Tuile::Prete {
+                sol: Box::new(sol),
+                niveau: None,
+                entite: None,
+                mesh: None,
+                bati: bati.map(Box::new),
+                bati_faits: 0,
+                bati_entites: Vec::new(),
+            },
             Ok(None) => Tuile::Absente,
             Err(()) => {
                 warn!("relief : tile ({}, {}) illisible", id.ix, id.iy);
@@ -352,18 +389,19 @@ fn mailler(
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > OUBLI).copied().collect();
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, .. }) = t.tiles.remove(&id) {
+        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, .. }) = t.tiles.remove(&id) {
             if let Some(e) = entite {
                 commands.entity(e).despawn();
             }
             if let Some(m) = mesh {
                 meshes.remove(&m);
             }
+            rendre(&mut commands, &mut meshes, &mut bati_entites);
         }
     }
     let mut faits = 0;
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { sol, niveau, entite, mesh: m } = tuile else { continue };
+        let Tuile::Prete { sol, niveau, entite, mesh: m, .. } = tuile else { continue };
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
         let centre = Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0]));
         let voulu = if visible { relief::niveau(cam.translation.distance(centre), *niveau) } else { *niveau };
@@ -405,6 +443,84 @@ fn mailler(
             if *vis != voulue {
                 *vis = voulue;
             }
+        }
+    }
+    batir(&mut commands, v, visible, &materiau, t, &mut meshes, &mut poses);
+}
+
+/// Rend les maillages des bâtiments d'une tile.
+fn rendre(commands: &mut Commands, meshes: &mut Assets<Mesh>, entites: &mut Vec<(Entity, Handle<Mesh>)>) {
+    for (e, h) in entites.drain(..) {
+        commands.entity(e).despawn();
+        meshes.remove(&h);
+    }
+}
+
+/// Bâtiments : morceaux maillés près du point visé (budget par image, tiles
+/// les plus proches d'abord), rendus plus loin, posés comme le relief.
+fn batir(
+    commands: &mut Commands,
+    v: &crate::vue::Vue,
+    visible: bool,
+    materiau: &Handle<StandardMaterial>,
+    t: &mut Terrain,
+    meshes: &mut Assets<Mesh>,
+    poses: &mut Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+) {
+    let mut a_faire: Vec<(f32, TileId)> = Vec::new();
+    for (id, tuile) in &mut t.tiles {
+        let Tuile::Prete { niveau, bati, bati_faits, bati_entites, .. } = tuile else { continue };
+        let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= NIVEAU_BATI);
+        if !voulu {
+            if *bati_faits > 0 && !visible {
+                // Globe ou carte : caché, gardé pour le retour au sol.
+                for (e, _) in bati_entites.iter() {
+                    if let Ok((_, mut vis)) = poses.get_mut(*e) {
+                        *vis = Visibility::Hidden;
+                    }
+                }
+            } else if *bati_faits > 0 {
+                rendre(commands, meshes, bati_entites);
+                *bati_faits = 0;
+            }
+            continue;
+        }
+        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
+        for (e, _) in bati_entites.iter() {
+            if let Ok((mut tr, mut vis)) = poses.get_mut(*e) {
+                tr.translation = Vec3::new(c[0], c[1], 0.0);
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+            }
+        }
+        if *bati_faits < batiments::MORCEAUX {
+            a_faire.push((v.centre.distance(Pos { tile: *id, local: [0.0, 0.0] }), *id));
+        }
+    }
+    a_faire.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut budget = BATIS_PAR_IMAGE;
+    for (_, id) in a_faire {
+        let Some(Tuile::Prete { sol, bati: Some(bati), bati_faits, bati_entites, .. }) = t.tiles.get_mut(&id) else {
+            continue;
+        };
+        let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
+        while *bati_faits < batiments::MORCEAUX && budget > 0 {
+            let k = *bati_faits;
+            *bati_faits += 1;
+            let n = bati.morceaux[k].len();
+            if n == 0 {
+                continue;
+            }
+            budget = budget.saturating_sub(n);
+            let h = meshes.add(mesh(bati.mailler(k, sol)));
+            let e = commands
+                .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0)))
+                .id();
+            bati_entites.push((e, h));
+        }
+        if budget == 0 {
+            break;
         }
     }
 }

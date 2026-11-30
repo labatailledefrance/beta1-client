@@ -132,7 +132,7 @@ pub struct Maillage {
 }
 
 /// sRGB → linéaire.
-fn lineaire(c: u8) -> f32 {
+pub fn lineaire(c: u8) -> f32 {
     let c = f32::from(c) / 255.0;
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }

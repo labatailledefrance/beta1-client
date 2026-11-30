@@ -12,6 +12,7 @@
 //! - [`population`] : population de toutes les tiles, la France vue de loin (logique pure) ;
 //! - [`repli`] : repli face à la limite de débit (429), attente exponentielle (logique pure) ;
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
+//! - [`batiments`] : bâtiments des tiles, hauteur, toit, maillage par morceaux de 250 m (logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
@@ -19,6 +20,7 @@
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
 //! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
 
+pub mod batiments;
 pub mod cache;
 pub mod carte;
 pub mod chargement;

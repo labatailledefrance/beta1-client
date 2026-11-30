@@ -1,0 +1,625 @@
+//! Bâtiments des tiles (B-02, P-08), en logique pure : hauteur et matériaux,
+//! forme du toit, maillage par morceaux de 250 m. Porté de P-26
+//! (`client/scene.rs`) et de P-08 (`batiment.rs`), sans les monuments écrits
+//! à la main.
+//!
+//! Rien n'est stocké : la tile donne l'emprise et quelques attributs de la
+//! BD TOPO, le client en tire le maillage au chargement, toujours le même
+//! (graine = identifiant du bâtiment). Comme un `helm template` : les values
+//! viennent de la tile, le template est ici.
+//!
+//! Première étape (BETA1) : couleurs unies par matériau, sans texture ni
+//! fenêtres ; styles régionaux, façades et passe pixel art viendront ensuite.
+
+use std::collections::BTreeMap;
+
+use beta1_common::tile::sections::Building;
+
+use crate::relief::{Maillage, Sol, lineaire};
+
+/// Côté d'un morceau (m) : la tile de 1 km en 4 × 4 (B-02, rendu en morceaux fusionnés).
+pub const MORCEAU: f32 = 250.0;
+/// Morceaux par tile.
+pub const MORCEAUX: usize = 16;
+/// Hauteur d'un niveau (m), pour les étages.
+const ETAGE: f32 = 3.0;
+/// Hauteur maximale du soubassement (m) : au-delà, le bâtiment s'enfonce dans la pente.
+const SOCLE_MAX: f32 = 3.0;
+/// Enfouissement des murs sous le sol le plus bas (m).
+const ENFOUI: f32 = 1.5;
+/// Toit plat sous cette hauteur de toit connue (m).
+const TOIT_PLAT: f32 = 0.5;
+
+// Codes de la BD TOPO (`codes::USAGES`, `codes::BUILDING_NATURES`), dans l'ordre du format.
+const RESIDENTIEL: u8 = 0;
+const ANNEXE: u8 = 2;
+const COMMERCE: u8 = 3;
+const INDUSTRIEL: u8 = 4;
+const SPORTIF: u8 = 5;
+const RELIGIEUX: u8 = 6;
+const AGRICOLE: u8 = 7;
+const SILO: u8 = 6;
+const TOUR: u8 = 8;
+const FORT: u8 = 11;
+const PHARE: u8 = 14;
+
+/// Matériau principal (premier chiffre du code des fichiers fonciers repris par
+/// la BD TOPO ; à vérifier) : murs 1 pierre, 2 meulière, 3 béton, 4 brique,
+/// 5 aggloméré, 6 bois ; toits 1 tuile, 2 ardoise, 3 zinc ou tôle, 4 béton.
+/// 0, 9 et les codes illisibles : inconnu.
+pub fn principal(code: u8) -> Option<u8> {
+    let c = if code >= 10 { code / 10 } else { code };
+    (1..=8).contains(&c).then_some(c)
+}
+
+/// Hachage d'un identifiant (splitmix64) : la graine d'un bâtiment.
+pub fn hacher(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Aire (m²) d'un anneau.
+fn aire(r: &[[f32; 2]]) -> f32 {
+    signee(r).abs()
+}
+
+/// Aire signée (positive : sens direct).
+fn signee(r: &[[f32; 2]]) -> f32 {
+    let n = r.len();
+    (0..n).map(|k| r[k][0] * r[(k + 1) % n][1] - r[(k + 1) % n][0] * r[k][1]).sum::<f32>() / 2.0
+}
+
+/// Aire de l'emprise extérieure d'un bâtiment (m²).
+fn emprise(b: &Building) -> f32 {
+    b.polygons.iter().filter_map(|p| p.first()).map(|r| aire(r)).sum()
+}
+
+/// Classe d'emprise (P-08) : < 20, < 100, < 500, < 2 000 m², au-delà.
+fn classe(a: f32) -> u8 {
+    [20.0, 100.0, 500.0, 2000.0].iter().position(|s| a < *s).unwrap_or(4) as u8
+}
+
+/// Repli d'une tile : médianes des hauteurs connues (P-08) et matériaux
+/// connus, tirés pour les bâtiments qui n'en ont pas (B-02). Ne dépend que du
+/// contenu de la tile : même résultat quel que soit l'ordre de génération.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Repli {
+    par_classe: BTreeMap<(u8, u8), f32>,
+    par_usage: BTreeMap<u8, f32>,
+    murs: Vec<u8>,
+    toits: Vec<u8>,
+}
+
+impl Repli {
+    /// Depuis les bâtiments d'une tile.
+    pub fn new(bats: &[Building]) -> Repli {
+        let mut c: BTreeMap<(u8, u8), Vec<u32>> = BTreeMap::new();
+        let mut u: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
+        let (mut murs, mut toits) = (Vec::new(), Vec::new());
+        for b in bats {
+            if let Some(h) = b.height_dm.filter(|h| *h >= 10) {
+                c.entry((b.usage1, classe(emprise(b)))).or_default().push(h);
+                u.entry(b.usage1).or_default().push(h);
+            }
+            if let Some((m, t)) = b.materials {
+                murs.extend(principal(m));
+                toits.extend(principal(t).filter(|t| *t <= 4));
+            }
+        }
+        let mediane = |mut v: Vec<u32>| {
+            v.sort_unstable();
+            (v.len() >= 5).then(|| v[v.len() / 2] as f32 / 10.0)
+        };
+        Repli {
+            par_classe: c.into_iter().filter_map(|(k, v)| Some((k, mediane(v)?))).collect(),
+            par_usage: u.into_iter().filter_map(|(k, v)| Some((k, mediane(v)?))).collect(),
+            murs,
+            toits,
+        }
+    }
+
+    /// Hauteur à la gouttière (m) : BD TOPO, sinon étages, sinon médiane de la
+    /// tile (même usage et classe d'emprise, puis même usage), sinon une constante par usage.
+    pub fn hauteur(&self, b: &Building) -> f32 {
+        if let Some(h) = b.height_dm.filter(|h| *h >= 10) {
+            return h as f32 / 10.0;
+        }
+        if let Some(e) = b.floors.filter(|e| *e > 0) {
+            return e as f32 * ETAGE;
+        }
+        if let Some(h) = self.par_classe.get(&(b.usage1, classe(emprise(b)))).or_else(|| self.par_usage.get(&b.usage1))
+        {
+            return *h;
+        }
+        if b.light {
+            return 2.5;
+        }
+        match b.usage1 {
+            RESIDENTIEL | COMMERCE => 7.0,
+            ANNEXE => 3.0,
+            INDUSTRIEL | SPORTIF => 8.0,
+            RELIGIEUX => 12.0,
+            AGRICOLE => 6.0,
+            _ => 5.0,
+        }
+    }
+
+    /// Matériaux (murs, toit) : ceux du bâtiment, sinon tirés, toujours les
+    /// mêmes, parmi ceux connus de la tile ; 0 si la tile n'en connaît aucun.
+    pub fn materiaux(&self, b: &Building, g: u64) -> (u8, u8) {
+        let (m, t) = b.materials.map_or((None, None), |(m, t)| (principal(m), principal(t).filter(|t| *t <= 4)));
+        let tirer = |v: &[u8], k: u64| if v.is_empty() { 0 } else { v[(hacher(g ^ k) % v.len() as u64) as usize] };
+        (m.unwrap_or_else(|| tirer(&self.murs, 1)), t.unwrap_or_else(|| tirer(&self.toits, 2)))
+    }
+}
+
+/// Teinte d'un mur (sRGB), selon le matériau ; un matériau inconnu partout prend une teinte au hasard.
+fn teinte_mur(m: u8, g: u64) -> [u8; 3] {
+    match m {
+        1 => [168, 158, 140],
+        2 => [182, 158, 118],
+        3 | 5 => {
+            // Enduits sur béton et parpaing : quelques teintes.
+            const T: [[u8; 3]; 6] =
+                [[214, 206, 190], [226, 220, 206], [204, 188, 160], [196, 200, 198], [222, 196, 160], [188, 170, 152]];
+            T[(hacher(g ^ 5) % 6) as usize]
+        }
+        4 => [160, 98, 74],
+        6 => [136, 108, 80],
+        _ => [[170, 160, 142], [208, 200, 184], [188, 176, 152], [162, 112, 88]][(g % 4) as usize],
+    }
+}
+
+/// Teinte d'un toit (sRGB) ; inconnu : ardoise deux fois sur trois, sinon tuile.
+fn teinte_toit(t: u8, g: u64) -> [u8; 3] {
+    match t {
+        1 => [156, 92, 68],
+        2 => [92, 98, 110],
+        3 => [138, 146, 152],
+        4 => [150, 148, 142],
+        _ if !g.is_multiple_of(3) => [92, 98, 110],
+        _ => [148, 88, 66],
+    }
+}
+
+/// Couleur linéaire, variée de ±13 % par bâtiment.
+fn varier(c: [u8; 3], g: u64, k: u64) -> [f32; 4] {
+    let f = 0.87 + (hacher(g ^ k) % 100) as f32 / 100.0 * 0.26;
+    [lineaire(c[0]) * f, lineaire(c[1]) * f, lineaire(c[2]) * f, 1.0]
+}
+
+/// Rectangle englobant orienté d'aire minimale (sur les directions des arêtes) :
+/// centre, axe long, demi-longueur, demi-largeur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Obb {
+    c: [f32; 2],
+    a: [f32; 2],
+    l: f32,
+    w: f32,
+}
+
+impl Obb {
+    fn new(pts: &[[f32; 2]]) -> Obb {
+        let mut best: Option<(f32, Obb)> = None;
+        for k in 0..pts.len() {
+            let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
+            let l = (q[0] - p[0]).hypot(q[1] - p[1]);
+            if l < 0.5 {
+                continue;
+            }
+            let a = [(q[0] - p[0]) / l, (q[1] - p[1]) / l];
+            let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for s in pts {
+                let (u, v) = (s[0] * a[0] + s[1] * a[1], -s[0] * a[1] + s[1] * a[0]);
+                u0 = u0.min(u);
+                u1 = u1.max(u);
+                v0 = v0.min(v);
+                v1 = v1.max(v);
+            }
+            let surface = (u1 - u0) * (v1 - v0);
+            if best.as_ref().is_none_or(|b| surface < b.0) {
+                let (uc, vc) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+                let c = [uc * a[0] - vc * a[1], uc * a[1] + vc * a[0]];
+                let (hl, hw) = ((u1 - u0) / 2.0, (v1 - v0) / 2.0);
+                let o = if hl >= hw { Obb { c, a, l: hl, w: hw } } else { Obb { c, a: [-a[1], a[0]], l: hw, w: hl } };
+                best = Some((surface, o));
+            }
+        }
+        best.map_or(Obb { c: pts[0], a: [1.0, 0.0], l: 1.0, w: 1.0 }, |b| b.1)
+    }
+
+    /// Coordonnées (u le long de l'axe, v en travers) depuis le centre.
+    fn uv(&self, p: [f32; 2]) -> (f32, f32) {
+        let d = [p[0] - self.c[0], p[1] - self.c[1]];
+        (d[0] * self.a[0] + d[1] * self.a[1], -d[0] * self.a[1] + d[1] * self.a[0])
+    }
+}
+
+/// Forme du toit (P-08, sans la mansarde pour l'instant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forme {
+    /// Toit plat.
+    Plat,
+    /// Deux pans, faîtage sur l'axe long.
+    Deux,
+    /// Quatre pans (croupes).
+    Quatre,
+}
+
+/// Toit : fonction affine par morceaux sur le rectangle englobant orienté.
+#[derive(Debug, Clone, Copy)]
+struct Toit {
+    o: Obb,
+    f: Forme,
+    z0: f32,
+    dz: f32,
+}
+
+impl Toit {
+    /// Altitude du toit au point `p`.
+    fn z(&self, p: [f32; 2]) -> f32 {
+        let (u, v) = self.o.uv(p);
+        match self.f {
+            Forme::Plat => self.z0,
+            Forme::Deux => self.z0 + self.dz * (1.0 - v.abs() / self.o.w).max(0.0),
+            Forme::Quatre => self.z0 + (self.dz / self.o.w * (self.o.w - v.abs()).min(self.o.l - u.abs())).max(0.0),
+        }
+    }
+    /// Droites de pli, α u + β v + γ = 0 : faîtage et arêtiers.
+    fn plis(&self) -> Vec<[f32; 3]> {
+        let r = self.o.l - self.o.w;
+        match self.f {
+            Forme::Plat => vec![],
+            Forme::Deux => vec![[0.0, 1.0, 0.0]],
+            Forme::Quatre => vec![[0.0, 1.0, 0.0], [1.0, 1.0, r], [1.0, -1.0, r], [1.0, 1.0, -r], [1.0, -1.0, -r]],
+        }
+    }
+    fn cote(&self, d: &[f32; 3], p: [f32; 2]) -> f32 {
+        let (u, v) = self.o.uv(p);
+        d[0] * u + d[1] * v + d[2]
+    }
+}
+
+impl Maillage {
+    /// Polygone convexe plan, normale tournée du côté de `vers`.
+    fn face(&mut self, pts: &[[f32; 3]], vers: [f32; 3], c: [f32; 4]) {
+        let a = pts[0];
+        let mut n = [0.0f32; 3];
+        for k in 1..pts.len() - 1 {
+            let (u, v) = (sub(pts[k], a), sub(pts[k + 1], a));
+            let x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
+        }
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if l < 1e-6 {
+            return;
+        }
+        let retour = n[0] * vers[0] + n[1] * vers[1] + n[2] * vers[2] < 0.0;
+        let s = if retour { -1.0 / l } else { 1.0 / l };
+        let n = [n[0] * s, n[1] * s, n[2] * s];
+        let i0 = self.positions.len() as u32;
+        for p in pts {
+            self.positions.push(*p);
+            self.normales.push(n);
+            self.couleurs.push(c);
+        }
+        for k in 1..pts.len() as u32 - 1 {
+            if retour {
+                self.indices.extend_from_slice(&[i0, i0 + k + 1, i0 + k]);
+            } else {
+                self.indices.extend_from_slice(&[i0, i0 + k, i0 + k + 1]);
+            }
+        }
+    }
+
+    /// Mur vertical de `a` à `b`, extérieur à droite, du pied `z0` au haut `za`, `zb`.
+    fn mur(&mut self, a: [f32; 2], b: [f32; 2], z0: f32, za: f32, zb: f32, c: [f32; 4]) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        if l < 1e-3 {
+            return;
+        }
+        let n = [dy / l, -dx / l, 0.0];
+        let i = self.positions.len() as u32;
+        for p in [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], zb], [a[0], a[1], za]] {
+            self.positions.push(p);
+            self.normales.push(n);
+            self.couleurs.push(c);
+        }
+        self.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Forme et hauteur du toit (m) d'une partie de bâtiment.
+fn forme(b: &Building, toit: u8, o: &Obb, surface: f32) -> (Forme, f32) {
+    let tour = matches!(b.nature, SILO | TOUR | FORT | PHARE);
+    let plat = toit == 4 || b.roof_dm.is_some_and(|h| (h as f32) / 10.0 < TOIT_PLAT);
+    if tour || plat || surface < 14.0 {
+        return (Forme::Plat, 0.0);
+    }
+    // Emprise proche d'un rectangle : toit à pans ; sinon croupes douces.
+    let plein = surface / (4.0 * o.l * o.w).max(1.0);
+    let (f, mut dz) = if plein > 0.6 {
+        (
+            if o.l / o.w < 1.5 && hacher(b.id ^ 7).is_multiple_of(2) { Forme::Quatre } else { Forme::Deux },
+            (o.w * 0.85).min(8.0),
+        )
+    } else {
+        (Forme::Quatre, (o.w * 0.5).min(5.0))
+    };
+    if let Some(h) = b.roof_dm {
+        dz = (h as f32 / 10.0).min(o.w * 1.7).min(14.0);
+    } else if toit == 3 {
+        // Zinc et tôle : pentes douces.
+        dz *= 0.5;
+    }
+    (f, dz)
+}
+
+/// Ajoute un bâtiment au maillage, posé sur `sol` (repère de la tile).
+pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol) {
+    let g = hacher(b.id);
+    let (mat_mur, mat_toit) = repli.materiaux(b, g);
+    let mur = varier(teinte_mur(mat_mur, g), g, 1);
+    let toit_c = varier(teinte_toit(mat_toit, g), g, 2);
+    let h = repli.hauteur(b);
+    for poly in &b.polygons {
+        let Some(ext) = poly.first().filter(|r| r.len() >= 3) else { continue };
+        let sols: Vec<f32> = ext.iter().map(|p| sol.altitude(*p)).collect();
+        let bas = sols.iter().copied().fold(f32::MAX, f32::min);
+        let haut = sols.iter().copied().fold(f32::MIN, f32::max);
+        let rdc = bas + (haut - bas).min(SOCLE_MAX);
+        let o = Obb::new(ext);
+        let surface = aire(ext);
+        let (f, dz) = forme(b, mat_toit, &o, surface);
+        let t = Toit { o, f, z0: (bas + h).max(rdc + 2.2), dz };
+        let plis = t.plis();
+        // Murs : extérieur en sens direct, trous en sens inverse ; coupés aux plis du toit.
+        for (k, anneau) in poly.iter().enumerate() {
+            let mut an = anneau.clone();
+            if (signee(&an) > 0.0) != (k == 0) {
+                an.reverse();
+            }
+            for i in 0..an.len() {
+                let (a, bb) = (an[i], an[(i + 1) % an.len()]);
+                let mut ts = vec![0.0f32, 1.0];
+                for d in &plis {
+                    let (fa, fb) = (t.cote(d, a), t.cote(d, bb));
+                    if fa * fb < 0.0 {
+                        ts.push(fa / (fa - fb));
+                    }
+                }
+                ts.sort_by(f32::total_cmp);
+                for w in ts.windows(2) {
+                    let pt = |s: f32| [a[0] + (bb[0] - a[0]) * s, a[1] + (bb[1] - a[1]) * s];
+                    let (q0, q1) = (pt(w[0]), pt(w[1]));
+                    m.mur(q0, q1, bas - ENFOUI, t.z(q0), t.z(q1), mur);
+                }
+            }
+        }
+        // Toit : triangulation de l'emprise (trous compris), triangles coupés le long des plis.
+        let mut plat = Vec::new();
+        let mut trous = Vec::new();
+        for (k, anneau) in poly.iter().enumerate() {
+            if k > 0 {
+                trous.push(plat.len() / 2);
+            }
+            for p in anneau {
+                plat.push(f64::from(p[0]));
+                plat.push(f64::from(p[1]));
+            }
+        }
+        let Ok(tri) = earcutr::earcut(&plat, &trous, 2) else { continue };
+        let pt = |i: usize| [plat[2 * i] as f32, plat[2 * i + 1] as f32];
+        let mut morceaux: Vec<Vec<[f32; 2]>> =
+            tri.as_chunks::<3>().0.iter().map(|c| c.iter().map(|i| pt(*i)).collect()).collect();
+        for d in &plis {
+            let mut out = Vec::with_capacity(morceaux.len() * 2);
+            for p in morceaux {
+                for s in [1.0, -1.0] {
+                    let mut r = Vec::new();
+                    for k in 0..p.len() {
+                        let (a, bb) = (p[k], p[(k + 1) % p.len()]);
+                        let (fa, fb) = (t.cote(d, a) * s, t.cote(d, bb) * s);
+                        if fa >= 0.0 {
+                            r.push(a);
+                        }
+                        if fa * fb < 0.0 {
+                            let x = fa / (fa - fb);
+                            r.push([a[0] + (bb[0] - a[0]) * x, a[1] + (bb[1] - a[1]) * x]);
+                        }
+                    }
+                    if r.len() >= 3 {
+                        out.push(r);
+                    }
+                }
+            }
+            morceaux = out;
+        }
+        // Toit plat sans matériau de toiture connu : couleur du mur (terrasse).
+        let c = if f == Forme::Plat && mat_toit == 0 { mur } else { toit_c };
+        for p in morceaux {
+            let q: Vec<[f32; 3]> = p.iter().map(|p| [p[0], p[1], t.z(*p)]).collect();
+            m.face(&q, [0.0, 0.0, 1.0], c);
+        }
+    }
+}
+
+/// Morceau (0..16, ligne 0 au sud) d'un bâtiment : celui de son premier point.
+pub fn morceau(b: &Building) -> usize {
+    let p = b.polygons.first().and_then(|p| p.first()).and_then(|r| r.first()).copied().unwrap_or([0.0, 0.0]);
+    let q = |x: f32| (((x + 500.0) / MORCEAU) as i32).clamp(0, 3) as usize;
+    q(p[1]) * 4 + q(p[0])
+}
+
+/// Bâtiments d'une tile, prêts à mailler morceau par morceau.
+#[derive(Debug, Clone)]
+pub struct Bati {
+    /// Bâtiments de la tile.
+    pub bats: Vec<Building>,
+    /// Repli de la tile.
+    pub repli: Repli,
+    /// Indices des bâtiments de chaque morceau.
+    pub morceaux: [Vec<u32>; MORCEAUX],
+}
+
+impl Bati {
+    /// Depuis les bâtiments d'une tile.
+    pub fn new(bats: Vec<Building>) -> Bati {
+        let repli = Repli::new(&bats);
+        let mut morceaux: [Vec<u32>; MORCEAUX] = Default::default();
+        for (k, b) in bats.iter().enumerate() {
+            morceaux[morceau(b)].push(k as u32);
+        }
+        Bati { bats, repli, morceaux }
+    }
+
+    /// Maillage du morceau `k`.
+    pub fn mailler(&self, k: usize, sol: &Sol) -> Maillage {
+        let mut m = Maillage::default();
+        for &i in self.morceaux.get(k).map_or(&[][..], |v| &v[..]) {
+            batiment(&mut m, &self.bats[i as usize], &self.repli, sol);
+        }
+        m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beta1_common::tile::relief::Nodes;
+
+    fn plat_a(z_cm: i32) -> Sol {
+        let mut r = Nodes::new(2);
+        r.cm.iter_mut().for_each(|v| *v = z_cm);
+        Sol::new(&r, None).unwrap_or_else(|| panic!())
+    }
+
+    fn bat(id: u64, ext: Vec<[f32; 2]>) -> Building {
+        Building {
+            id,
+            nature: 0,
+            usage1: RESIDENTIEL,
+            usage2: 254,
+            light: false,
+            height_dm: Some(90),
+            floors: None,
+            dwellings: None,
+            roof_dm: None,
+            materials: Some((4, 2)),
+            door: None,
+            polygons: vec![vec![ext]],
+        }
+    }
+
+    fn rect(x: f32, y: f32, l: f32, w: f32) -> Vec<[f32; 2]> {
+        vec![[x, y], [x + l, y], [x + l, y + w], [x, y + w]]
+    }
+
+    fn zmax(m: &Maillage) -> f32 {
+        m.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    fn codes_et_hachage() {
+        assert_eq!(principal(4), Some(4));
+        assert_eq!(principal(41), Some(4));
+        assert_eq!(principal(0), None);
+        assert_eq!(principal(9), None);
+        assert_eq!(principal(255), None);
+        assert_eq!(hacher(1), hacher(1));
+        assert_ne!(hacher(1), hacher(2));
+        assert_eq!(classe(10.0), 0);
+        assert_eq!(classe(3000.0), 4);
+    }
+
+    #[test]
+    fn maison_a_deux_pans() {
+        let sol = plat_a(1000);
+        let mut b = bat(1, rect(0.0, 0.0, 20.0, 10.0));
+        b.roof_dm = Some(40);
+        let r = Repli::new(std::slice::from_ref(&b));
+        let mut m = Maillage::default();
+        batiment(&mut m, &b, &r, &sol);
+        assert_eq!(m.positions.len(), m.normales.len());
+        assert_eq!(m.positions.len(), m.couleurs.len());
+        assert_eq!(m.indices.len() % 3, 0);
+        // Gouttière à 10 + 9 m, faîtage 4 m plus haut ; murs enfouis de 1,5 m.
+        let toit = 10.0 + 9.0 + 4.0;
+        let forme = forme(&b, 2, &Obb::new(&rect(0.0, 0.0, 20.0, 10.0)), 200.0).0;
+        assert!(forme == Forme::Deux || forme == Forme::Quatre);
+        assert!((zmax(&m) - toit).abs() < 1e-3, "{}", zmax(&m));
+        assert!(m.positions.iter().all(|p| p[2] >= 10.0 - ENFOUI - 1e-3));
+        // Normales unitaires ; faces du toit tournées vers le haut.
+        for (p, n) in m.positions.iter().zip(&m.normales) {
+            assert!(((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3);
+            if p[2] > 19.5 {
+                assert!(n[2] >= -1e-3);
+            }
+        }
+        // Triangles des murs tournés vers l'extérieur (le centre est en 10, 5).
+        for t in m.indices.as_chunks::<3>().0 {
+            let n = m.normales[t[0] as usize];
+            if n[2].abs() < 1e-3 {
+                let p = m.positions[t[0] as usize];
+                let vers = [p[0] - 10.0, p[1] - 5.0];
+                assert!(n[0] * vers[0] + n[1] * vers[1] > 0.0, "{p:?} {n:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn toit_plat_et_cour() {
+        let sol = plat_a(0);
+        let mut b = bat(2, rect(-50.0, -50.0, 40.0, 40.0));
+        // Toit de béton et cour au milieu.
+        b.materials = Some((3, 4));
+        b.polygons[0].push(rect(-40.0, -40.0, 20.0, 20.0).into_iter().rev().collect());
+        let r = Repli::new(std::slice::from_ref(&b));
+        let mut m = Maillage::default();
+        batiment(&mut m, &b, &r, &sol);
+        assert!((zmax(&m) - 9.0).abs() < 1e-3);
+        // Aire du toit = 1 600 - 400 m².
+        let mut a = 0.0;
+        for t in m.indices.as_chunks::<3>().0 {
+            let [p, q, s] = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+            if m.normales[t[0] as usize][2] > 0.99 {
+                a += ((q[0] - p[0]) * (s[1] - p[1]) - (q[1] - p[1]) * (s[0] - p[0])) / 2.0;
+            }
+        }
+        assert!((a - 1200.0).abs() < 0.5, "{a}");
+    }
+
+    #[test]
+    fn repli_et_morceaux() {
+        let mut bats: Vec<Building> = (0..6).map(|k| bat(k, rect(k as f32 * 30.0, 0.0, 10.0, 8.0))).collect();
+        for (k, b) in bats.iter_mut().enumerate() {
+            b.height_dm = Some(60 + 10 * k as u32);
+        }
+        let mut sans = bat(9, rect(-400.0, 300.0, 10.0, 8.0));
+        sans.height_dm = None;
+        sans.materials = None;
+        bats.push(sans.clone());
+        let r = Repli::new(&bats);
+        // Médiane des six hauteurs connues de la même classe : 9 m.
+        assert!((r.hauteur(&sans) - 9.0).abs() < 1e-3);
+        sans.floors = Some(4);
+        assert!((r.hauteur(&sans) - 12.0).abs() < 1e-3);
+        // Matériaux tirés parmi ceux de la tile : brique et ardoise.
+        assert_eq!(r.materiaux(&sans, 123), (4, 2));
+        assert_eq!(Repli::default().materiaux(&sans, 123), (0, 0));
+        let bati = Bati::new(bats);
+        assert_eq!(bati.morceaux.iter().map(Vec::len).sum::<usize>(), 7);
+        assert_eq!(morceau(&sans), 3 * 4);
+        assert_eq!(bati.morceaux[2 * 4 + 2].len(), 6);
+        let sol = plat_a(0);
+        assert!(!bati.mailler(10, &sol).indices.is_empty());
+        assert!(bati.mailler(0, &sol).indices.is_empty());
+    }
+}

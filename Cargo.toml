@@ -19,6 +19,8 @@ blake3 = "=1.8.7"
 # Déclaré ici, réduit, pour que les derive de Bevy le trouvent ; la cible wasm32
 # ajoute ci-dessous le rendu (cargo additionne les fonctionnalités).
 bevy = { version = "=0.20.1", default-features = false, features = ["std", "bevy_log"] }
+# Triangulation des toits (emprises à trous), comme P-26 ; licence ISC.
+earcutr = "=0.5.0"
 # publications.json du serveur de données (H-06).
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
