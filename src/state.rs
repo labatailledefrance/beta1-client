@@ -251,7 +251,7 @@ impl ClientState {
                 None => "Connecté".to_owned(),
             },
             ConnectionStatus::Rejected(RejectReason::Version) => {
-                "Nouvelle version du jeu : rechargez la page.".to_owned()
+                "Nouvelle version du jeu : téléchargez-la sur labatailledefrance.fr.".to_owned()
             }
             ConnectionStatus::Rejected(RejectReason::Full) => "Serveur plein.".to_owned(),
             ConnectionStatus::Rejected(RejectReason::Invalid) => "Refusé par le serveur.".to_owned(),
@@ -420,7 +420,7 @@ mod tests {
         s.receive(&ServerMessage::Rejected { reason: RejectReason::Version }.encode());
         s.close();
         assert_eq!(s.status, ConnectionStatus::Rejected(RejectReason::Version));
-        assert!(s.status_line().contains("rechargez"));
+        assert!(s.status_line().contains("téléchargez"));
     }
 
     #[test]

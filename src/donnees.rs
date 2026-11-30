@@ -9,7 +9,7 @@
 use beta1_common::index::NationalIndex;
 use serde::Deserialize;
 
-/// URL des publications courantes (même hôte que la page).
+/// URL des publications courantes (sur le serveur de données).
 pub const URL_PUBLICATIONS: &str = "/publications.json";
 
 /// Police de l'interface, dans la publication d'assets.

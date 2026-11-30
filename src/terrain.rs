@@ -1,10 +1,11 @@
-//! Relief en 3D (wasm32) : tiles lues par plages HTTP autour du point visé,
+//! Relief en 3D : tiles lues par plages HTTP autour du point visé,
 //! décodées et maillées quelques-unes par image, posées relativement à
 //! l'origine du rendu. Logique pure dans [`crate::relief`].
 //!
-//! Le navigateur n'a qu'un thread pour Bevy (F-04) : au plus deux tiles
-//! décodées et deux maillages faits par image, comme un serveur qui limite le
-//! débit d'un client pour garder la main.
+//! Au plus deux tiles décodées et deux maillages faits par image, sur le
+//! thread principal, comme un serveur qui limite le débit d'un client pour
+//! garder la main (hérité du navigateur, qui n'avait qu'un thread : à passer
+//! en tâches de fond).
 //!
 //! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 3 km,
 //! par morceaux de 250 m, les tiles les plus proches d'abord, avec un budget
@@ -153,7 +154,7 @@ const JUPE: f32 = 30.0;
 /// Tiles oubliées au-delà de cette distance du point visé (m).
 const OUBLI: f32 = 9000.0;
 /// Bâtiments maillés par image au plus (au moins un morceau) : quelques
-/// millisecondes sur le thread unique du navigateur.
+/// millisecondes sur le thread principal.
 const BATIS_PAR_IMAGE: usize = 400;
 /// Niveau de relief le moins fin qui porte des bâtiments (8 m : jusqu'à 3 km).
 const NIVEAU_BATI: u8 = 1;

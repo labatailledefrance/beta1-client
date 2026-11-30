@@ -1,8 +1,8 @@
-//! La Bataille de France, beta 1 : client navigateur. Il affiche l'état reçu
+//! La Bataille de France, beta 1 : client natif Linux. Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
 //! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
-//! - [`cache`] : cache persistant (OPFS) des fichiers immuables, clés et intégrité (logique pure) ;
+//! - [`cache`] : cache persistant sur disque des fichiers immuables, clés et intégrité (logique pure) ;
 //! - [`ciel`] : jour et nuit, soleil, lune, nuages, brume, heure légale, résumé de la météo (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
@@ -23,7 +23,7 @@
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
-//! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
+//! - `web`, `opfs` et `app` : réseau, cache sur disque et application Bevy.
 
 pub mod arbres;
 pub mod batiments;
@@ -49,29 +49,17 @@ pub mod state;
 pub mod territoires;
 pub mod vue;
 
-// bevy est déclaré pour toutes les cibles (les derive de Bevy le cherchent là),
-// mais seul le code wasm32 s'en sert.
-#[cfg(not(target_arch = "wasm32"))]
-use bevy as _;
-
-#[cfg(target_arch = "wasm32")]
 mod app;
-#[cfg(target_arch = "wasm32")]
 mod carte_lieux;
-#[cfg(target_arch = "wasm32")]
 mod ciel_rendu;
-#[cfg(target_arch = "wasm32")]
+/// Cache sur disque des fichiers immuables.
 mod opfs;
-#[cfg(target_arch = "wasm32")]
 mod rendu;
-#[cfg(target_arch = "wasm32")]
 mod terrain;
-#[cfg(target_arch = "wasm32")]
+/// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod web;
 
-/// Point d'entrée appelé par la page.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn start() {
+/// Point d'entrée du client (`src/main.rs`).
+pub fn lancer() {
     app::run();
 }

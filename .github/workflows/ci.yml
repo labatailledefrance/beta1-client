@@ -11,9 +11,6 @@ permissions: {}
 jobs:
   rust:
     uses: labatailledefrance/.github/.github/workflows/rust.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
-    with:
-      wasm: true
-      wasm-package: beta1-client
     permissions:
       contents: read
   securite:
@@ -32,19 +29,16 @@ jobs:
     uses: labatailledefrance/.github/.github/workflows/dco.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
     permissions:
       contents: read
-  # Image : seulement après fusion ou sur un tag (les PR de forks n'ont pas les
-  # secrets de dhi.io).
-  image:
-    if: github.event_name == 'push'
+  # Binaire Linux signé et attesté, publié en release, sur un tag.
+  binaire:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust, securite]
-    uses: labatailledefrance/.github/.github/workflows/image.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
+    uses: labatailledefrance/.github/.github/workflows/binaire.yml@96e0e98d92cd69209b327f0f4be388ec98141ace # v2.1.0
     with:
-      name: beta1-client
-    secrets:
-      DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
-      DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+      package: beta1-client
+      bin: labatailledefrance
+      nom: labatailledefrance
     permissions:
-      contents: read
-      packages: write
+      contents: write
       id-token: write
       attestations: write

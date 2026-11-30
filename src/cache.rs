@@ -1,6 +1,5 @@
-//! Cache persistant des fichiers immuables (C-04, H-06), dans l'OPFS du
-//! navigateur (Origin Private File System : un système de fichiers privé à
-//! l'origine, durable, que la page lit et écrit). Tout ce qui est sous
+//! Cache persistant des fichiers immuables (C-04, H-06), sur disque
+//! (`$XDG_CACHE_HOME/labatailledefrance/`). Tout ce qui est sous
 //! `/tiles/<id>/` et `/assets/<id>/` est immuable : l'identifiant de la
 //! publication est dans l'URL, comme un artefact adressé par son digest. Une
 //! région déjà visitée ne se retélécharge pas ; `/publications.json`, qui
@@ -13,9 +12,9 @@
 //! ignorée et retéléchargée.
 //!
 //! Logique pure (clés, noms, intégrité, ménage), testée en natif ; les accès
-//! à l'OPFS sont dans `web`.
+//! au disque sont dans `opfs`.
 
-/// Dossier racine du cache dans l'OPFS.
+/// Dossier racine du cache.
 pub const RACINE: &str = "cache";
 /// Octets d'empreinte ajoutés à chaque entrée.
 const EMPREINTE: usize = 8;
