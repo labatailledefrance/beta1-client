@@ -1037,6 +1037,15 @@ struct HorlogeZombies {
     recu: f32,
 }
 
+/// Unités extrapolées, instant (s) de réception de leur dernier état et de l'image précédente.
+#[derive(Default)]
+struct HorlogeUnites {
+    extrapolation: crate::extrapolation::Extrapolation,
+    tick: u64,
+    recu: f32,
+    image: f32,
+}
+
 /// Point du rendu au sol (au-dessus du relief, s'il est chargé).
 fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
@@ -1055,12 +1064,22 @@ fn dessiner(
     temps: Res<Time>,
     terrain: Res<Terrain>,
     mut horloge: Local<HorlogeZombies>,
+    mut unites: Local<HorlogeUnites>,
     mut gizmos: Gizmos,
 ) {
     let maintenant = temps.elapsed_secs();
     if state.0.zombies.tick != horloge.tick {
         *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
     }
+    // Unités : estimées entre deux états, à chaque image.
+    if state.0.tick_unites != unites.tick {
+        unites.tick = state.0.tick_unites;
+        unites.recu = maintenant;
+        unites.extrapolation.recevoir(state.0.tick_unites, &state.0.unites);
+    }
+    let (age, pas) = (maintenant - unites.recu, maintenant - unites.image);
+    unites.image = maintenant;
+    unites.extrapolation.avancer(age, pas);
     // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
     let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
@@ -1089,7 +1108,7 @@ fn dessiner(
             y += 1000.0;
         }
     }
-    dessiner_unites(v, relief, &state.0, &sel, &mut gizmos);
+    dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -1106,14 +1125,21 @@ fn dessiner(
 }
 
 /// Unités (sélection, but, mordues), tirs récents, rectangle de sélection.
-fn dessiner_unites(v: &Vue, relief: Option<&Terrain>, state: &ClientState, sel: &SelectionRes, gizmos: &mut Gizmos) {
+fn dessiner_unites(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    extrapolation: &crate::extrapolation::Extrapolation,
+    sel: &SelectionRes,
+    gizmos: &mut Gizmos,
+) {
     let pt = |p: Pos| sol(v, relief, p);
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
     let vert = Color::srgb(0.35, 0.9, 0.45);
     let violet = Color::srgb(0.75, 0.35, 0.95);
     let jaune = Color::srgb(1.0, 0.9, 0.3);
     for u in &state.unites {
-        let c = pt(u.pos);
+        let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos));
         let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
         let couleur = if mordue { violet } else { vert };
         gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);

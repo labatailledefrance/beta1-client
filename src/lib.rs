@@ -24,6 +24,7 @@ pub mod carte;
 pub mod chargement;
 pub mod densite;
 pub mod donnees;
+pub mod extrapolation;
 pub mod globe;
 pub mod lieux;
 pub mod maillage;
