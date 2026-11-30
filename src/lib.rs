@@ -1,6 +1,7 @@
 //! La Bataille de France, beta 1 : client navigateur. Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
+//! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
 //! - [`cache`] : cache persistant (OPFS) des fichiers immuables, clés et intégrité (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
@@ -28,6 +29,7 @@ pub mod densite;
 pub mod donnees;
 pub mod extrapolation;
 pub mod globe;
+pub mod grain;
 pub mod lieux;
 pub mod maillage;
 pub mod plages;

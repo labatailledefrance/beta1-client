@@ -26,6 +26,7 @@ use beta1_common::affichage::Affichage;
 use crate::batiments::{self, Bati};
 use crate::chargement::Etape;
 use crate::donnees;
+use crate::grain;
 use crate::plages;
 use crate::relief::{self, Sol};
 use crate::rendu::{Facade, MatBatiment};
@@ -35,6 +36,8 @@ use crate::web::{Echec, Requetes};
 #[derive(Clone, Copy)]
 enum Req {
     Paquets,
+    /// Grain des matériaux des bâtiments (`batiments.p24t`, publication d'assets).
+    Grain,
     /// Index d'un paquet : (rang du département dans la liste, bx, by).
     Index(u16, i32, i32),
     /// Plage de tiles voisines d'un paquet (numéro dans `Terrain::plages`).
@@ -91,6 +94,11 @@ pub struct Terrain {
     materiau: Option<Handle<StandardMaterial>>,
     /// Matériaux des bâtiments, un par style (façades dessinées par le shader).
     materiaux_bati: BTreeMap<String, Handle<MatBatiment>>,
+    /// Grain des matériaux : demandé, puis prêt (`Some`) ou absent (`None` : teintes unies).
+    grain_demande: bool,
+    grain: Option<Option<Handle<Image>>>,
+    /// Tableau reçu, à poser comme image (il faut `Assets<Image>`).
+    grain_recu: Option<Option<grain::Tableau>>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -152,6 +160,10 @@ fn demander(
     }
     let (Some(p), Some(e)) = (&donnees.0.publications, &donnees.0.empreinte_paquets) else { return };
     let t = &mut *terrain;
+    if !t.grain_demande {
+        requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
+        t.grain_demande = true;
+    }
     if !t.paquets_demandes {
         requetes.get_essentiel(Req::Paquets, &p.url_tiles("paquets.bin"));
         t.paquets_demandes = true;
@@ -281,7 +293,7 @@ fn decoder(b: &[u8]) -> Result<Option<(Sol, Option<Bati>)>, ()> {
 fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
     let t = &mut *terrain;
     for (cle, r) in requetes.drain() {
-        if !matches!(cle, Req::Paquets) {
+        if !matches!(cle, Req::Paquets | Req::Grain) {
             t.en_vol = t.en_vol.saturating_sub(1);
         }
         match (cle, r) {
@@ -298,6 +310,13 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 }
             }
             (Req::Paquets, Err(e)) => warn!("paquets.bin : {e}"),
+            (Req::Grain, r) => {
+                let tableau = r.ok().and_then(|rep| grain::decoder(&rep.octets));
+                if tableau.is_none() {
+                    warn!("{} absent ou illisible : bâtiments sans grain", grain::CHEMIN);
+                }
+                t.grain_recu = Some(tableau);
+            }
             // Refusé par la limite de débit : redemandé après la pause.
             (Req::Index(d, bx, by), Err(Echec::Sature)) => {
                 t.index.remove(&(d, bx, by));
@@ -385,6 +404,7 @@ fn mailler(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut mats_bati: ResMut<Assets<MatBatiment>>,
+    mut images: ResMut<Assets<Image>>,
     mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
     etat: Res<StateRes>,
 ) {
@@ -463,6 +483,9 @@ fn mailler(
             }
         }
     }
+    if let Some(recu) = t.grain_recu.take() {
+        t.grain = Some(recu.map(|g| images.add(image_grain(g))));
+    }
     batir(&mut commands, v, visible, &mut mats_bati, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
 }
 
@@ -519,7 +542,8 @@ fn batir(
             a_faire.push((v.centre.distance(Pos { tile: *id, local: [0.0, 0.0] }), *id));
         }
     }
-    let Some(affichage) = affichage else { return };
+    // Sans affichage, ni grain (reçu ou absent), rien n'est maillé.
+    let (Some(affichage), Some(grain)) = (affichage, t.grain.clone()) else { return };
     a_faire.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut budget = BATIS_PAR_IMAGE;
     for (_, id) in a_faire {
@@ -541,7 +565,7 @@ fn batir(
                         reflectance: 0.1,
                         ..default()
                     },
-                    extension: Facade::new(&style.facade),
+                    extension: Facade::new(&style.facade, grain.clone()),
                 })
             })
             .clone();
@@ -564,4 +588,33 @@ fn batir(
             break;
         }
     }
+}
+
+/// Image du grain : tableau de textures sRGB, mipmaps compris, répété.
+fn image_grain(g: grain::Tableau) -> Image {
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    use bevy::render::render_resource::{
+        Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    };
+    let mut image = Image::new(
+        Extent3d { width: g.cote, height: g.cote, depth_or_array_layers: g.couches },
+        TextureDimension::D2,
+        g.octets,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = g.niveaux;
+    // Couche par couche, chacune avec ses mipmaps : l'ordre du fichier.
+    image.data_order = TextureDataOrder::LayerMajor;
+    image.texture_view_descriptor =
+        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() });
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..Default::default()
+    });
+    image
 }

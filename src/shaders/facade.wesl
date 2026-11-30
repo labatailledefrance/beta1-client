@@ -37,6 +37,14 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> fenetre: vec4<f32>;
 // Couleurs des volets (linéaires).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> volets: array<vec4<f32>, 4>;
+// Grain des matériaux (`batiments.p24t`) : texel ≈ 0,4 × (texel / moyenne) ;
+// reglage.z = 1 s'il est chargé, reglage.w = largeur d'une travée (m).
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var grain: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var echantillon: sampler;
+
+// Taille réelle (m) d'une répétition de chaque couche du grain : pierre, meulière,
+// enduit, briques, bois, tuiles, ardoises, tôle, béton.
+var<private> ECHELLES: array<f32, 9> = array<f32, 9>(2.5, 2.5, 2.2, 3.0, 2.0, 2.5, 2.5, 1.2, 4.0);
 
 const FENETRES: u32 = 1u;
 const COMMERCE: u32 = 2u;
@@ -159,6 +167,16 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let d = fwidth(in.uv);
+    // Grain : couche et genre (mur, toit) dans l'alpha de la couleur du sommet
+    // (`grain::alpha`) ; repère en mètres : travées et niveaux sur un mur, la
+    // tile sur un toit. Échantillonné hors de toute branche (dérivées).
+    let code = u32(floor(in.color.a * 32.0));
+    let couche = code & 15u;
+    let toit = code >= 16u;
+    let metres = select(vec2(in.uv.x * reglage.w, in.uv.y * 3.0), in.uv, toit);
+    let texel = textureSample(grain, echantillon, metres / ECHELLES[min(couche, 8u)], couche).rgb / 0.4;
+    let teinte = pbr_input.material.base_color.rgb * mix(vec3(1.0), texel, reglage.z * 0.85);
+    pbr_input.material.base_color = vec4(teinte, 1.0);
     let x = u32(round(in.uv_b.x));
     let y = u32(round(in.uv_b.y));
     let drapeaux = x >> 11u;

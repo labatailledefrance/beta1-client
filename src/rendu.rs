@@ -138,11 +138,15 @@ pub struct Facade {
     /// Couleurs des volets (linéaires).
     #[uniform(103)]
     pub volets: [Vec4; 4],
+    /// Grain des matériaux (`batiments.p24t`) ; absent : teintes unies (reglage.z = 0).
+    #[texture(104, dimension = "2d_array")]
+    #[sampler(105)]
+    pub grain: Option<Handle<Image>>,
 }
 
 impl Facade {
-    /// Matériau d'un style : fondu entre 4 et 10 pixels par case.
-    pub fn new(f: &beta1_common::affichage::Facade) -> Facade {
+    /// Matériau d'un style : fondu entre 4 et 10 pixels par case ; `grain` : tableau du grain.
+    pub fn new(f: &beta1_common::affichage::Facade, grain: Option<Handle<Image>>) -> Facade {
         let pc = |v: u8| f32::from(v) / 100.0;
         let mut volets = [Vec4::ONE; 4];
         for (v, t) in volets.iter_mut().zip(&f.volets) {
@@ -150,10 +154,11 @@ impl Facade {
             *v = Vec4::new(c.red, c.green, c.blue, 1.0);
         }
         Facade {
-            reglage: Vec4::new(4.0, 10.0, 0.0, 0.0),
+            reglage: Vec4::new(4.0, 10.0, if grain.is_some() { 1.0 } else { 0.0 }, f32::from(f.travee_dm) / 10.0),
             parts: Vec4::new(pc(f.volets_fermes), pc(f.vitres_brisees), pc(f.fenetres_murees), pc(f.balcons)),
             fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, 0.0),
             volets,
+            grain,
         }
     }
 }
