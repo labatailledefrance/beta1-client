@@ -182,7 +182,7 @@ async fn chercher_brut(url: String, plage: Option<(u64, u64)>) -> Result<Result<
         init.set_headers(&h);
     }
     let requete = web_sys::Request::new_with_str_and_init(&url, &init).map_err(|e| format!("{e:?}"))?;
-    let r = JsFuture::from(window.fetch_with_request(&requete)).await.map_err(|e| format!("réseau : {e:?}"))?;
+    let r = JsFuture::from(window.fetch_with_request(&requete)).await.map_err(|e| format!("réseau ({url}) : {e:?}"))?;
     let r: web_sys::Response = r.dyn_into().map_err(|_| "réponse invalide")?;
     if matches!(r.status(), 429 | 503) {
         let apres = r.headers().get("Retry-After").ok().flatten().as_deref().and_then(repli::retry_after);
@@ -191,7 +191,8 @@ async fn chercher_brut(url: String, plage: Option<(u64, u64)>) -> Result<Result<
         return Ok(Err(Echec::Sature));
     }
     if !r.ok() {
-        return Err(format!("HTTP {}", r.status()));
+        // L'adresse en clair : l'écran de chargement dit quel fichier manque.
+        return Err(format!("HTTP {} : {url}", r.status()));
     }
     // 206 : la plage demandée ; 200 : le fichier entier (serveur sans plages).
     let debut = if r.status() == 206 { plage.map_or(0, |p| p.0) } else { 0 };
