@@ -1,5 +1,5 @@
-//! Cache sur disque des fichiers immuables, dans `$XDG_CACHE_HOME/labatailledefrance/`
-//! (sinon `~/.cache/labatailledefrance/`). Clés, intégrité et ménage dans
+//! Cache sur disque des fichiers immuables, permanent : `cache/` à côté de
+//! l'exécutable (sinon `$XDG_CACHE_HOME/labatailledefrance/`). Clés, intégrité et ménage dans
 //! [`crate::cache`]. Au mieux : une erreur d'écriture coupe le cache, le
 //! client lit le réseau comme avant.
 
@@ -15,13 +15,29 @@ static LUS: AtomicU64 = AtomicU64::new(0);
 static ECRITS: AtomicU64 = AtomicU64::new(0);
 static HORS_SERVICE: AtomicBool = AtomicBool::new(false);
 
+/// Dossier du cache : `cache/` à côté de l'exécutable (le jeu se déplace avec
+/// ses données) ; s'il n'est pas inscriptible (installation système),
+/// `$XDG_CACHE_HOME/labatailledefrance/` (sinon `~/.cache/labatailledefrance/`).
 fn racine() -> Option<&'static PathBuf> {
     static R: OnceLock<Option<PathBuf>> = OnceLock::new();
     R.get_or_init(|| {
+        let inscriptible = |d: &PathBuf| {
+            let essai = d.join(".essai");
+            let ok = std::fs::create_dir_all(d).is_ok() && std::fs::write(&essai, b"").is_ok();
+            let _ = std::fs::remove_file(&essai);
+            ok
+        };
+        let pres = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(cache::RACINE)));
+        if let Some(d) = pres.filter(inscriptible) {
+            info!("cache : {}", d.display());
+            return Some(d);
+        }
         let base = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-        Some(base.join("labatailledefrance").join(cache::RACINE))
+        let d = base.join("labatailledefrance").join(cache::RACINE);
+        info!("cache : {}", d.display());
+        Some(d)
     })
     .as_ref()
 }

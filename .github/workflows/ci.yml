@@ -33,7 +33,7 @@ jobs:
   binaire:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust, securite]
-    uses: labatailledefrance/.github/.github/workflows/binaire.yml@96e0e98d92cd69209b327f0f4be388ec98141ace # v2.1.0
+    uses: labatailledefrance/.github/.github/workflows/binaire.yml@73d6a64b4849625adbe157cb876c74bc2ec33e84 # v2.2.0
     with:
       package: beta1-client
       bin: labatailledefrance

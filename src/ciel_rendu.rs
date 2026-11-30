@@ -34,7 +34,7 @@ const BOITE: f32 = 36.0;
 /// Pluie et neige visibles seulement sous cette distance de la caméra au point visé (m).
 const PRES: f32 = 900.0;
 /// Taille des cartes d'ombres (une par cascade).
-const OMBRES: usize = 2048;
+const OMBRES: usize = 4096;
 
 /// Dôme du ciel.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -250,6 +250,11 @@ fn appliquer(
     mut lignes: Query<&mut Text, With<LigneMeteo>>,
 ) {
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
+    // Essais : `LBDF_HEURE=h` (heure UTC) fixe l'heure du ciel, côté client seulement.
+    let heure = std::env::var("LBDF_HEURE")
+        .ok()
+        .and_then(|h| h.parse::<f64>().ok())
+        .map_or(heure, |h| heure - heure.rem_euclid(86_400_000) + (h * 3_600_000.0) as i64);
     let Some(g) = geo_de(v.centre) else { return };
     let zone = v.centre.tile.zone();
     let m = etat.0.meteo;
@@ -276,12 +281,12 @@ fn appliquer(
             l.shadow_maps_enabled = ombres;
         }
         // Portée des cascades : selon la distance de la caméra, refaite par paliers.
-        let portee = (dist * 3.0).clamp(250.0, 3000.0);
+        let portee = (dist * 3.0).clamp(300.0, 4000.0);
         if ombres && (portee / phases.ombres.max(1.0) - 1.0).abs() > 0.25 {
             phases.ombres = portee;
             commands.entity(ent).insert(
                 CascadeShadowConfigBuilder {
-                    num_cascades: 3,
+                    num_cascades: 4,
                     minimum_distance: 0.5,
                     maximum_distance: portee,
                     first_cascade_far_bound: portee / 8.0,
@@ -301,8 +306,8 @@ fn appliquer(
             _ => 60_000.0,
         };
         if au_sol {
-            // Météo d'abord ; au plus trois fois le plan lointain (la fin du rendu s'y fond).
-            let visibilite = e.visibilite.min((far * 3.0).max(2500.0)).max(150.0);
+            // Météo d'abord ; au plus 90 % du plan lointain : la fin du rendu s'y fond.
+            let visibilite = e.visibilite.min((far * 0.9).max(2500.0)).max(150.0);
             commands.entity(cam).insert(DistanceFog {
                 color: Color::linear_rgb(e.horizon[0], e.horizon[1], e.horizon[2]),
                 falloff: FogFalloff::from_visibility_squared(visibilite),
