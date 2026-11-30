@@ -223,6 +223,27 @@ impl MaterialExtension for SolExt {
 /// Matériau du sol.
 pub type MatSol = ExtendedMaterial<StandardMaterial, SolExt>;
 
+/// Arbres (B-04, A-11) : extension du matériau standard dont le vertex shader
+/// (`arbres.wesl`) plie chaque arbre dans le sens du vent, ombre comprise.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct Vent {
+    /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : temps (s, borné).
+    #[uniform(100)]
+    pub vent: Vec4,
+}
+
+impl MaterialExtension for Vent {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/arbres.wesl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/arbres.wesl".into()
+    }
+}
+
+/// Matériau des arbres.
+pub type MatArbre = ExtendedMaterial<StandardMaterial, Vent>;
+
 /// Matériaux et shaders (intégrés au wasm).
 pub struct RenduPlugin;
 
@@ -232,11 +253,13 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/globe.wesl");
         bevy::asset::embedded_asset!(app, "shaders/facade.wesl");
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),
             MaterialPlugin::<MatBatiment>::default(),
             MaterialPlugin::<MatSol>::default(),
+            MaterialPlugin::<MatArbre>::default(),
         ));
     }
 }

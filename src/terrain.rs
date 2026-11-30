@@ -9,6 +9,11 @@
 //! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 3 km,
 //! par morceaux de 250 m, les tiles les plus proches d'abord, avec un budget
 //! de bâtiments par image ; plus loin, leurs maillages sont rendus.
+//!
+//! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile et
+//! maillés par morceaux de 250 m : en détail sous 450 m de la caméra, une
+//! forme par arbre sous 1,8 km, rien au-delà. Un seul matériau, que le vent
+//! reçu du serveur plie (A-11).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -23,13 +28,14 @@ use beta1_common::tile::{self, SectionId, relief as rel, sections};
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, StateRes, VueRes};
 use beta1_common::affichage::Affichage;
 
+use crate::arbres::{self, Foret};
 use crate::batiments::{self, Bati};
 use crate::chargement::Etape;
 use crate::donnees;
 use crate::grain;
 use crate::plages;
 use crate::relief::{self, Sol};
-use crate::rendu::{Facade, MatBatiment, MatSol, SolExt};
+use crate::rendu::{Facade, MatArbre, MatBatiment, MatSol, SolExt, Vent};
 use crate::sol;
 use crate::web::{Echec, Requetes};
 
@@ -59,6 +65,9 @@ enum Index {
     Pret(BTreeMap<(i32, i32), (u64, u64)>),
 }
 
+/// Morceau d'arbres maillé : entité, maillage, détail.
+type MorceauArbres = (Entity, Handle<Mesh>, bool);
+
 /// Une tile du relief.
 enum Tuile {
     Demandee,
@@ -81,6 +90,10 @@ enum Tuile {
         bati_faits: usize,
         /// Entités des morceaux maillés non vides.
         bati_entites: Vec<(Entity, Handle<Mesh>)>,
+        /// Arbres de la tile (absents sans végétation).
+        foret: Option<Box<Foret>>,
+        /// Morceaux d'arbres maillés : entité, maillage, détail.
+        arbres_faits: Box<[Option<MorceauArbres>; arbres::MORCEAUX]>,
     },
 }
 
@@ -108,6 +121,8 @@ pub struct Terrain {
     /// Grain du sol : comme celui des bâtiments.
     grain_sol: Option<Option<Handle<Image>>>,
     grain_sol_recu: Option<Option<grain::Tableau>>,
+    /// Matériau des arbres (un seul : le vent est le même pour tous).
+    mat_arbres: Option<Handle<MatArbre>>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -125,6 +140,12 @@ const OUBLI: f32 = 9000.0;
 const BATIS_PAR_IMAGE: usize = 400;
 /// Niveau de relief le moins fin qui porte des bâtiments (8 m : jusqu'à 3 km).
 const NIVEAU_BATI: u8 = 1;
+/// Arbres en détail sous cette distance de la caméra au centre du morceau (m), et retour plus loin.
+const ARBRES_DETAIL: (f32, f32) = (450.0, 520.0);
+/// Arbres simplifiés sous cette distance (m), et oubli plus loin.
+const ARBRES_LOIN: (f32, f32) = (1800.0, 1950.0);
+/// Arbres maillés par image au plus (au moins un morceau).
+const ARBRES_PAR_IMAGE: usize = 6000;
 
 impl Terrain {
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
@@ -144,7 +165,7 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Terrain>()
             .insert_non_send(Requetes::<Req>::new())
-            .add_systems(Update, (demander, recevoir, mailler).chain().after(crate::app::placer_camera));
+            .add_systems(Update, (demander, recevoir, mailler, souffler).chain().after(crate::app::placer_camera));
     }
 }
 
@@ -276,12 +297,12 @@ fn demander(
     }
 }
 
-/// Tile décodée : sol, bâtiments, classes du sol.
-type Decodee = (Sol, Option<Bati>, Vec<u8>);
+/// Tile décodée : sol, bâtiments, classes du sol, arbres.
+type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol ; `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
-fn decoder(b: &[u8]) -> Result<Option<Decodee>, ()> {
+fn decoder(id: TileId, b: &[u8]) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
@@ -302,7 +323,8 @@ fn decoder(b: &[u8]) -> Result<Option<Decodee>, ()> {
     };
     let reseau = t.section(SectionId::Network).ok().flatten().and_then(|n| sections::network(&n).ok());
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
-    Ok(Some((sol, bati, classes)))
+    let foret = occ.map(|o| arbres::semer(id, o, &classes)).filter(|a| !a.is_empty()).map(Foret::new);
+    Ok(Some((sol, bati, classes, foret)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
@@ -378,8 +400,8 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
     }
     for _ in 0..PAR_IMAGE {
         let Some((id, k, b)) = t.recues.pop_front() else { break };
-        let etat = match decoder(&b) {
-            Ok(Some((sol, bati, classes))) => Tuile::Prete {
+        let etat = match decoder(id, &b) {
+            Ok(Some((sol, bati, classes, foret))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
                 entite: None,
@@ -390,6 +412,8 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 departement: k,
                 bati_faits: 0,
                 bati_entites: Vec::new(),
+                foret: foret.map(Box::new),
+                arbres_faits: Default::default(),
             },
             Ok(None) => Tuile::Absente,
             Err(()) => {
@@ -431,6 +455,7 @@ fn mailler(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats_sol: ResMut<Assets<MatSol>>,
     mut mats_bati: ResMut<Assets<MatBatiment>>,
+    mut mats_arbres: ResMut<Assets<MatArbre>>,
     mut images: ResMut<Assets<Image>>,
     mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
     etat: Res<StateRes>,
@@ -448,7 +473,11 @@ fn mailler(
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > OUBLI).copied().collect();
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, .. }) = t.tiles.remove(&id) {
+        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, arbres_faits, .. }) = t.tiles.remove(&id) {
+            for (e, h, _) in arbres_faits.into_iter().flatten() {
+                commands.entity(e).despawn();
+                meshes.remove(&h);
+            }
             if let Some((m, i)) = mat_sol {
                 mats_sol.remove(&m);
                 images.remove(&i);
@@ -493,7 +522,14 @@ fn mailler(
                         None => {
                             *entite = Some(
                                 commands
-                                    .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::default()))
+                                    // Le relief reçoit les ombres sans en projeter : sous un soleil
+                                    // rasant, son ombre en cascade lointaine fait des escaliers.
+                                    .spawn((
+                                        Mesh3d(h.clone()),
+                                        MeshMaterial3d(materiau.clone()),
+                                        Transform::default(),
+                                        bevy::light::NotShadowCaster,
+                                    ))
                                     .id(),
                             );
                         }
@@ -522,6 +558,138 @@ fn mailler(
         t.grain = Some(recu.map(|g| images.add(image_grain(g))));
     }
     batir(&mut commands, v, visible, &mut mats_bati, t, etat.0.affichage.as_ref(), &mut meshes, &mut poses);
+    let materiau = t
+        .mat_arbres
+        .get_or_insert_with(|| {
+            mats_arbres.add(MatArbre {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
+                    perceptual_roughness: 0.95,
+                    reflectance: 0.15,
+                    ..default()
+                },
+                extension: Vent::default(),
+            })
+        })
+        .clone();
+    boiser(&mut commands, v, visible, cam.translation, t, &materiau, &mut meshes, &mut poses);
+}
+
+/// Arbres : morceaux maillés selon leur distance à la caméra (détail, simplifiés,
+/// rien), les plus proches d'abord, avec un budget d'arbres par image ; posés
+/// comme le relief, cachés sur la carte et le globe.
+#[allow(clippy::too_many_arguments)]
+fn boiser(
+    commands: &mut Commands,
+    v: &crate::vue::Vue,
+    visible: bool,
+    camera: Vec3,
+    t: &mut Terrain,
+    materiau: &Handle<MatArbre>,
+    meshes: &mut Assets<Mesh>,
+    poses: &mut Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+) {
+    // (distance, tile, morceau, détail voulu) des morceaux à refaire.
+    let mut a_faire: Vec<(f32, TileId, usize, bool)> = Vec::new();
+    for (id, tuile) in &mut t.tiles {
+        let Tuile::Prete { sol, niveau, foret: Some(foret), arbres_faits, .. } = tuile else { continue };
+        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
+        for (k, fait) in arbres_faits.iter_mut().enumerate() {
+            if foret.morceaux[k].is_empty() {
+                continue;
+            }
+            let m = arbres::centre_morceau(k);
+            let centre = Vec3::new(c[0] + m[0], c[1] + m[1], sol.altitude(m));
+            let d = camera.distance(centre);
+            let present = fait.as_ref().map(|f| f.2);
+            // Hystérésis : on ne repasse au niveau précédent qu'un peu plus loin.
+            let voulu = if !visible || niveau.is_none() {
+                None
+            } else if d < ARBRES_DETAIL.0 || (present == Some(true) && d < ARBRES_DETAIL.1) {
+                Some(true)
+            } else if d < ARBRES_LOIN.0 || (present.is_some() && d < ARBRES_LOIN.1) {
+                Some(false)
+            } else {
+                None
+            };
+            if !visible && present.is_some() {
+                // Globe ou carte : cachés, gardés pour le retour au sol.
+                if let Some((e, ..)) = fait
+                    && let Ok((_, mut vis)) = poses.get_mut(*e)
+                {
+                    *vis = Visibility::Hidden;
+                }
+                continue;
+            }
+            match (present, voulu) {
+                (Some(_), None) => {
+                    if let Some((e, h, _)) = fait.take() {
+                        commands.entity(e).despawn();
+                        meshes.remove(&h);
+                    }
+                }
+                (p, Some(dv)) if p != Some(dv) => a_faire.push((d, *id, k, dv)),
+                _ => {}
+            }
+            if let Some((e, ..)) = fait
+                && let Ok((mut tr, mut vis)) = poses.get_mut(*e)
+            {
+                tr.translation = Vec3::new(c[0], c[1], 0.0);
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+            }
+        }
+    }
+    a_faire.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut budget = ARBRES_PAR_IMAGE;
+    for (_, id, k, detail) in a_faire {
+        if budget == 0 {
+            break;
+        }
+        let Some(Tuile::Prete { sol, foret: Some(foret), arbres_faits, .. }) = t.tiles.get_mut(&id) else { continue };
+        budget = budget.saturating_sub(foret.morceaux[k].len());
+        let h = meshes.add(mesh(foret.mailler(k, sol, detail)));
+        let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
+        // Le nouveau maillage remplace l'ancien sur la même entité : pas de trou d'une image.
+        match &mut arbres_faits[k] {
+            Some((e, ancien, d)) => {
+                commands.entity(*e).insert(Mesh3d(h.clone()));
+                meshes.remove(&*ancien);
+                *ancien = h;
+                *d = detail;
+            }
+            vide => {
+                let e = commands
+                    .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0)))
+                    .id();
+                *vide = Some((e, h, detail));
+            }
+        }
+    }
+}
+
+/// Vent des arbres : celui du centre de la vue, tourné dans le repère du rendu ; phase bornée (C-01).
+fn souffler(
+    etat: Res<StateRes>,
+    vue: Res<VueRes>,
+    temps: Res<Time>,
+    terrain: Res<Terrain>,
+    mut mats: ResMut<Assets<MatArbre>>,
+    mut phase: Local<f32>,
+) {
+    *phase = (*phase + temps.delta_secs()).rem_euclid(1000.0);
+    let (Some(v), Some(h)) = (&vue.0, &terrain.mat_arbres) else { return };
+    let Some(g) = beta1_common::geodesie::geo_de(v.centre) else { return };
+    let (est, nord) = crate::ciel::repere(v.centre.tile.zone(), g);
+    let m = etat.0.meteo;
+    let [u, w] = m.vent_ms();
+    let vent = Vec4::new(u * est[0] + w * nord[0], u * est[1] + w * nord[1], m.rafales_ms(), *phase);
+    if let Some(mut mat) = mats.get_mut(h)
+        && mat.extension.vent != vent
+    {
+        mat.extension.vent = vent;
+    }
 }
 
 /// Rend les maillages des bâtiments d'une tile.
