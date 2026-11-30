@@ -5,11 +5,14 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use bevy::log::debug;
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{BinaryType, MessageEvent, WebSocket};
+
+use crate::repli::{self, Repli};
 
 /// Événement réseau.
 pub enum NetEvent {
@@ -85,7 +88,59 @@ pub fn server_url() -> String {
     format!("{scheme}://{}/ws", location.host().unwrap_or_default())
 }
 
-type Reponses<K> = Rc<RefCell<VecDeque<(K, Result<Reponse, String>)>>>;
+type Reponses<K> = Rc<RefCell<VecDeque<(K, Result<Reponse, Echec>)>>>;
+
+/// Échec d'une requête HTTP.
+#[derive(Debug, Clone)]
+pub enum Echec {
+    /// Le serveur de données limite le débit (429, ou 503) : réessayer après la pause.
+    Sature,
+    /// Autre échec (réseau, statut, corps) : définitif pour cette ressource.
+    Autre(String),
+}
+
+impl std::fmt::Display for Echec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Echec::Sature => f.write_str("serveur de données saturé"),
+            Echec::Autre(e) => f.write_str(e),
+        }
+    }
+}
+
+thread_local! {
+    /// Repli commun à toutes les requêtes : la limite de l'ingress vaut pour toute l'adresse IP.
+    static REPLI: RefCell<Repli> = RefCell::default();
+}
+
+/// Horloge des requêtes (s).
+fn maintenant() -> f64 {
+    js_sys::Date::now() / 1000.0
+}
+
+/// Pas de requête nouvelle pendant une pause du repli.
+pub fn en_pause() -> bool {
+    REPLI.with_borrow(|r| r.en_pause(maintenant()))
+}
+
+/// Secondes avant la reprise des requêtes (0 hors pause).
+pub fn reprise_dans() -> f64 {
+    REPLI.with_borrow(|r| r.reste(maintenant()))
+}
+
+/// Attend `s` secondes (minuterie du navigateur).
+async fn dormir(s: f64) {
+    let ms = (s * 1000.0).ceil().clamp(0.0, 60_000.0) as i32;
+    let p = js_sys::Promise::new(&mut |ok, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&ok, ms);
+        }
+    });
+    let _ = JsFuture::from(p).await;
+}
+
+/// Essais au plus d'une requête indispensable refusée par la limite de débit.
+const ESSAIS: u32 = 12;
 
 /// Corps d'une réponse, et décalage de son premier octet dans le fichier (0
 /// si le serveur a rendu le fichier entier au lieu de la plage demandée).
@@ -111,7 +166,12 @@ pub struct Requetes<K> {
     reponses: Reponses<K>,
 }
 
-async fn chercher(url: String, plage: Option<(u64, u64)>) -> Result<Reponse, String> {
+async fn chercher(url: String, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
+    chercher_brut(url, plage).await.map_err(Echec::Autre)?
+}
+
+/// Requête ; `Ok(Err(Sature))` sur un refus de la limite de débit (repli mis à jour).
+async fn chercher_brut(url: String, plage: Option<(u64, u64)>) -> Result<Result<Reponse, Echec>, String> {
     let window = web_sys::window().ok_or("pas de fenêtre")?;
     let init = web_sys::RequestInit::new();
     if let Some((a, b)) = plage {
@@ -122,6 +182,12 @@ async fn chercher(url: String, plage: Option<(u64, u64)>) -> Result<Reponse, Str
     let requete = web_sys::Request::new_with_str_and_init(&url, &init).map_err(|e| format!("{e:?}"))?;
     let r = JsFuture::from(window.fetch_with_request(&requete)).await.map_err(|e| format!("réseau : {e:?}"))?;
     let r: web_sys::Response = r.dyn_into().map_err(|_| "réponse invalide")?;
+    if matches!(r.status(), 429 | 503) {
+        let apres = r.headers().get("Retry-After").ok().flatten().as_deref().and_then(repli::retry_after);
+        let d = REPLI.with_borrow_mut(|x| x.sature(maintenant(), apres, js_sys::Math::random()));
+        debug!("HTTP {} : pause de {d:.1} s", r.status());
+        return Ok(Err(Echec::Sature));
+    }
     if !r.ok() {
         return Err(format!("HTTP {}", r.status()));
     }
@@ -131,7 +197,8 @@ async fn chercher(url: String, plage: Option<(u64, u64)>) -> Result<Reponse, Str
         .await
         .map_err(|e| format!("lecture : {e:?}"))?;
     let octets = corps.dyn_into::<ArrayBuffer>().map(|b| Uint8Array::new(&b).to_vec()).map_err(|_| "corps invalide")?;
-    Ok(Reponse { debut, octets })
+    REPLI.with_borrow_mut(|x| x.reussi(maintenant()));
+    Ok(Ok(Reponse { debut, octets }))
 }
 
 impl<K: Copy + 'static> Requetes<K> {
@@ -139,9 +206,21 @@ impl<K: Copy + 'static> Requetes<K> {
         Requetes { reponses: Rc::default() }
     }
 
-    /// Lance `GET url` ; la réponse (octets, ou erreur) arrive avec la clé `cle`.
-    pub fn get(&self, cle: K, url: &str) {
-        self.lancer(cle, url, None);
+    /// Lance `GET url` pour un fichier indispensable : refusé par la limite de
+    /// débit, il attend la fin de la pause et réessaie ([`ESSAIS`] fois au plus).
+    pub fn get_essentiel(&self, cle: K, url: &str) {
+        let (q, url) = (self.reponses.clone(), url.to_owned());
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut r = Err(Echec::Sature);
+            for _ in 0..ESSAIS {
+                dormir(reprise_dans()).await;
+                r = chercher(url.clone(), None).await;
+                if !matches!(r, Err(Echec::Sature)) {
+                    break;
+                }
+            }
+            q.borrow_mut().push_back((cle, r));
+        });
     }
 
     /// Lance `GET url` pour les octets `[a, b[` (en-tête `Range`).
@@ -158,7 +237,7 @@ impl<K: Copy + 'static> Requetes<K> {
     }
 
     /// Réponses reçues depuis le dernier appel.
-    pub fn drain(&self) -> Vec<(K, Result<Reponse, String>)> {
+    pub fn drain(&self) -> Vec<(K, Result<Reponse, Echec>)> {
         self.reponses.borrow_mut().drain(..).collect()
     }
 }

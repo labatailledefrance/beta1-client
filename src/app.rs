@@ -42,7 +42,7 @@ use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
-use crate::web::{Connection, NetEvent, Reponse, Requetes, server_url};
+use crate::web::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 
 #[derive(Resource, Default)]
 struct StateRes(ClientState);
@@ -303,7 +303,7 @@ pub fn run() {
         Err(e) => error!("WebSocket : {e:?}"),
     }
     let requetes = Requetes::<Requete>::new();
-    requetes.get(Requete::Publications, donnees::URL_PUBLICATIONS);
+    requetes.get_essentiel(Requete::Publications, donnees::URL_PUBLICATIONS);
     app.insert_non_send(requetes);
     app.run();
 }
@@ -544,6 +544,11 @@ fn poll_requetes(
                 debug!("carte : plage de {} tuiles : {e}", morceaux.len());
             }
             for (k, o, l) in morceaux {
+                // Refusée par la limite de débit : la tuile redevient à demander (le niveau grossier reste affiché).
+                if let Err(Echec::Sature) = r {
+                    carte_res.en_cours.remove(&k);
+                    continue;
+                }
                 match r.as_ref().ok().and_then(|rep| rep.plage(o, o + l)) {
                     Some(b) => carte_res
                         .recues
@@ -562,6 +567,10 @@ fn poll_requetes(
         if let Requete::PaquetCarte(n, x, y) | Requete::TuileCarte(n, x, y) | Requete::PaquetComplet(n, x, y) = cle {
             match r {
                 Ok(rep) => carte_res.recues.push((cle, rep)),
+                // Index refusé par la limite de débit : redemandé après la pause.
+                Err(Echec::Sature) if matches!(cle, Requete::PaquetCarte(..)) => {
+                    carte_res.paquets.remove(&(n, x, y));
+                }
                 Err(e) => {
                     debug!("carte ({n}, {x}, {y}) : {e}");
                     match cle {
@@ -584,7 +593,7 @@ fn poll_requetes(
             Ok(t) => t.octets,
             Err(e) => {
                 warn!("données : {e}");
-                etat.0.erreur = Some(e);
+                etat.0.erreur = Some(e.to_string());
                 continue;
             }
         };
@@ -615,8 +624,8 @@ fn poll_requetes(
         match cle {
             Requete::Publications => match Publications::lire(&texte) {
                 Ok(p) => {
-                    requetes.get(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
-                    requetes.get(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
+                    requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
+                    requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
                     commands.insert_resource(Police(assets.load(p.chemin_asset(donnees::POLICE))));
                     info!("publications : {} et {}", p.tiles, p.assets);
                     etat.0.publications = Some(p);
@@ -628,7 +637,7 @@ fn poll_requetes(
                 etat.0.carte = donnees::a_une_carte(&texte);
                 match (donnees::empreinte_index(&texte), &etat.0.publications) {
                     (Some(e), Some(p)) => {
-                        requetes.get(Requete::Index, &p.url_tiles("index.bin"));
+                        requetes.get_essentiel(Requete::Index, &p.url_tiles("index.bin"));
                         etat.0.empreinte_index = Some(e.to_owned());
                     }
                     _ => etat.0.erreur = Some("publication sans index national".to_owned()),
@@ -637,7 +646,7 @@ fn poll_requetes(
                 etat.0.empreinte_paquets = donnees::empreinte(&texte, "paquets").map(str::to_owned);
                 etat.0.empreinte_lieux = donnees::empreinte(&texte, "lieux").map(str::to_owned);
                 if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
-                    requetes.get(Requete::Monde, &p.url_tiles("monde.bin"));
+                    requetes.get_essentiel(Requete::Monde, &p.url_tiles("monde.bin"));
                     etat.0.empreinte_monde = Some(e.to_owned());
                 }
             }
@@ -652,10 +661,17 @@ fn poll_requetes(
     }
 }
 
-fn update_data_line(etat: Res<DonneesRes>, mut lines: Query<&mut Text, With<DataLine>>) {
-    if etat.is_changed() {
+fn update_data_line(etat: Res<DonneesRes>, mut lines: Query<&mut Text, With<DataLine>>, mut pause: Local<u32>) {
+    // Pause du repli (429) : la ligne le dit, seconde par seconde.
+    let reste = crate::web::reprise_dans().ceil() as u32;
+    if etat.is_changed() || reste != *pause {
+        *pause = reste;
+        let mut ligne = etat.0.ligne();
+        if reste > 0 {
+            ligne.push_str(&format!(" — serveur de données saturé, reprise dans {reste} s"));
+        }
         for mut t in &mut lines {
-            t.0 = etat.0.ligne();
+            t.0.clone_from(&ligne);
         }
     }
 }
@@ -1311,7 +1327,7 @@ fn carte_demander(
     {
         let complets: Vec<_> = existants.iter().filter(|pq| pq.0 >= N_DRAPE).copied().collect();
         for &pq in &complets {
-            requetes.get(Requete::PaquetComplet(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)));
+            requetes.get_essentiel(Requete::PaquetComplet(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)));
             carte_res.paquets.insert(pq, IndexPaquet::Demande);
         }
         info!("carte : {} paquets de 32 km et plus demandés", complets.len());
@@ -1369,6 +1385,9 @@ fn carte_demander(
         *depart = Some((pretes as u32, voulues.len() as u32));
     }
     let mut locales = 0;
+    // Pause du repli (429) : rien de nouveau sur le réseau ; les tuiles
+    // préchargées restent servies, et le niveau grossier reste affiché.
+    let pause = crate::web::en_pause();
     // Tuiles à lire sur le réseau, par paquet, dans l'ordre de priorité.
     let mut a_lire: Vec<((u32, i32, i32), Morceaux)> = Vec::new();
     let mut examinees = 0;
@@ -1386,7 +1405,7 @@ fn carte_demander(
         }
         match paquets.get(&pq) {
             None => {
-                if *en_vol >= EN_VOL_MAX {
+                if pause || *en_vol >= EN_VOL_MAX {
                     continue;
                 }
                 let fin = beta1_common::tile::pack_index_len((carte::BLOC * carte::BLOC) as usize) as u64;
@@ -1424,7 +1443,7 @@ fn carte_demander(
     // Une requête par plage de tuiles voisines dans le fichier du paquet.
     'paquets: for (pq, morceaux) in a_lire {
         for plage in plages::regrouper(morceaux, plages::ECART, plages::MAX) {
-            if *en_vol >= EN_VOL_MAX {
+            if pause || *en_vol >= EN_VOL_MAX {
                 break 'paquets;
             }
             let id = *prochaine;

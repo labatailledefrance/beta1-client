@@ -9,6 +9,7 @@
 //! - [`densite`] : couche de densité des zombies (logique pure) ;
 //! - [`plages`] : plages HTTP regroupées par paquet (logique pure) ;
 //! - [`population`] : population de toutes les tiles, la France vue de loin (logique pure) ;
+//! - [`repli`] : repli face à la limite de débit (429), attente exponentielle (logique pure) ;
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
@@ -27,6 +28,7 @@ pub mod maillage;
 pub mod plages;
 pub mod population;
 pub mod relief;
+pub mod repli;
 pub mod selection;
 pub mod state;
 pub mod territoires;
