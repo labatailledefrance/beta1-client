@@ -14,6 +14,7 @@
 //! - [`repli`] : repli face à la limite de débit (429), attente exponentielle (logique pure) ;
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`batiments`] : bâtiments des tiles, hauteur, toit, maillage par morceaux de 250 m (logique pure) ;
+//! - [`sol`] : sol des tiles, une classe par case de 2 m (occupation, routes, bâti, pentes ; logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
@@ -37,6 +38,7 @@ pub mod population;
 pub mod relief;
 pub mod repli;
 pub mod selection;
+pub mod sol;
 pub mod state;
 pub mod territoires;
 pub mod vue;

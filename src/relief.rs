@@ -159,6 +159,7 @@ pub fn mailler(sol: &Sol, niveau: u8, jupe: f32) -> Maillage {
                 / (pas * ((j + 1).min(n - 1) - j.saturating_sub(1)) as f32);
             let l = (dx * dx + dy * dy + 1.0).sqrt();
             m.positions.push([x, y, z]);
+            m.uv.push([x, y]);
             m.normales.push([-dx / l, -dy / l, 1.0 / l]);
             let c = sol.couleurs[(j * s).min(COTE - 1) * COTE + (i * s).min(COTE - 1)];
             m.couleurs.push([lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0]);
@@ -183,6 +184,7 @@ pub fn mailler(sol: &Sol, niveau: u8, jupe: f32) -> Maillage {
         for &k in &bord {
             let p = m.positions[k as usize];
             m.positions.push([p[0], p[1], p[2] - jupe]);
+            m.uv.push([p[0], p[1]]);
             m.normales.push(m.normales[k as usize]);
             m.couleurs.push(m.couleurs[k as usize]);
         }

@@ -29,13 +29,16 @@ use crate::donnees;
 use crate::grain;
 use crate::plages;
 use crate::relief::{self, Sol};
-use crate::rendu::{Facade, MatBatiment};
+use crate::rendu::{Facade, MatBatiment, MatSol, SolExt};
+use crate::sol;
 use crate::web::{Echec, Requetes};
 
 /// Requêtes du relief.
 #[derive(Clone, Copy)]
 enum Req {
     Paquets,
+    /// Grain du sol (`sol.p24t`, publication d'assets).
+    GrainSol,
     /// Grain des matériaux des bâtiments (`batiments.p24t`, publication d'assets).
     Grain,
     /// Index d'un paquet : (rang du département dans la liste, bx, by).
@@ -68,6 +71,10 @@ enum Tuile {
         mesh: Option<Handle<Mesh>>,
         /// Bâtiments de la tile (absents en mer ou à la campagne vide).
         bati: Option<Box<Bati>>,
+        /// Classes du sol (`sol::classes`), en attendant d'être une image du GPU.
+        classes: Option<Vec<u8>>,
+        /// Matériau du sol de la tile et sa carte des classes.
+        mat_sol: Option<(Handle<MatSol>, Handle<Image>)>,
         /// Rang du département de la tile dans `paquets.bin` : il choisit le style (B-02).
         departement: usize,
         /// Morceaux de bâtiments déjà maillés (0 à 16).
@@ -91,7 +98,6 @@ pub struct Terrain {
     /// Plages en vol : (rang du département, tiles).
     plages: BTreeMap<u32, (usize, Morceaux)>,
     prochaine: u32,
-    materiau: Option<Handle<StandardMaterial>>,
     /// Matériaux des bâtiments, un par style (façades dessinées par le shader).
     materiaux_bati: BTreeMap<String, Handle<MatBatiment>>,
     /// Grain des matériaux : demandé, puis prêt (`Some`) ou absent (`None` : teintes unies).
@@ -99,6 +105,9 @@ pub struct Terrain {
     grain: Option<Option<Handle<Image>>>,
     /// Tableau reçu, à poser comme image (il faut `Assets<Image>`).
     grain_recu: Option<Option<grain::Tableau>>,
+    /// Grain du sol : comme celui des bâtiments.
+    grain_sol: Option<Option<Handle<Image>>>,
+    grain_sol_recu: Option<Option<grain::Tableau>>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -162,6 +171,7 @@ fn demander(
     let t = &mut *terrain;
     if !t.grain_demande {
         requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
+        requetes.get_essentiel(Req::GrainSol, &p.url_assets(sol::CHEMIN));
         t.grain_demande = true;
     }
     if !t.paquets_demandes {
@@ -266,14 +276,18 @@ fn demander(
     }
 }
 
-/// Décode une tile : relief de 2 m, occupation du sol et bâtiments ;
-/// `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
-fn decoder(b: &[u8]) -> Result<Option<(Sol, Option<Bati>)>, ()> {
+/// Tile décodée : sol, bâtiments, classes du sol.
+type Decodee = (Sol, Option<Bati>, Vec<u8>);
+
+/// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
+/// sol ; `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
+fn decoder(b: &[u8]) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
     let occ = t.section(SectionId::Occupation).ok().flatten();
-    let Some(sol) = Sol::new(&r, occ.as_deref().and_then(|o| sections::occupation(o).ok())) else { return Ok(None) };
+    let occ = occ.as_deref().and_then(|o| sections::occupation(o).ok());
+    let Some(sol) = Sol::new(&r, occ) else { return Ok(None) };
     // Bâtiments illisibles : la tile reste, sans eux.
     let bati = match t.section(SectionId::Buildings) {
         Ok(Some(b)) => match sections::buildings(&b) {
@@ -286,14 +300,16 @@ fn decoder(b: &[u8]) -> Result<Option<(Sol, Option<Bati>)>, ()> {
         },
         _ => None,
     };
-    Ok(Some((sol, bati)))
+    let reseau = t.section(SectionId::Network).ok().flatten().and_then(|n| sections::network(&n).ok());
+    let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
+    Ok(Some((sol, bati, classes)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
 fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
     let t = &mut *terrain;
     for (cle, r) in requetes.drain() {
-        if !matches!(cle, Req::Paquets | Req::Grain) {
+        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol) {
             t.en_vol = t.en_vol.saturating_sub(1);
         }
         match (cle, r) {
@@ -311,11 +327,18 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
             }
             (Req::Paquets, Err(e)) => warn!("paquets.bin : {e}"),
             (Req::Grain, r) => {
-                let tableau = r.ok().and_then(|rep| grain::decoder(&rep.octets));
+                let tableau = r.ok().and_then(|rep| grain::decoder(&rep.octets, grain::COUCHES));
                 if tableau.is_none() {
                     warn!("{} absent ou illisible : bâtiments sans grain", grain::CHEMIN);
                 }
                 t.grain_recu = Some(tableau);
+            }
+            (Req::GrainSol, r) => {
+                let tableau = r.ok().and_then(|rep| grain::decoder(&rep.octets, sol::COUCHES));
+                if tableau.is_none() {
+                    warn!("{} absent ou illisible : sol sans grain", sol::CHEMIN);
+                }
+                t.grain_sol_recu = Some(tableau);
             }
             // Refusé par la limite de débit : redemandé après la pause.
             (Req::Index(d, bx, by), Err(Echec::Sature)) => {
@@ -356,12 +379,14 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
     for _ in 0..PAR_IMAGE {
         let Some((id, k, b)) = t.recues.pop_front() else { break };
         let etat = match decoder(&b) {
-            Ok(Some((sol, bati))) => Tuile::Prete {
+            Ok(Some((sol, bati, classes))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
                 entite: None,
                 mesh: None,
                 bati: bati.map(Box::new),
+                classes: Some(classes),
+                mat_sol: None,
                 departement: k,
                 bati_faits: 0,
                 bati_entites: Vec::new(),
@@ -383,9 +408,11 @@ fn mesh(m: relief::Maillage) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normales)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, m.couleurs)
         .with_inserted_indices(Indices::U32(m.indices));
-    // Bâtiments : repère et code de façade (shader `facade.wesl`).
+    // Repère en mètres (sol, toits) ou de façade (murs) ; code de façade (bâtiments).
     if !m.uv.is_empty() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uv);
+    }
+    if !m.uv_b.is_empty() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.uv_b);
     }
     mesh
@@ -402,7 +429,7 @@ fn mailler(
     cameras: Query<&Transform, With<IsDefaultUiCamera>>,
     mut terrain: ResMut<Terrain>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats_sol: ResMut<Assets<MatSol>>,
     mut mats_bati: ResMut<Assets<MatBatiment>>,
     mut images: ResMut<Assets<Image>>,
     mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
@@ -412,22 +439,20 @@ fn mailler(
     let Ok(cam) = cameras.single() else { return };
     let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
     let t = &mut *terrain;
-    let materiau = t
-        .materiau
-        .get_or_insert_with(|| {
-            mats.add(StandardMaterial {
-                base_color: Color::WHITE,
-                perceptual_roughness: 1.0,
-                reflectance: 0.1,
-                ..default()
-            })
-        })
-        .clone();
+    if let Some(recu) = t.grain_sol_recu.take() {
+        t.grain_sol = Some(recu.map(|g| images.add(image_grain(g))));
+    }
+    // Le sol attend son grain (reçu ou absent).
+    let grain_sol = t.grain_sol.clone();
     // Oubli des tiles lointaines (données et maillages).
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > OUBLI).copied().collect();
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, .. }) = t.tiles.remove(&id) {
+        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, .. }) = t.tiles.remove(&id) {
+            if let Some((m, i)) = mat_sol {
+                mats_sol.remove(&m);
+                images.remove(&i);
+            }
             if let Some(e) = entite {
                 commands.entity(e).despawn();
             }
@@ -439,7 +464,17 @@ fn mailler(
     }
     let mut faits = 0;
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { sol, niveau, entite, mesh: m, .. } = tuile else { continue };
+        let Tuile::Prete { sol, niveau, entite, mesh: m, classes, mat_sol, .. } = tuile else { continue };
+        let Some(grain_sol) = &grain_sol else { continue };
+        if mat_sol.is_none()
+            && let Some(cl) = classes.take()
+        {
+            let i = images.add(image_classes(cl));
+            let base =
+                StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
+            *mat_sol = Some((mats_sol.add(MatSol { base, extension: SolExt::new(i.clone(), grain_sol.clone()) }), i));
+        }
+        let Some((materiau, _)) = mat_sol.clone() else { continue };
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
         let centre = Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0]));
         let voulu = if visible { relief::niveau(cam.translation.distance(centre), *niveau) } else { *niveau };
@@ -617,4 +652,17 @@ fn image_grain(g: grain::Tableau) -> Image {
         ..Default::default()
     });
     image
+}
+
+/// Image de la carte des classes du sol : `R8Uint`, lue texel par texel.
+fn image_classes(classes: Vec<u8>) -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let c = sol::COTE as u32;
+    Image::new(
+        Extent3d { width: c, height: c, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        classes,
+        TextureFormat::R8Uint,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
