@@ -1,6 +1,7 @@
 //! La Bataille de France, beta 1 : client navigateur. Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
+//! - [`cache`] : cache persistant (OPFS) des fichiers immuables, clés et intégrité (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
@@ -18,6 +19,7 @@
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
 //! - `web` et `app` : WebSocket du navigateur et application Bevy (wasm32 seulement).
 
+pub mod cache;
 pub mod carte;
 pub mod chargement;
 pub mod densite;
@@ -43,6 +45,8 @@ use bevy as _;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod carte_lieux;
+#[cfg(target_arch = "wasm32")]
+mod opfs;
 #[cfg(target_arch = "wasm32")]
 mod rendu;
 #[cfg(target_arch = "wasm32")]

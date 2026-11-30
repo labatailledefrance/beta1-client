@@ -630,6 +630,8 @@ fn poll_requetes(
         match cle {
             Requete::Publications => match Publications::lire(&texte) {
                 Ok(p) => {
+                    // Cache : seules les publications courantes restent.
+                    crate::opfs::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
                     requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
                     requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
                     commands.insert_resource(Police(assets.load(p.chemin_asset(donnees::POLICE))));
@@ -667,12 +669,16 @@ fn poll_requetes(
     }
 }
 
-fn update_data_line(etat: Res<DonneesRes>, mut lines: Query<&mut Text, With<DataLine>>, mut pause: Local<u32>) {
-    // Pause du repli (429) : la ligne le dit, seconde par seconde.
+fn update_data_line(etat: Res<DonneesRes>, mut lines: Query<&mut Text, With<DataLine>>, mut vu: Local<(u32, u64)>) {
+    // Pause du repli (429) : la ligne le dit, seconde par seconde ; relu du cache, par 0,1 Mo.
     let reste = crate::web::reprise_dans().ceil() as u32;
-    if etat.is_changed() || reste != *pause {
-        *pause = reste;
+    let relu = crate::opfs::bilan().0 / 100_000;
+    if etat.is_changed() || (reste, relu) != *vu {
+        *vu = (reste, relu);
         let mut ligne = etat.0.ligne();
+        if relu > 0 {
+            ligne.push_str(&format!(" — cache : {},{} Mo relus", relu / 10, relu % 10));
+        }
         if reste > 0 {
             ligne.push_str(&format!(" — serveur de données saturé, reprise dans {reste} s"));
         }
@@ -1463,7 +1469,8 @@ fn carte_demander(
             }
             let id = *prochaine;
             *prochaine = prochaine.wrapping_add(1);
-            requetes.get_plage(Requete::PlageCarte(id), &p.url_tiles(&carte::chemin(pq)), plage.debut, plage.fin);
+            let m = plage.morceaux.iter().map(|&(_, o, l)| (o, l)).collect();
+            requetes.get_morceaux(Requete::PlageCarte(id), &p.url_tiles(&carte::chemin(pq)), plage.debut, plage.fin, m);
             en_cours.extend(plage.morceaux.iter().map(|m| m.0));
             plages.insert(id, plage.morceaux);
             *en_vol += 1;

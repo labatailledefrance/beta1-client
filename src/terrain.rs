@@ -212,7 +212,14 @@ fn demander(
             }
             let id = t.prochaine;
             t.prochaine = t.prochaine.wrapping_add(1);
-            requetes.get_plage(Req::Plage(id), &p.url_tiles(&relief::chemin_paquet(d, bloc)), plage.debut, plage.fin);
+            let m = plage.morceaux.iter().map(|&(_, o, l)| (o, l)).collect();
+            requetes.get_morceaux(
+                Req::Plage(id),
+                &p.url_tiles(&relief::chemin_paquet(d, bloc)),
+                plage.debut,
+                plage.fin,
+                m,
+            );
             for m in &plage.morceaux {
                 t.tiles.insert(m.0, Tuile::Demandee);
             }

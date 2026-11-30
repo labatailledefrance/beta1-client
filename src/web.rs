@@ -12,6 +12,8 @@ use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{BinaryType, MessageEvent, WebSocket};
 
+use crate::cache;
+use crate::opfs;
 use crate::repli::{self, Repli};
 
 /// Événement réseau.
@@ -206,11 +208,19 @@ impl<K: Copy + 'static> Requetes<K> {
         Requetes { reponses: Rc::default() }
     }
 
-    /// Lance `GET url` pour un fichier indispensable : refusé par la limite de
-    /// débit, il attend la fin de la pause et réessaie ([`ESSAIS`] fois au plus).
+    /// Lance `GET url` pour un fichier indispensable : lu dans le cache s'il
+    /// est immuable et déjà là ; refusé par la limite de débit, il attend la
+    /// fin de la pause et réessaie ([`ESSAIS`] fois au plus).
     pub fn get_essentiel(&self, cle: K, url: &str) {
         let (q, url) = (self.reponses.clone(), url.to_owned());
         wasm_bindgen_futures::spawn_local(async move {
+            let entree = cache::fichier(&url);
+            if let Some(e) = &entree
+                && let Some(octets) = opfs::lire(e).await
+            {
+                q.borrow_mut().push_back((cle, Ok(Reponse { debut: 0, octets })));
+                return;
+            }
             let mut r = Err(Echec::Sature);
             for _ in 0..ESSAIS {
                 dormir(reprise_dans()).await;
@@ -219,19 +229,70 @@ impl<K: Copy + 'static> Requetes<K> {
                     break;
                 }
             }
+            if let (Some(e), Ok(rep)) = (entree, &r)
+                && rep.debut == 0
+            {
+                opfs::ecrire(e, &rep.octets);
+            }
             q.borrow_mut().push_back((cle, r));
         });
     }
 
-    /// Lance `GET url` pour les octets `[a, b[` (en-tête `Range`).
+    /// Lance `GET url` pour les octets `[a, b[` (en-tête `Range`), gardés en
+    /// cache tels quels (index d'un paquet).
     pub fn get_plage(&self, cle: K, url: &str, a: u64, b: u64) {
-        self.lancer(cle, url, Some((a, b)));
-    }
-
-    fn lancer(&self, cle: K, url: &str, plage: Option<(u64, u64)>) {
         let (q, url) = (self.reponses.clone(), url.to_owned());
         wasm_bindgen_futures::spawn_local(async move {
-            let r = chercher(url, plage).await;
+            let entree = cache::morceau(&url, a, b);
+            if let Some(e) = &entree
+                && let Some(octets) = opfs::lire(e).await
+            {
+                q.borrow_mut().push_back((cle, Ok(Reponse { debut: a, octets })));
+                return;
+            }
+            let r = chercher(url, Some((a, b))).await;
+            if let (Some(e), Ok(rep)) = (entree, &r)
+                && let Some(o) = rep.plage(a, (rep.debut + rep.octets.len() as u64).min(b))
+            {
+                opfs::ecrire(e, o);
+            }
+            q.borrow_mut().push_back((cle, r));
+        });
+    }
+
+    /// Lance `GET url` pour la plage `[a, b[` qui couvre les morceaux
+    /// `(décalage, taille)` (tiles d'un paquet) : si tous sont en cache, pas de
+    /// requête ; sinon la plage entière, et chaque morceau est gardé.
+    pub fn get_morceaux(&self, cle: K, url: &str, a: u64, b: u64, morceaux: Vec<(u64, u64)>) {
+        let (q, url) = (self.reponses.clone(), url.to_owned());
+        wasm_bindgen_futures::spawn_local(async move {
+            let entrees: Option<Vec<_>> = morceaux.iter().map(|&(o, l)| cache::morceau(&url, o, o + l)).collect();
+            if let Some(entrees) = &entrees {
+                // Plage reconstituée : seuls les morceaux comptent, les trous restent à zéro.
+                let mut octets = vec![0; (b - a) as usize];
+                let mut tous = true;
+                for (e, &(o, l)) in entrees.iter().zip(&morceaux) {
+                    match (opfs::lire(e).await, octets.get_mut((o - a) as usize..(o + l - a) as usize)) {
+                        (Some(v), Some(dest)) if v.len() == dest.len() => dest.copy_from_slice(&v),
+                        _ => {
+                            tous = false;
+                            break;
+                        }
+                    }
+                }
+                if tous {
+                    q.borrow_mut().push_back((cle, Ok(Reponse { debut: a, octets })));
+                    return;
+                }
+            }
+            let r = chercher(url, Some((a, b))).await;
+            if let (Some(entrees), Ok(rep)) = (entrees, &r) {
+                for (e, (o, l)) in entrees.into_iter().zip(morceaux) {
+                    if let Some(v) = rep.plage(o, o + l) {
+                        opfs::ecrire(e, v);
+                    }
+                }
+            }
             q.borrow_mut().push_back((cle, r));
         });
     }
