@@ -62,6 +62,8 @@ const VAGUES: &str = "vagues.ogg";
 
 const FUSILS: [usize; 3] = [0, 1, 2];
 const MITRAILLEUSES: [usize; 2] = [3, 4];
+const CANON_25: usize = 5;
+const CANON_120: usize = 6;
 const EXPLOSION: usize = 7;
 const EXPLOSION_LOURDE: usize = 8;
 const ZOMBIES: std::ops::Range<usize> = 9..19;
@@ -91,6 +93,8 @@ pub struct Portee {
 
 const TIR: Portee = Portee { reference: 60.0, gain: 0.7 };
 const BOUM: Portee = Portee { reference: 350.0, gain: 1.0 };
+/// Départ d'un coup de canon : plus fort qu'un fusil, moins qu'une bombe.
+const CANON: Portee = Portee { reference: 200.0, gain: 0.9 };
 const CRI: Portee = Portee { reference: 12.0, gain: 0.6 };
 const MOTEURS: Portee = Portee { reference: 30.0, gain: 0.5 };
 const ROTORS: Portee = Portee { reference: 150.0, gain: 0.8 };
@@ -278,15 +282,15 @@ fn ponctuels(
     if s.vu > 0 {
         for (t, recu) in etat.tirs.iter().filter(|(_, r)| *r > s.vu) {
             let d = distance(t.de);
-            let mitrailleur = etat.catalogue.as_ref().is_some_and(|c| {
-                etat.unites.iter().any(|u| {
-                    u.pos.distance(t.de) < 3.0
-                        && c.unites().get(usize::from(u.genre)).is_some_and(|ty| ty.id.contains("mitrailleur"))
-                })
-            });
             let h = (*recu ^ u64::from(t.de.local[0].to_bits())) as usize;
-            let rang = if mitrailleur { MITRAILLEUSES[h % 2] } else { FUSILS[h % 3] };
-            nouveaux.push((volume(TIR, d), (rang, d)));
+            let arme = etat.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme)));
+            let (rang, portee) = match classe(arme) {
+                Classe::Fusil => (FUSILS[h % 3], TIR),
+                Classe::Mitrailleuse => (MITRAILLEUSES[h % 2], TIR),
+                Classe::Canon => (CANON_25, CANON),
+                Classe::CanonLourd => (CANON_120, CANON),
+            };
+            nouveaux.push((volume(portee, d), (rang, d)));
         }
         for (x, _) in etat.explosions.iter().filter(|(_, r)| *r > s.vu) {
             let d = distance(x.pos);
@@ -331,6 +335,28 @@ fn ponctuels(
             ))
             .id();
         s.voix.push(e);
+    }
+}
+
+/// Son d'un tir, d'après son arme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Classe {
+    Fusil,
+    Mitrailleuse,
+    /// Canon à obus explosifs (25, 40 mm).
+    Canon,
+    /// Gros calibre (120 mm), au rayon d'effet de 8 m et plus.
+    CanonLourd,
+}
+
+/// Classe d'une arme : obus explosif (canon, gros calibre), tir en rafales
+/// (mitrailleuse), sinon fusil. Arme inconnue : fusil.
+pub fn classe(arme: Option<&beta1_common::catalogue::TypeArme>) -> Classe {
+    match arme {
+        Some(a) if a.rayon_effet >= 8.0 => Classe::CanonLourd,
+        Some(a) if a.rayon_effet > 0.0 => Classe::Canon,
+        Some(a) if a.rafale[1] > 1 => Classe::Mitrailleuse,
+        _ => Classe::Fusil,
     }
 }
 
@@ -514,6 +540,35 @@ mod tests {
         ogg.extend(b"\x01vorbis");
         ogg.extend([0u8; 64]);
         assert!(valide("a.ogg", &ogg));
+    }
+
+    #[test]
+    fn son_selon_l_arme() {
+        let arme = |rafale: [u16; 2], rayon_effet: f32| beta1_common::catalogue::TypeArme {
+            id: "x".into(),
+            munition: "m".into(),
+            portee: 100.0,
+            portee_errants: 50.0,
+            intervalle: 0.1,
+            rafale,
+            pause: [1.0, 1.0],
+            chargeur: 10,
+            rechargement: 1.0,
+            reaction: [0.5, 0.5],
+            touche_pres: 0.5,
+            distance_touche: 50.0,
+            touche_plancher: 0.0,
+            facteur_mouvement: 0.5,
+            portee_bruit: 100.0,
+            rayon_effet,
+            tourelle: false,
+        };
+        assert_eq!(classe(None), Classe::Fusil);
+        assert_eq!(classe(Some(&arme([1, 1], 0.0))), Classe::Fusil);
+        assert_eq!(classe(Some(&arme([3, 8], 0.0))), Classe::Mitrailleuse);
+        assert_eq!(classe(Some(&arme([2, 4], 3.0))), Classe::Canon);
+        assert_eq!(classe(Some(&arme([1, 1], 10.0))), Classe::CanonLourd);
+        assert_eq!((FICHIERS[CANON_25], FICHIERS[CANON_120]), ("canon25.wav", "canon120.wav"));
     }
 
     #[test]

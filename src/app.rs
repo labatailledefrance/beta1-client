@@ -1325,6 +1325,7 @@ fn dessiner_unites(
                     cap,
                     echelle: k,
                     vol: None,
+                    tourelle: u.tourelle.map(|t| f32::from(t) / 256.0 * std::f32::consts::TAU),
                 }),
                 None => {
                     let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
@@ -1364,9 +1365,19 @@ fn dessiner_unites(
         // Les tirs s'estompent en DUREE_TIRS ticks.
         let age = state.tick_unites.saturating_sub(*recu) as f32 / DUREE_TIRS as f32;
         let alpha = (1.0 - age).clamp(0.2, 1.0);
-        let couleur =
-            if t.abat { Color::srgba(0.93, 0.89, 0.82, alpha) } else { Color::srgba(0.93, 0.89, 0.82, alpha * 0.45) };
-        gizmos.line(pt(t.de), pt(t.vers()), couleur);
+        // Obus explosif : un traceur orangé, partant de la hauteur du canon.
+        let obus = state
+            .catalogue
+            .as_ref()
+            .and_then(|c| c.armes().get(usize::from(t.arme)))
+            .is_some_and(|a| a.rayon_effet > 0.0);
+        let couleur = match (obus, t.abat) {
+            (true, _) => Color::srgba(1.0, 0.62, 0.25, alpha),
+            (false, true) => Color::srgba(0.93, 0.89, 0.82, alpha),
+            (false, false) => Color::srgba(0.93, 0.89, 0.82, alpha * 0.45),
+        };
+        let depart = if obus { pt(t.de) + Vec3::Z * 2.2 } else { pt(t.de) };
+        gizmos.line(depart, pt(t.vers()), couleur);
     }
     if let Some((a, b)) = sel.rectangle {
         let (a, b) = (pt(a), pt(b));
@@ -1471,6 +1482,7 @@ fn dessiner_aeronefs(
                 cap,
                 echelle: k,
                 vol: Some((a.phase, extrapolation.mouvement(a.numero).unwrap_or_default())),
+                tourelle: None,
             });
         } else if fixe {
             // Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.

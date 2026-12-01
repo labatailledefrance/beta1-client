@@ -74,6 +74,8 @@ pub(crate) struct PoseVehicule {
     pub cap: f32,
     pub echelle: f32,
     pub vol: Option<(PhaseVol, Mouvement)>,
+    /// Cap de la tourelle (rad, repère de la carte), si le véhicule en a une.
+    pub tourelle: Option<f32>,
 }
 
 /// Animation d'un aéronef, d'une image à l'autre.
@@ -198,6 +200,8 @@ pub(crate) struct VehiculesRes {
     poses: HashMap<u32, (Entity, Vec<Entity>, usize)>,
     /// Animation des aéronefs, et flammes de postcombustion posées.
     anims: HashMap<u32, Anim>,
+    /// Angle dessiné de la tourelle par rapport à la caisse (rad), lissé.
+    tourelles: HashMap<u32, f32>,
     flammes: HashMap<u32, Entity>,
 }
 
@@ -292,6 +296,12 @@ fn maillage(n: &Niveau) -> Mesh {
         .with_inserted_indices(Indices::U32(n.indices.clone()))
 }
 
+/// Écart d'angle de `a` à `b`, dans ]-π, π].
+fn ecart_angle(a: f32, b: f32) -> f32 {
+    let d = (b - a).rem_euclid(std::f32::consts::TAU);
+    if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
+}
+
 /// Rotation de la pièce autour de son pivot, dans le repère du modèle.
 fn autour(pivot: [f32; 3], axe: u8, angle: f32) -> Transform {
     let p = Vec3::from(pivot);
@@ -321,6 +331,7 @@ pub(crate) fn poser(
         garde
     });
     v.anims.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
+    v.tourelles.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
     // Les flammes sont filles de la racine : parties avec elle.
     v.flammes.retain(|numero, _| v.poses.contains_key(numero));
     let (t, dt) = (temps.elapsed_secs(), temps.delta_secs());
@@ -378,6 +389,20 @@ pub(crate) fn poser(
                 }
             }
             *affiche = niveau;
+        }
+        // Tourelle : tournée vers son cap reçu, par rapport à la caisse, lissée (les états
+        // arrivent à 10 Hz) ; le canon, son enfant, la suit.
+        if let Some(cap_tourelle) = p.tourelle {
+            let voulu = ecart_angle(p.cap, cap_tourelle);
+            let a = v.tourelles.entry(p.numero).or_insert(voulu);
+            *a += ecart_angle(*a, voulu) * (1.0 - (-dt * 8.0).exp());
+            for (k, piece) in modele.pieces.iter().enumerate() {
+                if piece.role == Role::Tourelle
+                    && let Ok(mut tr) = transforms.get_mut(pieces[k])
+                {
+                    *tr = autour(piece.pivot, piece.axe, *a);
+                }
+            }
         }
         // Rotors : le premier d'axe Z est le principal ; les autres tournent plus vite.
         let (angle, regime) = anim.map_or((0.0, 0.0), |(a, _)| (a.rotor, a.regime));
