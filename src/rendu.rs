@@ -248,6 +248,29 @@ impl MaterialExtension for Vent {
 /// Matériau des arbres.
 pub type MatArbre = ExtendedMaterial<StandardMaterial, Vent>;
 
+/// Zombies animés (`crate::foule`) : extension du matériau standard dont le vertex
+/// shader (`foule.wesl`, `foule_ombre.wesl` pour les ombres) lit la position et la
+/// normale de chaque sommet dans la texture d'animation, à la ligne de l'image
+/// donnée par le `MeshTag` de l'instance.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct FouleExt {
+    /// Une ligne par image, un texel (position, normale codée) par sommet.
+    #[texture(100, sample_type = "float", filterable = false, visibility(vertex))]
+    pub vat: Handle<Image>,
+}
+
+impl MaterialExtension for FouleExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/foule.wesl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/foule_ombre.wesl".into()
+    }
+}
+
+/// Matériau des zombies.
+pub type MatFoule = ExtendedMaterial<StandardMaterial, FouleExt>;
+
 /// Matériaux et shaders (intégrés au binaire).
 pub struct RenduPlugin;
 
@@ -259,12 +282,15 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),
             MaterialPlugin::<MatBatiment>::default(),
             MaterialPlugin::<MatSol>::default(),
             MaterialPlugin::<MatArbre>::default(),
+            MaterialPlugin::<MatFoule>::default(),
         ));
     }
 }
