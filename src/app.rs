@@ -1118,9 +1118,9 @@ pub(crate) fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
 
 /// Unités et aéronefs estimés entre deux états, à chaque image ; avant le suivi
 /// de la caméra et le dessin, qui lisent les mêmes positions.
-pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<Extrapolees>) {
+pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, terrain: Res<Terrain>, mut ex: ResMut<Extrapolees>) {
     let maintenant = temps.elapsed_secs();
-    let Extrapolees { unites, aeronefs, horloge } = &mut *ex;
+    let Extrapolees { unites, aeronefs, horloge, ecarts } = &mut *ex;
     let tick = state.0.tick_unites;
     if tick != unites.tick {
         unites.tick = tick;
@@ -1133,6 +1133,24 @@ pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<
     let serveur = horloge.maintenant(maintenant).unwrap_or(tick as f32 / TICKS_PER_SECOND as f32);
     unites.extrapolation.avancer(serveur);
     aeronefs.0.extrapolation.avancer(serveur);
+    // Patrouille : altitude fixe, sa hauteur de croisière au-dessus du point le plus haut
+    // du circuit (relief chargé) ; l'écart au sol sous lui y glisse en quelques secondes.
+    let k = 1.0 - (-temps.delta_secs() * 0.8).exp();
+    let mut vus = std::collections::BTreeSet::new();
+    for a in &state.0.aeronefs {
+        vus.insert(a.numero);
+        let e = aeronefs.0.extrapolation.position(a.numero).unwrap_or(a.pos);
+        let voulu = match (a.patrouille, a.phase, terrain.altitude(e)) {
+            (Some(c), beta1_common::protocol::PhaseVol::Croisiere, Some(ici)) => {
+                let haut = (0..48).filter_map(|i| terrain.altitude(c.point(i as f32 / 48.0))).fold(ici, f32::max);
+                haut - ici
+            }
+            _ => 0.0,
+        };
+        let x = ecarts.entry(a.numero).or_insert(0.0);
+        *x += (voulu - *x) * k;
+    }
+    ecarts.retain(|n, _| vus.contains(n));
 }
 
 /// Grille des tiles, zombies et unités, en traits posés au sol.
@@ -1188,7 +1206,18 @@ fn dessiner(
     }
     let mut modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
     dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
-    dessiner_aeronefs(v, relief, &state.0, &aeronefs.0.extrapolation, &sel, maintenant, modeles, &mut gizmos);
+    let hauteurs = |n: u32| ex.hauteur(n);
+    dessiner_aeronefs(
+        v,
+        relief,
+        &state.0,
+        &aeronefs.0.extrapolation,
+        &hauteurs,
+        &sel,
+        maintenant,
+        modeles,
+        &mut gizmos,
+    );
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -1301,6 +1330,9 @@ pub(crate) struct Extrapolees {
     aeronefs: HorlogeAeronefs,
     /// Horloge du serveur : l'âge des états sans la gigue du réseau.
     horloge: crate::extrapolation::HorlogeServeur,
+    /// Écart dessiné des aéronefs à leur hauteur au-dessus du sol (m) : en patrouille,
+    /// ils volent à altitude fixe (le serveur ne connaît pas encore le relief).
+    ecarts: BTreeMap<u32, f32>,
 }
 
 impl Extrapolees {
@@ -1309,9 +1341,10 @@ impl Extrapolees {
         self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
     }
 
-    /// Hauteur dessinée d'un aéronef (m).
+    /// Hauteur dessinée d'un aéronef au-dessus du sol sous lui (m).
     pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
-        self.aeronefs.0.extrapolation.hauteur(numero)
+        let h = self.aeronefs.0.extrapolation.hauteur(numero)?;
+        Some(h + self.ecarts.get(&numero).copied().unwrap_or(0.0))
     }
 }
 
@@ -1341,6 +1374,7 @@ fn dessiner_aeronefs(
     relief: Option<&Terrain>,
     state: &ClientState,
     extrapolation: &crate::extrapolation::Extrapolation,
+    hauteurs: &dyn Fn(u32) -> Option<f32>,
     sel: &SelectionRes,
     temps: f32,
     modeles: Modeles,
@@ -1359,8 +1393,7 @@ fn dessiner_aeronefs(
         let p = extrapolation.position(a.numero).unwrap_or(a.pos);
         let bas = sol(v, relief, p);
         // Sur la carte, à plat ; sur le relief, à sa hauteur.
-        let h =
-            if relief.is_some() { extrapolation.hauteur(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) } else { 0.0 };
+        let h = if relief.is_some() { hauteurs(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) } else { 0.0 };
         let c = bas + Vec3::Z * h;
         let cap = extrapolation.cap(a.numero).unwrap_or(f32::from(a.cap) / 256.0 * TAU);
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
