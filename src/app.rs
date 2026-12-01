@@ -267,6 +267,7 @@ pub fn run() {
     .init_resource::<CarteRes>()
     .init_resource::<SelectionRes>()
     .init_resource::<ChargementRes>()
+    .init_resource::<Extrapolees>()
     .insert_resource(ClearColor(crate::interface::charte::ENCRE))
     .add_systems(Startup, setup)
     // Polices posées avant la mise en page : un texte créé dans l'image n'apparaît
@@ -282,6 +283,7 @@ pub fn run() {
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
                 commandes.run_if(jeu_ouvert),
+                extrapoler,
                 crate::interface::suivre,
                 voler,
                 passer_globe,
@@ -1109,30 +1111,11 @@ pub(crate) fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     Vec3::new(m[0], m[1], z)
 }
 
-/// Grille des tiles, zombies et unités, en traits posés au sol.
-#[allow(clippy::too_many_arguments)]
-fn dessiner(
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
-    state: Res<StateRes>,
-    sel: Res<SelectionRes>,
-    fenetres: Query<&Window>,
-    temps: Res<Time>,
-    terrain: Res<Terrain>,
-    mut horloge: Local<HorlogeZombies>,
-    mut unites: Local<HorlogeUnites>,
-    mut aeronefs: Local<HorlogeAeronefs>,
-    vehicules: Res<crate::vehicules::VehiculesRes>,
-    mut poses: ResMut<crate::vehicules::PosesVehicules>,
-    mut gizmos: Gizmos,
-) {
-    // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
-    poses.0.clear();
+/// Unités et aéronefs estimés entre deux états, à chaque image ; avant le suivi
+/// de la caméra et le dessin, qui lisent les mêmes positions.
+pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<Extrapolees>) {
     let maintenant = temps.elapsed_secs();
-    if state.0.zombies.tick != horloge.tick {
-        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
-    }
-    // Unités : estimées entre deux états, à chaque image.
+    let Extrapolees { unites, aeronefs } = &mut *ex;
     if state.0.tick_unites != unites.tick {
         unites.tick = state.0.tick_unites;
         unites.recu = maintenant;
@@ -1152,6 +1135,31 @@ fn dessiner(
     let (age, pas) = (maintenant - aeronefs.0.recu, maintenant - aeronefs.0.image);
     aeronefs.0.image = maintenant;
     aeronefs.0.extrapolation.avancer(age, pas);
+}
+
+/// Grille des tiles, zombies et unités, en traits posés au sol.
+#[allow(clippy::too_many_arguments)]
+fn dessiner(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    fenetres: Query<&Window>,
+    temps: Res<Time>,
+    terrain: Res<Terrain>,
+    mut horloge: Local<HorlogeZombies>,
+    ex: Res<Extrapolees>,
+    vehicules: Res<crate::vehicules::VehiculesRes>,
+    mut poses: ResMut<crate::vehicules::PosesVehicules>,
+    mut gizmos: Gizmos,
+) {
+    // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
+    poses.0.clear();
+    let maintenant = temps.elapsed_secs();
+    let Extrapolees { unites, aeronefs } = &*ex;
+    if state.0.zombies.tick != horloge.tick {
+        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
+    }
     // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
     let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
@@ -1286,6 +1294,21 @@ fn dessiner_unites(
 
 /// Horloge des aéronefs : comme celle des unités, avec l'extrapolation des aéronefs.
 struct HorlogeAeronefs(HorlogeUnites);
+
+/// Positions extrapolées des unités et des aéronefs, à chaque image : celles du
+/// dessin, que suit aussi la caméra (sans à-coups entre deux états).
+#[derive(Resource, Default)]
+pub(crate) struct Extrapolees {
+    unites: HorlogeUnites,
+    aeronefs: HorlogeAeronefs,
+}
+
+impl Extrapolees {
+    /// Position dessinée d'une unité ou d'un aéronef.
+    pub(crate) fn position(&self, numero: u32) -> Option<Pos> {
+        self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
+    }
+}
 
 impl Default for HorlogeAeronefs {
     fn default() -> Self {

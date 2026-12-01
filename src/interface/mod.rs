@@ -751,7 +751,7 @@ pub(crate) fn suivre(
     mut vue: ResMut<VueRes>,
     mut hauteur: ResMut<HauteurVisee>,
     globe: Res<crate::app::GlobeRes>,
-    temps: Res<Time>,
+    ex: Res<crate::app::Extrapolees>,
 ) {
     let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
         if hauteur.0 != 0.0 {
@@ -765,6 +765,15 @@ pub(crate) fn suivre(
     let s = &state.0;
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
     let choix = crate::selection::Selection(numeros.iter().copied().collect());
+    // Positions dessinées (extrapolées à chaque image), sinon les dernières reçues.
+    let unites: Vec<_> = unites
+        .into_iter()
+        .map(|u| beta1_common::protocol::UniteVue { pos: ex.position(u.numero).unwrap_or(u.pos), ..u })
+        .collect();
+    let aeronefs: Vec<_> = aeronefs
+        .into_iter()
+        .map(|a| beta1_common::protocol::AeronefVue { pos: ex.position(a.numero).unwrap_or(a.pos), ..a })
+        .collect();
     let Some(but) = commandement::centre(&choix, &unites, &aeronefs) else {
         // Plus rien à suivre (perdues, à bord, hors de la sélection).
         suivi.0 = None;
@@ -783,10 +792,8 @@ pub(crate) fn suivre(
         )
         .collect();
     hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
-    let e = v.centre.vector_to(but);
-    // Loin (premier clic, unité hors de l'écran) : on y saute ; près : on glisse.
-    let k = if (e[0] * e[0] + e[1] * e[1]).sqrt() > 2000.0 { 1.0 } else { 1.0 - (-temps.delta_secs() * 6.0).exp() };
-    v.centre = v.centre.offset([e[0] * k, e[1] * k]);
+    // Le point visé est sur les modèles : ils restent immobiles à l'écran.
+    v.centre = but;
     v.recaler();
 }
 
