@@ -34,7 +34,7 @@ Serveur : `LBDF_SERVEUR` (défaut `https://srv.labatailledefrance.fr`, données 
 
 **Image** (E-01) : passe pixel art plein écran portée de P-24 avec ses réglages retenus (module `pixel`, shader `pixel.wesl`) : pixel de 1, palette de 57 couleurs écrites à la main appliquée à 60 %, contours d'après la profondeur, sans tramage, après un tonemapping ACES ; MSAA coupé ; filtrage anisotrope (×16) du grain du sol et des bâtiments.
 
-**Variables d'essai** : `LBDF_PIXEL=0` coupe la passe pixel art ; `LBDF_DEPART=x,y[,m/px[,inclinaison °[,cap °]]]` remplace la caméra de départ (x, y en km dans la projection de la zone : entiers, centre de la tile ; décimaux, point exact) ; `LBDF_HEURE=h` fixe l'heure UTC du ciel (côté client) ; `LBDF_CAPTURE=fichier.png[,secondes]` enregistre une capture après le chargement, puis quitte. Exemple, Brest à midi : `LBDF_HEURE=12 LBDF_DEPART=146,6839,0.8,14,-20 LBDF_CAPTURE=brest.png,30 cargo run --release`.
+**Variables d'essai** : `LBDF_PIXEL=0` coupe la passe pixel art ; `LBDF_DEPART=x,y[,m/px[,inclinaison °[,cap °]]]` remplace la caméra de départ (x, y en km dans la projection de la zone : entiers, centre de la tile ; décimaux, point exact) ; `LBDF_HEURE=h` fixe l'heure UTC du ciel (côté client) ; `LBDF_CAPTURE=fichier.png[,secondes]` enregistre une capture après le chargement, puis quitte. `LBDF_ASSETS=dossier` lit les fichiers de la publication d'assets dans une sortie locale de `assets convertir` (beta1-assets), sans réseau ni cache : essai d'assets avant leur publication. Exemple, Brest à midi : `LBDF_HEURE=12 LBDF_DEPART=146,6839,0.8,14,-20 LBDF_CAPTURE=brest.png,30 cargo run --release`.
 
 ## Vue
 

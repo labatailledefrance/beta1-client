@@ -4,7 +4,8 @@
 //! remplissent des queues que l'application Bevy vide à chaque frame.
 //!
 //! Serveur : `LBDF_SERVEUR` (défaut `https://srv.labatailledefrance.fr`) pour
-//! les données ; WebSocket `/ws` sur le même hôte, ou `LBDF_WS`.
+//! les données ; WebSocket `/ws` sur le même hôte, ou `LBDF_WS`. Essais :
+//! `LBDF_ASSETS=dossier` lit la publication d'assets sur le disque.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -249,6 +250,23 @@ fn chercher(chemin: &str, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
 
 type Reponses<K> = Arc<Mutex<VecDeque<(K, Result<Reponse, Echec>)>>>;
 
+/// Essais : `LBDF_ASSETS=dossier` (sortie de `assets convertir`, beta1-assets)
+/// remplace les fichiers de la publication d'assets (`/assets/<id>/<chemin>`),
+/// sans réseau ni cache ; `None` sans la variable ou pour une autre URL.
+fn asset_local(url: &str) -> Option<Result<Reponse, Echec>> {
+    let dossier = std::env::var_os("LBDF_ASSETS")?;
+    let relatif = url.strip_prefix("/assets/")?.split_once('/')?.1;
+    if relatif.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        return Some(Err(Echec::Autre(format!("LBDF_ASSETS : chemin refusé : {relatif}"))));
+    }
+    let chemin = std::path::Path::new(&dossier).join(relatif);
+    Some(
+        std::fs::read(&chemin)
+            .map(|octets| Reponse { debut: 0, octets })
+            .map_err(|e| Echec::Autre(format!("LBDF_ASSETS : {} : {e}", chemin.display()))),
+    )
+}
+
 /// Requêtes HTTP GET vers le serveur de données, réponses en octets, entières
 /// ou par plage ; une queue vidée à chaque frame.
 pub struct Requetes<K> {
@@ -274,6 +292,9 @@ impl<K: Copy + Send + 'static> Requetes<K> {
     pub fn get_essentiel(&self, cle: K, url: &str) {
         let url = url.to_owned();
         lancer(&self.reponses, move || {
+            if let Some(r) = asset_local(&url) {
+                return (cle, r);
+            }
             let entree = cache::fichier(&url);
             if let Some(octets) = entree.as_ref().and_then(disque::lire) {
                 return (cle, Ok(Reponse { debut: 0, octets }));
