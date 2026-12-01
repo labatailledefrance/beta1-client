@@ -593,7 +593,7 @@ pub(crate) mod tests {
             toits: [0u8, 1, 2, 3, 4].map(|k| vec![[0, k * 20, 0]]),
             facade: beta1_common::affichage::Facade::default(),
         };
-        Affichage::new(Contenu { styles: vec![s] }).unwrap_or_else(|_| panic!())
+        Affichage::new(Contenu { styles: vec![s], modeles: Vec::new() }).unwrap_or_else(|_| panic!())
     }
 
     fn style() -> Style {

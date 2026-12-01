@@ -305,7 +305,7 @@ mod tests {
         use beta1_common::protocol::{TirVue, UniteVue};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
-        let u = UniteVue { numero: 4, genre: 0, pos: BREST, cap: 0, drapeaux: 0, but: None };
+        let u = UniteVue { numero: 4, genre: 0, pos: BREST, cap: 0, drapeaux: 0, but: None, vehicule: None };
         let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true).unwrap();
         s.receive(&ServerMessage::Unites { tick: 10, unites: vec![u], aeronefs: vec![], tirs: vec![tir] }.encode());
         assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
