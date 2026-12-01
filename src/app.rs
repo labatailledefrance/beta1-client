@@ -254,6 +254,7 @@ pub fn run() {
         crate::terrain::TerrainPlugin,
         crate::feux::FeuxPlugin,
         crate::vehicules::VehiculesPlugin,
+        crate::foule::FoulePlugin,
         crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
         crate::ciel_rendu::CielPlugin,
@@ -307,6 +308,7 @@ pub fn run() {
                 .after(poll_requetes),
             chargement.after(dessiner),
             crate::vehicules::poser.after(dessiner),
+            crate::foule::poser.after(dessiner),
             capture_essai,
             mesurer_essai,
         ),
@@ -1193,10 +1195,13 @@ fn dessiner(
     ex: Res<Extrapolees>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
     mut poses: ResMut<crate::vehicules::PosesVehicules>,
+    (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     mut gizmos: Gizmos,
 ) {
-    // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
+    // Véhicules, aéronefs et zombies à poser avec leurs modèles : aucun si on ne dessine pas.
     poses.0.clear();
+    zombies3d.zombies.clear();
+    zombies3d.corps.clear();
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, .. } = &*ex;
     if state.0.zombies.tick != horloge.tick {
@@ -1254,9 +1259,32 @@ fn dessiner(
     let rouge = crate::interface::charte::ZOMBIE;
     // En chasse : plus vif.
     let orange = crate::interface::charte::CHASSE;
-    for (p, etat) in state.0.zombies.positions_etats(dt) {
-        let couleur = if etat == beta1_common::protocol::ETAT_CHASSE { orange } else { rouge };
-        gizmos.circle(Isometry3d::from_translation(sol(v, relief, p)), rayon, couleur).resolution(8);
+    // Sur le relief, avec les modèles : des zombies en 3D (`foule`), un anneau orange
+    // aux pieds de ceux qui chassent ; sinon, des points.
+    let en_3d = relief.is_some() && foule.prete();
+    if en_3d {
+        for (id, p) in foule.corps() {
+            zombies3d.corps.push(crate::foule::PoseCorps { id, pieds: sol(v, relief, p) - Vec3::Z * 0.3 });
+        }
+    }
+    for (n, p, e) in state.0.zombies.suivis(dt) {
+        let chasse = e.etat() == beta1_common::protocol::ETAT_CHASSE;
+        let pieds = sol(v, relief, p);
+        if en_3d {
+            zombies3d.zombies.push(crate::foule::PoseZombie {
+                n,
+                pieds: pieds - Vec3::Z * 0.3,
+                cap: f32::from(e.cap) / 256.0 * std::f32::consts::TAU,
+                vitesse: e.vitesse(),
+                chasse,
+            });
+            if chasse {
+                gizmos.circle(Isometry3d::from_translation(pieds), 0.6, orange).resolution(12);
+            }
+            continue;
+        }
+        let couleur = if chasse { orange } else { rouge };
+        gizmos.circle(Isometry3d::from_translation(pieds), rayon, couleur).resolution(8);
     }
 }
 

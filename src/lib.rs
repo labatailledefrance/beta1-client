@@ -58,6 +58,7 @@ mod ciel_rendu;
 /// Cache sur disque des fichiers immuables.
 mod disque;
 mod feux;
+mod foule;
 mod interface;
 mod pixel;
 mod rendu;

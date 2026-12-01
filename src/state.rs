@@ -43,6 +43,11 @@ impl ZombiesSuivis {
     pub fn positions(&self, dt: f32) -> impl Iterator<Item = Pos> + '_ {
         self.positions_etats(dt).map(|(p, _)| p)
     }
+    /// Zombies suivis : numéro court, position estimée `dt` ticks après le dernier
+    /// message, estime (cap, vitesse, état).
+    pub fn suivis(&self, dt: f32) -> impl Iterator<Item = (u16, Pos, &Estime)> + '_ {
+        self.estimes.iter().map(move |(n, e)| (*n, e.apres(self.tick.saturating_sub(e.tick) as f32 + dt), e))
+    }
     /// Positions estimées et états (`ETAT_*`).
     pub fn positions_etats(&self, dt: f32) -> impl Iterator<Item = (Pos, u8)> + '_ {
         self.estimes.values().map(move |e| (e.apres(self.tick.saturating_sub(e.tick) as f32 + dt), e.etat()))
