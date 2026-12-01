@@ -141,6 +141,10 @@ pub fn dessiner(
             Err(_) => cacher(&mut n),
         }
     }
+    // Circuits des aéronefs choisis en patrouille.
+    for c in aeronefs.iter().filter(|a| sel.selection.0.contains(&a.numero)).filter_map(|a| a.patrouille) {
+        circuit(&mut gizmos, v, relief, &c, AMI);
+    }
     // Trajet et arrivée.
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, s.catalogue.as_ref());
     let Some(OrdreEnCours::Rejoindre { but, distance, secondes }) = ordre else {
@@ -188,4 +192,42 @@ pub fn dessiner(
             Err(_) => cacher(&mut n),
         }
     }
+}
+
+/// Circuit de patrouille en pointillés au sol, 96 morceaux sur deux.
+pub fn circuit(
+    gizmos: &mut Gizmos,
+    v: &crate::vue::Vue,
+    relief: Option<&Terrain>,
+    c: &beta1_common::protocol::Patrouille,
+    couleur: Color,
+) {
+    const N: usize = 192;
+    for k in (0..N).step_by(2) {
+        let a = sol(v, relief, c.point(k as f32 / N as f32));
+        let b = sol(v, relief, c.point((k + 1) as f32 / N as f32));
+        gizmos.line(a, b, couleur);
+    }
+}
+
+/// Circuit en cours de pose : aperçu plein, et son centre.
+pub fn apercu_patrouille(
+    p: Res<super::patrouille::Patrouillage>,
+    vue: Res<VueRes>,
+    terrain: Res<Terrain>,
+    fenetres: Query<&Window>,
+    mut gizmos: Gizmos,
+) {
+    let (Some(c), Some(v), Ok(f)) = (p.circuit(), &vue.0, fenetres.single()) else { return };
+    if !p.actif {
+        return;
+    }
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    const N: usize = 160;
+    let points: Vec<Vec3> = (0..=N).map(|k| sol(v, relief, c.point(k as f32 / N as f32))).collect();
+    gizmos.linestrip(points, PAPIER);
+    let centre = sol(v, relief, c.centre);
+    let r = 8.0 * v.echelle;
+    gizmos.line(centre - Vec3::X * r, centre + Vec3::X * r, PAPIER);
+    gizmos.line(centre - Vec3::Y * r, centre + Vec3::Y * r, PAPIER);
 }

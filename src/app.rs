@@ -758,13 +758,13 @@ fn hauteur(fenetres: &Query<&Window>) -> f32 {
 }
 
 /// Point visé par la caméra sous le curseur : au sol (carte du territoire) ou sur le globe.
-enum Sous {
+pub(crate) enum Sous {
     Sol(Pos),
     Globe(geodesie::Geo),
 }
 
 /// Ce qui est sous un point de l'écran.
-fn sous(
+pub(crate) fn sous(
     curseur: Vec2,
     vue: &Vue,
     globe: &GlobeRes,
@@ -804,12 +804,14 @@ fn commandes(
     interface: Res<crate::interface::SourisSurInterface>,
     mut suivi: ResMut<crate::interface::Suivi>,
     mut glisse_ui: Local<bool>,
+    patrouillage: Res<crate::interface::patrouille::Patrouillage>,
 ) {
     let Some(v) = &mut vue.0 else { return };
     let h = hauteur(&fenetres);
     // Un glisser commencé sur un panneau ne déplace pas la caméra.
+    // … ni un glisser qui pose un circuit de patrouille.
     if boutons.just_pressed(MouseButton::Left) {
-        *glisse_ui = interface.0;
+        *glisse_ui = interface.0 || patrouillage.actif;
     }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let mut d = Vec2::ZERO;
@@ -930,9 +932,14 @@ fn souris_unites(
     interface: Res<crate::interface::SourisSurInterface>,
     affichage: Res<crate::interface::Affichage>,
     mut toast: ResMut<crate::interface::Toast>,
+    patrouillage: Res<crate::interface::patrouille::Patrouillage>,
 ) {
     let Some(v) = &vue.0 else { return };
     // Construction et logistique ont leurs propres clics.
+    if patrouillage.actif {
+        *appui = None;
+        return;
+    }
     if *affichage != crate::interface::Affichage::Commandement {
         *appui = None;
         sel.viser = false;
@@ -1332,6 +1339,7 @@ fn comme_unite(a: &beta1_common::protocol::AeronefVue) -> beta1_common::protocol
         drapeaux: if vole { beta1_common::protocol::U_EN_MARCHE } else { 0 },
         but: a.but,
         vehicule: None,
+        munitions: None,
     }
 }
 
