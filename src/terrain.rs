@@ -6,17 +6,20 @@
 //! quelques maillages par image sur le thread principal, comme un serveur qui
 //! limite le débit d'un client pour garder la main.
 //!
-//! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 7 km,
+//! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 12 km,
 //! par morceaux de 250 m, les tiles les plus proches d'abord, avec un budget
-//! de bâtiments par image ; plus loin, leurs maillages sont rendus.
+//! de bâtiments par image ; au-delà de 7 km, seul le bâti qui compte dans le
+//! paysage (ni annexes légères ni petites emprises), sans ombre portée ; plus
+//! loin, leurs maillages sont rendus.
 //!
 //! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile et
 //! posés par morceaux de 125 m avec les modèles d'`arbres.p24a`
 //! ([`crate::modeles_arbres`], téléchargés au chargement) : de près, une
 //! instance du modèle complet par arbre ; jusqu'à 700 m, ses enveloppes
 //! fusionnées par morceau, sous-étage compris ; jusqu'à 2,5 km, l'étage
-//! dominant seul en enveloppes simples ; rien au-delà. Un seul matériau, que
-//! le vent reçu du serveur plie (A-11).
+//! dominant seul en enveloppes simples ; jusqu'à 6 km, un dominant sur cinq,
+//! élargi, sans ombre portée ; rien au-delà. Un seul matériau, que le vent
+//! reçu du serveur plie (A-11).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -54,6 +57,8 @@ enum Req {
     Grain,
     /// Modèles d'arbres (`arbres.p24a`, publication d'assets).
     Arbres,
+    /// Planches du feu et de la fumée (`effets.p24t`, publication d'assets).
+    Effets,
     /// Index d'un paquet : (rang du département dans la liste, bx, by).
     Index(u16, i32, i32),
     /// Plage de tiles voisines d'un paquet (numéro dans `Terrain::plages`).
@@ -104,6 +109,8 @@ enum Tuile {
         bati_faits: usize,
         /// Entités des morceaux maillés non vides.
         bati_entites: Vec<(Entity, Handle<Mesh>)>,
+        /// Morceaux maillés en bâti lointain (gros bâtiments seuls).
+        bati_loin: bool,
         /// Arbres de la tile (absents sans végétation).
         foret: Option<Box<Foret>>,
         /// Morceaux d'arbres posés (`arbres::MORCEAUX`).
@@ -134,6 +141,8 @@ pub struct Terrain {
     grain: Option<Option<Handle<Image>>>,
     /// Tableau reçu, à poser comme image (il faut `Assets<Image>`).
     grain_recu: Option<Option<grain::Tableau>>,
+    /// Planches d'effets reçues, à poser comme image (module `feux`).
+    effets_recus: Option<grain::Tableau>,
     /// Grain du sol : comme celui des bâtiments.
     grain_sol: Option<Option<Handle<Image>>>,
     grain_sol_recu: Option<Option<grain::Tableau>>,
@@ -160,21 +169,46 @@ const OUBLI: f32 = 16_000.0;
 /// Bâtiments maillés par image au plus (au moins un morceau) : quelques
 /// millisecondes sur le thread principal.
 const BATIS_PAR_IMAGE: usize = 1500;
-/// Niveau de relief le moins fin qui porte des bâtiments (16 m : jusqu'à 7 km).
+/// Niveau de relief le moins fin qui porte tous les bâtiments (jusqu'à 7 km)…
 const NIVEAU_BATI: u8 = 2;
+/// … et celui qui porte encore le bâti lointain (jusqu'à 12 km).
+const NIVEAU_BATI_LOIN: u8 = 3;
 /// Arbres en instances des modèles sous cette distance de la caméra au centre
 /// du morceau (m), et retour plus loin (hystérésis).
 const ARBRES_PRES: (f32, f32) = (220.0, 270.0);
 /// Enveloppes, sous-étage compris, sous cette distance (m).
 const ARBRES_MOYEN: (f32, f32) = (700.0, 780.0);
-/// Étage dominant en enveloppes simples sous cette distance (m), et oubli plus loin.
+/// Étage dominant en enveloppes simples sous cette distance (m).
 const ARBRES_LOIN: (f32, f32) = (2500.0, 2700.0);
+/// Un dominant sur cinq sous cette distance (m), et oubli plus loin.
+const ARBRES_HORIZON: (f32, f32) = (6000.0, 6400.0);
 /// Travail des arbres par image au plus (au moins un morceau) : triangles
 /// fusionnés, et instances comptées pour `COUT_INSTANCE` chacune.
 const ARBRES_PAR_IMAGE: usize = 500_000;
 const COUT_INSTANCE: usize = 40;
 
 impl Terrain {
+    /// Arbres d'une tile chargée, s'il y en a.
+    pub fn foret(&self, t: TileId) -> Option<&Foret> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { foret, .. }) => foret.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Planches d'effets reçues, une seule fois.
+    pub fn prendre_effets(&mut self) -> Option<grain::Tableau> {
+        self.effets_recus.take()
+    }
+
+    /// Relief d'une tile chargée.
+    pub fn sol(&self, t: TileId) -> Option<&Sol> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { sol, .. }) => Some(sol),
+            _ => None,
+        }
+    }
+
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         match self.tiles.get(&p.tile) {
@@ -221,6 +255,7 @@ fn demander(
         requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
         requetes.get_essentiel(Req::GrainSol, &p.url_assets(sol::CHEMIN));
         requetes.get_essentiel(Req::Arbres, &p.url_assets(modeles_arbres::CHEMIN));
+        requetes.get_essentiel(Req::Effets, &p.url_assets(crate::feux::CHEMIN));
         t.grain_demande = true;
     }
     if !t.paquets_demandes {
@@ -362,7 +397,7 @@ fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> 
 fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
     let t = &mut *terrain;
     for (cle, r) in requetes.drain() {
-        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol | Req::Arbres) {
+        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol | Req::Arbres | Req::Effets) {
             t.en_vol = t.en_vol.saturating_sub(1);
         }
         match (cle, r) {
@@ -386,6 +421,13 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 }
                 t.grain_recu = Some(tableau);
             }
+            (Req::Effets, r) => match r.ok().and_then(|rep| grain::decoder(&rep.octets, crate::feux::COUCHES)) {
+                Some(tab) => {
+                    info!("effets : {} couches de {} px", tab.couches, tab.cote);
+                    t.effets_recus = Some(tab);
+                }
+                None => warn!("{} absent ou illisible : feu sans flammes", crate::feux::CHEMIN),
+            },
             (Req::GrainSol, r) => {
                 let tableau = r.ok().and_then(|rep| grain::decoder(&rep.octets, sol::COUCHES));
                 if tableau.is_none() {
@@ -471,6 +513,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 departement: k,
                 bati_faits: 0,
                 bati_entites: Vec::new(),
+                bati_loin: false,
                 foret: foret.map(Box::new),
                 arbres_faits: vec![None; arbres::MORCEAUX],
             },
@@ -643,6 +686,16 @@ fn mailler(
             ModelesArbres { modeles, meshes }
         }));
     }
+    // Feu (A-06) : arbres des cases brûlées, d'après le dernier état reçu de chaque tile.
+    for (id, tuile) in &mut t.tiles {
+        let Tuile::Prete { foret: Some(foret), .. } = tuile else { continue };
+        let Some(f) = etat.0.feux.get(id) else { continue };
+        let n = f.brulees.len();
+        if n != foret.brulees_vues {
+            foret.brulees_vues = n;
+            foret.bruler(|k| f.brulees.contient(k));
+        }
+    }
     boiser(&mut commands, v, visible, cam.translation, t, &materiau, &mut meshes, &mut poses);
 }
 
@@ -668,8 +721,12 @@ fn palier(d: f32, present: Option<Palier>) -> Option<Palier> {
         Some(Palier::Pres)
     } else if garde(Palier::Moyen, ARBRES_MOYEN) || (present == Some(Palier::Pres) && d < ARBRES_MOYEN.1) {
         Some(Palier::Moyen)
-    } else if d < ARBRES_LOIN.0 || (present.is_some() && d < ARBRES_LOIN.1) {
+    } else if garde(Palier::Loin, ARBRES_LOIN)
+        || (matches!(present, Some(Palier::Pres | Palier::Moyen)) && d < ARBRES_LOIN.1)
+    {
         Some(Palier::Loin)
+    } else if d < ARBRES_HORIZON.0 || (present.is_some() && d < ARBRES_HORIZON.1) {
+        Some(Palier::Horizon)
     } else {
         None
     }
@@ -724,6 +781,8 @@ fn boiser(
                     }
                 }
                 (p, Some(pv)) if p != Some(pv) => a_faire.push((d, *id, k, pv)),
+                // Des arbres y ont brûlé : refait au même palier.
+                (Some(p), Some(_)) if foret.sales[k] => a_faire.push((d, *id, k, p)),
                 _ => {}
             }
             if let Some((e, ..)) = fait
@@ -784,6 +843,12 @@ fn boiser(
                 let h = meshes.add(mesh(m));
                 // Le nouveau maillage remplace l'ancien sur la même entité : pas de trou d'une image.
                 commands.entity(e).insert(Mesh3d(h.clone()));
+                // À l'horizon, pas d'ombre : la passe d'ombre coûterait autant que l'image.
+                if palier == Palier::Horizon {
+                    commands.entity(e).insert(bevy::light::NotShadowCaster);
+                } else {
+                    commands.entity(e).remove::<bevy::light::NotShadowCaster>();
+                }
                 Some(h)
             }
         };
@@ -791,6 +856,7 @@ fn boiser(
             meshes.remove(&h);
         }
         arbres_faits[k] = Some((e, nouveau, palier));
+        foret.sales[k] = false;
     }
 }
 
@@ -841,8 +907,17 @@ fn batir(
 ) {
     let mut a_faire: Vec<(f32, TileId)> = Vec::new();
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { niveau, bati, bati_faits, bati_entites, .. } = tuile else { continue };
-        let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= NIVEAU_BATI);
+        let Tuile::Prete { niveau, bati, bati_faits, bati_entites, bati_loin, .. } = tuile else { continue };
+        let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= NIVEAU_BATI_LOIN);
+        let loin = niveau.is_some_and(|n| n > NIVEAU_BATI);
+        // Passée d'un côté à l'autre des 7 km : refaite au niveau voulu.
+        if voulu && *bati_faits > 0 && *bati_loin != loin {
+            rendre(commands, meshes, bati_entites);
+            *bati_faits = 0;
+        }
+        if voulu && *bati_faits == 0 {
+            *bati_loin = loin;
+        }
         if !voulu {
             if *bati_faits > 0 && !visible {
                 // Globe ou carte : caché, gardé pour le retour au sol.
@@ -875,7 +950,7 @@ fn batir(
     a_faire.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut budget = BATIS_PAR_IMAGE;
     for (_, id) in a_faire {
-        let Some(Tuile::Prete { sol, bati: Some(bati), departement, bati_faits, bati_entites, .. }) =
+        let Some(Tuile::Prete { sol, bati: Some(bati), departement, bati_faits, bati_entites, bati_loin, .. }) =
             t.tiles.get_mut(&id)
         else {
             continue;
@@ -906,11 +981,20 @@ fn batir(
                 continue;
             }
             budget = budget.saturating_sub(n);
-            let h = meshes.add(mesh(bati.mailler(k, sol, style)));
-            let e = commands
-                .spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0)))
-                .id();
-            bati_entites.push((e, h));
+            let m = bati.mailler(k, sol, style, *bati_loin);
+            if m.indices.is_empty() {
+                continue;
+            }
+            let h = meshes.add(mesh(m));
+            let mut e = commands.spawn((
+                Mesh3d(h.clone()),
+                MeshMaterial3d(materiau.clone()),
+                Transform::from_xyz(c[0], c[1], 0.0),
+            ));
+            if *bati_loin {
+                e.insert(bevy::light::NotShadowCaster);
+            }
+            bati_entites.push((e.id(), h));
         }
         if budget == 0 {
             break;

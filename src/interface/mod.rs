@@ -160,6 +160,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Embarquer { .. } => "Embarquer",
             Consigne::Debarquer => "Débarquer",
             Consigne::Patrouiller(_) => "Patrouiller",
+            Consigne::Frapper { .. } => "Frapper",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -182,7 +183,9 @@ fn symboles(mut images: ResMut<Assets<Image>>, mut s: ResMut<Symboles>) {
         Symbole::Chenilles,
         Symbole::Roues,
         Symbole::Helicoptere,
+        Symbole::Avion,
         Symbole::Drone,
+        Symbole::Munition,
     ] {
         let (l, h) = (40, 28);
         let mut img = Image::new(
@@ -598,7 +601,11 @@ fn selection(
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c).map(|o| ordre_texte(&o));
     let m = ModeleSelection {
-        cartes: commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes),
+        cartes: {
+            let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
+            k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
+            k
+        },
         ordre: ordre.as_ref().map(|o| o.0),
     };
     let vide = m.cartes.is_empty();
@@ -715,6 +722,7 @@ fn selection(
                             (Etat::EnMarche, _) => ("En marche".to_owned(), AMI),
                             (Etat::Arret, _) => ("À l'arrêt".to_owned(), DOUX),
                             (Etat::Vol(p), _) => ((*p).to_owned(), AMI),
+                            (Etat::Impact(t), _) => (format!("En vol · impact dans {t} s"), CUIVRE),
                         };
                         c.spawn(texte(etat, 18.0, couleur));
                         for (nom, p) in &k.armes {
@@ -816,7 +824,26 @@ pub(crate) fn suivre(
         .into_iter()
         .map(|a| beta1_common::protocol::AeronefVue { pos: ex.position(a.numero).unwrap_or(a.pos), ..a })
         .collect();
-    let Some(but) = commandement::centre(&choix, &unites, &aeronefs) else {
+    // Munitions en vol suivies : à leur position et leur hauteur dessinées.
+    let munitions: Vec<(beta1_common::geo::Pos, f32)> = s
+        .munitions
+        .iter()
+        .filter(|m| numeros.contains(&m.numero))
+        .map(|m| {
+            let h = ex.hauteur(m.numero).unwrap_or(f32::from(m.hauteur) / 10.0);
+            (ex.position(m.numero).unwrap_or(m.pos), h)
+        })
+        .collect();
+    let en_vol = munitions.first().map(|&(p0, _)| {
+        let n = munitions.len() as f32;
+        let v = munitions.iter().fold([0.0, 0.0], |a, (p, _)| {
+            let d = p0.vector_to(*p);
+            [a[0] + d[0] / n, a[1] + d[1] / n]
+        });
+        p0.offset(v)
+    });
+    // À l'impact, la munition disparaît : le suivi s'arrête, la caméra reste sur le point d'impact.
+    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_vol) else {
         // Plus rien à suivre (perdues, à bord, hors de la sélection).
         suivi.0 = None;
         return;
@@ -832,6 +859,7 @@ pub(crate) fn suivre(
                 .filter(|a| numeros.contains(&a.numero))
                 .map(|a| ex.hauteur(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) + MILIEU_AU_SOL),
         )
+        .chain(munitions.iter().map(|&(_, h)| h))
         .collect();
     hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
     // Le point visé est sur les modèles interpolés : ils restent immobiles à l'écran.
@@ -861,7 +889,8 @@ fn ordres(
     for (b, r, mut fond, mut bord) in &mut boutons {
         let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
         let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))
-            || (patrouillage.actif && b.0 == Ordre::Patrouiller);
+            || (patrouillage.actif && !patrouillage.frappe && b.0 == Ordre::Patrouiller)
+            || (patrouillage.actif && patrouillage.frappe && b.0 == Ordre::Frapper);
         let (f, t) = match (&ok, vise, r.cursor_over()) {
             (_, true, _) => (AMI_FOND, AMI),
             (Ok(()), _, true) => (ACTIF, PAPIER),
@@ -891,6 +920,10 @@ fn ordres(
             (Some((Ordre::Embarquer, Ok(()))), Affichage::Commandement) => {
                 Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt.".to_owned())
             }
+            (Some((Ordre::Frapper, Ok(()))), Affichage::Commandement) => Some(
+                "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
+                    .to_owned(),
+            ),
             (Some((Ordre::Patrouiller, Ok(()))), Affichage::Commandement) => Some(
                 "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
                     .to_owned(),
@@ -915,6 +948,7 @@ fn ordres(
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
+        Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
         Ordre::Tenir | Ordre::Debarquer => {
             let Some(connection) = connection else { return };
             if s.status != ConnectionStatus::Connected {

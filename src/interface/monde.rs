@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use super::charte::{AMI, PANNEAU, PAPIER, Style};
+use super::charte::{AMI, CUIVRE, PANNEAU, PAPIER, Style};
 use super::{Affichage, Symboles};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::commandement::{self, OrdreEnCours, Symbole};
@@ -141,9 +141,12 @@ pub fn dessiner(
             Err(_) => cacher(&mut n),
         }
     }
-    // Circuits des aéronefs choisis en patrouille.
+    // Circuits des aéronefs choisis en patrouille, et leurs axes de frappe.
     for c in aeronefs.iter().filter(|a| sel.selection.0.contains(&a.numero)).filter_map(|a| a.patrouille) {
         circuit(&mut gizmos, v, relief, &c, AMI);
+    }
+    for (de, a) in aeronefs.iter().filter(|a| sel.selection.0.contains(&a.numero)).filter_map(|a| a.frappe) {
+        axe_de_frappe(&mut gizmos, v, relief, de, a, CUIVRE, 12.0 * px_m);
     }
     // Trajet et arrivée.
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, s.catalogue.as_ref());
@@ -210,6 +213,24 @@ pub fn circuit(
     }
 }
 
+/// Axe de frappe au sol : la droite, une croix sur le premier et le dernier point visés.
+pub fn axe_de_frappe(
+    gizmos: &mut Gizmos,
+    v: &crate::vue::Vue,
+    relief: Option<&Terrain>,
+    de: beta1_common::geo::Pos,
+    a: beta1_common::geo::Pos,
+    couleur: Color,
+    r: f32,
+) {
+    let (p, q) = (sol(v, relief, de), sol(v, relief, a));
+    gizmos.line(p, q, couleur);
+    for c in [p, q] {
+        gizmos.line(c - (Vec3::X + Vec3::Y) * r, c + (Vec3::X + Vec3::Y) * r, couleur);
+        gizmos.line(c - (Vec3::X - Vec3::Y) * r, c + (Vec3::X - Vec3::Y) * r, couleur);
+    }
+}
+
 /// Circuit en cours de pose : aperçu plein, et son centre.
 pub fn apercu_patrouille(
     p: Res<super::patrouille::Patrouillage>,
@@ -218,11 +239,16 @@ pub fn apercu_patrouille(
     fenetres: Query<&Window>,
     mut gizmos: Gizmos,
 ) {
-    let (Some(c), Some(v), Ok(f)) = (p.circuit(), &vue.0, fenetres.single()) else { return };
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
     if !p.actif {
         return;
     }
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    if let Some((de, a)) = p.axe() {
+        axe_de_frappe(&mut gizmos, v, relief, de, a, PAPIER, 10.0 * v.echelle);
+        return;
+    }
+    let Some(c) = p.circuit() else { return };
     const N: usize = 160;
     let points: Vec<Vec3> = (0..=N).map(|k| sol(v, relief, c.point(k as f32 / N as f32))).collect();
     gizmos.linestrip(points, PAPIER);

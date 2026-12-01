@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, Consigne, EtatVehicule, PhaseVol, U_EN_MARCHE, UniteVue};
+use beta1_common::protocol::{AeronefVue, Consigne, EtatVehicule, MunitionVue, PhaseVol, U_EN_MARCHE, UniteVue};
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
 pub const RAYON_AERONEF: f32 = 8.0;
@@ -40,6 +40,17 @@ pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
     u.chain(aeronefs.iter().map(|a| Cible { numero: a.numero, pos: a.pos, rayon: RAYON_AERONEF })).collect()
 }
 
+/// Rayon d'une munition en vol pour le clic (m) : large, elle file vite.
+pub const RAYON_MUNITION: f32 = 25.0;
+
+/// Munitions en vol, comme cibles du clic (à leur position dessinée, `position`).
+pub fn cibles_munitions(munitions: &[MunitionVue], position: impl Fn(u32) -> Option<Pos>) -> Vec<Cible> {
+    munitions
+        .iter()
+        .map(|m| Cible { numero: m.numero, pos: position(m.numero).unwrap_or(m.pos), rayon: RAYON_MUNITION })
+        .collect()
+}
+
 /// État d'un aéronef en mots.
 pub fn phase(p: PhaseVol) -> &'static str {
     match p {
@@ -48,6 +59,7 @@ pub fn phase(p: PhaseVol) -> &'static str {
         PhaseVol::Croisiere => "en vol",
         PhaseVol::Descente => "se pose",
         PhaseVol::Panne => "panne sèche",
+        PhaseVol::Roulage => "roule sur la piste",
     }
 }
 
@@ -82,6 +94,13 @@ impl Textes {
         match c.unites().get(genre as usize) {
             Some(u) => self.texte(&format!("unite-{}", u.id)),
             None => format!("unité {genre}"),
+        }
+    }
+    /// Nom d'un type de bombe.
+    pub fn nom_bombe(&self, c: &Catalogue, bombe: u16) -> String {
+        match c.bombes().get(usize::from(bombe)) {
+            Some(b) => self.texte(&format!("bombe-{}", b.id)),
+            None => format!("bombe {bombe}"),
         }
     }
     /// Nom d'un type d'aéronef.
@@ -278,6 +297,19 @@ impl Connues {
     /// Après un état reçu : retient les choisies vues, oublie les disparues, et
     /// retire de la sélection ce qui n'existe plus.
     pub fn retenir(&mut self, sel: &mut Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], vue: Pos) {
+        self.retenir_avec(sel, unites, aeronefs, &[], vue);
+    }
+
+    /// Comme [`Connues::retenir`], munitions en vol comprises : une munition choisie le
+    /// reste tant qu'elle est vue, et quitte la sélection à l'impact.
+    pub fn retenir_avec(
+        &mut self,
+        sel: &mut Selection,
+        unites: &[UniteVue],
+        aeronefs: &[AeronefVue],
+        munitions: &[MunitionVue],
+        vue: Pos,
+    ) {
         for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
             self.unites.insert(u.numero, *u);
         }
@@ -288,7 +320,8 @@ impl Connues {
         let vue_a: BTreeSet<u32> = aeronefs.iter().map(|a| a.numero).collect();
         self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
         self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
-        sel.0.retain(|n| self.unites.contains_key(n) || self.aeronefs.contains_key(n));
+        let en_vol: BTreeSet<u32> = munitions.iter().map(|m| m.numero).collect();
+        sel.0.retain(|n| self.unites.contains_key(n) || self.aeronefs.contains_key(n) || en_vol.contains(n));
     }
 
     /// Unités vues, plus les choisies hors de vue (dernier état connu).
@@ -379,6 +412,8 @@ mod tests {
                 consommation: 0.18,
                 debit_plein: 6.7,
                 portee_bruit: 2000.0,
+                voilure_fixe: None,
+                emport: None,
             }],
             textes: vec![Source {
                 module: "base".into(),
@@ -403,6 +438,8 @@ mod tests {
             passagers: 0,
             but: None,
             patrouille: None,
+            emport: 0,
+            frappe: None,
         }
     }
 
@@ -512,5 +549,28 @@ mod tests {
         k.retenir(&mut s, &[], &[h], BREST);
         assert_eq!(s.numeros(), [8]);
         assert!(k.unites(&[]).is_empty());
+    }
+
+    #[test]
+    fn munition_choisie_jusqu_a_l_impact() {
+        let m = MunitionVue {
+            numero: 50,
+            bombe: 0,
+            pos: BREST,
+            hauteur: 900,
+            cap: 0,
+            tireur: 7,
+            but: BREST.offset([800.0, 0.0]),
+            reste: 60,
+        };
+        let mut s = Selection::default();
+        s.cliquer(&cibles_munitions(&[m], |_| Some(BREST.offset([10.0, 0.0]))), BREST.offset([30.0, 0.0]), 1.5, false);
+        assert_eq!(s.numeros(), [50]);
+        let mut k = Connues::default();
+        k.retenir_avec(&mut s, &[], &[], &[m], BREST);
+        assert_eq!(s.numeros(), [50]);
+        // Impact : elle disparaît de l'état, et de la sélection.
+        k.retenir_avec(&mut s, &[], &[], &[], BREST);
+        assert!(s.0.is_empty());
     }
 }
