@@ -1,0 +1,596 @@
+//! Affichage Commandement (logique pure, testée en natif) : cartes de la
+//! sélection par type, ordre en cours, ordres possibles et pourquoi un ordre
+//! ne l'est pas, symboles APP-6 simplifiés rendus en pixels.
+//!
+//! Le panneau se lit comme un `kubectl get` groupé : une ligne (ici une
+//! carte) par type d'unité, avec le compte et l'état agrégé ; le détail par
+//! unité ne sert qu'à l'état (mordue, en marche).
+
+use std::collections::BTreeMap;
+
+use beta1_common::catalogue::Catalogue;
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{AeronefVue, PhaseVol, U_EN_MARCHE, U_MORDUE, UniteVue};
+
+use crate::selection::{Selection, Textes, phase};
+
+/// Distance (m) au-delà de laquelle un véhicule n'est pas proposé pour embarquer.
+pub const PORTEE_EMBARQUER: f32 = 500.0;
+
+/// Symbole APP-6 simplifié : cadre ami, signe de l'arme ou du type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Symbole {
+    /// Infanterie : croix de Saint-André.
+    Infanterie,
+    /// Chef : infanterie, barre de commandement en bas.
+    Chef,
+    /// Mitrailleur : infanterie et flèche (arme collective).
+    Mitrailleur,
+    /// Véhicule à chenilles : ovale en bas du cadre.
+    Chenilles,
+    /// Véhicule à roues : deux roues en bas du cadre.
+    Roues,
+    /// Hélicoptère : nœud papillon couché.
+    Helicoptere,
+    /// Drone : chevron.
+    Drone,
+}
+
+impl Symbole {
+    /// Symbole d'un type d'unité du catalogue.
+    pub fn unite(c: &Catalogue, genre: u16) -> Symbole {
+        let Some(t) = c.unites().get(usize::from(genre)) else { return Symbole::Infanterie };
+        if t.vehicule.is_some() {
+            let chenille = c.itineraires().get(t.itineraire.0 as usize).is_some_and(|i| i.chenille);
+            return if chenille { Symbole::Chenilles } else { Symbole::Roues };
+        }
+        if t.id.contains("chef") {
+            Symbole::Chef
+        } else if t.id.contains("mitrailleur") {
+            Symbole::Mitrailleur
+        } else {
+            Symbole::Infanterie
+        }
+    }
+
+    /// Symbole d'un type d'aéronef.
+    pub fn aeronef(c: &Catalogue, genre: u16) -> Symbole {
+        match c.aeronefs().get(usize::from(genre)) {
+            Some(a) if a.id.contains("spyranger") || a.id.contains("drone") => Symbole::Drone,
+            _ => Symbole::Helicoptere,
+        }
+    }
+}
+
+/// État agrégé d'une carte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Etat {
+    /// Tous à l'arrêt.
+    Arret,
+    /// Au moins un en marche.
+    EnMarche,
+    /// Aéronef : sa phase de vol.
+    Vol(&'static str),
+}
+
+/// Une carte du panneau de sélection : un type d'unité choisi.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Carte {
+    /// Clé de tri : soldats, puis véhicules, puis aéronefs, par type.
+    pub cle: (u8, u16),
+    /// Nom du type (catalogue).
+    pub nom: String,
+    pub symbole: Symbole,
+    /// Unités de ce type dans la sélection.
+    pub nombre: usize,
+    /// Mordues parmi elles.
+    pub mordues: usize,
+    pub etat: Etat,
+    /// Mordue ou non, par unité (petits carrés), dans l'ordre des numéros.
+    pub membres: Vec<bool>,
+    /// Carburant moyen (%), pour un véhicule ou un aéronef.
+    pub carburant: Option<u8>,
+    /// Passagers à bord, pour un véhicule ou un aéronef.
+    pub passagers: Option<u32>,
+    /// Numéros des unités de la carte (clic : ne garder qu'elles).
+    pub numeros: Vec<u32>,
+}
+
+/// Cartes de la sélection, triées : soldats, véhicules, aéronefs.
+pub fn cartes(
+    sel: &Selection,
+    unites: &[UniteVue],
+    aeronefs: &[AeronefVue],
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Vec<Carte> {
+    let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
+    for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
+        let cle = (u8::from(u.vehicule.is_some()), u.genre);
+        let carte = par.entry(cle).or_insert_with(|| Carte {
+            cle,
+            nom: c.map_or_else(|| format!("unité {}", u.genre), |c| textes.nom_unite(c, u.genre)),
+            symbole: c.map_or(Symbole::Infanterie, |c| Symbole::unite(c, u.genre)),
+            nombre: 0,
+            mordues: 0,
+            etat: Etat::Arret,
+            membres: Vec::new(),
+            carburant: None,
+            passagers: None,
+            numeros: Vec::new(),
+        });
+        let mordue = u.drapeaux & U_MORDUE != 0;
+        carte.nombre += 1;
+        carte.mordues += usize::from(mordue);
+        carte.membres.push(mordue);
+        carte.numeros.push(u.numero);
+        if u.drapeaux & U_EN_MARCHE != 0 {
+            carte.etat = Etat::EnMarche;
+        }
+        if let Some(e) = u.vehicule {
+            carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(e.carburant)));
+            *carte.passagers.get_or_insert(0) += u32::from(e.passagers);
+        }
+    }
+    for a in aeronefs.iter().filter(|a| sel.0.contains(&a.numero)) {
+        let cle = (2, a.genre);
+        let carte = par.entry(cle).or_insert_with(|| Carte {
+            cle,
+            nom: c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre)),
+            symbole: c.map_or(Symbole::Helicoptere, |c| Symbole::aeronef(c, a.genre)),
+            nombre: 0,
+            mordues: 0,
+            etat: Etat::Vol(phase(a.phase)),
+            membres: Vec::new(),
+            carburant: None,
+            passagers: None,
+            numeros: Vec::new(),
+        });
+        carte.nombre += 1;
+        carte.membres.push(false);
+        carte.numeros.push(a.numero);
+        if a.phase != PhaseVol::Pose {
+            carte.etat = Etat::Vol(phase(a.phase));
+        }
+        carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(a.carburant)));
+        *carte.passagers.get_or_insert(0) += u32::from(a.passagers);
+    }
+    par.into_values().collect()
+}
+
+fn pourcent(x: u8) -> u8 {
+    (f32::from(x) / 255.0 * 100.0).round() as u8
+}
+
+/// Moyenne courante : `n` valeurs, dont la dernière est `x`.
+fn moyenne(avant: Option<u8>, n: usize, x: u8) -> u8 {
+    match avant {
+        None => x,
+        Some(m) => ((f32::from(m) * (n - 1) as f32 + f32::from(x)) / n as f32).round() as u8,
+    }
+}
+
+/// Ordre en cours de la sélection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrdreEnCours {
+    /// Aucune unité n'a de but : elles tiennent.
+    Tenir,
+    /// Toutes vont au même but, à `distance` m (du centre de la sélection), en ≈ `secondes`.
+    Rejoindre { but: Pos, distance: f32, secondes: Option<f32> },
+    /// Des buts différents.
+    Divers,
+}
+
+/// Centre de la sélection (unités et aéronefs vus), s'il y en a.
+pub fn centre(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Option<Pos> {
+    let pos: Vec<Pos> = unites
+        .iter()
+        .filter(|u| sel.0.contains(&u.numero))
+        .map(|u| u.pos)
+        .chain(aeronefs.iter().filter(|a| sel.0.contains(&a.numero)).map(|a| a.pos))
+        .collect();
+    let p0 = *pos.first()?;
+    let n = pos.len() as f32;
+    let (sx, sy) = pos.iter().fold((0.0, 0.0), |(x, y), p| {
+        let v = p0.vector_to(*p);
+        (x + v[0], y + v[1])
+    });
+    Some(p0.offset([sx / n, sy / n]))
+}
+
+/// Ordre en cours : but commun, distance et durée estimée à la vitesse de marche du plus lent.
+pub fn ordre_en_cours(
+    sel: &Selection,
+    unites: &[UniteVue],
+    aeronefs: &[AeronefVue],
+    c: Option<&Catalogue>,
+) -> Option<OrdreEnCours> {
+    let choisies: Vec<&UniteVue> = unites.iter().filter(|u| sel.0.contains(&u.numero)).collect();
+    let appareils: Vec<&AeronefVue> = aeronefs.iter().filter(|a| sel.0.contains(&a.numero)).collect();
+    if choisies.is_empty() && appareils.is_empty() {
+        return None;
+    }
+    let buts: Vec<Option<Pos>> = choisies.iter().map(|u| u.but).chain(appareils.iter().map(|a| a.but)).collect();
+    if buts.iter().all(Option::is_none) {
+        return Some(OrdreEnCours::Tenir);
+    }
+    let premier = buts.iter().flatten().next().copied()?;
+    // Une formation : les buts d'un même ordre sont à quelques mètres les uns des autres.
+    let communs = buts.iter().all(|b| b.is_some_and(|b| b.distance(premier) < 30.0));
+    if !communs {
+        return Some(OrdreEnCours::Divers);
+    }
+    let depart = centre(sel, unites, aeronefs)?;
+    let distance = depart.distance(premier);
+    let vitesse = choisies
+        .iter()
+        .filter_map(|u| c.and_then(|c| c.unites().get(usize::from(u.genre))).map(|t| t.vitesse_marche))
+        .chain(
+            appareils.iter().filter_map(|a| c.and_then(|c| c.aeronefs().get(usize::from(a.genre))).map(|t| t.vitesse)),
+        )
+        .fold(f32::INFINITY, f32::min);
+    let secondes = (vitesse.is_finite() && vitesse > 0.0).then(|| distance / vitesse);
+    Some(OrdreEnCours::Rejoindre { but: premier, distance, secondes })
+}
+
+/// « 412 m », « 1,2 km », « 38 km ».
+pub fn distance(m: f32) -> String {
+    if m < 1000.0 {
+        format!("{} m", (m / 10.0).round() as u32 * 10)
+    } else if m < 10_000.0 {
+        format!("{} km", virgule(m / 1000.0))
+    } else {
+        format!("{} km", (m / 1000.0).round() as u32)
+    }
+}
+
+/// « ≈ 5 min », « ≈ 1 h 20 ».
+pub fn duree(s: f32) -> String {
+    let mn = (s / 60.0).round().max(1.0) as u32;
+    if mn < 60 { format!("≈ {mn} min") } else { format!("≈ {} h {:02}", mn / 60, mn % 60) }
+}
+
+fn virgule(x: f32) -> String {
+    format!("{x:.1}").replace('.', ",")
+}
+
+/// Ordres de la barre, dans l'ordre d'affichage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ordre {
+    Rejoindre,
+    Tenir,
+    Embarquer,
+    Debarquer,
+}
+
+impl Ordre {
+    pub const TOUS: [Ordre; 4] = [Ordre::Rejoindre, Ordre::Tenir, Ordre::Embarquer, Ordre::Debarquer];
+
+    pub fn nom(self) -> &'static str {
+        match self {
+            Ordre::Rejoindre => "Rejoindre",
+            Ordre::Tenir => "Tenir",
+            Ordre::Embarquer => "Embarquer",
+            Ordre::Debarquer => "Débarquer",
+        }
+    }
+
+    /// Touche ou geste.
+    pub fn touche(self) -> &'static str {
+        match self {
+            Ordre::Rejoindre | Ordre::Embarquer => "clic dr.",
+            Ordre::Tenir => "T",
+            Ordre::Debarquer => "B",
+        }
+    }
+}
+
+/// Un ordre est possible, ou pourquoi il ne l'est pas.
+pub fn possible(
+    o: Ordre,
+    sel: &Selection,
+    unites: &[UniteVue],
+    aeronefs: &[AeronefVue],
+    c: Option<&Catalogue>,
+) -> Result<(), &'static str> {
+    if sel.0.is_empty() {
+        return Err("Aucune unité choisie.");
+    }
+    match o {
+        Ordre::Rejoindre | Ordre::Tenir => Ok(()),
+        Ordre::Embarquer => {
+            let soldats = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none());
+            if !soldats {
+                return Err("Seuls des soldats embarquent.");
+            }
+            let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
+            let a_des_places = |u: &UniteVue| {
+                c.and_then(|c| c.unites().get(usize::from(u.genre)))
+                    .is_none_or(|t| t.vehicule.as_ref().is_some_and(|v| v.places > 0))
+            };
+            let vehicule = unites.iter().any(|u| {
+                u.vehicule.is_some()
+                    && u.drapeaux & U_EN_MARCHE == 0
+                    && a_des_places(u)
+                    && u.pos.distance(centre) <= PORTEE_EMBARQUER
+            });
+            let aeronef =
+                aeronefs.iter().any(|a| a.phase == PhaseVol::Pose && a.pos.distance(centre) <= PORTEE_EMBARQUER);
+            if vehicule || aeronef {
+                Ok(())
+            } else {
+                Err("Aucun véhicule ni aéronef ami à l'arrêt, avec des places, à portée de la sélection.")
+            }
+        }
+        Ordre::Debarquer => {
+            let v = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_some_and(|e| e.passagers > 0));
+            let a = aeronefs.iter().any(|a| sel.0.contains(&a.numero) && a.passagers > 0);
+            if v || a { Ok(()) } else { Err("Aucun véhicule ni aéronef choisi n'a de passagers.") }
+        }
+    }
+}
+
+/// Couleurs du symbole : fond (ami), trait (papier).
+pub const FOND_AMI: [u8; 4] = [0x6f, 0x8d, 0xb5, 0xff];
+pub const TRAIT: [u8; 4] = [0xec, 0xe4, 0xd0, 0xff];
+
+/// Symbole en pixels RGBA (`l` × `h`), fond transparent autour du cadre.
+pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
+    let mut px = vec![0u8; (l * h * 4) as usize];
+    let mut poser = |x: i32, y: i32, c: [u8; 4]| {
+        if (0..l as i32).contains(&x) && (0..h as i32).contains(&y) {
+            let i = ((y as u32 * l + x as u32) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    let (x1, y1) = (l as i32 - 1, h as i32 - 1);
+    // Fond, puis cadre de 2 px.
+    for y in 0..=y1 {
+        for x in 0..=x1 {
+            let bord = x < 2 || y < 2 || x > x1 - 2 || y > y1 - 2;
+            poser(x, y, if bord { TRAIT } else { FOND_AMI });
+        }
+    }
+    let mut ligne = |a: (i32, i32), b: (i32, i32)| {
+        // Bresenham, 2 px d'épaisseur.
+        let (dx, dy) = ((b.0 - a.0).abs(), -(b.1 - a.1).abs());
+        let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
+        let (mut x, mut y, mut err) = (a.0, a.1, dx + dy);
+        loop {
+            poser(x, y, TRAIT);
+            poser(x + 1, y, TRAIT);
+            if x == b.0 && y == b.1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    };
+    let (cx, cy) = (x1 / 2, y1 / 2);
+    match s {
+        Symbole::Infanterie | Symbole::Chef | Symbole::Mitrailleur => {
+            ligne((2, 2), (x1 - 3, y1 - 2));
+            ligne((x1 - 3, 2), (2, y1 - 2));
+            if s == Symbole::Chef {
+                ligne((cx - l as i32 / 5, y1 - 5), (cx + l as i32 / 5, y1 - 5));
+            }
+            if s == Symbole::Mitrailleur {
+                ligne((cx, 4), (cx, y1 - 4));
+                ligne((cx - 4, 8), (cx, 4));
+                ligne((cx + 4, 8), (cx, 4));
+            }
+        }
+        Symbole::Chenilles => {
+            let (g, d, b) = (l as i32 / 5, x1 - l as i32 / 5, y1 - h as i32 / 4);
+            ligne((g + 3, cy), (d - 3, cy));
+            ligne((g + 3, b), (d - 3, b));
+            ligne((g, cy + 3), (g, b - 3));
+            ligne((d - 1, cy + 3), (d - 1, b - 3));
+            ligne((g, cy + 3), (g + 3, cy));
+            ligne((g, b - 3), (g + 3, b));
+            ligne((d - 1, cy + 3), (d - 4, cy));
+            ligne((d - 1, b - 3), (d - 4, b));
+        }
+        Symbole::Roues => {
+            let b = y1 - h as i32 / 4;
+            for x in [l as i32 / 3, x1 - l as i32 / 3] {
+                ligne((x - 2, b - 2), (x + 2, b - 2));
+                ligne((x - 2, b + 2), (x + 2, b + 2));
+                ligne((x - 2, b - 2), (x - 2, b + 2));
+                ligne((x + 2, b - 2), (x + 2, b + 2));
+            }
+            ligne((l as i32 / 5, cy), (x1 - l as i32 / 5, cy));
+        }
+        Symbole::Helicoptere => {
+            let (g, d) = (l as i32 / 5, x1 - l as i32 / 5);
+            ligne((g, 5), (cx, cy));
+            ligne((g, y1 - 5), (cx, cy));
+            ligne((d, 5), (cx, cy));
+            ligne((d, y1 - 5), (cx, cy));
+            ligne((g, 5), (g, y1 - 5));
+            ligne((d, 5), (d, y1 - 5));
+        }
+        Symbole::Drone => {
+            ligne((l as i32 / 5, 6), (cx, y1 - 6));
+            ligne((cx, y1 - 6), (x1 - l as i32 / 5, 6));
+        }
+    }
+    px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beta1_common::catalogue::{
+        ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
+    };
+    use beta1_common::geo::TileId;
+    use beta1_common::protocol::EtatVehicule;
+
+    const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
+
+    fn u(numero: u32, genre: u16, d: [f32; 2]) -> UniteVue {
+        UniteVue { numero, genre, pos: BREST.offset(d), cap: 0, drapeaux: 0, but: None, vehicule: None }
+    }
+
+    fn catalogue() -> Catalogue {
+        let unite = |id: &str, iti: u8| TypeUnite {
+            id: id.into(),
+            itineraire: IdItineraire(iti),
+            vitesse_marche: 1.4,
+            vitesse_course: 3.5,
+            arme: None,
+            dotation: 0,
+            vehicule: None,
+        };
+        let vehicule = |id: &str, places, iti| TypeUnite {
+            vitesse_marche: 10.0,
+            vitesse_course: 15.0,
+            vehicule: Some(Motorisation {
+                places,
+                carburant: "F-34".into(),
+                reservoir: 500.0,
+                consommation: 0.0007,
+                debit_plein: 1.7,
+                portee_bruit: 1000.0,
+                ecart: 12.0,
+                longueur: 7.6,
+                largeur: 3.0,
+            }),
+            ..unite(id, iti)
+        };
+        let classe = |id: &str, chenille| ClasseItineraire {
+            id: id.into(),
+            masse_t: 0,
+            largeur_dm: 0,
+            hauteur_dm: 0,
+            chenille,
+            vmax: [8; 7],
+        };
+        Catalogue::new(Contenu {
+            mods: vec![("base".into(), "0.1.0".into())],
+            // Triés par identifiant, comme le catalogue les range.
+            itineraires: vec![classe("chenille", true), classe("pieton", false)],
+            unites: vec![
+                unite("chef-de-groupe", 1),
+                unite("fusilier", 1),
+                vehicule("leclerc", 0, 0),
+                unite("mitrailleur", 1),
+                vehicule("vbci", 9, 1),
+            ],
+            aeronefs: vec![TypeAeronef {
+                id: "nh90-caiman-tth".into(),
+                vitesse: 72.0,
+                vitesse_verticale: 6.0,
+                hauteur_croisiere: 150.0,
+                places: 20,
+                carburant: "F-34".into(),
+                reservoir: 2500.0,
+                consommation: 0.18,
+                debit_plein: 6.7,
+                portee_bruit: 2000.0,
+            }],
+            textes: vec![Source {
+                module: "base".into(),
+                chemin: "locales/fr/base.ftl".into(),
+                source: "unite-chef-de-groupe = Chef de groupe\nunite-fusilier = Fusilier\nunite-mitrailleur = Mitrailleur\nunite-vbci = VBCI\nunite-leclerc = Leclerc\naeronef-nh90-caiman-tth = NH90 Caïman\n".into(),
+            }],
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn sel(n: &[u32]) -> Selection {
+        Selection(n.iter().copied().collect())
+    }
+
+    #[test]
+    fn cartes_par_type() {
+        let c = catalogue();
+        let t = Textes::new(&c);
+        let mut unites = vec![u(0, 0, [0.0, 0.0]), u(1, 1, [1.0, 0.0]), u(2, 1, [2.0, 0.0]), u(3, 3, [3.0, 0.0])];
+        unites[2].drapeaux = U_MORDUE | U_EN_MARCHE;
+        unites.push(UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 3 }), ..u(9, 4, [20.0, 0.0]) });
+        let k = cartes(&sel(&[0, 1, 2, 3, 9]), &unites, &[], Some(&c), &t);
+        let noms: Vec<(&str, usize)> = k.iter().map(|k| (k.nom.as_str(), k.nombre)).collect();
+        assert_eq!(noms, [("Chef de groupe", 1), ("Fusilier", 2), ("Mitrailleur", 1), ("VBCI", 1)]);
+        assert_eq!(k[1].mordues, 1);
+        assert_eq!(k[1].membres, [false, true]);
+        assert_eq!(k[1].etat, Etat::EnMarche);
+        assert_eq!(k[0].symbole, Symbole::Chef);
+        assert_eq!(k[2].symbole, Symbole::Mitrailleur);
+        assert_eq!(k[3].symbole, Symbole::Roues);
+        assert_eq!((k[3].carburant, k[3].passagers), (Some(100), Some(3)));
+        assert_eq!(Symbole::unite(&c, 2), Symbole::Chenilles);
+    }
+
+    #[test]
+    fn ordre_en_cours_et_durees() {
+        let c = catalogue();
+        let mut unites = vec![u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0])];
+        assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c)), Some(OrdreEnCours::Tenir));
+        let but = BREST.offset([421.0, 0.0]);
+        unites[0].but = Some(but);
+        unites[1].but = Some(but.offset([3.0, 0.0]));
+        match ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c)) {
+            Some(OrdreEnCours::Rejoindre { distance: d, secondes: Some(s), .. }) => {
+                assert!((d - 420.0).abs() < 0.5);
+                assert_eq!(duree(s), "≈ 5 min");
+                assert_eq!(distance(d), "420 m");
+            }
+            o => panic!("{o:?}"),
+        }
+        unites[1].but = Some(BREST.offset([0.0, 900.0]));
+        assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c)), Some(OrdreEnCours::Divers));
+        assert_eq!(distance(1234.0), "1,2 km");
+        assert_eq!(distance(38_400.0), "38 km");
+        assert_eq!(duree(4_800.0), "≈ 1 h 20");
+    }
+
+    #[test]
+    fn ordres_possibles() {
+        let c = catalogue();
+        let mut unites = vec![u(0, 1, [0.0, 0.0])];
+        let s = sel(&[0]);
+        assert_eq!(possible(Ordre::Tenir, &s, &unites, &[], Some(&c)), Ok(()));
+        assert!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)).is_err());
+        assert!(possible(Ordre::Debarquer, &s, &unites, &[], Some(&c)).is_err());
+        let vbci = UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 2 }), ..u(9, 4, [100.0, 0.0]) };
+        unites.push(vbci);
+        assert_eq!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)), Ok(()));
+        // Le Leclerc n'a pas de places ; un VBCI trop loin ne compte pas.
+        unites[1] = UniteVue { genre: 2, ..vbci };
+        assert!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)).is_err());
+        unites[1] = UniteVue { pos: BREST.offset([900.0, 0.0]), ..vbci };
+        assert!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)).is_err());
+        assert_eq!(possible(Ordre::Debarquer, &sel(&[9]), &unites, &[], Some(&c)), Ok(()));
+        assert!(possible(Ordre::Tenir, &sel(&[]), &unites, &[], Some(&c)).is_err());
+    }
+
+    #[test]
+    fn symboles_en_pixels() {
+        for s in [
+            Symbole::Infanterie,
+            Symbole::Chef,
+            Symbole::Mitrailleur,
+            Symbole::Chenilles,
+            Symbole::Roues,
+            Symbole::Helicoptere,
+            Symbole::Drone,
+        ] {
+            let px = pixels(s, 40, 28);
+            assert_eq!(px.len(), 40 * 28 * 4);
+            // Coin : cadre ; centre du fond : couleur amie ou trait du signe.
+            assert_eq!(px[0..4], TRAIT);
+            let traits = px.chunks(4).filter(|p| *p == TRAIT).count();
+            assert!(traits > 2 * (40 + 28) * 2, "{s:?} sans signe");
+        }
+    }
+}

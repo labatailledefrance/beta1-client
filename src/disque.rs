@@ -42,11 +42,6 @@ fn racine() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
-/// Octets relus depuis le cache et écrits dedans depuis le démarrage.
-pub fn bilan() -> (u64, u64) {
-    (LUS.load(Ordering::Relaxed), ECRITS.load(Ordering::Relaxed))
-}
-
 fn chemin(e: &Entree) -> Option<PathBuf> {
     // Noms produits par `cache` (sans `/` ni `..`) : restent sous la racine.
     Some(racine()?.join(&e.dossier).join(&e.nom))

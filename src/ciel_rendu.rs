@@ -135,9 +135,6 @@ struct Ciel;
 #[derive(Component)]
 struct Pluie;
 
-#[derive(Component)]
-struct LigneMeteo;
-
 /// Phases des animations (bornées : pas de temps absolu dans les shaders, C-01).
 #[derive(Resource, Default)]
 struct Phases {
@@ -213,11 +210,6 @@ fn creer(
         NotShadowReceiver,
         Pluie,
     ));
-    commands.spawn((
-        LigneMeteo,
-        Text::new(""),
-        Node { position_type: PositionType::Absolute, top: px(44), right: px(12), ..default() },
-    ));
 }
 
 fn v4(c: [f32; 3], w: f32) -> Vec4 {
@@ -247,7 +239,6 @@ fn appliquer(
     >,
     mut mats_ciel: ResMut<Assets<MatCiel>>,
     mut mats_pluie: ResMut<Assets<MatPluie>>,
-    mut lignes: Query<&mut Text, With<LigneMeteo>>,
 ) {
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
     // Essais : `LBDF_HEURE=h` (heure UTC) fixe l'heure du ciel, côté client seulement.
@@ -357,14 +348,6 @@ fn appliquer(
             } else {
                 Vec4::new(0.6 * clair, 0.65 * clair, 0.72 * clair, 0.32)
             };
-        }
-    }
-
-    // Heure légale et météo, en haut à droite.
-    if let Ok(mut texte) = lignes.single_mut() {
-        let s = format!("{} — {}", ciel::heure_locale(zone, heure), ciel::resume(&m));
-        if texte.0 != s {
-            texte.0 = s;
         }
     }
 }

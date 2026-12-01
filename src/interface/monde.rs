@@ -1,0 +1,191 @@
+//! Retours de l'affichage Commandement dans le monde : crochets autour de la
+//! sélection, symbole APP-6 au-dessus, trajet vers le but en pointillés,
+//! repère d'arrivée avec sa distance et sa durée.
+
+use bevy::prelude::*;
+
+use super::charte::{AMI, PANNEAU, PAPIER, Style};
+use super::{Affichage, Symboles};
+use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::commandement::{self, OrdreEnCours, Symbole};
+use crate::terrain::Terrain;
+
+#[derive(Component)]
+pub struct EtiquetteArrivee;
+#[derive(Component)]
+pub struct SymboleGroupe;
+
+/// Crée les nœuds à la première image, puis les place.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn dessiner(
+    mut commands: Commands,
+    a: Res<Affichage>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    terrain: Res<Terrain>,
+    symboles: Res<Symboles>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
+    mut etiquette: Query<(&mut Node, &Children), (With<EtiquetteArrivee>, Without<SymboleGroupe>)>,
+    mut symbole: Query<(&mut Node, &mut ImageNode), (With<SymboleGroupe>, Without<EtiquetteArrivee>)>,
+    mut textes: Query<&mut Text>,
+    mut fait: Local<bool>,
+    mut gizmos: Gizmos,
+) {
+    if !*fait {
+        *fait = true;
+        commands.spawn((
+            EtiquetteArrivee,
+            Node {
+                position_type: PositionType::Absolute,
+                padding: UiRect::axes(px(8), px(2)),
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PANNEAU),
+            BorderColor::all(AMI),
+            // Sous les panneaux.
+            GlobalZIndex(-1),
+            children![(Text::new(""), Style::Texte(18.0), TextColor(PAPIER))],
+        ));
+        commands.spawn((
+            SymboleGroupe,
+            ImageNode::default(),
+            GlobalZIndex(-1),
+            Node {
+                position_type: PositionType::Absolute,
+                width: px(40),
+                height: px(28),
+                display: Display::None,
+                ..default()
+            },
+        ));
+        return;
+    }
+    let cacher = |n: &mut Node| {
+        if n.display != Display::None {
+            n.display = Display::None;
+        }
+    };
+    let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
+    let s = &state.0;
+    let rien = *a != Affichage::Commandement || globe.actif() || sel.selection.0.is_empty();
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    let centre = commandement::centre(&sel.selection, &s.unites, &s.aeronefs);
+    let (Some(centre), false) = (centre, rien) else {
+        for (mut n, _) in &mut etiquette {
+            cacher(&mut n);
+        }
+        for (mut n, _) in &mut symbole {
+            cacher(&mut n);
+        }
+        return;
+    };
+    let px_m = v.echelle; // mètres par pixel au point visé
+    // Crochets autour de la sélection (au sol, sur son emprise).
+    let points: Vec<Vec3> = s
+        .unites
+        .iter()
+        .filter(|u| sel.selection.0.contains(&u.numero))
+        .map(|u| u.pos)
+        .chain(s.aeronefs.iter().filter(|a| sel.selection.0.contains(&a.numero)).map(|a| a.pos))
+        .map(|p| sol(v, relief, p))
+        .collect();
+    let marge = (10.0 * px_m).max(2.0);
+    let (mut bas, mut haut) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    for p in &points {
+        bas = bas.min(p.truncate());
+        haut = haut.max(p.truncate());
+    }
+    let (bas, haut) = (bas - Vec2::splat(marge), haut + Vec2::splat(marge));
+    let z = points.iter().map(|p| p.z).fold(f32::MIN, f32::max);
+    // Bras des crochets : un quart du petit côté, entre 6 et 24 px à l'écran.
+    let bras = ((haut - bas).min_element() * 0.25).clamp(6.0 * px_m, 24.0 * px_m);
+    for (coin, dx, dy) in [
+        (bas, 1.0, 1.0),
+        (Vec2::new(haut.x, bas.y), -1.0, 1.0),
+        (haut, -1.0, -1.0),
+        (Vec2::new(bas.x, haut.y), 1.0, -1.0),
+    ] {
+        let c = coin.extend(z);
+        gizmos.line(c, c + Vec3::new(dx * bras, 0.0, 0.0), PAPIER);
+        gizmos.line(c, c + Vec3::new(0.0, dy * bras, 0.0), PAPIER);
+    }
+    // Symbole APP-6 au-dessus du groupe.
+    let principal = commandement::cartes(
+        &sel.selection,
+        &s.unites,
+        &s.aeronefs,
+        s.catalogue.as_ref(),
+        &sel.textes.clone().unwrap_or_default(),
+    )
+    .into_iter()
+    .max_by_key(|k| k.nombre)
+    .map_or(Symbole::Infanterie, |k| k.symbole);
+    let c3 = sol(v, relief, centre);
+    for (mut n, mut img) in &mut symbole {
+        match cam.world_to_viewport(gt, c3) {
+            Ok(e) => {
+                n.left = px(e.x - 20.0);
+                n.top = px(e.y - 28.0 - ((haut.y - bas.y) / px_m / 2.0).min(200.0) - 18.0);
+                n.display = Display::Flex;
+                if let Some(h) = symboles.0.get(&principal)
+                    && img.image != *h
+                {
+                    img.image = h.clone();
+                }
+            }
+            Err(_) => cacher(&mut n),
+        }
+    }
+    // Trajet et arrivée.
+    let ordre = commandement::ordre_en_cours(&sel.selection, &s.unites, &s.aeronefs, s.catalogue.as_ref());
+    let Some(OrdreEnCours::Rejoindre { but, distance, secondes }) = ordre else {
+        for (mut n, _) in &mut etiquette {
+            cacher(&mut n);
+        }
+        return;
+    };
+    let b = sol(v, relief, but);
+    let pas = 8.0 * px_m;
+    let longueur = (b - c3).length();
+    if longueur > pas {
+        let dir = (b - c3) / longueur;
+        let mut t = 0.0;
+        while t < longueur {
+            let fin = (t + pas).min(longueur);
+            gizmos.line(c3 + dir * t, c3 + dir * fin, AMI);
+            t += 2.0 * pas;
+        }
+    }
+    let r = (12.0 * px_m).max(2.0);
+    gizmos.circle(Isometry3d::from_translation(b), r, AMI).resolution(24);
+    gizmos.circle(Isometry3d::from_translation(b), r * 0.55, AMI).resolution(16);
+    let mat = Vec3::Z * 36.0 * px_m;
+    gizmos.line(b, b + mat, PAPIER);
+    let drapeau = [b + mat, b + mat * 0.65 + Vec3::X * 18.0 * px_m, b + mat * 0.3];
+    gizmos.linestrip([drapeau[0], drapeau[1], drapeau[2]], AMI);
+    for (mut n, enfants) in &mut etiquette {
+        match cam.world_to_viewport(gt, b + mat) {
+            Ok(e) => {
+                n.left = px(e.x + 22.0);
+                n.top = px(e.y - 12.0);
+                n.display = Display::Flex;
+                let t = match secondes {
+                    Some(s) => format!("Arrivée · {} · {}", commandement::distance(distance), commandement::duree(s)),
+                    None => format!("Arrivée · {}", commandement::distance(distance)),
+                };
+                if let Some(&e) = enfants.first()
+                    && let Ok(mut x) = textes.get_mut(e)
+                    && x.0 != t
+                {
+                    x.0 = t;
+                }
+            }
+            Err(_) => cacher(&mut n),
+        }
+    }
+}
