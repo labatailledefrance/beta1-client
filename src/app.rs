@@ -256,6 +256,7 @@ pub fn run() {
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
         crate::terrain::TerrainPlugin,
+        crate::vehicules::VehiculesPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
@@ -301,6 +302,7 @@ pub fn run() {
                 .after(poll_network)
                 .after(poll_requetes),
             chargement.after(dessiner),
+            crate::vehicules::poser.after(dessiner),
             capture_essai,
         ),
     );
@@ -1129,8 +1131,12 @@ fn dessiner(
     mut horloge: Local<HorlogeZombies>,
     mut unites: Local<HorlogeUnites>,
     mut aeronefs: Local<HorlogeAeronefs>,
+    vehicules: Res<crate::vehicules::VehiculesRes>,
+    mut poses: ResMut<crate::vehicules::PosesAeronefs>,
     mut gizmos: Gizmos,
 ) {
+    // Aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
+    poses.0.clear();
     let maintenant = temps.elapsed_secs();
     if state.0.zombies.tick != horloge.tick {
         *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
@@ -1184,7 +1190,8 @@ fn dessiner(
         }
     }
     dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut gizmos);
-    dessiner_aeronefs(v, relief, &state.0, &aeronefs.0.extrapolation, &sel, maintenant, &mut gizmos);
+    let modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
+    dessiner_aeronefs(v, relief, &state.0, &aeronefs.0.extrapolation, &sel, maintenant, modeles, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -1273,8 +1280,16 @@ fn comme_unite(a: &beta1_common::protocol::AeronefVue) -> beta1_common::protocol
     }
 }
 
-/// Aéronefs en traits, en attendant leurs modèles : fuselage, poutre de queue, rotor qui
-/// tourne en vol ; en vol, son ombre au sol et un trait jusqu'à elle ; choisi, son point de poser.
+/// Modèles des aéronefs : prêts ou non, et poses à remplir pour `vehicules`.
+struct Modeles<'a> {
+    vehicules: &'a crate::vehicules::VehiculesRes,
+    poses: &'a mut Vec<crate::vehicules::PoseAeronef>,
+}
+
+/// Aéronefs : sur le relief, leur modèle s'il est prêt (posé par `vehicules`) ;
+/// sinon en traits : fuselage, poutre de queue, rotor qui tourne en vol. En vol,
+/// leur ombre au sol et un trait jusqu'à elle ; choisis, leur point de poser.
+#[allow(clippy::too_many_arguments)]
 fn dessiner_aeronefs(
     v: &Vue,
     relief: Option<&Terrain>,
@@ -1282,6 +1297,7 @@ fn dessiner_aeronefs(
     extrapolation: &crate::extrapolation::Extrapolation,
     sel: &SelectionRes,
     temps: f32,
+    modeles: Modeles,
     gizmos: &mut Gizmos,
 ) {
     use beta1_common::protocol::PhaseVol;
@@ -1301,22 +1317,40 @@ fn dessiner_aeronefs(
         let c = bas + Vec3::Z * h;
         let cap = f32::from(a.cap) / 256.0 * TAU;
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
-        let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
-        // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
-        let f = [c + avant * 7.0 * k, c + cote * 1.6 * k, c - avant * 6.0 * k, c - cote * 1.6 * k, c + avant * 7.0 * k];
-        gizmos.linestrip(f, trait_);
-        let queue = c - avant * 15.0 * k;
-        gizmos.line(c - avant * 6.0 * k, queue, trait_);
-        gizmos.line(queue - Vec3::Z * 1.2 * k, queue + Vec3::Z * 1.8 * k, trait_);
-        // Rotor : disque et quatre pales, qui tournent sauf posé.
         let r = crate::selection::RAYON_AERONEF * k;
-        let rotor = c + Vec3::Z * 0.5 * k;
-        gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.85, 0.9, 0.78, 0.25)).resolution(24);
-        let angle = if a.phase == PhaseVol::Pose { cap + FRAC_PI_2 / 2.0 } else { temps * VITESSE_ROTOR };
-        for q in 0..2 {
-            let t = angle + q as f32 * FRAC_PI_2;
-            let d = Vec3::new(t.cos(), t.sin(), 0.0) * r;
-            gizmos.line(rotor - d, rotor + d, pales);
+        let modele = state
+            .catalogue
+            .as_ref()
+            .and_then(|cat| cat.aeronef(beta1_common::catalogue::IdAeronef(a.genre)))
+            .and_then(|t| crate::modeles_vehicules::modele_aeronef(&t.id))
+            .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
+        if let Some(modele) = modele {
+            modeles.poses.push(crate::vehicules::PoseAeronef {
+                numero: a.numero,
+                modele,
+                centre: c,
+                cap,
+                echelle: k,
+                en_vol: a.phase != PhaseVol::Pose,
+            });
+        } else {
+            let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
+            // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
+            let f =
+                [c + avant * 7.0 * k, c + cote * 1.6 * k, c - avant * 6.0 * k, c - cote * 1.6 * k, c + avant * 7.0 * k];
+            gizmos.linestrip(f, trait_);
+            let queue = c - avant * 15.0 * k;
+            gizmos.line(c - avant * 6.0 * k, queue, trait_);
+            gizmos.line(queue - Vec3::Z * 1.2 * k, queue + Vec3::Z * 1.8 * k, trait_);
+            // Rotor : disque et quatre pales, qui tournent sauf posé.
+            let rotor = c + Vec3::Z * 0.5 * k;
+            gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.85, 0.9, 0.78, 0.25)).resolution(24);
+            let angle = if a.phase == PhaseVol::Pose { cap + FRAC_PI_2 / 2.0 } else { temps * VITESSE_ROTOR };
+            for q in 0..2 {
+                let t = angle + q as f32 * FRAC_PI_2;
+                let d = Vec3::new(t.cos(), t.sin(), 0.0) * r;
+                gizmos.line(rotor - d, rotor + d, pales);
+            }
         }
         if h > 0.5 {
             gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(16);

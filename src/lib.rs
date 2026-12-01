@@ -39,6 +39,7 @@ pub mod grain;
 pub mod lieux;
 pub mod maillage;
 pub mod modeles_arbres;
+pub mod modeles_vehicules;
 pub mod plages;
 pub mod population;
 pub mod relief;
@@ -59,6 +60,7 @@ mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;
 mod terrain;
+mod vehicules;
 
 /// Point d'entrée du client (`src/main.rs`).
 pub fn lancer() {
