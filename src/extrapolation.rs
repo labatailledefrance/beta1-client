@@ -114,7 +114,7 @@ mod tests {
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
     fn unite(x: f32, drapeaux: u8) -> UniteVue {
-        UniteVue { numero: 3, genre: 0, pos: BREST.offset([x, 0.0]), cap: 0, drapeaux, but: None }
+        UniteVue { numero: 3, genre: 0, pos: BREST.offset([x, 0.0]), cap: 0, drapeaux, but: None, vehicule: None }
     }
 
     fn x(e: &Extrapolation) -> f32 {

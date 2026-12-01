@@ -69,15 +69,6 @@ pub struct Modeles {
     pub modeles: Vec<Modele>,
 }
 
-/// Modèle d'un type d'aéronef du catalogue. Provisoire : le catalogue dira
-/// lui-même quel asset afficher quand les mods auront leurs `assets.toml` (F-03).
-pub fn modele_aeronef(id_catalogue: &str) -> Option<&'static str> {
-    match id_catalogue {
-        "nh90-caiman-tth" => Some("nh90-caiman"),
-        _ => None,
-    }
-}
-
 /// Lecteur borné : toute lecture hors du fichier est une erreur.
 struct Lecteur<'a> {
     b: &'a [u8],
@@ -254,8 +245,6 @@ pub mod tests {
         assert_eq!((n.triangles(), n.positions.len()), (4, 12));
         assert_eq!(n.couleurs[0], n.couleurs[2]);
         assert!(n.couleurs[0][1] < n.couleurs[3][1]);
-        assert_eq!(modele_aeronef("nh90-caiman-tth"), Some("nh90-caiman"));
-        assert_eq!(modele_aeronef("inconnu"), None);
     }
 
     #[test]

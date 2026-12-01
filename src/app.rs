@@ -222,6 +222,8 @@ const RAYON_UNITE: f32 = 0.5;
 const PIXELS_UNITE: f32 = 3.0;
 /// Rayon du rotor d'un aéronef à l'écran, au moins (pixels).
 const PIXELS_AERONEF: f32 = 6.0;
+/// Taille minimale d'un véhicule à l'écran (pixels de rayon).
+const PIXELS_VEHICULE: f32 = 5.0;
 /// Rotation du rotor (rad/s) : assez lente pour se voir.
 const VITESSE_ROTOR: f32 = 9.0;
 
@@ -927,7 +929,7 @@ fn passer_globe(
 }
 
 /// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller (sur un
-/// hélicoptère posé : embarquer) ; T : tenir ; B : débarquer.
+/// hélicoptère posé ou un véhicule : embarquer) ; T : tenir ; B : débarquer.
 #[allow(clippy::too_many_arguments)]
 fn souris_unites(
     connection: Option<NonSend<Connection>>,
@@ -996,12 +998,12 @@ fn souris_unites(
         let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
         curseur
             .and_then(monde)
-            .map(|p| sel.selection.clic_droit(&state.0.unites, &state.0.aeronefs, p, rayon))
+            .map(|p| sel.selection.clic_droit(&state.0.unites, &state.0.aeronefs, state.0.catalogue.as_ref(), p, rayon))
             .unwrap_or_default()
     } else if clavier.just_pressed(KeyCode::KeyT) {
         vec![(sel.selection.numeros(), Consigne::Tenir)]
     } else if clavier.just_pressed(KeyCode::KeyB) {
-        vec![(sel.selection.aeronefs(&state.0.aeronefs), Consigne::Debarquer)]
+        vec![(sel.selection.contenants(&state.0.unites, &state.0.aeronefs), Consigne::Debarquer)]
     } else {
         Vec::new()
     };
@@ -1132,10 +1134,10 @@ fn dessiner(
     mut unites: Local<HorlogeUnites>,
     mut aeronefs: Local<HorlogeAeronefs>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
-    mut poses: ResMut<crate::vehicules::PosesAeronefs>,
+    mut poses: ResMut<crate::vehicules::PosesVehicules>,
     mut gizmos: Gizmos,
 ) {
-    // Aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
+    // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
     poses.0.clear();
     let maintenant = temps.elapsed_secs();
     if state.0.zombies.tick != horloge.tick {
@@ -1189,8 +1191,8 @@ fn dessiner(
             y += 1000.0;
         }
     }
-    dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut gizmos);
-    let modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
+    let mut modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
+    dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     dessiner_aeronefs(v, relief, &state.0, &aeronefs.0.extrapolation, &sel, maintenant, modeles, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
@@ -1207,13 +1209,17 @@ fn dessiner(
     }
 }
 
-/// Unités (sélection, but, mordues), tirs récents, rectangle de sélection.
+/// Unités (sélection, but, mordues), tirs récents, rectangle de sélection. Un
+/// véhicule : sur le relief, son modèle s'il est prêt (posé par `vehicules`) ;
+/// sinon un rectangle de 7 × 3 m et un trait vers l'avant.
+#[allow(clippy::too_many_arguments)]
 fn dessiner_unites(
     v: &Vue,
     relief: Option<&Terrain>,
     state: &ClientState,
     extrapolation: &crate::extrapolation::Extrapolation,
     sel: &SelectionRes,
+    modeles: &mut Modeles,
     gizmos: &mut Gizmos,
 ) {
     let pt = |p: Pos| sol(v, relief, p);
@@ -1221,8 +1227,43 @@ fn dessiner_unites(
     let vert = Color::srgb(0.35, 0.9, 0.45);
     let violet = Color::srgb(0.75, 0.35, 0.95);
     let jaune = Color::srgb(1.0, 0.9, 0.3);
+    // De loin, une taille minimale à l'écran pour les véhicules.
+    let k = (PIXELS_VEHICULE * v.echelle / crate::selection::RAYON_VEHICULE).max(1.0);
     for u in &state.unites {
         let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos));
+        if u.vehicule.is_some() {
+            let cap = f32::from(u.cap) / 256.0 * std::f32::consts::TAU;
+            let id =
+                state.catalogue.as_ref().and_then(|cat| cat.unites().get(usize::from(u.genre))).map(|t| t.id.as_str());
+            let modele = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
+                .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
+            match modele {
+                Some(modele) => modeles.poses.push(crate::vehicules::PoseVehicule {
+                    numero: u.numero,
+                    modele,
+                    centre: c,
+                    cap,
+                    echelle: k,
+                    en_vol: false,
+                }),
+                None => {
+                    let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
+                    let (l, w) = (avant * 3.5 * k, cote * 1.5 * k);
+                    gizmos.linestrip([c + l + w, c - l + w, c - l - w, c + l - w, c + l + w], vert);
+                    gizmos.line(c, c + l * 1.4, vert);
+                }
+            }
+            let r = crate::selection::RAYON_VEHICULE * k;
+            if sel.selection.0.contains(&u.numero) {
+                gizmos.circle(Isometry3d::from_translation(c), r * 1.3, jaune).resolution(20);
+                if let Some(b) = u.but {
+                    let b = pt(b);
+                    gizmos.line(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                    gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), jaune);
+                }
+            }
+            continue;
+        }
         let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
         let couleur = if mordue { violet } else { vert };
         gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
@@ -1277,13 +1318,19 @@ fn comme_unite(a: &beta1_common::protocol::AeronefVue) -> beta1_common::protocol
         cap: a.cap,
         drapeaux: if vole { beta1_common::protocol::U_EN_MARCHE } else { 0 },
         but: a.but,
+        vehicule: None,
     }
 }
 
-/// Modèles des aéronefs : prêts ou non, et poses à remplir pour `vehicules`.
+/// Modèles des véhicules et des aéronefs : prêts ou non, et poses à remplir pour `vehicules`.
 struct Modeles<'a> {
     vehicules: &'a crate::vehicules::VehiculesRes,
-    poses: &'a mut Vec<crate::vehicules::PoseAeronef>,
+    poses: &'a mut Vec<crate::vehicules::PoseVehicule>,
+}
+
+/// Modèle 3D d'un type du catalogue, d'après l'affichage du serveur.
+fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, id: Option<&str>) -> Option<String> {
+    state.affichage.as_ref()?.modele(genre, id?).map(str::to_owned)
 }
 
 /// Aéronefs : sur le relief, leur modèle s'il est prêt (posé par `vehicules`) ;
@@ -1318,14 +1365,12 @@ fn dessiner_aeronefs(
         let cap = f32::from(a.cap) / 256.0 * TAU;
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::RAYON_AERONEF * k;
-        let modele = state
-            .catalogue
-            .as_ref()
-            .and_then(|cat| cat.aeronef(beta1_common::catalogue::IdAeronef(a.genre)))
-            .and_then(|t| crate::modeles_vehicules::modele_aeronef(&t.id))
+        let id =
+            state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre))).map(|t| t.id.as_str());
+        let modele = modele_de(state, beta1_common::affichage::GenreModele::Aeronef, id)
             .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
-            modeles.poses.push(crate::vehicules::PoseAeronef {
+            modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: a.numero,
                 modele,
                 centre: c,

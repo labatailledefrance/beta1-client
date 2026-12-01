@@ -1,8 +1,10 @@
-//! Aéronefs affichés avec leurs modèles (`modeles/vehicules.p24v`,
-//! [`crate::modeles_vehicules`]) : sur le relief, chaque aéronef est un petit
-//! arbre d'entités, une par pièce (caisse, rotors…), posé là où `dessiner`
-//! l'a placé ; les rotors tournent en vol. Sans modèle (fichier absent, type
-//! inconnu) ou sur la carte, les traits de `dessiner` restent.
+//! Véhicules terrestres et aéronefs affichés avec leurs modèles
+//! (`modeles/vehicules.p24v`, [`crate::modeles_vehicules`]) : sur le relief,
+//! chacun est un petit arbre d'entités, une par pièce (caisse, tourelle,
+//! rotors…), posé là où `dessiner` l'a placé ; les rotors tournent en vol. Le
+//! modèle d'un type vient de l'affichage envoyé par le serveur
+//! (`Affichage::modele`). Sans modèle (fichier absent, type sans modèle) ou
+//! sur la carte, les traits de `dessiner` restent.
 
 use std::collections::HashMap;
 
@@ -26,7 +28,7 @@ pub struct VehiculesPlugin;
 impl Plugin for VehiculesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VehiculesRes>()
-            .init_resource::<PosesAeronefs>()
+            .init_resource::<PosesVehicules>()
             .insert_non_send(Requetes::<ReqVehicules>::new())
             .add_systems(Update, charger);
     }
@@ -35,20 +37,21 @@ impl Plugin for VehiculesPlugin {
 #[derive(Clone, Copy)]
 struct ReqVehicules;
 
-/// Un aéronef à poser, d'après `dessiner` : centre du rendu, cap (rad),
-/// échelle (taille minimale à l'écran), rotors en marche.
-pub(crate) struct PoseAeronef {
+/// Un véhicule ou un aéronef à poser, d'après `dessiner` : centre du rendu
+/// (au sol pour un véhicule), cap (rad), échelle (taille minimale à l'écran),
+/// rotors en marche.
+pub(crate) struct PoseVehicule {
     pub numero: u32,
-    pub modele: &'static str,
+    pub modele: String,
     pub centre: Vec3,
     pub cap: f32,
     pub echelle: f32,
     pub en_vol: bool,
 }
 
-/// Aéronefs à poser à cette image ; vidé et rempli par `dessiner`.
+/// Véhicules et aéronefs à poser à cette image ; vidé et rempli par `dessiner`.
 #[derive(Resource, Default)]
-pub(crate) struct PosesAeronefs(pub Vec<PoseAeronef>);
+pub(crate) struct PosesVehicules(pub Vec<PoseVehicule>);
 
 /// Modèles prêts : maillages des deux niveaux de chaque pièce (aucun pour
 /// une pièce vide, qui ne sert que de pivot à ses enfants).
@@ -90,7 +93,7 @@ fn charger(
     for (_, r) in requetes.drain() {
         match r.map_err(|e| format!("{e:?}")).and_then(|rep| Modeles::lire(&rep.octets)) {
             Ok(m) => v.recu = Some(m),
-            Err(e) => warn!("{} absent ou illisible ({e}) : aéronefs en traits", modeles_vehicules::CHEMIN),
+            Err(e) => warn!("{} absent ou illisible ({e}) : véhicules en traits", modeles_vehicules::CHEMIN),
         }
     }
     if let Some(modeles) = v.recu.take() {
@@ -144,10 +147,10 @@ fn autour(pivot: [f32; 3], axe: u8, angle: f32) -> Transform {
     Transform::from_matrix(Mat4::from_translation(p) * Mat4::from_axis_angle(a, angle) * Mat4::from_translation(-p))
 }
 
-/// Pose les aéronefs de [`PosesAeronefs`] (après `dessiner`, dans `app`).
+/// Pose les véhicules et les aéronefs de [`PosesVehicules`] (après `dessiner`, dans `app`).
 pub(crate) fn poser(
     mut commands: Commands,
-    poses: Res<PosesAeronefs>,
+    poses: Res<PosesVehicules>,
     temps: Res<Time>,
     cameras: Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>,
     mut v: ResMut<VehiculesRes>,
@@ -157,7 +160,7 @@ pub(crate) fn poser(
     let v = &mut *v;
     let Some(prets) = &v.prets else { return };
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
-    // Aéronefs disparus (ou passés sur la carte) : retirés.
+    // Disparus (ou passés sur la carte) : retirés.
     v.poses.retain(|numero, (racine, _, _)| {
         let garde = poses.0.iter().any(|p| p.numero == *numero);
         if !garde {
@@ -167,7 +170,7 @@ pub(crate) fn poser(
     });
     let t = temps.elapsed_secs();
     for p in &poses.0 {
-        let (Some(modele), Some(handles)) = (prets.modeles.modele(p.modele), prets.meshes.get(p.modele)) else {
+        let (Some(modele), Some(handles)) = (prets.modeles.modele(&p.modele), prets.meshes.get(&p.modele)) else {
             continue;
         };
         let niveau = usize::from(p.centre.distance(camera) / p.echelle > LOIN);
