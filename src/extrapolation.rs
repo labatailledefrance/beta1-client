@@ -22,6 +22,35 @@ pub const SAUT: f32 = 10.0;
 /// Rappel de l'unité affichée vers sa position estimée (par seconde).
 pub const RAPPEL: f32 = 12.0;
 
+/// Horloge du serveur vue du client : décalage entre l'heure locale et celle des
+/// ticks. Comme NTP, on retient le plus petit décalage observé (le paquet le moins
+/// retardé) et on le laisse remonter lentement (dérive des horloges, route plus
+/// longue). L'âge d'un état se compte alors sur l'horloge du serveur, pas sur la
+/// réception : la gigue du réseau ne fait plus sauter les unités extrapolées.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HorlogeServeur {
+    decalage: Option<f32>,
+}
+
+/// Remontée du décalage vers une réception plus tardive, par état reçu.
+const REMONTEE: f32 = 0.02;
+
+impl HorlogeServeur {
+    /// Un état du `tick` reçu à l'heure locale `local` (s).
+    pub fn recevoir(&mut self, local: f32, tick: u64) {
+        let d = local - tick as f32 / TICKS_PER_SECOND as f32;
+        self.decalage = Some(match self.decalage {
+            Some(x) if d >= x => x + (d - x) * REMONTEE,
+            _ => d,
+        });
+    }
+
+    /// Âge (s) de l'état du `tick` à l'heure locale `local`.
+    pub fn age(&self, local: f32, tick: u64) -> f32 {
+        self.decalage.map_or(0.0, |x| local - (tick as f32 / TICKS_PER_SECOND as f32 + x))
+    }
+}
+
 /// Suivi d'une unité.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Suivi {
@@ -168,5 +197,24 @@ mod tests {
         assert_eq!(x(&e), 50.0);
         e.recevoir(16, &[]);
         assert_eq!(e.position(3), None);
+    }
+
+    #[test]
+    fn horloge_sans_gigue() {
+        let mut h = HorlogeServeur::default();
+        // États tous les 2 ticks (0,1 s), reçus avec 30 à 80 ms de retard selon le paquet.
+        let retards = [0.05, 0.03, 0.08, 0.04, 0.03, 0.07, 0.03, 0.06];
+        for (k, r) in retards.iter().enumerate() {
+            let tick = 1000 + 2 * k as u64;
+            let local = 10.0 + 0.1 * k as f32 + r;
+            h.recevoir(local, tick);
+        }
+        // L'âge suit le temps du serveur, à 30 ms près (le retard le plus court), sans la gigue.
+        let tick = 1014;
+        let depart = 10.0 + 0.7;
+        for t in [0.0f32, 0.02, 0.05] {
+            let age = h.age(depart + 0.03 + t, tick);
+            assert!((age - t).abs() < 0.005, "{age} au lieu de {t}");
+        }
     }
 }

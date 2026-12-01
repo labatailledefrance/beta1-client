@@ -1122,13 +1122,15 @@ pub(crate) fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
 /// de la caméra et le dessin, qui lisent les mêmes positions.
 pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<Extrapolees>) {
     let maintenant = temps.elapsed_secs();
-    let Extrapolees { unites, aeronefs } = &mut *ex;
+    let Extrapolees { unites, aeronefs, horloge } = &mut *ex;
     if state.0.tick_unites != unites.tick {
         unites.tick = state.0.tick_unites;
         unites.recu = maintenant;
         unites.extrapolation.recevoir(state.0.tick_unites, &state.0.unites);
+        horloge.recevoir(maintenant, state.0.tick_unites);
     }
-    let (age, pas) = (maintenant - unites.recu, maintenant - unites.image);
+    let age_serveur = horloge.age(maintenant, state.0.tick_unites);
+    let (age, pas) = (age_serveur, maintenant - unites.image);
     unites.image = maintenant;
     unites.extrapolation.avancer(age, pas);
     // Aéronefs : de même, plus vite.
@@ -1139,9 +1141,9 @@ pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<
         let vues: Vec<_> = state.0.aeronefs.iter().map(comme_unite).collect();
         h.extrapolation.recevoir(state.0.tick_unites, &vues);
     }
-    let (age, pas) = (maintenant - aeronefs.0.recu, maintenant - aeronefs.0.image);
+    let pas = maintenant - aeronefs.0.image;
     aeronefs.0.image = maintenant;
-    aeronefs.0.extrapolation.avancer(age, pas);
+    aeronefs.0.extrapolation.avancer(age_serveur, pas);
 }
 
 /// Grille des tiles, zombies et unités, en traits posés au sol.
@@ -1163,7 +1165,7 @@ fn dessiner(
     // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
     poses.0.clear();
     let maintenant = temps.elapsed_secs();
-    let Extrapolees { unites, aeronefs } = &*ex;
+    let Extrapolees { unites, aeronefs, .. } = &*ex;
     if state.0.zombies.tick != horloge.tick {
         *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
     }
@@ -1308,6 +1310,8 @@ struct HorlogeAeronefs(HorlogeUnites);
 pub(crate) struct Extrapolees {
     unites: HorlogeUnites,
     aeronefs: HorlogeAeronefs,
+    /// Horloge du serveur : l'âge des états sans la gigue du réseau.
+    horloge: crate::extrapolation::HorlogeServeur,
 }
 
 impl Extrapolees {

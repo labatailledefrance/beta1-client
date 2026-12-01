@@ -786,6 +786,7 @@ fn choisir_carte(
 }
 
 /// La caméra suit les unités suivies : son point visé glisse vers leur centre.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn suivre(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
@@ -794,6 +795,7 @@ pub(crate) fn suivre(
     mut hauteur: ResMut<HauteurVisee>,
     globe: Res<crate::app::GlobeRes>,
     ex: Res<crate::app::Extrapolees>,
+    temps: Res<Time>,
 ) {
     let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
         if hauteur.0 != 0.0 {
@@ -834,8 +836,11 @@ pub(crate) fn suivre(
         )
         .collect();
     hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
-    // Le point visé est sur les modèles : ils restent immobiles à l'écran.
-    v.centre = but;
+    // Le point visé rejoint les modèles, légèrement amorti (ce qui reste de gigue
+    // ne secoue pas le décor) ; loin (premier clic), il y saute.
+    let e = v.centre.vector_to(but);
+    let k = if (e[0] * e[0] + e[1] * e[1]).sqrt() > 2000.0 { 1.0 } else { 1.0 - (-temps.delta_secs() * 15.0).exp() };
+    v.centre = v.centre.offset([e[0] * k, e[1] * k]);
     v.recaler();
 }
 
