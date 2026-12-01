@@ -1050,11 +1050,17 @@ pub(crate) fn placer_camera(
     mut z: Local<f32>,
     mut fond: ResMut<ClearColor>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
+    visee: Res<crate::interface::HauteurVisee>,
 ) {
     let Some(v) = &vue.0 else { return };
     let dist = v.distance(hauteur(&fenetres));
-    // Point visé à l'altitude du sol (lissée : pas de saut quand une tile arrive).
-    let voulu = if dist <= crate::relief::VISIBLE { terrain.altitude(v.centre).unwrap_or(*z) } else { 0.0 };
+    // Point visé à l'altitude du sol, plus la hauteur des modèles suivis (lissée : pas de
+    // saut quand une tile arrive ou qu'un aéronef décolle).
+    let voulu = if dist <= crate::relief::VISIBLE {
+        terrain.altitude(v.centre).map(|h| h + visee.0).unwrap_or(*z)
+    } else {
+        0.0
+    };
     *z += (voulu - *z) * (1.0 - (-temps.delta_secs() * 8.0).exp());
     let c = v.monde(v.centre);
     let actif = globe.actif();

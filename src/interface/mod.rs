@@ -49,6 +49,14 @@ impl Affichage {
 #[derive(Resource, Default)]
 pub struct Suivi(pub Option<Vec<u32>>);
 
+/// Hauteur du point visé au-dessus du sol (m) : celle des modèles suivis
+/// (hauteur de vol d'un aéronef, milieu d'une unité au sol), 0 sans suivi.
+#[derive(Resource, Default)]
+pub struct HauteurVisee(pub f32);
+
+/// Milieu d'un modèle au sol (m) : soldat, véhicule.
+const MILIEU_AU_SOL: f32 = 1.2;
+
 /// Le curseur est sur un panneau : les clics ne vont pas au monde.
 #[derive(Resource, Default)]
 pub struct SourisSurInterface(pub bool);
@@ -115,6 +123,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<SourisSurInterface>()
             .init_resource::<Toast>()
             .init_resource::<Suivi>()
+            .init_resource::<HauteurVisee>()
             .init_resource::<Symboles>()
             .add_systems(Startup, (symboles, poser))
             .add_systems(
@@ -740,10 +749,16 @@ pub(crate) fn suivre(
     sel: Res<SelectionRes>,
     mut suivi: ResMut<Suivi>,
     mut vue: ResMut<VueRes>,
+    mut hauteur: ResMut<HauteurVisee>,
     globe: Res<crate::app::GlobeRes>,
     temps: Res<Time>,
 ) {
-    let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else { return };
+    let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
+        if hauteur.0 != 0.0 {
+            hauteur.0 = 0.0;
+        }
+        return;
+    };
     if globe.actif() {
         return;
     }
@@ -755,6 +770,19 @@ pub(crate) fn suivre(
         suivi.0 = None;
         return;
     };
+    // Hauteur des modèles suivis : moyenne des hauteurs de vol et du milieu des unités au sol.
+    let hauteurs: Vec<f32> = unites
+        .iter()
+        .filter(|u| numeros.contains(&u.numero))
+        .map(|_| MILIEU_AU_SOL)
+        .chain(
+            aeronefs
+                .iter()
+                .filter(|a| numeros.contains(&a.numero))
+                .map(|a| f32::from(a.hauteur) / 10.0 + MILIEU_AU_SOL),
+        )
+        .collect();
+    hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
     let e = v.centre.vector_to(but);
     // Loin (premier clic, unité hors de l'écran) : on y saute ; près : on glisse.
     let k = if (e[0] * e[0] + e[1] * e[1]).sqrt() > 2000.0 { 1.0 } else { 1.0 - (-temps.delta_secs() * 6.0).exp() };
