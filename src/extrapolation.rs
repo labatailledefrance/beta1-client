@@ -33,14 +33,33 @@ struct Suivi {
     affichee: Pos,
 }
 
+/// Vitesse au-delà de laquelle l'écart d'un aéronef n'est pas un vol (m/s).
+pub const VITESSE_MAX_AERONEF: f32 = 150.0;
+/// Écart au-delà duquel un aéronef affiché saute à sa position (m).
+pub const SAUT_AERONEF: f32 = 50.0;
+
 /// Unités suivies, par numéro.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Extrapolation {
     suivis: BTreeMap<u32, Suivi>,
     tick: Option<u64>,
+    vitesse_max: f32,
+    saut: f32,
+}
+
+/// Pour les unités au sol.
+impl Default for Extrapolation {
+    fn default() -> Self {
+        Extrapolation { suivis: BTreeMap::new(), tick: None, vitesse_max: VITESSE_MAX, saut: SAUT }
+    }
 }
 
 impl Extrapolation {
+    /// Pour les aéronefs : plus vite, sauts plus grands.
+    pub fn aeronefs() -> Extrapolation {
+        Extrapolation { vitesse_max: VITESSE_MAX_AERONEF, saut: SAUT_AERONEF, ..Default::default() }
+    }
+
     /// Nouvel état reçu au `tick` du serveur ; les unités absentes sont oubliées.
     pub fn recevoir(&mut self, tick: u64, unites: &[UniteVue]) {
         if self.tick == Some(tick) {
@@ -54,7 +73,8 @@ impl Extrapolation {
                 (Some(s), Some(dt)) if dt > 0.0 => {
                     let d = s.pos.vector_to(u.pos);
                     let v = [d[0] / dt, d[1] / dt];
-                    let marche = u.drapeaux & U_EN_MARCHE != 0 && (v[0] * v[0] + v[1] * v[1]).sqrt() <= VITESSE_MAX;
+                    let marche =
+                        u.drapeaux & U_EN_MARCHE != 0 && (v[0] * v[0] + v[1] * v[1]).sqrt() <= self.vitesse_max;
                     Suivi { pos: u.pos, vitesse: if marche { v } else { [0.0; 2] }, affichee: s.affichee }
                 }
                 (Some(s), _) => Suivi { pos: u.pos, vitesse: [0.0; 2], affichee: s.affichee },
@@ -72,8 +92,11 @@ impl Extrapolation {
         for s in self.suivis.values_mut() {
             let cible = s.pos.offset([s.vitesse[0] * t, s.vitesse[1] * t]);
             let d = s.affichee.vector_to(cible);
-            s.affichee =
-                if (d[0] * d[0] + d[1] * d[1]).sqrt() > SAUT { cible } else { s.affichee.offset([d[0] * k, d[1] * k]) };
+            s.affichee = if (d[0] * d[0] + d[1] * d[1]).sqrt() > self.saut {
+                cible
+            } else {
+                s.affichee.offset([d[0] * k, d[1] * k])
+            };
         }
     }
 
