@@ -721,15 +721,19 @@ fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>, mut globe: Re
     }
 }
 
-/// Essais : `LBDF_DEPART=ix,iy[,échelle m/px[,inclinaison °[,cap °]]]` remplace
-/// la caméra de départ donnée par le serveur.
+/// Essais : `LBDF_DEPART=x,y[,échelle m/px[,inclinaison °[,cap °]]]` remplace
+/// la caméra de départ donnée par le serveur : `x`, `y` en km dans la projection
+/// de la zone ; entiers, le centre de la tile ; décimaux, le point exact.
 fn depart_essai(v: &mut Vue) {
     let Ok(d) = std::env::var("LBDF_DEPART") else { return };
-    let n: Vec<f32> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let n: Vec<f64> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if n.len() < 2 {
         return;
     }
-    *v = Vue::new(Pos { tile: TileId { ix: n[0] as i32, iy: n[1] as i32 }, local: [0.0, 0.0] });
+    let local = |k: f64| if k.fract() == 0.0 { 0.0 } else { ((k - k.floor()) * 1000.0 - 500.0) as f32 };
+    let tile = TileId { ix: n[0].floor() as i32, iy: n[1].floor() as i32 };
+    *v = Vue::new(Pos { tile, local: [local(n[0]), local(n[1])] });
+    let n: Vec<f32> = n.iter().map(|&x| x as f32).collect();
     if let Some(e) = n.get(2) {
         v.echelle = *e;
     }
