@@ -88,6 +88,8 @@ pub struct ClientState {
     pub meteo: MeteoLocale,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
+    /// Joueurs connectés, au dernier état reçu.
+    pub joueurs: Option<u16>,
 }
 
 /// Ticks pendant lesquels un tir reste affiché.
@@ -114,6 +116,7 @@ impl Default for ClientState {
             horloge: None,
             meteo: MeteoLocale::CALME,
             invalid: 0,
+            joueurs: None,
         }
     }
 }
@@ -158,7 +161,10 @@ impl ClientState {
             (Ok(ServerMessage::Rejected { reason }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Rejected(reason)
             }
-            (Ok(ServerMessage::State { tick }), ConnectionStatus::Connected) => self.tick = Some(tick),
+            (Ok(ServerMessage::State { tick, joueurs }), ConnectionStatus::Connected) => {
+                self.tick = Some(tick);
+                self.joueurs = Some(joueurs);
+            }
             (
                 Ok(ServerMessage::Zombies { tick, ancre, total, retraits, poses, corrections }),
                 ConnectionStatus::Connected,
@@ -305,7 +311,16 @@ mod tests {
         use beta1_common::protocol::{TirVue, UniteVue};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
-        let u = UniteVue { numero: 4, genre: 0, pos: BREST, cap: 0, drapeaux: 0, but: None, vehicule: None };
+        let u = UniteVue {
+            numero: 4,
+            genre: 0,
+            pos: BREST,
+            cap: 0,
+            drapeaux: 0,
+            but: None,
+            vehicule: None,
+            munitions: None,
+        };
         let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true).unwrap();
         s.receive(&ServerMessage::Unites { tick: 10, unites: vec![u], aeronefs: vec![], tirs: vec![tir] }.encode());
         assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
@@ -400,7 +415,7 @@ mod tests {
         assert!(a.distance(BREST.offset([12.8, -2.5])) < 0.08, "{a:?}");
         // Correction d'un numéro inconnu : ignorée ; retrait.
         s.receive(&zombies(24, 3, vec![], vec![], vec![Correction { n: 99, d: [0, 0], cap: 0, ve: 0 }]));
-        s.receive(&ServerMessage::State { tick: 24 }.encode());
+        s.receive(&ServerMessage::State { tick: 24, joueurs: 1 }.encode());
         assert!(s.status_line().contains("1 zombie suivis sur 3"), "{}", s.status_line());
         s.receive(&zombies(26, 0, vec![7], vec![], vec![]));
         assert!(s.zombies.estimes.is_empty());
@@ -410,10 +425,10 @@ mod tests {
     fn handshake_puis_etats() {
         let mut s = ClientState::default();
         assert_eq!(ClientMessage::decode(&hello()), Ok(ClientMessage::Hello { fingerprint: FINGERPRINT }));
-        s.receive(&ServerMessage::State { tick: 3 }.encode());
+        s.receive(&ServerMessage::State { tick: 3, joueurs: 1 }.encode());
         assert_eq!((s.status, s.tick, s.invalid), (ConnectionStatus::Connecting, None, 1));
         s.receive(&welcome(10));
-        s.receive(&ServerMessage::State { tick: 12 }.encode());
+        s.receive(&ServerMessage::State { tick: 12, joueurs: 1 }.encode());
         assert_eq!((s.status, s.tick), (ConnectionStatus::Connected, Some(12)));
         assert!(s.status_line().contains("tick 12"));
     }
@@ -451,7 +466,7 @@ mod tests_meteo {
                 .encode(),
         );
         assert_eq!(s.heure(0.0), Some(5_000));
-        s.receive(&ServerMessage::State { tick: 140 }.encode());
+        s.receive(&ServerMessage::State { tick: 140, joueurs: 1 }.encode());
         assert_eq!(s.heure(0.5), Some(7_500));
         assert_eq!(s.meteo, MeteoLocale::CALME);
         let pluie = MeteoLocale { pluie: 30, ..MeteoLocale::CALME };

@@ -10,12 +10,14 @@ use std::collections::BTreeMap;
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, PhaseVol, U_EN_MARCHE, U_MORDUE, UniteVue};
+use beta1_common::protocol::{AeronefVue, Forme, PhaseVol, U_EN_MARCHE, U_MORDUE, UniteVue};
 
 use crate::selection::{Selection, Textes, phase};
 
 /// Distance (m) au-delà de laquelle un véhicule n'est pas proposé pour embarquer.
 pub const PORTEE_EMBARQUER: f32 = 500.0;
+/// Munitions basses (%) : sous ce seuil, la jauge passe en cuivre (provisoire, commun à toutes les armes).
+pub const MUNITIONS_BASSES: u8 = 40;
 
 /// Symbole APP-6 simplifié : cadre ami, signe de l'arme ou du type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,6 +96,8 @@ pub struct Carte {
     pub passagers: Option<u32>,
     /// Numéros des unités de la carte (clic : ne garder qu'elles).
     pub numeros: Vec<u32>,
+    /// Munitions moyennes (%) par arme : (nom de l'arme, pourcentage).
+    pub armes: Vec<(String, u8)>,
 }
 
 /// Cartes de la sélection, triées : soldats, véhicules, aéronefs.
@@ -105,6 +109,7 @@ pub fn cartes(
     textes: &Textes,
 ) -> Vec<Carte> {
     let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
+    let mut munitions: BTreeMap<(u8, u16), Vec<(String, u8)>> = BTreeMap::new();
     for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
         let cle = (u8::from(u.vehicule.is_some()), u.genre);
         let carte = par.entry(cle).or_insert_with(|| Carte {
@@ -118,6 +123,7 @@ pub fn cartes(
             carburant: None,
             passagers: None,
             numeros: Vec::new(),
+            armes: Vec::new(),
         });
         let mordue = u.drapeaux & U_MORDUE != 0;
         carte.nombre += 1;
@@ -130,6 +136,9 @@ pub fn cartes(
         if let Some(e) = u.vehicule {
             carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(e.carburant)));
             *carte.passagers.get_or_insert(0) += u32::from(e.passagers);
+        }
+        if let (Some(m), Some(nom)) = (u.munitions, c.and_then(|c| nom_arme(c, textes, u.genre))) {
+            munitions.entry(cle).or_default().push((nom, pourcent(m)));
         }
     }
     for a in aeronefs.iter().filter(|a| sel.0.contains(&a.numero)) {
@@ -145,17 +154,52 @@ pub fn cartes(
             carburant: None,
             passagers: None,
             numeros: Vec::new(),
+            armes: Vec::new(),
         });
         carte.nombre += 1;
         carte.membres.push(false);
         carte.numeros.push(a.numero);
-        if a.phase != PhaseVol::Pose {
+        if a.patrouille.is_some() && a.phase != PhaseVol::Pose {
+            carte.etat = Etat::Vol("en patrouille");
+        } else if a.phase != PhaseVol::Pose {
             carte.etat = Etat::Vol(phase(a.phase));
         }
         carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(a.carburant)));
         *carte.passagers.get_or_insert(0) += u32::from(a.passagers);
     }
+    for (cle, liste) in munitions {
+        if let Some(carte) = par.get_mut(&cle) {
+            carte.armes = moyennes_par_arme(&liste);
+        }
+    }
     par.into_values().collect()
+}
+
+/// Nom de l'arme d'un type d'unité (texte du catalogue), s'il en a une.
+fn nom_arme(c: &Catalogue, textes: &Textes, genre: u16) -> Option<String> {
+    let id = c.unites().get(usize::from(genre))?.arme?;
+    let arme = c.armes().get(usize::from(id.0))?;
+    Some(textes.texte(&format!("arme-{}", arme.id)))
+}
+
+/// Moyenne des pourcentages par nom d'arme, dans l'ordre des noms.
+fn moyennes_par_arme(liste: &[(String, u8)]) -> Vec<(String, u8)> {
+    let mut m: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    for (nom, p) in liste {
+        let e = m.entry(nom).or_default();
+        e.0 += u32::from(*p);
+        e.1 += 1;
+    }
+    m.into_iter().map(|(n, (s, k))| (n.to_owned(), ((s as f32 / k as f32).round()) as u8)).collect()
+}
+
+/// Munitions de toute la sélection, par arme : moyenne pondérée par le nombre d'unités.
+pub fn munitions(cartes: &[Carte]) -> Vec<(String, u8)> {
+    let liste: Vec<(String, u8)> = cartes
+        .iter()
+        .flat_map(|k| k.armes.iter().flat_map(move |(n, p)| std::iter::repeat_n((n.clone(), *p), k.nombre)))
+        .collect();
+    moyennes_par_arme(&liste)
 }
 
 fn pourcent(x: u8) -> u8 {
@@ -179,6 +223,8 @@ pub enum OrdreEnCours {
     Rejoindre { but: Pos, distance: f32, secondes: Option<f32> },
     /// Des buts différents.
     Divers,
+    /// Tous les choisis sont des aéronefs en patrouille sur des circuits de même forme.
+    Patrouiller { forme: Forme, rayon: u16 },
 }
 
 /// Centre de la sélection (unités et aéronefs vus), s'il y en a.
@@ -209,6 +255,12 @@ pub fn ordre_en_cours(
     let appareils: Vec<&AeronefVue> = aeronefs.iter().filter(|a| sel.0.contains(&a.numero)).collect();
     if choisies.is_empty() && appareils.is_empty() {
         return None;
+    }
+    if choisies.is_empty()
+        && let Some(p) = appareils.first().and_then(|a| a.patrouille)
+        && appareils.iter().all(|a| a.patrouille.is_some_and(|q| q.forme == p.forme))
+    {
+        return Some(OrdreEnCours::Patrouiller { forme: p.forme, rayon: p.rayon });
     }
     let buts: Vec<Option<Pos>> = choisies.iter().map(|u| u.but).chain(appareils.iter().map(|a| a.but)).collect();
     if buts.iter().all(Option::is_none) {
@@ -261,10 +313,12 @@ pub enum Ordre {
     Tenir,
     Embarquer,
     Debarquer,
+    Patrouiller,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 4] = [Ordre::Rejoindre, Ordre::Tenir, Ordre::Embarquer, Ordre::Debarquer];
+    pub const TOUS: [Ordre; 5] =
+        [Ordre::Rejoindre, Ordre::Tenir, Ordre::Embarquer, Ordre::Debarquer, Ordre::Patrouiller];
 
     pub fn nom(self) -> &'static str {
         match self {
@@ -272,6 +326,7 @@ impl Ordre {
             Ordre::Tenir => "Tenir",
             Ordre::Embarquer => "Embarquer",
             Ordre::Debarquer => "Débarquer",
+            Ordre::Patrouiller => "Patrouiller",
         }
     }
 
@@ -281,6 +336,7 @@ impl Ordre {
             Ordre::Rejoindre | Ordre::Embarquer => "clic dr.",
             Ordre::Tenir => "T",
             Ordre::Debarquer => "B",
+            Ordre::Patrouiller => "P",
         }
     }
 }
@@ -320,6 +376,13 @@ pub fn possible(
                 Ok(())
             } else {
                 Err("Aucun véhicule ni aéronef ami à l'arrêt, avec des places, à portée de la sélection.")
+            }
+        }
+        Ordre::Patrouiller => {
+            if aeronefs.iter().any(|a| sel.0.contains(&a.numero)) {
+                Ok(())
+            } else {
+                Err("Seuls les aéronefs patrouillent.")
             }
         }
         Ordre::Debarquer => {
@@ -437,7 +500,16 @@ mod tests {
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
 
     fn u(numero: u32, genre: u16, d: [f32; 2]) -> UniteVue {
-        UniteVue { numero, genre, pos: BREST.offset(d), cap: 0, drapeaux: 0, but: None, vehicule: None }
+        UniteVue {
+            numero,
+            genre,
+            pos: BREST.offset(d),
+            cap: 0,
+            drapeaux: 0,
+            but: None,
+            vehicule: None,
+            munitions: None,
+        }
     }
 
     fn catalogue() -> Catalogue {

@@ -321,7 +321,16 @@ mod tests {
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
 
     fn u(numero: u32, genre: u16, d: [f32; 2]) -> UniteVue {
-        UniteVue { numero, genre, pos: BREST.offset(d), cap: 0, drapeaux: 0, but: None, vehicule: None }
+        UniteVue {
+            numero,
+            genre,
+            pos: BREST.offset(d),
+            cap: 0,
+            drapeaux: 0,
+            but: None,
+            vehicule: None,
+            munitions: None,
+        }
     }
 
     fn catalogue() -> Catalogue {
@@ -393,6 +402,7 @@ mod tests {
             carburant: 189,
             passagers: 0,
             but: None,
+            patrouille: None,
         }
     }
 

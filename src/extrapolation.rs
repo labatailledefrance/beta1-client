@@ -1,108 +1,205 @@
-//! Unités extrapolées entre deux états du serveur.
+//! Unités et aéronefs interpolés entre deux états du serveur.
 //!
-//! Le serveur envoie les unités à 10 Hz, sans leur vitesse ; le ping et la
-//! gigue espacent les réceptions. Sans rien faire, un soldat qui marche
-//! avance par sauts. Comme un client NTP qui estime la dérive de l'horloge
-//! entre deux synchronisations, on estime la vitesse de chaque unité sur ses
-//! deux derniers états, et on la fait avancer à cette vitesse jusqu'à l'état
-//! suivant ([`ESTIME_MAX`] au plus). L'unité affichée rejoint en douceur sa
-//! position estimée ; au-delà de [`SAUT`], elle y saute.
+//! Le serveur envoie les unités à 10 Hz ; le ping et la gigue espacent les
+//! réceptions. Comme le tampon d'un lecteur vidéo, on affiche le monde avec
+//! [`RETARD`] de retard sur l'horloge du serveur ([`HorlogeServeur`]) : il y a
+//! presque toujours deux états reçus de part et d'autre de l'instant affiché,
+//! entre lesquels la position, le cap et la hauteur sont interpolés. Le
+//! mouvement est lisse, virages compris, et rien n'est deviné. Si un état
+//! tarde, on prolonge le dernier mouvement ([`ESTIME_MAX`] au plus) ; un écart
+//! trop grand entre deux états (déploiement, débarquement) est un saut.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{TICKS_PER_SECOND, U_EN_MARCHE, UniteVue};
+use beta1_common::protocol::{AeronefVue, TICKS_PER_SECOND, UniteVue};
 
-/// Durée au plus de l'estime après le dernier état (s) : au-delà, l'unité attend.
-pub const ESTIME_MAX: f32 = 0.5;
+/// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
+pub const RETARD: f32 = 0.15;
+/// Prolongement au plus du dernier mouvement quand un état tarde (s).
+pub const ESTIME_MAX: f32 = 0.25;
 /// Vitesse au-delà de laquelle l'écart n'est pas un déplacement (téléportation, déploiement) (m/s).
 pub const VITESSE_MAX: f32 = 30.0;
-/// Écart au-delà duquel l'unité affichée saute à sa position (m).
-pub const SAUT: f32 = 10.0;
-/// Rappel de l'unité affichée vers sa position estimée (par seconde).
-pub const RAPPEL: f32 = 12.0;
-
-/// Suivi d'une unité.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Suivi {
-    /// Position du dernier état.
-    pos: Pos,
-    /// Vitesse estimée (m/s).
-    vitesse: [f32; 2],
-    /// Position affichée.
-    affichee: Pos,
-}
-
 /// Vitesse au-delà de laquelle l'écart d'un aéronef n'est pas un vol (m/s).
 pub const VITESSE_MAX_AERONEF: f32 = 150.0;
-/// Écart au-delà duquel un aéronef affiché saute à sa position (m).
-pub const SAUT_AERONEF: f32 = 50.0;
+/// États gardés par unité.
+const GARDES: usize = 4;
+
+/// Horloge du serveur vue du client : décalage entre l'heure locale et celle des
+/// ticks. Comme NTP, on retient le plus petit décalage observé (le paquet le moins
+/// retardé) et on le laisse remonter lentement (dérive des horloges, route plus
+/// longue) : la gigue du réseau ne fait pas bouger l'instant affiché.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HorlogeServeur {
+    decalage: Option<f32>,
+}
+
+/// Remontée du décalage vers une réception plus tardive, par état reçu.
+const REMONTEE: f32 = 0.02;
+
+impl HorlogeServeur {
+    /// Un état du `tick` reçu à l'heure locale `local` (s).
+    pub fn recevoir(&mut self, local: f32, tick: u64) {
+        let d = local - secondes(tick);
+        self.decalage = Some(match self.decalage {
+            Some(x) if d >= x => x + (d - x) * REMONTEE,
+            _ => d,
+        });
+    }
+
+    /// Heure du serveur (s, celle des ticks) à l'heure locale `local`.
+    pub fn maintenant(&self, local: f32) -> Option<f32> {
+        self.decalage.map(|x| local - x)
+    }
+
+    /// Âge (s) de l'état du `tick` à l'heure locale `local`.
+    pub fn age(&self, local: f32, tick: u64) -> f32 {
+        self.maintenant(local).map_or(0.0, |m| m - secondes(tick))
+    }
+}
+
+fn secondes(tick: u64) -> f32 {
+    tick as f32 / TICKS_PER_SECOND as f32
+}
+
+/// Un état reçu : instant (s du serveur), position, cap (rad), hauteur (m).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Etat {
+    t: f32,
+    pos: Pos,
+    cap: f32,
+    hauteur: f32,
+}
+
+/// Ce qui est affiché d'une unité.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Affiche {
+    pos: Pos,
+    cap: f32,
+    hauteur: f32,
+}
 
 /// Unités suivies, par numéro.
 #[derive(Debug)]
 pub struct Extrapolation {
-    suivis: BTreeMap<u32, Suivi>,
+    etats: BTreeMap<u32, VecDeque<Etat>>,
+    affiches: BTreeMap<u32, Affiche>,
     tick: Option<u64>,
     vitesse_max: f32,
-    saut: f32,
 }
 
 /// Pour les unités au sol.
 impl Default for Extrapolation {
     fn default() -> Self {
-        Extrapolation { suivis: BTreeMap::new(), tick: None, vitesse_max: VITESSE_MAX, saut: SAUT }
+        Extrapolation { etats: BTreeMap::new(), affiches: BTreeMap::new(), tick: None, vitesse_max: VITESSE_MAX }
     }
 }
 
+fn cap_rad(c: u8) -> f32 {
+    f32::from(c) / 256.0 * std::f32::consts::TAU
+}
+
+/// Interpolation d'angle par le plus court chemin.
+fn entre_angles(a: f32, b: f32, k: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let d = (b - a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+    a + d * k
+}
+
 impl Extrapolation {
-    /// Pour les aéronefs : plus vite, sauts plus grands.
+    /// Pour les aéronefs : plus vite.
     pub fn aeronefs() -> Extrapolation {
-        Extrapolation { vitesse_max: VITESSE_MAX_AERONEF, saut: SAUT_AERONEF, ..Default::default() }
+        Extrapolation { vitesse_max: VITESSE_MAX_AERONEF, ..Default::default() }
     }
 
-    /// Nouvel état reçu au `tick` du serveur ; les unités absentes sont oubliées.
+    /// Nouvel état des unités au `tick` ; les absentes sont oubliées.
     pub fn recevoir(&mut self, tick: u64, unites: &[UniteVue]) {
+        self.recevoir_etats(tick, unites.iter().map(|u| (u.numero, u.pos, cap_rad(u.cap), 0.0)));
+    }
+
+    /// Nouvel état des aéronefs au `tick`, hauteur comprise.
+    pub fn recevoir_aeronefs(&mut self, tick: u64, aeronefs: &[AeronefVue]) {
+        self.recevoir_etats(
+            tick,
+            aeronefs.iter().map(|a| (a.numero, a.pos, cap_rad(a.cap), f32::from(a.hauteur) / 10.0)),
+        );
+    }
+
+    fn recevoir_etats(&mut self, tick: u64, liste: impl Iterator<Item = (u32, Pos, f32, f32)>) {
         if self.tick == Some(tick) {
             return;
         }
-        let dt = self.tick.map(|t| tick.saturating_sub(t) as f32 / TICKS_PER_SECOND as f32);
         self.tick = Some(tick);
-        let mut suivis = BTreeMap::new();
-        for u in unites {
-            let suivi = match (self.suivis.get(&u.numero), dt) {
-                (Some(s), Some(dt)) if dt > 0.0 => {
-                    let d = s.pos.vector_to(u.pos);
-                    let v = [d[0] / dt, d[1] / dt];
-                    let marche =
-                        u.drapeaux & U_EN_MARCHE != 0 && (v[0] * v[0] + v[1] * v[1]).sqrt() <= self.vitesse_max;
-                    Suivi { pos: u.pos, vitesse: if marche { v } else { [0.0; 2] }, affichee: s.affichee }
-                }
-                (Some(s), _) => Suivi { pos: u.pos, vitesse: [0.0; 2], affichee: s.affichee },
-                (None, _) => Suivi { pos: u.pos, vitesse: [0.0; 2], affichee: u.pos },
-            };
-            suivis.insert(u.numero, suivi);
+        let t = secondes(tick);
+        let mut etats = BTreeMap::new();
+        for (numero, pos, cap, hauteur) in liste {
+            let mut file = self.etats.remove(&numero).unwrap_or_default();
+            // Un écart impossible à parcourir : saut, l'histoire repart de là.
+            if let Some(d) = file.back()
+                && (d.pos.distance(pos) > self.vitesse_max * (t - d.t).max(0.05) || t <= d.t)
+            {
+                file.clear();
+                self.affiches.remove(&numero);
+            }
+            file.push_back(Etat { t, pos, cap, hauteur });
+            while file.len() > GARDES {
+                file.pop_front();
+            }
+            etats.insert(numero, file);
         }
-        self.suivis = suivis;
+        self.affiches.retain(|n, _| etats.contains_key(n));
+        self.etats = etats;
     }
 
-    /// Avance l'affichage : `age` s depuis la réception du dernier état, `pas` s depuis l'image précédente.
-    pub fn avancer(&mut self, age: f32, pas: f32) {
-        let t = age.clamp(0.0, ESTIME_MAX);
-        let k = 1.0 - (-pas.max(0.0) * RAPPEL).exp();
-        for s in self.suivis.values_mut() {
-            let cible = s.pos.offset([s.vitesse[0] * t, s.vitesse[1] * t]);
-            let d = s.affichee.vector_to(cible);
-            s.affichee = if (d[0] * d[0] + d[1] * d[1]).sqrt() > self.saut {
-                cible
+    /// Calcule l'affichage à l'heure du serveur `maintenant` (s) : `RETARD` plus tôt.
+    pub fn avancer(&mut self, maintenant: f32) {
+        let tr = maintenant - RETARD;
+        for (n, file) in &self.etats {
+            let (Some(premier), Some(dernier)) = (file.front(), file.back()) else { continue };
+            let a = if tr <= premier.t {
+                Affiche { pos: premier.pos, cap: premier.cap, hauteur: premier.hauteur }
+            } else if tr >= dernier.t {
+                // Un état tarde : le dernier mouvement est prolongé, un peu.
+                match file.iter().rev().nth(1) {
+                    Some(avant) if dernier.t > avant.t => {
+                        let k = (tr - dernier.t).min(ESTIME_MAX) / (dernier.t - avant.t);
+                        let v = avant.pos.vector_to(dernier.pos);
+                        Affiche {
+                            pos: dernier.pos.offset([v[0] * k, v[1] * k]),
+                            cap: dernier.cap,
+                            hauteur: dernier.hauteur + (dernier.hauteur - avant.hauteur) * k,
+                        }
+                    }
+                    _ => Affiche { pos: dernier.pos, cap: dernier.cap, hauteur: dernier.hauteur },
+                }
             } else {
-                s.affichee.offset([d[0] * k, d[1] * k])
+                let i = file.iter().position(|e| e.t > tr).unwrap_or(file.len() - 1);
+                let (x, y) = (file[i - 1], file[i]);
+                let k = (tr - x.t) / (y.t - x.t);
+                let v = x.pos.vector_to(y.pos);
+                Affiche {
+                    pos: x.pos.offset([v[0] * k, v[1] * k]),
+                    cap: entre_angles(x.cap, y.cap, k),
+                    hauteur: x.hauteur + (y.hauteur - x.hauteur) * k,
+                }
             };
+            self.affiches.insert(*n, a);
         }
     }
 
     /// Position affichée de l'unité `numero`.
     pub fn position(&self, numero: u32) -> Option<Pos> {
-        self.suivis.get(&numero).map(|s| s.affichee)
+        self.affiches.get(&numero).map(|a| a.pos)
+    }
+
+    /// Cap affiché (rad, 0 vers l'est).
+    pub fn cap(&self, numero: u32) -> Option<f32> {
+        self.affiches.get(&numero).map(|a| a.cap)
+    }
+
+    /// Hauteur affichée au-dessus du sol (m), pour un aéronef.
+    pub fn hauteur(&self, numero: u32) -> Option<f32> {
+        self.affiches.get(&numero).map(|a| a.hauteur)
     }
 }
 
@@ -113,8 +210,17 @@ mod tests {
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
-    fn unite(x: f32, drapeaux: u8) -> UniteVue {
-        UniteVue { numero: 3, genre: 0, pos: BREST.offset([x, 0.0]), cap: 0, drapeaux, but: None, vehicule: None }
+    fn unite(x: f32, cap: u8) -> UniteVue {
+        UniteVue {
+            numero: 3,
+            genre: 0,
+            pos: BREST.offset([x, 0.0]),
+            cap,
+            drapeaux: 0,
+            but: None,
+            vehicule: None,
+            munitions: None,
+        }
     }
 
     fn x(e: &Extrapolation) -> f32 {
@@ -122,42 +228,88 @@ mod tests {
     }
 
     #[test]
-    fn avance_a_la_vitesse_estimee() {
+    fn interpole_avec_retard() {
         let mut e = Extrapolation::default();
-        e.recevoir(100, &[unite(0.0, U_EN_MARCHE)]);
-        assert_eq!(x(&e), 0.0);
-        // 2 ticks (0,1 s) plus tard, 0,15 m plus loin : 1,5 m/s.
-        e.recevoir(102, &[unite(0.15, U_EN_MARCHE)]);
-        for _ in 0..60 {
-            e.avancer(0.1, 1.0 / 60.0);
+        // États à 1,5 m/s, tous les 2 ticks (0,1 s) : ticks 100, 102, 104.
+        for (k, t) in [100u64, 102, 104].iter().enumerate() {
+            e.recevoir(*t, &[unite(0.15 * k as f32, 0)]);
         }
-        assert!((x(&e) - 0.30).abs() < 0.01, "{}", x(&e));
-        // L'estime s'arrête à ESTIME_MAX.
-        for _ in 0..120 {
-            e.avancer(2.0, 1.0 / 60.0);
+        // À l'heure du serveur 5,2 s (tick 104), on affiche 5,05 s : entre 100 et 102, au milieu.
+        e.avancer(5.2);
+        assert!((x(&e) - 0.075).abs() < 1e-3, "{}", x(&e));
+        // Le pas d'une image à l'autre est régulier : 1,5 m/s × 1/60 s.
+        let mut avant = x(&e);
+        for k in 1..=6 {
+            e.avancer(5.2 + k as f32 / 60.0);
+            let d = x(&e) - avant;
+            assert!((d - 0.025).abs() < 1e-3, "pas de {d}");
+            avant = x(&e);
         }
-        assert!((x(&e) - (0.15 + 1.5 * ESTIME_MAX)).abs() < 0.01, "{}", x(&e));
+        // État en retard : prolongé de ESTIME_MAX au plus, puis arrêt.
+        e.avancer(10.0);
+        assert!((x(&e) - (0.30 + 1.5 * ESTIME_MAX)).abs() < 1e-3, "{}", x(&e));
         // Le même état reçu deux fois ne change rien.
-        e.recevoir(102, &[unite(0.15, U_EN_MARCHE)]);
-        e.avancer(2.0, 1.0);
-        assert!((x(&e) - 0.9).abs() < 0.01);
+        e.recevoir(104, &[unite(0.30, 0)]);
+        e.avancer(10.0);
+        assert!((x(&e) - 0.675).abs() < 1e-3);
     }
 
     #[test]
-    fn immobile_saut_et_oubli() {
+    fn cap_par_le_plus_court_et_saut() {
         let mut e = Extrapolation::default();
-        e.recevoir(10, &[unite(0.0, 0)]);
-        // Sans le drapeau de marche, pas d'estime (recul d'une poussée, glissement).
-        e.recevoir(12, &[unite(0.2, 0)]);
-        for _ in 0..60 {
-            e.avancer(0.4, 1.0 / 60.0);
-        }
-        assert!((x(&e) - 0.2).abs() < 0.01);
-        // Trop vite pour un déplacement : pas de vitesse, et l'affichage saute.
-        e.recevoir(14, &[unite(50.0, U_EN_MARCHE)]);
-        e.avancer(0.1, 1.0 / 60.0);
+        e.recevoir(10, &[unite(0.0, 250)]);
+        e.recevoir(12, &[unite(0.1, 6)]);
+        // Au milieu de 250 et 6 (1/256 de tour) : 0, pas 128.
+        e.avancer(0.55 + RETARD);
+        let c = e.cap(3).unwrap().rem_euclid(std::f32::consts::TAU);
+        assert!(c < 0.01 || c > std::f32::consts::TAU - 0.01, "{c}");
+        // Trop loin pour un déplacement : l'affichage saute.
+        e.recevoir(14, &[unite(50.0, 0)]);
+        e.avancer(0.7 + RETARD);
         assert_eq!(x(&e), 50.0);
         e.recevoir(16, &[]);
         assert_eq!(e.position(3), None);
+    }
+
+    #[test]
+    fn hauteur_des_aeronefs() {
+        use beta1_common::protocol::PhaseVol;
+        let a = |hauteur| AeronefVue {
+            numero: 8,
+            genre: 0,
+            pos: BREST,
+            hauteur,
+            cap: 0,
+            phase: PhaseVol::Montee,
+            carburant: 0,
+            passagers: 0,
+            but: None,
+            patrouille: None,
+        };
+        let mut e = Extrapolation::aeronefs();
+        e.recevoir_aeronefs(20, &[a(100)]);
+        e.recevoir_aeronefs(22, &[a(160)]);
+        // Montée de 10 m à 16 m en 0,1 s : au quart, 11,5 m.
+        e.avancer(1.025 + RETARD);
+        assert!((e.hauteur(8).unwrap() - 11.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn horloge_sans_gigue() {
+        let mut h = HorlogeServeur::default();
+        // États tous les 2 ticks (0,1 s), reçus avec 30 à 80 ms de retard selon le paquet.
+        let retards = [0.05, 0.03, 0.08, 0.04, 0.03, 0.07, 0.03, 0.06];
+        for (k, r) in retards.iter().enumerate() {
+            let tick = 1000 + 2 * k as u64;
+            let local = 10.0 + 0.1 * k as f32 + r;
+            h.recevoir(local, tick);
+        }
+        // L'âge suit le temps du serveur, à 30 ms près (le retard le plus court), sans la gigue.
+        let tick = 1014;
+        let depart = 10.0 + 0.7;
+        for t in [0.0f32, 0.02, 0.05] {
+            let age = h.age(depart + 0.03 + t, tick);
+            assert!((age - t).abs() < 0.005, "{age} au lieu de {t}");
+        }
     }
 }

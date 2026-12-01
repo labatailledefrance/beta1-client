@@ -5,6 +5,7 @@
 
 pub mod charte;
 mod monde;
+pub mod patrouille;
 
 use std::collections::BTreeMap;
 
@@ -124,6 +125,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<Toast>()
             .init_resource::<Suivi>()
             .init_resource::<HauteurVisee>()
+            .init_resource::<patrouille::Patrouillage>()
             .init_resource::<Symboles>()
             .add_systems(Startup, (symboles, poser))
             .add_systems(
@@ -136,8 +138,10 @@ impl Plugin for InterfacePlugin {
                     selection,
                     choisir_carte.run_if(jeu_ouvert),
                     ordres.run_if(jeu_ouvert),
+                    patrouille::poser.run_if(jeu_ouvert),
                     toast,
                     monde::dessiner,
+                    monde::apercu_patrouille,
                     essai,
                 )
                     .chain(),
@@ -155,6 +159,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Rejoindre { .. } => "Rejoindre",
             Consigne::Embarquer { .. } => "Embarquer",
             Consigne::Debarquer => "Débarquer",
+            Consigne::Patrouiller(_) => "Patrouiller",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -511,6 +516,9 @@ fn bandeau(
                 Some(c) => format!("■ {:.1} ticks/s", c.min(TICKS_PER_SECOND as f32 * 2.0)).replace('.', ","),
                 None => "■ connecté".to_owned(),
             };
+            if let Some(j) = s.joueurs {
+                v.push_str(&format!(" · {j} joueur{}", if j > 1 { "s" } else { "" }));
+            }
             if reprise > 0 {
                 v.push_str(&format!(" · données saturées, reprise dans {reprise} s"));
             }
@@ -548,6 +556,17 @@ fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
     match o {
         OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
         OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
+        OrdreEnCours::Patrouiller { forme, rayon } => (
+            "Patrouiller",
+            format!(
+                "{} de {}",
+                match forme {
+                    beta1_common::protocol::Forme::Cercle => "cercle",
+                    beta1_common::protocol::Forme::Huit => "huit",
+                },
+                commandement::distance(f32::from(*rayon))
+            ),
+        ),
         OrdreEnCours::Rejoindre { distance, secondes, .. } => (
             "Rejoindre",
             match secondes {
@@ -629,6 +648,12 @@ fn selection(
                 }
                 n.spawn(texte(sous, 19.0, DOUX));
             });
+            e.spawn(Node { flex_grow: 1.0, ..default() });
+            e.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }).with_children(|a| {
+                for (nom, p) in commandement::munitions(&m.cartes) {
+                    jauge(a, &nom, p);
+                }
+            });
         });
         // Ordre en cours.
         if let Some((nom, detail)) = ordre {
@@ -692,6 +717,9 @@ fn selection(
                             (Etat::Vol(p), _) => ((*p).to_owned(), AMI),
                         };
                         c.spawn(texte(etat, 18.0, couleur));
+                        for (nom, p) in &k.armes {
+                            jauge(c, nom, *p);
+                        }
                         let mut detail = Vec::new();
                         if let Some(cb) = k.carburant {
                             detail.push(format!("carburant {cb} %"));
@@ -717,6 +745,20 @@ fn selection(
         );
     });
     *avant = m;
+}
+
+/// Munitions d'une arme : « HK416F ▬▬▬ 76 % », en cuivre sous le seuil.
+fn jauge(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8) {
+    let bas = pourcent < commandement::MUNITIONS_BASSES;
+    let couleur = if bas { CUIVRE } else { TOUCHE };
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(texte(nom.to_owned(), 17.0, DOUX));
+        l.spawn((Node { width: px(54), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
+            Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
+            BackgroundColor(couleur),
+        ));
+        l.spawn(texte(format!("{pourcent} %"), 17.0, if bas { CUIVRE } else { DOUX }));
+    });
 }
 
 /// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
@@ -788,11 +830,11 @@ pub(crate) fn suivre(
             aeronefs
                 .iter()
                 .filter(|a| numeros.contains(&a.numero))
-                .map(|a| f32::from(a.hauteur) / 10.0 + MILIEU_AU_SOL),
+                .map(|a| ex.hauteur(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) + MILIEU_AU_SOL),
         )
         .collect();
     hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
-    // Le point visé est sur les modèles : ils restent immobiles à l'écran.
+    // Le point visé est sur les modèles interpolés : ils restent immobiles à l'écran.
     v.centre = but;
     v.recaler();
 }
@@ -805,6 +847,7 @@ fn ordres(
     mut sel: ResMut<SelectionRes>,
     souris: Res<ButtonInput<MouseButton>>,
     mut toast: ResMut<Toast>,
+    mut patrouillage: ResMut<patrouille::Patrouillage>,
     mut boutons: Query<(&BoutonOrdre, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
     mut bulle: Query<(&mut Node, &Children), With<Bulle>>,
     mut textes: Query<&mut Text>,
@@ -817,7 +860,8 @@ fn ordres(
     let mut survol = None;
     for (b, r, mut fond, mut bord) in &mut boutons {
         let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
-        let vise = sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer);
+        let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))
+            || (patrouillage.actif && b.0 == Ordre::Patrouiller);
         let (f, t) = match (&ok, vise, r.cursor_over()) {
             (_, true, _) => (AMI_FOND, AMI),
             (Ok(()), _, true) => (ACTIF, PAPIER),
@@ -847,6 +891,10 @@ fn ordres(
             (Some((Ordre::Embarquer, Ok(()))), Affichage::Commandement) => {
                 Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt.".to_owned())
             }
+            (Some((Ordre::Patrouiller, Ok(()))), Affichage::Commandement) => Some(
+                "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
+                    .to_owned(),
+            ),
             _ => None,
         };
         let d = if voulu.is_some() { Display::Flex } else { Display::None };
@@ -866,6 +914,7 @@ fn ordres(
     let Some((o, Ok(()))) = survol else { return };
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
+        Ordre::Patrouiller => patrouillage.commencer(&mut toast),
         Ordre::Tenir | Ordre::Debarquer => {
             let Some(connection) = connection else { return };
             if s.status != ConnectionStatus::Connected {
