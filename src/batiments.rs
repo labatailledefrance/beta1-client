@@ -540,6 +540,17 @@ fn sur_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
     ((-1e-3..=1.0 + 1e-3).contains(&s) && ecart < 0.05).then_some(s.clamp(0.0, 1.0))
 }
 
+/// Emprise (m²) et hauteur (m) à partir desquelles un bâtiment se voit au-delà de 7 km.
+const EMPRISE_LOIN: f32 = 100.0;
+const HAUTEUR_LOIN: f32 = 12.0;
+
+/// Bâtiment gardé au loin : ni construction légère, et assez grand ou assez
+/// haut pour compter dans le paysage (immeubles, fermes, églises, hangars) ;
+/// les annexes et les abris disparaissent.
+pub fn lointain(b: &Building, repli: &Repli) -> bool {
+    !b.light && (emprise(b) >= EMPRISE_LOIN || repli.hauteur(b) >= HAUTEUR_LOIN)
+}
+
 /// Morceau (0..16, ligne 0 au sud) d'un bâtiment : celui de son premier point.
 pub fn morceau(b: &Building) -> usize {
     let p = b.polygons.first().and_then(|p| p.first()).and_then(|r| r.first()).copied().unwrap_or([0.0, 0.0]);
@@ -569,11 +580,15 @@ impl Bati {
         Bati { bats, repli, morceaux }
     }
 
-    /// Maillage du morceau `k`, aux teintes de `style`.
-    pub fn mailler(&self, k: usize, sol: &Sol, style: &Style) -> Maillage {
+    /// Maillage du morceau `k`, aux teintes de `style` ; `loin` : le bâti
+    /// lointain seul ([`lointain`]).
+    pub fn mailler(&self, k: usize, sol: &Sol, style: &Style, loin: bool) -> Maillage {
         let mut m = Maillage::default();
         for &i in self.morceaux.get(k).map_or(&[][..], |v| &v[..]) {
-            batiment(&mut m, &self.bats[i as usize], &self.repli, sol, style);
+            let b = &self.bats[i as usize];
+            if !loin || lointain(b, &self.repli) {
+                batiment(&mut m, b, &self.repli, sol, style);
+            }
         }
         m
     }
@@ -766,7 +781,32 @@ pub(crate) mod tests {
         assert_eq!(morceau(&sans), 3 * 4);
         assert_eq!(bati.morceaux[2 * 4 + 2].len(), 6);
         let sol = plat_a(0);
-        assert!(!bati.mailler(10, &sol, &style()).indices.is_empty());
-        assert!(bati.mailler(0, &sol, &style()).indices.is_empty());
+        assert!(!bati.mailler(10, &sol, &style(), false).indices.is_empty());
+        assert!(bati.mailler(0, &sol, &style(), false).indices.is_empty());
+    }
+
+    #[test]
+    fn bati_lointain() {
+        let r = Repli::default();
+        let mut petit = bat(1, rect(0.0, 0.0, 8.0, 8.0));
+        petit.height_dm = Some(60);
+        assert!(!lointain(&petit, &r), "abri de 64 m² et 6 m : écarté");
+        let mut haut = petit.clone();
+        haut.height_dm = Some(150);
+        assert!(lointain(&haut, &r), "tour de 15 m : gardée");
+        let grand = bat(2, rect(0.0, 0.0, 12.0, 10.0));
+        assert!(lointain(&grand, &r), "120 m² : gardé");
+        let mut hangar = grand.clone();
+        hangar.light = true;
+        assert!(!lointain(&hangar, &r), "construction légère : écartée");
+        // Au loin, le morceau ne garde que le grand bâtiment.
+        let mut bats = vec![petit, grand];
+        bats[1].polygons = vec![vec![rect(20.0, 0.0, 12.0, 10.0)]];
+        let bati = Bati::new(bats);
+        let k = morceau(&bati.bats[0]);
+        assert_eq!(k, morceau(&bati.bats[1]));
+        let sol = plat_a(0);
+        let (pres, loin) = (bati.mailler(k, &sol, &style(), false), bati.mailler(k, &sol, &style(), true));
+        assert!(!loin.indices.is_empty() && loin.indices.len() < pres.indices.len());
     }
 }

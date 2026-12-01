@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, Forme, PhaseVol, U_EN_MARCHE, U_MORDUE, UniteVue};
+use beta1_common::protocol::{
+    AeronefVue, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
+};
 
 use crate::selection::{Selection, Textes, phase};
 
@@ -34,8 +36,13 @@ pub enum Symbole {
     Roues,
     /// Hélicoptère : nœud papillon couché.
     Helicoptere,
+    /// Avion : silhouette en aile delta, nez en haut (pas le signe APP-6 de
+    /// la voilure fixe, trop proche du nœud papillon à cette taille).
+    Avion,
     /// Drone : chevron.
     Drone,
+    /// Munition en vol (bombe, missile) : corps fuselé, ailettes, nez vers la droite.
+    Munition,
 }
 
 impl Symbole {
@@ -59,6 +66,7 @@ impl Symbole {
     pub fn aeronef(c: &Catalogue, genre: u16) -> Symbole {
         match c.aeronefs().get(usize::from(genre)) {
             Some(a) if a.id.contains("spyranger") || a.id.contains("drone") => Symbole::Drone,
+            Some(a) if a.voilure_fixe.is_some() => Symbole::Avion,
             _ => Symbole::Helicoptere,
         }
     }
@@ -73,6 +81,8 @@ pub enum Etat {
     EnMarche,
     /// Aéronef : sa phase de vol.
     Vol(&'static str),
+    /// Munition en vol : secondes avant l'impact (la plus proche de la carte).
+    Impact(u32),
 }
 
 /// Une carte du panneau de sélection : un type d'unité choisi.
@@ -170,6 +180,42 @@ pub fn cartes(
     for (cle, liste) in munitions {
         if let Some(carte) = par.get_mut(&cle) {
             carte.armes = moyennes_par_arme(&liste);
+        }
+    }
+    par.into_values().collect()
+}
+
+/// Cartes des munitions en vol : celles qui sont choisies, et celles que tirent les
+/// aéronefs choisis (on suit ainsi une bombe sans avoir à cliquer sur un point qui
+/// file à 250 m/s). Une carte par type de bombe ; un clic sur elle la fait suivre.
+pub fn cartes_munitions(
+    sel: &Selection,
+    munitions: &[MunitionVue],
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Vec<Carte> {
+    let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
+    for m in munitions.iter().filter(|m| sel.0.contains(&m.numero) || sel.0.contains(&m.tireur)) {
+        let cle = (3, m.bombe);
+        let secondes = u32::from(m.reste).div_ceil(TICKS_PER_SECOND);
+        let carte = par.entry(cle).or_insert_with(|| Carte {
+            cle,
+            nom: c.map_or_else(|| format!("bombe {}", m.bombe), |c| textes.nom_bombe(c, m.bombe)),
+            symbole: Symbole::Munition,
+            nombre: 0,
+            mordues: 0,
+            etat: Etat::Impact(secondes),
+            membres: Vec::new(),
+            carburant: None,
+            passagers: None,
+            numeros: Vec::new(),
+            armes: Vec::new(),
+        });
+        carte.nombre += 1;
+        carte.membres.push(false);
+        carte.numeros.push(m.numero);
+        if let Etat::Impact(s) = &mut carte.etat {
+            *s = (*s).min(secondes);
         }
     }
     par.into_values().collect()
@@ -314,11 +360,12 @@ pub enum Ordre {
     Embarquer,
     Debarquer,
     Patrouiller,
+    Frapper,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 5] =
-        [Ordre::Rejoindre, Ordre::Tenir, Ordre::Embarquer, Ordre::Debarquer, Ordre::Patrouiller];
+    pub const TOUS: [Ordre; 6] =
+        [Ordre::Rejoindre, Ordre::Tenir, Ordre::Embarquer, Ordre::Debarquer, Ordre::Patrouiller, Ordre::Frapper];
 
     pub fn nom(self) -> &'static str {
         match self {
@@ -327,6 +374,7 @@ impl Ordre {
             Ordre::Embarquer => "Embarquer",
             Ordre::Debarquer => "Débarquer",
             Ordre::Patrouiller => "Patrouiller",
+            Ordre::Frapper => "Frapper",
         }
     }
 
@@ -337,6 +385,7 @@ impl Ordre {
             Ordre::Tenir => "T",
             Ordre::Debarquer => "B",
             Ordre::Patrouiller => "P",
+            Ordre::Frapper => "F",
         }
     }
 }
@@ -351,6 +400,10 @@ pub fn possible(
 ) -> Result<(), &'static str> {
     if sel.0.is_empty() {
         return Err("Aucune unité choisie.");
+    }
+    // Une munition en vol ne reçoit pas d'ordre : il faut au moins une unité ou un aéronef.
+    if !unites.iter().any(|u| sel.0.contains(&u.numero)) && !aeronefs.iter().any(|a| sel.0.contains(&a.numero)) {
+        return Err("Une munition en vol ne reçoit pas d'ordre.");
     }
     match o {
         Ordre::Rejoindre | Ordre::Tenir => Ok(()),
@@ -383,6 +436,13 @@ pub fn possible(
                 Ok(())
             } else {
                 Err("Seuls les aéronefs patrouillent.")
+            }
+        }
+        Ordre::Frapper => {
+            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && a.emport > 0) {
+                Ok(())
+            } else {
+                Err("Aucun aéronef choisi n'a de bombes à bord.")
             }
         }
         Ordre::Debarquer => {
@@ -484,6 +544,27 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
             ligne((l as i32 / 5, 6), (cx, y1 - 6));
             ligne((cx, y1 - 6), (x1 - l as i32 / 5, 6));
         }
+        Symbole::Avion => {
+            // Aile delta, plans canard et fuselage.
+            let (nez, fuite, queue) = (4, y1 - 8, y1 - 4);
+            let envergure = l as i32 / 4;
+            ligne((cx, nez), (cx, queue));
+            for s in [-1, 1] {
+                ligne((cx, nez + 4), (cx + s * envergure, fuite));
+                ligne((cx + s * envergure, fuite), (cx, fuite));
+                ligne((cx, nez + 5), (cx + s * 5, nez + 7));
+            }
+        }
+        Symbole::Munition => {
+            // Corps fuselé couché, nez pointu à droite, ailettes à gauche.
+            let (g, d) = (l as i32 / 4, x1 - l as i32 / 5);
+            ligne((g, cy - 3), (d - 5, cy - 3));
+            ligne((g, cy + 3), (d - 5, cy + 3));
+            ligne((d - 5, cy - 3), (d, cy));
+            ligne((d - 5, cy + 3), (d, cy));
+            ligne((g, cy - 3), (g - 4, cy - 7));
+            ligne((g, cy + 3), (g - 4, cy + 7));
+        }
     }
     px
 }
@@ -568,6 +649,8 @@ mod tests {
                 consommation: 0.18,
                 debit_plein: 6.7,
                 portee_bruit: 2000.0,
+                voilure_fixe: None,
+                emport: None,
             }],
             textes: vec![Source {
                 module: "base".into(),
@@ -581,6 +664,35 @@ mod tests {
 
     fn sel(n: &[u32]) -> Selection {
         Selection(n.iter().copied().collect())
+    }
+
+    #[test]
+    fn munitions_en_vol() {
+        let t = Textes::default();
+        let m = |numero, reste| MunitionVue {
+            numero,
+            bombe: 0,
+            pos: BREST,
+            hauteur: 20_000,
+            cap: 0,
+            tireur: 7,
+            but: BREST.offset([2000.0, 0.0]),
+            reste,
+        };
+        let en_vol = [m(30, 400), m(31, 230), MunitionVue { tireur: 8, ..m(32, 100) }];
+        // Avion choisi : ses bombes en vol ont leur carte, la plus proche de l'impact donne l'état.
+        let k = cartes_munitions(&sel(&[7]), &en_vol, None, &t);
+        assert_eq!(k.len(), 1);
+        assert_eq!((k[0].nombre, k[0].numeros.clone(), k[0].symbole), (2, vec![30, 31], Symbole::Munition));
+        assert_eq!(k[0].etat, Etat::Impact(12));
+        // Bombe choisie seule : sa carte ; aucun ordre possible.
+        let k = cartes_munitions(&sel(&[32]), &en_vol, None, &t);
+        assert_eq!(k[0].numeros, [32]);
+        assert!(cartes_munitions(&sel(&[1]), &en_vol, None, &t).is_empty());
+        for o in [Ordre::Tenir, Ordre::Rejoindre, Ordre::Frapper] {
+            assert_eq!(possible(o, &sel(&[32]), &[], &[], None), Err("Une munition en vol ne reçoit pas d'ordre."));
+        }
+        assert_eq!(possible(Ordre::Tenir, &sel(&[0, 32]), &[u(0, 1, [0.0, 0.0])], &[], None), Ok(()));
     }
 
     #[test]
@@ -655,6 +767,7 @@ mod tests {
             Symbole::Chenilles,
             Symbole::Roues,
             Symbole::Helicoptere,
+            Symbole::Avion,
             Symbole::Drone,
         ] {
             let px = pixels(s, 40, 28);

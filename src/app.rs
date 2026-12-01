@@ -252,7 +252,9 @@ pub fn run() {
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
         crate::terrain::TerrainPlugin,
+        crate::feux::FeuxPlugin,
         crate::vehicules::VehiculesPlugin,
+        crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
@@ -306,6 +308,7 @@ pub fn run() {
             chargement.after(dessiner),
             crate::vehicules::poser.after(dessiner),
             capture_essai,
+            mesurer_essai,
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -752,6 +755,22 @@ fn capture_essai(
     }
 }
 
+/// Essais : `LBDF_MESURE=1` écrit dans le journal, toutes les 5 s, les images
+/// par seconde et la plus longue image de la période.
+fn mesurer_essai(temps: Res<Time>, mut m: Local<(f32, u32, f32)>) {
+    if std::env::var_os("LBDF_MESURE").is_none() {
+        return;
+    }
+    let dt = temps.delta_secs();
+    m.0 += dt;
+    m.1 += 1;
+    m.2 = m.2.max(dt);
+    if m.0 >= 5.0 {
+        info!("mesure : {:.1} images/s, pire image {:.1} ms", m.1 as f32 / m.0, m.2 * 1000.0);
+        *m = (0.0, 0, 0.0);
+    }
+}
+
 /// Hauteur de la fenêtre (pixels logiques).
 fn hauteur(fenetres: &Query<&Window>) -> f32 {
     fenetres.single().map_or(720.0, |f| f.height())
@@ -933,6 +952,7 @@ fn souris_unites(
     affichage: Res<crate::interface::Affichage>,
     mut toast: ResMut<crate::interface::Toast>,
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
+    ex: Res<Extrapolees>,
 ) {
     let Some(v) = &vue.0 else { return };
     // Construction et logistique ont leurs propres clics.
@@ -955,7 +975,7 @@ fn souris_unites(
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() || sel.is_changed() {
         let SelectionRes { selection, connues, .. } = &mut *sel;
-        connues.retenir(selection, &state.0.unites, &state.0.aeronefs, v.centre);
+        connues.retenir_avec(selection, &state.0.unites, &state.0.aeronefs, &state.0.munitions, v.centre);
     }
     // Choisies vues ou non (la sélection survit au dézoom).
     let (unites_sel, aeronefs_sel) = (sel.connues.unites(&state.0.unites), sel.connues.aeronefs(&state.0.aeronefs));
@@ -982,7 +1002,9 @@ fn souris_unites(
     if boutons.just_released(MouseButton::Left)
         && let Some((debut, bouge)) = appui.take()
     {
-        let unites = &cibles(&state.0.unites, &state.0.aeronefs);
+        let mut toutes = cibles(&state.0.unites, &state.0.aeronefs);
+        toutes.extend(crate::selection::cibles_munitions(&state.0.munitions, |n| ex.position(n)));
+        let unites = &toutes;
         match (bouge, maj, curseur) {
             (false, _, Some(c)) if sel.viser => {
                 vise = monde(c);
@@ -1014,7 +1036,11 @@ fn souris_unites(
         sel.viser = false;
         sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon)
     } else if clavier.just_pressed(KeyCode::KeyT) {
-        vec![(sel.selection.numeros(), Consigne::Tenir)]
+        // Les munitions en vol choisies ne reçoivent pas d'ordre.
+        let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));
+        let mut n: Vec<u32> = commandables.filter(|n| sel.selection.0.contains(n)).collect();
+        n.sort_unstable();
+        vec![(n, Consigne::Tenir)]
     } else if clavier.just_pressed(KeyCode::KeyB) {
         vec![(sel.selection.contenants(&unites_sel, &aeronefs_sel), Consigne::Debarquer)]
     } else {
@@ -1126,7 +1152,7 @@ pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, terrain: Res<Te
         unites.tick = tick;
         unites.extrapolation.recevoir(tick, &state.0.unites);
         aeronefs.0.tick = tick;
-        aeronefs.0.extrapolation.recevoir_aeronefs(tick, &state.0.aeronefs);
+        aeronefs.0.extrapolation.recevoir_vols(tick, &state.0.aeronefs, &state.0.munitions);
         horloge.recevoir(maintenant, tick);
     }
     // Heure du serveur, sans la gigue du réseau ; avant tout état, celle du dernier tick.
@@ -1218,6 +1244,7 @@ fn dessiner(
         modeles,
         &mut gizmos,
     );
+    dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -1269,7 +1296,7 @@ fn dessiner_unites(
                     centre: c,
                     cap,
                     echelle: k,
-                    en_vol: false,
+                    vol: None,
                 }),
                 None => {
                     let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
@@ -1365,8 +1392,14 @@ fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, i
     state.affichage.as_ref()?.modele(genre, id?).map(str::to_owned)
 }
 
+/// Demi-contour d'un avion en traits (m : vers l'avant, vers la gauche), du nez
+/// à l'axe de la tuyère ; l'autre moitié en miroir.
+const AVION: [(f32, f32); 7] =
+    [(7.5, 0.0), (1.5, 0.9), (-4.8, 5.4), (-6.2, 5.4), (-6.2, 0.8), (-7.3, 0.6), (-7.3, 0.0)];
+
 /// Aéronefs : sur le relief, leur modèle s'il est prêt (posé par `vehicules`) ;
-/// sinon en traits : fuselage, poutre de queue, rotor qui tourne en vol. En vol,
+/// sinon en traits : un avion à voilure fixe en aile delta ; un hélicoptère en
+/// fuselage, poutre de queue et rotor qui tourne en vol. En vol,
 /// leur ombre au sol et un trait jusqu'à elle ; choisis, leur point de poser.
 #[allow(clippy::too_many_arguments)]
 fn dessiner_aeronefs(
@@ -1398,8 +1431,8 @@ fn dessiner_aeronefs(
         let cap = extrapolation.cap(a.numero).unwrap_or(f32::from(a.cap) / 256.0 * TAU);
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::RAYON_AERONEF * k;
-        let id =
-            state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre))).map(|t| t.id.as_str());
+        let type_ = state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre)));
+        let (id, fixe) = (type_.map(|t| t.id.as_str()), type_.is_some_and(|t| t.voilure_fixe.is_some()));
         let modele = modele_de(state, beta1_common::affichage::GenreModele::Aeronef, id)
             .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
@@ -1409,8 +1442,20 @@ fn dessiner_aeronefs(
                 centre: c,
                 cap,
                 echelle: k,
-                en_vol: a.phase != PhaseVol::Pose,
+                vol: Some((a.phase, extrapolation.mouvement(a.numero).unwrap_or_default())),
             });
+        } else if fixe {
+            // Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.
+            let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
+            let q = |x: f32, y: f32| c + (avant * x + cote * y) * k;
+            gizmos.linestrip(
+                AVION.iter().map(|&(x, y)| q(x, y)).chain(AVION.iter().rev().map(|&(x, y)| q(x, -y))),
+                trait_,
+            );
+            for s in [1.0, -1.0] {
+                gizmos.line(q(2.8, 0.8 * s), q(1.6, 2.6 * s), trait_);
+            }
+            gizmos.line(q(-5.0, 0.0), q(-7.2, 0.0) + Vec3::Z * 2.6 * k, trait_);
         } else {
             let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
             // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
@@ -1442,6 +1487,59 @@ fn dessiner_aeronefs(
                 gizmos.circle(Isometry3d::from_translation(b), r, jaune).resolution(16);
                 gizmos.line(b - cote * r * 0.5, b + cote * r * 0.5, jaune);
             }
+        }
+    }
+}
+
+/// Munitions en vol (bombes) : corps fuselé pointé vers le point d'impact (il pique
+/// de plus en plus), ailettes, ombre au sol ; choisie ou tirée par un aéronef choisi :
+/// un cercle et la ligne jusqu'au point d'impact, où le souffle est tracé.
+fn dessiner_munitions(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    extrapolation: &crate::extrapolation::Extrapolation,
+    hauteurs: &dyn Fn(u32) -> Option<f32>,
+    sel: &SelectionRes,
+    gizmos: &mut Gizmos,
+) {
+    use std::f32::consts::TAU;
+    let couleur = crate::interface::charte::CUIVRE;
+    let jaune = crate::interface::charte::PAPIER;
+    let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
+    // De loin, une taille minimale à l'écran (la bombe fait 3 m).
+    let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
+    for m in &state.munitions {
+        let p = extrapolation.position(m.numero).unwrap_or(m.pos);
+        let bas = sol(v, relief, p);
+        let h = if relief.is_some() { hauteurs(m.numero).unwrap_or(f32::from(m.hauteur) / 10.0) } else { 0.0 };
+        let c = bas + Vec3::Z * h;
+        let impact = sol(v, relief, m.but);
+        // Axe : vers le point d'impact ; à plat sur la carte, ou à défaut selon son cap.
+        let cap = extrapolation.cap(m.numero).unwrap_or(f32::from(m.cap) / 256.0 * TAU);
+        let vers = if relief.is_some() { impact - c } else { Vec3::new(impact.x - c.x, impact.y - c.y, 0.0) };
+        let avant = vers.try_normalize().unwrap_or(Vec3::new(cap.cos(), cap.sin(), 0.0));
+        let cote = Vec3::new(-avant.y, avant.x, 0.0).try_normalize().unwrap_or(Vec3::X);
+        let dessus = avant.cross(cote).normalize_or_zero();
+        let (nez, queue) = (c + avant * 1.8 * k, c - avant * 1.5 * k);
+        gizmos.line(queue, nez, couleur);
+        for d in [cote, -cote, dessus, -dessus] {
+            gizmos.line(queue, queue - avant * 0.5 * k + d * 0.6 * k, couleur);
+        }
+        gizmos.circle(Isometry3d::from_translation(c), 0.5 * k, couleur).resolution(8);
+        if h > 0.5 {
+            gizmos.circle(Isometry3d::from_translation(bas), 1.5 * k, ombre).resolution(12);
+            gizmos.line(bas, c, ombre);
+        }
+        if sel.selection.0.contains(&m.numero) || sel.selection.0.contains(&m.tireur) {
+            gizmos.circle(Isometry3d::from_translation(c), 4.0 * k, jaune).resolution(16);
+            gizmos.line(c, impact, Color::srgba(0.93, 0.89, 0.82, 0.3));
+            let souffle = state
+                .catalogue
+                .as_ref()
+                .and_then(|cat| cat.bombes().get(usize::from(m.bombe)))
+                .map_or(20.0, |b| b.rayon_souffle);
+            gizmos.circle(Isometry3d::from_translation(impact), souffle, couleur).resolution(32);
         }
     }
 }

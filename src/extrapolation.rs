@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, TICKS_PER_SECOND, UniteVue};
+use beta1_common::protocol::{AeronefVue, MunitionVue, TICKS_PER_SECOND, UniteVue};
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
 pub const RETARD: f32 = 0.15;
@@ -20,8 +20,9 @@ pub const RETARD: f32 = 0.15;
 pub const ESTIME_MAX: f32 = 0.25;
 /// Vitesse au-delà de laquelle l'écart n'est pas un déplacement (téléportation, déploiement) (m/s).
 pub const VITESSE_MAX: f32 = 30.0;
-/// Vitesse au-delà de laquelle l'écart d'un aéronef n'est pas un vol (m/s).
-pub const VITESSE_MAX_AERONEF: f32 = 150.0;
+/// Vitesse au-delà de laquelle l'écart d'un aéronef n'est pas un vol (m/s) :
+/// au-dessus d'un avion de combat (Rafale : 250 m/s en croisière, Mach 1,8 au plus).
+pub const VITESSE_MAX_AERONEF: f32 = 700.0;
 /// États gardés par unité.
 const GARDES: usize = 4;
 
@@ -69,6 +70,19 @@ struct Etat {
     pos: Pos,
     cap: f32,
     hauteur: f32,
+}
+
+/// Mouvement récent d'une unité, tiré des états gardés (le premier et le
+/// dernier) : plus stable que la dérivée de l'affichage, que le cap arrondi
+/// au 256e de tour ferait trembler.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mouvement {
+    /// Vitesse horizontale (m/s).
+    pub vitesse: f32,
+    /// Vitesse verticale (m/s, positive en montée).
+    pub vz: f32,
+    /// Taux de virage (rad/s, positif vers la gauche).
+    pub virage: f32,
 }
 
 /// Ce qui est affiché d'une unité.
@@ -119,10 +133,15 @@ impl Extrapolation {
 
     /// Nouvel état des aéronefs au `tick`, hauteur comprise.
     pub fn recevoir_aeronefs(&mut self, tick: u64, aeronefs: &[AeronefVue]) {
-        self.recevoir_etats(
-            tick,
-            aeronefs.iter().map(|a| (a.numero, a.pos, cap_rad(a.cap), f32::from(a.hauteur) / 10.0)),
-        );
+        self.recevoir_vols(tick, aeronefs, &[]);
+    }
+
+    /// Nouvel état des aéronefs et des munitions en vol au `tick` (numéros d'une même
+    /// suite), hauteur comprise : une bombe se dessine et se suit comme un aéronef.
+    pub fn recevoir_vols(&mut self, tick: u64, aeronefs: &[AeronefVue], munitions: &[MunitionVue]) {
+        let a = aeronefs.iter().map(|a| (a.numero, a.pos, cap_rad(a.cap), f32::from(a.hauteur) / 10.0));
+        let m = munitions.iter().map(|m| (m.numero, m.pos, cap_rad(m.cap), f32::from(m.hauteur) / 10.0));
+        self.recevoir_etats(tick, a.chain(m));
     }
 
     fn recevoir_etats(&mut self, tick: u64, liste: impl Iterator<Item = (u32, Pos, f32, f32)>) {
@@ -200,6 +219,22 @@ impl Extrapolation {
     /// Hauteur affichée au-dessus du sol (m), pour un aéronef.
     pub fn hauteur(&self, numero: u32) -> Option<f32> {
         self.affiches.get(&numero).map(|a| a.hauteur)
+    }
+
+    /// Mouvement récent de l'unité `numero` ; immobile avec un seul état.
+    pub fn mouvement(&self, numero: u32) -> Option<Mouvement> {
+        let file = self.etats.get(&numero)?;
+        let (Some(a), Some(b)) = (file.front(), file.back()) else { return None };
+        let dt = b.t - a.t;
+        if dt <= 0.0 {
+            return Some(Mouvement::default());
+        }
+        let v = a.pos.vector_to(b.pos);
+        Some(Mouvement {
+            vitesse: v[0].hypot(v[1]) / dt,
+            vz: (b.hauteur - a.hauteur) / dt,
+            virage: (entre_angles(a.cap, b.cap, 1.0) - a.cap) / dt,
+        })
     }
 }
 
@@ -285,6 +320,8 @@ mod tests {
             passagers: 0,
             but: None,
             patrouille: None,
+            emport: 0,
+            frappe: None,
         };
         let mut e = Extrapolation::aeronefs();
         e.recevoir_aeronefs(20, &[a(100)]);
@@ -292,6 +329,39 @@ mod tests {
         // Montée de 10 m à 16 m en 0,1 s : au quart, 11,5 m.
         e.avancer(1.025 + RETARD);
         assert!((e.hauteur(8).unwrap() - 11.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn avion_rapide_et_virage() {
+        use beta1_common::protocol::PhaseVol;
+        let a = |x: f32, cap: u8, hauteur: u16| AeronefVue {
+            numero: 9,
+            genre: 0,
+            pos: BREST.offset([x, 0.0]),
+            hauteur,
+            cap,
+            phase: PhaseVol::Croisiere,
+            carburant: 0,
+            passagers: 0,
+            but: None,
+            patrouille: None,
+            emport: 0,
+            frappe: None,
+        };
+        // Rafale à 250 m/s, états tous les 0,1 s : interpolé, pas pris pour un saut.
+        let mut e = Extrapolation::aeronefs();
+        for k in 0..4u16 {
+            e.recevoir_aeronefs(40 + 2 * u64::from(k), &[a(25.0 * f32::from(k), 4 * k as u8, 1000 + 20 * k)]);
+        }
+        e.avancer(2.05 + RETARD);
+        let x = BREST.vector_to(e.position(9).unwrap())[0];
+        assert!((x - 12.5).abs() < 1e-2, "{x}");
+        // 12/256 de tour en 0,3 s, 6 m de montée en 0,3 s.
+        let m = e.mouvement(9).unwrap();
+        assert!((m.vitesse - 250.0).abs() < 0.5, "{m:?}");
+        assert!((m.vz - 20.0).abs() < 1e-2, "{m:?}");
+        let attendu = 12.0 / 256.0 * std::f32::consts::TAU / 0.3;
+        assert!((m.virage - attendu).abs() < 1e-3, "{m:?}");
     }
 
     #[test]

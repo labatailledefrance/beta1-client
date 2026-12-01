@@ -1,6 +1,10 @@
 //! Ordre Patrouiller : P (ou le bouton), puis clic au centre et glisser ; la
 //! longueur donne le rayon, la direction l'axe du huit ; R alterne cercle et
 //! huit, Échap annule. Seuls les aéronefs choisis reçoivent l'ordre.
+//!
+//! Ordre Frapper (axe de frappe, D-02) : F (ou le bouton), puis clic sur le
+//! premier point visé et glisser jusqu'au dernier ; seuls les aéronefs choisis
+//! qui ont des bombes à bord reçoivent l'ordre.
 
 use bevy::prelude::*;
 
@@ -17,6 +21,8 @@ use crate::terrain::Terrain;
 #[derive(Resource)]
 pub struct Patrouillage {
     pub actif: bool,
+    /// Axe de frappe au lieu d'un circuit.
+    pub frappe: bool,
     pub forme: Forme,
     centre: Option<Pos>,
     bout: Option<Pos>,
@@ -24,7 +30,7 @@ pub struct Patrouillage {
 
 impl Default for Patrouillage {
     fn default() -> Self {
-        Patrouillage { actif: false, forme: Forme::Cercle, centre: None, bout: None }
+        Patrouillage { actif: false, frappe: false, forme: Forme::Cercle, centre: None, bout: None }
     }
 }
 
@@ -35,9 +41,26 @@ impl Patrouillage {
         circuit(c, b, self.forme)
     }
 
+    /// Axe de frappe en cours de pose : (premier point visé, dernier).
+    pub fn axe(&self) -> Option<(Pos, Pos)> {
+        self.frappe.then_some((self.centre?, self.bout?))
+    }
+
+    /// Commence la pose d'un axe de frappe (bouton ou touche F).
+    pub fn commencer_frappe(&mut self, toast: &mut Toast) {
+        self.actif = true;
+        self.frappe = true;
+        self.centre = None;
+        self.bout = None;
+        toast.montrer(
+            "Frappe : clic sur le premier point visé et glisser jusqu'au dernier · Échap : annuler".to_owned(),
+        );
+    }
+
     /// Commence la pose (bouton ou touche P).
     pub fn commencer(&mut self, toast: &mut Toast) {
         self.actif = true;
+        self.frappe = false;
         self.centre = None;
         self.bout = None;
         toast.montrer("Patrouille : clic au centre et glisser · R : cercle ou huit · Échap : annuler".to_owned());
@@ -89,13 +112,27 @@ pub fn poser(
         .map(|a| a.numero)
         .filter(|n| sel.selection.0.contains(n))
         .collect();
+    let bombardiers: Vec<u32> = sel
+        .connues
+        .aeronefs(&state.0.aeronefs)
+        .iter()
+        .filter(|a| a.emport > 0 && sel.selection.0.contains(&a.numero))
+        .map(|a| a.numero)
+        .collect();
     if clavier.just_pressed(KeyCode::KeyP) && !aeronefs.is_empty() {
         p.commencer(&mut toast);
+    }
+    if clavier.just_pressed(KeyCode::KeyF) && !bombardiers.is_empty() {
+        p.commencer_frappe(&mut toast);
     }
     if !p.actif {
         return;
     }
     if clavier.just_pressed(KeyCode::Escape) || aeronefs.is_empty() {
+        p.arreter();
+        return;
+    }
+    if p.frappe && bombardiers.is_empty() {
         p.arreter();
         return;
     }
@@ -123,6 +160,18 @@ pub fn poser(
         p.bout = au_sol;
     }
     if souris.just_released(MouseButton::Left)
+        && let Some((de, a)) = p.axe()
+    {
+        if let Some(connection) = connection
+            && state.0.status == ConnectionStatus::Connected
+        {
+            envoyer(&connection, vec![(bombardiers, Consigne::Frapper { de, a })], &mut toast);
+        }
+        p.arreter();
+        return;
+    }
+    if souris.just_released(MouseButton::Left)
+        && !p.frappe
         && let Some(c) = p.circuit()
     {
         if let Some(connection) = connection

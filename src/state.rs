@@ -8,8 +8,8 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, ClientMessage, Depart, Estime, FINGERPRINT, MeteoLocale, RejectReason, ServerMessage, TICKS_PER_SECOND,
-    TirVue, UniteVue,
+    AeronefVue, ClientMessage, Depart, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue,
+    RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -78,10 +78,18 @@ pub struct ClientState {
     pub unites: Vec<UniteVue>,
     /// Aéronefs proches de la vue (dernier message), numéros croissants.
     pub aeronefs: Vec<AeronefVue>,
+    /// Munitions en vol proches de la vue (dernier message), numéros croissants.
+    pub munitions: Vec<MunitionVue>,
     /// Tick du dernier message d'unités.
     pub tick_unites: u64,
     /// Tirs récents : (tir, tick de réception), gardés [`DUREE_TIRS`] ticks.
     pub tirs: Vec<(TirVue, u64)>,
+    /// Explosions récentes : (explosion, tick de réception), gardées [`DUREE_EXPLOSIONS`] ticks.
+    pub explosions: Vec<(ExplosionVue, u64)>,
+    /// Feu des tiles proches (dernier état reçu de chacune) : cases en feu et brûlées (A-06).
+    pub feux: BTreeMap<TileId, FeuTile>,
+    /// Incrémenté à chaque message de feux.
+    pub version_feux: u64,
     /// Heure UTC (ms) d'un tick connu : (tick, heure), donnée au `Welcome`.
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
@@ -94,6 +102,8 @@ pub struct ClientState {
 
 /// Ticks pendant lesquels un tir reste affiché.
 pub const DUREE_TIRS: u64 = 6;
+/// Ticks pendant lesquels une explosion reste affichée (boule de feu, puis fumée) : 20 s.
+pub const DUREE_EXPLOSIONS: u64 = 400;
 
 impl Default for ClientState {
     fn default() -> Self {
@@ -111,8 +121,12 @@ impl Default for ClientState {
             version_densites: 0,
             unites: Vec::new(),
             aeronefs: Vec::new(),
+            munitions: Vec::new(),
             tick_unites: 0,
             tirs: Vec::new(),
+            explosions: Vec::new(),
+            feux: BTreeMap::new(),
+            version_feux: 0,
             horloge: None,
             meteo: MeteoLocale::CALME,
             invalid: 0,
@@ -190,12 +204,24 @@ impl ClientState {
                 }
                 self.version_densites += 1;
             }
-            (Ok(ServerMessage::Unites { tick, unites, aeronefs, tirs }), ConnectionStatus::Connected) => {
+            (
+                Ok(ServerMessage::Unites { tick, unites, aeronefs, tirs, explosions, munitions }),
+                ConnectionStatus::Connected,
+            ) => {
                 self.unites = unites;
                 self.aeronefs = aeronefs;
+                self.munitions = munitions;
                 self.tick_unites = tick;
                 self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
                 self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
+                self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);
+                self.explosions.extend(explosions.into_iter().map(|x| (x, tick)));
+            }
+            (Ok(ServerMessage::Feux { tiles, .. }), ConnectionStatus::Connected) => {
+                for t in tiles {
+                    self.feux.insert(t.tile, t);
+                }
+                self.version_feux += 1;
             }
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
@@ -322,11 +348,41 @@ mod tests {
             munitions: None,
         };
         let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true).unwrap();
-        s.receive(&ServerMessage::Unites { tick: 10, unites: vec![u], aeronefs: vec![], tirs: vec![tir] }.encode());
+        s.receive(
+            &ServerMessage::Unites {
+                tick: 10,
+                unites: vec![u],
+                aeronefs: vec![],
+                tirs: vec![tir],
+                explosions: vec![],
+                munitions: vec![],
+            }
+            .encode(),
+        );
         assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
-        s.receive(&ServerMessage::Unites { tick: 12, unites: vec![], aeronefs: vec![], tirs: vec![] }.encode());
+        s.receive(
+            &ServerMessage::Unites {
+                tick: 12,
+                unites: vec![],
+                aeronefs: vec![],
+                tirs: vec![],
+                explosions: vec![],
+                munitions: vec![],
+            }
+            .encode(),
+        );
         assert_eq!((s.unites.len(), s.tirs.len()), (0, 1), "tir encore affiché");
-        s.receive(&ServerMessage::Unites { tick: 16, unites: vec![], aeronefs: vec![], tirs: vec![] }.encode());
+        s.receive(
+            &ServerMessage::Unites {
+                tick: 16,
+                unites: vec![],
+                aeronefs: vec![],
+                tirs: vec![],
+                explosions: vec![],
+                munitions: vec![],
+            }
+            .encode(),
+        );
         assert!(s.tirs.is_empty());
         assert_eq!(s.invalid, 0);
     }

@@ -20,12 +20,16 @@
 //! maillage par morceau, comme les bâtiments. Chaque sommet porte son poids de
 //! flexion (0 au pied, 1 à la cime) et la phase de son arbre, que le shader
 //! `arbres.wesl` plie dans le sens du vent.
+//!
+//! Feu (A-06) : un arbre dont la case a brûlé ([`Foret::bruler`]) prend un
+//! modèle d'arbre mort noirci (`BRULE` d'`arbres.p24a`) ; le sous-étage brûlé
+//! disparaît. Seuls les morceaux touchés sont refaits.
 
 use beta1_common::geo::TileId;
 use beta1_common::tile::codes::{OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
 
 use crate::batiments::hacher;
-use crate::modeles_arbres::{Modeles, Region};
+use crate::modeles_arbres::{BRULE, Modeles, Region};
 use crate::relief::{Maillage, Sol};
 use crate::sol::{COTE, classe};
 
@@ -195,7 +199,16 @@ pub enum Palier {
     Moyen,
     /// Maillage fusionné : niveau 2, étage dominant seul.
     Loin,
+    /// Maillage fusionné : niveau 2, un dominant sur [`HORIZON_UN_SUR`], couronne
+    /// élargie de [`HORIZON_ELARGI`] pour couvrir autant de sol (lisière et
+    /// masses boisées vues de loin, au coût d'un cinquième des arbres).
+    Horizon,
 }
+
+/// Au palier horizon, un arbre dominant gardé sur ce nombre…
+pub const HORIZON_UN_SUR: f32 = 5.0;
+/// … et sa couronne élargie d'autant (≈ √5 : même surface couverte).
+pub const HORIZON_ELARGI: f32 = 2.2;
 
 /// Une instance d'un modèle : rang du modèle, niveau, pied (m, repère de la
 /// tile, altitude comprise), rotation autour de la verticale, échelle (x, y, z).
@@ -215,6 +228,12 @@ pub struct Foret {
     pub morceaux: Vec<Vec<u32>>,
     /// Région forestière du département de la tile : elle pondère les modèles.
     pub region: Region,
+    /// Arbres brûlés, par rang.
+    pub brules: Vec<bool>,
+    /// Morceaux à refaire (des arbres y ont brûlé).
+    pub sales: Vec<bool>,
+    /// Cases brûlées déjà appliquées (nombre) : un nouvel état du feu les change.
+    pub brulees_vues: u32,
 }
 
 impl Foret {
@@ -224,15 +243,47 @@ impl Foret {
         for (k, a) in arbres.iter().enumerate() {
             morceaux[morceau(a.pos)].push(k as u32);
         }
-        Foret { arbres, morceaux, region }
+        let n = arbres.len();
+        Foret { arbres, morceaux, region, brules: vec![false; n], sales: vec![false; MORCEAUX], brulees_vues: 0 }
     }
 
-    /// Instance de l'arbre `a` au niveau `niveau`, pied enfoncé de 20 cm.
-    fn instance(&self, a: &Arbre, sol: &Sol, modeles: &Modeles, niveau: u8) -> Instance {
+    /// Marque brûlés les arbres dont la case l'est (`brulee(case)`, case = j × 500 + i) ;
+    /// rend le nombre d'arbres nouvellement brûlés, et salit leurs morceaux.
+    pub fn bruler(&mut self, brulee: impl Fn(u32) -> bool) -> usize {
+        let mut n = 0;
+        for (k, a) in self.arbres.iter().enumerate() {
+            if self.brules[k] {
+                continue;
+            }
+            let (i, j) = (((a.pos[0] + 500.0) / 2.0) as u32, ((a.pos[1] + 500.0) / 2.0) as u32);
+            if brulee(j.min(499) * 500 + i.min(499)) {
+                self.brules[k] = true;
+                self.sales[morceau(a.pos)] = true;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Rangs des arbres du morceau `k` encore debout : le sous-étage brûlé a disparu.
+    fn debout(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
+        self.morceaux[k].iter().map(|&i| i as usize).filter(|&i| !(self.brules[i] && self.arbres[i].sous_etage))
+    }
+
+    /// Instance de l'arbre de rang `i` au niveau `niveau`, pied enfoncé de 20 cm ;
+    /// brûlé, un modèle d'arbre mort noirci.
+    fn instance(&self, i: usize, sol: &Sol, modeles: &Modeles, niveau: u8) -> Instance {
+        let a = &self.arbres[i];
         let g = u64::from(a.graine);
         let largeur = a.hauteur * (0.85 + 0.3 * tirage(g, 1));
+        let morts = modeles.de_code(BRULE);
+        let modele = if self.brules[i] && !morts.is_empty() {
+            morts[a.graine as usize % morts.len()]
+        } else {
+            modeles.choisir(a.essence, a.graine, self.region)
+        };
         Instance {
-            modele: modeles.choisir(a.essence, a.graine, self.region),
+            modele,
             niveau,
             pied: [a.pos[0], a.pos[1], sol.altitude(a.pos) - 0.2],
             rotation: a.rotation,
@@ -243,42 +294,42 @@ impl Foret {
     /// Instances du morceau `k` (palier proche) : modèle complet pour l'étage
     /// dominant, niveau 1 pour le sous-étage, que la canopée cache en partie.
     pub fn instances(&self, k: usize, sol: &Sol, modeles: &Modeles) -> Vec<Instance> {
-        self.morceaux[k]
-            .iter()
-            .map(|&i| {
-                let a = &self.arbres[i as usize];
-                self.instance(a, sol, modeles, if a.sous_etage { 1 } else { 0 })
-            })
-            .collect()
+        self.debout(k).map(|i| self.instance(i, sol, modeles, if self.arbres[i].sous_etage { 1 } else { 0 })).collect()
     }
 
     /// Arbres du morceau `k` à fusionner au palier `palier` (moyen ou loin), avec leur niveau.
-    fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (&Arbre, u8)> {
-        self.morceaux[k].iter().filter_map(move |&i| {
-            let a = &self.arbres[i as usize];
-            match (palier, a.sous_etage) {
-                (Palier::Loin, true) => None,
-                (Palier::Moyen, false) => Some((a, 1)),
-                _ => Some((a, 2)),
+    fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (usize, u8)> + '_ {
+        self.debout(k).filter_map(move |i| match (palier, self.arbres[i].sous_etage) {
+            (Palier::Loin | Palier::Horizon, true) => None,
+            (Palier::Horizon, false) => {
+                (tirage(u64::from(self.arbres[i].graine), 3) < 1.0 / HORIZON_UN_SUR).then_some((i, 2))
             }
+            (Palier::Moyen, false) => Some((i, 1)),
+            _ => Some((i, 2)),
         })
     }
 
     /// Triangles du maillage fusionné du morceau `k` au palier `palier` (budget par image).
     pub fn triangles(&self, k: usize, palier: Palier, modeles: &Modeles) -> usize {
         self.a_fusionner(k, palier)
-            .map(|(a, n)| {
+            .map(|(i, n)| {
+                let a = &self.arbres[i];
                 let m = modeles.choisir(a.essence, a.graine, self.region) as usize;
                 modeles.modeles.get(m).map_or(0, |m| m.niveaux[n as usize].triangles())
             })
             .sum()
     }
 
-    /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen ou loin).
+    /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen, loin ou horizon).
     pub fn mailler(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles) -> Maillage {
         let mut m = Maillage::default();
-        for (a, n) in self.a_fusionner(k, palier) {
-            let inst = self.instance(a, sol, modeles, n);
+        for (i, n) in self.a_fusionner(k, palier) {
+            let a = &self.arbres[i];
+            let mut inst = self.instance(i, sol, modeles, n);
+            if palier == Palier::Horizon {
+                inst.echelle[0] *= HORIZON_ELARGI;
+                inst.echelle[1] *= HORIZON_ELARGI;
+            }
             let Some(modele) = modeles.modeles.get(inst.modele as usize) else { continue };
             let niv = &modele.niveaux[n as usize];
             let (s, c) = inst.rotation.sin_cos();
@@ -386,6 +437,14 @@ mod tests {
         assert_eq!(moyen.indices.len() / 3, n * 4);
         assert_eq!(loin.indices.len() / 3, dominants * 4);
         assert_eq!(f.triangles(k, Palier::Loin, &modeles), dominants * 4);
+        // Horizon : un dominant sur cinq environ, plus large, aussi haut.
+        let horizon = f.mailler(k, &sol, Palier::Horizon, &modeles);
+        let gardes = horizon.indices.len() / 3 / 4;
+        assert_eq!(f.triangles(k, Palier::Horizon, &modeles), gardes * 4);
+        let part = gardes as f32 / dominants as f32;
+        assert!((0.12..0.28).contains(&part), "{gardes} sur {dominants}");
+        let haut_h = horizon.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
+        assert!(haut_h <= 32.0, "{haut_h}");
         // Sol à 10 m : pieds au sol, poids de flexion 0 en bas et 1 à la cime.
         assert!(moyen.positions.iter().all(|p| p[2] >= 9.7));
         assert!(moyen.uv.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1])));
