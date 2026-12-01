@@ -196,6 +196,17 @@ pub fn heure_locale(zone: u8, heure_ms: i64) -> String {
     format!("{} h {:02}", mn / 60, mn % 60)
 }
 
+/// Date légale courte « mar. 1 déc. » dans la zone `zone`.
+pub fn date_locale(zone: u8, heure_ms: i64) -> String {
+    const JOURS: [&str; 7] = ["jeu.", "ven.", "sam.", "dim.", "lun.", "mar.", "mer."];
+    const MOIS: [&str; 12] =
+        ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+    let j = (heure_ms.div_euclid(60_000) + decalage(zone, heure_ms)).div_euclid(1440);
+    let (_, m, d) = civil(j);
+    // Le 1er janvier 1970 était un jeudi.
+    format!("{} {d} {}", JOURS[j.rem_euclid(7) as usize], MOIS[(m - 1) as usize])
+}
+
 /// D'où vient le vent (« de l'ouest »…) : `vent` est le sens où va l'air (est, nord).
 pub fn provenance(vent: [f32; 2]) -> &'static str {
     const NOMS: [&str; 8] =
@@ -317,5 +328,16 @@ mod tests {
         assert_eq!(resume(&MeteoLocale::CALME), "14 °C, peu nuageux, vent 1 m/s du sud-ouest");
         let m = MeteoLocale { vent: [-18, 0], rafales: 40, nuages: 100, pluie: 12, humidite: 95, ..MeteoLocale::CALME };
         assert_eq!(resume(&m), "14 °C, couvert, pluie, brume, vent 9 m/s de l'est (rafales 20)");
+    }
+
+    #[test]
+    fn date_courte() {
+        // 2026-12-01 13:32 UTC : mardi, 14 h 32 à Paris.
+        let ms = (jours(2026, 12, 1) * 86_400 + 13 * 3600 + 32 * 60) * 1000;
+        assert_eq!(date_locale(0, ms), "mar. 1 déc.");
+        assert_eq!(heure_locale(0, ms), "14 h 32");
+        // Minuit passé à Paris, pas encore en UTC.
+        let soir = (jours(2026, 12, 1) * 86_400 + 23 * 3600 + 30 * 60) * 1000;
+        assert_eq!(date_locale(0, soir), "mer. 2 déc.");
     }
 }

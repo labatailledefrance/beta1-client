@@ -6,6 +6,7 @@
 //! - [`ciel`] : jour et nuit, soleil, lune, nuages, brume, heure légale, résumé de la météo (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
+//! - [`commandement`] : affichage Commandement, cartes de la sélection, ordres possibles, symboles APP-6 (logique pure) ;
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
 //! - [`donnees`] : publications de tiles et d'assets du serveur de données (logique pure) ;
 //! - [`carte`] : carte de fond, tuiles de la pyramide à demander et leurs pixels (logique pure) ;
@@ -31,6 +32,7 @@ pub mod cache;
 pub mod carte;
 pub mod chargement;
 pub mod ciel;
+pub mod commandement;
 pub mod densite;
 pub mod donnees;
 pub mod extrapolation;
@@ -55,6 +57,7 @@ mod carte_lieux;
 mod ciel_rendu;
 /// Cache sur disque des fichiers immuables.
 mod disque;
+mod interface;
 mod pixel;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.

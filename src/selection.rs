@@ -260,6 +260,56 @@ impl Selection {
     }
 }
 
+/// Dernier état connu des unités et aéronefs choisis : la sélection survit au
+/// dézoom (le serveur n'envoie que ce qui est à moins de [`RAYON_UNITES`] de la vue).
+/// Une unité choisie absente alors qu'elle devrait se voir (perdue, à bord) est oubliée.
+///
+/// [`RAYON_UNITES`]: beta1_common::protocol::RAYON_UNITES
+#[derive(Debug, Clone, Default)]
+pub struct Connues {
+    unites: BTreeMap<u32, UniteVue>,
+    aeronefs: BTreeMap<u32, AeronefVue>,
+}
+
+/// En deçà de cette distance de la vue (m), une unité absente n'existe plus pour nous.
+const VUE_SURE: f32 = beta1_common::protocol::RAYON_UNITES * 0.9;
+
+impl Connues {
+    /// Après un état reçu : retient les choisies vues, oublie les disparues, et
+    /// retire de la sélection ce qui n'existe plus.
+    pub fn retenir(&mut self, sel: &mut Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], vue: Pos) {
+        for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
+            self.unites.insert(u.numero, *u);
+        }
+        for a in aeronefs.iter().filter(|a| sel.0.contains(&a.numero)) {
+            self.aeronefs.insert(a.numero, *a);
+        }
+        let vue_u: BTreeSet<u32> = unites.iter().map(|u| u.numero).collect();
+        let vue_a: BTreeSet<u32> = aeronefs.iter().map(|a| a.numero).collect();
+        self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
+        self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
+        sel.0.retain(|n| self.unites.contains_key(n) || self.aeronefs.contains_key(n));
+    }
+
+    /// Unités vues, plus les choisies hors de vue (dernier état connu).
+    pub fn unites(&self, vues: &[UniteVue]) -> Vec<UniteVue> {
+        let mut v = vues.to_vec();
+        let deja: BTreeSet<u32> = vues.iter().map(|u| u.numero).collect();
+        v.extend(self.unites.values().filter(|u| !deja.contains(&u.numero)).copied());
+        v.sort_by_key(|u| u.numero);
+        v
+    }
+
+    /// Aéronefs vus, plus les choisis hors de vue.
+    pub fn aeronefs(&self, vues: &[AeronefVue]) -> Vec<AeronefVue> {
+        let mut v = vues.to_vec();
+        let deja: BTreeSet<u32> = vues.iter().map(|a| a.numero).collect();
+        v.extend(self.aeronefs.values().filter(|a| !deja.contains(&a.numero)).copied());
+        v.sort_by_key(|a| a.numero);
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +482,25 @@ mod tests {
         let roule = [unites[0], unites[1], UniteVue { drapeaux: U_EN_MARCHE, ..vbci }, leclerc];
         let p = BREST.offset([30.0, 0.0]);
         assert_eq!(s.clic_droit(&roule, &[], Some(&c), p, 1.0), [(vec![0, 1, 10], Consigne::Rejoindre { but: p })]);
+    }
+
+    #[test]
+    fn selection_hors_de_vue() {
+        let mut s = Selection::default();
+        let mut k = Connues::default();
+        let h = nh90(8, [0.0, 0.0], PhaseVol::Pose);
+        let soldat = u(1, 0, [3.0, 0.0]);
+        s.0.extend([1, 8]);
+        k.retenir(&mut s, &[soldat], &[h], BREST);
+        // Dézoom loin d'Ouessant : rien n'est vu, la sélection reste.
+        let loin = BREST.offset([40_000.0, 0.0]);
+        k.retenir(&mut s, &[], &[], loin);
+        assert_eq!(s.numeros(), [1, 8]);
+        assert_eq!(k.aeronefs(&[]), [h]);
+        assert_eq!(k.unites(&[]), [soldat]);
+        // Revenu près d'eux : le soldat n'est plus vu (à bord) et sort de la sélection.
+        k.retenir(&mut s, &[], &[h], BREST);
+        assert_eq!(s.numeros(), [8]);
+        assert!(k.unites(&[]).is_empty());
     }
 }

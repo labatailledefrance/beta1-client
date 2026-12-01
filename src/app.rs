@@ -24,7 +24,6 @@ use beta1_common::geodesie;
 use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontSmoothing};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::WindowPlugin;
 
@@ -39,7 +38,7 @@ use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 use crate::selection::{Selection, Textes, cibles};
-use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
+use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
@@ -136,7 +135,7 @@ const GLOBE_MIN: f32 = 30_000.0;
 
 /// Police de l'interface, une fois sa publication connue.
 #[derive(Resource)]
-struct Police(Handle<Font>);
+pub(crate) struct Police(pub(crate) Handle<Font>);
 
 /// Requêtes HTTP en cours.
 #[derive(Clone, Copy)]
@@ -209,10 +208,14 @@ const TUILES_PAR_PASSE: usize = 64;
 
 /// Unités sélectionnées, textes du catalogue, rectangle de sélection en cours.
 #[derive(Resource, Default)]
-struct SelectionRes {
-    selection: Selection,
-    textes: Option<Textes>,
+pub(crate) struct SelectionRes {
+    pub(crate) selection: Selection,
+    pub(crate) textes: Option<Textes>,
+    /// Dernier état connu des unités choisies, vues ou non.
+    pub(crate) connues: crate::selection::Connues,
     rectangle: Option<(Pos, Pos)>,
+    /// Un bouton Rejoindre ou Embarquer attend un clic sur le sol.
+    pub(crate) viser: bool,
 }
 
 /// Rayon de clic sur une unité (pixels).
@@ -227,22 +230,13 @@ const PIXELS_VEHICULE: f32 = 5.0;
 /// Rotation du rotor (rad/s) : assez lente pour se voir.
 const VITESSE_ROTOR: f32 = 9.0;
 
-#[derive(Component)]
-struct StatusLine;
-
-#[derive(Component)]
-struct SelectionLine;
-
-#[derive(Component)]
-struct DataLine;
-
 /// Bouton d'un territoire de la liste.
 #[derive(Component)]
 struct BoutonTerritoire(Territoire);
 
 /// Fond des boutons de territoire : courant, autre.
-const FOND_COURANT: Color = Color::srgba(0.35, 0.16, 0.1, 0.9);
-const FOND_AUTRE: Color = Color::srgba(0.1, 0.11, 0.1, 0.75);
+const FOND_COURANT: Color = crate::interface::charte::AMI_FOND;
+const FOND_AUTRE: Color = crate::interface::charte::PANNEAU;
 
 /// Lance l'application dans sa fenêtre.
 pub fn run() {
@@ -262,6 +256,7 @@ pub fn run() {
         crate::carte_lieux::CarteLieuxPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
+        crate::interface::InterfacePlugin,
     ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
@@ -272,23 +267,28 @@ pub fn run() {
     .init_resource::<CarteRes>()
     .init_resource::<SelectionRes>()
     .init_resource::<ChargementRes>()
-    .insert_resource(ClearColor(Color::srgb(0.07, 0.08, 0.07)))
+    .init_resource::<Extrapolees>()
+    .insert_resource(ClearColor(crate::interface::charte::ENCRE))
     .add_systems(Startup, setup)
+    // Polices posées avant la mise en page : un texte créé dans l'image n'apparaît
+    // jamais avec la police par défaut.
+    .add_systems(PostUpdate, apply_font.before(bevy::ui::UiSystems::Prepare))
     .add_systems(
         Update,
         (
-            (poll_network, update_status_line).chain(),
-            (poll_requetes, update_data_line).chain(),
-            apply_font,
+            poll_network,
+            poll_requetes,
             (
                 camera_de_depart,
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
                 commandes.run_if(jeu_ouvert),
+                extrapoler,
+                crate::interface::suivre,
                 voler,
                 passer_globe,
                 souris_unites.run_if(jeu_ouvert),
-                ligne_selection,
+                textes_selection,
                 envoyer_vue,
                 placer_camera,
                 peindre_densites,
@@ -352,27 +352,12 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     });
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.render_layers =
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS);
-    commands.spawn((
-        StatusLine,
-        Text::new(""),
-        Node { position_type: PositionType::Absolute, top: px(12), left: px(12), ..default() },
-    ));
-    commands.spawn((
-        DataLine,
-        Text::new(""),
-        Node { position_type: PositionType::Absolute, top: px(36), left: px(12), ..default() },
-    ));
-    commands.spawn((
-        SelectionLine,
-        Text::new(""),
-        Node { position_type: PositionType::Absolute, bottom: px(12), left: px(12), ..default() },
-    ));
     // Écran de chargement, opaque, par-dessus tout le reste de l'interface.
     commands
         .spawn((
             Ecran,
             GlobalZIndex(1000),
-            BackgroundColor(Color::srgb(0.07, 0.08, 0.07)),
+            BackgroundColor(crate::interface::charte::ENCRE),
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
@@ -385,17 +370,21 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
             },
         ))
         .with_children(|c| {
-            c.spawn(Text::new("La Bataille de France"));
+            c.spawn(crate::interface::charte::titre("La Bataille de France", 40.0));
             c.spawn((
                 Node { width: px(320), height: px(8), border: UiRect::all(px(1)), ..default() },
-                BorderColor::all(Color::srgb(0.55, 0.5, 0.42)),
+                BorderColor::all(crate::interface::charte::TRAIT_CLAIR),
             ))
             .with_child((
                 EcranBarre,
                 Node { width: percent(0), height: percent(100), ..default() },
-                BackgroundColor(Color::srgb(0.85, 0.45, 0.2)),
+                BackgroundColor(crate::interface::charte::AMI),
             ));
-            c.spawn((EcranLignes, Text::new(""), Node { width: px(420), ..default() }));
+            c.spawn((
+                EcranLignes,
+                crate::interface::charte::texte("", 20.0, crate::interface::charte::PAPIER),
+                Node { width: px(420), ..default() },
+            ));
         });
 }
 
@@ -477,14 +466,6 @@ fn poll_network(connection: Option<NonSend<Connection>>, mut state: ResMut<State
         match e {
             NetEvent::Message(b) => state.0.receive(&b),
             NetEvent::Closed => state.0.close(),
-        }
-    }
-}
-
-fn update_status_line(state: Res<StateRes>, mut lines: Query<&mut Text, With<StatusLine>>) {
-    if state.is_changed() {
-        for mut t in &mut lines {
-            t.0 = state.0.status_line();
         }
     }
 }
@@ -636,6 +617,11 @@ fn poll_requetes(
                     // URL complète : l'AssetServer de Bevy lit en HTTP.
                     let police = crate::reseau::url_complete(&p.url_assets(donnees::POLICE));
                     commands.insert_resource(Police(assets.load(police)));
+                    let charger = |f: &str| assets.load(crate::reseau::url_complete(&p.url_assets(f)));
+                    commands.insert_resource(crate::interface::charte::Polices {
+                        texte: charger(donnees::POLICE_TEXTE),
+                        titre: charger(donnees::POLICE_TITRE),
+                    });
                     info!("publications : {} et {}", p.tiles, p.assets);
                     etat.0.publications = Some(p);
                 }
@@ -670,46 +656,36 @@ fn poll_requetes(
     }
 }
 
-fn update_data_line(etat: Res<DonneesRes>, mut lines: Query<&mut Text, With<DataLine>>, mut vu: Local<(u32, u64)>) {
-    // Pause du repli (429) : la ligne le dit, seconde par seconde ; relu du cache, par 0,1 Mo.
-    let reste = crate::reseau::reprise_dans().ceil() as u32;
-    let relu = crate::disque::bilan().0 / 100_000;
-    if etat.is_changed() || (reste, relu) != *vu {
-        *vu = (reste, relu);
-        let mut ligne = etat.0.ligne();
-        if relu > 0 {
-            ligne.push_str(&format!(" — cache : {},{} Mo relus", relu / 10, relu % 10));
-        }
-        if reste > 0 {
-            ligne.push_str(&format!(" — serveur de données saturé, reprise dans {reste} s"));
-        }
-        for mut t in &mut lines {
-            t.0.clone_from(&ligne);
-        }
-    }
-}
-
-/// Police matricielle chargée : appliquée à tout le texte, sans lissage (un
-/// pixel de la police = un pixel de l'écran à 16 px).
+/// Polices de l'interface, sans lissage : celles de la charte (VT323, Jersey 10)
+/// dès qu'elles sont chargées, DotGothic16 en attendant ou si la publication
+/// d'assets ne les a pas. Un texte sans style de la charte prend le texte courant.
 fn apply_font(
     police: Option<Res<Police>>,
+    polices: Option<Res<crate::interface::charte::Polices>>,
     assets: Res<AssetServer>,
-    mut textes: Query<&mut TextFont>,
-    mut faite: Local<bool>,
+    mut textes: Query<(&mut TextFont, Option<&crate::interface::charte::Style>)>,
+    mut pretes: Local<(bool, bool, bool)>,
 ) {
+    use crate::interface::charte::{Style, police as choisir};
     let Some(police) = police else { return };
-    if !assets.is_loaded(&police.0) {
+    let charge = |h: &Handle<Font>| assets.is_loaded(h);
+    let etat = (
+        charge(&police.0),
+        polices.as_ref().is_some_and(|p| charge(&p.texte)),
+        polices.as_ref().is_some_and(|p| charge(&p.titre)),
+    );
+    if !etat.0 {
         return;
     }
-    // Une fois la police posée, seulement les textes apparus depuis (liste des territoires).
-    for mut f in &mut textes {
-        if *faite && !f.is_added() {
+    // Une police de plus est prête : tous les textes ; sinon, ceux apparus depuis.
+    let tous = etat != *pretes;
+    *pretes = etat;
+    for (mut f, style) in &mut textes {
+        if !tous && !f.is_added() {
             continue;
         }
-        *f = TextFont::from_font_size(FontSize::Px(16.0)).with_font(police.0.clone());
-        f.font_smoothing = FontSmoothing::None;
+        *f = choisir(*style.unwrap_or(&Style::Texte(20.0)), polices.as_deref(), charge, &police.0);
     }
-    *faite = true;
 }
 
 /// Crée la caméra et le globe à la position donnée par le serveur au handshake.
@@ -825,9 +801,16 @@ fn commandes(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     terrain: Res<Terrain>,
+    interface: Res<crate::interface::SourisSurInterface>,
+    mut suivi: ResMut<crate::interface::Suivi>,
+    mut glisse_ui: Local<bool>,
 ) {
     let Some(v) = &mut vue.0 else { return };
     let h = hauteur(&fenetres);
+    // Un glisser commencé sur un panneau ne déplace pas la caméra.
+    if boutons.just_pressed(MouseButton::Left) {
+        *glisse_ui = interface.0;
+    }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let mut d = Vec2::ZERO;
     for (touches, dir) in [
@@ -844,15 +827,16 @@ fn commandes(
     d *= VITESSE_CLAVIER * temps.delta_secs();
     // Maj + glisser : rectangle de sélection, pas de déplacement.
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if boutons.pressed(MouseButton::Left) && !maj {
+    if boutons.pressed(MouseButton::Left) && !maj && !*glisse_ui {
         // Écran : y vers le bas ; monde : y vers le nord.
         d += Vec2::new(-mouvement.delta.x, mouvement.delta.y);
     }
     let dist = v.distance(h);
     let actif = globe.actif();
     if d != Vec2::ZERO {
-        // Un geste du joueur interrompt un vol.
+        // Un geste du joueur interrompt un vol, et le suivi d'unités.
         globe.vol = None;
+        suivi.0 = None;
         match &mut globe.globe {
             Some(g) if g.actif => g.pousser(f64::from(d.x * v.echelle), f64::from(d.y * v.echelle)),
             _ => v.deplacer([d.x, d.y], dist),
@@ -943,8 +927,17 @@ fn souris_unites(
     boutons: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
     mut appui: Local<Option<(Vec2, bool)>>,
+    interface: Res<crate::interface::SourisSurInterface>,
+    affichage: Res<crate::interface::Affichage>,
+    mut toast: ResMut<crate::interface::Toast>,
 ) {
     let Some(v) = &vue.0 else { return };
+    // Construction et logistique ont leurs propres clics.
+    if *affichage != crate::interface::Affichage::Commandement {
+        *appui = None;
+        sel.viser = false;
+        return;
+    }
     let Ok(f) = fenetres.single() else { return };
     let curseur = f.cursor_position();
     // Sur le globe, pas d'unités sous le curseur.
@@ -953,14 +946,24 @@ fn souris_unites(
         _ => None,
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if state.is_changed() && !sel.selection.0.is_empty() {
-        sel.selection.garder_vues(&cibles(&state.0.unites, &state.0.aeronefs));
+    if state.is_changed() || sel.is_changed() {
+        let SelectionRes { selection, connues, .. } = &mut *sel;
+        connues.retenir(selection, &state.0.unites, &state.0.aeronefs, v.centre);
     }
+    // Choisies vues ou non (la sélection survit au dézoom).
+    let (unites_sel, aeronefs_sel) = (sel.connues.unites(&state.0.unites), sel.connues.aeronefs(&state.0.aeronefs));
+    // Un clic sur un panneau ne va pas au monde.
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = curseur
+        && !interface.0
     {
         *appui = Some((c, false));
     }
+    if clavier.just_pressed(KeyCode::Escape) {
+        sel.viser = false;
+    }
+    // Bouton Rejoindre ou Embarquer, puis un clic sur le sol : comme un clic droit.
+    let mut vise = None;
     if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur)
         && boutons.pressed(MouseButton::Left)
     {
@@ -974,6 +977,10 @@ fn souris_unites(
     {
         let unites = &cibles(&state.0.unites, &state.0.aeronefs);
         match (bouge, maj, curseur) {
+            (false, _, Some(c)) if sel.viser => {
+                vise = monde(c);
+                sel.viser = false;
+            }
             (false, _, Some(c)) => {
                 if let Some(p) = monde(c) {
                     let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
@@ -994,52 +1001,30 @@ fn souris_unites(
         return;
     }
     use beta1_common::protocol::Consigne;
-    let ordres = if boutons.just_pressed(MouseButton::Right) {
-        let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
-        curseur
-            .and_then(monde)
-            .map(|p| sel.selection.clic_droit(&state.0.unites, &state.0.aeronefs, state.0.catalogue.as_ref(), p, rayon))
-            .unwrap_or_default()
+    let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
+    let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
+    let ordres = if let Some(p) = vise.or(droit) {
+        sel.viser = false;
+        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon)
     } else if clavier.just_pressed(KeyCode::KeyT) {
         vec![(sel.selection.numeros(), Consigne::Tenir)]
     } else if clavier.just_pressed(KeyCode::KeyB) {
-        vec![(sel.selection.contenants(&state.0.unites, &state.0.aeronefs), Consigne::Debarquer)]
+        vec![(sel.selection.contenants(&unites_sel, &aeronefs_sel), Consigne::Debarquer)]
     } else {
         Vec::new()
     };
-    for (numeros, consigne) in ordres {
-        if let Some(m) = ordre(numeros, consigne)
-            && !connection.send(&m)
-        {
-            warn!("ordre non envoyé");
-        }
+    let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
+    if !ordres.is_empty() {
+        crate::interface::envoyer(&connection, ordres, &mut toast);
     }
 }
 
-/// Ligne de la sélection, en bas de l'écran.
-fn ligne_selection(
-    state: Res<StateRes>,
-    mut sel: ResMut<SelectionRes>,
-    mut lignes: Query<&mut Text, With<SelectionLine>>,
-) {
+/// Textes du catalogue, une fois reçu (noms des unités de la sélection).
+fn textes_selection(state: Res<StateRes>, mut sel: ResMut<SelectionRes>) {
     if sel.textes.is_none()
         && let Some(c) = &state.0.catalogue
     {
         sel.textes = Some(Textes::new(c));
-    }
-    if !state.is_changed() && !sel.is_changed() {
-        return;
-    }
-    let textes = sel.textes.clone().unwrap_or_default();
-    let texte = if state.0.unites.is_empty() && state.0.aeronefs.is_empty() && sel.selection.0.is_empty() {
-        String::new()
-    } else {
-        sel.selection.resume(&state.0.unites, &state.0.aeronefs, state.0.catalogue.as_ref(), &textes)
-    };
-    for mut t in &mut lignes {
-        if t.0 != texte {
-            t.0 = texte.clone();
-        }
     }
 }
 
@@ -1067,11 +1052,17 @@ pub(crate) fn placer_camera(
     mut z: Local<f32>,
     mut fond: ResMut<ClearColor>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
+    visee: Res<crate::interface::HauteurVisee>,
 ) {
     let Some(v) = &vue.0 else { return };
     let dist = v.distance(hauteur(&fenetres));
-    // Point visé à l'altitude du sol (lissée : pas de saut quand une tile arrive).
-    let voulu = if dist <= crate::relief::VISIBLE { terrain.altitude(v.centre).unwrap_or(*z) } else { 0.0 };
+    // Point visé à l'altitude du sol, plus la hauteur des modèles suivis (lissée : pas de
+    // saut quand une tile arrive ou qu'un aéronef décolle).
+    let voulu = if dist <= crate::relief::VISIBLE {
+        terrain.altitude(v.centre).map(|h| h + visee.0).unwrap_or(*z)
+    } else {
+        0.0
+    };
     *z += (voulu - *z) * (1.0 - (-temps.delta_secs() * 8.0).exp());
     let c = v.monde(v.centre);
     let actif = globe.actif();
@@ -1114,36 +1105,17 @@ struct HorlogeUnites {
 }
 
 /// Point du rendu au sol (au-dessus du relief, s'il est chargé).
-fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
+pub(crate) fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
     let z = terrain.and_then(|t| t.altitude(p)).map_or(0.0, |h| h + 0.3);
     Vec3::new(m[0], m[1], z)
 }
 
-/// Grille des tiles, zombies et unités, en traits posés au sol.
-#[allow(clippy::too_many_arguments)]
-fn dessiner(
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
-    state: Res<StateRes>,
-    sel: Res<SelectionRes>,
-    fenetres: Query<&Window>,
-    temps: Res<Time>,
-    terrain: Res<Terrain>,
-    mut horloge: Local<HorlogeZombies>,
-    mut unites: Local<HorlogeUnites>,
-    mut aeronefs: Local<HorlogeAeronefs>,
-    vehicules: Res<crate::vehicules::VehiculesRes>,
-    mut poses: ResMut<crate::vehicules::PosesVehicules>,
-    mut gizmos: Gizmos,
-) {
-    // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
-    poses.0.clear();
+/// Unités et aéronefs estimés entre deux états, à chaque image ; avant le suivi
+/// de la caméra et le dessin, qui lisent les mêmes positions.
+pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<Extrapolees>) {
     let maintenant = temps.elapsed_secs();
-    if state.0.zombies.tick != horloge.tick {
-        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
-    }
-    // Unités : estimées entre deux états, à chaque image.
+    let Extrapolees { unites, aeronefs } = &mut *ex;
     if state.0.tick_unites != unites.tick {
         unites.tick = state.0.tick_unites;
         unites.recu = maintenant;
@@ -1163,6 +1135,31 @@ fn dessiner(
     let (age, pas) = (maintenant - aeronefs.0.recu, maintenant - aeronefs.0.image);
     aeronefs.0.image = maintenant;
     aeronefs.0.extrapolation.avancer(age, pas);
+}
+
+/// Grille des tiles, zombies et unités, en traits posés au sol.
+#[allow(clippy::too_many_arguments)]
+fn dessiner(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    fenetres: Query<&Window>,
+    temps: Res<Time>,
+    terrain: Res<Terrain>,
+    mut horloge: Local<HorlogeZombies>,
+    ex: Res<Extrapolees>,
+    vehicules: Res<crate::vehicules::VehiculesRes>,
+    mut poses: ResMut<crate::vehicules::PosesVehicules>,
+    mut gizmos: Gizmos,
+) {
+    // Véhicules et aéronefs à poser avec leurs modèles : aucun si on ne dessine pas.
+    poses.0.clear();
+    let maintenant = temps.elapsed_secs();
+    let Extrapolees { unites, aeronefs } = &*ex;
+    if state.0.zombies.tick != horloge.tick {
+        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
+    }
     // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
     let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
@@ -1200,9 +1197,9 @@ fn dessiner(
     // Disque de 1 km : au-delà, pas de zombies individuels.
     gizmos.circle(Isometry3d::from_translation(Vec3::new(c[0], c[1], 0.0)), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
-    let rouge = Color::srgb(0.85, 0.2, 0.15);
+    let rouge = crate::interface::charte::ZOMBIE;
     // En chasse : plus vif.
-    let orange = Color::srgb(1.0, 0.55, 0.1);
+    let orange = crate::interface::charte::CHASSE;
     for (p, etat) in state.0.zombies.positions_etats(dt) {
         let couleur = if etat == beta1_common::protocol::ETAT_CHASSE { orange } else { rouge };
         gizmos.circle(Isometry3d::from_translation(sol(v, relief, p)), rayon, couleur).resolution(8);
@@ -1224,9 +1221,10 @@ fn dessiner_unites(
 ) {
     let pt = |p: Pos| sol(v, relief, p);
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
-    let vert = Color::srgb(0.35, 0.9, 0.45);
-    let violet = Color::srgb(0.75, 0.35, 0.95);
-    let jaune = Color::srgb(1.0, 0.9, 0.3);
+    // Charte : amis en bleu horizon, mordus en cuivre, sélection en papier.
+    let vert = crate::interface::charte::AMI;
+    let violet = crate::interface::charte::CUIVRE;
+    let jaune = crate::interface::charte::PAPIER;
     // De loin, une taille minimale à l'écran pour les véhicules.
     let k = (PIXELS_VEHICULE * v.echelle / crate::selection::RAYON_VEHICULE).max(1.0);
     for u in &state.unites {
@@ -1258,7 +1256,7 @@ fn dessiner_unites(
                 gizmos.circle(Isometry3d::from_translation(c), r * 1.3, jaune).resolution(20);
                 if let Some(b) = u.but {
                     let b = pt(b);
-                    gizmos.line(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                    gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
                     gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), jaune);
                 }
             }
@@ -1273,7 +1271,7 @@ fn dessiner_unites(
             gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
             if let Some(b) = u.but {
                 let b = pt(b);
-                gizmos.line(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
                 let x = rayon;
                 gizmos.line(b - Vec3::new(x, x, 0.0), b + Vec3::new(x, x, 0.0), jaune);
                 gizmos.line(b - Vec3::new(x, -x, 0.0), b + Vec3::new(x, -x, 0.0), jaune);
@@ -1285,7 +1283,7 @@ fn dessiner_unites(
         let age = state.tick_unites.saturating_sub(*recu) as f32 / DUREE_TIRS as f32;
         let alpha = (1.0 - age).clamp(0.2, 1.0);
         let couleur =
-            if t.abat { Color::srgba(1.0, 0.95, 0.5, alpha) } else { Color::srgba(1.0, 0.8, 0.4, alpha * 0.5) };
+            if t.abat { Color::srgba(0.93, 0.89, 0.82, alpha) } else { Color::srgba(0.93, 0.89, 0.82, alpha * 0.45) };
         gizmos.line(pt(t.de), pt(t.vers()), couleur);
     }
     if let Some((a, b)) = sel.rectangle {
@@ -1296,6 +1294,21 @@ fn dessiner_unites(
 
 /// Horloge des aéronefs : comme celle des unités, avec l'extrapolation des aéronefs.
 struct HorlogeAeronefs(HorlogeUnites);
+
+/// Positions extrapolées des unités et des aéronefs, à chaque image : celles du
+/// dessin, que suit aussi la caméra (sans à-coups entre deux états).
+#[derive(Resource, Default)]
+pub(crate) struct Extrapolees {
+    unites: HorlogeUnites,
+    aeronefs: HorlogeAeronefs,
+}
+
+impl Extrapolees {
+    /// Position dessinée d'une unité ou d'un aéronef.
+    pub(crate) fn position(&self, numero: u32) -> Option<Pos> {
+        self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
+    }
+}
 
 impl Default for HorlogeAeronefs {
     fn default() -> Self {
@@ -1349,11 +1362,11 @@ fn dessiner_aeronefs(
 ) {
     use beta1_common::protocol::PhaseVol;
     use std::f32::consts::{FRAC_PI_2, TAU};
-    let couleur = Color::srgb(0.62, 0.72, 0.45);
-    let pales = Color::srgb(0.85, 0.9, 0.78);
+    let couleur = crate::interface::charte::AMI;
+    let pales = crate::interface::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
-    let jaune = Color::srgb(1.0, 0.9, 0.3);
-    let panne = Color::srgb(1.0, 0.45, 0.2);
+    let jaune = crate::interface::charte::PAPIER;
+    let panne = crate::interface::charte::CUIVRE;
     // De loin, une taille minimale à l'écran (le rotor fait 8 m de rayon).
     let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
     for a in &state.aeronefs {
@@ -1389,7 +1402,7 @@ fn dessiner_aeronefs(
             gizmos.line(queue - Vec3::Z * 1.2 * k, queue + Vec3::Z * 1.8 * k, trait_);
             // Rotor : disque et quatre pales, qui tournent sauf posé.
             let rotor = c + Vec3::Z * 0.5 * k;
-            gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.85, 0.9, 0.78, 0.25)).resolution(24);
+            gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.93, 0.89, 0.82, 0.25)).resolution(24);
             let angle = if a.phase == PhaseVol::Pose { cap + FRAC_PI_2 / 2.0 } else { temps * VITESSE_ROTOR };
             for q in 0..2 {
                 let t = angle + q as f32 * FRAC_PI_2;
@@ -1405,7 +1418,7 @@ fn dessiner_aeronefs(
             gizmos.circle(Isometry3d::from_translation(c), r * 1.4, jaune).resolution(24);
             if let Some(b) = a.but {
                 let b = sol(v, relief, b);
-                gizmos.line(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
                 gizmos.circle(Isometry3d::from_translation(b), r, jaune).resolution(16);
                 gizmos.line(b - cote * r * 0.5, b + cote * r * 0.5, jaune);
             }
@@ -1819,7 +1832,7 @@ fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mu
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: px(12),
+            top: px(crate::interface::BANDEAU + 12.0),
             right: px(12),
             flex_direction: FlexDirection::Column,
             row_gap: px(4),
@@ -1829,9 +1842,11 @@ fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mu
             for (k, t) in liste.into_iter().enumerate() {
                 c.spawn((
                     RelativeCursorPosition::default(),
+                    crate::interface::Bloque,
                     BoutonTerritoire(t),
                     BackgroundColor(FOND_AUTRE),
-                    Node { padding: UiRect::axes(px(8), px(2)), ..default() },
+                    BorderColor::all(crate::interface::charte::TRAIT),
+                    Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
                 ))
                 .with_child(Text::new(format!("{} {}", k + 1, t.nom)));
             }

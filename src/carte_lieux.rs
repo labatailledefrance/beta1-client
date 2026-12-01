@@ -139,7 +139,7 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>) {
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            bottom: px(12),
+            bottom: px(crate::interface::BARRE + 12.0),
             right: px(12),
             flex_direction: FlexDirection::Column,
             row_gap: px(2),
@@ -149,9 +149,11 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>) {
             for cat in presentes {
                 p.spawn((
                     RelativeCursorPosition::default(),
+                    crate::interface::Bloque,
                     BoutonCategorie(cat),
-                    BackgroundColor(Color::srgba(0.1, 0.11, 0.1, 0.75)),
-                    Node { padding: UiRect::axes(px(8), px(1)), ..default() },
+                    BackgroundColor(crate::interface::charte::PANNEAU),
+                    BorderColor::all(crate::interface::charte::TRAIT),
+                    Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
                 ))
                 .with_child((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
             }
@@ -184,7 +186,7 @@ fn cliquer(
             c.boutons.0[k] = !c.boutons.0[k];
             change = true;
         }
-        let f = if c.boutons.0[k] { Color::srgba(0.1, 0.11, 0.1, 0.75) } else { Color::srgba(0.1, 0.11, 0.1, 0.25) };
+        let f = if c.boutons.0[k] { crate::interface::charte::PANNEAU } else { Color::srgba(0.06, 0.08, 0.1, 0.3) };
         if fond.0 != f {
             fond.0 = f;
         }

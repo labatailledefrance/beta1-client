@@ -1,0 +1,951 @@
+//! Interface du jeu (Bevy UI) : bandeau du haut (heure, météo, serveur),
+//! barre des affichages en bas (Commandement F1, Construction F2, Logistique
+//! F3), panneaux de l'affichage courant, confirmation des ordres, retours dans
+//! le monde ([`monde`]). La logique pure est dans [`crate::commandement`].
+
+pub mod charte;
+mod monde;
+
+use std::collections::BTreeMap;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui::RelativeCursorPosition;
+
+use beta1_common::protocol::{Consigne, TICKS_PER_SECOND};
+
+use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
+use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours, Symbole};
+use crate::reseau::Connection;
+use crate::state::{ConnectionStatus, ordre};
+use charte::*;
+
+/// Hauteur de la barre des affichages (px).
+pub const BARRE: f32 = 52.0;
+/// Hauteur du bandeau du haut (px).
+pub const BANDEAU: f32 = 36.0;
+
+/// Affichage courant : ce que les panneaux montrent et ce que font les clics.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Affichage {
+    #[default]
+    Commandement,
+    Construction,
+    Logistique,
+}
+
+impl Affichage {
+    const TOUS: [(Affichage, &'static str, &'static str, KeyCode); 3] = [
+        (Affichage::Commandement, "Commandement", "F1", KeyCode::F1),
+        (Affichage::Construction, "Construction", "F2", KeyCode::F2),
+        (Affichage::Logistique, "Logistique", "F3", KeyCode::F3),
+    ];
+}
+
+/// Unités que la caméra suit (clic sur une carte de la sélection) ; un geste du
+/// joueur (clavier, glisser) ou Échap l'arrête.
+#[derive(Resource, Default)]
+pub struct Suivi(pub Option<Vec<u32>>);
+
+/// Hauteur du point visé au-dessus du sol (m) : celle des modèles suivis
+/// (hauteur de vol d'un aéronef, milieu d'une unité au sol), 0 sans suivi.
+#[derive(Resource, Default)]
+pub struct HauteurVisee(pub f32);
+
+/// Milieu d'un modèle au sol (m) : soldat, véhicule.
+const MILIEU_AU_SOL: f32 = 1.2;
+
+/// Le curseur est sur un panneau : les clics ne vont pas au monde.
+#[derive(Resource, Default)]
+pub struct SourisSurInterface(pub bool);
+
+/// Nœud qui arrête les clics (avec `RelativeCursorPosition`).
+#[derive(Component)]
+pub struct Bloque;
+
+/// Confirmation d'un ordre, en haut de l'écran, quelques secondes.
+#[derive(Resource, Default)]
+pub struct Toast {
+    texte: String,
+    jusqu_a: f32,
+    nouveau: bool,
+}
+
+impl Toast {
+    pub fn montrer(&mut self, texte: String) {
+        self.texte = texte;
+        self.nouveau = true;
+    }
+}
+
+/// Symboles APP-6 en images, par type.
+#[derive(Resource, Default)]
+pub struct Symboles(pub BTreeMap<Symbole, Handle<Image>>);
+
+#[derive(Component)]
+struct Horloge;
+#[derive(Component)]
+struct MeteoTexte;
+#[derive(Component)]
+struct EtatServeur;
+#[derive(Component)]
+struct Onglet(Affichage);
+#[derive(Component)]
+struct PanneauDe(Affichage);
+#[derive(Component)]
+struct PanneauSelection;
+#[derive(Component)]
+struct ContenuSelection;
+#[derive(Component)]
+struct PanneauOrdres;
+#[derive(Component)]
+struct BoutonOrdre(Ordre);
+#[derive(Component)]
+struct TexteOrdre(Ordre);
+#[derive(Component)]
+struct Bulle;
+#[derive(Component)]
+struct ToastNode;
+#[derive(Component)]
+struct ToastTexte;
+#[derive(Component)]
+struct Aide;
+#[derive(Component)]
+struct CarteSel(Vec<u32>);
+
+pub struct InterfacePlugin;
+
+impl Plugin for InterfacePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Affichage>()
+            .init_resource::<SourisSurInterface>()
+            .init_resource::<Toast>()
+            .init_resource::<Suivi>()
+            .init_resource::<HauteurVisee>()
+            .init_resource::<Symboles>()
+            .add_systems(Startup, (symboles, poser))
+            .add_systems(
+                Update,
+                (
+                    souris_sur_interface,
+                    changer_affichage.run_if(jeu_ouvert),
+                    onglets,
+                    bandeau,
+                    selection,
+                    choisir_carte.run_if(jeu_ouvert),
+                    ordres.run_if(jeu_ouvert),
+                    toast,
+                    monde::dessiner,
+                    essai,
+                )
+                    .chain(),
+            );
+    }
+}
+
+/// Envoie des ordres et confirme le premier en haut de l'écran.
+pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast: &mut Toast) {
+    let mut premier = None;
+    for (numeros, consigne) in ordres {
+        let n = numeros.len();
+        let nom = match consigne {
+            Consigne::Tenir => "Tenir",
+            Consigne::Rejoindre { .. } => "Rejoindre",
+            Consigne::Embarquer { .. } => "Embarquer",
+            Consigne::Debarquer => "Débarquer",
+        };
+        match ordre(numeros, consigne) {
+            Some(m) if connection.send(&m) => {
+                premier.get_or_insert((nom, n));
+            }
+            _ => warn!("ordre non envoyé"),
+        }
+    }
+    if let Some((nom, n)) = premier {
+        let unites = if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() };
+        toast.montrer(format!("Ordre : {nom} — {unites}"));
+    }
+}
+
+fn symboles(mut images: ResMut<Assets<Image>>, mut s: ResMut<Symboles>) {
+    for sym in [
+        Symbole::Infanterie,
+        Symbole::Chef,
+        Symbole::Mitrailleur,
+        Symbole::Chenilles,
+        Symbole::Roues,
+        Symbole::Helicoptere,
+        Symbole::Drone,
+    ] {
+        let (l, h) = (40, 28);
+        let mut img = Image::new(
+            Extent3d { width: l, height: h, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            commandement::pixels(sym, l, h),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        img.sampler = ImageSampler::nearest();
+        s.0.insert(sym, images.add(img));
+    }
+}
+
+/// Panneau en cartouche, posé en absolu, qui arrête les clics.
+fn panneau(commands: &mut Commands, node: Node, extra: impl Bundle) -> Entity {
+    commands.spawn((cartouche(node), Bloque, RelativeCursorPosition::default(), extra)).id()
+}
+
+fn poser(mut commands: Commands) {
+    // Bandeau du haut.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(0),
+                left: px(0),
+                right: px(0),
+                height: px(BANDEAU),
+                padding: UiRect::axes(px(14), px(0)),
+                column_gap: px(24),
+                align_items: AlignItems::Center,
+                border: UiRect::bottom(px(1)),
+                ..default()
+            },
+            BackgroundColor(PANNEAU),
+            BorderColor::all(TRAIT),
+            Bloque,
+            RelativeCursorPosition::default(),
+        ))
+        .with_children(|b| {
+            b.spawn((Horloge, texte("", 20.0, PAPIER)));
+            b.spawn((MeteoTexte, texte("", 20.0, DOUX)));
+            b.spawn(Node { flex_grow: 1.0, ..default() });
+            b.spawn((EtatServeur, texte("", 20.0, DOUX)));
+        });
+
+    // Barre des affichages.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(0),
+                left: px(0),
+                right: px(0),
+                height: px(BARRE),
+                padding: UiRect::axes(px(16), px(0)),
+                column_gap: px(6),
+                align_items: AlignItems::FlexEnd,
+                border: UiRect::top(px(1)),
+                ..default()
+            },
+            BackgroundColor(PANNEAU),
+            BorderColor::all(TRAIT),
+            Bloque,
+            RelativeCursorPosition::default(),
+        ))
+        .with_children(|b| {
+            for (a, nom, t, _) in Affichage::TOUS {
+                b.spawn((
+                    Onglet(a),
+                    RelativeCursorPosition::default(),
+                    Node {
+                        height: px(42),
+                        padding: UiRect::new(px(14), px(16), px(0), px(0)),
+                        column_gap: px(10),
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(CADRE),
+                    BorderColor::all(TRAIT),
+                ))
+                .with_children(|o| {
+                    o.spawn(titre(nom, 24.0));
+                    o.spawn(touche(t));
+                });
+            }
+        });
+
+    // Commandement : sélection et ordres.
+    let sel = panneau(
+        &mut commands,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(16),
+            bottom: px(BARRE + 12.0),
+            width: px(600),
+            ..default()
+        },
+        (PanneauSelection, PanneauDe(Affichage::Commandement)),
+    );
+    commands.entity(sel).with_children(|p| {
+        p.spawn((ContenuSelection, interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)));
+    });
+    let ord = panneau(
+        &mut commands,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(628),
+            bottom: px(BARRE + 12.0),
+            width: px(330),
+            ..default()
+        },
+        (PanneauOrdres, PanneauDe(Affichage::Commandement)),
+    );
+    commands.entity(ord).with_children(|p| {
+        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {
+            i.spawn(titre("Ordres", 22.0));
+            i.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
+                |g| {
+                    for o in Ordre::TOUS {
+                        g.spawn((
+                            BoutonOrdre(o),
+                            RelativeCursorPosition::default(),
+                            Node {
+                                width: px(92),
+                                height: px(60),
+                                border: UiRect::all(px(1)),
+                                flex_direction: FlexDirection::Column,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(CADRE),
+                            BorderColor::all(TRAIT),
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                Node { position_type: PositionType::Absolute, top: px(3), left: px(3), ..default() },
+                                children![touche(o.touche())],
+                            ));
+                            b.spawn((
+                                Node { margin: UiRect::top(px(14)), ..default() },
+                                children![(TexteOrdre(o), texte(o.nom(), 19.0, PAPIER))],
+                            ));
+                        });
+                    }
+                },
+            );
+        });
+    });
+    commands.spawn((
+        Bulle,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(628),
+            bottom: px(BARRE + 12.0 + 190.0),
+            width: px(330),
+            padding: UiRect::axes(px(10), px(6)),
+            border: UiRect::all(px(1)),
+            display: Display::None,
+            ..default()
+        },
+        BackgroundColor(ENCRE),
+        BorderColor::all(TOUCHE),
+        GlobalZIndex(10),
+        children![texte("", 18.0, DOUX)],
+    ));
+    commands.spawn((
+        Aide,
+        PanneauDe(Affichage::Commandement),
+        Node { position_type: PositionType::Absolute, left: px(16), bottom: px(BARRE + 12.0), ..default() },
+        children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller", 18.0, DOUX)],
+    ));
+
+    // Construction et logistique : leurs panneaux arrivent avec le serveur.
+    for (a, nom, ligne) in [
+        (
+            Affichage::Construction,
+            "Construction",
+            "Le catalogue des constructions arrive avec leur gestion par le serveur.",
+        ),
+        (
+            Affichage::Logistique,
+            "Logistique",
+            "Dépôts, unités en attente et flux arrivent avec la logistique du serveur.",
+        ),
+    ] {
+        let e = panneau(
+            &mut commands,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(16),
+                bottom: px(BARRE + 12.0),
+                width: px(600),
+                ..default()
+            },
+            PanneauDe(a),
+        );
+        commands.entity(e).with_children(|p| {
+            p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
+                i.spawn(titre(nom, 26.0));
+                i.spawn(texte(ligne, 19.0, DOUX));
+            });
+        });
+    }
+
+    // Confirmation des ordres.
+    commands
+        .spawn((
+            ToastNode,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(BANDEAU + 12.0),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|t| {
+            t.spawn((
+                Node { padding: UiRect::axes(px(16), px(6)), border: UiRect::all(px(2)), ..default() },
+                BackgroundColor(PANNEAU),
+                BorderColor::all(AMI),
+                children![(ToastTexte, texte("", 20.0, PAPIER))],
+            ));
+        });
+}
+
+fn souris_sur_interface(
+    mut s: ResMut<SourisSurInterface>,
+    noeuds: Query<(&RelativeCursorPosition, &InheritedVisibility, &Node), With<Bloque>>,
+) {
+    let sur = noeuds.iter().any(|(r, v, n)| r.cursor_over() && v.get() && n.display != Display::None);
+    if s.0 != sur {
+        s.0 = sur;
+    }
+}
+
+/// F1, F2, F3 ou clic sur un onglet.
+fn changer_affichage(
+    clavier: Res<ButtonInput<KeyCode>>,
+    souris: Res<ButtonInput<MouseButton>>,
+    onglets: Query<(&Onglet, &RelativeCursorPosition)>,
+    mut a: ResMut<Affichage>,
+) {
+    let mut voulu = Affichage::TOUS.iter().find(|t| clavier.just_pressed(t.3)).map(|t| t.0);
+    if souris.just_pressed(MouseButton::Left) {
+        voulu = voulu.or(onglets.iter().find(|(_, r)| r.cursor_over()).map(|(o, _)| o.0));
+    }
+    if let Some(v) = voulu
+        && *a != v
+    {
+        *a = v;
+    }
+}
+
+fn onglets(
+    a: Res<Affichage>,
+    mut onglets: Query<(&Onglet, &mut Node, &mut BackgroundColor, &mut BorderColor)>,
+    mut panneaux: Query<(&PanneauDe, &mut Visibility)>,
+) {
+    if !a.is_changed() {
+        return;
+    }
+    for (o, mut n, mut f, mut b) in &mut onglets {
+        let actif = o.0 == *a;
+        n.height = px(if actif { 48 } else { 42 });
+        f.0 = if actif { ACTIF } else { CADRE };
+        *b = BorderColor::all(if actif { PAPIER } else { TRAIT });
+    }
+    for (p, mut v) in &mut panneaux {
+        let voulu = if p.0 == *a { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != voulu {
+            *v = voulu;
+        }
+    }
+}
+
+/// Ticks par seconde du serveur : mesurés sur une fenêtre de 2 s.
+#[derive(Default)]
+struct Cadence {
+    debut: Option<(f32, u64)>,
+    valeur: Option<f32>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn bandeau(
+    state: Res<StateRes>,
+    vue: Res<VueRes>,
+    donnees: Res<crate::app::DonneesRes>,
+    temps: Res<Time>,
+    mut cadence: Local<Cadence>,
+    mut horloge: Query<&mut Text, (With<Horloge>, Without<MeteoTexte>, Without<EtatServeur>)>,
+    mut meteo: Query<&mut Text, (With<MeteoTexte>, Without<Horloge>, Without<EtatServeur>)>,
+    mut serveur: Query<(&mut Text, &mut TextColor), (With<EtatServeur>, Without<Horloge>, Without<MeteoTexte>)>,
+) {
+    let s = &state.0;
+    let maintenant = temps.elapsed_secs();
+    if let Some(t) = s.tick {
+        match cadence.debut {
+            Some((t0, k0)) if maintenant - t0 >= 2.0 => {
+                cadence.valeur = Some((t.saturating_sub(k0)) as f32 / (maintenant - t0));
+                cadence.debut = Some((maintenant, t));
+            }
+            None => cadence.debut = Some((maintenant, t)),
+            _ => {}
+        }
+    }
+    let zone = vue.0.as_ref().map_or(0, |v| v.zone());
+    let h = s.heure(0.0).map(|ms| {
+        format!("{}  {}", crate::ciel::heure_locale(zone, ms).replace(" h ", ":"), crate::ciel::date_locale(zone, ms))
+    });
+    let maj = |t: &mut Text, v: String| {
+        if t.0 != v {
+            t.0 = v;
+        }
+    };
+    for mut t in &mut horloge {
+        maj(&mut t, h.clone().unwrap_or_default());
+    }
+    for mut t in &mut meteo {
+        maj(&mut t, if s.horloge.is_some() { crate::ciel::resume(&s.meteo) } else { String::new() });
+    }
+    let reprise = crate::reseau::reprise_dans().ceil() as u32;
+    let (texte, couleur) = match s.status {
+        ConnectionStatus::Connected => {
+            let mut v = match cadence.valeur {
+                Some(c) => format!("■ {:.1} ticks/s", c.min(TICKS_PER_SECOND as f32 * 2.0)).replace('.', ","),
+                None => "■ connecté".to_owned(),
+            };
+            if reprise > 0 {
+                v.push_str(&format!(" · données saturées, reprise dans {reprise} s"));
+            }
+            if let Some(e) = &donnees.0.erreur {
+                v.push_str(&format!(" · {e}"));
+            }
+            (v, DOUX)
+        }
+        ConnectionStatus::Connecting => ("Connexion au serveur…".to_owned(), DOUX),
+        _ => (s.status_line(), KO),
+    };
+    for (mut t, mut c) in &mut serveur {
+        maj(&mut t, texte.clone());
+        if c.0 != couleur {
+            c.0 = couleur;
+        }
+    }
+}
+
+/// Modèle du panneau de sélection : reconstruit quand il change.
+#[derive(Default, PartialEq)]
+struct ModeleSelection {
+    cartes: Vec<Carte>,
+    /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
+    /// et se met à jour en place, sans reconstruire le panneau.
+    ordre: Option<&'static str>,
+}
+
+/// Détail de l'ordre en cours (distance, durée).
+#[derive(Component)]
+struct OrdreDetail;
+
+/// Nom et détail de l'ordre en cours.
+fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
+    match o {
+        OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
+        OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
+        OrdreEnCours::Rejoindre { distance, secondes, .. } => (
+            "Rejoindre",
+            match secondes {
+                Some(s) => format!("{} · {}", commandement::distance(*distance), commandement::duree(*s)),
+                None => commandement::distance(*distance),
+            },
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn selection(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    symboles: Res<Symboles>,
+    mut avant: Local<ModeleSelection>,
+    contenu: Query<Entity, With<ContenuSelection>>,
+    mut panneaux: Query<&mut Node, Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
+    mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
+    mut detail: Query<&mut Text, With<OrdreDetail>>,
+) {
+    if !state.is_changed() && !sel.is_changed() {
+        return;
+    }
+    let s = &state.0;
+    let textes = sel.textes.clone().unwrap_or_default();
+    let c = s.catalogue.as_ref();
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c).map(|o| ordre_texte(&o));
+    let m = ModeleSelection {
+        cartes: commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes),
+        ordre: ordre.as_ref().map(|o| o.0),
+    };
+    let vide = m.cartes.is_empty();
+    for mut n in &mut panneaux {
+        let d = if vide { Display::None } else { Display::Flex };
+        if n.display != d {
+            n.display = d;
+        }
+    }
+    for mut n in &mut aide {
+        let d = if vide { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+    }
+    // Même panneau : seul le détail de l'ordre change, en place.
+    if *avant == m && !vide {
+        if let Some((_, d)) = &ordre {
+            for mut t in &mut detail {
+                if t.0 != *d {
+                    t.0.clone_from(d);
+                }
+            }
+        }
+        return;
+    }
+    let Ok(racine) = contenu.single() else { return };
+    commands.entity(racine).despawn_children();
+    if vide {
+        *avant = m;
+        return;
+    }
+    let total: usize = m.cartes.iter().map(|k| k.nombre).sum();
+    let mordues: usize = m.cartes.iter().map(|k| k.mordues).sum();
+    let principal = m.cartes.iter().max_by_key(|k| k.nombre).map(|k| k.symbole).unwrap_or(Symbole::Infanterie);
+    commands.entity(racine).with_children(|p| {
+        // En-tête.
+        p.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|e| {
+            if let Some(h) = symboles.0.get(&principal) {
+                e.spawn((ImageNode::new(h.clone()), Node { width: px(40), height: px(28), ..default() }));
+            }
+            e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
+                n.spawn(titre("Sélection", 26.0));
+                let mut sous = if total > 1 { format!("{total} unités") } else { "1 unité".to_owned() };
+                if mordues > 0 {
+                    sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
+                }
+                n.spawn(texte(sous, 19.0, DOUX));
+            });
+        });
+        // Ordre en cours.
+        if let Some((nom, detail)) = ordre {
+            p.spawn((
+                Node {
+                    padding: UiRect::axes(px(10), px(4)),
+                    column_gap: px(10),
+                    border: UiRect::left(px(3)),
+                    ..default()
+                },
+                BackgroundColor(ACTIF),
+                BorderColor::all(AMI),
+            ))
+            .with_children(|b| {
+                b.spawn(texte("Ordre", 19.0, DOUX));
+                b.spawn(texte(nom, 19.0, AMI));
+                b.spawn(Node { flex_grow: 1.0, ..default() });
+                b.spawn((OrdreDetail, texte(detail, 19.0, DOUX)));
+            });
+        }
+        // Cartes.
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
+            |g| {
+                for k in &m.cartes {
+                    let alerte = k.mordues > 0;
+                    g.spawn((
+                        CarteSel(k.numeros.clone()),
+                        RelativeCursorPosition::default(),
+                        Node {
+                            width: px(184),
+                            padding: UiRect::all(px(7)),
+                            border: UiRect::all(px(1)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(3),
+                            ..default()
+                        },
+                        BackgroundColor(CADRE),
+                        BorderColor::all(if alerte { CUIVRE } else { TRAIT }),
+                    ))
+                    .with_children(|c| {
+                        c.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() })
+                            .with_children(|l| {
+                                if let Some(h) = symboles.0.get(&k.symbole) {
+                                    l.spawn((
+                                        ImageNode::new(h.clone()),
+                                        Node { width: px(30), height: px(21), ..default() },
+                                    ));
+                                }
+                                l.spawn((
+                                    Node { flex_grow: 1.0, ..default() },
+                                    children![texte(k.nom.clone(), 20.0, PAPIER)],
+                                ));
+                                if k.nombre > 1 {
+                                    l.spawn(titre(&format!("×{}", k.nombre), 22.0));
+                                }
+                            });
+                        let (etat, couleur) = match (&k.etat, k.mordues) {
+                            (_, n) if n > 0 => (format!("{n} mordu{}", if n > 1 { "s" } else { "" }), CUIVRE),
+                            (Etat::EnMarche, _) => ("En marche".to_owned(), AMI),
+                            (Etat::Arret, _) => ("À l'arrêt".to_owned(), DOUX),
+                            (Etat::Vol(p), _) => ((*p).to_owned(), AMI),
+                        };
+                        c.spawn(texte(etat, 18.0, couleur));
+                        let mut detail = Vec::new();
+                        if let Some(cb) = k.carburant {
+                            detail.push(format!("carburant {cb} %"));
+                        }
+                        if let Some(pa) = k.passagers {
+                            detail.push(format!("{pa} à bord"));
+                        }
+                        if !detail.is_empty() {
+                            c.spawn(texte(detail.join(" · "), 17.0, DOUX));
+                        }
+                        c.spawn(Node { column_gap: px(3), flex_wrap: FlexWrap::Wrap, row_gap: px(3), ..default() })
+                            .with_children(|mm| {
+                                for &mordue in k.membres.iter().take(24) {
+                                    mm.spawn((
+                                        Node { width: px(9), height: px(9), ..default() },
+                                        BackgroundColor(if mordue { CUIVRE } else { AMI }),
+                                    ));
+                                }
+                            });
+                    });
+                }
+            },
+        );
+    });
+    *avant = m;
+}
+
+/// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
+/// Maj + clic : la sélection se réduit à ce type d'unité.
+fn choisir_carte(
+    souris: Res<ButtonInput<MouseButton>>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    mut sel: ResMut<SelectionRes>,
+    mut suivi: ResMut<Suivi>,
+    cartes: Query<(&CarteSel, &RelativeCursorPosition)>,
+) {
+    if clavier.just_pressed(KeyCode::Escape) {
+        suivi.0 = None;
+    }
+    if !souris.just_pressed(MouseButton::Left) {
+        return;
+    }
+    if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {
+        if clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            sel.selection.0 = c.0.iter().copied().collect();
+        } else {
+            suivi.0 = Some(c.0.clone());
+        }
+    }
+}
+
+/// La caméra suit les unités suivies : son point visé glisse vers leur centre.
+pub(crate) fn suivre(
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    mut suivi: ResMut<Suivi>,
+    mut vue: ResMut<VueRes>,
+    mut hauteur: ResMut<HauteurVisee>,
+    globe: Res<crate::app::GlobeRes>,
+    ex: Res<crate::app::Extrapolees>,
+) {
+    let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
+        if hauteur.0 != 0.0 {
+            hauteur.0 = 0.0;
+        }
+        return;
+    };
+    if globe.actif() {
+        return;
+    }
+    let s = &state.0;
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let choix = crate::selection::Selection(numeros.iter().copied().collect());
+    // Positions dessinées (extrapolées à chaque image), sinon les dernières reçues.
+    let unites: Vec<_> = unites
+        .into_iter()
+        .map(|u| beta1_common::protocol::UniteVue { pos: ex.position(u.numero).unwrap_or(u.pos), ..u })
+        .collect();
+    let aeronefs: Vec<_> = aeronefs
+        .into_iter()
+        .map(|a| beta1_common::protocol::AeronefVue { pos: ex.position(a.numero).unwrap_or(a.pos), ..a })
+        .collect();
+    let Some(but) = commandement::centre(&choix, &unites, &aeronefs) else {
+        // Plus rien à suivre (perdues, à bord, hors de la sélection).
+        suivi.0 = None;
+        return;
+    };
+    // Hauteur des modèles suivis : moyenne des hauteurs de vol et du milieu des unités au sol.
+    let hauteurs: Vec<f32> = unites
+        .iter()
+        .filter(|u| numeros.contains(&u.numero))
+        .map(|_| MILIEU_AU_SOL)
+        .chain(
+            aeronefs
+                .iter()
+                .filter(|a| numeros.contains(&a.numero))
+                .map(|a| f32::from(a.hauteur) / 10.0 + MILIEU_AU_SOL),
+        )
+        .collect();
+    hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
+    // Le point visé est sur les modèles : ils restent immobiles à l'écran.
+    v.centre = but;
+    v.recaler();
+}
+
+/// Barre d'ordres : état des boutons, info-bulle, clics.
+#[allow(clippy::too_many_arguments)]
+fn ordres(
+    connection: Option<NonSend<Connection>>,
+    state: Res<StateRes>,
+    mut sel: ResMut<SelectionRes>,
+    souris: Res<ButtonInput<MouseButton>>,
+    mut toast: ResMut<Toast>,
+    mut boutons: Query<(&BoutonOrdre, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
+    mut bulle: Query<(&mut Node, &Children), With<Bulle>>,
+    mut textes: Query<&mut Text>,
+    mut couleurs: Query<(&TexteOrdre, &mut TextColor)>,
+    a: Res<Affichage>,
+) {
+    let s = &state.0;
+    let c = s.catalogue.as_ref();
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let mut survol = None;
+    for (b, r, mut fond, mut bord) in &mut boutons {
+        let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
+        let vise = sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer);
+        let (f, t) = match (&ok, vise, r.cursor_over()) {
+            (_, true, _) => (AMI_FOND, AMI),
+            (Ok(()), _, true) => (ACTIF, PAPIER),
+            (Ok(()), _, false) => (CADRE, TRAIT),
+            (Err(_), _, _) => (PANNEAU, TRAIT),
+        };
+        if fond.0 != f {
+            fond.0 = f;
+        }
+        *bord = BorderColor::all(t);
+        let couleur = if ok.is_ok() { PAPIER } else { ETEINT };
+        for (t, mut c) in &mut couleurs {
+            if t.0 == b.0 && c.0 != couleur {
+                c.0 = couleur;
+            }
+        }
+        if r.cursor_over() {
+            survol = Some((b.0, ok));
+        }
+    }
+    if let Ok((mut n, enfants)) = bulle.single_mut() {
+        let voulu = match (survol, *a) {
+            (Some((o, Err(pourquoi))), Affichage::Commandement) => Some(format!("{} — {pourquoi}", o.nom())),
+            (Some((Ordre::Rejoindre, Ok(()))), Affichage::Commandement) => {
+                Some("Rejoindre — clic droit sur le sol, ou ce bouton puis un clic sur le sol.".to_owned())
+            }
+            (Some((Ordre::Embarquer, Ok(()))), Affichage::Commandement) => {
+                Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt.".to_owned())
+            }
+            _ => None,
+        };
+        let d = if voulu.is_some() { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+        if let (Some(v), Some(&e)) = (voulu, enfants.first())
+            && let Ok(mut t) = textes.get_mut(e)
+            && t.0 != v
+        {
+            t.0 = v;
+        }
+    }
+    if !souris.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Some((o, Ok(()))) = survol else { return };
+    match o {
+        Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
+        Ordre::Tenir | Ordre::Debarquer => {
+            let Some(connection) = connection else { return };
+            if s.status != ConnectionStatus::Connected {
+                return;
+            }
+            let ordres = if o == Ordre::Tenir {
+                vec![(sel.selection.numeros(), Consigne::Tenir)]
+            } else {
+                vec![(sel.selection.contenants(&unites, &aeronefs), Consigne::Debarquer)]
+            };
+            envoyer(&connection, ordres, &mut toast);
+        }
+    }
+}
+
+fn toast(
+    temps: Res<Time>,
+    mut t: ResMut<Toast>,
+    mut noeud: Query<&mut Node, With<ToastNode>>,
+    mut texte: Query<&mut Text, With<ToastTexte>>,
+) {
+    let maintenant = temps.elapsed_secs();
+    if t.nouveau {
+        t.nouveau = false;
+        t.jusqu_a = maintenant + 3.0;
+        for mut x in &mut texte {
+            x.0.clone_from(&t.texte);
+        }
+    }
+    let d = if maintenant < t.jusqu_a { Display::Flex } else { Display::None };
+    for mut n in &mut noeud {
+        if n.display != d {
+            n.display = d;
+        }
+    }
+}
+
+/// Essais : `LBDF_AFFICHAGE=construction|logistique` ouvre cet affichage ;
+/// `LBDF_SELECTION=n` choisit les n unités les plus proches du point visé, dès
+/// qu'il y en a (`tout` : toutes celles qu'on voit) ; `LBDF_REJOINDRE=dx,dy`
+/// l'envoie ensuite à ce décalage (m) de son centre. Une fois chacun.
+fn essai(
+    connection: Option<NonSend<Connection>>,
+    state: Res<StateRes>,
+    vue: Res<VueRes>,
+    mut sel: ResMut<SelectionRes>,
+    mut a: ResMut<Affichage>,
+    mut toast: ResMut<Toast>,
+    mut fait: Local<(bool, bool)>,
+) {
+    if !fait.0 {
+        fait.0 = true;
+        match std::env::var("LBDF_AFFICHAGE").as_deref() {
+            Ok("construction") => *a = Affichage::Construction,
+            Ok("logistique") => *a = Affichage::Logistique,
+            _ => {}
+        }
+    }
+    if fait.1 {
+        return;
+    }
+    let Ok(n) = std::env::var("LBDF_SELECTION") else {
+        fait.1 = true;
+        return;
+    };
+    let (Some(v), false) = (&vue.0, state.0.unites.is_empty()) else { return };
+    let mut proches: Vec<(f32, u32)> = state.0.unites.iter().map(|u| (u.pos.distance(v.centre), u.numero)).collect();
+    proches.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let combien = n.parse().unwrap_or(proches.len());
+    sel.selection.0 = proches.into_iter().take(combien).map(|(_, k)| k).collect();
+    fait.1 = true;
+    let d: Vec<f32> =
+        std::env::var("LBDF_REJOINDRE").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    if let ([dx, dy], Some(connection), Some(c)) =
+        (d.as_slice(), connection, commandement::centre(&sel.selection, &state.0.unites, &state.0.aeronefs))
+    {
+        envoyer(
+            &connection,
+            vec![(sel.selection.numeros(), Consigne::Rejoindre { but: c.offset([*dx, *dy]) })],
+            &mut toast,
+        );
+    }
+}
