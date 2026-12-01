@@ -282,6 +282,7 @@ pub fn run() {
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
                 commandes.run_if(jeu_ouvert),
+                crate::interface::suivre,
                 voler,
                 passer_globe,
                 souris_unites.run_if(jeu_ouvert),
@@ -798,9 +799,16 @@ fn commandes(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     terrain: Res<Terrain>,
+    interface: Res<crate::interface::SourisSurInterface>,
+    mut suivi: ResMut<crate::interface::Suivi>,
+    mut glisse_ui: Local<bool>,
 ) {
     let Some(v) = &mut vue.0 else { return };
     let h = hauteur(&fenetres);
+    // Un glisser commencé sur un panneau ne déplace pas la caméra.
+    if boutons.just_pressed(MouseButton::Left) {
+        *glisse_ui = interface.0;
+    }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let mut d = Vec2::ZERO;
     for (touches, dir) in [
@@ -817,15 +825,16 @@ fn commandes(
     d *= VITESSE_CLAVIER * temps.delta_secs();
     // Maj + glisser : rectangle de sélection, pas de déplacement.
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if boutons.pressed(MouseButton::Left) && !maj {
+    if boutons.pressed(MouseButton::Left) && !maj && !*glisse_ui {
         // Écran : y vers le bas ; monde : y vers le nord.
         d += Vec2::new(-mouvement.delta.x, mouvement.delta.y);
     }
     let dist = v.distance(h);
     let actif = globe.actif();
     if d != Vec2::ZERO {
-        // Un geste du joueur interrompt un vol.
+        // Un geste du joueur interrompt un vol, et le suivi d'unités.
         globe.vol = None;
+        suivi.0 = None;
         match &mut globe.globe {
             Some(g) if g.actif => g.pousser(f64::from(d.x * v.echelle), f64::from(d.y * v.echelle)),
             _ => v.deplacer([d.x, d.y], dist),

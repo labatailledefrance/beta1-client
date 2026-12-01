@@ -44,6 +44,11 @@ impl Affichage {
     ];
 }
 
+/// Unités que la caméra suit (clic sur une carte de la sélection) ; un geste du
+/// joueur (clavier, glisser) ou Échap l'arrête.
+#[derive(Resource, Default)]
+pub struct Suivi(pub Option<Vec<u32>>);
+
 /// Le curseur est sur un panneau : les clics ne vont pas au monde.
 #[derive(Resource, Default)]
 pub struct SourisSurInterface(pub bool);
@@ -109,6 +114,7 @@ impl Plugin for InterfacePlugin {
         app.init_resource::<Affichage>()
             .init_resource::<SourisSurInterface>()
             .init_resource::<Toast>()
+            .init_resource::<Suivi>()
             .init_resource::<Symboles>()
             .add_systems(Startup, (symboles, poser))
             .add_systems(
@@ -704,18 +710,56 @@ fn selection(
     *avant = m;
 }
 
-/// Clic sur une carte : la sélection se réduit à ce type d'unité.
+/// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
+/// Maj + clic : la sélection se réduit à ce type d'unité.
 fn choisir_carte(
     souris: Res<ButtonInput<MouseButton>>,
+    clavier: Res<ButtonInput<KeyCode>>,
     mut sel: ResMut<SelectionRes>,
+    mut suivi: ResMut<Suivi>,
     cartes: Query<(&CarteSel, &RelativeCursorPosition)>,
 ) {
+    if clavier.just_pressed(KeyCode::Escape) {
+        suivi.0 = None;
+    }
     if !souris.just_pressed(MouseButton::Left) {
         return;
     }
     if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {
-        sel.selection.0 = c.0.iter().copied().collect();
+        if clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            sel.selection.0 = c.0.iter().copied().collect();
+        } else {
+            suivi.0 = Some(c.0.clone());
+        }
     }
+}
+
+/// La caméra suit les unités suivies : son point visé glisse vers leur centre.
+pub(crate) fn suivre(
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    mut suivi: ResMut<Suivi>,
+    mut vue: ResMut<VueRes>,
+    globe: Res<crate::app::GlobeRes>,
+    temps: Res<Time>,
+) {
+    let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else { return };
+    if globe.actif() {
+        return;
+    }
+    let s = &state.0;
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let choix = crate::selection::Selection(numeros.iter().copied().collect());
+    let Some(but) = commandement::centre(&choix, &unites, &aeronefs) else {
+        // Plus rien à suivre (perdues, à bord, hors de la sélection).
+        suivi.0 = None;
+        return;
+    };
+    let e = v.centre.vector_to(but);
+    // Loin (premier clic, unité hors de l'écran) : on y saute ; près : on glisse.
+    let k = if (e[0] * e[0] + e[1] * e[1]).sqrt() > 2000.0 { 1.0 } else { 1.0 - (-temps.delta_secs() * 6.0).exp() };
+    v.centre = v.centre.offset([e[0] * k, e[1] * k]);
+    v.recaler();
 }
 
 /// Barre d'ordres : état des boutons, info-bulle, clics.
