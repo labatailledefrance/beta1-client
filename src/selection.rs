@@ -293,6 +293,8 @@ mod tests {
                 debit_plein: 1.7,
                 portee_bruit: 1000.0,
                 ecart: 12.0,
+                longueur: 7.6,
+                largeur: 3.0,
             }),
             ..unite(id)
         };
