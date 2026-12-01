@@ -1107,8 +1107,6 @@ struct HorlogeZombies {
 struct HorlogeUnites {
     extrapolation: crate::extrapolation::Extrapolation,
     tick: u64,
-    recu: f32,
-    image: f32,
 }
 
 /// Point du rendu au sol (au-dessus du relief, s'il est chargé).
@@ -1123,27 +1121,18 @@ pub(crate) fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
 pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, mut ex: ResMut<Extrapolees>) {
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, horloge } = &mut *ex;
-    if state.0.tick_unites != unites.tick {
-        unites.tick = state.0.tick_unites;
-        unites.recu = maintenant;
-        unites.extrapolation.recevoir(state.0.tick_unites, &state.0.unites);
-        horloge.recevoir(maintenant, state.0.tick_unites);
+    let tick = state.0.tick_unites;
+    if tick != unites.tick {
+        unites.tick = tick;
+        unites.extrapolation.recevoir(tick, &state.0.unites);
+        aeronefs.0.tick = tick;
+        aeronefs.0.extrapolation.recevoir_aeronefs(tick, &state.0.aeronefs);
+        horloge.recevoir(maintenant, tick);
     }
-    let age_serveur = horloge.age(maintenant, state.0.tick_unites);
-    let (age, pas) = (age_serveur, maintenant - unites.image);
-    unites.image = maintenant;
-    unites.extrapolation.avancer(age, pas);
-    // Aéronefs : de même, plus vite.
-    if state.0.tick_unites != aeronefs.0.tick {
-        let h = &mut aeronefs.0;
-        h.tick = state.0.tick_unites;
-        h.recu = maintenant;
-        let vues: Vec<_> = state.0.aeronefs.iter().map(comme_unite).collect();
-        h.extrapolation.recevoir(state.0.tick_unites, &vues);
-    }
-    let pas = maintenant - aeronefs.0.image;
-    aeronefs.0.image = maintenant;
-    aeronefs.0.extrapolation.avancer(age_serveur, pas);
+    // Heure du serveur, sans la gigue du réseau ; avant tout état, celle du dernier tick.
+    let serveur = horloge.maintenant(maintenant).unwrap_or(tick as f32 / TICKS_PER_SECOND as f32);
+    unites.extrapolation.avancer(serveur);
+    aeronefs.0.extrapolation.avancer(serveur);
 }
 
 /// Grille des tiles, zombies et unités, en traits posés au sol.
@@ -1239,7 +1228,7 @@ fn dessiner_unites(
     for u in &state.unites {
         let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos));
         if u.vehicule.is_some() {
-            let cap = f32::from(u.cap) / 256.0 * std::f32::consts::TAU;
+            let cap = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
             let id =
                 state.catalogue.as_ref().and_then(|cat| cat.unites().get(usize::from(u.genre))).map(|t| t.id.as_str());
             let modele = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
@@ -1274,7 +1263,7 @@ fn dessiner_unites(
         let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
         let couleur = if mordue { violet } else { vert };
         gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
-        let a = f32::from(u.cap) / 256.0 * std::f32::consts::TAU;
+        let a = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
         gizmos.line(c, c + Vec3::new(a.cos(), a.sin(), 0.0) * rayon * 2.0, couleur);
         if sel.selection.0.contains(&u.numero) {
             gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
@@ -1319,31 +1308,16 @@ impl Extrapolees {
     pub(crate) fn position(&self, numero: u32) -> Option<Pos> {
         self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
     }
+
+    /// Hauteur dessinée d'un aéronef (m).
+    pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
+        self.aeronefs.0.extrapolation.hauteur(numero)
+    }
 }
 
 impl Default for HorlogeAeronefs {
     fn default() -> Self {
-        HorlogeAeronefs(HorlogeUnites {
-            extrapolation: crate::extrapolation::Extrapolation::aeronefs(),
-            tick: 0,
-            recu: 0.0,
-            image: 0.0,
-        })
-    }
-}
-
-/// Un aéronef vu comme une unité, pour l'extrapolation : en marche s'il vole.
-fn comme_unite(a: &beta1_common::protocol::AeronefVue) -> beta1_common::protocol::UniteVue {
-    let vole = a.phase != beta1_common::protocol::PhaseVol::Pose;
-    beta1_common::protocol::UniteVue {
-        numero: a.numero,
-        genre: a.genre,
-        pos: a.pos,
-        cap: a.cap,
-        drapeaux: if vole { beta1_common::protocol::U_EN_MARCHE } else { 0 },
-        but: a.but,
-        vehicule: None,
-        munitions: None,
+        HorlogeAeronefs(HorlogeUnites { extrapolation: crate::extrapolation::Extrapolation::aeronefs(), tick: 0 })
     }
 }
 
@@ -1385,9 +1359,10 @@ fn dessiner_aeronefs(
         let p = extrapolation.position(a.numero).unwrap_or(a.pos);
         let bas = sol(v, relief, p);
         // Sur la carte, à plat ; sur le relief, à sa hauteur.
-        let h = if relief.is_some() { f32::from(a.hauteur) / 10.0 } else { 0.0 };
+        let h =
+            if relief.is_some() { extrapolation.hauteur(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) } else { 0.0 };
         let c = bas + Vec3::Z * h;
-        let cap = f32::from(a.cap) / 256.0 * TAU;
+        let cap = extrapolation.cap(a.numero).unwrap_or(f32::from(a.cap) / 256.0 * TAU);
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::RAYON_AERONEF * k;
         let id =
