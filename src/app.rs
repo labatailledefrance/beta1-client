@@ -38,7 +38,7 @@ use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
-use crate::selection::{Selection, Textes};
+use crate::selection::{Selection, Textes, cibles};
 use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello, ordre};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
@@ -220,6 +220,10 @@ const PIXELS_CLIC: f32 = 10.0;
 /// Rayon affiché d'une unité : au moins 0,5 m, au moins 3 pixels.
 const RAYON_UNITE: f32 = 0.5;
 const PIXELS_UNITE: f32 = 3.0;
+/// Rayon du rotor d'un aéronef à l'écran, au moins (pixels).
+const PIXELS_AERONEF: f32 = 6.0;
+/// Rotation du rotor (rad/s) : assez lente pour se voir.
+const VITESSE_ROTOR: f32 = 9.0;
 
 #[derive(Component)]
 struct StatusLine;
@@ -717,15 +721,19 @@ fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>, mut globe: Re
     }
 }
 
-/// Essais : `LBDF_DEPART=ix,iy[,échelle m/px[,inclinaison °[,cap °]]]` remplace
-/// la caméra de départ donnée par le serveur.
+/// Essais : `LBDF_DEPART=x,y[,échelle m/px[,inclinaison °[,cap °]]]` remplace
+/// la caméra de départ donnée par le serveur : `x`, `y` en km dans la projection
+/// de la zone ; entiers, le centre de la tile ; décimaux, le point exact.
 fn depart_essai(v: &mut Vue) {
     let Ok(d) = std::env::var("LBDF_DEPART") else { return };
-    let n: Vec<f32> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let n: Vec<f64> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if n.len() < 2 {
         return;
     }
-    *v = Vue::new(Pos { tile: TileId { ix: n[0] as i32, iy: n[1] as i32 }, local: [0.0, 0.0] });
+    let local = |k: f64| if k.fract() == 0.0 { 0.0 } else { ((k - k.floor()) * 1000.0 - 500.0) as f32 };
+    let tile = TileId { ix: n[0].floor() as i32, iy: n[1].floor() as i32 };
+    *v = Vue::new(Pos { tile, local: [local(n[0]), local(n[1])] });
+    let n: Vec<f32> = n.iter().map(|&x| x as f32).collect();
     if let Some(e) = n.get(2) {
         v.echelle = *e;
     }
@@ -916,7 +924,8 @@ fn passer_globe(
     }
 }
 
-/// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller ; T : tenir.
+/// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller (sur un
+/// hélicoptère posé : embarquer) ; T : tenir ; B : débarquer.
 #[allow(clippy::too_many_arguments)]
 fn souris_unites(
     connection: Option<NonSend<Connection>>,
@@ -941,8 +950,7 @@ fn souris_unites(
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() && !sel.selection.0.is_empty() {
-        let unites = &state.0.unites;
-        sel.selection.garder_vues(unites);
+        sel.selection.garder_vues(&cibles(&state.0.unites, &state.0.aeronefs));
     }
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = curseur
@@ -960,7 +968,7 @@ fn souris_unites(
     if boutons.just_released(MouseButton::Left)
         && let Some((debut, bouge)) = appui.take()
     {
-        let unites = &state.0.unites;
+        let unites = &cibles(&state.0.unites, &state.0.aeronefs);
         match (bouge, maj, curseur) {
             (false, _, Some(c)) => {
                 if let Some(p) = monde(c) {
@@ -981,18 +989,26 @@ fn souris_unites(
     if state.0.status != ConnectionStatus::Connected {
         return;
     }
-    let consigne = if boutons.just_pressed(MouseButton::Right) {
-        curseur.and_then(monde).map(|but| beta1_common::protocol::Consigne::Rejoindre { but })
+    use beta1_common::protocol::Consigne;
+    let ordres = if boutons.just_pressed(MouseButton::Right) {
+        let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
+        curseur
+            .and_then(monde)
+            .map(|p| sel.selection.clic_droit(&state.0.unites, &state.0.aeronefs, p, rayon))
+            .unwrap_or_default()
     } else if clavier.just_pressed(KeyCode::KeyT) {
-        Some(beta1_common::protocol::Consigne::Tenir)
+        vec![(sel.selection.numeros(), Consigne::Tenir)]
+    } else if clavier.just_pressed(KeyCode::KeyB) {
+        vec![(sel.selection.aeronefs(&state.0.aeronefs), Consigne::Debarquer)]
     } else {
-        None
+        Vec::new()
     };
-    if let Some(consigne) = consigne
-        && let Some(m) = ordre(sel.selection.numeros(), consigne)
-        && !connection.send(&m)
-    {
-        warn!("ordre non envoyé");
+    for (numeros, consigne) in ordres {
+        if let Some(m) = ordre(numeros, consigne)
+            && !connection.send(&m)
+        {
+            warn!("ordre non envoyé");
+        }
     }
 }
 
@@ -1011,10 +1027,10 @@ fn ligne_selection(
         return;
     }
     let textes = sel.textes.clone().unwrap_or_default();
-    let texte = if state.0.unites.is_empty() && sel.selection.0.is_empty() {
+    let texte = if state.0.unites.is_empty() && state.0.aeronefs.is_empty() && sel.selection.0.is_empty() {
         String::new()
     } else {
-        sel.selection.resume(&state.0.unites, state.0.catalogue.as_ref(), &textes)
+        sel.selection.resume(&state.0.unites, &state.0.aeronefs, state.0.catalogue.as_ref(), &textes)
     };
     for mut t in &mut lignes {
         if t.0 != texte {
@@ -1112,6 +1128,7 @@ fn dessiner(
     terrain: Res<Terrain>,
     mut horloge: Local<HorlogeZombies>,
     mut unites: Local<HorlogeUnites>,
+    mut aeronefs: Local<HorlogeAeronefs>,
     mut gizmos: Gizmos,
 ) {
     let maintenant = temps.elapsed_secs();
@@ -1127,6 +1144,17 @@ fn dessiner(
     let (age, pas) = (maintenant - unites.recu, maintenant - unites.image);
     unites.image = maintenant;
     unites.extrapolation.avancer(age, pas);
+    // Aéronefs : de même, plus vite.
+    if state.0.tick_unites != aeronefs.0.tick {
+        let h = &mut aeronefs.0;
+        h.tick = state.0.tick_unites;
+        h.recu = maintenant;
+        let vues: Vec<_> = state.0.aeronefs.iter().map(comme_unite).collect();
+        h.extrapolation.recevoir(state.0.tick_unites, &vues);
+    }
+    let (age, pas) = (maintenant - aeronefs.0.recu, maintenant - aeronefs.0.image);
+    aeronefs.0.image = maintenant;
+    aeronefs.0.extrapolation.avancer(age, pas);
     // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
     let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
@@ -1156,6 +1184,7 @@ fn dessiner(
         }
     }
     dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut gizmos);
+    dessiner_aeronefs(v, relief, &state.0, &aeronefs.0.extrapolation, &sel, maintenant, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -1214,6 +1243,94 @@ fn dessiner_unites(
     if let Some((a, b)) = sel.rectangle {
         let (a, b) = (pt(a), pt(b));
         gizmos.rect(Isometry3d::from_translation((a + b) / 2.0), (b - a).truncate().abs(), jaune);
+    }
+}
+
+/// Horloge des aéronefs : comme celle des unités, avec l'extrapolation des aéronefs.
+struct HorlogeAeronefs(HorlogeUnites);
+
+impl Default for HorlogeAeronefs {
+    fn default() -> Self {
+        HorlogeAeronefs(HorlogeUnites {
+            extrapolation: crate::extrapolation::Extrapolation::aeronefs(),
+            tick: 0,
+            recu: 0.0,
+            image: 0.0,
+        })
+    }
+}
+
+/// Un aéronef vu comme une unité, pour l'extrapolation : en marche s'il vole.
+fn comme_unite(a: &beta1_common::protocol::AeronefVue) -> beta1_common::protocol::UniteVue {
+    let vole = a.phase != beta1_common::protocol::PhaseVol::Pose;
+    beta1_common::protocol::UniteVue {
+        numero: a.numero,
+        genre: a.genre,
+        pos: a.pos,
+        cap: a.cap,
+        drapeaux: if vole { beta1_common::protocol::U_EN_MARCHE } else { 0 },
+        but: a.but,
+    }
+}
+
+/// Aéronefs en traits, en attendant leurs modèles : fuselage, poutre de queue, rotor qui
+/// tourne en vol ; en vol, son ombre au sol et un trait jusqu'à elle ; choisi, son point de poser.
+fn dessiner_aeronefs(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    extrapolation: &crate::extrapolation::Extrapolation,
+    sel: &SelectionRes,
+    temps: f32,
+    gizmos: &mut Gizmos,
+) {
+    use beta1_common::protocol::PhaseVol;
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let couleur = Color::srgb(0.62, 0.72, 0.45);
+    let pales = Color::srgb(0.85, 0.9, 0.78);
+    let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
+    let jaune = Color::srgb(1.0, 0.9, 0.3);
+    let panne = Color::srgb(1.0, 0.45, 0.2);
+    // De loin, une taille minimale à l'écran (le rotor fait 8 m de rayon).
+    let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
+    for a in &state.aeronefs {
+        let p = extrapolation.position(a.numero).unwrap_or(a.pos);
+        let bas = sol(v, relief, p);
+        // Sur la carte, à plat ; sur le relief, à sa hauteur.
+        let h = if relief.is_some() { f32::from(a.hauteur) / 10.0 } else { 0.0 };
+        let c = bas + Vec3::Z * h;
+        let cap = f32::from(a.cap) / 256.0 * TAU;
+        let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
+        let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
+        // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
+        let f = [c + avant * 7.0 * k, c + cote * 1.6 * k, c - avant * 6.0 * k, c - cote * 1.6 * k, c + avant * 7.0 * k];
+        gizmos.linestrip(f, trait_);
+        let queue = c - avant * 15.0 * k;
+        gizmos.line(c - avant * 6.0 * k, queue, trait_);
+        gizmos.line(queue - Vec3::Z * 1.2 * k, queue + Vec3::Z * 1.8 * k, trait_);
+        // Rotor : disque et quatre pales, qui tournent sauf posé.
+        let r = crate::selection::RAYON_AERONEF * k;
+        let rotor = c + Vec3::Z * 0.5 * k;
+        gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.85, 0.9, 0.78, 0.25)).resolution(24);
+        let angle = if a.phase == PhaseVol::Pose { cap + FRAC_PI_2 / 2.0 } else { temps * VITESSE_ROTOR };
+        for q in 0..2 {
+            let t = angle + q as f32 * FRAC_PI_2;
+            let d = Vec3::new(t.cos(), t.sin(), 0.0) * r;
+            gizmos.line(rotor - d, rotor + d, pales);
+        }
+        if h > 0.5 {
+            gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(16);
+            gizmos.line(bas, c, ombre);
+        }
+        if sel.selection.0.contains(&a.numero) {
+            gizmos.circle(Isometry3d::from_translation(c), r * 1.4, jaune).resolution(24);
+            if let Some(b) = a.but {
+                let b = sol(v, relief, b);
+                gizmos.line(c, b, Color::srgba(1.0, 0.9, 0.3, 0.35));
+                gizmos.circle(Isometry3d::from_translation(b), r, jaune).resolution(16);
+                gizmos.line(b - cote * r * 0.5, b + cote * r * 0.5, jaune);
+            }
+        }
     }
 }
 

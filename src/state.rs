@@ -8,8 +8,8 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    ClientMessage, Depart, Estime, FINGERPRINT, MeteoLocale, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue,
-    UniteVue,
+    AeronefVue, ClientMessage, Depart, Estime, FINGERPRINT, MeteoLocale, RejectReason, ServerMessage, TICKS_PER_SECOND,
+    TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -76,6 +76,8 @@ pub struct ClientState {
     pub version_densites: u64,
     /// Unités proches de la vue (dernier message), numéros croissants.
     pub unites: Vec<UniteVue>,
+    /// Aéronefs proches de la vue (dernier message), numéros croissants.
+    pub aeronefs: Vec<AeronefVue>,
     /// Tick du dernier message d'unités.
     pub tick_unites: u64,
     /// Tirs récents : (tir, tick de réception), gardés [`DUREE_TIRS`] ticks.
@@ -106,6 +108,7 @@ impl Default for ClientState {
             densites: BTreeMap::new(),
             version_densites: 0,
             unites: Vec::new(),
+            aeronefs: Vec::new(),
             tick_unites: 0,
             tirs: Vec::new(),
             horloge: None,
@@ -181,8 +184,9 @@ impl ClientState {
                 }
                 self.version_densites += 1;
             }
-            (Ok(ServerMessage::Unites { tick, unites, tirs }), ConnectionStatus::Connected) => {
+            (Ok(ServerMessage::Unites { tick, unites, aeronefs, tirs }), ConnectionStatus::Connected) => {
                 self.unites = unites;
+                self.aeronefs = aeronefs;
                 self.tick_unites = tick;
                 self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
                 self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
@@ -303,11 +307,11 @@ mod tests {
         s.receive(&welcome(1));
         let u = UniteVue { numero: 4, genre: 0, pos: BREST, cap: 0, drapeaux: 0, but: None };
         let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true).unwrap();
-        s.receive(&ServerMessage::Unites { tick: 10, unites: vec![u], tirs: vec![tir] }.encode());
+        s.receive(&ServerMessage::Unites { tick: 10, unites: vec![u], aeronefs: vec![], tirs: vec![tir] }.encode());
         assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
-        s.receive(&ServerMessage::Unites { tick: 12, unites: vec![], tirs: vec![] }.encode());
+        s.receive(&ServerMessage::Unites { tick: 12, unites: vec![], aeronefs: vec![], tirs: vec![] }.encode());
         assert_eq!((s.unites.len(), s.tirs.len()), (0, 1), "tir encore affiché");
-        s.receive(&ServerMessage::Unites { tick: 16, unites: vec![], tirs: vec![] }.encode());
+        s.receive(&ServerMessage::Unites { tick: 16, unites: vec![], aeronefs: vec![], tirs: vec![] }.encode());
         assert!(s.tirs.is_empty());
         assert_eq!(s.invalid, 0);
     }

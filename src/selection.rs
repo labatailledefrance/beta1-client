@@ -1,15 +1,48 @@
-//! Sélection des unités et textes du catalogue (logique pure, testée en natif).
+//! Sélection des unités et des aéronefs, textes du catalogue (logique pure, testée en natif).
 //!
-//! Clic : l'unité la plus proche du curseur, à quelques pixels près ; Maj +
-//! clic l'ajoute ou la retire. Maj + glisser : toutes les unités du rectangle.
-//! Clic droit : la sélection rejoint le point (en formation, le serveur la
-//! place) ; T : elle tient sa position.
+//! Clic : l'unité ou l'aéronef le plus proche du curseur, à quelques pixels
+//! près ; Maj + clic l'ajoute ou le retire. Maj + glisser : tout ce qui est
+//! dans le rectangle. Clic droit : la sélection rejoint le point (en
+//! formation, le serveur la place ; un aéronef y va et s'y pose) ; sur un
+//! aéronef posé, les soldats choisis y embarquent. T : tenir ; B : les
+//! aéronefs choisis, posés, débarquent leurs passagers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::UniteVue;
+use beta1_common::protocol::{AeronefVue, Consigne, PhaseVol, UniteVue};
+
+/// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
+pub const RAYON_AERONEF: f32 = 8.0;
+
+/// Ce qu'on peut choisir : numéro, position, rayon propre (m).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cible {
+    /// Numéro (celui des ordres).
+    pub numero: u32,
+    /// Position au sol.
+    pub pos: Pos,
+    /// Rayon propre, ajouté à celui du clic.
+    pub rayon: f32,
+}
+
+/// Unités et aéronefs, comme cibles du clic.
+pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
+    let u = unites.iter().map(|u| Cible { numero: u.numero, pos: u.pos, rayon: 0.0 });
+    u.chain(aeronefs.iter().map(|a| Cible { numero: a.numero, pos: a.pos, rayon: RAYON_AERONEF })).collect()
+}
+
+/// État d'un aéronef en mots.
+pub fn phase(p: PhaseVol) -> &'static str {
+    match p {
+        PhaseVol::Pose => "posé",
+        PhaseVol::Montee => "décolle",
+        PhaseVol::Croisiere => "en vol",
+        PhaseVol::Descente => "se pose",
+        PhaseVol::Panne => "panne sèche",
+    }
+}
 
 /// Textes du catalogue : `clé = valeur`, sur une ligne (le sous-ensemble de
 /// Fluent qu'emploie le mod `base`) ; un mod chargé plus tard remplace.
@@ -44,6 +77,13 @@ impl Textes {
             None => format!("unité {genre}"),
         }
     }
+    /// Nom d'un type d'aéronef.
+    pub fn nom_aeronef(&self, c: &Catalogue, genre: u16) -> String {
+        match c.aeronefs().get(genre as usize) {
+            Some(a) => self.texte(&format!("aeronef-{}", a.id)),
+            None => format!("aéronef {genre}"),
+        }
+    }
 }
 
 /// Unités sélectionnées, par numéro.
@@ -51,12 +91,13 @@ impl Textes {
 pub struct Selection(pub BTreeSet<u32>);
 
 impl Selection {
-    /// Clic en `p` : l'unité la plus proche à moins de `rayon` m. Sans `ajouter`, elle remplace
-    /// la sélection (un clic dans le vide la vide) ; avec, elle y entre ou en sort.
-    pub fn cliquer(&mut self, unites: &[UniteVue], p: Pos, rayon: f32, ajouter: bool) {
-        let proche = unites
+    /// Clic en `p` : la cible la plus proche à moins de `rayon` m (plus son rayon propre).
+    /// Sans `ajouter`, elle remplace la sélection (un clic dans le vide la vide) ; avec, elle
+    /// y entre ou en sort.
+    pub fn cliquer(&mut self, cibles: &[Cible], p: Pos, rayon: f32, ajouter: bool) {
+        let proche = cibles
             .iter()
-            .map(|u| (u.pos.distance(p), u.numero))
+            .map(|c| (c.pos.distance(p) - c.rayon, c.numero))
             .filter(|(d, _)| *d <= rayon)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, n)| n);
@@ -72,8 +113,8 @@ impl Selection {
         }
     }
 
-    /// Toutes les unités du rectangle de coins `a` et `b`, ajoutées à la sélection si `ajouter`.
-    pub fn rectangle(&mut self, unites: &[UniteVue], a: Pos, b: Pos, ajouter: bool) {
+    /// Toutes les cibles du rectangle de coins `a` et `b`, ajoutées à la sélection si `ajouter`.
+    pub fn rectangle(&mut self, unites: &[Cible], a: Pos, b: Pos, ajouter: bool) {
         if !ajouter {
             self.0.clear();
         }
@@ -88,8 +129,8 @@ impl Selection {
         }
     }
 
-    /// Oublie les unités qui ne sont plus vues (perdues, ou hors de la vue).
-    pub fn garder_vues(&mut self, unites: &[UniteVue]) {
+    /// Oublie ce qui n'est plus vu (perdu, à bord, ou hors de la vue).
+    pub fn garder_vues(&mut self, unites: &[Cible]) {
         let vues: BTreeSet<u32> = unites.iter().map(|u| u.numero).collect();
         self.0.retain(|n| vues.contains(n));
     }
@@ -99,30 +140,87 @@ impl Selection {
         self.0.iter().copied().collect()
     }
 
-    /// « Sélection : Chef de groupe, Fusilier ×5 », ou une aide sans sélection.
-    pub fn resume(&self, unites: &[UniteVue], c: Option<&Catalogue>, textes: &Textes) -> String {
+    /// Ordres d'un clic droit en `p` (`rayon` : celui du clic) : sur un aéronef posé, les
+    /// soldats choisis y embarquent ; ailleurs, ils y vont. Les aéronefs choisis y vont et s'y posent.
+    pub fn clic_droit(
+        &self,
+        unites: &[UniteVue],
+        aeronefs: &[AeronefVue],
+        p: Pos,
+        rayon: f32,
+    ) -> Vec<(Vec<u32>, Consigne)> {
+        let soldats: Vec<u32> = unites.iter().map(|u| u.numero).filter(|n| self.0.contains(n)).collect();
+        let appareils: Vec<u32> = aeronefs.iter().map(|a| a.numero).filter(|n| self.0.contains(n)).collect();
+        let vise = aeronefs
+            .iter()
+            .filter(|a| a.phase == PhaseVol::Pose)
+            .map(|a| (a.pos.distance(p) - RAYON_AERONEF, a.numero))
+            .filter(|(d, _)| *d <= rayon)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, n)| n);
+        let mut ordres = Vec::new();
+        if !soldats.is_empty() {
+            let consigne = match vise {
+                Some(vehicule) => Consigne::Embarquer { vehicule },
+                None => Consigne::Rejoindre { but: p },
+            };
+            ordres.push((soldats, consigne));
+        }
+        if !appareils.is_empty() {
+            ordres.push((appareils, Consigne::Rejoindre { but: p }));
+        }
+        ordres
+    }
+
+    /// Aéronefs choisis : ceux à qui B fait débarquer les passagers.
+    pub fn aeronefs(&self, aeronefs: &[AeronefVue]) -> Vec<u32> {
+        aeronefs.iter().map(|a| a.numero).filter(|n| self.0.contains(n)).collect()
+    }
+
+    /// « Sélection : Chef de groupe, Fusilier ×5 — NH90 Caïman (posé, 74 %, 8 à bord) », ou une aide.
+    pub fn resume(
+        &self,
+        unites: &[UniteVue],
+        aeronefs: &[AeronefVue],
+        c: Option<&Catalogue>,
+        textes: &Textes,
+    ) -> String {
         if self.0.is_empty() {
-            return "Clic : choisir une unité — Maj + glisser : plusieurs".to_owned();
+            return "Clic : choisir une unité ou un hélicoptère — Maj + glisser : plusieurs".to_owned();
         }
         let mut par_genre: BTreeMap<u16, usize> = BTreeMap::new();
         for u in unites.iter().filter(|u| self.0.contains(&u.numero)) {
             *par_genre.entry(u.genre).or_default() += 1;
         }
-        let noms: Vec<String> = par_genre
+        let mut noms: Vec<String> = par_genre
             .into_iter()
             .map(|(g, n)| {
                 let nom = c.map_or_else(|| format!("unité {g}"), |c| textes.nom_unite(c, g));
                 if n > 1 { format!("{nom} ×{n}") } else { nom }
             })
             .collect();
-        format!("Sélection : {} — clic droit : y aller, T : tenir", noms.join(", "))
+        let choisis: Vec<&AeronefVue> = aeronefs.iter().filter(|a| self.0.contains(&a.numero)).collect();
+        for a in &choisis {
+            let nom = c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre));
+            let carburant = (f32::from(a.carburant) / 255.0 * 100.0).round();
+            noms.push(format!("{nom} ({}, carburant {carburant} %, {} à bord)", phase(a.phase), a.passagers));
+        }
+        let mut aide = Vec::new();
+        if choisis.len() < self.0.len() {
+            aide.push("clic droit : y aller (sur un hélicoptère posé : embarquer)");
+        }
+        if !choisis.is_empty() {
+            aide.push("clic droit : s'y poser, B : débarquer");
+        }
+        aide.push("T : tenir");
+        format!("Sélection : {} — {}", noms.join(", "), aide.join(", "))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, Textes as Source, TypeUnite};
+    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, Textes as Source, TypeAeronef, TypeUnite};
     use beta1_common::geo::TileId;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
@@ -151,19 +249,47 @@ mod tests {
                 vmax: [8; 7],
             }],
             unites: vec![unite("chef-de-groupe"), unite("fusilier")],
+            aeronefs: vec![TypeAeronef {
+                id: "nh90-caiman-tth".into(),
+                vitesse: 72.0,
+                vitesse_verticale: 6.0,
+                hauteur_croisiere: 150.0,
+                places: 20,
+                carburant: "F-34".into(),
+                reservoir: 2500.0,
+                consommation: 0.18,
+                debit_plein: 6.7,
+                portee_bruit: 2000.0,
+            }],
             textes: vec![Source {
                 module: "base".into(),
                 chemin: "locales/fr/base.ftl".into(),
-                source: "# Textes\n\nunite-chef-de-groupe = Chef de groupe\nunite-fusilier = Fusilier\n".into(),
+                source: "# Textes\n\nunite-chef-de-groupe = Chef de groupe\nunite-fusilier = Fusilier\naeronef-nh90-caiman-tth = NH90 Caïman\n"
+                    .into(),
             }],
             ..Default::default()
         })
         .unwrap()
     }
 
+    fn nh90(numero: u32, d: [f32; 2], phase: PhaseVol) -> AeronefVue {
+        AeronefVue {
+            numero,
+            genre: 0,
+            pos: BREST.offset(d),
+            hauteur: 0,
+            cap: 0,
+            phase,
+            carburant: 189,
+            passagers: 0,
+            but: None,
+        }
+    }
+
     #[test]
     fn clic_rectangle_et_resume() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0]), u(3, 1, [50.0, 0.0])];
+        let unites = cibles(&unites, &[]);
         let mut s = Selection::default();
         s.cliquer(&unites, BREST.offset([1.8, 0.3]), 1.5, false);
         assert_eq!(s.numeros(), [1]);
@@ -175,13 +301,40 @@ mod tests {
         assert!(s.numeros().is_empty(), "clic dans le vide");
         s.rectangle(&unites, BREST.offset([5.0, 1.0]), BREST.offset([-1.0, -1.0]), false);
         assert_eq!(s.numeros(), [0, 1, 2]);
-        let c = catalogue();
-        let t = Textes::new(&c);
-        assert_eq!(
-            s.resume(&unites, Some(&c), &t),
-            "Sélection : Chef de groupe, Fusilier ×2 — clic droit : y aller, T : tenir"
-        );
         s.garder_vues(&unites[1..]);
         assert_eq!(s.numeros(), [1, 2]);
+    }
+
+    #[test]
+    fn aeronef_choisi_embarquer_et_resume() {
+        let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0])];
+        let aeronefs = [nh90(8, [40.0, 0.0], PhaseVol::Pose), nh90(9, [200.0, 0.0], PhaseVol::Croisiere)];
+        let c = catalogue();
+        let t = Textes::new(&c);
+        let mut s = Selection::default();
+        // Le rotor compte : un clic à 6 m du centre choisit l'aéronef.
+        s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([46.0, 0.0]), 1.5, false);
+        assert_eq!(s.numeros(), [8]);
+        assert_eq!(
+            s.resume(&unites, &aeronefs, Some(&c), &t),
+            "Sélection : NH90 Caïman (posé, carburant 74 %, 0 à bord) — clic droit : s'y poser, B : débarquer, T : tenir"
+        );
+        assert_eq!(s.aeronefs(&aeronefs), [8]);
+        // Soldats choisis, clic droit sur l'aéronef posé : ils y embarquent.
+        s.rectangle(&cibles(&unites, &aeronefs), BREST.offset([-1.0, -1.0]), BREST.offset([5.0, 1.0]), false);
+        assert_eq!(s.numeros(), [0, 1, 2]);
+        assert_eq!(
+            s.resume(&unites, &aeronefs, Some(&c), &t),
+            "Sélection : Chef de groupe, Fusilier ×2 — clic droit : y aller (sur un hélicoptère posé : embarquer), T : tenir"
+        );
+        let o = s.clic_droit(&unites, &aeronefs, BREST.offset([43.0, 0.0]), 1.5);
+        assert_eq!(o, [(vec![0, 1, 2], Consigne::Embarquer { vehicule: 8 })]);
+        // Sur un aéronef en vol, ou à côté : ils y vont.
+        let p = BREST.offset([200.0, 0.0]);
+        assert_eq!(s.clic_droit(&unites, &aeronefs, p, 1.5), [(vec![0, 1, 2], Consigne::Rejoindre { but: p })]);
+        // Avec l'aéronef choisi aussi : il y va et s'y pose.
+        s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([40.0, 0.0]), 1.5, true);
+        let o = s.clic_droit(&unites, &aeronefs, p, 1.5);
+        assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p }), (vec![8], Consigne::Rejoindre { but: p })]);
     }
 }
