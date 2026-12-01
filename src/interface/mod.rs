@@ -519,7 +519,28 @@ fn bandeau(
 #[derive(Default, PartialEq)]
 struct ModeleSelection {
     cartes: Vec<Carte>,
-    ordre: Option<OrdreEnCours>,
+    /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
+    /// et se met à jour en place, sans reconstruire le panneau.
+    ordre: Option<&'static str>,
+}
+
+/// Détail de l'ordre en cours (distance, durée).
+#[derive(Component)]
+struct OrdreDetail;
+
+/// Nom et détail de l'ordre en cours.
+fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
+    match o {
+        OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
+        OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
+        OrdreEnCours::Rejoindre { distance, secondes, .. } => (
+            "Rejoindre",
+            match secondes {
+                Some(s) => format!("{} · {}", commandement::distance(*distance), commandement::duree(*s)),
+                None => commandement::distance(*distance),
+            },
+        ),
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -532,6 +553,7 @@ fn selection(
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<&mut Node, Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
     mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
+    mut detail: Query<&mut Text, With<OrdreDetail>>,
 ) {
     if !state.is_changed() && !sel.is_changed() {
         return;
@@ -539,9 +561,11 @@ fn selection(
     let s = &state.0;
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c).map(|o| ordre_texte(&o));
     let m = ModeleSelection {
-        cartes: commandement::cartes(&sel.selection, &s.unites, &s.aeronefs, c, &textes),
-        ordre: commandement::ordre_en_cours(&sel.selection, &s.unites, &s.aeronefs, c),
+        cartes: commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes),
+        ordre: ordre.as_ref().map(|o| o.0),
     };
     let vide = m.cartes.is_empty();
     for mut n in &mut panneaux {
@@ -556,8 +580,15 @@ fn selection(
             n.display = d;
         }
     }
-    // Arrondis : une distance qui change d'un mètre ne reconstruit pas le panneau.
+    // Même panneau : seul le détail de l'ordre change, en place.
     if *avant == m && !vide {
+        if let Some((_, d)) = &ordre {
+            for mut t in &mut detail {
+                if t.0 != *d {
+                    t.0.clone_from(d);
+                }
+            }
+        }
         return;
     }
     let Ok(racine) = contenu.single() else { return };
@@ -585,18 +616,7 @@ fn selection(
             });
         });
         // Ordre en cours.
-        if let Some(o) = &m.ordre {
-            let (nom, detail) = match o {
-                OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
-                OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
-                OrdreEnCours::Rejoindre { distance, secondes, .. } => (
-                    "Rejoindre",
-                    match secondes {
-                        Some(s) => format!("{} · {}", commandement::distance(*distance), commandement::duree(*s)),
-                        None => commandement::distance(*distance),
-                    },
-                ),
-            };
+        if let Some((nom, detail)) = ordre {
             p.spawn((
                 Node {
                     padding: UiRect::axes(px(10), px(4)),
@@ -611,7 +631,7 @@ fn selection(
                 b.spawn(texte("Ordre", 19.0, DOUX));
                 b.spawn(texte(nom, 19.0, AMI));
                 b.spawn(Node { flex_grow: 1.0, ..default() });
-                b.spawn(texte(detail, 19.0, DOUX));
+                b.spawn((OrdreDetail, texte(detail, 19.0, DOUX)));
             });
         }
         // Cartes.
@@ -714,9 +734,10 @@ fn ordres(
 ) {
     let s = &state.0;
     let c = s.catalogue.as_ref();
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
     let mut survol = None;
     for (b, r, mut fond, mut bord) in &mut boutons {
-        let ok = commandement::possible(b.0, &sel.selection, &s.unites, &s.aeronefs, c);
+        let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
         let vise = sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer);
         let (f, t) = match (&ok, vise, r.cursor_over()) {
             (_, true, _) => (AMI_FOND, AMI),
@@ -774,7 +795,7 @@ fn ordres(
             let ordres = if o == Ordre::Tenir {
                 vec![(sel.selection.numeros(), Consigne::Tenir)]
             } else {
-                vec![(sel.selection.contenants(&s.unites, &s.aeronefs), Consigne::Debarquer)]
+                vec![(sel.selection.contenants(&unites, &aeronefs), Consigne::Debarquer)]
             };
             envoyer(&connection, ordres, &mut toast);
         }

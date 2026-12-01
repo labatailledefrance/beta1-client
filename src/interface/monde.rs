@@ -72,9 +72,10 @@ pub fn dessiner(
     };
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
     let s = &state.0;
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
     let rien = *a != Affichage::Commandement || globe.actif() || sel.selection.0.is_empty();
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
-    let centre = commandement::centre(&sel.selection, &s.unites, &s.aeronefs);
+    let centre = commandement::centre(&sel.selection, &unites, &aeronefs);
     let (Some(centre), false) = (centre, rien) else {
         for (mut n, _) in &mut etiquette {
             cacher(&mut n);
@@ -86,12 +87,11 @@ pub fn dessiner(
     };
     let px_m = v.echelle; // mètres par pixel au point visé
     // Crochets autour de la sélection (au sol, sur son emprise).
-    let points: Vec<Vec3> = s
-        .unites
+    let points: Vec<Vec3> = unites
         .iter()
         .filter(|u| sel.selection.0.contains(&u.numero))
         .map(|u| u.pos)
-        .chain(s.aeronefs.iter().filter(|a| sel.selection.0.contains(&a.numero)).map(|a| a.pos))
+        .chain(aeronefs.iter().filter(|a| sel.selection.0.contains(&a.numero)).map(|a| a.pos))
         .map(|p| sol(v, relief, p))
         .collect();
     let marge = (10.0 * px_m).max(2.0);
@@ -117,8 +117,8 @@ pub fn dessiner(
     // Symbole APP-6 au-dessus du groupe.
     let principal = commandement::cartes(
         &sel.selection,
-        &s.unites,
-        &s.aeronefs,
+        &unites,
+        &aeronefs,
         s.catalogue.as_ref(),
         &sel.textes.clone().unwrap_or_default(),
     )
@@ -142,7 +142,7 @@ pub fn dessiner(
         }
     }
     // Trajet et arrivée.
-    let ordre = commandement::ordre_en_cours(&sel.selection, &s.unites, &s.aeronefs, s.catalogue.as_ref());
+    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, s.catalogue.as_ref());
     let Some(OrdreEnCours::Rejoindre { but, distance, secondes }) = ordre else {
         for (mut n, _) in &mut etiquette {
             cacher(&mut n);

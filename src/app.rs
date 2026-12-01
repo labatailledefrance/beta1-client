@@ -211,6 +211,8 @@ const TUILES_PAR_PASSE: usize = 64;
 pub(crate) struct SelectionRes {
     pub(crate) selection: Selection,
     pub(crate) textes: Option<Textes>,
+    /// Dernier état connu des unités choisies, vues ou non.
+    pub(crate) connues: crate::selection::Connues,
     rectangle: Option<(Pos, Pos)>,
     /// Un bouton Rejoindre ou Embarquer attend un clic sur le sol.
     pub(crate) viser: bool,
@@ -267,12 +269,14 @@ pub fn run() {
     .init_resource::<ChargementRes>()
     .insert_resource(ClearColor(crate::interface::charte::ENCRE))
     .add_systems(Startup, setup)
+    // Polices posées avant la mise en page : un texte créé dans l'image n'apparaît
+    // jamais avec la police par défaut.
+    .add_systems(PostUpdate, apply_font.before(bevy::ui::UiSystems::Prepare))
     .add_systems(
         Update,
         (
             poll_network,
             poll_requetes,
-            apply_font,
             (
                 camera_de_depart,
                 // Pas de commandes du joueur derrière l'écran de chargement :
@@ -931,9 +935,12 @@ fn souris_unites(
         _ => None,
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if state.is_changed() && !sel.selection.0.is_empty() {
-        sel.selection.garder_vues(&cibles(&state.0.unites, &state.0.aeronefs));
+    if state.is_changed() || sel.is_changed() {
+        let SelectionRes { selection, connues, .. } = &mut *sel;
+        connues.retenir(selection, &state.0.unites, &state.0.aeronefs, v.centre);
     }
+    // Choisies vues ou non (la sélection survit au dézoom).
+    let (unites_sel, aeronefs_sel) = (sel.connues.unites(&state.0.unites), sel.connues.aeronefs(&state.0.aeronefs));
     // Un clic sur un panneau ne va pas au monde.
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = curseur
@@ -987,11 +994,11 @@ fn souris_unites(
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
     let ordres = if let Some(p) = vise.or(droit) {
         sel.viser = false;
-        sel.selection.clic_droit(&state.0.unites, &state.0.aeronefs, state.0.catalogue.as_ref(), p, rayon)
+        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon)
     } else if clavier.just_pressed(KeyCode::KeyT) {
         vec![(sel.selection.numeros(), Consigne::Tenir)]
     } else if clavier.just_pressed(KeyCode::KeyB) {
-        vec![(sel.selection.contenants(&state.0.unites, &state.0.aeronefs), Consigne::Debarquer)]
+        vec![(sel.selection.contenants(&unites_sel, &aeronefs_sel), Consigne::Debarquer)]
     } else {
         Vec::new()
     };
