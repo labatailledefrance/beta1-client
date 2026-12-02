@@ -35,6 +35,12 @@ pub struct MatPlat {
     #[texture(1)]
     #[sampler(2)]
     pub image: Handle<Image>,
+    /// Teinte (rgb, multipliée) : l'éclairage du sol, au sol seulement.
+    #[uniform(3)]
+    pub teinte: Vec4,
+    /// Brume : couleur (rgb) et part (w) du brouillard.
+    #[uniform(4)]
+    pub brume: Vec4,
     /// Ordre de dessin (voir le module).
     pub ordre: f32,
 }
@@ -42,7 +48,7 @@ pub struct MatPlat {
 impl MatPlat {
     /// Couche d'image `image`, opaque, à l'ordre `ordre`.
     pub fn new(image: Handle<Image>, ordre: f32) -> MatPlat {
-        MatPlat { reglage: Vec4::new(1.0, 0.0, 0.0, 0.0), image, ordre }
+        MatPlat { reglage: Vec4::new(1.0, 0.0, 0.0, 0.0), image, teinte: Vec4::ONE, brume: Vec4::ZERO, ordre }
     }
 }
 

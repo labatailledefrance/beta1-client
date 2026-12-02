@@ -16,12 +16,17 @@ use beta1_common::protocol::MeteoLocale;
 
 /// Éclairement du soleil haut, sans nuage (lux, réglage de P-24).
 pub const LUX_SOLEIL: f32 = 11_000.0;
-/// Éclairement de la pleine lune, artistique (lux) : la nuit reste lisible.
-pub const LUX_LUNE: f32 = 350.0;
-/// Ambiante de jour (réglage de P-24) et de nuit sans lune.
+/// Lumière de la nuit, artistique (lux) : une « nuit américaine » de cinéma,
+/// qui garde ombres et modelé, même lune couchée ou cachée par les nuages ;
+/// plus forte à la pleine lune.
+pub const LUX_LUNE: f32 = 1100.0;
+/// Hauteur minimale (sinus) de la lumière de la nuit : lune basse ou couchée,
+/// elle vient de sa direction, mais d'assez haut pour éclairer le sol.
+const LUNE_HAUTEUR_MIN: f32 = 0.6;
+/// Ambiante de jour (réglage de P-24) et de nuit.
 pub const AMBIANTE_JOUR: f32 = 900.0;
 /// Voir [`AMBIANTE_JOUR`].
-pub const AMBIANTE_NUIT: f32 = 90.0;
+pub const AMBIANTE_NUIT: f32 = 380.0;
 
 /// Repère local : vecteurs unitaires de l'est et du nord géographiques dans la grille de `zone` en `g`.
 pub fn repere(zone: u8, g: Geo) -> ([f32; 2], [f32; 2]) {
@@ -79,6 +84,25 @@ pub struct Eclairage {
     pub jour: f32,
     /// Visibilité (m), pour le brouillard.
     pub visibilite: f32,
+    /// Éclairement d'un sol horizontal, rapporté au plein jour (0 à 1 par
+    /// canal) : teinte de la carte à plat, qui prolonge le relief éclairé.
+    pub teinte_sol: [f32; 3],
+}
+
+/// Éclairement (par canal) d'un sol horizontal sous une ambiante et une lumière directionnelle.
+fn eclairement(ambiante: f32, couleur_ambiante: [f32; 3], lux: f32, couleur: [f32; 3], hauteur: f32) -> [f32; 3] {
+    let direct = lux * hauteur.max(0.0) / std::f32::consts::PI;
+    std::array::from_fn(|k| ambiante * couleur_ambiante[k] + direct * couleur[k])
+}
+
+/// Brouillard linéaire (début, fin, en m de l'œil) : la visibilité météo
+/// commence un peu avant le point visé, à `distance` m de l'œil, pour que la
+/// zone commandée reste lisible ; il cache toujours la fin du rendu (`far`).
+pub fn brouillard(visibilite: f32, distance: f32, far: f32) -> (f32, f32) {
+    let fin_max = (far * 0.9).max(2500.0);
+    let debut = (distance * 0.75).min(fin_max * 0.5);
+    let fin = (debut + visibilite.max(150.0)).min(fin_max);
+    (debut, fin)
 }
 
 /// Éclairage à l'heure `heure_ms` (UTC) au point `g` de la zone `zone`, sous la météo `m`.
@@ -96,8 +120,13 @@ pub fn eclairage(heure_ms: i64, zone: u8, g: Geo, m: &MeteoLocale) -> Eclairage 
     // Les nuages bouchent la lumière directe, la pluie assombrit tout.
     let voile = (1.0 - 0.8 * nuages.powf(1.5)) * (1.0 - 0.4 * pluie);
     let lux_soleil = LUX_SOLEIL * lisse(-1.0, 10.0, h) * voile;
-    let hl = l.astre.hauteur.to_degrees() as f32;
-    let lux_lune = LUX_LUNE * l.eclairee as f32 * lisse(-1.0, 8.0, hl) * (1.0 - 0.85 * nuages) * (1.0 - jour);
+    let lux_lune = LUX_LUNE * (0.55 + 0.45 * l.eclairee as f32) * (1.0 - 0.45 * nuages) * (1.0 - jour);
+    let haut_lune = {
+        let [x, y, z] = lune;
+        let z = z.max(LUNE_HAUTEUR_MIN);
+        let k = ((1.0 - z * z) / (x * x + y * y).max(1e-9)).sqrt();
+        [x * k, y * k, z]
+    };
     // Couleur du soleil : orangé près de l'horizon, blanc chaud au-dessus de 25°.
     let chaud = lisse(0.0, 25.0, h);
     let couleur_soleil = melange([1.0, 0.45, 0.2], [1.0, 0.93, 0.82], chaud);
@@ -105,11 +134,11 @@ pub fn eclairage(heure_ms: i64, zone: u8, g: Geo, m: &MeteoLocale) -> Eclairage 
     let (lumiere, lux, couleur) = if lux_soleil >= lux_lune {
         (soleil, lux_soleil, gris(couleur_soleil))
     } else {
-        (lune, lux_lune, [0.55, 0.65, 1.0])
+        (haut_lune, lux_lune, [0.62, 0.72, 1.0])
     };
     // Ambiante : plus forte sous un ciel couvert (lumière diffuse), bleutée la nuit.
     let ambiante = AMBIANTE_NUIT + (AMBIANTE_JOUR * (1.0 + 0.5 * nuages) * (1.0 - 0.35 * pluie) - AMBIANTE_NUIT) * jour;
-    let couleur_ambiante = melange([0.35, 0.45, 0.85], [0.75, 0.8, 0.95], jour);
+    let couleur_ambiante = melange([0.5, 0.6, 0.9], [0.75, 0.8, 0.95], jour);
     // Ciel : nuit, crépuscule (horizon orangé côté soleil, moyenné ici), jour ; puis gris des nuages.
     let crepuscule = (1.0 - lisse(2.0, 15.0, h)) * lisse(-8.0, 0.0, h);
     let zenith_jour = melange([0.06, 0.12, 0.30], [0.08, 0.22, 0.62], lisse(5.0, 35.0, h));
@@ -139,6 +168,11 @@ pub fn eclairage(heure_ms: i64, zone: u8, g: Geo, m: &MeteoLocale) -> Eclairage 
         nuages,
         jour,
         visibilite: m.visibilite(),
+        teinte_sol: {
+            let i = eclairement(ambiante, couleur_ambiante, lux, couleur, lumiere[2]);
+            let r = eclairement(AMBIANTE_JOUR, [0.75, 0.8, 0.95], LUX_SOLEIL, [1.0, 0.93, 0.82], 0.5);
+            std::array::from_fn(|k| (i[k] / r[k]).min(1.0))
+        },
     }
 }
 
@@ -294,7 +328,11 @@ mod tests {
         // Minuit en hiver : nuit, ambiante faible, ciel sombre.
         let nuit = eclairage(ms(2026, 12, 21, 23, 0), 0, BREST, &calme);
         assert_eq!(nuit.jour, 0.0);
-        assert!(nuit.ambiante < 100.0 && nuit.zenith[2] < 0.03 && nuit.lux < LUX_LUNE, "{nuit:?}");
+        assert!(nuit.ambiante < AMBIANTE_JOUR * 0.5 && nuit.zenith[2] < 0.03 && nuit.lux <= LUX_LUNE, "{nuit:?}");
+        // Nuit lisible : une lumière vient d'assez haut, même lune couchée ; la carte s'assombrit.
+        assert!(nuit.lux > 100.0 && nuit.lumiere[2] >= 0.59, "{nuit:?}");
+        assert!(nuit.teinte_sol.iter().all(|&t| t < 0.5) && nuit.teinte_sol[2] > nuit.teinte_sol[0], "{nuit:?}");
+        assert!(midi.teinte_sol.iter().all(|&t| t > 0.95), "{midi:?}");
         // Coucher : lumière orangée, rasante.
         let soir = eclairage(ms(2026, 6, 21, 20, 0), 0, BREST, &calme);
         assert!(soir.couleur[2] < 0.6 && soir.soleil[2] < 0.15, "{soir:?}");
@@ -309,6 +347,19 @@ mod tests {
         assert!(couvert.nuages == 1.0 && couvert.zenith[2] < clair.zenith[2]);
         let brouillard = eclairage(midi, 0, BREST, &MeteoLocale { humidite: 100, ..MeteoLocale::CALME });
         assert!(brouillard.visibilite < 300.0);
+    }
+
+    #[test]
+    fn brouillard_au_dela_du_point_vise() {
+        // Brouillard de 200 m, caméra à 900 m du point visé : il commence avant lui.
+        let (d, f) = brouillard(200.0, 900.0, 14_000.0);
+        assert!(d > 600.0 && d < 900.0 && f - d == 200.0, "{d} {f}");
+        // Temps clair : jusqu'à la fin du rendu, pas au-delà.
+        let (d, f) = brouillard(30_000.0, 900.0, 14_000.0);
+        assert!(d < 900.0 && f == 12_600.0, "{d} {f}");
+        // De très haut : le début reste avant la fin.
+        let (d, f) = brouillard(200.0, 8000.0, 14_000.0);
+        assert!(d < f && f <= 12_600.0, "{d} {f}");
     }
 
     #[test]

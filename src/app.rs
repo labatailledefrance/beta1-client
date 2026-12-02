@@ -2200,6 +2200,7 @@ fn placer_couches(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<MatPlat>>,
     mut q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>,
+    lumiere: Res<crate::ciel_rendu::LumiereCarte>,
 ) {
     let Some(v) = &vue.0 else { return };
     let g = globe.globe.as_ref();
@@ -2230,6 +2231,13 @@ fn placer_couches(
         let (zone, x0, y0, l) = carte::emprise(k);
         let subdiv = if k.0 >= N_DRAPE { 16 } else { 0 };
         poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
+        // Éclairage et brouillard du relief, en vue au sol (neutres ailleurs).
+        if mats.get(&c.materiau).is_some_and(|m| m.teinte != lumiere.teinte || m.brume != lumiere.brume)
+            && let Some(mut m) = mats.get_mut(&c.materiau)
+        {
+            m.teinte = lumiere.teinte;
+            m.brume = lumiere.brume;
+        }
     }
     // Population : pleine de loin, estompée de près pour laisser voir la carte.
     let alpha = ((v.echelle.max(1.0).log2() - 3.0) / 5.0).clamp(0.0, 1.0) * 0.65 + 0.35;
