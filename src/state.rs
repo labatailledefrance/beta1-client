@@ -8,8 +8,8 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue, FINGERPRINT, FeuTile,
-    MeteoLocale, MunitionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    AeronefVue, AlerteVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue, FINGERPRINT,
+    FeuTile, MeteoLocale, MunitionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -96,7 +96,7 @@ pub struct ClientState {
     /// Incrémenté à chaque message de feux.
     pub version_feux: u64,
     /// Corps des tiles proches (A-16) : (case de 10 m, nombre), cases croissantes ;
-    /// pas encore dessinés (les tas viendront d'une graine, comme les bâtiments).
+    /// dessinés en tas (module `tas`).
     pub corps: BTreeMap<TileId, Vec<(u16, u16)>>,
     /// Incrémenté à chaque message de corps.
     pub version_corps: u64,
@@ -106,6 +106,11 @@ pub struct ClientState {
     pub version_constructions: u64,
     /// Dépôts proches de la vue (dernière liste reçue), numéros croissants.
     pub depots: Vec<DepotVue>,
+    /// Cargaison des véhicules à fret suivis (G-03) : numéro → (ressource, quantité),
+    /// dernière reçue de chacun ; vide : il ne porte rien.
+    pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
+    /// Alertes communes (D-04), dernière liste entière reçue.
+    pub alertes: Vec<AlerteVue>,
     /// Heure UTC (ms) d'un tick connu : (tick, heure), donnée au `Welcome`.
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
@@ -150,6 +155,8 @@ impl Default for ClientState {
             constructions: BTreeMap::new(),
             version_constructions: 0,
             depots: Vec::new(),
+            cargaisons: BTreeMap::new(),
+            alertes: Vec::new(),
             horloge: None,
             meteo: MeteoLocale::CALME,
             invalid: 0,
@@ -293,6 +300,12 @@ impl ClientState {
                 self.version_constructions += 1;
             }
             (Ok(ServerMessage::Depots { depots, .. }), ConnectionStatus::Connected) => self.depots = depots,
+            (Ok(ServerMessage::Cargaisons { cargaisons, .. }), ConnectionStatus::Connected) => {
+                for c in cargaisons {
+                    self.cargaisons.insert(c.numero, c.lots);
+                }
+            }
+            (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
@@ -504,6 +517,33 @@ mod tests {
         s.receive(&ServerMessage::Comptes { tick: 80, tiles: vec![(loin, 64)] }.encode());
         assert_eq!(s.comptes.get(&loin), Some(&64));
         assert_eq!(s.version_comptes, 2);
+    }
+
+    #[test]
+    fn cargaisons_et_alertes_recues() {
+        use beta1_common::protocol::{AlerteVue, CargaisonVue, GenreAlerte};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let lots = vec![(2, 9000.0), (5, 12.0)];
+        s.receive(
+            &ServerMessage::Cargaisons { tick: 4, cargaisons: vec![CargaisonVue { numero: 7, lots: lots.clone() }] }
+                .encode(),
+        );
+        assert_eq!(s.cargaisons.get(&7), Some(&lots));
+        s.receive(
+            &ServerMessage::Cargaisons { tick: 8, cargaisons: vec![CargaisonVue { numero: 7, lots: vec![] }] }.encode(),
+        );
+        assert_eq!(s.cargaisons.get(&7), Some(&vec![]), "vide : il ne porte rien");
+        let a = AlerteVue {
+            unite: 3,
+            genre: GenreAlerte::MunitionsBasses,
+            pos: Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0; 2] },
+            depuis: 2,
+        };
+        s.receive(&ServerMessage::Alertes { tick: 9, alertes: vec![a] }.encode());
+        assert_eq!(s.alertes, vec![a]);
+        s.receive(&ServerMessage::Alertes { tick: 10, alertes: vec![] }.encode());
+        assert!(s.alertes.is_empty() && s.invalid == 0);
     }
 
     #[test]

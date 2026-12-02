@@ -403,6 +403,7 @@ mod tests {
             vitesse_course: 3.5,
             armes: vec![],
             vehicule: None,
+            seuil_alerte: 0.25,
         };
         let vehicule = |id: &str, places| TypeUnite {
             vehicule: Some(Motorisation {
@@ -416,6 +417,8 @@ mod tests {
                 longueur: 7.6,
                 largeur: 3.0,
                 vitesse_tourelle: 0.0,
+                seuil_alerte: 0.2,
+                fret: None,
             }),
             ..unite(id)
         };
