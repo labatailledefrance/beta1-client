@@ -261,6 +261,7 @@ pub fn run() {
         crate::foule::FoulePlugin,
         crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
+        crate::transparence::TransparencePlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
         crate::interface::InterfacePlugin,

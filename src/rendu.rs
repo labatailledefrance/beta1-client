@@ -148,6 +148,13 @@ pub struct Facade {
     #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     pub grain: Option<Handle<Image>>,
+    /// Trous (C-06, module `transparence`) : position dans le rendu (xyz) et rayon (w, m)
+    /// des unités devant lesquelles les bâtiments sont tramés.
+    #[uniform(106)]
+    pub trous: [Vec4; crate::transparence::TROUS],
+    /// x : nombre de trous.
+    #[uniform(107)]
+    pub nombre_trous: Vec4,
 }
 
 impl Facade {
@@ -165,6 +172,8 @@ impl Facade {
             fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, 0.0),
             volets,
             grain,
+            trous: [Vec4::ZERO; crate::transparence::TROUS],
+            nombre_trous: Vec4::ZERO,
         }
     }
 }
@@ -172,6 +181,9 @@ impl Facade {
 impl MaterialExtension for Facade {
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/facade.wesl".into()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/facade_prepasse.wesl".into()
     }
 }
 
@@ -285,6 +297,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/globe.wesl");
         bevy::asset::embedded_asset!(app, "shaders/facade.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/facade_prepasse.wesl");
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
