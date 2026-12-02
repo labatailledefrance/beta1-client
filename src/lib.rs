@@ -50,6 +50,7 @@ pub mod repli;
 pub mod selection;
 pub mod sol;
 pub mod state;
+pub mod tas;
 pub mod territoires;
 pub mod vue;
 

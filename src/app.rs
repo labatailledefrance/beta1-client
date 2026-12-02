@@ -1329,6 +1329,7 @@ fn dessiner(
     poses.0.clear();
     zombies3d.zombies.clear();
     zombies3d.corps.clear();
+    zombies3d.tas.clear();
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, .. } = &*ex;
     if state.0.zombies.tick != horloge.tick {
@@ -1393,6 +1394,7 @@ fn dessiner(
         for (id, p) in foule.corps() {
             zombies3d.corps.push(crate::foule::PoseCorps { id, pieds: sol(v, relief, p) - Vec3::Z * 0.3 });
         }
+        poser_tas(v, relief, &state.0, &foule, &mut zombies3d.tas);
     }
     for (n, p, e) in state.0.zombies.suivis(dt) {
         let chasse = e.etat() == beta1_common::protocol::ETAT_CHASSE;
@@ -1412,6 +1414,49 @@ fn dessiner(
         }
         let couleur = if chasse { orange } else { rouge };
         gizmos.circle(Isometry3d::from_translation(pieds), rayon, couleur).resolution(8);
+    }
+}
+
+/// Tas de corps tenus par le serveur (A-16, module `tas`) : les cases à moins de
+/// [`crate::tas::PORTEE`] du point visé, les plus proches d'abord. Les corps tombés
+/// sous nos yeux (`foule`) restent où ils sont tombés et sont décomptés de leur case.
+fn poser_tas(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    foule: &crate::foule::FouleRes,
+    poses: &mut Vec<crate::foule::PoseTas>,
+) {
+    use crate::tas;
+    let mut locaux: BTreeMap<(TileId, u16), u16> = BTreeMap::new();
+    for (_, p) in foule.corps() {
+        if let Some(c) = tas::case_de(p) {
+            *locaux.entry((p.tile, c)).or_default() += 1;
+        }
+    }
+    let mut cases: Vec<(f32, TileId, u16, u16)> = Vec::new();
+    for (tile, liste) in &state.corps {
+        // Tile entière trop loin : rien à voir (demi-diagonale d'une tile, 710 m).
+        if (Pos { tile: *tile, local: [0.0, 0.0] }).distance(v.centre) > tas::PORTEE + 710.0 {
+            continue;
+        }
+        for &(case, n) in liste {
+            let d = tas::centre(*tile, case).distance(v.centre);
+            let n = n.saturating_sub(locaux.get(&(*tile, case)).copied().unwrap_or(0));
+            if d <= tas::PORTEE && n > 0 {
+                cases.push((d, *tile, case, n));
+            }
+        }
+    }
+    cases.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, tile, case, n) in cases {
+        for c in tas::generer(tile, case, n) {
+            if poses.len() >= tas::MAX_CORPS {
+                return;
+            }
+            let pieds = sol(v, relief, c.pos) + Vec3::Z * (c.hauteur - 0.3);
+            poses.push(crate::foule::PoseTas { pieds, cap: c.cap, graine: c.graine });
+        }
     }
 }
 

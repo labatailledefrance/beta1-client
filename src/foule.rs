@@ -198,10 +198,20 @@ pub(crate) struct PoseCorps {
     pub pieds: Vec3,
 }
 
+/// Un corps d'un tas (A-16, module `tas`) : ses pieds dans le repère du rendu, cap, graine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PoseTas {
+    pub pieds: Vec3,
+    pub cap: f32,
+    pub graine: u32,
+}
+
 /// Zombies et corps à poser à cette image (vides sur la carte ou sans modèles).
 #[derive(Resource, Default)]
 pub(crate) struct PosesZombies {
     pub zombies: Vec<PoseZombie>,
+    /// Corps des tas tenus par le serveur, générés par `tas`.
+    pub tas: Vec<PoseTas>,
     pub corps: Vec<PoseCorps>,
 }
 
@@ -233,6 +243,8 @@ pub(crate) struct FouleRes {
     /// Entités posées, par numéro court ; entités cachées, prêtes à resservir.
     vus: HashMap<u16, Entity>,
     libres: Vec<Entity>,
+    /// Entités des corps des tas : la k-ième pose prend la k-ième entité.
+    tas: Vec<Entity>,
     /// Silhouette (fille) de chaque entité du pool.
     silhouettes: HashMap<Entity, Entity>,
     /// Corps, du plus ancien au plus récent (identifiants consécutifs) ; entités à retirer.
@@ -400,7 +412,7 @@ pub(crate) fn poser(
     for e in f.retires.drain(..) {
         commands.entity(e).despawn();
     }
-    let FouleRes { vus, libres, variantes, corps, silhouettes, .. } = f;
+    let FouleRes { vus, libres, variantes, corps, silhouettes, tas, .. } = f;
     vus.retain(|n, e| {
         let garde = presents.contains(n);
         if !garde {
@@ -504,6 +516,46 @@ pub(crate) fn poser(
                 ));
                 c.e = Some(e.id());
             }
+        }
+    }
+    // Tas : la dernière image de la mort, sans animation ; entités en trop cachées.
+    for (k, p) in poses.tas.iter().enumerate() {
+        let variante = &variantes[p.graine as usize % variantes.len()];
+        let (mesh, mat, vat, _) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
+        let tag = etiquette(vat.image(Animation::Mort, 60.0, true), p.graine);
+        let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
+        match tas.get(k).and_then(|e| q.get_mut(*e).ok()) {
+            Some((mut tr, mut vis, mut mt, mut m3, mut mm)) => {
+                *tr = transform;
+                mt.value = tag;
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+                if m3.0 != *mesh {
+                    m3.0 = mesh.clone();
+                    mm.0 = mat.clone();
+                }
+            }
+            None => {
+                let e = commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        MeshTag::new(tag),
+                        transform,
+                        Visibility::Inherited,
+                        Zombie3d,
+                    ))
+                    .id();
+                tas.push(e);
+            }
+        }
+    }
+    for e in tas.iter().skip(poses.tas.len()) {
+        if let Ok((_, mut vis, ..)) = q.get_mut(*e)
+            && *vis != Visibility::Hidden
+        {
+            *vis = Visibility::Hidden;
         }
     }
     for (c, pose) in corps.iter().zip(poses_corps) {
