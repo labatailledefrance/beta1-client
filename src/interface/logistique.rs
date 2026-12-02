@@ -8,13 +8,14 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, IdRessource, UniteCompte};
+use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
 use super::charte::*;
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::commandement::{milliers, quantite};
 use crate::selection::Textes;
 use crate::terrain::Terrain;
 
@@ -35,29 +36,6 @@ pub(super) struct LigneDepot {
     pub pos: Pos,
     pub titre: String,
     pub stocks: Vec<(String, String)>,
-}
-
-/// Entier à la française, espaces fines entre milliers : « 30 000 ».
-fn milliers(x: f32) -> String {
-    let n = x.round().max(0.0) as u64;
-    let s = n.to_string();
-    let mut r = String::new();
-    for (k, c) in s.chars().enumerate() {
-        if k > 0 && (s.len() - k).is_multiple_of(3) {
-            r.push('\u{202f}');
-        }
-        r.push(c);
-    }
-    r
-}
-
-/// Quantité avec son unité de compte : « 30 000 L », « 12 kg », « 48 ».
-pub(super) fn quantite(q: f32, unite: Option<UniteCompte>) -> String {
-    match unite {
-        Some(UniteCompte::Litre) => format!("{} L", milliers(q)),
-        Some(UniteCompte::Kilogramme) => format!("{} kg", milliers(q)),
-        _ => milliers(q),
-    }
 }
 
 /// Distance en mots : « ici », « à 350 m », « à 12,4 km ».
@@ -219,11 +197,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quantites_et_distances() {
-        assert_eq!(quantite(30_000.0, Some(UniteCompte::Litre)), "30\u{202f}000 L");
-        assert_eq!(quantite(12.4, Some(UniteCompte::Kilogramme)), "12 kg");
-        assert_eq!(quantite(1_234_567.0, Some(UniteCompte::Piece)), "1\u{202f}234\u{202f}567");
-        assert_eq!(quantite(48.0, None), "48");
+    fn distances() {
         assert_eq!(distance(10.0), "ici");
         assert_eq!(distance(347.0), "à 350 m");
         assert_eq!(distance(12_430.0), "à 12,4 km");

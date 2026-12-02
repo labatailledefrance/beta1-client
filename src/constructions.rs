@@ -815,6 +815,7 @@ mod tests {
                 vitesse_course: 3.5,
                 armes: vec![],
                 vehicule: None,
+                seuil_alerte: 0.25,
             }],
             constructions: vec![c("conteneur", 6.0, 2.4, 2.9, 2), c("hesco", 1.2, 1.2, 1.1, 2)],
             ..Default::default()

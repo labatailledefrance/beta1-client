@@ -219,6 +219,10 @@ pub(crate) struct SelectionRes {
     rectangle: Option<(Pos, Pos)>,
     /// Un bouton Rejoindre ou Embarquer attend un clic sur le sol.
     pub(crate) viser: bool,
+    /// Ordre Charger : la liste des lots des dépôts est ouverte.
+    pub(crate) choisir_lot: bool,
+    /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
+    pub(crate) lot: Option<(u32, u16)>,
 }
 
 /// Rayon de clic sur une unité (pixels).
@@ -1090,6 +1094,8 @@ fn souris_unites(
     }
     // Bouton Rejoindre ou Embarquer, puis un clic sur le sol : comme un clic droit.
     let mut vise = None;
+    // Ordre Charger, lot choisi : le clic donne la destination.
+    let mut decharger = None;
     if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur)
         && boutons.pressed(MouseButton::Left)
     {
@@ -1105,6 +1111,7 @@ fn souris_unites(
         toutes.extend(crate::selection::cibles_munitions(&state.0.munitions, |n| ex.position(n)));
         let unites = &toutes;
         match (bouge, maj, curseur) {
+            (false, _, Some(c)) if sel.lot.is_some() => decharger = monde(c),
             (false, _, Some(c)) if sel.viser => {
                 vise = monde(c);
                 sel.viser = false;
@@ -1131,7 +1138,20 @@ fn souris_unites(
     use beta1_common::protocol::Consigne;
     let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
-    let ordres = if let Some(p) = vise.or(droit) {
+    let ordres = if let (Some(p), Some((depot, ressource))) = (decharger, sel.lot) {
+        sel.lot = None;
+        let fret = crate::commandement::vehicules_fret(&sel.selection, &unites_sel, state.0.catalogue.as_ref());
+        // Unités qu'on peut ravitailler : toutes celles qu'on voit, sauf les véhicules envoyés.
+        let unites: Vec<(u32, Pos)> = state
+            .0
+            .unites
+            .iter()
+            .filter(|u| !fret.contains(&u.numero))
+            .map(|u| (u.numero, ex.position(u.numero).unwrap_or(u.pos)))
+            .collect();
+        let vers = crate::commandement::destination(p, &state.0.depots, &unites, rayon);
+        vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers })]
+    } else if let Some(p) = vise.or(droit) {
         sel.viser = false;
         let chantier = crate::constructions::chantier_sous(&state.0, p);
         sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon, chantier)

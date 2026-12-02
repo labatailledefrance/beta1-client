@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, IdRessource, UniteCompte};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
+    AeronefVue, DepotVue, Destination, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
 };
 
 use crate::itineraires::{ItineraireRecu, Route};
@@ -109,6 +109,9 @@ pub struct Carte {
     pub numeros: Vec<u32>,
     /// Munitions moyennes (%) par arme : (nom de l'arme, pourcentage).
     pub armes: Vec<(String, u8)>,
+    /// Cargaison des véhicules à fret de la carte, totale par ressource : (nom, quantité) ;
+    /// `None` : pas de véhicule à fret (ou cargaison pas encore reçue) ; vide : rien à bord.
+    pub cargaison: Option<Vec<(String, String)>>,
 }
 
 /// Cartes de la sélection, triées : soldats, véhicules, aéronefs.
@@ -135,6 +138,7 @@ pub fn cartes(
             passagers: None,
             numeros: Vec::new(),
             armes: Vec::new(),
+            cargaison: None,
         });
         let mordue = u.drapeaux & U_MORDUE != 0;
         carte.nombre += 1;
@@ -169,6 +173,7 @@ pub fn cartes(
             passagers: None,
             numeros: Vec::new(),
             armes: Vec::new(),
+            cargaison: None,
         });
         carte.nombre += 1;
         carte.membres.push(false);
@@ -214,6 +219,7 @@ pub fn cartes_munitions(
             passagers: None,
             numeros: Vec::new(),
             armes: Vec::new(),
+            cargaison: None,
         });
         carte.nombre += 1;
         carte.membres.push(false);
@@ -385,11 +391,19 @@ pub enum Ordre {
     Debarquer,
     Patrouiller,
     Frapper,
+    Charger,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 6] =
-        [Ordre::Rejoindre, Ordre::Tenir, Ordre::Embarquer, Ordre::Debarquer, Ordre::Patrouiller, Ordre::Frapper];
+    pub const TOUS: [Ordre; 7] = [
+        Ordre::Rejoindre,
+        Ordre::Tenir,
+        Ordre::Embarquer,
+        Ordre::Debarquer,
+        Ordre::Patrouiller,
+        Ordre::Frapper,
+        Ordre::Charger,
+    ];
 
     pub fn nom(self) -> &'static str {
         match self {
@@ -399,6 +413,7 @@ impl Ordre {
             Ordre::Debarquer => "Débarquer",
             Ordre::Patrouiller => "Patrouiller",
             Ordre::Frapper => "Frapper",
+            Ordre::Charger => "Charger",
         }
     }
 
@@ -410,8 +425,88 @@ impl Ordre {
             Ordre::Debarquer => "B",
             Ordre::Patrouiller => "P",
             Ordre::Frapper => "F",
+            Ordre::Charger => "C",
         }
     }
+}
+
+/// Le type `genre` a-t-il du fret (véhicule logistique) ?
+pub fn a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.unites().get(usize::from(genre)))
+        .is_some_and(|t| t.vehicule.as_ref().is_some_and(|v| v.fret.is_some()))
+}
+
+/// Véhicules à fret de la sélection : ceux qui exécutent `Charger`.
+pub fn vehicules_fret(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>) -> Vec<u32> {
+    unites.iter().filter(|u| sel.0.contains(&u.numero) && a_fret(c, u.genre)).map(|u| u.numero).collect()
+}
+
+/// Où décharger, d'après le clic en `p` : sur une unité (à `rayon` m) auprès d'elle,
+/// sinon près du centre d'un dépôt (à `rayon` m, 15 m au moins) dans ce dépôt, sinon
+/// au sol en ce point. `unites` : (numéro, position) des unités qu'on peut ravitailler.
+pub fn destination(p: Pos, depots: &[DepotVue], unites: &[(u32, Pos)], rayon: f32) -> Destination {
+    let plus_proche = |l: &mut dyn Iterator<Item = (u32, Pos)>, r: f32| {
+        l.map(|(n, q)| (q.distance(p), n)).filter(|(d, _)| *d <= r).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+    };
+    if let Some(n) = plus_proche(&mut unites.iter().copied(), rayon) {
+        return Destination::Unite(n);
+    }
+    if let Some(n) = plus_proche(&mut depots.iter().map(|d| (d.numero, d.pos)), rayon.max(15.0)) {
+        return Destination::Depot(n);
+    }
+    Destination::Point(p)
+}
+
+/// Entier à la française, espaces fines entre milliers : « 30 000 ».
+pub fn milliers(x: f32) -> String {
+    let n = x.round().max(0.0) as u64;
+    let s = n.to_string();
+    let mut r = String::new();
+    for (k, c) in s.chars().enumerate() {
+        if k > 0 && (s.len() - k).is_multiple_of(3) {
+            r.push('\u{202f}');
+        }
+        r.push(c);
+    }
+    r
+}
+
+/// Quantité avec son unité de compte : « 30 000 L », « 12 kg », « 48 ».
+pub fn quantite(q: f32, unite: Option<UniteCompte>) -> String {
+    match unite {
+        Some(UniteCompte::Litre) => format!("{} L", milliers(q)),
+        Some(UniteCompte::Kilogramme) => format!("{} kg", milliers(q)),
+        _ => milliers(q),
+    }
+}
+
+/// Cargaison totale par ressource des véhicules `numeros` dont on a reçu la cargaison :
+/// (nom, quantité), dans l'ordre du catalogue ; `None` si aucun n'en a.
+pub fn cargaison(
+    numeros: &[u32],
+    cargaisons: &BTreeMap<u32, Vec<(u16, f32)>>,
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Option<Vec<(String, String)>> {
+    let mut total: BTreeMap<u16, f32> = BTreeMap::new();
+    let mut vue = false;
+    for lots in numeros.iter().filter_map(|n| cargaisons.get(n)) {
+        vue = true;
+        for &(r, q) in lots {
+            *total.entry(r).or_default() += q;
+        }
+    }
+    vue.then(|| {
+        total
+            .into_iter()
+            .filter(|(_, q)| *q > 0.0)
+            .map(|(r, q)| {
+                let id = IdRessource(r);
+                let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
+                (nom, quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
+            })
+            .collect()
+    })
 }
 
 /// Un ordre est possible, ou pourquoi il ne l'est pas.
@@ -460,6 +555,13 @@ pub fn possible(
                 Ok(())
             } else {
                 Err("Seuls les aéronefs patrouillent.")
+            }
+        }
+        Ordre::Charger => {
+            if vehicules_fret(sel, unites, c).is_empty() {
+                Err("Aucun véhicule logistique choisi : seul un véhicule à fret charge.")
+            } else {
+                Ok(())
             }
         }
         Ordre::Frapper => {
@@ -626,6 +728,7 @@ mod tests {
             vitesse_course: 3.5,
             armes: vec![],
             vehicule: None,
+            seuil_alerte: 0.25,
         };
         let vehicule = |id: &str, places, iti| TypeUnite {
             vitesse_marche: 10.0,
@@ -641,6 +744,8 @@ mod tests {
                 longueur: 7.6,
                 largeur: 3.0,
                 vitesse_tourelle: 0.0,
+                seuil_alerte: 0.2,
+                fret: None,
             }),
             ..unite(id, iti)
         };
@@ -668,6 +773,19 @@ mod tests {
                 vehicule("leclerc", 0, 0),
                 unite("mitrailleur", 1),
                 vehicule("vbci", 9, 1),
+                // Véhicule logistique : du fret.
+                {
+                    let mut v = vehicule("vtl", 0, 0);
+                    if let Some(m) = v.vehicule.as_mut() {
+                        m.fret = Some(beta1_common::catalogue::Fret {
+                            masse: 10_000.0,
+                            volume: 20_000.0,
+                            citerne: 0.0,
+                            debit: 20.0,
+                        });
+                    }
+                    v
+                },
             ],
             aeronefs: vec![TypeAeronef {
                 id: "nh90-caiman-tth".into(),
@@ -807,6 +925,37 @@ mod tests {
         assert!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)).is_err());
         assert_eq!(possible(Ordre::Debarquer, &sel(&[9]), &unites, &[], Some(&c)), Ok(()));
         assert!(possible(Ordre::Tenir, &sel(&[]), &unites, &[], Some(&c)).is_err());
+    }
+
+    #[test]
+    fn charger_destination_et_cargaison() {
+        let c = catalogue();
+        let t = Textes::new(&c);
+        // 5 : un véhicule à fret (vtl) ; 4 : un VBCI.
+        let unites = [u(1, 4, [0.0, 0.0]), u(2, 5, [10.0, 0.0])];
+        assert!(possible(Ordre::Charger, &sel(&[1]), &unites, &[], Some(&c)).is_err());
+        assert_eq!(possible(Ordre::Charger, &sel(&[1, 2]), &unites, &[], Some(&c)), Ok(()));
+        assert_eq!(vehicules_fret(&sel(&[1, 2]), &unites, Some(&c)), vec![2]);
+        let o = unites[0].pos;
+        let depots = [DepotVue { numero: 3, pos: o.offset([200.0, 0.0]), rayon: 600.0, stocks: vec![(0, 900.0)] }];
+        let cibles = [(1, o)];
+        assert_eq!(destination(o.offset([1.0, 0.0]), &depots, &cibles, 4.0), Destination::Unite(1));
+        assert_eq!(destination(o.offset([190.0, 0.0]), &depots, &cibles, 4.0), Destination::Depot(3));
+        let p = o.offset([100.0, 0.0]);
+        assert_eq!(destination(p, &depots, &cibles, 4.0), Destination::Point(p));
+        let mut cargaisons = BTreeMap::new();
+        assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), None, "pas encore reçue");
+        cargaisons.insert(2, vec![]);
+        assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), Some(vec![]), "vide");
+        cargaisons.insert(2, vec![(0, 4_000.0)]);
+        cargaisons.insert(6, vec![(0, 500.5)]);
+        assert_eq!(
+            cargaison(&[2, 6], &cargaisons, Some(&c), &t),
+            Some(vec![("ressource-f-34".to_owned(), "4\u{202f}501 L".to_owned())]),
+            "total par ressource, nom par le texte (absent ici : sa clé)"
+        );
+        assert_eq!(quantite(12.4, Some(UniteCompte::Kilogramme)), "12 kg");
+        assert_eq!(quantite(1_234_567.0, Some(UniteCompte::Piece)), "1\u{202f}234\u{202f}567");
     }
 
     #[test]

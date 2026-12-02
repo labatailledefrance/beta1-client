@@ -3,6 +3,8 @@
 //! F3), panneaux de l'affichage courant, confirmation des ordres, retours dans
 //! le monde ([`monde`]). La logique pure est dans [`crate::commandement`].
 
+pub mod alertes;
+mod chargement;
 pub mod charte;
 mod construction;
 mod logistique;
@@ -145,6 +147,8 @@ impl Plugin for InterfacePlugin {
                     construction::fiche,
                     construction::etiquette,
                     logistique::liste.run_if(jeu_ouvert),
+                    chargement::choisir.run_if(jeu_ouvert),
+                    alertes::liste.run_if(jeu_ouvert),
                     logistique::dessiner,
                     toast,
                     monde::dessiner,
@@ -170,6 +174,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Frapper { .. } => "Frapper",
             Consigne::Construire { .. } => "Construire",
             Consigne::Batir { .. } => "Bâtir",
+            Consigne::Charger { .. } => "Charger",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -373,6 +378,8 @@ fn poser(mut commands: Commands) {
 
     construction::poser(&mut commands);
     logistique::poser(&mut commands);
+    chargement::poser(&mut commands);
+    alertes::poser(&mut commands);
 
     // Confirmation des ordres.
     commands
@@ -580,6 +587,9 @@ fn selection(
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
+            for carte in &mut k {
+                carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
+            }
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
         },
@@ -714,6 +724,26 @@ fn selection(
                         }
                         if !detail.is_empty() {
                             c.spawn(texte(detail.join(" · "), 17.0, DOUX));
+                        }
+                        // Cargaison en arbre : le véhicule, puis ses lots par ressource.
+                        if let Some(lots) = &k.cargaison {
+                            c.spawn(texte(
+                                if lots.is_empty() { "Cargaison : vide" } else { "Cargaison" },
+                                17.0,
+                                TOUCHE,
+                            ));
+                            for (i, (nom, q)) in lots.iter().enumerate() {
+                                let branche = if i + 1 == lots.len() { "└" } else { "├" };
+                                c.spawn(Node {
+                                    column_gap: px(10),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    ..default()
+                                })
+                                .with_children(|l| {
+                                    l.spawn(texte(format!("{branche} {nom}"), 17.0, DOUX));
+                                    l.spawn(texte(q.clone(), 17.0, PAPIER));
+                                });
+                            }
                         }
                         c.spawn(Node { column_gap: px(3), flex_wrap: FlexWrap::Wrap, row_gap: px(3), ..default() })
                             .with_children(|mm| {
@@ -897,6 +927,10 @@ fn ordres(
             (Some((Ordre::Embarquer, Ok(()))), Affichage::Commandement) => {
                 Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt.".to_owned())
             }
+            (Some((Ordre::Charger, Ok(()))), Affichage::Commandement) => Some(
+                "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol."
+                    .to_owned(),
+            ),
             (Some((Ordre::Frapper, Ok(()))), Affichage::Commandement) => Some(
                 "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
                     .to_owned(),
@@ -924,6 +958,7 @@ fn ordres(
     let Some((o, Ok(()))) = survol else { return };
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
+        Ordre::Charger => chargement::ouvrir(&mut sel, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
         Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
         Ordre::Tenir | Ordre::Debarquer => {
@@ -963,6 +998,38 @@ fn toast(
     }
 }
 
+/// Essai `LBDF_CHARGER=dx,dy` : une fois la sélection faite et les dépôts reçus, ses
+/// véhicules à fret chargent le premier lot du dépôt le plus proche et le déposent au
+/// sol à ce décalage (m) de leur centre.
+fn essai_charger(
+    connection: Option<&Connection>,
+    state: &StateRes,
+    sel: &SelectionRes,
+    toast: &mut Toast,
+    fait: &mut bool,
+) {
+    let d: Vec<f32> =
+        std::env::var("LBDF_CHARGER").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let [dx, dy] = d.as_slice() else {
+        *fait = true;
+        return;
+    };
+    let s = &state.0;
+    let fret = commandement::vehicules_fret(&sel.selection, &s.unites, s.catalogue.as_ref());
+    let Some(c) = commandement::centre(&sel.selection, &s.unites, &s.aeronefs) else { return };
+    let depot =
+        s.depots.iter().filter(|d| !d.stocks.is_empty()).min_by(|a, b| a.pos.distance(c).total_cmp(&b.pos.distance(c)));
+    let (Some(connection), Some(depot), false) = (connection, depot, fret.is_empty()) else { return };
+    *fait = true;
+    let consigne = Consigne::Charger {
+        depot: depot.numero,
+        ressource: depot.stocks[0].0,
+        quantite: 0.0,
+        vers: beta1_common::protocol::Destination::Point(c.offset([*dx, *dy])),
+    };
+    envoyer(connection, vec![(fret, consigne)], toast);
+}
+
 /// Essais : `LBDF_AFFICHAGE=construction|logistique` ouvre cet affichage ;
 /// `LBDF_SELECTION=n` choisit les n unités les plus proches du point visé, dès
 /// qu'il y en a (`tout` : toutes celles qu'on voit) ; `LBDF_REJOINDRE=dx,dy`
@@ -974,8 +1041,11 @@ fn essai(
     mut sel: ResMut<SelectionRes>,
     mut a: ResMut<Affichage>,
     mut toast: ResMut<Toast>,
-    mut fait: Local<(bool, bool)>,
+    mut fait: Local<(bool, bool, bool)>,
 ) {
+    if fait.1 && !fait.2 {
+        essai_charger(connection.as_deref(), &state, &sel, &mut toast, &mut fait.2);
+    }
     if !fait.0 {
         fait.0 = true;
         match std::env::var("LBDF_AFFICHAGE").as_deref() {
