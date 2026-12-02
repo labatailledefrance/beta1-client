@@ -153,6 +153,9 @@ enum Requete {
     PaquetComplet(u32, i32, i32),
     /// Plage regroupant plusieurs tuiles d'un paquet (numéro dans `CarteRes::plages`).
     PlageCarte(u32),
+    /// Police de l'interface : 0 DotGothic16 (repli), 1 texte, 2 titres. Par nos requêtes,
+    /// comme le reste : bornées, réessayées après un 429, gardées dans le cache disque.
+    Police(u8),
 }
 
 /// Index d'un paquet de la carte : demandé, absent, ou (x, y) → (décalage, taille).
@@ -247,8 +250,8 @@ pub fn run() {
                 primary_window: Some(Window { title: "La Bataille de France".into(), ..default() }),
                 ..default()
             })
-            // Racine web « assets/ » (défaut) : /assets/<id>/… est la
-            // publication d'assets du serveur de données. Pas de fichiers .meta.
+            // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
+            // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
         crate::terrain::TerrainPlugin,
@@ -412,7 +415,7 @@ fn chargement(
     globe: Res<GlobeRes>,
     carte_res: Res<CarteRes>,
     police: Option<Res<Police>>,
-    assets: Res<AssetServer>,
+    fonts: Res<Assets<Font>>,
     mut c: ResMut<ChargementRes>,
     ecran: Query<Entity, With<Ecran>>,
     mut lignes: Query<&mut Text, With<EcranLignes>>,
@@ -428,7 +431,7 @@ fn chargement(
 
     let (d, ch) = (&donnees.0, &mut c.0);
     ch.noter(Etape::Serveur, u32::from(state.0.camera.is_some()), 1);
-    let police_prete = police.is_some_and(|p| assets.is_loaded(&p.0));
+    let police_prete = police.is_some_and(|p| fonts.contains(&p.0));
     let faits =
         [d.publications.is_some(), d.departements.is_some(), d.fichiers.is_some(), d.index.is_some(), police_prete];
     ch.noter(Etape::Donnees, faits.iter().filter(|f| **f).count() as u32, faits.len() as u32);
@@ -526,15 +529,34 @@ fn poser_globe(
 fn poll_requetes(
     mut commands: Commands,
     requetes: NonSend<Requetes<Requete>>,
-    assets: Res<AssetServer>,
     mut etat: ResMut<DonneesRes>,
     mut carte_res: ResMut<CarteRes>,
     mut globe: ResMut<GlobeRes>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<MatGlobe>>,
+    mut fonts: ResMut<Assets<Font>>,
+    mut polices: Local<Option<[Handle<Font>; 3]>>,
 ) {
     for (cle, r) in requetes.drain() {
+        // Police : remplit la poignée réservée ; sans la police de repli, l'erreur reste affichée.
+        if let Requete::Police(k) = cle {
+            let Some(h) = polices.as_ref().and_then(|p| p.get(usize::from(k))) else { continue };
+            match r {
+                Ok(rep) => {
+                    if fonts.insert(h.id(), Font::from_bytes(rep.octets)).is_err() {
+                        warn!("police {k} : poignée invalide");
+                    }
+                }
+                Err(e) if k == 0 => {
+                    warn!("police : {e}");
+                    etat.0.erreur = Some(format!("police de l'interface : {e}"));
+                }
+                // Publication d'avant les polices de la charte : DotGothic16 reste.
+                Err(e) => warn!("police {k} absente ({e}) : police de repli"),
+            }
+            continue;
+        }
         // Carte : traitée à part (une tuile absente n'est pas une erreur des données).
         // Plage de la carte : redécoupée en tuiles, chacune traitée comme avant.
         if let Requete::PlageCarte(id) = cle {
@@ -628,14 +650,17 @@ fn poll_requetes(
                     crate::disque::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
                     requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
                     requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
-                    // URL complète : l'AssetServer de Bevy lit en HTTP.
-                    let police = crate::reseau::url_complete(&p.url_assets(donnees::POLICE));
-                    commands.insert_resource(Police(assets.load(police)));
-                    let charger = |f: &str| assets.load(crate::reseau::url_complete(&p.url_assets(f)));
+                    // Polices : poignées réservées tout de suite, remplies à la réception.
+                    let h = [(); 3].map(|_| fonts.reserve_handle());
+                    for (k, f) in [donnees::POLICE, donnees::POLICE_TEXTE, donnees::POLICE_TITRE].iter().enumerate() {
+                        requetes.get_essentiel(Requete::Police(k as u8), &p.url_assets(f));
+                    }
+                    commands.insert_resource(Police(h[0].clone()));
                     commands.insert_resource(crate::interface::charte::Polices {
-                        texte: charger(donnees::POLICE_TEXTE),
-                        titre: charger(donnees::POLICE_TITRE),
+                        texte: h[1].clone(),
+                        titre: h[2].clone(),
                     });
+                    *polices = Some(h);
                     info!("publications : {} et {}", p.tiles, p.assets);
                     etat.0.publications = Some(p);
                 }
@@ -665,7 +690,8 @@ fn poll_requetes(
             | Requete::PaquetCarte(..)
             | Requete::TuileCarte(..)
             | Requete::PaquetComplet(..)
-            | Requete::PlageCarte(..) => {}
+            | Requete::PlageCarte(..)
+            | Requete::Police(..) => {}
         }
     }
 }
@@ -676,13 +702,13 @@ fn poll_requetes(
 fn apply_font(
     police: Option<Res<Police>>,
     polices: Option<Res<crate::interface::charte::Polices>>,
-    assets: Res<AssetServer>,
+    fonts: Res<Assets<Font>>,
     mut textes: Query<(&mut TextFont, Option<&crate::interface::charte::Style>)>,
     mut pretes: Local<(bool, bool, bool)>,
 ) {
     use crate::interface::charte::{Style, police as choisir};
     let Some(police) = police else { return };
-    let charge = |h: &Handle<Font>| assets.is_loaded(h);
+    let charge = |h: &Handle<Font>| fonts.contains(h);
     let etat = (
         charge(&police.0),
         polices.as_ref().is_some_and(|p| charge(&p.texte)),

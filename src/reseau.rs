@@ -373,8 +373,3 @@ impl<K: Copy + Send + 'static> Requetes<K> {
         self.reponses.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
     }
 }
-
-/// URL complète d'un chemin du serveur de données (police : AssetServer de Bevy en HTTP).
-pub fn url_complete(chemin: &str) -> String {
-    format!("{}{chemin}", base())
-}

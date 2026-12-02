@@ -63,11 +63,6 @@ impl Publications {
         identifiant(&self.assets, "assets").unwrap_or_default()
     }
 
-    /// Chemin pour l'AssetServer de Bevy, dont la racine web est `assets/`.
-    pub fn chemin_asset(&self, relatif: &str) -> String {
-        format!("{}/{relatif}", self.id_assets())
-    }
-
     /// URL (même hôte) d'un fichier de la publication de tiles.
     pub fn url_tiles(&self, relatif: &str) -> String {
         format!("{}{relatif}", self.tiles)
@@ -199,7 +194,7 @@ mod tests {
     fn lecture() {
         let p = Publications::lire(JSON).unwrap();
         assert_eq!((p.id_tiles(), p.id_assets()), ("4cf1f60562e68f79", "bf566b7e10f4062b"));
-        assert_eq!(p.chemin_asset(POLICE), "bf566b7e10f4062b/polices/DotGothic16-Regular.ttf");
+        assert_eq!(p.url_assets(POLICE), "/assets/bf566b7e10f4062b/polices/DotGothic16-Regular.ttf");
         assert_eq!(p.url_tiles("MANIFESTE"), "/tiles/4cf1f60562e68f79/MANIFESTE");
         assert_eq!(p.url_assets("MANIFESTE"), "/assets/bf566b7e10f4062b/MANIFESTE");
     }
