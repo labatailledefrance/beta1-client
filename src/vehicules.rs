@@ -25,6 +25,7 @@ use crate::app::DonneesRes;
 use crate::extrapolation::Mouvement;
 use crate::modeles_arbres::Niveau;
 use crate::modeles_vehicules::{self, Genre, Modeles, Role};
+use crate::rendu::{MatSilhouette, SilhouetteExt};
 use crate::reseau::Requetes;
 
 /// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle).
@@ -47,6 +48,9 @@ const PIQUE_MAX: f32 = 0.2;
 const ASSIETTE_MAX: f32 = 0.45;
 /// Postcombustion : pendant le roulage au décollage et le début de la montée (s).
 const POSTCOMBUSTION: f32 = 20.0;
+/// Silhouette (C-06) : un obstacle compte s'il est à plus de cette distance (m, à
+/// l'échelle du modèle) devant l'origine du véhicule ; en deçà, ce sont ses propres faces.
+const MARGE_SILHOUETTE: f32 = 5.5;
 /// Pesanteur (m/s²).
 const G: f32 = 9.81;
 
@@ -152,6 +156,8 @@ struct Prets {
     meshes: HashMap<String, Vec<[Option<Handle<Mesh>>; 2]>>,
     geometrie: HashMap<String, Geometrie>,
     materiau: Handle<StandardMaterial>,
+    /// Silhouette à travers les murs (C-06).
+    silhouette: Handle<MatSilhouette>,
     flamme: (Handle<Mesh>, Handle<StandardMaterial>),
 }
 
@@ -191,13 +197,16 @@ impl Geometrie {
 /// Demi-largeur de la tranche du fuselage autour de l'axe (m).
 const AXE: f32 = 1.2;
 
+/// Un véhicule posé : racine, pièces et leurs silhouettes, niveau affiché.
+type Pose = (Entity, Vec<(Entity, Entity)>, usize);
+
 #[derive(Resource, Default)]
 pub(crate) struct VehiculesRes {
     demande: bool,
     recu: Option<Modeles>,
     prets: Option<Prets>,
-    /// Entités posées : numéro → (racine, pièces, niveau affiché).
-    poses: HashMap<u32, (Entity, Vec<Entity>, usize)>,
+    /// Entités posées : numéro → (racine, pièces et leurs silhouettes, niveau affiché).
+    poses: HashMap<u32, Pose>,
     /// Animation des aéronefs, et flammes de postcombustion posées.
     anims: HashMap<u32, Anim>,
     /// Angle dessiné de la tourelle par rapport à la caisse (rad), lissé.
@@ -223,6 +232,7 @@ fn charger(
     mut v: ResMut<VehiculesRes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut silhouettes: ResMut<Assets<MatSilhouette>>,
 ) {
     if !v.demande
         && let Some(p) = &donnees.0.publications
@@ -277,7 +287,14 @@ fn charger(
         });
         let geometrie = modeles.modeles.iter().map(|m| (m.nom.clone(), Geometrie::de(m))).collect();
         info!("véhicules : {} modèles", modeles.modeles.len());
-        v.prets = Some(Prets { modeles, meshes, geometrie, materiau, flamme: (cone, feu) });
+        let silhouette = silhouettes.add(MatSilhouette {
+            base: crate::rendu::base_silhouette(),
+            extension: SilhouetteExt {
+                couleur: crate::rendu::couleur_silhouette(crate::interface::charte::AMI),
+                reglage: Vec4::new(MARGE_SILHOUETTE, 1.0, 0.0, 0.0),
+            },
+        });
+        v.prets = Some(Prets { modeles, meshes, geometrie, materiau, silhouette, flamme: (cone, feu) });
     }
 }
 
@@ -294,6 +311,26 @@ fn maillage(n: &Niveau) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normales)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, n.couleurs.clone())
         .with_inserted_indices(Indices::U32(n.indices.clone()))
+}
+
+/// Change le maillage d'une entité (pièce ou silhouette) au changement de niveau.
+fn changer_maillage<M: Material>(
+    commands: &mut Commands,
+    mesh3d: &mut Query<&mut Mesh3d>,
+    e: Entity,
+    h: Option<&Handle<Mesh>>,
+    materiau: &Handle<M>,
+) {
+    match (h, mesh3d.get_mut(e)) {
+        (Some(h), Ok(mut m)) => m.0 = h.clone(),
+        (Some(h), Err(_)) => {
+            commands.entity(e).insert((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone())));
+        }
+        (None, Ok(_)) => {
+            commands.entity(e).remove::<Mesh3d>();
+        }
+        (None, Err(_)) => {}
+    }
 }
 
 /// Écart d'angle de `a` à `b`, dans ]-π, π].
@@ -361,14 +398,19 @@ pub(crate) fn poser(
             .with_scale(Vec3::splat(p.echelle));
         let (racine, pieces, affiche) = v.poses.entry(p.numero).or_insert_with(|| {
             let racine = commands.spawn((racine_t, Visibility::Visible)).id();
-            let mut pieces: Vec<Entity> = Vec::with_capacity(modele.pieces.len());
+            let mut pieces: Vec<(Entity, Entity)> = Vec::with_capacity(modele.pieces.len());
             for (k, piece) in modele.pieces.iter().enumerate() {
-                let parent = piece.parent.map_or(racine, |i| pieces[i]);
+                let parent = piece.parent.map_or(racine, |i| pieces[i].0);
                 let mut e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(parent)));
                 if let Some(h) = &handles[k][niveau] {
                     e.insert((Mesh3d(h.clone()), MeshMaterial3d(prets.materiau.clone())));
                 }
-                pieces.push(e.id());
+                let e = e.id();
+                let mut s = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(e)));
+                if let Some(h) = &handles[k][niveau] {
+                    s.insert((Mesh3d(h.clone()), MeshMaterial3d(prets.silhouette.clone())));
+                }
+                pieces.push((e, s.id()));
             }
             (racine, pieces, niveau)
         });
@@ -376,17 +418,10 @@ pub(crate) fn poser(
             *tr = racine_t;
         }
         if *affiche != niveau {
-            for (k, e) in pieces.iter().enumerate() {
-                match (&handles[k][niveau], mesh3d.get_mut(*e)) {
-                    (Some(h), Ok(mut m)) => m.0 = h.clone(),
-                    (Some(h), Err(_)) => {
-                        commands.entity(*e).insert((Mesh3d(h.clone()), MeshMaterial3d(prets.materiau.clone())));
-                    }
-                    (None, Ok(_)) => {
-                        commands.entity(*e).remove::<Mesh3d>();
-                    }
-                    (None, Err(_)) => {}
-                }
+            for (k, (e, s)) in pieces.iter().enumerate() {
+                let h = handles[k][niveau].as_ref();
+                changer_maillage(&mut commands, &mut mesh3d, *e, h, &prets.materiau);
+                changer_maillage(&mut commands, &mut mesh3d, *s, h, &prets.silhouette);
             }
             *affiche = niveau;
         }
@@ -398,7 +433,7 @@ pub(crate) fn poser(
             *a += ecart_angle(*a, voulu) * (1.0 - (-dt * 8.0).exp());
             for (k, piece) in modele.pieces.iter().enumerate() {
                 if piece.role == Role::Tourelle
-                    && let Ok(mut tr) = transforms.get_mut(pieces[k])
+                    && let Ok(mut tr) = transforms.get_mut(pieces[k].0)
                 {
                     *tr = autour(piece.pivot, piece.axe, *a);
                 }
@@ -415,7 +450,7 @@ pub(crate) fn poser(
             } else {
                 0.3 * k as f32
             };
-            if let Ok(mut tr) = transforms.get_mut(pieces[k]) {
+            if let Ok(mut tr) = transforms.get_mut(pieces[k].0) {
                 *tr = autour(piece.pivot, piece.axe, a);
             }
         }

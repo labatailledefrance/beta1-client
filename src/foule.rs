@@ -31,7 +31,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use beta1_common::geo::Pos;
 
 use crate::app::{DonneesRes, StateRes};
-use crate::rendu::{FouleExt, MatFoule};
+use crate::rendu::{FouleExt, MatFoule, MatSilhouetteFoule, SilhouetteFouleExt};
 use crate::reseau::Requetes;
 
 /// Variantes de zombie (tenues), dans l'ordre des fichiers.
@@ -42,6 +42,9 @@ pub const LOIN: f32 = 110.0;
 pub const MAX_CORPS: usize = 400;
 /// Vitesses (m/s) au-delà desquelles un zombie marche, puis court.
 const MARCHE: f32 = 0.2;
+/// Silhouette (C-06) : un obstacle compte s'il est à plus de cette distance (m)
+/// devant le pixel du zombie (plus que son épaisseur).
+const MARGE_SILHOUETTE: f32 = 0.8;
 const COURSE: f32 = 1.6;
 
 /// Animations des zombies, dans l'ordre des fichiers (`ZA` de `personnages.py`).
@@ -213,9 +216,12 @@ struct Corps {
     e: Option<Entity>,
 }
 
+/// Un niveau d'une variante : maillage, matériau, animation, matériau de la silhouette (C-06).
+type Niveau = (Handle<Mesh>, Handle<MatFoule>, Vat, Handle<MatSilhouetteFoule>);
+
 /// Une variante prête : [près, loin].
 struct Variante {
-    niveaux: [(Handle<Mesh>, Handle<MatFoule>, Vat); 2],
+    niveaux: [Niveau; 2],
 }
 
 #[derive(Resource, Default)]
@@ -227,6 +233,8 @@ pub(crate) struct FouleRes {
     /// Entités posées, par numéro court ; entités cachées, prêtes à resservir.
     vus: HashMap<u16, Entity>,
     libres: Vec<Entity>,
+    /// Silhouette (fille) de chaque entité du pool.
+    silhouettes: HashMap<Entity, Entity>,
     /// Corps, du plus ancien au plus récent (identifiants consécutifs) ; entités à retirer.
     corps: VecDeque<Corps>,
     prochain_corps: u64,
@@ -268,6 +276,10 @@ struct ReqFoule(usize);
 #[derive(Component)]
 pub(crate) struct Zombie3d;
 
+/// Marque des silhouettes des zombies (C-06), filles de leur zombie.
+#[derive(Component)]
+pub(crate) struct SilhouetteZombie;
+
 pub struct FoulePlugin;
 
 impl Plugin for FoulePlugin {
@@ -290,6 +302,7 @@ fn charger(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<MatFoule>>,
+    mut silhouettes: ResMut<Assets<MatSilhouetteFoule>>,
 ) {
     if !f.demande
         && let Some(p) = &donnees.0.publications
@@ -321,11 +334,20 @@ fn charger(
             continue;
         };
         let niveaux = [pres, loin].map(|vat| {
+            let texture = images.add(vat.texture());
             let mat = mats.add(MatFoule {
                 base: StandardMaterial { perceptual_roughness: 0.95, reflectance: 0.15, cull_mode: None, ..default() },
-                extension: FouleExt { vat: images.add(vat.texture()) },
+                extension: FouleExt { vat: texture.clone() },
             });
-            (meshes.add(vat.maillage()), mat, vat)
+            let silhouette = silhouettes.add(MatSilhouetteFoule {
+                base: crate::rendu::base_silhouette(),
+                extension: SilhouetteFouleExt {
+                    vat: texture,
+                    couleur: crate::rendu::couleur_silhouette(crate::interface::charte::ZOMBIE),
+                    reglage: Vec4::new(MARGE_SILHOUETTE, 0.0, 0.0, 0.0),
+                },
+            });
+            (meshes.add(vat.maillage()), mat, vat, silhouette)
         });
         f.variantes.push(Variante { niveaux });
     }
@@ -362,6 +384,10 @@ pub(crate) fn poser(
         (&mut Transform, &mut Visibility, &mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatFoule>),
         (With<Zombie3d>, Without<Camera3d>),
     >,
+    mut qs: Query<
+        (&mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatSilhouetteFoule>),
+        (With<SilhouetteZombie>, Without<Zombie3d>),
+    >,
 ) {
     let f = &mut *f;
     if f.variantes.is_empty() {
@@ -374,7 +400,7 @@ pub(crate) fn poser(
     for e in f.retires.drain(..) {
         commands.entity(e).despawn();
     }
-    let FouleRes { vus, libres, variantes, corps, .. } = f;
+    let FouleRes { vus, libres, variantes, corps, silhouettes, .. } = f;
     vus.retain(|n, e| {
         let garde = presents.contains(n);
         if !garde {
@@ -390,7 +416,7 @@ pub(crate) fn poser(
         let graine = u32::from(p.n).wrapping_mul(2_654_435_761) >> 12;
         let variante = &variantes[graine as usize % variantes.len()];
         let loin = usize::from(p.pieds.distance(camera) > LOIN);
-        let (mesh, mat, vat) = &variante.niveaux[loin];
+        let (mesh, mat, vat, mat_silhouette) = &variante.niveaux[loin];
         let rythme = 0.85 + (graine % 7) as f32 * 0.05;
         let image = vat.image(animation(p.vitesse, p.chasse), t * rythme + f32::from(p.n) * 0.377, false);
         let transform = Transform::from_translation(p.pieds)
@@ -399,17 +425,39 @@ pub(crate) fn poser(
         let tag = etiquette(image, graine);
         let e = *vus.entry(p.n).or_insert_with(|| match libres.pop() {
             Some(e) => e,
-            None => commands
-                .spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(mat.clone()),
-                    MeshTag::new(tag),
-                    transform,
-                    Visibility::Inherited,
-                    Zombie3d,
-                ))
-                .id(),
+            None => {
+                let e = commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        MeshTag::new(tag),
+                        transform,
+                        Visibility::Inherited,
+                        Zombie3d,
+                    ))
+                    .id();
+                let s = commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat_silhouette.clone()),
+                        MeshTag::new(tag),
+                        Transform::IDENTITY,
+                        Visibility::Inherited,
+                        SilhouetteZombie,
+                        ChildOf(e),
+                    ))
+                    .id();
+                silhouettes.insert(e, s);
+                e
+            }
         });
+        if let Some(Ok((mut mt, mut m3, mut mm))) = silhouettes.get(&e).map(|s| qs.get_mut(*s)) {
+            mt.value = tag;
+            if m3.0 != *mesh {
+                m3.0 = mesh.clone();
+                mm.0 = mat_silhouette.clone();
+            }
+        }
         // Entité créée à cette image : déjà à jour.
         let Ok((mut tr, mut vis, mut mt, mut m3, mut mm)) = q.get_mut(e) else { continue };
         *tr = transform;
@@ -430,7 +478,7 @@ pub(crate) fn poser(
         poses_corps[k] = true;
         let c = &mut corps[k];
         let variante = &variantes[c.graine as usize % variantes.len()];
-        let (mesh, mat, vat) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
+        let (mesh, mat, vat, _) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
         let tag = etiquette(vat.image(Animation::Mort, t - c.depuis, true), c.graine);
         let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(c.cap));
         match c.e.and_then(|e| q.get_mut(e).ok()) {

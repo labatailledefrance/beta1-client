@@ -8,7 +8,10 @@
 //! relief, opaque, cache les couches plates (posées à z = 0) là où il est.
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPipeline,
+    MaterialPipelineKey,
+};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
@@ -289,6 +292,101 @@ impl MaterialExtension for FouleExt {
 /// Matériau des zombies.
 pub type MatFoule = ExtendedMaterial<StandardMaterial, FouleExt>;
 
+/// Silhouette à travers les murs (C-06, module `silhouettes`) : dessinée après les
+/// objets opaques, sans test ni écriture de profondeur ; `silhouette.wesl` compare
+/// lui-même à la prépasse de profondeur. Base : sans lumière, en transparence.
+fn silhouette(d: &mut RenderPipelineDescriptor) {
+    couche(d, CompareFunction::Always);
+    d.primitive.cull_mode = None;
+}
+
+/// Base des matériaux de silhouette.
+pub fn base_silhouette() -> StandardMaterial {
+    StandardMaterial { unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, ..default() }
+}
+
+/// Silhouette d'un véhicule : couleur, marge (m, à l'échelle de la pièce).
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct SilhouetteExt {
+    #[uniform(101)]
+    pub couleur: Vec4,
+    /// x : marge ; y : 1 (référence : l'origine de la pièce).
+    #[uniform(102)]
+    pub reglage: Vec4,
+}
+
+impl MaterialExtension for SilhouetteExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/silhouette_vehicule.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/silhouette.wesl".into()
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        silhouette(d);
+        Ok(())
+    }
+}
+
+/// Matériau des silhouettes des véhicules.
+pub type MatSilhouette = ExtendedMaterial<StandardMaterial, SilhouetteExt>;
+
+/// Silhouette d'un zombie : la texture d'animation de sa variante, couleur, marge (m).
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct SilhouetteFouleExt {
+    #[texture(100, sample_type = "float", filterable = false, visibility(vertex))]
+    pub vat: Handle<Image>,
+    #[uniform(101)]
+    pub couleur: Vec4,
+    /// x : marge ; y : 0 (référence : le fragment).
+    #[uniform(102)]
+    pub reglage: Vec4,
+}
+
+impl MaterialExtension for SilhouetteFouleExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/foule.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/silhouette.wesl".into()
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        silhouette(d);
+        Ok(())
+    }
+}
+
+/// Matériau des silhouettes des zombies.
+pub type MatSilhouetteFoule = ExtendedMaterial<StandardMaterial, SilhouetteFouleExt>;
+
+/// Couleur d'une silhouette : celle de la charte, à demi transparente.
+pub fn couleur_silhouette(c: Color) -> Vec4 {
+    let l = c.to_linear();
+    Vec4::new(l.red, l.green, l.blue, 0.7)
+}
+
 /// Matériaux et shaders (intégrés au binaire).
 pub struct RenduPlugin;
 
@@ -303,6 +401,8 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/silhouette.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/silhouette_vehicule.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),
@@ -310,6 +410,8 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatSol>::default(),
             MaterialPlugin::<MatArbre>::default(),
             MaterialPlugin::<MatFoule>::default(),
+            MaterialPlugin::<MatSilhouette>::default(),
+            MaterialPlugin::<MatSilhouetteFoule>::default(),
         ));
     }
 }
