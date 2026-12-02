@@ -36,6 +36,22 @@ const PRES: f32 = 900.0;
 /// Taille des cartes d'ombres (une par cascade).
 const OMBRES: usize = 4096;
 
+/// Éclairage de la carte de fond en vue au sol (au-delà du relief maillé) :
+/// teinte (rgb multipliée) et brume (couleur, part en w). Neutre ailleurs.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct LumiereCarte {
+    /// Voir [`MatPlat::teinte`](crate::rendu::MatPlat::teinte).
+    pub teinte: Vec4,
+    /// Voir [`MatPlat::brume`](crate::rendu::MatPlat::brume).
+    pub brume: Vec4,
+}
+
+impl Default for LumiereCarte {
+    fn default() -> Self {
+        LumiereCarte { teinte: Vec4::ONE, brume: Vec4::ZERO }
+    }
+}
+
 /// Dôme du ciel.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct MatCiel {
@@ -155,6 +171,7 @@ impl Plugin for CielPlugin {
         bevy::asset::embedded_asset!(app, "shaders/pluie.wesl");
         app.add_plugins((MaterialPlugin::<MatCiel>::default(), MaterialPlugin::<MatPluie>::default()))
             .insert_resource(DirectionalLightShadowMap { size: OMBRES })
+            .init_resource::<LumiereCarte>()
             .init_resource::<Phases>()
             .add_systems(Startup, creer)
             .add_systems(Update, appliquer.after(crate::app::placer_camera));
@@ -227,6 +244,7 @@ fn appliquer(
     fenetres: Query<&Window>,
     mut phases: ResMut<Phases>,
     mut ambiante: ResMut<GlobalAmbientLight>,
+    mut lumiere_carte: ResMut<LumiereCarte>,
     mut lumieres: Query<(Entity, &mut DirectionalLight, &mut Transform), (Without<Ciel>, Without<Pluie>)>,
     cameras: Query<
         (Entity, &Transform, &Projection),
@@ -296,16 +314,26 @@ fn appliquer(
             Projection::Perspective(p) => p.far,
             _ => 60_000.0,
         };
-        if au_sol {
-            // Météo d'abord ; au plus 90 % du plan lointain : la fin du rendu s'y fond.
-            let visibilite = e.visibilite.min((far * 0.9).max(2500.0)).max(150.0);
+        let voulue = if au_sol {
+            // Visibilité météo à partir d'un peu avant le point visé ; la fin du rendu s'y fond.
+            let (debut, fin) = ciel::brouillard(e.visibilite, dist, far);
             commands.entity(cam).insert(DistanceFog {
                 color: Color::linear_rgb(e.horizon[0], e.horizon[1], e.horizon[2]),
-                falloff: FogFalloff::from_visibility_squared(visibilite),
+                falloff: FogFalloff::Linear { start: debut, end: fin },
                 ..default()
             });
+            // Carte de fond : au-delà du relief maillé, vers la fin du rendu.
+            let loin = crate::relief::NIVEAUX[crate::relief::NIVEAUX.len() - 1];
+            let part = ((loin - debut) / (fin - debut).max(1.0)).clamp(0.0, 1.0);
+            LumiereCarte { teinte: v4(e.teinte_sol, 1.0), brume: v4(e.horizon, part) }
         } else {
             commands.entity(cam).remove::<DistanceFog>();
+            LumiereCarte::default()
+        };
+        if (voulue.teinte - lumiere_carte.teinte).abs().max_element() > 0.004
+            || (voulue.brume - lumiere_carte.brume).abs().max_element() > 0.004
+        {
+            *lumiere_carte = voulue;
         }
         // Ciel autour de la caméra.
         for (mut t, mut vis, mat) in &mut ciels {
