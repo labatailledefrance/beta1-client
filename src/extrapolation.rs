@@ -93,6 +93,17 @@ struct Affiche {
     hauteur: f32,
 }
 
+/// Où en était chaque unité à la dernière image : pour les essais (`LBDF_MESURE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bilan {
+    /// Entre deux états reçus : le cas normal.
+    pub interpolees: u32,
+    /// Au-delà du dernier état, mouvement prolongé.
+    pub prolongees: u32,
+    /// Au-delà du prolongement permis : immobiles en attendant un état.
+    pub figees: u32,
+}
+
 /// Unités suivies, par numéro.
 #[derive(Debug)]
 pub struct Extrapolation {
@@ -100,12 +111,19 @@ pub struct Extrapolation {
     affiches: BTreeMap<u32, Affiche>,
     tick: Option<u64>,
     vitesse_max: f32,
+    bilan: Bilan,
 }
 
 /// Pour les unités au sol.
 impl Default for Extrapolation {
     fn default() -> Self {
-        Extrapolation { etats: BTreeMap::new(), affiches: BTreeMap::new(), tick: None, vitesse_max: VITESSE_MAX }
+        Extrapolation {
+            etats: BTreeMap::new(),
+            affiches: BTreeMap::new(),
+            tick: None,
+            vitesse_max: VITESSE_MAX,
+            bilan: Bilan::default(),
+        }
     }
 }
 
@@ -173,11 +191,17 @@ impl Extrapolation {
     /// Calcule l'affichage à l'heure du serveur `maintenant` (s) : `RETARD` plus tôt.
     pub fn avancer(&mut self, maintenant: f32) {
         let tr = maintenant - RETARD;
+        let mut bilan = Bilan::default();
         for (n, file) in &self.etats {
             let (Some(premier), Some(dernier)) = (file.front(), file.back()) else { continue };
             let a = if tr <= premier.t {
                 Affiche { pos: premier.pos, cap: premier.cap, hauteur: premier.hauteur }
             } else if tr >= dernier.t {
+                if tr - dernier.t > ESTIME_MAX {
+                    bilan.figees += 1;
+                } else {
+                    bilan.prolongees += 1;
+                }
                 // Un état tarde : le dernier mouvement est prolongé, un peu.
                 match file.iter().rev().nth(1) {
                     Some(avant) if dernier.t > avant.t => {
@@ -192,6 +216,7 @@ impl Extrapolation {
                     _ => Affiche { pos: dernier.pos, cap: dernier.cap, hauteur: dernier.hauteur },
                 }
             } else {
+                bilan.interpolees += 1;
                 let i = file.iter().position(|e| e.t > tr).unwrap_or(file.len() - 1);
                 let (x, y) = (file[i - 1], file[i]);
                 let k = (tr - x.t) / (y.t - x.t);
@@ -204,6 +229,17 @@ impl Extrapolation {
             };
             self.affiches.insert(*n, a);
         }
+        self.bilan = bilan;
+    }
+
+    /// Bilan de la dernière image.
+    pub fn bilan(&self) -> Bilan {
+        self.bilan
+    }
+
+    /// Unités suivies et leur position affichée.
+    pub fn affichees(&self) -> impl Iterator<Item = (u32, Pos)> + '_ {
+        self.affiches.iter().map(|(n, a)| (*n, a.pos))
     }
 
     /// Position affichée de l'unité `numero`.

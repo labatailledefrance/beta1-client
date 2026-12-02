@@ -324,6 +324,7 @@ pub fn run() {
             crate::foule::poser.after(dessiner),
             capture_essai,
             mesurer_essai,
+            mesurer_unites.after(extrapoler),
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -806,6 +807,65 @@ fn mesurer_essai(temps: Res<Time>, mut m: Local<(f32, u32, f32)>) {
     if m.0 >= 5.0 {
         info!("mesure : {:.1} images/s, pire image {:.1} ms", m.1 as f32 / m.0, m.2 * 1000.0);
         *m = (0.0, 0, 0.0);
+    }
+}
+
+/// Essais : avec `LBDF_MESURE=1`, toutes les 5 s, la part des unités interpolées,
+/// prolongées et figées (états en retard), et la régularité du mouvement des
+/// unités en marche : écart de la vitesse affichée d'une image à la vitesse des
+/// états reçus (moyen, et part des images à plus de 50 % : les à-coups).
+#[derive(Default)]
+struct MesureUnites {
+    duree: f32,
+    bilan: crate::extrapolation::Bilan,
+    ecarts: f32,
+    marches: u32,
+    acoups: u32,
+    avant: BTreeMap<u32, Pos>,
+}
+
+fn mesurer_unites(temps: Res<Time>, ex: Res<Extrapolees>, mut m: Local<MesureUnites>) {
+    if std::env::var_os("LBDF_MESURE").is_none() {
+        return;
+    }
+    let dt = temps.delta_secs();
+    let e = &ex.unites.extrapolation;
+    let b = e.bilan();
+    m.duree += dt;
+    m.bilan.interpolees += b.interpolees;
+    m.bilan.prolongees += b.prolongees;
+    m.bilan.figees += b.figees;
+    let mut avant = BTreeMap::new();
+    for (n, p) in e.affichees() {
+        if let (Some(q), Some(mv)) = (m.avant.get(&n), e.mouvement(n))
+            && mv.vitesse > 0.5
+            && dt > 0.0
+        {
+            let v = q.vector_to(p);
+            let ecart = (v[0].hypot(v[1]) / dt - mv.vitesse).abs() / mv.vitesse;
+            m.ecarts += ecart;
+            m.marches += 1;
+            m.acoups += u32::from(ecart > 0.5);
+        }
+        avant.insert(n, p);
+    }
+    m.avant = avant;
+    if m.duree >= 5.0 {
+        let b = m.bilan;
+        let total = (b.interpolees + b.prolongees + b.figees).max(1) as f32 / 100.0;
+        let marches = m.marches.max(1) as f32;
+        info!(
+            "mesure des unités : {:.0} % interpolées, {:.1} % prolongées, {:.1} % figées ; en marche : \
+             {} images-unités, écart moyen {:.0} %, à-coups {:.1} %",
+            b.interpolees as f32 / total,
+            b.prolongees as f32 / total,
+            b.figees as f32 / total,
+            m.marches,
+            m.ecarts / marches * 100.0,
+            m.acoups as f32 / marches * 100.0
+        );
+        let avant = std::mem::take(&mut m.avant);
+        *m = MesureUnites { avant, ..Default::default() };
     }
 }
 

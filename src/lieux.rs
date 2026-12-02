@@ -3,8 +3,9 @@
 //!
 //! Un bouton par catégorie ; l'état est gardé dans les préférences du joueur,
 //! rien côté serveur. Les catégories denses (mairies, gares, pistes, ports,
-//! hôpitaux) ne s'affichent qu'à une échelle assez fine, faute encore de
-//! critère d'importance dans les données ; les mairies sont masquées par défaut.
+//! hôpitaux) ne s'affichent qu'à une échelle assez fine, et les sites militaires
+//! (des centaines) qu'à l'échelle d'une région, faute encore de critère
+//! d'importance dans les données ; les mairies sont masquées par défaut.
 
 use beta1_common::lieux::CATEGORIES;
 
@@ -48,8 +49,14 @@ pub const COULEURS: [[u8; 3]; 14] = [
 const DENSES: [&str; 5] = ["mairies", "gares", "aerien", "ports", "hopitaux"];
 /// Échelle (m par pixel) au-delà de laquelle les catégories denses sont cachées.
 pub const ECHELLE_DENSE: f32 = 60.0;
+/// Catégories nombreuses : jusqu'à l'échelle d'une région.
+const NOMBREUSES: [&str; 1] = ["militaire"];
+/// Échelle (m par pixel) au-delà de laquelle les catégories nombreuses sont cachées.
+pub const ECHELLE_NOMBREUSE: f32 = 400.0;
 /// Catégories dont le nom est écrit sur la carte.
 const NOMMEES: [&str; 3] = ["fob", "ctm", "survivants"];
+/// Échelle (m par pixel) au-delà de laquelle aucun nom n'est écrit (globe entier).
+pub const ECHELLE_NOMS: f32 = 4_000.0;
 /// Catégories masquées par défaut.
 const MASQUEES: [&str; 1] = ["mairies"];
 
@@ -95,7 +102,14 @@ impl Boutons {
 
     /// Lieu de catégorie `c` affiché à l'échelle `echelle`.
     pub fn affiche(&self, c: u8, echelle: f32) -> bool {
-        self.0.get(usize::from(c)).copied().unwrap_or(false) && (!dense(c) || echelle <= ECHELLE_DENSE)
+        let limite = if dense(c) {
+            ECHELLE_DENSE
+        } else if est(c, &NOMBREUSES) {
+            ECHELLE_NOMBREUSE
+        } else {
+            f32::INFINITY
+        };
+        self.0.get(usize::from(c)).copied().unwrap_or(false) && echelle <= limite
     }
 }
 
@@ -112,6 +126,8 @@ mod tests {
         assert_eq!(Boutons::lire("n'importe quoi"), b);
         assert!(b.affiche(1, 10_000.0), "la FOB se voit du globe");
         assert!(b.affiche(6, 10.0) && !b.affiche(6, 500.0), "ports : seulement de près");
+        assert!(b.affiche(9, 300.0) && !b.affiche(9, 1_500.0), "militaire : jusqu'à une région");
+        assert!(b.affiche(2, 20_000.0), "centrales : jusqu'au globe");
         assert!(nommee(1) && !nommee(6));
     }
 }
