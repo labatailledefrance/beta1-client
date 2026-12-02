@@ -10,11 +10,6 @@ ignore = [
   # ttf-parser non maintenu, sans faille connue : tiré par winit (décorations
   # de fenêtre Wayland), pas de version de remplacement.
   { id = "RUSTSEC-2026-0192", reason = "non maintenu, pas de faille connue ; requis par winit" },
-  # Toutes les versions antérieures à 0.2.19 sont retirées (défaut de sûreté de
-  # la macro quand `project_replace` et `PinnedDrop` sont combinés, que nos
-  # dépendances n'utilisent pas ensemble) ; 0.2.19 est trop récente (règle des
-  # deux semaines) : passer à 0.2.19 à partir du 2026-12-16 et retirer cette ligne.
-  { crate = "pin-project-lite@0.2.18", reason = "retirée ; 0.2.19 publiée le 2026-12-02, trop récente" },
 ]
 
 [licenses]
