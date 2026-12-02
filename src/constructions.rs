@@ -1,0 +1,880 @@
+//! Constructions (CONSTRUCTIONS.md) : chantiers et constructions bâties reçus du
+//! serveur, posés sur le relief avec leur modèle (`modeles/constructions.p24v`) ;
+//! un chantier est un fantôme couleur papier. Un élément posé sur une pente
+//! repose sur un remblai de terre : un prisme entre le sol, aux quatre coins, et
+//! sa base, à l'altitude du plus haut des coins (B-05).
+//!
+//! Et l'affichage Construction (F2) : l'élément choisi suit la souris en
+//! fantôme, accroché aux constructions voisines (sur le côté, ou dessus s'il
+//! s'empile), bleu s'il tient, vermillon si son emprise est prise ; R le fait
+//! pivoter d'un seizième de tour, Alt le pose librement, un clic pose le
+//! chantier (`Construire`) et y envoie les bâtisseurs choisis. La géométrie est
+//! celle du serveur ([`beta1_common::emprise`]) : ce qui paraît accroché l'est.
+
+use std::collections::HashMap;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+
+use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction};
+use beta1_common::emprise::Emprise;
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{BATIE, ConstructionVue};
+
+use crate::app::{DonneesRes, GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::interface::charte::{AMI, PANNEAU, PAPIER, Style, ZOMBIE};
+use crate::interface::{Affichage, SourisSurInterface, Toast};
+use crate::modeles_arbres::Niveau;
+use crate::modeles_vehicules::{self, Modeles};
+use crate::reseau::{Connection, Requetes};
+use crate::state::ConnectionStatus;
+use crate::terrain::Terrain;
+
+/// Constructions dessinées à moins de cette distance du centre de la vue (m).
+const RAYON_DESSIN: f32 = 2500.0;
+/// Voisins examinés pour l'accroche, à moins de cette distance du curseur (m).
+const RAYON_VOISINS: f32 = 40.0;
+/// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
+const EMPILE: f32 = 0.1;
+/// Un seizième de tour, en 1/256 de tour : le pas de R.
+const PAS_ROTATION: u8 = 16;
+/// Remblai dessiné au-delà de cet écart entre la base et le sol (m).
+const REMBLAI_MIN: f32 = 0.05;
+/// Marge autour de l'emprise où un zombie la prend (m).
+const MARGE_ZOMBIE: f32 = 0.3;
+/// Déplacement du curseur au-delà duquel un appui est un glisser, pas un clic (px).
+const GLISSER: f32 = 4.0;
+/// Chantiers étiquetés au plus, les plus proches du centre de la vue.
+const ETIQUETTES: usize = 8;
+/// Distance de la caméra au-delà de laquelle les chantiers ne sont plus étiquetés (m).
+const ETIQUETTES_JUSQU_A: f32 = 900.0;
+
+pub struct ConstructionsPlugin;
+
+impl Plugin for ConstructionsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ModelesConstructions>()
+            .init_resource::<Pose>()
+            .insert_non_send(Requetes::<ReqConstructions>::new());
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReqConstructions;
+
+/// Où s'accroche le fantôme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Accroche {
+    /// Pose libre, au curseur.
+    Libre,
+    /// Sur le côté d'un élément voisin (son type).
+    Cote(u16),
+    /// Sur un élément du même type.
+    Dessus,
+}
+
+/// L'élément tel qu'il serait posé sous la souris.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Placement {
+    pub genre: u16,
+    pub pos: Pos,
+    pub cap: u8,
+    pub niveau: u8,
+    pub accroche: Accroche,
+    /// Base de l'élément (m), sol aux quatre coins (m).
+    pub base: f32,
+    pub sols: [f32; 4],
+    /// Terre de remblai (m³), prise sur place.
+    pub remblai: f32,
+    /// Pourquoi le serveur le refuserait, si on le voit d'ici.
+    pub refus: Option<&'static str>,
+}
+
+/// Affichage Construction : catégorie, élément choisi, cap libre, placement sous la souris.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub(crate) struct Pose {
+    pub categorie: Categorie,
+    pub choisi: Option<u16>,
+    pub cap: u8,
+    pub placement: Option<Placement>,
+}
+
+impl Default for Pose {
+    fn default() -> Pose {
+        Pose { categorie: Categorie::Defenses, choisi: None, cap: 0, placement: None }
+    }
+}
+
+/// Une construction vue : position, type, cap, niveau, bâtie ou non.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Vue {
+    pub numero: u32,
+    pub pos: Pos,
+    pub genre: u16,
+    pub cap: u8,
+    pub niveau: u8,
+    pub avancement: u8,
+    pub drapeaux: u8,
+}
+
+impl Vue {
+    fn de(tile: beta1_common::geo::TileId, c: &ConstructionVue) -> Vue {
+        Vue {
+            numero: c.numero,
+            pos: Pos { tile, local: c.local },
+            genre: c.genre,
+            cap: c.cap,
+            niveau: c.niveau,
+            avancement: c.avancement,
+            drapeaux: c.drapeaux,
+        }
+    }
+    fn batie(&self) -> bool {
+        self.avancement == BATIE
+    }
+}
+
+/// Toutes les constructions reçues, à moins de `rayon` de `centre`.
+pub(crate) fn vues(state: &crate::state::ClientState, centre: Pos, rayon: f32) -> Vec<Vue> {
+    let mut v: Vec<Vue> = state
+        .constructions
+        .iter()
+        .filter(|(t, _)| centre.distance(Pos { tile: **t, local: [0.0; 2] }) < rayon + 710.0)
+        .flat_map(|(t, l)| l.iter().map(|c| Vue::de(*t, c)))
+        .filter(|c| c.pos.distance(centre) < rayon)
+        .collect();
+    v.sort_unstable_by_key(|c| c.numero);
+    v
+}
+
+/// Centre du chantier sous `p` (son emprise, à un mètre près), s'il y en a un.
+pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option<Pos> {
+    let c = state.catalogue.as_ref()?;
+    vues(state, p, 30.0)
+        .into_iter()
+        .filter(|v| !v.batie())
+        .find(|v| {
+            c.constructions().get(usize::from(v.genre)).is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 1.0))
+        })
+        .map(|v| v.pos)
+}
+
+/// Coins de l'emprise, dans l'ordre (avant droit, avant gauche, arrière gauche, arrière droit).
+fn coins(e: &Emprise) -> [Pos; 4] {
+    let [ax, ay] = e.axe;
+    let [l, w] = e.demi;
+    [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(s, t)| {
+        let (x, y) = (s * l, t * w);
+        e.centre.offset([x * ax - y * ay, x * ay + y * ax])
+    })
+}
+
+/// Base d'un élément au sol (le plus haut des coins) et sol aux quatre coins ; `None` tant
+/// que le relief d'un coin n'est pas chargé.
+pub(crate) fn base_au_sol(e: &Emprise, altitude: impl Fn(Pos) -> Option<f32>) -> Option<(f32, [f32; 4])> {
+    let c = coins(e);
+    let sols = [altitude(c[0])?, altitude(c[1])?, altitude(c[2])?, altitude(c[3])?];
+    Some((sols.iter().copied().fold(f32::MIN, f32::max), sols))
+}
+
+/// Volume de terre sous l'élément (m³) : écart moyen entre sa base et le sol, fois l'emprise.
+pub(crate) fn volume_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> f32 {
+    let ecart: f32 = sols.iter().map(|s| (base - s).max(0.0)).sum::<f32>() / 4.0;
+    4.0 * e.demi[0] * e.demi[1] * ecart
+}
+
+/// Place l'élément `genre` sous le curseur `p`, accroché aux voisins sauf en pose libre.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn placer(
+    catalogue: &Catalogue,
+    genre: u16,
+    p: Pos,
+    cap_libre: u8,
+    libre: bool,
+    voisins: &[Vue],
+    zombies: &[Pos],
+    altitude: impl Fn(Pos) -> Option<f32>,
+) -> Option<Placement> {
+    let t = catalogue.constructions().get(usize::from(genre))?;
+    let type_de = |g: u16| catalogue.constructions().get(usize::from(g));
+    let emprise_de = |v: &Vue| type_de(v.genre).map(|tv| Emprise::de(tv, v.pos, v.cap));
+    let (mut pos, mut cap, mut niveau, mut accroche) = (p, cap_libre, 0u8, Accroche::Libre);
+    if !libre {
+        // Dessus : l'élément du même type le plus haut sous le curseur, s'il reste un niveau.
+        let dessus = voisins
+            .iter()
+            .filter(|v| v.genre == genre && v.niveau + 1 < t.niveaux)
+            .filter(|v| emprise_de(v).is_some_and(|e| e.contient(p, 0.0)))
+            .filter(|v| {
+                !voisins.iter().any(|w| w.genre == genre && w.niveau == v.niveau + 1 && w.pos.distance(v.pos) < EMPILE)
+            })
+            .max_by_key(|v| (v.niveau, v.numero));
+        if let Some(v) = dessus {
+            (pos, cap, niveau, accroche) = (v.pos, v.cap, v.niveau + 1, Accroche::Dessus);
+        } else {
+            // Côtés : bout à bout le long de l'axe du voisin, ou flanc contre flanc.
+            let seuil = t.longueur.max(t.largeur) * 0.8 + 0.6;
+            let mut meilleur: Option<(f32, Pos, u8, u16)> = None;
+            for v in voisins.iter().filter(|v| v.niveau == 0) {
+                let Some(tv) = type_de(v.genre) else { continue };
+                let e = Emprise::de(tv, v.pos, v.cap);
+                let [ax, ay] = e.axe;
+                for s in [-1.0f32, 1.0] {
+                    let bout = s * (tv.longueur + t.longueur) / 2.0;
+                    let flanc = s * (tv.largeur + t.largeur) / 2.0;
+                    for c in [v.pos.offset([bout * ax, bout * ay]), v.pos.offset([-flanc * ay, flanc * ax])] {
+                        let d = c.distance(p);
+                        let ici = Emprise::de(t, c, v.cap);
+                        let prise = voisins
+                            .iter()
+                            .filter(|w| w.niveau == 0)
+                            .any(|w| emprise_de(w).is_some_and(|o| o.recouvre(&ici)));
+                        if d < seuil && !prise && meilleur.is_none_or(|m| d < m.0) {
+                            meilleur = Some((d, c, v.cap, v.genre));
+                        }
+                    }
+                }
+            }
+            if let Some((_, c, cv, g)) = meilleur {
+                (pos, cap, accroche) = (c, cv, Accroche::Cote(g));
+            }
+        }
+    }
+    let e = Emprise::de(t, pos, cap);
+    // Base : celle de l'élément du bas de la pile, plus un étage par niveau.
+    let (base0, sols) = base_au_sol(&e, &altitude).unwrap_or_else(|| {
+        let h = altitude(pos).unwrap_or(0.0);
+        (h, [h; 4])
+    });
+    let base = base0 + t.hauteur * f32::from(niveau);
+    let remblai = if niveau == 0 { volume_remblai(&e, base, sols) } else { 0.0 };
+    let prise = voisins.iter().filter(|w| w.niveau == niveau).any(|w| emprise_de(w).is_some_and(|o| o.recouvre(&e)));
+    let refus = if prise {
+        Some("Emprise occupée par une construction")
+    } else if niveau == 0 && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE)) {
+        Some("Emprise occupée par des zombies")
+    } else {
+        None
+    };
+    Some(Placement { genre, pos, cap, niveau, accroche, base, sols, remblai, refus })
+}
+
+/// Maillages d'un modèle : pièces de près (couleurs des faces), et les mêmes sans couleur
+/// (fantômes, chantiers, d'une teinte unie).
+struct ModeleConstruction {
+    colores: Vec<Handle<Mesh>>,
+    unis: Vec<Handle<Mesh>>,
+}
+
+/// Modèles et matériaux des constructions ; entités posées.
+#[derive(Resource, Default)]
+pub(crate) struct ModelesConstructions {
+    demande: bool,
+    prets: Option<Prets>,
+    /// Constructions posées : numéro → (racine, ce qui les a fait poser).
+    posees: HashMap<u32, (Entity, Cle)>,
+    /// Fantôme de l'élément à poser : racine et ce qu'il montre.
+    fantome: Option<(Entity, Cle)>,
+}
+
+struct Prets {
+    modeles: HashMap<String, ModeleConstruction>,
+    bati: Handle<StandardMaterial>,
+    chantier: Handle<StandardMaterial>,
+    bleu: Handle<StandardMaterial>,
+    rouge: Handle<StandardMaterial>,
+    terre: Handle<StandardMaterial>,
+    terre_chantier: Handle<StandardMaterial>,
+}
+
+/// Ce qui fait (re)poser une construction : type, état, place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cle {
+    genre: u16,
+    teinte: u8,
+    pos: Pos,
+    cap: u8,
+    niveau: u8,
+    base: f32,
+}
+
+/// Teintes d'un élément.
+const BATI: u8 = 0;
+const CHANTIER: u8 = 1;
+const FANTOME_BLEU: u8 = 2;
+const FANTOME_ROUGE: u8 = 3;
+
+/// Demande `constructions.p24v`, puis prépare ses maillages et les matériaux.
+pub(crate) fn charger(
+    donnees: Res<DonneesRes>,
+    requetes: NonSend<Requetes<ReqConstructions>>,
+    mut m: ResMut<ModelesConstructions>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    if !m.demande
+        && let Some(p) = &donnees.0.publications
+    {
+        requetes.get_essentiel(ReqConstructions, &p.url_assets(modeles_vehicules::CHEMIN_CONSTRUCTIONS));
+        m.demande = true;
+    }
+    for (_, r) in requetes.drain() {
+        let modeles = match r.map_err(|e| format!("{e:?}")).and_then(|rep| Modeles::lire(&rep.octets)) {
+            Ok(x) => x,
+            Err(e) => {
+                warn!(
+                    "{} absent ou illisible ({e}) : constructions sans modèle",
+                    modeles_vehicules::CHEMIN_CONSTRUCTIONS
+                );
+                continue;
+            }
+        };
+        let mut prets = HashMap::new();
+        for x in &modeles.modeles {
+            let niveaux: Vec<&Niveau> = x.pieces.iter().map(|p| &p.niveaux[0]).filter(|n| n.triangles() > 0).collect();
+            prets.insert(
+                x.nom.clone(),
+                ModeleConstruction {
+                    colores: niveaux.iter().map(|n| meshes.add(maillage(n, true))).collect(),
+                    unis: niveaux.iter().map(|n| meshes.add(maillage(n, false))).collect(),
+                },
+            );
+        }
+        let translucide = |c: Color| StandardMaterial {
+            base_color: c,
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.9,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        };
+        let rgba = |c: Color, a: f32| c.with_alpha(a);
+        let terre = Color::srgb(0.54, 0.42, 0.31);
+        info!("constructions : {} modèles", prets.len());
+        m.prets = Some(Prets {
+            modeles: prets,
+            bati: mats.add(StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: 0.85,
+                reflectance: 0.2,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            }),
+            chantier: mats.add(translucide(rgba(PAPIER, 0.45))),
+            bleu: mats.add(translucide(rgba(AMI, 0.5))),
+            rouge: mats.add(translucide(rgba(ZOMBIE, 0.55))),
+            terre: mats.add(StandardMaterial { base_color: terre, perceptual_roughness: 1.0, ..default() }),
+            terre_chantier: mats.add(translucide(rgba(terre, 0.7))),
+        });
+    }
+}
+
+/// Soupe de triangles à faces plates, avec ou sans la couleur de ses faces.
+fn maillage(n: &Niveau, couleurs: bool) -> Mesh {
+    let mut normales = Vec::with_capacity(n.positions.len());
+    for t in n.positions.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(Vec3::from);
+        let nf = (b - a).cross(c - a).normalize_or(Vec3::Z).to_array();
+        normales.extend([nf; 3]);
+    }
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, n.positions.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normales)
+        .with_inserted_indices(Indices::U32(n.indices.clone()));
+    if couleurs {
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, n.couleurs.clone());
+    }
+    m
+}
+
+/// Remblai, dans le repère de l'élément (base en z = 0) : prisme du sol aux coins jusqu'à la base.
+fn maillage_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> Mesh {
+    let [l, w] = e.demi;
+    let xy = [(l, -w), (l, w), (-l, w), (-l, -w)];
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(8);
+    for (k, &(x, y)) in xy.iter().enumerate() {
+        positions.push([x, y, (sols[k] - base).min(0.0)]);
+    }
+    for &(x, y) in &xy {
+        positions.push([x, y, 0.0]);
+    }
+    // Quatre flancs et le dessus (le dessous ne se voit pas).
+    let idx: Vec<u32> = vec![0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 4, 5, 6, 4, 6, 7];
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_indices(Indices::U32(idx));
+    m.compute_smooth_normals();
+    m.duplicate_vertices();
+    m.compute_flat_normals();
+    m
+}
+
+/// Pose un élément : racine au centre de sa base, pièces du modèle, remblai dessous.
+#[allow(clippy::too_many_arguments)]
+fn poser_element(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    prets: &Prets,
+    modele: Option<&ModeleConstruction>,
+    t: &TypeConstruction,
+    cle: Cle,
+    sols: [f32; 4],
+    racine_t: Transform,
+) -> Entity {
+    let e = Emprise::de(t, cle.pos, cle.cap);
+    let racine = commands.spawn((racine_t, Visibility::Visible)).id();
+    let (materiau, unis) = match cle.teinte {
+        BATI => (prets.bati.clone(), false),
+        CHANTIER => (prets.chantier.clone(), true),
+        FANTOME_BLEU => (prets.bleu.clone(), true),
+        _ => (prets.rouge.clone(), true),
+    };
+    match modele {
+        Some(m) => {
+            for h in if unis { &m.unis } else { &m.colores } {
+                commands.spawn((
+                    Mesh3d(h.clone()),
+                    MeshMaterial3d(materiau.clone()),
+                    Transform::IDENTITY,
+                    ChildOf(racine),
+                ));
+            }
+        }
+        // Sans modèle : un pavé à ses dimensions.
+        None => {
+            let pave = meshes.add(Cuboid::new(t.longueur, t.largeur, t.hauteur));
+            commands.spawn((
+                Mesh3d(pave),
+                MeshMaterial3d(materiau.clone()),
+                Transform::from_xyz(0.0, 0.0, t.hauteur / 2.0),
+                ChildOf(racine),
+            ));
+        }
+    }
+    if cle.niveau == 0 && sols.iter().any(|s| cle.base - s > REMBLAI_MIN) {
+        let terre = if cle.teinte == BATI { prets.terre.clone() } else { prets.terre_chantier.clone() };
+        commands.spawn((
+            Mesh3d(meshes.add(maillage_remblai(&e, cle.base, sols))),
+            MeshMaterial3d(terre),
+            Transform::IDENTITY,
+            ChildOf(racine),
+        ));
+    }
+    racine
+}
+
+/// Transform de la racine d'un élément dans le rendu.
+fn transform(v: &crate::vue::Vue, pos: Pos, cap: u8, base: f32) -> Transform {
+    let m = v.monde(pos);
+    Transform::from_xyz(m[0], m[1], base)
+        .with_rotation(Quat::from_rotation_z(f32::from(cap) / 256.0 * std::f32::consts::TAU))
+}
+
+/// Pose les constructions reçues proches de la vue, sur le relief ; retire les autres.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn afficher(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    terrain: Res<Terrain>,
+    fenetres: Query<&Window>,
+    mut m: ResMut<ModelesConstructions>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let m = &mut *m;
+    let Some(prets) = &m.prets else { return };
+    let (Some(v), Some(catalogue)) = (&vue.0, &state.0.catalogue) else { return };
+    let h = fenetres.single().map_or(720.0, |f| f.height());
+    let visibles = if globe.actif() || v.distance(h) > crate::relief::VISIBLE {
+        Vec::new()
+    } else {
+        vues(&state.0, v.centre, RAYON_DESSIN)
+    };
+    m.posees.retain(|numero, (racine, _)| {
+        let garde = visibles.iter().any(|c| c.numero == *numero);
+        if !garde {
+            commands.entity(*racine).despawn();
+        }
+        garde
+    });
+    let affichage = state.0.affichage.as_ref();
+    for c in &visibles {
+        let Some(t) = catalogue.constructions().get(usize::from(c.genre)) else { continue };
+        let e = Emprise::de(t, c.pos, c.cap);
+        let Some((base0, sols)) = base_au_sol(&e, |p| terrain.altitude(p)) else { continue };
+        let cle = Cle {
+            genre: c.genre,
+            teinte: if c.batie() { BATI } else { CHANTIER },
+            pos: c.pos,
+            cap: c.cap,
+            niveau: c.niveau,
+            base: base0 + t.hauteur * f32::from(c.niveau),
+        };
+        let racine_t = transform(v, c.pos, c.cap, cle.base);
+        match m.posees.get(&c.numero) {
+            Some((racine, ancienne)) if *ancienne == cle => {
+                if let Ok(mut tr) = transforms.get_mut(*racine)
+                    && *tr != racine_t
+                {
+                    *tr = racine_t;
+                }
+            }
+            ancienne => {
+                if let Some((racine, _)) = ancienne {
+                    commands.entity(*racine).despawn();
+                }
+                let nom = affichage.and_then(|a| a.modele(beta1_common::affichage::GenreModele::Construction, &t.id));
+                let modele = nom.and_then(|n| prets.modeles.get(n));
+                let racine = poser_element(&mut commands, &mut meshes, prets, modele, t, cle, sols, racine_t);
+                m.posees.insert(c.numero, (racine, cle));
+            }
+        }
+    }
+}
+
+/// Affichage Construction : place le fantôme sous la souris ; R le fait pivoter, Alt le pose
+/// librement, un clic bref pose le chantier, Échap lâche l'élément.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn poser_fantome(
+    mut commands: Commands,
+    connection: Option<NonSend<Connection>>,
+    (state, vue, globe, terrain, sel): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<SelectionRes>),
+    (affichage, interface, clavier, boutons): (
+        Res<Affichage>,
+        Res<SourisSurInterface>,
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+    ),
+    (fenetres, cameras): (Query<&Window>, Query<(&Camera, &GlobalTransform)>),
+    mut pose: ResMut<Pose>,
+    mut m: ResMut<ModelesConstructions>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut transforms: Query<&mut Transform>,
+    mut toast: ResMut<Toast>,
+    mut appui: Local<Option<(Vec2, bool)>>,
+) {
+    let m = &mut *m;
+    let actif = *affichage == Affichage::Construction && !globe.actif();
+    if actif && clavier.just_pressed(KeyCode::Escape) && pose.choisi.is_some() {
+        pose.choisi = None;
+    }
+    if actif && clavier.just_pressed(KeyCode::KeyR) {
+        let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        pose.cap = if maj { pose.cap.wrapping_sub(PAS_ROTATION) } else { pose.cap.wrapping_add(PAS_ROTATION) };
+    }
+    let libre = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
+    let (Some(v), Some(catalogue)) = (&vue.0, &state.0.catalogue) else { return };
+    // Placement sous la souris, hors des panneaux.
+    let sous = match (actif, pose.choisi, curseur, interface.0) {
+        (true, Some(genre), Some(c), false) => match crate::app::sous(c, v, &globe, &terrain, &cameras) {
+            Some(crate::app::Sous::Sol(p)) => Some((genre, p)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let placement = sous.and_then(|(genre, p)| {
+        let voisins = vues(&state.0, p, RAYON_VOISINS);
+        let zombies: Vec<Pos> = state.0.zombies.positions(0.0).filter(|z| z.distance(p) < RAYON_VOISINS).collect();
+        placer(catalogue, genre, p, pose.cap, libre, &voisins, &zombies, |q| terrain.altitude(q))
+    });
+    if pose.placement != placement {
+        pose.placement = placement.clone();
+    }
+    // Clic bref : poser le chantier ; un glisser déplace la caméra.
+    if boutons.just_pressed(MouseButton::Left) {
+        *appui = curseur.filter(|_| actif && !interface.0).map(|c| (c, false));
+    }
+    if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur) {
+        *bouge |= debut.distance(c) > GLISSER;
+    }
+    if boutons.just_released(MouseButton::Left)
+        && let Some((_, false)) = appui.take()
+        && let Some(p) = &placement
+    {
+        match (p.refus, &connection) {
+            (Some(r), _) => toast.montrer(r.to_owned()),
+            (None, Some(conn)) if state.0.status == ConnectionStatus::Connected => {
+                let unites: Vec<u32> = sel.selection.0.iter().copied().collect();
+                let t = &catalogue.constructions()[usize::from(p.genre)];
+                let batisseurs = state
+                    .0
+                    .unites
+                    .iter()
+                    .filter(|u| unites.contains(&u.numero) && t.batisseurs.iter().any(|b| b.0 == u.genre))
+                    .count();
+                if conn.send(&crate::state::construire(unites, p.genre, p.pos, p.cap, p.niveau)) {
+                    let nom =
+                        sel.textes.as_ref().map_or_else(|| t.id.clone(), |x| x.nom_construction(catalogue, p.genre));
+                    toast.montrer(match batisseurs {
+                        0 => format!("Chantier : {nom} — sans bâtisseur"),
+                        1 => format!("Chantier : {nom} — 1 bâtisseur"),
+                        n => format!("Chantier : {nom} — {n} bâtisseurs"),
+                    });
+                }
+            }
+            _ => warn!("chantier non envoyé : pas de connexion"),
+        }
+    }
+    // Fantôme : posé à neuf quand il change d'élément, de teinte, de place ; sinon déplacé.
+    let Some(prets) = &m.prets else { return };
+    let voulu = placement.as_ref().and_then(|p| {
+        let t = catalogue.constructions().get(usize::from(p.genre))?;
+        let cle = Cle {
+            genre: p.genre,
+            teinte: if p.refus.is_some() { FANTOME_ROUGE } else { FANTOME_BLEU },
+            pos: p.pos,
+            cap: p.cap,
+            niveau: p.niveau,
+            base: p.base,
+        };
+        Some((t, cle, p.sols))
+    });
+    match (voulu, m.fantome) {
+        (None, Some((racine, _))) => {
+            commands.entity(racine).despawn();
+            m.fantome = None;
+        }
+        (Some((_, cle, _)), Some((racine, ancienne)))
+            if ancienne.genre == cle.genre
+                && ancienne.teinte == cle.teinte
+                && ancienne.cap == cle.cap
+                && (ancienne.base - cle.base).abs() < 1e-3
+                && ancienne.sols_egaux(&cle) =>
+        {
+            if let Ok(mut tr) = transforms.get_mut(racine) {
+                *tr = transform(v, cle.pos, cle.cap, cle.base);
+            }
+            m.fantome = Some((racine, cle));
+        }
+        (Some((t, cle, sols)), ancien) => {
+            if let Some((racine, _)) = ancien {
+                commands.entity(racine).despawn();
+            }
+            let nom = state
+                .0
+                .affichage
+                .as_ref()
+                .and_then(|a| a.modele(beta1_common::affichage::GenreModele::Construction, &t.id));
+            let modele = nom.and_then(|n| prets.modeles.get(n));
+            let racine = poser_element(
+                &mut commands,
+                &mut meshes,
+                prets,
+                modele,
+                t,
+                cle,
+                sols,
+                transform(v, cle.pos, cle.cap, cle.base),
+            );
+            m.fantome = Some((racine, cle));
+        }
+        (None, None) => {}
+    }
+}
+
+impl Cle {
+    /// Même remblai : même place à quelques centimètres près (le remblai dépend du sol sous l'emprise).
+    fn sols_egaux(&self, o: &Cle) -> bool {
+        self.pos.distance(o.pos) < 0.02 && self.niveau == o.niveau
+    }
+}
+
+/// Étiquette d'un chantier dans le monde.
+#[derive(Component)]
+pub(crate) struct EtiquetteChantier(usize);
+
+/// État d'un chantier, en mots.
+pub(crate) fn etat_chantier(c: &ConstructionVue) -> String {
+    use beta1_common::protocol::{C_BATISSEURS, C_MATERIAUX, C_OCCUPEE};
+    let attente = if c.drapeaux & C_MATERIAUX != 0 {
+        "attend une livraison"
+    } else if c.drapeaux & C_BATISSEURS != 0 {
+        "attend les bâtisseurs"
+    } else if c.drapeaux & C_OCCUPEE != 0 {
+        "emprise occupée"
+    } else {
+        "en travaux"
+    };
+    format!("Chantier · {} % · {attente}", u32::from(c.avancement) * 100 / 255)
+}
+
+/// Étiquettes des chantiers les plus proches du centre de la vue, au-dessus d'eux.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn etiqueter(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    m: Res<ModelesConstructions>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
+    mut etiquettes: Query<(&EtiquetteChantier, &mut Node, &Children)>,
+    mut textes: Query<&mut Text>,
+    transforms: Query<&GlobalTransform>,
+    mut fait: Local<bool>,
+) {
+    if !*fait {
+        *fait = true;
+        for k in 0..ETIQUETTES {
+            commands.spawn((
+                EtiquetteChantier(k),
+                Node {
+                    position_type: PositionType::Absolute,
+                    padding: UiRect::axes(px(6), px(1)),
+                    border: UiRect::all(px(1)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(PANNEAU),
+                BorderColor::all(PAPIER),
+                GlobalZIndex(-2),
+                children![(Text::new(""), Style::Texte(16.0), TextColor(PAPIER))],
+            ));
+        }
+        return;
+    }
+    let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
+    let loin = globe.actif() || v.distance(f.height()) > ETIQUETTES_JUSQU_A;
+    let mut chantiers: Vec<(f32, Entity, String)> = Vec::new();
+    if !loin {
+        for (t, l) in &state.0.constructions {
+            for c in l.iter().filter(|c| c.avancement != BATIE) {
+                let p = Pos { tile: *t, local: c.local };
+                let Some((racine, _)) = m.posees.get(&c.numero) else { continue };
+                chantiers.push((p.distance(v.centre), *racine, etat_chantier(c)));
+            }
+        }
+    }
+    chantiers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (e, mut n, enfants) in &mut etiquettes {
+        let place = chantiers.get(e.0).and_then(|(_, racine, texte)| {
+            let pos = transforms.get(*racine).ok()?.translation() + Vec3::Z * 3.0;
+            let ecran = cam.world_to_viewport(gt, pos).ok()?;
+            Some((ecran, texte))
+        });
+        match place {
+            Some((ecran, texte)) => {
+                n.display = Display::Flex;
+                n.left = px(ecran.x - 60.0);
+                n.top = px(ecran.y - 24.0);
+                if let Some(mut t) = enfants.first().and_then(|c| textes.get_mut(*c).ok())
+                    && t.0 != *texte
+                {
+                    t.0 = texte.clone();
+                }
+            }
+            None => {
+                if n.display != Display::None {
+                    n.display = Display::None;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, IdUnite, TypeUnite};
+    use beta1_common::geo::TileId;
+
+    const ICI: Pos = Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0, 0.0] };
+
+    fn catalogue() -> Catalogue {
+        let c = |id: &str, l, w, h, niveaux| TypeConstruction {
+            id: id.into(),
+            categorie: Categorie::Defenses,
+            longueur: l,
+            largeur: w,
+            hauteur: h,
+            niveaux,
+            cout: vec![],
+            batisseurs: vec![IdUnite(0)],
+            batisseurs_min: 1,
+            duree: 60.0,
+        };
+        Catalogue::new(Contenu {
+            mods: vec![("base".into(), "0".into())],
+            itineraires: vec![ClasseItineraire {
+                id: "pieton".into(),
+                masse_t: 0,
+                largeur_dm: 1,
+                hauteur_dm: 1,
+                chenille: false,
+                vmax: [5; 7],
+            }],
+            unites: vec![TypeUnite {
+                id: "sapeur".into(),
+                itineraire: IdItineraire(0),
+                vitesse_marche: 1.4,
+                vitesse_course: 3.5,
+                armes: vec![],
+                vehicule: None,
+            }],
+            constructions: vec![c("conteneur", 6.0, 2.4, 2.9, 2), c("hesco", 1.2, 1.2, 1.1, 2)],
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn vue(numero: u32, pos: Pos, genre: u16, cap: u8, niveau: u8) -> Vue {
+        Vue { numero, pos, genre, cap, niveau, avancement: BATIE, drapeaux: 0 }
+    }
+
+    #[test]
+    fn accroche_bout_a_bout_et_dessus() {
+        let cat = catalogue();
+        let plat = |_: Pos| Some(10.0);
+        let voisins = [vue(1, ICI, 1, 0, 0)];
+        // Près du bout est d'un HESCO : accroché bout à bout, au même cap.
+        let p = placer(&cat, 1, ICI.offset([1.5, 0.2]), 40, false, &voisins, &[], plat).unwrap();
+        assert_eq!(p.accroche, Accroche::Cote(1));
+        assert!((ICI.vector_to(p.pos)[0] - 1.2).abs() < 1e-4);
+        assert_eq!(p.cap, 0);
+        assert!(p.refus.is_none());
+        // Alt : pose libre, au curseur, au cap libre ; elle recouvre le voisin, refusée.
+        let p = placer(&cat, 1, ICI.offset([0.5, 0.0]), 40, true, &voisins, &[], plat).unwrap();
+        assert_eq!((p.accroche, p.cap), (Accroche::Libre, 40));
+        assert!(p.refus.is_some());
+        // Sur le HESCO : empilé au niveau 1, sa base un étage plus haut.
+        let p = placer(&cat, 1, ICI.offset([0.1, 0.1]), 0, false, &voisins, &[], plat).unwrap();
+        assert_eq!((p.accroche, p.niveau, p.pos), (Accroche::Dessus, 1, ICI));
+        assert!((p.base - 11.1).abs() < 1e-4);
+        // Deux niveaux au plus : sur une pile complète, plus de dessus.
+        let pile = [vue(1, ICI, 1, 0, 0), vue(2, ICI, 1, 0, 1)];
+        let p = placer(&cat, 1, ICI.offset([0.1, 0.1]), 0, false, &pile, &[], plat).unwrap();
+        assert_ne!(p.accroche, Accroche::Dessus);
+        // Un zombie dans l'emprise : refusé.
+        let p = placer(&cat, 0, ICI.offset([20.0, 0.0]), 0, false, &[], &[ICI.offset([20.5, 0.5])], plat).unwrap();
+        assert_eq!(p.refus, Some("Emprise occupée par des zombies"));
+    }
+
+    #[test]
+    fn remblai_sur_une_pente() {
+        let cat = catalogue();
+        // Pente de 50 % vers l'est : la base est au coin le plus haut, à l'ouest.
+        let pente = |p: Pos| Some(-0.5 * ICI.vector_to(p)[0]);
+        let p = placer(&cat, 0, ICI, 0, true, &[], &[], pente).unwrap();
+        assert!((p.base - 1.5).abs() < 1e-4, "{}", p.base);
+        // Coin bas 3 m sous la base, coin haut à niveau : 1,5 m de moyenne sur 6 × 2,4 m.
+        assert!((p.remblai - 21.6).abs() < 1e-3, "{}", p.remblai);
+        // Sans relief chargé, la base est au sol du curseur (0 ici), sans remblai.
+        let p = placer(&cat, 0, ICI, 0, true, &[], &[], |_| None).unwrap();
+        assert_eq!((p.base, p.remblai), (0.0, 0.0));
+    }
+
+    #[test]
+    fn etats_des_chantiers() {
+        use beta1_common::protocol::{C_BATISSEURS, C_MATERIAUX};
+        let c =
+            ConstructionVue { numero: 1, genre: 0, local: [0.0; 2], cap: 0, niveau: 0, avancement: 51, drapeaux: 0 };
+        assert_eq!(etat_chantier(&c), "Chantier · 20 % · en travaux");
+        let c = ConstructionVue { drapeaux: C_MATERIAUX | C_BATISSEURS, ..c };
+        assert_eq!(etat_chantier(&c), "Chantier · 20 % · attend une livraison");
+    }
+}

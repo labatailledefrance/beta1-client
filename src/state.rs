@@ -8,8 +8,8 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, ClientMessage, Depart, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue,
-    RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    AeronefVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue, FINGERPRINT, FeuTile,
+    MeteoLocale, MunitionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -95,6 +95,12 @@ pub struct ClientState {
     pub feux: BTreeMap<TileId, FeuTile>,
     /// Incrémenté à chaque message de feux.
     pub version_feux: u64,
+    /// Constructions et chantiers des tiles proches (dernier état reçu de chacune), numéros croissants.
+    pub constructions: BTreeMap<TileId, Vec<ConstructionVue>>,
+    /// Incrémenté à chaque message de constructions.
+    pub version_constructions: u64,
+    /// Dépôts proches de la vue (dernière liste reçue), numéros croissants.
+    pub depots: Vec<DepotVue>,
     /// Heure UTC (ms) d'un tick connu : (tick, heure), donnée au `Welcome`.
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
@@ -132,6 +138,9 @@ impl Default for ClientState {
             explosions: Vec::new(),
             feux: BTreeMap::new(),
             version_feux: 0,
+            constructions: BTreeMap::new(),
+            version_constructions: 0,
+            depots: Vec::new(),
             horloge: None,
             meteo: MeteoLocale::CALME,
             invalid: 0,
@@ -143,6 +152,16 @@ impl Default for ClientState {
 /// Premier message à envoyer.
 pub fn hello() -> Vec<u8> {
     ClientMessage::Hello { fingerprint: FINGERPRINT }.encode()
+}
+
+/// Chantier à poser (CONSTRUCTIONS.md) : le seul ordre possible sans unité ; les unités
+/// données (triées, sans doublon, 256 au plus) qui savent le bâtir y vont.
+pub fn construire(mut unites: Vec<u32>, construction: u16, pos: Pos, cap: u8, niveau: u8) -> Vec<u8> {
+    unites.sort_unstable();
+    unites.dedup();
+    unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
+    let consigne = beta1_common::protocol::Consigne::Construire { construction, pos, cap, niveau };
+    ClientMessage::Ordre { unites, consigne }.encode()
 }
 
 /// Ordre à des unités (D-02) : numéros triés, sans doublon, 256 au plus ; `None` sans unité.
@@ -237,6 +256,17 @@ impl ClientState {
                 }
                 self.version_feux += 1;
             }
+            (Ok(ServerMessage::Constructions { tiles, .. }), ConnectionStatus::Connected) => {
+                for t in tiles {
+                    if t.liste.is_empty() {
+                        self.constructions.remove(&t.tile);
+                    } else {
+                        self.constructions.insert(t.tile, t.liste);
+                    }
+                }
+                self.version_constructions += 1;
+            }
+            (Ok(ServerMessage::Depots { depots, .. }), ConnectionStatus::Connected) => self.depots = depots,
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
