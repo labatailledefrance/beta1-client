@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, TypeConstruction};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
@@ -54,10 +54,10 @@ fn duree(secondes: f32) -> String {
 }
 
 /// Stock d'une ressource dans les dépôts dont le rayon couvre `p`.
-fn a_portee(depots: &[DepotVue], p: Pos, ressource: &str) -> Option<f32> {
+fn a_portee(depots: &[DepotVue], p: Pos, ressource: IdRessource) -> Option<f32> {
     let mut total = None;
     for d in depots.iter().filter(|d| d.pos.distance(p) <= d.rayon) {
-        if let Some((_, q)) = d.stocks.iter().find(|(r, _)| r == ressource) {
+        if let Some((_, q)) = d.stocks.iter().find(|(r, _)| *r == ressource.0) {
             *total.get_or_insert(0.0) += *q;
         }
     }
@@ -189,10 +189,13 @@ pub(super) fn choisir(
         for (k, t) in c.constructions().iter().enumerate().filter(|(_, t)| t.categorie == pose.categorie) {
             aucun = false;
             let nom = textes.map_or_else(|| t.id.clone(), |x| x.nom_construction(c, k as u16));
-            let cout = t
-                .cout
-                .first()
-                .map_or_else(|| "terre sur place".to_owned(), |(r, q)| format!("{} {}", nombre(*q), r.to_lowercase()));
+            let cout = t.cout.first().map_or_else(
+                || "terre sur place".to_owned(),
+                |(r, q)| {
+                    let nom = textes.map_or_else(|| format!("ressource {}", r.0), |x| x.nom_ressource(c, *r));
+                    format!("{} {}", nombre(*q), nom.to_lowercase())
+                },
+            );
             g.spawn((
                 BoutonElement(k as u16),
                 RelativeCursorPosition::default(),
@@ -229,19 +232,20 @@ fn lignes_fiche(
     let mut l = vec![("Coût".to_owned(), "qté · à portée".to_owned(), DOUX)];
     let mut manque = Vec::new();
     for (r, q) in &t.cout {
-        let dispo = a_portee(depots, ici, r);
+        let nom = textes.nom_ressource(c, *r);
+        let dispo = a_portee(depots, ici, *r);
         let (txt, couleur) = match dispo {
             Some(d) if d >= *q => (nombre(d), PAPIER),
             Some(d) => {
-                manque.push(format!("{} {}", nombre(q - d), r.to_lowercase()));
+                manque.push(format!("{} {}", nombre(q - d), nom.to_lowercase()));
                 (nombre(d), KO)
             }
             None => {
-                manque.push(format!("{} {}", nombre(*q), r.to_lowercase()));
+                manque.push(format!("{} {}", nombre(*q), nom.to_lowercase()));
                 ("aucun dépôt".to_owned(), KO)
             }
         };
-        l.push((r.clone(), format!("{} · {txt}", nombre(*q)), couleur));
+        l.push((nom, format!("{} · {txt}", nombre(*q)), couleur));
     }
     if let Some(p) = placement.filter(|p| p.remblai > 0.05) {
         l.push(("Terre de remblai".to_owned(), format!("{} m³ · sur place", nombre(p.remblai)), PAPIER));
@@ -383,14 +387,9 @@ mod tests {
     #[test]
     fn stock_a_portee() {
         let ici = Pos { tile: beta1_common::geo::TileId { ix: 396, iy: 6931 }, local: [0.0; 2] };
-        let d = |numero, x: f32, q| DepotVue {
-            numero,
-            pos: ici.offset([x, 0.0]),
-            rayon: 600.0,
-            stocks: vec![("Gabions HESCO".into(), q)],
-        };
+        let d = |numero, x: f32, q| DepotVue { numero, pos: ici.offset([x, 0.0]), rayon: 600.0, stocks: vec![(3, q)] };
         let depots = [d(0, 100.0, 40.0), d(1, 500.0, 8.0), d(2, 900.0, 100.0)];
-        assert_eq!(a_portee(&depots, ici, "Gabions HESCO"), Some(48.0));
-        assert_eq!(a_portee(&depots, ici, "F-34"), None);
+        assert_eq!(a_portee(&depots, ici, IdRessource(3)), Some(48.0));
+        assert_eq!(a_portee(&depots, ici, IdRessource(0)), None);
     }
 }

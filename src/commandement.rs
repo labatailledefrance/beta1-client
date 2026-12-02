@@ -632,7 +632,7 @@ mod tests {
             vitesse_course: 15.0,
             vehicule: Some(Motorisation {
                 places,
-                carburant: "F-34".into(),
+                carburant: beta1_common::catalogue::IdRessource(0),
                 reservoir: 500.0,
                 consommation: 0.0007,
                 debit_plein: 1.7,
@@ -653,6 +653,12 @@ mod tests {
             vmax: [8; 7],
         };
         Catalogue::new(Contenu {
+            ressources: vec![beta1_common::catalogue::TypeRessource {
+                id: "f-34".into(),
+                unite: beta1_common::catalogue::UniteCompte::Litre,
+                masse: 0.8,
+                volume: 1.0,
+            }],
             mods: vec![("base".into(), "0.1.0".into())],
             // Triés par identifiant, comme le catalogue les range.
             itineraires: vec![classe("chenille", true), classe("pieton", false)],
@@ -669,7 +675,7 @@ mod tests {
                 vitesse_verticale: 6.0,
                 hauteur_croisiere: 150.0,
                 places: 20,
-                carburant: "F-34".into(),
+                carburant: beta1_common::catalogue::IdRessource(0),
                 reservoir: 2500.0,
                 consommation: 0.18,
                 debit_plein: 6.7,

@@ -546,7 +546,7 @@ mod tests {
     fn son_selon_l_arme() {
         let arme = |rafale: [u16; 2], rayon_effet: f32| beta1_common::catalogue::TypeArme {
             id: "x".into(),
-            munition: "m".into(),
+            munition: beta1_common::catalogue::IdRessource(0),
             portee: 100.0,
             portee_errants: 50.0,
             intervalle: 0.1,
