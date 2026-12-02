@@ -5,6 +5,7 @@
 
 pub mod charte;
 mod construction;
+mod logistique;
 mod monde;
 pub mod patrouille;
 
@@ -143,6 +144,8 @@ impl Plugin for InterfacePlugin {
                     construction::choisir.run_if(jeu_ouvert),
                     construction::fiche,
                     construction::etiquette,
+                    logistique::liste.run_if(jeu_ouvert),
+                    logistique::dessiner,
                     toast,
                     monde::dessiner,
                     monde::apercu_patrouille,
@@ -369,24 +372,7 @@ fn poser(mut commands: Commands) {
     ));
 
     construction::poser(&mut commands);
-    // Logistique : son panneau arrive avec la logistique du serveur.
-    let e = panneau(
-        &mut commands,
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(16),
-            bottom: px(BARRE + 12.0),
-            width: px(600),
-            ..default()
-        },
-        PanneauDe(Affichage::Logistique),
-    );
-    commands.entity(e).with_children(|p| {
-        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
-            i.spawn(titre("Logistique", 26.0));
-            i.spawn(texte("Dépôts, unités en attente et flux arrivent avec la logistique du serveur.", 19.0, DOUX));
-        });
-    });
+    logistique::poser(&mut commands);
 
     // Confirmation des ordres.
     commands
