@@ -564,13 +564,9 @@ fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
                 commandement::distance(f32::from(*rayon))
             ),
         ),
-        OrdreEnCours::Rejoindre { distance, secondes, .. } => (
-            "Rejoindre",
-            match secondes {
-                Some(s) => format!("{} · {}", commandement::distance(*distance), commandement::duree(*s)),
-                None => commandement::distance(*distance),
-            },
-        ),
+        OrdreEnCours::Rejoindre { distance, secondes, route, .. } => {
+            ("Rejoindre", commandement::trajet(*distance, *secondes, route))
+        }
     }
 }
 
@@ -593,7 +589,8 @@ fn selection(
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
-    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c).map(|o| ordre_texte(&o));
+    let ordre =
+        commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires).map(|o| ordre_texte(&o));
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);

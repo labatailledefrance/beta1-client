@@ -109,6 +109,8 @@ pub struct ClientState {
     pub invalid: u64,
     /// Joueurs connectés, au dernier état reçu.
     pub joueurs: Option<u16>,
+    /// Itinéraires des unités suivies ([`crate::itineraires`]), par numéro.
+    pub itineraires: BTreeMap<u32, crate::itineraires::ItineraireRecu>,
 }
 
 /// Ticks pendant lesquels un tir reste affiché.
@@ -145,6 +147,7 @@ impl Default for ClientState {
             meteo: MeteoLocale::CALME,
             invalid: 0,
             joueurs: None,
+            itineraires: BTreeMap::new(),
         }
     }
 }
@@ -249,6 +252,12 @@ impl ClientState {
                 self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
                 self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);
                 self.explosions.extend(explosions.into_iter().map(|x| (x, tick)));
+            }
+            (Ok(ServerMessage::Itineraires { itineraires, .. }), ConnectionStatus::Connected) => {
+                for i in itineraires {
+                    let depart = self.unites.iter().find(|u| u.numero == i.numero).map(|u| u.pos);
+                    self.itineraires.insert(i.numero, crate::itineraires::ItineraireRecu::new(i, depart));
+                }
             }
             (Ok(ServerMessage::Feux { tiles, .. }), ConnectionStatus::Connected) => {
                 for t in tiles {
@@ -573,5 +582,34 @@ mod tests_meteo {
         let pluie = MeteoLocale { pluie: 30, ..MeteoLocale::CALME };
         s.receive(&ServerMessage::Meteo { tick: 140, meteo: pluie }.encode());
         assert_eq!(s.meteo, pluie);
+    }
+
+    #[test]
+    fn itineraires_recus() {
+        use beta1_common::protocol::{EtatItineraire, ItineraireVue, PointItineraire};
+        let mut s = ClientState::default();
+        let depart = Depart { publication: "abcd".into(), densite: 0.0, zones: 1, sans_zombie: Vec::new() };
+        let p = beta1_common::geo::Pos { tile: beta1_common::geo::TileId { ix: 146, iy: 6839 }, local: [0.0; 2] };
+        s.receive(
+            &ServerMessage::Welcome { tick: 100, heure: 0, camera: p, depart, catalogue: vec![], affichage: vec![] }
+                .encode(),
+        );
+        let pret = ItineraireVue {
+            numero: 7,
+            etat: EtatItineraire::Pret,
+            points: vec![PointItineraire::new(p.offset([30.0, 40.0]), 1.5)],
+        };
+        let calcul = ItineraireVue { numero: 9, etat: EtatItineraire::Calcul, points: vec![] };
+        s.receive(&ServerMessage::Itineraires { tick: 101, itineraires: vec![pret, calcul] }.encode());
+        assert_eq!(s.itineraires.len(), 2);
+        // Unité 7 hors de l'état des unités : départ au premier point.
+        let r = s.itineraires[&7].restant(p.offset([30.0, 40.0])).unwrap();
+        assert!(r.distance < 0.01);
+        assert!(s.itineraires[&9].restant(p).is_none());
+        // Un nouvel envoi remplace l'ancien.
+        let echec = ItineraireVue { numero: 9, etat: EtatItineraire::Echec, points: vec![] };
+        s.receive(&ServerMessage::Itineraires { tick: 102, itineraires: vec![echec] }.encode());
+        assert_eq!(s.itineraires[&9].etat, EtatItineraire::Echec);
+        assert_eq!(s.itineraires.len(), 2);
     }
 }

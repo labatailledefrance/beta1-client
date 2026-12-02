@@ -4,10 +4,11 @@
 
 use bevy::prelude::*;
 
-use super::charte::{AMI, CUIVRE, PANNEAU, PAPIER, Style};
+use super::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style};
 use super::{Affichage, Symboles};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::commandement::{self, OrdreEnCours, Symbole};
+use crate::itineraires::Route;
 use crate::terrain::Terrain;
 
 #[derive(Component)]
@@ -149,23 +150,30 @@ pub fn dessiner(
         axe_de_frappe(&mut gizmos, v, relief, de, a, CUIVRE, 12.0 * px_m);
     }
     // Trajet et arrivée.
-    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, s.catalogue.as_ref());
-    let Some(OrdreEnCours::Rejoindre { but, distance, secondes }) = ordre else {
+    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, s.catalogue.as_ref(), &s.itineraires);
+    let Some(OrdreEnCours::Rejoindre { but, distance, secondes, route }) = ordre else {
         for (mut n, _) in &mut etiquette {
             cacher(&mut n);
         }
         return;
     };
     let b = sol(v, relief, but);
-    let pas = 8.0 * px_m;
-    let longueur = (b - c3).length();
-    if longueur > pas {
-        let dir = (b - c3) / longueur;
-        let mut t = 0.0;
-        while t < longueur {
-            let fin = (t + pas).min(longueur);
-            gizmos.line(c3 + dir * t, c3 + dir * fin, AMI);
-            t += 2.0 * pas;
+    // Itinéraire réel de la plus longue à arriver ; à vol d'oiseau tant qu'il n'est pas connu.
+    match &route {
+        Route::Reelle(r) => pointilles(&mut gizmos, v, relief, &r.trace, 8.0 * px_m, AMI),
+        Route::Aucune => pointilles(&mut gizmos, v, relief, &[centre, but], 8.0 * px_m, KO),
+        Route::Droite | Route::Calcul => {
+            let pas = 8.0 * px_m;
+            let longueur = (b - c3).length();
+            if longueur > pas {
+                let dir = (b - c3) / longueur;
+                let mut t = 0.0;
+                while t < longueur {
+                    let fin = (t + pas).min(longueur);
+                    gizmos.line(c3 + dir * t, c3 + dir * fin, AMI);
+                    t += 2.0 * pas;
+                }
+            }
         }
     }
     let r = (12.0 * px_m).max(2.0);
@@ -181,10 +189,7 @@ pub fn dessiner(
                 n.left = px(e.x + 22.0);
                 n.top = px(e.y - 12.0);
                 n.display = Display::Flex;
-                let t = match secondes {
-                    Some(s) => format!("Arrivée · {} · {}", commandement::distance(distance), commandement::duree(s)),
-                    None => format!("Arrivée · {}", commandement::distance(distance)),
-                };
+                let t = format!("Arrivée · {}", commandement::trajet(distance, secondes, &route));
                 if let Some(&e) = enfants.first()
                     && let Ok(mut x) = textes.get_mut(e)
                     && x.0 != t
@@ -194,6 +199,48 @@ pub fn dessiner(
             }
             Err(_) => cacher(&mut n),
         }
+    }
+}
+
+/// Traits au plus d'un itinéraire en pointillés : au-delà, ils s'allongent.
+const MAX_TRAITS: f32 = 2_000.0;
+
+/// Polyligne `trace` en pointillés posés sur le sol, traits de `pas` m (allongés pour en
+/// dessiner [`MAX_TRAITS`] au plus) ; les traits suivent les coudes.
+fn pointilles(
+    gizmos: &mut Gizmos,
+    v: &crate::vue::Vue,
+    relief: Option<&Terrain>,
+    trace: &[beta1_common::geo::Pos],
+    pas: f32,
+    couleur: Color,
+) {
+    let longueur: f32 = trace.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let pas = pas.max(longueur / (2.0 * MAX_TRAITS));
+    if pas <= 0.0 {
+        return;
+    }
+    // Abscisse le long de la polyligne ; un trait sur deux est dessiné.
+    let mut s0 = 0.0;
+    for w in trace.windows(2) {
+        let l = w[0].distance(w[1]);
+        if l <= 0.0 {
+            continue;
+        }
+        let u = w[0].vector_to(w[1]);
+        let a = |t: f32| sol(v, relief, w[0].offset([u[0] * t / l, u[1] * t / l]));
+        // Premier bord de trait ou de blanc après s0 sur ce segment.
+        let mut t = 0.0;
+        while t < l {
+            let rang = ((s0 + t) / pas).floor();
+            // Toujours en avant, même quand l'arrondi ramène le bord sur t.
+            let fin = ((rang + 1.0) * pas - s0).max(t + 1e-3).min(l);
+            if rang as i64 % 2 == 0 {
+                gizmos.line(a(t), a(fin), couleur);
+            }
+            t = fin;
+        }
+        s0 += l;
     }
 }
 
