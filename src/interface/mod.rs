@@ -4,6 +4,7 @@
 //! le monde ([`monde`]). La logique pure est dans [`crate::commandement`].
 
 pub mod charte;
+mod construction;
 mod monde;
 pub mod patrouille;
 
@@ -139,6 +140,9 @@ impl Plugin for InterfacePlugin {
                     choisir_carte.run_if(jeu_ouvert),
                     ordres.run_if(jeu_ouvert),
                     patrouille::poser.run_if(jeu_ouvert),
+                    construction::choisir.run_if(jeu_ouvert),
+                    construction::fiche,
+                    construction::etiquette,
                     toast,
                     monde::dessiner,
                     monde::apercu_patrouille,
@@ -161,6 +165,8 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Debarquer => "Débarquer",
             Consigne::Patrouiller(_) => "Patrouiller",
             Consigne::Frapper { .. } => "Frapper",
+            Consigne::Construire { .. } => "Construire",
+            Consigne::Batir { .. } => "Bâtir",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -362,37 +368,25 @@ fn poser(mut commands: Commands) {
         children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller", 18.0, DOUX)],
     ));
 
-    // Construction et logistique : leurs panneaux arrivent avec le serveur.
-    for (a, nom, ligne) in [
-        (
-            Affichage::Construction,
-            "Construction",
-            "Le catalogue des constructions arrive avec leur gestion par le serveur.",
-        ),
-        (
-            Affichage::Logistique,
-            "Logistique",
-            "Dépôts, unités en attente et flux arrivent avec la logistique du serveur.",
-        ),
-    ] {
-        let e = panneau(
-            &mut commands,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(16),
-                bottom: px(BARRE + 12.0),
-                width: px(600),
-                ..default()
-            },
-            PanneauDe(a),
-        );
-        commands.entity(e).with_children(|p| {
-            p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
-                i.spawn(titre(nom, 26.0));
-                i.spawn(texte(ligne, 19.0, DOUX));
-            });
+    construction::poser(&mut commands);
+    // Logistique : son panneau arrive avec la logistique du serveur.
+    let e = panneau(
+        &mut commands,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(16),
+            bottom: px(BARRE + 12.0),
+            width: px(600),
+            ..default()
+        },
+        PanneauDe(Affichage::Logistique),
+    );
+    commands.entity(e).with_children(|p| {
+        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
+            i.spawn(titre("Logistique", 26.0));
+            i.spawn(texte("Dépôts, unités en attente et flux arrivent avec la logistique du serveur.", 19.0, DOUX));
         });
-    }
+    });
 
     // Confirmation des ordres.
     commands

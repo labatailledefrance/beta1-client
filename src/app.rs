@@ -254,6 +254,7 @@ pub fn run() {
         crate::terrain::TerrainPlugin,
         crate::feux::FeuxPlugin,
         crate::vehicules::VehiculesPlugin,
+        crate::constructions::ConstructionsPlugin,
         crate::foule::FoulePlugin,
         crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
@@ -308,6 +309,14 @@ pub fn run() {
                 .after(poll_requetes),
             chargement.after(dessiner),
             crate::vehicules::poser.after(dessiner),
+            (
+                crate::constructions::charger,
+                crate::constructions::afficher,
+                crate::constructions::poser_fantome.run_if(jeu_ouvert),
+                crate::constructions::etiqueter,
+            )
+                .chain()
+                .after(dessiner),
             crate::foule::poser.after(dessiner),
             capture_essai,
             mesurer_essai,
@@ -1036,7 +1045,8 @@ fn souris_unites(
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
     let ordres = if let Some(p) = vise.or(droit) {
         sel.viser = false;
-        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon)
+        let chantier = crate::constructions::chantier_sous(&state.0, p);
+        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon, chantier)
     } else if clavier.just_pressed(KeyCode::KeyT) {
         // Les munitions en vol choisies ne reçoivent pas d'ordre.
         let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));

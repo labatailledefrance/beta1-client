@@ -103,6 +103,13 @@ impl Textes {
             None => format!("bombe {bombe}"),
         }
     }
+    /// Nom d'un type de construction.
+    pub fn nom_construction(&self, c: &Catalogue, genre: u16) -> String {
+        match c.constructions().get(usize::from(genre)) {
+            Some(x) => self.texte(&format!("construction-{}", x.id)),
+            None => format!("construction {genre}"),
+        }
+    }
     /// Nom d'un type d'aéronef.
     pub fn nom_aeronef(&self, c: &Catalogue, genre: u16) -> String {
         match c.aeronefs().get(genre as usize) {
@@ -168,8 +175,9 @@ impl Selection {
 
     /// Ordres d'un clic droit en `p` (`rayon` : celui du clic) : sur un aéronef posé ou un
     /// véhicule arrêté qui a des places, les soldats choisis y embarquent, les véhicules
-    /// choisis restent ; ailleurs, soldats et véhicules y vont (une formation). Les aéronefs
-    /// choisis y vont et s'y posent.
+    /// choisis restent ; sur un chantier (`chantier` : son centre), ceux qui savent bâtir
+    /// vont bâtir sa zone, les autres y vont ; ailleurs, soldats et véhicules y vont (une
+    /// formation). Les aéronefs choisis y vont et s'y posent.
     pub fn clic_droit(
         &self,
         unites: &[UniteVue],
@@ -177,6 +185,7 @@ impl Selection {
         c: Option<&Catalogue>,
         p: Pos,
         rayon: f32,
+        chantier: Option<Pos>,
     ) -> Vec<(Vec<u32>, Consigne)> {
         let choisies = || unites.iter().filter(|u| self.0.contains(&u.numero));
         let soldats: Vec<u32> = choisies().filter(|u| u.vehicule.is_none()).map(|u| u.numero).collect();
@@ -207,6 +216,18 @@ impl Selection {
             }
             None => {
                 let mut au_sol = soldats;
+                if let (Some(zone), Some(c)) = (chantier, c) {
+                    let batit = |n: &u32| {
+                        unites.iter().find(|u| u.numero == *n).is_some_and(|u| {
+                            c.constructions().iter().any(|t| t.batisseurs.iter().any(|b| b.0 == u.genre))
+                        })
+                    };
+                    let (batisseurs, autres): (Vec<u32>, Vec<u32>) = au_sol.iter().partition(|n| batit(n));
+                    if !batisseurs.is_empty() {
+                        ordres.push((batisseurs, Consigne::Batir { zone }));
+                    }
+                    au_sol = autres;
+                }
                 au_sol.extend(vehicules);
                 au_sol.sort_unstable();
                 if !au_sol.is_empty() {
@@ -485,17 +506,17 @@ mod tests {
             s.resume(&unites, &aeronefs, Some(&c), &t),
             "Sélection : Chef de groupe, Fusilier ×2 — clic droit : y aller (sur un hélicoptère posé ou un véhicule : embarquer), T : tenir"
         );
-        let o = s.clic_droit(&unites, &aeronefs, Some(&c), BREST.offset([43.0, 0.0]), 1.5);
+        let o = s.clic_droit(&unites, &aeronefs, Some(&c), BREST.offset([43.0, 0.0]), 1.5, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Embarquer { vehicule: 8 })]);
         // Sur un aéronef en vol, ou à côté : ils y vont.
         let p = BREST.offset([200.0, 0.0]);
         assert_eq!(
-            s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5),
+            s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None),
             [(vec![0, 1, 2], Consigne::Rejoindre { but: p })]
         );
         // Avec l'aéronef choisi aussi : il y va et s'y pose.
         s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([40.0, 0.0]), 1.5, true);
-        let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5);
+        let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p }), (vec![8], Consigne::Rejoindre { but: p })]);
     }
 
@@ -520,16 +541,19 @@ mod tests {
         // Soldats et VBCI choisis, clic droit sur le VBCI : les soldats y montent, le VBCI reste.
         s.rectangle(&cibles(&unites, &[]), BREST.offset([-1.0, -1.0]), BREST.offset([31.0, 1.0]), false);
         assert_eq!(s.numeros(), [0, 1, 10]);
-        let o = s.clic_droit(&unites, &[], Some(&c), BREST.offset([31.0, 0.0]), 1.0);
+        let o = s.clic_droit(&unites, &[], Some(&c), BREST.offset([31.0, 0.0]), 1.0, None);
         assert_eq!(o, [(vec![0, 1], Consigne::Embarquer { vehicule: 10 })]);
         // Sur le Leclerc (sans places) : ils y vont tous, en une formation.
         let p = BREST.offset([60.0, 0.0]);
-        let o = s.clic_droit(&unites, &[], Some(&c), p, 1.0);
+        let o = s.clic_droit(&unites, &[], Some(&c), p, 1.0, None);
         assert_eq!(o, [(vec![0, 1, 10], Consigne::Rejoindre { but: p })]);
         // Un VBCI qui roule n'embarque personne.
         let roule = [unites[0], unites[1], UniteVue { drapeaux: U_EN_MARCHE, ..vbci }, leclerc];
         let p = BREST.offset([30.0, 0.0]);
-        assert_eq!(s.clic_droit(&roule, &[], Some(&c), p, 1.0), [(vec![0, 1, 10], Consigne::Rejoindre { but: p })]);
+        assert_eq!(
+            s.clic_droit(&roule, &[], Some(&c), p, 1.0, None),
+            [(vec![0, 1, 10], Consigne::Rejoindre { but: p })]
+        );
     }
 
     #[test]

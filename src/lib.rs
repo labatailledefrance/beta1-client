@@ -55,6 +55,8 @@ pub mod vue;
 mod app;
 mod carte_lieux;
 mod ciel_rendu;
+/// Constructions : chantiers et constructions bâties, fantôme de l'affichage Construction.
+mod constructions;
 /// Cache sur disque des fichiers immuables.
 mod disque;
 mod feux;

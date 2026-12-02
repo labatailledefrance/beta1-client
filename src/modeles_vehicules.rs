@@ -14,6 +14,9 @@ use crate::relief::lineaire;
 
 /// Chemin du fichier dans la publication d'assets.
 pub const CHEMIN: &str = "modeles/vehicules.p24v";
+/// Fichier des constructions (HESCO, mur Bremer, conteneurs), même format : grand côté sur X,
+/// origine au centre de l'emprise, au sol.
+pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
 /// Niveaux de détail par pièce.
 pub const NIVEAUX: usize = 2;
 /// Garde-fous d'un fichier venu du réseau.
@@ -31,6 +34,7 @@ pub enum Genre {
     Avion,
     Drone,
     Navire,
+    Construction,
 }
 
 /// Rôle d'une pièce.
@@ -148,6 +152,7 @@ impl Modeles {
                 2 => Genre::Avion,
                 3 => Genre::Drone,
                 4 => Genre::Navire,
+                5 => Genre::Construction,
                 g => return Err(format!("vehicules.p24v : {nom}, genre {g} inconnu")),
             };
             let np = l.u8()?;

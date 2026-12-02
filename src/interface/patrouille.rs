@@ -104,7 +104,12 @@ pub fn poser(
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut p: ResMut<Patrouillage>,
     mut toast: ResMut<Toast>,
+    affichage: Res<super::Affichage>,
 ) {
+    // P et F ne commencent un circuit ou un axe que dans l'affichage Commandement.
+    if *affichage != super::Affichage::Commandement && !p.actif {
+        return;
+    }
     let aeronefs: Vec<u32> = sel
         .connues
         .aeronefs(&state.0.aeronefs)
