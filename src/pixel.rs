@@ -201,8 +201,9 @@ fn passe(
 
 /// Pose sur la caméra principale le tonemapping de P-24 et la passe pixel art (si active).
 pub fn poser(camera: &mut EntityCommands) {
-    camera.insert((bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted, Msaa::Off));
+    // Prépasse de profondeur même sans la passe : les silhouettes (C-06) la lisent.
+    camera.insert((bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted, Msaa::Off, DepthPrepass));
     if active() {
-        camera.insert((Pixel::retenu(0.5), DepthPrepass));
+        camera.insert(Pixel::retenu(0.5));
     }
 }

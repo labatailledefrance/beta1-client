@@ -261,6 +261,7 @@ pub fn run() {
         crate::foule::FoulePlugin,
         crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
+        crate::transparence::TransparencePlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
         crate::interface::InterfacePlugin,
@@ -324,6 +325,7 @@ pub fn run() {
             crate::foule::poser.after(dessiner),
             capture_essai,
             mesurer_essai,
+            mesurer_unites.after(extrapoler),
         ),
     );
     match Connection::open(&server_url(), hello()) {
@@ -809,6 +811,65 @@ fn mesurer_essai(temps: Res<Time>, mut m: Local<(f32, u32, f32)>) {
     }
 }
 
+/// Essais : avec `LBDF_MESURE=1`, toutes les 5 s, la part des unités interpolées,
+/// prolongées et figées (états en retard), et la régularité du mouvement des
+/// unités en marche : écart de la vitesse affichée d'une image à la vitesse des
+/// états reçus (moyen, et part des images à plus de 50 % : les à-coups).
+#[derive(Default)]
+struct MesureUnites {
+    duree: f32,
+    bilan: crate::extrapolation::Bilan,
+    ecarts: f32,
+    marches: u32,
+    acoups: u32,
+    avant: BTreeMap<u32, Pos>,
+}
+
+fn mesurer_unites(temps: Res<Time>, ex: Res<Extrapolees>, mut m: Local<MesureUnites>) {
+    if std::env::var_os("LBDF_MESURE").is_none() {
+        return;
+    }
+    let dt = temps.delta_secs();
+    let e = &ex.unites.extrapolation;
+    let b = e.bilan();
+    m.duree += dt;
+    m.bilan.interpolees += b.interpolees;
+    m.bilan.prolongees += b.prolongees;
+    m.bilan.figees += b.figees;
+    let mut avant = BTreeMap::new();
+    for (n, p) in e.affichees() {
+        if let (Some(q), Some(mv)) = (m.avant.get(&n), e.mouvement(n))
+            && mv.vitesse > 0.5
+            && dt > 0.0
+        {
+            let v = q.vector_to(p);
+            let ecart = (v[0].hypot(v[1]) / dt - mv.vitesse).abs() / mv.vitesse;
+            m.ecarts += ecart;
+            m.marches += 1;
+            m.acoups += u32::from(ecart > 0.5);
+        }
+        avant.insert(n, p);
+    }
+    m.avant = avant;
+    if m.duree >= 5.0 {
+        let b = m.bilan;
+        let total = (b.interpolees + b.prolongees + b.figees).max(1) as f32 / 100.0;
+        let marches = m.marches.max(1) as f32;
+        info!(
+            "mesure des unités : {:.0} % interpolées, {:.1} % prolongées, {:.1} % figées ; en marche : \
+             {} images-unités, écart moyen {:.0} %, à-coups {:.1} %",
+            b.interpolees as f32 / total,
+            b.prolongees as f32 / total,
+            b.figees as f32 / total,
+            m.marches,
+            m.ecarts / marches * 100.0,
+            m.acoups as f32 / marches * 100.0
+        );
+        let avant = std::mem::take(&mut m.avant);
+        *m = MesureUnites { avant, ..Default::default() };
+    }
+}
+
 /// Hauteur de la fenêtre (pixels logiques).
 fn hauteur(fenetres: &Query<&Window>) -> f32 {
     fenetres.single().map_or(720.0, |f| f.height())
@@ -1268,6 +1329,7 @@ fn dessiner(
     poses.0.clear();
     zombies3d.zombies.clear();
     zombies3d.corps.clear();
+    zombies3d.tas.clear();
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, .. } = &*ex;
     if state.0.zombies.tick != horloge.tick {
@@ -1332,6 +1394,7 @@ fn dessiner(
         for (id, p) in foule.corps() {
             zombies3d.corps.push(crate::foule::PoseCorps { id, pieds: sol(v, relief, p) - Vec3::Z * 0.3 });
         }
+        poser_tas(v, relief, &state.0, &foule, &mut zombies3d.tas);
     }
     for (n, p, e) in state.0.zombies.suivis(dt) {
         let chasse = e.etat() == beta1_common::protocol::ETAT_CHASSE;
@@ -1351,6 +1414,49 @@ fn dessiner(
         }
         let couleur = if chasse { orange } else { rouge };
         gizmos.circle(Isometry3d::from_translation(pieds), rayon, couleur).resolution(8);
+    }
+}
+
+/// Tas de corps tenus par le serveur (A-16, module `tas`) : les cases à moins de
+/// [`crate::tas::PORTEE`] du point visé, les plus proches d'abord. Les corps tombés
+/// sous nos yeux (`foule`) restent où ils sont tombés et sont décomptés de leur case.
+fn poser_tas(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    foule: &crate::foule::FouleRes,
+    poses: &mut Vec<crate::foule::PoseTas>,
+) {
+    use crate::tas;
+    let mut locaux: BTreeMap<(TileId, u16), u16> = BTreeMap::new();
+    for (_, p) in foule.corps() {
+        if let Some(c) = tas::case_de(p) {
+            *locaux.entry((p.tile, c)).or_default() += 1;
+        }
+    }
+    let mut cases: Vec<(f32, TileId, u16, u16)> = Vec::new();
+    for (tile, liste) in &state.corps {
+        // Tile entière trop loin : rien à voir (demi-diagonale d'une tile, 710 m).
+        if (Pos { tile: *tile, local: [0.0, 0.0] }).distance(v.centre) > tas::PORTEE + 710.0 {
+            continue;
+        }
+        for &(case, n) in liste {
+            let d = tas::centre(*tile, case).distance(v.centre);
+            let n = n.saturating_sub(locaux.get(&(*tile, case)).copied().unwrap_or(0));
+            if d <= tas::PORTEE && n > 0 {
+                cases.push((d, *tile, case, n));
+            }
+        }
+    }
+    cases.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, tile, case, n) in cases {
+        for c in tas::generer(tile, case, n) {
+            if poses.len() >= tas::MAX_CORPS {
+                return;
+            }
+            let pieds = sol(v, relief, c.pos) + Vec3::Z * (c.hauteur - 0.3);
+            poses.push(crate::foule::PoseTas { pieds, cap: c.cap, graine: c.graine });
+        }
     }
 }
 

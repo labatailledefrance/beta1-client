@@ -12,7 +12,7 @@ use beta1_common::lieux::Lieux;
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
 use crate::chargement::Etape;
 use crate::donnees;
-use crate::lieux::{Boutons, COULEURS, NOMS, nommee};
+use crate::lieux::{Boutons, COULEURS, ECHELLE_NOMS, NOMS, nommee};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -244,7 +244,8 @@ fn dessiner(
     }
     for &(e, k) in &c.etiquettes {
         let Ok((mut n, mut vis)) = textes.get_mut(e) else { continue };
-        let ecran = ou(k).and_then(|p| cam.world_to_viewport(gt, p).ok());
+        // Pas de nom sur le globe entier : ils s'y recouvrent tous.
+        let ecran = ou(k).filter(|_| v.echelle <= ECHELLE_NOMS).and_then(|p| cam.world_to_viewport(gt, p).ok());
         match ecran {
             Some(s) => {
                 n.left = px(s.x + 8.0);

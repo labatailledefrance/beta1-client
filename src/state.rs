@@ -95,6 +95,11 @@ pub struct ClientState {
     pub feux: BTreeMap<TileId, FeuTile>,
     /// Incrémenté à chaque message de feux.
     pub version_feux: u64,
+    /// Corps des tiles proches (A-16) : (case de 10 m, nombre), cases croissantes ;
+    /// pas encore dessinés (les tas viendront d'une graine, comme les bâtiments).
+    pub corps: BTreeMap<TileId, Vec<(u16, u16)>>,
+    /// Incrémenté à chaque message de corps.
+    pub version_corps: u64,
     /// Constructions et chantiers des tiles proches (dernier état reçu de chacune), numéros croissants.
     pub constructions: BTreeMap<TileId, Vec<ConstructionVue>>,
     /// Incrémenté à chaque message de constructions.
@@ -140,6 +145,8 @@ impl Default for ClientState {
             explosions: Vec::new(),
             feux: BTreeMap::new(),
             version_feux: 0,
+            corps: BTreeMap::new(),
+            version_corps: 0,
             constructions: BTreeMap::new(),
             version_constructions: 0,
             depots: Vec::new(),
@@ -264,6 +271,16 @@ impl ClientState {
                     self.feux.insert(t.tile, t);
                 }
                 self.version_feux += 1;
+            }
+            (Ok(ServerMessage::Corps { tiles, .. }), ConnectionStatus::Connected) => {
+                for t in tiles {
+                    if t.cases.is_empty() {
+                        self.corps.remove(&t.tile);
+                    } else {
+                        self.corps.insert(t.tile, t.cases);
+                    }
+                }
+                self.version_corps += 1;
             }
             (Ok(ServerMessage::Constructions { tiles, .. }), ConnectionStatus::Connected) => {
                 for t in tiles {
@@ -487,6 +504,22 @@ mod tests {
         s.receive(&ServerMessage::Comptes { tick: 80, tiles: vec![(loin, 64)] }.encode());
         assert_eq!(s.comptes.get(&loin), Some(&64));
         assert_eq!(s.version_comptes, 2);
+    }
+
+    #[test]
+    fn corps_recus_puis_enleves() {
+        use beta1_common::protocol::CorpsTile;
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let t = TileId { ix: 146, iy: 6839 };
+        s.receive(
+            &ServerMessage::Corps { tick: 40, tiles: vec![CorpsTile { tile: t, cases: vec![(3, 2), (250, 7)] }] }
+                .encode(),
+        );
+        assert_eq!(s.corps.get(&t), Some(&vec![(3, 2), (250, 7)]));
+        s.receive(&ServerMessage::Corps { tick: 80, tiles: vec![CorpsTile { tile: t, cases: vec![] }] }.encode());
+        assert!(s.corps.is_empty(), "liste vide : plus de corps dans la tile");
+        assert_eq!((s.version_corps, s.invalid), (2, 0));
     }
 
     #[test]

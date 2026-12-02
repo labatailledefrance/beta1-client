@@ -50,6 +50,7 @@ pub mod repli;
 pub mod selection;
 pub mod sol;
 pub mod state;
+pub mod tas;
 pub mod territoires;
 pub mod vue;
 
@@ -69,6 +70,8 @@ mod rendu;
 mod reseau;
 mod sons;
 mod terrain;
+/// Bâtiments tramés devant les unités (C-06).
+mod transparence;
 mod vehicules;
 
 /// Point d'entrée du client (`src/main.rs`).

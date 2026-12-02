@@ -966,6 +966,9 @@ fn batir(
                         base_color: Color::WHITE,
                         perceptual_roughness: 1.0,
                         reflectance: 0.1,
+                        // Peut écarter des fragments (trous de C-06) : la prépasse
+                        // de profondeur passe alors par `facade_prepasse.wesl`.
+                        alpha_mode: AlphaMode::Mask(0.5),
                         ..default()
                     },
                     extension: Facade::new(&style.facade, grain.clone()),
