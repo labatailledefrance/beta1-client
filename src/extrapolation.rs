@@ -254,7 +254,8 @@ mod tests {
             drapeaux: 0,
             but: None,
             vehicule: None,
-            munitions: None,
+            munitions: [None; 4],
+            tourelle: None,
         }
     }
 

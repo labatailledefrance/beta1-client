@@ -147,8 +147,11 @@ pub fn cartes(
             carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(e.carburant)));
             *carte.passagers.get_or_insert(0) += u32::from(e.passagers);
         }
-        if let (Some(m), Some(nom)) = (u.munitions, c.and_then(|c| nom_arme(c, textes, u.genre))) {
-            munitions.entry(cle).or_default().push((nom, pourcent(m)));
+        // Munitions de chaque arme du type (canon, coaxiale, tourelleau…).
+        for (k, m) in u.munitions.iter().enumerate() {
+            if let (Some(m), Some(nom)) = (m, c.and_then(|c| nom_arme(c, textes, u.genre, k))) {
+                munitions.entry(cle).or_default().push((nom, pourcent(*m)));
+            }
         }
     }
     for a in aeronefs.iter().filter(|a| sel.0.contains(&a.numero)) {
@@ -221,9 +224,9 @@ pub fn cartes_munitions(
     par.into_values().collect()
 }
 
-/// Nom de l'arme d'un type d'unité (texte du catalogue), s'il en a une.
-fn nom_arme(c: &Catalogue, textes: &Textes, genre: u16) -> Option<String> {
-    let id = c.unites().get(usize::from(genre))?.arme?;
+/// Nom de l'arme de rang `k` d'un type d'unité (texte du catalogue), s'il en a une.
+fn nom_arme(c: &Catalogue, textes: &Textes, genre: u16, k: usize) -> Option<String> {
+    let id = c.unites().get(usize::from(genre))?.armes.get(k)?.arme;
     let arme = c.armes().get(usize::from(id.0))?;
     Some(textes.texte(&format!("arme-{}", arme.id)))
 }
@@ -589,7 +592,8 @@ mod tests {
             drapeaux: 0,
             but: None,
             vehicule: None,
-            munitions: None,
+            munitions: [None; 4],
+            tourelle: None,
         }
     }
 
@@ -599,8 +603,7 @@ mod tests {
             itineraire: IdItineraire(iti),
             vitesse_marche: 1.4,
             vitesse_course: 3.5,
-            arme: None,
-            dotation: 0,
+            armes: vec![],
             vehicule: None,
         };
         let vehicule = |id: &str, places, iti| TypeUnite {
@@ -616,6 +619,7 @@ mod tests {
                 ecart: 12.0,
                 longueur: 7.6,
                 largeur: 3.0,
+                vitesse_tourelle: 0.0,
             }),
             ..unite(id, iti)
         };

@@ -362,7 +362,8 @@ mod tests {
             drapeaux: 0,
             but: None,
             vehicule: None,
-            munitions: None,
+            munitions: [None; 4],
+            tourelle: None,
         }
     }
 
@@ -372,8 +373,7 @@ mod tests {
             itineraire: IdItineraire(0),
             vitesse_marche: 1.4,
             vitesse_course: 3.5,
-            arme: None,
-            dotation: 0,
+            armes: vec![],
             vehicule: None,
         };
         let vehicule = |id: &str, places| TypeUnite {
@@ -387,6 +387,7 @@ mod tests {
                 ecart: 12.0,
                 longueur: 7.6,
                 largeur: 3.0,
+                vitesse_tourelle: 0.0,
             }),
             ..unite(id)
         };

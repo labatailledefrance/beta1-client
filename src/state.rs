@@ -218,6 +218,15 @@ impl ClientState {
                 self.munitions = munitions;
                 self.tick_unites = tick;
                 self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
+                // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet.
+                for t in &tirs {
+                    let rayon =
+                        self.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme))).map(|a| a.rayon_effet);
+                    if let Some(r) = rayon.filter(|r| *r > 0.0) {
+                        let rayon = r.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+                        self.explosions.push((ExplosionVue { pos: t.vers(), rayon, incendiaire: false }, tick));
+                    }
+                }
                 self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
                 self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);
                 self.explosions.extend(explosions.into_iter().map(|x| (x, tick)));
@@ -350,9 +359,10 @@ mod tests {
             drapeaux: 0,
             but: None,
             vehicule: None,
-            munitions: None,
+            munitions: [None; 4],
+            tourelle: None,
         };
-        let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true).unwrap();
+        let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true, 0).unwrap();
         s.receive(
             &ServerMessage::Unites {
                 tick: 10,
