@@ -297,6 +297,7 @@ pub fn run() {
                 souris_unites.run_if(jeu_ouvert),
                 textes_selection,
                 envoyer_vue,
+                envoyer_suivies,
                 placer_camera,
                 peindre_densites,
                 peindre_population,
@@ -1112,6 +1113,35 @@ fn envoyer_vue(connection: Option<NonSend<Connection>>, state: Res<StateRes>, mu
     }
 }
 
+/// Demande au serveur les itinéraires des unités au sol choisies quand la sélection
+/// change ; oublie ceux des unités qui ne sont plus suivies.
+fn envoyer_suivies(
+    connection: Option<NonSend<Connection>>,
+    mut state: ResMut<StateRes>,
+    sel: Res<SelectionRes>,
+    mut abonnement: Local<crate::itineraires::Abonnement>,
+) {
+    let Some(connection) = connection else { return };
+    if state.0.status != ConnectionStatus::Connected {
+        abonnement.oublier();
+        return;
+    }
+    if !sel.is_changed() && !state.is_changed() {
+        return;
+    }
+    let voulue = crate::itineraires::a_suivre(&sel.selection, &sel.connues.unites(&state.0.unites));
+    let Some(m) = abonnement.message(voulue) else { return };
+    if !connection.send(&m.encode()) {
+        warn!("unités suivies non envoyées");
+        abonnement.oublier();
+        return;
+    }
+    let suivies = abonnement.suivies();
+    if state.0.itineraires.keys().any(|n| !suivies.contains(n)) {
+        state.0.itineraires.retain(|n, _| suivies.contains(n));
+    }
+}
+
 /// Place la caméra (orbite autour du point visé), le repère du globe et le fond.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn placer_camera(
@@ -1338,6 +1368,15 @@ fn dessiner_unites(
     gizmos: &mut Gizmos,
 ) {
     let pt = |p: Pos| sol(v, relief, p);
+    // Trait léger d'une unité choisie (dessinée en `c`) vers son but : son itinéraire réel
+    // s'il est connu, sinon tout droit.
+    let trait_vers = |gizmos: &mut Gizmos, c: Vec3, u: &beta1_common::protocol::UniteVue, but: Pos| {
+        let couleur = Color::srgba(0.93, 0.89, 0.82, 0.3);
+        match state.itineraires.get(&u.numero).and_then(|i| i.restant(u.pos)) {
+            Some(r) => gizmos.linestrip(std::iter::once(c).chain(r.trace.iter().skip(1).map(|p| pt(*p))), couleur),
+            None => gizmos.line(c, pt(but), couleur),
+        }
+    };
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
     // Charte : amis en bleu horizon, mordus en cuivre, sélection en papier.
     let vert = crate::interface::charte::AMI;
@@ -1374,8 +1413,8 @@ fn dessiner_unites(
             if sel.selection.0.contains(&u.numero) {
                 gizmos.circle(Isometry3d::from_translation(c), r * 1.3, jaune).resolution(20);
                 if let Some(b) = u.but {
+                    trait_vers(gizmos, c, u, b);
                     let b = pt(b);
-                    gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
                     gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), jaune);
                 }
             }
@@ -1389,8 +1428,8 @@ fn dessiner_unites(
         if sel.selection.0.contains(&u.numero) {
             gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
             if let Some(b) = u.but {
+                trait_vers(gizmos, c, u, b);
                 let b = pt(b);
-                gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
                 let x = rayon;
                 gizmos.line(b - Vec3::new(x, x, 0.0), b + Vec3::new(x, x, 0.0), jaune);
                 gizmos.line(b - Vec3::new(x, -x, 0.0), b + Vec3::new(x, -x, 0.0), jaune);

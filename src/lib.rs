@@ -38,6 +38,7 @@ pub mod donnees;
 pub mod extrapolation;
 pub mod globe;
 pub mod grain;
+pub mod itineraires;
 pub mod lieux;
 pub mod maillage;
 pub mod modeles_arbres;

@@ -14,6 +14,7 @@ use beta1_common::protocol::{
     AeronefVue, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
 };
 
+use crate::itineraires::{ItineraireRecu, Route};
 use crate::selection::{Selection, Textes, phase};
 
 /// Distance (m) au-delà de laquelle un véhicule n'est pas proposé pour embarquer.
@@ -268,8 +269,10 @@ fn moyenne(avant: Option<u8>, n: usize, x: u8) -> u8 {
 pub enum OrdreEnCours {
     /// Aucune unité n'a de but : elles tiennent.
     Tenir,
-    /// Toutes vont au même but, à `distance` m (du centre de la sélection), en ≈ `secondes`.
-    Rejoindre { but: Pos, distance: f32, secondes: Option<f32> },
+    /// Toutes vont au même but, à `distance` m, en ≈ `secondes` : par l'itinéraire réel de
+    /// la plus longue à arriver s'il est connu (`route`), sinon à vol d'oiseau du centre de
+    /// la sélection, à la vitesse de marche du plus lent.
+    Rejoindre { but: Pos, distance: f32, secondes: Option<f32>, route: Route },
     /// Des buts différents.
     Divers,
     /// Tous les choisis sont des aéronefs en patrouille sur des circuits de même forme.
@@ -293,12 +296,14 @@ pub fn centre(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue]) -> 
     Some(p0.offset([sx / n, sy / n]))
 }
 
-/// Ordre en cours : but commun, distance et durée estimée à la vitesse de marche du plus lent.
+/// Ordre en cours : but commun, distance et durée par l'itinéraire réel s'il est connu
+/// (`itineraires`), sinon estimée à vol d'oiseau à la vitesse de marche du plus lent.
 pub fn ordre_en_cours(
     sel: &Selection,
     unites: &[UniteVue],
     aeronefs: &[AeronefVue],
     c: Option<&Catalogue>,
+    itineraires: &BTreeMap<u32, ItineraireRecu>,
 ) -> Option<OrdreEnCours> {
     let choisies: Vec<&UniteVue> = unites.iter().filter(|u| sel.0.contains(&u.numero)).collect();
     let appareils: Vec<&AeronefVue> = aeronefs.iter().filter(|a| sel.0.contains(&a.numero)).collect();
@@ -331,7 +336,12 @@ pub fn ordre_en_cours(
         )
         .fold(f32::INFINITY, f32::min);
     let secondes = (vitesse.is_finite() && vitesse > 0.0).then(|| distance / vitesse);
-    Some(OrdreEnCours::Rejoindre { but: premier, distance, secondes })
+    let au_sol: Vec<&UniteVue> = choisies.iter().copied().filter(|u| u.but.is_some()).collect();
+    let route = crate::itineraires::route(&au_sol, !appareils.is_empty(), itineraires);
+    if let Route::Reelle(r) = &route {
+        return Some(OrdreEnCours::Rejoindre { but: premier, distance: r.distance, secondes: r.secondes, route });
+    }
+    Some(OrdreEnCours::Rejoindre { but: premier, distance, secondes, route })
 }
 
 /// « 412 m », « 1,2 km », « 38 km ».
@@ -349,6 +359,17 @@ pub fn distance(m: f32) -> String {
 pub fn duree(s: f32) -> String {
     let mn = (s / 60.0).round().max(1.0) as u32;
     if mn < 60 { format!("≈ {mn} min") } else { format!("≈ {} h {:02}", mn / 60, mn % 60) }
+}
+
+/// Détail d'un trajet : « 1,2 km · ≈ 15 min » par la route réelle ; à vol d'oiseau
+/// tant que l'itinéraire est en calcul ; « aucun chemin » s'il n'y en a pas.
+pub fn trajet(d: f32, secondes: Option<f32>, route: &Route) -> String {
+    match (route, secondes) {
+        (Route::Aucune, _) => "aucun chemin vers ce but".to_owned(),
+        (Route::Calcul, _) => format!("{} à vol d'oiseau · itinéraire en calcul", distance(d)),
+        (_, Some(s)) => format!("{} · {}", distance(d), duree(s)),
+        (_, None) => distance(d),
+    }
 }
 
 fn virgule(x: f32) -> String {
@@ -579,7 +600,7 @@ mod tests {
         ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
     };
     use beta1_common::geo::TileId;
-    use beta1_common::protocol::EtatVehicule;
+    use beta1_common::protocol::{EtatItineraire, EtatVehicule, PointItineraire};
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
 
@@ -723,11 +744,11 @@ mod tests {
     fn ordre_en_cours_et_durees() {
         let c = catalogue();
         let mut unites = vec![u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0])];
-        assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c)), Some(OrdreEnCours::Tenir));
+        assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &BTreeMap::new()), Some(OrdreEnCours::Tenir));
         let but = BREST.offset([421.0, 0.0]);
         unites[0].but = Some(but);
         unites[1].but = Some(but.offset([3.0, 0.0]));
-        match ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c)) {
+        match ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &BTreeMap::new()) {
             Some(OrdreEnCours::Rejoindre { distance: d, secondes: Some(s), .. }) => {
                 assert!((d - 420.0).abs() < 0.5);
                 assert_eq!(duree(s), "≈ 5 min");
@@ -735,8 +756,28 @@ mod tests {
             }
             o => panic!("{o:?}"),
         }
+        // Itinéraires réels : la distance et la durée sont celles de la plus longue à arriver.
+        let mut its = BTreeMap::new();
+        let pret =
+            |depart: Pos, points: Vec<PointItineraire>| ItineraireRecu { etat: EtatItineraire::Pret, depart, points };
+        let coude = BREST.offset([0.0, 300.0]);
+        its.insert(0, pret(unites[0].pos, vec![PointItineraire::new(coude, 2.0), PointItineraire::new(but, 1.0)]));
+        match ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &its) {
+            Some(OrdreEnCours::Rejoindre { route: Route::Droite, .. }) => {}
+            o => panic!("{o:?}"),
+        }
+        its.insert(1, pret(unites[1].pos, vec![PointItineraire::new(but.offset([3.0, 0.0]), 1.0)]));
+        match ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &its) {
+            Some(OrdreEnCours::Rejoindre { distance: d, secondes: Some(s), route: Route::Reelle(r), .. }) => {
+                let l = 300.0 + 421.0_f32.hypot(300.0);
+                assert!((d - l).abs() < 0.5, "{d}");
+                assert!((s - (150.0 + 421.0_f32.hypot(300.0))).abs() < 0.5, "{s}");
+                assert_eq!(r.trace.len(), 3);
+            }
+            o => panic!("{o:?}"),
+        }
         unites[1].but = Some(BREST.offset([0.0, 900.0]));
-        assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c)), Some(OrdreEnCours::Divers));
+        assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &BTreeMap::new()), Some(OrdreEnCours::Divers));
         assert_eq!(distance(1234.0), "1,2 km");
         assert_eq!(distance(38_400.0), "38 km");
         assert_eq!(duree(4_800.0), "≈ 1 h 20");
