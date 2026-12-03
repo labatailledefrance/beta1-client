@@ -1,0 +1,355 @@
+//! Calques de la carte (C-02, LOCATIONS.md « Carte et calques ») : un
+//! interrupteur par couche dynamique, au-dessus de ceux des catégories de lieux
+//! (`carte_lieux`), en bas à droite ; gardés dans les préférences du joueur,
+//! rien côté serveur. Comme les filtres d'une console de supervision : chacun
+//! choisit ce qu'il regarde, le monde ne change pas.
+//!
+//! Couches : densité des zombies (population et densités à plat), dépôts (rayon
+//! et centre au sol, partout), alertes (un anneau sur chaque unité en alerte) et
+//! la **minicarte** du territoire courant : mer, terre, étranger, zombies de
+//! chaque tile, rectangle de la vue ; un clic y porte la caméra.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui::RelativeCursorPosition;
+
+use beta1_common::geo::Pos;
+
+use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
+use crate::interface::charte::{AMI, CUIVRE, DOUX, PANNEAU, TRAIT};
+use crate::interface::{BARRE, Bloque, Suivi};
+use crate::population::Etendue;
+use crate::terrain::Terrain;
+
+/// Nom du fichier de préférence.
+const CLE: &str = "couches.boutons";
+/// Côté le plus long de la minicarte (pixels).
+const MINI: f32 = 240.0;
+/// Repeinte de la minicarte au plus toutes les … (s) : les comptes changent souvent.
+const REPEINTE: f32 = 4.0;
+/// Rayon de l'anneau d'une unité en alerte (pixels).
+const PIXELS_ALERTE: f32 = 9.0;
+
+/// Couches dynamiques affichées.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Calques {
+    pub zombies: bool,
+    pub depots: bool,
+    pub alertes: bool,
+    pub minicarte: bool,
+}
+
+impl Default for Calques {
+    fn default() -> Calques {
+        Calques { zombies: true, depots: true, alertes: true, minicarte: true }
+    }
+}
+
+/// Couches, dans l'ordre des boutons : nom.
+const NOMS: [&str; 4] = ["Zombies", "Dépôts", "Alertes", "Minicarte"];
+
+impl Calques {
+    fn champ(&mut self, k: usize) -> Option<&mut bool> {
+        match k {
+            0 => Some(&mut self.zombies),
+            1 => Some(&mut self.depots),
+            2 => Some(&mut self.alertes),
+            3 => Some(&mut self.minicarte),
+            _ => None,
+        }
+    }
+
+    fn valeur(self, k: usize) -> bool {
+        [self.zombies, self.depots, self.alertes, self.minicarte].get(k).copied().unwrap_or(false)
+    }
+
+    /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
+    pub fn lire(s: &str) -> Calques {
+        let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
+        if b.len() != NOMS.len() || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
+            return Calques::default();
+        }
+        Calques { zombies: b[0], depots: b[1], alertes: b[2], minicarte: b[3] }
+    }
+
+    /// Texte à garder.
+    pub fn ecrire(self) -> String {
+        (0..NOMS.len()).map(|k| if self.valeur(k) { '1' } else { '0' }).collect()
+    }
+}
+
+/// Colonne des interrupteurs, en bas à droite : couches, puis catégories de lieux.
+#[derive(Component)]
+pub struct SectionLieux;
+#[derive(Component)]
+struct BoutonCouche(usize);
+#[derive(Component)]
+struct MiniCarte;
+#[derive(Component)]
+struct CadreVue;
+
+/// Image de la minicarte : zone peinte, heure de la peinture.
+#[derive(Resource, Default)]
+struct Mini {
+    zone: Option<u8>,
+    image: Option<Handle<Image>>,
+    peinte: f32,
+}
+
+pub struct CalquesPlugin;
+
+impl Plugin for CalquesPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(crate::carte_lieux::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
+            .init_resource::<Mini>()
+            .add_systems(Startup, poser)
+            .add_systems(
+                Update,
+                (cliquer.run_if(crate::app::jeu_ouvert), alertes, peindre, minicarte.run_if(crate::app::jeu_ouvert))
+                    .after(crate::app::placer_camera),
+            );
+    }
+}
+
+/// Bouton d'un interrupteur (couche ou catégorie de lieux), allumé ou non.
+pub fn bouton(allume: bool) -> Color {
+    if allume { PANNEAU } else { Color::srgba(0.06, 0.08, 0.1, 0.3) }
+}
+
+fn poser(mut commands: Commands) {
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            bottom: px(BARRE + 12.0),
+            right: px(12),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(2),
+            ..default()
+        })
+        .with_children(|p| {
+            for (k, nom) in NOMS.iter().enumerate() {
+                p.spawn((
+                    RelativeCursorPosition::default(),
+                    Bloque,
+                    BoutonCouche(k),
+                    BackgroundColor(PANNEAU),
+                    BorderColor::all(TRAIT),
+                    Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
+                ))
+                .with_child((Text::new(*nom), TextColor(DOUX)));
+            }
+            // Les catégories de lieux, dessous, une fois `lieux.bin` lu.
+            p.spawn((
+                SectionLieux,
+                Node { flex_direction: FlexDirection::Column, row_gap: px(2), margin: UiRect::top(px(6)), ..default() },
+            ));
+        });
+    commands
+        .spawn((
+            MiniCarte,
+            Bloque,
+            RelativeCursorPosition::default(),
+            ImageNode::default(),
+            BorderColor::all(TRAIT),
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(BARRE + 12.0),
+                right: px(150),
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_child((
+            CadreVue,
+            BorderColor::all(AMI),
+            Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)), ..default() },
+        ));
+}
+
+/// Clic sur un interrupteur : la couche est allumée ou éteinte, et gardée.
+fn cliquer(
+    souris: Res<ButtonInput<MouseButton>>,
+    mut c: ResMut<Calques>,
+    mut boutons: Query<(&BoutonCouche, &RelativeCursorPosition, &mut BackgroundColor)>,
+) {
+    let clic = souris.just_pressed(MouseButton::Left);
+    let mut change = false;
+    for (b, curseur, mut fond) in &mut boutons {
+        if clic
+            && curseur.cursor_over()
+            && let Some(v) = c.champ(b.0)
+        {
+            *v = !*v;
+            change = true;
+        }
+        let f = bouton(c.valeur(b.0));
+        if fond.0 != f {
+            fond.0 = f;
+        }
+    }
+    if change {
+        crate::carte_lieux::ecrire_pref(CLE, &c.ecrire());
+    }
+}
+
+/// Couche « Alertes » : un anneau cuivre sur chaque unité en alerte, à plat ou sur le relief.
+#[allow(clippy::too_many_arguments)]
+fn alertes(
+    c: Res<Calques>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    ex: Res<Extrapolees>,
+    terrain: Res<Terrain>,
+    fenetres: Query<&Window>,
+    mut gizmos: Gizmos,
+) {
+    let (true, Some(v), Ok(f), false) = (c.alertes, &vue.0, fenetres.single(), globe.actif()) else { return };
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    let r = (PIXELS_ALERTE * v.echelle).max(3.0);
+    for a in &state.0.alertes {
+        let p = ex.position(a.unite).unwrap_or(a.pos);
+        let c = sol(v, relief, p);
+        gizmos.circle(Isometry3d::from_translation(c), r, CUIVRE).resolution(16);
+        gizmos.circle(Isometry3d::from_translation(c), r * 1.4, CUIVRE.with_alpha(0.5)).resolution(16);
+    }
+}
+
+/// Coin sud-ouest (bord) d'une étendue.
+fn coin(e: &Etendue) -> Pos {
+    Pos { tile: e.sud_ouest, local: [-500.0, -500.0] }
+}
+
+/// Place de `p` dans la minicarte de l'étendue `e` : (x, y) de 0 à 1, y vers le bas.
+pub fn place(e: &Etendue, p: Pos) -> [f32; 2] {
+    let d = coin(e).vector_to(p);
+    [d[0] / (e.taille[0] as f32 * 1_000.0), 1.0 - d[1] / (e.taille[1] as f32 * 1_000.0)]
+}
+
+/// Point de l'étendue `e` à la place (x, y) de la minicarte (inverse de [`place`]).
+pub fn point(e: &Etendue, xy: [f32; 2]) -> Pos {
+    coin(e).offset([xy[0] * e.taille[0] as f32 * 1_000.0, (1.0 - xy[1]) * e.taille[1] as f32 * 1_000.0])
+}
+
+/// Repeint l'image de la minicarte : au changement de territoire, puis toutes les [`REPEINTE`] s.
+fn peindre(
+    c: Res<Calques>,
+    vue: Res<VueRes>,
+    state: Res<StateRes>,
+    temps: Res<Time>,
+    population: Res<CouchesPopulation>,
+    mut mini: ResMut<Mini>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let (true, Some(v), Some(pop)) = (c.minicarte, &vue.0, &population.population) else { return };
+    let zone = v.centre.tile.zone();
+    let t = temps.elapsed_secs();
+    if mini.zone == Some(zone) && t - mini.peinte < REPEINTE {
+        return;
+    }
+    let Some(e) = pop.etendues.get(&zone) else { return };
+    let px = pop.minicarte(zone, &state.0.comptes);
+    let mut img = Image::new(
+        Extent3d { width: e.taille[0], height: e.taille[1], depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        px,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    img.sampler = bevy::image::ImageSampler::linear();
+    match mini.image.clone().filter(|_| mini.zone == Some(zone)) {
+        Some(h) => {
+            if let Some(mut i) = images.get_mut(&h) {
+                *i = img;
+            }
+        }
+        None => mini.image = Some(images.add(img)),
+    }
+    mini.zone = Some(zone);
+    mini.peinte = t;
+}
+
+/// Minicarte : taille selon le territoire, rectangle de la vue, clic pour y aller.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn minicarte(
+    c: Res<Calques>,
+    mut vue: ResMut<VueRes>,
+    globe: Res<GlobeRes>,
+    population: Res<CouchesPopulation>,
+    mini: Res<Mini>,
+    souris: Res<ButtonInput<MouseButton>>,
+    fenetres: Query<&Window>,
+    mut suivi: ResMut<Suivi>,
+    mut carte: Query<(&mut Node, &mut ImageNode, &RelativeCursorPosition), (With<MiniCarte>, Without<CadreVue>)>,
+    mut cadre: Query<&mut Node, (With<CadreVue>, Without<MiniCarte>)>,
+) {
+    let Ok((mut n, mut image, curseur)) = carte.single_mut() else { return };
+    let zone = vue.0.as_ref().map(|v| v.centre.tile.zone());
+    let e = population.population.as_ref().zip(zone).and_then(|(p, z)| p.etendues.get(&z).copied());
+    let (true, Some(e), Some(h), false) = (c.minicarte, e, mini.image.clone(), globe.actif()) else {
+        if n.display != Display::None {
+            n.display = Display::None;
+        }
+        return;
+    };
+    if n.display != Display::Flex {
+        n.display = Display::Flex;
+    }
+    if image.image != h {
+        image.image = h;
+    }
+    let k = MINI / e.taille[0].max(e.taille[1]) as f32;
+    let (l, ht) = (e.taille[0] as f32 * k, e.taille[1] as f32 * k);
+    if n.width != px(l) || n.height != px(ht) {
+        n.width = px(l);
+        n.height = px(ht);
+    }
+    let (Some(v), Ok(f)) = (&mut vue.0, fenetres.single()) else { return };
+    // Clic : la caméra va au point choisi (et ne suit plus personne).
+    if souris.just_pressed(MouseButton::Left)
+        && curseur.cursor_over()
+        && let Some(r) = curseur.normalized
+    {
+        suivi.0 = None;
+        v.centre = point(&e, [r.x + 0.5, r.y + 0.5]);
+        v.recaler();
+    }
+    // Rectangle de la vue : l'écran posé à plat autour du point visé, 4 pixels au moins.
+    let [x, y] = place(&e, v.centre);
+    let w = (f.width() * v.echelle / (e.taille[0] as f32 * 1_000.0) * l).max(4.0);
+    let hv = (f.height() * v.echelle / (e.taille[1] as f32 * 1_000.0) * ht).max(4.0);
+    if let Ok(mut cn) = cadre.single_mut() {
+        cn.left = px(x * l - w / 2.0);
+        cn.top = px(y * ht - hv / 2.0);
+        cn.width = px(w);
+        cn.height = px(hv);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beta1_common::geo::TileId;
+
+    #[test]
+    fn preferences() {
+        let mut c = Calques::default();
+        assert_eq!(c.ecrire(), "1111");
+        c.depots = false;
+        assert_eq!(Calques::lire(&c.ecrire()), c);
+        assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
+        assert!(!Calques::lire("0000\n").zombies);
+    }
+
+    #[test]
+    fn place_et_point_se_repondent() {
+        let e = Etendue { sud_ouest: TileId { ix: 100, iy: 6000 }, taille: [1000, 1100] };
+        let p = Pos { tile: TileId { ix: 600, iy: 6550 }, local: [0.0, 0.0] };
+        let [x, y] = place(&e, p);
+        assert!((x - 0.5005).abs() < 1e-4 && (y - (1.0 - 550.5 / 1100.0)).abs() < 1e-4);
+        assert!(point(&e, [x, y]).distance(p) < 1.0);
+        assert_eq!(place(&e, coin(&e)), [0.0, 1.0], "coin sud-ouest : en bas à gauche");
+    }
+}

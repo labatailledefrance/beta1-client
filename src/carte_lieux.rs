@@ -10,6 +10,7 @@ use beta1_common::geodesie;
 use beta1_common::lieux::Lieux;
 
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
 use crate::lieux::{Boutons, COULEURS, ECHELLE_NOMS, NOMS, nommee};
@@ -55,27 +56,29 @@ impl Plugin for CarteLieuxPlugin {
     }
 }
 
-/// Préférence gardée : fichier de `$XDG_CONFIG_HOME/labatailledefrance/`.
-fn fichier_pref() -> Option<std::path::PathBuf> {
+/// Préférence gardée : fichier `cle` de `$XDG_CONFIG_HOME/labatailledefrance/`.
+fn fichier_pref(cle: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
-    Some(base.join("labatailledefrance").join(CLE))
+    Some(base.join("labatailledefrance").join(cle))
 }
 
-fn lire_pref() -> Option<String> {
-    std::fs::read_to_string(fichier_pref()?).ok()
+/// Préférence `cle`, si elle est gardée.
+pub(crate) fn lire_pref(cle: &str) -> Option<String> {
+    std::fs::read_to_string(fichier_pref(cle)?).ok()
 }
 
-fn ecrire_pref(v: &str) {
-    if let Some(f) = fichier_pref() {
+/// Garde la préférence `cle`.
+pub(crate) fn ecrire_pref(cle: &str, v: &str) {
+    if let Some(f) = fichier_pref(cle) {
         let _ = f.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(f, v);
     }
 }
 
 fn lire_boutons(mut c: ResMut<CarteLieux>) {
-    if let Some(s) = lire_pref() {
+    if let Some(s) = lire_pref(CLE) {
         c.boutons = Boutons::lire(&s);
     }
 }
@@ -120,9 +123,10 @@ fn couleur(cat: u8) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
-/// Boutons des catégories présentes, en bas à droite ; étiquettes des lieux nommés.
-fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>) {
-    let Some(l) = &c.lieux else { return };
+/// Boutons des catégories présentes, en bas à droite, sous ceux des couches (`calques`) ;
+/// étiquettes des lieux nommés.
+fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Entity, With<SectionLieux>>) {
+    let (Some(l), Ok(section)) = (&c.lieux, section.single()) else { return };
     if c.panneau {
         return;
     }
@@ -136,28 +140,19 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>) {
         .filter(|(_, l)| nommee(l.categorie) && !l.nom.is_empty())
         .map(|(k, l)| (k, l.nom.clone(), l.categorie))
         .collect();
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            bottom: px(crate::interface::BARRE + 12.0),
-            right: px(12),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(2),
-            ..default()
-        })
-        .with_children(|p| {
-            for cat in presentes {
-                p.spawn((
-                    RelativeCursorPosition::default(),
-                    crate::interface::Bloque,
-                    BoutonCategorie(cat),
-                    BackgroundColor(crate::interface::charte::PANNEAU),
-                    BorderColor::all(crate::interface::charte::TRAIT),
-                    Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
-                ))
-                .with_child((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
-            }
-        });
+    commands.entity(section).with_children(|p| {
+        for cat in presentes {
+            p.spawn((
+                RelativeCursorPosition::default(),
+                crate::interface::Bloque,
+                BoutonCategorie(cat),
+                BackgroundColor(crate::interface::charte::PANNEAU),
+                BorderColor::all(crate::interface::charte::TRAIT),
+                Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
+            ))
+            .with_child((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
+        }
+    });
     for (k, nom, cat) in etiquettes {
         let e = commands
             .spawn((
@@ -186,13 +181,13 @@ fn cliquer(
             c.boutons.0[k] = !c.boutons.0[k];
             change = true;
         }
-        let f = if c.boutons.0[k] { crate::interface::charte::PANNEAU } else { Color::srgba(0.06, 0.08, 0.1, 0.3) };
+        let f = crate::calques::bouton(c.boutons.0[k]);
         if fond.0 != f {
             fond.0 = f;
         }
     }
     if change {
-        ecrire_pref(&c.boutons.ecrire());
+        ecrire_pref(CLE, &c.boutons.ecrire());
     }
 }
 

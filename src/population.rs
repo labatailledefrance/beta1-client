@@ -113,7 +113,39 @@ impl Population {
         }
         px
     }
+
+    /// Pixels RGBA opaques de la minicarte de la zone `zone` (C-02), nord en haut : mer,
+    /// terre, étranger, et les zombies de chaque tile (niveau reçu ou de départ) posés sur
+    /// la terre comme sur la carte.
+    pub fn minicarte(&self, zone: u8, comptes: &BTreeMap<TileId, u8>) -> Vec<u8> {
+        let Some(e) = self.etendues.get(&zone) else { return Vec::new() };
+        let [l, h] = [e.taille[0] as usize, e.taille[1] as usize];
+        let mut px: Vec<u8> = MER.iter().copied().cycle().take(l * h * 4).collect();
+        for t in self.index.tiles().iter().filter(|t| t.tile.zone() == zone) {
+            let fond = if t.flags & 8 != 0 {
+                ETRANGER
+            } else if t.flags & 1 != 0 {
+                SOL
+            } else {
+                continue;
+            };
+            let v = comptes.get(&t.tile).copied().unwrap_or_else(|| self.niveau_depart(t));
+            let c = if v == 0 { [fond[0], fond[1], fond[2], 255] } else { couleur(t, v) };
+            let a = f32::from(c[3]) / 255.0;
+            let m = |k: usize| (f32::from(fond[k]) * (1.0 - a) + f32::from(c[k]) * a).round() as u8;
+            let i = (t.tile.ix - e.sud_ouest.ix) as usize;
+            let j = (t.tile.iy - e.sud_ouest.iy) as usize;
+            let k = ((h - 1 - j) * l + i) * 4;
+            px[k..k + 4].copy_from_slice(&[m(0), m(1), m(2), 255]);
+        }
+        px
+    }
 }
+
+/// Minicarte : mer, terre de France sans zombie, étranger (sRGB, opaques).
+const MER: [u8; 4] = [24, 36, 48, 255];
+const SOL: [u8; 3] = [70, 78, 64];
+const ETRANGER: [u8; 3] = [42, 44, 46];
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +165,25 @@ mod tests {
         ];
         let index = NationalIndex::new(tiles).unwrap_or_default();
         Population::new(index, Depart { publication: "ab".into(), densite: 1.0, zones: 1, sans_zombie: Vec::new() })
+    }
+
+    #[test]
+    fn minicarte_opaque_mer_terre_zombies() {
+        let p = population();
+        let px = p.minicarte(0, &BTreeMap::new());
+        let e = p.etendues[&0];
+        assert_eq!(px.len(), (e.taille[0] * e.taille[1] * 4) as usize);
+        assert!(px.chunks(4).all(|c| c[3] == 255), "opaque");
+        // Ligne du haut (nord) : iy = 6840 ; la tile (147, 6840) n'est pas de la terre (flags 2) : mer.
+        let pixel = |ix: i32, iy: i32| {
+            let k = (((e.sud_ouest.iy + e.taille[1] as i32 - 1 - iy) * e.taille[0] as i32 + ix - e.sud_ouest.ix) * 4)
+                as usize;
+            [px[k], px[k + 1], px[k + 2]]
+        };
+        assert_eq!(pixel(147, 6840), [MER[0], MER[1], MER[2]]);
+        assert_eq!(pixel(146, 6838), SOL, "terre sans zombie");
+        assert_ne!(pixel(145, 6838), SOL, "des zombies : teintée");
+        assert!(p.minicarte(9, &BTreeMap::new()).is_empty(), "zone inconnue");
     }
 
     #[test]
