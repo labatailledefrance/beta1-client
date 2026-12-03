@@ -1,36 +1,53 @@
 //! Modèles d'arbres (B-04, E-01) : `modeles/arbres.p24a` de la publication
-//! d'assets, produit par `blender/arbres.py` (beta1-assets) depuis des
-//! modèles d'essences de France. Logique pure, testée en natif.
+//! d'assets, produit par `blender/arbres.py` (beta1-assets), et leurs textures
+//! `modeles/arbres.p24t`. Logique pure, testée en natif.
 //!
-//! Chaque modèle a une hauteur de 1, le pied à l'origine, +Z en haut, et
-//! trois niveaux de détail en triangles à couleur par face : 0 le modèle
-//! (quelques centaines de triangles), 1 et 2 les enveloppes de ses morceaux
-//! (une centaine, une vingtaine). Le client les met à l'échelle de chaque
-//! arbre ; pour une essence, il tire un modèle parmi ceux du fichier, comme
-//! un tirage dans un pool, pondéré selon la région forestière du département
-//! ([`Region`] : pins des Landes, sapins et épicéas des montagnes, arbres
-//! tropicaux de l'outre-mer…).
+//! Les arbres sont modélisés par le projet (format v2) : branches en tubes
+//! lisses, feuillage en cartes découpées dont les normales sont celles d'une
+//! enveloppe arrondie (la houppe s'éclaire comme un volume), textures peintes.
+//! Chaque modèle a une hauteur de 1, le pied à l'origine, +Z en haut, et trois
+//! niveaux de détail (près, moyen, loin) ; chaque sommet porte sa normale, son
+//! uv et sa couche de texture (écorce opaque ou feuillage découpé). Chaque
+//! essence a sa version brûlée (même squelette, sans feuillage), désignée par
+//! son rang. Le client met chaque arbre à l'échelle ; pour une essence, il tire
+//! un modèle parmi ceux du fichier, comme un tirage dans un pool, pondéré selon
+//! la région forestière du département ([`Region`] : pins des Landes, sapins et
+//! épicéas des montagnes, oliviers du Midi, arbres tropicaux de l'outre-mer…).
 
 use crate::arbres::Essence;
-use crate::relief::lineaire;
 
-/// Chemin du fichier dans la publication d'assets.
+/// Chemin du fichier des modèles dans la publication d'assets.
 pub const CHEMIN: &str = "modeles/arbres.p24a";
+/// Chemin des textures (tableau P24T, une couche par écorce ou feuillage).
+pub const CHEMIN_TEXTURES: &str = "modeles/arbres.p24t";
 /// Niveaux de détail par modèle.
 pub const NIVEAUX: usize = 3;
-/// Modèles au plus, triangles par niveau au plus (garde-fous d'un fichier venu du réseau).
+/// Version du format lue.
+const VERSION: u32 = 2;
+/// Garde-fous d'un fichier venu du réseau : modèles, couches, sommets et
+/// triangles par niveau, coordonnées de texture.
 const MODELES_MAX: u32 = 256;
-const TRIANGLES_MAX: u32 = 20_000;
+const COUCHES_MAX: u32 = 256;
+const SOMMETS_MAX: u32 = 60_000;
+const TRIANGLES_MAX: u32 = 60_000;
+const UV_MAX: f32 = 1000.0;
+/// Rang de version brûlée absent.
+const SANS_BRULE: u16 = 0xFFFF;
 
-/// Un niveau de détail : maillage indexé. Sommets soudés aux niveaux 1 et 2
-/// (couleur moyenne des faces voisines : un tiers des sommets d'une soupe de
-/// triangles), une couleur par face au niveau 0. Le fragment shader recalcule
-/// une normale plate par face (`arbres.wesl`).
+/// Un niveau de détail : maillage indexé. Arbres : normales, uv et couche de
+/// texture par sommet (`couleurs` vide) ; véhicules et constructions : une
+/// couleur par sommet (`normales`, `uv`, `couches` vides).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Niveau {
     pub positions: Vec<[f32; 3]>,
     /// Couleur linéaire.
     pub couleurs: Vec<[f32; 4]>,
+    /// Normales unitaires (arbres).
+    pub normales: Vec<[f32; 3]>,
+    /// Coordonnées de texture, (0, 0) en haut à gauche d'une couche, répétées (arbres).
+    pub uv: Vec<[f32; 2]>,
+    /// Couche de texture de chaque sommet (arbres).
+    pub couches: Vec<u8>,
     pub indices: Vec<u32>,
 }
 
@@ -47,18 +64,81 @@ pub const PALMIER: u8 = 6;
 pub const BRULE: u8 = 7;
 const CODES: usize = 8;
 
-/// Un modèle : code, nom (celui du manifeste de beta1-assets, sans l'auteur), niveaux.
+/// Genre d'une couche de texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Genre {
+    /// Écorce, opaque.
+    Ecorce,
+    /// Feuillage, découpé (transparence en tout ou rien).
+    Feuillage,
+}
+
+/// Silhouette d'un modèle, pour les arbres lointains : cartes croisées à la
+/// texture de son feuillage, comme un imposteur (un décor peint vu de loin).
+/// Repère du modèle (hauteur 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Silhouette {
+    /// Couche de son feuillage (la plus employée).
+    pub couche: u8,
+    /// Bas et haut de la houppe.
+    pub bas: f32,
+    pub haut: f32,
+    /// Rayon de la houppe.
+    pub rayon: f32,
+    /// Couche de l'écorce, si le tronc se voit sous une houppe haute (palmiers).
+    pub tronc: Option<u8>,
+}
+
+/// Un modèle : code, nom (celui de `blender/arbres.py`), version brûlée, niveaux.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Modele {
     pub code: u8,
     pub nom: String,
+    /// Rang de sa version brûlée, s'il en a une.
+    pub brule: Option<u16>,
     pub niveaux: [Niveau; NIVEAUX],
+    /// Silhouette ; aucune sans feuillage (arbres brûlés : niveau 2 de loin aussi).
+    pub silhouette: Option<Silhouette>,
 }
 
-/// Modèles du fichier, et rangs des modèles de chaque essence.
+/// Houppe sous ce point (part de la hauteur) : tronc dessiné dans la silhouette.
+const HOUPPE_HAUTE: f32 = 0.45;
+
+/// Silhouette d'un modèle d'après son niveau le plus fin : boîte du feuillage,
+/// couche de feuillage et d'écorce les plus employées.
+fn silhouette(n: &Niveau, genres: &[Genre]) -> Option<Silhouette> {
+    let mut comptes = vec![0u32; genres.len()];
+    for &c in &n.couches {
+        comptes[usize::from(c)] += 1;
+    }
+    let plus = |g: Genre| {
+        (0..genres.len()).filter(|&c| genres[c] == g && comptes[c] > 0).max_by_key(|&c| comptes[c]).map(|c| c as u8)
+    };
+    let couche = plus(Genre::Feuillage)?;
+    let (mut bas, mut haut, mut rayon) = (f32::MAX, f32::MIN, 0.0f32);
+    for (p, &c) in n.positions.iter().zip(&n.couches) {
+        if genres[usize::from(c)] == Genre::Feuillage {
+            bas = bas.min(p[2]);
+            haut = haut.max(p[2]);
+            rayon = rayon.max(p[0].hypot(p[1]));
+        }
+    }
+    (haut > bas && rayon > 0.0).then(|| Silhouette {
+        couche,
+        bas,
+        haut,
+        rayon,
+        tronc: if bas > HOUPPE_HAUTE { plus(Genre::Ecorce) } else { None },
+    })
+}
+
+/// Modèles du fichier, genres des couches de texture, et rangs des modèles de chaque essence.
 #[derive(Debug, Clone, Default)]
 pub struct Modeles {
     pub modeles: Vec<Modele>,
+    /// Côté d'une couche de texture (px).
+    pub cote: u32,
+    pub genres: Vec<Genre>,
     pools: [Vec<u16>; CODES],
 }
 
@@ -100,40 +180,33 @@ impl Region {
         use Essence::*;
         use Region::*;
         const TROPICAUX: &[(&str, u32)] = &[
-            ("hevea", 2),
-            ("noyer-bresil", 2),
-            ("macassar", 2),
-            ("balsa", 1),
-            ("corymbia", 2),
-            ("arbre-tropical", 3),
+            ("arbre_foret", 4),
+            ("fromager", 2),
+            ("manguier", 2),
+            ("flamboyant", 1),
             ("cocotier", 1),
-            ("palmier-royal", 1),
+            ("palmier_royal", 1),
         ];
         match (self, essence) {
             (Tropicale, Feuillu | Conifere) => TROPICAUX,
-            (Tropicale, Peuplier) => &[("palmier-royal", 1), ("cocotier", 1)],
-            (Tropicale, Fruitier) => &[("bananier", 3), ("cocotier", 1)],
-            (Tropicale, Buisson) => &[("palmier-eventail", 2), ("arbuste", 1)],
-            (Atlantique, Feuillu) => &[
-                ("chene", 5),
-                ("hetre", 2),
-                ("hetre-large", 1),
-                ("frene", 2),
-                ("bouleau", 2),
-                ("sycomore", 1),
-                ("orme", 1),
-            ],
-            (Atlantique, Conifere) => &[("pin", 3), ("sapin", 1), ("epicea", 1)],
-            (Landes, Feuillu) => &[("chene", 5), ("bouleau", 1)],
-            (Landes, Conifere) => &[("pin", 1)],
-            (Montagne, Feuillu) => {
-                &[("hetre", 4), ("hetre-large", 2), ("sycomore", 2), ("frene", 1), ("bouleau", 1), ("chene", 1)]
+            (Tropicale, Peuplier) => &[("palmier_royal", 1), ("cocotier", 1)],
+            (Tropicale, Fruitier) => &[("bananier", 3), ("manguier", 1), ("cocotier", 1)],
+            (Tropicale, Buisson) => &[("palmier_eventail", 1)],
+            (Atlantique, Feuillu) => {
+                &[("chene", 5), ("hetre", 2), ("frene", 2), ("chataignier", 2), ("bouleau", 1), ("tilleul", 1)]
             }
-            (Montagne, Conifere) => &[("sapin", 4), ("epicea", 4), ("pin", 1)],
-            (Mediterranee, Feuillu) => &[("chene", 6), ("frene", 1), ("orme", 1)],
-            (Mediterranee, Conifere) => &[("pin", 1)],
-            (Boreale, Feuillu) => &[("bouleau", 3), ("sycomore", 1)],
+            (Atlantique, Conifere) => &[("pin_sylvestre", 2), ("pin_maritime", 1), ("sapin", 1), ("epicea", 1)],
+            (Landes, Feuillu) => &[("chene", 5), ("bouleau", 1)],
+            (Landes, Conifere) => &[("pin_maritime", 1)],
+            (Montagne, Feuillu) => &[("hetre", 4), ("frene", 1), ("tilleul", 1), ("bouleau", 1), ("chene", 1)],
+            (Montagne, Conifere) => &[("sapin", 4), ("epicea", 4), ("pin_sylvestre", 1)],
+            (Mediterranee, Feuillu) => &[("chene", 6), ("platane", 1), ("frene", 1)],
+            (Mediterranee, Conifere) => &[("pin_maritime", 2), ("pin_sylvestre", 1)],
+            (Mediterranee, Fruitier) => &[("olivier", 4), ("pommier", 1)],
+            (Atlantique | Landes | Montagne, Fruitier) => &[("pommier", 3), ("poirier", 2)],
+            (Boreale, Feuillu) => &[("bouleau", 3)],
             (Boreale, Conifere) => &[("sapin", 1), ("epicea", 1)],
+            (_, Buisson) => &[("noisetier", 1)],
             _ => &[],
         }
     }
@@ -155,45 +228,56 @@ impl<'a> Lecteur<'a> {
     fn u8(&mut self) -> Result<u8, String> {
         Ok(self.octets(1)?[0])
     }
+    fn u16(&mut self) -> Result<u16, String> {
+        let o = self.octets(2)?;
+        Ok(u16::from_le_bytes([o[0], o[1]]))
+    }
     fn u32(&mut self) -> Result<u32, String> {
         let o = self.octets(4)?;
         Ok(u32::from_le_bytes([o[0], o[1], o[2], o[3]]))
     }
 }
 
-/// Soupe de triangles → maillage indexé : sommets soudés (`souder`) ou non.
-fn indexer(pos: &[[f32; 3]], cols: &[[f32; 4]], souder: bool) -> Niveau {
+/// Réel petit-boutiste à l'octet `j` de `o`.
+fn f32_a(o: &[u8], j: usize) -> f32 {
+    f32::from_le_bytes([o[j], o[j + 1], o[j + 2], o[j + 3]])
+}
+
+/// Lit un niveau : sommets de 24 octets (position f32 × 3, normale i8 × 3
+/// snorm, couche u8, uv f32 × 2), puis indices u32 de triangles.
+fn niveau(l: &mut Lecteur, nom: &str, k: usize, couches: usize) -> Result<Niveau, String> {
+    let (s, i) = (l.u32()?, l.u32()?);
+    if s == 0 || s > SOMMETS_MAX || i == 0 || i % 3 != 0 || i / 3 > TRIANGLES_MAX {
+        return Err(format!("arbres.p24a : {nom}, niveau {k} : {s} sommets, {i} indices"));
+    }
     let mut n = Niveau::default();
-    if !souder {
-        for (t, c) in pos.as_chunks::<3>().0.iter().zip(cols) {
-            for p in t {
-                n.indices.push(n.positions.len() as u32);
-                n.positions.push(*p);
-                n.couleurs.push(*c);
-            }
+    for o in l.octets(s as usize * 24)?.as_chunks::<24>().0 {
+        let p = [f32_a(o, 0), f32_a(o, 4), f32_a(o, 8)];
+        // Hauteur 1, pied à l'origine : une marge, pas davantage.
+        if !p.iter().all(|x| x.is_finite() && x.abs() <= 2.0) {
+            return Err(format!("arbres.p24a : {nom}, sommet hors du modèle"));
         }
-        return n;
-    }
-    let mut vus: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
-    let mut sommes: Vec<([f32; 3], f32)> = Vec::new();
-    for (t, c) in pos.as_chunks::<3>().0.iter().zip(cols) {
-        for p in t {
-            let cle = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
-            let i = *vus.entry(cle).or_insert_with(|| {
-                n.positions.push(*p);
-                sommes.push(([0.0; 3], 0.0));
-                (n.positions.len() - 1) as u32
-            });
-            let s = &mut sommes[i as usize];
-            for k in 0..3 {
-                s.0[k] += c[k];
-            }
-            s.1 += 1.0;
-            n.indices.push(i);
+        let q = [o[12], o[13], o[14]].map(|c| f32::from(c as i8) / 127.0);
+        let long = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+        let normale = if long > 1e-3 { q.map(|c| c / long) } else { [0.0, 0.0, 1.0] };
+        let couche = o[15];
+        if usize::from(couche) >= couches {
+            return Err(format!("arbres.p24a : {nom}, couche {couche} inconnue"));
         }
+        let uv = [f32_a(o, 16), f32_a(o, 20)];
+        if !uv.iter().all(|x| x.is_finite() && x.abs() <= UV_MAX) {
+            return Err(format!("arbres.p24a : {nom}, uv hors bornes"));
+        }
+        n.positions.push(p);
+        n.normales.push(normale);
+        n.couches.push(couche);
+        n.uv.push(uv);
     }
-    n.couleurs = sommes.iter().map(|(s, k)| [s[0] / k, s[1] / k, s[2] / k, 1.0]).collect();
-    n
+    n.indices = l.octets(i as usize * 4)?.as_chunks::<4>().0.iter().map(|o| u32::from_le_bytes(*o)).collect();
+    if n.indices.iter().any(|&x| x >= s) {
+        return Err(format!("arbres.p24a : {nom}, niveau {k} : indice hors des sommets"));
+    }
+    Ok(n)
 }
 
 impl Modeles {
@@ -205,14 +289,28 @@ impl Modeles {
             return Err("arbres.p24a : signature inconnue".into());
         }
         let version = l.u32()?;
-        if version != 1 {
+        if version != VERSION {
             return Err(format!("arbres.p24a : version {version} inconnue"));
         }
+        let cote = l.u32()?;
+        let nc = l.u32()?;
+        if !cote.is_power_of_two() || cote > 4096 || nc == 0 || nc > COUCHES_MAX {
+            return Err(format!("arbres.p24a : {nc} couches de {cote} px"));
+        }
+        let genres = l
+            .octets(nc as usize)?
+            .iter()
+            .map(|g| match g {
+                0 => Ok(Genre::Ecorce),
+                1 => Ok(Genre::Feuillage),
+                _ => Err(format!("arbres.p24a : genre de couche {g} inconnu")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let n = l.u32()?;
         if n == 0 || n > MODELES_MAX {
             return Err(format!("arbres.p24a : {n} modèles"));
         }
-        let mut m = Modeles::default();
+        let mut m = Modeles { cote, genres, ..Default::default() };
         for _ in 0..n {
             let code = l.u8()?;
             if usize::from(code) >= CODES {
@@ -220,40 +318,30 @@ impl Modeles {
             }
             let ln = usize::from(l.u8()?);
             let nom = String::from_utf8_lossy(l.octets(ln)?).into_owned();
+            let brule = l.u16()?;
+            if brule != SANS_BRULE && u32::from(brule) >= n {
+                return Err(format!("arbres.p24a : {nom}, version brûlée {brule} hors du fichier"));
+            }
             let mut niveaux: [Niveau; NIVEAUX] = Default::default();
             for (k, niv) in niveaux.iter_mut().enumerate() {
-                let t = l.u32()?;
-                if t == 0 || t > TRIANGLES_MAX {
-                    return Err(format!("arbres.p24a : {nom}, niveau {k} : {t} triangles"));
-                }
-                let t = t as usize;
-                let brut = l.octets(t * 36)?;
-                let mut pos = Vec::with_capacity(t * 3);
-                for p in brut.as_chunks::<12>().0 {
-                    let f = |j: usize| f32::from_le_bytes([p[j], p[j + 1], p[j + 2], p[j + 3]]);
-                    let v = [f(0), f(4), f(8)];
-                    // Hauteur 1, pied à l'origine : une marge, pas davantage.
-                    if !v.iter().all(|x| x.is_finite() && x.abs() <= 2.0) {
-                        return Err(format!("arbres.p24a : {nom}, sommet hors du modèle"));
-                    }
-                    pos.push(v);
-                }
-                let cols: Vec<[f32; 4]> = l
-                    .octets(t * 3)?
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|c| [lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0])
-                    .collect();
-                *niv = indexer(&pos, &cols, k > 0);
+                *niv = niveau(&mut l, &nom, k, m.genres.len())?;
             }
             m.pools[code as usize].push(m.modeles.len() as u16);
-            m.modeles.push(Modele { code, nom, niveaux });
+            let silhouette = silhouette(&niveaux[0], &m.genres);
+            m.modeles.push(Modele { code, nom, brule: (brule != SANS_BRULE).then_some(brule), niveaux, silhouette });
         }
         if l.i != b.len() {
             return Err("arbres.p24a : octets en trop".into());
         }
         Ok(m)
+    }
+
+    /// Modèle brûlé de `modele` : sa version brûlée, sinon un arbre brûlé tiré par `graine`.
+    pub fn brule(&self, modele: u16, graine: u32) -> Option<u16> {
+        self.modeles.get(usize::from(modele)).and_then(|m| m.brule).or_else(|| {
+            let morts = self.de_code(BRULE);
+            (!morts.is_empty()).then(|| morts[graine as usize % morts.len()])
+        })
     }
 
     /// Modèle d'une essence tiré par `graine` dans la région `region`, selon
@@ -300,28 +388,44 @@ pub mod tests {
         fichier_noms(&v)
     }
 
-    /// Fichier minimal de modèles nommés : (code, nom).
+    /// Fichier minimal de modèles nommés : (code, nom) ; deux couches (écorce, feuillage),
+    /// sans version brûlée désignée.
     pub fn fichier_noms(modeles: &[(u8, &str)]) -> Vec<u8> {
+        let v: Vec<(u8, &str, u16)> = modeles.iter().map(|&(c, n)| (c, n, SANS_BRULE)).collect();
+        fichier_complet(&v)
+    }
+
+    /// Fichier minimal : (code, nom, rang de la version brûlée).
+    pub fn fichier_complet(modeles: &[(u8, &str, u16)]) -> Vec<u8> {
         let mut b = b"P24A".to_vec();
-        b.extend(1u32.to_le_bytes());
+        b.extend(VERSION.to_le_bytes());
+        b.extend(4u32.to_le_bytes());
+        b.extend(2u32.to_le_bytes());
+        b.extend([0u8, 1]);
         b.extend((modeles.len() as u32).to_le_bytes());
         let s = [[0.3f32, 0.0, 0.2], [-0.2, 0.25, 0.2], [-0.2, -0.25, 0.2], [0.0, 0.0, 1.0]];
-        let faces = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
-        for &(e, nom) in modeles {
+        let faces = [[0u32, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        for &(e, nom, brule) in modeles {
             b.push(e);
             b.push(nom.len() as u8);
             b.extend(nom.as_bytes());
+            b.extend(brule.to_le_bytes());
             for _ in 0..NIVEAUX {
-                b.extend((faces.len() as u32).to_le_bytes());
+                b.extend((s.len() as u32).to_le_bytes());
+                b.extend((faces.len() as u32 * 3).to_le_bytes());
+                for (k, p) in s.iter().enumerate() {
+                    for x in p {
+                        b.extend(x.to_le_bytes());
+                    }
+                    // Normale vers le haut, couche : écorce au premier sommet, feuillage ailleurs.
+                    b.extend([0, 0, 127, u8::from(k > 0)]);
+                    b.extend(0.5f32.to_le_bytes());
+                    b.extend((k as f32).to_le_bytes());
+                }
                 for f in faces {
                     for i in f {
-                        for x in s[i] {
-                            b.extend(x.to_le_bytes());
-                        }
+                        b.extend(i.to_le_bytes());
                     }
-                }
-                for k in 0..faces.len() {
-                    b.extend([40, 80 + k as u8 * 10, 30]);
                 }
             }
         }
@@ -329,17 +433,23 @@ pub mod tests {
     }
 
     #[test]
-    fn lecture_et_soudure() {
+    fn lecture() {
         let m = Modeles::lire(&fichier(&[0, 1, 0, 4])).unwrap();
         assert_eq!(m.modeles.len(), 4);
+        assert_eq!((m.cote, m.genres.as_slice()), (4, [Genre::Ecorce, Genre::Feuillage].as_slice()));
         assert_eq!(m.modeles[1].code, Essence::Conifere as u8);
-        let fin = &m.modeles[0].niveaux[0];
-        assert_eq!((fin.triangles(), fin.positions.len()), (4, 12));
-        // Soudés : 4 sommets pour 4 triangles, couleur moyenne des faces voisines.
-        let loin = &m.modeles[0].niveaux[2];
-        assert_eq!((loin.triangles(), loin.positions.len()), (4, 4));
-        assert!(loin.couleurs.iter().all(|c| c[3] == 1.0 && c[1] > c[0]));
-        assert!(loin.indices.iter().all(|&i| (i as usize) < loin.positions.len()));
+        let n = &m.modeles[0].niveaux[2];
+        assert_eq!((n.triangles(), n.positions.len()), (4, 4));
+        assert_eq!((n.normales.len(), n.uv.len(), n.couches.len()), (4, 4, 4));
+        assert!(n.couleurs.is_empty());
+        assert_eq!(n.couches, [0, 1, 1, 1]);
+        assert_eq!(n.uv[3], [0.5, 3.0]);
+        assert!(n.normales.iter().all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 1e-4));
+        assert!(n.indices.iter().all(|&i| (i as usize) < n.positions.len()));
+        // Silhouette : boîte des sommets de feuillage (couche 1), houppe basse : pas de tronc.
+        let sil = m.modeles[0].silhouette.unwrap();
+        assert_eq!((sil.couche, sil.bas, sil.haut, sil.tronc), (1, 0.2, 1.0, None));
+        assert!((sil.rayon - 0.2f32.hypot(0.25)).abs() < 1e-6);
     }
 
     #[test]
@@ -354,6 +464,25 @@ pub mod tests {
     }
 
     #[test]
+    fn versions_brulees() {
+        let m = Modeles::lire(&fichier_complet(&[
+            (0, "chene", 1),
+            (BRULE, "chene_brule", SANS_BRULE),
+            (1, "sapin", 3),
+            (BRULE, "sapin_brule", SANS_BRULE),
+            (4, "noisetier", SANS_BRULE),
+        ]))
+        .unwrap();
+        assert_eq!(m.brule(0, 5), Some(1));
+        assert_eq!(m.brule(2, 5), Some(3));
+        // Sans version désignée : un arbre brûlé du fichier.
+        assert!([1, 3].contains(&m.brule(4, 5).unwrap()));
+        assert_eq!(m.de_code(BRULE), [1, 3]);
+        // Rang hors du fichier : refusé.
+        assert!(Modeles::lire(&fichier_complet(&[(0, "chene", 9)])).is_err());
+    }
+
+    #[test]
     fn regions() {
         assert_eq!(Region::de("D040"), Region::Landes);
         assert_eq!(Region::de("D074"), Region::Montagne);
@@ -364,31 +493,35 @@ pub mod tests {
         let m = Modeles::lire(&fichier_noms(&[
             (0, "chene"),
             (0, "hetre"),
-            (1, "pin"),
+            (1, "pin_maritime"),
             (1, "sapin"),
             (1, "epicea"),
-            (TROPICAL, "hevea"),
+            (TROPICAL, "arbre_foret"),
             (PALMIER, "cocotier"),
             (3, "pommier"),
             (3, "bananier"),
+            (3, "olivier"),
             (BRULE, "mort"),
         ]))
         .unwrap();
         let tirages =
             |e, r| -> Vec<&str> { (0..400).map(|g| m.modeles[m.choisir(e, g, r) as usize].nom.as_str()).collect() };
-        // Landes : que des pins ; montagne : surtout sapins et épicéas.
-        assert!(tirages(Essence::Conifere, Region::Landes).iter().all(|n| *n == "pin"));
+        // Landes : que des pins maritimes ; montagne : surtout sapins et épicéas.
+        assert!(tirages(Essence::Conifere, Region::Landes).iter().all(|n| *n == "pin_maritime"));
         let mont = tirages(Essence::Conifere, Region::Montagne);
-        assert!(mont.iter().filter(|n| **n != "pin").count() > 300);
+        assert!(mont.iter().filter(|n| **n != "pin_maritime").count() > 300);
         // Outre-mer : arbres tropicaux et palmiers, jamais de chêne ; bananiers pour les fruitiers.
         let trop = tirages(Essence::Feuillu, Region::Tropicale);
-        assert!(trop.iter().all(|n| ["hevea", "cocotier"].contains(n)), "{trop:?}");
-        assert!(trop.contains(&"hevea") && trop.contains(&"cocotier"));
+        assert!(trop.iter().all(|n| ["arbre_foret", "cocotier"].contains(n)), "{trop:?}");
+        assert!(trop.contains(&"arbre_foret") && trop.contains(&"cocotier"));
         assert!(tirages(Essence::Fruitier, Region::Tropicale).iter().all(|n| ["bananier", "cocotier"].contains(n)));
+        // Midi : surtout des oliviers.
+        let midi = tirages(Essence::Fruitier, Region::Mediterranee);
+        assert!(midi.iter().filter(|n| **n == "olivier").count() > 250);
         // Métropole : jamais de modèle tropical ni brûlé.
         let atl = tirages(Essence::Feuillu, Region::Atlantique);
         assert!(atl.iter().all(|n| ["chene", "hetre"].contains(n)));
-        assert_eq!(m.de_code(BRULE), [9]);
+        assert_eq!(m.de_code(BRULE), [10]);
     }
 
     #[test]
@@ -402,17 +535,35 @@ pub mod tests {
         let mut sig = bon.clone();
         sig[0] = b'X';
         assert!(Modeles::lire(&sig).is_err());
+        let mut v1 = bon.clone();
+        v1[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(Modeles::lire(&v1).is_err(), "version 1");
+        let mut genre = bon.clone();
+        genre[17] = 3;
+        assert!(Modeles::lire(&genre).is_err(), "genre de couche inconnu");
+        // En-tête : 4 + 4 + 4 + 4 + 2 couches + 4 = 22 ; puis code, longueur, nom (2), brûlé (2).
         let mut ess = bon.clone();
-        ess[12] = 9;
+        ess[22] = 9;
         assert!(Modeles::lire(&ess).is_err(), "code inconnu");
         let mut n = bon.clone();
-        n[8..12].copy_from_slice(&100_000u32.to_le_bytes());
+        n[18..22].copy_from_slice(&100_000u32.to_le_bytes());
         assert!(Modeles::lire(&n).is_err(), "trop de modèles");
+        // Premier sommet du premier niveau : après code, longueur, nom, brûlé, sommets, indices.
+        let s0 = 22 + 1 + 1 + 2 + 2 + 4 + 4;
         let mut loin = bon.clone();
-        // Premier x du premier triangle : très loin du modèle.
-        let i = 12 + 2 + 2 + 4;
-        loin[i..i + 4].copy_from_slice(&1e6f32.to_le_bytes());
+        loin[s0..s0 + 4].copy_from_slice(&1e6f32.to_le_bytes());
         assert!(Modeles::lire(&loin).is_err(), "sommet hors du modèle");
+        let mut couche = bon.clone();
+        couche[s0 + 15] = 2;
+        assert!(Modeles::lire(&couche).is_err(), "couche inconnue");
+        let mut uv = bon.clone();
+        uv[s0 + 16..s0 + 20].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Modeles::lire(&uv).is_err(), "uv non fini");
+        // Premier indice du premier niveau : hors des 4 sommets.
+        let i0 = s0 + 4 * 24;
+        let mut ind = bon.clone();
+        ind[i0..i0 + 4].copy_from_slice(&4u32.to_le_bytes());
+        assert!(Modeles::lire(&ind).is_err(), "indice hors des sommets");
         assert!(Modeles::lire(b"").is_err());
     }
 }

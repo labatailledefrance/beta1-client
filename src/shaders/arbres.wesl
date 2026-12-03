@@ -3,11 +3,12 @@
 // Même fichier pour la passe principale et la prépasse (ombres) : l'ombre d'un
 // arbre plie avec lui.
 //
-// Chaque sommet porte (uv) son poids de flexion (0 au pied, 1 à la cime) et la
-// phase de son arbre ; s'y ajoute une phase tirée de l'origine de l'instance
-// (arbres proches : une instance par arbre, phase nulle dans le maillage). L'arbre penche dans le sens où va l'air, d'autant plus
-// que le vent est fort (carré du poids : le tronc reste droit), et oscille
-// autour de cette position avec les rafales.
+// Chaque sommet porte (uv_b) son poids de flexion (0 au pied, 1 à la cime) et
+// la phase de son arbre ; s'y ajoute une phase tirée de l'origine de l'instance
+// (arbres proches : une instance par arbre, phase nulle dans le maillage).
+// L'uv (uv_a) est celui de la texture. L'arbre penche dans le sens où va
+// l'air, d'autant plus que le vent est fort (carré du poids : le tronc reste
+// droit), et oscille autour de cette position avec les rafales.
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
@@ -51,9 +52,9 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let m = mesh_functions::get_world_from_local(vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(v.position, 1.0));
     // `@if` ne garde que l'instruction qui suit : une seule, sinon la variante
-    // sans uv (maillage vide) ne compile pas.
-@if(VERTEX_UVS_A)
-    wp = vec4(wp.xyz + flexion(v.uv.x, fract(v.uv.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
+    // sans uv_b (maillage vide) ne compile pas.
+@if(VERTEX_UVS_B)
+    wp = vec4(wp.xyz + flexion(v.uv_b.x, fract(v.uv_b.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
