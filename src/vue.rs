@@ -18,10 +18,14 @@ use beta1_common::protocol::{ClientMessage, RAYON_MAX};
 
 /// Échelle de départ (m par pixel).
 pub const ECHELLE_DEPART: f32 = 0.5;
-/// Échelles extrêmes (m par pixel) : de la rue (5 cm) au globe entier (20 km).
-pub const ECHELLE_MIN: f32 = 0.05;
+/// Échelles extrêmes (m par pixel) : de tout près (2,5 mm : l'œil à 3,7 m du point visé
+/// dans une fenêtre de 1 080 pixels de haut, un fantassin sur les deux tiers de l'écran)
+/// au globe entier (20 km).
+pub const ECHELLE_MIN: f32 = 0.0025;
 /// Voir [`ECHELLE_MIN`].
 pub const ECHELLE_MAX: f32 = 20_000.0;
+/// Hauteur minimale de l'œil au-dessus du relief (m) : de tout près, une pente ne le cache pas.
+pub const OEIL_SOL: f32 = 1.0;
 /// Déplacement de la caméra au-delà duquel on renvoie la vue au serveur (m).
 pub const RENVOI: f32 = 25.0;
 /// Distance de l'origine au-delà de laquelle on la recale (m).
