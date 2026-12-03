@@ -224,6 +224,20 @@ fn civil(j: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// Heure légale du jour (h, de 0 à 24) dans la zone `zone` à l'heure `heure_ms` (UTC).
+pub fn heure_du_jour(zone: u8, heure_ms: i64) -> f32 {
+    ((heure_ms + decalage(zone, heure_ms) * 60_000).rem_euclid(86_400_000) as f64 / 3_600_000.0) as f32
+}
+
+/// Instant (ms UTC) du même jour légal que `heure_ms`, dans la zone `zone`, où il est `h`
+/// heures (heure légale, de 0 à 24) : l'heure imposée au ciel par l'éditeur.
+pub fn a_l_heure(zone: u8, heure_ms: i64, h: f32) -> i64 {
+    let ms = heure_ms + decalage(zone, heure_ms) * 60_000;
+    let debut = ms - ms.rem_euclid(86_400_000);
+    let voulu = debut + (f64::from(h.clamp(0.0, 24.0)) * 3_600_000.0) as i64;
+    voulu - decalage(zone, heure_ms) * 60_000
+}
+
 /// Heure légale « 14 h 05 » dans la zone `zone`.
 pub fn heure_locale(zone: u8, heure_ms: i64) -> String {
     let mn = (heure_ms.div_euclid(60_000) + decalage(zone, heure_ms)).rem_euclid(1440);
@@ -390,5 +404,20 @@ mod tests {
         // Minuit passé à Paris, pas encore en UTC.
         let soir = (jours(2026, 12, 1) * 86_400 + 23 * 3600 + 30 * 60) * 1000;
         assert_eq!(date_locale(0, soir), "mer. 2 déc.");
+    }
+
+    #[test]
+    fn heure_imposee() {
+        // Brest en hiver (UTC+1) et en été (UTC+2) : midi légal, le même jour.
+        for t in [ms(2030, 12, 3, 22, 40), ms(2030, 7, 14, 3, 5)] {
+            let midi = a_l_heure(0, t, 12.0);
+            assert_eq!(heure_locale(0, midi), "12 h 00");
+            assert_eq!(date_locale(0, midi), date_locale(0, t));
+            assert!((heure_du_jour(0, midi) - 12.0).abs() < 1e-4);
+        }
+        // La Réunion (UTC+4) : 18 h 30 légales.
+        let t = ms(2030, 12, 3, 22, 40);
+        assert_eq!(heure_locale(3, a_l_heure(3, t, 18.5)), "18 h 30");
+        assert!((heure_du_jour(0, ms(2030, 12, 3, 13, 15)) - 14.25).abs() < 1e-4);
     }
 }
