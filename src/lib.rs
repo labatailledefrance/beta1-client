@@ -72,6 +72,8 @@ mod foule;
 pub mod hote;
 mod interface;
 mod mer;
+/// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.
+mod mesure;
 mod pixel;
 /// Toutes les unités sur la carte et le globe (C-02).
 mod positions;

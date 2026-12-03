@@ -355,6 +355,7 @@ pub fn application(mode: Mode) -> App {
     // 1280 × 720, taille par défaut, ses panneaux se recouvrent).
     let mut fenetre = Window { title: titre.into(), ..default() };
     fenetre.set_maximized(true);
+    crate::mesure::regler(&mut fenetre);
     let mut app = App::new();
     app.insert_resource(mode);
     app.add_plugins((
@@ -376,6 +377,7 @@ pub fn application(mode: Mode) -> App {
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
         crate::interface::InterfacePlugin { jeu },
+        crate::mesure::MesurePlugin,
     ))
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
@@ -442,7 +444,6 @@ pub fn application(mode: Mode) -> App {
                 .in_set(EtapeImage::Modeles),
             crate::foule::poser.after(dessiner),
             capture_essai,
-            mesurer_essai,
             mesurer_unites.after(extrapoler),
         ),
     );
@@ -1206,22 +1207,6 @@ fn capture_essai(
         *faite = true;
     } else if *faite && ecoule > attente + 3.0 {
         sortie.write(AppExit::Success);
-    }
-}
-
-/// Essais : `LBDF_MESURE=1` écrit dans le journal, toutes les 5 s, les images
-/// par seconde et la plus longue image de la période.
-fn mesurer_essai(temps: Res<Time>, mut m: Local<(f32, u32, f32)>) {
-    if std::env::var_os("LBDF_MESURE").is_none() {
-        return;
-    }
-    let dt = temps.delta_secs();
-    m.0 += dt;
-    m.1 += 1;
-    m.2 = m.2.max(dt);
-    if m.0 >= 5.0 {
-        info!("mesure : {:.1} images/s, pire image {:.1} ms", m.1 as f32 / m.0, m.2 * 1000.0);
-        *m = (0.0, 0, 0.0);
     }
 }
 
