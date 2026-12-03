@@ -165,6 +165,12 @@ struct Phases {
 /// Ciel, lumière, brouillard, pluie et neige.
 pub struct CielPlugin;
 
+/// Heure imposée au ciel par une application hôte (l'éditeur de scénario) : heure légale
+/// du territoire de la vue (h, de 0 à 24), le jour donné par le serveur ; `None` : l'heure
+/// du serveur. Côté client seulement : le monde ne change pas.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct HeureImposee(pub Option<f32>);
+
 impl Plugin for CielPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "shaders/ciel.wesl");
@@ -173,6 +179,7 @@ impl Plugin for CielPlugin {
             .insert_resource(DirectionalLightShadowMap { size: OMBRES })
             .init_resource::<LumiereCarte>()
             .init_resource::<Phases>()
+            .init_resource::<HeureImposee>()
             .add_systems(Startup, creer)
             .add_systems(Update, appliquer.after(crate::app::placer_camera));
     }
@@ -257,13 +264,17 @@ fn appliquer(
     >,
     mut mats_ciel: ResMut<Assets<MatCiel>>,
     mut mats_pluie: ResMut<Assets<MatPluie>>,
+    imposee: Res<HeureImposee>,
 ) {
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
-    // Essais : `LBDF_HEURE=h` (heure UTC) fixe l'heure du ciel, côté client seulement.
-    let heure = std::env::var("LBDF_HEURE")
-        .ok()
-        .and_then(|h| h.parse::<f64>().ok())
-        .map_or(heure, |h| heure - heure.rem_euclid(86_400_000) + (h * 3_600_000.0) as i64);
+    // L'heure imposée par l'hôte ; sinon, pour les essais, `LBDF_HEURE=h` (heure UTC).
+    let heure = match imposee.0 {
+        Some(h) => ciel::a_l_heure(v.centre.tile.zone(), heure, h),
+        None => std::env::var("LBDF_HEURE")
+            .ok()
+            .and_then(|h| h.parse::<f64>().ok())
+            .map_or(heure, |h| heure - heure.rem_euclid(86_400_000) + (h * 3_600_000.0) as i64),
+    };
     let Some(g) = geo_de(v.centre) else { return };
     let zone = v.centre.tile.zone();
     let m = etat.0.meteo;
