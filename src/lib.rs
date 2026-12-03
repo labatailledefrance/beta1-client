@@ -4,7 +4,9 @@
 //! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
 //! - [`cache`] : cache persistant sur disque des fichiers immuables, clés et intégrité (logique pure) ;
 //! - [`ciel`] : jour et nuit, soleil, lune, nuages, brume, heure légale, résumé de la météo (logique pure) ;
+//! - [`ouverture`] : écran d'ouverture, organismes qui fournissent les données, en fondu (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
+//! - [`introduction`] : textes du scénario après le chargement, en fondu (logique pure) ;
 //! - [`selection`] : sélection des unités, textes du catalogue (logique pure) ;
 //! - [`commandement`] : affichage Commandement, cartes de la sélection, ordres possibles, symboles APP-6 (logique pure) ;
 //! - [`state`] : ce que le client sait du serveur (logique pure, testée en natif) ;
@@ -38,11 +40,13 @@ pub mod donnees;
 pub mod extrapolation;
 pub mod globe;
 pub mod grain;
+pub mod introduction;
 pub mod itineraires;
 pub mod lieux;
 pub mod maillage;
 pub mod modeles_arbres;
 pub mod modeles_vehicules;
+pub mod ouverture;
 pub mod plages;
 pub mod population;
 pub mod relief;
@@ -67,6 +71,8 @@ mod foule;
 mod interface;
 mod mer;
 mod pixel;
+/// Toutes les unités sur la carte et le globe (C-02).
+mod positions;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;

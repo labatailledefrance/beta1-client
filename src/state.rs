@@ -9,7 +9,7 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     AeronefVue, AlerteVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue, FINGERPRINT,
-    FeuTile, MeteoLocale, MunitionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -111,6 +111,9 @@ pub struct ClientState {
     pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
     /// Alertes communes (D-04), dernière liste entière reçue.
     pub alertes: Vec<AlerteVue>,
+    /// Toutes les unités et tous les aéronefs du monde (C-02), dernière liste reçue :
+    /// (tile, numéro) croissants ; la carte et le globe les montrent toutes.
+    pub positions: Vec<PositionVue>,
     /// Heure UTC (ms) d'un tick connu : (tick, heure), donnée au `Welcome`.
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
@@ -157,6 +160,7 @@ impl Default for ClientState {
             depots: Vec::new(),
             cargaisons: BTreeMap::new(),
             alertes: Vec::new(),
+            positions: Vec::new(),
             horloge: None,
             meteo: MeteoLocale::CALME,
             invalid: 0,
@@ -305,6 +309,7 @@ impl ClientState {
                 }
             }
             (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
+            (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
@@ -556,6 +561,10 @@ mod tests {
         assert_eq!(s.alertes, vec![a]);
         s.receive(&ServerMessage::Alertes { tick: 10, alertes: vec![] }.encode());
         assert!(s.alertes.is_empty() && s.invalid == 0);
+        let p = PositionVue::new(12, 3, true, Pos { tile: TileId { ix: 396, iy: 6931 }, local: [40.0, -8.0] });
+        s.receive(&ServerMessage::Positions { tick: 11, positions: vec![p] }.encode());
+        assert_eq!(s.positions, vec![p]);
+        assert_eq!(s.invalid, 0);
     }
 
     #[test]
