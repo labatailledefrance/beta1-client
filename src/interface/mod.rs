@@ -120,43 +120,60 @@ struct Aide;
 #[derive(Component)]
 struct CarteSel(Vec<u32>);
 
-pub struct InterfacePlugin;
+/// Interface : celle du jeu (`jeu`), ou rien que le curseur sur les panneaux pour l'éditeur,
+/// qui a la sienne ([`InterfaceExterne`]).
+pub struct InterfacePlugin {
+    pub jeu: bool,
+}
+
+/// Interface d'une application hôte (l'éditeur), qu'elle met à jour à chaque image.
+#[derive(Resource, Default)]
+pub struct InterfaceExterne {
+    /// Le curseur y est : compté dans [`SourisSurInterface`] (ni clic ni glisser au monde).
+    pub souris: bool,
+    /// Elle prend le clavier (champ de saisie) : ni déplacement de la caméra ni touches 1 à 6.
+    pub clavier: bool,
+}
 
 impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Affichage>()
             .init_resource::<SourisSurInterface>()
+            .init_resource::<InterfaceExterne>()
             .init_resource::<Toast>()
             .init_resource::<Suivi>()
             .init_resource::<HauteurVisee>()
             .init_resource::<patrouille::Patrouillage>()
-            .init_resource::<Symboles>()
-            .add_systems(Startup, (symboles, poser))
-            .add_systems(
-                Update,
-                (
-                    souris_sur_interface,
-                    changer_affichage.run_if(jeu_ouvert),
-                    onglets,
-                    bandeau,
-                    selection,
-                    choisir_carte.run_if(jeu_ouvert),
-                    ordres.run_if(jeu_ouvert),
-                    patrouille::poser.run_if(jeu_ouvert),
-                    construction::choisir.run_if(jeu_ouvert),
-                    construction::fiche,
-                    construction::etiquette,
-                    logistique::liste.run_if(jeu_ouvert),
-                    chargement::choisir.run_if(jeu_ouvert),
-                    alertes::liste.run_if(jeu_ouvert),
-                    logistique::dessiner,
-                    toast,
-                    monde::dessiner,
-                    monde::apercu_patrouille,
-                    essai,
-                )
-                    .chain(),
-            );
+            .init_resource::<Symboles>();
+        if !self.jeu {
+            app.add_systems(Update, souris_sur_interface);
+            return;
+        }
+        app.add_systems(Startup, (symboles, poser)).add_systems(
+            Update,
+            (
+                souris_sur_interface,
+                changer_affichage.run_if(jeu_ouvert),
+                onglets,
+                bandeau,
+                selection,
+                choisir_carte.run_if(jeu_ouvert),
+                ordres.run_if(jeu_ouvert),
+                patrouille::poser.run_if(jeu_ouvert),
+                construction::choisir.run_if(jeu_ouvert),
+                construction::fiche,
+                construction::etiquette,
+                logistique::liste.run_if(jeu_ouvert),
+                chargement::choisir.run_if(jeu_ouvert),
+                alertes::liste.run_if(jeu_ouvert),
+                logistique::dessiner,
+                toast,
+                monde::dessiner,
+                monde::apercu_patrouille,
+                essai,
+            )
+                .chain(),
+        );
     }
 }
 
@@ -409,8 +426,9 @@ fn poser(mut commands: Commands) {
 fn souris_sur_interface(
     mut s: ResMut<SourisSurInterface>,
     noeuds: Query<(&RelativeCursorPosition, &InheritedVisibility, &Node), With<Bloque>>,
+    externe: Res<InterfaceExterne>,
 ) {
-    let sur = noeuds.iter().any(|(r, v, n)| r.cursor_over() && v.get() && n.display != Display::None);
+    let sur = externe.souris || noeuds.iter().any(|(r, v, n)| r.cursor_over() && v.get() && n.display != Display::None);
     if s.0 != sur {
         s.0 = sur;
     }
