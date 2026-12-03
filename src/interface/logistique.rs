@@ -167,7 +167,9 @@ pub(super) fn liste(
     *faite = voulues;
 }
 
-/// Rayon de service des dépôts, tracé au sol, et leur centre (en Logistique et Construction).
+/// Rayon de service des dépôts, tracé au sol, et leur centre : en Logistique et
+/// Construction, et partout quand la couche « Dépôts » est allumée (C-02).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dessiner(
     a: Res<Affichage>,
     vue: Res<VueRes>,
@@ -175,9 +177,11 @@ pub(super) fn dessiner(
     state: Res<StateRes>,
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
+    calques: Res<crate::calques::Calques>,
     mut gizmos: Gizmos,
 ) {
-    if !matches!(*a, Affichage::Logistique | Affichage::Construction) || globe.actif() {
+    let couche = calques.depots;
+    if !(couche || matches!(*a, Affichage::Logistique | Affichage::Construction)) || globe.actif() {
         return;
     }
     let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };

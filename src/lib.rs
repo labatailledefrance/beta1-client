@@ -55,6 +55,7 @@ pub mod territoires;
 pub mod vue;
 
 mod app;
+mod calques;
 mod carte_lieux;
 mod ciel_rendu;
 /// Constructions : chantiers et constructions bâties, fantôme de l'affichage Construction.

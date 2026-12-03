@@ -105,8 +105,8 @@ struct Couches {
 
 /// Population de toutes les tiles : une couche par zone de projection.
 #[derive(Resource, Default)]
-struct CouchesPopulation {
-    population: Option<Population>,
+pub(crate) struct CouchesPopulation {
+    pub(crate) population: Option<Population>,
     zones: BTreeMap<u8, Couche>,
     /// (version des comptes, version des densités) de la dernière peinture.
     peinte: Option<(u64, u64)>,
@@ -266,6 +266,7 @@ pub fn run() {
         crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
         crate::transparence::TransparencePlugin,
+        crate::calques::CalquesPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
         crate::interface::InterfacePlugin,
@@ -2327,8 +2328,18 @@ fn placer_couches(
     mut mats: ResMut<Assets<MatPlat>>,
     mut q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>,
     lumiere: Res<crate::ciel_rendu::LumiereCarte>,
+    calques: Res<crate::calques::Calques>,
 ) {
     let Some(v) = &vue.0 else { return };
+    // Couche « densité des zombies » éteinte (C-02) : densités et population cachées.
+    let cacher = |q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>, e: Entity| {
+        if !calques.zombies
+            && let Ok((_, mut vis, _)) = q.get_mut(e)
+            && *vis != Visibility::Hidden
+        {
+            *vis = Visibility::Hidden;
+        }
+    };
     let g = globe.globe.as_ref();
     let dist = v.distance(hauteur(&fenetres));
     // Globe : derrière tout, à partir de quelques dizaines de kilomètres.
@@ -2351,6 +2362,7 @@ fn placer_couches(
     for (t, c) in &mut couches.tiles {
         let rect = (t.zone(), f64::from(t.zone_ix()) * 1000.0, f64::from(t.iy) * 1000.0, 1000.0, 1000.0);
         poser_couche(c, rect, 0, v, g, &quad, &mut meshes, &mut q);
+        cacher(&mut q, c.entite);
     }
     // Carte de fond : les niveaux fins sur le territoire, à partir de 32 km sur le globe.
     for (&k, c) in carte_res.tuiles.iter_mut() {
@@ -2378,6 +2390,7 @@ fn placer_couches(
             f64::from(e.taille[1]) * 1000.0,
         );
         poser_couche(c, rect, 48, v, g, &quad, &mut meshes, &mut q);
+        cacher(&mut q, c.entite);
         // Sur le globe, la population est la seule vue des zombies : pleine.
         let a = if actif { 0.85 } else { alpha };
         if mats.get(&c.materiau).is_some_and(|m| (m.reglage.x - a).abs() > 0.01)
