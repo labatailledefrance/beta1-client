@@ -351,11 +351,15 @@ pub fn application(mode: Mode) -> App {
         Mode::Editeur => "La Bataille de France — éditeur de scénario",
     };
     let jeu = mode == Mode::Jeu;
+    // Fenêtre agrandie à l'ouverture : l'interface est faite pour 1920 × 1080 (en
+    // 1280 × 720, taille par défaut, ses panneaux se recouvrent).
+    let mut fenetre = Window { title: titre.into(), ..default() };
+    fenetre.set_maximized(true);
     let mut app = App::new();
     app.insert_resource(mode);
     app.add_plugins((
         DefaultPlugins
-            .set(WindowPlugin { primary_window: Some(Window { title: titre.into(), ..default() }), ..default() })
+            .set(WindowPlugin { primary_window: Some(fenetre), ..default() })
             // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
             // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
