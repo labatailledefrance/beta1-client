@@ -1,53 +1,28 @@
 //! Écran d'ouverture, avant l'écran de chargement : les organismes dont le jeu
-//! utilise les données, en fondu (apparition, tenue, disparition). Chacun par
-//! son logo s'il est dans la publication d'assets (`logos/`), sinon par son
-//! nom ; sous chaque groupe, les données qu'il fournit. Une touche ou un clic
-//! le passe. Logique pure, testée en natif ; l'écran est posé par `app`.
+//! utilise les données, par leur nom, en fondu (apparition, tenue, disparition) ;
+//! sous chaque groupe, les données qu'il fournit. Une touche ou un clic le
+//! passe. Logique pure, testée en natif ; l'écran est posé par `app`.
 //!
 //! Il ne s'ouvre qu'une fois les polices de l'interface là : elles passent
 //! avant tout le reste du chargement (le reste attend la publication, que
 //! `app` ne rend qu'avec elles), et ni lui ni l'écran de chargement ne
 //! s'affichent jamais dans une autre police.
 
-/// Un organisme : nom affiché, et logo dans la publication d'assets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Organisme {
-    pub nom: &'static str,
-    pub logo: &'static str,
-}
-
 /// Une source : ses organismes et les données qu'ils fournissent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Source {
-    pub organismes: &'static [Organisme],
+    pub organismes: &'static [&'static str],
     pub donnees: &'static str,
-}
-
-const fn org(nom: &'static str, logo: &'static str) -> Organisme {
-    Organisme { nom, logo }
 }
 
 /// Sources des données du jeu, dans l'ordre affiché.
 pub const SOURCES: [Source; 5] = [
-    Source { organismes: &[org("IGN", "logos/ign.png")], donnees: "BD TOPO, RGE ALTI" },
-    Source { organismes: &[org("Insee", "logos/insee.png")], donnees: "Population carroyée" },
-    Source { organismes: &[org("Météo-France", "logos/meteo-france.png")], donnees: "Prévisions ARPEGE" },
-    Source {
-        organismes: &[
-            org("CNES", "logos/cnes.png"),
-            org("LEGOS", "logos/legos.png"),
-            org("NOVELTIS", "logos/noveltis.png"),
-            org("CLS", "logos/cls.png"),
-        ],
-        donnees: "Marées FES2022 (AVISO)",
-    },
-    Source { organismes: &[org("Natural Earth", "logos/natural-earth.png")], donnees: "Terres du globe" },
+    Source { organismes: &["IGN"], donnees: "BD TOPO, RGE ALTI" },
+    Source { organismes: &["Insee"], donnees: "Population carroyée" },
+    Source { organismes: &["Météo-France"], donnees: "Prévisions ARPEGE" },
+    Source { organismes: &["CNES", "LEGOS", "NOVELTIS", "CLS"], donnees: "Marées FES2022 (AVISO)" },
+    Source { organismes: &["Natural Earth"], donnees: "Terres du globe" },
 ];
-
-/// Tous les organismes, dans l'ordre : leur rang est celui de leur logo.
-pub fn organismes() -> impl Iterator<Item = &'static Organisme> {
-    SOURCES.iter().flat_map(|s| s.organismes.iter())
-}
 
 /// Durées du fondu (s).
 pub const APPARITION: f32 = 0.8;
@@ -123,14 +98,8 @@ mod tests {
 
     #[test]
     fn sources() {
-        let n = organismes().count();
-        assert_eq!(n, 8);
-        // Logos rangés dans `logos/`, en PNG, noms ASCII en minuscules, tous différents.
-        let logos: std::collections::BTreeSet<&str> = organismes().map(|o| o.logo).collect();
-        assert_eq!(logos.len(), n);
-        for l in logos {
-            let nom = l.strip_prefix("logos/").and_then(|x| x.strip_suffix(".png")).unwrap();
-            assert!(nom.bytes().all(|o| o.is_ascii_lowercase() || o == b'-'), "{l}");
-        }
+        let noms: Vec<&str> = SOURCES.iter().flat_map(|s| s.organismes.iter().copied()).collect();
+        assert_eq!(noms.len(), 8);
+        assert!(SOURCES.iter().all(|s| !s.organismes.is_empty() && !s.donnees.is_empty()));
     }
 }

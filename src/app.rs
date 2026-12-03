@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
-use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -58,7 +58,7 @@ pub(crate) fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
     c.0.ferme
 }
 
-/// Écran d'ouverture (module `ouverture`) : polices reçues, logos, fondu.
+/// Écran d'ouverture (module `ouverture`) : polices reçues, fondu.
 #[derive(Resource, Default)]
 pub(crate) struct OuvertureRes {
     /// Publication lue, rendue au reste du client (`DonneesRes`) une fois les polices reçues :
@@ -66,8 +66,6 @@ pub(crate) struct OuvertureRes {
     attente: Option<Publications>,
     /// Réponses des polices reçues, chargées ou non (trois en tout).
     polices: u8,
-    /// Logo de chaque organisme (rang de `ouverture::organismes`) ; `None` avant le manifeste des assets.
-    logos: Option<Vec<Logo>>,
     /// Instant de l'ouverture, recalé quand le joueur passe l'écran.
     debut: Option<f32>,
     /// Écran fermé, une fois pour toutes : l'écran de chargement prend la suite.
@@ -77,18 +75,10 @@ pub(crate) struct OuvertureRes {
 /// Polices de l'interface demandées.
 const POLICES: u8 = 3;
 
-/// Logo d'un organisme.
-enum Logo {
-    /// Hors de la publication d'assets, ou illisible : son nom à la place.
-    Absent,
-    Demande,
-    Pret(Handle<Image>),
-}
-
 impl OuvertureRes {
-    /// Polices et logos reçus (ou absents) : l'écran peut s'ouvrir.
+    /// Polices reçues (chargées ou non) : l'écran peut s'ouvrir.
     fn pret(&self) -> bool {
-        self.polices >= POLICES && self.logos.as_ref().is_some_and(|l| l.iter().all(|x| !matches!(x, Logo::Demande)))
+        self.polices >= POLICES
     }
 }
 
@@ -96,7 +86,7 @@ impl OuvertureRes {
 #[derive(Component)]
 struct Ouverture;
 
-/// Texte ou image de l'écran d'ouverture, et sa couleur pleine : son opacité suit le fondu.
+/// Texte de l'écran d'ouverture, et sa couleur pleine : son opacité suit le fondu.
 #[derive(Component)]
 struct Fondu(Color);
 
@@ -219,8 +209,6 @@ enum Requete {
     /// Police de l'interface : 0 DotGothic16 (repli), 1 texte, 2 titres. Par nos requêtes,
     /// comme le reste : bornées, réessayées après un 429, gardées dans le cache disque.
     Police(u8),
-    /// Logo d'un organisme (rang dans `ouverture::organismes`), pour l'écran d'ouverture.
-    Logo(u8),
 }
 
 /// Index d'un paquet de la carte : demandé, absent, ou (x, y) → (décalage, taille).
@@ -609,7 +597,7 @@ fn introduction(
     let mut t = maintenant - debut;
     if clavier.just_pressed(KeyCode::Escape) {
         t = duree(&longueurs);
-    } else if clavier.get_just_pressed().next().is_some() || souris.get_just_pressed().next().is_some() {
+    } else if passer_demande(&clavier, &souris) {
         t = passer(t, &longueurs);
     }
     intro.debut = Some(maintenant - t);
@@ -693,7 +681,7 @@ fn introduction(
     }
 }
 
-/// Écran d'ouverture : s'ouvre une fois les polices et les logos là (rien ne s'affiche
+/// Écran d'ouverture : s'ouvre une fois les polices là (rien ne s'affiche
 /// avant dans une autre police), fond, se passe d'une touche ou d'un clic ; une erreur
 /// (données, connexion) l'abrège, pour que l'écran de chargement la montre.
 #[allow(clippy::too_many_arguments)]
@@ -706,7 +694,7 @@ fn ouverture(
     clavier: Res<ButtonInput<KeyCode>>,
     souris: Res<ButtonInput<MouseButton>>,
     racine: Query<Entity, With<Ouverture>>,
-    mut fondus: Query<(&Fondu, Option<&mut TextColor>, Option<&mut ImageNode>)>,
+    mut fondus: Query<(&Fondu, &mut TextColor)>,
 ) {
     use crate::ouverture::{ATTENTE_MAX, opacite, passer};
     if ouv.fini {
@@ -727,14 +715,13 @@ fn ouverture(
         } else if ouv.pret()
             && let Ok(r) = racine.single()
         {
-            poser_ouverture(&mut commands, r, ouv.logos.as_deref().unwrap_or_default());
+            poser_ouverture(&mut commands, r);
             ouv.debut = Some(maintenant);
         }
         return;
     };
     let mut t = maintenant - debut;
-    let passe = clavier.get_just_pressed().next().is_some() || souris.get_just_pressed().next().is_some();
-    if passe || erreur {
+    if passer_demande(&clavier, &souris) || erreur {
         t = passer(t);
         ouv.debut = Some(maintenant - t);
     }
@@ -742,24 +729,46 @@ fn ouverture(
         fermer(&mut commands, &mut ouv);
         return;
     };
-    for (Fondu(c), texte, image) in &mut fondus {
-        let c = c.with_alpha(c.alpha() * o);
-        if let Some(mut x) = texte {
-            x.0 = c;
-        }
-        if let Some(mut x) = image {
-            x.color = c;
-        }
+    for (Fondu(c), mut texte) in &mut fondus {
+        texte.0 = c.with_alpha(c.alpha() * o);
     }
 }
 
+/// Le joueur passe un écran (ouverture, texte de l'introduction) : un clic, ou une touche
+/// autre qu'une touche de modification. Alt, Ctrl, Maj et Super n'y comptent pas : le
+/// système en rejoue la pression quand la fenêtre prend le focus (Alt gauche, 0,3 s après
+/// l'ouverture), et Alt-Tab ne doit rien passer.
+fn passer_demande(clavier: &ButtonInput<KeyCode>, souris: &ButtonInput<MouseButton>) -> bool {
+    use KeyCode::*;
+    let modification = |k: &&KeyCode| {
+        matches!(
+            k,
+            AltLeft
+                | AltRight
+                | ControlLeft
+                | ControlRight
+                | ShiftLeft
+                | ShiftRight
+                | SuperLeft
+                | SuperRight
+                | Meta
+                | Hyper
+                | Fn
+                | FnLock
+                | CapsLock
+                | NumLock
+                | ScrollLock
+        )
+    };
+    clavier.get_just_pressed().any(|k| !modification(&k)) || souris.get_just_pressed().next().is_some()
+}
+
 /// Contenu de l'écran d'ouverture : une ligne d'en-tête, puis chaque source, ses
-/// organismes (logo, sinon nom) et ses données ; tout transparent, le fondu l'éclaire.
-fn poser_ouverture(commands: &mut Commands, racine: Entity, logos: &[Logo]) {
+/// organismes et ses données ; tout transparent, le fondu l'éclaire.
+fn poser_ouverture(commands: &mut Commands, racine: Entity) {
     use crate::interface::charte::{DOUX, PAPIER, Style, texte};
     use crate::ouverture::SOURCES;
     let invisible = |c: Color| c.with_alpha(0.0);
-    let mut rang = 0;
     commands.entity(racine).with_children(|r| {
         r.spawn((texte("Avec les données de", 24.0, invisible(DOUX)), Fondu(DOUX)));
         r.spawn(Node {
@@ -787,32 +796,16 @@ fn poser_ouverture(commands: &mut Commands, racine: Entity, logos: &[Logo]) {
                                 flex_direction: FlexDirection::Row,
                                 align_items: AlignItems::Center,
                                 column_gap: px(20),
-                                min_height: px(72),
                                 ..default()
                             })
                             .with_children(|noms| {
-                                for o in s.organismes {
-                                    match logos.get(rang) {
-                                        Some(Logo::Pret(h)) => {
-                                            noms.spawn((
-                                                ImageNode {
-                                                    color: invisible(Color::WHITE),
-                                                    ..ImageNode::new(h.clone())
-                                                },
-                                                Node { height: px(72), max_width: px(240), ..default() },
-                                                Fondu(Color::WHITE),
-                                            ));
-                                        }
-                                        _ => {
-                                            noms.spawn((
-                                                Text::new(o.nom.to_uppercase()),
-                                                Style::Titre(36.0),
-                                                TextColor(invisible(PAPIER)),
-                                                Fondu(PAPIER),
-                                            ));
-                                        }
-                                    }
-                                    rang += 1;
+                                for nom in s.organismes {
+                                    noms.spawn((
+                                        Text::new(nom.to_uppercase()),
+                                        Style::Titre(36.0),
+                                        TextColor(invisible(PAPIER)),
+                                        Fondu(PAPIER),
+                                    ));
                                 }
                             });
                         source.spawn((texte(s.donnees, 20.0, invisible(DOUX)), Fondu(DOUX)));
@@ -893,6 +886,7 @@ fn poll_requetes(
                 && let Some(p) = ouv.attente.take()
             {
                 requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
+                requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
                 etat.0.publications = Some(p);
             }
             let Some(h) = polices.as_ref().and_then(|p| p.get(usize::from(k))) else { continue };
@@ -908,30 +902,6 @@ fn poll_requetes(
                 }
                 // Publication d'avant les polices de la charte : DotGothic16 reste.
                 Err(e) => warn!("police {k} absente ({e}) : police de repli"),
-            }
-            continue;
-        }
-        // Logo de l'écran d'ouverture : illisible ou absent, le nom de l'organisme le remplace.
-        if let Requete::Logo(k) = cle {
-            let logo = match r.map_err(|e| e.to_string()).and_then(|rep| {
-                Image::from_buffer(
-                    &rep.octets,
-                    ImageType::Extension("png"),
-                    CompressedImageFormats::NONE,
-                    true,
-                    ImageSampler::linear(),
-                    RenderAssetUsages::default(),
-                )
-                .map_err(|e| e.to_string())
-            }) {
-                Ok(img) => Logo::Pret(images.add(img)),
-                Err(e) => {
-                    warn!("logo {k} : {e}");
-                    Logo::Absent
-                }
-            };
-            if let Some(x) = ouv.logos.as_mut().and_then(|l| l.get_mut(usize::from(k))) {
-                *x = logo;
             }
             continue;
         }
@@ -1026,9 +996,7 @@ fn poll_requetes(
                 Ok(p) => {
                     // Cache : seules les publications courantes restent.
                     crate::disque::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
-                    // D'abord les polices et le manifeste des assets (logos de l'écran d'ouverture) ;
-                    // le reste attend les polices (`ouv.attente`).
-                    requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
+                    // D'abord les polices seules ; le reste attend qu'elles soient là (`ouv.attente`).
                     // Polices : poignées réservées tout de suite, remplies à la réception.
                     let h = [(); 3].map(|_| fonts.reserve_handle());
                     for (k, f) in [donnees::POLICE, donnees::POLICE_TEXTE, donnees::POLICE_TITRE].iter().enumerate() {
@@ -1063,30 +1031,14 @@ fn poll_requetes(
                     etat.0.empreinte_monde = Some(e.to_owned());
                 }
             }
-            Requete::ManifesteAssets => {
-                etat.0.fichiers = Some(donnees::fichiers(&texte));
-                // Logos de l'écran d'ouverture : ceux que la publication contient.
-                let p = ouv.attente.as_ref().or(etat.0.publications.as_ref());
-                let logos = crate::ouverture::organismes()
-                    .enumerate()
-                    .map(|(k, o)| match p {
-                        Some(p) if donnees::contient(&texte, o.logo) => {
-                            requetes.get_essentiel(Requete::Logo(k as u8), &p.url_assets(o.logo));
-                            Logo::Demande
-                        }
-                        _ => Logo::Absent,
-                    })
-                    .collect();
-                ouv.logos = Some(logos);
-            }
+            Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&texte)),
             Requete::Index
             | Requete::Monde
             | Requete::PaquetCarte(..)
             | Requete::TuileCarte(..)
             | Requete::PaquetComplet(..)
             | Requete::PlageCarte(..)
-            | Requete::Police(..)
-            | Requete::Logo(..) => {}
+            | Requete::Police(..) => {}
         }
     }
 }
