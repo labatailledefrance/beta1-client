@@ -1,6 +1,6 @@
 // Passe pixel art (E-01, portée de P-24), adaptée de pixelart-gaussiansplat (Mert Cobanov, MIT) aux
 // maillages : grille fixe à l'écran, vote de palette sur 4 échantillons par
-// pixel d'art, contours d'après la profondeur.
+// pixel d'art (un seul pour un pixel d'art de 1), contours d'après la profondeur.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 @group(0) @binding(0) var ecran: texture_2d<f32>;
@@ -45,13 +45,17 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let base = cel * n;
     let q = max(n / 4, 0);
     let lim = vec2<i32>(textureDimensions(ecran)) - 1;
+    // Échantillons distincts : un seul quand le pixel d'art fait un pixel (réglage retenu),
+    // les quatre tomberaient sur le même (couleur et vote de palette faits quatre fois).
+    let m = select(4, 1, n == 1);
     var e: array<vec3<f32>, 4>;
     var moy = vec3(0.0);
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < m; i++) {
         let o = vec2(i & 1, i >> 1) * max((n + 1) / 2, 1) + vec2(q);
         e[i] = oklab(textureLoad(ecran, min(base + min(o, vec2(n - 1)), lim), 0).rgb);
-        moy += e[i] * 0.25;
+        moy += e[i];
     }
+    moy /= f32(m);
     var c = moy;
     if u.r.y > 0.5 {
         if u.r.w > 0.0 {
@@ -61,11 +65,11 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             c = u.lab[select(i32(p.x), i32(p.y), seuil < u.r.w * p.z / max(p.z + p.w, 1e-5))].xyz;
         } else {
             var id: array<i32, 4>;
-            for (var i = 0; i < 4; i++) { id[i] = i32(proches(e[i]).x); }
+            for (var i = 0; i < m; i++) { id[i] = i32(proches(e[i]).x); }
             var best = id[0]; var score = 0;
-            for (var i = 0; i < 4; i++) {
+            for (var i = 0; i < m; i++) {
                 var k = 0;
-                for (var j = 0; j < 4; j++) { if id[i] == id[j] { k++; } }
+                for (var j = 0; j < m; j++) { if id[i] == id[j] { k++; } }
                 if k > score { score = k; best = id[i]; }
             }
             c = u.lab[best].xyz;
