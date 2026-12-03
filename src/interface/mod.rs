@@ -1005,9 +1005,10 @@ fn toast(
     }
 }
 
-/// Essai `LBDF_CHARGER=dx,dy` : une fois la sélection faite et les dépôts reçus, ses
+/// Essai `LBDF_CHARGER=dx,dy[,1]` : une fois la sélection faite et les dépôts reçus, ses
 /// véhicules à fret chargent le premier lot du dépôt le plus proche et le déposent au
-/// sol à ce décalage (m) de leur centre.
+/// sol à ce décalage (m) de leur centre (en navette avec `,1`). `LBDF_RAVITAILLER=1` :
+/// ils tiennent ravitaillé, depuis ce dépôt, le groupe de l'unité la plus proche.
 fn essai_charger(
     connection: Option<&Connection>,
     state: &StateRes,
@@ -1017,10 +1018,11 @@ fn essai_charger(
 ) {
     let d: Vec<f32> =
         std::env::var("LBDF_CHARGER").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    let [dx, dy] = d.as_slice() else {
+    let ravitailler = std::env::var("LBDF_RAVITAILLER").is_ok();
+    if d.len() < 2 && !ravitailler {
         *fait = true;
         return;
-    };
+    }
     let s = &state.0;
     let fret = commandement::vehicules_fret(&sel.selection, &s.unites, s.catalogue.as_ref());
     let Some(c) = commandement::centre(&sel.selection, &s.unites, &s.aeronefs) else { return };
@@ -1028,12 +1030,23 @@ fn essai_charger(
         s.depots.iter().filter(|d| !d.stocks.is_empty()).min_by(|a, b| a.pos.distance(c).total_cmp(&b.pos.distance(c)));
     let (Some(connection), Some(depot), false) = (connection, depot, fret.is_empty()) else { return };
     *fait = true;
-    let consigne = Consigne::Charger {
-        depot: depot.numero,
-        ressource: depot.stocks[0].0,
-        quantite: 0.0,
-        vers: beta1_common::protocol::Destination::Point(c.offset([*dx, *dy])),
-        navette: false,
+    let consigne = if ravitailler {
+        // L'unité la plus proche du centre qui n'est pas un des véhicules envoyés.
+        let proche = s
+            .unites
+            .iter()
+            .filter(|u| !fret.contains(&u.numero))
+            .min_by(|a, b| a.pos.distance(c).total_cmp(&b.pos.distance(c)));
+        let Some(u) = proche else { return };
+        Consigne::Ravitailler { unite: u.numero, depot: depot.numero }
+    } else {
+        Consigne::Charger {
+            depot: depot.numero,
+            ressource: depot.stocks[0].0,
+            quantite: 0.0,
+            vers: beta1_common::protocol::Destination::Point(c.offset([d[0], d[1]])),
+            navette: d.get(2).is_some_and(|n| *n > 0.0),
+        }
     };
     envoyer(connection, vec![(fret, consigne)], toast);
 }
