@@ -69,6 +69,10 @@ Au démarrage, le client lit `/publications.json` sur le même hôte. Ce fichier
 
 En local, sans serveur de données, l'écran de chargement affiche l'erreur et reste ouvert : il faut une publication servie (tiles et assets).
 
+## Bibliothèque : l'éditeur de scénario
+
+Le client est aussi une bibliothèque, qu'embarque l'éditeur de scénario ([beta1-editor](https://github.com/labatailledefrance/beta1-editor)), comme `client-go` sous `kubectl`. `application(Mode::Editeur)` (module `hote`, son API publique) construit la même application sans l'interface du jeu (ni ordres, ni sélection, ni sons), sans écran d'ouverture ni introduction, et sans demander au serveur ce qu'il simule (pas de vue envoyée : ni zombies ni unités) ; l'éditeur y ajoute ses plugins. Il pose ses modèles dans `PosesVehicules` entre les étapes `EtapeImage::Dessin` et `EtapeImage::Modeles`, trouve le sol sous le curseur avec `sous`, et signale son interface par `InterfaceExterne` (curseur : ni clic ni glisser au monde ; clavier : ni ZQSD ni touches 1 à 6). Une version du client qui change cette API demande de suivre dans l'éditeur.
+
 ## Publication
 
 Sur un tag `v*`, la CI construit le binaire, l'archive avec la licence et ce README, la signe (cosign sans clé), atteste sa provenance et la publie en release (workflow `binaire` de [.github](https://github.com/labatailledefrance/.github)).

@@ -68,6 +68,8 @@ mod constructions;
 mod disque;
 mod feux;
 mod foule;
+/// Ce que le client offre à une application qui l'embarque : l'éditeur de scénario.
+pub mod hote;
 mod interface;
 mod mer;
 mod pixel;

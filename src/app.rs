@@ -43,18 +43,47 @@ use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
 
+/// Ce que lance l'application : le jeu, ou l'éditeur de scénario (`beta1-editor`),
+/// qui embarque le client comme bibliothèque ([`crate::hote`]).
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Le jeu : interface, ordres, unités et zombies du serveur.
+    #[default]
+    Jeu,
+    /// L'éditeur de scénario : le monde (relief, bâtiments, arbres, carte, globe) et la
+    /// caméra, sans l'interface du jeu ni ce que le serveur simule (zombies, unités,
+    /// sons) ; ni écran d'ouverture ni introduction. L'éditeur pose ses propres modèles
+    /// entre [`EtapeImage::Dessin`] et [`EtapeImage::Modeles`].
+    Editeur,
+}
+
+/// Condition des systèmes du jeu seul (ordres, sélection, vue envoyée au serveur).
+pub(crate) fn en_jeu(m: Res<Mode>) -> bool {
+    *m == Mode::Jeu
+}
+
+/// Étapes de l'image où une application hôte (l'éditeur) s'insère.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EtapeImage {
+    /// Traits au sol et poses des modèles d'après l'état du serveur : [`crate::hote::PosesVehicules`]
+    /// est rempli à la fin de cette étape ; l'hôte y ajoute les siens juste après.
+    Dessin,
+    /// Modèles posés d'après les poses.
+    Modeles,
+}
+
 #[derive(Resource, Default)]
-pub(crate) struct StateRes(pub(crate) ClientState);
+pub struct StateRes(pub ClientState);
 
 #[derive(Resource, Default)]
 pub(crate) struct DonneesRes(pub(crate) EtatDonnees);
 
 /// Écran de chargement du démarrage ; chaque module y note son étape.
 #[derive(Resource, Default)]
-pub(crate) struct ChargementRes(pub(crate) Chargement);
+pub struct ChargementRes(pub(crate) Chargement);
 
 /// Condition des commandes du joueur : l'écran de chargement est fermé.
-pub(crate) fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
+pub fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
     c.0.ferme
 }
 
@@ -123,11 +152,11 @@ struct EcranBarre;
 
 /// Caméra, une fois la position de départ reçue du serveur.
 #[derive(Resource, Default)]
-pub(crate) struct VueRes(pub(crate) Option<Vue>);
+pub struct VueRes(pub Option<Vue>);
 
 /// Globe : repère, vol en cours, morceaux posés.
 #[derive(Resource, Default)]
-pub(crate) struct GlobeRes {
+pub struct GlobeRes {
     pub(crate) globe: Option<Globe>,
     vol: Option<Vol>,
     /// Morceaux du globe et leur centre ECEF, une fois le masque des terres reçu.
@@ -135,7 +164,8 @@ pub(crate) struct GlobeRes {
 }
 
 impl GlobeRes {
-    pub(crate) fn actif(&self) -> bool {
+    /// Le globe est affiché (vue de loin) : pas de sol sous le curseur.
+    pub fn actif(&self) -> bool {
         self.globe.as_ref().is_some_and(|g| g.actif)
     }
 }
@@ -304,15 +334,24 @@ struct BoutonTerritoire(Territoire);
 const FOND_COURANT: Color = crate::interface::charte::AMI_FOND;
 const FOND_AUTRE: Color = crate::interface::charte::PANNEAU;
 
-/// Lance l'application dans sa fenêtre.
+/// Lance le jeu dans sa fenêtre.
 pub fn run() {
+    application(Mode::Jeu).run();
+}
+
+/// Application du client, connectée au serveur (`LBDF_SERVEUR`, `LBDF_WS`), prête à
+/// lancer : le jeu, ou la base de l'éditeur de scénario, qui y ajoute ses plugins.
+pub fn application(mode: Mode) -> App {
+    let titre = match mode {
+        Mode::Jeu => "La Bataille de France",
+        Mode::Editeur => "La Bataille de France — éditeur de scénario",
+    };
+    let jeu = mode == Mode::Jeu;
     let mut app = App::new();
+    app.insert_resource(mode);
     app.add_plugins((
         DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(Window { title: "La Bataille de France".into(), ..default() }),
-                ..default()
-            })
+            .set(WindowPlugin { primary_window: Some(Window { title: titre.into(), ..default() }), ..default() })
             // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
             // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
@@ -322,16 +361,14 @@ pub fn run() {
         crate::vehicules::VehiculesPlugin,
         crate::constructions::ConstructionsPlugin,
         crate::foule::FoulePlugin,
-        crate::sons::SonsPlugin,
         crate::carte_lieux::CarteLieuxPlugin,
         crate::transparence::TransparencePlugin,
-        crate::calques::CalquesPlugin,
+        crate::calques::CalquesPlugin { jeu },
         crate::mer::MerPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
-        crate::interface::InterfacePlugin,
+        crate::interface::InterfacePlugin { jeu },
     ))
-    .add_plugins(crate::positions::PositionsPlugin)
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
@@ -363,19 +400,21 @@ pub fn run() {
                 crate::interface::suivre,
                 voler,
                 passer_globe,
-                souris_unites.run_if(jeu_ouvert),
+                souris_unites.run_if(jeu_ouvert).run_if(en_jeu),
                 textes_selection,
-                envoyer_vue,
-                envoyer_suivies,
+                // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
+                envoyer_vue.run_if(en_jeu),
+                envoyer_suivies.run_if(en_jeu),
                 placer_camera,
                 peindre_densites,
                 peindre_population,
                 carte_demander,
                 carte_recevoir,
-                liste_territoires,
+                // Boutons des territoires : au jeu seulement (l'éditeur a ses panneaux).
+                liste_territoires.run_if(en_jeu),
                 choisir_territoire.run_if(jeu_ouvert),
                 placer_couches,
-                dessiner,
+                dessiner.in_set(EtapeImage::Dessin),
             )
                 .chain()
                 .after(poll_network)
@@ -383,11 +422,11 @@ pub fn run() {
             ouverture.after(poll_requetes),
             chargement.after(dessiner).after(ouverture),
             introduction.after(chargement),
-            crate::vehicules::poser.after(dessiner),
+            crate::vehicules::poser.in_set(EtapeImage::Modeles),
             (
                 crate::constructions::charger,
                 crate::constructions::afficher,
-                crate::constructions::poser_fantome.run_if(jeu_ouvert),
+                crate::constructions::poser_fantome.run_if(jeu_ouvert).run_if(en_jeu),
                 crate::constructions::etiqueter,
             )
                 .chain()
@@ -398,6 +437,10 @@ pub fn run() {
             mesurer_unites.after(extrapoler),
         ),
     );
+    app.configure_sets(Update, EtapeImage::Dessin.before(EtapeImage::Modeles));
+    if jeu {
+        app.add_plugins((crate::sons::SonsPlugin, crate::positions::PositionsPlugin));
+    }
     match Connection::open(&server_url(), hello()) {
         Ok(c) => {
             app.insert_non_send(c);
@@ -407,7 +450,7 @@ pub fn run() {
     let requetes = Requetes::<Requete>::new();
     requetes.get_essentiel(Requete::Publications, donnees::URL_PUBLICATIONS);
     app.insert_non_send(requetes);
-    app.run();
+    app
 }
 
 /// Calque des traits (zombies, unités), dessinés par la caméra des traits.
@@ -506,7 +549,7 @@ fn chargement(
     police: Option<Res<Police>>,
     fonts: Res<Assets<Font>>,
     mut c: ResMut<ChargementRes>,
-    (ouv, mut intro, temps): (Res<OuvertureRes>, ResMut<IntroductionRes>, Res<Time>),
+    (ouv, mut intro, temps, mode): (Res<OuvertureRes>, ResMut<IntroductionRes>, Res<Time>, Res<Mode>),
     mut lignes: Query<&mut Text, With<EcranLignes>>,
     mut barre: Query<&mut Node, With<EcranBarre>>,
     mut gizmos: ResMut<GizmoConfigStore>,
@@ -562,7 +605,7 @@ fn chargement(
     if ouv.fini && ch.fini() && intro.debut.is_none() {
         info!("chargement terminé");
         intro.debut = Some(temps.elapsed_secs());
-        let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0");
+        let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0") || *mode == Mode::Editeur;
         let textes = state.0.catalogue.as_ref().map(crate::selection::Textes::new);
         intro.textes = match textes {
             Some(t) if !sans => crate::introduction::textes(|k| t.get(k)),
@@ -695,6 +738,7 @@ fn ouverture(
     souris: Res<ButtonInput<MouseButton>>,
     racine: Query<Entity, With<Ouverture>>,
     mut fondus: Query<(&Fondu, &mut TextColor)>,
+    mode: Res<Mode>,
 ) {
     use crate::ouverture::{ATTENTE_MAX, opacite, passer};
     if ouv.fini {
@@ -710,7 +754,8 @@ fn ouverture(
         }
     };
     let Some(debut) = ouv.debut else {
-        if erreur || maintenant > ATTENTE_MAX {
+        // L'éditeur passe l'écran dès les polices reçues : rien à montrer.
+        if erreur || maintenant > ATTENTE_MAX || (*mode == Mode::Editeur && ouv.pret()) {
             fermer(&mut commands, &mut ouv);
         } else if ouv.pret()
             && let Ok(r) = racine.single()
@@ -1225,13 +1270,15 @@ fn hauteur(fenetres: &Query<&Window>) -> f32 {
 }
 
 /// Point visé par la caméra sous le curseur : au sol (carte du territoire) ou sur le globe.
-pub(crate) enum Sous {
+pub enum Sous {
+    /// Point du sol, sur la carte ou le relief du territoire.
     Sol(Pos),
+    /// Point du globe.
     Globe(geodesie::Geo),
 }
 
 /// Ce qui est sous un point de l'écran.
-pub(crate) fn sous(
+pub fn sous(
     curseur: Vec2,
     vue: &Vue,
     globe: &GlobeRes,
@@ -1272,6 +1319,7 @@ fn commandes(
     mut suivi: ResMut<crate::interface::Suivi>,
     mut glisse_ui: Local<bool>,
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
+    externe: Res<crate::interface::InterfaceExterne>,
 ) {
     let Some(v) = &mut vue.0 else { return };
     let h = hauteur(&fenetres);
@@ -1289,7 +1337,7 @@ fn commandes(
         ([KeyCode::ArrowDown, KeyCode::KeyS], Vec2::NEG_Y),
     ] {
         // KeyCode suit la position physique : W, A, S, D sont Z, Q, S, D sur un clavier AZERTY.
-        if clavier.any_pressed(touches) {
+        if clavier.any_pressed(touches) && !externe.clavier {
             d += dir;
         }
     }
@@ -1652,7 +1700,7 @@ struct HorlogeUnites {
 }
 
 /// Point du rendu au sol (au-dessus du relief, s'il est chargé).
-pub(crate) fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
+pub fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
     let z = terrain.and_then(|t| t.altitude(p)).map_or(0.0, |h| h + 0.3);
     Vec3::new(m[0], m[1], z)
@@ -1711,6 +1759,7 @@ fn dessiner(
     mut poses: ResMut<crate::vehicules::PosesVehicules>,
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     mut gizmos: Gizmos,
+    mode: Res<Mode>,
 ) {
     // Véhicules, aéronefs et zombies à poser avec leurs modèles : aucun si on ne dessine pas.
     poses.0.clear();
@@ -1749,6 +1798,10 @@ fn dessiner(
             gizmos.line(Vec3::new(bas.x, y, 0.0), Vec3::new(haut.x, y, 0.0), grille);
             y += 1000.0;
         }
+    }
+    // L'éditeur dessine ce qu'il édite, pas ce que simule le serveur.
+    if *mode == Mode::Editeur {
+        return;
     }
     let mut modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
     dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
@@ -1998,7 +2051,8 @@ struct Modeles<'a> {
 }
 
 /// Modèle 3D d'un type du catalogue, d'après l'affichage du serveur.
-fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, id: Option<&str>) -> Option<String> {
+/// Modèle d'un type (unité, aéronef, construction) d'après l'affichage reçu du serveur.
+pub fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, id: Option<&str>) -> Option<String> {
     state.affichage.as_ref()?.modele(genre, id?).map(str::to_owned)
 }
 
@@ -2591,6 +2645,7 @@ fn choisir_territoire(
     souris: Res<ButtonInput<MouseButton>>,
     fenetres: Query<&Window>,
     mut boutons: Query<(&BoutonTerritoire, &RelativeCursorPosition, &mut BackgroundColor)>,
+    externe: Res<crate::interface::InterfaceExterne>,
 ) {
     let Some(v) = &vue.0 else { return };
     let touches =
@@ -2598,7 +2653,8 @@ fn choisir_territoire(
     let mut choisi = None;
     let clic = souris.just_pressed(MouseButton::Left);
     for (k, (b, curseur, _)) in boutons.iter().enumerate() {
-        if (clic && curseur.cursor_over()) || touches.get(k).is_some_and(|t| clavier.just_pressed(*t)) {
+        let touche = !externe.clavier && touches.get(k).is_some_and(|t| clavier.just_pressed(*t));
+        if (clic && curseur.cursor_over()) || touche {
             choisi = Some(b.0);
         }
     }

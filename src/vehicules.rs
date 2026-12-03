@@ -71,7 +71,7 @@ struct ReqVehicules;
 /// Un véhicule ou un aéronef à poser, d'après `dessiner` : centre du rendu
 /// (au sol pour un véhicule), cap (rad), échelle (taille minimale à l'écran) ;
 /// pour un aéronef, sa phase de vol et son mouvement récent.
-pub(crate) struct PoseVehicule {
+pub struct PoseVehicule {
     pub numero: u32,
     pub modele: String,
     pub centre: Vec3,
@@ -146,7 +146,7 @@ impl Anim {
 
 /// Véhicules et aéronefs à poser à cette image ; vidé et rempli par `dessiner`.
 #[derive(Resource, Default)]
-pub(crate) struct PosesVehicules(pub Vec<PoseVehicule>);
+pub struct PosesVehicules(pub Vec<PoseVehicule>);
 
 /// Modèles prêts : maillages des deux niveaux de chaque pièce (aucun pour
 /// une pièce vide, qui ne sert que de pivot à ses enfants), bas du modèle et
@@ -201,7 +201,7 @@ const AXE: f32 = 1.2;
 type Pose = (Entity, Vec<(Entity, Entity)>, usize);
 
 #[derive(Resource, Default)]
-pub(crate) struct VehiculesRes {
+pub struct VehiculesRes {
     demande: bool,
     recu: Option<Modeles>,
     prets: Option<Prets>,
@@ -221,7 +221,7 @@ impl VehiculesRes {
     }
 
     /// Le modèle `nom` est-il prêt à être affiché ?
-    pub(crate) fn a_modele(&self, nom: &str) -> bool {
+    pub fn a_modele(&self, nom: &str) -> bool {
         self.prets.as_ref().is_some_and(|p| p.meshes.contains_key(nom))
     }
 }

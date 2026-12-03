@@ -97,18 +97,24 @@ struct Mini {
     peinte: f32,
 }
 
-pub struct CalquesPlugin;
+/// Calques : boutons et minicarte au jeu ; l'éditeur n'en garde que les couches peintes.
+pub struct CalquesPlugin {
+    pub jeu: bool,
+}
 
 impl Plugin for CalquesPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(crate::carte_lieux::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
-            .init_resource::<Mini>()
-            .add_systems(Startup, poser)
-            .add_systems(
-                Update,
-                (cliquer.run_if(crate::app::jeu_ouvert), alertes, peindre, minicarte.run_if(crate::app::jeu_ouvert))
-                    .after(crate::app::placer_camera),
-            );
+            .init_resource::<Mini>();
+        if !self.jeu {
+            app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
+            return;
+        }
+        app.add_systems(Startup, poser).add_systems(
+            Update,
+            (cliquer.run_if(crate::app::jeu_ouvert), alertes, peindre, minicarte.run_if(crate::app::jeu_ouvert))
+                .after(crate::app::placer_camera),
+        );
     }
 }
 
