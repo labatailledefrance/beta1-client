@@ -45,6 +45,14 @@ const MARCHE: f32 = 0.2;
 /// Silhouette (C-06) : un obstacle compte s'il est à plus de cette distance (m)
 /// devant le pixel du zombie (plus que son épaisseur).
 const MARGE_SILHOUETTE: f32 = 0.8;
+/// Silhouette (C-06) : seulement pour un zombie qui fait au moins ce nombre de pixels de
+/// haut à l'écran (plus petit, sa silhouette ne se distingue pas)…
+const PIXELS_SILHOUETTE: f32 = 8.0;
+/// … et pour les plus proches de la caméra, ce nombre au plus : chaque silhouette est un
+/// objet transparent, trié et dessiné seul (11 400 à Brest : 18 ms de GPU par image).
+const SILHOUETTES: usize = 1000;
+/// Hauteur d'un zombie (m), pour sa taille à l'écran.
+const HAUTEUR_ZOMBIE: f32 = 1.8;
 const COURSE: f32 = 1.6;
 
 /// Animations des zombies, dans l'ordre des fichiers (`ZA` de `personnages.py`).
@@ -55,6 +63,19 @@ pub enum Animation {
     Course = 2,
     Coup = 3,
     Mort = 4,
+}
+
+/// Distance de la caméra (m) jusqu'à laquelle un zombie a sa silhouette : il y fait au moins
+/// [`PIXELS_SILHOUETTE`] de haut dans une fenêtre de `hauteur` pixels, et il est parmi les
+/// [`SILHOUETTES`] plus proches (`distances` : celles des zombies posés, dans le désordre ;
+/// réordonnées).
+pub fn portee_silhouettes(distances: &mut [f32], hauteur: f32) -> f32 {
+    let taille = HAUTEUR_ZOMBIE * hauteur / (2.0 * (crate::vue::FOV / 2.0).tan() * PIXELS_SILHOUETTE);
+    if distances.len() <= SILHOUETTES {
+        return taille;
+    }
+    let (_, n, _) = distances.select_nth_unstable_by(SILHOUETTES - 1, f32::total_cmp);
+    taille.min(*n)
 }
 
 /// Bornes du format : un fichier qui les dépasse est refusé (il vient du réseau).
@@ -390,14 +411,14 @@ pub(crate) fn poser(
     mut commands: Commands,
     poses: Res<PosesZombies>,
     temps: Res<Time>,
-    cameras: Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>,
+    (cameras, fenetres): (Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>, Query<&Window>),
     mut f: ResMut<FouleRes>,
     mut q: Query<
         (&mut Transform, &mut Visibility, &mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatFoule>),
         (With<Zombie3d>, Without<Camera3d>),
     >,
     mut qs: Query<
-        (&mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatSilhouetteFoule>),
+        (&mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatSilhouetteFoule>, &mut Visibility),
         (With<SilhouetteZombie>, Without<Zombie3d>),
     >,
 ) {
@@ -407,6 +428,8 @@ pub(crate) fn poser(
     }
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
     let t = temps.elapsed_secs();
+    let mut distances: Vec<f32> = poses.zombies.iter().map(|p| p.pieds.distance(camera)).collect();
+    let portee = portee_silhouettes(&mut distances, fenetres.single().map_or(720.0, |f| f.height()));
     // Sortis de la vue : cachés, rendus au pool.
     let presents: std::collections::HashSet<u16> = poses.zombies.iter().map(|p| p.n).collect();
     for e in f.retires.drain(..) {
@@ -435,6 +458,7 @@ pub(crate) fn poser(
             .with_rotation(Quat::from_rotation_z(p.cap))
             .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
         let tag = etiquette(image, graine);
+        let visible = if p.pieds.distance(camera) <= portee { Visibility::Inherited } else { Visibility::Hidden };
         let e = *vus.entry(p.n).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => {
@@ -454,7 +478,7 @@ pub(crate) fn poser(
                         MeshMaterial3d(mat_silhouette.clone()),
                         MeshTag::new(tag),
                         Transform::IDENTITY,
-                        Visibility::Inherited,
+                        visible,
                         SilhouetteZombie,
                         ChildOf(e),
                     ))
@@ -463,7 +487,10 @@ pub(crate) fn poser(
                 e
             }
         });
-        if let Some(Ok((mut mt, mut m3, mut mm))) = silhouettes.get(&e).map(|s| qs.get_mut(*s)) {
+        if let Some(Ok((mut mt, mut m3, mut mm, mut vis))) = silhouettes.get(&e).map(|s| qs.get_mut(*s)) {
+            if *vis != visible {
+                *vis = visible;
+            }
             mt.value = tag;
             if m3.0 != *mesh {
                 m3.0 = mesh.clone();
@@ -634,6 +661,17 @@ mod tests {
         x[fin - 4..].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(Vat::lire(&x).is_err(), "réel");
         assert!(Vat::lire(&[]).is_err());
+    }
+
+    #[test]
+    fn silhouettes_des_zombies_assez_grands_et_proches() {
+        // 1280 × 720 : un zombie de 1,8 m fait 8 pixels à 222 m de la caméra.
+        let mut peu: Vec<f32> = vec![50.0, 300.0, 100.0];
+        let p = portee_silhouettes(&mut peu, 720.0);
+        assert!((p - 222.5).abs() < 0.5, "{p}");
+        // Une foule : les 1000 plus proches seulement.
+        let mut foule: Vec<f32> = (0..5000).rev().map(|k| k as f32 * 0.1).collect();
+        assert_eq!(portee_silhouettes(&mut foule, 720.0), 99.9);
     }
 
     #[test]
