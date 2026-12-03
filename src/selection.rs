@@ -85,6 +85,10 @@ impl Textes {
         }
         Textes(m)
     }
+    /// Texte d'une clé, s'il existe.
+    pub fn get(&self, cle: &str) -> Option<&str> {
+        self.0.get(cle).map(String::as_str)
+    }
     /// Texte d'une clé, ou la clé elle-même.
     pub fn texte(&self, cle: &str) -> String {
         self.0.get(cle).cloned().unwrap_or_else(|| cle.to_owned())

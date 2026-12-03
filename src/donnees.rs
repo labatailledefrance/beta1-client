@@ -139,6 +139,11 @@ pub fn fichiers(manifeste: &str) -> usize {
     entrees(manifeste).count()
 }
 
+/// La publication d'assets contient le fichier `chemin`.
+pub fn contient(manifeste: &str, chemin: &str) -> bool {
+    entrees(manifeste).any(|l| l.split_whitespace().nth(1) == Some(chemin))
+}
+
 /// Ce que le client sait des données.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EtatDonnees {
@@ -232,6 +237,7 @@ mod tests {
         assert!(a_une_carte("publication a\ncarte 1b192b38371751e7\n"));
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
         assert_eq!(fichiers(a), 2);
+        assert!(contient(a, "modeles/arbre.glb") && !contient(a, "modeles") && !contient(a, "44aa"));
     }
 
     #[test]

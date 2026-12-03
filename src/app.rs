@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
-use bevy::image::ImageSampler;
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -57,6 +57,69 @@ pub(crate) struct ChargementRes(pub(crate) Chargement);
 pub(crate) fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
     c.0.ferme
 }
+
+/// Écran d'ouverture (module `ouverture`) : polices reçues, logos, fondu.
+#[derive(Resource, Default)]
+pub(crate) struct OuvertureRes {
+    /// Publication lue, rendue au reste du client (`DonneesRes`) une fois les polices reçues :
+    /// tout le reste du chargement l'attend.
+    attente: Option<Publications>,
+    /// Réponses des polices reçues, chargées ou non (trois en tout).
+    polices: u8,
+    /// Logo de chaque organisme (rang de `ouverture::organismes`) ; `None` avant le manifeste des assets.
+    logos: Option<Vec<Logo>>,
+    /// Instant de l'ouverture, recalé quand le joueur passe l'écran.
+    debut: Option<f32>,
+    /// Écran fermé, une fois pour toutes : l'écran de chargement prend la suite.
+    pub(crate) fini: bool,
+}
+
+/// Polices de l'interface demandées.
+const POLICES: u8 = 3;
+
+/// Logo d'un organisme.
+enum Logo {
+    /// Hors de la publication d'assets, ou illisible : son nom à la place.
+    Absent,
+    Demande,
+    Pret(Handle<Image>),
+}
+
+impl OuvertureRes {
+    /// Polices et logos reçus (ou absents) : l'écran peut s'ouvrir.
+    fn pret(&self) -> bool {
+        self.polices >= POLICES && self.logos.as_ref().is_some_and(|l| l.iter().all(|x| !matches!(x, Logo::Demande)))
+    }
+}
+
+/// Écran d'ouverture : racine opaque, posée dès la première image.
+#[derive(Component)]
+struct Ouverture;
+
+/// Texte ou image de l'écran d'ouverture, et sa couleur pleine : son opacité suit le fondu.
+#[derive(Component)]
+struct Fondu(Color);
+
+/// Introduction (module `introduction`), après l'écran de chargement, qu'elle ferme.
+#[derive(Resource, Default)]
+struct IntroductionRes {
+    /// Début (recalé quand le joueur passe un texte) ; `None` tant que le chargement n'est pas fini.
+    debut: Option<f32>,
+    /// Textes du catalogue, pris au début.
+    textes: Vec<String>,
+    /// Voile noir posé sur l'écran de chargement.
+    voile: Option<Entity>,
+    /// Texte affiché : son entité, et son rang.
+    texte: Option<(Entity, usize)>,
+}
+
+/// Voile du fondu au noir de l'introduction.
+#[derive(Component)]
+struct Voile;
+
+/// Texte de l'introduction.
+#[derive(Component)]
+struct TexteIntroduction;
 
 /// Écran de chargement : racine, lignes des étapes, barre d'avancement.
 #[derive(Component)]
@@ -156,6 +219,8 @@ enum Requete {
     /// Police de l'interface : 0 DotGothic16 (repli), 1 texte, 2 titres. Par nos requêtes,
     /// comme le reste : bornées, réessayées après un 429, gardées dans le cache disque.
     Police(u8),
+    /// Logo d'un organisme (rang dans `ouverture::organismes`), pour l'écran d'ouverture.
+    Logo(u8),
 }
 
 /// Index d'un paquet de la carte : demandé, absent, ou (x, y) → (décalage, taille).
@@ -278,6 +343,7 @@ pub fn run() {
         crate::pixel::PixelPlugin,
         crate::interface::InterfacePlugin,
     ))
+    .add_plugins(crate::positions::PositionsPlugin)
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
@@ -287,6 +353,8 @@ pub fn run() {
     .init_resource::<CarteRes>()
     .init_resource::<SelectionRes>()
     .init_resource::<ChargementRes>()
+    .init_resource::<OuvertureRes>()
+    .init_resource::<IntroductionRes>()
     .init_resource::<Extrapolees>()
     .insert_resource(ClearColor(crate::interface::charte::ENCRE))
     .add_systems(Startup, setup)
@@ -324,7 +392,9 @@ pub fn run() {
                 .chain()
                 .after(poll_network)
                 .after(poll_requetes),
-            chargement.after(dessiner),
+            ouverture.after(poll_requetes),
+            chargement.after(dessiner).after(ouverture),
+            introduction.after(chargement),
             crate::vehicules::poser.after(dessiner),
             (
                 crate::constructions::charger,
@@ -384,6 +454,23 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     });
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.render_layers =
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS);
+    // Écran d'ouverture, opaque, par-dessus l'écran de chargement : noir tant que les
+    // polices ne sont pas là, puis les organismes en fondu.
+    commands.spawn((
+        Ouverture,
+        GlobalZIndex(1001),
+        BackgroundColor(crate::interface::charte::ENCRE),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            row_gap: px(40),
+            ..default()
+        },
+    ));
     // Écran de chargement, opaque, par-dessus tout le reste de l'interface.
     commands
         .spawn((
@@ -420,11 +507,10 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         });
 }
 
-/// Écran de chargement : note les étapes de ce module, affiche l'avancement,
-/// se ferme une fois tout prêt, une fois pour toutes ; une erreur y reste affichée.
+/// Écran de chargement : note les étapes de ce module, affiche l'avancement ; une
+/// fois tout prêt, passe la main à l'introduction, qui le fermera ; une erreur y reste affichée.
 #[allow(clippy::too_many_arguments)]
 fn chargement(
-    mut commands: Commands,
     state: Res<StateRes>,
     donnees: Res<DonneesRes>,
     globe: Res<GlobeRes>,
@@ -432,7 +518,7 @@ fn chargement(
     police: Option<Res<Police>>,
     fonts: Res<Assets<Font>>,
     mut c: ResMut<ChargementRes>,
-    ecran: Query<Entity, With<Ecran>>,
+    (ouv, mut intro, temps): (Res<OuvertureRes>, ResMut<IntroductionRes>, Res<Time>),
     mut lignes: Query<&mut Text, With<EcranLignes>>,
     mut barre: Query<&mut Node, With<EcranBarre>>,
     mut gizmos: ResMut<GizmoConfigStore>,
@@ -483,13 +569,257 @@ fn chargement(
     for mut n in &mut barre {
         n.width = percent(100.0 * ch.part());
     }
-    if ch.fermer() {
+    // Tout chargé, après l'écran d'ouverture : l'introduction prend la suite et fermera
+    // l'écran (le jeu ne s'ouvre ni sous l'un ni sous l'autre).
+    if ouv.fini && ch.fini() && intro.debut.is_none() {
         info!("chargement terminé");
-        gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled = true;
-        for e in &ecran {
-            commands.entity(e).despawn();
+        intro.debut = Some(temps.elapsed_secs());
+        let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0");
+        let textes = state.0.catalogue.as_ref().map(crate::selection::Textes::new);
+        intro.textes = match textes {
+            Some(t) if !sans => crate::introduction::textes(|k| t.get(k)),
+            _ => Vec::new(),
+        };
+    }
+}
+
+/// Introduction : fondu au noir de l'écran de chargement, textes du scénario en fondu ;
+/// le dernier mène au jeu sans fondu. Une touche ou un clic passe au texte suivant, Échap
+/// au jeu. À la fin, l'écran de chargement est fermé, une fois pour toutes.
+#[allow(clippy::too_many_arguments)]
+fn introduction(
+    mut commands: Commands,
+    mut intro: ResMut<IntroductionRes>,
+    mut c: ResMut<ChargementRes>,
+    temps: Res<Time>,
+    (clavier, souris): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    ecran: Query<Entity, With<Ecran>>,
+    mut voiles: Query<&mut BackgroundColor, With<Voile>>,
+    mut textes: Query<(&mut Text, &mut TextColor), With<TexteIntroduction>>,
+    mut gizmos: ResMut<GizmoConfigStore>,
+) {
+    use crate::interface::charte::{ENCRE, PAPIER, Style};
+    use crate::introduction::{Moment, duree, moment, passer};
+    let Some(debut) = intro.debut else { return };
+    if c.0.ferme {
+        return;
+    }
+    let longueurs: Vec<usize> = intro.textes.iter().map(|t| t.chars().count()).collect();
+    let maintenant = temps.elapsed_secs();
+    let mut t = maintenant - debut;
+    if clavier.just_pressed(KeyCode::Escape) {
+        t = duree(&longueurs);
+    } else if clavier.get_just_pressed().next().is_some() || souris.get_just_pressed().next().is_some() {
+        t = passer(t, &longueurs);
+    }
+    intro.debut = Some(maintenant - t);
+    let Ok(racine) = ecran.single() else { return };
+    let (voile, texte) = match moment(t, &longueurs) {
+        Moment::Fin => {
+            c.0.fermer();
+            gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled = true;
+            commands.entity(racine).despawn();
+            return;
+        }
+        Moment::Noir(o) => (o, None),
+        Moment::Texte(k, o) => (1.0, Some((k, o))),
+    };
+    let noir = ENCRE.with_alpha(voile);
+    match intro.voile.and_then(|e| voiles.get_mut(e).ok()) {
+        Some(mut b) => b.0 = noir,
+        None if intro.voile.is_none() => {
+            let e = commands
+                .spawn((
+                    Voile,
+                    ZIndex(10),
+                    BackgroundColor(noir),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: percent(100),
+                        height: percent(100),
+                        ..default()
+                    },
+                    ChildOf(racine),
+                ))
+                .id();
+            intro.voile = Some(e);
+        }
+        None => {}
+    }
+    let Some((k, o)) = texte else { return };
+    let couleur = PAPIER.with_alpha(o);
+    match intro.texte {
+        Some((e, rang)) => {
+            if let Ok((mut x, mut c)) = textes.get_mut(e) {
+                if rang != k {
+                    x.0.clone_from(&intro.textes[k]);
+                    intro.texte = Some((e, k));
+                }
+                c.0 = couleur;
+            }
+        }
+        None => {
+            // Centré à l'écran, au-dessus du voile, sur 900 pixels de large au plus.
+            let mut e = None;
+            commands
+                .spawn((
+                    ZIndex(20),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: percent(100),
+                        height: percent(100),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    ChildOf(racine),
+                ))
+                .with_children(|cadre| {
+                    e = Some(
+                        cadre
+                            .spawn((
+                                TexteIntroduction,
+                                Text::new(intro.textes[k].clone()),
+                                Style::Texte(36.0),
+                                TextColor(couleur),
+                                TextLayout::justify(bevy::text::Justify::Center),
+                                Node { max_width: px(900), ..default() },
+                            ))
+                            .id(),
+                    );
+                });
+            intro.texte = e.map(|e| (e, k));
         }
     }
+}
+
+/// Écran d'ouverture : s'ouvre une fois les polices et les logos là (rien ne s'affiche
+/// avant dans une autre police), fond, se passe d'une touche ou d'un clic ; une erreur
+/// (données, connexion) l'abrège, pour que l'écran de chargement la montre.
+#[allow(clippy::too_many_arguments)]
+fn ouverture(
+    mut commands: Commands,
+    mut ouv: ResMut<OuvertureRes>,
+    donnees: Res<DonneesRes>,
+    state: Res<StateRes>,
+    temps: Res<Time>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    souris: Res<ButtonInput<MouseButton>>,
+    racine: Query<Entity, With<Ouverture>>,
+    mut fondus: Query<(&Fondu, Option<&mut TextColor>, Option<&mut ImageNode>)>,
+) {
+    use crate::ouverture::{ATTENTE_MAX, opacite, passer};
+    if ouv.fini {
+        return;
+    }
+    let maintenant = temps.elapsed_secs();
+    let erreur = donnees.0.erreur.is_some()
+        || matches!(state.0.status, ConnectionStatus::Rejected(_) | ConnectionStatus::Closed);
+    let fermer = |commands: &mut Commands, ouv: &mut OuvertureRes| {
+        ouv.fini = true;
+        for e in &racine {
+            commands.entity(e).despawn();
+        }
+    };
+    let Some(debut) = ouv.debut else {
+        if erreur || maintenant > ATTENTE_MAX {
+            fermer(&mut commands, &mut ouv);
+        } else if ouv.pret()
+            && let Ok(r) = racine.single()
+        {
+            poser_ouverture(&mut commands, r, ouv.logos.as_deref().unwrap_or_default());
+            ouv.debut = Some(maintenant);
+        }
+        return;
+    };
+    let mut t = maintenant - debut;
+    let passe = clavier.get_just_pressed().next().is_some() || souris.get_just_pressed().next().is_some();
+    if passe || erreur {
+        t = passer(t);
+        ouv.debut = Some(maintenant - t);
+    }
+    let Some(o) = opacite(t) else {
+        fermer(&mut commands, &mut ouv);
+        return;
+    };
+    for (Fondu(c), texte, image) in &mut fondus {
+        let c = c.with_alpha(c.alpha() * o);
+        if let Some(mut x) = texte {
+            x.0 = c;
+        }
+        if let Some(mut x) = image {
+            x.color = c;
+        }
+    }
+}
+
+/// Contenu de l'écran d'ouverture : une ligne d'en-tête, puis chaque source, ses
+/// organismes (logo, sinon nom) et ses données ; tout transparent, le fondu l'éclaire.
+fn poser_ouverture(commands: &mut Commands, racine: Entity, logos: &[Logo]) {
+    use crate::interface::charte::{DOUX, PAPIER, Style, texte};
+    use crate::ouverture::SOURCES;
+    let invisible = |c: Color| c.with_alpha(0.0);
+    let mut rang = 0;
+    commands.entity(racine).with_children(|r| {
+        r.spawn((texte("Avec les données de", 24.0, invisible(DOUX)), Fondu(DOUX)));
+        r.spawn(Node {
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::FlexStart,
+            column_gap: px(56),
+            row_gap: px(36),
+            max_width: px(1100),
+            ..default()
+        })
+        .with_children(|ligne| {
+            for s in &SOURCES {
+                ligne
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(10),
+                        ..default()
+                    })
+                    .with_children(|source| {
+                        source
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: px(20),
+                                min_height: px(72),
+                                ..default()
+                            })
+                            .with_children(|noms| {
+                                for o in s.organismes {
+                                    match logos.get(rang) {
+                                        Some(Logo::Pret(h)) => {
+                                            noms.spawn((
+                                                ImageNode {
+                                                    color: invisible(Color::WHITE),
+                                                    ..ImageNode::new(h.clone())
+                                                },
+                                                Node { height: px(72), max_width: px(240), ..default() },
+                                                Fondu(Color::WHITE),
+                                            ));
+                                        }
+                                        _ => {
+                                            noms.spawn((
+                                                Text::new(o.nom.to_uppercase()),
+                                                Style::Titre(36.0),
+                                                TextColor(invisible(PAPIER)),
+                                                Fondu(PAPIER),
+                                            ));
+                                        }
+                                    }
+                                    rang += 1;
+                                }
+                            });
+                        source.spawn((texte(s.donnees, 20.0, invisible(DOUX)), Fondu(DOUX)));
+                    });
+            }
+        });
+    });
 }
 
 fn poll_network(connection: Option<NonSend<Connection>>, mut state: ResMut<StateRes>) {
@@ -552,10 +882,19 @@ fn poll_requetes(
     mut mats: ResMut<Assets<MatGlobe>>,
     mut fonts: ResMut<Assets<Font>>,
     mut polices: Local<Option<[Handle<Font>; 3]>>,
+    mut ouv: ResMut<OuvertureRes>,
 ) {
     for (cle, r) in requetes.drain() {
         // Police : remplit la poignée réservée ; sans la police de repli, l'erreur reste affichée.
+        // Toutes les polices reçues : la publication est rendue au client, le reste se charge.
         if let Requete::Police(k) = cle {
+            ouv.polices += 1;
+            if ouv.polices >= POLICES
+                && let Some(p) = ouv.attente.take()
+            {
+                requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
+                etat.0.publications = Some(p);
+            }
             let Some(h) = polices.as_ref().and_then(|p| p.get(usize::from(k))) else { continue };
             match r {
                 Ok(rep) => {
@@ -569,6 +908,30 @@ fn poll_requetes(
                 }
                 // Publication d'avant les polices de la charte : DotGothic16 reste.
                 Err(e) => warn!("police {k} absente ({e}) : police de repli"),
+            }
+            continue;
+        }
+        // Logo de l'écran d'ouverture : illisible ou absent, le nom de l'organisme le remplace.
+        if let Requete::Logo(k) = cle {
+            let logo = match r.map_err(|e| e.to_string()).and_then(|rep| {
+                Image::from_buffer(
+                    &rep.octets,
+                    ImageType::Extension("png"),
+                    CompressedImageFormats::NONE,
+                    true,
+                    ImageSampler::linear(),
+                    RenderAssetUsages::default(),
+                )
+                .map_err(|e| e.to_string())
+            }) {
+                Ok(img) => Logo::Pret(images.add(img)),
+                Err(e) => {
+                    warn!("logo {k} : {e}");
+                    Logo::Absent
+                }
+            };
+            if let Some(x) = ouv.logos.as_mut().and_then(|l| l.get_mut(usize::from(k))) {
+                *x = logo;
             }
             continue;
         }
@@ -663,7 +1026,8 @@ fn poll_requetes(
                 Ok(p) => {
                     // Cache : seules les publications courantes restent.
                     crate::disque::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
-                    requetes.get_essentiel(Requete::ManifesteTiles, &p.url_tiles("MANIFESTE"));
+                    // D'abord les polices et le manifeste des assets (logos de l'écran d'ouverture) ;
+                    // le reste attend les polices (`ouv.attente`).
                     requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
                     // Polices : poignées réservées tout de suite, remplies à la réception.
                     let h = [(); 3].map(|_| fonts.reserve_handle());
@@ -677,7 +1041,7 @@ fn poll_requetes(
                     });
                     *polices = Some(h);
                     info!("publications : {} et {}", p.tiles, p.assets);
-                    etat.0.publications = Some(p);
+                    ouv.attente = Some(p);
                 }
                 Err(e) => etat.0.erreur = Some(e),
             },
@@ -699,14 +1063,30 @@ fn poll_requetes(
                     etat.0.empreinte_monde = Some(e.to_owned());
                 }
             }
-            Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&texte)),
+            Requete::ManifesteAssets => {
+                etat.0.fichiers = Some(donnees::fichiers(&texte));
+                // Logos de l'écran d'ouverture : ceux que la publication contient.
+                let p = ouv.attente.as_ref().or(etat.0.publications.as_ref());
+                let logos = crate::ouverture::organismes()
+                    .enumerate()
+                    .map(|(k, o)| match p {
+                        Some(p) if donnees::contient(&texte, o.logo) => {
+                            requetes.get_essentiel(Requete::Logo(k as u8), &p.url_assets(o.logo));
+                            Logo::Demande
+                        }
+                        _ => Logo::Absent,
+                    })
+                    .collect();
+                ouv.logos = Some(logos);
+            }
             Requete::Index
             | Requete::Monde
             | Requete::PaquetCarte(..)
             | Requete::TuileCarte(..)
             | Requete::PaquetComplet(..)
             | Requete::PlageCarte(..)
-            | Requete::Police(..) => {}
+            | Requete::Police(..)
+            | Requete::Logo(..) => {}
         }
     }
 }
@@ -791,11 +1171,16 @@ fn capture_essai(
     mut sortie: MessageWriter<AppExit>,
 ) {
     let Ok(v) = std::env::var("LBDF_CAPTURE") else { return };
-    if !c.0.ferme {
+    let (fichier, attente) = v.split_once(',').unwrap_or((v.as_str(), "20"));
+    // `@secondes` : depuis le lancement (écran d'ouverture, chargement) ; sinon, après le chargement.
+    let (depuis_lancement, attente) = match attente.strip_prefix('@') {
+        Some(a) => (true, a.parse().unwrap_or(3.0)),
+        None => (false, attente.parse().unwrap_or(20.0)),
+    };
+    if !depuis_lancement && !c.0.ferme {
         return;
     }
-    let (fichier, attente) = v.split_once(',').map_or((v.as_str(), 20.0), |(f, s)| (f, s.parse().unwrap_or(20.0)));
-    let t0 = *debut.get_or_insert(temps.elapsed_secs());
+    let t0 = *debut.get_or_insert(if depuis_lancement { 0.0 } else { temps.elapsed_secs() });
     let ecoule = temps.elapsed_secs() - t0;
     if !*faite && ecoule > attente {
         commands
