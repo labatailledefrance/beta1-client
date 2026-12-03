@@ -174,7 +174,9 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Frapper { .. } => "Frapper",
             Consigne::Construire { .. } => "Construire",
             Consigne::Batir { .. } => "Bâtir",
-            Consigne::Charger { .. } => "Charger",
+            Consigne::Charger { navette: false, .. } => "Charger",
+            Consigne::Charger { navette: true, .. } => "Navette",
+            Consigne::Ravitailler { .. } => "Ravitailler",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -931,6 +933,10 @@ fn ordres(
                 "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol."
                     .to_owned(),
             ),
+            (Some((Ordre::Ravitailler, Ok(()))), Affichage::Commandement) => Some(
+                "Ravitailler — choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
+                    .to_owned(),
+            ),
             (Some((Ordre::Frapper, Ok(()))), Affichage::Commandement) => Some(
                 "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
                     .to_owned(),
@@ -959,6 +965,7 @@ fn ordres(
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
         Ordre::Charger => chargement::ouvrir(&mut sel, &mut toast),
+        Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut sel, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
         Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
         Ordre::Tenir | Ordre::Debarquer => {
@@ -1026,6 +1033,7 @@ fn essai_charger(
         ressource: depot.stocks[0].0,
         quantite: 0.0,
         vers: beta1_common::protocol::Destination::Point(c.offset([*dx, *dy])),
+        navette: false,
     };
     envoyer(connection, vec![(fret, consigne)], toast);
 }

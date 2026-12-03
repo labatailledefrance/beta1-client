@@ -436,7 +436,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beta1-client"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "beta1-common",
  "bevy",
@@ -451,8 +451,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.36.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.36.0#d0d48b1f07eb5fa368f3e21365729f9f14b7df35"
+version = "0.37.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.37.0#3fa24c36215cb60cd66e5c92a43a20e558abbe0d"
 dependencies = [
  "blake3",
  "ruzstd",

@@ -256,8 +256,7 @@ impl ClientState {
                 self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
                 // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet.
                 for t in &tirs {
-                    let rayon =
-                        self.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme))).map(|a| a.rayon_effet);
+                    let rayon = self.catalogue.as_ref().map(|c| rayon_tir(c, t));
                     if let Some(r) = rayon.filter(|r| *r > 0.0) {
                         let rayon = r.round().clamp(1.0, f32::from(u16::MAX)) as u16;
                         self.explosions.push((ExplosionVue { pos: t.vers(), rayon, incendiaire: false }, tick));
@@ -384,6 +383,19 @@ fn zombies(n: u32) -> String {
     if n < 2 { format!("{n} zombie") } else { format!("{n} zombies") }
 }
 
+/// Rayon d'effet (m) de la munition tirée par `t` (0 : une balle, un obus flèche).
+pub fn rayon_tir(c: &Catalogue, t: &TirVue) -> f32 {
+    c.armes()
+        .get(usize::from(t.arme))
+        .and_then(|a| a.munitions.get(usize::from(t.munition)))
+        .map_or(0.0, |m| m.rayon_effet)
+}
+
+/// Plus grand rayon d'effet des munitions d'une arme : un canon, s'il est positif.
+pub fn rayon_max(a: &beta1_common::catalogue::TypeArme) -> f32 {
+    a.munitions.iter().map(|m| m.rayon_effet).fold(0.0, f32::max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,7 +443,7 @@ mod tests {
             munitions: [None; 4],
             tourelle: None,
         };
-        let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true, 0).unwrap();
+        let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true, 0, 0).unwrap();
         s.receive(
             &ServerMessage::Unites {
                 tick: 10,

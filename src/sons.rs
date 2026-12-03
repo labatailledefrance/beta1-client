@@ -349,12 +349,14 @@ pub enum Classe {
     CanonLourd,
 }
 
-/// Classe d'une arme : obus explosif (canon, gros calibre), tir en rafales
-/// (mitrailleuse), sinon fusil. Arme inconnue : fusil.
+/// Classe d'une arme : canon (une de ses munitions éclate), gros calibre (8 m de rayon
+/// d'effet et plus), tir en rafales (mitrailleuse), sinon fusil. Le son est celui de
+/// l'arme, quel que soit l'obus tiré (explosif ou flèche). Arme inconnue : fusil.
 pub fn classe(arme: Option<&beta1_common::catalogue::TypeArme>) -> Classe {
+    let rayon = arme.map_or(0.0, crate::state::rayon_max);
     match arme {
-        Some(a) if a.rayon_effet >= 8.0 => Classe::CanonLourd,
-        Some(a) if a.rayon_effet > 0.0 => Classe::Canon,
+        Some(_) if rayon >= 8.0 => Classe::CanonLourd,
+        Some(_) if rayon > 0.0 => Classe::Canon,
         Some(a) if a.rafale[1] > 1 => Classe::Mitrailleuse,
         _ => Classe::Fusil,
     }
@@ -546,7 +548,11 @@ mod tests {
     fn son_selon_l_arme() {
         let arme = |rafale: [u16; 2], rayon_effet: f32| beta1_common::catalogue::TypeArme {
             id: "x".into(),
-            munition: beta1_common::catalogue::IdRessource(0),
+            munitions: vec![beta1_common::catalogue::MunitionArme {
+                ressource: beta1_common::catalogue::IdRessource(0),
+                rayon_effet,
+                efficacite: 1.0,
+            }],
             portee: 100.0,
             portee_errants: 50.0,
             intervalle: 0.1,
@@ -560,7 +566,6 @@ mod tests {
             touche_plancher: 0.0,
             facteur_mouvement: 0.5,
             portee_bruit: 100.0,
-            rayon_effet,
             tourelle: false,
         };
         assert_eq!(classe(None), Classe::Fusil);
