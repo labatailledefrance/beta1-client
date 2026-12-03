@@ -111,6 +111,8 @@ const COULEURS: [[u8; 3]; 10] = [
     [176, 150, 96],  // route principale
     [190, 110, 70],  // autoroute
 ];
+/// Alpha des pixels de mer : la marque lue par `plat.wesl`.
+pub const ALPHA_MER: u8 = 254;
 /// Limite de commune.
 const LIMITE: [u8; 3] = [60, 52, 60];
 
@@ -136,7 +138,9 @@ pub fn pixels(t: &Tuile, n: u32) -> Vec<u8> {
             for q in 0..3 {
                 px[o + q] = (f32::from(rgb[q]) * f).clamp(0.0, 255.0) as u8;
             }
-            px[o + 3] = 255;
+            // Mer : alpha 254, une marque que `plat.wesl` lit pour laisser voir la mer
+            // au large (module `mer`) hors du globe ; à l'œil, la même opacité.
+            px[o + 3] = if cl == 0 { ALPHA_MER } else { 255 };
         }
     }
     px
