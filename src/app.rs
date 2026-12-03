@@ -1687,10 +1687,16 @@ pub(crate) fn placer_camera(
         g.poser(dist, c);
     }
     for (mut t, mut p) in &mut cameras {
-        let o = v.oeil(dist, *z);
+        let mut o = v.oeil(dist, *z);
+        // De près, l'œil reste au-dessus du relief qu'il survole (une pente derrière lui).
+        if dist <= crate::relief::VISIBLE
+            && let Some(h) = terrain.altitude(v.position([o[0], o[1]]))
+        {
+            o[2] = o[2].max(h + crate::vue::OEIL_SOL);
+        }
         *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], *z), Vec3::Z);
         if let Projection::Perspective(p) = &mut *p {
-            p.near = (dist * 0.01).clamp(0.5, 50_000.0);
+            p.near = (dist * 0.01).clamp(0.1, 50_000.0);
             // Au sol, au moins jusqu'à l'horizon (relief lointain) ; au-dessus, selon la distance.
             let horizon = if dist <= crate::relief::VISIBLE { crate::relief::HORIZON } else { 0.0 };
             p.far = (dist * 1.6).max(horizon) + if actif { 2.0e7 } else { 0.0 };
