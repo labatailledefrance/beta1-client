@@ -65,6 +65,7 @@ mod disque;
 mod feux;
 mod foule;
 mod interface;
+mod mer;
 mod pixel;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.

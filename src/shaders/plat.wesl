@@ -13,6 +13,10 @@ import bevy_pbr::render::forward_io::VertexOutput;
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let c = textureSample(image, echantillon, in.uv);
+    // Carte hors du globe (reglage.y = 1) : ses pixels de mer (alpha 254, `carte.rs`)
+    // laissent voir la mer au large (`mer.wesl`), éclairée comme le relief. Filtrage
+    // bilinéaire : la marque est lue avec une tolérance (mer pleine seulement).
+    if reglage.y > 0.5 && c.a > 0.990 && c.a < 0.9985 { discard; }
     let a = c.a * reglage.x;
     if a <= 0.0 { discard; }
     return vec4(mix(c.rgb * teinte.rgb, brume.rgb, brume.w), a);

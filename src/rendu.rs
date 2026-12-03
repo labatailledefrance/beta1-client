@@ -244,6 +244,31 @@ impl MaterialExtension for SolExt {
 /// Matériau du sol.
 pub type MatSol = ExtendedMaterial<StandardMaterial, SolExt>;
 
+/// Mer au large (module `mer`) : teinte et grain de la classe « mer » du sol, dans le
+/// repère du monde (`mer.wesl`).
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct MerExt {
+    /// Teinte linéaire (rgb), force du grain (a ; 0 sans le tableau).
+    #[uniform(100)]
+    pub teinte: Vec4,
+    /// x : couche du grain ; y : répétition (m).
+    #[uniform(101)]
+    pub reglage: Vec4,
+    /// Grain du sol (`sol.p24t`).
+    #[texture(104, dimension = "2d_array")]
+    #[sampler(105)]
+    pub grain: Option<Handle<Image>>,
+}
+
+impl MaterialExtension for MerExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/mer.wesl".into()
+    }
+}
+
+/// Matériau de la mer au large.
+pub type MatMer = ExtendedMaterial<StandardMaterial, MerExt>;
+
 /// Arbres (B-04, A-11) : extension du matériau standard dont le vertex shader
 /// (`arbres.wesl`) plie chaque arbre dans le sens du vent, ombre comprise, et
 /// dont le fragment shader (`arbres_plat.wesl`) dessine des faces plates.
@@ -402,6 +427,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/silhouette.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/mer.wesl");
         bevy::asset::embedded_asset!(app, "shaders/silhouette_vehicule.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
@@ -411,6 +437,7 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatArbre>::default(),
             MaterialPlugin::<MatFoule>::default(),
             MaterialPlugin::<MatSilhouette>::default(),
+            MaterialPlugin::<MatMer>::default(),
             MaterialPlugin::<MatSilhouetteFoule>::default(),
         ));
     }

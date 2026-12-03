@@ -188,6 +188,11 @@ const ARBRES_PAR_IMAGE: usize = 500_000;
 const COUT_INSTANCE: usize = 40;
 
 impl Terrain {
+    /// Grain du sol, une fois connu : `Some(None)` si le fichier est absent ou illisible.
+    pub(crate) fn grain_sol(&self) -> Option<Option<Handle<Image>>> {
+        self.grain_sol.clone()
+    }
+
     /// Arbres d'une tile chargée, s'il y en a.
     pub fn foret(&self, t: TileId) -> Option<&Foret> {
         match self.tiles.get(&t) {

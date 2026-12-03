@@ -273,6 +273,7 @@ pub fn run() {
         crate::carte_lieux::CarteLieuxPlugin,
         crate::transparence::TransparencePlugin,
         crate::calques::CalquesPlugin,
+        crate::mer::MerPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
         crate::interface::InterfacePlugin,
@@ -1430,8 +1431,11 @@ fn dessiner(
     if v.echelle > ECHELLE_FOULE {
         return;
     }
-    // Disque de 1 km : au-delà, pas de zombies individuels.
-    gizmos.circle(Isometry3d::from_translation(Vec3::new(c[0], c[1], 0.0)), 1000.0, Color::srgb(0.3, 0.3, 0.25));
+    // Disque de 1 km : au-delà, pas de zombies individuels ; sur la carte seulement (au sol,
+    // tracé au niveau de la mer, il ne se voyait que sur l'eau, comme un trait parasite).
+    if relief.is_none() {
+        gizmos.circle(Isometry3d::from_translation(Vec3::new(c[0], c[1], 0.0)), 1000.0, Color::srgb(0.3, 0.3, 0.25));
+    }
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
     let rouge = crate::interface::charte::ZOMBIE;
     // En chasse : plus vif.
@@ -2397,6 +2401,13 @@ fn placer_couches(
         let (zone, x0, y0, l) = carte::emprise(k);
         let subdiv = if k.0 >= N_DRAPE { 16 } else { 0 };
         poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
+        // Hors du globe, la mer de la carte s'efface devant la mer au large (module `mer`).
+        let mer = if actif { 0.0 } else { 1.0 };
+        if mats.get(&c.materiau).is_some_and(|m| m.reglage.y != mer)
+            && let Some(mut m) = mats.get_mut(&c.materiau)
+        {
+            m.reglage.y = mer;
+        }
         // Éclairage et brouillard du relief, en vue au sol (neutres ailleurs).
         if mats.get(&c.materiau).is_some_and(|m| m.teinte != lumiere.teinte || m.brume != lumiere.brume)
             && let Some(mut m) = mats.get_mut(&c.materiau)
