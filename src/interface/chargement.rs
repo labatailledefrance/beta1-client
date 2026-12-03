@@ -3,7 +3,12 @@
 //! transport : le bouton Charger (ou C) ouvre la liste des lots des dépôts proches
 //! de la sélection ; un clic sur un lot le retient ; un clic dans le monde donne la
 //! destination (`app::souris_unites`) : une unité à ravitailler, un dépôt, ou le sol
-//! (un dépôt au sol y naît). Toujours le plein (quantité 0). Échap annule.
+//! (un dépôt au sol y naît). Toujours le plein (quantité 0) ; « Navette » en fait un
+//! ordre permanent qui recommence sans fin. Échap annule.
+//!
+//! Ordre Ravitailler (bouton ou V, D-03 « tenir ce groupe ravitaillé ») : la même
+//! liste, réduite aux dépôts ; un clic sur un dépôt, puis sur une unité : les
+//! véhicules à fret tiennent son groupe ravitaillé depuis ce dépôt.
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -28,12 +33,27 @@ pub(super) struct ListeLots;
 #[derive(Component)]
 pub(super) struct BoutonLot(u32, u16);
 
+/// Ligne « Navette » de la liste (pseudo-ressource).
+const NAVETTE: u16 = u16::MAX - 1;
+/// Ligne d'un dépôt, pour Ravitailler (pseudo-ressource).
+const DEPOT: u16 = u16::MAX;
+
 /// Ouvre la liste des lots (bouton Charger ou touche C).
 pub(super) fn ouvrir(sel: &mut SelectionRes, toast: &mut Toast) {
     sel.choisir_lot = true;
+    sel.choisir_depot = false;
     sel.lot = None;
+    sel.ravitailler = None;
+    sel.navette = false;
     sel.viser = false;
     toast.montrer("Charger : choisissez un lot dans un dépôt".to_owned());
+}
+
+/// Ouvre la liste des dépôts (bouton Ravitailler ou touche V).
+pub(super) fn ouvrir_ravitailler(sel: &mut SelectionRes, toast: &mut Toast) {
+    ouvrir(sel, toast);
+    sel.choisir_depot = true;
+    toast.montrer("Ravitailler : choisissez le dépôt où charger".to_owned());
 }
 
 /// Panneau (à la création de l'interface), caché tant que la liste n'est pas ouverte.
@@ -83,23 +103,43 @@ pub(super) fn choisir(
     if *a != Affichage::Commandement || clavier.just_pressed(KeyCode::Escape) {
         sel.choisir_lot = false;
         sel.lot = None;
-    } else if clavier.just_pressed(KeyCode::KeyC) {
-        match commandement::possible(Ordre::Charger, &sel.selection, &unites, &[], c) {
-            Ok(()) => ouvrir(&mut sel, &mut toast),
-            Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
+        sel.ravitailler = None;
+    } else {
+        for (touche, o) in [(KeyCode::KeyC, Ordre::Charger), (KeyCode::KeyV, Ordre::Ravitailler)] {
+            if clavier.just_pressed(touche) {
+                match (commandement::possible(o, &sel.selection, &unites, &[], c), o) {
+                    (Ok(()), Ordre::Charger) => ouvrir(&mut sel, &mut toast),
+                    (Ok(()), _) => ouvrir_ravitailler(&mut sel, &mut toast),
+                    (Err(pourquoi), _) => toast.montrer(pourquoi.to_owned()),
+                }
+            }
         }
     }
     if sel.choisir_lot
         && souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        sel.choisir_lot = false;
-        sel.lot = Some((b.0, b.1));
-        let nom = match (c, sel.textes.as_ref()) {
-            (Some(c), Some(t)) => t.nom_ressource(c, IdRessource(b.1)),
-            _ => format!("ressource {}", b.1),
-        };
-        toast.montrer(format!("Charger {nom} au dépôt {} : clic sur la destination (unité, dépôt ou sol)", b.0));
+        match b.1 {
+            NAVETTE => sel.navette = !sel.navette,
+            DEPOT => {
+                sel.choisir_lot = false;
+                sel.ravitailler = Some(b.0);
+                toast.montrer(format!("Ravitailler depuis le dépôt {} : clic sur une unité du groupe", b.0));
+            }
+            r => {
+                sel.choisir_lot = false;
+                sel.lot = Some((b.0, r));
+                let nom = match (c, sel.textes.as_ref()) {
+                    (Some(c), Some(t)) => t.nom_ressource(c, IdRessource(r)),
+                    _ => format!("ressource {r}"),
+                };
+                let quoi = if sel.navette { "Navette" } else { "Charger" };
+                toast.montrer(format!(
+                    "{quoi} : {nom} au dépôt {} ; clic sur la destination (unité, dépôt ou sol)",
+                    b.0
+                ));
+            }
+        }
     }
     if let Ok(mut n) = panneau.single_mut() {
         let d = if sel.choisir_lot { Display::Flex } else { Display::None };
@@ -114,23 +154,33 @@ pub(super) fn choisir(
     let Some(centre) = commandement::centre(&sel.selection, &unites, &[]) else { return };
     let mut depots: Vec<_> = s.depots.iter().map(|d| (d.pos.distance(centre), d)).collect();
     depots.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let voulues: Vec<Ligne> = depots
-        .into_iter()
-        .take(MAX_DEPOTS)
-        .flat_map(|(_, d)| {
-            d.stocks.iter().filter(|(_, q)| *q > 0.0).map(move |&(r, q)| {
-                let id = IdRessource(r);
-                let unite = c.ressource(id).map(|t| t.unite);
-                (d.numero, r, format!("Dépôt {} · {}", d.numero, textes.nom_ressource(c, id)), quantite(q, unite))
+    let navette =
+        (0, NAVETTE, "Navette : recommencer sans fin".to_owned(), if sel.navette { "oui" } else { "non" }.to_owned());
+    let voulues: Vec<Ligne> = if sel.choisir_depot {
+        depots
+            .into_iter()
+            .take(MAX_DEPOTS)
+            .map(|(d, x)| {
+                (x.numero, DEPOT, format!("Dépôt {}", x.numero), format!("à {} m", (d / 10.0).round() * 10.0))
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        std::iter::once(navette)
+            .chain(depots.into_iter().take(MAX_DEPOTS).flat_map(|(_, d)| {
+                d.stocks.iter().filter(|(_, q)| *q > 0.0).map(move |&(r, q)| {
+                    let id = IdRessource(r);
+                    let unite = c.ressource(id).map(|t| t.unite);
+                    (d.numero, r, format!("Dépôt {} · {}", d.numero, textes.nom_ressource(c, id)), quantite(q, unite))
+                })
+            }))
+            .collect()
+    };
     if *faite == voulues {
         return;
     }
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|l| {
-        if voulues.is_empty() {
+        if voulues.iter().all(|x| x.1 == NAVETTE) {
             l.spawn(texte("Aucun dépôt connu n'a de stock.", 18.0, DOUX));
         }
         for (depot, r, nom, q) in &voulues {

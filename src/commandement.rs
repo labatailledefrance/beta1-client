@@ -392,10 +392,11 @@ pub enum Ordre {
     Patrouiller,
     Frapper,
     Charger,
+    Ravitailler,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 7] = [
+    pub const TOUS: [Ordre; 8] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
@@ -403,6 +404,7 @@ impl Ordre {
         Ordre::Patrouiller,
         Ordre::Frapper,
         Ordre::Charger,
+        Ordre::Ravitailler,
     ];
 
     pub fn nom(self) -> &'static str {
@@ -414,6 +416,7 @@ impl Ordre {
             Ordre::Patrouiller => "Patrouiller",
             Ordre::Frapper => "Frapper",
             Ordre::Charger => "Charger",
+            Ordre::Ravitailler => "Ravitailler",
         }
     }
 
@@ -426,6 +429,7 @@ impl Ordre {
             Ordre::Patrouiller => "P",
             Ordre::Frapper => "F",
             Ordre::Charger => "C",
+            Ordre::Ravitailler => "V",
         }
     }
 }
@@ -557,9 +561,9 @@ pub fn possible(
                 Err("Seuls les aéronefs patrouillent.")
             }
         }
-        Ordre::Charger => {
+        Ordre::Charger | Ordre::Ravitailler => {
             if vehicules_fret(sel, unites, c).is_empty() {
-                Err("Aucun véhicule logistique choisi : seul un véhicule à fret charge.")
+                Err("Aucun véhicule logistique choisi : seul un véhicule à fret charge et ravitaille.")
             } else {
                 Ok(())
             }

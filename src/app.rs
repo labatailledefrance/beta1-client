@@ -223,6 +223,12 @@ pub(crate) struct SelectionRes {
     pub(crate) choisir_lot: bool,
     /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
     pub(crate) lot: Option<(u32, u16)>,
+    /// Ordre Ravitailler : la liste des dépôts est ouverte (celle des lots, sinon).
+    pub(crate) choisir_depot: bool,
+    /// Ordre Charger en navette : recommencer sans fin.
+    pub(crate) navette: bool,
+    /// Ordre Ravitailler : dépôt choisi, qui attend un clic sur l'unité à tenir ravitaillée.
+    pub(crate) ravitailler: Option<u32>,
 }
 
 /// Rayon de clic sur une unité (pixels).
@@ -1097,6 +1103,8 @@ fn souris_unites(
     let mut vise = None;
     // Ordre Charger, lot choisi : le clic donne la destination.
     let mut decharger = None;
+    // Ordre Ravitailler, dépôt choisi : le clic désigne l'unité dont le groupe est tenu ravitaillé.
+    let mut ravitailler = None;
     if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur)
         && boutons.pressed(MouseButton::Left)
     {
@@ -1113,6 +1121,7 @@ fn souris_unites(
         let unites = &toutes;
         match (bouge, maj, curseur) {
             (false, _, Some(c)) if sel.lot.is_some() => decharger = monde(c),
+            (false, _, Some(c)) if sel.ravitailler.is_some() => ravitailler = monde(c),
             (false, _, Some(c)) if sel.viser => {
                 vise = monde(c);
                 sel.viser = false;
@@ -1139,7 +1148,26 @@ fn souris_unites(
     use beta1_common::protocol::Consigne;
     let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
-    let ordres = if let (Some(p), Some((depot, ressource))) = (decharger, sel.lot) {
+    let ordres = if let (Some(p), Some(depot)) = (ravitailler, sel.ravitailler) {
+        let fret = crate::commandement::vehicules_fret(&sel.selection, &unites_sel, state.0.catalogue.as_ref());
+        let unites: Vec<(u32, Pos)> = state
+            .0
+            .unites
+            .iter()
+            .filter(|u| !fret.contains(&u.numero))
+            .map(|u| (u.numero, ex.position(u.numero).unwrap_or(u.pos)))
+            .collect();
+        match crate::commandement::destination(p, &[], &unites, rayon) {
+            beta1_common::protocol::Destination::Unite(unite) => {
+                sel.ravitailler = None;
+                vec![(fret, Consigne::Ravitailler { unite, depot })]
+            }
+            _ => {
+                toast.montrer("Ravitailler : cliquez sur une unité du groupe (Échap : annuler)".to_owned());
+                Vec::new()
+            }
+        }
+    } else if let (Some(p), Some((depot, ressource))) = (decharger, sel.lot) {
         sel.lot = None;
         let fret = crate::commandement::vehicules_fret(&sel.selection, &unites_sel, state.0.catalogue.as_ref());
         // Unités qu'on peut ravitailler : toutes celles qu'on voit, sauf les véhicules envoyés.
@@ -1151,7 +1179,7 @@ fn souris_unites(
             .map(|u| (u.numero, ex.position(u.numero).unwrap_or(u.pos)))
             .collect();
         let vers = crate::commandement::destination(p, &state.0.depots, &unites, rayon);
-        vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers })]
+        vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: sel.navette })]
     } else if let Some(p) = vise.or(droit) {
         sel.viser = false;
         let chantier = crate::constructions::chantier_sous(&state.0, p);
@@ -1572,7 +1600,7 @@ fn dessiner_unites(
             .catalogue
             .as_ref()
             .and_then(|c| c.armes().get(usize::from(t.arme)))
-            .is_some_and(|a| a.rayon_effet > 0.0);
+            .is_some_and(|a| crate::state::rayon_max(a) > 0.0);
         let couleur = match (obus, t.abat) {
             (true, _) => Color::srgba(1.0, 0.62, 0.25, alpha),
             (false, true) => Color::srgba(0.93, 0.89, 0.82, alpha),
