@@ -430,7 +430,8 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::etiqueter,
             )
                 .chain()
-                .after(dessiner),
+                // Après l'hôte, qui remplit ses poses avant les modèles (éditeur).
+                .in_set(EtapeImage::Modeles),
             crate::foule::poser.after(dessiner),
             capture_essai,
             mesurer_essai,

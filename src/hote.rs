@@ -7,12 +7,18 @@
 //! modèles en remplissant [`PosesVehicules`] entre [`EtapeImage::Dessin`] et
 //! [`EtapeImage::Modeles`], trouve le sol sous le curseur avec [`sous`], et signale son
 //! interface par [`InterfaceExterne`] (les clics qui y tombent ne vont pas à la caméra).
+//! Ses constructions, il les fait dessiner par [`PosesConstructions`] (modèles et remblai
+//! du jeu), les accroche à leurs voisines avec [`placer`] et sait, par [`terrain_refuse`]
+//! et [`Terrain::constructible`], ce que le serveur refuserait.
 //!
 //! Analogie : le client devient une bibliothèque, comme `client-go` sous `kubectl` ;
 //! l'éditeur est un autre binaire sur la même bibliothèque, qui suit ses versions.
 
 pub use crate::app::{
     ChargementRes, EtapeImage, GlobeRes, Mode, Sous, StateRes, VueRes, application, jeu_ouvert, modele_de, sol, sous,
+};
+pub use crate::constructions::{
+    Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, placer, terrain_refuse,
 };
 pub use crate::interface::charte;
 pub use crate::interface::{InterfaceExterne, SourisSurInterface};

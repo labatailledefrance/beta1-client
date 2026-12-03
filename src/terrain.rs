@@ -30,7 +30,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::paquets::Paquets;
-use beta1_common::tile::{self, SectionId, relief as rel, sections};
+use beta1_common::tile::sections::Bitmap;
+use beta1_common::tile::{self, SectionId, passage, relief as rel, sections};
 
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, StateRes, VueRes};
 use beta1_common::affichage::Affichage;
@@ -90,6 +91,8 @@ struct ModelesArbres {
 }
 
 /// Une tile du relief.
+// Les tiles prêtes sont presque toutes celles de la table : les mettre en boîte ne gagnerait rien.
+#[allow(clippy::large_enum_variant)]
 enum Tuile {
     Demandee,
     /// Mer, ou hors des données.
@@ -117,6 +120,8 @@ enum Tuile {
         foret: Option<Box<Foret>>,
         /// Morceaux d'arbres posés (`arbres::MORCEAUX`).
         arbres_faits: Vec<Option<MorceauArbres>>,
+        /// Cases de 2 m où l'on bâtit, comme le serveur les voit (`tile::passage`).
+        constructibles: Option<Box<Bitmap>>,
     },
 }
 
@@ -214,6 +219,19 @@ impl Terrain {
     pub fn sol(&self, t: TileId) -> Option<&Sol> {
         match self.tiles.get(&t) {
             Some(Tuile::Prete { sol, .. }) => Some(sol),
+            _ => None,
+        }
+    }
+
+    /// On peut poser un élément au sol sur la case `k` (`j * 500 + i`) de la tile `t`,
+    /// comme le serveur en juge (terre où l'on marche, hors de l'eau) ; `None` : tile pas
+    /// encore chargée.
+    pub fn constructible(&self, t: TileId, k: usize) -> Option<bool> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { constructibles: Some(c), .. }) => {
+                Some(c.words.get(k >> 6).is_some_and(|w| w >> (k & 63) & 1 == 1))
+            }
+            Some(Tuile::Absente) => Some(false),
             _ => None,
         }
     }
@@ -373,8 +391,8 @@ fn demander(
 /// Décodage d'une tile en tâche de fond.
 type Decodage = Task<Result<Option<Decodee>, ()>>;
 
-/// Tile décodée : sol, bâtiments, classes du sol, arbres.
-type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>);
+/// Tile décodée : sol, bâtiments, classes du sol, arbres, cases constructibles.
+type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol ; `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
@@ -400,7 +418,13 @@ fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> 
     let reseau = t.section(SectionId::Network).ok().flatten().and_then(|n| sections::network(&n).ok());
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
     let foret = occ.map(|o| arbres::semer(id, o, &classes)).filter(|a| !a.is_empty()).map(|a| Foret::new(a, region));
-    Ok(Some((sol, bati, classes, foret)))
+    // Cases constructibles : le même calcul que le serveur (sections illisibles : inconnues).
+    let franchissable = t.section(SectionId::Passable).ok().flatten().and_then(|b| sections::passable(&b).ok());
+    let exclues =
+        t.section(SectionId::Zone).ok().flatten().and_then(|b| sections::zone(&b).ok()).and_then(|z| z.excluded);
+    let constructibles =
+        occ.map(|o| passage::constructibles(&passage::calculer(o, franchissable.as_ref(), exclues.as_ref())));
+    Ok(Some((sol, bati, classes, foret, constructibles)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
@@ -523,7 +547,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
         };
         let (id, k, _) = t.decodages.swap_remove(i);
         let etat = match r {
-            Ok(Some((sol, bati, classes, foret))) => Tuile::Prete {
+            Ok(Some((sol, bati, classes, foret, constructibles))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
                 entite: None,
@@ -537,6 +561,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 bati_loin: false,
                 foret: foret.map(Box::new),
                 arbres_faits: vec![None; arbres::MORCEAUX],
+                constructibles: constructibles.map(Box::new),
             },
             Ok(None) => Tuile::Absente,
             Err(()) => {

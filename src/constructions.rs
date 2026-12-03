@@ -20,10 +20,10 @@ use bevy::prelude::*;
 
 use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction};
 use beta1_common::emprise::Emprise;
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{BATIE, ConstructionVue};
 
-use crate::app::{DonneesRes, GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::app::{DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
 use crate::interface::charte::{AMI, PANNEAU, PAPIER, Style, ZOMBIE};
 use crate::interface::{Affichage, SourisSurInterface, Toast};
 use crate::modeles_arbres::Niveau;
@@ -59,6 +59,7 @@ impl Plugin for ConstructionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ModelesConstructions>()
             .init_resource::<Pose>()
+            .init_resource::<PosesConstructions>()
             .insert_non_send(Requetes::<ReqConstructions>::new());
     }
 }
@@ -66,9 +67,39 @@ impl Plugin for ConstructionsPlugin {
 #[derive(Clone, Copy)]
 pub(crate) struct ReqConstructions;
 
+/// Constructions qu'un hôte ([`crate::hote`], l'éditeur de scénario) fait dessiner en
+/// [`Mode::Editeur`], à la place de celles du serveur ; vidé et rempli par l'hôte à chaque image.
+#[derive(Resource, Default, Debug)]
+pub struct PosesConstructions(pub Vec<PoseConstruction>);
+
+/// Une construction à dessiner pour l'hôte.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoseConstruction {
+    /// Numéro stable tant qu'elle ne change pas (l'hôte le choisit).
+    pub numero: u32,
+    /// Type (indice dans le catalogue).
+    pub genre: u16,
+    pub pos: Pos,
+    /// Cap de son axe (1/256 de tour depuis l'est).
+    pub cap: u8,
+    pub niveau: u8,
+    pub teinte: Teinte,
+}
+
+/// Teinte d'une construction dessinée pour l'hôte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Teinte {
+    /// Bâtie, avec les couleurs de son modèle.
+    Batie,
+    /// Fantôme bleu : elle tient.
+    Fantome,
+    /// Fantôme vermillon : le serveur la refuserait.
+    Refusee,
+}
+
 /// Où s'accroche le fantôme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Accroche {
+pub enum Accroche {
     /// Pose libre, au curseur.
     Libre,
     /// Sur le côté d'un élément voisin (son type).
@@ -79,7 +110,7 @@ pub(crate) enum Accroche {
 
 /// L'élément tel qu'il serait posé sous la souris.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Placement {
+pub struct Placement {
     pub genre: u16,
     pub pos: Pos,
     pub cap: u8,
@@ -109,9 +140,9 @@ impl Default for Pose {
     }
 }
 
-/// Une construction vue : position, type, cap, niveau, bâtie ou non.
+/// Une construction vue : position, type, cap, niveau, bâtie ou non (avancement [`BATIE`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Vue {
+pub struct Vue {
     pub numero: u32,
     pub pos: Pos,
     pub genre: u16,
@@ -133,7 +164,8 @@ impl Vue {
             drapeaux: c.drapeaux,
         }
     }
-    fn batie(&self) -> bool {
+    /// Bâtie (pas un chantier).
+    pub fn batie(&self) -> bool {
         self.avancement == BATIE
     }
 }
@@ -187,9 +219,33 @@ pub(crate) fn volume_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> f32 {
     4.0 * e.demi[0] * e.demi[1] * ecart
 }
 
+/// Le serveur refuserait-il l'élément au sol pour son terrain (eau, bâtiment, hors de la
+/// zone) ? `constructible` dit si l'on bâtit sur une case de 2 m (`None` : inconnu, tile
+/// pas chargée). Une case sous un voisin bâti compte comme libre : un élément accolé y déborde.
+pub fn terrain_refuse(
+    catalogue: &Catalogue,
+    p: &Placement,
+    voisins: &[Vue],
+    constructible: impl Fn(TileId, usize) -> Option<bool>,
+) -> bool {
+    let Some(t) = catalogue.constructions().get(usize::from(p.genre)).filter(|_| p.niveau == 0) else {
+        return false;
+    };
+    let sous_voisins: std::collections::HashSet<(TileId, usize)> = voisins
+        .iter()
+        .filter(|v| v.niveau == 0 && v.batie())
+        .filter_map(|v| catalogue.constructions().get(usize::from(v.genre)).map(|tv| Emprise::de(tv, v.pos, v.cap)))
+        .flat_map(|e| e.cases())
+        .collect();
+    Emprise::de(t, p.pos, p.cap)
+        .cases()
+        .iter()
+        .any(|c| constructible(c.0, c.1) == Some(false) && !sous_voisins.contains(c))
+}
+
 /// Place l'élément `genre` sous le curseur `p`, accroché aux voisins sauf en pose libre.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn placer(
+pub fn placer(
     catalogue: &Catalogue,
     genre: u16,
     p: Pos,
@@ -511,31 +567,58 @@ pub(crate) fn afficher(
     mut m: ResMut<ModelesConstructions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut transforms: Query<&mut Transform>,
+    (mode, hote): (Res<Mode>, Res<PosesConstructions>),
 ) {
     let m = &mut *m;
     let Some(prets) = &m.prets else { return };
     let (Some(v), Some(catalogue)) = (&vue.0, &state.0.catalogue) else { return };
     let h = fenetres.single().map_or(720.0, |f| f.height());
-    let visibles = if globe.actif() || v.distance(h) > crate::relief::VISIBLE {
+    // (construction, teinte) : celles du serveur au jeu, celles de l'hôte dans l'éditeur.
+    let visibles: Vec<(Vue, u8)> = if globe.actif() || v.distance(h) > crate::relief::VISIBLE {
         Vec::new()
+    } else if *mode == Mode::Editeur {
+        hote.0
+            .iter()
+            .filter(|c| c.pos.distance(v.centre) < RAYON_DESSIN)
+            .map(|c| {
+                let vue = Vue {
+                    numero: c.numero,
+                    pos: c.pos,
+                    genre: c.genre,
+                    cap: c.cap,
+                    niveau: c.niveau,
+                    avancement: BATIE,
+                    drapeaux: 0,
+                };
+                let teinte = match c.teinte {
+                    Teinte::Batie => BATI,
+                    Teinte::Fantome => FANTOME_BLEU,
+                    Teinte::Refusee => FANTOME_ROUGE,
+                };
+                (vue, teinte)
+            })
+            .collect()
     } else {
         vues(&state.0, v.centre, RAYON_DESSIN)
+            .into_iter()
+            .map(|c| (c, if c.batie() { BATI } else { CHANTIER }))
+            .collect()
     };
     m.posees.retain(|numero, (racine, _)| {
-        let garde = visibles.iter().any(|c| c.numero == *numero);
+        let garde = visibles.iter().any(|(c, _)| c.numero == *numero);
         if !garde {
             commands.entity(*racine).despawn();
         }
         garde
     });
     let affichage = state.0.affichage.as_ref();
-    for c in &visibles {
+    for (c, teinte) in &visibles {
         let Some(t) = catalogue.constructions().get(usize::from(c.genre)) else { continue };
         let e = Emprise::de(t, c.pos, c.cap);
         let Some((base0, sols)) = base_au_sol(&e, |p| terrain.altitude(p)) else { continue };
         let cle = Cle {
             genre: c.genre,
-            teinte: if c.batie() { BATI } else { CHANTIER },
+            teinte: *teinte,
             pos: c.pos,
             cap: c.cap,
             niveau: c.niveau,
@@ -613,7 +696,11 @@ pub(crate) fn poser_fantome(
     let placement = sous.and_then(|(genre, p)| {
         let voisins = vues(&state.0, p, RAYON_VOISINS);
         let zombies: Vec<Pos> = state.0.zombies.positions(0.0).filter(|z| z.distance(p) < RAYON_VOISINS).collect();
-        placer(catalogue, genre, p, pose.cap, libre, &voisins, &zombies, |q| terrain.altitude(q))
+        let mut x = placer(catalogue, genre, p, pose.cap, libre, &voisins, &zombies, |q| terrain.altitude(q))?;
+        if x.refus.is_none() && terrain_refuse(catalogue, &x, &voisins, |t, k| terrain.constructible(t, k)) {
+            x.refus = Some("Emprise sur l'eau ou un bâtiment");
+        }
+        Some(x)
     });
     if pose.placement != placement {
         pose.placement = placement.clone();
@@ -890,6 +977,26 @@ mod tests {
         // Un zombie dans l'emprise : refusé.
         let p = placer(&cat, 0, ICI.offset([20.0, 0.0]), 0, false, &[], &[ICI.offset([20.5, 0.5])], plat).unwrap();
         assert_eq!(p.refus, Some("Emprise occupée par des zombies"));
+    }
+
+    #[test]
+    fn refus_du_terrain() {
+        let cat = catalogue();
+        let plat = |_: Pos| Some(10.0);
+        // Un HESCO libre en ICI : sa case centrale est dans l'eau.
+        let eau = beta1_common::emprise::Emprise::de(&cat.constructions()[1], ICI, 0).cases()[0];
+        let terrain = |t: TileId, k: usize| Some((t, k) != eau);
+        let p = placer(&cat, 1, ICI, 0, true, &[], &[], plat).unwrap();
+        assert!(terrain_refuse(&cat, &p, &[], terrain));
+        // Tile pas chargée : on ne sait pas, on laisse le serveur juger.
+        assert!(!terrain_refuse(&cat, &p, &[], |_, _| None));
+        // Sur un voisin bâti qui couvre la case : elle compte comme libre.
+        let voisin = [vue(1, ICI.offset([0.5, 0.0]), 1, 0, 0)];
+        let q = Placement { pos: ICI, ..p.clone() };
+        assert!(!terrain_refuse(&cat, &q, &voisin, terrain));
+        // Empilé : le terrain n'y est pour rien.
+        let haut = Placement { niveau: 1, ..p };
+        assert!(!terrain_refuse(&cat, &haut, &[], terrain));
     }
 
     #[test]
