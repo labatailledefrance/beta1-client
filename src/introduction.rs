@@ -3,8 +3,8 @@
 //! dernier ne disparaît pas : le jeu s'ouvre dessus, sans fondu. Les textes sont
 //! ceux du catalogue (`introduction-1`, `introduction-2`… du mod `base`, en
 //! Fluent) : un mod les change sans toucher au client. Une touche ou un clic
-//! passe au texte suivant, Échap au jeu. Logique pure, testée en natif ; l'écran
-//! est posé par `app`.
+//! passe au texte suivant, Entrée ou Échap au jeu (consigne affichée en bas à
+//! droite). Logique pure, testée en natif ; l'écran est posé par `app`.
 
 /// Fondu au noir de l'écran de chargement (s).
 pub const FONDU_NOIR: f32 = 1.0;
