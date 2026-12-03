@@ -11,6 +11,7 @@ use bevy::core_pipeline::prepass::{DepthPrepass, ViewPrepassTextures};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d};
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
 };
@@ -176,6 +177,8 @@ fn passe(
         return;
     };
     let post = cible.post_process_write();
+    let recorder = ctx.diagnostic_recorder();
+    let diagnostics = recorder.as_deref();
     let bg = dev.create_bind_group(
         "pixel",
         &cache.get_bind_group_layout(&p.layout),
@@ -194,9 +197,12 @@ fn passe(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    // Temps de la passe pour `LBDF_MESURE` (rien sans le plugin des diagnostics).
+    let span = diagnostics.pass_span(&mut rp, "pixel");
     rp.set_pipeline(pl);
     rp.set_bind_group(0, &bg, &[idx.index()]);
     rp.draw(0..3, 0..1);
+    span.end(&mut rp);
 }
 
 /// Pose sur la caméra principale le tonemapping de P-24 et la passe pixel art (si active).
