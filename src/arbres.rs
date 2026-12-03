@@ -12,24 +12,27 @@
 //! dominant d'environ 200 grands arbres et un sous-étage d'environ 550 arbres
 //! de 3 à 9 m, dessiné de près seulement (de loin, la canopée le cache).
 //!
-//! Rendu : un modèle d'essence de France tiré pour chaque arbre
+//! Rendu : un modèle d'essence tiré pour chaque arbre
 //! ([`crate::modeles_arbres`]), mis à l'échelle et tourné. Trois paliers
 //! selon la distance d'un morceau de 125 m à la caméra : de près, une instance
 //! du modèle complet par arbre (le GPU dessine d'un coup toutes les instances
-//! d'un même modèle) ; plus loin, les niveaux simplifiés fusionnés en un
-//! maillage par morceau, comme les bâtiments. Chaque sommet porte son poids de
+//! d'un même modèle) ; plus loin, le niveau simplifié puis la silhouette du
+//! modèle (cartes croisées à la texture de son feuillage, [`Silhouette`]),
+//! fusionnés en un maillage par morceau, comme les bâtiments. Chaque sommet porte sa normale,
+//! son uv et sa couche de texture (couleur : alpha), et (uv_b) son poids de
 //! flexion (0 au pied, 1 à la cime) et la phase de son arbre, que le shader
 //! `arbres.wesl` plie dans le sens du vent.
 //!
-//! Feu (A-06) : un arbre dont la case a brûlé ([`Foret::bruler`]) prend un
-//! modèle d'arbre mort noirci (`BRULE` d'`arbres.p24a`) ; le sous-étage brûlé
-//! disparaît. Seuls les morceaux touchés sont refaits.
+//! Feu (A-06) : un arbre dont la case a brûlé ([`Foret::bruler`]) prend la
+//! version brûlée de son modèle (même squelette, sans feuillage, écorce
+//! calcinée) ; le sous-étage brûlé disparaît. Seuls les morceaux touchés sont
+//! refaits.
 
 use beta1_common::geo::TileId;
 use beta1_common::tile::codes::{OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
 
 use crate::batiments::hacher;
-use crate::modeles_arbres::{BRULE, Modeles, Region};
+use crate::modeles_arbres::{Modeles, Region, Silhouette};
 use crate::relief::{Maillage, Sol};
 use crate::sol::{COTE, classe};
 
@@ -195,14 +198,27 @@ pub fn centre_morceau(k: usize) -> [f32; 2] {
 pub enum Palier {
     /// Instances des modèles : complet pour l'étage dominant, simplifié pour le sous-étage.
     Pres,
-    /// Maillage fusionné : niveau 1 pour l'étage dominant, 2 pour le sous-étage.
+    /// Maillage fusionné : niveau 2 pour l'étage dominant, silhouettes pour le sous-étage.
     Moyen,
-    /// Maillage fusionné : niveau 2, étage dominant seul.
+    /// Maillage fusionné : silhouettes de l'étage dominant seul.
     Loin,
-    /// Maillage fusionné : niveau 2, un dominant sur [`HORIZON_UN_SUR`], couronne
-    /// élargie de [`HORIZON_ELARGI`] pour couvrir autant de sol (lisière et
-    /// masses boisées vues de loin, au coût d'un cinquième des arbres).
+    /// Maillage fusionné : silhouettes d'un dominant sur [`HORIZON_UN_SUR`],
+    /// couronne élargie de [`HORIZON_ELARGI`] pour couvrir autant de sol
+    /// (lisière et masses boisées vues de loin, au coût d'un cinquième des arbres).
     Horizon,
+}
+
+/// Rendu d'un arbre fusionné : niveau 2 du modèle, ou sa silhouette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rendu {
+    Niveau2,
+    Silhouette,
+}
+
+/// Triangles d'une silhouette : trois cartes verticales croisées et une
+/// horizontale (vue de dessus), deux de plus pour le tronc d'une houppe haute.
+fn triangles_silhouette(s: &Silhouette) -> usize {
+    if s.tronc.is_some() { 12 } else { 8 }
 }
 
 /// Au palier horizon, un arbre dominant gardé sur ce nombre…
@@ -270,18 +286,19 @@ impl Foret {
         self.morceaux[k].iter().map(|&i| i as usize).filter(|&i| !(self.brules[i] && self.arbres[i].sous_etage))
     }
 
-    /// Instance de l'arbre de rang `i` au niveau `niveau`, pied enfoncé de 20 cm ;
-    /// brûlé, un modèle d'arbre mort noirci.
+    /// Modèle de l'arbre de rang `i` : celui de son essence, ou sa version brûlée.
+    fn modele(&self, i: usize, modeles: &Modeles) -> u16 {
+        let a = &self.arbres[i];
+        let vivant = modeles.choisir(a.essence, a.graine, self.region);
+        if self.brules[i] { modeles.brule(vivant, a.graine).unwrap_or(vivant) } else { vivant }
+    }
+
+    /// Instance de l'arbre de rang `i` au niveau `niveau`, pied enfoncé de 20 cm.
     fn instance(&self, i: usize, sol: &Sol, modeles: &Modeles, niveau: u8) -> Instance {
         let a = &self.arbres[i];
         let g = u64::from(a.graine);
         let largeur = a.hauteur * (0.85 + 0.3 * tirage(g, 1));
-        let morts = modeles.de_code(BRULE);
-        let modele = if self.brules[i] && !morts.is_empty() {
-            morts[a.graine as usize % morts.len()]
-        } else {
-            modeles.choisir(a.essence, a.graine, self.region)
-        };
+        let modele = self.modele(i, modeles);
         Instance {
             modele,
             niveau,
@@ -297,59 +314,123 @@ impl Foret {
         self.debout(k).map(|i| self.instance(i, sol, modeles, if self.arbres[i].sous_etage { 1 } else { 0 })).collect()
     }
 
-    /// Arbres du morceau `k` à fusionner au palier `palier` (moyen ou loin), avec leur niveau.
-    fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (usize, u8)> + '_ {
+    /// Arbres du morceau `k` à fusionner au palier `palier` (moyen, loin ou horizon), avec leur rendu.
+    fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (usize, Rendu)> + '_ {
         self.debout(k).filter_map(move |i| match (palier, self.arbres[i].sous_etage) {
             (Palier::Loin | Palier::Horizon, true) => None,
             (Palier::Horizon, false) => {
-                (tirage(u64::from(self.arbres[i].graine), 3) < 1.0 / HORIZON_UN_SUR).then_some((i, 2))
+                (tirage(u64::from(self.arbres[i].graine), 3) < 1.0 / HORIZON_UN_SUR).then_some((i, Rendu::Silhouette))
             }
-            (Palier::Moyen, false) => Some((i, 1)),
-            _ => Some((i, 2)),
+            (Palier::Moyen, false) => Some((i, Rendu::Niveau2)),
+            _ => Some((i, Rendu::Silhouette)),
         })
+    }
+
+    /// Triangles d'un arbre fusionné (sans silhouette, un arbre brûlé garde son niveau 2).
+    fn triangles_arbre(&self, i: usize, rendu: Rendu, modeles: &Modeles) -> usize {
+        let Some(m) = modeles.modeles.get(self.modele(i, modeles) as usize) else { return 0 };
+        match (rendu, &m.silhouette) {
+            (Rendu::Silhouette, Some(s)) => triangles_silhouette(s),
+            _ => m.niveaux[2].triangles(),
+        }
     }
 
     /// Triangles du maillage fusionné du morceau `k` au palier `palier` (budget par image).
     pub fn triangles(&self, k: usize, palier: Palier, modeles: &Modeles) -> usize {
-        self.a_fusionner(k, palier)
-            .map(|(i, n)| {
-                let a = &self.arbres[i];
-                let m = modeles.choisir(a.essence, a.graine, self.region) as usize;
-                modeles.modeles.get(m).map_or(0, |m| m.niveaux[n as usize].triangles())
-            })
-            .sum()
+        self.a_fusionner(k, palier).map(|(i, r)| self.triangles_arbre(i, r, modeles)).sum()
     }
 
     /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen, loin ou horizon).
     pub fn mailler(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles) -> Maillage {
         let mut m = Maillage::default();
-        for (i, n) in self.a_fusionner(k, palier) {
+        for (i, rendu) in self.a_fusionner(k, palier) {
             let a = &self.arbres[i];
-            let mut inst = self.instance(i, sol, modeles, n);
+            let mut inst = self.instance(i, sol, modeles, 2);
             if palier == Palier::Horizon {
                 inst.echelle[0] *= HORIZON_ELARGI;
                 inst.echelle[1] *= HORIZON_ELARGI;
             }
             let Some(modele) = modeles.modeles.get(inst.modele as usize) else { continue };
-            let niv = &modele.niveaux[n as usize];
-            let (s, c) = inst.rotation.sin_cos();
             let phase = tirage(u64::from(a.graine), 2);
+            if let (Rendu::Silhouette, Some(sil)) = (rendu, &modele.silhouette) {
+                poser_silhouette(&mut m, &inst, sil, phase);
+                continue;
+            }
+            let niv = &modele.niveaux[2];
+            let (s, c) = inst.rotation.sin_cos();
             let base = m.positions.len() as u32;
-            for (p, col) in niv.positions.iter().zip(&niv.couleurs) {
+            // Normales : inverse transposée de l'échelle, puis la rotation.
+            let inv = inst.echelle.map(|e| 1.0 / e.max(1e-3));
+            for (k, p) in niv.positions.iter().enumerate() {
                 let (x, y) = (p[0] * inst.echelle[0], p[1] * inst.echelle[1]);
                 m.positions.push([
                     inst.pied[0] + x * c - y * s,
                     inst.pied[1] + x * s + y * c,
                     inst.pied[2] + p[2] * inst.echelle[2],
                 ]);
-                // La normale vient du fragment shader (faces plates) : celle-ci ne sert qu'au format.
-                m.normales.push([0.0, 0.0, 1.0]);
-                m.couleurs.push(*col);
-                m.uv.push([p[2].clamp(0.0, 1.0), phase]);
+                let n = niv.normales.get(k).copied().unwrap_or([0.0, 0.0, 1.0]);
+                let (nx, ny, nz) = (n[0] * inv[0], n[1] * inv[1], n[2] * inv[2]);
+                let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+                m.normales.push([(nx * c - ny * s) / l, (nx * s + ny * c) / l, nz / l]);
+                // Couche de texture en alpha (lue par `arbres_plat.wesl`).
+                m.couleurs.push([1.0, 1.0, 1.0, f32::from(niv.couches.get(k).copied().unwrap_or(0))]);
+                m.uv.push(niv.uv.get(k).copied().unwrap_or_default());
+                m.uv_b.push([p[2].clamp(0.0, 1.0), phase]);
             }
             m.indices.extend(niv.indices.iter().map(|i| base + i));
         }
         m
+    }
+}
+
+/// Pose la silhouette `sil` de l'instance `inst` dans `m` : trois cartes
+/// verticales croisées à 60° et une horizontale à mi-houppe, à la texture du
+/// feuillage, normales tournées vers l'extérieur de la houppe (elle s'éclaire
+/// comme un volume) ; deux cartes croisées d'écorce pour le tronc d'une houppe
+/// haute. Poids de flexion et phase comme les maillages des modèles.
+fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: f32) {
+    let [ex, _, ez] = inst.echelle;
+    let (r, bas, haut) = (sil.rayon * ex, sil.bas * ez, sil.haut * ez);
+    let centre = (bas + haut) / 2.0;
+    let pied = inst.pied;
+    // Un quadrilatère : quatre coins (repère de l'arbre, pied à l'origine), couche ;
+    // uv (0, 0) en haut à gauche de la couche.
+    let mut quad = |coins: [[f32; 3]; 4], couche: u8, normales: [[f32; 3]; 4]| {
+        let base = m.positions.len() as u32;
+        for (k, (p, n)) in coins.iter().zip(normales).enumerate() {
+            m.positions.push([pied[0] + p[0], pied[1] + p[1], pied[2] + p[2]]);
+            m.normales.push(n);
+            m.couleurs.push([1.0, 1.0, 1.0, f32::from(couche)]);
+            m.uv.push([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]][k]);
+            m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0), phase]);
+        }
+        m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    };
+    let unitaire = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    // Normale d'un coin : depuis le centre de la houppe, aplatie en hauteur.
+    let normale = |p: [f32; 3]| unitaire([p[0], p[1], (p[2] - centre) * 0.6 + 0.3 * r]);
+    for k in 0..3 {
+        let a = inst.rotation + k as f32 * std::f32::consts::FRAC_PI_3;
+        let (s, c) = a.sin_cos();
+        let coins = [[-c * r, -s * r, bas], [c * r, s * r, bas], [c * r, s * r, haut], [-c * r, -s * r, haut]];
+        quad(coins, sil.couche, coins.map(normale));
+    }
+    let z = centre + (haut - centre) * 0.3;
+    let (s, c) = inst.rotation.sin_cos();
+    let coin = |u: f32, v: f32| [(u * c - v * s) * r, (u * s + v * c) * r, z];
+    let dessus = [coin(-1.0, -1.0), coin(1.0, -1.0), coin(1.0, 1.0), coin(-1.0, 1.0)];
+    quad(dessus, sil.couche, dessus.map(|p| unitaire([p[0] * 0.4, p[1] * 0.4, r])));
+    if let Some(ecorce) = sil.tronc {
+        let l = (0.035 * ez).max(0.15);
+        for k in 0..2 {
+            let a = inst.rotation + k as f32 * std::f32::consts::FRAC_PI_2;
+            let (s, c) = a.sin_cos();
+            let coins = [[-c * l, -s * l, 0.0], [c * l, s * l, 0.0], [c * l, s * l, bas], [-c * l, -s * l, bas]];
+            quad(coins, ecorce, coins.map(|p| unitaire([p[0], p[1], 0.0])));
+        }
     }
 }
 
@@ -431,26 +512,34 @@ mod tests {
         assert_eq!(inst.len(), n);
         assert_eq!(inst.iter().filter(|i| i.niveau == 0).count(), dominants);
         assert!(inst.iter().all(|i| (i.pied[2] - 9.8).abs() < 1e-3 && i.echelle[2] >= 3.0));
-        // Loin : dominants seuls.
+        // Moyen : niveau 2 (4 triangles ici) des dominants, silhouettes (8) du sous-étage ;
+        // loin : silhouettes des dominants seuls.
         let moyen = f.mailler(k, &sol, Palier::Moyen, &modeles);
         let loin = f.mailler(k, &sol, Palier::Loin, &modeles);
-        assert_eq!(moyen.indices.len() / 3, n * 4);
-        assert_eq!(loin.indices.len() / 3, dominants * 4);
-        assert_eq!(f.triangles(k, Palier::Loin, &modeles), dominants * 4);
+        assert_eq!(moyen.indices.len() / 3, dominants * 4 + (n - dominants) * 8);
+        assert_eq!(f.triangles(k, Palier::Moyen, &modeles), moyen.indices.len() / 3);
+        assert_eq!(loin.indices.len() / 3, dominants * 8);
+        assert_eq!(f.triangles(k, Palier::Loin, &modeles), dominants * 8);
         // Horizon : un dominant sur cinq environ, plus large, aussi haut.
         let horizon = f.mailler(k, &sol, Palier::Horizon, &modeles);
-        let gardes = horizon.indices.len() / 3 / 4;
-        assert_eq!(f.triangles(k, Palier::Horizon, &modeles), gardes * 4);
+        let gardes = horizon.indices.len() / 3 / 8;
+        assert_eq!(f.triangles(k, Palier::Horizon, &modeles), gardes * 8);
         let part = gardes as f32 / dominants as f32;
         assert!((0.12..0.28).contains(&part), "{gardes} sur {dominants}");
         let haut_h = horizon.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
         assert!(haut_h <= 32.0, "{haut_h}");
         // Sol à 10 m : pieds au sol, poids de flexion 0 en bas et 1 à la cime.
         assert!(moyen.positions.iter().all(|p| p[2] >= 9.7));
-        assert!(moyen.uv.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1])));
-        assert!(moyen.uv.iter().any(|u| u[0] == 1.0));
+        assert!(moyen.uv_b.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1])));
+        assert!(moyen.uv_b.iter().any(|u| u[0] == 1.0));
         assert_eq!(moyen.positions.len(), moyen.normales.len());
         assert_eq!(moyen.positions.len(), moyen.couleurs.len());
+        assert_eq!(moyen.positions.len(), moyen.uv.len());
+        // Couche de texture en alpha : écorce (0) au tronc, feuillage (1) à la cime.
+        assert!(moyen.couleurs.iter().all(|c| c[3] == 0.0 || c[3] == 1.0));
+        assert!(moyen.couleurs.iter().any(|c| c[3] == 1.0));
+        // Normales unitaires après échelle et rotation.
+        assert!(moyen.normales.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
         assert!(moyen.indices.iter().all(|&i| (i as usize) < moyen.positions.len()));
         // Arbres dans leur morceau, à l'échelle : dominants de 10 à 22 m sur un sol à 10 m.
         let c = centre_morceau(k);

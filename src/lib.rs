@@ -16,7 +16,7 @@
 //! - [`repli`] : repli face à la limite de débit (429), attente exponentielle (logique pure) ;
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`arbres`] : arbres semés d'après l'occupation du sol, densité réaliste, posés par morceaux de 125 m (logique pure) ;
-//! - [`modeles_arbres`] : modèles d'arbres d'essences de France, trois niveaux de détail (`arbres.p24a`, logique pure) ;
+//! - [`modeles_arbres`] : modèles d'arbres faits par le projet, trois niveaux de détail, version brûlée et silhouette (`arbres.p24a` v2, textures `arbres.p24t` ; logique pure) ;
 //! - [`batiments`] : bâtiments des tiles, hauteur, toit, maillage par morceaux de 250 m (logique pure) ;
 //! - [`sol`] : sol des tiles, une classe par case de 2 m (occupation, routes, bâti, pentes ; logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;

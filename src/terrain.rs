@@ -57,6 +57,8 @@ enum Req {
     Grain,
     /// Modèles d'arbres (`arbres.p24a`, publication d'assets).
     Arbres,
+    /// Textures des arbres (`arbres.p24t`, publication d'assets).
+    TexturesArbres,
     /// Planches du feu et de la fumée (`effets.p24t`, publication d'assets).
     Effets,
     /// Index d'un paquet : (rang du département dans la liste, bx, by).
@@ -150,6 +152,8 @@ pub struct Terrain {
     mat_arbres: Option<Handle<MatArbre>>,
     /// Modèles d'arbres reçus, à poser (il faut `Assets<Mesh>`) ; `Some(None)` : absents.
     arbres_recus: Option<Option<Modeles>>,
+    /// Textures des arbres reçues, à poser avec les modèles ; `Some(None)` : absentes.
+    textures_arbres_recues: Option<Option<grain::Tableau>>,
     /// Modèles d'arbres prêts ; `Some(None)` : absents, pas d'arbres.
     modeles_arbres: Option<Option<ModelesArbres>>,
 }
@@ -176,9 +180,9 @@ const NIVEAU_BATI_LOIN: u8 = 3;
 /// Arbres en instances des modèles sous cette distance de la caméra au centre
 /// du morceau (m), et retour plus loin (hystérésis).
 const ARBRES_PRES: (f32, f32) = (220.0, 270.0);
-/// Enveloppes, sous-étage compris, sous cette distance (m).
-const ARBRES_MOYEN: (f32, f32) = (700.0, 780.0);
-/// Étage dominant en enveloppes simples sous cette distance (m).
+/// Niveau 2 des modèles pour l'étage dominant, silhouettes du sous-étage, sous cette distance (m).
+const ARBRES_MOYEN: (f32, f32) = (500.0, 560.0);
+/// Silhouettes de l'étage dominant sous cette distance (m).
 const ARBRES_LOIN: (f32, f32) = (2500.0, 2700.0);
 /// Un dominant sur cinq sous cette distance (m), et oubli plus loin.
 const ARBRES_HORIZON: (f32, f32) = (6000.0, 6400.0);
@@ -260,6 +264,7 @@ fn demander(
         requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
         requetes.get_essentiel(Req::GrainSol, &p.url_assets(sol::CHEMIN));
         requetes.get_essentiel(Req::Arbres, &p.url_assets(modeles_arbres::CHEMIN));
+        requetes.get_essentiel(Req::TexturesArbres, &p.url_assets(modeles_arbres::CHEMIN_TEXTURES));
         requetes.get_essentiel(Req::Effets, &p.url_assets(crate::feux::CHEMIN));
         t.grain_demande = true;
     }
@@ -402,7 +407,7 @@ fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> 
 fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
     let t = &mut *terrain;
     for (cle, r) in requetes.drain() {
-        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol | Req::Arbres | Req::Effets) {
+        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol | Req::Arbres | Req::TexturesArbres | Req::Effets) {
             t.en_vol = t.en_vol.saturating_sub(1);
         }
         match (cle, r) {
@@ -452,6 +457,17 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                     }
                 };
                 t.arbres_recus = Some(m);
+            }
+            (Req::TexturesArbres, r) => {
+                // Le nombre de couches est vérifié contre les modèles une fois les deux reçus.
+                let tableau = r.ok().and_then(|rep| {
+                    let n = rep.octets.get(8..12).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))?;
+                    grain::decoder(&rep.octets, n)
+                });
+                if tableau.is_none() {
+                    warn!("{} absent ou illisible : pas d'arbres", modeles_arbres::CHEMIN_TEXTURES);
+                }
+                t.textures_arbres_recues = Some(tableau);
             }
             // Refusé par la limite de débit : redemandé après la pause.
             (Req::Index(d, bx, by), Err(Echec::Sature)) => {
@@ -674,22 +690,47 @@ fn mailler(
         .mat_arbres
         .get_or_insert_with(|| {
             mats_arbres.add(MatArbre {
+                // Feuillage découpé : transparence en tout ou rien (ombres comprises), les
+                // deux faces des cartes ; sans `double_sided`, la normale d'enveloppe n'est
+                // pas retournée sur la face arrière (la houppe s'éclaire comme un volume).
                 base: StandardMaterial {
                     base_color: Color::WHITE,
-                    perceptual_roughness: 0.95,
-                    reflectance: 0.15,
+                    perceptual_roughness: 0.9,
+                    reflectance: 0.2,
+                    alpha_mode: AlphaMode::Mask(0.5),
+                    cull_mode: None,
                     ..default()
                 },
                 extension: Vent::default(),
             })
         })
         .clone();
-    if let Some(recu) = t.arbres_recus.take() {
-        t.modeles_arbres = Some(recu.map(|modeles| {
-            let meshes =
-                modeles.modeles.iter().map(|m| [0, 1].map(|n| meshes.add(mesh_modele(&m.niveaux[n])))).collect();
-            ModelesArbres { modeles, meshes }
-        }));
+    // Modèles et textures des arbres : posés ensemble, une fois les deux reçus ;
+    // l'un absent, ou des textures qui ne vont pas avec les modèles : pas d'arbres.
+    if t.arbres_recus.is_some() && t.textures_arbres_recues.is_some() {
+        let (recu, textures) = (t.arbres_recus.take().flatten(), t.textures_arbres_recues.take().flatten());
+        t.modeles_arbres = Some(match (recu, textures) {
+            (Some(modeles), Some(tab)) if tab.couches as usize == modeles.genres.len() && tab.cote == modeles.cote => {
+                if let Some(mut mat) = mats_arbres.get_mut(&materiau) {
+                    mat.extension.textures = Some(images.add(image_grain(tab)));
+                }
+                let meshes =
+                    modeles.modeles.iter().map(|m| [0, 1].map(|n| meshes.add(mesh_modele(&m.niveaux[n])))).collect();
+                Some(ModelesArbres { modeles, meshes })
+            }
+            (Some(m), Some(tab)) => {
+                warn!(
+                    "{} : {} couches de {} px, les modèles en attendent {} de {} : pas d'arbres",
+                    modeles_arbres::CHEMIN_TEXTURES,
+                    tab.couches,
+                    tab.cote,
+                    m.genres.len(),
+                    m.cote
+                );
+                None
+            }
+            _ => None,
+        });
     }
     // Feu (A-06) : arbres des cases brûlées, d'après le dernier état reçu de chaque tile.
     for (id, tuile) in &mut t.tiles {
@@ -705,16 +746,17 @@ fn mailler(
 }
 
 /// Maillage d'un niveau d'un modèle d'arbre (instances) : pied à l'origine,
-/// hauteur 1 ; poids de flexion (uv.x) = hauteur du sommet, phase (uv.y) nulle
-/// (le shader la tire de la position de l'instance).
+/// hauteur 1 ; couche de texture en alpha de la couleur ; poids de flexion
+/// (uv_b.x) = hauteur du sommet, phase (uv_b.y) nulle (le shader la tire de la
+/// position de l'instance).
 fn mesh_modele(n: &modeles_arbres::Niveau) -> Mesh {
     mesh(relief::Maillage {
         positions: n.positions.clone(),
-        normales: vec![[0.0, 0.0, 1.0]; n.positions.len()],
-        couleurs: n.couleurs.clone(),
-        uv: n.positions.iter().map(|p| [p[2].clamp(0.0, 1.0), 0.0]).collect(),
+        normales: n.normales.clone(),
+        couleurs: n.couches.iter().map(|&c| [1.0, 1.0, 1.0, f32::from(c)]).collect(),
+        uv: n.uv.clone(),
+        uv_b: n.positions.iter().map(|p| [p[2].clamp(0.0, 1.0), 0.0]).collect(),
         indices: n.indices.clone(),
-        ..default()
     })
 }
 

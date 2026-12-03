@@ -269,14 +269,20 @@ impl MaterialExtension for MerExt {
 /// Matériau de la mer au large.
 pub type MatMer = ExtendedMaterial<StandardMaterial, MerExt>;
 
-/// Arbres (B-04, A-11) : extension du matériau standard dont le vertex shader
-/// (`arbres.wesl`) plie chaque arbre dans le sens du vent, ombre comprise, et
-/// dont le fragment shader (`arbres_plat.wesl`) dessine des faces plates.
+/// Arbres (B-04, E-01, A-11) : extension du matériau standard dont le vertex
+/// shader (`arbres.wesl`) plie chaque arbre dans le sens du vent, ombre
+/// comprise, et dont le fragment shader (`arbres_plat.wesl`) lit la couche de
+/// texture de chaque sommet (écorce, feuillage découpé) ; la prépasse
+/// (`arbres_prepasse.wesl`) découpe le feuillage de la même façon, pour les ombres.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct Vent {
     /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : temps (s, borné).
     #[uniform(100)]
     pub vent: Vec4,
+    /// Textures des arbres (`arbres.p24t`), une couche par écorce ou feuillage.
+    #[texture(101, dimension = "2d_array")]
+    #[sampler(102)]
+    pub textures: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for Vent {
@@ -288,6 +294,9 @@ impl MaterialExtension for Vent {
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/arbres_plat.wesl".into()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/arbres_prepasse.wesl".into()
     }
 }
 
@@ -424,6 +433,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/arbres_prepasse.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/silhouette.wesl");
