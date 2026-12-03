@@ -7,7 +7,8 @@
 //! Et l'affichage Construction (F2) : l'élément choisi suit la souris en
 //! fantôme, accroché aux constructions voisines (sur le côté, ou dessus s'il
 //! s'empile), bleu s'il tient, vermillon si son emprise est prise ; R le fait
-//! pivoter d'un seizième de tour, Alt le pose librement, un clic pose le
+//! pivoter d'un seizième de tour, d'un quart de tour quand il est accroché sur
+//! le côté d'un voisin (coins de mur), Alt le pose librement, un clic pose le
 //! chantier (`Construire`) et y envoie les bâtisseurs choisis. La géométrie est
 //! celle du serveur ([`beta1_common::emprise`]) : ce qui paraît accroché l'est.
 
@@ -37,8 +38,10 @@ const RAYON_DESSIN: f32 = 2500.0;
 const RAYON_VOISINS: f32 = 40.0;
 /// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
 const EMPILE: f32 = 0.1;
-/// Un seizième de tour, en 1/256 de tour : le pas de R.
+/// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
 const PAS_ROTATION: u8 = 16;
+/// Un quart de tour : le pas de R quand l'élément est accroché sur le côté d'un voisin.
+const QUART: u8 = 64;
 /// Remblai dessiné au-delà de cet écart entre la base et le sol (m).
 const REMBLAI_MIN: f32 = 0.05;
 /// Marge autour de l'emprise où un zombie la prend (m).
@@ -199,6 +202,11 @@ pub(crate) fn placer(
     let t = catalogue.constructions().get(usize::from(genre))?;
     let type_de = |g: u16| catalogue.constructions().get(usize::from(g));
     let emprise_de = |v: &Vue| type_de(v.genre).map(|tv| Emprise::de(tv, v.pos, v.cap));
+    // L'élément en `c` au cap `cap` recouvrirait-il une construction au sol ?
+    let occupe = |c: Pos, cap: u8| {
+        let ici = Emprise::de(t, c, cap);
+        voisins.iter().filter(|w| w.niveau == 0).any(|w| emprise_de(w).is_some_and(|o| o.recouvre(&ici)))
+    };
     let (mut pos, mut cap, mut niveau, mut accroche) = (p, cap_libre, 0u8, Accroche::Libre);
     if !libre {
         // Dessus : l'élément du même type le plus haut sous le curseur, s'il reste un niveau.
@@ -213,25 +221,39 @@ pub(crate) fn placer(
         if let Some(v) = dessus {
             (pos, cap, niveau, accroche) = (v.pos, v.cap, v.niveau + 1, Accroche::Dessus);
         } else {
-            // Côtés : bout à bout le long de l'axe du voisin, ou flanc contre flanc.
+            // Côtés : contre un bout ou un flanc du voisin, centré ou aligné sur l'un de
+            // ses bords (coins de mur), à l'orientation du voisin tournée du quart de tour
+            // le plus proche du cap choisi (R).
             let seuil = t.longueur.max(t.largeur) * 0.8 + 0.6;
             let mut meilleur: Option<(f32, Pos, u8, u16)> = None;
             for v in voisins.iter().filter(|v| v.niveau == 0) {
                 let Some(tv) = type_de(v.genre) else { continue };
-                let e = Emprise::de(tv, v.pos, v.cap);
-                let [ax, ay] = e.axe;
+                let quarts = quarts_depuis(v.cap, cap_libre);
+                let cap_ici = v.cap.wrapping_add(QUART.wrapping_mul(quarts));
+                // Demi-dimensions de l'élément le long de l'axe du voisin, puis en travers.
+                let (long, travers) = if quarts.is_multiple_of(2) {
+                    (t.longueur / 2.0, t.largeur / 2.0)
+                } else {
+                    (t.largeur / 2.0, t.longueur / 2.0)
+                };
+                let (vl, vw) = (tv.longueur / 2.0, tv.largeur / 2.0);
+                let [ax, ay] = Emprise::de(tv, v.pos, v.cap).axe;
+                // Point à `a` le long de l'axe du voisin et `b` en travers, depuis son centre.
+                let point = |a: f32, b: f32| v.pos.offset([a * ax - b * ay, a * ay + b * ax]);
+                let (decale_bout, decale_flanc) = ((travers - vw).abs(), (vl - long).abs());
                 for s in [-1.0f32, 1.0] {
-                    let bout = s * (tv.longueur + t.longueur) / 2.0;
-                    let flanc = s * (tv.largeur + t.largeur) / 2.0;
-                    for c in [v.pos.offset([bout * ax, bout * ay]), v.pos.offset([-flanc * ay, flanc * ax])] {
+                    for u in [0.0, decale_bout, -decale_bout] {
+                        let c = point(s * (vl + long), u);
                         let d = c.distance(p);
-                        let ici = Emprise::de(t, c, v.cap);
-                        let prise = voisins
-                            .iter()
-                            .filter(|w| w.niveau == 0)
-                            .any(|w| emprise_de(w).is_some_and(|o| o.recouvre(&ici)));
-                        if d < seuil && !prise && meilleur.is_none_or(|m| d < m.0) {
-                            meilleur = Some((d, c, v.cap, v.genre));
+                        if d < seuil && meilleur.is_none_or(|m| d < m.0) && !occupe(c, cap_ici) {
+                            meilleur = Some((d, c, cap_ici, v.genre));
+                        }
+                    }
+                    for u in [0.0, decale_flanc, -decale_flanc] {
+                        let c = point(u, s * (vw + travers));
+                        let d = c.distance(p);
+                        if d < seuil && meilleur.is_none_or(|m| d < m.0) && !occupe(c, cap_ici) {
+                            meilleur = Some((d, c, cap_ici, v.genre));
                         }
                     }
                 }
@@ -258,6 +280,11 @@ pub(crate) fn placer(
         None
     };
     Some(Placement { genre, pos, cap, niveau, accroche, base, sols, remblai, refus })
+}
+
+/// Quarts de tour (0 à 3) du cap `voisin` au cap `choisi`, au plus proche.
+fn quarts_depuis(voisin: u8, choisi: u8) -> u8 {
+    ((u16::from(choisi.wrapping_sub(voisin)) + u16::from(QUART / 2)) / u16::from(QUART) % 4) as u8
 }
 
 /// Maillages d'un modèle : pièces de près (couleurs des faces), et les mêmes sans couleur
@@ -564,7 +591,13 @@ pub(crate) fn poser_fantome(
     }
     if actif && clavier.just_pressed(KeyCode::KeyR) {
         let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        pose.cap = if maj { pose.cap.wrapping_sub(PAS_ROTATION) } else { pose.cap.wrapping_add(PAS_ROTATION) };
+        // Accroché sur le côté d'un voisin : un quart de tour depuis l'orientation montrée ;
+        // en pose libre, un seizième de tour.
+        let (depart, pas) = match &pose.placement {
+            Some(p) if matches!(p.accroche, Accroche::Cote(_)) => (p.cap, QUART),
+            _ => (pose.cap, PAS_ROTATION),
+        };
+        pose.cap = if maj { depart.wrapping_sub(pas) } else { depart.wrapping_add(pas) };
     }
     let libre = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
@@ -817,7 +850,11 @@ mod tests {
                 vehicule: None,
                 seuil_alerte: 0.25,
             }],
-            constructions: vec![c("conteneur", 6.0, 2.4, 2.9, 2), c("hesco", 1.2, 1.2, 1.1, 2)],
+            constructions: vec![
+                c("conteneur", 6.0, 2.4, 2.9, 2),
+                c("hesco", 1.2, 1.2, 1.1, 2),
+                c("mur", 3.0, 0.5, 2.0, 1),
+            ],
             ..Default::default()
         })
         .unwrap()
@@ -833,7 +870,7 @@ mod tests {
         let plat = |_: Pos| Some(10.0);
         let voisins = [vue(1, ICI, 1, 0, 0)];
         // Près du bout est d'un HESCO : accroché bout à bout, au même cap.
-        let p = placer(&cat, 1, ICI.offset([1.5, 0.2]), 40, false, &voisins, &[], plat).unwrap();
+        let p = placer(&cat, 1, ICI.offset([1.5, 0.2]), 10, false, &voisins, &[], plat).unwrap();
         assert_eq!(p.accroche, Accroche::Cote(1));
         assert!((ICI.vector_to(p.pos)[0] - 1.2).abs() < 1e-4);
         assert_eq!(p.cap, 0);
@@ -853,6 +890,48 @@ mod tests {
         // Un zombie dans l'emprise : refusé.
         let p = placer(&cat, 0, ICI.offset([20.0, 0.0]), 0, false, &[], &[ICI.offset([20.5, 0.5])], plat).unwrap();
         assert_eq!(p.refus, Some("Emprise occupée par des zombies"));
+    }
+
+    #[test]
+    fn coin_de_mur() {
+        let cat = catalogue();
+        let plat = |_: Pos| Some(10.0);
+        // Un mur de 3 × 0,5 m, axe vers l'est : de -1,5 à 1,5 m en x, de -0,25 à 0,25 m en y.
+        let voisins = [vue(1, ICI, 2, 0, 0)];
+        let curseur = ICI.offset([1.9, 1.2]);
+        // Cap choisi au même quart que le mur : dans son prolongement, au même cap.
+        let p = placer(&cat, 2, curseur, 0, false, &voisins, &[], plat).unwrap();
+        assert_eq!((p.accroche, p.cap), (Accroche::Cote(2), 0));
+        let d = ICI.vector_to(p.pos);
+        assert!((d[0] - 3.0).abs() < 1e-4 && d[1].abs() < 1e-4, "{d:?}");
+        // Un quart de tour : contre le bout du mur, à angle droit, aligné sur son flanc sud
+        // (de -0,25 à 2,75 m en y) : un coin en L, sans recouvrement.
+        let p = placer(&cat, 2, curseur, QUART, false, &voisins, &[], plat).unwrap();
+        assert_eq!((p.accroche, p.cap), (Accroche::Cote(2), QUART));
+        let d = ICI.vector_to(p.pos);
+        assert!((d[0] - 1.75).abs() < 1e-4 && (d[1] - 1.25).abs() < 1e-4, "{d:?}");
+        assert!(p.refus.is_none());
+        // Le cap choisi n'a pas à tomber juste : arrondi au quart de tour le plus proche du voisin.
+        let p = placer(&cat, 2, curseur, 80, false, &voisins, &[], plat).unwrap();
+        assert_eq!(p.cap, QUART);
+        // Mur voisin tourné de 45° : l'élément suit son orientation, au quart près.
+        let biais = [vue(1, ICI, 2, 32, 0)];
+        let p = placer(&cat, 2, ICI.offset([1.0, 1.2]), 32 + QUART, false, &biais, &[], plat).unwrap();
+        assert_eq!((p.accroche, p.cap), (Accroche::Cote(2), 32 + QUART));
+    }
+
+    #[test]
+    fn quarts_de_tour() {
+        for v in [0u8, 45, 200] {
+            for q in 0..4u8 {
+                assert_eq!(quarts_depuis(v, v.wrapping_add(QUART * q)), q);
+                // R accroché : un quart de plus depuis l'orientation montrée.
+                assert_eq!(quarts_depuis(v, v.wrapping_add(QUART * q).wrapping_add(QUART)), (q + 1) % 4);
+            }
+        }
+        assert_eq!(quarts_depuis(0, 31), 0);
+        assert_eq!(quarts_depuis(0, 33), 1);
+        assert_eq!(quarts_depuis(10, 0), 0);
     }
 
     #[test]
