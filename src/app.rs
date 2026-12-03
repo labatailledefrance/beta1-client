@@ -140,6 +140,10 @@ struct Voile;
 #[derive(Component)]
 struct TexteIntroduction;
 
+/// Consigne de l'introduction (Entrée pour la passer), en fondu avec le voile.
+#[derive(Component)]
+struct AideIntroduction;
+
 /// Écran de chargement : racine, lignes des étapes, barre d'avancement.
 #[derive(Component)]
 struct Ecran;
@@ -616,8 +620,9 @@ fn chargement(
 }
 
 /// Introduction : fondu au noir de l'écran de chargement, textes du scénario en fondu ;
-/// le dernier mène au jeu sans fondu. Une touche ou un clic passe au texte suivant, Échap
-/// au jeu. À la fin, l'écran de chargement est fermé, une fois pour toutes.
+/// le dernier mène au jeu sans fondu. Une touche ou un clic passe au texte suivant, Entrée
+/// ou Échap au jeu (la consigne est en bas à droite). À la fin, l'écran de chargement est
+/// fermé, une fois pour toutes.
 #[allow(clippy::too_many_arguments)]
 fn introduction(
     mut commands: Commands,
@@ -628,9 +633,10 @@ fn introduction(
     ecran: Query<Entity, With<Ecran>>,
     mut voiles: Query<&mut BackgroundColor, With<Voile>>,
     mut textes: Query<(&mut Text, &mut TextColor), With<TexteIntroduction>>,
+    mut aides: Query<&mut TextColor, (With<AideIntroduction>, Without<TexteIntroduction>)>,
     mut gizmos: ResMut<GizmoConfigStore>,
 ) {
-    use crate::interface::charte::{ENCRE, PAPIER, Style};
+    use crate::interface::charte::{DOUX, ENCRE, PAPIER, Style, texte as libelle};
     use crate::introduction::{Moment, duree, moment, passer};
     let Some(debut) = intro.debut else { return };
     if c.0.ferme {
@@ -639,7 +645,7 @@ fn introduction(
     let longueurs: Vec<usize> = intro.textes.iter().map(|t| t.chars().count()).collect();
     let maintenant = temps.elapsed_secs();
     let mut t = maintenant - debut;
-    if clavier.just_pressed(KeyCode::Escape) {
+    if clavier.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Escape]) {
         t = duree(&longueurs);
     } else if passer_demande(&clavier, &souris) {
         t = passer(t, &longueurs);
@@ -657,6 +663,10 @@ fn introduction(
         Moment::Texte(k, o) => (1.0, Some((k, o))),
     };
     let noir = ENCRE.with_alpha(voile);
+    let aide = DOUX.with_alpha(voile);
+    for mut c in &mut aides {
+        c.0 = aide;
+    }
     match intro.voile.and_then(|e| voiles.get_mut(e).ok()) {
         Some(mut b) => b.0 = noir,
         None if intro.voile.is_none() => {
@@ -672,6 +682,11 @@ fn introduction(
                         ..default()
                     },
                     ChildOf(racine),
+                    children![(
+                        AideIntroduction,
+                        libelle("Entrée : passer l'introduction", 22.0, aide),
+                        Node { position_type: PositionType::Absolute, right: px(24), bottom: px(20), ..default() },
+                    )],
                 ))
                 .id();
             intro.voile = Some(e);

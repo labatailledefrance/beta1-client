@@ -35,7 +35,7 @@ tar xzf labatailledefrance-<version>-linux-x86_64.tar.gz
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités |
 | M | Couper ou remettre le son |
 
-Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Échap passe toute l'introduction.
+Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
 
 ## Structure
 

@@ -123,55 +123,57 @@ pub fn bouton(allume: bool) -> Color {
     if allume { PANNEAU } else { Color::srgba(0.06, 0.08, 0.1, 0.3) }
 }
 
+/// Minicarte et colonne des interrupteurs dans une même rangée, en bas à droite :
+/// la minicarte se range à gauche de la colonne, quelle que soit sa largeur (les
+/// catégories de lieux n'arrivent qu'une fois `lieux.bin` lu).
 fn poser(mut commands: Commands) {
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
             bottom: px(BARRE + 12.0),
             right: px(12),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(2),
+            column_gap: px(12),
+            align_items: AlignItems::FlexEnd,
             ..default()
         })
-        .with_children(|p| {
-            for (k, nom) in NOMS.iter().enumerate() {
-                p.spawn((
-                    RelativeCursorPosition::default(),
-                    Bloque,
-                    BoutonCouche(k),
-                    BackgroundColor(PANNEAU),
-                    BorderColor::all(TRAIT),
-                    Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
-                ))
-                .with_child((Text::new(*nom), TextColor(DOUX)));
-            }
-            // Les catégories de lieux, dessous, une fois `lieux.bin` lu.
-            p.spawn((
-                SectionLieux,
-                Node { flex_direction: FlexDirection::Column, row_gap: px(2), margin: UiRect::top(px(6)), ..default() },
+        .with_children(|r| {
+            r.spawn((
+                MiniCarte,
+                Bloque,
+                RelativeCursorPosition::default(),
+                ImageNode::default(),
+                BorderColor::all(TRAIT),
+                Node { border: UiRect::all(px(1)), display: Display::None, ..default() },
+            ))
+            .with_child((
+                CadreVue,
+                BorderColor::all(AMI),
+                Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)), ..default() },
             ));
+            r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() }).with_children(|p| {
+                for (k, nom) in NOMS.iter().enumerate() {
+                    p.spawn((
+                        RelativeCursorPosition::default(),
+                        Bloque,
+                        BoutonCouche(k),
+                        BackgroundColor(PANNEAU),
+                        BorderColor::all(TRAIT),
+                        Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
+                    ))
+                    .with_child((Text::new(*nom), TextColor(DOUX)));
+                }
+                // Les catégories de lieux, dessous, une fois `lieux.bin` lu.
+                p.spawn((
+                    SectionLieux,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        margin: UiRect::top(px(6)),
+                        ..default()
+                    },
+                ));
+            });
         });
-    commands
-        .spawn((
-            MiniCarte,
-            Bloque,
-            RelativeCursorPosition::default(),
-            ImageNode::default(),
-            BorderColor::all(TRAIT),
-            Node {
-                position_type: PositionType::Absolute,
-                bottom: px(BARRE + 12.0),
-                right: px(150),
-                border: UiRect::all(px(1)),
-                display: Display::None,
-                ..default()
-            },
-        ))
-        .with_child((
-            CadreVue,
-            BorderColor::all(AMI),
-            Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)), ..default() },
-        ));
 }
 
 /// Clic sur un interrupteur : la couche est allumée ou éteinte, et gardée.
