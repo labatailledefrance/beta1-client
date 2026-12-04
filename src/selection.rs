@@ -477,6 +477,7 @@ mod tests {
                 portee_bruit: 2000.0,
                 voilure_fixe: None,
                 emport: None,
+                fret: None,
             }],
             textes: vec![Source {
                 module: "base".into(),
