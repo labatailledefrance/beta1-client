@@ -1608,7 +1608,8 @@ fn souris_unites(
         }
     } else if let (Some(p), Some((depot, ressource))) = (decharger, sel.lot) {
         sel.lot = None;
-        let fret = crate::commandement::vehicules_fret(&sel.selection, &unites_sel, state.0.catalogue.as_ref());
+        let fret =
+            crate::commandement::porteurs_fret(&sel.selection, &unites_sel, &aeronefs_sel, state.0.catalogue.as_ref());
         // Unités qu'on peut ravitailler : toutes celles qu'on voit, sauf les véhicules envoyés.
         let unites: Vec<(u32, Pos)> = state
             .0

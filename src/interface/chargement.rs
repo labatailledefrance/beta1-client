@@ -155,7 +155,8 @@ pub(super) fn choisir(
         return;
     }
     let (Some(c), Some(textes), Ok(e)) = (c, sel.textes.as_ref(), liste.single()) else { return };
-    let Some(centre) = commandement::centre(&sel.selection, &unites, &[]) else { return };
+    let aeronefs = sel.connues.aeronefs(&s.aeronefs);
+    let Some(centre) = commandement::centre(&sel.selection, &unites, &aeronefs) else { return };
     let mut depots: Vec<_> = s.depots.iter().map(|d| (d.pos.distance(centre), d)).collect();
     depots.sort_by(|x, y| x.0.total_cmp(&y.0));
     let navette =

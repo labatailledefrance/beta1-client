@@ -441,9 +441,23 @@ pub fn a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
         .is_some_and(|t| t.vehicule.as_ref().is_some_and(|v| v.fret.is_some()))
 }
 
-/// Véhicules à fret de la sélection : ceux qui exécutent `Charger`.
+/// Véhicules à fret de la sélection : ceux qui exécutent `Ravitailler`.
 pub fn vehicules_fret(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>) -> Vec<u32> {
     unites.iter().filter(|u| sel.0.contains(&u.numero) && a_fret(c, u.genre)).map(|u| u.numero).collect()
+}
+
+/// Le type d'aéronef `genre` a-t-il du fret (avion de transport) ?
+pub fn aeronef_a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.aeronefs().get(usize::from(genre))).is_some_and(|t| t.fret.is_some())
+}
+
+/// Porteurs de fret de la sélection, par numéro : véhicules à fret et avions de transport,
+/// ceux qui exécutent `Charger`.
+pub fn porteurs_fret(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], c: Option<&Catalogue>) -> Vec<u32> {
+    let mut v = vehicules_fret(sel, unites, c);
+    v.extend(aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && aeronef_a_fret(c, a.genre)).map(|a| a.numero));
+    v.sort_unstable();
+    v
 }
 
 /// Où décharger, d'après le clic en `p` : sur une unité (à `rayon` m) auprès d'elle,
@@ -562,9 +576,16 @@ pub fn possible(
                 Err("Seuls les aéronefs patrouillent.")
             }
         }
-        Ordre::Charger | Ordre::Ravitailler => {
+        Ordre::Charger => {
+            if porteurs_fret(sel, unites, aeronefs, c).is_empty() {
+                Err("Aucun véhicule logistique ni avion de transport choisi : seuls eux chargent du fret.")
+            } else {
+                Ok(())
+            }
+        }
+        Ordre::Ravitailler => {
             if vehicules_fret(sel, unites, c).is_empty() {
-                Err("Aucun véhicule logistique choisi : seul un véhicule à fret charge et ravitaille.")
+                Err("Aucun véhicule logistique choisi : seul un véhicule à fret ravitaille un groupe.")
             } else {
                 Ok(())
             }
@@ -725,7 +746,7 @@ mod tests {
         }
     }
 
-    fn catalogue() -> Catalogue {
+    fn contenu() -> Contenu {
         let unite = |id: &str, iti: u8| TypeUnite {
             id: id.into(),
             itineraire: IdItineraire(iti),
@@ -762,7 +783,7 @@ mod tests {
             chenille,
             vmax: [8; 7],
         };
-        Catalogue::new(Contenu {
+        Contenu {
             ressources: vec![beta1_common::catalogue::TypeRessource {
                 id: "f-34".into(),
                 unite: beta1_common::catalogue::UniteCompte::Litre,
@@ -805,6 +826,7 @@ mod tests {
                 portee_bruit: 2000.0,
                 voilure_fixe: None,
                 emport: None,
+                fret: None,
             }],
             textes: vec![Source {
                 module: "base".into(),
@@ -812,8 +834,11 @@ mod tests {
                 source: "unite-chef-de-groupe = Chef de groupe\nunite-fusilier = Fusilier\nunite-mitrailleur = Mitrailleur\nunite-vbci = VBCI\nunite-leclerc = Leclerc\naeronef-nh90-caiman-tth = NH90 Caïman\n".into(),
             }],
             ..Default::default()
-        })
-        .unwrap()
+        }
+    }
+
+    fn catalogue() -> Catalogue {
+        Catalogue::new(contenu()).unwrap()
     }
 
     fn sel(n: &[u32]) -> Selection {
@@ -910,6 +935,39 @@ mod tests {
         assert_eq!(distance(1234.0), "1,2 km");
         assert_eq!(distance(38_400.0), "38 km");
         assert_eq!(duree(4_800.0), "≈ 1 h 20");
+    }
+
+    #[test]
+    fn un_avion_de_transport_charge_mais_ne_ravitaille_pas() {
+        let mut x = contenu();
+        let mut a400m = x.aeronefs[0].clone();
+        a400m.id = "a400m".into();
+        a400m.fret =
+            Some(beta1_common::catalogue::Fret { masse: 37_000.0, volume: 340_000.0, citerne: 0.0, debit: 33.0 });
+        // Identifiants triés : l'A400M passe devant le NH90 (genre 0, le NH90 devient 1).
+        x.aeronefs.insert(0, a400m);
+        let c = Catalogue::new(x).unwrap();
+        let avion = |numero, genre| AeronefVue {
+            numero,
+            genre,
+            pos: Pos { tile: beta1_common::geo::TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] },
+            hauteur: 0,
+            cap: 0,
+            phase: PhaseVol::Pose,
+            carburant: 255,
+            passagers: 0,
+            but: None,
+            patrouille: None,
+            emport: 0,
+            frappe: None,
+            emplacement: None,
+        };
+        let aeronefs = [avion(7, 1), avion(8, 0)];
+        // Le NH90 (sans fret) n'en est pas ; l'A400M, si.
+        assert_eq!(porteurs_fret(&sel(&[7, 8]), &[], &aeronefs, Some(&c)), vec![8]);
+        assert_eq!(possible(Ordre::Charger, &sel(&[8]), &[], &aeronefs, Some(&c)), Ok(()));
+        assert!(possible(Ordre::Charger, &sel(&[7]), &[], &aeronefs, Some(&c)).is_err());
+        assert!(possible(Ordre::Ravitailler, &sel(&[8]), &[], &aeronefs, Some(&c)).is_err());
     }
 
     #[test]

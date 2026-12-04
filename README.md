@@ -46,7 +46,7 @@ Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou l
 | Clic droit | La sélection y va ; sur un véhicule arrêté ou un aéronef posé, les soldats choisis embarquent ; sur un chantier, les bâtisseurs choisis vont le bâtir ; un avion se pose sur la piste la plus proche, s'il y reste un emplacement libre |
 | T · B | Tenir la position · débarquer les passagers |
 | P · F (aéronefs) | Patrouiller : clic au centre, glisser pour le rayon, R alterne cercle et huit · frapper (avions qui ont des bombes) : clic sur le premier point, glisser jusqu'au dernier |
-| C · V (véhicules de fret) | Charger un lot d'un dépôt proche, puis cliquer sa destination · tenir ravitaillé, depuis un dépôt, le groupe d'une unité |
+| C (véhicules de fret, avions de transport) · V (véhicules de fret) | Charger un lot d'un dépôt proche, puis cliquer sa destination (un avion s'y pose, charge, vole et se pose près de la destination pour décharger) · tenir ravitaillé, depuis un dépôt, le groupe d'une unité |
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
 | En Construction : R, Maj + R · Alt · clic | Tourner l'élément choisi · le poser sans l'accrocher aux voisins · poser le chantier |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
