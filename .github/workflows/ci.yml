@@ -12,7 +12,7 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@68220d284b3bda427bbbe0af1195baeb2780563e # binaire-plateformes (.github#15), à remplacer par v2.5.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     with:
       # En-têtes d'ALSA : l'audio de Bevy (cpal) les lie à la compilation.
       paquets: libasound2-dev
@@ -21,19 +21,19 @@ jobs:
     permissions:
       contents: read
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@68220d284b3bda427bbbe0af1195baeb2780563e # binaire-plateformes (.github#15), à remplacer par v2.5.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@68220d284b3bda427bbbe0af1195baeb2780563e # binaire-plateformes (.github#15), à remplacer par v2.5.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@68220d284b3bda427bbbe0af1195baeb2780563e # binaire-plateformes (.github#15), à remplacer par v2.5.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
   # Archives Linux, Windows et macOS : signées, attestées et publiées en release sur un
@@ -41,7 +41,7 @@ jobs:
   binaire:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [rust, securite]
-    uses: labatailledefrance/.github/.github/workflows/binaire.yml@68220d284b3bda427bbbe0af1195baeb2780563e # binaire-plateformes (.github#15), à remplacer par v2.5.0
+    uses: labatailledefrance/.github/.github/workflows/binaire.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     with:
       package: beta1-client
       bin: labatailledefrance
