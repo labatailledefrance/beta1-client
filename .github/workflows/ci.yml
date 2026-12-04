@@ -5,42 +5,49 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  # Archives d'essai d'une branche (Linux, Windows, macOS), non signées.
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     with:
       # En-têtes d'ALSA : l'audio de Bevy (cpal) les lie à la compilation.
       paquets: libasound2-dev
+      # Clippy aussi sous Windows et macOS, où le client est distribué.
+      plateformes: true
     permissions:
       contents: read
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
-  # Binaire Linux signé et attesté, publié en release, sur un tag.
+  # Archives Linux, Windows et macOS : signées, attestées et publiées en release sur un
+  # tag ; archives d'essai (7 jours en artefacts) quand le workflow est lancé à la main.
   binaire:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [rust, securite]
-    uses: labatailledefrance/.github/.github/workflows/binaire.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    uses: labatailledefrance/.github/.github/workflows/binaire.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     with:
       package: beta1-client
       bin: labatailledefrance
       nom: labatailledefrance
+      titre: La Bataille de France
+      identifiant: fr.labatailledefrance.jeu
       paquets: libasound2-dev
     permissions:
       contents: write

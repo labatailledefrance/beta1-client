@@ -5,8 +5,8 @@
 //! publication d'assets.
 //!
 //! Commandes : flèches ou ZQSD pour se déplacer, glisser à la souris, molette
-//! pour l'échelle (vers le curseur), bouton du milieu pour tourner autour du
-//! point visé (de près) ; liste ou touches 1 à 6 pour voler vers un
+//! ou pavé tactile pour l'échelle (vers le curseur), bouton du milieu ou Alt +
+//! glisser pour tourner autour du point visé (de près) ; liste ou touches 1 à 6 pour voler vers un
 //! territoire, par le globe. Unités : clic pour en choisir une, Maj + clic
 //! pour ajouter, Maj + glisser pour un rectangle ; clic droit pour y envoyer la
 //! sélection, T pour qu'elle tienne.
@@ -23,7 +23,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie;
 use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::ui::RelativeCursorPosition;
@@ -216,6 +216,10 @@ const OUBLI_DENSITES: f32 = 12_000.0;
 
 /// Vitesse de déplacement au clavier (pixels par seconde).
 const VITESSE_CLAVIER: f32 = 600.0;
+/// Défilement fin (pavé tactile, souris de macOS) : pixels qui valent un cran de molette.
+const PIXELS_PAR_CRAN: f32 = 100.0;
+/// Crans de zoom au plus par image : l'inertie d'un pavé tactile ne fait pas tout sauter.
+const CRANS_MAX: f32 = 3.0;
 /// Rayon affiché d'un zombie : au moins 0,4 m, au moins 1 pixel.
 const RAYON_ZOMBIE: f32 = 0.4;
 const PIXELS_ZOMBIE: f32 = 1.0;
@@ -1331,7 +1335,8 @@ pub fn sous(
     }
 }
 
-/// Clavier, glisser à la souris, molette (vers le curseur), orbite au bouton du milieu.
+/// Clavier, glisser à la souris, molette ou pavé tactile (vers le curseur), orbite au bouton du
+/// milieu ou par Alt + glisser (pavé tactile, souris sans bouton du milieu).
 #[allow(clippy::too_many_arguments)]
 fn commandes(
     mut vue: ResMut<VueRes>,
@@ -1374,9 +1379,10 @@ fn commandes(
         d += Vec2::Y;
     }
     d *= VITESSE_CLAVIER * temps.delta_secs();
-    // Maj + glisser : rectangle de sélection, pas de déplacement.
+    // Maj + glisser : rectangle de sélection ; Alt + glisser : orbite ; pas de déplacement.
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if boutons.pressed(MouseButton::Left) && !maj && !*glisse_ui {
+    let alt = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if boutons.pressed(MouseButton::Left) && !maj && !alt && !*glisse_ui {
         // Écran : y vers le bas ; monde : y vers le nord.
         d += Vec2::new(-mouvement.delta.x, mouvement.delta.y);
     }
@@ -1391,12 +1397,19 @@ fn commandes(
             _ => v.deplacer([d.x, d.y], dist),
         }
     }
-    if boutons.pressed(MouseButton::Middle) && !actif && dist < 6000.0 {
+    let orbite = boutons.pressed(MouseButton::Middle) || (alt && boutons.pressed(MouseButton::Left) && !*glisse_ui);
+    if orbite && !actif && dist < 6000.0 {
         v.orbiter(-mouvement.delta.x * 0.005, mouvement.delta.y * 0.005);
     }
-    if molette.delta.y != 0.0 {
+    // Un cran de molette par ligne ; un pavé tactile envoie des pixels, par dizaines d'événements.
+    let crans = match molette.unit {
+        MouseScrollUnit::Line => molette.delta.y,
+        MouseScrollUnit::Pixel => molette.delta.y / PIXELS_PAR_CRAN,
+    }
+    .clamp(-CRANS_MAX, CRANS_MAX);
+    if crans != 0.0 {
         globe.vol = None;
-        let f = 1.19f32.powf(-molette.delta.y.signum());
+        let f = 1.19f32.powf(-crans);
         let avant = curseur.and_then(|c| sous(c, v, &globe, &terrain, &cameras));
         v.zoomer(f);
         v.echelle = v.echelle.min(Vue::echelle_de(globe::DIST_MAX, h));

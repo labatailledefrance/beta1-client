@@ -1,4 +1,4 @@
-//! La Bataille de France, beta 1 : client natif Linux. Il affiche l'état reçu
+//! La Bataille de France, beta 1 : client natif (Linux, Windows, macOS). Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
 //! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
@@ -26,7 +26,8 @@
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
-//! - `reseau`, `disque` et `app` : réseau, cache sur disque et application Bevy.
+//! - `reseau`, `disque`, `dossiers` et `app` : réseau, cache sur disque, dossiers de l'utilisateur
+//!   selon le système et application Bevy.
 
 pub mod arbres;
 pub mod batiments;
@@ -66,6 +67,8 @@ mod ciel_rendu;
 mod constructions;
 /// Cache sur disque des fichiers immuables.
 mod disque;
+/// Dossiers de l'utilisateur (cache, préférences) selon le système.
+mod dossiers;
 mod feux;
 mod foule;
 /// Ce que le client offre à une application qui l'embarque : l'éditeur de scénario.

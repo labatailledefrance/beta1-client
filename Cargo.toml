@@ -1,10 +1,10 @@
 [package]
 name = "beta1-client"
-version = "0.14.3"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
-description = "La Bataille de France, beta 1 : client natif Linux (Bevy, Vulkan)."
+description = "La Bataille de France, beta 1 : client natif pour Linux, Windows et macOS (Bevy)."
 repository = "https://github.com/labatailledefrance/beta1-client"
 publish = false
 
@@ -14,9 +14,11 @@ publish = false
 beta1-common = { version = "=0.39.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.39.0" }
 # Empreinte de l'index national, vérifiée contre le MANIFESTE (même version que beta1-common).
 blake3 = "=1.8.9"
-# Client natif (F-04, révisé le 2026-11-30 : le navigateur est abandonné) :
-# rendu Vulkan, plusieurs threads ; audio (WAV, OGG Vorbis) par ALSA, dont les
-# en-têtes (libasound2-dev) sont nécessaires à la compilation. Pas de manettes.
+# Client natif (F-04 : le navigateur est abandonné ; Linux, Windows et macOS) :
+# rendu Vulkan (Metal sous macOS, DirectX 12 ou Vulkan sous Windows), plusieurs
+# threads ; audio (WAV, OGG Vorbis) par ALSA sous Linux, dont les en-têtes
+# (libasound2-dev) sont nécessaires à la compilation. Pas de manettes. Les
+# fonctions wayland et x11 ne servent que sous Linux.
 bevy = { version = "=0.20.1", default-features = false, features = [
   "std", "async_executor", "bevy_log", "bevy_winit", "wayland", "x11", "3d_bevy_render",
   "ui_bevy_render", "default_font", "multi_threaded", "png",
@@ -32,7 +34,9 @@ serde_json = "=1.0.154"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 # WebSocket (même version que beta1-server), TLS par rustls.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+
 # libwayland chargée à l'exécution : pas besoin de ses en-têtes pour compiler (P-06).
+[target.'cfg(target_os = "linux")'.dependencies]
 wayland-sys = { version = "=0.31.11", features = ["dlopen"] }
 
 # Bevy pris dans le fork de l'organisation, au commit du correctif d'envoi des sommets

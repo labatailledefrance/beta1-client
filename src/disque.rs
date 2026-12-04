@@ -1,5 +1,6 @@
 //! Cache sur disque des fichiers immuables, permanent : `cache/` à côté de
-//! l'exécutable (sinon `$XDG_CACHE_HOME/labatailledefrance/`). Clés, intégrité et ménage dans
+//! l'exécutable (sinon, et toujours sous macOS, dans le dossier de cache de
+//! l'utilisateur, voir [`crate::dossiers`]). Clés, intégrité et ménage dans
 //! [`crate::cache`]. Au mieux : une erreur d'écriture coupe le cache, le
 //! client lit le réseau comme avant.
 
@@ -10,14 +11,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use bevy::log::{info, warn};
 
 use crate::cache::{self, Entree};
+use crate::dossiers;
 
 static LUS: AtomicU64 = AtomicU64::new(0);
 static ECRITS: AtomicU64 = AtomicU64::new(0);
 static HORS_SERVICE: AtomicBool = AtomicBool::new(false);
 
 /// Dossier du cache : `cache/` à côté de l'exécutable (le jeu se déplace avec
-/// ses données) ; s'il n'est pas inscriptible (installation système),
-/// `$XDG_CACHE_HOME/labatailledefrance/` (sinon `~/.cache/labatailledefrance/`).
+/// ses données) ; s'il n'est pas inscriptible (installation système), et
+/// toujours sous macOS (application scellée), `cache/` dans le dossier de cache
+/// de l'utilisateur ([`dossiers::cache`]).
 fn racine() -> Option<&'static PathBuf> {
     static R: OnceLock<Option<PathBuf>> = OnceLock::new();
     R.get_or_init(|| {
@@ -27,15 +30,15 @@ fn racine() -> Option<&'static PathBuf> {
             let _ = std::fs::remove_file(&essai);
             ok
         };
-        let pres = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(cache::RACINE)));
+        let pres = std::env::current_exe()
+            .ok()
+            .filter(|_| dossiers::CACHE_PRES_DE_L_EXECUTABLE)
+            .and_then(|e| Some(e.parent()?.join(cache::RACINE)));
         if let Some(d) = pres.filter(inscriptible) {
             info!("cache : {}", d.display());
             return Some(d);
         }
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-        let d = base.join("labatailledefrance").join(cache::RACINE);
+        let d = dossiers::cache()?.join(cache::RACINE);
         info!("cache : {}", d.display());
         Some(d)
     })
