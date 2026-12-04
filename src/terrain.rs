@@ -180,22 +180,27 @@ const SOMMETS_PAR_IMAGE: usize = 150_000;
 const DECODAGES_EN_VOL: usize = 16;
 /// Hauteur des jupes sous les bords des tiles (m).
 const JUPE: f32 = 30.0;
-/// Tiles oubliées au-delà de cette distance du point visé (m).
+/// Tiles oubliées au-delà de cette distance du point visé (m), au moins : plus loin
+/// si le relief des réglages va plus loin ([`oubli`]).
 const OUBLI: f32 = 16_000.0;
-/// Niveau de relief le moins fin qui porte tous les bâtiments (jusqu'à 7 km)…
+/// Niveau de relief le moins fin qui porte tous les bâtiments (jusqu'à 7 km) ; le bâti
+/// lointain va jusqu'au niveau des réglages (`crate::options::niveau_batiments`, 3 par défaut).
 const NIVEAU_BATI: u8 = 2;
-/// … et celui qui porte encore le bâti lointain (jusqu'à 12 km).
-const NIVEAU_BATI_LOIN: u8 = 3;
+
+/// Distance d'oubli des tiles en cours (m) : au-delà des tiles demandées.
+fn oubli() -> f32 {
+    OUBLI.max(relief::niveaux()[3] * 1.12 + 2000.0)
+}
 /// Arbres en instances des modèles sous cette distance de la caméra au centre
 /// du morceau (m), et retour plus loin (hystérésis).
 const ARBRES_PRES: (f32, f32) = (220.0, 270.0);
 /// Niveau 2 des modèles pour l'étage dominant seul sous cette distance (m) :
 /// environ 60 000 sommets par morceau de forêt fermée, le palier le plus lourd.
 const ARBRES_MOYEN: (f32, f32) = (400.0, 450.0);
-/// Silhouettes de l'étage dominant sous cette distance (m).
+/// Silhouettes de l'étage dominant sous cette distance (m), au plus jusqu'à celle des arbres.
 const ARBRES_LOIN: (f32, f32) = (2500.0, 2700.0);
-/// Un dominant sur cinq sous cette distance (m), et oubli plus loin.
-const ARBRES_HORIZON: (f32, f32) = (6000.0, 6400.0);
+/// Un dominant sur cinq jusqu'à la distance des arbres des réglages, et oubli 400 m plus loin.
+const RETOUR_HORIZON: f32 = 400.0;
 /// Coût d'une instance d'arbre dans le budget de sommets : son modèle est déjà
 /// sur le GPU, mais chaque instance est une entité à créer et à préparer.
 const COUT_INSTANCE: usize = 40;
@@ -331,7 +336,7 @@ fn demander(
     // Tiles à lire sur le réseau, par paquet (rang du département, bloc), dans l'ordre de priorité.
     let mut a_lire: Vec<(PaquetTiles, Morceaux)> = Vec::new();
     let mut examinees = 0;
-    for tile in relief::autour(v.centre, relief::NIVEAUX[relief::NIVEAUX.len() - 1] * 1.12) {
+    for tile in relief::autour(v.centre, relief::niveaux()[3] * 1.12) {
         if t.tiles.contains_key(&tile) {
             continue;
         }
@@ -682,8 +687,12 @@ fn mailler(
     // Le sol attend son grain (reçu ou absent).
     let grain_sol = t.grain_sol.clone();
     // Oubli des tiles lointaines (données et maillages).
-    let loin: Vec<TileId> =
-        t.tiles.keys().filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > OUBLI).copied().collect();
+    let loin: Vec<TileId> = t
+        .tiles
+        .keys()
+        .filter(|id| v.centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > oubli())
+        .copied()
+        .collect();
     for id in loin {
         if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, arbres_faits, .. }) = t.tiles.remove(&id) {
             for (e, h, _) in arbres_faits.into_iter().flatten() {
@@ -888,16 +897,16 @@ fn mesh_modele(n: &modeles_arbres::Niveau) -> Mesh {
 /// Palier voulu d'un morceau à la distance `d`, avec hystérésis : on ne
 /// repasse au palier plus fin, ou on ne garde le palier actuel, qu'un peu plus loin.
 fn palier(d: f32, present: Option<Palier>) -> Option<Palier> {
+    let horizon = crate::options::arbres_m();
+    let loin = (ARBRES_LOIN.0.min(horizon), ARBRES_LOIN.1.min(horizon + RETOUR_HORIZON / 2.0));
     let garde = |p: Palier, (entree, sortie): (f32, f32)| d < entree || (present == Some(p) && d < sortie);
     if garde(Palier::Pres, ARBRES_PRES) {
         Some(Palier::Pres)
     } else if garde(Palier::Moyen, ARBRES_MOYEN) || (present == Some(Palier::Pres) && d < ARBRES_MOYEN.1) {
         Some(Palier::Moyen)
-    } else if garde(Palier::Loin, ARBRES_LOIN)
-        || (matches!(present, Some(Palier::Pres | Palier::Moyen)) && d < ARBRES_LOIN.1)
-    {
+    } else if garde(Palier::Loin, loin) || (matches!(present, Some(Palier::Pres | Palier::Moyen)) && d < loin.1) {
         Some(Palier::Loin)
-    } else if d < ARBRES_HORIZON.0 || (present.is_some() && d < ARBRES_HORIZON.1) {
+    } else if d < horizon || (present.is_some() && d < horizon + RETOUR_HORIZON) {
         Some(Palier::Horizon)
     } else {
         None
@@ -1091,8 +1100,9 @@ fn batir(
     let pret = affichage.is_some() && t.grain.is_some();
     for (id, tuile) in &mut t.tiles {
         let Tuile::Prete { sol, niveau, bati, bati_faits, bati_entites, bati_loin, .. } = tuile else { continue };
-        let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= NIVEAU_BATI_LOIN);
-        let loin = niveau.is_some_and(|n| n > NIVEAU_BATI);
+        let jusqu_a = crate::options::niveau_batiments();
+        let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= jusqu_a);
+        let loin = niveau.is_some_and(|n| n > NIVEAU_BATI.min(jusqu_a));
         // Passée d'un côté à l'autre des 7 km : refaite au niveau voulu.
         if voulu && *bati_faits > 0 && *bati_loin != loin {
             rendre(commands, meshes, bati_entites);

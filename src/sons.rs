@@ -240,8 +240,8 @@ fn charger(
 }
 
 /// M : coupe ou remet le son.
-fn couper(clavier: Res<ButtonInput<KeyCode>>, mut s: ResMut<SonsRes>) {
-    if clavier.just_pressed(KeyCode::KeyM) {
+fn couper(clavier: Res<ButtonInput<KeyCode>>, touches: Res<crate::options::Touches>, mut s: ResMut<SonsRes>) {
+    if touches.juste(crate::options::Action::Son, &clavier) {
         s.muet = !s.muet;
         info!("son {}", if s.muet { "coupé" } else { "remis" });
     }

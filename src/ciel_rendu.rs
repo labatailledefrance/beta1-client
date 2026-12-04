@@ -160,6 +160,8 @@ struct Phases {
     pluie: f32,
     /// Portée des ombres en vigueur (m).
     ombres: f32,
+    /// Cascades d'ombres en vigueur.
+    cascades: u8,
 }
 
 /// Ciel, lumière, brouillard, pluie et neige.
@@ -264,8 +266,9 @@ fn appliquer(
     >,
     mut mats_ciel: ResMut<Assets<MatCiel>>,
     mut mats_pluie: ResMut<Assets<MatPluie>>,
-    imposee: Res<HeureImposee>,
+    (imposee, graphismes): (Res<HeureImposee>, Option<Res<crate::options::Graphismes>>),
 ) {
+    let reglages = graphismes.as_deref().copied().unwrap_or_default();
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
     // L'heure imposée par l'hôte ; sinon, pour les essais, `LBDF_HEURE=h` (heure UTC).
     let heure = match imposee.0 {
@@ -296,17 +299,19 @@ fn appliquer(
         let d = Vec3::from(e.lumiere);
         let haut = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         *t = Transform::default().looking_to(-d, haut);
-        let ombres = au_sol && e.lux > 30.0 && d.z > 0.02;
+        let ombres = reglages.ombres && au_sol && e.lux > 30.0 && d.z > 0.02;
         if l.shadow_maps_enabled != ombres {
             l.shadow_maps_enabled = ombres;
         }
         // Portée des cascades : selon la distance de la caméra, refaite par paliers.
         let portee = (dist * 3.0).clamp(300.0, 4000.0);
-        if ombres && (portee / phases.ombres.max(1.0) - 1.0).abs() > 0.25 {
+        let cascades = reglages.cascades.clamp(1, 4);
+        if ombres && ((portee / phases.ombres.max(1.0) - 1.0).abs() > 0.25 || phases.cascades != cascades) {
             phases.ombres = portee;
+            phases.cascades = cascades;
             commands.entity(ent).insert(
                 CascadeShadowConfigBuilder {
-                    num_cascades: 4,
+                    num_cascades: usize::from(cascades),
                     minimum_distance: 0.5,
                     maximum_distance: portee,
                     first_cascade_far_bound: portee / 8.0,
@@ -334,7 +339,7 @@ fn appliquer(
                 ..default()
             });
             // Carte de fond : au-delà du relief maillé, vers la fin du rendu.
-            let loin = crate::relief::NIVEAUX[crate::relief::NIVEAUX.len() - 1];
+            let loin = crate::relief::niveaux()[3];
             let part = ((loin - debut) / (fin - debut).max(1.0)).clamp(0.0, 1.0);
             LumiereCarte { teinte: v4(e.teinte_sol, 1.0), brume: v4(e.horizon, part) }
         } else {

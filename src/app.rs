@@ -391,6 +391,8 @@ pub fn application(mode: Mode) -> App {
         crate::interface::InterfacePlugin { jeu },
         crate::mesure::MesurePlugin,
     ))
+    // Réglages du joueur (graphismes, touches) ; menu d'options au jeu seulement.
+    .add_plugins(crate::interface::options::OptionsPlugin { jeu })
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
@@ -434,7 +436,7 @@ pub fn application(mode: Mode) -> App {
                 carte_recevoir,
                 // Boutons des territoires : au jeu seulement (l'éditeur a ses panneaux).
                 liste_territoires.run_if(en_jeu),
-                choisir_territoire.run_if(jeu_ouvert),
+                choisir_territoire.run_if(jeu_ouvert).run_if(crate::interface::options::menu_ferme),
                 placer_couches,
                 dessiner.in_set(EtapeImage::Dessin),
             )
@@ -1132,7 +1134,7 @@ fn poll_requetes(
 /// Polices de l'interface, sans lissage : celles de la charte (VT323, Jersey 10)
 /// dès qu'elles sont chargées, DotGothic16 en attendant ou si la publication
 /// d'assets ne les a pas. Un texte sans style de la charte prend le texte courant.
-fn apply_font(
+pub(crate) fn apply_font(
     police: Option<Res<Police>>,
     polices: Option<Res<crate::interface::charte::Polices>>,
     fonts: Res<Assets<Font>>,
@@ -1354,8 +1356,13 @@ fn commandes(
     mut glisse_ui: Local<bool>,
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
     externe: Res<crate::interface::InterfaceExterne>,
+    touches: Res<crate::options::Touches>,
 ) {
     let Some(v) = &mut vue.0 else { return };
+    // Menu d'options ouvert : ni clavier, ni glisser, ni molette.
+    if touches.bloque {
+        return;
+    }
     let h = hauteur(&fenetres);
     // Un glisser commencé sur un panneau ne déplace pas la caméra.
     // … ni un glisser qui pose un circuit de patrouille.
@@ -1364,14 +1371,15 @@ fn commandes(
     }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let mut d = Vec2::ZERO;
-    for (touches, dir) in [
-        ([KeyCode::ArrowLeft, KeyCode::KeyA], Vec2::NEG_X),
-        ([KeyCode::ArrowRight, KeyCode::KeyD], Vec2::X),
-        ([KeyCode::ArrowUp, KeyCode::KeyW], Vec2::Y),
-        ([KeyCode::ArrowDown, KeyCode::KeyS], Vec2::NEG_Y),
+    use crate::options::Action;
+    for (action, dir) in [
+        (Action::CameraGauche, Vec2::NEG_X),
+        (Action::CameraDroite, Vec2::X),
+        (Action::CameraAvant, Vec2::Y),
+        (Action::CameraArriere, Vec2::NEG_Y),
     ] {
-        // KeyCode suit la position physique : W, A, S, D sont Z, Q, S, D sur un clavier AZERTY.
-        if clavier.any_pressed(touches) && !externe.clavier {
+        // Positions physiques : W, A, S, D (par défaut) sont Z, Q, S, D sur un clavier AZERTY.
+        if touches.tenue(action, &clavier) && !externe.clavier {
             d += dir;
         }
     }
@@ -1485,7 +1493,7 @@ fn souris_unites(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     terrain: Res<Terrain>,
-    clavier: Res<ButtonInput<KeyCode>>,
+    (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
     boutons: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
     mut appui: Local<Option<(Vec2, bool)>>,
@@ -1615,13 +1623,13 @@ fn souris_unites(
         sel.viser = false;
         let chantier = crate::constructions::chantier_sous(&state.0, p);
         sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon, chantier)
-    } else if clavier.just_pressed(KeyCode::KeyT) {
+    } else if touches.juste(crate::options::Action::Tenir, &clavier) {
         // Les munitions en vol choisies ne reçoivent pas d'ordre.
         let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));
         let mut n: Vec<u32> = commandables.filter(|n| sel.selection.0.contains(n)).collect();
         n.sort_unstable();
         vec![(n, Consigne::Tenir)]
-    } else if clavier.just_pressed(KeyCode::KeyB) {
+    } else if touches.juste(crate::options::Action::Debarquer, &clavier) {
         vec![(sel.selection.contenants(&unites_sel, &aeronefs_sel), Consigne::Debarquer)]
     } else {
         Vec::new()
@@ -1736,7 +1744,7 @@ pub(crate) fn placer_camera(
         if let Projection::Perspective(p) = &mut *p {
             p.near = (dist * 0.01).clamp(0.1, 50_000.0);
             // Au sol, au moins jusqu'à l'horizon (relief lointain) ; au-dessus, selon la distance.
-            let horizon = if dist <= crate::relief::VISIBLE { crate::relief::HORIZON } else { 0.0 };
+            let horizon = if dist <= crate::relief::VISIBLE { crate::relief::horizon() } else { 0.0 };
             p.far = (dist * 1.6).max(horizon) + if actif { 2.0e7 } else { 0.0 };
         }
     }
@@ -2717,6 +2725,7 @@ fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mu
 }
 
 /// Clic sur un territoire, ou touches 1 à 6 : la caméra y vole, par le globe, et le cadre.
+#[allow(clippy::too_many_arguments)]
 fn choisir_territoire(
     vue: Res<VueRes>,
     mut globe: ResMut<GlobeRes>,
@@ -2725,14 +2734,22 @@ fn choisir_territoire(
     fenetres: Query<&Window>,
     mut boutons: Query<(&BoutonTerritoire, &RelativeCursorPosition, &mut BackgroundColor)>,
     externe: Res<crate::interface::InterfaceExterne>,
+    reglees: Res<crate::options::Touches>,
 ) {
     let Some(v) = &vue.0 else { return };
-    let touches =
-        [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6];
+    use crate::options::Action;
+    let touches = [
+        Action::Territoire1,
+        Action::Territoire2,
+        Action::Territoire3,
+        Action::Territoire4,
+        Action::Territoire5,
+        Action::Territoire6,
+    ];
     let mut choisi = None;
     let clic = souris.just_pressed(MouseButton::Left);
     for (k, (b, curseur, _)) in boutons.iter().enumerate() {
-        let touche = !externe.clavier && touches.get(k).is_some_and(|t| clavier.just_pressed(*t));
+        let touche = !externe.clavier && touches.get(k).is_some_and(|t| reglees.juste(*t, &clavier));
         if (clic && curseur.cursor_over()) || touche {
             choisi = Some(b.0);
         }

@@ -105,7 +105,9 @@ pub fn poser(
     mut p: ResMut<Patrouillage>,
     mut toast: ResMut<Toast>,
     affichage: Res<super::Affichage>,
+    touches: Res<crate::options::Touches>,
 ) {
+    use crate::options::Action;
     // P et F ne commencent un circuit ou un axe que dans l'affichage Commandement.
     if *affichage != super::Affichage::Commandement && !p.actif {
         return;
@@ -124,10 +126,10 @@ pub fn poser(
         .filter(|a| a.emport > 0 && sel.selection.0.contains(&a.numero))
         .map(|a| a.numero)
         .collect();
-    if clavier.just_pressed(KeyCode::KeyP) && !aeronefs.is_empty() {
+    if touches.juste(Action::Patrouiller, &clavier) && !aeronefs.is_empty() {
         p.commencer(&mut toast);
     }
-    if clavier.just_pressed(KeyCode::KeyF) && !bombardiers.is_empty() {
+    if touches.juste(Action::Frapper, &clavier) && !bombardiers.is_empty() {
         p.commencer_frappe(&mut toast);
     }
     if !p.actif {
@@ -141,7 +143,7 @@ pub fn poser(
         p.arreter();
         return;
     }
-    if clavier.just_pressed(KeyCode::KeyR) {
+    if touches.juste(Action::Tourner, &clavier) {
         p.forme = match p.forme {
             Forme::Cercle => Forme::Huit,
             Forme::Huit => Forme::Cercle,

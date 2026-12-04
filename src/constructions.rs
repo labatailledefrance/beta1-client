@@ -666,13 +666,14 @@ pub(crate) fn poser_fantome(
     mut transforms: Query<&mut Transform>,
     mut toast: ResMut<Toast>,
     mut appui: Local<Option<(Vec2, bool)>>,
+    touches: Res<crate::options::Touches>,
 ) {
     let m = &mut *m;
     let actif = *affichage == Affichage::Construction && !globe.actif();
     if actif && clavier.just_pressed(KeyCode::Escape) && pose.choisi.is_some() {
         pose.choisi = None;
     }
-    if actif && clavier.just_pressed(KeyCode::KeyR) {
+    if actif && touches.juste(crate::options::Action::Tourner, &clavier) {
         let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         // Accroché sur le côté d'un voisin : un quart de tour depuis l'orientation montrée ;
         // en pose libre, un seizième de tour.
