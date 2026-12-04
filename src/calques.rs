@@ -4,8 +4,9 @@
 //! rien côté serveur. Comme les filtres d'une console de supervision : chacun
 //! choisit ce qu'il regarde, le monde ne change pas.
 //!
-//! Couches : densité des zombies (population et densités à plat), dépôts (rayon
-//! et centre au sol, partout), alertes (un anneau sur chaque unité en alerte) et
+//! Couches : densité des zombies (population et densités, sur la carte et le
+//! globe seulement : le territoire repris d'un coup d'œil), dépôts (rayon et
+//! centre au sol, partout), alertes (un anneau sur chaque unité en alerte) et
 //! la **minicarte** du territoire courant : mer, terre, étranger, zombies de
 //! chaque tile, rectangle de la vue ; un clic y porte la caméra.
 
@@ -50,7 +51,7 @@ impl Default for Calques {
 }
 
 /// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 4] = ["Zombies", "Dépôts", "Alertes", "Minicarte"];
+const NOMS: [&str; 4] = ["Densité", "Dépôts", "Alertes", "Minicarte"];
 
 impl Calques {
     fn champ(&mut self, k: usize) -> Option<&mut bool> {

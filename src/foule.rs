@@ -30,7 +30,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::Pos;
 
-use crate::app::{DonneesRes, StateRes};
+use crate::app::{CameraPrincipale, DonneesRes, StateRes};
 use crate::rendu::{FouleExt, MatFoule, MatSilhouetteFoule, SilhouetteFouleExt};
 use crate::reseau::Requetes;
 
@@ -411,7 +411,7 @@ pub(crate) fn poser(
     mut commands: Commands,
     poses: Res<PosesZombies>,
     temps: Res<Time>,
-    (cameras, fenetres): (Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>, Query<&Window>),
+    (cameras, fenetres): (Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>, Query<&Window>),
     mut f: ResMut<FouleRes>,
     mut q: Query<
         (&mut Transform, &mut Visibility, &mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatFoule>),

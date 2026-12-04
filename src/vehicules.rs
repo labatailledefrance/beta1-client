@@ -21,7 +21,7 @@ use bevy::prelude::*;
 
 use beta1_common::protocol::PhaseVol;
 
-use crate::app::DonneesRes;
+use crate::app::{CameraPrincipale, DonneesRes};
 use crate::extrapolation::Mouvement;
 use crate::modeles_arbres::Niveau;
 use crate::modeles_vehicules::{self, Genre, Modeles, Role};
@@ -351,7 +351,7 @@ pub(crate) fn poser(
     mut commands: Commands,
     poses: Res<PosesVehicules>,
     temps: Res<Time>,
-    cameras: Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>,
+    cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut v: ResMut<VehiculesRes>,
     mut transforms: Query<&mut Transform, Without<Camera3d>>,
     mut mesh3d: Query<&mut Mesh3d>,

@@ -12,7 +12,7 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geodesie;
 use beta1_common::protocol::{AeronefVue, PositionVue, UniteVue};
 
-use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes};
 
 /// Rayon d'un symbole (pixels) : un peu plus que les unités proches, pour se voir de loin.
 const PIXELS: f32 = 4.0;
@@ -84,7 +84,7 @@ fn dessiner(
     globe: Res<GlobeRes>,
     sel: Res<SelectionRes>,
     fenetres: Query<&Window>,
-    cameras: Query<&GlobalTransform, With<IsDefaultUiCamera>>,
+    cameras: Query<&GlobalTransform, With<CameraPrincipale>>,
     mut gizmos: Gizmos,
 ) {
     let (Some(v), Ok(f), Ok(gt)) = (&vue.0, fenetres.single(), cameras.single()) else { return };

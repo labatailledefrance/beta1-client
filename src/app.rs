@@ -474,13 +474,20 @@ pub fn application(mode: Mode) -> App {
 /// Calque des traits (zombies, unités), dessinés par la caméra des traits.
 const CALQUE_TRAITS: usize = 1;
 
+/// Caméra du monde (relief, modèles, couches plates, passe pixel art) ; l'interface est
+/// dessinée par la caméra des traits, qui passe après elle.
+#[derive(Component)]
+pub struct CameraPrincipale;
+
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: ResMut<GizmoConfigStore>) {
     let projection =
         Projection::Perspective(PerspectiveProjection { fov: crate::vue::FOV, near: 0.5, far: 60_000.0, ..default() });
     let t = Transform::from_xyz(0.0, 0.0, 1000.0).looking_at(Vec3::ZERO, Vec3::Y);
-    crate::pixel::poser(&mut commands.spawn((Camera3d::default(), projection.clone(), t, IsDefaultUiCamera)));
-    // Traits par-dessus tout : une seconde caméra, même vue, dessinée après la
+    crate::pixel::poser(&mut commands.spawn((Camera3d::default(), projection.clone(), t, CameraPrincipale)));
+    // Traits par-dessus le monde : une seconde caméra, même vue, dessinée après la
     // première sans effacer l'image (les couches plates ignorent la profondeur).
+    // L'interface est la sienne : dessinée après les traits, elle reste au-dessus
+    // (sur la caméra du monde, la grille des tiles la barrait).
     commands.spawn((
         Camera3d::default(),
         Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
@@ -489,6 +496,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         projection,
         t,
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS),
+        IsDefaultUiCamera,
     ));
     commands.insert_resource(Quad(meshes.add(Rectangle::new(1.0, 1.0))));
     // Soleil (ou lune) : posé à chaque image par `ciel_rendu` selon l'heure, le lieu et la météo.
@@ -2431,7 +2439,7 @@ fn carte_demander(
     population: Res<CouchesPopulation>,
     donnees: Res<DonneesRes>,
     fenetres: Query<&Window>,
-    cameras: Query<&GlobalTransform, With<IsDefaultUiCamera>>,
+    cameras: Query<&GlobalTransform, With<CameraPrincipale>>,
     requetes: NonSend<Requetes<Requete>>,
     chargement: Res<ChargementRes>,
     mut carte_res: ResMut<CarteRes>,
@@ -2801,17 +2809,21 @@ fn placer_couches(
     calques: Res<crate::calques::Calques>,
 ) {
     let Some(v) = &vue.0 else { return };
-    // Couche « densité des zombies » éteinte (C-02) : densités et population cachées.
+    let g = globe.globe.as_ref();
+    let dist = v.distance(hauteur(&fenetres));
+    let actif = g.is_some_and(|g| g.actif);
+    // Densités et population : sur la carte et le globe seulement, pour voir d'un coup d'œil le
+    // territoire repris ; cachées au sol (posées à z = 0, elles ne se voyaient que sur l'eau)
+    // et quand la couche « Densité » est éteinte (C-02).
+    let montrer = calques.zombies && (actif || dist > crate::relief::VISIBLE);
     let cacher = |q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>, e: Entity| {
-        if !calques.zombies
+        if !montrer
             && let Ok((_, mut vis, _)) = q.get_mut(e)
             && *vis != Visibility::Hidden
         {
             *vis = Visibility::Hidden;
         }
     };
-    let g = globe.globe.as_ref();
-    let dist = v.distance(hauteur(&fenetres));
     // Globe : derrière tout, à partir de quelques dizaines de kilomètres.
     for &(e, ce) in &globe.morceaux {
         let Ok((mut tr, mut vis, _)) = q.get_mut(e) else { continue };
@@ -2828,7 +2840,6 @@ fn placer_couches(
         }
     }
     // Densités : à plat seulement (5 km autour de la vue).
-    let actif = g.is_some_and(|g| g.actif);
     for (t, c) in &mut couches.tiles {
         let rect = (t.zone(), f64::from(t.zone_ix()) * 1000.0, f64::from(t.iy) * 1000.0, 1000.0, 1000.0);
         poser_couche(c, rect, 0, v, g, &quad, &mut meshes, &mut q);
@@ -2854,8 +2865,7 @@ fn placer_couches(
             m.brume = lumiere.brume;
         }
     }
-    // Population : pleine de loin, estompée de près pour laisser voir la carte.
-    let alpha = ((v.echelle.max(1.0).log2() - 3.0) / 5.0).clamp(0.0, 1.0) * 0.65 + 0.35;
+    // Population : opaque là où sont les zombies (`population::couleur`).
     let CouchesPopulation { population: Some(pop), zones, .. } = &mut *population else { return };
     for (zone, c) in zones.iter_mut() {
         let Some(e) = pop.etendues.get(zone) else { continue };
@@ -2868,12 +2878,5 @@ fn placer_couches(
         );
         poser_couche(c, rect, 48, v, g, &quad, &mut meshes, &mut q);
         cacher(&mut q, c.entite);
-        // Sur le globe, la population est la seule vue des zombies : pleine.
-        let a = if actif { 0.85 } else { alpha };
-        if mats.get(&c.materiau).is_some_and(|m| (m.reglage.x - a).abs() > 0.01)
-            && let Some(mut m) = mats.get_mut(&c.materiau)
-        {
-            m.reglage.x = a;
-        }
     }
 }

@@ -1,6 +1,6 @@
 //! Couche de densité : une image de 20 × 20 pixels par tile, un pixel par case
-//! de 50 m, du rouge sombre et transparent (quelques zombies) à l'orange vif
-//! (une foule), en logique pure.
+//! de 50 m, opaque, du rouge sombre (quelques zombies) à l'orange vif (une
+//! foule), en logique pure. Affichée sur la carte seulement, pas en vue au sol.
 //!
 //! Les cases à moins de `masque` mètres du centre de la vue sont transparentes :
 //! les zombies y sont déjà dessinés un par un.
@@ -10,17 +10,15 @@ use beta1_common::protocol::{CASE_DENSITE, CASES_DENSITE};
 
 /// Niveau du haut de la rampe (≈ 4 000 zombies par case de 50 m : 8 niveaux par doublement).
 const NIVEAU_PLEIN: f32 = 96.0;
-/// Opacité au premier zombie, et au haut de la rampe.
-const OPACITE: [f32; 2] = [0.15, 0.8];
 /// Couleur au premier zombie (rouge sombre), et au haut de la rampe (orange vif).
 const COULEUR: [[f32; 3]; 2] = [[110.0, 20.0, 15.0], [245.0, 110.0, 40.0]];
 
-/// Couleur RGBA d'un niveau non nul.
+/// Couleur RGBA d'un niveau non nul, opaque : le territoire tenu par les zombies se lit d'un coup d'œil.
 pub fn couleur(v: u8) -> [u8; 4] {
     let t = (f32::from(v) / NIVEAU_PLEIN).min(1.0);
     let m = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
     let [a, b] = COULEUR;
-    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), (255.0 * (OPACITE[0] + (OPACITE[1] - OPACITE[0]) * t)).round() as u8]
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 
 /// Pixels RGBA (sRGB) de la tile `tile`, ligne du haut (nord) en premier.
@@ -61,10 +59,11 @@ mod tests {
         // Sud-ouest : dernière ligne, premier pixel, haut de la rampe.
         let so = (19 * 20) * 4;
         assert_eq!(p[so..so + 4], couleur(255));
-        assert_eq!(p[so + 3], (0.8f32 * 255.0).round() as u8);
-        // Nord-est : première ligne, dernier pixel, milieu de la rampe.
+        assert_eq!(p[so + 3], 255, "opaque");
+        // Nord-est : première ligne, dernier pixel, milieu de la rampe, opaque aussi.
         assert_eq!(p[19 * 4..19 * 4 + 4], couleur(48));
-        assert!(p[19 * 4 + 3] > couleur(1)[3] && p[19 * 4 + 3] < couleur(96)[3]);
+        assert_eq!(p[19 * 4 + 3], 255);
+        assert!(couleur(1)[0] < couleur(48)[0] && couleur(48)[0] < couleur(96)[0], "de plus en plus vif");
         // Vue centrée sur la case sud-ouest, masque de 100 m : elle disparaît, l'autre reste.
         let centre = Pos { tile: BREST, local: [-475.0, -475.0] };
         let p = pixels(BREST, &n, centre, 100.0);

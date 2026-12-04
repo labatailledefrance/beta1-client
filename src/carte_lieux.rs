@@ -9,7 +9,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geodesie;
 use beta1_common::lieux::Lieux;
 
-use crate::app::{ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
@@ -199,7 +199,7 @@ fn dessiner(
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
-    cameras: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
     mut textes: Query<(&mut Node, &mut Visibility), With<Text>>,
     mut gizmos: Gizmos,
 ) {
