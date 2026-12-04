@@ -56,12 +56,9 @@ impl Plugin for CarteLieuxPlugin {
     }
 }
 
-/// Préférence gardée : fichier `cle` de `$XDG_CONFIG_HOME/labatailledefrance/`.
+/// Préférence gardée : fichier `cle` du dossier des préférences ([`crate::dossiers::configuration`]).
 fn fichier_pref(cle: &str) -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
-    Some(base.join("labatailledefrance").join(cle))
+    Some(crate::dossiers::configuration()?.join(cle))
 }
 
 /// Préférence `cle`, si elle est gardée.
