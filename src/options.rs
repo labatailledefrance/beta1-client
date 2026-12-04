@@ -1,0 +1,717 @@
+//! Réglages du joueur (menu d'options) : graphismes, un réglage à la fois, et touches
+//! du clavier réattribuables. Logique pure : valeurs par défaut, bornes, conflits,
+//! lecture et écriture des fichiers de préférences (`graphismes`, `touches`). Le menu
+//! et l'application au rendu sont dans `interface::options`.
+//!
+//! Les touches sont des positions physiques ([`KeyCode`]) : Z, Q, S, D sur un clavier
+//! AZERTY sont W, A, S, D en QWERTY. Leur nom à l'écran est celui que le clavier du
+//! joueur y imprime, appris quand il les presse ([`Touches::etiquette`]).
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bevy::prelude::{ButtonInput, KeyCode, Resource};
+
+/// Une commande du clavier réattribuable. Échap, Entrée, Maj, Alt et la souris ne le sont pas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Action {
+    CameraGauche,
+    CameraDroite,
+    CameraAvant,
+    CameraArriere,
+    Territoire1,
+    Territoire2,
+    Territoire3,
+    Territoire4,
+    Territoire5,
+    Territoire6,
+    Commandement,
+    Construction,
+    Logistique,
+    Tenir,
+    Debarquer,
+    Patrouiller,
+    Frapper,
+    Charger,
+    Ravitailler,
+    Tourner,
+    Son,
+}
+
+/// Touches d'une action au plus.
+pub const PAR_ACTION: usize = 2;
+
+impl Action {
+    /// Toutes, dans l'ordre du menu.
+    pub const TOUTES: [Action; 21] = [
+        Action::CameraAvant,
+        Action::CameraArriere,
+        Action::CameraGauche,
+        Action::CameraDroite,
+        Action::Territoire1,
+        Action::Territoire2,
+        Action::Territoire3,
+        Action::Territoire4,
+        Action::Territoire5,
+        Action::Territoire6,
+        Action::Commandement,
+        Action::Construction,
+        Action::Logistique,
+        Action::Tenir,
+        Action::Debarquer,
+        Action::Patrouiller,
+        Action::Frapper,
+        Action::Charger,
+        Action::Ravitailler,
+        Action::Tourner,
+        Action::Son,
+    ];
+
+    /// Identifiant stable, celui du fichier de préférences.
+    pub fn id(self) -> &'static str {
+        match self {
+            Action::CameraGauche => "camera-gauche",
+            Action::CameraDroite => "camera-droite",
+            Action::CameraAvant => "camera-avant",
+            Action::CameraArriere => "camera-arriere",
+            Action::Territoire1 => "territoire-1",
+            Action::Territoire2 => "territoire-2",
+            Action::Territoire3 => "territoire-3",
+            Action::Territoire4 => "territoire-4",
+            Action::Territoire5 => "territoire-5",
+            Action::Territoire6 => "territoire-6",
+            Action::Commandement => "affichage-commandement",
+            Action::Construction => "affichage-construction",
+            Action::Logistique => "affichage-logistique",
+            Action::Tenir => "tenir",
+            Action::Debarquer => "debarquer",
+            Action::Patrouiller => "patrouiller",
+            Action::Frapper => "frapper",
+            Action::Charger => "charger",
+            Action::Ravitailler => "ravitailler",
+            Action::Tourner => "tourner",
+            Action::Son => "son",
+        }
+    }
+
+    /// Nom dans le menu.
+    pub fn nom(self) -> &'static str {
+        match self {
+            Action::CameraGauche => "Caméra : à gauche",
+            Action::CameraDroite => "Caméra : à droite",
+            Action::CameraAvant => "Caméra : en avant",
+            Action::CameraArriere => "Caméra : en arrière",
+            Action::Territoire1 => "Territoire 1 (métropole)",
+            Action::Territoire2 => "Territoire 2 (Antilles)",
+            Action::Territoire3 => "Territoire 3 (Guyane)",
+            Action::Territoire4 => "Territoire 4 (La Réunion)",
+            Action::Territoire5 => "Territoire 5 (Mayotte)",
+            Action::Territoire6 => "Territoire 6 (Saint-Pierre)",
+            Action::Commandement => "Affichage Commandement",
+            Action::Construction => "Affichage Construction",
+            Action::Logistique => "Affichage Logistique",
+            Action::Tenir => "Tenir",
+            Action::Debarquer => "Débarquer",
+            Action::Patrouiller => "Patrouiller",
+            Action::Frapper => "Frapper",
+            Action::Charger => "Charger",
+            Action::Ravitailler => "Ravitailler",
+            Action::Tourner => "Tourner (construction, patrouille)",
+            Action::Son => "Couper le son",
+        }
+    }
+
+    /// Touches par défaut.
+    pub fn defaut(self) -> [Option<KeyCode>; PAR_ACTION] {
+        use KeyCode::*;
+        let (a, b) = match self {
+            Action::CameraGauche => (ArrowLeft, Some(KeyA)),
+            Action::CameraDroite => (ArrowRight, Some(KeyD)),
+            Action::CameraAvant => (ArrowUp, Some(KeyW)),
+            Action::CameraArriere => (ArrowDown, Some(KeyS)),
+            Action::Territoire1 => (Digit1, None),
+            Action::Territoire2 => (Digit2, None),
+            Action::Territoire3 => (Digit3, None),
+            Action::Territoire4 => (Digit4, None),
+            Action::Territoire5 => (Digit5, None),
+            Action::Territoire6 => (Digit6, None),
+            Action::Commandement => (F1, None),
+            Action::Construction => (F2, None),
+            Action::Logistique => (F3, None),
+            Action::Tenir => (KeyT, None),
+            Action::Debarquer => (KeyB, None),
+            Action::Patrouiller => (KeyP, None),
+            Action::Frapper => (KeyF, None),
+            Action::Charger => (KeyC, None),
+            Action::Ravitailler => (KeyV, None),
+            Action::Tourner => (KeyR, None),
+            Action::Son => (KeyM, None),
+        };
+        [Some(a), b]
+    }
+
+    fn rang(self) -> usize {
+        Action::TOUTES.iter().position(|&a| a == self).unwrap_or(0)
+    }
+}
+
+/// Touches qu'on peut donner à une action, avec leur nom de fichier et leur nom par défaut
+/// à l'écran (celui d'un clavier QWERTY, en caractères qu'ont les polices de l'interface). Échap, Entrée, Retour arrière (qui efface, dans le
+/// menu) et les touches de modification n'y sont pas.
+const NOMS: &[(KeyCode, &str, &str)] = {
+    use KeyCode::*;
+    &[
+        (KeyA, "KeyA", "A"),
+        (KeyB, "KeyB", "B"),
+        (KeyC, "KeyC", "C"),
+        (KeyD, "KeyD", "D"),
+        (KeyE, "KeyE", "E"),
+        (KeyF, "KeyF", "F"),
+        (KeyG, "KeyG", "G"),
+        (KeyH, "KeyH", "H"),
+        (KeyI, "KeyI", "I"),
+        (KeyJ, "KeyJ", "J"),
+        (KeyK, "KeyK", "K"),
+        (KeyL, "KeyL", "L"),
+        (KeyM, "KeyM", "M"),
+        (KeyN, "KeyN", "N"),
+        (KeyO, "KeyO", "O"),
+        (KeyP, "KeyP", "P"),
+        (KeyQ, "KeyQ", "Q"),
+        (KeyR, "KeyR", "R"),
+        (KeyS, "KeyS", "S"),
+        (KeyT, "KeyT", "T"),
+        (KeyU, "KeyU", "U"),
+        (KeyV, "KeyV", "V"),
+        (KeyW, "KeyW", "W"),
+        (KeyX, "KeyX", "X"),
+        (KeyY, "KeyY", "Y"),
+        (KeyZ, "KeyZ", "Z"),
+        (Digit0, "Digit0", "0"),
+        (Digit1, "Digit1", "1"),
+        (Digit2, "Digit2", "2"),
+        (Digit3, "Digit3", "3"),
+        (Digit4, "Digit4", "4"),
+        (Digit5, "Digit5", "5"),
+        (Digit6, "Digit6", "6"),
+        (Digit7, "Digit7", "7"),
+        (Digit8, "Digit8", "8"),
+        (Digit9, "Digit9", "9"),
+        (F1, "F1", "F1"),
+        (F2, "F2", "F2"),
+        (F3, "F3", "F3"),
+        (F4, "F4", "F4"),
+        (F5, "F5", "F5"),
+        (F6, "F6", "F6"),
+        (F7, "F7", "F7"),
+        (F8, "F8", "F8"),
+        (F9, "F9", "F9"),
+        (F10, "F10", "F10"),
+        (F11, "F11", "F11"),
+        (F12, "F12", "F12"),
+        (ArrowUp, "ArrowUp", "Fl. haut"),
+        (ArrowDown, "ArrowDown", "Fl. bas"),
+        (ArrowLeft, "ArrowLeft", "Fl. gauche"),
+        (ArrowRight, "ArrowRight", "Fl. droite"),
+        (Numpad0, "Numpad0", "Pavé 0"),
+        (Numpad1, "Numpad1", "Pavé 1"),
+        (Numpad2, "Numpad2", "Pavé 2"),
+        (Numpad3, "Numpad3", "Pavé 3"),
+        (Numpad4, "Numpad4", "Pavé 4"),
+        (Numpad5, "Numpad5", "Pavé 5"),
+        (Numpad6, "Numpad6", "Pavé 6"),
+        (Numpad7, "Numpad7", "Pavé 7"),
+        (Numpad8, "Numpad8", "Pavé 8"),
+        (Numpad9, "Numpad9", "Pavé 9"),
+        (NumpadAdd, "NumpadAdd", "Pavé +"),
+        (NumpadSubtract, "NumpadSubtract", "Pavé -"),
+        (NumpadMultiply, "NumpadMultiply", "Pavé *"),
+        (NumpadDivide, "NumpadDivide", "Pavé /"),
+        (NumpadDecimal, "NumpadDecimal", "Pavé ."),
+        (Space, "Space", "Espace"),
+        (Tab, "Tab", "Tab"),
+        (Minus, "Minus", "-"),
+        (Equal, "Equal", "="),
+        (BracketLeft, "BracketLeft", "["),
+        (BracketRight, "BracketRight", "]"),
+        (Backslash, "Backslash", "\\"),
+        (Semicolon, "Semicolon", ";"),
+        (Quote, "Quote", "'"),
+        (Backquote, "Backquote", "`"),
+        (Comma, "Comma", ","),
+        (Period, "Period", "."),
+        (Slash, "Slash", "/"),
+        (IntlBackslash, "IntlBackslash", "<"),
+        (Insert, "Insert", "Inser"),
+        (Delete, "Delete", "Suppr"),
+        (Home, "Home", "Début"),
+        (End, "End", "Fin"),
+        (PageUp, "PageUp", "Page préc."),
+        (PageDown, "PageDown", "Page suiv."),
+    ]
+};
+
+/// La touche peut-elle être donnée à une action ?
+pub fn attribuable(k: KeyCode) -> bool {
+    NOMS.iter().any(|n| n.0 == k)
+}
+
+/// Nom de fichier d'une touche.
+fn code(k: KeyCode) -> Option<&'static str> {
+    NOMS.iter().find(|n| n.0 == k).map(|n| n.1)
+}
+
+/// Touche d'un nom de fichier.
+fn touche_de(nom: &str) -> Option<KeyCode> {
+    NOMS.iter().find(|n| n.1 == nom).map(|n| n.0)
+}
+
+/// Touches des actions, et noms appris du clavier du joueur.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct Touches {
+    liaisons: [[Option<KeyCode>; PAR_ACTION]; Action::TOUTES.len()],
+    /// Ce que le clavier du joueur imprime sur une touche (« Z » pour `KeyW` en AZERTY).
+    etiquettes: BTreeMap<KeyCode, String>,
+    /// Menu ouvert : aucune action ne répond.
+    pub bloque: bool,
+}
+
+impl Default for Touches {
+    fn default() -> Self {
+        let mut liaisons = [[None; PAR_ACTION]; Action::TOUTES.len()];
+        for a in Action::TOUTES {
+            liaisons[a.rang()] = a.defaut();
+        }
+        Touches { liaisons, etiquettes: BTreeMap::new(), bloque: false }
+    }
+}
+
+impl Touches {
+    /// Touches d'une action (case vide : `None`).
+    pub fn de(&self, a: Action) -> [Option<KeyCode>; PAR_ACTION] {
+        self.liaisons[a.rang()]
+    }
+
+    /// Action qui a cette touche, s'il y en a une.
+    pub fn action_de(&self, k: KeyCode) -> Option<Action> {
+        Action::TOUTES.into_iter().find(|a| self.de(*a).contains(&Some(k)))
+    }
+
+    /// L'action vient d'être déclenchée (une de ses touches pressée à cette image).
+    pub fn juste(&self, a: Action, clavier: &ButtonInput<KeyCode>) -> bool {
+        !self.bloque && self.de(a).iter().flatten().any(|k| clavier.just_pressed(*k))
+    }
+
+    /// Une touche de l'action est tenue.
+    pub fn tenue(&self, a: Action, clavier: &ButtonInput<KeyCode>) -> bool {
+        !self.bloque && self.de(a).iter().flatten().any(|k| clavier.pressed(*k))
+    }
+
+    /// Donne la touche `k` à la case `case` de l'action `a` ; une autre action qui l'avait
+    /// la perd, et elle est rendue (le conflit à signaler au joueur). Sans effet pour une
+    /// touche non attribuable.
+    pub fn donner(&mut self, a: Action, case: usize, k: KeyCode) -> Option<Action> {
+        if !attribuable(k) || case >= PAR_ACTION {
+            return None;
+        }
+        let mut perdue = None;
+        for b in Action::TOUTES {
+            for (c, place) in self.liaisons[b.rang()].iter_mut().enumerate() {
+                if (b, c) != (a, case) && *place == Some(k) {
+                    *place = None;
+                    if b != a {
+                        perdue = Some(b);
+                    }
+                }
+            }
+        }
+        self.liaisons[a.rang()][case] = Some(k);
+        perdue
+    }
+
+    /// Vide une case.
+    pub fn effacer(&mut self, a: Action, case: usize) {
+        if case < PAR_ACTION {
+            self.liaisons[a.rang()][case] = None;
+        }
+    }
+
+    /// Les touches par défaut, les noms appris gardés.
+    pub fn par_defaut(&mut self) {
+        let etiquettes = std::mem::take(&mut self.etiquettes);
+        *self = Touches { etiquettes, ..Touches::default() };
+    }
+
+    /// Retient ce que le clavier imprime sur une touche (lettres et ponctuation : un chiffre
+    /// garde son nom, « 1 » plutôt que le « & » d'un clavier AZERTY) ; vrai si c'est nouveau.
+    pub fn apprendre(&mut self, k: KeyCode, texte: &str) -> bool {
+        use KeyCode::*;
+        let t = texte.trim().to_uppercase();
+        let chiffre =
+            matches!(k, Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9);
+        if !attribuable(k) || chiffre || t.is_empty() || t.chars().count() > 2 || t.chars().any(char::is_control) {
+            return false;
+        }
+        if self.etiquettes.get(&k) == Some(&t) {
+            return false;
+        }
+        self.etiquettes.insert(k, t);
+        true
+    }
+
+    /// Nom d'une touche à l'écran : celui du clavier du joueur s'il est connu.
+    pub fn etiquette(&self, k: KeyCode) -> String {
+        if let Some(t) = self.etiquettes.get(&k) {
+            return t.clone();
+        }
+        NOMS.iter().find(|n| n.0 == k).map_or_else(|| format!("{k:?}"), |n| n.2.to_owned())
+    }
+
+    /// Touches d'une action à l'écran : « ↑ ou Z », « — » sans touche.
+    pub fn texte(&self, a: Action) -> String {
+        let v: Vec<String> = self.de(a).iter().flatten().map(|k| self.etiquette(*k)).collect();
+        if v.is_empty() { "—".to_owned() } else { v.join(" ou ") }
+    }
+
+    /// Fichier de préférences : une ligne par action (`id = Code Code`), puis les noms appris
+    /// (`@Code = texte`).
+    pub fn ecrire(&self) -> String {
+        let mut s = String::new();
+        for a in Action::TOUTES {
+            let codes: Vec<&str> = self.de(a).iter().flatten().filter_map(|k| code(*k)).collect();
+            s.push_str(&format!("{} = {}\n", a.id(), codes.join(" ")));
+        }
+        for (k, t) in &self.etiquettes {
+            if let Some(c) = code(*k) {
+                s.push_str(&format!("@{c} = {t}\n"));
+            }
+        }
+        s
+    }
+
+    /// Lit le fichier : les actions absentes gardent leurs touches par défaut ; une touche
+    /// donnée deux fois ne reste qu'à la première action ; le reste est ignoré.
+    pub fn lire(texte: &str) -> Touches {
+        let mut t = Touches::default();
+        let mut lues = [[None; PAR_ACTION]; Action::TOUTES.len()];
+        let mut presentes = [false; Action::TOUTES.len()];
+        for ligne in texte.lines() {
+            let Some((cle, valeur)) = ligne.split_once('=') else { continue };
+            let (cle, valeur) = (cle.trim(), valeur.trim());
+            if let Some(c) = cle.strip_prefix('@') {
+                if let Some(k) = touche_de(c) {
+                    t.apprendre(k, valeur);
+                }
+                continue;
+            }
+            let Some(a) = Action::TOUTES.into_iter().find(|a| a.id() == cle) else { continue };
+            presentes[a.rang()] = true;
+            for (case, k) in valeur.split_whitespace().filter_map(touche_de).take(PAR_ACTION).enumerate() {
+                lues[a.rang()][case] = Some(k);
+            }
+        }
+        for a in Action::TOUTES {
+            if presentes[a.rang()] {
+                t.liaisons[a.rang()] = [None; PAR_ACTION];
+            }
+        }
+        // Dans l'ordre des actions du fichier : une touche déjà prise par l'une d'elles est ignorée.
+        for a in Action::TOUTES {
+            if !presentes[a.rang()] {
+                continue;
+            }
+            for (case, k) in lues[a.rang()].into_iter().enumerate() {
+                let prise = |k: KeyCode| {
+                    Action::TOUTES.into_iter().any(|b| presentes[b.rang()] && t.liaisons[b.rang()].contains(&Some(k)))
+                };
+                if let Some(k) = k
+                    && !prise(k)
+                {
+                    t.liaisons[a.rang()][case] = Some(k);
+                }
+            }
+        }
+        // Une action laissée par défaut ne garde pas une touche prise par une autre.
+        for a in Action::TOUTES {
+            if presentes[a.rang()] {
+                continue;
+            }
+            for case in 0..PAR_ACTION {
+                if let Some(k) = t.liaisons[a.rang()][case]
+                    && Action::TOUTES.into_iter().any(|b| b != a && presentes[b.rang()] && t.de(b).contains(&Some(k)))
+                {
+                    t.liaisons[a.rang()][case] = None;
+                }
+            }
+        }
+        t
+    }
+}
+
+/// Taille de la carte d'ombres (px), au choix.
+pub const CARTES_OMBRES: [usize; 4] = [1024, 2048, 4096, 8192];
+
+/// Réglages graphiques, chacun réglé à part.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct Graphismes {
+    /// Passe pixel art plein écran.
+    pub pixel: bool,
+    /// Ombres du soleil et de la lune.
+    pub ombres: bool,
+    /// Taille d'une carte d'ombres (px, une des [`CARTES_OMBRES`]).
+    pub carte_ombres: usize,
+    /// Cascades d'ombres (1 à 4).
+    pub cascades: u8,
+    /// Distance du relief maillé (km).
+    pub relief: f32,
+    /// Bâtiments jusqu'au niveau de relief : 1 (3,5 km), 2 (7 km), 3 (la distance du relief).
+    pub batiments: u8,
+    /// Distance des arbres (km).
+    pub arbres: f32,
+    /// Synchronisation verticale.
+    pub vsync: bool,
+    /// Plein écran (sinon fenêtré).
+    pub plein_ecran: bool,
+}
+
+/// Distance du relief (km) : bornes, pas.
+pub const RELIEF: (f32, f32, f32) = (7.5, 16.0, 0.5);
+/// Distance des arbres (km) : bornes, pas.
+pub const ARBRES: (f32, f32, f32) = (1.0, 8.0, 0.5);
+
+impl Default for Graphismes {
+    fn default() -> Self {
+        Graphismes {
+            pixel: true,
+            ombres: true,
+            carte_ombres: 4096,
+            cascades: 4,
+            relief: 12.0,
+            batiments: 3,
+            arbres: 6.0,
+            vsync: true,
+            plein_ecran: false,
+        }
+    }
+}
+
+/// Oui ou non dans le fichier.
+fn oui(b: bool) -> &'static str {
+    if b { "oui" } else { "non" }
+}
+
+impl Graphismes {
+    /// Ramené dans ses bornes.
+    pub fn borne(mut self) -> Graphismes {
+        let pas = |v: f32, (min, max, p): (f32, f32, f32)| ((v.clamp(min, max) / p).round() * p).clamp(min, max);
+        self.relief = pas(self.relief, RELIEF);
+        self.arbres = pas(self.arbres, ARBRES);
+        self.cascades = self.cascades.clamp(1, 4);
+        self.batiments = self.batiments.clamp(1, 3);
+        if !CARTES_OMBRES.contains(&self.carte_ombres) {
+            self.carte_ombres = Graphismes::default().carte_ombres;
+        }
+        self
+    }
+
+    /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
+    pub fn ecrire(&self) -> String {
+        format!(
+            "pixel = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\narbres = {}\nvsync = {}\nplein-ecran = {}\n",
+            oui(self.pixel),
+            oui(self.ombres),
+            self.carte_ombres,
+            self.cascades,
+            self.relief,
+            self.batiments,
+            self.arbres,
+            oui(self.vsync),
+            oui(self.plein_ecran),
+        )
+    }
+
+    /// Lit le fichier : un réglage absent ou illisible garde sa valeur par défaut.
+    pub fn lire(texte: &str) -> Graphismes {
+        let mut g = Graphismes::default();
+        for ligne in texte.lines() {
+            let Some((cle, v)) = ligne.split_once('=') else { continue };
+            let (cle, v) = (cle.trim(), v.trim());
+            let b = match v {
+                "oui" => Some(true),
+                "non" => Some(false),
+                _ => None,
+            };
+            let f = v.parse::<f32>().ok().filter(|x| x.is_finite());
+            match cle {
+                "pixel" => g.pixel = b.unwrap_or(g.pixel),
+                "ombres" => g.ombres = b.unwrap_or(g.ombres),
+                "carte-ombres" => g.carte_ombres = v.parse().unwrap_or(g.carte_ombres),
+                "cascades" => g.cascades = v.parse().unwrap_or(g.cascades),
+                "relief" => g.relief = f.unwrap_or(g.relief),
+                "batiments" => g.batiments = v.parse().unwrap_or(g.batiments),
+                "arbres" => g.arbres = f.unwrap_or(g.arbres),
+                "vsync" => g.vsync = b.unwrap_or(g.vsync),
+                "plein-ecran" => g.plein_ecran = b.unwrap_or(g.plein_ecran),
+                _ => {}
+            }
+        }
+        g.borne()
+    }
+
+    /// Distance de rendu des bâtiments (km), pour le menu.
+    pub fn batiments_km(&self) -> f32 {
+        match self.batiments {
+            1 => 3.5,
+            2 => 7.0,
+            _ => self.relief,
+        }
+    }
+}
+
+/// Distances de rendu en cours, lues par le relief, le bâti et les arbres à chaque image.
+static RELIEF_M: AtomicU32 = AtomicU32::new(0);
+static ARBRES_M: AtomicU32 = AtomicU32::new(0);
+static BATIMENTS: AtomicU32 = AtomicU32::new(0);
+
+/// Publie les distances de rendu des réglages.
+pub fn publier(g: &Graphismes) {
+    RELIEF_M.store((g.relief * 1000.0).to_bits(), Ordering::Relaxed);
+    ARBRES_M.store((g.arbres * 1000.0).to_bits(), Ordering::Relaxed);
+    BATIMENTS.store(u32::from(g.batiments), Ordering::Relaxed);
+}
+
+/// Lit une distance publiée, sinon celle des réglages par défaut.
+fn lue(a: &AtomicU32, defaut: f32) -> f32 {
+    match a.load(Ordering::Relaxed) {
+        0 => defaut,
+        b => f32::from_bits(b),
+    }
+}
+
+/// Distance du relief maillé (m).
+pub fn relief_m() -> f32 {
+    lue(&RELIEF_M, Graphismes::default().relief * 1000.0)
+}
+
+/// Distance des arbres (m).
+pub fn arbres_m() -> f32 {
+    lue(&ARBRES_M, Graphismes::default().arbres * 1000.0)
+}
+
+/// Dernier niveau de relief qui porte des bâtiments (1 à 3).
+pub fn niveau_batiments() -> u8 {
+    match BATIMENTS.load(Ordering::Relaxed) {
+        0 => Graphismes::default().batiments,
+        n => n.clamp(1, 3) as u8,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touches_par_defaut_sans_conflit() {
+        let t = Touches::default();
+        let mut vues = std::collections::BTreeSet::new();
+        for a in Action::TOUTES {
+            for k in t.de(a).into_iter().flatten() {
+                assert!(attribuable(k), "{a:?}");
+                assert!(vues.insert(k), "{k:?} donnée deux fois");
+            }
+        }
+        assert_eq!(t.de(Action::CameraAvant), [Some(KeyCode::ArrowUp), Some(KeyCode::KeyW)]);
+        assert_eq!(t.texte(Action::Tenir), "T");
+    }
+
+    #[test]
+    fn donner_retire_la_touche_ailleurs() {
+        let mut t = Touches::default();
+        assert_eq!(t.donner(Action::Tenir, 0, KeyCode::KeyB), Some(Action::Debarquer));
+        assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyB), None]);
+        assert_eq!(t.de(Action::Debarquer), [None, None]);
+        assert_eq!(t.texte(Action::Debarquer), "—");
+        // Dans la même action, d'une case à l'autre : pas de conflit à signaler.
+        assert_eq!(t.donner(Action::CameraAvant, 0, KeyCode::KeyW), None);
+        assert_eq!(t.de(Action::CameraAvant), [Some(KeyCode::KeyW), None]);
+        // Échap et les touches de modification ne se donnent pas.
+        assert_eq!(t.donner(Action::Son, 0, KeyCode::Escape), None);
+        assert_eq!(t.donner(Action::Son, 0, KeyCode::ShiftLeft), None);
+        assert_eq!(t.de(Action::Son), [Some(KeyCode::KeyM), None]);
+    }
+
+    #[test]
+    fn touches_aller_retour() {
+        let mut t = Touches::default();
+        t.donner(Action::Son, 1, KeyCode::F9);
+        t.effacer(Action::Territoire6, 0);
+        assert!(t.apprendre(KeyCode::KeyW, "z"));
+        assert!(!t.apprendre(KeyCode::KeyW, "Z"));
+        assert!(!t.apprendre(KeyCode::KeyQ, "\u{7}"));
+        assert!(!t.apprendre(KeyCode::Digit1, "&"));
+        assert_eq!(t.etiquette(KeyCode::Digit1), "1");
+        let lu = Touches::lire(&t.ecrire());
+        assert_eq!(lu, t);
+        assert_eq!(lu.texte(Action::CameraAvant), "Fl. haut ou Z");
+    }
+
+    #[test]
+    fn lire_resiste_aux_fichiers_abimes() {
+        // Actions inconnues, touches inconnues, touche donnée deux fois, ligne vide.
+        let t = Touches::lire("inconnue = KeyA\ntenir = KeyQ Bidule\nson = KeyQ\nfrapper =\n\nsans egal\n");
+        assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyQ), None]);
+        assert_eq!(t.de(Action::Son), [None, None]);
+        assert_eq!(t.de(Action::Frapper), [None, None]);
+        // Une action absente du fichier garde ses touches, sauf celles prises.
+        assert_eq!(t.de(Action::Patrouiller), [Some(KeyCode::KeyP), None]);
+        let t = Touches::lire("son = KeyT");
+        assert_eq!(t.de(Action::Son), [Some(KeyCode::KeyT), None]);
+        assert_eq!(t.de(Action::Tenir), [None, None]);
+        assert_eq!(Touches::lire(""), Touches::default());
+    }
+
+    #[test]
+    fn par_defaut_garde_les_noms_appris() {
+        let mut t = Touches::default();
+        t.apprendre(KeyCode::KeyA, "q");
+        t.donner(Action::Tenir, 0, KeyCode::KeyY);
+        t.par_defaut();
+        assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyT), None]);
+        assert_eq!(t.etiquette(KeyCode::KeyA), "Q");
+    }
+
+    #[test]
+    fn bloque_n_agit_plus() {
+        let mut clavier = ButtonInput::<KeyCode>::default();
+        clavier.press(KeyCode::KeyT);
+        let mut t = Touches::default();
+        assert!(t.juste(Action::Tenir, &clavier) && t.tenue(Action::Tenir, &clavier));
+        t.bloque = true;
+        assert!(!t.juste(Action::Tenir, &clavier) && !t.tenue(Action::Tenir, &clavier));
+    }
+
+    #[test]
+    fn graphismes_aller_retour_et_bornes() {
+        let g = Graphismes {
+            pixel: false,
+            ombres: true,
+            carte_ombres: 2048,
+            cascades: 2,
+            relief: 9.5,
+            batiments: 2,
+            arbres: 3.0,
+            vsync: false,
+            plein_ecran: true,
+        };
+        assert_eq!(Graphismes::lire(&g.ecrire()), g);
+        assert_eq!(Graphismes::lire(""), Graphismes::default());
+        let b = Graphismes::lire(
+            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\npixel = peut-etre",
+        );
+        assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 4096, 1));
+        assert!(b.pixel);
+        assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
+        assert_eq!(g.batiments_km(), 7.0);
+        assert_eq!(Graphismes { batiments: 3, ..g }.batiments_km(), 9.5);
+    }
+}

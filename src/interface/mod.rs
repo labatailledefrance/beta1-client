@@ -9,6 +9,7 @@ pub mod charte;
 mod construction;
 mod logistique;
 mod monde;
+pub mod options;
 pub mod patrouille;
 
 use std::collections::BTreeMap;
@@ -23,6 +24,7 @@ use beta1_common::protocol::{Consigne, TICKS_PER_SECOND};
 
 use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
 use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours, Symbole};
+use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::{ConnectionStatus, ordre};
 use charte::*;
@@ -42,10 +44,10 @@ pub enum Affichage {
 }
 
 impl Affichage {
-    const TOUS: [(Affichage, &'static str, &'static str, KeyCode); 3] = [
-        (Affichage::Commandement, "Commandement", "F1", KeyCode::F1),
-        (Affichage::Construction, "Construction", "F2", KeyCode::F2),
-        (Affichage::Logistique, "Logistique", "F3", KeyCode::F3),
+    const TOUS: [(Affichage, &'static str, &'static str, Action); 3] = [
+        (Affichage::Commandement, "Commandement", "F1", Action::Commandement),
+        (Affichage::Construction, "Construction", "F2", Action::Construction),
+        (Affichage::Logistique, "Logistique", "F3", Action::Logistique),
     ];
 }
 
@@ -153,19 +155,19 @@ impl Plugin for InterfacePlugin {
             Update,
             (
                 souris_sur_interface,
-                changer_affichage.run_if(jeu_ouvert),
+                changer_affichage.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 onglets,
                 bandeau,
                 selection,
-                choisir_carte.run_if(jeu_ouvert),
-                ordres.run_if(jeu_ouvert),
-                patrouille::poser.run_if(jeu_ouvert),
-                construction::choisir.run_if(jeu_ouvert),
+                choisir_carte.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                ordres.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                patrouille::poser.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                construction::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 construction::fiche,
                 construction::etiquette,
-                logistique::liste.run_if(jeu_ouvert),
-                chargement::choisir.run_if(jeu_ouvert),
-                alertes::liste.run_if(jeu_ouvert),
+                logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 logistique::dessiner,
                 toast,
                 monde::dessiner,
@@ -264,6 +266,7 @@ fn poser(mut commands: Commands) {
             b.spawn((MeteoTexte, texte("", 20.0, DOUX)));
             b.spawn(Node { flex_grow: 1.0, ..default() });
             b.spawn((EtatServeur, texte("", 20.0, DOUX)));
+            b.spawn(options::bouton_options());
         });
 
     // Barre des affichages.
@@ -287,7 +290,7 @@ fn poser(mut commands: Commands) {
             RelativeCursorPosition::default(),
         ))
         .with_children(|b| {
-            for (a, nom, t, _) in Affichage::TOUS {
+            for (a, nom, t, action) in Affichage::TOUS {
                 b.spawn((
                     Onglet(a),
                     RelativeCursorPosition::default(),
@@ -304,7 +307,7 @@ fn poser(mut commands: Commands) {
                 ))
                 .with_children(|o| {
                     o.spawn(titre(nom, 24.0));
-                    o.spawn(touche(t));
+                    o.spawn(options::touche_action(action, t));
                 });
             }
         });
@@ -357,10 +360,20 @@ fn poser(mut commands: Commands) {
                             BorderColor::all(TRAIT),
                         ))
                         .with_children(|b| {
-                            b.spawn((
-                                Node { position_type: PositionType::Absolute, top: px(3), left: px(3), ..default() },
-                                children![touche(o.touche())],
-                            ));
+                            b.spawn(Node {
+                                position_type: PositionType::Absolute,
+                                top: px(3),
+                                left: px(3),
+                                ..default()
+                            })
+                            .with_children(|k| match options::action_ordre(o) {
+                                Some(a) => {
+                                    k.spawn(options::touche_action(a, o.touche()));
+                                }
+                                None => {
+                                    k.spawn(touche(o.touche()));
+                                }
+                            });
                             b.spawn((
                                 Node { margin: UiRect::top(px(14)), ..default() },
                                 children![(TexteOrdre(o), texte(o.nom(), 19.0, PAPIER))],
@@ -437,11 +450,12 @@ fn souris_sur_interface(
 /// F1, F2, F3 ou clic sur un onglet.
 fn changer_affichage(
     clavier: Res<ButtonInput<KeyCode>>,
+    touches: Res<Touches>,
     souris: Res<ButtonInput<MouseButton>>,
     onglets: Query<(&Onglet, &RelativeCursorPosition)>,
     mut a: ResMut<Affichage>,
 ) {
-    let mut voulu = Affichage::TOUS.iter().find(|t| clavier.just_pressed(t.3)).map(|t| t.0);
+    let mut voulu = Affichage::TOUS.iter().find(|t| touches.juste(t.3, &clavier)).map(|t| t.0);
     if souris.just_pressed(MouseButton::Left) {
         voulu = voulu.or(onglets.iter().find(|(_, r)| r.cursor_over()).map(|(o, _)| o.0));
     }

@@ -35,6 +35,8 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 
 ## Commandes en jeu
 
+Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, et de régler les graphismes un par un (passe pixel art, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+
 | Commande | Effet |
 |---|---|
 | Flèches ou ZQSD (WASD en QWERTY), clic gauche glissé | Déplacer la caméra |
@@ -47,7 +49,7 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 | C · V (véhicules de fret) | Charger un lot d'un dépôt proche, puis cliquer sa destination · tenir ravitaillé, depuis un dépôt, le groupe d'une unité |
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
 | En Construction : R, Maj + R · Alt · clic | Tourner l'élément choisi · le poser sans l'accrocher aux voisins · poser le chantier |
-| Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités |
+| Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
 | M | Couper ou remettre le son |
 
 Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
@@ -69,7 +71,8 @@ src/
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
   constructions.rs             chantiers et élément à poser
   selection.rs, commandement.rs,
-  interface/                   sélection, ordres, bandeau, affichages Construction et Logistique
+  interface/                   sélection, ordres, bandeau, affichages Construction et Logistique, menu d'options
+  options.rs                   réglages du joueur : graphismes, touches, fichiers de préférences
   shaders/                     shaders WESL, intégrés au binaire
 ```
 
@@ -92,9 +95,10 @@ Le client n'a pas d'options en ligne de commande : tout passe par des variables 
 | `LBDF_MESURE` | Définie : toutes les 5 s, écrit dans le journal les images par seconde, le temps CPU du monde et du rendu, le temps GPU de l'image et de chaque passe, et ce qui est dessiné (entités, maillages visibles par matériau, éléments des phases de rendu) ; coupe la synchronisation verticale. `tout` : en plus, tous les diagnostics de Bevy | absente |
 | `LBDF_FENETRE` | `LxH` : fenêtre de cette taille (pixels), pas agrandie, pour comparer des mesures | agrandie |
 | `LBDF_AFFICHAGE` | `construction` ou `logistique` : ouvre cet affichage | Commandement |
+| `LBDF_OPTIONS` | `graphismes` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement, par-dessus l'écran de chargement (captures) | fermé |
 | `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités au démarrage et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
-| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes` et `touches` du menu d'options) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
 | `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
 

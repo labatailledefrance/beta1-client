@@ -16,7 +16,8 @@ use beta1_common::tile::relief::{NONE, Nodes};
 pub const PAS: f32 = 4.0;
 /// Nœuds par côté de la grille gardée (1 000 m / 4 m + 1).
 pub const COTE: usize = 251;
-/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 16 m, 40 m.
+/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 16 m, 40 m ;
+/// la dernière est celle des réglages ([`niveaux`]).
 pub const NIVEAUX: [f32; 4] = [1000.0, 3500.0, 7000.0, 12_000.0];
 /// Pas du maillage de chaque niveau, en nœuds de la grille gardée.
 const SAUT: [usize; 4] = [1, 2, 4, 10];
@@ -48,11 +49,24 @@ pub fn chemin_paquet(departement: &str, (bx, by): (i32, i32)) -> String {
     format!("departements/{departement}/paquets/bloc_x{bx}_y{by}.p07")
 }
 
+/// Distances des niveaux en cours : la dernière est la distance du relief des réglages
+/// (menu d'options), au-delà du niveau précédent.
+pub fn niveaux() -> [f32; 4] {
+    let mut n = NIVEAUX;
+    n[3] = crate::options::relief_m().max(n[2] + 500.0);
+    n
+}
+
+/// Horizon en cours (m) : au moins [`HORIZON`], et au-delà du dernier niveau.
+pub fn horizon() -> f32 {
+    HORIZON.max(niveaux()[3] + 2000.0)
+}
+
 /// Niveau voulu à `distance` m de l'œil, sachant le niveau `actuel` (hystérésis) ; `None` au-delà.
 pub fn niveau(distance: f32, actuel: Option<u8>) -> Option<u8> {
-    let marge =
-        |k: usize| if actuel.is_some_and(|a| usize::from(a) <= k) { NIVEAUX[k] * HYSTERESIS } else { NIVEAUX[k] };
-    (0..NIVEAUX.len()).find(|&k| distance < marge(k)).map(|k| k as u8)
+    let n = niveaux();
+    let marge = |k: usize| if actuel.is_some_and(|a| usize::from(a) <= k) { n[k] * HYSTERESIS } else { n[k] };
+    (0..n.len()).find(|&k| distance < marge(k)).map(|k| k as u8)
 }
 
 /// Couleur (sRGB) d'une case d'occupation, dans la palette d'état-major.

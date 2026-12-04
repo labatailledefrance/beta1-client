@@ -1,0 +1,640 @@
+//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, et touches du clavier
+//! réattribuables (clic sur une case, puis la touche voulue). Ouvert par le bouton
+//! « Options » du bandeau ou par Échap quand rien n'est en cours (sinon Échap annule
+//! d'abord ce qui l'est). Les réglages s'appliquent tout de suite et sont gardés dans les
+//! préférences (fichiers `graphismes` et `touches`). La logique pure est dans
+//! [`crate::options`].
+
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::{ButtonState, InputSystems};
+use bevy::light::DirectionalLightShadowMap;
+use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
+
+use super::charte::*;
+use super::patrouille::Patrouillage;
+use super::{Bloque, Suivi};
+use crate::app::{CameraPrincipale, Mode, SelectionRes, jeu_ouvert};
+use crate::carte_lieux::{ecrire_pref, lire_pref};
+use crate::commandement::Ordre;
+use crate::options::{ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, attribuable};
+use crate::pixel::Pixel;
+
+/// Fichiers de préférences.
+const GRAPHISMES: &str = "graphismes";
+const TOUCHES: &str = "touches";
+
+/// État du menu.
+#[derive(Resource, Default)]
+pub struct Menu {
+    /// Ouvert : les actions du clavier ne répondent plus, la souris ne va plus au monde.
+    pub ouvert: bool,
+    onglet: Onglet,
+    /// Case qui attend une touche : (action, case).
+    capture: Option<(Action, usize)>,
+    /// Ligne d'information (conflit, touche attendue).
+    message: String,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Onglet {
+    #[default]
+    Graphismes,
+    Touches,
+}
+
+/// Un réglage graphique du menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reglage {
+    Pixel,
+    Ombres,
+    CarteOmbres,
+    Cascades,
+    Relief,
+    Batiments,
+    Arbres,
+    Vsync,
+    PleinEcran,
+}
+
+impl Reglage {
+    const TOUS: [Reglage; 9] = [
+        Reglage::Pixel,
+        Reglage::Ombres,
+        Reglage::CarteOmbres,
+        Reglage::Cascades,
+        Reglage::Relief,
+        Reglage::Batiments,
+        Reglage::Arbres,
+        Reglage::Vsync,
+        Reglage::PleinEcran,
+    ];
+
+    fn nom(self) -> &'static str {
+        match self {
+            Reglage::Pixel => "Passe pixel art",
+            Reglage::Ombres => "Ombres",
+            Reglage::CarteOmbres => "Carte d'ombres",
+            Reglage::Cascades => "Cascades d'ombres",
+            Reglage::Relief => "Distance du relief",
+            Reglage::Batiments => "Bâtiments jusqu'à",
+            Reglage::Arbres => "Distance des arbres",
+            Reglage::Vsync => "Synchronisation verticale",
+            Reglage::PleinEcran => "Plein écran",
+        }
+    }
+
+    /// Valeur affichée.
+    fn valeur(self, g: &Graphismes) -> String {
+        let oui = |b: bool| if b { "Oui" } else { "Non" }.to_owned();
+        let km = |x: f32| format!("{} km", x.to_string().replace('.', ","));
+        match self {
+            Reglage::Pixel => oui(g.pixel),
+            Reglage::Ombres => oui(g.ombres),
+            Reglage::CarteOmbres => format!("{} px", g.carte_ombres),
+            Reglage::Cascades => g.cascades.to_string(),
+            Reglage::Relief => km(g.relief),
+            Reglage::Batiments => km(g.batiments_km()),
+            Reglage::Arbres => km(g.arbres),
+            Reglage::Vsync => oui(g.vsync),
+            Reglage::PleinEcran => oui(g.plein_ecran),
+        }
+    }
+
+    /// Note à côté du réglage : ce qui le coupe, ou ce qu'il coûte.
+    fn note(self, g: &Graphismes) -> &'static str {
+        match self {
+            Reglage::Pixel if !crate::pixel::active() => "coupée par LBDF_PIXEL",
+            Reglage::CarteOmbres | Reglage::Cascades if !g.ombres => "sans effet : ombres coupées",
+            Reglage::CarteOmbres => "plus grande : plus nettes, plus coûteuses",
+            Reglage::Cascades => "plus : plus nettes de loin",
+            Reglage::Relief => "au-delà : la carte",
+            Reglage::Batiments => "au plus la distance du relief",
+            Reglage::Vsync if crate::mesure::active() => "coupée par LBDF_MESURE",
+            _ => "",
+        }
+    }
+
+    /// Change le réglage d'un cran (`sens` : -1 ou +1).
+    fn changer(self, g: &mut Graphismes, sens: i32) {
+        let pas = |v: f32, (_, _, p): (f32, f32, f32)| v + p * sens as f32;
+        match self {
+            Reglage::Pixel => g.pixel = !g.pixel,
+            Reglage::Ombres => g.ombres = !g.ombres,
+            Reglage::CarteOmbres => {
+                let k = CARTES_OMBRES.iter().position(|&c| c == g.carte_ombres).unwrap_or(2) as i32;
+                g.carte_ombres = CARTES_OMBRES[(k + sens).clamp(0, CARTES_OMBRES.len() as i32 - 1) as usize];
+            }
+            Reglage::Cascades => g.cascades = (i32::from(g.cascades) + sens).clamp(1, 4) as u8,
+            Reglage::Relief => g.relief = pas(g.relief, RELIEF),
+            Reglage::Batiments => g.batiments = (i32::from(g.batiments) + sens).clamp(1, 3) as u8,
+            Reglage::Arbres => g.arbres = pas(g.arbres, ARBRES),
+            Reglage::Vsync => g.vsync = !g.vsync,
+            Reglage::PleinEcran => g.plein_ecran = !g.plein_ecran,
+        }
+        *g = g.borne();
+    }
+}
+
+/// Ce qu'on peut cliquer dans le menu.
+#[derive(Component, Clone, Copy)]
+enum Clic {
+    Onglet(Onglet),
+    Case(Action, usize),
+    Moins(Reglage),
+    Plus(Reglage),
+    ParDefaut,
+    Fermer,
+    Quitter,
+}
+
+#[derive(Component)]
+struct RacineMenu;
+#[derive(Component)]
+struct ContenuMenu;
+#[derive(Component)]
+struct MessageMenu;
+
+/// Bouton « Options » du bandeau.
+#[derive(Component)]
+pub struct BoutonOptions;
+
+/// Texte qui montre les touches d'une action ; suit les réglages.
+#[derive(Component)]
+pub struct EtiquetteAction(pub Action);
+
+/// Réglages lus dans les préférences, appliqués à chaque changement ; menu au jeu seulement.
+pub struct OptionsPlugin {
+    pub jeu: bool,
+}
+
+impl Plugin for OptionsPlugin {
+    fn build(&self, app: &mut App) {
+        let graphismes = Graphismes::lire(&lire_pref(GRAPHISMES).unwrap_or_default());
+        let touches = Touches::lire(&lire_pref(TOUCHES).unwrap_or_default());
+        crate::options::publier(&graphismes);
+        app.insert_resource(graphismes)
+            .insert_resource(touches)
+            .init_resource::<Menu>()
+            .add_systems(Update, (apprendre, appliquer));
+        if self.jeu {
+            // Les clics du menu après ceux du jeu (qui ne tournent pas menu ouvert) : un clic
+            // qui ferme le menu ne retombe pas sur un bouton du jeu dessous. Avant les polices.
+            app.add_systems(Startup, (poser, essai))
+                .add_systems(PreUpdate, echap.after(InputSystems).run_if(jeu_ouvert))
+                .add_systems(
+                    PostUpdate,
+                    (cliquer, capturer, dessiner, etiquettes).chain().before(crate::app::apply_font),
+                );
+        }
+    }
+}
+
+/// Condition des clics du jeu : le menu est fermé (`cursor_over` ne voit pas ce qui recouvre
+/// un nœud : sans elle, un clic dans le menu irait aussi au bouton du jeu dessous).
+pub fn menu_ferme(m: Res<Menu>) -> bool {
+    !m.ouvert
+}
+
+/// Touche d'une commande, dans le style des touches de l'interface, qui suit les réglages.
+pub fn touche_action(a: Action, t: &str) -> impl Bundle {
+    (
+        Node { padding: UiRect::axes(px(4), px(0)), ..default() },
+        BackgroundColor(TOUCHE),
+        children![(Text::new(t), Style::Texte(16.0), TextColor(ENCRE), EtiquetteAction(a))],
+    )
+}
+
+/// Action de la touche d'un ordre (Rejoindre et Embarquer : le clic droit).
+pub fn action_ordre(o: Ordre) -> Option<Action> {
+    match o {
+        Ordre::Rejoindre | Ordre::Embarquer => None,
+        Ordre::Tenir => Some(Action::Tenir),
+        Ordre::Debarquer => Some(Action::Debarquer),
+        Ordre::Patrouiller => Some(Action::Patrouiller),
+        Ordre::Frapper => Some(Action::Frapper),
+        Ordre::Charger => Some(Action::Charger),
+        Ordre::Ravitailler => Some(Action::Ravitailler),
+    }
+}
+
+/// Bouton « Options » du bandeau du haut.
+pub fn bouton_options() -> impl Bundle {
+    (
+        BoutonOptions,
+        Bloque,
+        RelativeCursorPosition::default(),
+        Node {
+            padding: UiRect::axes(px(10), px(2)),
+            column_gap: px(8),
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+        children![texte("Options", 19.0, PAPIER), touche("Échap")],
+    )
+}
+
+/// Retient le nom que le clavier du joueur imprime sur chaque touche pressée.
+fn apprendre(mut lues: MessageReader<KeyboardInput>, mut touches: ResMut<Touches>) {
+    let mut nouveau = false;
+    for e in lues.read() {
+        if e.state == ButtonState::Pressed
+            && let Key::Character(s) = &e.logical_key
+            && attribuable(e.key_code)
+        {
+            // Sans déclencher la mise à jour des étiquettes pour rien.
+            nouveau |= touches.bypass_change_detection().apprendre(e.key_code, s);
+        }
+    }
+    if nouveau {
+        touches.set_changed();
+        ecrire_pref(TOUCHES, &touches.ecrire());
+    }
+}
+
+/// Applique les réglages graphiques quand ils changent : distances, passe pixel art,
+/// ombres, fenêtre (au jeu seulement : l'éditeur garde la sienne).
+fn appliquer(
+    g: Res<Graphismes>,
+    mode: Res<Mode>,
+    mut commands: Commands,
+    cameras: Query<(Entity, Has<Pixel>), With<CameraPrincipale>>,
+    carte_ombres: Option<ResMut<DirectionalLightShadowMap>>,
+    mut fenetres: Query<&mut Window, With<PrimaryWindow>>,
+    mut fait: Local<bool>,
+) {
+    if *fait && !g.is_changed() {
+        return;
+    }
+    *fait = true;
+    crate::options::publier(&g);
+    let pixel = g.pixel && crate::pixel::active();
+    for (e, a) in &cameras {
+        if pixel && !a {
+            commands.entity(e).insert(Pixel::retenu(0.5));
+        } else if !pixel && a {
+            commands.entity(e).remove::<Pixel>();
+        }
+    }
+    if let Some(mut o) = carte_ombres
+        && o.size != g.carte_ombres
+    {
+        o.size = g.carte_ombres;
+    }
+    if *mode != Mode::Jeu {
+        return;
+    }
+    if let Ok(mut f) = fenetres.single_mut() {
+        let present =
+            if g.vsync && !crate::mesure::active() { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+        if f.present_mode != present {
+            f.present_mode = present;
+        }
+        let voulu = if g.plein_ecran {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        };
+        if f.mode != voulu {
+            f.mode = voulu;
+        }
+    }
+}
+
+/// Échap : annule la touche attendue, ferme le menu, ou l'ouvre quand rien n'est en cours
+/// (ordre en saisie, élément à poser, patrouille, suivi : Échap les annule d'abord).
+#[allow(clippy::too_many_arguments)]
+fn echap(
+    clavier: Res<ButtonInput<KeyCode>>,
+    mut menu: ResMut<Menu>,
+    mut touches: ResMut<Touches>,
+    sel: Res<SelectionRes>,
+    pose: Res<crate::constructions::Pose>,
+    patrouillage: Res<Patrouillage>,
+    suivi: Res<Suivi>,
+) {
+    if !clavier.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    if menu.capture.is_some() {
+        menu.capture = None;
+        menu.message = String::new();
+    } else if menu.ouvert {
+        fermer(&mut menu, &mut touches);
+    } else {
+        let en_cours = sel.viser
+            || sel.choisir_lot
+            || sel.lot.is_some()
+            || sel.choisir_depot
+            || sel.ravitailler.is_some()
+            || pose.choisi.is_some()
+            || patrouillage.actif
+            || suivi.0.is_some();
+        if !en_cours {
+            ouvrir(&mut menu, &mut touches);
+        }
+    }
+}
+
+fn ouvrir(menu: &mut Menu, touches: &mut Touches) {
+    menu.ouvert = true;
+    menu.capture = None;
+    menu.message = String::new();
+    touches.bloque = true;
+}
+
+fn fermer(menu: &mut Menu, touches: &mut Touches) {
+    menu.ouvert = false;
+    menu.capture = None;
+    menu.message = String::new();
+    touches.bloque = false;
+}
+
+/// Clics : bouton « Options » du bandeau, puis tout ce qui se clique dans le menu.
+#[allow(clippy::too_many_arguments)]
+fn cliquer(
+    souris: Res<ButtonInput<MouseButton>>,
+    chargement: Res<crate::app::ChargementRes>,
+    bouton: Query<&RelativeCursorPosition, With<BoutonOptions>>,
+    clics: Query<(&Clic, &RelativeCursorPosition, &InheritedVisibility)>,
+    mut menu: ResMut<Menu>,
+    mut touches: ResMut<Touches>,
+    mut graphismes: ResMut<Graphismes>,
+    mut sortie: MessageWriter<AppExit>,
+) {
+    if !souris.just_pressed(MouseButton::Left) {
+        return;
+    }
+    if !menu.ouvert {
+        if chargement.0.ferme && bouton.iter().any(RelativeCursorPosition::cursor_over) {
+            ouvrir(&mut menu, &mut touches);
+        }
+        return;
+    }
+    let Some((clic, _, _)) = clics.iter().find(|(_, r, v)| v.get() && r.cursor_over()) else { return };
+    match *clic {
+        Clic::Onglet(o) => {
+            menu.onglet = o;
+            menu.capture = None;
+            menu.message = String::new();
+        }
+        Clic::Case(a, case) => {
+            menu.capture = Some((a, case));
+            menu.message = format!(
+                "« {} », touche {} : appuyez sur la touche voulue (Retour arrière : vider la case, Échap : annuler).",
+                a.nom(),
+                case + 1
+            );
+        }
+        Clic::Moins(r) | Clic::Plus(r) => {
+            let sens = if matches!(clic, Clic::Plus(_)) { 1 } else { -1 };
+            let mut g = *graphismes;
+            r.changer(&mut g, sens);
+            if g != *graphismes {
+                *graphismes = g;
+                ecrire_pref(GRAPHISMES, &g.ecrire());
+            }
+        }
+        Clic::ParDefaut => {
+            match menu.onglet {
+                Onglet::Graphismes => {
+                    *graphismes = Graphismes::default();
+                    ecrire_pref(GRAPHISMES, &graphismes.ecrire());
+                }
+                Onglet::Touches => {
+                    touches.par_defaut();
+                    touches.bloque = true;
+                    ecrire_pref(TOUCHES, &touches.ecrire());
+                }
+            }
+            menu.capture = None;
+            menu.message = "Réglages par défaut remis.".to_owned();
+        }
+        Clic::Fermer => fermer(&mut menu, &mut touches),
+        Clic::Quitter => {
+            sortie.write(AppExit::Success);
+        }
+    }
+}
+
+/// Touche attendue : la première pressée va à la case choisie ; une autre action qui l'avait la perd.
+fn capturer(mut lues: MessageReader<KeyboardInput>, mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
+    let pressees: Vec<KeyCode> =
+        lues.read().filter(|e| e.state == ButtonState::Pressed && !e.repeat).map(|e| e.key_code).collect();
+    let Some((a, case)) = menu.capture else { return };
+    let Some(&k) = pressees.iter().find(|&&k| k != KeyCode::Escape) else { return };
+    if k == KeyCode::Backspace {
+        touches.effacer(a, case);
+        menu.message = format!("« {} » : case {} vidée.", a.nom(), case + 1);
+    } else if attribuable(k) {
+        let nom = touches.etiquette(k);
+        menu.message = match touches.donner(a, case, k) {
+            Some(b) => format!("« {nom} » va à « {} » ; « {} » ne l'a plus.", a.nom(), b.nom()),
+            None => format!("« {nom} » va à « {} ».", a.nom()),
+        };
+    } else {
+        menu.message =
+            "Cette touche est réservée (Échap, Entrée, Maj, Ctrl, Alt…) : choisissez-en une autre.".to_owned();
+        return;
+    }
+    menu.capture = None;
+    ecrire_pref(TOUCHES, &touches.ecrire());
+}
+
+/// Bouton du menu.
+fn bouton(clic: Clic, libelle: String, largeur: f32, actif: bool) -> impl Bundle {
+    (
+        clic,
+        RelativeCursorPosition::default(),
+        Node {
+            width: if largeur > 0.0 { px(largeur) } else { Val::Auto },
+            height: px(30),
+            padding: UiRect::axes(px(10), px(0)),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(if actif { ACTIF } else { CADRE }),
+        BorderColor::all(if actif { AMI } else { TRAIT }),
+        children![texte(libelle, 19.0, PAPIER)],
+    )
+}
+
+/// Essai (`LBDF_OPTIONS=graphismes` ou `touches`) : le menu ouvert dès le lancement, sur cet onglet.
+fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
+    let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
+        Ok("graphismes") => Onglet::Graphismes,
+        Ok("touches") => Onglet::Touches,
+        _ => return,
+    };
+    ouvrir(&mut menu, &mut touches);
+    menu.onglet = onglet;
+}
+
+/// Menu caché, posé au démarrage, par-dessus toute l'interface (écran de chargement compris :
+/// il ne s'ouvre qu'une fois le jeu ouvert, sauf à l'essai) ; arrête les clics.
+fn poser(mut commands: Commands) {
+    commands
+        .spawn((
+            RacineMenu,
+            Bloque,
+            RelativeCursorPosition::default(),
+            GlobalZIndex(1100),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|r| {
+            // Opaque : le monde ne transparaît pas sous les réglages.
+            r.spawn(cartouche(Node { width: px(1060), ..default() })).insert(BackgroundColor(ENCRE)).with_children(
+                |c| {
+                    c.spawn((
+                        Node {
+                            width: percent(100),
+                            border: UiRect::all(px(1)),
+                            padding: UiRect::all(px(16)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(12),
+                            ..default()
+                        },
+                        BorderColor::all(TRAIT),
+                    ))
+                    .with_children(|i| {
+                        i.spawn(titre("Options", 32.0));
+                        i.spawn((
+                            ContenuMenu,
+                            Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() },
+                        ));
+                        i.spawn((MessageMenu, texte("", 18.0, AMI)));
+                        i.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() })
+                            .with_children(|b| {
+                                b.spawn(bouton(Clic::ParDefaut, "Par défaut".to_owned(), 0.0, false));
+                                b.spawn(bouton(Clic::Fermer, "Fermer (Échap)".to_owned(), 0.0, false));
+                                b.spawn(Node { flex_grow: 1.0, ..default() });
+                                b.spawn(bouton(Clic::Quitter, "Quitter le jeu".to_owned(), 0.0, false));
+                            });
+                    });
+                },
+            );
+        });
+}
+
+/// Montre ou cache le menu, et refait son contenu quand l'état ou les réglages changent.
+fn dessiner(
+    mut commands: Commands,
+    menu: Res<Menu>,
+    touches: Res<Touches>,
+    graphismes: Res<Graphismes>,
+    mut racine: Query<&mut Node, With<RacineMenu>>,
+    contenu: Query<Entity, With<ContenuMenu>>,
+    mut message: Query<&mut Text, With<MessageMenu>>,
+) {
+    if !(menu.is_changed() || touches.is_changed() || graphismes.is_changed()) {
+        return;
+    }
+    if let Ok(mut n) = racine.single_mut() {
+        let voulu = if menu.ouvert { Display::Flex } else { Display::None };
+        if n.display != voulu {
+            n.display = voulu;
+        }
+    }
+    if let Ok(mut t) = message.single_mut()
+        && t.0 != menu.message
+    {
+        t.0.clone_from(&menu.message);
+    }
+    if !menu.ouvert {
+        return;
+    }
+    let Ok(c) = contenu.single() else { return };
+    commands.entity(c).despawn_children();
+    commands.entity(c).with_children(|c| {
+        c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
+            for (onglet, nom) in [(Onglet::Graphismes, "Graphismes"), (Onglet::Touches, "Touches")] {
+                o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
+            }
+        });
+        match menu.onglet {
+            Onglet::Graphismes => graphismes_(c, &graphismes),
+            Onglet::Touches => touches_(c, &touches, menu.capture),
+        }
+    });
+}
+
+/// Onglet Graphismes : un réglage par ligne, appliqué tout de suite.
+fn graphismes_(c: &mut ChildSpawnerCommands, g: &Graphismes) {
+    c.spawn(texte("Chaque réglage s'applique tout de suite et reste d'une partie à l'autre.", 18.0, DOUX));
+    for r in Reglage::TOUS {
+        c.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+            l.spawn((Node { width: px(300), ..default() }, children![texte(r.nom(), 19.0, PAPIER)]));
+            l.spawn(bouton(Clic::Moins(r), "‹".to_owned(), 36.0, false));
+            l.spawn((
+                Node { width: px(130), justify_content: JustifyContent::Center, ..default() },
+                children![texte(r.valeur(g), 19.0, PAPIER)],
+            ));
+            l.spawn(bouton(Clic::Plus(r), "›".to_owned(), 36.0, false));
+            l.spawn(texte(r.note(g), 17.0, DOUX));
+        });
+    }
+}
+
+/// Onglet Touches : deux colonnes d'actions, deux cases chacune.
+fn touches_(c: &mut ChildSpawnerCommands, t: &Touches, capture: Option<(Action, usize)>) {
+    c.spawn(texte(
+        "Clic sur une case, puis la touche voulue. Échap, Entrée, Maj, Alt et la souris ne se changent pas.",
+        18.0,
+        DOUX,
+    ));
+    let moitie = Action::TOUTES.len().div_ceil(2);
+    c.spawn(Node { column_gap: px(28), ..default() }).with_children(|cols| {
+        for colonne in Action::TOUTES.chunks(moitie) {
+            cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(
+                |col| {
+                    for &a in colonne {
+                        col.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() })
+                            .with_children(|l| {
+                                l.spawn((
+                                    Node { width: px(250), ..default() },
+                                    children![texte(a.nom(), 18.0, PAPIER)],
+                                ));
+                                for (case, k) in t.de(a).into_iter().enumerate().take(PAR_ACTION) {
+                                    let attendue = capture == Some((a, case));
+                                    let libelle = match (attendue, k) {
+                                        (true, _) => "…".to_owned(),
+                                        (false, Some(k)) => t.etiquette(k),
+                                        (false, None) => "—".to_owned(),
+                                    };
+                                    l.spawn(bouton(Clic::Case(a, case), libelle, 112.0, attendue));
+                                }
+                            });
+                    }
+                },
+            );
+        }
+    });
+}
+
+/// Les touches montrées dans l'interface (ordres, affichages) suivent les réglages.
+fn etiquettes(touches: Res<Touches>, mut textes: Query<(&EtiquetteAction, &mut Text)>) {
+    if !touches.is_changed() {
+        return;
+    }
+    for (e, mut t) in &mut textes {
+        let voulu = touches.texte(e.0);
+        if t.0 != voulu {
+            t.0 = voulu;
+        }
+    }
+}

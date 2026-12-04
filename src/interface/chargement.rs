@@ -89,6 +89,7 @@ pub(super) fn choisir(
     a: Res<Affichage>,
     state: Res<StateRes>,
     clavier: Res<ButtonInput<KeyCode>>,
+    touches: Res<crate::options::Touches>,
     souris: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
     mut toast: ResMut<Toast>,
@@ -105,8 +106,11 @@ pub(super) fn choisir(
         sel.lot = None;
         sel.ravitailler = None;
     } else {
-        for (touche, o) in [(KeyCode::KeyC, Ordre::Charger), (KeyCode::KeyV, Ordre::Ravitailler)] {
-            if clavier.just_pressed(touche) {
+        for (action, o) in [
+            (crate::options::Action::Charger, Ordre::Charger),
+            (crate::options::Action::Ravitailler, Ordre::Ravitailler),
+        ] {
+            if touches.juste(action, &clavier) {
                 match (commandement::possible(o, &sel.selection, &unites, &[], c), o) {
                     (Ok(()), Ordre::Charger) => ouvrir(&mut sel, &mut toast),
                     (Ok(()), _) => ouvrir_ravitailler(&mut sel, &mut toast),
