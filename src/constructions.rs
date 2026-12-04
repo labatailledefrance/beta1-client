@@ -700,6 +700,14 @@ pub(crate) fn poser_fantome(
         if x.refus.is_none() && terrain_refuse(catalogue, &x, &voisins, |t, k| terrain.constructible(t, k)) {
             x.refus = Some("Emprise sur l'eau ou un bâtiment");
         }
+        // Emplacement d'avion : une piste en dur à portée, comme le serveur la cherche.
+        if x.refus.is_none()
+            && let Some(e) = catalogue.constructions().get(usize::from(x.genre)).and_then(|t| t.emplacement)
+            && let Some(pistes) = terrain.pistes_autour(x.pos)
+            && beta1_common::piste::rattacher(pistes.iter().map(|(r, q)| (*r, q)), x.pos, e.portee).is_none()
+        {
+            x.refus = Some("Aucune piste en dur à portée");
+        }
         Some(x)
     });
     if pose.placement != placement {
@@ -917,6 +925,8 @@ mod tests {
             batisseurs: vec![IdUnite(0)],
             batisseurs_min: 1,
             duree: 60.0,
+            franchissable: false,
+            emplacement: None,
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],

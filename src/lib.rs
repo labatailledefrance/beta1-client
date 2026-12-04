@@ -38,6 +38,7 @@ pub mod ciel;
 pub mod commandement;
 pub mod densite;
 pub mod donnees;
+
 pub mod extrapolation;
 pub mod globe;
 pub mod grain;
@@ -69,6 +70,7 @@ mod constructions;
 mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.
 mod dossiers;
+mod emplacements;
 mod feux;
 mod foule;
 /// Ce que le client offre à une application qui l'embarque : l'éditeur de scénario.

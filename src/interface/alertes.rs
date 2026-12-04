@@ -31,6 +31,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
     match g {
         GenreAlerte::MunitionsBasses => "Munitions basses",
         GenreAlerte::CarburantBas => "Carburant bas",
+        GenreAlerte::PisteBloquee => "Piste bloquée",
     }
 }
 
