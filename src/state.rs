@@ -2,6 +2,7 @@
 //! caméra de départ, catalogue, zombies proches de sa vue.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::Catalogue;
@@ -69,8 +70,9 @@ pub struct ClientState {
     pub catalogue: Option<Catalogue>,
     /// Affichage du serveur (styles régionaux), reçu au `Welcome` ; `None` s'il ne se décode pas.
     pub affichage: Option<Affichage>,
-    /// Niveau de population des tiles qui ne sont plus au départ (derniers comptes reçus).
-    pub comptes: BTreeMap<TileId, u8>,
+    /// Niveau de population des tiles qui ne sont plus au départ (derniers comptes reçus) ;
+    /// partagé avec les peintures en tâche de fond (copie à l'écriture).
+    pub comptes: Arc<BTreeMap<TileId, u8>>,
     /// Incrémenté à chaque message de comptes (la carte de population se repeint).
     pub version_comptes: u64,
     /// Zombies proches de la vue.
@@ -140,7 +142,7 @@ impl Default for ClientState {
             depart: None,
             catalogue: None,
             affichage: None,
-            comptes: BTreeMap::new(),
+            comptes: Arc::default(),
             version_comptes: 0,
             zombies: ZombiesSuivis::default(),
             densites: BTreeMap::new(),
@@ -314,7 +316,7 @@ impl ClientState {
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
                 // une tile revenue au départ qu'une fois.
-                self.comptes.extend(tiles);
+                Arc::make_mut(&mut self.comptes).extend(tiles);
                 self.version_comptes += 1;
             }
             // Message valide hors de propos, ou invalide : ignoré, compté.

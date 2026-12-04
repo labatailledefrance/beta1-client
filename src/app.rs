@@ -11,7 +11,8 @@
 //! pour ajouter, Maj + glisser pour un rectangle ; clic droit pour y envoyer la
 //! sélection, T pour qu'elle tienne.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
 use bevy::image::ImageSampler;
@@ -24,6 +25,7 @@ use beta1_common::geodesie;
 use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::WindowPlugin;
 
@@ -190,13 +192,19 @@ struct Couches {
     peinte: Option<(u64, Pos, f32)>,
 }
 
+/// Pixels de la population de chaque zone : (zone, pixels RGBA).
+type PixelsZones = Vec<(u8, Vec<u8>)>;
+
 /// Population de toutes les tiles : une couche par zone de projection.
 #[derive(Resource, Default)]
 pub(crate) struct CouchesPopulation {
-    pub(crate) population: Option<Population>,
+    /// Partagée avec les peintures en tâche de fond (index national compris).
+    pub(crate) population: Option<Arc<Population>>,
     zones: BTreeMap<u8, Couche>,
-    /// (version des comptes, version des densités) de la dernière peinture.
+    /// (version des comptes, version des densités) de la dernière peinture posée.
     peinte: Option<(u64, u64)>,
+    /// Peinture en cours, en tâche de fond, et les versions qu'elle peint.
+    peinture: Option<((u64, u64), Task<PixelsZones>)>,
 }
 
 /// Carré unité (1 × 1 m dans le plan XY, tourné vers +Z), partagé par les couches à plat.
@@ -1154,6 +1162,14 @@ fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>, mut globe: Re
     }
 }
 
+/// Essais : `LBDF_VOL=secondes` fait avancer la caméra comme la touche Z tenue,
+/// passé ce délai depuis le lancement : chargement des tiles en mouvement, à
+/// mesurer avec `LBDF_DEPART` et `LBDF_MESURE`.
+fn vol_essai() -> Option<f32> {
+    static S: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LBDF_VOL").ok().and_then(|s| s.trim().parse().ok()))
+}
+
 /// Essais : `LBDF_DEPART=x,y[,échelle m/px[,inclinaison °[,cap °]]]` remplace
 /// la caméra de départ donnée par le serveur : `x`, `y` en km dans la projection
 /// de la zone ; entiers, le centre de la tile ; décimaux, le point exact.
@@ -1345,6 +1361,9 @@ fn commandes(
         if clavier.any_pressed(touches) && !externe.clavier {
             d += dir;
         }
+    }
+    if vol_essai().is_some_and(|s| temps.elapsed_secs() > s) {
+        d += Vec2::Y;
     }
     d *= VITESSE_CLAVIER * temps.delta_secs();
     // Maj + glisser : rectangle de sélection, pas de déplacement.
@@ -2314,7 +2333,10 @@ fn peindre_densites(
 }
 
 /// Repeint la population de toutes les tiles quand des comptes arrivent, ou
-/// quand les tiles à densité de 50 m (qui la masquent) changent.
+/// quand les tiles à densité de 50 m (qui la masquent) changent. Les pixels se
+/// calculent en tâche de fond (tout l'index national : quelques dizaines de
+/// millisecondes), puis sont posés ; une peinture à la fois, la suivante part
+/// avec les dernières versions.
 #[allow(clippy::too_many_arguments)]
 fn peindre_population(
     mut commands: Commands,
@@ -2340,29 +2362,41 @@ fn peindre_population(
         }
         let pop = Population::new(index.clone(), depart.clone());
         info!("population : {} zombies au départ, {} zones", pop.total_depart(), pop.etendues.len());
-        couches.population = Some(pop);
+        couches.population = Some(Arc::new(pop));
     }
-    let versions = (state.0.version_comptes, state.0.version_densites);
-    if couches.peinte == Some(versions) {
-        return;
-    }
-    let CouchesPopulation { population: Some(pop), zones, peinte } = &mut *couches else { return };
-    for (&zone, e) in &pop.etendues {
-        let px = pop.pixels(zone, &state.0.comptes, |t| state.0.densites.contains_key(&t));
-        match zones.get(&zone) {
-            Some(c) => {
-                if let Some(mut img) = images.get_mut(&c.image) {
-                    img.data = Some(px);
+    let CouchesPopulation { population: Some(pop), zones, peinte, peinture } = &mut *couches else { return };
+    // Peinture finie : posée.
+    if let Some((versions, tache)) = peinture.as_mut()
+        && let Some(pixels) = block_on(future::poll_once(tache))
+    {
+        *peinte = Some(*versions);
+        *peinture = None;
+        for (zone, px) in pixels {
+            let Some(e) = pop.etendues.get(&zone) else { continue };
+            match zones.get(&zone) {
+                Some(c) => {
+                    if let Some(mut img) = images.get_mut(&c.image) {
+                        img.data = Some(px);
+                    }
                 }
-            }
-            None => {
-                let h = images.add(image(e.taille[0], e.taille[1], px, true));
-                let c = couche(&mut commands, &quad, &mut mats, h, rendu::ORDRE_POPULATION);
-                zones.insert(zone, c);
+                None => {
+                    let h = images.add(image(e.taille[0], e.taille[1], px, true));
+                    let c = couche(&mut commands, &quad, &mut mats, h, rendu::ORDRE_POPULATION);
+                    zones.insert(zone, c);
+                }
             }
         }
     }
-    *peinte = Some(versions);
+    let versions = (state.0.version_comptes, state.0.version_densites);
+    if peinture.is_some() || *peinte == Some(versions) {
+        return;
+    }
+    let (pop, comptes) = (Arc::clone(pop), Arc::clone(&state.0.comptes));
+    let masque: BTreeSet<TileId> = state.0.densites.keys().copied().collect();
+    let tache = AsyncComputeTaskPool::get().spawn(async move {
+        pop.etendues.keys().map(|&zone| (zone, pop.pixels(zone, &comptes, |t| masque.contains(&t)))).collect()
+    });
+    *peinture = Some((versions, tache));
 }
 
 /// Tuiles de la carte voulues sur le globe : par territoire tourné vers la

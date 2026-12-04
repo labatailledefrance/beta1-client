@@ -9,9 +9,12 @@
 //! la **minicarte** du territoire courant : mer, terre, étranger, zombies de
 //! chaque tile, rectangle de la vue ; un clic y porte la caméra.
 
+use std::sync::Arc;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::geo::Pos;
@@ -89,12 +92,14 @@ struct MiniCarte;
 #[derive(Component)]
 struct CadreVue;
 
-/// Image de la minicarte : zone peinte, heure de la peinture.
+/// Image de la minicarte : zone peinte, heure de la dernière peinture lancée,
+/// peinture en cours (zone, pixels calculés en tâche de fond).
 #[derive(Resource, Default)]
 struct Mini {
     zone: Option<u8>,
     image: Option<Handle<Image>>,
     peinte: f32,
+    tache: Option<(u8, Task<Vec<u8>>)>,
 }
 
 /// Calques : boutons et minicarte au jeu ; l'éditeur n'en garde que les couches peintes.
@@ -241,7 +246,9 @@ pub fn point(e: &Etendue, xy: [f32; 2]) -> Pos {
     coin(e).offset([xy[0] * e.taille[0] as f32 * 1_000.0, (1.0 - xy[1]) * e.taille[1] as f32 * 1_000.0])
 }
 
-/// Repeint l'image de la minicarte : au changement de territoire, puis toutes les [`REPEINTE`] s.
+/// Repeint l'image de la minicarte : au changement de territoire, puis toutes les
+/// [`REPEINTE`] s. Les pixels se calculent en tâche de fond (toutes les tiles du
+/// territoire), puis sont posés ; une peinture à la fois.
 fn peindre(
     c: Res<Calques>,
     vue: Res<VueRes>,
@@ -252,30 +259,42 @@ fn peindre(
     mut images: ResMut<Assets<Image>>,
 ) {
     let (true, Some(v), Some(pop)) = (c.minicarte, &vue.0, &population.population) else { return };
+    // Peinture finie : posée.
+    if let Some((zone, tache)) = mini.tache.as_mut()
+        && let Some(px) = block_on(future::poll_once(tache))
+    {
+        let zone = *zone;
+        mini.tache = None;
+        if let Some(e) = pop.etendues.get(&zone) {
+            let mut img = Image::new(
+                Extent3d { width: e.taille[0], height: e.taille[1], depth_or_array_layers: 1 },
+                TextureDimension::D2,
+                px,
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+            );
+            img.sampler = bevy::image::ImageSampler::linear();
+            match mini.image.clone().filter(|_| mini.zone == Some(zone)) {
+                Some(h) => {
+                    if let Some(mut i) = images.get_mut(&h) {
+                        *i = img;
+                    }
+                }
+                None => mini.image = Some(images.add(img)),
+            }
+            mini.zone = Some(zone);
+        }
+    }
     let zone = v.centre.tile.zone();
     let t = temps.elapsed_secs();
-    if mini.zone == Some(zone) && t - mini.peinte < REPEINTE {
+    if mini.tache.is_some() || (mini.zone == Some(zone) && t - mini.peinte < REPEINTE) {
         return;
     }
-    let Some(e) = pop.etendues.get(&zone) else { return };
-    let px = pop.minicarte(zone, &state.0.comptes);
-    let mut img = Image::new(
-        Extent3d { width: e.taille[0], height: e.taille[1], depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        px,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-    );
-    img.sampler = bevy::image::ImageSampler::linear();
-    match mini.image.clone().filter(|_| mini.zone == Some(zone)) {
-        Some(h) => {
-            if let Some(mut i) = images.get_mut(&h) {
-                *i = img;
-            }
-        }
-        None => mini.image = Some(images.add(img)),
+    if !pop.etendues.contains_key(&zone) {
+        return;
     }
-    mini.zone = Some(zone);
+    let (pop, comptes) = (Arc::clone(pop), Arc::clone(&state.0.comptes));
+    mini.tache = Some((zone, AsyncComputeTaskPool::get().spawn(async move { pop.minicarte(zone, &comptes) })));
     mini.peinte = t;
 }
 
