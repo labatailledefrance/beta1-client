@@ -33,6 +33,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::paquets::Paquets;
+use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::tile::sections::Bitmap;
 use beta1_common::tile::{self, SectionId, passage, relief as rel, sections};
 
@@ -125,6 +126,8 @@ enum Tuile {
         arbres_faits: Vec<Option<MorceauArbres>>,
         /// Cases de 2 m où l'on bâtit, comme le serveur les voit (`tile::passage`).
         constructibles: Option<Box<Bitmap>>,
+        /// Pistes en dur rangées dans la tile, dans l'ordre de leur rang (`piste::pistes`).
+        pistes: Vec<Piste>,
     },
 }
 
@@ -235,6 +238,22 @@ impl Terrain {
             Some(Tuile::Absente) => Some(false),
             _ => None,
         }
+    }
+
+    /// Pistes en dur rangées dans les 9 tiles autour de `p`, avec leur référence, comme le
+    /// serveur les voit ; `None` tant que l'une de ces tiles n'est pas chargée.
+    pub fn pistes_autour(&self, p: Pos) -> Option<Vec<(RefPiste, Piste)>> {
+        let mut v = Vec::new();
+        for t in piste::tiles_autour(p.tile) {
+            match self.tiles.get(&t) {
+                Some(Tuile::Prete { pistes, .. }) => {
+                    v.extend(pistes.iter().enumerate().map(|(k, x)| (RefPiste { tile: t, rang: k as u16 }, *x)));
+                }
+                Some(Tuile::Absente) => {}
+                _ => return None,
+            }
+        }
+        Some(v)
     }
 
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
@@ -392,8 +411,8 @@ fn demander(
 /// Décodage d'une tile en tâche de fond.
 type Decodage = Task<Result<Option<Decodee>, ()>>;
 
-/// Tile décodée : sol, bâtiments, classes du sol, arbres, cases constructibles.
-type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>);
+/// Tile décodée : sol, bâtiments, classes du sol, arbres, cases constructibles, pistes.
+type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>, Vec<Piste>);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol ; `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
@@ -425,7 +444,15 @@ fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> 
         t.section(SectionId::Zone).ok().flatten().and_then(|b| sections::zone(&b).ok()).and_then(|z| z.excluded);
     let constructibles =
         occ.map(|o| passage::constructibles(&passage::calculer(o, franchissable.as_ref(), exclues.as_ref())));
-    Ok(Some((sol, bati, classes, foret, constructibles)))
+    // Pistes en dur : le même calcul que le serveur (lieux illisibles : aucune).
+    let pistes = t
+        .section(SectionId::Places)
+        .ok()
+        .flatten()
+        .and_then(|b| sections::places(&b).ok())
+        .map(|l| piste::pistes(&l))
+        .unwrap_or_default();
+    Ok(Some((sol, bati, classes, foret, constructibles, pistes)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
@@ -553,7 +580,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
         };
         let (id, k, _) = t.decodages.swap_remove(i);
         let etat = match r {
-            Ok(Some((sol, bati, classes, foret, constructibles))) => Tuile::Prete {
+            Ok(Some((sol, bati, classes, foret, constructibles, pistes))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
                 entite: None,
@@ -568,6 +595,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 foret: foret.map(Box::new),
                 arbres_faits: vec![None; arbres::MORCEAUX],
                 constructibles: constructibles.map(Box::new),
+                pistes,
             },
             Ok(None) => Tuile::Absente,
             Err(()) => {
@@ -1233,6 +1261,7 @@ mod tests {
             foret: None,
             arbres_faits: Vec::new(),
             constructibles: None,
+            pistes: Vec::new(),
         };
         let tiles = BTreeMap::from([(tile(146), Tuile::Demandee), (tile(147), prete), (tile(148), Tuile::Absente)]);
         assert!(attendue(&tiles, tile(146)));

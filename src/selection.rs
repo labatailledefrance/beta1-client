@@ -60,7 +60,27 @@ pub fn phase(p: PhaseVol) -> &'static str {
         PhaseVol::Descente => "se pose",
         PhaseVol::Panne => "panne sèche",
         PhaseVol::Roulage => "roule sur la piste",
+        PhaseVol::Taxi => "roule au sol",
     }
+}
+
+/// État d'un aéronef en mots, avec sa piste : un avion posé sans emplacement la bloque, un
+/// avion posé sur son emplacement qui a un ordre de vol (se poser ailleurs, patrouiller,
+/// frapper) attend qu'elle se libère (`avion` : voilure fixe).
+pub fn etat_aeronef(a: &AeronefVue, avion: bool) -> &'static str {
+    let ordre_de_vol = a.but.is_some() || a.patrouille.is_some() || a.frappe.is_some();
+    if crate::emplacements::bloque(a, avion) {
+        "bloque la piste"
+    } else if avion && a.phase == PhaseVol::Pose && a.emplacement.is_some() && ordre_de_vol {
+        "attend la piste"
+    } else {
+        phase(a.phase)
+    }
+}
+
+/// Avion (voilure fixe) d'après le catalogue.
+pub fn avion(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.aeronefs().get(usize::from(genre))).is_some_and(|t| t.voilure_fixe.is_some())
 }
 
 /// Textes du catalogue : `clé = valeur`, sur une ligne (le sous-ensemble de
@@ -294,7 +314,8 @@ impl Selection {
         for a in &choisis {
             let nom = c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre));
             let carburant = (f32::from(a.carburant) / 255.0 * 100.0).round();
-            noms.push(format!("{nom} ({}, carburant {carburant} %, {} à bord)", phase(a.phase), a.passagers));
+            let etat = etat_aeronef(a, avion(c, a.genre));
+            noms.push(format!("{nom} ({etat}, carburant {carburant} %, {} à bord)", a.passagers));
         }
         let mut aide = Vec::new();
         if choisis.len() + roulants.len() < self.0.len() {
@@ -482,6 +503,7 @@ mod tests {
             patrouille: None,
             emport: 0,
             frappe: None,
+            emplacement: None,
         }
     }
 

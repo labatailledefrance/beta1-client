@@ -161,13 +161,14 @@ pub fn cartes(
     }
     for a in aeronefs.iter().filter(|a| sel.0.contains(&a.numero)) {
         let cle = (2, a.genre);
+        let etat = crate::selection::etat_aeronef(a, crate::selection::avion(c, a.genre));
         let carte = par.entry(cle).or_insert_with(|| Carte {
             cle,
             nom: c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre)),
             symbole: c.map_or(Symbole::Helicoptere, |c| Symbole::aeronef(c, a.genre)),
             nombre: 0,
             mordues: 0,
-            etat: Etat::Vol(phase(a.phase)),
+            etat: Etat::Vol(etat),
             membres: Vec::new(),
             carburant: None,
             passagers: None,
@@ -180,8 +181,8 @@ pub fn cartes(
         carte.numeros.push(a.numero);
         if a.patrouille.is_some() && a.phase != PhaseVol::Pose {
             carte.etat = Etat::Vol("en patrouille");
-        } else if a.phase != PhaseVol::Pose {
-            carte.etat = Etat::Vol(phase(a.phase));
+        } else if a.phase != PhaseVol::Pose || etat != phase(a.phase) {
+            carte.etat = Etat::Vol(etat);
         }
         carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(a.carburant)));
         *carte.passagers.get_or_insert(0) += u32::from(a.passagers);

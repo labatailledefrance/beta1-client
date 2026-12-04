@@ -112,9 +112,10 @@ impl Anim {
             }
             PhaseVol::Montee => self.montee += dt,
             PhaseVol::Croisiere | PhaseVol::Descente | PhaseVol::Panne => self.decollage = false,
-            PhaseVol::Roulage => {}
+            // Au sol, il garde ce qu'il était : décollage depuis l'emplacement, ou atterrissage.
+            PhaseVol::Roulage | PhaseVol::Taxi => {}
         }
-        let au_sol = matches!(phase, PhaseVol::Pose | PhaseVol::Roulage);
+        let au_sol = matches!(phase, PhaseVol::Pose | PhaseVol::Roulage | PhaseVol::Taxi);
         let (roulis, tangage) = if au_sol {
             (0.0, 0.0)
         } else {
