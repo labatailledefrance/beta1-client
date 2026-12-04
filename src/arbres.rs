@@ -198,7 +198,8 @@ pub fn centre_morceau(k: usize) -> [f32; 2] {
 pub enum Palier {
     /// Instances des modèles : complet pour l'étage dominant, simplifié pour le sous-étage.
     Pres,
-    /// Maillage fusionné : niveau 2 pour l'étage dominant, silhouettes pour le sous-étage.
+    /// Maillage fusionné : niveau 2 de l'étage dominant seul (le sous-étage, que la
+    /// canopée cache, n'est dessiné que de près).
     Moyen,
     /// Maillage fusionné : silhouettes de l'étage dominant seul.
     Loin,
@@ -213,12 +214,6 @@ pub enum Palier {
 enum Rendu {
     Niveau2,
     Silhouette,
-}
-
-/// Triangles d'une silhouette : trois cartes verticales croisées et une
-/// horizontale (vue de dessus), deux de plus pour le tronc d'une houppe haute.
-fn triangles_silhouette(s: &Silhouette) -> usize {
-    if s.tronc.is_some() { 12 } else { 8 }
 }
 
 /// Au palier horizon, un arbre dominant gardé sur ce nombre…
@@ -317,27 +312,13 @@ impl Foret {
     /// Arbres du morceau `k` à fusionner au palier `palier` (moyen, loin ou horizon), avec leur rendu.
     fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (usize, Rendu)> + '_ {
         self.debout(k).filter_map(move |i| match (palier, self.arbres[i].sous_etage) {
-            (Palier::Loin | Palier::Horizon, true) => None,
+            (_, true) => None,
             (Palier::Horizon, false) => {
                 (tirage(u64::from(self.arbres[i].graine), 3) < 1.0 / HORIZON_UN_SUR).then_some((i, Rendu::Silhouette))
             }
             (Palier::Moyen, false) => Some((i, Rendu::Niveau2)),
             _ => Some((i, Rendu::Silhouette)),
         })
-    }
-
-    /// Triangles d'un arbre fusionné (sans silhouette, un arbre brûlé garde son niveau 2).
-    fn triangles_arbre(&self, i: usize, rendu: Rendu, modeles: &Modeles) -> usize {
-        let Some(m) = modeles.modeles.get(self.modele(i, modeles) as usize) else { return 0 };
-        match (rendu, &m.silhouette) {
-            (Rendu::Silhouette, Some(s)) => triangles_silhouette(s),
-            _ => m.niveaux[2].triangles(),
-        }
-    }
-
-    /// Triangles du maillage fusionné du morceau `k` au palier `palier` (budget par image).
-    pub fn triangles(&self, k: usize, palier: Palier, modeles: &Modeles) -> usize {
-        self.a_fusionner(k, palier).map(|(i, r)| self.triangles_arbre(i, r, modeles)).sum()
     }
 
     /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen, loin ou horizon).
@@ -512,18 +493,17 @@ mod tests {
         assert_eq!(inst.len(), n);
         assert_eq!(inst.iter().filter(|i| i.niveau == 0).count(), dominants);
         assert!(inst.iter().all(|i| (i.pied[2] - 9.8).abs() < 1e-3 && i.echelle[2] >= 3.0));
-        // Moyen : niveau 2 (4 triangles ici) des dominants, silhouettes (8) du sous-étage ;
-        // loin : silhouettes des dominants seuls.
+        // Moyen : niveau 2 (4 triangles ici) des dominants seuls, sans le sous-étage
+        // (dessiné de près seulement) ; loin : silhouettes (8) des dominants.
+        assert!(n > dominants, "le morceau a un sous-étage");
         let moyen = f.mailler(k, &sol, Palier::Moyen, &modeles);
         let loin = f.mailler(k, &sol, Palier::Loin, &modeles);
-        assert_eq!(moyen.indices.len() / 3, dominants * 4 + (n - dominants) * 8);
-        assert_eq!(f.triangles(k, Palier::Moyen, &modeles), moyen.indices.len() / 3);
+        assert_eq!(moyen.indices.len() / 3, dominants * 4);
         assert_eq!(loin.indices.len() / 3, dominants * 8);
-        assert_eq!(f.triangles(k, Palier::Loin, &modeles), dominants * 8);
         // Horizon : un dominant sur cinq environ, plus large, aussi haut.
         let horizon = f.mailler(k, &sol, Palier::Horizon, &modeles);
         let gardes = horizon.indices.len() / 3 / 8;
-        assert_eq!(f.triangles(k, Palier::Horizon, &modeles), gardes * 8);
+        assert_eq!(horizon.indices.len() % 24, 0);
         let part = gardes as f32 / dominants as f32;
         assert!((0.12..0.28).contains(&part), "{gardes} sur {dominants}");
         let haut_h = horizon.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
