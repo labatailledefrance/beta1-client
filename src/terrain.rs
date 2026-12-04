@@ -36,7 +36,7 @@ use beta1_common::paquets::Paquets;
 use beta1_common::tile::sections::Bitmap;
 use beta1_common::tile::{self, SectionId, passage, relief as rel, sections};
 
-use crate::app::{ChargementRes, DonneesRes, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, StateRes, VueRes};
 use beta1_common::affichage::Affichage;
 
 use crate::arbres::{self, Foret, Palier};
@@ -516,6 +516,11 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                     debug!("relief : plage de {} tiles : {e}", morceaux.len());
                 }
                 for (tile, o, l) in morceaux {
+                    // Tile oubliée pendant le vol, ou déjà servie par une autre requête
+                    // (oubliée puis redemandée) : rien à faire.
+                    if !attendue(&t.tiles, tile) {
+                        continue;
+                    }
                     if let Err(Echec::Sature) = r {
                         t.tiles.remove(&tile);
                         continue;
@@ -570,11 +575,21 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 Tuile::Absente
             }
         };
-        // Tile oubliée entre-temps (caméra partie) : le résultat est jeté.
-        if t.tiles.contains_key(&id) {
+        // Tile oubliée entre-temps (caméra partie), ou déjà prête (décodée deux fois) : le
+        // résultat est jeté. Écraser une tile prête perdrait les entités de ses maillages,
+        // qui resteraient affichées sous les nouveaux.
+        if attendue(&t.tiles, id) {
             t.tiles.insert(id, etat);
         }
     }
+}
+
+/// La tile est demandée et n'a pas encore de résultat : seule une tile dans cet état reçoit
+/// celui d'une requête ou d'un décodage. Une tile oubliée (caméra partie) puis redemandée
+/// pendant que sa première requête était en vol est servie deux fois : la seconde réponse
+/// ne doit pas remplacer la tile déjà posée.
+fn attendue(tiles: &BTreeMap<TileId, Tuile>, id: TileId) -> bool {
+    matches!(tiles.get(&id), Some(Tuile::Demandee))
 }
 
 /// Maillage Bevy d'un maillage du relief.
@@ -619,14 +634,14 @@ fn mailler(
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     fenetres: Query<&Window>,
-    cameras: Query<&Transform, With<IsDefaultUiCamera>>,
+    cameras: Query<&Transform, With<CameraPrincipale>>,
     mut terrain: ResMut<Terrain>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats_sol: ResMut<Assets<MatSol>>,
     mut mats_bati: ResMut<Assets<MatBatiment>>,
     mut mats_arbres: ResMut<Assets<MatArbre>>,
     mut images: ResMut<Assets<Image>>,
-    mut poses: Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+    mut poses: Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
     etat: Res<StateRes>,
 ) {
     let Some(v) = &vue.0 else { return };
@@ -872,7 +887,7 @@ fn boiser(
     camera: Vec3,
     t: &mut Terrain,
     meshes: &mut Assets<Mesh>,
-    poses: &mut Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+    poses: &mut Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
     travaux: &mut Travaux,
 ) {
     let Some(Some(_)) = &t.modeles_arbres else { return };
@@ -1042,7 +1057,7 @@ fn batir(
     t: &mut Terrain,
     affichage: Option<&Affichage>,
     meshes: &mut Assets<Mesh>,
-    poses: &mut Query<(&mut Transform, &mut Visibility), Without<IsDefaultUiCamera>>,
+    poses: &mut Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
     travaux: &mut Travaux,
 ) {
     let pret = affichage.is_some() && t.grain.is_some();
@@ -1194,4 +1209,35 @@ fn image_classes(classes: Vec<u8>) -> Image {
         TextureFormat::R8Uint,
         RenderAssetUsages::RENDER_WORLD,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resultat_pose_sur_une_tile_demandee_seulement() {
+        let tile = |ix| TileId { ix, iy: 6839 };
+        let prete = Tuile::Prete {
+            sol: Box::new(Sol { alt: Vec::new(), couleurs: Vec::new() }),
+            niveau: Some(1),
+            entite: Some(Entity::PLACEHOLDER),
+            mesh: None,
+            bati: None,
+            classes: None,
+            mat_sol: None,
+            departement: 0,
+            bati_faits: 0,
+            bati_entites: Vec::new(),
+            bati_loin: false,
+            foret: None,
+            arbres_faits: Vec::new(),
+            constructibles: None,
+        };
+        let tiles = BTreeMap::from([(tile(146), Tuile::Demandee), (tile(147), prete), (tile(148), Tuile::Absente)]);
+        assert!(attendue(&tiles, tile(146)));
+        assert!(!attendue(&tiles, tile(147)), "déjà posée, avec son maillage : la seconde réponse est jetée");
+        assert!(!attendue(&tiles, tile(148)));
+        assert!(!attendue(&tiles, tile(149)), "oubliée : jetée");
+    }
 }

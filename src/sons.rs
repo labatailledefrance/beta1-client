@@ -27,7 +27,7 @@ use beta1_common::protocol::{ETAT_CHASSE, PhaseVol, U_EN_MARCHE};
 use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
-use crate::app::{DonneesRes, Extrapolees, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, StateRes, VueRes};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -248,7 +248,7 @@ fn couper(clavier: Res<ButtonInput<KeyCode>>, mut s: ResMut<SonsRes>) {
 }
 
 /// Oreille : la caméra du rendu, si on est au sol (ni carte lointaine ni globe).
-fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>, globe: &GlobeRes) -> Option<Vec3> {
+fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>, globe: &GlobeRes) -> Option<Vec3> {
     if globe.actif() {
         return None;
     }
@@ -265,7 +265,7 @@ fn ponctuels(
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     temps: Res<Time>,
-    cameras: Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>,
+    cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
 ) {
     let s = &mut *s;
     let maintenant = temps.elapsed_secs();
@@ -374,7 +374,7 @@ fn boucles(
     terrain: Res<Terrain>,
     ex: Res<Extrapolees>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
-    cameras: Query<&Transform, (With<Camera3d>, With<IsDefaultUiCamera>)>,
+    cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut sinks: Query<&mut AudioSink>,
 ) {
     let s = &mut *s;

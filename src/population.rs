@@ -4,8 +4,9 @@
 //! national de la publication (habitants × densité du `Depart` reçu au
 //! `Welcome`, même calcul que le serveur) ; le serveur ne lui envoie que les
 //! niveaux qui ont changé (`Comptes`). Une image par zone de projection, un
-//! pixel par tile : terre sans zombie en gris, puis du rouge sombre (quelques
-//! zombies) à l'orange vif (une ville), par-dessus la carte de fond.
+//! pixel par tile : terre sans zombie sous un voile léger (la carte se voit :
+//! le territoire repris), puis, opaques, du rouge sombre (quelques zombies) à
+//! l'orange vif (une ville), par-dessus la carte de fond.
 
 use std::collections::BTreeMap;
 
@@ -15,14 +16,12 @@ use beta1_common::protocol::{Depart, niveau};
 
 /// Niveau du haut de la rampe : ≈ 30 000 zombies par km² (8 niveaux par doublement).
 const NIVEAU_PLEIN: f32 = 120.0;
-/// Opacité au premier zombie, et au haut de la rampe.
-const OPACITE: [f32; 2] = [0.35, 0.9];
 /// Couleur au premier zombie (rouge sombre), et au haut de la rampe (orange vif).
 const COULEUR: [[f32; 3]; 2] = [[90.0, 20.0, 15.0], [245.0, 120.0, 45.0]];
 /// Terre sans zombie : un voile léger sur la carte de fond (le brouillard des tiles sans zombie).
 const TERRE: [u8; 4] = [30, 34, 30, 60];
 
-/// Couleur RGBA d'une tile.
+/// Couleur RGBA d'une tile : opaque dès le premier zombie.
 pub fn couleur(info: &TileInfo, v: u8) -> [u8; 4] {
     if v == 0 {
         // Terre de France sans zombie (outre-mer, campagne vide) ; mer et étranger transparents.
@@ -31,7 +30,7 @@ pub fn couleur(info: &TileInfo, v: u8) -> [u8; 4] {
     let t = (f32::from(v) / NIVEAU_PLEIN).min(1.0);
     let m = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
     let [a, b] = COULEUR;
-    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), (255.0 * (OPACITE[0] + (OPACITE[1] - OPACITE[0]) * t)).round() as u8]
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 
 /// Rectangle des tiles d'une zone : coins sud-ouest et nord-est compris.
@@ -222,6 +221,7 @@ mod tests {
         let px = p.pixels(0, &comptes, |t| t.ix == 145);
         assert_eq!(px[so + 3], 0);
         assert_eq!(px[so + 4..so + 8], couleur(&p.index.tiles()[1], 50));
+        assert_eq!(px[so + 7], 255, "des zombies : opaque");
         // Guadeloupe : humaine, grise.
         assert_eq!(p.pixels(1, &BTreeMap::new(), |_| false), TERRE.to_vec());
     }

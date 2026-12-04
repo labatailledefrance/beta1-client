@@ -23,7 +23,7 @@ use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{BATIE, ConstructionVue};
 
-use crate::app::{DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
 use crate::interface::charte::{AMI, PANNEAU, PAPIER, Style, ZOMBIE};
 use crate::interface::{Affichage, SourisSurInterface, Toast};
 use crate::modeles_arbres::Niveau;
@@ -832,7 +832,7 @@ pub(crate) fn etiqueter(
     globe: Res<GlobeRes>,
     m: Res<ModelesConstructions>,
     fenetres: Query<&Window>,
-    cameras: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
     mut etiquettes: Query<(&EtiquetteChantier, &mut Node, &Children)>,
     mut textes: Query<&mut Text>,
     transforms: Query<&GlobalTransform>,

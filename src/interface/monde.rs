@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style};
 use super::{Affichage, Symboles};
-use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::commandement::{self, OrdreEnCours, Symbole};
 use crate::itineraires::Route;
 use crate::terrain::Terrain;
@@ -28,7 +28,7 @@ pub fn dessiner(
     terrain: Res<Terrain>,
     symboles: Res<Symboles>,
     fenetres: Query<&Window>,
-    cameras: Query<(&Camera, &GlobalTransform), With<IsDefaultUiCamera>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
     mut etiquette: Query<(&mut Node, &Children), (With<EtiquetteArrivee>, Without<SymboleGroupe>)>,
     mut symbole: Query<(&mut Node, &mut ImageNode), (With<SymboleGroupe>, Without<EtiquetteArrivee>)>,
     mut textes: Query<&mut Text>,
