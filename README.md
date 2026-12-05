@@ -43,7 +43,7 @@ Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou l
 | Molette ou pavé tactile (deux doigts) · bouton du milieu glissé, ou Alt + clic gauche glissé (Option sur Mac) | Zoomer vers le curseur (de très loin : le globe) · tourner autour du point visé, de près |
 | 1 à 6 | Voler vers un territoire de la liste en haut à droite (métropole, Antilles, Guyane, La Réunion, Mayotte, Saint-Pierre-et-Miquelon) |
 | Clic · Maj + clic · Maj + glisser | Choisir une unité · en ajouter ou en retirer une · choisir celles du rectangle |
-| Clic droit | La sélection y va ; sur un véhicule arrêté ou un aéronef posé, les soldats choisis embarquent ; sur un chantier, les bâtisseurs choisis vont le bâtir ; un avion se pose sur la piste la plus proche, s'il y reste un emplacement libre |
+| Clic droit | La sélection y va ; sur un véhicule arrêté ou un aéronef posé, les soldats choisis embarquent ; sur un chantier, les bâtisseurs choisis vont le bâtir ; un avion se pose sur la piste la plus proche, s'il y reste un emplacement libre de son gabarit |
 | T · B | Tenir la position · débarquer les passagers |
 | P · F (aéronefs) | Patrouiller : clic au centre, glisser pour le rayon, R alterne cercle et huit · frapper (avions qui ont des bombes) : clic sur le premier point, glisser jusqu'au dernier |
 | C (véhicules de fret, avions de transport) · V (véhicules de fret) | Charger un lot d'un dépôt proche, puis cliquer sa destination (un avion s'y pose, charge, vole et se pose près de la destination pour décharger) · tenir ravitaillé, depuis un dépôt, le groupe d'une unité |
