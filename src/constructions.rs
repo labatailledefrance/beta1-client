@@ -928,6 +928,7 @@ mod tests {
             duree: 60.0,
             franchissable: false,
             emplacement: None,
+            hopital: None,
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
@@ -947,6 +948,8 @@ mod tests {
                 armes: vec![],
                 vehicule: None,
                 seuil_alerte: 0.25,
+                sanitaire: false,
+                reaffectation: None,
             }],
             constructions: vec![
                 c("conteneur", 6.0, 2.4, 2.9, 2),

@@ -292,6 +292,7 @@ mod tests {
             vehicule: None,
             munitions: [None; 4],
             tourelle: None,
+            sante: None,
         }
     }
 

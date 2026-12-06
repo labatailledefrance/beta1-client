@@ -47,12 +47,13 @@ Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou l
 | T · B | Tenir la position · débarquer les passagers |
 | P · F (aéronefs) | Patrouiller : clic au centre, glisser pour le rayon, R alterne cercle et huit · frapper (avions qui ont des bombes) : clic sur le premier point, glisser jusqu'au dernier |
 | C (véhicules de fret, avions de transport) · V (véhicules de fret) | Charger un lot d'un dépôt proche, puis cliquer sa destination (un avion s'y pose, charge, vole et se pose près de la destination pour décharger) · tenir ravitaillé, depuis un dépôt, le groupe d'une unité |
+| X (fantassins) | Décontaminer : clic au centre de la zone ; ils y ramassent les corps et les mettent en tas au centre |
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
 | En Construction : R, Maj + R · Alt · clic | Tourner l'élément choisi · le poser sans l'accrocher aux voisins · poser le chantier |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
 | M | Couper ou remettre le son |
 
-Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
+Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée. Le panneau de sélection montre aussi la santé des personnes choisies : moral, fatigue, faim, soif, usure et expérience moyens, et les blessés, malades et hommes en débandade. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
 
 ## Structure
 

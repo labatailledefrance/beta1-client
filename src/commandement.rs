@@ -271,6 +271,55 @@ fn moyenne(avant: Option<u8>, n: usize, x: u8) -> u8 {
     }
 }
 
+/// Santé des personnes choisies (A-17, A-18) : jauges moyennes, en %, arrondies à 5 % (le
+/// panneau ne se refait qu'à un vrai changement), et le nombre de chacun des états.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResumeSante {
+    /// (nom, pourcentage, une jauge haute est mauvaise) : moral, fatigue, faim, soif, usure, expérience.
+    pub jauges: Vec<(&'static str, u8, bool)>,
+    /// États : (libellé, nombre), ceux qui en ont seulement.
+    pub etats: Vec<(&'static str, usize)>,
+}
+
+/// Résumé de santé des personnes choisies ; `None` sans personne (véhicules, aéronefs seuls).
+pub fn sante(sel: &Selection, unites: &[UniteVue]) -> Option<ResumeSante> {
+    use beta1_common::protocol::{
+        S_BLESSE, S_BLESSE_GUERRE, S_DEBANDADE, S_GRAVE, S_INAPTE, S_MALADE, S_OPERE, S_PSYCHIQUE,
+    };
+    let v: Vec<_> = unites.iter().filter(|u| sel.0.contains(&u.numero)).filter_map(|u| u.sante).collect();
+    if v.is_empty() {
+        return None;
+    }
+    let n = v.len() as f32;
+    let moy = |f: fn(&beta1_common::protocol::SanteVue) -> u8| {
+        let m = v.iter().map(|s| f32::from(f(s))).sum::<f32>() / n / 255.0 * 100.0;
+        ((m / 5.0).round() * 5.0).clamp(0.0, 100.0) as u8
+    };
+    let jauges = vec![
+        ("Moral", moy(|s| s.moral), false),
+        ("Fatigue", moy(|s| s.fatigue), true),
+        ("Faim", moy(|s| s.faim), true),
+        ("Soif", moy(|s| s.soif), true),
+        ("Usure", moy(|s| s.usure), true),
+        ("Expérience", moy(|s| s.experience), false),
+    ];
+    let etats = [
+        (S_BLESSE, "blessé léger"),
+        (S_GRAVE, "blessé grave"),
+        (S_OPERE, "opéré"),
+        (S_PSYCHIQUE, "blessé psychique"),
+        (S_MALADE, "malade"),
+        (S_DEBANDADE, "en débandade"),
+        (S_BLESSE_GUERRE, "blessé de guerre"),
+        (S_INAPTE, "inapte"),
+    ]
+    .into_iter()
+    .map(|(bit, nom)| (nom, v.iter().filter(|s| s.etat & bit != 0).count()))
+    .filter(|(_, k)| *k > 0)
+    .collect();
+    Some(ResumeSante { jauges, etats })
+}
+
 /// Ordre en cours de la sélection.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OrdreEnCours {
@@ -394,10 +443,11 @@ pub enum Ordre {
     Frapper,
     Charger,
     Ravitailler,
+    Decontaminer,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 8] = [
+    pub const TOUS: [Ordre; 9] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
@@ -406,6 +456,7 @@ impl Ordre {
         Ordre::Frapper,
         Ordre::Charger,
         Ordre::Ravitailler,
+        Ordre::Decontaminer,
     ];
 
     pub fn nom(self) -> &'static str {
@@ -418,6 +469,7 @@ impl Ordre {
             Ordre::Frapper => "Frapper",
             Ordre::Charger => "Charger",
             Ordre::Ravitailler => "Ravitailler",
+            Ordre::Decontaminer => "Décontaminer",
         }
     }
 
@@ -431,6 +483,7 @@ impl Ordre {
             Ordre::Frapper => "F",
             Ordre::Charger => "C",
             Ordre::Ravitailler => "V",
+            Ordre::Decontaminer => "X",
         }
     }
 }
@@ -581,6 +634,13 @@ pub fn possible(
                 Err("Aucun véhicule logistique ni avion de transport choisi : seuls eux chargent du fret.")
             } else {
                 Ok(())
+            }
+        }
+        Ordre::Decontaminer => {
+            if unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none()) {
+                Ok(())
+            } else {
+                Err("Seuls des fantassins décontaminent : ils ramassent les corps et les mettent en tas.")
             }
         }
         Ordre::Ravitailler => {
@@ -743,6 +803,7 @@ mod tests {
             vehicule: None,
             munitions: [None; 4],
             tourelle: None,
+            sante: None,
         }
     }
 
@@ -755,6 +816,8 @@ mod tests {
             armes: vec![],
             vehicule: None,
             seuil_alerte: 0.25,
+            sanitaire: false,
+            reaffectation: None,
         };
         let vehicule = |id: &str, places, iti| TypeUnite {
             vitesse_marche: 10.0,
@@ -1040,5 +1103,27 @@ mod tests {
             let traits = px.chunks(4).filter(|p| *p == TRAIT).count();
             assert!(traits > 2 * (40 + 28) * 2, "{s:?} sans signe");
         }
+    }
+
+    #[test]
+    fn sante_resumee_et_decontaminer() {
+        use beta1_common::protocol::{S_GRAVE, S_INAPTE, S_MALADE, SanteVue};
+        let c = catalogue();
+        let mut a = u(0, 0, [0.0, 0.0]);
+        let mut b = u(1, 0, [2.0, 0.0]);
+        a.sante = Some(SanteVue { moral: 255, fatigue: 0, etat: S_MALADE, ..SanteVue::default() });
+        b.sante = Some(SanteVue { moral: 102, fatigue: 255, etat: S_GRAVE | S_INAPTE, ..SanteVue::default() });
+        let unites = vec![a, b];
+        let r = sante(&sel(&[0, 1]), &unites).unwrap();
+        // Moral moyen : (100 % + 40 %) / 2 = 70 % ; fatigue : 50 %.
+        assert_eq!(r.jauges[0], ("Moral", 70, false));
+        assert_eq!(r.jauges[1], ("Fatigue", 50, true));
+        assert_eq!(r.etats, vec![("blessé grave", 1), ("malade", 1), ("inapte", 1)]);
+        assert!(sante(&sel(&[7]), &unites).is_none());
+        // Seuls des fantassins décontaminent.
+        assert!(possible(Ordre::Decontaminer, &sel(&[0]), &unites, &[], Some(&c)).is_ok());
+        let vehicule =
+            vec![UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 0 }), ..u(9, 0, [0.0, 0.0]) }];
+        assert!(possible(Ordre::Decontaminer, &sel(&[9]), &vehicule, &[], Some(&c)).is_err());
     }
 }
