@@ -150,6 +150,7 @@ mod tests {
             vehicule: None,
             munitions: [None; beta1_common::protocol::ARMES_VUES],
             tourelle: None,
+            sante: None,
         }
     }
 

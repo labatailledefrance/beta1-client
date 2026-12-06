@@ -34,6 +34,7 @@ pub enum Action {
     Frapper,
     Charger,
     Ravitailler,
+    Decontaminer,
     Tourner,
     Son,
 }
@@ -43,7 +44,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 21] = [
+    pub const TOUTES: [Action; 22] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -63,6 +64,7 @@ impl Action {
         Action::Frapper,
         Action::Charger,
         Action::Ravitailler,
+        Action::Decontaminer,
         Action::Tourner,
         Action::Son,
     ];
@@ -89,6 +91,7 @@ impl Action {
             Action::Frapper => "frapper",
             Action::Charger => "charger",
             Action::Ravitailler => "ravitailler",
+            Action::Decontaminer => "decontaminer",
             Action::Tourner => "tourner",
             Action::Son => "son",
         }
@@ -116,6 +119,7 @@ impl Action {
             Action::Frapper => "Frapper",
             Action::Charger => "Charger",
             Action::Ravitailler => "Ravitailler",
+            Action::Decontaminer => "Décontaminer",
             Action::Tourner => "Tourner (construction, patrouille)",
             Action::Son => "Couper le son",
         }
@@ -144,6 +148,7 @@ impl Action {
             Action::Frapper => (KeyF, None),
             Action::Charger => (KeyC, None),
             Action::Ravitailler => (KeyV, None),
+            Action::Decontaminer => (KeyX, None),
             Action::Tourner => (KeyR, None),
             Action::Son => (KeyM, None),
         };

@@ -32,6 +32,12 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::MunitionsBasses => "Munitions basses",
         GenreAlerte::CarburantBas => "Carburant bas",
         GenreAlerte::PisteBloquee => "Piste bloquée",
+        GenreAlerte::BlesseGrave => "Blessé grave",
+        GenreAlerte::BlessePsychique => "Blessé psychique",
+        GenreAlerte::Debandade => "Débandade",
+        GenreAlerte::Releve => "Relève",
+        GenreAlerte::Malade => "Malade",
+        GenreAlerte::Vivres => "Faim, soif",
     }
 }
 

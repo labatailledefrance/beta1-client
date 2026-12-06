@@ -449,6 +449,7 @@ mod tests {
             vehicule: None,
             munitions: [None; 4],
             tourelle: None,
+            sante: None,
         };
         let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true, 0, 0).unwrap();
         s.receive(

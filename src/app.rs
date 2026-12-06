@@ -318,6 +318,8 @@ pub(crate) struct SelectionRes {
     rectangle: Option<(Pos, Pos)>,
     /// Un bouton Rejoindre ou Embarquer attend un clic sur le sol.
     pub(crate) viser: bool,
+    /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
+    pub(crate) decontaminer: bool,
     /// Ordre Charger : la liste des lots des dépôts est ouverte.
     pub(crate) choisir_lot: bool,
     /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
@@ -1512,6 +1514,7 @@ fn souris_unites(
     if *affichage != crate::interface::Affichage::Commandement {
         *appui = None;
         sel.viser = false;
+        sel.decontaminer = false;
         return;
     }
     let Ok(f) = fenetres.single() else { return };
@@ -1537,7 +1540,24 @@ fn souris_unites(
     }
     if clavier.just_pressed(KeyCode::Escape) {
         sel.viser = false;
+        sel.decontaminer = false;
+        sel.decontaminer = false;
     }
+    if touches.juste(crate::options::Action::Decontaminer, &clavier) {
+        let c = state.0.catalogue.as_ref();
+        match crate::commandement::possible(
+            crate::commandement::Ordre::Decontaminer,
+            &sel.selection,
+            &unites_sel,
+            &aeronefs_sel,
+            c,
+        ) {
+            Ok(()) => crate::interface::decontaminer(&mut sel, &mut toast),
+            Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
+        }
+    }
+    // Ordre Décontaminer : le clic donne le centre de la zone.
+    let mut zone = None;
     // Bouton Rejoindre ou Embarquer, puis un clic sur le sol : comme un clic droit.
     let mut vise = None;
     // Ordre Charger, lot choisi : le clic donne la destination.
@@ -1561,6 +1581,10 @@ fn souris_unites(
         match (bouge, maj, curseur) {
             (false, _, Some(c)) if sel.lot.is_some() => decharger = monde(c),
             (false, _, Some(c)) if sel.ravitailler.is_some() => ravitailler = monde(c),
+            (false, _, Some(c)) if sel.decontaminer => {
+                zone = monde(c);
+                sel.decontaminer = false;
+            }
             (false, _, Some(c)) if sel.viser => {
                 vise = monde(c);
                 sel.viser = false;
@@ -1587,7 +1611,16 @@ fn souris_unites(
     use beta1_common::protocol::Consigne;
     let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
-    let ordres = if let (Some(p), Some(depot)) = (ravitailler, sel.ravitailler) {
+    let ordres = if let Some(zone) = zone {
+        let mut fantassins: Vec<u32> = unites_sel
+            .iter()
+            .filter(|u| u.vehicule.is_none())
+            .map(|u| u.numero)
+            .filter(|n| sel.selection.0.contains(n))
+            .collect();
+        fantassins.sort_unstable();
+        vec![(fantassins, Consigne::Decontaminer { zone })]
+    } else if let (Some(p), Some(depot)) = (ravitailler, sel.ravitailler) {
         let fret = crate::commandement::vehicules_fret(&sel.selection, &unites_sel, state.0.catalogue.as_ref());
         let unites: Vec<(u32, Pos)> = state
             .0

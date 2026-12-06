@@ -417,6 +417,7 @@ mod tests {
             vehicule: None,
             munitions: [None; 4],
             tourelle: None,
+            sante: None,
         }
     }
 
@@ -429,6 +430,8 @@ mod tests {
             armes: vec![],
             vehicule: None,
             seuil_alerte: 0.25,
+            sanitaire: false,
+            reaffectation: None,
         };
         let vehicule = |id: &str, places| TypeUnite {
             vehicule: Some(Motorisation {

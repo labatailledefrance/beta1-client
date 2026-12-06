@@ -179,6 +179,13 @@ impl Plugin for InterfacePlugin {
     }
 }
 
+/// Ordre Décontaminer : attend un clic au centre de la zone.
+pub(crate) fn decontaminer(sel: &mut SelectionRes, toast: &mut Toast) {
+    sel.decontaminer = true;
+    sel.viser = false;
+    toast.montrer("Décontaminer : clic au centre de la zone (Échap : annuler)".to_owned());
+}
+
 /// Envoie des ordres et confirme le premier en haut de l'écran.
 pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast: &mut Toast) {
     let mut premier = None;
@@ -196,6 +203,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Charger { navette: false, .. } => "Charger",
             Consigne::Charger { navette: true, .. } => "Navette",
             Consigne::Ravitailler { .. } => "Ravitailler",
+            Consigne::Decontaminer { .. } => "Décontaminer",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -566,6 +574,8 @@ fn bandeau(
 #[derive(Default, PartialEq)]
 struct ModeleSelection {
     cartes: Vec<Carte>,
+    /// Santé des personnes choisies.
+    sante: Option<commandement::ResumeSante>,
     /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
     /// et se met à jour en place, sans reconstruire le panneau.
     ordre: Option<&'static str>,
@@ -627,6 +637,7 @@ fn selection(
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
         },
+        sante: commandement::sante(&sel.selection, &unites),
         ordre: ordre.as_ref().map(|o| o.0),
     };
     let vide = m.cartes.is_empty();
@@ -683,6 +694,20 @@ fn selection(
                 }
             });
         });
+        // Santé des personnes : jauges moyennes, états.
+        if let Some(sante) = &m.sante {
+            p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(
+                |g| {
+                    for &(nom, pourcent, haute_mauvaise) in &sante.jauges {
+                        jauge_sante(g, nom, pourcent, haute_mauvaise);
+                    }
+                },
+            );
+            if !sante.etats.is_empty() {
+                let t: Vec<String> = sante.etats.iter().map(|(nom, n)| format!("{n} {nom}")).collect();
+                p.spawn(texte(t.join(" · "), 17.0, CUIVRE));
+            }
+        }
         // Ordre en cours.
         if let Some((nom, detail)) = ordre {
             p.spawn((
@@ -810,6 +835,21 @@ fn jauge(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8) {
     });
 }
 
+/// Jauge de santé : « Moral ▬▬▬ 80 % », en cuivre du côté mauvais (sous 30 %, ou au-dessus de
+/// 70 % pour une jauge dont le haut est mauvais : fatigue, faim, soif, usure).
+fn jauge_sante(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8, haute_mauvaise: bool) {
+    let mauvais = if haute_mauvaise { pourcent > 70 } else { pourcent < 30 && nom != "Expérience" };
+    let couleur = if mauvais { CUIVRE } else { TOUCHE };
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(texte(nom.to_owned(), 17.0, DOUX));
+        l.spawn((Node { width: px(44), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
+            Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
+            BackgroundColor(couleur),
+        ));
+        l.spawn(texte(format!("{pourcent} %"), 17.0, if mauvais { CUIVRE } else { DOUX }));
+    });
+}
+
 /// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
 /// Maj + clic : la sélection se réduit à ce type d'unité.
 fn choisir_carte(
@@ -930,6 +970,7 @@ fn ordres(
     for (b, r, mut fond, mut bord) in &mut boutons {
         let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
         let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))
+            || (sel.decontaminer && b.0 == Ordre::Decontaminer)
             || (patrouillage.actif && !patrouillage.frappe && b.0 == Ordre::Patrouiller)
             || (patrouillage.actif && patrouillage.frappe && b.0 == Ordre::Frapper);
         let (f, t) = match (&ok, vise, r.cursor_over()) {
@@ -973,6 +1014,10 @@ fn ordres(
                 "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
                     .to_owned(),
             ),
+            (Some((Ordre::Decontaminer, Ok(()))), Affichage::Commandement) => Some(
+                "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
+                    .to_owned(),
+            ),
             (Some((Ordre::Patrouiller, Ok(()))), Affichage::Commandement) => Some(
                 "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
                     .to_owned(),
@@ -996,6 +1041,7 @@ fn ordres(
     let Some((o, Ok(()))) = survol else { return };
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
+        Ordre::Decontaminer => decontaminer(&mut sel, &mut toast),
         Ordre::Charger => chargement::ouvrir(&mut sel, &mut toast),
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut sel, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
