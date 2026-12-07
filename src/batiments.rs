@@ -108,10 +108,8 @@ fn signee(r: &[[f32; 2]]) -> f32 {
     (0..n).map(|k| r[k][0] * r[(k + 1) % n][1] - r[(k + 1) % n][0] * r[k][1]).sum::<f32>() / 2.0
 }
 
-/// Aire de l'emprise extérieure d'un bâtiment (m²).
-fn emprise(b: &Building) -> f32 {
-    b.polygons.iter().filter_map(|p| p.first()).map(|r| aire(r)).sum()
-}
+/// Aire de l'emprise extérieure d'un bâtiment (m²) : le calcul du serveur.
+use beta1_common::batiment::{emprise, point_de_porte};
 
 /// Classe d'emprise (P-08) : < 20, < 100, < 500, < 2 000 m², au-delà.
 fn classe(a: f32) -> u8 {
@@ -506,26 +504,6 @@ pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style:
             m.face(&q, [0.0, 0.0, 1.0], c);
         }
     }
-}
-
-/// Point de la porte (repère de la tile) : arête `door.0` parmi les arêtes des
-/// anneaux extérieurs dans l'ordre stocké, abscisse `door.1` en huitièmes de m (chaîne, P-08).
-fn point_de_porte(b: &Building) -> Option<[f32; 2]> {
-    let (arete, abscisse) = b.door?;
-    let mut k = 0u32;
-    for poly in &b.polygons {
-        let ext = poly.first()?;
-        let n = ext.len() as u32;
-        if arete < k + n {
-            let i = (arete - k) as usize;
-            let (a, c) = (ext[i], ext[(i + 1) % ext.len()]);
-            let l = (c[0] - a[0]).hypot(c[1] - a[1]).max(1e-3);
-            let s = (abscisse as f32 / 8.0 / l).clamp(0.0, 1.0);
-            return Some([a[0] + (c[0] - a[0]) * s, a[1] + (c[1] - a[1]) * s]);
-        }
-        k += n;
-    }
-    None
 }
 
 /// Abscisse relative (0..1) de `p` sur le segment `a`–`b`, s'il y est (à 5 cm près).

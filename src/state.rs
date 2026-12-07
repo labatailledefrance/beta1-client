@@ -9,8 +9,9 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, AlerteVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue, FINGERPRINT,
-    FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    AeronefVue, AlerteVue, BatimentVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue,
+    FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue,
+    UniteVue,
 };
 
 /// Statut de la connexion.
@@ -87,6 +88,8 @@ pub struct ClientState {
     pub aeronefs: Vec<AeronefVue>,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
+    /// Bâtiments occupés proches de la vue (dernier message) : occupants et zombies entrés (B-02).
+    pub batiments: Vec<BatimentVue>,
     /// Tick du dernier message d'unités.
     pub tick_unites: u64,
     /// Tirs récents : (tir, tick de réception), gardés [`DUREE_TIRS`] ticks.
@@ -150,6 +153,7 @@ impl Default for ClientState {
             unites: Vec::new(),
             aeronefs: Vec::new(),
             munitions: Vec::new(),
+            batiments: Vec::new(),
             tick_unites: 0,
             tirs: Vec::new(),
             explosions: Vec::new(),
@@ -252,10 +256,11 @@ impl ClientState {
                 self.version_densites += 1;
             }
             (
-                Ok(ServerMessage::Unites { tick, unites, aeronefs, tirs, explosions, munitions }),
+                Ok(ServerMessage::Unites { tick, unites, aeronefs, tirs, explosions, munitions, batiments }),
                 ConnectionStatus::Connected,
             ) => {
                 self.unites = unites;
+                self.batiments = batiments;
                 self.aeronefs = aeronefs;
                 self.munitions = munitions;
                 self.tick_unites = tick;
@@ -460,6 +465,7 @@ mod tests {
                 tirs: vec![tir],
                 explosions: vec![],
                 munitions: vec![],
+                batiments: vec![],
             }
             .encode(),
         );
@@ -472,6 +478,7 @@ mod tests {
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
+                batiments: vec![],
             }
             .encode(),
         );
@@ -484,6 +491,7 @@ mod tests {
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
+                batiments: vec![],
             }
             .encode(),
         );

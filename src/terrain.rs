@@ -261,6 +261,22 @@ impl Terrain {
         Some(v)
     }
 
+    /// Bâtiment où l'on peut entrer sous `p` (B-02) : la tile qui le possède et son
+    /// identifiant, s'il y en a un dans les tiles chargées autour.
+    pub fn batiment_sous(&self, p: Pos) -> Option<(TileId, u64)> {
+        for t in piste::tiles_autour(p.tile) {
+            let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { continue };
+            let q = Pos { tile: t, local: [0.0; 2] }.vector_to(p);
+            if let Some(b) = bati.bats.iter().find(|b| {
+                beta1_common::batiment::occupable(b)
+                    && b.polygons.iter().filter_map(|x| x.first()).any(|anneau| dedans(anneau, q))
+            }) {
+                return Some((t, b.id));
+            }
+        }
+        None
+    }
+
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         match self.tiles.get(&p.tile) {
@@ -1249,6 +1265,19 @@ fn image_classes(classes: Vec<u8>) -> Image {
     )
 }
 
+/// `p` est dans l'anneau (règle pair-impair).
+fn dedans(anneau: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let n = anneau.len();
+    let mut d = false;
+    for k in 0..n {
+        let (a, b) = (anneau[k], anneau[(k + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            d = !d;
+        }
+    }
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1278,5 +1307,13 @@ mod tests {
         assert!(!attendue(&tiles, tile(147)), "déjà posée, avec son maillage : la seconde réponse est jetée");
         assert!(!attendue(&tiles, tile(148)));
         assert!(!attendue(&tiles, tile(149)), "oubliée : jetée");
+    }
+
+    #[test]
+    fn point_dans_un_anneau() {
+        let carre = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]];
+        assert!(dedans(&carre, [5.0, 4.0]));
+        assert!(!dedans(&carre, [11.0, 4.0]));
+        assert!(!dedans(&carre, [5.0, -1.0]));
     }
 }
