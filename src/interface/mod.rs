@@ -196,6 +196,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Rejoindre { .. } => "Rejoindre",
             Consigne::Embarquer { .. } => "Embarquer",
             Consigne::Debarquer => "Débarquer",
+            Consigne::Entrer { .. } => "Entrer",
             Consigne::Patrouiller(_) => "Patrouiller",
             Consigne::Frapper { .. } => "Frapper",
             Consigne::Construire { .. } => "Construire",
@@ -633,6 +634,7 @@ fn selection(
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
             for carte in &mut k {
                 carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
+                carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
@@ -765,6 +767,19 @@ fn selection(
                             });
                         let (etat, couleur) = match (&k.etat, k.mordues) {
                             (_, n) if n > 0 => (format!("{n} mordu{}", if n > 1 { "s" } else { "" }), CUIVRE),
+                            _ if k.abri.is_some_and(|(_, z)| z > 0) => {
+                                let (n, z) = k.abri.unwrap_or_default();
+                                (
+                                    format!(
+                                        "Dans un bâtiment ({n}) · {z} zombie{} entré{0}",
+                                        if z > 1 { "s" } else { "" }
+                                    ),
+                                    CUIVRE,
+                                )
+                            }
+                            _ if k.abri.is_some() => {
+                                (format!("Dans un bâtiment ({})", k.abri.unwrap_or_default().0), AMI)
+                            }
                             (Etat::EnMarche, _) => ("En marche".to_owned(), AMI),
                             (Etat::Arret, _) => ("À l'arrêt".to_owned(), DOUX),
                             (Etat::Vol(p), _) => ((*p).to_owned(), AMI),

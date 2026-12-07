@@ -1487,7 +1487,8 @@ fn passer_globe(
 }
 
 /// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller (sur un
-/// hélicoptère posé ou un véhicule : embarquer) ; T : tenir ; B : débarquer.
+/// hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer) ; T : tenir ;
+/// B : débarquer.
 #[allow(clippy::too_many_arguments)]
 fn souris_unites(
     connection: Option<NonSend<Connection>>,
@@ -1666,7 +1667,8 @@ fn souris_unites(
     } else if let Some(p) = vise.or(droit) {
         sel.viser = false;
         let chantier = crate::constructions::chantier_sous(&state.0, p);
-        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon, chantier)
+        let batiment = terrain.batiment_sous(p);
+        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon, chantier, batiment)
     } else if touches.juste(crate::options::Action::Tenir, &clavier) {
         // Les munitions en vol choisies ne reçoivent pas d'ordre.
         let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));

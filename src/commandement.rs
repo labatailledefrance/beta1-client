@@ -112,6 +112,8 @@ pub struct Carte {
     /// Cargaison des véhicules à fret de la carte, totale par ressource : (nom, quantité) ;
     /// `None` : pas de véhicule à fret (ou cargaison pas encore reçue) ; vide : rien à bord.
     pub cargaison: Option<Vec<(String, String)>>,
+    /// Membres entrés dans un bâtiment et zombies entrés avec eux (B-02) ; `None` : aucun dedans.
+    pub abri: Option<(usize, u32)>,
 }
 
 /// Cartes de la sélection, triées : soldats, véhicules, aéronefs.
@@ -139,6 +141,7 @@ pub fn cartes(
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
+            abri: None,
         });
         let mordue = u.drapeaux & U_MORDUE != 0;
         carte.nombre += 1;
@@ -175,6 +178,7 @@ pub fn cartes(
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
+            abri: None,
         });
         carte.nombre += 1;
         carte.membres.push(false);
@@ -193,6 +197,21 @@ pub fn cartes(
         }
     }
     par.into_values().collect()
+}
+
+/// Membres de `numeros` entrés dans un bâtiment, et zombies entrés dans leurs bâtiments
+/// (B-02) ; `None` si aucun n'est dedans.
+pub fn abri(numeros: &[u32], batiments: &[beta1_common::protocol::BatimentVue]) -> Option<(usize, u32)> {
+    let mut dedans = 0;
+    let mut zombies = 0;
+    for b in batiments {
+        let n = b.occupants.iter().filter(|o| numeros.contains(o)).count();
+        if n > 0 {
+            dedans += n;
+            zombies += b.zombies;
+        }
+    }
+    (dedans > 0).then_some((dedans, zombies))
 }
 
 /// Cartes des munitions en vol : celles qui sont choisies, et celles que tirent les
@@ -221,6 +240,7 @@ pub fn cartes_munitions(
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
+            abri: None,
         });
         carte.nombre += 1;
         carte.membres.push(false);
