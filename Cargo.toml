@@ -28,7 +28,7 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 earcutr = "=0.5.0"
 # publications.json du serveur de données (H-06).
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 # Requêtes HTTP (même version que beta1-assets et beta1-datachain).
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
