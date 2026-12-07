@@ -16,6 +16,10 @@ use crate::selection::Selection;
 /// Alertes affichées au plus ; les autres sont comptées.
 const MAX_LIGNES: usize = 6;
 
+/// Colonne du haut à droite : les territoires (posés plus tard, en tête), puis les
+/// alertes ; ils se suivent sans se chevaucher.
+#[derive(Component)]
+pub struct ColonneDroite;
 /// Panneau des alertes.
 #[derive(Component)]
 pub(super) struct PanneauAlertes;
@@ -72,20 +76,24 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, nom: impl Fn(u32) -> String) -> 
     (l, autres)
 }
 
-/// Panneau (à la création de l'interface), caché sans alerte.
+/// Panneau (à la création de l'interface), caché sans alerte, dans la colonne de droite.
 pub(super) fn poser(commands: &mut Commands) {
-    let e = panneau(
-        commands,
-        Node {
-            position_type: PositionType::Absolute,
-            right: px(16),
-            top: px(BANDEAU + 12.0),
-            width: px(380),
-            display: Display::None,
-            ..default()
-        },
-        PanneauAlertes,
-    );
+    let colonne = commands
+        .spawn((
+            ColonneDroite,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(12),
+                top: px(BANDEAU + 12.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexEnd,
+                row_gap: px(10),
+                ..default()
+            },
+        ))
+        .id();
+    let e = panneau(commands, Node { width: px(380), display: Display::None, ..default() }, PanneauAlertes);
+    commands.entity(colonne).add_child(e);
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(8)), FlexDirection::Column, 4.0)).with_children(|i| {
             i.spawn(titre("Alertes", 20.0));

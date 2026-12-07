@@ -315,7 +315,8 @@ pub(crate) struct SelectionRes {
     pub(crate) textes: Option<Textes>,
     /// Dernier état connu des unités choisies, vues ou non.
     pub(crate) connues: crate::selection::Connues,
-    rectangle: Option<(Pos, Pos)>,
+    /// Coins (pixels de l'écran) du rectangle de sélection en cours.
+    rectangle: Option<(Vec2, Vec2)>,
     /// Un bouton Rejoindre ou Embarquer attend un clic sur le sol.
     pub(crate) viser: bool,
     /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
@@ -427,6 +428,7 @@ pub fn application(mode: Mode) -> App {
                 voler,
                 passer_globe,
                 souris_unites.run_if(jeu_ouvert).run_if(en_jeu),
+                cadre_selection.run_if(en_jeu),
                 textes_selection,
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
@@ -1569,7 +1571,7 @@ fn souris_unites(
     {
         *bouge |= debut.distance(c) > 4.0;
         if *bouge && maj {
-            sel.rectangle = monde(*debut).zip(monde(c));
+            sel.rectangle = Some((*debut, c));
         }
     }
     if boutons.just_released(MouseButton::Left)
@@ -1596,9 +1598,17 @@ fn souris_unites(
                 }
             }
             (true, true, Some(c)) => {
-                if let (Some(a), Some(b)) = (monde(debut), monde(c)) {
-                    sel.selection.rectangle(unites, a, b, false);
-                }
+                // Rectangle de l'écran : chaque cible y est prise à l'endroit où elle est dessinée.
+                let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+                let camera = cameras.iter().find(|(c, _)| c.order == 0);
+                let points = unites.iter().filter_map(|u| {
+                    let (cam, gt) = camera.filter(|_| !globe.actif())?;
+                    let p = ex.position(u.numero).unwrap_or(u.pos);
+                    let h = relief.and(ex.hauteur(u.numero)).unwrap_or(0.0);
+                    let e = cam.world_to_viewport(gt, sol(v, relief, p) + Vec3::Z * h).ok()?;
+                    Some((u.numero, e.to_array()))
+                });
+                sel.selection.rectangle(points, debut.to_array(), c.to_array(), false);
             }
             _ => {}
         }
@@ -2041,6 +2051,16 @@ fn dessiner_unites(
     let k = (PIXELS_VEHICULE * v.echelle / crate::selection::RAYON_VEHICULE).max(1.0);
     for u in &state.unites {
         let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos));
+        // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
+        // seul trait vers le but d'une unité choisie.
+        if relief.is_none() {
+            if sel.selection.0.contains(&u.numero)
+                && let Some(b) = u.but
+            {
+                trait_vers(gizmos, c, u, b);
+            }
+            continue;
+        }
         if u.vehicule.is_some() {
             let cap = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
             let id =
@@ -2109,9 +2129,39 @@ fn dessiner_unites(
         let depart = if obus { pt(t.de) + Vec3::Z * 2.2 } else { pt(t.de) };
         gizmos.line(depart, pt(t.vers()), couleur);
     }
-    if let Some((a, b)) = sel.rectangle {
-        let (a, b) = (pt(a), pt(b));
-        gizmos.rect(Isometry3d::from_translation((a + b) / 2.0), (b - a).truncate().abs(), jaune);
+}
+
+/// Cadre du rectangle de sélection, à l'écran.
+#[derive(Component)]
+struct CadreSelection;
+
+/// Cadre du rectangle de sélection : un nœud d'interface, dans le plan de l'écran.
+fn cadre_selection(mut commands: Commands, sel: Res<SelectionRes>, mut cadre: Query<&mut Node, With<CadreSelection>>) {
+    let Ok(mut n) = cadre.single_mut() else {
+        commands.spawn((
+            CadreSelection,
+            Node {
+                position_type: PositionType::Absolute,
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+            BorderColor::all(crate::interface::charte::PAPIER),
+            BackgroundColor(Color::srgba(0.93, 0.89, 0.82, 0.08)),
+            GlobalZIndex(10),
+        ));
+        return;
+    };
+    match sel.rectangle {
+        Some((a, b)) => {
+            let (min, max) = (a.min(b), a.max(b));
+            n.display = Display::Flex;
+            n.left = px(min.x);
+            n.top = px(min.y);
+            n.width = px(max.x - min.x);
+            n.height = px(max.y - min.y);
+        }
+        None => n.display = Display::None,
     }
 }
 
@@ -2203,8 +2253,17 @@ fn dessiner_aeronefs(
         let r = crate::selection::RAYON_AERONEF * k;
         let type_ = state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre)));
         let (id, fixe) = (type_.map(|t| t.id.as_str()), type_.is_some_and(|t| t.voilure_fixe.is_some()));
+        // Sur la carte, le symbole vient de `positions` : ici, le seul trait vers le but.
+        if relief.is_none() {
+            if sel.selection.0.contains(&a.numero)
+                && let Some(b) = a.but
+            {
+                gizmos.line(c, sol(v, relief, b), Color::srgba(0.93, 0.89, 0.82, 0.3));
+            }
+            continue;
+        }
         let modele = modele_de(state, beta1_common::affichage::GenreModele::Aeronef, id)
-            .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
+            .filter(|m| modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
             modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: a.numero,
@@ -2729,19 +2788,19 @@ fn carte_recevoir(
     }
 }
 
-/// Liste des territoires, en haut à droite, dès que la population est connue.
-fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mut faite: Local<bool>) {
+/// Liste des territoires, en haut à droite, dès que la population est connue : en tête de
+/// la colonne de droite, au-dessus des alertes.
+fn liste_territoires(
+    mut commands: Commands,
+    couches: Res<CouchesPopulation>,
+    colonne: Query<Entity, With<crate::interface::alertes::ColonneDroite>>,
+    mut faite: Local<bool>,
+) {
     let (false, Some(pop)) = (*faite, &couches.population) else { return };
     let liste = territoires::territoires(&pop.etendues);
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: px(crate::interface::BANDEAU + 12.0),
-            right: px(12),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(4),
-            ..default()
-        })
+    let Ok(colonne) = colonne.single() else { return };
+    let e = commands
+        .spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() })
         .with_children(|c| {
             for (k, t) in liste.into_iter().enumerate() {
                 c.spawn((
@@ -2754,7 +2813,9 @@ fn liste_territoires(mut commands: Commands, couches: Res<CouchesPopulation>, mu
                 ))
                 .with_child(Text::new(format!("{} {}", k + 1, t.nom)));
             }
-        });
+        })
+        .id();
+    commands.entity(colonne).insert_children(0, &[e]);
     *faite = true;
 }
 

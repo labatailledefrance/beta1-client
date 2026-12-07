@@ -177,18 +177,24 @@ impl Selection {
         }
     }
 
-    /// Toutes les cibles du rectangle de coins `a` et `b`, ajoutées à la sélection si `ajouter`.
-    pub fn rectangle(&mut self, unites: &[Cible], a: Pos, b: Pos, ajouter: bool) {
+    /// Toutes les cibles dont le point à l'écran (`points` : numéro, pixels) tombe dans le
+    /// rectangle de coins `a` et `b` (pixels), ajoutées à la sélection si `ajouter`. Le
+    /// rectangle est celui de l'écran, pas du sol : en vue inclinée, il ne se déforme pas.
+    pub fn rectangle(
+        &mut self,
+        points: impl IntoIterator<Item = (u32, [f32; 2])>,
+        a: [f32; 2],
+        b: [f32; 2],
+        ajouter: bool,
+    ) {
         if !ajouter {
             self.0.clear();
         }
-        let v = a.vector_to(b);
-        let (x0, x1) = (v[0].min(0.0), v[0].max(0.0));
-        let (y0, y1) = (v[1].min(0.0), v[1].max(0.0));
-        for u in unites {
-            let w = a.vector_to(u.pos);
-            if (x0..=x1).contains(&w[0]) && (y0..=y1).contains(&w[1]) {
-                self.0.insert(u.numero);
+        let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+        for (n, p) in points {
+            if (x0..=x1).contains(&p[0]) && (y0..=y1).contains(&p[1]) {
+                self.0.insert(n);
             }
         }
     }
@@ -511,6 +517,11 @@ mod tests {
         }
     }
 
+    /// Projection d'essai : un pixel par mètre depuis Brest.
+    fn ecran(c: &[Cible]) -> Vec<(u32, [f32; 2])> {
+        c.iter().map(|c| (c.numero, BREST.vector_to(c.pos))).collect()
+    }
+
     #[test]
     fn clic_rectangle_et_resume() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0]), u(3, 1, [50.0, 0.0])];
@@ -524,7 +535,7 @@ mod tests {
         assert_eq!(s.numeros(), [1], "Maj + clic retire");
         s.cliquer(&unites, BREST.offset([20.0, 0.0]), 1.5, false);
         assert!(s.numeros().is_empty(), "clic dans le vide");
-        s.rectangle(&unites, BREST.offset([5.0, 1.0]), BREST.offset([-1.0, -1.0]), false);
+        s.rectangle(ecran(&unites), [5.0, 1.0], [-1.0, -1.0], false);
         assert_eq!(s.numeros(), [0, 1, 2]);
         s.garder_vues(&unites[1..]);
         assert_eq!(s.numeros(), [1, 2]);
@@ -546,7 +557,7 @@ mod tests {
         );
         assert_eq!(s.contenants(&unites, &aeronefs), [8]);
         // Soldats choisis, clic droit sur l'aéronef posé : ils y embarquent.
-        s.rectangle(&cibles(&unites, &aeronefs), BREST.offset([-1.0, -1.0]), BREST.offset([5.0, 1.0]), false);
+        s.rectangle(ecran(&cibles(&unites, &aeronefs)), [-1.0, -1.0], [5.0, 1.0], false);
         assert_eq!(s.numeros(), [0, 1, 2]);
         assert_eq!(
             s.resume(&unites, &aeronefs, Some(&c), &t),
@@ -585,7 +596,7 @@ mod tests {
         );
         assert_eq!(s.contenants(&unites, &[]), [10]);
         // Soldats et VBCI choisis, clic droit sur le VBCI : les soldats y montent, le VBCI reste.
-        s.rectangle(&cibles(&unites, &[]), BREST.offset([-1.0, -1.0]), BREST.offset([31.0, 1.0]), false);
+        s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [31.0, 1.0], false);
         assert_eq!(s.numeros(), [0, 1, 10]);
         let o = s.clic_droit(&unites, &[], Some(&c), BREST.offset([31.0, 0.0]), 1.0, None);
         assert_eq!(o, [(vec![0, 1], Consigne::Embarquer { vehicule: 10 })]);
