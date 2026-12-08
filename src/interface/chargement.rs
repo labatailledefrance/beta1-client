@@ -166,7 +166,8 @@ pub(super) fn choisir(
             .into_iter()
             .take(MAX_DEPOTS)
             .map(|(d, x)| {
-                (x.numero, DEPOT, format!("Dépôt {}", x.numero), format!("à {} m", (d / 10.0).round() * 10.0))
+                let nom = if x.mairie { "Mairie" } else { "Dépôt" };
+                (x.numero, DEPOT, format!("{nom} {}", x.numero), format!("à {} m", (d / 10.0).round() * 10.0))
             })
             .collect()
     } else {
@@ -175,7 +176,8 @@ pub(super) fn choisir(
                 d.stocks.iter().filter(|(_, q)| *q > 0.0).map(move |&(r, q)| {
                     let id = IdRessource(r);
                     let unite = c.ressource(id).map(|t| t.unite);
-                    (d.numero, r, format!("Dépôt {} · {}", d.numero, textes.nom_ressource(c, id)), quantite(q, unite))
+                    let nom = if d.mairie { "Mairie" } else { "Dépôt" };
+                    (d.numero, r, format!("{nom} {} · {}", d.numero, textes.nom_ressource(c, id)), quantite(q, unite))
                 })
             }))
             .collect()

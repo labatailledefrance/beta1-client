@@ -278,11 +278,34 @@ pub fn axe_de_frappe(
     }
 }
 
-/// Circuit en cours de pose : aperçu plein, et son centre.
+/// Cercle au sol de centre `c` et de rayon `r` (m), en `n` segments.
+fn cercle_au_sol(
+    gizmos: &mut Gizmos,
+    v: &crate::vue::Vue,
+    relief: Option<&Terrain>,
+    c: beta1_common::geo::Pos,
+    r: f32,
+    couleur: Color,
+) {
+    let n = 128;
+    let points: Vec<Vec3> = (0..=n)
+        .map(|k| {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU;
+            sol(v, relief, c.offset([r * a.cos(), r * a.sin()]))
+        })
+        .collect();
+    gizmos.linestrip(points, couleur);
+}
+
+/// Circuit, axe ou zone de feu en cours de pose : aperçu plein, et son centre ; pour une
+/// mission de feu, la portée des pièces choisies (minimale et maximale).
+#[allow(clippy::too_many_arguments)]
 pub fn apercu_patrouille(
     p: Res<super::patrouille::Patrouillage>,
     vue: Res<VueRes>,
     terrain: Res<Terrain>,
+    state: Res<crate::app::StateRes>,
+    sel: Res<crate::app::SelectionRes>,
     fenetres: Query<&Window>,
     mut gizmos: Gizmos,
 ) {
@@ -291,6 +314,24 @@ pub fn apercu_patrouille(
         return;
     }
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    if p.pose == super::patrouille::Pose::Feu {
+        let pieces = super::patrouille::pieces(&state.0, &sel);
+        for &(_, pos, min, max) in &pieces {
+            cercle_au_sol(&mut gizmos, v, relief, pos, max, CUIVRE);
+            cercle_au_sol(&mut gizmos, v, relief, pos, min, CUIVRE.with_alpha(0.5));
+        }
+        if let Some((c, r)) = p.zone() {
+            // À portée d'au moins une pièce : la zone en clair ; hors de portée : en cuivre.
+            let a_portee = pieces.iter().any(|&(_, pos, min, max)| (min..=max).contains(&pos.distance(c)));
+            let couleur = if a_portee { PAPIER } else { CUIVRE };
+            cercle_au_sol(&mut gizmos, v, relief, c, f32::from(r), couleur);
+            let centre = sol(v, relief, c);
+            let k = 8.0 * v.echelle;
+            gizmos.line(centre - Vec3::X * k, centre + Vec3::X * k, couleur);
+            gizmos.line(centre - Vec3::Y * k, centre + Vec3::Y * k, couleur);
+        }
+        return;
+    }
     if let Some((de, a)) = p.axe() {
         axe_de_frappe(&mut gizmos, v, relief, de, a, PAPIER, 10.0 * v.echelle);
         return;

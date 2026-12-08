@@ -387,7 +387,13 @@ mod tests {
     #[test]
     fn stock_a_portee() {
         let ici = Pos { tile: beta1_common::geo::TileId { ix: 396, iy: 6931 }, local: [0.0; 2] };
-        let d = |numero, x: f32, q| DepotVue { numero, pos: ici.offset([x, 0.0]), rayon: 600.0, stocks: vec![(3, q)] };
+        let d = |numero, x: f32, q| DepotVue {
+            numero,
+            pos: ici.offset([x, 0.0]),
+            rayon: 600.0,
+            stocks: vec![(3, q)],
+            mairie: false,
+        };
         let depots = [d(0, 100.0, 40.0), d(1, 500.0, 8.0), d(2, 900.0, 100.0)];
         assert_eq!(a_portee(&depots, ici, IdRessource(3)), Some(48.0));
         assert_eq!(a_portee(&depots, ici, IdRessource(0)), None);

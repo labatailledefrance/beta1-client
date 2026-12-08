@@ -36,6 +36,7 @@ pub mod cache;
 pub mod carte;
 pub mod chargement;
 pub mod ciel;
+pub mod cinema;
 pub mod commandement;
 pub mod densite;
 pub mod donnees;

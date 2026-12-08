@@ -62,7 +62,13 @@ pub(super) fn lignes(depots: &[DepotVue], centre: Pos, c: &Catalogue, textes: &T
             stocks.sort_by_key(|(r, _)| *r);
             LigneDepot {
                 pos: depot.pos,
-                titre: format!("Dépôt {} · {} · rayon {} m", depot.numero, distance(d), milliers(depot.rayon)),
+                titre: format!(
+                    "{} {} · {} · rayon {} m",
+                    if depot.mairie { "Mairie" } else { "Dépôt" },
+                    depot.numero,
+                    distance(d),
+                    milliers(depot.rayon)
+                ),
                 stocks: stocks
                     .into_iter()
                     .map(|(r, q)| {

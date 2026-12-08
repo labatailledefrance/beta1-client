@@ -5,11 +5,19 @@
 //! Ordre Frapper (axe de frappe, D-02) : F (ou le bouton), puis clic sur le
 //! premier point visé et glisser jusqu'au dernier ; seuls les aéronefs choisis
 //! qui ont des bombes à bord reçoivent l'ordre.
+//!
+//! Ordre Larguer (largage de fret, D-05) : L (ou le bouton), puis clic sur le début
+//! de l'axe et glisser dans son sens ; seuls les avions choisis capables de larguer
+//! reçoivent l'ordre.
+//!
+//! Mission de feu (D-02) : G (ou le bouton), puis clic au centre de la zone et glisser
+//! jusqu'à son rayon ; la portée des pièces choisies est tracée ; molette : coups par
+//! pièce. Seules les unités qui ont une arme à tir indirect reçoivent l'ordre.
 
 use bevy::prelude::*;
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Consigne, Forme, Patrouille, RAYON_PATROUILLE};
+use beta1_common::protocol::{Consigne, Forme, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
 
 use super::{SourisSurInterface, Toast, envoyer};
 use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
@@ -17,20 +25,40 @@ use crate::reseau::Connection;
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 
-/// Pose d'un circuit en cours.
+/// Ce qui se pose : un circuit, un axe (frappe, largage) ou une zone de feu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pose {
+    Circuit,
+    Frappe,
+    Largage,
+    Feu,
+}
+
+/// Coups par pièce d'une mission de feu, au départ.
+pub const COUPS_DEFAUT: u16 = 6;
+
+/// Pose d'un circuit, d'un axe ou d'une zone en cours.
 #[derive(Resource)]
 pub struct Patrouillage {
     pub actif: bool,
-    /// Axe de frappe au lieu d'un circuit.
-    pub frappe: bool,
+    pub pose: Pose,
     pub forme: Forme,
+    /// Coups par pièce de la mission de feu.
+    pub coups: u16,
     centre: Option<Pos>,
     bout: Option<Pos>,
 }
 
 impl Default for Patrouillage {
     fn default() -> Self {
-        Patrouillage { actif: false, frappe: false, forme: Forme::Cercle, centre: None, bout: None }
+        Patrouillage {
+            actif: false,
+            pose: Pose::Circuit,
+            forme: Forme::Cercle,
+            coups: COUPS_DEFAUT,
+            centre: None,
+            bout: None,
+        }
     }
 }
 
@@ -41,28 +69,50 @@ impl Patrouillage {
         circuit(c, b, self.forme)
     }
 
-    /// Axe de frappe en cours de pose : (premier point visé, dernier).
+    /// Axe de frappe ou de largage en cours de pose : (début, fin).
     pub fn axe(&self) -> Option<(Pos, Pos)> {
-        self.frappe.then_some((self.centre?, self.bout?))
+        matches!(self.pose, Pose::Frappe | Pose::Largage).then_some((self.centre?, self.bout?))
+    }
+
+    /// Zone de la mission de feu en cours de pose : (centre, rayon en m).
+    pub fn zone(&self) -> Option<(Pos, u16)> {
+        let (c, b) = (self.centre?, self.bout?);
+        (self.pose == Pose::Feu).then(|| (c, rayon_mission(c.distance(b))))
+    }
+
+    fn commencer_pose(&mut self, pose: Pose) {
+        self.actif = true;
+        self.pose = pose;
+        self.centre = None;
+        self.bout = None;
     }
 
     /// Commence la pose d'un axe de frappe (bouton ou touche F).
     pub fn commencer_frappe(&mut self, toast: &mut Toast) {
-        self.actif = true;
-        self.frappe = true;
-        self.centre = None;
-        self.bout = None;
+        self.commencer_pose(Pose::Frappe);
         toast.montrer(
             "Frappe : clic sur le premier point visé et glisser jusqu'au dernier · Échap : annuler".to_owned(),
         );
     }
 
+    /// Commence la pose d'un axe de largage (bouton ou touche L).
+    pub fn commencer_largage(&mut self, toast: &mut Toast) {
+        self.commencer_pose(Pose::Largage);
+        toast.montrer("Largage : clic sur le début de l'axe et glisser dans son sens · Échap : annuler".to_owned());
+    }
+
+    /// Commence la pose d'une mission de feu (bouton ou touche G).
+    pub fn commencer_feu(&mut self, toast: &mut Toast) {
+        self.commencer_pose(Pose::Feu);
+        toast.montrer(format!(
+            "Mission de feu : clic au centre et glisser jusqu'au rayon · molette : coups par pièce ({}) · Échap : annuler",
+            self.coups
+        ));
+    }
+
     /// Commence la pose (bouton ou touche P).
     pub fn commencer(&mut self, toast: &mut Toast) {
-        self.actif = true;
-        self.frappe = false;
-        self.centre = None;
-        self.bout = None;
+        self.commencer_pose(Pose::Circuit);
         toast.montrer("Patrouille : clic au centre et glisser · R : cercle ou huit · Échap : annuler".to_owned());
     }
 
@@ -71,6 +121,40 @@ impl Patrouillage {
         self.centre = None;
         self.bout = None;
     }
+}
+
+/// Rayon d'une mission de feu tiré d'un glisser de `d` m : au moins 50 m, au plus
+/// [`RAYON_MISSION_MAX`].
+pub fn rayon_mission(d: f32) -> u16 {
+    (d.round() as u32).clamp(50, u32::from(RAYON_MISSION_MAX)) as u16
+}
+
+/// Aéronefs choisis capables de larguer du fret (largage au catalogue).
+pub fn largueurs(state: &crate::state::ClientState, sel: &crate::app::SelectionRes) -> Vec<u32> {
+    let c = state.catalogue.as_ref();
+    sel.connues
+        .aeronefs(&state.aeronefs)
+        .iter()
+        .filter(|a| sel.selection.0.contains(&a.numero))
+        .filter(|a| c.and_then(|c| c.aeronefs().get(usize::from(a.genre))).is_some_and(|t| t.largage.is_some()))
+        .map(|a| a.numero)
+        .collect()
+}
+
+/// Unités choisies qui ont une arme à tir indirect, avec leur portée : (numéro, position,
+/// portée minimale, portée maximale).
+pub fn pieces(state: &crate::state::ClientState, sel: &crate::app::SelectionRes) -> Vec<(u32, Pos, f32, f32)> {
+    let Some(c) = state.catalogue.as_ref() else { return Vec::new() };
+    sel.connues
+        .unites(&state.unites)
+        .iter()
+        .filter(|u| sel.selection.0.contains(&u.numero))
+        .filter_map(|u| {
+            let t = c.unites().get(usize::from(u.genre))?;
+            let i = t.armes.iter().find_map(|d| c.armes().get(usize::from(d.arme.0)).and_then(|a| a.indirect))?;
+            Some((u.numero, u.pos, i.portee_min, i.portee_max))
+        })
+        .collect()
 }
 
 /// Circuit de centre `c` dont le bout du glisser est `b` : rayon borné, axe pour un huit.
@@ -106,6 +190,7 @@ pub fn poser(
     mut toast: ResMut<Toast>,
     affichage: Res<super::Affichage>,
     touches: Res<crate::options::Touches>,
+    mut molette: MessageReader<bevy::input::mouse::MouseWheel>,
 ) {
     use crate::options::Action;
     // P et F ne commencent un circuit ou un axe que dans l'affichage Commandement.
@@ -129,19 +214,40 @@ pub fn poser(
     if touches.juste(Action::Patrouiller, &clavier) && !aeronefs.is_empty() {
         p.commencer(&mut toast);
     }
+    let largueurs = largueurs(&state.0, &sel);
+    let pieces: Vec<u32> = pieces(&state.0, &sel).into_iter().map(|x| x.0).collect();
     if touches.juste(Action::Frapper, &clavier) && !bombardiers.is_empty() {
         p.commencer_frappe(&mut toast);
     }
+    if touches.juste(Action::Larguer, &clavier) && !largueurs.is_empty() {
+        p.commencer_largage(&mut toast);
+    }
+    if touches.juste(Action::MissionDeFeu, &clavier) && !pieces.is_empty() {
+        p.commencer_feu(&mut toast);
+    }
     if !p.actif {
+        molette.clear();
         return;
     }
-    if clavier.just_pressed(KeyCode::Escape) || aeronefs.is_empty() {
+    let sans = match p.pose {
+        Pose::Circuit => aeronefs.is_empty(),
+        Pose::Frappe => bombardiers.is_empty(),
+        Pose::Largage => largueurs.is_empty(),
+        Pose::Feu => pieces.is_empty(),
+    };
+    if clavier.just_pressed(KeyCode::Escape) || sans {
         p.arreter();
         return;
     }
-    if p.frappe && bombardiers.is_empty() {
-        p.arreter();
-        return;
+    // Molette : coups par pièce d'une mission de feu, de 1 à 60.
+    if p.pose == Pose::Feu {
+        let cran: f32 = molette.read().map(|m| m.y.signum()).sum();
+        if cran != 0.0 {
+            p.coups = (i32::from(p.coups) + cran as i32).clamp(1, 60) as u16;
+            toast.montrer(format!("Mission de feu : {} coups par pièce", p.coups));
+        }
+    } else {
+        molette.clear();
     }
     if touches.juste(Action::Tourner, &clavier) {
         p.forme = match p.forme {
@@ -172,13 +278,29 @@ pub fn poser(
         if let Some(connection) = connection
             && state.0.status == ConnectionStatus::Connected
         {
-            envoyer(&connection, vec![(bombardiers, Consigne::Frapper { de, a })], &mut toast);
+            let ordre = match p.pose {
+                Pose::Largage => (largueurs, Consigne::Larguer { de, a }),
+                _ => (bombardiers, Consigne::Frapper { de, a }),
+            };
+            envoyer(&connection, vec![ordre], &mut toast);
         }
         p.arreter();
         return;
     }
     if souris.just_released(MouseButton::Left)
-        && !p.frappe
+        && let Some((centre, rayon)) = p.zone()
+    {
+        if let Some(connection) = connection
+            && state.0.status == ConnectionStatus::Connected
+        {
+            let coups = p.coups;
+            envoyer(&connection, vec![(pieces, Consigne::MissionDeFeu { centre, rayon, coups })], &mut toast);
+        }
+        p.arreter();
+        return;
+    }
+    if souris.just_released(MouseButton::Left)
+        && p.pose == Pose::Circuit
         && let Some(c) = p.circuit()
     {
         if let Some(connection) = connection
@@ -196,6 +318,13 @@ mod tests {
     use beta1_common::geo::TileId;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
+
+    #[test]
+    fn rayon_de_mission_borne() {
+        assert_eq!(rayon_mission(3.0), 50);
+        assert_eq!(rayon_mission(312.4), 312);
+        assert_eq!(rayon_mission(9000.0), RAYON_MISSION_MAX);
+    }
 
     #[test]
     fn rayon_borne_et_axe_du_huit() {

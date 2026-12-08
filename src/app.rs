@@ -394,6 +394,8 @@ pub fn application(mode: Mode) -> App {
         crate::interface::InterfacePlugin { jeu },
         crate::mesure::MesurePlugin,
     ))
+    // Outils de tournage (mode cinéma, captures, trajectoires de caméra) : au jeu seulement.
+    .add_plugins(crate::cinema::CinemaPlugin)
     // Réglages du joueur (graphismes, touches) ; menu d'options au jeu seulement.
     .add_plugins(crate::interface::options::OptionsPlugin { jeu })
     .init_resource::<StateRes>()
@@ -1419,6 +1421,9 @@ fn commandes(
         MouseScrollUnit::Pixel => molette.delta.y / PIXELS_PAR_CRAN,
     }
     .clamp(-CRANS_MAX, CRANS_MAX);
+    // Pose d'une mission de feu : la molette règle les coups, pas le zoom.
+    let crans =
+        if patrouillage.actif && patrouillage.pose == crate::interface::patrouille::Pose::Feu { 0.0 } else { crans };
     if crans != 0.0 {
         globe.vol = None;
         let f = 1.19f32.powf(-crans);
@@ -1827,7 +1832,8 @@ pub fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
 /// Unités et aéronefs estimés entre deux états, à chaque image ; avant le suivi
 /// de la caméra et le dessin, qui lisent les mêmes positions.
 pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, terrain: Res<Terrain>, mut ex: ResMut<Extrapolees>) {
-    let maintenant = temps.elapsed_secs();
+    // Temps du jeu : le temps réel, à la vitesse du serveur (accéléré en essai local).
+    let maintenant = temps.elapsed_secs() * state.0.vitesse;
     let Extrapolees { unites, aeronefs, horloge, ecarts } = &mut *ex;
     let tick = state.0.tick_unites;
     if tick != unites.tick {
@@ -1890,7 +1896,7 @@ fn dessiner(
         *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
     }
     // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
-    let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32;
+    let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32 * state.0.vitesse;
     let Some(v) = &vue.0 else { return };
     if globe.actif() {
         return;
@@ -1936,6 +1942,7 @@ fn dessiner(
         &mut gizmos,
     );
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut gizmos);
+    dessiner_plateformes(v, relief, &state.0, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -2372,6 +2379,52 @@ fn dessiner_munitions(
                 .and_then(|cat| cat.bombes().get(usize::from(m.bombe)))
                 .map_or(20.0, |b| b.rayon_souffle);
             gizmos.circle(Isometry3d::from_translation(impact), souffle, couleur).resolution(32);
+        }
+    }
+}
+
+/// Plateformes de largage sous voile : la plateforme (6 × 2,7 m), ses suspentes et trois
+/// voiles rondes au-dessus ; au sol, la voile affalée à côté (le temps de l'état suivant).
+fn dessiner_plateformes(v: &Vue, relief: Option<&Terrain>, state: &ClientState, gizmos: &mut Gizmos) {
+    use std::f32::consts::TAU;
+    let caisse = crate::interface::charte::CUIVRE;
+    let voile = Color::srgb(0.55, 0.6, 0.45);
+    let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
+    // De loin, une taille minimale à l'écran.
+    let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
+    for p in &state.plateformes {
+        let bas = sol(v, relief, p.pos);
+        let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 } else { 0.0 };
+        let c = bas + Vec3::Z * h;
+        let (l, w) = (3.05 * k, 1.35 * k);
+        let coins = [
+            c + Vec3::new(-l, -w, 0.0),
+            c + Vec3::new(l, -w, 0.0),
+            c + Vec3::new(l, w, 0.0),
+            c + Vec3::new(-l, w, 0.0),
+        ];
+        for i in 0..4 {
+            gizmos.line(coins[i], coins[(i + 1) % 4], caisse);
+            gizmos.line(coins[i], coins[i] + Vec3::Z * 1.2 * k, caisse);
+        }
+        if h > 1.0 {
+            // Trois voiles de 15 m, à 25 m au-dessus, reliées aux coins.
+            for j in 0..3 {
+                let a = j as f32 / 3.0 * TAU;
+                let centre = c + Vec3::new(a.cos() * 9.0 * k, a.sin() * 9.0 * k, 25.0 * k);
+                gizmos.circle(Isometry3d::from_translation(centre), 7.5 * k, voile).resolution(16);
+                for coin in &coins {
+                    gizmos.line(*coin, centre, voile.with_alpha(0.4));
+                }
+            }
+            gizmos.circle(Isometry3d::from_translation(bas), 4.0 * k, ombre).resolution(12);
+        } else {
+            // Au sol : la voile affalée, une tache allongée sous le vent.
+            gizmos.ellipse(
+                Isometry3d::from_translation(bas + Vec3::new(10.0 * k, 0.0, 0.0)),
+                Vec2::new(8.0 * k, 3.0 * k),
+                voile,
+            );
         }
     }
 }

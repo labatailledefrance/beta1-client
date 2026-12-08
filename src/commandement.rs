@@ -461,19 +461,23 @@ pub enum Ordre {
     Debarquer,
     Patrouiller,
     Frapper,
+    MissionDeFeu,
+    Larguer,
     Charger,
     Ravitailler,
     Decontaminer,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 9] = [
+    pub const TOUS: [Ordre; 11] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
         Ordre::Debarquer,
         Ordre::Patrouiller,
         Ordre::Frapper,
+        Ordre::MissionDeFeu,
+        Ordre::Larguer,
         Ordre::Charger,
         Ordre::Ravitailler,
         Ordre::Decontaminer,
@@ -487,6 +491,8 @@ impl Ordre {
             Ordre::Debarquer => "Débarquer",
             Ordre::Patrouiller => "Patrouiller",
             Ordre::Frapper => "Frapper",
+            Ordre::MissionDeFeu => "Mission de feu",
+            Ordre::Larguer => "Larguer",
             Ordre::Charger => "Charger",
             Ordre::Ravitailler => "Ravitailler",
             Ordre::Decontaminer => "Décontaminer",
@@ -501,6 +507,8 @@ impl Ordre {
             Ordre::Debarquer => "B",
             Ordre::Patrouiller => "P",
             Ordre::Frapper => "F",
+            Ordre::MissionDeFeu => "G",
+            Ordre::Larguer => "L",
             Ordre::Charger => "C",
             Ordre::Ravitailler => "V",
             Ordre::Decontaminer => "X",
@@ -675,6 +683,34 @@ pub fn possible(
                 Ok(())
             } else {
                 Err("Aucun aéronef choisi n'a de bombes à bord.")
+            }
+        }
+        Ordre::MissionDeFeu => {
+            let indirecte = |u: &UniteVue| {
+                c.and_then(|c| {
+                    let t = c.unites().get(usize::from(u.genre))?;
+                    Some(
+                        t.armes
+                            .iter()
+                            .any(|d| c.armes().get(usize::from(d.arme.0)).is_some_and(|a| a.indirect.is_some())),
+                    )
+                })
+                .unwrap_or(false)
+            };
+            if unites.iter().any(|u| sel.0.contains(&u.numero) && indirecte(u)) {
+                Ok(())
+            } else {
+                Err("Aucune pièce d'artillerie choisie : seules elles tirent une mission de feu.")
+            }
+        }
+        Ordre::Larguer => {
+            let largueur = |a: &AeronefVue| {
+                c.and_then(|c| c.aeronefs().get(usize::from(a.genre))).is_some_and(|t| t.largage.is_some())
+            };
+            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(a)) {
+                Ok(())
+            } else {
+                Err("Aucun avion choisi ne largue de fret.")
             }
         }
         Ordre::Debarquer => {
@@ -910,6 +946,7 @@ mod tests {
                 voilure_fixe: None,
                 emport: None,
                 fret: None,
+                largage: None,
             }],
             textes: vec![Source {
                 module: "base".into(),
@@ -1083,7 +1120,13 @@ mod tests {
         assert_eq!(possible(Ordre::Charger, &sel(&[1, 2]), &unites, &[], Some(&c)), Ok(()));
         assert_eq!(vehicules_fret(&sel(&[1, 2]), &unites, Some(&c)), vec![2]);
         let o = unites[0].pos;
-        let depots = [DepotVue { numero: 3, pos: o.offset([200.0, 0.0]), rayon: 600.0, stocks: vec![(0, 900.0)] }];
+        let depots = [DepotVue {
+            numero: 3,
+            pos: o.offset([200.0, 0.0]),
+            rayon: 600.0,
+            stocks: vec![(0, 900.0)],
+            mairie: false,
+        }];
         let cibles = [(1, o)];
         assert_eq!(destination(o.offset([1.0, 0.0]), &depots, &cibles, 4.0), Destination::Unite(1));
         assert_eq!(destination(o.offset([190.0, 0.0]), &depots, &cibles, 4.0), Destination::Depot(3));
