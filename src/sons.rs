@@ -355,6 +355,8 @@ pub enum Classe {
 pub fn classe(arme: Option<&beta1_common::catalogue::TypeArme>) -> Classe {
     let rayon = arme.map_or(0.0, crate::state::rayon_max);
     match arme {
+        // Artillerie (tir indirect) : le plus gros calibre.
+        Some(a) if a.indirect.is_some() => Classe::CanonLourd,
         Some(_) if rayon >= 8.0 => Classe::CanonLourd,
         Some(_) if rayon > 0.0 => Classe::Canon,
         Some(a) if a.rafale[1] > 1 => Classe::Mitrailleuse,
@@ -552,6 +554,7 @@ mod tests {
                 ressource: beta1_common::catalogue::IdRessource(0),
                 rayon_effet,
                 efficacite: 1.0,
+                obus: None,
             }],
             portee: 100.0,
             portee_errants: 50.0,
@@ -567,6 +570,7 @@ mod tests {
             facteur_mouvement: 0.5,
             portee_bruit: 100.0,
             tourelle: false,
+            indirect: None,
         };
         assert_eq!(classe(None), Classe::Fusil);
         assert_eq!(classe(Some(&arme([1, 1], 0.0))), Classe::Fusil);

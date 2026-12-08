@@ -497,6 +497,7 @@ mod tests {
                 voilure_fixe: None,
                 emport: None,
                 fret: None,
+                largage: None,
             }],
             textes: vec![Source {
                 module: "base".into(),

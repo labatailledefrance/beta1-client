@@ -32,11 +32,19 @@ pub enum Action {
     Debarquer,
     Patrouiller,
     Frapper,
+    MissionDeFeu,
+    Larguer,
     Charger,
     Ravitailler,
     Decontaminer,
     Tourner,
     Son,
+    Cinema,
+    Capture,
+    SuivreUnite,
+    PointCle,
+    Trajectoire,
+    EffacerTrajectoire,
 }
 
 /// Touches d'une action au plus.
@@ -44,7 +52,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 22] = [
+    pub const TOUTES: [Action; 30] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -62,11 +70,19 @@ impl Action {
         Action::Debarquer,
         Action::Patrouiller,
         Action::Frapper,
+        Action::MissionDeFeu,
+        Action::Larguer,
         Action::Charger,
         Action::Ravitailler,
         Action::Decontaminer,
         Action::Tourner,
         Action::Son,
+        Action::Cinema,
+        Action::Capture,
+        Action::SuivreUnite,
+        Action::PointCle,
+        Action::Trajectoire,
+        Action::EffacerTrajectoire,
     ];
 
     /// Identifiant stable, celui du fichier de préférences.
@@ -89,11 +105,19 @@ impl Action {
             Action::Debarquer => "debarquer",
             Action::Patrouiller => "patrouiller",
             Action::Frapper => "frapper",
+            Action::MissionDeFeu => "mission-de-feu",
+            Action::Larguer => "larguer",
             Action::Charger => "charger",
             Action::Ravitailler => "ravitailler",
             Action::Decontaminer => "decontaminer",
             Action::Tourner => "tourner",
             Action::Son => "son",
+            Action::Cinema => "cinema",
+            Action::Capture => "capture",
+            Action::SuivreUnite => "suivre-unite",
+            Action::PointCle => "point-cle",
+            Action::Trajectoire => "trajectoire",
+            Action::EffacerTrajectoire => "effacer-trajectoire",
         }
     }
 
@@ -117,11 +141,19 @@ impl Action {
             Action::Debarquer => "Débarquer",
             Action::Patrouiller => "Patrouiller",
             Action::Frapper => "Frapper",
+            Action::MissionDeFeu => "Mission de feu",
+            Action::Larguer => "Larguer",
             Action::Charger => "Charger",
             Action::Ravitailler => "Ravitailler",
             Action::Decontaminer => "Décontaminer",
             Action::Tourner => "Tourner (construction, patrouille)",
             Action::Son => "Couper le son",
+            Action::Cinema => "Mode cinéma (masquer l'interface)",
+            Action::Capture => "Capture d'écran",
+            Action::SuivreUnite => "Caméra : suivre l'unité choisie",
+            Action::PointCle => "Caméra : ajouter un point clé",
+            Action::Trajectoire => "Caméra : jouer la trajectoire",
+            Action::EffacerTrajectoire => "Caméra : effacer la trajectoire",
         }
     }
 
@@ -146,11 +178,19 @@ impl Action {
             Action::Debarquer => (KeyB, None),
             Action::Patrouiller => (KeyP, None),
             Action::Frapper => (KeyF, None),
+            Action::MissionDeFeu => (KeyG, None),
+            Action::Larguer => (KeyL, None),
             Action::Charger => (KeyC, None),
             Action::Ravitailler => (KeyV, None),
             Action::Decontaminer => (KeyX, None),
             Action::Tourner => (KeyR, None),
             Action::Son => (KeyM, None),
+            Action::Cinema => (KeyH, None),
+            Action::Capture => (F12, None),
+            Action::SuivreUnite => (KeyJ, None),
+            Action::PointCle => (KeyK, None),
+            Action::Trajectoire => (KeyY, None),
+            Action::EffacerTrajectoire => (KeyN, None),
         };
         [Some(a), b]
     }

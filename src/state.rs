@@ -88,6 +88,10 @@ pub struct ClientState {
     pub aeronefs: Vec<AeronefVue>,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
+    /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
+    pub plateformes: Vec<beta1_common::protocol::PlateformeVue>,
+    /// Vitesse du temps donnée au `Welcome` : 1 en partie, plus en essai local (tournage).
+    pub vitesse: f32,
     /// Bâtiments occupés proches de la vue (dernier message) : occupants et zombies entrés (B-02).
     pub batiments: Vec<BatimentVue>,
     /// Tick du dernier message d'unités.
@@ -154,6 +158,8 @@ impl Default for ClientState {
             aeronefs: Vec::new(),
             munitions: Vec::new(),
             batiments: Vec::new(),
+            plateformes: Vec::new(),
+            vitesse: 1.0,
             tick_unites: 0,
             tirs: Vec::new(),
             explosions: Vec::new(),
@@ -204,10 +210,11 @@ impl ClientState {
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
             (
-                Ok(ServerMessage::Welcome { tick, heure, camera, depart, catalogue, affichage }),
+                Ok(ServerMessage::Welcome { tick, heure, vitesse, camera, depart, catalogue, affichage }),
                 ConnectionStatus::Connecting,
             ) => {
                 self.status = ConnectionStatus::Connected;
+                self.vitesse = f32::from(vitesse.max(1));
                 self.tick = Some(tick);
                 self.horloge = Some((tick, heure));
                 self.camera = Some(camera);
@@ -256,10 +263,20 @@ impl ClientState {
                 self.version_densites += 1;
             }
             (
-                Ok(ServerMessage::Unites { tick, unites, aeronefs, tirs, explosions, munitions, batiments }),
+                Ok(ServerMessage::Unites {
+                    tick,
+                    unites,
+                    aeronefs,
+                    tirs,
+                    explosions,
+                    munitions,
+                    plateformes,
+                    batiments,
+                }),
                 ConnectionStatus::Connected,
             ) => {
                 self.unites = unites;
+                self.plateformes = plateformes;
                 self.batiments = batiments;
                 self.aeronefs = aeronefs;
                 self.munitions = munitions;
@@ -425,6 +442,7 @@ mod tests {
         ServerMessage::Welcome {
             tick,
             heure: 1_796_040_000_000,
+            vitesse: 1,
             camera: BREST,
             depart,
             catalogue: catalogue().octets().to_vec(),
@@ -465,6 +483,7 @@ mod tests {
                 tirs: vec![tir],
                 explosions: vec![],
                 munitions: vec![],
+                plateformes: vec![],
                 batiments: vec![],
             }
             .encode(),
@@ -478,6 +497,7 @@ mod tests {
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
+                plateformes: vec![],
                 batiments: vec![],
             }
             .encode(),
@@ -491,6 +511,7 @@ mod tests {
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
+                plateformes: vec![],
                 batiments: vec![],
             }
             .encode(),
@@ -523,6 +544,7 @@ mod tests {
         let w = ServerMessage::Welcome {
             tick: 1,
             heure: 0,
+            vitesse: 1,
             camera: BREST,
             depart,
             catalogue: b"CATA".to_vec(),
@@ -677,8 +699,16 @@ mod tests_meteo {
         let depart = Depart { publication: "abcd".into(), densite: 0.0, zones: 1, sans_zombie: Vec::new() };
         let camera = beta1_common::geo::Pos { tile: beta1_common::geo::TileId { ix: 146, iy: 6839 }, local: [0.0; 2] };
         s.receive(
-            &ServerMessage::Welcome { tick: 100, heure: 5_000, camera, depart, catalogue: vec![], affichage: vec![] }
-                .encode(),
+            &ServerMessage::Welcome {
+                tick: 100,
+                heure: 5_000,
+                vitesse: 1,
+                camera,
+                depart,
+                catalogue: vec![],
+                affichage: vec![],
+            }
+            .encode(),
         );
         assert_eq!(s.heure(0.0), Some(5_000));
         s.receive(&ServerMessage::State { tick: 140, joueurs: 1 }.encode());
@@ -696,8 +726,16 @@ mod tests_meteo {
         let depart = Depart { publication: "abcd".into(), densite: 0.0, zones: 1, sans_zombie: Vec::new() };
         let p = beta1_common::geo::Pos { tile: beta1_common::geo::TileId { ix: 146, iy: 6839 }, local: [0.0; 2] };
         s.receive(
-            &ServerMessage::Welcome { tick: 100, heure: 0, camera: p, depart, catalogue: vec![], affichage: vec![] }
-                .encode(),
+            &ServerMessage::Welcome {
+                tick: 100,
+                heure: 0,
+                vitesse: 1,
+                camera: p,
+                depart,
+                catalogue: vec![],
+                affichage: vec![],
+            }
+            .encode(),
         );
         let pret = ItineraireVue {
             numero: 7,

@@ -214,6 +214,8 @@ pub fn action_ordre(o: Ordre) -> Option<Action> {
         Ordre::Debarquer => Some(Action::Debarquer),
         Ordre::Patrouiller => Some(Action::Patrouiller),
         Ordre::Frapper => Some(Action::Frapper),
+        Ordre::MissionDeFeu => Some(Action::MissionDeFeu),
+        Ordre::Larguer => Some(Action::Larguer),
         Ordre::Charger => Some(Action::Charger),
         Ordre::Ravitailler => Some(Action::Ravitailler),
         Ordre::Decontaminer => Some(Action::Decontaminer),

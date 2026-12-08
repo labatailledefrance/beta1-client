@@ -205,6 +205,8 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Charger { navette: true, .. } => "Navette",
             Consigne::Ravitailler { .. } => "Ravitailler",
             Consigne::Decontaminer { .. } => "Décontaminer",
+            Consigne::MissionDeFeu { .. } => "Mission de feu",
+            Consigne::Larguer { .. } => "Larguer",
         };
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
@@ -890,6 +892,7 @@ fn choisir_carte(
 }
 
 /// La caméra suit les unités suivies : son point visé glisse vers leur centre.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn suivre(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
@@ -898,6 +901,8 @@ pub(crate) fn suivre(
     mut hauteur: ResMut<HauteurVisee>,
     globe: Res<crate::app::GlobeRes>,
     ex: Res<crate::app::Extrapolees>,
+    cinema: Option<Res<crate::cinema::Cinema>>,
+    temps: Res<Time>,
 ) {
     let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
         if hauteur.0 != 0.0 {
@@ -958,8 +963,12 @@ pub(crate) fn suivre(
         .chain(munitions.iter().map(|&(_, h)| h))
         .collect();
     hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
-    // Le point visé est sur les modèles interpolés : ils restent immobiles à l'écran.
-    v.centre = but;
+    // Le point visé est sur les modèles interpolés : ils restent immobiles à l'écran ; en
+    // mode cinéma, il glisse vers eux (suivi doux).
+    v.centre = match cinema {
+        Some(c) if c.actif => crate::cinema::glisser(v.centre, but, temps.delta_secs()),
+        _ => but,
+    };
     v.recaler();
 }
 
@@ -986,8 +995,10 @@ fn ordres(
         let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
         let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))
             || (sel.decontaminer && b.0 == Ordre::Decontaminer)
-            || (patrouillage.actif && !patrouillage.frappe && b.0 == Ordre::Patrouiller)
-            || (patrouillage.actif && patrouillage.frappe && b.0 == Ordre::Frapper);
+            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
+            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
+            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Largage && b.0 == Ordre::Larguer)
+            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Feu && b.0 == Ordre::MissionDeFeu);
         let (f, t) = match (&ok, vise, r.cursor_over()) {
             (_, true, _) => (AMI_FOND, AMI),
             (Ok(()), _, true) => (ACTIF, PAPIER),
@@ -1029,6 +1040,14 @@ fn ordres(
                 "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
                     .to_owned(),
             ),
+            (Some((Ordre::MissionDeFeu, Ok(()))), Affichage::Commandement) => Some(
+                "Mission de feu — clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
+                    .to_owned(),
+            ),
+            (Some((Ordre::Larguer, Ok(()))), Affichage::Commandement) => Some(
+                "Larguer — clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
+                    .to_owned(),
+            ),
             (Some((Ordre::Decontaminer, Ok(()))), Affichage::Commandement) => Some(
                 "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
                     .to_owned(),
@@ -1061,6 +1080,8 @@ fn ordres(
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut sel, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
         Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
+        Ordre::Larguer => patrouillage.commencer_largage(&mut toast),
+        Ordre::MissionDeFeu => patrouillage.commencer_feu(&mut toast),
         Ordre::Tenir | Ordre::Debarquer => {
             let Some(connection) = connection else { return };
             if s.status != ConnectionStatus::Connected {
