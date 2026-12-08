@@ -27,7 +27,6 @@ use beta1_common::protocol::PhaseVol;
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::extrapolation::Mouvement;
 use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Role, SousMaillage, Texture};
-use crate::rendu::{MatSilhouette, SilhouetteExt};
 use crate::reseau::Requetes;
 
 /// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle).
@@ -50,9 +49,6 @@ const PIQUE_MAX: f32 = 0.2;
 const ASSIETTE_MAX: f32 = 0.45;
 /// Postcombustion : pendant le roulage au décollage et le début de la montée (s).
 const POSTCOMBUSTION: f32 = 20.0;
-/// Silhouette (C-06) : un obstacle compte s'il est à plus de cette distance (m, à
-/// l'échelle du modèle) devant l'origine du véhicule ; en deçà, ce sont ses propres faces.
-const MARGE_SILHOUETTE: f32 = 5.5;
 /// Pesanteur (m/s²).
 const G: f32 = 9.81;
 
@@ -229,9 +225,8 @@ fn maillage(s: &SousMaillage) -> Mesh {
         .with_inserted_indices(Indices::U16(s.indices.clone()))
 }
 
-/// Ce qui sert à tous les modèles : silhouette à travers les murs (C-06), flamme.
+/// Ce qui sert à tous les modèles : flamme de postcombustion.
 struct Communs {
-    silhouette: Handle<MatSilhouette>,
     flamme: (Handle<Mesh>, Handle<StandardMaterial>),
 }
 
@@ -272,7 +267,7 @@ impl Geometrie {
 const AXE: f32 = 1.2;
 
 /// Une pièce posée : son entité (qui tourne autour du pivot), et les entités de
-/// ses sous-maillages du niveau affiché et de leurs silhouettes.
+/// ses sous-maillages du niveau affiché.
 type PiecePosee = (Entity, Vec<Entity>);
 /// Un véhicule posé : racine, pièces, niveau affiché.
 type Pose = (Entity, Vec<PiecePosee>, usize);
@@ -328,7 +323,6 @@ fn charger(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut silhouettes: ResMut<Assets<MatSilhouette>>,
 ) {
     let v = &mut *v;
     if v.communs.is_none() {
@@ -347,14 +341,7 @@ fn charger(
             cull_mode: None,
             ..default()
         });
-        let silhouette = silhouettes.add(MatSilhouette {
-            base: crate::rendu::base_silhouette(),
-            extension: SilhouetteExt {
-                couleur: crate::rendu::couleur_silhouette(crate::interface::charte::AMI),
-                reglage: Vec4::new(MARGE_SILHOUETTE, 1.0, 0.0, 0.0),
-            },
-        });
-        v.communs = Some(Communs { silhouette, flamme: (cone, feu) });
+        v.communs = Some(Communs { flamme: (cone, feu) });
     }
     if let Some(p) = &donnees.0.publications {
         let manquants = v.manquants.get_mut().map(std::mem::take).unwrap_or_default();
@@ -405,23 +392,15 @@ fn charger(
     }
 }
 
-/// Pose les sous-maillages du niveau `niveau` d'une pièce (et leurs silhouettes).
-fn poser_niveau(
-    commands: &mut Commands,
-    pret: &ModelePret,
-    communs: &Communs,
-    k: usize,
-    niveau: usize,
-    piece: Entity,
-) -> Vec<Entity> {
-    let mut entites = Vec::new();
-    for (h, m) in &pret.meshes[k][niveau] {
-        let materiau = pret.materiaux.get(*m).cloned().unwrap_or_default();
-        entites.push(commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau), ChildOf(piece))).id());
-        entites
-            .push(commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(communs.silhouette.clone()), ChildOf(piece))).id());
-    }
-    entites
+/// Pose les sous-maillages du niveau `niveau` d'une pièce.
+fn poser_niveau(commands: &mut Commands, pret: &ModelePret, k: usize, niveau: usize, piece: Entity) -> Vec<Entity> {
+    pret.meshes[k][niveau]
+        .iter()
+        .map(|(h, m)| {
+            let materiau = pret.materiaux.get(*m).cloned().unwrap_or_default();
+            commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau), ChildOf(piece))).id()
+        })
+        .collect()
 }
 
 /// Écart d'angle de `a` à `b`, dans ]-π, π].
@@ -492,7 +471,7 @@ pub(crate) fn poser(
             for (k, piece) in modele.pieces.iter().enumerate() {
                 let parent = piece.parent.map_or(racine, |i| pieces[i].0);
                 let e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(parent))).id();
-                pieces.push((e, poser_niveau(&mut commands, pret, communs, k, niveau, e)));
+                pieces.push((e, poser_niveau(&mut commands, pret, k, niveau, e)));
             }
             (racine, pieces, niveau)
         });
@@ -505,7 +484,7 @@ pub(crate) fn poser(
                 for x in sous.drain(..) {
                     commands.entity(x).despawn();
                 }
-                *sous = poser_niveau(&mut commands, pret, communs, k, niveau, *e);
+                *sous = poser_niveau(&mut commands, pret, k, niveau, *e);
             }
             *affiche = niveau;
         }

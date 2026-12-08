@@ -91,8 +91,6 @@ mod rendu;
 mod reseau;
 mod sons;
 mod terrain;
-/// Bâtiments tramés devant les unités (C-06).
-mod transparence;
 mod vehicules;
 
 /// Point d'entrée du client (`src/main.rs`).
