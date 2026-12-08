@@ -38,6 +38,7 @@ pub mod chargement;
 pub mod ciel;
 pub mod cinema;
 pub mod commandement;
+pub mod credits;
 pub mod densite;
 pub mod donnees;
 

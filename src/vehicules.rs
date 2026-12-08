@@ -1,5 +1,6 @@
 //! Véhicules terrestres et aéronefs affichés avec leurs modèles
-//! (`modeles/vehicules.p24v`, [`crate::modeles_vehicules`]) : sur le relief,
+//! (`modeles/vehicules/<nom>.p24v`, [`crate::modeles_vehicules`], téléchargé à
+//! la première apparition du modèle et lu en tâche de fond) : sur le relief,
 //! chacun est un petit arbre d'entités, une par pièce (caisse, tourelle,
 //! rotors…), posé là où `dessiner` l'a placé ; les rotors tournent en vol. Le
 //! modèle d'un type vient de l'affichage envoyé par le serveur
@@ -13,18 +14,19 @@
 //! ralentissent posés ; postcombustion d'un avion au décollage. Un avion a
 //! son origine au centre du modèle : il est relevé sur ses roues.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::protocol::PhaseVol;
 
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::extrapolation::Mouvement;
-use crate::modeles_arbres::Niveau;
-use crate::modeles_vehicules::{self, Genre, Modeles, Role};
+use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Role, SousMaillage, Texture};
 use crate::rendu::{MatSilhouette, SilhouetteExt};
 use crate::reseau::Requetes;
 
@@ -65,8 +67,9 @@ impl Plugin for VehiculesPlugin {
     }
 }
 
+/// Requête d'un fichier de modèle : indice de son nom dans `VehiculesRes::noms`.
 #[derive(Clone, Copy)]
-struct ReqVehicules;
+struct ReqVehicules(u16);
 
 /// Un véhicule ou un aéronef à poser, d'après `dessiner` : centre du rendu
 /// (au sol pour un véhicule), cap (rad), échelle (taille minimale à l'écran) ;
@@ -149,15 +152,85 @@ impl Anim {
 #[derive(Resource, Default)]
 pub struct PosesVehicules(pub Vec<PoseVehicule>);
 
-/// Modèles prêts : maillages des deux niveaux de chaque pièce (aucun pour
-/// une pièce vide, qui ne sert que de pivot à ses enfants), bas du modèle et
-/// tuyères d'un avion.
-struct Prets {
-    modeles: Modeles,
-    meshes: HashMap<String, Vec<[Option<Handle<Mesh>>; 2]>>,
-    geometrie: HashMap<String, Geometrie>,
-    materiau: Handle<StandardMaterial>,
-    /// Silhouette à travers les murs (C-06).
+/// Un modèle prêt à poser : pièces (rôles, pivots), et pour chaque pièce et
+/// chaque niveau, ses maillages et l'indice de leur matériau (aucun pour une
+/// pièce vide, qui ne sert que de pivot à ses enfants).
+pub(crate) struct ModelePret {
+    pub modele: Modele,
+    pub meshes: Vec<[Vec<MaillagePret>; 2]>,
+    pub materiaux: Vec<Handle<StandardMaterial>>,
+}
+
+/// Un sous-maillage envoyé au GPU et l'indice de son matériau.
+pub(crate) type MaillagePret = (Handle<Mesh>, usize);
+
+/// Envoie au GPU les maillages et les textures d'un modèle lu.
+pub(crate) fn preparer(
+    mut modele: Modele,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    mats: &mut Assets<StandardMaterial>,
+) -> ModelePret {
+    let materiaux = modele
+        .materiaux
+        .iter_mut()
+        .map(|m| {
+            let [r, g, b, a] = m.couleur;
+            mats.add(StandardMaterial {
+                base_color: Color::linear_rgba(r, g, b, a),
+                base_color_texture: m.texture.take().map(|t| images.add(image(t))),
+                perceptual_roughness: 0.85,
+                reflectance: 0.2,
+                // Quelques faces des modèles d'origine sont à l'envers.
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })
+        })
+        .collect();
+    let maillages = modele
+        .pieces
+        .iter()
+        .map(|p| [0, 1].map(|n| p.niveaux[n].iter().map(|s| (meshes.add(maillage(s)), s.materiau)).collect()))
+        .collect();
+    ModelePret { modele, meshes: maillages, materiaux }
+}
+
+/// Texture d'un modèle : répétée (chenilles, grilles), mipmaps et filtrage anisotrope.
+fn image(t: Texture) -> Image {
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let mut image = Image::new_uninit(
+        Extent3d { width: t.largeur, height: t.hauteur, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(t.octets);
+    image.texture_descriptor.mip_level_count = t.niveaux;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    image
+}
+
+/// Maillage indexé d'un sous-maillage : normales lissées, coordonnées de texture.
+fn maillage(s: &SousMaillage) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, s.positions.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, s.normales.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, s.uv.clone())
+        .with_inserted_indices(Indices::U16(s.indices.clone()))
+}
+
+/// Ce qui sert à tous les modèles : silhouette à travers les murs (C-06), flamme.
+struct Communs {
     silhouette: Handle<MatSilhouette>,
     flamme: (Handle<Mesh>, Handle<StandardMaterial>),
 }
@@ -173,8 +246,8 @@ struct Geometrie {
 }
 
 impl Geometrie {
-    fn de(m: &modeles_vehicules::Modele) -> Geometrie {
-        let points = || m.pieces.iter().flat_map(|p| p.niveaux[0].positions.iter());
+    fn de(m: &Modele) -> Geometrie {
+        let points = || m.points(0);
         let bas = points().map(|p| p[2]).fold(f32::MAX, f32::min);
         // Fuselage : les points proches de l'axe (ni ailes ni empennages latéraux) et
         // dans la moitié basse de cette tranche (pas la dérive, qui recule plus loin
@@ -198,15 +271,26 @@ impl Geometrie {
 /// Demi-largeur de la tranche du fuselage autour de l'axe (m).
 const AXE: f32 = 1.2;
 
-/// Un véhicule posé : racine, pièces et leurs silhouettes, niveau affiché.
-type Pose = (Entity, Vec<(Entity, Entity)>, usize);
+/// Une pièce posée : son entité (qui tourne autour du pivot), et les entités de
+/// ses sous-maillages du niveau affiché et de leurs silhouettes.
+type PiecePosee = (Entity, Vec<Entity>);
+/// Un véhicule posé : racine, pièces, niveau affiché.
+type Pose = (Entity, Vec<PiecePosee>, usize);
+
+/// Lecture d'un fichier de modèle, en tâche de fond : nom demandé, modèles lus.
+type Lecture = Task<(String, Result<Modeles, String>)>;
 
 #[derive(Resource, Default)]
 pub struct VehiculesRes {
-    demande: bool,
-    recu: Option<Modeles>,
-    prets: Option<Prets>,
-    /// Entités posées : numéro → (racine, pièces et leurs silhouettes, niveau affiché).
+    communs: Option<Communs>,
+    /// Modèles demandés au serveur de données : le numéro de la requête est leur indice.
+    noms: Vec<String>,
+    demandes: HashSet<String>,
+    /// Modèles voulus à l'affichage et pas encore demandés (rempli par [`VehiculesRes::a_modele`]).
+    manquants: Mutex<HashSet<String>>,
+    lectures: Vec<Lecture>,
+    prets: HashMap<String, (ModelePret, Geometrie)>,
+    /// Entités posées : numéro → (racine, pièces et leurs sous-maillages, niveau affiché).
     poses: HashMap<u32, Pose>,
     /// Animation des aéronefs, et flammes de postcombustion posées.
     anims: HashMap<u32, Anim>,
@@ -221,9 +305,19 @@ impl VehiculesRes {
         self.anims.get(&numero).map(|a| a.regime)
     }
 
-    /// Le modèle `nom` est-il prêt à être affiché ?
+    /// Le modèle `nom` est-il prêt à être affiché ? S'il ne l'est pas, il est
+    /// demandé : chaque modèle n'est téléchargé que s'il est affiché.
     pub fn a_modele(&self, nom: &str) -> bool {
-        self.prets.as_ref().is_some_and(|p| p.meshes.contains_key(nom))
+        if self.prets.contains_key(nom) {
+            return true;
+        }
+        if !self.demandes.contains(nom)
+            && let Ok(mut m) = self.manquants.lock()
+            && !m.contains(nom)
+        {
+            m.insert(nom.to_owned());
+        }
+        false
     }
 }
 
@@ -232,22 +326,12 @@ fn charger(
     requetes: NonSend<Requetes<ReqVehicules>>,
     mut v: ResMut<VehiculesRes>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut silhouettes: ResMut<Assets<MatSilhouette>>,
 ) {
-    if !v.demande
-        && let Some(p) = &donnees.0.publications
-    {
-        requetes.get_essentiel(ReqVehicules, &p.url_assets(modeles_vehicules::CHEMIN));
-        v.demande = true;
-    }
-    for (_, r) in requetes.drain() {
-        match r.map_err(|e| format!("{e:?}")).and_then(|rep| Modeles::lire(&rep.octets)) {
-            Ok(m) => v.recu = Some(m),
-            Err(e) => warn!("{} absent ou illisible ({e}) : véhicules en traits", modeles_vehicules::CHEMIN),
-        }
-    }
-    if let Some(modeles) = v.recu.take() {
+    let v = &mut *v;
+    if v.communs.is_none() {
         // Flamme : cône de 3 m pointé vers l'arrière (-X), base à l'origine.
         let cone = meshes.add(
             Mesh::from(Cone::new(0.42, 3.0)).transformed_by(
@@ -255,29 +339,6 @@ fn charger(
                     .with_translation(Vec3::new(-1.5, 0.0, 0.0)),
             ),
         );
-        let meshes = modeles
-            .modeles
-            .iter()
-            .map(|m| {
-                let pieces = m
-                    .pieces
-                    .iter()
-                    .map(|p| {
-                        [0, 1].map(|n| (p.niveaux[n].triangles() > 0).then(|| meshes.add(maillage(&p.niveaux[n]))))
-                    })
-                    .collect();
-                (m.nom.clone(), pieces)
-            })
-            .collect();
-        let materiau = mats.add(StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.85,
-            reflectance: 0.2,
-            // Quelques faces des modèles d'origine sont à l'envers.
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        });
         let feu = mats.add(StandardMaterial {
             base_color: Color::srgba(1.0, 0.62, 0.25, 0.85),
             emissive: LinearRgba::rgb(6.0, 2.6, 0.8),
@@ -286,8 +347,6 @@ fn charger(
             cull_mode: None,
             ..default()
         });
-        let geometrie = modeles.modeles.iter().map(|m| (m.nom.clone(), Geometrie::de(m))).collect();
-        info!("véhicules : {} modèles", modeles.modeles.len());
         let silhouette = silhouettes.add(MatSilhouette {
             base: crate::rendu::base_silhouette(),
             extension: SilhouetteExt {
@@ -295,43 +354,74 @@ fn charger(
                 reglage: Vec4::new(MARGE_SILHOUETTE, 1.0, 0.0, 0.0),
             },
         });
-        v.prets = Some(Prets { modeles, meshes, geometrie, materiau, silhouette, flamme: (cone, feu) });
+        v.communs = Some(Communs { silhouette, flamme: (cone, feu) });
+    }
+    if let Some(p) = &donnees.0.publications {
+        let manquants = v.manquants.get_mut().map(std::mem::take).unwrap_or_default();
+        for nom in manquants {
+            if !v.demandes.insert(nom.clone()) {
+                continue;
+            }
+            match (modeles_vehicules::chemin(&nom), u16::try_from(v.noms.len())) {
+                (Some(c), Ok(k)) => {
+                    requetes.get_essentiel(ReqVehicules(k), &p.url_assets(&c));
+                    v.noms.push(nom);
+                }
+                _ => warn!("modèle « {nom} » : nom refusé, en traits"),
+            }
+        }
+    }
+    for (ReqVehicules(k), r) in requetes.drain() {
+        let nom = v.noms.get(usize::from(k)).cloned().unwrap_or_default();
+        match r {
+            Ok(rep) => {
+                let octets = rep.octets;
+                let tache = AsyncComputeTaskPool::get().spawn(async move {
+                    let lu = Modeles::lire(&octets);
+                    (nom, lu)
+                });
+                v.lectures.push(tache);
+            }
+            Err(e) => warn!("modèle « {nom} » absent ({e:?}) : en traits"),
+        }
+    }
+    let mut i = 0;
+    while i < v.lectures.len() {
+        let Some((nom, lu)) = block_on(future::poll_once(&mut v.lectures[i])) else {
+            i += 1;
+            continue;
+        };
+        drop(v.lectures.swap_remove(i));
+        match lu.map(|m| m.modeles.into_iter().find(|m| m.nom == nom)) {
+            Ok(Some(m)) => {
+                let geometrie = Geometrie::de(&m);
+                info!("modèle « {nom} » : {} pièces, {} matériaux", m.pieces.len(), m.materiaux.len());
+                let pret = preparer(m, &mut meshes, &mut images, &mut mats);
+                v.prets.insert(nom, (pret, geometrie));
+            }
+            Ok(None) => warn!("modèle « {nom} » absent de son fichier : en traits"),
+            Err(e) => warn!("modèle « {nom} » illisible ({e}) : en traits"),
+        }
     }
 }
 
-/// Soupe de triangles à faces plates : normale de chaque face.
-fn maillage(n: &Niveau) -> Mesh {
-    let mut normales = Vec::with_capacity(n.positions.len());
-    for t in n.positions.as_chunks::<3>().0 {
-        let [a, b, c] = t.map(Vec3::from);
-        let nf = (b - a).cross(c - a).normalize_or(Vec3::Z).to_array();
-        normales.extend([nf; 3]);
-    }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, n.positions.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normales)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, n.couleurs.clone())
-        .with_inserted_indices(Indices::U32(n.indices.clone()))
-}
-
-/// Change le maillage d'une entité (pièce ou silhouette) au changement de niveau.
-fn changer_maillage<M: Material>(
+/// Pose les sous-maillages du niveau `niveau` d'une pièce (et leurs silhouettes).
+fn poser_niveau(
     commands: &mut Commands,
-    mesh3d: &mut Query<&mut Mesh3d>,
-    e: Entity,
-    h: Option<&Handle<Mesh>>,
-    materiau: &Handle<M>,
-) {
-    match (h, mesh3d.get_mut(e)) {
-        (Some(h), Ok(mut m)) => m.0 = h.clone(),
-        (Some(h), Err(_)) => {
-            commands.entity(e).insert((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone())));
-        }
-        (None, Ok(_)) => {
-            commands.entity(e).remove::<Mesh3d>();
-        }
-        (None, Err(_)) => {}
+    pret: &ModelePret,
+    communs: &Communs,
+    k: usize,
+    niveau: usize,
+    piece: Entity,
+) -> Vec<Entity> {
+    let mut entites = Vec::new();
+    for (h, m) in &pret.meshes[k][niveau] {
+        let materiau = pret.materiaux.get(*m).cloned().unwrap_or_default();
+        entites.push(commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau), ChildOf(piece))).id());
+        entites
+            .push(commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(communs.silhouette.clone()), ChildOf(piece))).id());
     }
+    entites
 }
 
 /// Écart d'angle de `a` à `b`, dans ]-π, π].
@@ -355,10 +445,9 @@ pub(crate) fn poser(
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut v: ResMut<VehiculesRes>,
     mut transforms: Query<&mut Transform, Without<Camera3d>>,
-    mut mesh3d: Query<&mut Mesh3d>,
 ) {
     let v = &mut *v;
-    let Some(prets) = &v.prets else { return };
+    let Some(communs) = &v.communs else { return };
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
     // Disparus (ou passés sur la carte) : retirés.
     v.poses.retain(|numero, (racine, _, _)| {
@@ -374,10 +463,10 @@ pub(crate) fn poser(
     v.flammes.retain(|numero, _| v.poses.contains_key(numero));
     let (t, dt) = (temps.elapsed_secs(), temps.delta_secs());
     for p in &poses.0 {
-        let (Some(modele), Some(handles)) = (prets.modeles.modele(&p.modele), prets.meshes.get(&p.modele)) else {
+        let Some((pret, geo)) = v.prets.get(&p.modele) else {
             continue;
         };
-        let geo = prets.geometrie.get(&p.modele).copied();
+        let (modele, geo) = (&pret.modele, Some(*geo));
         let anim = p.vol.map(|(phase, m)| {
             let a = v.anims.entry(p.numero).or_insert_with(|| Anim {
                 // Vu pour la première fois en vol : rotors déjà en régime.
@@ -399,30 +488,24 @@ pub(crate) fn poser(
             .with_scale(Vec3::splat(p.echelle));
         let (racine, pieces, affiche) = v.poses.entry(p.numero).or_insert_with(|| {
             let racine = commands.spawn((racine_t, Visibility::Visible)).id();
-            let mut pieces: Vec<(Entity, Entity)> = Vec::with_capacity(modele.pieces.len());
+            let mut pieces: Vec<PiecePosee> = Vec::with_capacity(modele.pieces.len());
             for (k, piece) in modele.pieces.iter().enumerate() {
                 let parent = piece.parent.map_or(racine, |i| pieces[i].0);
-                let mut e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(parent)));
-                if let Some(h) = &handles[k][niveau] {
-                    e.insert((Mesh3d(h.clone()), MeshMaterial3d(prets.materiau.clone())));
-                }
-                let e = e.id();
-                let mut s = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(e)));
-                if let Some(h) = &handles[k][niveau] {
-                    s.insert((Mesh3d(h.clone()), MeshMaterial3d(prets.silhouette.clone())));
-                }
-                pieces.push((e, s.id()));
+                let e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(parent))).id();
+                pieces.push((e, poser_niveau(&mut commands, pret, communs, k, niveau, e)));
             }
             (racine, pieces, niveau)
         });
         if let Ok(mut tr) = transforms.get_mut(*racine) {
             *tr = racine_t;
         }
+        // Changement de niveau : les sous-maillages de chaque pièce sont reposés.
         if *affiche != niveau {
-            for (k, (e, s)) in pieces.iter().enumerate() {
-                let h = handles[k][niveau].as_ref();
-                changer_maillage(&mut commands, &mut mesh3d, *e, h, &prets.materiau);
-                changer_maillage(&mut commands, &mut mesh3d, *s, h, &prets.silhouette);
+            for (k, (e, sous)) in pieces.iter_mut().enumerate() {
+                for x in sous.drain(..) {
+                    commands.entity(x).despawn();
+                }
+                *sous = poser_niveau(&mut commands, pret, communs, k, niveau, *e);
             }
             *affiche = niveau;
         }
@@ -465,8 +548,8 @@ pub(crate) fn poser(
                     .with_children(|c| {
                         for y in [-g.ecart, g.ecart] {
                             c.spawn((
-                                Mesh3d(prets.flamme.0.clone()),
-                                MeshMaterial3d(prets.flamme.1.clone()),
+                                Mesh3d(communs.flamme.0.clone()),
+                                MeshMaterial3d(communs.flamme.1.clone()),
                                 Transform::from_xyz(0.0, y, 0.0),
                                 bevy::light::NotShadowCaster,
                             ));
