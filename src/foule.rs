@@ -31,7 +31,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use beta1_common::geo::Pos;
 
 use crate::app::{CameraPrincipale, DonneesRes, StateRes};
-use crate::rendu::{FouleExt, MatFoule, MatSilhouetteFoule, SilhouetteFouleExt};
+use crate::rendu::{FouleExt, MatFoule};
 use crate::reseau::Requetes;
 
 /// Variantes de zombie (tenues), dans l'ordre des fichiers.
@@ -42,17 +42,6 @@ pub const LOIN: f32 = 110.0;
 pub const MAX_CORPS: usize = 400;
 /// Vitesses (m/s) au-delà desquelles un zombie marche, puis court.
 const MARCHE: f32 = 0.2;
-/// Silhouette (C-06) : un obstacle compte s'il est à plus de cette distance (m)
-/// devant le pixel du zombie (plus que son épaisseur).
-const MARGE_SILHOUETTE: f32 = 0.8;
-/// Silhouette (C-06) : seulement pour un zombie qui fait au moins ce nombre de pixels de
-/// haut à l'écran (plus petit, sa silhouette ne se distingue pas)…
-const PIXELS_SILHOUETTE: f32 = 8.0;
-/// … et pour les plus proches de la caméra, ce nombre au plus : chaque silhouette est un
-/// objet transparent, trié et dessiné seul (11 400 à Brest : 18 ms de GPU par image).
-const SILHOUETTES: usize = 1000;
-/// Hauteur d'un zombie (m), pour sa taille à l'écran.
-const HAUTEUR_ZOMBIE: f32 = 1.8;
 const COURSE: f32 = 1.6;
 
 /// Animations des zombies, dans l'ordre des fichiers (`ZA` de `personnages.py`).
@@ -63,19 +52,6 @@ pub enum Animation {
     Course = 2,
     Coup = 3,
     Mort = 4,
-}
-
-/// Distance de la caméra (m) jusqu'à laquelle un zombie a sa silhouette : il y fait au moins
-/// [`PIXELS_SILHOUETTE`] de haut dans une fenêtre de `hauteur` pixels, et il est parmi les
-/// [`SILHOUETTES`] plus proches (`distances` : celles des zombies posés, dans le désordre ;
-/// réordonnées).
-pub fn portee_silhouettes(distances: &mut [f32], hauteur: f32) -> f32 {
-    let taille = HAUTEUR_ZOMBIE * hauteur / (2.0 * (crate::vue::FOV / 2.0).tan() * PIXELS_SILHOUETTE);
-    if distances.len() <= SILHOUETTES {
-        return taille;
-    }
-    let (_, n, _) = distances.select_nth_unstable_by(SILHOUETTES - 1, f32::total_cmp);
-    taille.min(*n)
 }
 
 /// Bornes du format : un fichier qui les dépasse est refusé (il vient du réseau).
@@ -247,8 +223,8 @@ struct Corps {
     e: Option<Entity>,
 }
 
-/// Un niveau d'une variante : maillage, matériau, animation, matériau de la silhouette (C-06).
-type Niveau = (Handle<Mesh>, Handle<MatFoule>, Vat, Handle<MatSilhouetteFoule>);
+/// Un niveau d'une variante : maillage, matériau, animation.
+type Niveau = (Handle<Mesh>, Handle<MatFoule>, Vat);
 
 /// Une variante prête : [près, loin].
 struct Variante {
@@ -266,8 +242,6 @@ pub(crate) struct FouleRes {
     libres: Vec<Entity>,
     /// Entités des corps des tas : la k-ième pose prend la k-ième entité.
     tas: Vec<Entity>,
-    /// Silhouette (fille) de chaque entité du pool.
-    silhouettes: HashMap<Entity, Entity>,
     /// Corps, du plus ancien au plus récent (identifiants consécutifs) ; entités à retirer.
     corps: VecDeque<Corps>,
     prochain_corps: u64,
@@ -309,10 +283,6 @@ struct ReqFoule(usize);
 #[derive(Component)]
 pub(crate) struct Zombie3d;
 
-/// Marque des silhouettes des zombies (C-06), filles de leur zombie.
-#[derive(Component)]
-pub(crate) struct SilhouetteZombie;
-
 pub struct FoulePlugin;
 
 impl Plugin for FoulePlugin {
@@ -335,7 +305,6 @@ fn charger(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<MatFoule>>,
-    mut silhouettes: ResMut<Assets<MatSilhouetteFoule>>,
 ) {
     if !f.demande
         && let Some(p) = &donnees.0.publications
@@ -370,17 +339,9 @@ fn charger(
             let texture = images.add(vat.texture());
             let mat = mats.add(MatFoule {
                 base: StandardMaterial { perceptual_roughness: 0.95, reflectance: 0.15, cull_mode: None, ..default() },
-                extension: FouleExt { vat: texture.clone() },
+                extension: FouleExt { vat: texture },
             });
-            let silhouette = silhouettes.add(MatSilhouetteFoule {
-                base: crate::rendu::base_silhouette(),
-                extension: SilhouetteFouleExt {
-                    vat: texture,
-                    couleur: crate::rendu::couleur_silhouette(crate::interface::charte::ZOMBIE),
-                    reglage: Vec4::new(MARGE_SILHOUETTE, 0.0, 0.0, 0.0),
-                },
-            });
-            (meshes.add(vat.maillage()), mat, vat, silhouette)
+            (meshes.add(vat.maillage()), mat, vat)
         });
         f.variantes.push(Variante { niveaux });
     }
@@ -411,15 +372,11 @@ pub(crate) fn poser(
     mut commands: Commands,
     poses: Res<PosesZombies>,
     temps: Res<Time>,
-    (cameras, fenetres): (Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>, Query<&Window>),
+    cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut f: ResMut<FouleRes>,
     mut q: Query<
         (&mut Transform, &mut Visibility, &mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatFoule>),
         (With<Zombie3d>, Without<Camera3d>),
-    >,
-    mut qs: Query<
-        (&mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatSilhouetteFoule>, &mut Visibility),
-        (With<SilhouetteZombie>, Without<Zombie3d>),
     >,
 ) {
     let f = &mut *f;
@@ -428,14 +385,12 @@ pub(crate) fn poser(
     }
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
     let t = temps.elapsed_secs();
-    let mut distances: Vec<f32> = poses.zombies.iter().map(|p| p.pieds.distance(camera)).collect();
-    let portee = portee_silhouettes(&mut distances, fenetres.single().map_or(720.0, |f| f.height()));
     // Sortis de la vue : cachés, rendus au pool.
     let presents: std::collections::HashSet<u16> = poses.zombies.iter().map(|p| p.n).collect();
     for e in f.retires.drain(..) {
         commands.entity(e).despawn();
     }
-    let FouleRes { vus, libres, variantes, corps, silhouettes, tas, .. } = f;
+    let FouleRes { vus, libres, variantes, corps, tas, .. } = f;
     vus.retain(|n, e| {
         let garde = presents.contains(n);
         if !garde {
@@ -451,52 +406,26 @@ pub(crate) fn poser(
         let graine = u32::from(p.n).wrapping_mul(2_654_435_761) >> 12;
         let variante = &variantes[graine as usize % variantes.len()];
         let loin = usize::from(p.pieds.distance(camera) > LOIN);
-        let (mesh, mat, vat, mat_silhouette) = &variante.niveaux[loin];
+        let (mesh, mat, vat) = &variante.niveaux[loin];
         let rythme = 0.85 + (graine % 7) as f32 * 0.05;
         let image = vat.image(animation(p.vitesse, p.chasse), t * rythme + f32::from(p.n) * 0.377, false);
         let transform = Transform::from_translation(p.pieds)
             .with_rotation(Quat::from_rotation_z(p.cap))
             .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
         let tag = etiquette(image, graine);
-        let visible = if p.pieds.distance(camera) <= portee { Visibility::Inherited } else { Visibility::Hidden };
         let e = *vus.entry(p.n).or_insert_with(|| match libres.pop() {
             Some(e) => e,
-            None => {
-                let e = commands
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(mat.clone()),
-                        MeshTag::new(tag),
-                        transform,
-                        Visibility::Inherited,
-                        Zombie3d,
-                    ))
-                    .id();
-                let s = commands
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(mat_silhouette.clone()),
-                        MeshTag::new(tag),
-                        Transform::IDENTITY,
-                        visible,
-                        SilhouetteZombie,
-                        ChildOf(e),
-                    ))
-                    .id();
-                silhouettes.insert(e, s);
-                e
-            }
+            None => commands
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    MeshTag::new(tag),
+                    transform,
+                    Visibility::Inherited,
+                    Zombie3d,
+                ))
+                .id(),
         });
-        if let Some(Ok((mut mt, mut m3, mut mm, mut vis))) = silhouettes.get(&e).map(|s| qs.get_mut(*s)) {
-            if *vis != visible {
-                *vis = visible;
-            }
-            mt.value = tag;
-            if m3.0 != *mesh {
-                m3.0 = mesh.clone();
-                mm.0 = mat_silhouette.clone();
-            }
-        }
         // Entité créée à cette image : déjà à jour.
         let Ok((mut tr, mut vis, mut mt, mut m3, mut mm)) = q.get_mut(e) else { continue };
         *tr = transform;
@@ -517,7 +446,7 @@ pub(crate) fn poser(
         poses_corps[k] = true;
         let c = &mut corps[k];
         let variante = &variantes[c.graine as usize % variantes.len()];
-        let (mesh, mat, vat, _) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
+        let (mesh, mat, vat) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
         let tag = etiquette(vat.image(Animation::Mort, t - c.depuis, true), c.graine);
         let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(c.cap));
         match c.e.and_then(|e| q.get_mut(e).ok()) {
@@ -548,7 +477,7 @@ pub(crate) fn poser(
     // Tas : la dernière image de la mort, sans animation ; entités en trop cachées.
     for (k, p) in poses.tas.iter().enumerate() {
         let variante = &variantes[p.graine as usize % variantes.len()];
-        let (mesh, mat, vat, _) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
+        let (mesh, mat, vat) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
         let tag = etiquette(vat.image(Animation::Mort, 60.0, true), p.graine);
         let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
         match tas.get(k).and_then(|e| q.get_mut(*e).ok()) {
@@ -661,17 +590,6 @@ mod tests {
         x[fin - 4..].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(Vat::lire(&x).is_err(), "réel");
         assert!(Vat::lire(&[]).is_err());
-    }
-
-    #[test]
-    fn silhouettes_des_zombies_assez_grands_et_proches() {
-        // 1280 × 720 : un zombie de 1,8 m fait 8 pixels à 222 m de la caméra.
-        let mut peu: Vec<f32> = vec![50.0, 300.0, 100.0];
-        let p = portee_silhouettes(&mut peu, 720.0);
-        assert!((p - 222.5).abs() < 0.5, "{p}");
-        // Une foule : les 1000 plus proches seulement.
-        let mut foule: Vec<f32> = (0..5000).rev().map(|k| k as f32 * 0.1).collect();
-        assert_eq!(portee_silhouettes(&mut foule, 720.0), 99.9);
     }
 
     #[test]

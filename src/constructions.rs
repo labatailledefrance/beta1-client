@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction};
 use beta1_common::emprise::Emprise;
@@ -26,7 +27,6 @@ use beta1_common::protocol::{BATIE, ConstructionVue};
 use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
 use crate::interface::charte::{AMI, PANNEAU, PAPIER, Style, ZOMBIE};
 use crate::interface::{Affichage, SourisSurInterface, Toast};
-use crate::modeles_arbres::Niveau;
 use crate::modeles_vehicules::{self, Modeles};
 use crate::reseau::{Connection, Requetes};
 use crate::state::ConnectionStatus;
@@ -343,17 +343,18 @@ fn quarts_depuis(voisin: u8, choisi: u8) -> u8 {
     ((u16::from(choisi.wrapping_sub(voisin)) + u16::from(QUART / 2)) / u16::from(QUART) % 4) as u8
 }
 
-/// Maillages d'un modèle : pièces de près (couleurs des faces), et les mêmes sans couleur
-/// (fantômes, chantiers, d'une teinte unie).
+/// Maillages de près d'un modèle et leurs matériaux (textures peintes) ; fantômes
+/// et chantiers prennent les mêmes maillages, d'une teinte unie.
 struct ModeleConstruction {
-    colores: Vec<Handle<Mesh>>,
-    unis: Vec<Handle<Mesh>>,
+    maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
 }
 
 /// Modèles et matériaux des constructions ; entités posées.
 #[derive(Resource, Default)]
 pub(crate) struct ModelesConstructions {
     demande: bool,
+    /// Lecture du fichier, en tâche de fond.
+    lecture: Option<Task<Result<Modeles, String>>>,
     prets: Option<Prets>,
     /// Constructions posées : numéro → (racine, ce qui les a fait poser).
     posees: HashMap<u32, (Entity, Cle)>,
@@ -388,12 +389,13 @@ const CHANTIER: u8 = 1;
 const FANTOME_BLEU: u8 = 2;
 const FANTOME_ROUGE: u8 = 3;
 
-/// Demande `constructions.p24v`, puis prépare ses maillages et les matériaux.
+/// Demande `constructions.p24v`, le lit en tâche de fond, puis prépare ses maillages et les matériaux.
 pub(crate) fn charger(
     donnees: Res<DonneesRes>,
     requetes: NonSend<Requetes<ReqConstructions>>,
     mut m: ResMut<ModelesConstructions>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     if !m.demande
@@ -403,26 +405,34 @@ pub(crate) fn charger(
         m.demande = true;
     }
     for (_, r) in requetes.drain() {
-        let modeles = match r.map_err(|e| format!("{e:?}")).and_then(|rep| Modeles::lire(&rep.octets)) {
+        match r {
+            Ok(rep) => m.lecture = Some(AsyncComputeTaskPool::get().spawn(async move { Modeles::lire(&rep.octets) })),
+            Err(e) => warn!("{} absent ({e:?}) : constructions sans modèle", modeles_vehicules::CHEMIN_CONSTRUCTIONS),
+        }
+    }
+    let Some(lu) = m.lecture.as_mut().and_then(|t| block_on(future::poll_once(t))) else {
+        return;
+    };
+    m.lecture = None;
+    {
+        let modeles = match lu {
             Ok(x) => x,
             Err(e) => {
-                warn!(
-                    "{} absent ou illisible ({e}) : constructions sans modèle",
-                    modeles_vehicules::CHEMIN_CONSTRUCTIONS
-                );
-                continue;
+                warn!("{} illisible ({e}) : constructions sans modèle", modeles_vehicules::CHEMIN_CONSTRUCTIONS);
+                return;
             }
         };
         let mut prets = HashMap::new();
-        for x in &modeles.modeles {
-            let niveaux: Vec<&Niveau> = x.pieces.iter().map(|p| &p.niveaux[0]).filter(|n| n.triangles() > 0).collect();
-            prets.insert(
-                x.nom.clone(),
-                ModeleConstruction {
-                    colores: niveaux.iter().map(|n| meshes.add(maillage(n, true))).collect(),
-                    unis: niveaux.iter().map(|n| meshes.add(maillage(n, false))).collect(),
-                },
-            );
+        for x in modeles.modeles {
+            let nom = x.nom.clone();
+            let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
+            let maillages = p
+                .meshes
+                .iter()
+                .flat_map(|niveaux| niveaux[0].iter())
+                .map(|(h, k)| (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default()))
+                .collect();
+            prets.insert(nom, ModeleConstruction { maillages });
         }
         let translucide = |c: Color| StandardMaterial {
             base_color: c,
@@ -438,7 +448,7 @@ pub(crate) fn charger(
         m.prets = Some(Prets {
             modeles: prets,
             bati: mats.add(StandardMaterial {
-                base_color: Color::WHITE,
+                base_color: Color::srgb(0.6, 0.6, 0.58),
                 perceptual_roughness: 0.85,
                 reflectance: 0.2,
                 double_sided: true,
@@ -452,24 +462,6 @@ pub(crate) fn charger(
             terre_chantier: mats.add(translucide(rgba(terre, 0.7))),
         });
     }
-}
-
-/// Soupe de triangles à faces plates, avec ou sans la couleur de ses faces.
-fn maillage(n: &Niveau, couleurs: bool) -> Mesh {
-    let mut normales = Vec::with_capacity(n.positions.len());
-    for t in n.positions.as_chunks::<3>().0 {
-        let [a, b, c] = t.map(Vec3::from);
-        let nf = (b - a).cross(c - a).normalize_or(Vec3::Z).to_array();
-        normales.extend([nf; 3]);
-    }
-    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, n.positions.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normales)
-        .with_inserted_indices(Indices::U32(n.indices.clone()));
-    if couleurs {
-        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, n.couleurs.clone());
-    }
-    m
 }
 
 /// Remblai, dans le repère de l'élément (base en z = 0) : prisme du sol aux coins jusqu'à la base.
@@ -516,13 +508,10 @@ fn poser_element(
     };
     match modele {
         Some(m) => {
-            for h in if unis { &m.unis } else { &m.colores } {
-                commands.spawn((
-                    Mesh3d(h.clone()),
-                    MeshMaterial3d(materiau.clone()),
-                    Transform::IDENTITY,
-                    ChildOf(racine),
-                ));
+            // Bâti : ses textures ; chantier et fantômes : la teinte, unie.
+            for (h, propre) in &m.maillages {
+                let mat = if unis { materiau.clone() } else { propre.clone() };
+                commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(mat), Transform::IDENTITY, ChildOf(racine)));
             }
         }
         // Sans modèle : un pavé à ses dimensions.

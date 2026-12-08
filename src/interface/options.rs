@@ -1,5 +1,6 @@
-//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, et touches du clavier
-//! réattribuables (clic sur une case, puis la touche voulue). Ouvert par le bouton
+//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, touches du clavier
+//! réattribuables (clic sur une case, puis la touche voulue), et crédits (le projet,
+//! ses données, les œuvres tierces de `ATTRIBUTIONS.md`, page par page). Ouvert par le bouton
 //! « Options » du bandeau ou par Échap quand rien n'est en cours (sinon Échap annule
 //! d'abord ce qui l'est). Les réglages s'appliquent tout de suite et sont gardés dans les
 //! préférences (fichiers `graphismes` et `touches`). La logique pure est dans
@@ -18,12 +19,16 @@ use super::{Bloque, Suivi};
 use crate::app::{CameraPrincipale, Mode, SelectionRes, jeu_ouvert};
 use crate::carte_lieux::{ecrire_pref, lire_pref};
 use crate::commandement::Ordre;
+use crate::credits::{self, Oeuvre};
 use crate::options::{ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, attribuable};
 use crate::pixel::Pixel;
+use crate::reseau::Requetes;
 
 /// Fichiers de préférences.
 const GRAPHISMES: &str = "graphismes";
 const TOUCHES: &str = "touches";
+/// Œuvres par page de l'onglet Crédits.
+const PAR_PAGE: usize = 12;
 
 /// État du menu.
 #[derive(Resource, Default)]
@@ -35,13 +40,27 @@ pub struct Menu {
     capture: Option<(Action, usize)>,
     /// Ligne d'information (conflit, touche attendue).
     message: String,
+    /// Page de l'onglet Crédits.
+    page: usize,
 }
+
+/// Œuvres tierces des crédits, demandées à la première ouverture de l'onglet.
+#[derive(Resource, Default)]
+struct Credits {
+    demande: bool,
+    oeuvres: Option<Vec<Oeuvre>>,
+    echec: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ReqCredits;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Onglet {
     #[default]
     Graphismes,
     Touches,
+    Credits,
 }
 
 /// Un réglage graphique du menu.
@@ -144,6 +163,8 @@ enum Clic {
     Case(Action, usize),
     Moins(Reglage),
     Plus(Reglage),
+    /// Page précédente (`false`) ou suivante (`true`) des crédits.
+    Page(bool),
     ParDefaut,
     Fermer,
     Quitter,
@@ -181,8 +202,11 @@ impl Plugin for OptionsPlugin {
         if self.jeu {
             // Les clics du menu après ceux du jeu (qui ne tournent pas menu ouvert) : un clic
             // qui ferme le menu ne retombe pas sur un bouton du jeu dessous. Avant les polices.
-            app.add_systems(Startup, (poser, essai))
+            app.init_resource::<Credits>()
+                .insert_non_send(Requetes::<ReqCredits>::new())
+                .add_systems(Startup, (poser, essai))
                 .add_systems(PreUpdate, echap.after(InputSystems).run_if(jeu_ouvert))
+                .add_systems(Update, charger_credits)
                 .add_systems(
                     PostUpdate,
                     (cliquer, capturer, dessiner, etiquettes).chain().before(crate::app::apply_font),
@@ -384,6 +408,10 @@ fn cliquer(
             menu.onglet = o;
             menu.capture = None;
             menu.message = String::new();
+            menu.page = 0;
+        }
+        Clic::Page(suivante) => {
+            menu.page = if suivante { menu.page + 1 } else { menu.page.saturating_sub(1) };
         }
         Clic::Case(a, case) => {
             menu.capture = Some((a, case));
@@ -402,6 +430,7 @@ fn cliquer(
                 ecrire_pref(GRAPHISMES, &g.ecrire());
             }
         }
+        Clic::ParDefaut if menu.onglet == Onglet::Credits => {}
         Clic::ParDefaut => {
             match menu.onglet {
                 Onglet::Graphismes => {
@@ -413,6 +442,7 @@ fn cliquer(
                     touches.bloque = true;
                     ecrire_pref(TOUCHES, &touches.ecrire());
                 }
+                Onglet::Credits => {}
             }
             menu.capture = None;
             menu.message = "Réglages par défaut remis.".to_owned();
@@ -468,11 +498,12 @@ fn bouton(clic: Clic, libelle: String, largeur: f32, actif: bool) -> impl Bundle
     )
 }
 
-/// Essai (`LBDF_OPTIONS=graphismes` ou `touches`) : le menu ouvert dès le lancement, sur cet onglet.
+/// Essai (`LBDF_OPTIONS=graphismes`, `touches` ou `credits`) : le menu ouvert dès le lancement, sur cet onglet.
 fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
         Ok("graphismes") => Onglet::Graphismes,
         Ok("touches") => Onglet::Touches,
+        Ok("credits") => Onglet::Credits,
         _ => return,
     };
     ouvrir(&mut menu, &mut touches);
@@ -538,13 +569,12 @@ fn poser(mut commands: Commands) {
 fn dessiner(
     mut commands: Commands,
     menu: Res<Menu>,
-    touches: Res<Touches>,
-    graphismes: Res<Graphismes>,
+    (touches, graphismes, credits): (Res<Touches>, Res<Graphismes>, Res<Credits>),
     mut racine: Query<&mut Node, With<RacineMenu>>,
     contenu: Query<Entity, With<ContenuMenu>>,
     mut message: Query<&mut Text, With<MessageMenu>>,
 ) {
-    if !(menu.is_changed() || touches.is_changed() || graphismes.is_changed()) {
+    if !(menu.is_changed() || touches.is_changed() || graphismes.is_changed() || credits.is_changed()) {
         return;
     }
     if let Ok(mut n) = racine.single_mut() {
@@ -565,14 +595,75 @@ fn dessiner(
     commands.entity(c).despawn_children();
     commands.entity(c).with_children(|c| {
         c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
-            for (onglet, nom) in [(Onglet::Graphismes, "Graphismes"), (Onglet::Touches, "Touches")] {
+            for (onglet, nom) in
+                [(Onglet::Graphismes, "Graphismes"), (Onglet::Touches, "Touches"), (Onglet::Credits, "Crédits")]
+            {
                 o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
             }
         });
         match menu.onglet {
             Onglet::Graphismes => graphismes_(c, &graphismes),
             Onglet::Touches => touches_(c, &touches, menu.capture),
+            Onglet::Credits => credits_(c, &credits, menu.page),
         }
+    });
+}
+
+/// Demande `ATTRIBUTIONS.md` à la première ouverture de l'onglet Crédits.
+fn charger_credits(
+    menu: Res<Menu>,
+    donnees: Res<crate::app::DonneesRes>,
+    requetes: NonSend<Requetes<ReqCredits>>,
+    mut credits: ResMut<Credits>,
+) {
+    if menu.ouvert
+        && menu.onglet == Onglet::Credits
+        && !credits.demande
+        && let Some(p) = &donnees.0.publications
+    {
+        requetes.get_essentiel(ReqCredits, &p.url_assets(credits::CHEMIN));
+        credits.demande = true;
+    }
+    for (_, r) in requetes.drain() {
+        match r.map(|rep| credits::lire(&String::from_utf8_lossy(&rep.octets))) {
+            Ok(o) if !o.is_empty() => credits.oeuvres = Some(o),
+            r => {
+                warn!("{} absent ou vide ({:?})", credits::CHEMIN, r.err());
+                credits.echec = true;
+            }
+        }
+    }
+}
+
+/// Onglet Crédits : le projet et ses données, puis les œuvres tierces, page par page.
+fn credits_(c: &mut ChildSpawnerCommands, credits: &Credits, page: usize) {
+    for l in credits::PROJET {
+        c.spawn(texte(l, 18.0, PAPIER));
+    }
+    let Some(oeuvres) = &credits.oeuvres else {
+        let attente = if credits.echec { "Liste indisponible." } else { "Chargement de la liste…" };
+        c.spawn(texte(attente, 18.0, DOUX));
+        return;
+    };
+    let pages = oeuvres.len().div_ceil(PAR_PAGE).max(1);
+    let page = page.min(pages - 1);
+    let colonnes = [470.0, 190.0, 340.0];
+    let ligne = |c: &mut ChildSpawnerCommands, cases: [&str; 3], couleur: Color| {
+        c.spawn(Node { column_gap: px(12), ..default() }).with_children(|l| {
+            for (t, w) in cases.into_iter().zip(colonnes) {
+                l.spawn((Node { width: px(w), ..default() }, children![texte(t, 17.0, couleur)]));
+            }
+        });
+    };
+    ligne(c, ["Titre", "Auteur", "Licence"], DOUX);
+    for o in oeuvres.iter().skip(page * PAR_PAGE).take(PAR_PAGE) {
+        ligne(c, [&o.titre, &o.auteur, &o.licence], PAPIER);
+    }
+    c.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(bouton(Clic::Page(false), "‹".to_owned(), 36.0, false));
+        l.spawn(texte(format!("page {} / {pages}", page + 1), 18.0, PAPIER));
+        l.spawn(bouton(Clic::Page(true), "›".to_owned(), 36.0, false));
+        l.spawn(texte(format!("{} titres", oeuvres.len()), 17.0, DOUX));
     });
 }
 

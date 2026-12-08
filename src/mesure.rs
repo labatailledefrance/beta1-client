@@ -237,8 +237,6 @@ struct Materiaux<'w, 's> {
     sol: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatSol>>>,
     arbres: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatArbre>>>,
     foule: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatFoule>>>,
-    silhouettes: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatSilhouette>>>,
-    silhouettes_foule: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatSilhouetteFoule>>>,
     plats: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatPlat>>>,
 }
 
@@ -248,15 +246,12 @@ impl Materiaux<'_, '_> {
             q.iter().filter(|v| v.get()).count()
         }
         format!(
-            "standard {}, bâtiments {}, sol {}, arbres {}, zombies {}, silhouettes {}, silhouettes des zombies {}, \
-             couches {}",
+            "standard {}, bâtiments {}, sol {}, arbres {}, zombies {}, couches {}",
             n(&self.standard),
             n(&self.batiments),
             n(&self.sol),
             n(&self.arbres),
             n(&self.foule),
-            n(&self.silhouettes),
-            n(&self.silhouettes_foule),
             n(&self.plats),
         )
     }

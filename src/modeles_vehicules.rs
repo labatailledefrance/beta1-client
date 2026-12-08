@@ -1,30 +1,55 @@
-//! Modèles de véhicules, d'aéronefs et de navires (E-01) :
-//! `modeles/vehicules.p24v` de la publication d'assets, produit par
+//! Modèles de véhicules, d'aéronefs et de navires (E-01) : un fichier par
+//! modèle, `modeles/vehicules/<nom>.p24v` de la publication d'assets, et
+//! `modeles/constructions.p24v` pour toutes les constructions, produits par
 //! `blender/militaires.py` (beta1-assets). Logique pure, testée en natif.
 //!
-//! Comme les arbres : triangles à couleur par face, sans texture. Repère du
-//! modèle en mètres, +X avant, +Y gauche, +Z haut ; origine au sol au centre
-//! de la caisse (véhicules, hélicoptères), au centre du modèle (avions), à la
-//! flottaison (navires). Un modèle est fait de pièces : la caisse, puis des
-//! tourelles, canons et rotors, chacun tournant autour de son pivot après ses
-//! parents. Deux niveaux de détail : 0 de près, 1 au loin.
+//! Maillages indexés, normales lissées, coordonnées de texture : un
+//! sous-maillage par matériau, texture peinte (JPEG, répétée) ou couleur unie
+//! (E-01 : jamais de formes à facettes). Repère du modèle en mètres, +X avant,
+//! +Y gauche, +Z haut ; origine au sol au centre de la caisse (véhicules,
+//! hélicoptères), au centre du modèle (avions), à la flottaison (navires). Un
+//! modèle est fait de pièces : la caisse, puis des tourelles, canons et rotors,
+//! chacun tournant autour de son pivot après ses parents. Deux niveaux de
+//! détail : 0 de près, 1 au loin.
+//!
+//! Les textures sont décodées ici, avec toute leur chaîne de mipmaps (sans
+//! elles, une texture vue de loin scintille) : la lecture est faite en tâche
+//! de fond, hors de l'image en cours.
 
-use crate::modeles_arbres::Niveau;
+use zune_core::bytestream::ZCursor;
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
+
 use crate::relief::lineaire;
 
-/// Chemin du fichier dans la publication d'assets.
-pub const CHEMIN: &str = "modeles/vehicules.p24v";
+/// Dossier des véhicules dans la publication d'assets : un fichier par modèle.
+pub const DOSSIER: &str = "modeles/vehicules";
 /// Fichier des constructions (HESCO, mur Bremer, conteneurs), même format : grand côté sur X,
 /// origine au centre de l'emprise, au sol.
 pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
 /// Niveaux de détail par pièce.
 pub const NIVEAUX: usize = 2;
+/// Version du format.
+const VERSION: u32 = 2;
 /// Garde-fous d'un fichier venu du réseau.
-const MODELES_MAX: u32 = 256;
+const MODELES_MAX: u32 = 64;
 const PIECES_MAX: u8 = 32;
-const TRIANGLES_MAX: u32 = 20_000;
+const SOUS_MAILLAGES_MAX: u8 = 32;
+const TRIANGLES_MAX: u32 = 40_000;
+const TEXTURE_OCTETS_MAX: u32 = 16 << 20;
+const TEXTURE_COTE_MAX: usize = 4096;
 /// Demi-étendue d'un modèle (m) : un navire de 260 m, avec une marge.
 const ETENDUE_MAX: f32 = 200.0;
+/// Coordonnées de texture au plus (répétées : au-delà de 1).
+const UV_MAX: f32 = 1000.0;
+
+/// Chemin du fichier d'un véhicule, si son nom est sûr dans une URL (`[a-z0-9-]`).
+pub fn chemin(nom: &str) -> Option<String> {
+    let sur = !nom.is_empty()
+        && nom.len() <= 64
+        && nom.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-');
+    sur.then(|| format!("{DOSSIER}/{nom}.p24v"))
+}
 
 /// Genre du modèle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,14 +75,50 @@ pub enum Role {
     Rotor,
 }
 
-/// Une pièce : rôle, axe de rotation (0 X, 1 Y, 2 Z), parent, pivot, niveaux.
+/// Texture décodée : RGBA 8 bits sRGB, tous les niveaux de mipmaps à la suite
+/// (du plus grand au 1 × 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Texture {
+    pub largeur: u32,
+    pub hauteur: u32,
+    pub niveaux: u32,
+    pub octets: Vec<u8>,
+}
+
+/// Un matériau : couleur (linéaire), multipliée par la texture s'il en a une.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Materiau {
+    pub couleur: [f32; 4],
+    pub texture: Option<Texture>,
+}
+
+/// Triangles indexés d'un même matériau.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SousMaillage {
+    pub materiau: usize,
+    pub positions: Vec<[f32; 3]>,
+    /// Normales unitaires.
+    pub normales: Vec<[f32; 3]>,
+    /// (0, 0) en haut à gauche de la texture, répétée au-delà de 1.
+    pub uv: Vec<[f32; 2]>,
+    pub indices: Vec<u16>,
+}
+
+impl SousMaillage {
+    pub fn triangles(&self) -> usize {
+        self.indices.len() / 3
+    }
+}
+
+/// Une pièce : rôle, axe de rotation (0 X, 1 Y, 2 Z), parent, pivot, niveaux
+/// (aucun sous-maillage : une pièce vide, qui ne sert que de pivot à ses enfants).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
     pub role: Role,
     pub axe: u8,
     pub parent: Option<usize>,
     pub pivot: [f32; 3],
-    pub niveaux: [Niveau; NIVEAUX],
+    pub niveaux: [Vec<SousMaillage>; NIVEAUX],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +126,15 @@ pub struct Modele {
     /// Identifiant du manifeste de beta1-assets, sans l'auteur (`nh90-caiman`).
     pub nom: String,
     pub genre: Genre,
+    pub materiaux: Vec<Materiau>,
     pub pieces: Vec<Piece>,
+}
+
+impl Modele {
+    /// Sommets du niveau `n`, toutes pièces confondues.
+    pub fn points(&self, n: usize) -> impl Iterator<Item = &[f32; 3]> {
+        self.pieces.iter().flat_map(move |p| p.niveaux[n].iter().flat_map(|s| s.positions.iter()))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -81,7 +150,7 @@ struct Lecteur<'a> {
 
 impl<'a> Lecteur<'a> {
     fn octets(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let fin = self.i.checked_add(n).filter(|&f| f <= self.b.len()).ok_or("vehicules.p24v tronqué")?;
+        let fin = self.i.checked_add(n).filter(|&f| f <= self.b.len()).ok_or("p24v tronqué")?;
         let s = &self.b[self.i..fin];
         self.i = fin;
         Ok(s)
@@ -93,54 +162,131 @@ impl<'a> Lecteur<'a> {
         let o = self.octets(4)?;
         Ok(u32::from_le_bytes([o[0], o[1], o[2], o[3]]))
     }
+    /// `n` f32, tous finis et bornés par `max` en valeur absolue.
+    fn flottants(&mut self, n: usize, max: f32) -> Result<Vec<f32>, String> {
+        let o = self.octets(n.checked_mul(4).ok_or("p24v : taille")?)?;
+        let v: Vec<f32> = o.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        if v.iter().all(|x| x.is_finite() && x.abs() <= max) { Ok(v) } else { Err("p24v : valeur hors bornes".into()) }
+    }
     fn point(&mut self) -> Result<[f32; 3], String> {
-        let o = self.octets(12)?;
-        let f = |j: usize| f32::from_le_bytes([o[j], o[j + 1], o[j + 2], o[j + 3]]);
-        let v = [f(0), f(4), f(8)];
-        if v.iter().all(|x| x.is_finite() && x.abs() <= ETENDUE_MAX) {
-            Ok(v)
-        } else {
-            Err("vehicules.p24v : point hors du modèle".into())
-        }
+        let v = self.flottants(3, ETENDUE_MAX)?;
+        Ok([v[0], v[1], v[2]])
     }
 }
 
-/// Soupe de triangles à couleur par face, non soudée (faces plates).
-fn niveau(l: &mut Lecteur, nom: &str) -> Result<Niveau, String> {
-    let t = l.u32()?;
-    if t > TRIANGLES_MAX {
-        return Err(format!("vehicules.p24v : {nom}, {t} triangles"));
+/// Décode un JPEG en RGBA sRGB, et calcule ses mipmaps.
+fn decoder(jpeg: &[u8]) -> Result<Texture, String> {
+    let o = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), o);
+    d.decode_headers().map_err(|e| format!("JPEG : {e:?}"))?;
+    let (l, h) = d.dimensions().ok_or("JPEG : dimensions inconnues")?;
+    if l == 0 || h == 0 || l > TEXTURE_COTE_MAX || h > TEXTURE_COTE_MAX {
+        return Err(format!("JPEG : {l} × {h}"));
     }
-    let t = t as usize;
-    let mut n = Niveau::default();
-    let mut pos = Vec::with_capacity(t * 3);
-    for _ in 0..t * 3 {
-        pos.push(l.point()?);
+    let px = d.decode().map_err(|e| format!("JPEG : {e:?}"))?;
+    if px.len() != l * h * 4 {
+        return Err(format!("JPEG : {} octets pour {l} × {h}", px.len()));
     }
-    let cols = l.octets(t * 3)?;
-    for (k, p) in pos.into_iter().enumerate() {
-        let c = &cols[(k / 3) * 3..(k / 3) * 3 + 3];
-        n.indices.push(n.positions.len() as u32);
-        n.positions.push(p);
-        n.couleurs.push([lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0]);
+    Ok(mipmaps(l, h, px))
+}
+
+/// sRGB 8 bits depuis une valeur linéaire.
+fn srgb(x: f32) -> u8 {
+    let x = x.clamp(0.0, 1.0);
+    let s = if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5) as u8
+}
+
+/// Chaîne de mipmaps : chaque niveau moyenne 2 × 2 pixels du précédent, en
+/// lumière linéaire (une moyenne en sRGB assombrit les détails clairs).
+pub fn mipmaps(l: usize, h: usize, px: Vec<u8>) -> Texture {
+    let table: Vec<f32> = (0..=255u8).map(lineaire).collect();
+    let mut octets = px;
+    let (mut w, mut hh, mut debut, mut niveaux) = (l, h, 0usize, 1u32);
+    while w > 1 || hh > 1 {
+        let (w2, h2) = ((w / 2).max(1), (hh / 2).max(1));
+        let mut suivant = Vec::with_capacity(w2 * h2 * 4);
+        for y in 0..h2 {
+            for x in 0..w2 {
+                let mut acc = [0f32; 4];
+                let (xs, ys) = ([2 * x, (2 * x + 1).min(w - 1)], [2 * y, (2 * y + 1).min(hh - 1)]);
+                for yy in ys {
+                    for xx in xs {
+                        let p = debut + (yy * w + xx) * 4;
+                        for c in 0..3 {
+                            acc[c] += table[usize::from(octets[p + c])];
+                        }
+                        acc[3] += f32::from(octets[p + 3]);
+                    }
+                }
+                suivant.extend([
+                    srgb(acc[0] / 4.0),
+                    srgb(acc[1] / 4.0),
+                    srgb(acc[2] / 4.0),
+                    (acc[3] / 4.0 + 0.5) as u8,
+                ]);
+            }
+        }
+        debut = octets.len();
+        octets.extend(suivant);
+        (w, hh) = (w2, h2);
+        niveaux += 1;
     }
-    Ok(n)
+    Texture { largeur: l as u32, hauteur: h as u32, niveaux, octets }
+}
+
+fn sous_maillage(l: &mut Lecteur, materiaux: usize) -> Result<SousMaillage, String> {
+    let materiau = usize::from(l.u8()?);
+    if materiau >= materiaux {
+        return Err(format!("p24v : matériau {materiau} sur {materiaux}"));
+    }
+    let n = l.u32()? as usize;
+    if n == 0 || n > usize::from(u16::MAX) + 1 {
+        return Err(format!("p24v : {n} sommets"));
+    }
+    let pos = l.flottants(n * 3, ETENDUE_MAX)?;
+    let nor = l.flottants(n * 3, 2.0)?;
+    let uv = l.flottants(n * 2, UV_MAX)?;
+    let ni = l.u32()?;
+    if ni == 0 || ni % 3 != 0 || ni > TRIANGLES_MAX * 3 {
+        return Err(format!("p24v : {ni} indices"));
+    }
+    let o = l.octets(ni as usize * 2)?;
+    let indices: Vec<u16> = o.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    if indices.iter().any(|&i| usize::from(i) >= n) {
+        return Err("p24v : indice hors des sommets".into());
+    }
+    Ok(SousMaillage {
+        materiau,
+        positions: pos.as_chunks::<3>().0.to_vec(),
+        normales: nor.as_chunks::<3>().0.to_vec(),
+        uv: uv.as_chunks::<2>().0.to_vec(),
+        indices,
+    })
+}
+
+fn niveau(l: &mut Lecteur, materiaux: usize) -> Result<Vec<SousMaillage>, String> {
+    let n = l.u8()?;
+    if n > SOUS_MAILLAGES_MAX {
+        return Err(format!("p24v : {n} sous-maillages"));
+    }
+    (0..n).map(|_| sous_maillage(l, materiaux)).collect()
 }
 
 impl Modeles {
-    /// Lit `vehicules.p24v` ; refuse tout fichier incohérent.
+    /// Lit un fichier `p24v` (version 2) et décode ses textures ; refuse tout fichier incohérent.
     pub fn lire(b: &[u8]) -> Result<Modeles, String> {
         let mut l = Lecteur { b, i: 0 };
         if l.octets(4)? != b"P24V" {
-            return Err("vehicules.p24v : signature inconnue".into());
+            return Err("p24v : signature inconnue".into());
         }
         let version = l.u32()?;
-        if version != 1 {
-            return Err(format!("vehicules.p24v : version {version} inconnue"));
+        if version != VERSION {
+            return Err(format!("p24v : version {version} inconnue"));
         }
         let n = l.u32()?;
         if n == 0 || n > MODELES_MAX {
-            return Err(format!("vehicules.p24v : {n} modèles"));
+            return Err(format!("p24v : {n} modèles"));
         }
         let mut m = Modeles::default();
         for _ in 0..n {
@@ -153,11 +299,30 @@ impl Modeles {
                 3 => Genre::Drone,
                 4 => Genre::Navire,
                 5 => Genre::Construction,
-                g => return Err(format!("vehicules.p24v : {nom}, genre {g} inconnu")),
+                g => return Err(format!("p24v : {nom}, genre {g} inconnu")),
             };
+            let nm = l.u8()?;
+            if nm == 0 {
+                return Err(format!("p24v : {nom}, sans matériau"));
+            }
+            let mut materiaux = Vec::with_capacity(usize::from(nm));
+            for _ in 0..nm {
+                let c = l.octets(3)?;
+                let couleur = [lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0];
+                let t = l.u32()?;
+                if t > TEXTURE_OCTETS_MAX {
+                    return Err(format!("p24v : {nom}, texture de {t} octets"));
+                }
+                let texture = if t == 0 {
+                    None
+                } else {
+                    Some(decoder(l.octets(t as usize)?).map_err(|e| format!("{nom} : {e}"))?)
+                };
+                materiaux.push(Materiau { couleur, texture });
+            }
             let np = l.u8()?;
             if np == 0 || np > PIECES_MAX {
-                return Err(format!("vehicules.p24v : {nom}, {np} pièces"));
+                return Err(format!("p24v : {nom}, {np} pièces"));
             }
             let mut pieces = Vec::with_capacity(usize::from(np));
             for k in 0..usize::from(np) {
@@ -166,7 +331,7 @@ impl Modeles {
                     1 => Role::Tourelle,
                     2 => Role::Canon,
                     3 => Role::Rotor,
-                    r => return Err(format!("vehicules.p24v : {nom}, rôle {r} inconnu")),
+                    r => return Err(format!("p24v : {nom}, rôle {r} inconnu")),
                 };
                 let axe = l.u8()?;
                 let parent = l.u8()?;
@@ -174,19 +339,19 @@ impl Modeles {
                 let parent = match (k, parent) {
                     (0, 255) if role == Role::Caisse => None,
                     (k, p) if k > 0 && usize::from(p) < k => Some(usize::from(p)),
-                    _ => return Err(format!("vehicules.p24v : {nom}, pièce {k} : parent {parent} invalide")),
+                    _ => return Err(format!("p24v : {nom}, pièce {k} : parent {parent} invalide")),
                 };
                 if axe > 2 {
-                    return Err(format!("vehicules.p24v : {nom}, axe {axe}"));
+                    return Err(format!("p24v : {nom}, axe {axe}"));
                 }
                 let pivot = l.point()?;
-                let niveaux = [niveau(&mut l, &nom)?, niveau(&mut l, &nom)?];
+                let niveaux = [niveau(&mut l, materiaux.len())?, niveau(&mut l, materiaux.len())?];
                 pieces.push(Piece { role, axe, parent, pivot, niveaux });
             }
-            m.modeles.push(Modele { nom, genre, pieces });
+            m.modeles.push(Modele { nom, genre, materiaux, pieces });
         }
         if l.i != b.len() {
-            return Err("vehicules.p24v : octets en trop".into());
+            return Err("p24v : octets en trop".into());
         }
         Ok(m)
     }
@@ -200,40 +365,77 @@ impl Modeles {
 pub mod tests {
     use super::*;
 
-    /// Un tétraèdre (4 triangles) autour de `c`.
-    fn tetra(b: &mut Vec<u8>, c: [f32; 3]) {
+    /// JPEG de 8 × 8 : moitié gauche bleue, moitié droite rouge.
+    const CARRE: &[u8] = &[
+        255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 2, 1, 1, 1, 1, 1,
+        2, 1, 1, 1, 2, 2, 2, 2, 2, 4, 3, 2, 2, 2, 2, 5, 4, 4, 3, 4, 6, 5, 6, 6, 6, 5, 6, 6, 6, 7, 9, 8, 6, 7, 9, 7, 6,
+        6, 8, 11, 8, 9, 10, 10, 10, 10, 10, 6, 8, 11, 12, 11, 10, 12, 9, 10, 10, 10, 255, 219, 0, 67, 1, 2, 2, 2, 2, 2,
+        2, 5, 3, 3, 5, 10, 7, 6, 7, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+        10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+        10, 255, 192, 0, 17, 8, 0, 8, 0, 8, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 255, 196, 0, 24, 16, 1, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 68,
+        131, 194, 255, 196, 0, 21, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 8, 255, 196, 0, 26, 17, 0, 0,
+        7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8, 55, 131, 180, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0,
+        63, 0, 140, 227, 107, 185, 244, 0, 167, 19, 49, 169, 211, 156, 161, 108, 183, 104, 113, 50, 237, 6, 143, 255,
+        217,
+    ];
+
+    /// Un tétraèdre (4 sommets, 4 triangles) autour de `c`, matériau `m`.
+    fn tetra(b: &mut Vec<u8>, c: [f32; 3], m: u8) {
         let s = [[0.3f32, 0.0, 0.0], [-0.2, 0.25, 0.0], [-0.2, -0.25, 0.0], [0.0, 0.0, 1.0]];
-        let faces = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        b.push(1);
+        b.push(m);
         b.extend(4u32.to_le_bytes());
-        for f in faces {
-            for i in f {
-                for k in 0..3 {
-                    b.extend((s[i][k] + c[k]).to_le_bytes());
-                }
+        for p in s {
+            for k in 0..3 {
+                b.extend((p[k] + c[k]).to_le_bytes());
             }
         }
-        for k in 0..4u8 {
-            b.extend([40, 80 + k * 10, 30]);
+        for _ in 0..4 {
+            for x in [0.0f32, 0.0, 1.0] {
+                b.extend(x.to_le_bytes());
+            }
+        }
+        for _ in 0..4 {
+            for x in [0.5f32, 2.5] {
+                b.extend(x.to_le_bytes());
+            }
+        }
+        b.extend(12u32.to_le_bytes());
+        for i in [0u16, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3] {
+            b.extend(i.to_le_bytes());
         }
     }
 
-    /// Fichier minimal : un hélicoptère, caisse et rotor (axe Z, pivot à 2 m).
+    /// Fichier minimal : un hélicoptère, deux matériaux (texture, couleur unie),
+    /// caisse et rotor (axe Z, pivot à 2 m).
     pub fn fichier() -> Vec<u8> {
         let mut b = b"P24V".to_vec();
-        b.extend(1u32.to_le_bytes());
+        b.extend(2u32.to_le_bytes());
         b.extend(1u32.to_le_bytes());
         b.push(11);
         b.extend(b"nh90-caiman");
         b.extend([1, 2]);
-        for (role, axe, parent, pivot) in [(0u8, 2u8, 255u8, [0.0f32; 3]), (3, 2, 0, [0.5, 0.0, 2.0])] {
+        b.extend([255, 255, 255]);
+        b.extend((CARRE.len() as u32).to_le_bytes());
+        b.extend(CARRE);
+        b.extend([8, 11, 13]);
+        b.extend(0u32.to_le_bytes());
+        b.push(2);
+        for (role, axe, parent, pivot, m) in [(0u8, 2u8, 255u8, [0.0f32; 3], 0u8), (3, 2, 0, [0.5, 0.0, 2.0], 1)] {
             b.extend([role, axe, parent]);
             for x in pivot {
                 b.extend(x.to_le_bytes());
             }
-            tetra(&mut b, pivot);
-            tetra(&mut b, pivot);
+            tetra(&mut b, pivot, m);
+            tetra(&mut b, pivot, m);
         }
         b
+    }
+
+    /// Position du premier octet après les matériaux (rôle de la caisse).
+    fn apres_materiaux() -> usize {
+        12 + 12 + 1 + 1 + 3 + 4 + CARRE.len() + 3 + 4 + 1
     }
 
     #[test]
@@ -241,15 +443,42 @@ pub mod tests {
         let m = Modeles::lire(&fichier()).unwrap();
         let h = m.modele("nh90-caiman").unwrap();
         assert_eq!(h.genre, Genre::Helicoptere);
+        assert_eq!(h.materiaux.len(), 2);
+        let t = h.materiaux[0].texture.as_ref().unwrap();
+        // 8 × 8 et ses mipmaps jusqu'à 1 × 1 : 4 niveaux.
+        assert_eq!((t.largeur, t.hauteur, t.niveaux), (8, 8, 4));
+        assert_eq!(t.octets.len(), (64 + 16 + 4 + 1) * 4);
+        // À gauche bleu, à droite rouge.
+        assert!(t.octets[2] > 150 && t.octets[0] < 80, "{:?}", &t.octets[..4]);
+        assert!(t.octets[7 * 4] > 150 && t.octets[7 * 4 + 2] < 80);
+        assert!(h.materiaux[1].texture.is_none());
+        assert!(h.materiaux[1].couleur[2] > h.materiaux[1].couleur[0]);
         assert_eq!(h.pieces.len(), 2);
         assert_eq!((h.pieces[0].role, h.pieces[0].parent), (Role::Caisse, None));
         assert_eq!((h.pieces[1].role, h.pieces[1].axe, h.pieces[1].parent), (Role::Rotor, 2, Some(0)));
         assert_eq!(h.pieces[1].pivot, [0.5, 0.0, 2.0]);
-        let n = &h.pieces[1].niveaux[0];
-        // Faces plates : trois sommets par triangle, couleur de la face.
-        assert_eq!((n.triangles(), n.positions.len()), (4, 12));
-        assert_eq!(n.couleurs[0], n.couleurs[2]);
-        assert!(n.couleurs[0][1] < n.couleurs[3][1]);
+        let s = &h.pieces[1].niveaux[0][0];
+        // Sommets partagés : 4 sommets pour 4 triangles.
+        assert_eq!((s.materiau, s.triangles(), s.positions.len()), (1, 4, 4));
+        assert_eq!(s.uv[0], [0.5, 2.5]);
+        assert_eq!(h.points(0).count(), 8);
+    }
+
+    #[test]
+    fn mipmaps_en_lumiere_lineaire() {
+        // Noir et blanc moyennés : gris moyen linéaire (188 en sRGB), pas 128.
+        let px = vec![0, 0, 0, 255, 255, 255, 255, 255];
+        let t = mipmaps(2, 1, px);
+        assert_eq!(t.niveaux, 2);
+        assert_eq!(&t.octets[8..], &[188, 188, 188, 255]);
+    }
+
+    #[test]
+    fn chemins() {
+        assert_eq!(chemin("nh90-caiman").as_deref(), Some("modeles/vehicules/nh90-caiman.p24v"));
+        assert!(chemin("../secret").is_none());
+        assert!(chemin("").is_none());
+        assert!(chemin("A").is_none());
     }
 
     #[test]
@@ -263,16 +492,26 @@ pub mod tests {
         let mut sig = bon.clone();
         sig[0] = b'X';
         assert!(Modeles::lire(&sig).is_err());
-        // En-tête : 12 octets, longueur et nom (12), genre, nombre de pièces.
+        let mut v1 = bon.clone();
+        v1[4] = 1;
+        assert!(Modeles::lire(&v1).is_err(), "version 1");
+        // En-tête : 12 octets, longueur et nom (12), genre, nombre de matériaux.
         let genre = 12 + 12;
         let mut g = bon.clone();
         g[genre] = 9;
         assert!(Modeles::lire(&g).is_err(), "genre inconnu");
+        let mut jpeg = bon.clone();
+        // Marqueur de début d'image (FF D8) abîmé.
+        jpeg[genre + 2 + 3 + 4 + 1] ^= 0xff;
+        assert!(Modeles::lire(&jpeg).is_err(), "JPEG abîmé");
+        let mut taille = bon.clone();
+        taille[genre + 2 + 3..genre + 2 + 7].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Modeles::lire(&taille).is_err(), "texture trop grande");
+        let p0 = apres_materiaux();
         let mut np = bon.clone();
-        np[genre + 1] = 0;
+        np[p0 - 1] = 0;
         assert!(Modeles::lire(&np).is_err(), "sans pièce");
-        // Première pièce : rôle, axe, parent.
-        let p0 = genre + 2;
+        // Première pièce : rôle, axe, parent, pivot, puis le premier niveau.
         let mut role = bon.clone();
         role[p0] = 7;
         assert!(Modeles::lire(&role).is_err(), "rôle inconnu");
@@ -288,9 +527,22 @@ pub mod tests {
         let mut nan = bon.clone();
         nan[p0 + 3..p0 + 7].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(Modeles::lire(&nan).is_err(), "NaN");
-        let mut tris = bon.clone();
-        tris[p0 + 15..p0 + 19].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(Modeles::lire(&tris).is_err(), "trop de triangles");
+        // Niveau 0 : nombre de sous-maillages, matériau, sommets.
+        let n0 = p0 + 15;
+        let mut mat = bon.clone();
+        mat[n0 + 1] = 2;
+        assert!(Modeles::lire(&mat).is_err(), "matériau inconnu");
+        let mut sommets = bon.clone();
+        sommets[n0 + 2..n0 + 6].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Modeles::lire(&sommets).is_err(), "trop de sommets");
+        // Après les 4 sommets (8 flottants chacun) : nombre d'indices, indices.
+        let ind = n0 + 6 + 4 * 8 * 4;
+        let mut nind = bon.clone();
+        nind[ind..ind + 4].copy_from_slice(&13u32.to_le_bytes());
+        assert!(Modeles::lire(&nind).is_err(), "indices pas par trois");
+        let mut hors = bon.clone();
+        hors[ind + 4..ind + 6].copy_from_slice(&4u16.to_le_bytes());
+        assert!(Modeles::lire(&hors).is_err(), "indice hors des sommets");
         assert!(Modeles::lire(b"").is_err());
     }
 }
