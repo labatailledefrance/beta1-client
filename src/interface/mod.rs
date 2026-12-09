@@ -95,6 +95,9 @@ pub struct Symboles(pub BTreeMap<Symbole, Handle<Image>>);
 struct Horloge;
 #[derive(Component)]
 struct MeteoTexte;
+/// Prochaine pleine ou basse mer (annuaire des marées, A-11).
+#[derive(Component)]
+struct MareeTexte;
 #[derive(Component)]
 struct EtatServeur;
 #[derive(Component)]
@@ -273,7 +276,10 @@ fn poser(mut commands: Commands) {
             RelativeCursorPosition::default(),
         ))
         .with_children(|b| {
-            b.spawn((Horloge, texte("", 20.0, PAPIER)));
+            // L'heure et la marée ne se coupent pas ; la météo et l'état du serveur, si.
+            let entier = || Node { flex_shrink: 0.0, ..default() };
+            b.spawn((Horloge, texte("", 20.0, PAPIER), entier()));
+            b.spawn((MareeTexte, texte("", 20.0, PAPIER), entier()));
             b.spawn((MeteoTexte, texte("", 20.0, DOUX)));
             b.spawn(Node { flex_grow: 1.0, ..default() });
             b.spawn((EtatServeur, texte("", 20.0, DOUX)));
@@ -506,16 +512,26 @@ struct Cadence {
     valeur: Option<f32>,
 }
 
+/// Prochaine marée affichée : (minute de jeu, tile visée) du calcul, et son résultat.
+#[derive(Default)]
+struct Annuaire(Option<(i64, beta1_common::geo::TileId)>, Option<(i64, f64, bool)>);
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn bandeau(
     state: Res<StateRes>,
     vue: Res<VueRes>,
+    terrain: Res<crate::terrain::Terrain>,
+    mut annuaire: Local<Annuaire>,
     donnees: Res<crate::app::DonneesRes>,
     temps: Res<Time>,
     mut cadence: Local<Cadence>,
-    mut horloge: Query<&mut Text, (With<Horloge>, Without<MeteoTexte>, Without<EtatServeur>)>,
-    mut meteo: Query<&mut Text, (With<MeteoTexte>, Without<Horloge>, Without<EtatServeur>)>,
-    mut serveur: Query<(&mut Text, &mut TextColor), (With<EtatServeur>, Without<Horloge>, Without<MeteoTexte>)>,
+    mut horloge: Query<&mut Text, (With<Horloge>, Without<MeteoTexte>, Without<EtatServeur>, Without<MareeTexte>)>,
+    mut meteo: Query<&mut Text, (With<MeteoTexte>, Without<Horloge>, Without<EtatServeur>, Without<MareeTexte>)>,
+    mut maree: Query<&mut Text, (With<MareeTexte>, Without<Horloge>, Without<MeteoTexte>, Without<EtatServeur>)>,
+    mut serveur: Query<
+        (&mut Text, &mut TextColor),
+        (With<EtatServeur>, Without<Horloge>, Without<MeteoTexte>, Without<MareeTexte>),
+    >,
 ) {
     let s = &state.0;
     let maintenant = temps.elapsed_secs();
@@ -530,9 +546,22 @@ fn bandeau(
         }
     }
     let zone = vue.0.as_ref().map_or(0, |v| v.zone());
-    let h = s.heure(0.0).map(|ms| {
-        format!("{}  {}", crate::ciel::heure_locale(zone, ms).replace(" h ", ":"), crate::ciel::date_locale(zone, ms))
-    });
+    let heure = |ms: i64| crate::ciel::heure_locale(zone, ms).replace(" h ", ":");
+    // Annuaire des marées (A-11) : la prochaine pleine ou basse mer de la tile visée, recalculée
+    // chaque minute de jeu ; sans résultat (marées pas encore lues, tile au large), à chaque image.
+    let minute = s.heure(0.0).map(|ms| ms.div_euclid(60_000));
+    if let (Some(m), Some(v)) = (minute, &vue.0)
+        && (annuaire.0 != Some((m, v.centre.tile)) || annuaire.1.is_none())
+    {
+        *annuaire =
+            Annuaire(Some((m, v.centre.tile)), crate::terrain::prochaine_maree(&terrain, v.centre.tile, m * 60_000));
+    }
+    let h = s.heure(0.0).map(|ms| format!("{}  {}", heure(ms), crate::ciel::date_locale(zone, ms)));
+    let m = match annuaire.1 {
+        Some((quand, _, true)) => format!("pleine mer à {}", heure(quand)),
+        Some((quand, _, false)) => format!("basse mer à {}", heure(quand)),
+        None => String::new(),
+    };
     let maj = |t: &mut Text, v: String| {
         if t.0 != v {
             t.0 = v;
@@ -540,6 +569,9 @@ fn bandeau(
     };
     for mut t in &mut horloge {
         maj(&mut t, h.clone().unwrap_or_default());
+    }
+    for mut t in &mut maree {
+        maj(&mut t, m.clone());
     }
     for mut t in &mut meteo {
         maj(&mut t, if s.horloge.is_some() { crate::ciel::resume(&s.meteo) } else { String::new() });

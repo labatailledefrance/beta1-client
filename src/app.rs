@@ -630,6 +630,10 @@ fn chargement(
     if let Some(e) = &ch.erreur {
         texte.push_str(&format!("\n\n{e}"));
     }
+    // Police de repli de Bevy (ASCII seul) tant que celle de la publication n'est pas là.
+    if !police_prete {
+        texte = crate::chargement::ascii(&texte);
+    }
     for mut t in &mut lignes {
         if t.0 != texte {
             t.0.clone_from(&texte);
@@ -1120,6 +1124,7 @@ fn poll_requetes(
                 // Le globe est un plus : une publication sans masque des terres reste jouable.
                 etat.0.empreinte_paquets = donnees::empreinte(&texte, "paquets").map(str::to_owned);
                 etat.0.empreinte_lieux = donnees::empreinte(&texte, "lieux").map(str::to_owned);
+                etat.0.empreinte_marees = donnees::empreinte(&texte, "marees").map(str::to_owned);
                 if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
                     requetes.get_essentiel(Requete::Monde, &p.url_tiles("monde.bin"));
                     etat.0.empreinte_monde = Some(e.to_owned());
