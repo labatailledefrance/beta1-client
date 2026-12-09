@@ -630,6 +630,10 @@ fn chargement(
     if let Some(e) = &ch.erreur {
         texte.push_str(&format!("\n\n{e}"));
     }
+    // Police de repli de Bevy (ASCII seul) tant que celle de la publication n'est pas là.
+    if !police_prete {
+        texte = crate::chargement::ascii(&texte);
+    }
     for mut t in &mut lignes {
         if t.0 != texte {
             t.0.clone_from(&texte);

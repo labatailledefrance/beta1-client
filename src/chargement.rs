@@ -125,9 +125,48 @@ impl Chargement {
     }
 }
 
+/// Texte en ASCII, pour la police de repli de Bevy (ASCII seul) tant que celles de la
+/// publication d'assets ne sont pas arrivées : sans serveur de données, l'erreur reste lisible.
+pub fn ascii(t: &str) -> String {
+    let mut s = String::with_capacity(t.len());
+    for c in t.chars() {
+        match c {
+            c if c.is_ascii() => s.push(c),
+            'à' | 'â' | 'ä' => s.push('a'),
+            'é' | 'è' | 'ê' | 'ë' => s.push('e'),
+            'î' | 'ï' => s.push('i'),
+            'ô' | 'ö' => s.push('o'),
+            'ù' | 'û' | 'ü' => s.push('u'),
+            'ç' => s.push('c'),
+            'À' | 'Â' => s.push('A'),
+            'É' | 'È' | 'Ê' => s.push('E'),
+            'Î' => s.push('I'),
+            'Ô' => s.push('O'),
+            'Ù' | 'Û' => s.push('U'),
+            'Ç' => s.push('C'),
+            'œ' => s.push_str("oe"),
+            'æ' => s.push_str("ae"),
+            '…' => s.push_str("..."),
+            '«' | '»' | '“' | '”' => s.push('"'),
+            '’' | '‘' => s.push('\''),
+            '\u{a0}' | '\u{202f}' => s.push(' '),
+            '·' | '–' | '—' => s.push('-'),
+            _ => s.push('?'),
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repli_en_ascii() {
+        assert_eq!(ascii("Données nationales : …"), "Donnees nationales : ...");
+        assert_eq!(ascii("Lieux d'intérêt : prêt"), "Lieux d'interet : pret");
+        assert_eq!(ascii("réseau (http://127.0.0.1:8000/)"), "reseau (http://127.0.0.1:8000/)");
+    }
 
     #[test]
     fn avancement() {
