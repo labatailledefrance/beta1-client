@@ -1,5 +1,8 @@
 //! Constructions (CONSTRUCTIONS.md) : chantiers et constructions bâties reçus du
-//! serveur, posés sur le relief avec leur modèle (`modeles/constructions.p24v`) ;
+//! serveur, posés sur le relief avec leur modèle (`modeles/constructions.p24v`, et
+//! `modeles/constructions-provisoires.p24v` pour les modèles provisoires) ; une
+//! construction qui porte un dépôt (plateforme de largage) prend le modèle
+//! `<modèle>-vide` quand son dépôt est vidé ;
 //! un chantier est un fantôme couleur papier. Un élément posé sur une pente
 //! repose sur un remblai de terre : un prisme entre le sol, aux quatre coins, et
 //! sa base, à l'altitude du plus haut des coins (B-05).
@@ -58,14 +61,29 @@ pub struct ConstructionsPlugin;
 impl Plugin for ConstructionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ModelesConstructions>()
+            .init_resource::<PlateformesPosees>()
             .init_resource::<Pose>()
             .init_resource::<PosesConstructions>()
             .insert_non_send(Requetes::<ReqConstructions>::new());
     }
 }
 
+/// Requête d'un fichier de modèles : indice dans [`FICHIERS`].
 #[derive(Clone, Copy)]
-pub(crate) struct ReqConstructions;
+pub(crate) struct ReqConstructions(usize);
+
+/// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : les vrais
+/// modèles, puis les provisoires (absents d'une publication ancienne : sans eux, des pavés).
+const FICHIERS: [&str; 2] =
+    [modeles_vehicules::CHEMIN_CONSTRUCTIONS, modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES];
+
+/// Suffixe du modèle d'une construction dont le dépôt est vidé.
+const VIDE: &str = "-vide";
+/// Distance (m) au plus entre une construction et le dépôt qu'elle porte.
+const DEPOT_PORTE: f32 = 3.0;
+/// Modèles d'une plateforme de largage en vol, et de chacune de ses voiles.
+const MODELE_PLATEFORME: &str = "plateforme-largage-lourd";
+const MODELE_VOILE: &str = "voile-largage";
 
 /// Constructions qu'un hôte ([`crate::hote`], l'éditeur de scénario) fait dessiner en
 /// [`Mode::Editeur`], à la place de celles du serveur ; vidé et rempli par l'hôte à chaque image.
@@ -353,8 +371,10 @@ struct ModeleConstruction {
 #[derive(Resource, Default)]
 pub(crate) struct ModelesConstructions {
     demande: bool,
-    /// Lecture du fichier, en tâche de fond.
-    lecture: Option<Task<Result<Modeles, String>>>,
+    /// Lectures des fichiers, en tâche de fond.
+    lectures: Vec<(usize, Task<Result<Modeles, String>>)>,
+    /// Fichiers lus (ou absents : vides), par indice dans [`FICHIERS`].
+    lus: [Option<Vec<modeles_vehicules::Modele>>; FICHIERS.len()],
     prets: Option<Prets>,
     /// Constructions posées : numéro → (racine, ce qui les a fait poser).
     posees: HashMap<u32, (Entity, Cle)>,
@@ -381,6 +401,8 @@ struct Cle {
     cap: u8,
     niveau: u8,
     base: f32,
+    /// Dépôt porté vidé : le modèle `<modèle>-vide`.
+    vide: bool,
 }
 
 /// Teintes d'un élément.
@@ -389,7 +411,8 @@ const CHANTIER: u8 = 1;
 const FANTOME_BLEU: u8 = 2;
 const FANTOME_ROUGE: u8 = 3;
 
-/// Demande `constructions.p24v`, le lit en tâche de fond, puis prépare ses maillages et les matériaux.
+/// Demande les fichiers de modèles ([`FICHIERS`]), les lit en tâche de fond, puis prépare
+/// leurs maillages et les matériaux.
 pub(crate) fn charger(
     donnees: Res<DonneesRes>,
     requetes: NonSend<Requetes<ReqConstructions>>,
@@ -401,29 +424,49 @@ pub(crate) fn charger(
     if !m.demande
         && let Some(p) = &donnees.0.publications
     {
-        requetes.get_essentiel(ReqConstructions, &p.url_assets(modeles_vehicules::CHEMIN_CONSTRUCTIONS));
+        for (k, chemin) in FICHIERS.iter().enumerate() {
+            requetes.get_essentiel(ReqConstructions(k), &p.url_assets(chemin));
+        }
         m.demande = true;
     }
-    for (_, r) in requetes.drain() {
+    for (ReqConstructions(k), r) in requetes.drain() {
         match r {
-            Ok(rep) => m.lecture = Some(AsyncComputeTaskPool::get().spawn(async move { Modeles::lire(&rep.octets) })),
-            Err(e) => warn!("{} absent ({e:?}) : constructions sans modèle", modeles_vehicules::CHEMIN_CONSTRUCTIONS),
+            Ok(rep) => {
+                let t = AsyncComputeTaskPool::get().spawn(async move { Modeles::lire(&rep.octets) });
+                m.lectures.push((k, t));
+            }
+            Err(e) => {
+                warn!("{} absent ({e:?}) : ses constructions sans modèle", FICHIERS[k]);
+                m.lus[k] = Some(Vec::new());
+            }
         }
     }
-    let Some(lu) = m.lecture.as_mut().and_then(|t| block_on(future::poll_once(t))) else {
+    let mut finies = Vec::new();
+    m.lectures.retain_mut(|(k, t)| match block_on(future::poll_once(t)) {
+        Some(lu) => {
+            finies.push((*k, lu));
+            false
+        }
+        None => true,
+    });
+    for (k, lu) in finies {
+        m.lus[k] = Some(
+            lu.unwrap_or_else(|e| {
+                warn!("{} illisible ({e}) : ses constructions sans modèle", FICHIERS[k]);
+                Modeles::default()
+            })
+            .modeles,
+        );
+    }
+    if m.prets.is_some() || m.lus.iter().any(Option::is_none) {
         return;
-    };
-    m.lecture = None;
+    }
     {
-        let modeles = match lu {
-            Ok(x) => x,
-            Err(e) => {
-                warn!("{} illisible ({e}) : constructions sans modèle", modeles_vehicules::CHEMIN_CONSTRUCTIONS);
-                return;
-            }
-        };
         let mut prets = HashMap::new();
-        for x in modeles.modeles {
+        for x in m.lus.iter_mut().flat_map(|l| l.take().unwrap_or_default()) {
+            if prets.contains_key(&x.nom) {
+                continue;
+            }
             let nom = x.nom.clone();
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
             let maillages = p
@@ -537,6 +580,102 @@ fn poser_element(
     racine
 }
 
+/// Plateformes de largage dessinées avec leurs modèles : numéro → (racine, en vol) ; vide
+/// tant que les modèles manquent (elles restent alors en traits, `app::dessiner_plateformes`).
+#[derive(Resource, Default)]
+pub(crate) struct PlateformesPosees {
+    /// Les modèles sont là : les traits ne dessinent plus que les suspentes.
+    pub(crate) modeles: bool,
+    posees: HashMap<u32, (Entity, bool)>,
+}
+
+/// Centres des jupes des trois voiles d'une plateforme en vol, depuis la plateforme (m) :
+/// à 25 m au-dessus, écartées de 9 m.
+pub(crate) fn centres_voiles() -> [Vec3; 3] {
+    std::array::from_fn(|j| {
+        let a = j as f32 / 3.0 * std::f32::consts::TAU;
+        Vec3::new(a.cos() * 9.0, a.sin() * 9.0, 25.0)
+    })
+}
+
+/// Pose les plateformes de largage avec leurs modèles : la plateforme chargée, et en vol ses
+/// trois voiles ; au sol, la construction (et son dépôt) prend le relais.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn afficher_plateformes(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    terrain: Res<Terrain>,
+    fenetres: Query<&Window>,
+    m: Res<ModelesConstructions>,
+    mut p: ResMut<PlateformesPosees>,
+    mut transforms: Query<&mut Transform>,
+    mode: Res<Mode>,
+) {
+    let modeles =
+        m.prets.as_ref().and_then(|x| Some((x.modeles.get(MODELE_PLATEFORME)?, x.modeles.get(MODELE_VOILE)?)));
+    p.modeles = modeles.is_some();
+    let h = fenetres.single().map_or(720.0, |f| f.height());
+    let visible = |v: &crate::vue::Vue| !globe.actif() && v.distance(h) <= crate::relief::VISIBLE;
+    let (Some((plateforme, voile)), Some(v)) =
+        (modeles, vue.0.as_ref().filter(|v| visible(v) && *mode != Mode::Editeur))
+    else {
+        for (racine, _) in p.posees.drain().map(|(_, x)| x) {
+            commands.entity(racine).despawn();
+        }
+        return;
+    };
+    let plateformes = &state.0.plateformes;
+    p.posees.retain(|numero, (racine, _)| {
+        let garde = plateformes.iter().any(|x| x.numero == *numero);
+        if !garde {
+            commands.entity(*racine).despawn();
+        }
+        garde
+    });
+    for x in plateformes {
+        let hauteur = f32::from(x.hauteur) / 10.0;
+        let en_vol = hauteur > 1.0;
+        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * hauteur);
+        match p.posees.get(&x.numero) {
+            Some((racine, vol)) if *vol == en_vol => {
+                if let Ok(mut tr) = transforms.get_mut(*racine) {
+                    *tr = t;
+                }
+            }
+            ancienne => {
+                if let Some((racine, _)) = ancienne {
+                    commands.entity(*racine).despawn();
+                }
+                let racine = commands.spawn((t, Visibility::Visible)).id();
+                let mut poser = |m: &ModeleConstruction, decalage: Vec3| {
+                    for (mesh, mat) in &m.maillages {
+                        commands.spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(mat.clone()),
+                            Transform::from_translation(decalage),
+                            ChildOf(racine),
+                        ));
+                    }
+                };
+                poser(plateforme, Vec3::ZERO);
+                if en_vol {
+                    for c in centres_voiles() {
+                        poser(voile, c);
+                    }
+                }
+                p.posees.insert(x.numero, (racine, en_vol));
+            }
+        }
+    }
+}
+
+/// Nom du modèle d'un type de construction, d'après l'affichage.
+fn nom_modele<'a>(affichage: Option<&'a beta1_common::affichage::Affichage>, t: &TypeConstruction) -> Option<&'a str> {
+    affichage.and_then(|a| a.modele(beta1_common::affichage::GenreModele::Construction, &t.id))
+}
+
 /// Transform de la racine d'un élément dans le rendu.
 fn transform(v: &crate::vue::Vue, pos: Pos, cap: u8, base: f32) -> Transform {
     let m = v.monde(pos);
@@ -612,6 +751,10 @@ pub(crate) fn afficher(
             cap: c.cap,
             niveau: c.niveau,
             base: base0 + t.hauteur * f32::from(c.niveau),
+            vide: *mode != Mode::Editeur
+                && *teinte == BATI
+                && nom_modele(affichage, t).is_some_and(|n| prets.modeles.contains_key(&format!("{n}{VIDE}")))
+                && !state.0.depots.iter().any(|d| !d.stocks.is_empty() && d.pos.distance(c.pos) <= DEPOT_PORTE),
         };
         let racine_t = transform(v, c.pos, c.cap, cle.base);
         match m.posees.get(&c.numero) {
@@ -626,8 +769,10 @@ pub(crate) fn afficher(
                 if let Some((racine, _)) = ancienne {
                     commands.entity(*racine).despawn();
                 }
-                let nom = affichage.and_then(|a| a.modele(beta1_common::affichage::GenreModele::Construction, &t.id));
-                let modele = nom.and_then(|n| prets.modeles.get(n));
+                let modele = nom_modele(affichage, t).and_then(|n| {
+                    let vide = cle.vide.then(|| prets.modeles.get(&format!("{n}{VIDE}"))).flatten();
+                    vide.or_else(|| prets.modeles.get(n))
+                });
                 let racine = poser_element(&mut commands, &mut meshes, prets, modele, t, cle, sols, racine_t);
                 m.posees.insert(c.numero, (racine, cle));
             }
@@ -749,6 +894,7 @@ pub(crate) fn poser_fantome(
             cap: p.cap,
             niveau: p.niveau,
             base: p.base,
+            vide: false,
         };
         Some((t, cle, p.sols))
     });

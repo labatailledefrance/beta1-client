@@ -27,6 +27,8 @@ pub const DOSSIER: &str = "modeles/vehicules";
 /// Fichier des constructions (HESCO, mur Bremer, conteneurs), même format : grand côté sur X,
 /// origine au centre de l'emprise, au sol.
 pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
+/// Modèles provisoires des constructions (beta1-assets, `blender/provisoires.py`).
+pub const CHEMIN_CONSTRUCTIONS_PROVISOIRES: &str = "modeles/constructions-provisoires.p24v";
 /// Niveaux de détail par pièce.
 pub const NIVEAUX: usize = 2;
 /// Version du format.
