@@ -1120,6 +1120,7 @@ fn poll_requetes(
                 // Le globe est un plus : une publication sans masque des terres reste jouable.
                 etat.0.empreinte_paquets = donnees::empreinte(&texte, "paquets").map(str::to_owned);
                 etat.0.empreinte_lieux = donnees::empreinte(&texte, "lieux").map(str::to_owned);
+                etat.0.empreinte_marees = donnees::empreinte(&texte, "marees").map(str::to_owned);
                 if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
                     requetes.get_essentiel(Requete::Monde, &p.url_tiles("monde.bin"));
                     etat.0.empreinte_monde = Some(e.to_owned());

@@ -23,6 +23,13 @@
 //! 2,5 km, ses silhouettes ; jusqu'à 6 km, un dominant sur cinq, élargi, sans
 //! ombre portée ; rien au-delà. Un seul matériau, que le vent reçu du serveur
 //! plie (A-11).
+//!
+//! La marée (A-11, G-02) recouvre et découvre l'estran des tiles côtières : la
+//! hauteur d'eau vient de `marees.bin` (les constantes FES2022 de la chaîne,
+//! surchargées par le catalogue comme au serveur), recalculée chaque minute de
+//! jeu ; une case d'estran sous l'eau prend la classe « mer », une case de mer
+//! découverte la classe « sable ». La marée est prévisible : rien ne passe
+//! par le protocole, client et serveur la calculent chacun.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -32,6 +39,7 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::geo::{Pos, TileId};
+use beta1_common::marees::{Arguments, Marees};
 use beta1_common::paquets::Paquets;
 use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::tile::sections::Bitmap;
@@ -56,6 +64,8 @@ use crate::sol;
 #[derive(Clone, Copy)]
 enum Req {
     Paquets,
+    /// Marées des tiles côtières (`marees.bin`, publication des tiles).
+    Marees,
     /// Grain du sol (`sol.p24t`, publication d'assets).
     GrainSol,
     /// Grain des matériaux des bâtiments (`batiments.p24t`, publication d'assets).
@@ -128,6 +138,11 @@ enum Tuile {
         constructibles: Option<Box<Bitmap>>,
         /// Pistes en dur rangées dans la tile, dans l'ordre de leur rang (`piste::pistes`).
         pistes: Vec<Piste>,
+        /// Estran de la tile (`passage::estran`) : (case, altitude en cm), par altitude.
+        estran: Vec<(u32, i32)>,
+        /// Tile côtière posée : ses classes sans marée et le nombre de cases couvertes
+        /// affichées (`usize::MAX` : pas encore calculé).
+        maree: Option<(Box<[u8]>, usize)>,
     },
 }
 
@@ -167,6 +182,14 @@ pub struct Terrain {
     textures_arbres_recues: Option<Option<grain::Tableau>>,
     /// Modèles d'arbres prêts ; `Some(None)` : absents, pas d'arbres.
     modeles_arbres: Option<Option<ModelesArbres>>,
+    /// Marées : demandées, puis prêtes (`Some`) ou absentes (`Some(None)`) ; les tiles
+    /// attendent d'être connues pour calculer leur estran.
+    marees_demandees: bool,
+    marees: Option<Option<Marees>>,
+    /// Surcharges du catalogue appliquées aux marées.
+    marees_surchargees: bool,
+    /// Minute de jeu de la dernière marée affichée.
+    minute_maree: Option<i64>,
 }
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
@@ -292,9 +315,10 @@ pub struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Terrain>()
-            .insert_non_send(Requetes::<Req>::new())
-            .add_systems(Update, (demander, recevoir, mailler, souffler).chain().after(crate::app::placer_camera));
+        app.init_resource::<Terrain>().insert_non_send(Requetes::<Req>::new()).add_systems(
+            Update,
+            (demander, recevoir, mailler, maree, souffler).chain().after(crate::app::placer_camera),
+        );
     }
 }
 
@@ -326,6 +350,13 @@ fn demander(
         requetes.get_essentiel(Req::TexturesArbres, &p.url_assets(modeles_arbres::CHEMIN_TEXTURES));
         requetes.get_essentiel(Req::Effets, &p.url_assets(crate::feux::CHEMIN));
         t.grain_demande = true;
+    }
+    if !t.marees_demandees {
+        match &donnees.0.empreinte_marees {
+            Some(_) => requetes.get_essentiel(Req::Marees, &p.url_tiles("marees.bin")),
+            None => t.marees = Some(None),
+        }
+        t.marees_demandees = true;
     }
     if !t.paquets_demandes {
         requetes.get_essentiel(Req::Paquets, &p.url_tiles("paquets.bin"));
@@ -433,11 +464,12 @@ fn demander(
 type Decodage = Task<Result<Option<Decodee>, ()>>;
 
 /// Tile décodée : sol, bâtiments, classes du sol, arbres, cases constructibles, pistes.
-type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>, Vec<Piste>);
+type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>, Vec<Piste>, Vec<(u32, i32)>);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
-/// sol ; `Ok(None)` pour une tile sans relief (pleine mer : la carte suffit).
-fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> {
+/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière) ; `Ok(None)` pour une
+/// tile sans relief (pleine mer : la carte suffit).
+fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
@@ -463,8 +495,13 @@ fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> 
     let franchissable = t.section(SectionId::Passable).ok().flatten().and_then(|b| sections::passable(&b).ok());
     let exclues =
         t.section(SectionId::Zone).ok().flatten().and_then(|b| sections::zone(&b).ok()).and_then(|z| z.excluded);
-    let constructibles =
-        occ.map(|o| passage::constructibles(&passage::calculer(o, franchissable.as_ref(), exclues.as_ref())));
+    let passages = occ.map(|o| passage::calculer(o, franchissable.as_ref(), exclues.as_ref()));
+    let constructibles = passages.as_deref().map(passage::constructibles);
+    // Estran : le même calcul que le serveur.
+    let estran = match (occ, &passages, plus_haute_mer) {
+        (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),
+        _ => Vec::new(),
+    };
     // Pistes en dur : le même calcul que le serveur (lieux illisibles : aucune).
     let pistes = t
         .section(SectionId::Places)
@@ -473,14 +510,17 @@ fn decoder(id: TileId, b: &[u8], region: Region) -> Result<Option<Decodee>, ()> 
         .and_then(|b| sections::places(&b).ok())
         .map(|l| piste::pistes(&l))
         .unwrap_or_default();
-    Ok(Some((sol, bati, classes, foret, constructibles, pistes)))
+    Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
 fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut terrain: ResMut<Terrain>) {
     let t = &mut *terrain;
     for (cle, r) in requetes.drain() {
-        if !matches!(cle, Req::Paquets | Req::Grain | Req::GrainSol | Req::Arbres | Req::TexturesArbres | Req::Effets) {
+        if !matches!(
+            cle,
+            Req::Paquets | Req::Marees | Req::Grain | Req::GrainSol | Req::Arbres | Req::TexturesArbres | Req::Effets
+        ) {
             t.en_vol = t.en_vol.saturating_sub(1);
         }
         match (cle, r) {
@@ -497,6 +537,23 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 }
             }
             (Req::Paquets, Err(e)) => warn!("paquets.bin : {e}"),
+            (Req::Marees, r) => {
+                let e = donnees.0.empreinte_marees.clone().unwrap_or_default();
+                let m = r.map_err(|e| e.to_string()).and_then(|rep| {
+                    donnees::verifier("marees.bin", &rep.octets, &e)?;
+                    Marees::decode(&rep.octets).map_err(|_| "marees.bin illisible".to_owned())
+                });
+                t.marees = Some(match m {
+                    Ok(m) => {
+                        info!("marées : {} tiles côtières", m.tiles().len());
+                        Some(m)
+                    }
+                    Err(e) => {
+                        warn!("{e} : estran sans marée");
+                        None
+                    }
+                });
+            }
             (Req::Grain, r) => {
                 let tableau = r.ok().and_then(|rep| grain::decoder(&rep.octets, grain::COUCHES));
                 if tableau.is_none() {
@@ -585,12 +642,14 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
     }
     // Décodage en tâches de fond (relief, sol, bâtiments, semis des arbres :
     // quelques millisecondes par tile), sur tous les cœurs.
-    while t.decodages.len() < DECODAGES_EN_VOL {
+    // L'estran d'une tile se calcule depuis sa plus haute mer : les marées d'abord.
+    while t.decodages.len() < DECODAGES_EN_VOL && marees_pretes(t) {
         let Some((id, k, b)) = t.recues.pop_front() else { break };
+        let plus_haute_mer = t.marees.as_ref().and_then(|m| m.as_ref()?.constantes(id)).map(|c| c.plus_haute_mer());
         // Région forestière du département de la tile (modèles d'arbres pondérés).
         let region =
             t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
-        let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region) });
+        let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer) });
         t.decodages.push((id, k, tache));
     }
     let mut i = 0;
@@ -601,7 +660,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
         };
         let (id, k, _) = t.decodages.swap_remove(i);
         let etat = match r {
-            Ok(Some((sol, bati, classes, foret, constructibles, pistes))) => Tuile::Prete {
+            Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
                 entite: None,
@@ -617,6 +676,8 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 arbres_faits: vec![None; arbres::MORCEAUX],
                 constructibles: constructibles.map(Box::new),
                 pistes,
+                estran,
+                maree: None,
             },
             Ok(None) => Tuile::Absente,
             Err(()) => {
@@ -631,6 +692,85 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
             t.tiles.insert(id, etat);
         }
     }
+}
+
+/// Les marées sont connues (prêtes ou absentes) ; prêtes, elles attendent les surcharges du
+/// catalogue (reçu au handshake) pour que l'estran suive la même plus haute mer qu'au serveur.
+fn marees_pretes(t: &Terrain) -> bool {
+    match &t.marees {
+        None => false,
+        Some(None) => true,
+        Some(Some(_)) => t.marees_surchargees,
+    }
+}
+
+/// Une minute de jeu, en millisecondes.
+const MINUTE: i64 = 60_000;
+
+/// Classes du sol d'une tile côtière sous une marée : les `couvertes` premières cases de
+/// l'estran sont dans l'eau (classe « mer »), une case de mer découverte est de la grève
+/// (classe « sable ») ; les autres gardent leur classe.
+fn classes_sous_maree(base: &[u8], estran: &[(u32, i32)], couvertes: usize) -> Vec<u8> {
+    let mut cl = base.to_vec();
+    for (j, &(k, _)) in estran.iter().enumerate() {
+        let Some(c) = cl.get_mut(k as usize) else { continue };
+        if j < couvertes {
+            *c = sol::classe::MER;
+        } else if *c == sol::classe::MER {
+            *c = sol::classe::SABLE;
+        }
+    }
+    cl
+}
+
+/// Marée sur les tiles côtières posées : surcharges du catalogue appliquées une fois, puis,
+/// chaque minute de jeu (et sur une tile qui vient d'être posée), l'estran couvert ou
+/// découvert redessiné là où il change.
+fn maree(
+    etat: Res<StateRes>,
+    mut terrain: ResMut<Terrain>,
+    mut images: ResMut<Assets<Image>>,
+    mut mats_sol: ResMut<Assets<MatSol>>,
+) {
+    let t = &mut *terrain;
+    if !t.marees_surchargees
+        && let Some(Some(m)) = &mut t.marees
+        && let Some(c) = &etat.0.catalogue
+    {
+        for s in c.surcharges_marees() {
+            m.surcharger(s.source, &s.tiles);
+        }
+        t.marees_surchargees = true;
+    }
+    let (Some(Some(marees)), Some(ms)) = (&t.marees, etat.0.heure(0.0)) else { return };
+    let minute = ms.div_euclid(MINUTE);
+    let nouvelle = t.minute_maree != Some(minute);
+    t.minute_maree = Some(minute);
+    let a = Arguments::new(minute * MINUTE);
+    for (id, tuile) in &mut t.tiles {
+        let Tuile::Prete { estran, maree: Some((base, affichees)), mat_sol: Some((mat, image)), .. } = tuile else {
+            continue;
+        };
+        if !nouvelle && *affichees != usize::MAX {
+            continue;
+        }
+        let Some(h) = marees.hauteur(*id, &a) else { continue };
+        let n = passage::couvertes(estran, (h * 100.0).round() as i32);
+        if n == *affichees {
+            continue;
+        }
+        *affichees = n;
+        let _ = images.insert(image.id(), image_classes(classes_sous_maree(base, estran, n)));
+        // Le matériau est repréparé avec la nouvelle image.
+        let _ = mats_sol.get_mut(mat.id());
+    }
+}
+
+/// Prochaine pleine ou basse mer de la tile `t` après `ms` (heure UTC), dans les 13 h : (heure,
+/// hauteur dans le système du relief en m, pleine mer) ; `None` hors des tiles côtières.
+pub fn prochaine_maree(terrain: &Terrain, t: TileId, ms: i64) -> Option<(i64, f64, bool)> {
+    let m = terrain.marees.as_ref()?.as_ref()?;
+    m.extremes(t, ms, ms + 13 * 3_600_000).into_iter().find(|e| e.0 > ms)
 }
 
 /// La tile est demandée et n'a pas encore de résultat : seule une tile dans cet état reçoit
@@ -732,11 +872,16 @@ fn mailler(
     }
     let mut travaux: Travaux = Vec::new();
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { sol, niveau, entite, mesh: m, classes, mat_sol, .. } = tuile else { continue };
+        let Tuile::Prete { sol, niveau, entite, mesh: m, classes, mat_sol, estran, maree, .. } = tuile else {
+            continue;
+        };
         let Some(grain_sol) = &grain_sol else { continue };
         if mat_sol.is_none()
             && let Some(cl) = classes.take()
         {
+            if !estran.is_empty() {
+                *maree = Some((cl.clone().into_boxed_slice(), usize::MAX));
+            }
             let i = images.add(image_classes(cl));
             let base =
                 StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
@@ -1298,12 +1443,25 @@ mod tests {
             arbres_faits: Vec::new(),
             constructibles: None,
             pistes: Vec::new(),
+            estran: Vec::new(),
+            maree: None,
         };
         let tiles = BTreeMap::from([(tile(146), Tuile::Demandee), (tile(147), prete), (tile(148), Tuile::Absente)]);
         assert!(attendue(&tiles, tile(146)));
         assert!(!attendue(&tiles, tile(147)), "déjà posée, avec son maillage : la seconde réponse est jetée");
         assert!(!attendue(&tiles, tile(148)));
         assert!(!attendue(&tiles, tile(149)), "oubliée : jetée");
+    }
+
+    #[test]
+    fn estran_couvert_puis_decouvert() {
+        use sol::classe::{MER, PRAIRIE, SABLE};
+        // Case 0 : grève de la BD TOPO ; 1 : mer peu profonde ; 2 : pré bas ; 3 : mer profonde, hors estran.
+        let base = [SABLE, MER, PRAIRIE, MER];
+        let estran = [(1, -150), (0, 50), (2, 180)];
+        assert_eq!(classes_sous_maree(&base, &estran, 0), vec![SABLE, SABLE, PRAIRIE, MER], "basse mer");
+        assert_eq!(classes_sous_maree(&base, &estran, 2), vec![MER, MER, PRAIRIE, MER], "mi-marée");
+        assert_eq!(classes_sous_maree(&base, &estran, 3), vec![MER, MER, MER, MER], "pleine mer");
     }
 
     #[test]

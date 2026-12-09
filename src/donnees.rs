@@ -152,6 +152,8 @@ pub struct EtatDonnees {
     pub empreinte_lieux: Option<String>,
     /// Empreinte de la liste des paquets (ligne `paquets` du MANIFESTE), pour le relief.
     pub empreinte_paquets: Option<String>,
+    /// Empreinte des marées (ligne `marees` du MANIFESTE), s'il y en a.
+    pub empreinte_marees: Option<String>,
     /// Index national, une fois téléchargé et vérifié.
     pub index: Option<NationalIndex>,
     /// La publication a une carte de fond (ligne `carte` du MANIFESTE).
