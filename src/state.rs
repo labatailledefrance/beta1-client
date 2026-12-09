@@ -86,6 +86,8 @@ pub struct ClientState {
     pub unites: Vec<UniteVue>,
     /// Aéronefs proches de la vue (dernier message), numéros croissants.
     pub aeronefs: Vec<AeronefVue>,
+    /// Navires à flot proches de la vue (dernier message), numéros croissants.
+    pub navires: Vec<beta1_common::protocol::NavireVue>,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -156,6 +158,7 @@ impl Default for ClientState {
             version_densites: 0,
             unites: Vec::new(),
             aeronefs: Vec::new(),
+            navires: Vec::new(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -267,6 +270,7 @@ impl ClientState {
                     tick,
                     unites,
                     aeronefs,
+                    navires,
                     tirs,
                     explosions,
                     munitions,
@@ -276,6 +280,7 @@ impl ClientState {
                 ConnectionStatus::Connected,
             ) => {
                 self.unites = unites;
+                self.navires = navires;
                 self.plateformes = plateformes;
                 self.batiments = batiments;
                 self.aeronefs = aeronefs;
@@ -480,6 +485,7 @@ mod tests {
                 tick: 10,
                 unites: vec![u],
                 aeronefs: vec![],
+                navires: vec![],
                 tirs: vec![tir],
                 explosions: vec![],
                 munitions: vec![],
@@ -494,6 +500,7 @@ mod tests {
                 tick: 12,
                 unites: vec![],
                 aeronefs: vec![],
+                navires: vec![],
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
@@ -508,6 +515,7 @@ mod tests {
                 tick: 16,
                 unites: vec![],
                 aeronefs: vec![],
+                navires: vec![],
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],

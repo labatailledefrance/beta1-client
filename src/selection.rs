@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{AeronefVue, Consigne, EtatVehicule, MunitionVue, PhaseVol, U_EN_MARCHE, UniteVue};
+use beta1_common::protocol::{
+    AeronefVue, Consigne, EtatVehicule, MunitionVue, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue,
+};
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
 pub const RAYON_AERONEF: f32 = 8.0;
@@ -39,6 +41,45 @@ pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
         rayon: if u.vehicule.is_some() { RAYON_VEHICULE } else { 0.0 },
     });
     u.chain(aeronefs.iter().map(|a| Cible { numero: a.numero, pos: a.pos, rayon: RAYON_AERONEF })).collect()
+}
+
+/// Navires, comme cibles du clic (à leur position dessinée, `position`) : un disque de la
+/// moitié de leur longueur.
+pub fn cibles_navires(
+    navires: &[NavireVue],
+    c: Option<&Catalogue>,
+    position: impl Fn(u32) -> Option<Pos>,
+) -> Vec<Cible> {
+    navires
+        .iter()
+        .map(|n| Cible { numero: n.numero, pos: position(n.numero).unwrap_or(n.pos), rayon: rayon_navire(c, n.genre) })
+        .collect()
+}
+
+/// Rayon d'un navire pour le clic et le dessin (m) : la moitié de sa longueur, 10 m au moins.
+pub fn rayon_navire(c: Option<&Catalogue>, genre: u16) -> f32 {
+    c.and_then(|c| c.navires().get(usize::from(genre))).map_or(10.0, |t| (t.longueur / 2.0).max(10.0))
+}
+
+/// État d'un navire en mots : « échoué, 9 à bord, 2 embarcations ».
+pub fn etat_navire(n: &NavireVue) -> String {
+    let mut v = vec![
+        if n.echoue {
+            "échoué"
+        } else if n.but.is_some() || n.patrouille.is_some() {
+            "en route"
+        } else {
+            "à flot"
+        }
+        .to_owned(),
+    ];
+    if n.unites > 0 {
+        v.push(format!("{} à bord", n.unites));
+    }
+    if n.embarcations > 0 {
+        v.push(format!("{} embarcation{}", n.embarcations, if n.embarcations > 1 { "s" } else { "" }));
+    }
+    v.join(", ")
 }
 
 /// Rayon d'une munition en vol pour le clic (m) : large, elle file vite.
@@ -143,6 +184,13 @@ impl Textes {
         }
     }
     /// Nom d'un type d'aéronef.
+    pub fn nom_navire(&self, c: &Catalogue, genre: u16) -> String {
+        match c.navires().get(genre as usize) {
+            Some(n) => self.texte(&format!("navire-{}", n.id)),
+            None => format!("navire {genre}"),
+        }
+    }
+
     pub fn nom_aeronef(&self, c: &Catalogue, genre: u16) -> String {
         match c.aeronefs().get(genre as usize) {
             Some(a) => self.texte(&format!("aeronef-{}", a.id)),
@@ -357,6 +405,7 @@ impl Selection {
 pub struct Connues {
     unites: BTreeMap<u32, UniteVue>,
     aeronefs: BTreeMap<u32, AeronefVue>,
+    navires: BTreeMap<u32, NavireVue>,
 }
 
 /// En deçà de cette distance de la vue (m), une unité absente n'existe plus pour nous.
@@ -366,7 +415,7 @@ impl Connues {
     /// Après un état reçu : retient les choisies vues, oublie les disparues, et
     /// retire de la sélection ce qui n'existe plus.
     pub fn retenir(&mut self, sel: &mut Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], vue: Pos) {
-        self.retenir_avec(sel, unites, aeronefs, &[], vue);
+        self.retenir_avec(sel, unites, aeronefs, &[], &[], vue);
     }
 
     /// Comme [`Connues::retenir`], munitions en vol comprises : une munition choisie le
@@ -377,8 +426,14 @@ impl Connues {
         unites: &[UniteVue],
         aeronefs: &[AeronefVue],
         munitions: &[MunitionVue],
+        navires: &[NavireVue],
         vue: Pos,
     ) {
+        for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
+            self.navires.insert(n.numero, *n);
+        }
+        let vue_n: BTreeSet<u32> = navires.iter().map(|n| n.numero).collect();
+        self.navires.retain(|k, n| sel.0.contains(k) && (vue_n.contains(k) || n.pos.distance(vue) > VUE_SURE));
         for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
             self.unites.insert(u.numero, *u);
         }
@@ -390,7 +445,12 @@ impl Connues {
         self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
         self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
         let en_vol: BTreeSet<u32> = munitions.iter().map(|m| m.numero).collect();
-        sel.0.retain(|n| self.unites.contains_key(n) || self.aeronefs.contains_key(n) || en_vol.contains(n));
+        sel.0.retain(|n| {
+            self.unites.contains_key(n)
+                || self.aeronefs.contains_key(n)
+                || self.navires.contains_key(n)
+                || en_vol.contains(n)
+        });
     }
 
     /// Unités vues, plus les choisies hors de vue (dernier état connu).
@@ -399,6 +459,15 @@ impl Connues {
         let deja: BTreeSet<u32> = vues.iter().map(|u| u.numero).collect();
         v.extend(self.unites.values().filter(|u| !deja.contains(&u.numero)).copied());
         v.sort_by_key(|u| u.numero);
+        v
+    }
+
+    /// Navires vus, plus les choisis hors de vue.
+    pub fn navires(&self, vues: &[NavireVue]) -> Vec<NavireVue> {
+        let mut v = vues.to_vec();
+        let deja: BTreeSet<u32> = vues.iter().map(|n| n.numero).collect();
+        v.extend(self.navires.values().filter(|n| !deja.contains(&n.numero)).copied());
+        v.sort_by_key(|n| n.numero);
         v
     }
 
@@ -670,10 +739,10 @@ mod tests {
         s.cliquer(&cibles_munitions(&[m], |_| Some(BREST.offset([10.0, 0.0]))), BREST.offset([30.0, 0.0]), 1.5, false);
         assert_eq!(s.numeros(), [50]);
         let mut k = Connues::default();
-        k.retenir_avec(&mut s, &[], &[], &[m], BREST);
+        k.retenir_avec(&mut s, &[], &[], &[m], &[], BREST);
         assert_eq!(s.numeros(), [50]);
         // Impact : elle disparaît de l'état, et de la sélection.
-        k.retenir_avec(&mut s, &[], &[], &[], BREST);
+        k.retenir_avec(&mut s, &[], &[], &[], &[], BREST);
         assert!(s.0.is_empty());
     }
 }

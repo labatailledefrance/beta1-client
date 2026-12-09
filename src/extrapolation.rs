@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, MunitionVue, TICKS_PER_SECOND, UniteVue};
+use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, TICKS_PER_SECOND, UniteVue};
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
 pub const RETARD: f32 = 0.15;
@@ -147,6 +147,13 @@ impl Extrapolation {
     /// Nouvel état des unités au `tick` ; les absentes sont oubliées.
     pub fn recevoir(&mut self, tick: u64, unites: &[UniteVue]) {
         self.recevoir_etats(tick, unites.iter().map(|u| (u.numero, u.pos, cap_rad(u.cap), 0.0)));
+    }
+
+    /// Nouvel état des unités et des navires au `tick` (numéros d'une même suite).
+    pub fn recevoir_avec_navires(&mut self, tick: u64, unites: &[UniteVue], navires: &[NavireVue]) {
+        let u = unites.iter().map(|u| (u.numero, u.pos, cap_rad(u.cap), 0.0));
+        let n = navires.iter().map(|n| (n.numero, n.pos, cap_rad(n.cap), 0.0));
+        self.recevoir_etats(tick, u.chain(n));
     }
 
     /// Nouvel état des aéronefs au `tick`, hauteur comprise.

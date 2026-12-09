@@ -197,13 +197,16 @@ pub fn poser(
     if *affichage != super::Affichage::Commandement && !p.actif {
         return;
     }
-    let aeronefs: Vec<u32> = sel
+    // Ceux qui patrouillent : les aéronefs et les navires choisis.
+    let mut aeronefs: Vec<u32> = sel
         .connues
         .aeronefs(&state.0.aeronefs)
         .iter()
         .map(|a| a.numero)
+        .chain(sel.connues.navires(&state.0.navires).iter().map(|n| n.numero))
         .filter(|n| sel.selection.0.contains(n))
         .collect();
+    aeronefs.sort_unstable();
     let bombardiers: Vec<u32> = sel
         .connues
         .aeronefs(&state.0.aeronefs)
