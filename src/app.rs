@@ -455,6 +455,7 @@ pub fn application(mode: Mode) -> App {
             (
                 crate::constructions::charger,
                 crate::constructions::afficher,
+                crate::constructions::afficher_plateformes,
                 crate::constructions::poser_fantome.run_if(jeu_ouvert).run_if(en_jeu),
                 crate::constructions::etiqueter,
             )
@@ -1882,7 +1883,7 @@ fn dessiner(
     mut poses: ResMut<crate::vehicules::PosesVehicules>,
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     mut gizmos: Gizmos,
-    mode: Res<Mode>,
+    (mode, plateformes): (Res<Mode>, Option<Res<crate::constructions::PlateformesPosees>>),
 ) {
     // Véhicules, aéronefs et zombies à poser avec leurs modèles : aucun si on ne dessine pas.
     poses.0.clear();
@@ -1941,7 +1942,8 @@ fn dessiner(
         &mut gizmos,
     );
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut gizmos);
-    dessiner_plateformes(v, relief, &state.0, &mut gizmos);
+    let modeles_plateformes = relief.is_some() && plateformes.is_some_and(|p| p.modeles);
+    dessiner_plateformes(v, relief, &state.0, modeles_plateformes, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -2384,13 +2386,14 @@ fn dessiner_munitions(
 
 /// Plateformes de largage sous voile : la plateforme (6 × 2,7 m), ses suspentes et trois
 /// voiles rondes au-dessus ; au sol, la voile affalée à côté (le temps de l'état suivant).
-fn dessiner_plateformes(v: &Vue, relief: Option<&Terrain>, state: &ClientState, gizmos: &mut Gizmos) {
-    use std::f32::consts::TAU;
+/// Avec `modeles`, plateforme et voiles sont des modèles (`constructions::afficher_plateformes`) :
+/// seules les suspentes, l'ombre et la voile affalée restent en traits.
+fn dessiner_plateformes(v: &Vue, relief: Option<&Terrain>, state: &ClientState, modeles: bool, gizmos: &mut Gizmos) {
     let caisse = crate::interface::charte::CUIVRE;
     let voile = Color::srgb(0.55, 0.6, 0.45);
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
     // De loin, une taille minimale à l'écran.
-    let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
+    let k = if modeles { 1.0 } else { (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0) };
     for p in &state.plateformes {
         let bas = sol(v, relief, p.pos);
         let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 } else { 0.0 };
@@ -2402,16 +2405,19 @@ fn dessiner_plateformes(v: &Vue, relief: Option<&Terrain>, state: &ClientState, 
             c + Vec3::new(l, w, 0.0),
             c + Vec3::new(-l, w, 0.0),
         ];
-        for i in 0..4 {
-            gizmos.line(coins[i], coins[(i + 1) % 4], caisse);
-            gizmos.line(coins[i], coins[i] + Vec3::Z * 1.2 * k, caisse);
+        if !modeles {
+            for i in 0..4 {
+                gizmos.line(coins[i], coins[(i + 1) % 4], caisse);
+                gizmos.line(coins[i], coins[i] + Vec3::Z * 1.2 * k, caisse);
+            }
         }
         if h > 1.0 {
             // Trois voiles de 15 m, à 25 m au-dessus, reliées aux coins.
-            for j in 0..3 {
-                let a = j as f32 / 3.0 * TAU;
-                let centre = c + Vec3::new(a.cos() * 9.0 * k, a.sin() * 9.0 * k, 25.0 * k);
-                gizmos.circle(Isometry3d::from_translation(centre), 7.5 * k, voile).resolution(16);
+            for d in crate::constructions::centres_voiles() {
+                let centre = c + d * k;
+                if !modeles {
+                    gizmos.circle(Isometry3d::from_translation(centre), 7.5 * k, voile).resolution(16);
+                }
                 for coin in &coins {
                     gizmos.line(*coin, centre, voile.with_alpha(0.4));
                 }
