@@ -44,6 +44,8 @@ pub enum Symbole {
     Drone,
     /// Munition en vol (bombe, missile) : corps fuselé, ailettes, nez vers la droite.
     Munition,
+    /// Navire : coque et superstructure, de profil.
+    Navire,
 }
 
 impl Symbole {
@@ -114,6 +116,67 @@ pub struct Carte {
     pub cargaison: Option<Vec<(String, String)>>,
     /// Membres entrés dans un bâtiment et zombies entrés avec eux (B-02) ; `None` : aucun dedans.
     pub abri: Option<(usize, u32)>,
+}
+
+/// Cartes des navires choisis, par type : état, unités à bord ; leurs embarcations à bord
+/// en cargaison.
+pub fn cartes_navires(
+    sel: &Selection,
+    navires: &[beta1_common::protocol::NavireVue],
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Vec<Carte> {
+    let mut par: BTreeMap<u16, (Carte, u32)> = BTreeMap::new();
+    for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
+        let (carte, embarcations) = par.entry(n.genre).or_insert_with(|| {
+            let carte = Carte {
+                cle: (3, n.genre),
+                nom: c.map_or_else(|| format!("navire {}", n.genre), |c| textes.nom_navire(c, n.genre)),
+                symbole: Symbole::Navire,
+                nombre: 0,
+                mordues: 0,
+                etat: Etat::Arret,
+                membres: Vec::new(),
+                carburant: None,
+                passagers: None,
+                numeros: Vec::new(),
+                armes: Vec::new(),
+                cargaison: None,
+                abri: None,
+            };
+            (carte, 0)
+        });
+        carte.nombre += 1;
+        carte.membres.push(false);
+        carte.numeros.push(n.numero);
+        let etat = if n.echoue {
+            "échoué"
+        } else if n.but.is_some() || n.patrouille.is_some() {
+            "en route"
+        } else {
+            "à flot"
+        };
+        // Le plus remarquable l'emporte : échoué, puis en route, puis à flot.
+        let rang = |e: &Etat| match e {
+            Etat::Vol("échoué") => 3,
+            Etat::Vol("en route") => 2,
+            Etat::Vol(_) => 1,
+            _ => 0,
+        };
+        if rang(&Etat::Vol(etat)) > rang(&carte.etat) {
+            carte.etat = Etat::Vol(etat);
+        }
+        *carte.passagers.get_or_insert(0) += u32::from(n.unites);
+        *embarcations += u32::from(n.embarcations);
+    }
+    par.into_values()
+        .map(|(mut carte, embarcations)| {
+            if embarcations > 0 {
+                carte.cargaison = Some(vec![("Embarcations".to_owned(), embarcations.to_string())]);
+            }
+            carte
+        })
+        .collect()
 }
 
 /// Cartes de la sélection, triées : soldats, véhicules, aéronefs.
@@ -833,6 +896,17 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
             ligne((g, cy - 3), (g - 4, cy - 7));
             ligne((g, cy + 3), (g - 4, cy + 7));
         }
+        Symbole::Navire => {
+            // Coque de profil, pont, superstructure au milieu.
+            let (g, d) = (l as i32 / 5, x1 - l as i32 / 5);
+            ligne((g, cy + 4), (d, cy + 4));
+            ligne((g - 3, cy), (g, cy + 4));
+            ligne((d + 3, cy), (d, cy + 4));
+            ligne((g - 3, cy), (d + 3, cy));
+            ligne((cx - 3, cy), (cx - 3, cy - 5));
+            ligne((cx - 3, cy - 5), (cx + 3, cy - 5));
+            ligne((cx + 3, cy - 5), (cx + 3, cy));
+        }
     }
     px
 }
@@ -955,6 +1029,30 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cartes_des_navires() {
+        use beta1_common::protocol::NavireVue;
+        let n = |numero, genre, echoue, unites, embarcations| NavireVue {
+            numero,
+            genre,
+            pos: Pos::new(141, 6829, 0.0, 0.0),
+            cap: 0,
+            echoue,
+            but: None,
+            patrouille: None,
+            unites,
+            embarcations,
+        };
+        let navires = [n(1, 0, false, 0, 2), n(2, 1, false, 11, 0), n(3, 1, true, 2, 0), n(4, 1, false, 0, 0)];
+        let k = cartes_navires(&sel(&[1, 2, 3]), &navires, None, &Textes::default());
+        assert_eq!(k.len(), 2);
+        assert_eq!((k[0].nombre, k[0].etat.clone(), k[0].symbole), (1, Etat::Vol("à flot"), Symbole::Navire));
+        assert_eq!(k[0].cargaison, Some(vec![("Embarcations".to_owned(), "2".to_owned())]));
+        // Deux EDA-R choisies (la quatrième ne l'est pas) : l'échouée l'emporte, leurs unités s'ajoutent.
+        assert_eq!((k[1].nombre, k[1].etat.clone(), k[1].passagers), (2, Etat::Vol("échoué"), Some(13)));
+        assert_eq!(k[1].numeros, vec![2, 3]);
     }
 
     fn catalogue() -> Catalogue {

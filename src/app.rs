@@ -1540,10 +1540,25 @@ fn souris_unites(
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() || sel.is_changed() {
         let SelectionRes { selection, connues, .. } = &mut *sel;
-        connues.retenir_avec(selection, &state.0.unites, &state.0.aeronefs, &state.0.munitions, v.centre);
+        connues.retenir_avec(
+            selection,
+            &state.0.unites,
+            &state.0.aeronefs,
+            &state.0.munitions,
+            &state.0.navires,
+            v.centre,
+        );
     }
     // Choisies vues ou non (la sélection survit au dézoom).
     let (unites_sel, aeronefs_sel) = (sel.connues.unites(&state.0.unites), sel.connues.aeronefs(&state.0.aeronefs));
+    // Navires choisis : ils rejoignent, tiennent, débarquent.
+    let navires_sel: Vec<u32> = sel
+        .connues
+        .navires(&state.0.navires)
+        .iter()
+        .map(|n| n.numero)
+        .filter(|n| sel.selection.0.contains(n))
+        .collect();
     // Un clic sur un panneau ne va pas au monde.
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = curseur
@@ -1590,6 +1605,8 @@ fn souris_unites(
     {
         let mut toutes = cibles(&state.0.unites, &state.0.aeronefs);
         toutes.extend(crate::selection::cibles_munitions(&state.0.munitions, |n| ex.position(n)));
+        toutes
+            .extend(crate::selection::cibles_navires(&state.0.navires, state.0.catalogue.as_ref(), |n| ex.position(n)));
         let unites = &toutes;
         match (bouge, maj, curseur) {
             (false, _, Some(c)) if sel.lot.is_some() => decharger = monde(c),
@@ -1678,15 +1695,29 @@ fn souris_unites(
         sel.viser = false;
         let chantier = crate::constructions::chantier_sous(&state.0, p);
         let batiment = terrain.batiment_sous(p);
-        sel.selection.clic_droit(&unites_sel, &aeronefs_sel, state.0.catalogue.as_ref(), p, rayon, chantier, batiment)
+        let mut o = sel.selection.clic_droit(
+            &unites_sel,
+            &aeronefs_sel,
+            state.0.catalogue.as_ref(),
+            p,
+            rayon,
+            chantier,
+            batiment,
+        );
+        // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue).
+        o.push((navires_sel.clone(), Consigne::Rejoindre { but: p }));
+        o
     } else if touches.juste(crate::options::Action::Tenir, &clavier) {
         // Les munitions en vol choisies ne reçoivent pas d'ordre.
         let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));
-        let mut n: Vec<u32> = commandables.filter(|n| sel.selection.0.contains(n)).collect();
+        let mut n: Vec<u32> = commandables.filter(|n| sel.selection.0.contains(n)).chain(navires_sel.clone()).collect();
         n.sort_unstable();
         vec![(n, Consigne::Tenir)]
     } else if touches.juste(crate::options::Action::Debarquer, &clavier) {
-        vec![(sel.selection.contenants(&unites_sel, &aeronefs_sel), Consigne::Debarquer)]
+        let mut n = sel.selection.contenants(&unites_sel, &aeronefs_sel);
+        n.extend(navires_sel.iter().copied());
+        n.sort_unstable();
+        vec![(n, Consigne::Debarquer)]
     } else {
         Vec::new()
     };
@@ -1843,7 +1874,7 @@ pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, terrain: Res<Te
     let tick = state.0.tick_unites;
     if tick != unites.tick {
         unites.tick = tick;
-        unites.extrapolation.recevoir(tick, &state.0.unites);
+        unites.extrapolation.recevoir_avec_navires(tick, &state.0.unites, &state.0.navires);
         aeronefs.0.tick = tick;
         aeronefs.0.extrapolation.recevoir_vols(tick, &state.0.aeronefs, &state.0.munitions);
         horloge.recevoir(maintenant, tick);
@@ -1934,6 +1965,7 @@ fn dessiner(
     }
     let mut modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
     dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
+    dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     let hauteurs = |n: u32| ex.hauteur(n);
     dessiner_aeronefs(
         v,
@@ -2225,6 +2257,59 @@ struct Modeles<'a> {
 /// Modèle d'un type (unité, aéronef, construction) d'après l'affichage reçu du serveur.
 pub fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, id: Option<&str>) -> Option<String> {
     state.affichage.as_ref()?.modele(genre, id?).map(str::to_owned)
+}
+
+/// Navires : leur modèle sur l'eau s'il est prêt (posé par `vehicules`), sinon une coque en
+/// traits à leurs dimensions ; sur la carte, la coque à plat. Choisis : un cercle, le trait
+/// vers leur but ; échoués, une coque cuivre.
+fn dessiner_navires(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    extrapolation: &crate::extrapolation::Extrapolation,
+    sel: &SelectionRes,
+    modeles: &mut Modeles,
+    gizmos: &mut Gizmos,
+) {
+    let jaune = crate::interface::charte::PAPIER;
+    for n in &state.navires {
+        let p = extrapolation.position(n.numero).unwrap_or(n.pos);
+        let cap = extrapolation.cap(n.numero).unwrap_or(f32::from(n.cap) / 256.0 * std::f32::consts::TAU);
+        // À flot : au niveau de la mer dessinée, ou sur l'estran couvert où il est.
+        let c = sol(v, relief, p);
+        let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
+        let type_ = state.catalogue.as_ref().and_then(|cat| cat.navires().get(usize::from(n.genre)));
+        let (longueur, largeur) = type_.map_or((20.0, 6.0), |t| (t.longueur, t.largeur));
+        let modele = modele_de(state, beta1_common::affichage::GenreModele::Navire, type_.map(|t| t.id.as_str()))
+            .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
+        if let Some(modele) = modele {
+            modeles.poses.push(crate::vehicules::PoseVehicule {
+                numero: n.numero,
+                modele,
+                centre: c,
+                cap,
+                echelle: 1.0,
+                vol: None,
+                tourelle: None,
+            });
+        } else {
+            // Coque : étrave en pointe, poupe carrée.
+            let (l, b) = (longueur / 2.0, largeur / 2.0);
+            let q = |x: f32, y: f32| c + avant * x + cote * y;
+            let coque = [q(l, 0.0), q(l * 0.7, b), q(-l, b), q(-l, -b), q(l * 0.7, -b), q(l, 0.0)];
+            let trait_ = if n.echoue { crate::interface::charte::CUIVRE } else { crate::interface::charte::AMI };
+            gizmos.linestrip(coque, trait_);
+        }
+        if sel.selection.0.contains(&n.numero) {
+            let r = crate::selection::rayon_navire(state.catalogue.as_ref(), n.genre);
+            gizmos.circle(Isometry3d::from_translation(c), r * 1.1, jaune).resolution(32);
+            if let Some(b) = n.but {
+                let b = sol(v, relief, b);
+                gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
+                gizmos.circle(Isometry3d::from_translation(b), 6.0, jaune).resolution(16);
+            }
+        }
+    }
 }
 
 /// Demi-contour d'un avion en traits (m : vers l'avant, vers la gauche), du nez

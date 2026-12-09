@@ -235,6 +235,7 @@ fn symboles(mut images: ResMut<Assets<Image>>, mut s: ResMut<Symboles>) {
         Symbole::Avion,
         Symbole::Drone,
         Symbole::Munition,
+        Symbole::Navire,
     ] {
         let (l, h) = (40, 28);
         let mut img = Image::new(
@@ -670,6 +671,7 @@ fn selection(
                 carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
+            k.extend(commandement::cartes_navires(&sel.selection, &sel.connues.navires(&s.navires), c, &textes));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
         },
@@ -1022,9 +1024,15 @@ fn ordres(
     let s = &state.0;
     let c = s.catalogue.as_ref();
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent.
+    let navires: Vec<u32> =
+        sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
     let mut survol = None;
     for (b, r, mut fond, mut bord) in &mut boutons {
-        let ok = commandement::possible(b.0, &sel.selection, &unites, &aeronefs, c);
+        let ok = match b.0 {
+            Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
+            o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
+        };
         let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))
             || (sel.decontaminer && b.0 == Ordre::Decontaminer)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
@@ -1122,7 +1130,10 @@ fn ordres(
             let ordres = if o == Ordre::Tenir {
                 vec![(sel.selection.numeros(), Consigne::Tenir)]
             } else {
-                vec![(sel.selection.contenants(&unites, &aeronefs), Consigne::Debarquer)]
+                let mut n = sel.selection.contenants(&unites, &aeronefs);
+                n.extend(navires.iter().copied());
+                n.sort_unstable();
+                vec![(n, Consigne::Debarquer)]
             };
             envoyer(&connection, ordres, &mut toast);
         }
