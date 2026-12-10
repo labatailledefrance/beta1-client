@@ -1516,7 +1516,7 @@ fn souris_unites(
     affichage: Res<crate::interface::Affichage>,
     mut toast: ResMut<crate::interface::Toast>,
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
-    ex: Res<Extrapolees>,
+    (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
 ) {
     let Some(v) = &vue.0 else { return };
     // Construction et logistique ont leurs propres clics.
@@ -1532,10 +1532,12 @@ fn souris_unites(
     }
     let Ok(f) = fenetres.single() else { return };
     let curseur = f.cursor_position();
-    // Sur le globe, pas d'unités sous le curseur.
+    // Sur le globe : le point dans le territoire de la vue, ou dans la première zone qui le porte.
     let monde = |c: Vec2| match sous(c, v, &globe, &terrain, &cameras) {
         Some(Sous::Sol(p)) => Some(p),
-        _ => None,
+        Some(Sous::Globe(g)) => geodesie::dans_zone(v.zone(), g)
+            .or_else(|| (0..beta1_common::geo::ZONES.len() as u8).find_map(|z| geodesie::dans_zone(z, g))),
+        None => None,
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() || sel.is_changed() {
@@ -1546,6 +1548,7 @@ fn souris_unites(
             &state.0.aeronefs,
             &state.0.munitions,
             &state.0.navires,
+            &state.0.positions,
             v.centre,
         );
     }
@@ -1559,6 +1562,13 @@ fn souris_unites(
         .map(|n| n.numero)
         .filter(|n| sel.selection.0.contains(n))
         .collect();
+    // Choisies de loin, sur la carte ou le globe : connues par leur seule position, elles
+    // rejoignent et tiennent.
+    let lointaines = crate::selection::lointaines(
+        &sel.selection,
+        unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero)).chain(navires_sel.clone()),
+        &state.0.positions,
+    );
     // Un clic sur un panneau ne va pas au monde.
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = curseur
@@ -1619,12 +1629,18 @@ fn souris_unites(
                 vise = monde(c);
                 sel.viser = false;
             }
-            (false, _, Some(c)) => {
-                if let Some(p) = monde(c) {
-                    let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
-                    sel.selection.cliquer(unites, p, rayon, maj);
-                }
-            }
+            (false, _, Some(c)) => match crate::positions::sous(&icones.amas, c).filter(|_| icones.actives) {
+                // Une icône de la carte ou du globe : toutes les unités qu'elle réunit.
+                Some(a) => sel.selection.choisir(&a.numeros, maj),
+                None => match monde(c) {
+                    Some(p) => {
+                        let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
+                        sel.selection.cliquer(unites, p, rayon, maj);
+                    }
+                    None if !maj => sel.selection.0.clear(),
+                    None => {}
+                },
+            },
             (true, true, Some(c)) => {
                 // Rectangle de l'écran : chaque cible y est prise à l'endroit où elle est dessinée.
                 let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
@@ -1636,7 +1652,13 @@ fn souris_unites(
                     let e = cam.world_to_viewport(gt, sol(v, relief, p) + Vec3::Z * h).ok()?;
                     Some((u.numero, e.to_array()))
                 });
-                sel.selection.rectangle(points, debut.to_array(), c.to_array(), false);
+                // Et les icônes de la carte ou du globe, à leur place à l'écran.
+                let amas = icones
+                    .amas
+                    .iter()
+                    .filter(|_| icones.actives)
+                    .flat_map(|a| a.numeros.iter().map(move |&n| (n, a.centre.to_array())));
+                sel.selection.rectangle(points.chain(amas), debut.to_array(), c.to_array(), false);
             }
             _ => {}
         }
@@ -1704,13 +1726,19 @@ fn souris_unites(
             chantier,
             batiment,
         );
-        // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue).
+        // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
+        // les unités choisies de loin.
         o.push((navires_sel.clone(), Consigne::Rejoindre { but: p }));
+        o.push((lointaines.clone(), Consigne::Rejoindre { but: p }));
         o
     } else if touches.juste(crate::options::Action::Tenir, &clavier) {
         // Les munitions en vol choisies ne reçoivent pas d'ordre.
         let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));
-        let mut n: Vec<u32> = commandables.filter(|n| sel.selection.0.contains(n)).chain(navires_sel.clone()).collect();
+        let mut n: Vec<u32> = commandables
+            .filter(|n| sel.selection.0.contains(n))
+            .chain(navires_sel.clone())
+            .chain(lointaines.clone())
+            .collect();
         n.sort_unstable();
         vec![(n, Consigne::Tenir)]
     } else if touches.juste(crate::options::Action::Debarquer, &clavier) {

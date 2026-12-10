@@ -602,7 +602,12 @@ mod tests {
         assert_eq!(s.alertes, vec![a]);
         s.receive(&ServerMessage::Alertes { tick: 10, alertes: vec![] }.encode());
         assert!(s.alertes.is_empty() && s.invalid == 0);
-        let p = PositionVue::new(12, 3, true, Pos { tile: TileId { ix: 396, iy: 6931 }, local: [40.0, -8.0] });
+        let p = PositionVue::new(
+            12,
+            3,
+            beta1_common::protocol::Sorte::Aeronef,
+            Pos { tile: TileId { ix: 396, iy: 6931 }, local: [40.0, -8.0] },
+        );
         s.receive(&ServerMessage::Positions { tick: 11, positions: vec![p] }.encode());
         assert_eq!(s.positions, vec![p]);
         assert_eq!(s.invalid, 0);

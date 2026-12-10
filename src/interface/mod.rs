@@ -671,7 +671,16 @@ fn selection(
                 carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
-            k.extend(commandement::cartes_navires(&sel.selection, &sel.connues.navires(&s.navires), c, &textes));
+            let navires = sel.connues.navires(&s.navires);
+            k.extend(commandement::cartes_navires(&sel.selection, &navires, c, &textes));
+            // Choisies de loin, sur la carte ou le globe.
+            let proches = unites
+                .iter()
+                .map(|u| u.numero)
+                .chain(aeronefs.iter().map(|a| a.numero))
+                .chain(navires.iter().map(|n| n.numero));
+            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
+            k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
         },
@@ -1027,10 +1036,14 @@ fn ordres(
     // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent.
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
+    // Choisies de loin, sur la carte ou le globe : elles rejoignent et tiennent.
+    let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
+    let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
     let mut survol = None;
     for (b, r, mut fond, mut bord) in &mut boutons {
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
+            Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
         let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))

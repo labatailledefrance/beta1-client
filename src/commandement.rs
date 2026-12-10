@@ -179,6 +179,51 @@ pub fn cartes_navires(
         .collect()
 }
 
+/// Cartes des unités choisies de loin (`lointaines`, sur la carte ou le globe), connues
+/// par leur seule position : par sorte et par type, « hors de vue ».
+pub fn cartes_lointaines(
+    lointaines: &[u32],
+    positions: &[beta1_common::protocol::PositionVue],
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Vec<Carte> {
+    use beta1_common::protocol::Sorte;
+    let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
+    for p in positions.iter().filter(|p| lointaines.binary_search(&p.numero).is_ok()) {
+        let cle = (4 + p.sorte as u8, p.genre);
+        let nom = match (p.sorte, c) {
+            (Sorte::Unite, Some(c)) => textes.nom_unite(c, p.genre),
+            (Sorte::Aeronef, Some(c)) => textes.nom_aeronef(c, p.genre),
+            (Sorte::Navire, Some(c)) => textes.nom_navire(c, p.genre),
+            (_, None) => format!("unité {}", p.genre),
+        };
+        let carte = par.entry(cle).or_insert_with(|| Carte {
+            cle,
+            nom,
+            symbole: crate::positions::symbole(c, p),
+            nombre: 0,
+            mordues: 0,
+            etat: Etat::Vol("hors de vue"),
+            membres: Vec::new(),
+            carburant: None,
+            passagers: None,
+            numeros: Vec::new(),
+            armes: Vec::new(),
+            cargaison: None,
+            abri: None,
+        });
+        carte.nombre += 1;
+        carte.membres.push(false);
+        carte.numeros.push(p.numero);
+    }
+    par.into_values()
+        .map(|mut k| {
+            k.numeros.sort_unstable();
+            k
+        })
+        .collect()
+}
+
 /// Cartes de la sélection, triées : soldats, véhicules, aéronefs.
 pub fn cartes(
     sel: &Selection,
