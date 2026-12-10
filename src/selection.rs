@@ -547,6 +547,10 @@ mod tests {
             seuil_alerte: 0.25,
             sanitaire: false,
             reaffectation: None,
+            infirmier: false,
+            guidage: 0.0,
+            reconnaissance: 0.0,
+            experience: 0.0,
         };
         let vehicule = |id: &str, places| TypeUnite {
             vehicule: Some(Motorisation {

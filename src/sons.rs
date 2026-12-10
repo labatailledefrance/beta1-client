@@ -555,6 +555,7 @@ mod tests {
                 rayon_effet,
                 efficacite: 1.0,
                 obus: None,
+                incendiaire: false,
             }],
             portee: 100.0,
             portee_errants: 50.0,
@@ -571,6 +572,7 @@ mod tests {
             portee_bruit: 100.0,
             tourelle: false,
             indirect: None,
+            groupe_min: 1,
         };
         assert_eq!(classe(None), Classe::Fusil);
         assert_eq!(classe(Some(&arme([1, 1], 0.0))), Classe::Fusil);
