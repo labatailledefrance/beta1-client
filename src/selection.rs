@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, EtatVehicule, MunitionVue, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, EtatVehicule, MunitionVue, NavireVue, PhaseVol, PositionVue, U_EN_MARCHE, UniteVue,
 };
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
@@ -226,6 +226,21 @@ impl Selection {
         }
     }
 
+    /// Choisit les unités d'une icône de la carte ou du globe : sans `ajouter`, elles
+    /// remplacent la sélection ; avec, elles y entrent, ou en sortent si elles y étaient toutes.
+    pub fn choisir(&mut self, numeros: &[u32], ajouter: bool) {
+        if !ajouter {
+            self.0.clear();
+        }
+        if ajouter && numeros.iter().all(|n| self.0.contains(n)) {
+            for n in numeros {
+                self.0.remove(n);
+            }
+        } else {
+            self.0.extend(numeros.iter().copied());
+        }
+    }
+
     /// Toutes les cibles dont le point à l'écran (`points` : numéro, pixels) tombe dans le
     /// rectangle de coins `a` et `b` (pixels), ajoutées à la sélection si `ajouter`. Le
     /// rectangle est celui de l'écran, pas du sol : en vue inclinée, il ne se déforme pas.
@@ -396,6 +411,15 @@ impl Selection {
     }
 }
 
+/// Numéros choisis qui ne sont ni des unités, ni des aéronefs, ni des navires proches
+/// (`proches`) mais dont le serveur donne la position : choisis de loin, sur la carte ou le
+/// globe. Croissants.
+pub fn lointaines(sel: &Selection, proches: impl IntoIterator<Item = u32>, positions: &[PositionVue]) -> Vec<u32> {
+    let proches: BTreeSet<u32> = proches.into_iter().collect();
+    let connues: BTreeSet<u32> = positions.iter().map(|p| p.numero).collect();
+    sel.0.iter().copied().filter(|n| !proches.contains(n) && connues.contains(n)).collect()
+}
+
 /// Dernier état connu des unités et aéronefs choisis : la sélection survit au
 /// dézoom (le serveur n'envoie que ce qui est à moins de [`RAYON_UNITES`] de la vue).
 /// Une unité choisie absente alors qu'elle devrait se voir (perdue, à bord) est oubliée.
@@ -415,11 +439,12 @@ impl Connues {
     /// Après un état reçu : retient les choisies vues, oublie les disparues, et
     /// retire de la sélection ce qui n'existe plus.
     pub fn retenir(&mut self, sel: &mut Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], vue: Pos) {
-        self.retenir_avec(sel, unites, aeronefs, &[], &[], vue);
+        self.retenir_avec(sel, unites, aeronefs, &[], &[], &[], vue);
     }
 
     /// Comme [`Connues::retenir`], munitions en vol comprises : une munition choisie le
     /// reste tant qu'elle est vue, et quitte la sélection à l'impact.
+    #[allow(clippy::too_many_arguments)]
     pub fn retenir_avec(
         &mut self,
         sel: &mut Selection,
@@ -427,6 +452,7 @@ impl Connues {
         aeronefs: &[AeronefVue],
         munitions: &[MunitionVue],
         navires: &[NavireVue],
+        positions: &[PositionVue],
         vue: Pos,
     ) {
         for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
@@ -445,11 +471,15 @@ impl Connues {
         self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
         self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
         let en_vol: BTreeSet<u32> = munitions.iter().map(|m| m.numero).collect();
+        // Hors de vue, une unité choisie sur la carte ou le globe reste choisie tant que le
+        // serveur donne sa position.
+        let ailleurs: BTreeSet<u32> = positions.iter().map(|p| p.numero).collect();
         sel.0.retain(|n| {
             self.unites.contains_key(n)
                 || self.aeronefs.contains_key(n)
                 || self.navires.contains_key(n)
                 || en_vol.contains(n)
+                || ailleurs.contains(n)
         });
     }
 
@@ -603,6 +633,25 @@ mod tests {
     }
 
     #[test]
+    fn choisir_une_icone_et_unites_lointaines() {
+        use beta1_common::protocol::Sorte;
+        let mut s = Selection::default();
+        s.choisir(&[3, 4], false);
+        assert_eq!(s.numeros(), vec![3, 4]);
+        s.choisir(&[7], true);
+        assert_eq!(s.numeros(), vec![3, 4, 7]);
+        // Maj sur une icône déjà toute choisie : elle sort de la sélection.
+        s.choisir(&[3, 4], true);
+        assert_eq!(s.numeros(), vec![7]);
+        s.choisir(&[1], false);
+        assert_eq!(s.numeros(), vec![1]);
+        // Choisies de loin : connues par leur position, pas proches.
+        let s = Selection([1, 2, 5, 9].into_iter().collect());
+        let positions: Vec<PositionVue> = [1, 2, 9].map(|n| PositionVue::new(n, 0, Sorte::Unite, BREST)).to_vec();
+        assert_eq!(lointaines(&s, [2], &positions), vec![1, 9]);
+    }
+
+    #[test]
     fn clic_rectangle_et_resume() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0]), u(3, 1, [50.0, 0.0])];
         let unites = cibles(&unites, &[]);
@@ -739,10 +788,10 @@ mod tests {
         s.cliquer(&cibles_munitions(&[m], |_| Some(BREST.offset([10.0, 0.0]))), BREST.offset([30.0, 0.0]), 1.5, false);
         assert_eq!(s.numeros(), [50]);
         let mut k = Connues::default();
-        k.retenir_avec(&mut s, &[], &[], &[m], &[], BREST);
+        k.retenir_avec(&mut s, &[], &[], &[m], &[], &[], BREST);
         assert_eq!(s.numeros(), [50]);
         // Impact : elle disparaît de l'état, et de la sélection.
-        k.retenir_avec(&mut s, &[], &[], &[], &[], BREST);
+        k.retenir_avec(&mut s, &[], &[], &[], &[], &[], BREST);
         assert!(s.0.is_empty());
     }
 }

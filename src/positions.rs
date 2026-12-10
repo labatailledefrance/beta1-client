@@ -1,95 +1,170 @@
-//! Toutes les unités sur la carte et le globe (C-02) : la position de chacune,
-//! reçue toutes les 2 s ([`beta1_common::protocol::ServerMessage::Positions`]),
-//! en symbole de taille fixe à l'écran (bleu Europe cerclé de blanc), comme un
-//! tableau de supervision qui montre tous les nœuds du parc et pas seulement ceux
-//! du rack devant soi. Sur la carte comme sur le globe, toutes ; celles qui sont
-//! proches de la vue (`Unites`, 5 km) à leur position à l'estime, sans à-coups.
-//! Logique pure ([`forme`]) testée en natif.
+//! Toutes les unités, tous les aéronefs et tous les navires sur la carte et le globe
+//! (C-02) : la position de chacun, reçue toutes les 2 s
+//! ([`beta1_common::protocol::ServerMessage::Positions`]), en icône APP-6 de taille fixe
+//! à l'écran (le symbole du panneau de sélection), qu'on choisit d'un clic. Comme un
+//! tableau de supervision qui montre tous les nœuds du parc, pas seulement ceux du rack
+//! devant soi. Celles qui sont proches de la vue (`Unites`, 5 km) sont à leur position à
+//! l'estime, sans à-coups.
+//!
+//! Des icônes qui se chevauchent à l'écran sont **réunies** en une seule ([`Amas`]) :
+//! celle de l'unité la plus marquante (navire, puis avion, hélicoptère, blindé…), avec
+//! le nombre d'unités réunies ; un clic les choisit toutes. Rien sur le relief, où les
+//! unités proches ont leurs modèles. Logique pure ([`regrouper`], [`sous`]) testée en
+//! natif.
+
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geodesie;
-use beta1_common::protocol::{PositionVue, U_MORDUE};
+use beta1_common::protocol::{PositionVue, Sorte, U_MORDUE};
 
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::commandement::Symbole;
+use crate::interface::Symboles;
+use crate::interface::charte::{CUIVRE, PAPIER, texte};
 
-/// Rayon d'un symbole (pixels), constant quel que soit le zoom.
-const PIXELS: f32 = 7.0;
-/// Pas entre deux tracés concentriques (pixels) : le symbole paraît plein.
-const PAS: f32 = 1.5;
+/// Taille d'une icône à l'écran (pixels logiques) : le symbole du panneau (40 × 28), réduit.
+pub const LARGEUR: f32 = 30.0;
+/// Hauteur d'une icône.
+pub const HAUTEUR: f32 = 21.0;
+/// Deux icônes plus proches que cela à l'écran sont réunies (pixels) : un peu plus
+/// qu'une icône, elles ne se chevauchent pas.
+const REUNION: f32 = 32.0;
+/// Icônes affichées au plus (les amas au-delà ne sont pas posés).
+const ICONES_MAX: usize = 2000;
 
-/// Forme du symbole d'une unité.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Forme {
-    /// À pied : un cercle.
-    Pied,
-    /// Véhicule : un losange.
-    Vehicule,
-    /// Aéronef : un triangle.
-    Aeronef,
+/// Une icône de la carte ou du globe et les unités qu'elle réunit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Amas {
+    /// Centre à l'écran (pixels logiques, depuis le coin haut gauche de la fenêtre).
+    pub centre: Vec2,
+    /// Numéros des unités réunies, croissants.
+    pub numeros: Vec<u32>,
+    /// Symbole montré : celui de l'unité la plus marquante.
+    pub symbole: Symbole,
+    /// Au moins une unité mordue.
+    pub mordue: bool,
 }
 
-impl Forme {
-    /// Côtés du polygone tracé (un cercle grossier pour l'infanterie).
-    fn cotes(self) -> u32 {
-        match self {
-            Forme::Pied => 10,
-            Forme::Vehicule => 4,
-            Forme::Aeronef => 3,
+/// Icônes de la carte et du globe, recalculées à chaque image.
+#[derive(Resource, Debug, Default)]
+pub struct IconesCarte {
+    /// Les icônes sont montrées (carte ou globe, pas le relief) : le clic les vise.
+    pub actives: bool,
+    /// Amas à l'écran.
+    pub amas: Vec<Amas>,
+}
+
+/// Rang d'un symbole : le plus marquant représente un amas.
+fn rang(s: Symbole) -> u8 {
+    match s {
+        Symbole::Navire => 8,
+        Symbole::Avion => 7,
+        Symbole::Helicoptere => 6,
+        Symbole::Drone => 5,
+        Symbole::Chenilles => 4,
+        Symbole::Roues => 3,
+        Symbole::Chef => 2,
+        Symbole::Mitrailleur => 1,
+        Symbole::Infanterie | Symbole::Munition => 0,
+    }
+}
+
+/// Symbole d'une position, d'après le catalogue (infanterie si le type est inconnu).
+pub fn symbole(catalogue: Option<&Catalogue>, p: &PositionVue) -> Symbole {
+    match (p.sorte, catalogue) {
+        (Sorte::Navire, _) => Symbole::Navire,
+        (Sorte::Aeronef, Some(c)) => Symbole::aeronef(c, p.genre),
+        (Sorte::Aeronef, None) => Symbole::Helicoptere,
+        (Sorte::Unite, Some(c)) => Symbole::unite(c, p.genre),
+        (Sorte::Unite, None) => Symbole::Infanterie,
+    }
+}
+
+/// Réunit les points (numéro, position à l'écran, symbole, mordue) plus proches que
+/// `reunion` pixels du premier point d'un amas, dans l'ordre des numéros : le même écran
+/// donne les mêmes icônes.
+pub fn regrouper(points: &mut [(u32, Vec2, Symbole, bool)], reunion: f32) -> Vec<Amas> {
+    points.sort_unstable_by_key(|p| p.0);
+    let mut amas: Vec<Amas> = Vec::new();
+    // Grille de `reunion` pixels : un amas est cherché dans les 9 cases autour du point.
+    let mut grille: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let case = |p: Vec2| ((p.x / reunion).floor() as i32, (p.y / reunion).floor() as i32);
+    for &(numero, p, s, mordue) in points.iter() {
+        let (cx, cy) = case(p);
+        let proche = (-1..=1)
+            .flat_map(|dy| (-1..=1).map(move |dx| (cx + dx, cy + dy)))
+            .filter_map(|k| grille.get(&k))
+            .flatten()
+            .copied()
+            .filter(|&k| amas[k].centre.distance(p) < reunion)
+            .min();
+        match proche {
+            Some(k) => {
+                let a = &mut amas[k];
+                a.numeros.push(numero);
+                a.mordue |= mordue;
+                if rang(s) > rang(a.symbole) {
+                    a.symbole = s;
+                }
+            }
+            None => {
+                grille.entry((cx, cy)).or_default().push(amas.len());
+                amas.push(Amas { centre: p, numeros: vec![numero], symbole: s, mordue });
+            }
         }
     }
+    amas
 }
 
-/// Forme d'une unité d'après son type au catalogue (à pied si le type est inconnu).
-pub fn forme(catalogue: Option<&Catalogue>, p: &PositionVue) -> Forme {
-    if p.aeronef {
-        return Forme::Aeronef;
-    }
-    let vehicule = catalogue.and_then(|c| c.unites().get(usize::from(p.genre))).is_some_and(|t| t.vehicule.is_some());
-    if vehicule { Forme::Vehicule } else { Forme::Pied }
+/// L'amas dont l'icône est sous le point `p` de l'écran (le plus proche de son centre).
+pub fn sous(amas: &[Amas], p: Vec2) -> Option<&Amas> {
+    amas.iter()
+        .filter(|a| (a.centre.x - p.x).abs() <= LARGEUR / 2.0 && (a.centre.y - p.y).abs() <= HAUTEUR / 2.0)
+        .min_by(|a, b| a.centre.distance_squared(p).total_cmp(&b.centre.distance_squared(p)))
 }
 
-/// Unités sur la carte et le globe.
+/// Icônes sur la carte et le globe.
 pub struct PositionsPlugin;
 
 impl Plugin for PositionsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, dessiner.after(crate::app::placer_camera).run_if(crate::app::jeu_ouvert));
+        app.init_resource::<IconesCarte>().add_systems(
+            Update,
+            (calculer, afficher).chain().after(crate::app::placer_camera).run_if(crate::app::jeu_ouvert),
+        );
     }
 }
 
-/// Symboles : à plat sur la carte (territoire de la caméra), ou sur la face visible du
-/// globe ; rien sur le relief, où les unités proches ont leurs modèles. Sur la carte,
-/// `app::dessiner_unites` ne trace plus que le but des unités choisies.
+/// Amas de l'écran : chaque position à plat sur la carte (territoire de la caméra), ou sur
+/// la face visible du globe ; aucun sur le relief.
 #[allow(clippy::too_many_arguments)]
-fn dessiner(
+fn calculer(
     state: Res<StateRes>,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
-    sel: Res<SelectionRes>,
     ex: Res<Extrapolees>,
     fenetres: Query<&Window>,
-    cameras: Query<&GlobalTransform, With<CameraPrincipale>>,
-    mut gizmos: Gizmos,
+    cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
+    mut icones: ResMut<IconesCarte>,
 ) {
-    let (Some(v), Ok(f), Ok(gt)) = (&vue.0, fenetres.single(), cameras.single()) else { return };
-    let s = &state.0;
-    if s.positions.is_empty() {
+    let (Some(v), Ok(f), Ok((cam, gt))) = (&vue.0, fenetres.single(), cameras.single()) else {
+        icones.actives = false;
         return;
-    }
+    };
     let actif = globe.globe.as_ref().filter(|g| g.actif);
-    if actif.is_none() && v.distance(f.height()) <= crate::relief::VISIBLE {
+    icones.actives = actif.is_some() || v.distance(f.height()) > crate::relief::VISIBLE;
+    icones.amas.clear();
+    let s = &state.0;
+    if !icones.actives || s.positions.is_empty() {
         return;
     }
     let oeil = gt.translation();
-    // Taille d'un pixel à 1 m de l'œil.
-    let pixel = 2.0 * (crate::vue::FOV / 2.0).tan() / f.height().max(1.0);
     // Sur la carte, seulement ce qui est près de l'écran.
     let portee = f.width().max(f.height()) * v.echelle * 2.0;
-    let (fond, bord) = (crate::interface::charte::EUROPE, Color::WHITE);
-    let mordue = crate::interface::charte::CUIVRE;
-    let choisie = crate::interface::charte::PAPIER;
+    let mut points = Vec::with_capacity(s.positions.len());
     for p in &s.positions {
         // Proche de la vue : la position à l'estime, celle du dessin précis.
         let pos = ex.position(p.numero).unwrap_or(p.pos());
@@ -107,26 +182,116 @@ fn dessiner(
             }
             None => continue,
         };
-        let px = pixel * (oeil - point).length();
-        let r = PIXELS * px;
-        let q = Quat::from_rotation_arc(Vec3::Z, (oeil - point).normalize_or(Vec3::Z));
-        let iso = Isometry3d::new(point, q);
-        let cotes = forme(s.catalogue.as_ref(), p).cotes();
-        let mordu = !p.aeronef
+        let Ok(ecran) = cam.world_to_viewport(gt, point) else { continue };
+        if ecran.x < -LARGEUR || ecran.y < -HAUTEUR || ecran.x > f.width() + LARGEUR || ecran.y > f.height() + HAUTEUR {
+            continue;
+        }
+        let mordue = p.sorte == Sorte::Unite
             && s.unites
                 .binary_search_by_key(&p.numero, |u| u.numero)
                 .is_ok_and(|i| s.unites[i].drapeaux & U_MORDUE != 0);
-        // Tracés concentriques, l'un dans l'autre : le symbole paraît plein ; cerclé de blanc,
-        // il se détache sur la carte sombre comme sur le globe.
-        let couleur = if mordu { mordue } else { fond };
-        let mut k = r;
-        while k > 0.0 {
-            gizmos.circle(iso, k, couleur).resolution(cotes);
-            k -= PAS * px;
+        points.push((p.numero, ecran, symbole(s.catalogue.as_ref(), p), mordue));
+    }
+    icones.amas = regrouper(&mut points, REUNION);
+}
+
+/// Une icône posée à l'écran (rang dans la réserve) et son compte.
+#[derive(Component)]
+struct Icone;
+#[derive(Component)]
+struct Compte;
+
+/// Réserve d'icônes : une par amas, les autres cachées.
+#[derive(Default)]
+struct Reserve(Vec<(Entity, Entity)>);
+
+/// Pose les icônes des amas : symbole, cadre blanc (cuivre si une unité est mordue, papier
+/// épais si l'une est choisie), nombre d'unités réunies. Sous les panneaux, sans bloquer
+/// le clic (le monde le reçoit, et vise l'amas).
+#[allow(clippy::type_complexity)]
+fn afficher(
+    mut commands: Commands,
+    icones: Res<IconesCarte>,
+    symboles: Res<Symboles>,
+    sel: Res<SelectionRes>,
+    mut reserve: Local<Reserve>,
+    mut noeuds: Query<(&mut Node, &mut ImageNode, &mut BorderColor), (With<Icone>, Without<Compte>)>,
+    mut textes: Query<(&mut Text, &mut Node), (With<Compte>, Without<Icone>)>,
+) {
+    let n = icones.amas.len().min(ICONES_MAX);
+    while reserve.0.len() < n {
+        // Le nombre d'unités réunies, à droite de l'icône, sur un fond sombre.
+        let compte = commands
+            .spawn((
+                Compte,
+                texte("", 16.0, PAPIER),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(LARGEUR + 4.0),
+                    top: px(0),
+                    padding: UiRect::axes(px(2), px(0)),
+                    ..default()
+                },
+                BackgroundColor(crate::interface::charte::PANNEAU),
+            ))
+            .id();
+        let icone = commands
+            .spawn((
+                Icone,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(LARGEUR),
+                    height: px(HAUTEUR),
+                    border: UiRect::all(px(1)),
+                    display: Display::None,
+                    ..default()
+                },
+                ImageNode::default(),
+                BorderColor::all(Color::WHITE),
+                // Sous les panneaux de l'interface.
+                GlobalZIndex(-1),
+            ))
+            .add_child(compte)
+            .id();
+        reserve.0.push((icone, compte));
+    }
+    for (k, &(icone, compte)) in reserve.0.iter().enumerate() {
+        let Ok((mut node, mut image, mut bord)) = noeuds.get_mut(icone) else { continue };
+        let Some(a) = icones.amas.get(k).filter(|_| k < n) else {
+            if node.display != Display::None {
+                node.display = Display::None;
+            }
+            continue;
+        };
+        let choisie = a.numeros.iter().any(|x| sel.selection.0.contains(x));
+        let epaisseur = if choisie { 2.0 } else { 1.0 };
+        node.display = Display::Flex;
+        node.left = px(a.centre.x - LARGEUR / 2.0 - epaisseur);
+        node.top = px(a.centre.y - HAUTEUR / 2.0 - epaisseur);
+        node.width = px(LARGEUR + 2.0 * epaisseur);
+        node.height = px(HAUTEUR + 2.0 * epaisseur);
+        node.border = UiRect::all(px(epaisseur));
+        if let Some(h) = symboles.0.get(&a.symbole)
+            && image.image != *h
+        {
+            image.image = h.clone();
         }
-        gizmos.circle(iso, r + PAS * px, bord).resolution(cotes);
-        if sel.selection.0.contains(&p.numero) {
-            gizmos.circle(iso, r * 1.8, choisie).resolution(16);
+        *bord = BorderColor::all(if choisie {
+            PAPIER
+        } else if a.mordue {
+            CUIVRE
+        } else {
+            Color::WHITE
+        });
+        if let Ok((mut t, mut n)) = textes.get_mut(compte) {
+            let v = if a.numeros.len() > 1 { a.numeros.len().to_string() } else { String::new() };
+            let d = if v.is_empty() { Display::None } else { Display::Flex };
+            if t.0 != v {
+                t.0 = v;
+            }
+            if n.display != d {
+                n.display = d;
+            }
         }
     }
 }
@@ -139,9 +304,30 @@ mod tests {
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
     #[test]
-    fn formes() {
-        let p = PositionVue::new(1, 0, false, BREST);
-        assert_eq!(forme(None, &p), Forme::Pied);
-        assert_eq!(forme(None, &PositionVue { aeronef: true, ..p }), Forme::Aeronef);
+    fn symboles_par_sorte() {
+        let p = PositionVue::new(1, 0, Sorte::Unite, BREST);
+        assert_eq!(symbole(None, &p), Symbole::Infanterie);
+        assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Aeronef, ..p }), Symbole::Helicoptere);
+        assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Navire, ..p }), Symbole::Navire);
+    }
+
+    #[test]
+    fn amas_et_clic() {
+        let mut points = vec![
+            (5, Vec2::new(100.0, 100.0), Symbole::Infanterie, false),
+            (2, Vec2::new(108.0, 104.0), Symbole::Roues, true),
+            (9, Vec2::new(300.0, 100.0), Symbole::Navire, false),
+            (7, Vec2::new(115.0, 98.0), Symbole::Chef, false),
+        ];
+        let amas = regrouper(&mut points, 20.0);
+        assert_eq!(amas.len(), 2);
+        // Le premier point (numéro 2) ancre l'amas ; le blindé le représente ; une mordue.
+        assert_eq!(amas[0].numeros, vec![2, 5, 7]);
+        assert_eq!((amas[0].symbole, amas[0].mordue, amas[0].centre), (Symbole::Roues, true, Vec2::new(108.0, 104.0)));
+        assert_eq!((amas[1].numeros.clone(), amas[1].symbole), (vec![9], Symbole::Navire));
+        // Clic : dans l'icône seulement.
+        assert_eq!(sous(&amas, Vec2::new(110.0, 110.0)).map(|a| a.numeros.len()), Some(3));
+        assert_eq!(sous(&amas, Vec2::new(300.0, 112.0)), None, "sous l'icône du navire");
+        assert_eq!(sous(&amas, Vec2::new(200.0, 100.0)), None);
     }
 }
