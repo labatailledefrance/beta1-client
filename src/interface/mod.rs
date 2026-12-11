@@ -581,7 +581,9 @@ fn bandeau(
     let (texte, couleur) = match s.status {
         ConnectionStatus::Connected => {
             let mut v = match cadence.valeur {
-                Some(c) => format!("■ {:.1} ticks/s", c.min(TICKS_PER_SECOND as f32 * 2.0)).replace('.', ","),
+                // Essai local accéléré (`--vitesse`) : jusqu'à deux fois la cadence attendue.
+                Some(c) => format!("■ {:.1} ticks/s", c.min(TICKS_PER_SECOND as f32 * 2.0 * s.vitesse.max(1.0)))
+                    .replace('.', ","),
                 None => "■ connecté".to_owned(),
             };
             if let Some(j) = s.joueurs {
