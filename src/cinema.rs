@@ -8,6 +8,8 @@
 //! - **Trajectoire** : K ajoute la vue courante comme point clé ; Y joue la trajectoire
 //!   (ou l'arrête), [`DUREE_SEGMENT`] secondes d'un point au suivant, en courbe douce ;
 //!   N l'efface.
+//! - **Caméra libre lissée** : en mode cinéma, la caméra prend de l'élan au clavier et
+//!   s'arrête en glissant ([`INERTIE`]), et la molette zoome en douceur vers le centre.
 
 use bevy::prelude::*;
 
@@ -21,6 +23,15 @@ use crate::options::{Action, Touches};
 pub const DUREE_SEGMENT: f32 = 6.0;
 /// Constante de temps du suivi doux (s) : la caméra fait 63 % du chemin en ce temps.
 pub const LISSAGE: f32 = 0.8;
+
+/// Constante de temps de la caméra libre en mode cinéma (s) : élan au clavier, zoom à la molette.
+pub const INERTIE: f32 = 0.45;
+
+/// Rapproche `actuel` de `voulu` en `dt` secondes, avec la constante de temps `tau` :
+/// 63 % du chemin en `tau` secondes, quel que soit le nombre d'images par seconde.
+pub fn lisser(actuel: Vec2, voulu: Vec2, dt: f32, tau: f32) -> Vec2 {
+    actuel + (voulu - actuel) * (1.0 - (-dt / tau.max(1e-3)).exp())
+}
 
 /// Mode cinéma : interface masquée, suivi doux.
 #[derive(Resource, Default)]
@@ -222,6 +233,23 @@ pub fn glisser(de: Pos, but: Pos, dt: f32) -> Pos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elan_lisse() {
+        // Une seconde à 60 images par seconde ou à 20 : le même chemin.
+        let mut a = Vec2::ZERO;
+        for _ in 0..60 {
+            a = lisser(a, Vec2::X, 1.0 / 60.0, INERTIE);
+        }
+        let mut b = Vec2::ZERO;
+        for _ in 0..20 {
+            b = lisser(b, Vec2::X, 1.0 / 20.0, INERTIE);
+        }
+        assert!((a - b).length() < 1e-4, "{a} {b}");
+        assert!(a.x > 0.85 && a.x < 1.0);
+        // Au bout de INERTIE : 63 %.
+        assert!((lisser(Vec2::ZERO, Vec2::X, INERTIE, INERTIE).x - 0.632).abs() < 1e-3);
+    }
     use beta1_common::geo::TileId;
 
     const O: Pos = Pos { tile: TileId { ix: 140, iy: 6828 }, local: [0.0, 0.0] };

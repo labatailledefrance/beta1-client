@@ -7,7 +7,9 @@
 //! (des centaines) qu'à l'échelle d'une région, faute encore de critère
 //! d'importance dans les données ; les mairies sont masquées par défaut.
 
-use beta1_common::lieux::CATEGORIES;
+use beta1_common::geo::{Pos, TileId};
+use beta1_common::lieux::{CATEGORIES, Lieux};
+use beta1_common::protocol::DepotVue;
 
 /// Nom affiché de chaque catégorie (ordre de [`CATEGORIES`]).
 pub const NOMS: [&str; 14] = [
@@ -74,6 +76,39 @@ pub fn nommee(c: u8) -> bool {
     est(c, &NOMMEES)
 }
 
+/// Écart au plus entre un dépôt de mairie et le lieu « mairie » qui lui donne son nom (m).
+const PORTEE_NOM: f32 = 100.0;
+
+/// Nom du lieu « mairie » le plus proche de `pos`, à moins de [`PORTEE_NOM`]
+/// (« Mairie de Roscanvel ») ; les lieux sont triés par catégorie puis par tile.
+pub fn nom_mairie(lieux: &Lieux, pos: Pos) -> Option<&str> {
+    let mairies = CATEGORIES.iter().position(|c| *c == "mairies")? as u8;
+    let l = lieux.lieux();
+    let mut proche: Option<(f32, &str)> = None;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            let t = TileId { ix: pos.tile.ix + dx, iy: pos.tile.iy + dy };
+            let debut = l.partition_point(|x| (x.categorie, x.pos.tile) < (mairies, t));
+            for x in l[debut..].iter().take_while(|x| (x.categorie, x.pos.tile) == (mairies, t)) {
+                let d = x.pos.distance(pos);
+                if d <= PORTEE_NOM && !x.nom.is_empty() && proche.is_none_or(|(e, _)| d < e) {
+                    proche = Some((d, x.nom.as_str()));
+                }
+            }
+        }
+    }
+    proche.map(|(_, n)| n)
+}
+
+/// Nom d'un dépôt dans les listes : celui de sa mairie (« Mairie de Roscanvel »), sinon
+/// « Mairie 32 » ou « Dépôt 32 ».
+pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
+    match lieux.and_then(|l| if d.mairie { nom_mairie(l, d.pos) } else { None }) {
+        Some(nom) => nom.to_owned(),
+        None => format!("{} {}", if d.mairie { "Mairie" } else { "Dépôt" }, d.numero),
+    }
+}
+
 /// Boutons : une catégorie visible ou non.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Boutons(pub [bool; 14]);
@@ -129,5 +164,28 @@ mod tests {
         assert!(b.affiche(9, 300.0) && !b.affiche(9, 1_500.0), "militaire : jusqu'à une région");
         assert!(b.affiche(2, 20_000.0), "centrales : jusqu'au globe");
         assert!(nommee(1) && !nommee(6));
+    }
+
+    #[test]
+    fn noms_des_mairies() {
+        use beta1_common::lieux::Lieu;
+        let t = TileId { ix: 141, iy: 6828 };
+        let pos = |tile: TileId, x: f32| Pos { tile, local: [x, -144.0] };
+        let lieu = |categorie: u8, p: Pos, nom: &str| Lieu { categorie, pos: p, nom: nom.into() };
+        let lieux = Lieux::new(vec![
+            lieu(7, pos(t, -135.0), "Mairie de Roscanvel"),
+            lieu(6, pos(t, -140.0), "Port du Bourg de Roscanvel"),
+            lieu(7, pos(TileId { ix: 140, iy: 6828 }, 420.0), "Mairie voisine"),
+        ])
+        .unwrap();
+        let depot = |x: f32, mairie: bool| DepotVue { numero: 32, pos: pos(t, x), rayon: 60.0, stocks: vec![], mairie };
+        // Le dépôt à 7 m de la mairie prend son nom ; un dépôt ordinaire garde son numéro.
+        assert_eq!(nom_depot(&depot(-142.0, true), Some(&lieux)), "Mairie de Roscanvel");
+        assert_eq!(nom_depot(&depot(-142.0, false), Some(&lieux)), "Dépôt 32");
+        // Plus proche de la mairie de la tile voisine (de l'autre côté du bord) : la sienne.
+        assert_eq!(nom_mairie(&lieux, pos(t, -480.0)), Some("Mairie voisine"));
+        // Loin de toute mairie, ou sans les lieux : son numéro.
+        assert_eq!(nom_depot(&depot(300.0, true), Some(&lieux)), "Mairie 32");
+        assert_eq!(nom_depot(&depot(-142.0, true), None), "Mairie 32");
     }
 }

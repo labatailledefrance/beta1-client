@@ -102,6 +102,10 @@ pub struct ClientState {
     pub tirs: Vec<(TirVue, u64)>,
     /// Explosions récentes : (explosion, tick de réception), gardées [`DUREE_EXPLOSIONS`] ticks.
     pub explosions: Vec<(ExplosionVue, u64)>,
+    /// Pièces d'artillerie qui ont tiré (tir indirect) : numéro → (cap du dernier coup, rad
+    /// depuis l'est ; tick de réception), gardées [`DUREE_POINTAGE`] ticks : la pièce reste
+    /// pointée, canon haut, entre deux coups.
+    pub pointages: BTreeMap<u32, (f32, u64)>,
     /// Feu des tiles proches (dernier état reçu de chacune) : cases en feu et brûlées (A-06).
     pub feux: BTreeMap<TileId, FeuTile>,
     /// Incrémenté à chaque message de feux.
@@ -141,6 +145,8 @@ pub struct ClientState {
 pub const DUREE_TIRS: u64 = 6;
 /// Ticks pendant lesquels une explosion reste affichée (boule de feu, puis fumée) : 20 s.
 pub const DUREE_EXPLOSIONS: u64 = 400;
+/// Ticks pendant lesquels une pièce reste pointée après son dernier coup : 90 s.
+pub const DUREE_POINTAGE: u64 = 1800;
 
 impl Default for ClientState {
     fn default() -> Self {
@@ -166,6 +172,7 @@ impl Default for ClientState {
             tick_unites: 0,
             tirs: Vec::new(),
             explosions: Vec::new(),
+            pointages: BTreeMap::new(),
             feux: BTreeMap::new(),
             version_feux: 0,
             corps: BTreeMap::new(),
@@ -287,6 +294,18 @@ impl ClientState {
                 self.munitions = munitions;
                 self.tick_unites = tick;
                 self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
+                // Départ d'un coup d'artillerie : la pièce qui l'a tiré reste pointée.
+                for t in &tirs {
+                    let indirect = self
+                        .catalogue
+                        .as_ref()
+                        .and_then(|c| c.armes().get(usize::from(t.arme)))
+                        .is_some_and(|a| a.indirect.is_some());
+                    if indirect && let Some((n, cap)) = pointage(&self.unites, t) {
+                        self.pointages.insert(n, (cap, tick));
+                    }
+                }
+                self.pointages.retain(|_, (_, t)| *t + DUREE_POINTAGE > tick);
                 // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet.
                 for t in &tirs {
                     let rayon = self.catalogue.as_ref().map(|c| rayon_tir(c, t));
@@ -425,6 +444,26 @@ pub fn rayon_tir(c: &Catalogue, t: &TirVue) -> f32 {
         .map_or(0.0, |m| m.rayon_effet)
 }
 
+/// Pièce qui a tiré `t` : l'unité la plus proche de son départ, à moins de 6 m, et le cap du
+/// coup (rad, depuis l'est, sens direct).
+pub fn pointage(unites: &[UniteVue], t: &TirVue) -> Option<(u32, f32)> {
+    let u = unites
+        .iter()
+        .map(|u| (u.pos.distance(t.de), u))
+        .filter(|(d, _)| *d < 6.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))?
+        .1;
+    let v = t.de.vector_to(t.vers());
+    Some((u.numero, v[1].atan2(v[0])))
+}
+
+/// Le type d'unité `genre` a une arme à tir indirect : une pièce d'artillerie.
+pub fn artillerie(c: &Catalogue, genre: u16) -> bool {
+    c.unites()
+        .get(usize::from(genre))
+        .is_some_and(|t| t.armes.iter().any(|d| c.arme(d.arme).is_some_and(|a| a.indirect.is_some())))
+}
+
 /// Plus grand rayon d'effet des munitions d'une arme : un canon, s'il est positif.
 pub fn rayon_max(a: &beta1_common::catalogue::TypeArme) -> f32 {
     a.munitions.iter().map(|m| m.rayon_effet).fold(0.0, f32::max)
@@ -495,6 +534,10 @@ mod tests {
             .encode(),
         );
         assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
+        // La pièce qui tire : l'unité à son départ ; cap vers l'est. Loin du départ : aucune.
+        assert_eq!(pointage(&s.unites, &tir), Some((4, 0.0)));
+        let loin = TirVue::new(BREST.offset([0.0, 50.0]), BREST.offset([0.0, 80.0]), false, 0, 0).unwrap();
+        assert_eq!(pointage(&s.unites, &loin), None);
         s.receive(
             &ServerMessage::Unites {
                 tick: 12,

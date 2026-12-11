@@ -183,7 +183,8 @@ pub type MatBatiment = ExtendedMaterial<StandardMaterial, Facade>;
 /// voisines (`sol::classes`). Un matériau par tile : sa carte des classes.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct SolExt {
-    /// z : force du grain (0 sans le tableau).
+    /// y : classe de la mer ; z : force du grain (0 sans le tableau) ; w : niveau de l'eau
+    /// (m) d'une tile côtière, [`SANS_MAREE`] sinon.
     #[uniform(100)]
     pub reglage: Vec4,
     /// Par classe : teinte linéaire, force du grain.
@@ -201,7 +202,16 @@ pub struct SolExt {
     pub grain: Option<Handle<Image>>,
 }
 
+/// Niveau de l'eau d'une tile sans marée : le bord de l'eau suit les cases de 2 m.
+pub const SANS_MAREE: f32 = -1.0e4;
+
 impl SolExt {
+    /// Niveau de l'eau dessiné sur une tile côtière à la marée `h` (m) : jamais sous la mer
+    /// des tiles ([`crate::relief::MER`]), qui reste toujours dans l'eau.
+    pub fn niveau(h: f32) -> f32 {
+        h.max(crate::relief::MER + 0.1)
+    }
+
     /// Sol d'une tile.
     pub fn new(classes: Handle<Image>, grain: Option<Handle<Image>>) -> SolExt {
         let (mut teintes, mut couches) = ([Vec4::ZERO; 16], [Vec4::ONE; 16]);
@@ -211,7 +221,12 @@ impl SolExt {
             couches[k] = Vec4::new(f32::from(r.couche), r.echelle, 0.0, 0.0);
         }
         SolExt {
-            reglage: Vec4::new(0.0, 0.0, if grain.is_some() { 1.0 } else { 0.0 }, 0.0),
+            reglage: Vec4::new(
+                0.0,
+                f32::from(crate::sol::classe::MER),
+                if grain.is_some() { 1.0 } else { 0.0 },
+                SANS_MAREE,
+            ),
             teintes,
             couches,
             classes,

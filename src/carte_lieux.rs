@@ -27,13 +27,20 @@ struct Req;
 
 /// Lieux et boutons.
 #[derive(Resource, Default)]
-struct CarteLieux {
+pub(crate) struct CarteLieux {
     lieux: Option<Lieux>,
     demande: bool,
     boutons: Boutons,
     panneau: bool,
     /// Étiquettes : entité du texte, rang du lieu.
     etiquettes: Vec<(Entity, usize)>,
+}
+
+impl CarteLieux {
+    /// Nom d'un dépôt dans les listes ([`crate::lieux::nom_depot`]).
+    pub(crate) fn nom_depot(&self, d: &beta1_common::protocol::DepotVue) -> String {
+        crate::lieux::nom_depot(d, self.lieux.as_ref())
+    }
 }
 
 #[derive(Component)]
