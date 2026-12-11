@@ -1,7 +1,7 @@
-//! Passe pixel art plein écran (E-01), portée de P-24 avec ses réglages
-//! retenus : pixel de 1, palette de 57 couleurs écrites à la main appliquée à
-//! 60 % (le reste garde ses nuances), contours d'après la profondeur
-//! assombris de 34 %, sans tramage. Shader `pixel.wesl`, adapté de
+//! Passe pixel art plein écran (E-01), portée de P-24, adoucie : pixel de 1,
+//! palette de 57 couleurs écrites à la main appliquée à 30 % (le reste garde
+//! ses nuances : à 60 %, l'herbe et les dégradés se tachaient), contours
+//! d'après la profondeur assombris de 17 %, sans tramage. Shader `pixel.wesl`, adapté de
 //! pixelart-gaussiansplat (Mert Cobanov, MIT).
 //!
 //! Posée sur la caméra principale avec un `DepthPrepass`, sans MSAA ; elle
@@ -49,7 +49,7 @@ const PALETTE: &[u32] = &[
 ];
 
 /// Part de la palette dans l'image (le reste garde ses nuances).
-const FORCE: f32 = 0.6;
+const FORCE: f32 = 0.3;
 
 #[allow(clippy::excessive_precision)]
 fn oklab(h: u32) -> Vec4 {
@@ -67,13 +67,13 @@ fn oklab(h: u32) -> Vec4 {
 }
 
 impl Pixel {
-    /// Réglages retenus (P-24) : palette, pixel de 1, contours, sans tramage.
+    /// Réglages retenus (E-01) : palette, pixel de 1, contours à moitié, sans tramage.
     pub fn retenu(proche: f32) -> Pixel {
         let mut lab = [Vec4::ZERO; 64];
         for (k, c) in PALETTE.iter().enumerate() {
             lab[k] = oklab(*c);
         }
-        Pixel { r: Vec4::new(1.0, 1.0, 1.0, 0.0), s: Vec4::new(proche, PALETTE.len() as f32, FORCE, 0.0), lab }
+        Pixel { r: Vec4::new(1.0, 1.0, 0.5, 0.0), s: Vec4::new(proche, PALETTE.len() as f32, FORCE, 0.0), lab }
     }
 }
 
