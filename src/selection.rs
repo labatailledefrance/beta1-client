@@ -601,6 +601,7 @@ mod tests {
                 emport: None,
                 fret: None,
                 largage: None,
+                reconnaissance: 0.0,
             }],
             textes: vec![Source {
                 module: "base".into(),
