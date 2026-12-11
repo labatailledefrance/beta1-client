@@ -25,4 +25,4 @@ pub use crate::constructions::{
 pub use crate::interface::charte;
 pub use crate::interface::{InterfaceExterne, SourisSurInterface};
 pub use crate::terrain::Terrain;
-pub use crate::vehicules::{PoseVehicule, PosesVehicules, VehiculesRes};
+pub use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, SITE_TIR, VehiculesRes};
