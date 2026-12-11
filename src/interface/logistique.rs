@@ -51,7 +51,13 @@ fn distance(d: f32) -> String {
 
 /// Lignes de la liste : les dépôts les plus proches de `centre` d'abord, stocks
 /// dans l'ordre du catalogue, vides omis.
-pub(super) fn lignes(depots: &[DepotVue], centre: Pos, c: &Catalogue, textes: &Textes) -> Vec<LigneDepot> {
+pub(super) fn lignes(
+    depots: &[DepotVue],
+    centre: Pos,
+    c: &Catalogue,
+    textes: &Textes,
+    nom: impl Fn(&DepotVue) -> String,
+) -> Vec<LigneDepot> {
     let mut proches: Vec<(f32, &DepotVue)> = depots.iter().map(|d| (d.pos.distance(centre), d)).collect();
     proches.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.numero.cmp(&b.1.numero)));
     proches
@@ -62,13 +68,7 @@ pub(super) fn lignes(depots: &[DepotVue], centre: Pos, c: &Catalogue, textes: &T
             stocks.sort_by_key(|(r, _)| *r);
             LigneDepot {
                 pos: depot.pos,
-                titre: format!(
-                    "{} {} · {} · rayon {} m",
-                    if depot.mairie { "Mairie" } else { "Dépôt" },
-                    depot.numero,
-                    distance(d),
-                    milliers(depot.rayon)
-                ),
+                titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), milliers(depot.rayon)),
                 stocks: stocks
                     .into_iter()
                     .map(|(r, q)| {
@@ -115,6 +115,7 @@ pub(super) fn liste(
     mut suivi: ResMut<Suivi>,
     boutons: Query<(&BoutonDepot, &RelativeCursorPosition)>,
     contenu: Query<Entity, With<ListeDepots>>,
+    lieux: Res<crate::carte_lieux::CarteLieux>,
     mut faite: Local<Vec<LigneDepot>>,
 ) {
     if *a != Affichage::Logistique {
@@ -131,7 +132,7 @@ pub(super) fn liste(
     let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &sel.textes, &vue.0, contenu.single()) else {
         return;
     };
-    let voulues = lignes(&state.0.depots, v.centre, c, textes);
+    let voulues = lignes(&state.0.depots, v.centre, c, textes, |d| lieux.nom_depot(d));
     if *faite == voulues {
         return;
     }

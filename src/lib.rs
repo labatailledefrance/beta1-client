@@ -75,6 +75,8 @@ mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.
 mod dossiers;
 mod emplacements;
+/// Explosions et départs de coup en planches animées.
+mod explosions;
 mod feux;
 mod foule;
 /// Ce que le client offre à une application qui l'embarque : l'éditeur de scénario.
@@ -89,6 +91,8 @@ mod positions;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;
+/// Sillage des navires en marche.
+mod sillage;
 mod sons;
 mod terrain;
 mod vehicules;

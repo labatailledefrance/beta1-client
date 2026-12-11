@@ -381,7 +381,7 @@ pub fn application(mode: Mode) -> App {
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
         crate::terrain::TerrainPlugin,
-        crate::feux::FeuxPlugin,
+        (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin),
         crate::vehicules::VehiculesPlugin,
         crate::constructions::ConstructionsPlugin,
         crate::foule::FoulePlugin,
@@ -469,7 +469,7 @@ pub fn application(mode: Mode) -> App {
     );
     app.configure_sets(Update, EtapeImage::Dessin.before(EtapeImage::Modeles));
     if jeu {
-        app.add_plugins((crate::sons::SonsPlugin, crate::positions::PositionsPlugin));
+        app.add_plugins((crate::sons::SonsPlugin, crate::positions::PositionsPlugin, crate::sillage::SillagePlugin));
     }
     match Connection::open(&server_url(), hello()) {
         Ok(c) => {
@@ -1219,18 +1219,24 @@ fn depart_essai(v: &mut Vue) {
     }
 }
 
-/// Essais : `LBDF_CAPTURE=fichier.png[,secondes]` enregistre une capture de
-/// la fenêtre après le chargement (20 s par défaut), puis quitte.
+/// Essais : `LBDF_CAPTURE=fichier.png[,secondes[,nombre[,intervalle]]]` enregistre une capture
+/// de la fenêtre après le chargement (20 s par défaut), puis quitte ; avec `nombre` > 1, une
+/// rafale de captures espacées de `intervalle` secondes (1 par défaut), `fichier-01.png`,
+/// `fichier-02.png`… : pour ne pas manquer un effet bref (départ du coup, impact).
 fn capture_essai(
     mut commands: Commands,
     temps: Res<Time>,
     c: Res<ChargementRes>,
     mut debut: Local<Option<f32>>,
-    mut faite: Local<bool>,
+    mut faites: Local<u32>,
     mut sortie: MessageWriter<AppExit>,
 ) {
     let Ok(v) = std::env::var("LBDF_CAPTURE") else { return };
-    let (fichier, attente) = v.split_once(',').unwrap_or((v.as_str(), "20"));
+    let mut champs = v.split(',');
+    let fichier = champs.next().unwrap_or_default();
+    let attente = champs.next().unwrap_or("20");
+    let nombre: u32 = champs.next().and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
+    let intervalle: f32 = champs.next().and_then(|n| n.parse().ok()).unwrap_or(1.0);
     // `@secondes` : depuis le lancement (écran d'ouverture, chargement) ; sinon, après le chargement.
     let (depuis_lancement, attente) = match attente.strip_prefix('@') {
         Some(a) => (true, a.parse().unwrap_or(3.0)),
@@ -1241,12 +1247,18 @@ fn capture_essai(
     }
     let t0 = *debut.get_or_insert(if depuis_lancement { 0.0 } else { temps.elapsed_secs() });
     let ecoule = temps.elapsed_secs() - t0;
-    if !*faite && ecoule > attente {
+    if *faites < nombre && ecoule > attente + *faites as f32 * intervalle {
+        *faites += 1;
+        let nom = if nombre == 1 {
+            fichier.to_owned()
+        } else {
+            let (base, ext) = fichier.rsplit_once('.').unwrap_or((fichier, "png"));
+            format!("{base}-{:02}.{ext}", *faites)
+        };
         commands
             .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
-            .observe(bevy::render::view::screenshot::save_to_disk(std::path::PathBuf::from(fichier)));
-        *faite = true;
-    } else if *faite && ecoule > attente + 3.0 {
+            .observe(bevy::render::view::screenshot::save_to_disk(std::path::PathBuf::from(nom)));
+    } else if *faites == nombre && ecoule > attente + (nombre - 1) as f32 * intervalle + 3.0 {
         sortie.write(AppExit::Success);
     }
 }
@@ -1364,11 +1376,13 @@ fn commandes(
     terrain: Res<Terrain>,
     interface: Res<crate::interface::SourisSurInterface>,
     mut suivi: ResMut<crate::interface::Suivi>,
-    mut glisse_ui: Local<bool>,
-    patrouillage: Res<crate::interface::patrouille::Patrouillage>,
+    mut etat: Local<EtatCommandes>,
+    (patrouillage, cinema): (Res<crate::interface::patrouille::Patrouillage>, Option<Res<crate::cinema::Cinema>>),
     externe: Res<crate::interface::InterfaceExterne>,
     touches: Res<crate::options::Touches>,
 ) {
+    let EtatCommandes { glisse_ui, elan, zoom } = &mut *etat;
+    let cinema = cinema.is_some_and(|c| c.actif);
     let Some(v) = &mut vue.0 else { return };
     // Menu d'options ouvert : ni clavier, ni glisser, ni molette.
     if touches.bloque {
@@ -1397,7 +1411,13 @@ fn commandes(
     if vol_essai().is_some_and(|s| temps.elapsed_secs() > s) {
         d += Vec2::Y;
     }
-    d *= VITESSE_CLAVIER * temps.delta_secs();
+    // Mode cinéma : la caméra prend de l'élan et s'arrête en glissant.
+    let dt = temps.delta_secs();
+    *elan = if cinema { crate::cinema::lisser(*elan, d, dt, crate::cinema::INERTIE) } else { d };
+    if elan.length() < 1e-3 {
+        *elan = Vec2::ZERO;
+    }
+    let mut d = *elan * VITESSE_CLAVIER * dt;
     // Maj + glisser : rectangle de sélection ; Alt + glisser : orbite ; pas de déplacement.
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let alt = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
@@ -1429,6 +1449,17 @@ fn commandes(
     // Pose d'une mission de feu : la molette règle les coups, pas le zoom.
     let crans =
         if patrouillage.actif && patrouillage.pose == crate::interface::patrouille::Pose::Feu { 0.0 } else { crans };
+    // Mode cinéma : les crans s'accumulent et s'appliquent en douceur, vers le centre.
+    let (crans, curseur) = if cinema {
+        *zoom += crans;
+        let pas = crate::cinema::lisser(Vec2::ZERO, Vec2::new(*zoom, 0.0), dt, crate::cinema::INERTIE).x;
+        let pas = if zoom.abs() < 0.002 { *zoom } else { pas };
+        *zoom -= pas;
+        (pas, None)
+    } else {
+        *zoom = 0.0;
+        (crans, curseur)
+    };
     if crans != 0.0 {
         globe.vol = None;
         let f = 1.19f32.powf(-crans);
@@ -1448,6 +1479,17 @@ fn commandes(
         }
     }
     v.recaler();
+}
+
+/// État gardé d'une image à l'autre par [`commandes`].
+#[derive(Default)]
+struct EtatCommandes {
+    /// Le glisser en cours a commencé sur un panneau.
+    glisse_ui: bool,
+    /// Élan de la caméra libre au clavier (mode cinéma), en fraction de la vitesse.
+    elan: Vec2,
+    /// Crans de molette encore à appliquer (mode cinéma).
+    zoom: f32,
 }
 
 /// Vol en cours vers un territoire : par le globe, puis descente sur la carte.
@@ -2143,15 +2185,27 @@ fn dessiner_unites(
             let modele = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
                 .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
             match modele {
-                Some(modele) => modeles.poses.push(crate::vehicules::PoseVehicule {
-                    numero: u.numero,
-                    modele,
-                    centre: c,
-                    cap,
-                    echelle: k,
-                    vol: None,
-                    tourelle: u.tourelle.map(|t| f32::from(t) / 256.0 * std::f32::consts::TAU),
-                }),
+                Some(modele) => {
+                    let tourelle = u.tourelle.map(|t| f32::from(t) / 256.0 * std::f32::consts::TAU);
+                    // Artillerie : canon au-dessus de la cabine en route ; pointé vers le coup, haut,
+                    // tant qu'elle tire.
+                    let artillerie = state.catalogue.as_ref().is_some_and(|cat| crate::state::artillerie(cat, u.genre));
+                    let (tourelle, site) = match (artillerie, state.pointages.get(&u.numero)) {
+                        (true, Some(&(cap_tir, _))) => (Some(cap_tir), Some(crate::vehicules::SITE_TIR)),
+                        (true, None) => (tourelle, Some(crate::vehicules::SITE_ROUTE)),
+                        (false, _) => (tourelle, None),
+                    };
+                    modeles.poses.push(crate::vehicules::PoseVehicule {
+                        numero: u.numero,
+                        modele,
+                        centre: c,
+                        cap,
+                        echelle: k,
+                        vol: None,
+                        tourelle,
+                        site,
+                    })
+                }
                 None => {
                     let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
                     let (l, w) = (avant * 3.5 * k, cote * 1.5 * k);
@@ -2262,6 +2316,11 @@ impl Extrapolees {
         self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
     }
 
+    /// Cap dessiné d'une unité ou d'un navire (radians depuis l'est).
+    pub(crate) fn cap(&self, numero: u32) -> Option<f32> {
+        self.unites.extrapolation.cap(numero)
+    }
+
     /// Hauteur dessinée d'un aéronef au-dessus du sol sous lui (m).
     pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
         let h = self.aeronefs.0.extrapolation.hauteur(numero)?;
@@ -2319,6 +2378,7 @@ fn dessiner_navires(
                 echelle: 1.0,
                 vol: None,
                 tourelle: None,
+                site: None,
             });
         } else {
             // Coque : étrave en pointe, poupe carrée.
@@ -2401,6 +2461,7 @@ fn dessiner_aeronefs(
                 echelle: k,
                 vol: Some((a.phase, extrapolation.mouvement(a.numero).unwrap_or_default())),
                 tourelle: None,
+                site: None,
             });
         } else if fixe {
             // Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.

@@ -96,6 +96,7 @@ pub(super) fn choisir(
     boutons: Query<(&BoutonLot, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauLots>>,
     liste: Query<Entity, With<ListeLots>>,
+    lieux: Res<crate::carte_lieux::CarteLieux>,
     mut faite: Local<Vec<Ligne>>,
 ) {
     let s = &state.0;
@@ -165,19 +166,16 @@ pub(super) fn choisir(
         depots
             .into_iter()
             .take(MAX_DEPOTS)
-            .map(|(d, x)| {
-                let nom = if x.mairie { "Mairie" } else { "Dépôt" };
-                (x.numero, DEPOT, format!("{nom} {}", x.numero), format!("à {} m", (d / 10.0).round() * 10.0))
-            })
+            .map(|(d, x)| (x.numero, DEPOT, lieux.nom_depot(x), format!("à {} m", (d / 10.0).round() * 10.0)))
             .collect()
     } else {
         std::iter::once(navette)
             .chain(depots.into_iter().take(MAX_DEPOTS).flat_map(|(_, d)| {
+                let nom = lieux.nom_depot(d);
                 d.stocks.iter().filter(|(_, q)| *q > 0.0).map(move |&(r, q)| {
                     let id = IdRessource(r);
                     let unite = c.ressource(id).map(|t| t.unite);
-                    let nom = if d.mairie { "Mairie" } else { "Dépôt" };
-                    (d.numero, r, format!("{nom} {} · {}", d.numero, textes.nom_ressource(c, id)), quantite(q, unite))
+                    (d.numero, r, format!("{nom} · {}", textes.nom_ressource(c, id)), quantite(q, unite))
                 })
             }))
             .collect()

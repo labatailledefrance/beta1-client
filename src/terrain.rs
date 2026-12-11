@@ -561,7 +561,10 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 }
                 t.grain_recu = Some(tableau);
             }
-            (Req::Effets, r) => match r.ok().and_then(|rep| grain::decoder(&rep.octets, crate::feux::COUCHES)) {
+            (Req::Effets, r) => match r.ok().and_then(|rep| {
+                grain::decoder(&rep.octets, crate::feux::COUCHES_EXPLOSIONS)
+                    .or_else(|| grain::decoder(&rep.octets, crate::feux::COUCHES))
+            }) {
                 Some(tab) => {
                     info!("effets : {} couches de {} px", tab.couches, tab.cote);
                     t.effets_recus = Some(tab);
@@ -755,6 +758,13 @@ fn maree(
             continue;
         }
         let Some(h) = marees.hauteur(*id, &a) else { continue };
+        // Bord de l'eau dessiné au niveau de la marée (`sol.wesl`).
+        let niveau = SolExt::niveau(h as f32);
+        if let Some(mut m) = mats_sol.get_mut(mat.id())
+            && m.extension.reglage.w != niveau
+        {
+            m.extension.reglage.w = niveau;
+        }
         let n = passage::couvertes(estran, (h * 100.0).round() as i32);
         if n == *affichees {
             continue;

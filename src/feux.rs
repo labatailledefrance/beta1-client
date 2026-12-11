@@ -49,6 +49,18 @@ pub const CHEMIN: &str = "modeles/effets.p24t";
 pub const IMAGES: u32 = 48;
 /// Couches du fichier : flammes, puis fumée.
 pub const COUCHES: u32 = 2 * IMAGES;
+/// Images de la planche d'explosion, jouée une fois ([`crate::explosions`]).
+pub const IMAGES_EXPLOSION: u32 = 32;
+/// Couches du fichier avec la planche d'explosion : ses flammes, puis sa fumée, après les autres.
+pub const COUCHES_EXPLOSIONS: u32 = COUCHES + 2 * IMAGES_EXPLOSION;
+
+/// Planches d'effets posées comme image, et leur nombre de couches ([`COUCHES`], ou
+/// [`COUCHES_EXPLOSIONS`] avec la planche d'explosion).
+#[derive(Resource, Default)]
+pub(crate) struct PlanchesEffets {
+    pub image: Option<Handle<Image>>,
+    pub couches: u32,
+}
 /// Flammes au sol au plus par tile (au-delà, une case sur n, flammes plus larges).
 const FLAMMES_MAX: usize = 6000;
 /// Flammes de cime au plus par tile.
@@ -125,6 +137,7 @@ impl Plugin for FeuxPlugin {
         bevy::asset::embedded_asset!(app, "shaders/feu.wesl");
         app.add_plugins(MaterialPlugin::<MatFeu>::default())
             .init_resource::<Feux>()
+            .init_resource::<PlanchesEffets>()
             .add_systems(Update, (mailler, poser).chain().after(crate::app::placer_camera));
     }
 }
@@ -397,10 +410,14 @@ fn mailler(
     mut images: ResMut<Assets<Image>>,
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut materiaux: ResMut<Assets<StandardMaterial>>,
+    mut partagees: ResMut<PlanchesEffets>,
 ) {
     let f = &mut *feux;
     if let Some(t) = terrain.prendre_effets() {
-        f.planches = Some(images.add(image_planches(t)));
+        let couches = t.couches;
+        let h = images.add(image_planches(t));
+        *partagees = PlanchesEffets { image: Some(h.clone()), couches };
+        f.planches = Some(h);
     }
     // Sans planches (fichier absent), pas de flammes : le sol brûlé et la fumée des explosions restent.
     let Some(planches) = f.planches.clone() else { return };
@@ -498,6 +515,7 @@ fn poser(
     mut feux: ResMut<Feux>,
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut materiaux: ResMut<Assets<StandardMaterial>>,
+    images: Res<Assets<Image>>,
     mut poses: Query<(&mut Transform, &mut Visibility)>,
 ) {
     let Some(v) = &vue.0 else { return };
@@ -541,7 +559,13 @@ fn poser(
             }
         }
     }
-    let Some(sphere) = f.communs.as_ref().map(|c| c.sphere.clone()) else { return };
+    // Avec la planche d'explosion, les explosions sont au module `explosions`.
+    let planche = f
+        .planches
+        .as_ref()
+        .and_then(|h| images.get(h))
+        .is_some_and(|i| i.texture_descriptor.size.depth_or_array_layers > COUCHES);
+    let Some(sphere) = f.communs.as_ref().map(|c| c.sphere.clone()).filter(|_| !planche) else { return };
     // Explosions : boule de feu, puis fumée qui monte et s'étale.
     let maintenant = state.0.tick.unwrap_or(0);
     let cle = |x: &beta1_common::protocol::ExplosionVue, recu: u64| {

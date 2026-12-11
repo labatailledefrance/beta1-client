@@ -6,6 +6,10 @@
 //
 // Le repère (uv) est la position locale dans la tile (m) ; la carte des
 // classes a sa ligne 0 au sud, comme l'occupation.
+//
+// Bord de l'eau d'une tile côtière : là où la mer touche la terre, l'eau va
+// jusqu'où le relief passe sous la marée (courbe de niveau), au lieu de suivre
+// l'escalier des cases de 2 m.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -23,7 +27,8 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
-// z : force du grain (0 sans le tableau).
+// y : classe de la mer ; z : force du grain (0 sans le tableau) ; w : niveau de l'eau (m),
+// marée sur une tile côtière, sinon très bas.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reglage: vec4<f32>;
 // Par classe : teinte linéaire, force du grain.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> teintes: array<vec4<f32>, 16>;
@@ -54,15 +59,29 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let g = (p + vec2(500.0)) / 2.0 - vec2(0.5);
     let i = vec2<i32>(floor(g));
     let f = fract(g);
-    // Quatre échantillons hors de toute branche (dérivées en contrôle uniforme).
-    let c00 = couleur(classe(i), p);
-    let c10 = couleur(classe(i + vec2(1, 0)), p);
-    let c01 = couleur(classe(i + vec2(0, 1)), p);
-    let c11 = couleur(classe(i + vec2(1, 1)), p);
+    // Échantillons hors de toute branche (dérivées en contrôle uniforme).
+    let k = vec4(classe(i), classe(i + vec2(1, 0)), classe(i + vec2(0, 1)), classe(i + vec2(1, 1)));
+    let c00 = couleur(k.x, p);
+    let c10 = couleur(k.y, p);
+    let c01 = couleur(k.z, p);
+    let c11 = couleur(k.w, p);
+    let mer = u32(reglage.y);
+    let cm = couleur(mer, p);
+    // Poids bilinéaires des quatre cases, et part de la mer.
+    let w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    let m = select(vec4(0.0), vec4(1.0), k == vec4(mer));
+    let wm = dot(w, m);
+    let bilin = c00 * w.x + c10 * w.y + c01 * w.z + c11 * w.w;
+    // Bord de l'eau : la terre (cases qui ne sont pas de la mer) jusqu'au niveau de l'eau.
+    let wt = w * (vec4(1.0) - m);
+    let terre = (c00 * wt.x + c10 * wt.y + c01 * wt.z + c11 * wt.w) / max(dot(wt, vec4(1.0)), 1e-4);
+    let eau = 1.0 - smoothstep(reglage.w - 0.04, reglage.w + 0.04, in.world_position.z);
+    let bord = select(0.0, 1.0, reglage.w > -1000.0 && wm > 0.0 && wm < 1.0);
+    let sol = mix(bilin, mix(terre, cm, eau), bord);
     // Roche des fortes pentes : selon l'inclinaison (normale), continue.
     let roche = couleur(5u, p);
     let pente = 1.0 - smoothstep(0.55, 0.75, normalize(in.world_normal).z);
-    let c = mix(mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y), roche, pente);
+    let c = mix(sol, roche, pente);
     pbr_input.material.base_color = vec4(c, 1.0);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,

@@ -104,6 +104,7 @@ impl Sol {
             return None;
         }
         let mut alt = Vec::with_capacity(COTE * COTE);
+        let mut vide = Vec::with_capacity(COTE * COTE);
         let mut couleurs = Vec::with_capacity(COTE * COTE);
         for j in 0..COTE {
             for i in 0..COTE {
@@ -111,11 +112,13 @@ impl Sol {
                 // Sans relief (pleine mer) : sous la carte à plat, qui dessine la mer partout
                 // de la même façon (à 0 m, les deux surfaces se disputeraient les pixels).
                 alt.push(if v == NONE { MER } else { v as f32 / 100.0 });
+                vide.push(v == NONE);
                 let (ci, cj) = ((2 * i).min(499), (2 * j).min(499));
                 let occ = occupation.and_then(|o| o.get(cj * 500 + ci)).copied().unwrap_or(OCC_SEA);
                 couleurs.push(couleur(occ));
             }
         }
+        remplir_mer(&mut alt, &vide);
         Some(Sol { alt, couleurs })
     }
 
@@ -156,6 +159,59 @@ pub struct Maillage {
 pub fn lineaire(c: u8) -> f32 {
     let c = f32::from(c) / 255.0;
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Largeur de la pente sous la mer, le long de la côte (nœuds de [`PAS`] mètres).
+const BANDE: usize = 8;
+/// Passes de relaxation de la pente.
+const PASSES: usize = 32;
+
+/// Pleine mer sans relief (nœuds `vide`) : au lieu d'un mur de la côte jusqu'à [`MER`], une
+/// pente douce sur [`BANDE`] nœuds, interpolée entre l'altitude de la côte et `MER` au large
+/// (relaxation de Gauss-Seidel, comme une membrane tendue entre les deux bords). Le bord de
+/// l'eau, là où le relief passe sous la marée, suit alors une courbe et non l'escalier des
+/// données du RGE ALTI ; au-delà de la bande, la mer reste à `MER`.
+fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
+    let n = COTE;
+    // Distance (en nœuds, 4-voisins) de chaque nœud vide à la côte, jusqu'à BANDE.
+    let mut dist = vec![usize::MAX; n * n];
+    let mut front: Vec<usize> = (0..n * n).filter(|&k| !vide[k]).collect();
+    if front.is_empty() || front.len() == n * n {
+        return;
+    }
+    for &k in &front {
+        dist[k] = 0;
+    }
+    let voisins = |k: usize| {
+        let (i, j) = (k % n, k / n);
+        [(i > 0).then(|| k - 1), (i + 1 < n).then(|| k + 1), (j > 0).then(|| k - n), (j + 1 < n).then(|| k + n)]
+    };
+    let mut bande = Vec::new();
+    for d in 1..=BANDE {
+        let mut suivant = Vec::new();
+        for &k in &front {
+            for v in voisins(k).into_iter().flatten() {
+                if dist[v] == usize::MAX {
+                    dist[v] = d;
+                    suivant.push(v);
+                }
+            }
+        }
+        bande.extend(suivant.iter().copied());
+        front = suivant;
+    }
+    // Relaxation, bords fixes : la terre, et MER au-delà de la bande. La bande est rangée de
+    // la côte vers le large : chaque passe porte l'altitude de la côte jusqu'au bout.
+    for _ in 0..PASSES {
+        for &k in &bande {
+            let (mut somme, mut nb) = (0.0, 0.0);
+            for v in voisins(k).into_iter().flatten() {
+                somme += alt[v];
+                nb += 1.0;
+            }
+            alt[k] = (somme / nb).max(MER);
+        }
+    }
 }
 
 /// Maillage du niveau `niveau`, avec des jupes de `jupe` m sous les bords.
@@ -262,6 +318,32 @@ mod tests {
         assert_eq!(s.couleurs[0], couleur(0));
         assert_eq!(s.couleurs[COTE * COTE - 1], couleur(OCC_SEA));
         assert_eq!(Sol::new(&Nodes::new(4), None), None);
+    }
+
+    #[test]
+    fn pente_sous_la_mer() {
+        // Côte en escalier (marches de 8 nœuds de 2 m) à 1 m, pleine mer sans relief au nord.
+        let mut r = Nodes::new(2);
+        for j in 0..501 {
+            for i in 0..501 {
+                let cote = 200 + (i / 8 % 2) * 8;
+                r.cm[j * 501 + i] = if j < cote { 100 } else { NONE };
+            }
+        }
+        let s = Sol::new(&r, None).unwrap_or_else(|| panic!());
+        let a = |i: usize, j: usize| s.alt[j * COTE + i];
+        // Loin de la côte : la mer à MER ; juste après : entre la côte et MER, en descendant.
+        // (Nœuds de 4 m : la colonne 128 est au pied d'une marche, la mer commence à j = 100.)
+        assert_eq!(a(128, 200), MER);
+        assert!(a(128, 100) < 1.0 && a(128, 100) > MER, "{}", a(128, 100));
+        assert!(a(128, 100) > a(128, 102) && a(128, 102) >= a(128, 105));
+        // Le mur a disparu : d'un nœud au suivant, la pente reste douce.
+        for j in 95..115 {
+            assert!((a(60, j) - a(60, j + 1)).abs() < 1.5, "{j} : {} → {}", a(60, j), a(60, j + 1));
+        }
+        // Sans aucune donnée (pleine mer) : tout à MER.
+        let large = Sol::new(&Nodes::new(2), None).unwrap_or_else(|| panic!());
+        assert!(large.alt.iter().all(|&z| z == MER));
     }
 
     #[test]

@@ -79,7 +79,16 @@ pub struct PoseVehicule {
     pub vol: Option<(PhaseVol, Mouvement)>,
     /// Cap de la tourelle (rad, repère de la carte), si le véhicule en a une.
     pub tourelle: Option<f32>,
+    /// Hausse du canon (rad, au-dessus de l'horizontale de la caisse) ; `None` : la pose du
+    /// modèle. Une pièce d'artillerie : [`SITE_ROUTE`] en route, [`SITE_TIR`] en batterie.
+    pub site: Option<f32>,
 }
+
+/// Hausse du canon d'une pièce d'artillerie en route : le tube passe au-dessus de la cabine
+/// (CAESAR : 16° au moins).
+pub const SITE_ROUTE: f32 = 17.0 * std::f32::consts::PI / 180.0;
+/// Hausse du canon d'une pièce d'artillerie qui tire.
+pub const SITE_TIR: f32 = 45.0 * std::f32::consts::PI / 180.0;
 
 /// Animation d'un aéronef, d'une image à l'autre.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -238,6 +247,9 @@ struct Geometrie {
     /// Tuyères : centre de l'arrière du modèle (m) et écart entre les deux (m).
     tuyeres: [f32; 3],
     ecart: f32,
+    /// Bouche du canon : la première pièce de rôle canon, et le bout de son tube sur son axe
+    /// (sommet le plus en avant, à la hauteur du pivot ; repère du modèle).
+    bouche: Option<(usize, [f32; 3])>,
 }
 
 impl Geometrie {
@@ -259,7 +271,19 @@ impl Geometrie {
         let z = fond.iter().map(|p| p[2]).sum::<f32>() / n;
         let large = fond.iter().map(|p| (p[1] - y).abs()).fold(0.0, f32::max);
         let fini = |x: f32| if x.is_finite() { x } else { 0.0 };
-        Geometrie { bas: fini(bas), tuyeres: [fini(arriere), fini(y), fini(z)], ecart: (large * 0.5).clamp(0.3, 0.8) }
+        let bouche = m.pieces.iter().enumerate().find(|(_, p)| p.role == Role::Canon && !p.niveaux[0].is_empty()).map(
+            |(k, p)| {
+                let bout =
+                    p.niveaux[0].iter().flat_map(|s| s.positions.iter()).map(|q| q[0]).fold(p.pivot[0], f32::max);
+                (k, [bout, p.pivot[1], p.pivot[2]])
+            },
+        );
+        Geometrie {
+            bas: fini(bas),
+            tuyeres: [fini(arriere), fini(y), fini(z)],
+            ecart: (large * 0.5).clamp(0.3, 0.8),
+            bouche,
+        }
     }
 }
 
@@ -291,10 +315,19 @@ pub struct VehiculesRes {
     anims: HashMap<u32, Anim>,
     /// Angle dessiné de la tourelle par rapport à la caisse (rad), lissé.
     tourelles: HashMap<u32, f32>,
+    /// Hausse dessinée du canon (rad), lissée.
+    sites: HashMap<u32, f32>,
+    /// Bouche du canon des véhicules qui ont une hausse (repère du rendu), à cette image.
+    bouches: HashMap<u32, Vec3>,
     flammes: HashMap<u32, Entity>,
 }
 
 impl VehiculesRes {
+    /// Bouche du canon d'un véhicule posé avec une hausse (repère du rendu) : là où part le coup.
+    pub(crate) fn bouche(&self, numero: u32) -> Option<Vec3> {
+        self.bouches.get(&numero).copied()
+    }
+
     /// Régime des rotors d'un aéronef posé avec son modèle (0 à l'arrêt, 1 en vol).
     pub(crate) fn regime(&self, numero: u32) -> Option<f32> {
         self.anims.get(&numero).map(|a| a.regime)
@@ -438,6 +471,8 @@ pub(crate) fn poser(
     });
     v.anims.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
     v.tourelles.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
+    v.sites.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
+    v.bouches.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
     // Les flammes sont filles de la racine : parties avec elle.
     v.flammes.retain(|numero, _| v.poses.contains_key(numero));
     let (t, dt) = (temps.elapsed_secs(), temps.delta_secs());
@@ -500,6 +535,31 @@ pub(crate) fn poser(
                 {
                     *tr = autour(piece.pivot, piece.axe, *a);
                 }
+            }
+        }
+        // Canon : relevé de sa hausse autour de son axe (Y, vers la gauche : un angle négatif
+        // lève la bouche), lissé ; il suit la tourelle, son parent.
+        if let Some(site) = p.site {
+            let a = v.sites.entry(p.numero).or_insert(site);
+            *a += (site - *a) * (1.0 - (-dt * 3.0).exp());
+            for (k, piece) in modele.pieces.iter().enumerate() {
+                if piece.role == Role::Canon
+                    && let Ok(mut tr) = transforms.get_mut(pieces[k].0)
+                {
+                    *tr = autour(piece.pivot, piece.axe, -*a);
+                }
+            }
+            // Bouche : le bout du tube, à travers le canon, ses parents (tourelle) et la racine.
+            if let Some((k, bout)) = geo.and_then(|g| g.bouche) {
+                let mut m = Mat4::IDENTITY;
+                let mut i = Some(k);
+                while let Some(j) = i {
+                    let locale = transforms.get(pieces[j].0).map_or(Mat4::IDENTITY, |t| t.to_matrix());
+                    m = locale * m;
+                    i = modele.pieces[j].parent;
+                }
+                let monde = racine_t.to_matrix() * m;
+                v.bouches.insert(p.numero, monde.transform_point3(Vec3::from(bout)));
             }
         }
         // Rotors : le premier d'axe Z est le principal ; les autres tournent plus vite.
