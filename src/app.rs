@@ -47,8 +47,7 @@ use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
 
-/// Ce que lance l'application : le jeu, ou l'éditeur de scénario (`beta1-editor`),
-/// qui embarque le client comme bibliothèque ([`crate::hote`]).
+/// Ce que lance l'application : le jeu, ou l'éditeur de scénario ([`crate::editeur`]).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// Le jeu : interface, ordres, unités et zombies du serveur.
@@ -66,11 +65,11 @@ pub(crate) fn en_jeu(m: Res<Mode>) -> bool {
     *m == Mode::Jeu
 }
 
-/// Étapes de l'image où une application hôte (l'éditeur) s'insère.
+/// Étapes de l'image où l'éditeur de scénario s'insère.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EtapeImage {
-    /// Traits au sol et poses des modèles d'après l'état du serveur : [`crate::hote::PosesVehicules`]
-    /// est rempli à la fin de cette étape ; l'hôte y ajoute les siens juste après.
+    /// Traits au sol et poses des modèles d'après l'état du serveur : [`crate::vehicules::PosesVehicules`]
+    /// est rempli à la fin de cette étape ; l'éditeur y ajoute les siennes juste après.
     Dessin,
     /// Modèles posés d'après les poses.
     Modeles,
@@ -562,7 +561,7 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::etiqueter,
             )
                 .chain()
-                // Après l'hôte, qui remplit ses poses avant les modèles (éditeur).
+                // Après l'éditeur, qui remplit ses poses avant les modèles.
                 .in_set(EtapeImage::Modeles),
             crate::foule::poser.after(dessiner),
             capture_essai,

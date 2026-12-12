@@ -31,7 +31,7 @@ Puis décompresser et lancer :
 - **Windows** : extraire le zip, puis lancer `labatailledefrance\labatailledefrance.exe`. L'exécutable n'a pas de signature reconnue par Windows : SmartScreen affiche « Windows a protégé votre ordinateur » ; cliquer sur « Informations complémentaires », puis sur « Exécuter quand même ».
 - **macOS** : décompresser le zip, puis ouvrir l'application « La Bataille de France » (on peut la glisser dans Applications). Elle n'est pas notarisée par Apple : au premier lancement, macOS refuse de l'ouvrir. Dans Réglages Système, Confidentialité et sécurité, cliquer sur « Ouvrir quand même », puis confirmer. Ou, dans un terminal, après la vérification ci-dessus : `xattr -dr com.apple.quarantine "La Bataille de France.app"`.
 
-Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienne et garde le cache ; sous macOS, elle remplace l'application, le cache étant ailleurs. Le client s'ouvre sur un menu : **Jouer** rejoint la partie officielle, **Serveur personnalisé** une liste de serveurs que l'on tient soi-même (ajouter, modifier, supprimer, connexion directe ; HTTPS obligatoire), puis Options, Crédits et Quitter. Quand un serveur passe à une version plus récente du jeu, le menu le dit (sous Jouer, ou « version différente » dans la liste) : il suffit de télécharger la nouvelle release. En partie, le menu d'options a « Quitter vers le menu ».
+Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienne et garde le cache ; sous macOS, elle remplace l'application, le cache étant ailleurs. Le client s'ouvre sur un menu : **Jouer** rejoint la partie officielle, **Serveur personnalisé** une liste de serveurs que l'on tient soi-même (ajouter, modifier, supprimer, connexion directe ; HTTPS obligatoire), **Éditeur de scénario** ouvre l'[éditeur](#éditeur-de-scénario) sur le contenu d'un serveur, puis Options, Crédits et Quitter. Quand un serveur passe à une version plus récente du jeu, le menu le dit (sous Jouer, ou « version différente » dans la liste) : il suffit de télécharger la nouvelle release. En partie, le menu d'options a « Quitter vers le menu ».
 
 ## Commandes en jeu
 
@@ -58,16 +58,41 @@ Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou l
 
 Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée. Le panneau de sélection montre aussi la santé des personnes choisies : moral, fatigue, faim, soif, usure et expérience moyens, et les blessés, malades et hommes en débandade. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
 
+## Éditeur de scénario
+
+L'éditeur pose des soldats, des véhicules, des aéronefs, des navires, des constructions déjà bâties et des dépôts sur la carte en 3D, avec leur cap, et écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Au menu, **Éditeur de scénario** choisit le serveur qui donne le contenu (ce qu'on peut poser, les modèles 3D) : le serveur officiel, ou un serveur de la liste ; le client se relance alors en éditeur et demande le scénario à ouvrir (Annuler : en commencer un nouveau). En ligne de commande :
+
+```
+labatailledefrance --editeur [scenario.toml]
+```
+
+Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement ; le fichier est réécrit sans perte (commentaires, ordre et mise en forme gardés). Pour un mod qui ajoute des types, lancer un serveur local sur ce mod (`--mods`, `--scenario`) et pointer `LBDF_SERVEUR` et `LBDF_WS` dessus. « Menu principal », dans la barre du haut, ramène au menu.
+
+Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement libre de son gabarit n'est à portée (un chasseur prend aussi un emplacement gros porteur, pas l'inverse). Un navire se pose sur l'eau ; nommé, il peut porter des groupes et, s'il a un radier, des embarcations posées après lui (« À bord de », dans leurs propriétés).
+
+| Geste | Effet |
+|---|---|
+| Clic sur un type de la palette, puis sur le sol | le poser (Échap ou clic droit pour arrêter) |
+| Glisser en posant une construction | poser à la chaîne : bout à bout le long de l'élément, ou flanc contre flanc en travers (les éléments en vermillon ne sont pas posés) |
+| Clic sur un objet / glisser un objet | le choisir / déplacer la sélection |
+| Maj+clic, Maj+glisser, Ctrl+A | ajouter ou retirer un objet de la sélection, choisir ceux d'un rectangle, tout choisir |
+| R, Maj+R | tourner l'objet choisi (plusieurs : le bloc, autour de son centre), ou celui qu'on pose, d'un seizième de tour |
+| Alt en posant une construction | la poser sans l'accrocher à ses voisines |
+| Glisser ailleurs, molette ou pavé tactile, bouton du milieu ou Alt + glisser ailleurs (Option sur Mac), ZQSD | la caméra (déplacer, zoomer, tourner) |
+| Suppr, Ctrl+D | supprimer, dupliquer la sélection |
+| Ctrl+C, Ctrl+X, Ctrl+V | copier, couper la sélection ; la coller sous le curseur, disposition gardée |
+| Ctrl+Z, Ctrl+Maj+Z, Ctrl+S | annuler, rétablir, enregistrer |
+| Curseur « Heure » de la barre du haut | éclairer la scène à l'heure voulue (heure légale du territoire ; l'éclairage seulement) ; « Heure du serveur » reprend l'heure de la partie |
+
 ## Structure
 
 ```
 src/
   main.rs, lib.rs, app.rs      point d'entrée, application Bevy (caméra, couches, commandes)
-  hote.rs                      API pour une application qui embarque le client (éditeur de scénario)
   reseau.rs, state.rs,         WebSocket et HTTP, ce que le client sait du serveur,
   donnees.rs, cache.rs, …      publications de données, cache sur disque
   fond.rs                      scène du fond du menu : la batterie de CAESAR qui tire, un feu
-  lancement.rs, serveurs.rs    menu ou partie directe, relance vers un autre serveur, adresses,
+  lancement.rs, serveurs.rs    menu, partie directe ou éditeur, relance (autre serveur, éditeur), adresses,
                                état d'un serveur (GET /etat), liste des serveurs personnalisés
   ouverture.rs, chargement.rs,
   introduction.rs              sources des données au lancement ; chargement, puis introduction,
@@ -82,6 +107,8 @@ src/
   interface/                   menu principal, sélection, ordres, bandeau, affichages Construction et
                                Logistique, menu d'options et crédits
   options.rs                   réglages du joueur : graphismes, touches, fichiers de préférences
+  editeur/                     éditeur de scénario : interface (egui), fichier du scénario réécrit
+                               sans perte (toml_edit), annuler et rétablir, copier-coller
   shaders/                     shaders WESL, intégrés au binaire
 ```
 
@@ -96,7 +123,7 @@ Le client n'a pas d'options en ligne de commande : tout passe par des variables 
 | `LBDF_SERVEUR` | Serveur de données (`/publications.json`, tiles et assets), rejoint sans menu | menu principal, partie officielle |
 | `LBDF_WS` | URL du WebSocket du serveur de jeu, rejoint sans menu ; son hôte répond aussi à `/etat` | `/ws` sur l'hôte de `LBDF_SERVEUR` |
 | `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (`https://preprod.labatailledefrance.fr`) | `https://srv.labatailledefrance.fr` |
-| `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `jouer` rejoint dès qu'il s'affiche ; au menu, `LBDF_DEPART` remplace la vue du fond (cadrage) | accueil |
+| `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `editeur` sur celle de l'éditeur, `jouer` rejoint dès qu'il s'affiche ; au menu, `LBDF_DEPART` remplace la vue du fond (cadrage) | accueil |
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
@@ -133,4 +160,4 @@ LBDF_SERVEUR=http://127.0.0.1:8000 LBDF_WS=ws://127.0.0.1:7425 cargo run --relea
 
 ## Licence
 
-[AGPL-3.0-or-later](LICENSE). Pour contribuer : [CONTRIBUTING.md](https://github.com/labatailledefrance/.github/blob/main/CONTRIBUTING.md).
+[AGPL-3.0-or-later](LICENSE) ; les polices intégrées d'egui (interface de l'éditeur) gardent les leurs (OFL-1.1, Ubuntu Font Licence, MIT). Pour contribuer : [CONTRIBUTING.md](https://github.com/labatailledefrance/.github/blob/main/CONTRIBUTING.md).

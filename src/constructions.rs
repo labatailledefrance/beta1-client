@@ -87,15 +87,15 @@ const DEPOT_PORTE: f32 = 3.0;
 const MODELE_PLATEFORME: &str = "plateforme-largage-lourd";
 const MODELE_VOILE: &str = "voile-largage";
 
-/// Constructions qu'un hôte ([`crate::hote`], l'éditeur de scénario) fait dessiner en
-/// [`Mode::Editeur`], à la place de celles du serveur ; vidé et rempli par l'hôte à chaque image.
+/// Constructions que l'éditeur de scénario ([`crate::editeur`]) fait dessiner en
+/// [`Mode::Editeur`], à la place de celles du serveur ; vidé et rempli par l'éditeur à chaque image.
 #[derive(Resource, Default, Debug)]
 pub struct PosesConstructions(pub Vec<PoseConstruction>);
 
-/// Une construction à dessiner pour l'hôte.
+/// Une construction à dessiner pour l'éditeur.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoseConstruction {
-    /// Numéro stable tant qu'elle ne change pas (l'hôte le choisit).
+    /// Numéro stable tant qu'elle ne change pas (l'éditeur le choisit).
     pub numero: u32,
     /// Type (indice dans le catalogue).
     pub genre: u16,
@@ -106,7 +106,7 @@ pub struct PoseConstruction {
     pub teinte: Teinte,
 }
 
-/// Teinte d'une construction dessinée pour l'hôte.
+/// Teinte d'une construction dessinée pour l'éditeur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Teinte {
     /// Bâtie, avec les couleurs de son modèle.
@@ -718,7 +718,7 @@ pub(crate) fn afficher(
     let Some(prets) = &m.prets else { return };
     let (Some(v), Some(catalogue)) = (&vue.0, &state.0.catalogue) else { return };
     let h = fenetres.single().map_or(720.0, |f| f.height());
-    // (construction, teinte) : celles du serveur au jeu, celles de l'hôte dans l'éditeur.
+    // (construction, teinte) : celles du serveur au jeu, les siennes dans l'éditeur.
     let visibles: Vec<(Vue, u8)> = if globe.actif() || v.distance(h) > crate::relief::VISIBLE {
         Vec::new()
     } else if *mode == Mode::Editeur {

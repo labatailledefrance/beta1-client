@@ -36,6 +36,12 @@ allow = [
   "Zlib",
   "0BSD",
 ]
+# Polices intégrées d'egui (interface de l'éditeur) : Hack (MIT), Noto Emoji (OFL-1.1, comme
+# les polices du jeu) et Ubuntu Light (Ubuntu Font Licence), licences libres de polices,
+# embarquées telles quelles ; pour ce crate seulement.
+exceptions = [
+  { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
