@@ -712,7 +712,7 @@ pub(crate) fn afficher(
     mut m: ResMut<ModelesConstructions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut transforms: Query<&mut Transform>,
-    (mode, hote): (Res<Mode>, Res<PosesConstructions>),
+    (mode, poses): (Res<Mode>, Res<PosesConstructions>),
 ) {
     let m = &mut *m;
     let Some(prets) = &m.prets else { return };
@@ -722,7 +722,8 @@ pub(crate) fn afficher(
     let visibles: Vec<(Vue, u8)> = if globe.actif() || v.distance(h) > crate::relief::VISIBLE {
         Vec::new()
     } else if *mode == Mode::Editeur {
-        hote.0
+        poses
+            .0
             .iter()
             .filter(|c| c.pos.distance(v.centre) < RAYON_DESSIN)
             .map(|c| {

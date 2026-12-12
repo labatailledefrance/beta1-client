@@ -91,7 +91,7 @@ src/
   main.rs, lib.rs, app.rs      point d'entrée, application Bevy (caméra, couches, commandes)
   reseau.rs, state.rs,         WebSocket et HTTP, ce que le client sait du serveur,
   donnees.rs, cache.rs, …      publications de données, cache sur disque
-  fond.rs                      scène du fond du menu : la batterie de CAESAR qui tire, un feu
+  fond.rs                      scène du fond du menu (GET /catalogue) : la batterie de CAESAR qui tire, un feu
   lancement.rs, serveurs.rs    menu, partie directe ou éditeur, relance (autre serveur, éditeur), adresses,
                                état d'un serveur (GET /etat), liste des serveurs personnalisés
   ouverture.rs, chargement.rs,
@@ -116,7 +116,7 @@ Les modules publics de `lib.rs` contiennent la logique pure, testée par `cargo 
 
 ## Options
 
-Le client n'a pas d'options en ligne de commande : tout passe par des variables d'environnement. Sans elles, il s'ouvre sur le menu principal. `LBDF_SERVEUR` et `LBDF_WS` rejoignent directement leur serveur, sans menu : ce sont aussi les seules à accepter un serveur local en clair (`http://`, `ws://`), pour les essais ; le menu, lui, n'accepte que HTTPS. Les autres variables `LBDF_*` servent aux essais.
+Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Éditeur de scénario](#éditeur-de-scénario)) ; le reste passe par des variables d'environnement. Sans elles, il s'ouvre sur le menu principal. `LBDF_SERVEUR` et `LBDF_WS` rejoignent directement leur serveur, sans menu : ce sont aussi les seules à accepter un serveur local en clair (`http://`, `ws://`), pour les essais ; le menu, lui, n'accepte que HTTPS. Les autres variables `LBDF_*` servent aux essais.
 
 | Variable | Rôle | Défaut |
 |---|---|---|
