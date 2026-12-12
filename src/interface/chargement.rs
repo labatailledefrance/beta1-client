@@ -102,6 +102,8 @@ pub(super) fn choisir(
     let s = &state.0;
     let c = s.catalogue.as_ref();
     let unites = sel.connues.unites(&s.unites);
+    // Un avion de transport choisi seul charge aussi (fret aérien).
+    let aeronefs = sel.connues.aeronefs(&s.aeronefs);
     if *a != Affichage::Commandement || clavier.just_pressed(KeyCode::Escape) {
         sel.choisir_lot = false;
         sel.lot = None;
@@ -112,7 +114,7 @@ pub(super) fn choisir(
             (crate::options::Action::Ravitailler, Ordre::Ravitailler),
         ] {
             if touches.juste(action, &clavier) {
-                match (commandement::possible(o, &sel.selection, &unites, &[], c), o) {
+                match (commandement::possible(o, &sel.selection, &unites, &aeronefs, c), o) {
                     (Ok(()), Ordre::Charger) => ouvrir(&mut sel, &mut toast),
                     (Ok(()), _) => ouvrir_ravitailler(&mut sel, &mut toast),
                     (Err(pourquoi), _) => toast.montrer(pourquoi.to_owned()),

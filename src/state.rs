@@ -126,6 +126,12 @@ pub struct ClientState {
     pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
     /// Alertes communes (D-04), dernière liste entière reçue.
     pub alertes: Vec<AlerteVue>,
+    /// Totaux de la partie (bandeau, D-04), derniers reçus.
+    pub bilan: Option<beta1_common::protocol::Bilan>,
+    /// État de chaque commune reçu (vue contrôle, C-02) : code → état.
+    pub communes: BTreeMap<u32, beta1_common::protocol::EtatCommune>,
+    /// Incrémenté quand l'état d'une commune change.
+    pub version_communes: u64,
     /// Toutes les unités et tous les aéronefs du monde (C-02), dernière liste reçue :
     /// (tile, numéro) croissants ; la carte et le globe les montrent toutes.
     pub positions: Vec<PositionVue>,
@@ -182,6 +188,9 @@ impl Default for ClientState {
             depots: Vec::new(),
             cargaisons: BTreeMap::new(),
             alertes: Vec::new(),
+            bilan: None,
+            communes: BTreeMap::new(),
+            version_communes: 0,
             positions: Vec::new(),
             horloge: None,
             meteo: MeteoLocale::CALME,
@@ -357,6 +366,15 @@ impl ClientState {
                 }
             }
             (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
+            (Ok(ServerMessage::Controle { bilan, communes, .. }), ConnectionStatus::Connected) => {
+                self.bilan = Some(bilan);
+                if !communes.is_empty() {
+                    self.version_communes += 1;
+                }
+                for c in communes {
+                    self.communes.insert(c.code, c);
+                }
+            }
             (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
@@ -643,6 +661,13 @@ mod tests {
         };
         s.receive(&ServerMessage::Alertes { tick: 9, alertes: vec![a] }.encode());
         assert_eq!(s.alertes, vec![a]);
+        // Vue contrôle : les communes reçues s'ajoutent à celles déjà connues.
+        use beta1_common::protocol::{Bilan, EtatCommune};
+        let c = |code, zombies| EtatCommune { code, zombies, corps: 0, mairie: false, incinerateur: false };
+        let bilan = Bilan { elimines: 3, incineres: 0, restants: 40 };
+        s.receive(&ServerMessage::Controle { tick: 9, bilan, communes: vec![c(1, 10), c(2, 30)] }.encode());
+        s.receive(&ServerMessage::Controle { tick: 10, bilan, communes: vec![c(2, 0)] }.encode());
+        assert_eq!((s.bilan, s.communes.len(), s.communes[&2].zombies, s.version_communes), (Some(bilan), 2, 0, 2));
         s.receive(&ServerMessage::Alertes { tick: 10, alertes: vec![] }.encode());
         assert!(s.alertes.is_empty() && s.invalid == 0);
         let p = PositionVue::new(
