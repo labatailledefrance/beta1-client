@@ -12,7 +12,8 @@
 //! sélection, T pour qu'elle tienne.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
 use bevy::image::ImageSampler;
@@ -34,6 +35,7 @@ use crate::chargement::{Chargement, Etape};
 use crate::densite;
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::globe::{self, G0, Globe, Passage, Vol};
+use crate::lancement::{Etat, Lancement, Relance};
 use crate::maillage::{self, Brut};
 use crate::plages;
 use crate::population::Population;
@@ -80,6 +82,74 @@ pub struct StateRes(pub ClientState);
 #[derive(Resource, Default)]
 pub(crate) struct DonneesRes(pub(crate) EtatDonnees);
 
+/// Le serveur de ce processus (F-04, H-01, H-06) : un seul pour toute sa vie ; en changer
+/// relance le client.
+#[derive(Resource)]
+pub(crate) struct ServeurRes {
+    /// Menu principal ou partie rejointe directement.
+    pub(crate) lancement: Lancement,
+    /// Adresse du serveur de données (`hôte[:port]`).
+    pub(crate) adresse: String,
+    /// État lu par `GET /etat`, et latence (ms) ; `None` tant qu'il n'est pas revenu.
+    pub(crate) etat: Option<Result<(Etat, u32), String>>,
+    /// Partie ouverte (WebSocket) : dès le lancement direct, ou sur Jouer au menu.
+    pub(crate) partie: bool,
+    /// `publications.json` reçue, et quand : elle attend l'état (le scénario) pour choisir
+    /// le dossier du cache.
+    publications: Option<(Publications, f32)>,
+    sonde: Mutex<Receiver<ReponseSonde>>,
+}
+
+/// Réponse de la sonde de `GET /etat` : l'état et la latence (ms).
+type ReponseSonde = ((), Result<(Etat, u32), String>);
+
+/// Racine de l'écran de chargement, hors sa barre.
+type FiltreEcran = (With<Ecran>, Without<EcranBarre>);
+
+impl ServeurRes {
+    /// Le menu principal est affiché : aucune partie ouverte.
+    pub(crate) fn au_menu(&self) -> bool {
+        self.lancement.menu() && !self.partie
+    }
+
+    /// Scénario du serveur, d'après son état (vide s'il n'est pas connu).
+    pub(crate) fn scenario(&self) -> &str {
+        self.etat.as_ref().and_then(|e| e.as_ref().ok()).map_or("", |(e, _)| e.scenario.as_str())
+    }
+}
+
+/// Condition : le menu principal est affiché.
+pub(crate) fn au_menu(s: Res<ServeurRes>) -> bool {
+    s.au_menu()
+}
+
+/// Condition : une partie est ouverte (ou en ouverture), pas le menu.
+pub(crate) fn hors_menu(s: Res<ServeurRes>) -> bool {
+    !s.au_menu()
+}
+
+/// Ouvre la partie sur le serveur de ce processus (Jouer, au menu) : WebSocket, poignée de
+/// main ; l'écran de chargement, puis l'introduction, prennent la suite.
+pub(crate) fn ouvrir_partie(world: &mut World) {
+    match Connection::open(&server_url(), hello()) {
+        Ok(c) => world.insert_non_send(c),
+        Err(e) => error!("WebSocket : {e:?}"),
+    }
+    world.resource_mut::<ServeurRes>().partie = true;
+    // La caméra de départ vient du serveur.
+    world.resource_mut::<VueRes>().0 = None;
+}
+
+/// Relance le client (autre serveur, retour au menu), puis ferme celui-ci.
+pub(crate) fn relancer(r: &Relance, sortie: &mut MessageWriter<AppExit>) {
+    match crate::lancement::relancer(r) {
+        Ok(()) => {
+            sortie.write(AppExit::Success);
+        }
+        Err(e) => error!("relance du client : {e}"),
+    }
+}
+
 /// Écran de chargement du démarrage ; chaque module y note son étape.
 #[derive(Resource, Default)]
 pub struct ChargementRes(pub(crate) Chargement);
@@ -97,6 +167,8 @@ pub(crate) struct OuvertureRes {
     attente: Option<Publications>,
     /// Réponses des polices reçues, chargées ou non (trois en tout).
     polices: u8,
+    /// Poignées des polices, réservées à la demande, remplies à la réception.
+    poignees: Option<[Handle<Font>; 3]>,
     /// Instant de l'ouverture, recalé quand le joueur passe l'écran.
     debut: Option<f32>,
     /// Écran fermé, une fois pour toutes : l'écran de chargement prend la suite.
@@ -384,6 +456,22 @@ pub fn application(mode: Mode) -> App {
     crate::mesure::regler(&mut fenetre);
     let mut app = App::new();
     app.insert_resource(mode);
+    // Menu principal, ou partie directe (variables d'essai, relance vers un serveur, éditeur).
+    let lancement =
+        if jeu { Lancement::de(|k| std::env::var(k).ok().filter(|v| !v.is_empty())) } else { Lancement::Direct };
+    let (sortie_sonde, sonde) = std::sync::mpsc::channel();
+    if let Some(u) = crate::lancement::url_etat(&server_url()) {
+        crate::reseau::sonder((), u, sortie_sonde);
+    }
+    let partie = !lancement.menu();
+    app.insert_resource(ServeurRes {
+        lancement,
+        adresse: crate::lancement::adresse_de(crate::reseau::base()).unwrap_or_default(),
+        etat: None,
+        partie,
+        publications: None,
+        sonde: Mutex::new(sonde),
+    });
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin { primary_window: Some(fenetre), ..default() })
@@ -437,8 +525,8 @@ pub fn application(mode: Mode) -> App {
                 commandes.run_if(jeu_ouvert),
                 extrapoler,
                 crate::interface::suivre,
-                voler,
-                passer_globe,
+                voler.run_if(hors_menu),
+                passer_globe.run_if(hors_menu),
                 souris_unites.run_if(jeu_ouvert).run_if(en_jeu),
                 cadre_selection.run_if(en_jeu),
                 textes_selection,
@@ -459,7 +547,9 @@ pub fn application(mode: Mode) -> App {
                 .chain()
                 .after(poll_network)
                 .after(poll_requetes),
-            ouverture.after(poll_requetes),
+            choisir_cache.after(poll_requetes),
+            ouverture.after(choisir_cache),
+            deconnexion,
             chargement.after(dessiner).after(ouverture),
             introduction.after(chargement),
             crate::vehicules::poser.in_set(EtapeImage::Modeles),
@@ -486,12 +576,18 @@ pub fn application(mode: Mode) -> App {
             crate::sillage::SillagePlugin,
             crate::controle::ControlePlugin,
         ));
-    }
-    match Connection::open(&server_url(), hello()) {
-        Ok(c) => {
-            app.insert_non_send(c);
+        if app.world().resource::<ServeurRes>().lancement.menu() {
+            app.add_plugins(crate::interface::menu::MenuPlugin);
         }
-        Err(e) => error!("WebSocket : {e:?}"),
+    }
+    // Au menu, la partie ne s'ouvre que sur Jouer ([`ouvrir_partie`]).
+    if partie {
+        match Connection::open(&server_url(), hello()) {
+            Ok(c) => {
+                app.insert_non_send(c);
+            }
+            Err(e) => error!("WebSocket : {e:?}"),
+        }
     }
     let requetes = Requetes::<Requete>::new();
     requetes.get_essentiel(Requete::Publications, donnees::URL_PUBLICATIONS);
@@ -543,6 +639,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     // polices ne sont pas là, puis les organismes en fondu.
     commands.spawn((
         Ouverture,
+        crate::interface::menu::AuMenu,
         GlobalZIndex(1001),
         BackgroundColor(crate::interface::charte::ENCRE),
         Node {
@@ -560,6 +657,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     commands
         .spawn((
             Ecran,
+            crate::interface::menu::AuMenu,
             GlobalZIndex(1000),
             BackgroundColor(crate::interface::charte::ENCRE),
             Node {
@@ -605,11 +703,19 @@ fn chargement(
     mut c: ResMut<ChargementRes>,
     (ouv, mut intro, temps, mode): (Res<OuvertureRes>, ResMut<IntroductionRes>, Res<Time>, Res<Mode>),
     mut lignes: Query<&mut Text, With<EcranLignes>>,
-    mut barre: Query<&mut Node, With<EcranBarre>>,
+    (mut barre, mut ecran): (Query<&mut Node, With<EcranBarre>>, Query<&mut Node, FiltreEcran>),
     mut gizmos: ResMut<GizmoConfigStore>,
+    serveur: Res<ServeurRes>,
 ) {
     if c.0.ferme {
         return;
+    }
+    // Au menu, l'écran de chargement attend le choix d'un serveur (C-04, 2026-12-12).
+    let voulu = if serveur.au_menu() { Display::None } else { Display::Flex };
+    for mut n in &mut ecran {
+        if n.display != voulu {
+            n.display = voulu;
+        }
     }
     // Les traits sont dessinés par la seconde caméra, après l'interface : cachés derrière l'écran.
     let traits = &mut gizmos.config_mut::<DefaultGizmoConfigGroup>().0.enabled;
@@ -660,13 +766,14 @@ fn chargement(
     }
     // Tout chargé, après l'écran d'ouverture : l'introduction prend la suite et fermera
     // l'écran (le jeu ne s'ouvre ni sous l'un ni sous l'autre).
-    if ouv.fini && ch.fini() && intro.debut.is_none() {
+    if ouv.fini && serveur.partie && ch.fini() && intro.debut.is_none() {
         info!("chargement terminé");
         intro.debut = Some(temps.elapsed_secs());
         let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0") || *mode == Mode::Editeur;
         let textes = state.0.catalogue.as_ref().map(crate::selection::Textes::new);
+        // Les textes du scénario du serveur, sinon ceux du mod (G-06).
         intro.textes = match textes {
-            Some(t) if !sans => crate::introduction::textes(|k| t.get(k)),
+            Some(t) if !sans => crate::lancement::textes_introduction(serveur.scenario(), |k| t.get(k)),
             _ => Vec::new(),
         };
     }
@@ -807,7 +914,7 @@ fn ouverture(
     souris: Res<ButtonInput<MouseButton>>,
     racine: Query<Entity, With<Ouverture>>,
     mut fondus: Query<(&Fondu, &mut TextColor)>,
-    mode: Res<Mode>,
+    (mode, serveur): (Res<Mode>, Res<ServeurRes>),
 ) {
     use crate::ouverture::{ATTENTE_MAX, opacite, passer};
     if ouv.fini {
@@ -823,8 +930,9 @@ fn ouverture(
         }
     };
     let Some(debut) = ouv.debut else {
-        // L'éditeur passe l'écran dès les polices reçues : rien à montrer.
-        if erreur || maintenant > ATTENTE_MAX || (*mode == Mode::Editeur && ouv.pret()) {
+        // L'éditeur, et le retour au menu d'une partie, passent l'écran dès les polices reçues.
+        let sans = *mode == Mode::Editeur || matches!(serveur.lancement, Lancement::Menu { ouverture: false, .. });
+        if erreur || maintenant > ATTENTE_MAX || (sans && ouv.pret()) {
             fermer(&mut commands, &mut ouv);
         } else if ouv.pret()
             && let Ok(r) = racine.single()
@@ -939,6 +1047,81 @@ fn poll_network(connection: Option<NonSend<Connection>>, mut state: ResMut<State
     }
 }
 
+/// Attente au plus de l'état du serveur avant de choisir le dossier du cache (s).
+const ATTENTE_ETAT: f32 = 6.0;
+
+/// L'état du serveur (`GET /etat`) revient ; `publications.json` reçue et l'état connu (ou
+/// [`ATTENTE_ETAT`] passée) : choisit le dossier du cache de ce serveur (H-06), fait le
+/// ménage, puis demande les polices ; le reste du chargement les attend (`OuvertureRes`).
+fn choisir_cache(
+    mut commands: Commands,
+    requetes: NonSend<Requetes<Requete>>,
+    mut serveur: ResMut<ServeurRes>,
+    fonts: Res<Assets<Font>>,
+    mut ouv: ResMut<OuvertureRes>,
+    temps: Res<Time>,
+) {
+    let recu = serveur.sonde.lock().ok().and_then(|r| r.try_recv().ok());
+    if let Some((_, r)) = recu {
+        match &r {
+            Ok((e, ms)) => {
+                info!("serveur {} : scénario « {} », {} joueurs, {ms} ms", serveur.adresse, e.scenario, e.joueurs)
+            }
+            Err(e) => warn!("serveur {} : état illisible ({e})", serveur.adresse),
+        }
+        serveur.etat = Some(r);
+    }
+    let Some((_, recue)) = &serveur.publications else { return };
+    if serveur.etat.is_none() && temps.elapsed_secs() - recue < ATTENTE_ETAT {
+        return;
+    }
+    let Some((p, _)) = serveur.publications.take() else { return };
+    let scenario = serveur.scenario().to_owned();
+    match crate::lancement::dossier_cache(&serveur.adresse, &scenario, p.id_tiles()) {
+        Some(nom) => {
+            crate::disque::choisir(&nom, &serveur.adresse, &scenario);
+            crate::disque::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()), &serveur.adresse, &scenario);
+        }
+        None => warn!("cache : pas de dossier pour « {} » : sans cache", serveur.adresse),
+    }
+    // D'abord les polices seules ; le reste attend qu'elles soient là (`ouv.attente`).
+    // Polices : poignées réservées tout de suite, remplies à la réception.
+    let h = [(); 3].map(|_| fonts.reserve_handle());
+    for (k, f) in [donnees::POLICE, donnees::POLICE_TEXTE, donnees::POLICE_TITRE].iter().enumerate() {
+        requetes.get_essentiel(Requete::Police(k as u8), &p.url_assets(f));
+    }
+    commands.insert_resource(Police(h[0].clone()));
+    commands.insert_resource(crate::interface::charte::Polices { texte: h[1].clone(), titre: h[2].clone() });
+    ouv.poignees = Some(h);
+    info!("publications : {} et {}", p.tiles, p.assets);
+    ouv.attente = Some(p);
+}
+
+/// En partie, le serveur coupe la connexion ou la refuse (mise à jour, arrêt, panne, autre
+/// version) : retour au menu, avec la raison (H-01). Pas pour l'éditeur, ni pour un essai
+/// qui capture puis quitte.
+fn deconnexion(
+    state: Res<StateRes>,
+    serveur: Res<ServeurRes>,
+    mode: Res<Mode>,
+    mut sortie: MessageWriter<AppExit>,
+    mut fait: Local<bool>,
+) {
+    if *fait || *mode != Mode::Jeu || !serveur.partie || std::env::var_os("LBDF_CAPTURE").is_some() {
+        return;
+    }
+    if !matches!(state.0.status, ConnectionStatus::Closed | ConnectionStatus::Rejected(_)) {
+        return;
+    }
+    *fait = true;
+    let raison = match state.0.status {
+        ConnectionStatus::Closed => "Le serveur a fermé la connexion (mise à jour, arrêt ou panne).".to_owned(),
+        _ => state.0.status_line(),
+    };
+    info!("retour au menu : {raison}");
+    relancer(&Relance::vers_menu(Some(&raison)), &mut sortie);
+}
+
 /// Maillage Bevy d'un maillage brut.
 fn mesh(b: Brut) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
@@ -988,8 +1171,8 @@ fn poll_requetes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<MatGlobe>>,
     mut fonts: ResMut<Assets<Font>>,
-    mut polices: Local<Option<[Handle<Font>; 3]>>,
     mut ouv: ResMut<OuvertureRes>,
+    (mut serveur, temps): (ResMut<ServeurRes>, Res<Time>),
 ) {
     for (cle, r) in requetes.drain() {
         // Police : remplit la poignée réservée ; sans la police de repli, l'erreur reste affichée.
@@ -1003,7 +1186,7 @@ fn poll_requetes(
                 requetes.get_essentiel(Requete::ManifesteAssets, &p.url_assets("MANIFESTE"));
                 etat.0.publications = Some(p);
             }
-            let Some(h) = polices.as_ref().and_then(|p| p.get(usize::from(k))) else { continue };
+            let Some(h) = ouv.poignees.as_ref().and_then(|p| p.get(usize::from(k))).cloned() else { continue };
             match r {
                 Ok(rep) => {
                     if fonts.insert(h.id(), Font::from_bytes(rep.octets)).is_err() {
@@ -1106,25 +1289,9 @@ fn poll_requetes(
         }
         let texte = String::from_utf8_lossy(&octets);
         match cle {
+            // Elle attend l'état du serveur, pour le dossier du cache ([`choisir_cache`]).
             Requete::Publications => match Publications::lire(&texte) {
-                Ok(p) => {
-                    // Cache : seules les publications courantes restent.
-                    crate::disque::nettoyer(crate::cache::a_garder(p.id_tiles(), p.id_assets()));
-                    // D'abord les polices seules ; le reste attend qu'elles soient là (`ouv.attente`).
-                    // Polices : poignées réservées tout de suite, remplies à la réception.
-                    let h = [(); 3].map(|_| fonts.reserve_handle());
-                    for (k, f) in [donnees::POLICE, donnees::POLICE_TEXTE, donnees::POLICE_TITRE].iter().enumerate() {
-                        requetes.get_essentiel(Requete::Police(k as u8), &p.url_assets(f));
-                    }
-                    commands.insert_resource(Police(h[0].clone()));
-                    commands.insert_resource(crate::interface::charte::Polices {
-                        texte: h[1].clone(),
-                        titre: h[2].clone(),
-                    });
-                    *polices = Some(h);
-                    info!("publications : {} et {}", p.tiles, p.assets);
-                    ouv.attente = Some(p);
-                }
+                Ok(p) => serveur.publications = Some((p, temps.elapsed_secs())),
                 Err(e) => etat.0.erreur = Some(e),
             },
             Requete::ManifesteTiles => {
@@ -1192,16 +1359,35 @@ pub(crate) fn apply_font(
 }
 
 /// Crée la caméra et le globe à la position donnée par le serveur au handshake.
-fn camera_de_depart(state: Res<StateRes>, mut vue: ResMut<VueRes>, mut globe: ResMut<GlobeRes>) {
-    if vue.0.is_none()
-        && let Some(c) = state.0.camera
-    {
-        let mut v = Vue::new(c);
-        depart_essai(&mut v);
-        let c = v.centre;
-        vue.0 = Some(v);
-        globe.globe = Some(Globe::new(c));
+/// Caméra du fond du menu (F-04) : la batterie de CAESAR à la pointe est d'Ouessant, comme
+/// `LBDF_DEPART` (x, y en km, échelle, inclinaison, cap).
+const VUE_MENU: &str = "106.960,6848.290,0.02,18,90";
+
+fn camera_de_depart(
+    state: Res<StateRes>,
+    serveur: Res<ServeurRes>,
+    mut vue: ResMut<VueRes>,
+    mut globe: ResMut<GlobeRes>,
+) {
+    if vue.0.is_some() {
+        return;
     }
+    let v = match state.0.camera {
+        Some(c) => {
+            let mut v = Vue::new(c);
+            depart_essai(&mut v);
+            v
+        }
+        None if serveur.au_menu() => {
+            let mut v = Vue::new(Pos { tile: TileId { ix: 106, iy: 6848 }, local: [0.0, 0.0] });
+            appliquer_depart(&mut v, VUE_MENU);
+            v
+        }
+        None => return,
+    };
+    let c = v.centre;
+    vue.0 = Some(v);
+    globe.globe = Some(Globe::new(c));
 }
 
 /// Essais : `LBDF_VOL=secondes` fait avancer la caméra comme la touche Z tenue,
@@ -1216,7 +1402,13 @@ fn vol_essai() -> Option<f32> {
 /// la caméra de départ donnée par le serveur : `x`, `y` en km dans la projection
 /// de la zone ; entiers, le centre de la tile ; décimaux, le point exact.
 fn depart_essai(v: &mut Vue) {
-    let Ok(d) = std::env::var("LBDF_DEPART") else { return };
+    if let Ok(d) = std::env::var("LBDF_DEPART") {
+        appliquer_depart(v, &d);
+    }
+}
+
+/// Place la vue d'après `x,y[,échelle m/px[,inclinaison °[,cap °]]]` (voir [`depart_essai`]).
+fn appliquer_depart(v: &mut Vue, d: &str) {
     let n: Vec<f64> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if n.len() < 2 {
         return;

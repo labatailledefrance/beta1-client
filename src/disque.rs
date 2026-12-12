@@ -3,6 +3,12 @@
 //! l'utilisateur, voir [`crate::dossiers`]). Clés, intégrité et ménage dans
 //! [`crate::cache`]. Au mieux : une erreur d'écriture coupe le cache, le
 //! client lit le réseau comme avant.
+//!
+//! Un dossier par serveur (H-06, 2026-12-12), `<hôte>[_port]-<scénario>-<publication des
+//! tiles>` ([`crate::lancement::dossier_cache`]), choisi une fois la publication et le
+//! scénario connus ; rien n'est lu ni écrit avant. Chaque dossier porte `serveur.txt`
+//! (adresse, scénario) : le ménage reconnaît les siens sans dépendre du nom, où un hôte
+//! peut contenir des `-`.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -16,6 +22,12 @@ use crate::dossiers;
 static LUS: AtomicU64 = AtomicU64::new(0);
 static ECRITS: AtomicU64 = AtomicU64::new(0);
 static HORS_SERVICE: AtomicBool = AtomicBool::new(false);
+
+/// Fichier qui dit à quel serveur est un dossier : adresse, puis scénario, une ligne chacun.
+const SERVEUR: &str = "serveur.txt";
+
+/// Dossier du serveur de ce processus, une fois choisi ([`choisir`]).
+static DOSSIER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Dossier du cache : `cache/` à côté de l'exécutable (le jeu se déplace avec
 /// ses données) ; s'il n'est pas inscriptible (installation système), et
@@ -46,8 +58,83 @@ fn racine() -> Option<&'static PathBuf> {
 }
 
 fn chemin(e: &Entree) -> Option<PathBuf> {
-    // Noms produits par `cache` (sans `/` ni `..`) : restent sous la racine.
-    Some(racine()?.join(&e.dossier).join(&e.nom))
+    // Noms produits par `cache` (sans `/` ni `..`) : restent sous le dossier du serveur.
+    Some(DOSSIER.get()?.join(&e.dossier).join(&e.nom))
+}
+
+/// Choisit le dossier du serveur de ce processus (`nom` : [`crate::lancement::dossier_cache`]).
+pub fn choisir(nom: &str, adresse: &str, scenario: &str) {
+    let Some(r) = racine() else { return };
+    let d = r.join(nom);
+    let ok = std::fs::create_dir_all(&d).is_ok()
+        && std::fs::write(d.join(SERVEUR), format!("{adresse}\n{scenario}\n")).is_ok();
+    if !ok {
+        HORS_SERVICE.store(true, Ordering::Relaxed);
+        warn!("cache : {} inscriptible, plus d'écriture", d.display());
+    }
+    info!("cache du serveur : {}", d.display());
+    let _ = DOSSIER.set(d);
+}
+
+/// Serveur d'un dossier du cache (adresse, scénario), lu dans son `serveur.txt`.
+fn serveur_de(d: &std::path::Path) -> Option<(String, String)> {
+    let t = std::fs::read_to_string(d.join(SERVEUR)).ok()?;
+    let mut l = t.lines();
+    Some((l.next()?.to_owned(), l.next().unwrap_or_default().to_owned()))
+}
+
+/// Un dossier du cache : chemin, nom, serveur (adresse, scénario) s'il est connu.
+type Dossier = (PathBuf, String, Option<(String, String)>);
+
+/// Dossiers du cache, hors celui de ce processus.
+fn autres() -> Vec<Dossier> {
+    let Some(r) = racine() else { return Vec::new() };
+    let Ok(lecture) = std::fs::read_dir(r) else { return Vec::new() };
+    lecture
+        .flatten()
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|d| (d.path(), d.file_name().to_string_lossy().into_owned()))
+        .filter(|(p, _)| DOSSIER.get() != Some(p))
+        .map(|(p, n)| {
+            let s = serveur_de(&p);
+            (p, n, s)
+        })
+        .collect()
+}
+
+/// Retire les dossiers d'un serveur supprimé de la liste.
+pub fn oublier(adresse: &str) {
+    for (p, nom, s) in autres() {
+        if s.is_some_and(|(a, _)| a == adresse) && std::fs::remove_dir_all(&p).is_ok() {
+            info!("cache : {nom} supprimé (serveur retiré de la liste)");
+        }
+    }
+}
+
+/// Vide le cache (bouton des options) : tous les dossiers, sauf celui de ce processus ;
+/// rend les octets libérés.
+pub fn vider() -> u64 {
+    let mut libere = 0;
+    for (p, nom, _) in autres() {
+        let taille = taille(&p);
+        if std::fs::remove_dir_all(&p).is_ok() {
+            libere += taille;
+            info!("cache : {nom} supprimé");
+        }
+    }
+    libere
+}
+
+/// Octets d'un dossier, sous-dossiers compris.
+fn taille(d: &std::path::Path) -> u64 {
+    std::fs::read_dir(d).map_or(0, |l| {
+        l.flatten()
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() => taille(&e.path()),
+                _ => e.metadata().map_or(0, |m| m.len()),
+            })
+            .sum()
+    })
 }
 
 /// Lit une entrée ; `None` si elle manque ou est abîmée (alors supprimée).
@@ -92,14 +179,25 @@ pub fn ecrire(e: Entree, octets: &[u8]) {
     }
 }
 
-/// Supprime les dossiers des publications qui ne sont plus courantes.
-pub fn nettoyer(garder: [String; 2]) {
-    let Some(r) = racine() else { return };
-    let Ok(lecture) = std::fs::read_dir(r) else { return };
-    for d in lecture.flatten() {
-        let nom = d.file_name().to_string_lossy().into_owned();
-        if !garder.contains(&nom) && std::fs::remove_dir_all(d.path()).is_ok() {
-            info!("cache : {nom} supprimé (publication ancienne)");
+/// Ménage : dans le dossier de ce serveur, les publications qui ne sont plus courantes ;
+/// les anciens dossiers du même serveur et du même scénario ; ceux d'avant le cache par
+/// serveur (`tiles-…`, `assets-…` à la racine).
+pub fn nettoyer(garder: [String; 2], adresse: &str, scenario: &str) {
+    if let Some(d) = DOSSIER.get()
+        && let Ok(lecture) = std::fs::read_dir(d)
+    {
+        for e in lecture.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+            let nom = e.file_name().to_string_lossy().into_owned();
+            if !garder.contains(&nom) && std::fs::remove_dir_all(e.path()).is_ok() {
+                info!("cache : {nom} supprimé (publication ancienne)");
+            }
+        }
+    }
+    for (p, nom, s) in autres() {
+        let ancien_du_serveur = s.is_some_and(|(a, sc)| a == adresse && sc == scenario);
+        let d_avant = nom.starts_with("tiles-") || nom.starts_with("assets-");
+        if (ancien_du_serveur || d_avant) && std::fs::remove_dir_all(&p).is_ok() {
+            info!("cache : {nom} supprimé (ancien)");
         }
     }
 }

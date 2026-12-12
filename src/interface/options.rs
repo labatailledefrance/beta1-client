@@ -1,8 +1,10 @@
-//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, touches du clavier
-//! réattribuables (clic sur une case, puis la touche voulue), et crédits (le projet,
-//! ses données, les œuvres tierces de `ATTRIBUTIONS.md`, page par page). Ouvert par le bouton
+//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, et touches du clavier
+//! réattribuables (clic sur une case, puis la touche voulue). Ouvert par le bouton
 //! « Options » du bandeau ou par Échap quand rien n'est en cours (sinon Échap annule
-//! d'abord ce qui l'est). Les réglages s'appliquent tout de suite et sont gardés dans les
+//! d'abord ce qui l'est), et par le menu principal. En partie, il propose « Quitter vers le
+//! menu » ; au menu, « Vider le cache ». Le même panneau montre les crédits, ouverts par le
+//! menu principal seulement (F-04, 2026-12-12) : le projet, ses données, les œuvres tierces
+//! de `ATTRIBUTIONS.md`, page par page, sur un seul écran. Les réglages s'appliquent tout de suite et sont gardés dans les
 //! préférences (fichiers `graphismes` et `touches`). La logique pure est dans
 //! [`crate::options`].
 
@@ -16,7 +18,7 @@ use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 use super::charte::*;
 use super::patrouille::Patrouillage;
 use super::{Bloque, Suivi};
-use crate::app::{CameraPrincipale, Mode, SelectionRes, jeu_ouvert};
+use crate::app::{CameraPrincipale, Mode, SelectionRes, ServeurRes, jeu_ouvert};
 use crate::carte_lieux::{ecrire_pref, lire_pref};
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
@@ -168,6 +170,10 @@ enum Clic {
     ParDefaut,
     Fermer,
     Quitter,
+    /// En partie : retour au menu principal (relance du client).
+    QuitterVersMenu,
+    /// Au menu : vide le cache des autres serveurs.
+    ViderCache,
 }
 
 #[derive(Component)]
@@ -176,6 +182,10 @@ struct RacineMenu;
 struct ContenuMenu;
 #[derive(Component)]
 struct MessageMenu;
+#[derive(Component)]
+struct TitreMenu;
+#[derive(Component)]
+struct BoutonsMenu;
 
 /// Bouton « Options » du bandeau.
 #[derive(Component)]
@@ -205,7 +215,7 @@ impl Plugin for OptionsPlugin {
             app.init_resource::<Credits>()
                 .insert_non_send(Requetes::<ReqCredits>::new())
                 .add_systems(Startup, (poser, essai))
-                .add_systems(PreUpdate, echap.after(InputSystems).run_if(jeu_ouvert))
+                .add_systems(PreUpdate, echap.after(InputSystems).run_if(jeu_ouvert.or_eager(crate::app::au_menu)))
                 .add_systems(Update, charger_credits)
                 .add_systems(
                     PostUpdate,
@@ -343,8 +353,13 @@ fn echap(
     pose: Res<crate::constructions::Pose>,
     patrouillage: Res<Patrouillage>,
     suivi: Res<Suivi>,
+    serveur: Res<ServeurRes>,
 ) {
     if !clavier.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    // Au menu principal, Échap ferme les options ou les crédits, sans rien ouvrir.
+    if serveur.au_menu() && !menu.ouvert {
         return;
     }
     if menu.capture.is_some() {
@@ -365,6 +380,19 @@ fn echap(
             ouvrir(&mut menu, &mut touches);
         }
     }
+}
+
+/// Ouvre les options (graphismes), depuis le menu principal.
+pub fn ouvrir_options(menu: &mut Menu, touches: &mut Touches) {
+    ouvrir(menu, touches);
+    menu.onglet = Onglet::Graphismes;
+}
+
+/// Ouvre les crédits, depuis le menu principal : un seul écran, sans onglets.
+pub fn ouvrir_credits(menu: &mut Menu, touches: &mut Touches) {
+    ouvrir(menu, touches);
+    menu.onglet = Onglet::Credits;
+    menu.page = 0;
 }
 
 fn ouvrir(menu: &mut Menu, touches: &mut Touches) {
@@ -396,6 +424,7 @@ fn cliquer(
     if !souris.just_pressed(MouseButton::Left) {
         return;
     }
+    // Les clics du menu principal passent par son plugin : ici, seulement le menu d'options.
     if !menu.ouvert {
         if chargement.0.ferme && bouton.iter().any(RelativeCursorPosition::cursor_over) {
             ouvrir(&mut menu, &mut touches);
@@ -451,6 +480,14 @@ fn cliquer(
         Clic::Quitter => {
             sortie.write(AppExit::Success);
         }
+        Clic::QuitterVersMenu => {
+            info!("quitter vers le menu");
+            crate::app::relancer(&crate::lancement::Relance::vers_menu(None), &mut sortie);
+        }
+        Clic::ViderCache => {
+            let libere = crate::disque::vider();
+            menu.message = format!("Cache vidé : {} Mo libérés (sauf les données du menu, en usage).", libere >> 20);
+        }
     }
 }
 
@@ -503,7 +540,10 @@ fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
         Ok("graphismes") => Onglet::Graphismes,
         Ok("touches") => Onglet::Touches,
-        Ok("credits") => Onglet::Credits,
+        Ok("credits") => {
+            ouvrir_credits(&mut menu, &mut touches);
+            return;
+        }
         _ => return,
     };
     ouvrir(&mut menu, &mut touches);
@@ -516,6 +556,7 @@ fn poser(mut commands: Commands) {
     commands
         .spawn((
             RacineMenu,
+            super::menu::AuMenu,
             Bloque,
             RelativeCursorPosition::default(),
             GlobalZIndex(1100),
@@ -546,24 +587,24 @@ fn poser(mut commands: Commands) {
                         BorderColor::all(TRAIT),
                     ))
                     .with_children(|i| {
-                        i.spawn(titre("Options", 32.0));
+                        i.spawn((TitreMenu, titre("Options", 32.0)));
                         i.spawn((
                             ContenuMenu,
                             Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() },
                         ));
                         i.spawn((MessageMenu, texte("", 18.0, AMI)));
-                        i.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() })
-                            .with_children(|b| {
-                                b.spawn(bouton(Clic::ParDefaut, "Par défaut".to_owned(), 0.0, false));
-                                b.spawn(bouton(Clic::Fermer, "Fermer (Échap)".to_owned(), 0.0, false));
-                                b.spawn(Node { flex_grow: 1.0, ..default() });
-                                b.spawn(bouton(Clic::Quitter, "Quitter le jeu".to_owned(), 0.0, false));
-                            });
+                        i.spawn((
+                            BoutonsMenu,
+                            Node { column_gap: px(10), align_items: AlignItems::Center, ..default() },
+                        ));
                     });
                 },
             );
         });
 }
+
+/// Message et titre du menu.
+type TexteMenu = Or<(With<MessageMenu>, With<TitreMenu>)>;
 
 /// Montre ou cache le menu, et refait son contenu quand l'état ou les réglages changent.
 fn dessiner(
@@ -571,8 +612,9 @@ fn dessiner(
     menu: Res<Menu>,
     (touches, graphismes, credits): (Res<Touches>, Res<Graphismes>, Res<Credits>),
     mut racine: Query<&mut Node, With<RacineMenu>>,
-    contenu: Query<Entity, With<ContenuMenu>>,
-    mut message: Query<&mut Text, With<MessageMenu>>,
+    (contenu, boutons): (Query<Entity, With<ContenuMenu>>, Query<Entity, With<BoutonsMenu>>),
+    mut textes: Query<(&mut Text, Has<TitreMenu>), TexteMenu>,
+    serveur: Res<ServeurRes>,
 ) {
     if !(menu.is_changed() || touches.is_changed() || graphismes.is_changed() || credits.is_changed()) {
         return;
@@ -583,24 +625,50 @@ fn dessiner(
             n.display = voulu;
         }
     }
-    if let Ok(mut t) = message.single_mut()
-        && t.0 != menu.message
-    {
-        t.0.clone_from(&menu.message);
+    let credits_seuls = menu.onglet == Onglet::Credits;
+    for (mut t, titre) in &mut textes {
+        let voulu = match (titre, credits_seuls) {
+            (true, true) => "CRÉDITS",
+            (true, false) => "OPTIONS",
+            (false, _) => menu.message.as_str(),
+        };
+        if t.0 != voulu {
+            t.0 = voulu.to_owned();
+        }
     }
     if !menu.ouvert {
         return;
     }
+    // Boutons du bas : selon qu'on est en partie, au menu principal, ou dans les crédits.
+    if let Ok(b) = boutons.single() {
+        commands.entity(b).despawn_children();
+        commands.entity(b).with_children(|b| {
+            if !credits_seuls {
+                b.spawn(bouton(Clic::ParDefaut, "Par défaut".to_owned(), 0.0, false));
+            }
+            b.spawn(bouton(Clic::Fermer, "Fermer (Échap)".to_owned(), 0.0, false));
+            b.spawn(Node { flex_grow: 1.0, ..default() });
+            if serveur.au_menu() {
+                if !credits_seuls {
+                    b.spawn(bouton(Clic::ViderCache, "Vider le cache".to_owned(), 0.0, false));
+                }
+            } else {
+                b.spawn(bouton(Clic::QuitterVersMenu, "Quitter vers le menu".to_owned(), 0.0, false));
+                b.spawn(bouton(Clic::Quitter, "Quitter le jeu".to_owned(), 0.0, false));
+            }
+        });
+    }
     let Ok(c) = contenu.single() else { return };
     commands.entity(c).despawn_children();
     commands.entity(c).with_children(|c| {
-        c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
-            for (onglet, nom) in
-                [(Onglet::Graphismes, "Graphismes"), (Onglet::Touches, "Touches"), (Onglet::Credits, "Crédits")]
-            {
-                o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
-            }
-        });
+        // Onglets des options ; les crédits n'en ont pas (ils ne s'ouvrent que du menu principal).
+        if !credits_seuls {
+            c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
+                for (onglet, nom) in [(Onglet::Graphismes, "Graphismes"), (Onglet::Touches, "Touches")] {
+                    o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
+                }
+            });
+        }
         match menu.onglet {
             Onglet::Graphismes => graphismes_(c, &graphismes),
             Onglet::Touches => touches_(c, &touches, menu.capture),

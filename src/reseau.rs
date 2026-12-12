@@ -6,9 +6,16 @@
 //! Serveur : `LBDF_SERVEUR` (défaut `https://srv.labatailledefrance.fr`) pour
 //! les données ; WebSocket `/ws` sur le même hôte, ou `LBDF_WS`. Essais :
 //! `LBDF_ASSETS=dossier` lit la publication d'assets sur le disque.
+//!
+//! TLS (H-06, 2026-12-12) : certificats vérifiés par le magasin du système
+//! (`rustls-platform-verifier`), en HTTPS comme en WSS, sans option pour en ignorer un ;
+//! seules les variables d'essai joignent encore un serveur en clair. Un serveur
+//! personnalisé est une source non fiable (F-03) : réponses bornées en taille, puis
+//! décodées par les lecteurs stricts de beta1-common.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,10 +33,15 @@ use crate::repli::{self, Repli};
 const SERVEUR: &str = "https://srv.labatailledefrance.fr";
 
 /// Racine HTTP du serveur de données, sans `/` final.
-fn base() -> &'static str {
+pub(crate) fn base() -> &'static str {
     static B: OnceLock<String> = OnceLock::new();
     B.get_or_init(|| {
-        std::env::var("LBDF_SERVEUR").unwrap_or_else(|_| SERVEUR.to_owned()).trim_end_matches('/').to_owned()
+        // `LBDF_OFFICIEL` (essais) : le serveur du menu, à la place du serveur officiel.
+        std::env::var("LBDF_SERVEUR")
+            .or_else(|_| std::env::var("LBDF_OFFICIEL"))
+            .unwrap_or_else(|_| SERVEUR.to_owned())
+            .trim_end_matches('/')
+            .to_owned()
     })
 }
 
@@ -58,6 +70,29 @@ fn borner(ws: &WebSocket<MaybeTlsStream<std::net::TcpStream>>) {
     };
 }
 
+/// Configuration TLS du WebSocket : le magasin de certificats du système.
+fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
+    static C: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    C.get_or_init(|| {
+        use rustls_platform_verifier::ConfigVerifierExt;
+        rustls::ClientConfig::with_platform_verifier().map(Arc::new).map_err(|e| format!("TLS : {e}"))
+    })
+    .clone()
+}
+
+/// Ouvre le WebSocket : `wss://` vérifié par le magasin du système ; `ws://`, en clair,
+/// pour les seuls essais locaux (`LBDF_WS`).
+fn ouvrir(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    use tungstenite::client::IntoClientRequest;
+    let req = url.into_client_request().map_err(|e| e.to_string())?;
+    let chiffre = req.uri().scheme_str() == Some("wss");
+    let hote = req.uri().host().ok_or("URL sans hôte")?.trim_start_matches('[').trim_end_matches(']').to_owned();
+    let port = req.uri().port_u16().unwrap_or(if chiffre { 443 } else { 80 });
+    let tcp = TcpStream::connect((hote.as_str(), port)).map_err(|e| e.to_string())?;
+    let connecteur = if chiffre { tungstenite::Connector::Rustls(tls()?) } else { tungstenite::Connector::Plain };
+    tungstenite::client_tls_with_config(req, tcp, None, Some(connecteur)).map(|(ws, _)| ws).map_err(|e| e.to_string())
+}
+
 fn attente(e: &tungstenite::Error) -> bool {
     matches!(e, tungstenite::Error::Io(io) if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
 }
@@ -72,8 +107,8 @@ impl Connection {
         std::thread::Builder::new()
             .name("websocket".into())
             .spawn(move || {
-                let mut ws = match tungstenite::connect(url.as_str()) {
-                    Ok((ws, _)) => ws,
+                let mut ws = match ouvrir(&url) {
+                    Ok(ws) => ws,
                     Err(e) => {
                         warn!("WebSocket {url} : {e}");
                         let _ = tx_recus.send(NetEvent::Closed);
@@ -211,12 +246,54 @@ impl Reponse {
 fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
+        let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         ureq::Agent::config_builder()
+            .tls_config(tls)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .into()
     })
+}
+
+/// Taille au plus d'une réponse (octets) : la plus grosse publication (planches d'effets)
+/// fait moins de 64 Mio.
+const MAX_REPONSE: u64 = 256 << 20;
+
+/// Délai au plus d'une sonde de l'état d'un serveur.
+const DELAI_SONDE: Duration = Duration::from_secs(6);
+
+/// Résultat d'une sonde : l'état du serveur et la latence (ms).
+pub type Sonde = Result<(crate::lancement::Etat, u32), String>;
+
+/// Sonde l'état d'un serveur (`GET /etat`, H-01), dans un thread : l'état et la latence
+/// (ms) arrivent dans `sortie`, sous la clé `cle`.
+pub fn sonder<K: Send + 'static>(cle: K, url: String, sortie: Sender<(K, Sonde)>) {
+    let _ = std::thread::Builder::new().name("sonde".into()).spawn(move || {
+        let debut = std::time::Instant::now();
+        let r = (|| {
+            let mut rep = agent()
+                .get(&url)
+                .config()
+                .timeout_global(Some(DELAI_SONDE))
+                .build()
+                .call()
+                .map_err(|e| format!("injoignable : {e}"))?;
+            let statut = rep.status().as_u16();
+            if statut != 200 {
+                return Err(format!("HTTP {statut}"));
+            }
+            let octets = rep
+                .body_mut()
+                .with_config()
+                .limit(crate::lancement::MAX_ETAT as u64)
+                .read_to_vec()
+                .map_err(|e| e.to_string())?;
+            let latence = debut.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+            crate::lancement::Etat::lire(&octets).map(|e| (e, latence))
+        })();
+        let _ = sortie.send((cle, r));
+    });
 }
 
 /// Requête bloquante (dans un thread) ; `Err(Sature)` sur un refus de la limite de débit.
@@ -241,7 +318,7 @@ fn chercher(chemin: &str, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
     let octets = r
         .body_mut()
         .with_config()
-        .limit(1 << 30)
+        .limit(MAX_REPONSE)
         .read_to_vec()
         .map_err(|e| Echec::Autre(format!("lecture ({url}) : {e}")))?;
     repli(|x| x.reussi(maintenant()));
