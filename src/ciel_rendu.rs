@@ -167,7 +167,7 @@ struct Phases {
 /// Ciel, lumière, brouillard, pluie et neige.
 pub struct CielPlugin;
 
-/// Heure imposée au ciel par une application hôte (l'éditeur de scénario) : heure légale
+/// Heure imposée au ciel par l'éditeur de scénario : heure légale
 /// du territoire de la vue (h, de 0 à 24), le jour donné par le serveur ; `None` : l'heure
 /// du serveur. Côté client seulement : le monde ne change pas.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
@@ -270,7 +270,7 @@ fn appliquer(
 ) {
     let reglages = graphismes.as_deref().copied().unwrap_or_default();
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
-    // L'heure imposée par l'hôte ; sinon, pour les essais, `LBDF_HEURE=h` (heure UTC).
+    // L'heure imposée par l'éditeur ; sinon, pour les essais, `LBDF_HEURE=h` (heure UTC).
     let heure = match imposee.0 {
         Some(h) => ciel::a_l_heure(v.centre.tile.zone(), heure, h),
         None => std::env::var("LBDF_HEURE")

@@ -1,8 +1,9 @@
 //! Menu principal (F-04, 2026-12-12) : au lancement, après l'écran des sources de données,
 //! sur la vue de la batterie de la pointe d'Ouessant. Jouer (la partie officielle, son état
-//! sous le bouton), Serveur personnalisé (la liste, à la manière de Minecraft), Options,
-//! Crédits, Quitter. Aucune partie n'est ouverte avant le choix d'un serveur ; changer de
-//! serveur de données relance le client sur ce serveur ([`crate::lancement`]).
+//! sous le bouton), Serveur personnalisé (la liste, à la manière de Minecraft), Éditeur de
+//! scénario (le serveur du contenu choisi dans la même liste, précédée du serveur officiel),
+//! Options, Crédits, Quitter. Aucune partie n'est ouverte avant le choix d'un serveur ;
+//! changer de serveur de données, ou ouvrir l'éditeur, relance le client ([`crate::lancement`]).
 //!
 //! L'interface du jeu est cachée tant que le menu est là ; les panneaux marqués [`AuMenu`]
 //! (ouverture, chargement, options, ce menu) restent.
@@ -45,18 +46,30 @@ enum Ecran {
 enum Accueil {
     Jouer,
     Serveurs,
+    Editeur,
     Options,
     Credits,
     Quitter,
 }
 
-const ACCUEIL: [(Accueil, &str); 5] = [
+const ACCUEIL: [(Accueil, &str); 6] = [
     (Accueil::Jouer, "Jouer"),
     (Accueil::Serveurs, "Serveur personnalisé"),
+    (Accueil::Editeur, "Éditeur de scénario"),
     (Accueil::Options, "Options"),
     (Accueil::Credits, "Crédits"),
     (Accueil::Quitter, "Quitter"),
 ];
+
+/// Ce que fait le serveur choisi dans la liste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum But {
+    /// Le rejoindre (Serveur personnalisé) ; la liste se gère ici.
+    #[default]
+    Jouer,
+    /// Éditer un scénario sur son contenu (Éditeur de scénario) ; le serveur officiel en tête.
+    Editer,
+}
 
 /// État d'un serveur de la liste.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +109,8 @@ struct Saisie {
 #[derive(Resource, Default)]
 struct MenuPrincipal {
     ecran: Ecran,
+    /// Ce que fait le serveur choisi dans la liste.
+    but: But,
     /// Bouton de l'accueil sous le clavier.
     choix: usize,
     liste: Vec<Serveur>,
@@ -111,6 +126,38 @@ struct MenuPrincipal {
     message: Option<String>,
     /// Dernier clic sur une rangée : (rangée, instant).
     dernier_clic: Option<(usize, f32)>,
+}
+
+impl MenuPrincipal {
+    /// Rangées de la liste : les serveurs gardés ; pour l'éditeur, précédés du serveur de ce
+    /// processus (`officiel`, le serveur officiel hors essais).
+    fn rangees(&self, officiel: &str) -> Vec<Serveur> {
+        match self.but {
+            But::Jouer => self.liste.clone(),
+            But::Editer => {
+                let nom = if officiel == OFFICIEL { "Serveur officiel" } else { officiel };
+                let premier = Serveur { nom: nom.to_owned(), adresse: officiel.to_owned() };
+                std::iter::once(premier).chain(self.liste.iter().filter(|x| x.adresse != officiel).cloned()).collect()
+            }
+        }
+    }
+
+    /// Serveur de la rangée choisie.
+    fn serveur_choisi(&self, officiel: &str) -> Option<Serveur> {
+        self.choisi.and_then(|k| self.rangees(officiel).get(k).cloned())
+    }
+
+    /// Ouvre la liste des serveurs pour ce but.
+    fn ouvrir_liste(&mut self, but: But, s: &Sondes, serveur: &ServeurRes) {
+        self.ecran = Ecran::Serveurs;
+        self.message = None;
+        if self.but != but {
+            self.but = but;
+            self.choisi = None;
+            self.defile = 0;
+        }
+        rafraichir(self, s, serveur);
+    }
 }
 
 /// Réponses des sondes de la liste : (adresse, état).
@@ -133,6 +180,8 @@ enum Clic {
     Modifier,
     Supprimer,
     Rafraichir,
+    /// Depuis la liste de l'éditeur : la liste des serveurs personnalisés, pour la gérer.
+    Gerer,
     Retour,
     Champ(Champ),
     SaisieOk,
@@ -172,11 +221,13 @@ impl Plugin for MenuPlugin {
     }
 }
 
-/// Essai (`LBDF_MENU=serveurs`) : le menu ouvert sur la liste des serveurs.
-fn essai(mut menu: ResMut<MenuPrincipal>, s: Res<Sondes>) {
-    if std::env::var("LBDF_MENU").is_ok_and(|v| v == "serveurs") {
-        menu.ecran = Ecran::Serveurs;
-        rafraichir(&mut menu, &s);
+/// Essai (`LBDF_MENU=serveurs`, `LBDF_MENU=editeur`) : le menu ouvert sur la liste des
+/// serveurs, pour les rejoindre ou pour l'éditeur.
+fn essai(mut menu: ResMut<MenuPrincipal>, s: Res<Sondes>, serveur: Res<ServeurRes>) {
+    match std::env::var("LBDF_MENU").as_deref() {
+        Ok("serveurs") => menu.ouvrir_liste(But::Jouer, &s, &serveur),
+        Ok("editeur") => menu.ouvrir_liste(But::Editer, &s, &serveur),
+        _ => {}
     }
 }
 
@@ -361,17 +412,25 @@ fn sondes(s: Res<Sondes>, mut menu: ResMut<MenuPrincipal>) {
     }
 }
 
-/// Interroge tous les serveurs de la liste (à l'ouverture de la liste et sur Rafraîchir).
-fn rafraichir(menu: &mut MenuPrincipal, s: &Sondes) {
+/// Interroge tous les serveurs de la liste (à l'ouverture de la liste et sur Rafraîchir) ;
+/// celui de ce processus à l'adresse de ses données (`http://` des essais compris).
+fn rafraichir(menu: &mut MenuPrincipal, s: &Sondes, serveur: &ServeurRes) {
     menu.etats.clear();
-    for x in &menu.liste {
+    for x in menu.rangees(&serveur.adresse) {
+        let url = if x.adresse == serveur.adresse {
+            crate::lancement::url_etat(&crate::reseau::server_url())
+        } else {
+            Some(format!("https://{}/etat", x.adresse))
+        };
+        let Some(url) = url else { continue };
         menu.etats.insert(x.adresse.clone(), Sonde::Attente);
-        crate::reseau::sonder(x.adresse.clone(), format!("https://{}/etat", x.adresse), s.sortie.clone());
+        crate::reseau::sonder(x.adresse, url, s.sortie.clone());
     }
 }
 
 /// Rejoint un serveur : celui de ce processus (ses données sont déjà là) sans relance, un
-/// autre en relançant le client. Un serveur d'une autre version est refusé ici.
+/// autre en relançant le client ; ou, pour l'éditeur, relance le client en éditeur sur le
+/// contenu de ce serveur. Un serveur d'une autre version est refusé ici.
 fn rejoindre(
     adresse: &str,
     etat: Option<&Sonde>,
@@ -387,7 +446,11 @@ fn rejoindre(
             Some(format!("Version différente : « {adresse} » attend un autre client (serveur {}).", e.serveur));
         return;
     }
-    if adresse == serveur.adresse {
+    if menu.but == But::Editer {
+        info!("éditeur sur le contenu de {adresse} : relance du client");
+        let r = Relance::vers_editeur((adresse != serveur.adresse).then_some(adresse));
+        crate::app::relancer(&r, sortie);
+    } else if adresse == serveur.adresse {
         commands.queue(crate::app::ouvrir_partie);
     } else {
         info!("serveur {adresse} : relance du client");
@@ -479,11 +542,8 @@ fn accueil(
             let adresse = serveur.adresse.clone();
             rejoindre(&adresse, etat.as_ref(), serveur, menu, commands, sortie);
         }
-        Accueil::Serveurs => {
-            menu.ecran = Ecran::Serveurs;
-            menu.message = None;
-            rafraichir(menu, s);
-        }
+        Accueil::Serveurs => menu.ouvrir_liste(But::Jouer, s, serveur),
+        Accueil::Editeur => menu.ouvrir_liste(But::Editer, s, serveur),
         Accueil::Options => options::ouvrir_options(opt, touches),
         Accueil::Credits => options::ouvrir_credits(opt, touches),
         Accueil::Quitter => {
@@ -541,6 +601,7 @@ fn clavier(
             }
             continue;
         }
+        let rangees = menu.rangees(&serveur.adresse).len();
         match (menu.ecran, &e.logical_key) {
             (Ecran::Accueil, Key::ArrowDown) => menu.choix = (menu.choix + 1) % ACCUEIL.len(),
             (Ecran::Accueil, Key::ArrowUp) => menu.choix = (menu.choix + ACCUEIL.len() - 1) % ACCUEIL.len(),
@@ -549,21 +610,23 @@ fn clavier(
                 accueil(a, menu, &s, &serveur, (&mut opt, &mut touches), &mut commands, &mut sortie);
             }
             (Ecran::Serveurs, Key::Escape) => menu.ecran = Ecran::Accueil,
-            (Ecran::Serveurs, Key::ArrowDown) if !menu.liste.is_empty() => {
-                let k = menu.choisi.map_or(0, |k| (k + 1).min(menu.liste.len() - 1));
+            (Ecran::Serveurs, Key::ArrowDown) if rangees > 0 => {
+                let k = menu.choisi.map_or(0, |k| (k + 1).min(rangees - 1));
                 choisir_rangee(menu, k);
             }
-            (Ecran::Serveurs, Key::ArrowUp) if !menu.liste.is_empty() => {
+            (Ecran::Serveurs, Key::ArrowUp) if rangees > 0 => {
                 let k = menu.choisi.map_or(0, |k| k.saturating_sub(1));
                 choisir_rangee(menu, k);
             }
             (Ecran::Serveurs, Key::Enter) => {
-                if let Some(x) = menu.choisi.and_then(|k| menu.liste.get(k)).cloned() {
+                if let Some(x) = menu.serveur_choisi(&serveur.adresse) {
                     let etat = menu.etats.get(&x.adresse).cloned();
                     rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut commands, &mut sortie);
                 }
             }
-            (Ecran::Serveurs, Key::Delete) if menu.choisi.is_some() => menu.supprimer = true,
+            (Ecran::Serveurs, Key::Delete) if menu.choisi.is_some() && menu.but == But::Jouer => {
+                menu.supprimer = true;
+            }
             _ => {}
         }
     }
@@ -607,14 +670,14 @@ fn cliquer(
         menu.choix = k;
     }
     if menu.ecran == Ecran::Serveurs && molette.delta.y != 0.0 && menu.saisie.is_none() {
-        let max = menu.liste.len().saturating_sub(RANGEES);
+        let max = menu.rangees(&serveur.adresse).len().saturating_sub(RANGEES);
         menu.defile = if molette.delta.y < 0.0 { (menu.defile + 1).min(max) } else { menu.defile.saturating_sub(1) };
     }
     if !souris.just_pressed(MouseButton::Left) {
         return;
     }
     let Some(clic) = sous else { return };
-    let choisi = menu.choisi.and_then(|k| menu.liste.get(k)).cloned();
+    let choisi = menu.serveur_choisi(&serveur.adresse);
     match clic {
         Clic::Accueil(k) => {
             let a = ACCUEIL[k].0;
@@ -625,7 +688,7 @@ fn cliquer(
             let double = menu.dernier_clic.is_some_and(|(r, t)| r == k && maintenant - t < DOUBLE_CLIC);
             menu.dernier_clic = Some((k, maintenant));
             menu.choisi = Some(k);
-            if double && let Some(x) = menu.liste.get(k).cloned() {
+            if double && let Some(x) = menu.rangees(&serveur.adresse).get(k).cloned() {
                 let etat = menu.etats.get(&x.adresse).cloned();
                 rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut commands, &mut sortie);
             }
@@ -659,7 +722,8 @@ fn cliquer(
         }
         Clic::Supprimer if choisi.is_some() => menu.supprimer = true,
         Clic::Supprimer => {}
-        Clic::Rafraichir => rafraichir(menu, &s),
+        Clic::Rafraichir => rafraichir(menu, &s, &serveur),
+        Clic::Gerer => menu.ouvrir_liste(But::Jouer, &s, &serveur),
         Clic::Retour => menu.ecran = Ecran::Accueil,
         Clic::Champ(c) => {
             if let Some(x) = menu.saisie.as_mut() {
@@ -699,7 +763,7 @@ fn dessiner(
     commands.entity(r).despawn_children();
     commands.entity(r).with_children(|c| match menu.ecran {
         Ecran::Accueil => accueil_(c, &menu, &serveur),
-        Ecran::Serveurs => serveurs_(c, &menu),
+        Ecran::Serveurs => serveurs_(c, &menu, &serveur.adresse),
     });
     if let Some(s) = &menu.saisie {
         commands.entity(r).with_children(|c| saisie_(c, s));
@@ -794,16 +858,21 @@ fn joueurs(n: u32) -> String {
     if n > 1 { format!("{n} joueurs") } else { format!("{n} joueur") }
 }
 
-/// Liste des serveurs personnalisés.
-fn serveurs_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal) {
+/// Liste des serveurs : personnalisés (à rejoindre), ou du contenu de l'éditeur (le serveur
+/// de ce processus, `officiel`, en tête).
+fn serveurs_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal, officiel: &str) {
+    let editer = menu.but == But::Editer;
+    let (nom, aide) = if editer {
+        ("Éditeur de scénario", "Le contenu (catalogue, modèles) vient du serveur choisi · Double clic : éditer")
+    } else {
+        ("Serveurs personnalisés", "Double clic : rejoindre · la liste est gardée sur cette machine")
+    };
+    let rangees = menu.rangees(officiel);
     c.spawn(Node { height: px(70), ..default() });
     c.spawn(cartouche(Node { width: px(1140), ..default() })).with_children(|p| {
         p.spawn(interieur(UiRect::axes(px(30), px(24)), FlexDirection::Column, 10.0)).with_children(|i| {
-            i.spawn((titre("Serveurs personnalisés", 40.0), Node { align_self: AlignSelf::Center, ..default() }));
-            i.spawn((
-                texte("Double clic : rejoindre · la liste est gardée sur cette machine", 20.0, DOUX),
-                Node { align_self: AlignSelf::Center, ..default() },
-            ));
+            i.spawn((titre(nom, 40.0), Node { align_self: AlignSelf::Center, ..default() }));
+            i.spawn((texte(aide, 20.0, DOUX), Node { align_self: AlignSelf::Center, ..default() }));
             // Liste.
             i.spawn((
                 Node {
@@ -819,13 +888,13 @@ fn serveurs_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal) {
                 BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.25)),
             ))
             .with_children(|l| {
-                if menu.liste.is_empty() {
+                if rangees.is_empty() {
                     l.spawn((
                         texte("Aucun serveur : « Ajouter un serveur » en garde un ici.", 22.0, DOUX),
                         Node { align_self: AlignSelf::Center, margin: UiRect::top(px(180)), ..default() },
                     ));
                 }
-                for (k, x) in menu.liste.iter().enumerate().skip(menu.defile).take(RANGEES) {
+                for (k, x) in rangees.iter().enumerate().skip(menu.defile).take(RANGEES) {
                     rangee(l, k, x, menu.etats.get(&x.adresse), menu.choisi == Some(k));
                 }
             });
@@ -834,6 +903,17 @@ fn serveurs_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal) {
             }
             let choisi = menu.choisi.is_some();
             let taille = (255.0, 48.0, 26.0);
+            if editer {
+                // Les serveurs s'ajoutent dans la liste des serveurs personnalisés.
+                i.spawn(Node { column_gap: px(12), justify_content: JustifyContent::Center, ..default() })
+                    .with_children(|b| {
+                        b.spawn(bouton(Clic::Rejoindre, "Éditer", taille, choisi, false));
+                        b.spawn(bouton(Clic::Gerer, "Gérer les serveurs", taille, true, false));
+                        b.spawn(bouton(Clic::Rafraichir, "Rafraîchir", taille, true, false));
+                        b.spawn(bouton(Clic::Retour, "Retour", taille, true, false));
+                    });
+                return;
+            }
             i.spawn(Node { column_gap: px(12), justify_content: JustifyContent::Center, ..default() }).with_children(
                 |b| {
                     b.spawn(bouton(Clic::Rejoindre, "Rejoindre", taille, choisi, false));

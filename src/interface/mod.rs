@@ -132,7 +132,7 @@ pub struct InterfacePlugin {
     pub jeu: bool,
 }
 
-/// Interface d'une application hôte (l'éditeur), qu'elle met à jour à chaque image.
+/// Interface de l'éditeur de scénario, qu'il met à jour à chaque image.
 #[derive(Resource, Default)]
 pub struct InterfaceExterne {
     /// Le curseur y est : compté dans [`SourisSurInterface`] (ni clic ni glisser au monde).

@@ -1,8 +1,9 @@
 //! Lancement du client et serveurs (F-04, H-01, H-06 ; 2026-12-12) : le menu principal sur
 //! les données du serveur officiel, ou une partie rejointe directement, sans menu (variables
-//! d'essai `LBDF_SERVEUR` et `LBDF_WS`, relance vers un serveur personnalisé). Changer de
-//! serveur de données relance le client dans une nouvelle fenêtre : un processus par
-//! serveur de données, rien de l'un ne reste en mémoire pour l'autre.
+//! d'essai `LBDF_SERVEUR` et `LBDF_WS`, relance vers un serveur personnalisé), ou l'éditeur
+//! de scénario (`--editeur`, F-03). Changer de serveur de données, ou passer du jeu à
+//! l'éditeur, relance le client dans une nouvelle fenêtre : un processus par serveur de
+//! données et par mode, rien de l'un ne reste en mémoire pour l'autre.
 //!
 //! Aussi : adresses saisies dans le menu (HTTPS partout), état d'un serveur lu par
 //! `GET /etat` sans rejoindre la partie, nom du dossier de cache d'un serveur. Logique
@@ -46,18 +47,34 @@ impl Lancement {
     }
 }
 
-/// Variables d'une relance : celles à poser, celles à retirer ; les autres restent.
+/// Relance : variables à poser, à retirer (les autres restent), et le mode du client relancé.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relance {
     pub poser: Vec<(&'static str, String)>,
     pub retirer: Vec<&'static str>,
+    /// L'éditeur de scénario (`--editeur`), sinon le jeu.
+    pub editeur: bool,
 }
 
 impl Relance {
     /// Vers un serveur personnalisé (adresse déjà lue par [`lire_adresse`]) : une partie
     /// rejointe directement, en HTTPS.
     pub fn vers_serveur(adresse: &str) -> Relance {
-        Relance { poser: vec![("LBDF_SERVEUR", format!("https://{adresse}"))], retirer: vec!["LBDF_WS", RETOUR_MENU] }
+        Relance {
+            poser: vec![("LBDF_SERVEUR", format!("https://{adresse}"))],
+            retirer: vec!["LBDF_WS", RETOUR_MENU],
+            editeur: false,
+        }
+    }
+
+    /// Vers l'éditeur de scénario, sur le contenu d'un serveur personnalisé (adresse lue par
+    /// [`lire_adresse`]), ou sur celui du serveur de ce processus (`None`).
+    pub fn vers_editeur(adresse: Option<&str>) -> Relance {
+        let r = match adresse {
+            Some(a) => Relance::vers_serveur(a),
+            None => Relance { poser: Vec::new(), retirer: vec![RETOUR_MENU], editeur: false },
+        };
+        Relance { editeur: true, ..r }
     }
 
     /// Vers le menu principal, sans l'écran des sources, avec un message éventuel.
@@ -65,15 +82,19 @@ impl Relance {
         Relance {
             poser: vec![(RETOUR_MENU, message.unwrap_or_default().to_owned())],
             retirer: vec!["LBDF_SERVEUR", "LBDF_WS"],
+            editeur: false,
         }
     }
 }
 
-/// Relance le client (même exécutable, mêmes arguments) avec les variables de `r` ; le
-/// client courant se ferme ensuite.
+/// Relance le client (même exécutable) avec les variables de `r`, en éditeur de scénario
+/// (`--editeur`, le fichier demandé par le sélecteur) ou en jeu ; le client courant se
+/// ferme ensuite.
 pub fn relancer(r: &Relance) -> std::io::Result<()> {
     let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.args(std::env::args_os().skip(1));
+    if r.editeur {
+        c.arg(crate::editeur::ARGUMENT);
+    }
     for v in &r.retirer {
         c.env_remove(v);
     }
@@ -255,7 +276,11 @@ mod tests {
         let r = Relance::vers_serveur("bataille.exemple.fr:8443");
         assert_eq!(r.poser, [("LBDF_SERVEUR", "https://bataille.exemple.fr:8443".to_owned())]);
         assert!(r.retirer.contains(&"LBDF_WS") && r.retirer.contains(&RETOUR_MENU));
-        assert!(Relance::vers_menu(None).retirer.contains(&"LBDF_SERVEUR"));
+        assert!(Relance::vers_menu(None).retirer.contains(&"LBDF_SERVEUR") && !Relance::vers_menu(None).editeur);
+        let e = Relance::vers_editeur(Some("bataille.exemple.fr"));
+        assert!(e.editeur && e.poser == [("LBDF_SERVEUR", "https://bataille.exemple.fr".to_owned())]);
+        let e = Relance::vers_editeur(None);
+        assert!(e.editeur && e.poser.is_empty() && e.retirer == [RETOUR_MENU]);
     }
 
     #[test]

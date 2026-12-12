@@ -27,6 +27,8 @@
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
+//! - [`editeur`] : éditeur de scénario (`--editeur`, ou l'entrée du menu principal), qui écrit
+//!   le TOML du scénario d'un mod ;
 //! - `reseau`, `disque`, `dossiers` et `app` : réseau, cache sur disque, dossiers de l'utilisateur
 //!   selon le système et application Bevy.
 
@@ -41,6 +43,7 @@ pub mod commandement;
 pub mod credits;
 pub mod densite;
 pub mod donnees;
+pub mod editeur;
 
 pub mod extrapolation;
 pub mod fond;
@@ -84,8 +87,6 @@ mod emplacements;
 mod explosions;
 mod feux;
 mod foule;
-/// Ce que le client offre à une application qui l'embarque : l'éditeur de scénario.
-pub mod hote;
 mod interface;
 mod mer;
 /// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.
@@ -102,7 +103,23 @@ mod sons;
 mod terrain;
 mod vehicules;
 
-/// Point d'entrée du client (`src/main.rs`).
-pub fn lancer() {
-    app::run();
+/// Usage de la ligne de commande.
+const USAGE: &str = "usage : labatailledefrance [--editeur [scenario.toml]]";
+
+/// Point d'entrée du client (`src/main.rs`) : le jeu, ou l'éditeur de scénario
+/// (`--editeur [scenario.toml]`). Un autre argument est ignoré (ce que le système ajoute
+/// parfois au lancement d'une application).
+pub fn lancer() -> std::process::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        Some(a) if a == editeur::ARGUMENT => editeur::lancer(args.next().map(std::path::PathBuf::from)),
+        Some(a) if a == "-h" || a == "--help" || a == "--aide" => {
+            println!("{USAGE}");
+            std::process::ExitCode::SUCCESS
+        }
+        _ => {
+            app::run();
+            std::process::ExitCode::SUCCESS
+        }
+    }
 }

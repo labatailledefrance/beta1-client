@@ -42,6 +42,14 @@ tungstenite = { version = "=0.30.0", default-features = false, features = ["hand
 rustls = { version = "=0.23.48", default-features = false }
 rustls-platform-verifier = "=0.7.1"
 
+# Éditeur de scénario (`--editeur`, entrée du menu principal) : interface egui (listes,
+# champs de saisie, fenêtres ; presse-papiers), TOML réécrit en gardant les commentaires,
+# l'ordre et la mise en forme, sélecteur de fichier du système (Finder, Explorateur ; sous
+# Linux, par le portail du bureau, libdbus chargée à l'exécution).
+bevy_egui = { version = "=0.43.2", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
+toml_edit = "=0.25.21"
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
+
 # libwayland chargée à l'exécution : pas besoin de ses en-têtes pour compiler (P-06).
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-sys = { version = "=0.31.11", features = ["dlopen"] }

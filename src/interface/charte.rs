@@ -26,8 +26,6 @@ pub const ETEINT: Color = rgb(0x4a5562);
 /// Touches du clavier : papier, texte à l'encre.
 pub const TOUCHE: Color = rgb(0xbdb6a3);
 pub const AMI: Color = rgb(0x86a3c9);
-/// Bleu Europe : symboles des unités sur la carte et le globe, cerclés de blanc.
-pub const EUROPE: Color = rgb(0x003399);
 pub const AMI_FOND: Color = rgb(0x22344a);
 pub const ZOMBIE: Color = rgb(0xc4402e);
 pub const CHASSE: Color = rgb(0xff6a3f);
