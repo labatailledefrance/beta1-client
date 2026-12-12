@@ -43,6 +43,7 @@ pub mod densite;
 pub mod donnees;
 
 pub mod extrapolation;
+pub mod fond;
 pub mod globe;
 pub mod grain;
 pub mod introduction;

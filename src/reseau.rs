@@ -296,6 +296,22 @@ pub fn sonder<K: Send + 'static>(cle: K, url: String, sortie: Sender<(K, Sonde)>
     });
 }
 
+/// Lit une URL d'un autre serveur que celui des données (`GET /catalogue` du menu), dans un
+/// thread, bornée à `max` octets : la réponse arrive dans `sortie`.
+pub fn obtenir(url: String, max: u64, sortie: Sender<Result<Vec<u8>, String>>) {
+    let _ = std::thread::Builder::new().name("obtenir".into()).spawn(move || {
+        let r = (|| {
+            let mut rep = agent().get(&url).call().map_err(|e| format!("injoignable : {e}"))?;
+            let statut = rep.status().as_u16();
+            if statut != 200 {
+                return Err(format!("HTTP {statut}"));
+            }
+            rep.body_mut().with_config().limit(max).read_to_vec().map_err(|e| e.to_string())
+        })();
+        let _ = sortie.send(r);
+    });
+}
+
 /// Requête bloquante (dans un thread) ; `Err(Sature)` sur un refus de la limite de débit.
 fn chercher(chemin: &str, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
     let url = format!("{}{chemin}", base());
