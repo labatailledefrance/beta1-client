@@ -131,6 +131,7 @@ pub(crate) fn hors_menu(s: Res<ServeurRes>) -> bool {
 /// Ouvre la partie sur le serveur de ce processus (Jouer, au menu) : WebSocket, poignée de
 /// main ; l'écran de chargement, puis l'introduction, prennent la suite.
 pub(crate) fn ouvrir_partie(world: &mut World) {
+    crate::interface::menu::effacer_la_scene(world);
     match Connection::open(&server_url(), hello()) {
         Ok(c) => world.insert_non_send(c),
         Err(e) => error!("WebSocket : {e:?}"),
@@ -1361,7 +1362,7 @@ pub(crate) fn apply_font(
 /// Crée la caméra et le globe à la position donnée par le serveur au handshake.
 /// Caméra du fond du menu (F-04) : la batterie de CAESAR à la pointe est d'Ouessant, comme
 /// `LBDF_DEPART` (x, y en km, échelle, inclinaison, cap).
-const VUE_MENU: &str = "106.960,6848.290,0.02,18,90";
+const VUE_MENU: &str = "106.980,6848.290,0.02,18,90";
 
 fn camera_de_depart(
     state: Res<StateRes>,
@@ -1380,7 +1381,8 @@ fn camera_de_depart(
         }
         None if serveur.au_menu() => {
             let mut v = Vue::new(Pos { tile: TileId { ix: 106, iy: 6848 }, local: [0.0, 0.0] });
-            appliquer_depart(&mut v, VUE_MENU);
+            // `LBDF_DEPART` (essais) la remplace, pour régler le cadrage.
+            appliquer_depart(&mut v, &std::env::var("LBDF_DEPART").unwrap_or_else(|_| VUE_MENU.to_owned()));
             v
         }
         None => return,

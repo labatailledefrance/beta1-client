@@ -155,6 +155,7 @@ impl Plugin for MenuPlugin {
             crate::lancement::Lancement::Direct => None,
         };
         app.insert_resource(MenuPrincipal { liste: serveurs::charger(), message, ..default() })
+            .init_resource::<Scene>()
             .insert_resource(Sondes { sortie, recus: Mutex::new(recus) })
             .add_systems(Startup, (poser, essai))
             .add_systems(
@@ -162,6 +163,7 @@ impl Plugin for MenuPlugin {
                 (
                     sondes,
                     heure_du_fond,
+                    (catalogue_du_fond, jouer_la_scene).chain().run_if(au_menu),
                     jouer_essai.run_if(au_menu),
                     (clavier, cliquer).chain().run_if(au_menu).run_if(options::menu_ferme),
                 ),
@@ -194,7 +196,7 @@ fn poser(mut commands: Commands) {
         super::Bloque,
         RelativeCursorPosition::default(),
         GlobalZIndex(1050),
-        BackgroundColor(ENCRE.with_alpha(0.5)),
+        BackgroundColor(ENCRE.with_alpha(0.35)),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -245,6 +247,106 @@ fn heure_du_fond(serveur: Res<ServeurRes>, mut state: ResMut<crate::app::StateRe
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let jour = maintenant - maintenant.rem_euclid(86_400_000);
     state.0.horloge = Some((0, jour + HEURE_DU_FOND * 3_600_000));
+}
+
+/// Taille au plus de la réponse de `GET /catalogue` (octets).
+const MAX_CATALOGUE: u64 = 16 << 20;
+
+/// Réponse de `GET /catalogue` : ses octets, ou l'erreur.
+type ReponseCatalogue = Result<Vec<u8>, String>;
+
+/// Scène du fond (module [`crate::fond`]) : catalogue demandé, puis reçu ; temps de la scène.
+#[derive(Resource, Default)]
+pub(crate) struct Scene {
+    reponse: Option<Mutex<Receiver<ReponseCatalogue>>>,
+    /// Catalogue et affichage reçus : la scène se joue.
+    prete: bool,
+    /// Pièces de la batterie, telles qu'un serveur les enverrait.
+    pieces: Vec<beta1_common::protocol::UniteVue>,
+    /// Temps de la scène au dernier pas (s).
+    t: f32,
+    feu: bool,
+}
+
+/// Demande le catalogue et l'affichage du serveur du menu (`GET /catalogue`), sans
+/// rejoindre la partie, puis les donne à l'état du client : la scène du fond a ses types
+/// et ses modèles. Sans eux (serveur ancien, injoignable), le fond reste le relief seul.
+fn catalogue_du_fond(mut scene: ResMut<Scene>, mut state: ResMut<crate::app::StateRes>) {
+    if scene.prete {
+        return;
+    }
+    let Some(rx) = &scene.reponse else {
+        let Some(url) = crate::lancement::url_etat(&crate::reseau::server_url()) else { return };
+        let url = url.replacen("/etat", "/catalogue", 1);
+        let (sortie, rx) = channel();
+        crate::reseau::obtenir(url, MAX_CATALOGUE, sortie);
+        scene.reponse = Some(Mutex::new(rx));
+        return;
+    };
+    let Some(r) = rx.lock().ok().and_then(|rx| rx.try_recv().ok()) else { return };
+    let lus = r.ok().and_then(|o| {
+        let (c, a) = crate::fond::lire_catalogue(&o)?;
+        Some((beta1_common::catalogue::Catalogue::decode(c).ok()?, beta1_common::affichage::Affichage::decode(a).ok()?))
+    });
+    let Some((catalogue, affichage)) = lus else {
+        warn!("fond du menu : catalogue illisible ou absent, relief seul");
+        scene.reponse = None;
+        scene.prete = true;
+        return;
+    };
+    scene.pieces = crate::fond::pieces(&catalogue);
+    info!("fond du menu : {} pièces", scene.pieces.len());
+    let s = &mut state.0;
+    s.catalogue = Some(catalogue);
+    s.affichage = Some(affichage);
+    // Les messages de la scène passent par la réception, comme ceux d'une partie.
+    s.status = crate::state::ConnectionStatus::Connected;
+    scene.prete = true;
+}
+
+/// Joue la scène : le temps avance au rythme du jeu (20 ticks par seconde), les pièces
+/// tirent par salves, le feu brûle.
+fn jouer_la_scene(temps: Res<Time>, mut scene: ResMut<Scene>, mut state: ResMut<crate::app::StateRes>) {
+    if !scene.prete || scene.pieces.is_empty() {
+        return;
+    }
+    let t = temps.elapsed_secs();
+    let t0 = std::mem::replace(&mut scene.t, t);
+    let tick = 1 + (t * beta1_common::protocol::TICKS_PER_SECOND as f32) as u64;
+    let s = &mut state.0;
+    s.tick = Some(tick);
+    let tirs = match &s.catalogue {
+        Some(c) => crate::fond::coups(t0, t).into_iter().filter_map(|k| crate::fond::tir(c, k)).collect(),
+        None => Vec::new(),
+    };
+    s.receive(&crate::fond::unites(tick, &scene.pieces, tirs).encode());
+    if !scene.feu {
+        s.receive(&crate::fond::feu(tick, false).encode());
+        scene.feu = true;
+    }
+}
+
+/// En quittant le menu : la scène s'efface (pièces, feu), puis l'état du client repart de
+/// zéro pour la partie (sa poignée de main n'est acceptée qu'en connexion).
+pub(crate) fn effacer_la_scene(world: &mut World) {
+    let joue = world.get_resource::<Scene>().is_some_and(|s| s.prete && !s.pieces.is_empty());
+    let mut state = world.resource_mut::<crate::app::StateRes>();
+    let s = &mut state.0;
+    if joue {
+        let tick = s.tick.unwrap_or(1) + 1;
+        s.receive(&crate::fond::unites(tick, &[], Vec::new()).encode());
+        s.receive(&crate::fond::feu(tick, true).encode());
+    }
+    // Versions croissantes : les couches qui les suivent se refont.
+    *s = crate::state::ClientState {
+        version_feux: s.version_feux + 1,
+        version_corps: s.version_corps + 1,
+        version_constructions: s.version_constructions + 1,
+        version_comptes: s.version_comptes + 1,
+        version_densites: s.version_densites + 1,
+        version_communes: s.version_communes + 1,
+        ..Default::default()
+    };
 }
 
 /// Réponses des sondes de la liste.
