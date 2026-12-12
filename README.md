@@ -1,6 +1,6 @@
 # beta1-client
 
-Client de **La Bataille de France**, jeu open source de reconquête de la France face aux zombies en 2030 : une application native pour Linux, Windows et macOS (Bevy ; rendu Vulkan, Metal sous macOS), dont le binaire s'appelle `labatailledefrance`. Il affiche le monde que simule le serveur ([beta1-server](https://github.com/labatailledefrance/beta1-server)) et lui envoie les ordres des joueurs ; il ne simule rien lui-même. Relief, carte, modèles et sons sont téléchargés à la demande depuis le serveur, puis gardés en cache dans `cache/`, à côté de l'exécutable (sous macOS, dans `~/Library/Caches/labatailledefrance/`). Code partagé avec le serveur : [beta1-common](https://github.com/labatailledefrance/beta1-common).
+Client de **La Bataille de France**, jeu open source de reconquête de la France face aux zombies en 2030 : une application native pour Linux, Windows et macOS (Bevy ; rendu Vulkan, Metal sous macOS), dont le binaire s'appelle `labatailledefrance`. Il affiche le monde que simule le serveur ([beta1-server](https://github.com/labatailledefrance/beta1-server)) et lui envoie les ordres des joueurs ; il ne simule rien lui-même. Relief, carte, modèles et sons sont téléchargés à la demande depuis le serveur, puis gardés en cache dans `cache/`, un dossier par serveur (`<hôte>-<scénario>-<publication des tiles>`), à côté de l'exécutable (sous macOS, dans `~/Library/Caches/labatailledefrance/`). Code partagé avec le serveur : [beta1-common](https://github.com/labatailledefrance/beta1-common).
 
 ## Jouer
 
@@ -31,7 +31,7 @@ Puis décompresser et lancer :
 - **Windows** : extraire le zip, puis lancer `labatailledefrance\labatailledefrance.exe`. L'exécutable n'a pas de signature reconnue par Windows : SmartScreen affiche « Windows a protégé votre ordinateur » ; cliquer sur « Informations complémentaires », puis sur « Exécuter quand même ».
 - **macOS** : décompresser le zip, puis ouvrir l'application « La Bataille de France » (on peut la glisser dans Applications). Elle n'est pas notarisée par Apple : au premier lancement, macOS refuse de l'ouvrir. Dans Réglages Système, Confidentialité et sécurité, cliquer sur « Ouvrir quand même », puis confirmer. Ou, dans un terminal, après la vérification ci-dessus : `xattr -dr com.apple.quarantine "La Bataille de France.app"`.
 
-Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienne et garde le cache ; sous macOS, elle remplace l'application, le cache étant ailleurs. Quand le serveur passe à une version plus récente du jeu, le client le dit au démarrage : il suffit de télécharger la nouvelle release.
+Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienne et garde le cache ; sous macOS, elle remplace l'application, le cache étant ailleurs. Le client s'ouvre sur un menu : **Jouer** rejoint la partie officielle, **Serveur personnalisé** une liste de serveurs que l'on tient soi-même (ajouter, modifier, supprimer, connexion directe ; HTTPS obligatoire), puis Options, Crédits et Quitter. Quand un serveur passe à une version plus récente du jeu, le menu le dit (sous Jouer, ou « version différente » dans la liste) : il suffit de télécharger la nouvelle release. En partie, le menu d'options a « Quitter vers le menu ».
 
 ## Commandes en jeu
 
@@ -66,8 +66,11 @@ src/
   hote.rs                      API pour une application qui embarque le client (éditeur de scénario)
   reseau.rs, state.rs,         WebSocket et HTTP, ce que le client sait du serveur,
   donnees.rs, cache.rs, …      publications de données, cache sur disque
+  lancement.rs, serveurs.rs    menu ou partie directe, relance vers un autre serveur, adresses,
+                               état d'un serveur (GET /etat), liste des serveurs personnalisés
   ouverture.rs, chargement.rs,
-  introduction.rs              écrans de démarrage
+  introduction.rs              sources des données au lancement ; chargement, puis introduction,
+                               à chaque fois qu'on rejoint un serveur
   vue.rs, globe.rs, carte.rs,
   lieux.rs, positions.rs, …    caméra, globe, carte d'état-major, lieux, unités sur la carte
   relief.rs, sol.rs, mer.rs,
@@ -75,7 +78,8 @@ src/
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
   constructions.rs             chantiers et élément à poser
   selection.rs, commandement.rs,
-  interface/                   sélection, ordres, bandeau, affichages Construction et Logistique, menu d'options
+  interface/                   menu principal, sélection, ordres, bandeau, affichages Construction et
+                               Logistique, menu d'options et crédits
   options.rs                   réglages du joueur : graphismes, touches, fichiers de préférences
   shaders/                     shaders WESL, intégrés au binaire
 ```
@@ -84,12 +88,14 @@ Les modules publics de `lib.rs` contiennent la logique pure, testée par `cargo 
 
 ## Options
 
-Le client n'a pas d'options en ligne de commande : tout passe par des variables d'environnement. Hors `LBDF_SERVEUR` et `LBDF_WS`, les variables `LBDF_*` servent aux essais.
+Le client n'a pas d'options en ligne de commande : tout passe par des variables d'environnement. Sans elles, il s'ouvre sur le menu principal. `LBDF_SERVEUR` et `LBDF_WS` rejoignent directement leur serveur, sans menu : ce sont aussi les seules à accepter un serveur local en clair (`http://`, `ws://`), pour les essais ; le menu, lui, n'accepte que HTTPS. Les autres variables `LBDF_*` servent aux essais.
 
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `LBDF_SERVEUR` | Serveur de données : `/publications.json`, tiles et assets | `https://srv.labatailledefrance.fr` |
-| `LBDF_WS` | URL du WebSocket du serveur de jeu | `/ws` sur l'hôte de `LBDF_SERVEUR` |
+| `LBDF_SERVEUR` | Serveur de données (`/publications.json`, tiles et assets), rejoint sans menu | menu principal, partie officielle |
+| `LBDF_WS` | URL du WebSocket du serveur de jeu, rejoint sans menu ; son hôte répond aussi à `/etat` | `/ws` sur l'hôte de `LBDF_SERVEUR` |
+| `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (`https://preprod.labatailledefrance.fr`) | `https://srv.labatailledefrance.fr` |
+| `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `jouer` rejoint dès qu'il s'affiche | accueil |
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
@@ -99,10 +105,10 @@ Le client n'a pas d'options en ligne de commande : tout passe par des variables 
 | `LBDF_MESURE` | Définie : toutes les 5 s, écrit dans le journal les images par seconde, le temps CPU du monde et du rendu, le temps GPU de l'image et de chaque passe, et ce qui est dessiné (entités, maillages visibles par matériau, éléments des phases de rendu) ; coupe la synchronisation verticale. `tout` : en plus, tous les diagnostics de Bevy | absente |
 | `LBDF_FENETRE` | `LxH` : fenêtre de cette taille (pixels), pas agrandie, pour comparer des mesures | agrandie |
 | `LBDF_AFFICHAGE` | `construction` ou `logistique` : ouvre cet affichage | Commandement |
-| `LBDF_OPTIONS` | `graphismes`, `touches` ou `credits` : ouvre le menu d'options sur cet onglet dès le lancement, par-dessus l'écran de chargement (captures) | fermé |
-| `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités au démarrage et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
+| `LBDF_OPTIONS` | `graphismes` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
+| `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités en arrivant en partie et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
-| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes` et `touches` du menu d'options) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
 | `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
 
@@ -113,12 +119,12 @@ Il faut Rust, installé par [rustup](https://rustup.rs) : la version est fixée 
 ```
 sudo apt install build-essential pkg-config libasound2-dev
 cargo build --release      # binaire dans target/release/labatailledefrance
-cargo run --release        # compile et lance contre le serveur officiel
+cargo run --release        # compile et ouvre le menu principal
 cargo test
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo deny check   # vérifiés aussi par la CI
 ```
 
-Pour jouer contre un serveur local, lancer le serveur de jeu ([beta1-server](https://github.com/labatailledefrance/beta1-server), `--listen 127.0.0.1:7425`) et un serveur HTTP qui sert `/publications.json`, une publication de tiles ([beta1-datachain](https://github.com/labatailledefrance/beta1-datachain)) et une publication d'assets ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)) ; sans ces données, l'écran de chargement affiche l'erreur et reste ouvert. Puis :
+Pour jouer contre un serveur local, lancer le serveur de jeu ([beta1-server](https://github.com/labatailledefrance/beta1-server), `--listen 127.0.0.1:7425`) et un serveur HTTP qui sert `/publications.json`, une publication de tiles ([beta1-datachain](https://github.com/labatailledefrance/beta1-datachain)) et une publication d'assets ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)) ; sans ces données, le client revient au menu principal, qui affiche l'erreur. Puis :
 
 ```
 LBDF_SERVEUR=http://127.0.0.1:8000 LBDF_WS=ws://127.0.0.1:7425 cargo run --release

@@ -226,6 +226,9 @@ pub struct Terrain {
     marees: Option<Option<Marees>>,
     /// Surcharges du catalogue appliquées aux marées.
     marees_surchargees: bool,
+    /// Menu principal : pas de catalogue, les tiles se décodent sans les surcharges de marée
+    /// (rade de Brest, loin du fond du menu) ; la partie les appliquera.
+    au_menu: bool,
     /// Minute de jeu de la dernière marée affichée.
     minute_maree: Option<i64>,
 }
@@ -759,7 +762,7 @@ fn marees_pretes(t: &Terrain) -> bool {
     match &t.marees {
         None => false,
         Some(None) => true,
-        Some(Some(_)) => t.marees_surchargees,
+        Some(Some(_)) => t.marees_surchargees || t.au_menu,
     }
 }
 
@@ -787,11 +790,13 @@ fn classes_sous_maree(base: &[u8], estran: &[(u32, i32)], couvertes: usize) -> V
 /// découvert redessiné là où il change.
 fn maree(
     etat: Res<StateRes>,
+    serveur: Option<Res<crate::app::ServeurRes>>,
     mut terrain: ResMut<Terrain>,
     mut images: ResMut<Assets<Image>>,
     mut mats_sol: ResMut<Assets<MatSol>>,
 ) {
     let t = &mut *terrain;
+    t.au_menu = serveur.is_some_and(|s| s.au_menu());
     if !t.marees_surchargees
         && let Some(Some(m)) = &mut t.marees
         && let Some(c) = &etat.0.catalogue

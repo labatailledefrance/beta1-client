@@ -1,0 +1,325 @@
+//! Lancement du client et serveurs (F-04, H-01, H-06 ; 2026-12-12) : le menu principal sur
+//! les données du serveur officiel, ou une partie rejointe directement, sans menu (variables
+//! d'essai `LBDF_SERVEUR` et `LBDF_WS`, relance vers un serveur personnalisé). Changer de
+//! serveur de données relance le client dans une nouvelle fenêtre : un processus par
+//! serveur de données, rien de l'un ne reste en mémoire pour l'autre.
+//!
+//! Aussi : adresses saisies dans le menu (HTTPS partout), état d'un serveur lu par
+//! `GET /etat` sans rejoindre la partie, nom du dossier de cache d'un serveur. Logique
+//! pure, testée en natif ; les requêtes sont dans `reseau`, le disque dans `disque`.
+
+use serde::Deserialize;
+
+/// Hôte de la partie officielle (H-01).
+pub const OFFICIEL: &str = "srv.labatailledefrance.fr";
+/// Variable de la relance vers le menu : sa valeur est le message à y montrer (vide : aucun).
+pub const RETOUR_MENU: &str = "LBDF_RETOUR_MENU";
+/// Taille au plus d'une réponse de `GET /etat` (octets).
+pub const MAX_ETAT: usize = 4096;
+
+/// Comment le client s'ouvre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lancement {
+    /// Le menu principal, sur les données du serveur officiel. `ouverture` : l'écran des
+    /// sources de données d'abord (pas au retour d'une partie) ; `message` : pourquoi on y
+    /// revient (déconnexion).
+    Menu { ouverture: bool, message: Option<String> },
+    /// Une partie rejointe directement, sans menu : `LBDF_SERVEUR` ou `LBDF_WS`.
+    Direct,
+}
+
+impl Lancement {
+    /// D'après les variables d'environnement (`var` : leur lecture).
+    pub fn de(var: impl Fn(&str) -> Option<String>) -> Lancement {
+        if var("LBDF_SERVEUR").is_some() || var("LBDF_WS").is_some() {
+            return Lancement::Direct;
+        }
+        match var(RETOUR_MENU) {
+            Some(m) => Lancement::Menu { ouverture: false, message: Some(m).filter(|m| !m.trim().is_empty()) },
+            None => Lancement::Menu { ouverture: true, message: None },
+        }
+    }
+
+    /// Le menu principal.
+    pub fn menu(&self) -> bool {
+        matches!(self, Lancement::Menu { .. })
+    }
+}
+
+/// Variables d'une relance : celles à poser, celles à retirer ; les autres restent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relance {
+    pub poser: Vec<(&'static str, String)>,
+    pub retirer: Vec<&'static str>,
+}
+
+impl Relance {
+    /// Vers un serveur personnalisé (adresse déjà lue par [`lire_adresse`]) : une partie
+    /// rejointe directement, en HTTPS.
+    pub fn vers_serveur(adresse: &str) -> Relance {
+        Relance { poser: vec![("LBDF_SERVEUR", format!("https://{adresse}"))], retirer: vec!["LBDF_WS", RETOUR_MENU] }
+    }
+
+    /// Vers le menu principal, sans l'écran des sources, avec un message éventuel.
+    pub fn vers_menu(message: Option<&str>) -> Relance {
+        Relance {
+            poser: vec![(RETOUR_MENU, message.unwrap_or_default().to_owned())],
+            retirer: vec!["LBDF_SERVEUR", "LBDF_WS"],
+        }
+    }
+}
+
+/// Relance le client (même exécutable, mêmes arguments) avec les variables de `r` ; le
+/// client courant se ferme ensuite.
+pub fn relancer(r: &Relance) -> std::io::Result<()> {
+    let mut c = std::process::Command::new(std::env::current_exe()?);
+    c.args(std::env::args_os().skip(1));
+    for v in &r.retirer {
+        c.env_remove(v);
+    }
+    for (k, v) in &r.poser {
+        c.env(k, v);
+    }
+    c.spawn().map(|_| ())
+}
+
+/// Adresse d'un serveur saisie dans le menu : un nom d'hôte (lettres, chiffres, `.`, `-`),
+/// éventuellement suivi de `:port` ; `https://` peut la précéder, tout autre schéma est
+/// refusé (HTTPS partout). Rendue en minuscules, sans schéma ni `/` final.
+pub fn lire_adresse(s: &str) -> Result<String, &'static str> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("Adresse vide.");
+    }
+    let reste = match s.split_once("://") {
+        Some((schema, reste)) if schema.eq_ignore_ascii_case("https") => reste,
+        Some(_) => return Err("HTTPS obligatoire : le serveur se joint en https://."),
+        None => s,
+    };
+    let reste = reste.trim_end_matches('/').to_ascii_lowercase();
+    let (hote, port) = match reste.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (reste.as_str(), None),
+    };
+    if !hote_valide(hote) {
+        return Err("Adresse invalide : un nom d'hôte, éventuellement suivi de :port.");
+    }
+    match port {
+        Some(p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|o| o.is_ascii_digit()) => match p.parse::<u16>() {
+            Ok(n) if n > 0 => Ok(format!("{hote}:{n}")),
+            _ => Err("Port invalide : de 1 à 65535."),
+        },
+        Some(_) => Err("Port invalide : de 1 à 65535."),
+        None => Ok(hote.to_owned()),
+    }
+}
+
+/// Nom d'hôte : lettres, chiffres, `.` et `-`, ni vide ni trop long, sans `..`, ni `.` ni
+/// `-` au bout ; c'est aussi ce qui le rend sûr comme nom de dossier.
+fn hote_valide(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'.' || o == b'-')
+        && !h.contains("..")
+        && !b".-".contains(&h.as_bytes()[0])
+        && !b".-".contains(&h.as_bytes()[h.len() - 1])
+}
+
+/// Adresse (`hôte[:port]`) d'une URL de serveur (`https://hôte[:port]/…` ; `http://` des
+/// essais compris) ; `None` si l'hôte n'est pas un nom d'hôte valide.
+pub fn adresse_de(url: &str) -> Option<String> {
+    let reste = url.split_once("://").map_or(url, |x| x.1);
+    let hote_port = reste.split('/').next()?.to_ascii_lowercase();
+    let (hote, port) = match hote_port.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (hote_port.as_str(), None),
+    };
+    if !hote_valide(hote) {
+        return None;
+    }
+    match port {
+        Some(p) => p.parse::<u16>().ok().filter(|n| *n > 0).map(|n| format!("{hote}:{n}")),
+        None => Some(hote.to_owned()),
+    }
+}
+
+/// URL de `GET /etat` d'après celle du WebSocket : `wss://h/ws` → `https://h/etat`,
+/// `ws://h:p/ws` → `http://h:p/etat` (essais locaux, `LBDF_WS`).
+pub fn url_etat(ws: &str) -> Option<String> {
+    let (schema, reste) = ws.split_once("://")?;
+    let hote = reste.split('/').next().filter(|h| !h.is_empty())?;
+    let schema = match schema {
+        "wss" => "https",
+        "ws" => "http",
+        _ => return None,
+    };
+    Some(format!("{schema}://{hote}/etat"))
+}
+
+/// État d'un serveur, lu par `GET /etat` (H-01) : format stable d'une version à l'autre.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Etat {
+    /// Format de la réponse.
+    pub format: u32,
+    /// Les 8 premiers octets du fingerprint du protocole du serveur, en hexadécimal.
+    pub empreinte: String,
+    /// Version du serveur.
+    #[serde(default)]
+    pub serveur: String,
+    /// Scénario joué.
+    #[serde(default)]
+    pub scenario: String,
+    /// Joueurs connectés.
+    #[serde(default)]
+    pub joueurs: u32,
+}
+
+impl Etat {
+    /// Depuis la réponse ; refusée au-delà de [`MAX_ETAT`] octets.
+    pub fn lire(octets: &[u8]) -> Result<Etat, String> {
+        if octets.len() > MAX_ETAT {
+            return Err("réponse trop longue".to_owned());
+        }
+        serde_json::from_slice(octets).map_err(|e| format!("réponse illisible : {e}"))
+    }
+
+    /// Le serveur parle le protocole de ce client.
+    pub fn compatible(&self) -> bool {
+        self.empreinte.eq_ignore_ascii_case(&empreinte_locale())
+    }
+}
+
+/// Les 8 premiers octets du fingerprint du protocole de ce client, en hexadécimal.
+pub fn empreinte_locale() -> String {
+    beta1_common::protocol::FINGERPRINT[..8].iter().map(|o| format!("{o:02x}")).collect()
+}
+
+/// Nom du dossier de cache d'un serveur (H-06) : `<hôte>[_port]-<scénario>-<publication
+/// des tiles>` ; le port après un `_` (Windows refuse `:`). Le scénario garde ses lettres
+/// minuscules, chiffres et `-` (inconnu : `inconnu`) ; `None` si l'adresse ou
+/// l'identifiant de la publication ne conviennent pas à un nom de dossier.
+pub fn dossier_cache(adresse: &str, scenario: &str, tiles: &str) -> Option<String> {
+    let (hote, port) = match adresse.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (adresse, None),
+    };
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.bytes().all(|o| o.is_ascii_digit()));
+    let tiles_ok = !tiles.is_empty()
+        && tiles.len() <= 64
+        && tiles.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-');
+    if !hote_valide(hote) || !port_ok || !tiles_ok {
+        return None;
+    }
+    let mut sc: String = scenario
+        .to_ascii_lowercase()
+        .chars()
+        .take(40)
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' { c } else { '-' })
+        .collect();
+    if sc.trim_matches('-').is_empty() {
+        sc = "inconnu".to_owned();
+    }
+    let hote = port.map_or_else(|| hote.to_owned(), |p| format!("{hote}_{p}"));
+    Some(format!("{hote}-{sc}-{tiles}"))
+}
+
+/// Clés des textes de l'introduction d'un scénario, dans l'ordre (G-06) : ceux du scénario
+/// (`introduction-<scénario>-1`…), sinon ceux du mod (`introduction-1`…).
+pub fn textes_introduction<'a>(scenario: &str, texte: impl Fn(&str) -> Option<&'a str>) -> Vec<String> {
+    let propres =
+        crate::introduction::textes(|k| texte(&k.replacen("introduction-", &format!("introduction-{scenario}-"), 1)));
+    if !scenario.is_empty() && !propres.is_empty() {
+        return propres;
+    }
+    crate::introduction::textes(texte)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(v: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| v.iter().find(|x| x.0 == k).map(|x| x.1.to_owned())
+    }
+
+    #[test]
+    fn lancement_selon_les_variables() {
+        assert_eq!(Lancement::de(env(&[])), Lancement::Menu { ouverture: true, message: None });
+        assert_eq!(Lancement::de(env(&[("LBDF_SERVEUR", "http://127.0.0.1:8000")])), Lancement::Direct);
+        assert_eq!(Lancement::de(env(&[("LBDF_WS", "ws://127.0.0.1:7425")])), Lancement::Direct);
+        assert_eq!(Lancement::de(env(&[(RETOUR_MENU, "")])), Lancement::Menu { ouverture: false, message: None });
+        assert_eq!(
+            Lancement::de(env(&[(RETOUR_MENU, "Nouvelle version du jeu")])),
+            Lancement::Menu { ouverture: false, message: Some("Nouvelle version du jeu".into()) }
+        );
+        let r = Relance::vers_serveur("bataille.exemple.fr:8443");
+        assert_eq!(r.poser, [("LBDF_SERVEUR", "https://bataille.exemple.fr:8443".to_owned())]);
+        assert!(r.retirer.contains(&"LBDF_WS") && r.retirer.contains(&RETOUR_MENU));
+        assert!(Relance::vers_menu(None).retirer.contains(&"LBDF_SERVEUR"));
+    }
+
+    #[test]
+    fn adresses_en_https_seulement() {
+        assert_eq!(lire_adresse(" Bataille.Exemple.fr "), Ok("bataille.exemple.fr".into()));
+        assert_eq!(lire_adresse("https://bataille.exemple.fr:8443/"), Ok("bataille.exemple.fr:8443".into()));
+        assert!(lire_adresse("http://bataille.exemple.fr").unwrap_err().contains("HTTPS"));
+        assert!(lire_adresse("ftp://x.fr").unwrap_err().contains("HTTPS"));
+        assert!(lire_adresse("").is_err());
+        for faux in ["a..b", "-a.fr", "a.fr.", "a/b", "a b", "é.fr", "x.fr:0", "x.fr:70000", "x.fr:", "../x"] {
+            assert!(lire_adresse(faux).is_err(), "{faux}");
+        }
+        assert_eq!(adresse_de("https://srv.labatailledefrance.fr/ws"), Some("srv.labatailledefrance.fr".into()));
+        assert_eq!(adresse_de("http://127.0.0.1:8000"), Some("127.0.0.1:8000".into()));
+        assert_eq!(adresse_de("https://a/../b"), Some("a".into()));
+        assert_eq!(adresse_de("https://a b/"), None);
+    }
+
+    #[test]
+    fn etat_d_un_serveur() {
+        assert_eq!(
+            url_etat("wss://srv.labatailledefrance.fr/ws"),
+            Some("https://srv.labatailledefrance.fr/etat".into())
+        );
+        assert_eq!(url_etat("ws://127.0.0.1:7425"), Some("http://127.0.0.1:7425/etat".into()));
+        assert_eq!(url_etat("file:///etc"), None);
+        let e = Etat::lire(
+            format!(
+                r#"{{"format":1,"empreinte":"{}","serveur":"0.40.0","scenario":"roscanvel","joueurs":3,"autre":1}}"#,
+                empreinte_locale()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(e.compatible() && e.joueurs == 3 && e.scenario == "roscanvel");
+        let e = Etat::lire(br#"{"format":1,"empreinte":"0000000000000000"}"#).unwrap();
+        assert!(!e.compatible() && e.scenario.is_empty());
+        assert!(Etat::lire(b"<html>").is_err());
+        assert!(Etat::lire(&vec![b' '; MAX_ETAT + 1]).is_err());
+    }
+
+    #[test]
+    fn dossiers_de_cache() {
+        let id = "50f2498c00c3d952";
+        assert_eq!(
+            dossier_cache("srv.labatailledefrance.fr", "roscanvel", id).as_deref(),
+            Some("srv.labatailledefrance.fr-roscanvel-50f2498c00c3d952")
+        );
+        assert_eq!(dossier_cache("127.0.0.1:8000", "", id).as_deref(), Some("127.0.0.1_8000-inconnu-50f2498c00c3d952"));
+        assert_eq!(
+            dossier_cache("a.fr", "Mon Scénario/../x", id).as_deref(),
+            Some("a.fr-mon-sc-nario----x-50f2498c00c3d952")
+        );
+        assert_eq!(dossier_cache("../a", "x", id), None);
+        assert_eq!(dossier_cache("a.fr", "x", "../x"), None);
+        assert_eq!(dossier_cache("a.fr", "x", ""), None);
+    }
+
+    #[test]
+    fn introduction_du_scenario_sinon_du_mod() {
+        let textes = [("introduction-1", "mod 1"), ("introduction-2", "mod 2"), ("introduction-roscanvel-1", "R1")];
+        let t = |k: &str| textes.iter().find(|x| x.0 == k).map(|x| x.1);
+        assert_eq!(textes_introduction("roscanvel", t), ["R1"]);
+        assert_eq!(textes_introduction("officiel", t), ["mod 1", "mod 2"]);
+        assert_eq!(textes_introduction("", t), ["mod 1", "mod 2"]);
+    }
+}

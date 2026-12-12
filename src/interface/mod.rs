@@ -8,6 +8,7 @@ mod chargement;
 pub mod charte;
 mod construction;
 mod logistique;
+pub mod menu;
 mod monde;
 pub mod options;
 pub mod patrouille;
