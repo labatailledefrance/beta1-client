@@ -208,6 +208,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Charger { navette: true, .. } => "Navette",
             Consigne::Ravitailler { .. } => "Ravitailler",
             Consigne::Decontaminer { .. } => "Décontaminer",
+            Consigne::Incinerer { .. } => "Incinérer",
             Consigne::MissionDeFeu { .. } => "Mission de feu",
             Consigne::Larguer { .. } => "Larguer",
         };
@@ -283,6 +284,8 @@ fn poser(mut commands: Commands) {
             b.spawn((MareeTexte, texte("", 20.0, PAPIER), entier()));
             b.spawn((MeteoTexte, texte("", 20.0, DOUX)));
             b.spawn(Node { flex_grow: 1.0, ..default() });
+            // Totaux de la partie (D-04) : éliminés, incinérés, restants.
+            b.spawn((crate::controle::BilanTexte, texte("", 20.0, PAPIER), entier()));
             b.spawn((EtatServeur, texte("", 20.0, DOUX)));
             b.spawn(options::bouton_options());
         });

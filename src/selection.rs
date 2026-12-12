@@ -279,8 +279,10 @@ impl Selection {
     /// choisis restent ; sur un chantier (`chantier` : son centre), ceux qui savent bâtir
     /// vont bâtir sa zone, les autres y vont ; sur un bâtiment où l'on peut entrer
     /// (`batiment` : sa tile et son identifiant), les soldats choisis y entrent et les
-    /// véhicules y vont ; ailleurs, soldats et véhicules y vont (une formation). Les aéronefs
-    /// choisis y vont et s'y posent.
+    /// véhicules y vont ; sur un incinérateur bâti (`incinerateur` : son numéro), les
+    /// personnes sanitaires et les véhicules qui ont un plateau s'y affectent (A-16), les autres
+    /// y vont ; ailleurs, soldats et véhicules y vont (une formation). Les aéronefs choisis y
+    /// vont et s'y posent.
     #[allow(clippy::too_many_arguments)]
     pub fn clic_droit(
         &self,
@@ -291,6 +293,7 @@ impl Selection {
         rayon: f32,
         chantier: Option<Pos>,
         batiment: Option<(TileId, u64)>,
+        incinerateur: Option<u32>,
     ) -> Vec<(Vec<u32>, Consigne)> {
         let choisies = || unites.iter().filter(|u| self.0.contains(&u.numero));
         let soldats: Vec<u32> = choisies().filter(|u| u.vehicule.is_none()).map(|u| u.numero).collect();
@@ -320,7 +323,26 @@ impl Selection {
                 }
             }
             None => {
-                let mut au_sol = soldats;
+                let (mut au_sol, mut vehicules) = (soldats, vehicules);
+                if let (Some(site), Some(c)) = (incinerateur, c) {
+                    let type_de = |n: &u32| {
+                        unites.iter().find(|u| u.numero == *n).and_then(|u| c.unites().get(usize::from(u.genre)))
+                    };
+                    let (mut affectes, autres): (Vec<u32>, Vec<u32>) =
+                        au_sol.iter().partition(|n| type_de(n).is_some_and(|t| t.sanitaire));
+                    let (camions, autres_vehicules): (Vec<u32>, Vec<u32>) = vehicules.iter().partition(|n| {
+                        type_de(n)
+                            .and_then(|t| t.vehicule.as_ref())
+                            .and_then(|v| v.fret)
+                            .is_some_and(|f| f.volume > 0.0)
+                    });
+                    affectes.extend(camions);
+                    affectes.sort_unstable();
+                    if !affectes.is_empty() {
+                        ordres.push((affectes, Consigne::Incinerer { site }));
+                    }
+                    (au_sol, vehicules) = (autres, autres_vehicules);
+                }
                 if let Some((tile, batiment)) = batiment.filter(|_| chantier.is_none() && !au_sol.is_empty()) {
                     ordres.push((std::mem::take(&mut au_sol), Consigne::Entrer { tile, batiment }));
                 }
@@ -405,6 +427,15 @@ impl Selection {
         }
         if !choisis.is_empty() {
             aide.push("clic droit : s'y poser, B : débarquer");
+        }
+        // Sanitaires et camions à plateau : l'affectation à un incinérateur (A-16).
+        let affectable = unites.iter().filter(|u| self.0.contains(&u.numero)).any(|u| {
+            c.and_then(|c| c.unites().get(usize::from(u.genre))).is_some_and(|t| {
+                t.sanitaire || t.vehicule.as_ref().and_then(|v| v.fret).is_some_and(|f| f.volume > 0.0)
+            })
+        });
+        if affectable {
+            aide.push("clic droit sur un incinérateur : s'y affecter");
         }
         aide.push("T : tenir");
         format!("Sélection : {} — {}", noms.join(", "), aide.join(", "))
@@ -614,6 +645,54 @@ mod tests {
         .unwrap()
     }
 
+    /// Un équipier sanitaire, un fusilier, un camion à plateau (GBC 180) et un VBCI sans plateau.
+    fn catalogue_sanitaire() -> Catalogue {
+        let base = catalogue();
+        let types = base.unites();
+        let (fusilier, vbci) = (types[1].clone(), types[3].clone());
+        let sanitaire = TypeUnite { id: "equipier-sanitaire".into(), sanitaire: true, ..fusilier.clone() };
+        let mut gbc = TypeUnite { id: "gbc-180".into(), ..vbci.clone() };
+        if let Some(v) = gbc.vehicule.as_mut() {
+            v.fret =
+                Some(beta1_common::catalogue::Fret { masse: 4000.0, volume: 20_000.0, citerne: 0.0, debit: 500.0 });
+        }
+        Catalogue::new(Contenu {
+            ressources: base.ressources().to_vec(),
+            mods: vec![("base".into(), "0.1.0".into())],
+            itineraires: base.itineraires().to_vec(),
+            unites: vec![sanitaire, fusilier, gbc, vbci],
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn clic_droit_sur_un_incinerateur() {
+        use beta1_common::protocol::EtatVehicule;
+        let etat = Some(EtatVehicule { carburant: 255, passagers: 0 });
+        let unites = [
+            u(0, 0, [0.0, 0.0]),
+            u(1, 0, [2.0, 0.0]),
+            u(2, 1, [4.0, 0.0]),
+            UniteVue { vehicule: etat, ..u(3, 2, [30.0, 0.0]) },
+            UniteVue { vehicule: etat, ..u(4, 3, [60.0, 0.0]) },
+        ];
+        let c = catalogue_sanitaire();
+        let mut s = Selection::default();
+        s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [61.0, 1.0], false);
+        let p = BREST.offset([200.0, 0.0]);
+        // Les sanitaires et le camion à plateau s'y affectent ; le fusilier et le VBCI y vont.
+        assert_eq!(
+            s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, None, Some(77)),
+            [(vec![0, 1, 3], Consigne::Incinerer { site: 77 }), (vec![2, 4], Consigne::Rejoindre { but: p })]
+        );
+        // Ailleurs, tous y vont.
+        assert_eq!(
+            s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, None, None),
+            [(vec![0, 1, 2, 3, 4], Consigne::Rejoindre { but: p })]
+        );
+    }
+
     fn nh90(numero: u32, d: [f32; 2], phase: PhaseVol) -> AeronefVue {
         AeronefVue {
             numero,
@@ -697,17 +776,17 @@ mod tests {
             s.resume(&unites, &aeronefs, Some(&c), &t),
             "Sélection : Chef de groupe, Fusilier ×2 — clic droit : y aller (sur un hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer), T : tenir"
         );
-        let o = s.clic_droit(&unites, &aeronefs, Some(&c), BREST.offset([43.0, 0.0]), 1.5, None, None);
+        let o = s.clic_droit(&unites, &aeronefs, Some(&c), BREST.offset([43.0, 0.0]), 1.5, None, None, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Embarquer { vehicule: 8 })]);
         // Sur un aéronef en vol, ou à côté : ils y vont.
         let p = BREST.offset([200.0, 0.0]);
         assert_eq!(
-            s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None),
+            s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None, None),
             [(vec![0, 1, 2], Consigne::Rejoindre { but: p })]
         );
         // Avec l'aéronef choisi aussi : il y va et s'y pose.
         s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([40.0, 0.0]), 1.5, true);
-        let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None);
+        let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p }), (vec![8], Consigne::Rejoindre { but: p })]);
     }
 
@@ -732,15 +811,15 @@ mod tests {
         // Soldats et VBCI choisis, clic droit sur le VBCI : les soldats y montent, le VBCI reste.
         s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [31.0, 1.0], false);
         assert_eq!(s.numeros(), [0, 1, 10]);
-        let o = s.clic_droit(&unites, &[], Some(&c), BREST.offset([31.0, 0.0]), 1.0, None, None);
+        let o = s.clic_droit(&unites, &[], Some(&c), BREST.offset([31.0, 0.0]), 1.0, None, None, None);
         assert_eq!(o, [(vec![0, 1], Consigne::Embarquer { vehicule: 10 })]);
         // Sur le Leclerc (sans places) : ils y vont tous, en une formation.
         let p = BREST.offset([60.0, 0.0]);
-        let o = s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, None);
+        let o = s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, None, None);
         assert_eq!(o, [(vec![0, 1, 10], Consigne::Rejoindre { but: p })]);
         // Sur un bâtiment : les soldats y entrent, le VBCI y va.
         let b = Some((BREST.tile, 42));
-        let o = s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, b);
+        let o = s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, b, None);
         assert_eq!(
             o,
             [
@@ -752,7 +831,7 @@ mod tests {
         let roule = [unites[0], unites[1], UniteVue { drapeaux: U_EN_MARCHE, ..vbci }, leclerc];
         let p = BREST.offset([30.0, 0.0]);
         assert_eq!(
-            s.clic_droit(&roule, &[], Some(&c), p, 1.0, None, None),
+            s.clic_droit(&roule, &[], Some(&c), p, 1.0, None, None, None),
             [(vec![0, 1, 10], Consigne::Rejoindre { but: p })]
         );
     }

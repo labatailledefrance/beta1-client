@@ -143,7 +143,45 @@ enum Tuile {
         /// Tile côtière posée : ses classes sans marée et le nombre de cases couvertes
         /// affichées (`usize::MAX` : pas encore calculé).
         maree: Option<(Box<[u8]>, usize)>,
+        /// Commune de chaque case de 10 m (absente : la tile n'a pas de carte des communes).
+        communes: Option<Box<Communes10m>>,
     },
+}
+
+/// Commune de chaque case de 10 m d'une tile, celle de son centre, comme le serveur y rattache
+/// un incinérateur (un par commune, A-16).
+pub struct Communes10m {
+    /// Codes des communes de la tile.
+    codes: Vec<u32>,
+    /// Par case (`j * 100 + i`) : indice dans `codes`, [`AUCUNE`] en mer ou à l'étranger.
+    cases: Box<[u8]>,
+}
+
+/// Case de 10 m hors de toute commune.
+const AUCUNE: u8 = u8::MAX;
+
+impl Communes10m {
+    fn new(c: &sections::Communes) -> Communes10m {
+        use beta1_common::protocol::{CASE_CORPS, CASES_CORPS};
+        let codes: Vec<u32> = c.fragments.iter().map(|f| f.code).take(usize::from(AUCUNE)).collect();
+        let cases = (0..CASES_CORPS * CASES_CORPS)
+            .map(|k| {
+                let (i, j) = ((k % CASES_CORPS) as f32, (k / CASES_CORPS) as f32);
+                let centre = [(i + 0.5) * CASE_CORPS - 500.0, (j + 0.5) * CASE_CORPS - 500.0];
+                c.code_10m(centre).and_then(|x| codes.iter().position(|y| *y == x)).map_or(AUCUNE, |x| x as u8)
+            })
+            .collect();
+        Communes10m { codes, cases }
+    }
+
+    /// Code de la commune de la case de 10 m qui contient `local`.
+    fn code(&self, local: [f32; 2]) -> Option<u32> {
+        use beta1_common::protocol::{CASE_CORPS, CASES_CORPS};
+        let n = CASES_CORPS - 1;
+        let case = |v: f32| (((v + 500.0) / CASE_CORPS).floor().max(0.0) as usize).min(n);
+        let x = *self.cases.get(case(local[1]) * CASES_CORPS + case(local[0]))?;
+        self.codes.get(usize::from(x)).copied()
+    }
 }
 
 /// Relief : liste des paquets, index des paquets, tiles.
@@ -264,6 +302,16 @@ impl Terrain {
                 Some(c.words.get(k >> 6).is_some_and(|w| w >> (k & 63) & 1 == 1))
             }
             Some(Tuile::Absente) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Commune de la case de 10 m de `p` (`Some(None)` : aucune) ; `None` tant que sa tile
+    /// n'est pas chargée.
+    pub fn commune(&self, p: Pos) -> Option<Option<u32>> {
+        match self.tiles.get(&p.tile) {
+            Some(Tuile::Prete { communes, .. }) => Some(communes.as_ref().and_then(|c| c.code(p.local))),
+            Some(Tuile::Absente) => Some(None),
             _ => None,
         }
     }
@@ -464,7 +512,8 @@ fn demander(
 type Decodage = Task<Result<Option<Decodee>, ()>>;
 
 /// Tile décodée : sol, bâtiments, classes du sol, arbres, cases constructibles, pistes.
-type Decodee = (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>, Vec<Piste>, Vec<(u32, i32)>);
+type Decodee =
+    (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>, Vec<Piste>, Vec<(u32, i32)>, Option<Communes10m>);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière) ; `Ok(None)` pour une
@@ -510,7 +559,13 @@ fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) ->
         .and_then(|b| sections::places(&b).ok())
         .map(|l| piste::pistes(&l))
         .unwrap_or_default();
-    Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran)))
+    let communes = t
+        .section(SectionId::Communes)
+        .ok()
+        .flatten()
+        .and_then(|b| sections::communes(&b).ok())
+        .map(|c| Communes10m::new(&c));
+    Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran, communes)))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
@@ -663,7 +718,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
         };
         let (id, k, _) = t.decodages.swap_remove(i);
         let etat = match r {
-            Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran))) => Tuile::Prete {
+            Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran, communes))) => Tuile::Prete {
                 sol: Box::new(sol),
                 niveau: None,
                 entite: None,
@@ -681,6 +736,7 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
                 pistes,
                 estran,
                 maree: None,
+                communes: communes.map(Box::new),
             },
             Ok(None) => Tuile::Absente,
             Err(()) => {
@@ -1455,6 +1511,7 @@ mod tests {
             pistes: Vec::new(),
             estran: Vec::new(),
             maree: None,
+            communes: None,
         };
         let tiles = BTreeMap::from([(tile(146), Tuile::Demandee), (tile(147), prete), (tile(148), Tuile::Absente)]);
         assert!(attendue(&tiles, tile(146)));

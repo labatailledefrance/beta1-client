@@ -270,7 +270,7 @@ struct CarteRes {
     /// Paquets qui existent (depuis l'index national) ; `None` tant qu'il n'est pas lu.
     existants: Option<std::collections::BTreeSet<(u32, i32, i32)>>,
     paquets: BTreeMap<(u32, i32, i32), IndexPaquet>,
-    tuiles: carte::Cache<Couche>,
+    tuiles: carte::Cache<TuileCarte>,
     en_cours: std::collections::BTreeSet<carte::Cle>,
     absentes: std::collections::BTreeSet<carte::Cle>,
     /// Réponses reçues, traitées par `carte_recevoir`.
@@ -291,6 +291,17 @@ struct CarteRes {
     plages: BTreeMap<u32, Morceaux>,
     prochaine: u32,
 }
+
+/// Une tuile de la carte posée : sa couche, la commune de chaque pixel (vue contrôle) et la
+/// couche de la vue contrôle, avec la version des communes à laquelle elle a été peinte.
+struct TuileCarte {
+    base: Couche,
+    communes: Arc<crate::controle::CommunesTuile>,
+    controle: Option<(Couche, u64)>,
+}
+
+/// Tuiles de la vue contrôle repeintes par image au plus.
+const CONTROLE_PAR_IMAGE: usize = 6;
 
 /// Tuiles lues dans les paquets entiers par image au plus (décodage et image chacune).
 const LOCALES_PAR_IMAGE: usize = 8;
@@ -438,7 +449,7 @@ pub fn application(mode: Mode) -> App {
                 peindre_densites,
                 peindre_population,
                 carte_demander,
-                carte_recevoir,
+                (carte_recevoir, peindre_controle).chain(),
                 // Boutons des territoires : au jeu seulement (l'éditeur a ses panneaux).
                 liste_territoires.run_if(en_jeu),
                 choisir_territoire.run_if(jeu_ouvert).run_if(crate::interface::options::menu_ferme),
@@ -469,7 +480,12 @@ pub fn application(mode: Mode) -> App {
     );
     app.configure_sets(Update, EtapeImage::Dessin.before(EtapeImage::Modeles));
     if jeu {
-        app.add_plugins((crate::sons::SonsPlugin, crate::positions::PositionsPlugin, crate::sillage::SillagePlugin));
+        app.add_plugins((
+            crate::sons::SonsPlugin,
+            crate::positions::PositionsPlugin,
+            crate::sillage::SillagePlugin,
+            crate::controle::ControlePlugin,
+        ));
     }
     match Connection::open(&server_url(), hello()) {
         Ok(c) => {
@@ -1125,6 +1141,7 @@ fn poll_requetes(
                 etat.0.empreinte_paquets = donnees::empreinte(&texte, "paquets").map(str::to_owned);
                 etat.0.empreinte_lieux = donnees::empreinte(&texte, "lieux").map(str::to_owned);
                 etat.0.empreinte_marees = donnees::empreinte(&texte, "marees").map(str::to_owned);
+                etat.0.empreinte_communes = donnees::empreinte(&texte, "communes").map(str::to_owned);
                 if let (Some(e), Some(p)) = (donnees::empreinte(&texte, "monde"), &etat.0.publications) {
                     requetes.get_essentiel(Requete::Monde, &p.url_tiles("monde.bin"));
                     etat.0.empreinte_monde = Some(e.to_owned());
@@ -1767,6 +1784,7 @@ fn souris_unites(
             rayon,
             chantier,
             batiment,
+            crate::constructions::incinerateur_sous(&state.0, p),
         );
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin.
@@ -2656,6 +2674,51 @@ fn oublier(commands: &mut Commands, images: &mut Assets<Image>, meshes: &mut Ass
     }
 }
 
+/// Vue contrôle (C-02) : peint, au-dessus de chaque tuile de la carte, ses communes à la
+/// couleur de leur statut ; repeint quand l'état des communes change, quelques tuiles par
+/// image. Interrupteur éteint : rien (les couches déjà peintes sont cachées au placement).
+#[allow(clippy::too_many_arguments)]
+fn peindre_controle(
+    mut commands: Commands,
+    quad: Res<Quad>,
+    state: Res<StateRes>,
+    calques: Res<crate::calques::Calques>,
+    mut carte_res: ResMut<CarteRes>,
+    mut images: ResMut<Assets<Image>>,
+    mut mats: ResMut<Assets<MatPlat>>,
+) {
+    if !calques.controle {
+        return;
+    }
+    let version = state.0.version_communes;
+    let couleur = |code: u32| crate::controle::statut(code, state.0.communes.get(&code)).map(crate::controle::couleur);
+    let cote = beta1_common::carte::N as u32;
+    let mut faites = 0;
+    for (&k, t) in carte_res.tuiles.iter_mut() {
+        if faites >= CONTROLE_PAR_IMAGE {
+            break;
+        }
+        if t.controle.as_ref().is_some_and(|(_, v)| *v == version) {
+            continue;
+        }
+        let px = crate::controle::pixels(&t.communes, couleur);
+        match &mut t.controle {
+            Some((c, v)) => {
+                let _ = images.insert(c.image.id(), image(cote, cote, px, false));
+                // Le matériau est repréparé avec la nouvelle image.
+                let _ = mats.get_mut(&c.materiau);
+                *v = version;
+            }
+            None => {
+                let h = images.add(image(cote, cote, px, false));
+                let c = couche(&mut commands, &quad, &mut mats, h, rendu::ordre_controle(k.0));
+                t.controle = Some((c, version));
+            }
+        }
+        faites += 1;
+    }
+}
+
 /// Repeint la couche de densité quand des densités arrivent, ou quand la vue
 /// ou la zone des zombies individuels a bougé.
 #[allow(clippy::too_many_arguments)]
@@ -3017,9 +3080,13 @@ fn carte_recevoir(
                 };
                 let cote = beta1_common::carte::N as u32;
                 let h = images.add(image(cote, cote, carte::pixels(&tuile, n), false));
-                let c = couche(&mut commands, &quad, &mut mats, h, rendu::ordre_carte(n));
-                for c in carte_res.tuiles.garder(k, c, TUILES_MAX) {
-                    oublier(&mut commands, &mut images, &mut meshes, c);
+                let base = couche(&mut commands, &quad, &mut mats, h, rendu::ordre_carte(n));
+                let communes = Arc::new(crate::controle::CommunesTuile::de(&tuile));
+                for t in carte_res.tuiles.garder(k, TuileCarte { base, communes, controle: None }, TUILES_MAX) {
+                    oublier(&mut commands, &mut images, &mut meshes, t.base);
+                    if let Some((c, _)) = t.controle {
+                        oublier(&mut commands, &mut images, &mut meshes, c);
+                    }
                 }
             }
             _ => {}
@@ -3192,7 +3259,9 @@ fn placer_couches(
     // Densités et population : sur la carte et le globe seulement, pour voir d'un coup d'œil le
     // territoire repris ; cachées au sol (posées à z = 0, elles ne se voyaient que sur l'eau)
     // et quand la couche « Densité » est éteinte (C-02).
-    let montrer = calques.zombies && (actif || dist > crate::relief::VISIBLE);
+    // La vue contrôle, opaque, remplace la densité tant qu'elle est allumée (on ne verrait que
+    // ses carrés au bord de la mer, là où la carte n'a pas de commune).
+    let montrer = calques.zombies && !calques.controle && (actif || dist > crate::relief::VISIBLE);
     let cacher = |q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>, e: Entity| {
         if !montrer
             && let Ok((_, mut vis, _)) = q.get_mut(e)
@@ -3223,9 +3292,20 @@ fn placer_couches(
         cacher(&mut q, c.entite);
     }
     // Carte de fond : les niveaux fins sur le territoire, à partir de 32 km sur le globe.
-    for (&k, c) in carte_res.tuiles.iter_mut() {
+    for (&k, t) in carte_res.tuiles.iter_mut() {
         let (zone, x0, y0, l) = carte::emprise(k);
         let subdiv = if k.0 >= N_DRAPE { 16 } else { 0 };
+        // Vue contrôle : au-dessus de sa tuile, quand l'interrupteur est allumé.
+        if let Some((c, _)) = &mut t.controle {
+            poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
+            if !calques.controle
+                && let Ok((_, mut vis, _)) = q.get_mut(c.entite)
+                && *vis != Visibility::Hidden
+            {
+                *vis = Visibility::Hidden;
+            }
+        }
+        let c = &mut t.base;
         poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
         // Hors du globe, la mer de la carte s'efface devant la mer au large (module `mer`).
         let mer = if actif { 0.0 } else { 1.0 };

@@ -70,6 +70,8 @@ mod carte_lieux;
 mod ciel_rendu;
 /// Constructions : chantiers et constructions bâties, fantôme de l'affichage Construction.
 mod constructions;
+/// Vue contrôle par commune et totaux du bandeau.
+mod controle;
 /// Cache sur disque des fichiers immuables.
 mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.

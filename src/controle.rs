@@ -1,0 +1,391 @@
+//! Vue contrôle (C-02, A-19) et compteurs du bandeau (D-04).
+//!
+//! La carte, découpée par **commune** (le code de commune de chaque pixel des tuiles de la
+//! carte), prend une couleur opaque par commune selon son état, reçu du serveur
+//! ([`beta1_common::protocol::ServerMessage::Controle`]) : **rouge** s'il reste des zombies
+//! en vie, sinon **jaune** s'il reste des cadavres, **vert** sans zombie ni cadavre et la
+//! mairie reprise ; l'outre-mer, sans zombie, est vert d'office. Une **étiquette** par
+//! commune proche de la vue : son nom (`communes.bin` de la publication), ses zombies en vie
+//! et ses cadavres. Le bandeau du haut donne les totaux de la partie.
+//!
+//! Logique pure ici (couleurs, pixels, textes) ; les couches de la carte sont posées par
+//! `app` avec les tuiles, les étiquettes et le bandeau par ce module.
+
+use bevy::prelude::*;
+
+use beta1_common::carte::{N, SANS_COMMUNE, Tuile};
+use beta1_common::communes::Communes;
+use beta1_common::protocol::EtatCommune;
+
+use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, StateRes, VueRes};
+use crate::donnees;
+use crate::reseau::Requetes;
+use crate::terrain::Terrain;
+
+/// Couleurs des états (sRGB) : rouge, jaune, vert.
+pub const ROUGE: [u8; 3] = [168, 52, 44];
+pub const JAUNE: [u8; 3] = [196, 164, 64];
+pub const VERT: [u8; 3] = [72, 138, 76];
+/// Limite entre deux communes.
+const LIMITE: [u8; 3] = [32, 28, 30];
+/// Premier code de commune d'outre-mer (971…).
+const OUTRE_MER: u32 = 97_000;
+/// Échelle au plus (m/px) des étiquettes : une commune de quelques kilomètres y fait une
+/// cinquantaine de pixels.
+pub const ECHELLE_ETIQUETTES: f32 = 80.0;
+/// Étiquettes au plus à l'écran.
+const ETIQUETTES: usize = 120;
+/// Largeur d'un caractère et hauteur d'une ligne des étiquettes (px, à peu près).
+const CARACTERE: f32 = 7.5;
+const LIGNE: f32 = 18.0;
+
+/// Rectangle d'une étiquette centrée sur `s` (px) : (gauche, haut, largeur, hauteur).
+pub fn rectangle(s: Vec2, texte: &str) -> [f32; 4] {
+    let lignes = texte.lines().count().max(1) as f32;
+    let largeur = texte.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * CARACTERE + 8.0;
+    [s.x - largeur / 2.0, s.y - LIGNE / 2.0, largeur, lignes * LIGNE]
+}
+
+/// Les étiquettes qui tiennent sans se chevaucher, dans l'ordre donné (les plus proches du
+/// centre d'abord) : rend leurs rangs.
+pub fn sans_chevauchement(rects: &[[f32; 4]]) -> Vec<usize> {
+    let mut poses: Vec<[f32; 4]> = Vec::new();
+    let mut gardes = Vec::new();
+    for (k, r) in rects.iter().enumerate() {
+        let chevauche =
+            poses.iter().any(|p| r[0] < p[0] + p[2] && p[0] < r[0] + r[2] && r[1] < p[1] + p[3] && p[1] < r[1] + r[3]);
+        if !chevauche {
+            poses.push(*r);
+            gardes.push(k);
+        }
+    }
+    gardes
+}
+
+/// État d'une commune dans la vue contrôle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Statut {
+    Rouge,
+    Jaune,
+    Vert,
+}
+
+/// Statut de la commune `code` d'après son état reçu (`None` : pas encore reçu).
+pub fn statut(code: u32, e: Option<&EtatCommune>) -> Option<Statut> {
+    let e = e?;
+    Some(if e.zombies > 0 {
+        Statut::Rouge
+    } else if e.corps > 0 {
+        Statut::Jaune
+    } else if e.mairie || code >= OUTRE_MER {
+        Statut::Vert
+    } else {
+        // Sans zombie ni cadavre, mairie pas encore reprise (mairies.md, question ouverte).
+        Statut::Jaune
+    })
+}
+
+/// Couleur d'un statut.
+pub fn couleur(s: Statut) -> [u8; 3] {
+    match s {
+        Statut::Rouge => ROUGE,
+        Statut::Jaune => JAUNE,
+        Statut::Vert => VERT,
+    }
+}
+
+/// Communes d'une tuile de la carte, en palette : ce qu'il en faut garder pour repeindre la
+/// vue contrôle sans garder la tuile (60 ko au lieu de 300).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunesTuile {
+    /// Codes présents.
+    pub palette: Vec<u32>,
+    /// Indice dans la palette de chaque pixel, ligne 0 au nord ; `u16::MAX` : aucune commune.
+    pub indices: Vec<u16>,
+}
+
+impl CommunesTuile {
+    /// Depuis une tuile décodée.
+    pub fn de(t: &Tuile) -> CommunesTuile {
+        let mut palette: Vec<u32> = t.commune.iter().copied().filter(|&c| c != SANS_COMMUNE).collect();
+        palette.sort_unstable();
+        palette.dedup();
+        let indices = t
+            .commune
+            .iter()
+            .map(|c| palette.binary_search(c).map_or(u16::MAX, |k| k.min(usize::from(u16::MAX - 1)) as u16))
+            .collect();
+        CommunesTuile { palette, indices }
+    }
+}
+
+/// Pixels RGBA (sRGB) de la vue contrôle d'une tuile : chaque commune opaque de sa couleur
+/// (`couleur(code)`), ses limites plus sombres ; transparent hors des communes ou pour une
+/// commune dont l'état n'est pas encore connu.
+pub fn pixels(t: &CommunesTuile, couleur: impl Fn(u32) -> Option<[u8; 3]>) -> Vec<u8> {
+    let couleurs: Vec<Option<[u8; 3]>> = t.palette.iter().map(|&c| couleur(c)).collect();
+    let mut px = vec![0u8; N * N * 4];
+    for j in 0..N {
+        for i in 0..N {
+            let k = j * N + i;
+            let x = t.indices[k];
+            let Some(Some(rgb)) = couleurs.get(usize::from(x)) else { continue };
+            let limite = (i + 1 < N && t.indices[k + 1] != x && t.indices[k + 1] != u16::MAX)
+                || (j + 1 < N && t.indices[k + N] != x && t.indices[k + N] != u16::MAX);
+            let rgb = if limite { LIMITE } else { *rgb };
+            px[k * 4..k * 4 + 3].copy_from_slice(&rgb);
+            px[k * 4 + 3] = 255;
+        }
+    }
+    px
+}
+
+/// Nombre avec espaces fines entre milliers : « 693 905 ».
+pub fn milliers(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (k, c) in s.chars().enumerate() {
+        if k > 0 && (s.len() - k).is_multiple_of(3) {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie et ses cadavres.
+pub fn etiquette(nom: &str, e: Option<&EtatCommune>) -> String {
+    match e {
+        Some(e) => {
+            let pluriel =
+                |n: u32, mot: &str| format!("{} {mot}{}", milliers(u64::from(n)), if n > 1 { "s" } else { "" });
+            format!("{nom}\n{} · {}", pluriel(e.zombies, "zombie"), pluriel(e.corps, "cadavre"))
+        }
+        None => nom.to_owned(),
+    }
+}
+
+/// Texte des totaux du bandeau.
+pub fn bilan(b: &beta1_common::protocol::Bilan) -> String {
+    format!(
+        "Éliminés {} · Incinérés {} · Restants {}",
+        milliers(b.elimines),
+        milliers(b.incineres),
+        milliers(b.restants)
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Req;
+
+/// Communes de la publication et étiquettes posées.
+#[derive(Resource, Default)]
+struct ControleRes {
+    communes: Option<Communes>,
+    demandee: bool,
+    /// Étiquettes : entité du texte, indice de la commune affichée.
+    etiquettes: Vec<(Entity, Option<usize>)>,
+}
+
+/// Texte des totaux, dans le bandeau.
+#[derive(Component)]
+pub struct BilanTexte;
+
+/// Étiquettes et bandeau de la vue contrôle (jeu seulement).
+pub struct ControlePlugin;
+
+impl Plugin for ControlePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ControleRes>()
+            .insert_non_send(Requetes::<Req>::new())
+            .add_systems(Update, (charger, etiqueter.after(crate::app::placer_camera), bandeau));
+    }
+}
+
+/// Demande `communes.bin` (ligne `communes` du MANIFESTE), puis le lit.
+fn charger(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut c: ResMut<ControleRes>) {
+    if !c.demandee
+        && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_communes)
+    {
+        requetes.get_essentiel(Req, &p.url_tiles("communes.bin"));
+        c.demandee = true;
+    }
+    for (_, r) in requetes.drain() {
+        let e = donnees.0.empreinte_communes.clone().unwrap_or_default();
+        match r.map_err(|e| e.to_string()).and_then(|rep| {
+            donnees::verifier("communes.bin", &rep.octets, &e)?;
+            Communes::decode(&rep.octets).map_err(|_| "communes.bin illisible".to_owned())
+        }) {
+            Ok(x) => {
+                info!("communes : {}", x.communes().len());
+                c.communes = Some(x);
+            }
+            Err(e) => donnees.0.erreur = Some(e),
+        }
+    }
+}
+
+/// Étiquettes des communes proches du centre de la vue, sur la carte, vue contrôle allumée.
+#[allow(clippy::too_many_arguments)]
+fn etiqueter(
+    mut commands: Commands,
+    mut c: ResMut<ControleRes>,
+    state: Res<StateRes>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    calques: Res<crate::calques::Calques>,
+    terrain: Res<Terrain>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
+    mut textes: Query<(&mut Text, &mut Node, &mut Visibility)>,
+) {
+    if c.etiquettes.is_empty() {
+        for _ in 0..ETIQUETTES {
+            let e = commands
+                .spawn((
+                    Text::new(""),
+                    TextFont { font_size: bevy::text::FontSize::Px(15.0), ..default() },
+                    TextColor(crate::interface::charte::PAPIER),
+                    TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
+                    Node { position_type: PositionType::Absolute, ..default() },
+                    Visibility::Hidden,
+                    GlobalZIndex(-1),
+                ))
+                .id();
+            c.etiquettes.push((e, None));
+        }
+        return;
+    }
+    let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
+    let montrer = calques.controle && !globe.actif() && v.echelle <= ECHELLE_ETIQUETTES;
+    // Les communes dont la mairie est à l'écran, les plus proches du centre d'abord.
+    let mut voulues: Vec<(f32, usize, Vec2)> = Vec::new();
+    if montrer && let Some(x) = &c.communes {
+        let portee = f.width().max(f.height()) * v.echelle;
+        for (k, com) in x.communes().iter().enumerate() {
+            let Some(p) = com.mairie.filter(|p| p.tile.zone() == v.zone()) else { continue };
+            let d = p.distance(v.centre);
+            if d > portee {
+                continue;
+            }
+            let m = v.monde(p);
+            let monde = Vec3::new(m[0], m[1], terrain.altitude(p).unwrap_or(0.0));
+            if let Ok(s) = cam.world_to_viewport(gt, monde)
+                && s.x >= 0.0
+                && s.y >= 0.0
+                && s.x <= f.width()
+                && s.y <= f.height()
+            {
+                voulues.push((d, k, s));
+            }
+        }
+        voulues.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        voulues.truncate(ETIQUETTES * 3);
+    }
+    let ControleRes { communes, etiquettes, .. } = &mut *c;
+    let communes = communes.as_ref();
+    // Textes, puis seulement celles qui ne chevauchent pas une plus proche du centre.
+    let avec_texte: Vec<(usize, Vec2, String)> = voulues
+        .iter()
+        .filter_map(|&(_, k, s)| {
+            let com = communes?.communes().get(k)?;
+            Some((k, s, etiquette(&com.nom, state.0.communes.get(&com.code))))
+        })
+        .collect();
+    let rects: Vec<[f32; 4]> = avec_texte.iter().map(|(_, s, t)| rectangle(*s, t)).collect();
+    let gardes: Vec<usize> = sans_chevauchement(&rects).into_iter().take(ETIQUETTES).collect();
+    for (rang, (e, affichee)) in etiquettes.iter_mut().enumerate() {
+        let Ok((mut t, mut n, mut vis)) = textes.get_mut(*e) else { continue };
+        match gardes.get(rang).map(|&g| (&avec_texte[g], rects[g])) {
+            Some(((k, _, texte), r)) => {
+                if t.0 != *texte {
+                    t.0 = texte.clone();
+                }
+                *affichee = Some(*k);
+                n.left = px(r[0]);
+                n.top = px(r[1]);
+                n.width = px(r[2]);
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+            }
+            None => {
+                *affichee = None;
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+            }
+        }
+    }
+}
+
+/// Totaux de la partie dans le bandeau.
+fn bandeau(state: Res<StateRes>, mut textes: Query<&mut Text, With<BilanTexte>>) {
+    let v = state.0.bilan.as_ref().map(bilan).unwrap_or_default();
+    for mut t in &mut textes {
+        if t.0 != v {
+            t.0 = v.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(zombies: u32, corps: u32, mairie: bool) -> EtatCommune {
+        EtatCommune { code: 29_238, zombies, corps, mairie, incinerateur: false }
+    }
+
+    #[test]
+    fn statuts() {
+        assert_eq!(statut(29_238, None), None, "pas encore reçu");
+        assert_eq!(statut(29_238, Some(&e(3, 0, true))), Some(Statut::Rouge));
+        assert_eq!(statut(29_238, Some(&e(0, 5, true))), Some(Statut::Jaune));
+        assert_eq!(statut(29_238, Some(&e(0, 0, true))), Some(Statut::Vert));
+        assert_eq!(statut(29_238, Some(&e(0, 0, false))), Some(Statut::Jaune), "mairie à reprendre");
+        assert_eq!(statut(97_411, Some(&e(0, 0, false))), Some(Statut::Vert), "outre-mer");
+    }
+
+    #[test]
+    fn pixels_par_commune() {
+        let mut t = Tuile::vide();
+        // Moitié ouest 29238, moitié est 29022, une ligne de mer au nord.
+        for (k, c) in t.commune.iter_mut().enumerate() {
+            *c = if k < N {
+                SANS_COMMUNE
+            } else if k % N < N / 2 {
+                29_238
+            } else {
+                29_022
+            };
+        }
+        let ct = CommunesTuile::de(&t);
+        assert_eq!(ct.palette, vec![29_022, 29_238]);
+        let px = pixels(&ct, |c| (c == 29_238).then_some(ROUGE));
+        let a = |i: usize, j: usize| &px[(j * N + i) * 4..(j * N + i) * 4 + 4];
+        assert_eq!(a(10, 10), [ROUGE[0], ROUGE[1], ROUGE[2], 255]);
+        assert_eq!(a(N / 2 - 1, 10)[..3], LIMITE, "limite");
+        assert_eq!(a(200, 10)[3], 0, "commune inconnue : transparente");
+        assert_eq!(a(10, 0)[3], 0, "mer : transparente");
+    }
+
+    #[test]
+    fn etiquettes_sans_chevauchement() {
+        let a = rectangle(Vec2::new(100.0, 100.0), "Roscanvel\n405 zombies · 1 cadavre");
+        assert!(a[2] > 150.0 && (a[0] + a[2] / 2.0 - 100.0).abs() < 1e-3, "{a:?}");
+        let b = rectangle(Vec2::new(130.0, 110.0), "Crozon\n3 876 zombies · 0 cadavre");
+        let c = rectangle(Vec2::new(400.0, 100.0), "Lanvéoc\n903 zombies · 0 cadavre");
+        assert_eq!(sans_chevauchement(&[a, b, c]), vec![0, 2], "la deuxième chevauche la première");
+    }
+
+    #[test]
+    fn textes() {
+        assert_eq!(milliers(693_905), "693\u{202f}905");
+        assert_eq!(milliers(12), "12");
+        assert_eq!(etiquette("Roscanvel", Some(&e(405, 1, false))), "Roscanvel\n405 zombies · 1 cadavre");
+        assert_eq!(etiquette("Roscanvel", None), "Roscanvel");
+        let b = beta1_common::protocol::Bilan { elimines: 1_250, incineres: 0, restants: 41_000 };
+        assert_eq!(bilan(&b), "Éliminés 1\u{202f}250 · Incinérés 0 · Restants 41\u{202f}000");
+    }
+}

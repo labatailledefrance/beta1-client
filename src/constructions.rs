@@ -39,6 +39,8 @@ use crate::terrain::Terrain;
 const RAYON_DESSIN: f32 = 2500.0;
 /// Voisins examinés pour l'accroche, à moins de cette distance du curseur (m).
 const RAYON_VOISINS: f32 = 40.0;
+/// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
+const RAYON_INCINERATEURS: f32 = 3000.0;
 /// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
 const EMPILE: f32 = 0.1;
 /// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
@@ -211,6 +213,21 @@ pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option
             c.constructions().get(usize::from(v.genre)).is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 1.0))
         })
         .map(|v| v.pos)
+}
+
+/// Numéro de l'incinérateur bâti sous `p` (son emprise, à deux mètres près), s'il y en a un (A-16).
+pub(crate) fn incinerateur_sous(state: &crate::state::ClientState, p: Pos) -> Option<u32> {
+    let c = state.catalogue.as_ref()?;
+    vues(state, p, 30.0)
+        .into_iter()
+        .filter(|v| v.batie())
+        .find(|v| {
+            c.constructions()
+                .get(usize::from(v.genre))
+                .filter(|t| t.incinerateur.is_some())
+                .is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 2.0))
+        })
+        .map(|v| v.numero)
 }
 
 /// Coins de l'emprise, dans l'ordre (avant droit, avant gauche, arrière gauche, arrière droit).
@@ -843,6 +860,20 @@ pub(crate) fn poser_fantome(
         {
             x.refus = Some("Aucune piste en dur à portée");
         }
+        // Incinérateur : un par commune, en chantier ou bâti (A-16) ; le serveur le dit par commune,
+        // les constructions vues le disent pour celles qu'il n'a pas encore comptées.
+        if x.refus.is_none()
+            && catalogue.constructions().get(usize::from(x.genre)).is_some_and(|t| t.incinerateur.is_some())
+            && let Some(Some(code)) = terrain.commune(x.pos)
+        {
+            let vu = vues(&state.0, x.pos, RAYON_INCINERATEURS).iter().any(|v| {
+                catalogue.constructions().get(usize::from(v.genre)).is_some_and(|t| t.incinerateur.is_some())
+                    && terrain.commune(v.pos) == Some(Some(code))
+            });
+            if vu || state.0.communes.get(&code).is_some_and(|e| e.incinerateur) {
+                x.refus = Some("Un incinérateur est déjà dans cette commune");
+            }
+        }
         Some(x)
     });
     if pose.placement != placement {
@@ -1064,6 +1095,7 @@ mod tests {
             franchissable: false,
             emplacement: None,
             hopital: None,
+            incinerateur: None,
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],

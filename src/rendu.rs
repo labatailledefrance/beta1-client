@@ -21,6 +21,11 @@ pub const ORDRE_GLOBE: f32 = -6e9;
 pub fn ordre_carte(n: u32) -> f32 {
     -4e9 - n as f32 * 1e8
 }
+/// Ordre de dessin de la vue contrôle d'une tuile de niveau `n` (C-02) : au-dessus de la
+/// carte, de la population et des densités (elle est opaque), les grossiers d'abord.
+pub fn ordre_controle(n: u32) -> f32 {
+    -1.5e9 - n as f32 * 1e7
+}
 /// Ordre de dessin de la population, puis des densités.
 pub const ORDRE_POPULATION: f32 = -3e9;
 /// Voir [`ORDRE_POPULATION`].

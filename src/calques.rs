@@ -42,16 +42,18 @@ pub struct Calques {
     pub depots: bool,
     pub alertes: bool,
     pub minicarte: bool,
+    /// Vue contrôle (C-02) : la carte découpée par commune, à la couleur de son statut.
+    pub controle: bool,
 }
 
 impl Default for Calques {
     fn default() -> Calques {
-        Calques { zombies: true, depots: true, alertes: true, minicarte: true }
+        Calques { zombies: true, depots: true, alertes: true, minicarte: true, controle: false }
     }
 }
 
 /// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 4] = ["Densité", "Dépôts", "Alertes", "Minicarte"];
+const NOMS: [&str; 5] = ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle"];
 
 impl Calques {
     fn champ(&mut self, k: usize) -> Option<&mut bool> {
@@ -60,21 +62,23 @@ impl Calques {
             1 => Some(&mut self.depots),
             2 => Some(&mut self.alertes),
             3 => Some(&mut self.minicarte),
+            4 => Some(&mut self.controle),
             _ => None,
         }
     }
 
     fn valeur(self, k: usize) -> bool {
-        [self.zombies, self.depots, self.alertes, self.minicarte].get(k).copied().unwrap_or(false)
+        [self.zombies, self.depots, self.alertes, self.minicarte, self.controle].get(k).copied().unwrap_or(false)
     }
 
     /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
     pub fn lire(s: &str) -> Calques {
         let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
-        if b.len() != NOMS.len() || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
+        // Une préférence d'avant la vue contrôle (4 couches) reste lue, contrôle éteint.
+        if !(4..=NOMS.len()).contains(&b.len()) || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
             return Calques::default();
         }
-        Calques { zombies: b[0], depots: b[1], alertes: b[2], minicarte: b[3] }
+        Calques { zombies: b[0], depots: b[1], alertes: b[2], minicarte: b[3], controle: b.get(4) == Some(&true) }
     }
 
     /// Texte à garder.
@@ -364,11 +368,13 @@ mod tests {
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "1111");
+        assert_eq!(c.ecrire(), "11110");
         c.depots = false;
         assert_eq!(Calques::lire(&c.ecrire()), c);
         assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
         assert!(!Calques::lire("0000\n").zombies);
+        assert!(!Calques::lire("1111").controle, "préférence d'avant la vue contrôle");
+        assert!(Calques::lire("11111").controle);
     }
 
     #[test]
