@@ -492,6 +492,7 @@ pub fn application(mode: Mode) -> App {
         crate::mer::MerPlugin,
         crate::ciel_rendu::CielPlugin,
         crate::pixel::PixelPlugin,
+        crate::daltonisme::DaltonismePlugin,
         crate::interface::InterfacePlugin { jeu },
         crate::mesure::MesurePlugin,
     ))
@@ -626,6 +627,8 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         t,
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS),
         IsDefaultUiCamera,
+        // Dessinée en dernier : le filtre pour daltoniens y reprend toute l'image.
+        crate::daltonisme::CameraFiltree,
     ));
     commands.insert_resource(Quad(meshes.add(Rectangle::new(1.0, 1.0))));
     // Soleil (ou lune) : posé à chaque image par `ciel_rendu` selon l'heure, le lieu et la météo.

@@ -1,9 +1,10 @@
 //! Réglages d'accessibilité (onglet « Accessibilité » du menu d'options, fichier de
 //! préférences `accessibilite`), valables au jeu comme dans l'éditeur (C-08) : police pour
-//! les lecteurs dyslexiques, couleurs pour daltoniens, échelle de l'interface, contraste
-//! élevé, vitesse de la caméra au plus, mode épilepsie. Pas de lecteur d'écran : le jeu
-//! demande de lire vite beaucoup d'informations à l'écran, il resterait inutilisable sans
-//! la vue.
+//! les lecteurs dyslexiques, daltonisme (filtre plein écran pour la protanopie, la
+//! deutéranopie ou la tritanopie, et couleurs de la carte pour daltoniens), échelle de
+//! l'interface, contraste élevé, vitesse de la caméra au plus, mode épilepsie. Pas de lecteur
+//! d'écran : le jeu demande de lire vite beaucoup d'informations à l'écran, il resterait
+//! inutilisable sans la vue.
 //!
 //! Logique pure ici : valeurs par défaut, bornes, lecture et écriture du fichier, palettes.
 //! Ce que lisent les tâches de fond et la logique pure des couches (couleurs de la carte,
@@ -30,13 +31,113 @@ pub fn echelle_effective(voulue: f32, fenetre: (f32, f32)) -> f32 {
     voulue.min(place)
 }
 
+/// Forme de daltonisme corrigée : un filtre plein écran ([`matrice`]) et, pour toutes, les
+/// couleurs de la carte pour daltoniens (vue contrôle, alertes, calques, lieux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Daltonisme {
+    #[default]
+    Aucun,
+    /// Rouges mal perçus (cônes L).
+    Protanopie,
+    /// Verts mal perçus (cônes M) : la plus courante.
+    Deuteranopie,
+    /// Bleus et jaunes mal perçus (cônes S).
+    Tritanopie,
+}
+
+impl Daltonisme {
+    /// Toutes, dans l'ordre du menu.
+    pub const TOUS: [Daltonisme; 4] =
+        [Daltonisme::Aucun, Daltonisme::Protanopie, Daltonisme::Deuteranopie, Daltonisme::Tritanopie];
+
+    /// Identifiant du fichier de préférences.
+    pub fn id(self) -> &'static str {
+        match self {
+            Daltonisme::Aucun => "non",
+            Daltonisme::Protanopie => "protanopie",
+            Daltonisme::Deuteranopie => "deuteranopie",
+            Daltonisme::Tritanopie => "tritanopie",
+        }
+    }
+
+    /// Nom dans le menu.
+    pub fn nom(self) -> &'static str {
+        match self {
+            Daltonisme::Aucun => "Non",
+            Daltonisme::Protanopie => "Protanopie",
+            Daltonisme::Deuteranopie => "Deutéranopie",
+            Daltonisme::Tritanopie => "Tritanopie",
+        }
+    }
+
+    /// Depuis le fichier : « oui » (avant le choix de la forme) vaut la deutéranopie.
+    fn lire(v: &str) -> Option<Daltonisme> {
+        match v {
+            "oui" => Some(Daltonisme::Deuteranopie),
+            _ => Daltonisme::TOUS.into_iter().find(|d| d.id() == v),
+        }
+    }
+
+    /// La suivante (`sens` : +1) ou la précédente (-1), en boucle.
+    pub fn autre(self, sens: i32) -> Daltonisme {
+        let n = Daltonisme::TOUS.len() as i32;
+        let k = Daltonisme::TOUS.iter().position(|d| *d == self).unwrap_or(0) as i32;
+        Daltonisme::TOUS[(k + sens).rem_euclid(n) as usize]
+    }
+}
+
+/// Simulation de chaque forme de daltonisme en RVB linéaire (Machado, Oliveira et Fernandes,
+/// 2009, sévérité 1) : ce qu'en voit la personne.
+const SIMULATION: [[[f32; 3]; 3]; 3] = [
+    [[0.152_286, 1.052_583, -0.204_868], [0.114_503, 0.786_281, 0.099_216], [-0.003_882, -0.048_116, 1.051_998]],
+    [[0.367_322, 0.860_646, -0.227_968], [0.280_085, 0.672_501, 0.047_413], [-0.011_820, 0.042_940, 0.968_881]],
+    [[1.255_528, -0.076_749, -0.178_779], [-0.078_411, 0.930_809, 0.147_602], [0.004_733, 0.691_367, 0.303_900]],
+];
+
+/// Ce que la personne ne voit pas (l'écart entre l'image et sa simulation), reporté sur les
+/// canaux qu'elle voit (« daltonize », Fidaner, Lin et Ozguven) : le rouge perdu sur le vert et
+/// le bleu, le bleu perdu sur le rouge et le vert.
+const REPORT_ROUGE_VERT: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.7, 1.0, 0.0], [0.7, 0.0, 1.0]];
+const REPORT_BLEU_JAUNE: [[f32; 3]; 3] = [[1.0, 0.0, 0.7], [0.0, 1.0, 0.7], [0.0, 0.0, 0.0]];
+
+/// Produit de deux matrices 3 × 3.
+fn produit(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+/// Matrice simulée de la forme `d` (`None` pour aucune).
+pub fn simulation(d: Daltonisme) -> Option<[[f32; 3]; 3]> {
+    match d {
+        Daltonisme::Aucun => None,
+        Daltonisme::Protanopie => Some(SIMULATION[0]),
+        Daltonisme::Deuteranopie => Some(SIMULATION[1]),
+        Daltonisme::Tritanopie => Some(SIMULATION[2]),
+    }
+}
+
+/// Filtre plein écran de la forme `d`, en RVB linéaire : la couleur `c` devient
+/// `c + R (c - S c)`, soit une seule matrice `I + R (I - S)` ; le blanc et les gris ne
+/// bougent pas (chaque ligne de `S` fait 1). `None` sans daltonisme.
+pub fn matrice(d: Daltonisme) -> Option<[[f32; 3]; 3]> {
+    let s = simulation(d)?;
+    let report = if d == Daltonisme::Tritanopie { REPORT_BLEU_JAUNE } else { REPORT_ROUGE_VERT };
+    let perdu: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j) - s[i][j]));
+    let r = produit(&report, &perdu);
+    Some(std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j) + r[i][j])))
+}
+
+/// Applique une matrice à une couleur.
+pub fn appliquer(m: &[[f32; 3]; 3], c: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| (0..3).map(|k| m[i][k] * c[k]).sum())
+}
+
 /// Réglages d'accessibilité, chacun réglé à part.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Accessibilite {
     /// Police OpenDyslexic dans tous les textes (celles de la charte sinon).
     pub dyslexie: bool,
-    /// Couleurs pour daltoniens : vue contrôle, alertes, calques, lieux.
-    pub daltonisme: bool,
+    /// Forme de daltonisme : filtre plein écran et couleurs de la carte pour daltoniens.
+    pub daltonisme: Daltonisme,
     /// Échelle de l'interface (%) : HUD, menus, étiquettes de la carte.
     pub echelle: u16,
     /// Contraste élevé : panneaux opaques, texte sur fond uni, contours des icônes et des symboles.
@@ -51,7 +152,7 @@ impl Default for Accessibilite {
     fn default() -> Self {
         Accessibilite {
             dyslexie: false,
-            daltonisme: false,
+            daltonisme: Daltonisme::Aucun,
             echelle: 100,
             contraste: false,
             camera: 100,
@@ -83,7 +184,7 @@ impl Accessibilite {
         format!(
             "dyslexie = {}\ndaltonisme = {}\nechelle-interface = {}\ncontraste = {}\nvitesse-camera = {}\nepilepsie = {}\n",
             oui(self.dyslexie),
-            oui(self.daltonisme),
+            self.daltonisme.id(),
             self.echelle,
             oui(self.contraste),
             self.camera,
@@ -104,7 +205,7 @@ impl Accessibilite {
             };
             match cle {
                 "dyslexie" => a.dyslexie = b.unwrap_or(a.dyslexie),
-                "daltonisme" => a.daltonisme = b.unwrap_or(a.daltonisme),
+                "daltonisme" => a.daltonisme = Daltonisme::lire(v).unwrap_or(a.daltonisme),
                 "echelle-interface" => a.echelle = v.parse().unwrap_or(a.echelle),
                 "contraste" => a.contraste = b.unwrap_or(a.contraste),
                 "vitesse-camera" => a.camera = v.parse().unwrap_or(a.camera),
@@ -134,7 +235,7 @@ static ECHELLE_UI: AtomicU32 = AtomicU32::new(100);
 
 /// Publie les réglages (l'échelle de l'interface à part : [`publier_echelle`]).
 pub fn publier(a: &Accessibilite) {
-    DALTONISME.store(a.daltonisme, Ordering::Relaxed);
+    DALTONISME.store(a.daltonisme != Daltonisme::Aucun, Ordering::Relaxed);
     CONTRASTE.store(a.contraste, Ordering::Relaxed);
     EPILEPSIE.store(a.epilepsie, Ordering::Relaxed);
 }
@@ -144,7 +245,7 @@ pub fn publier_echelle(facteur: f32) {
     ECHELLE_UI.store((facteur * 100.0).round() as u32, Ordering::Relaxed);
 }
 
-/// Couleurs pour daltoniens.
+/// Couleurs de la carte pour daltoniens (une forme de daltonisme est choisie).
 pub fn daltonisme() -> bool {
     DALTONISME.load(Ordering::Relaxed)
 }
@@ -196,7 +297,7 @@ mod tests {
     fn aller_retour_et_bornes() {
         let a = Accessibilite {
             dyslexie: true,
-            daltonisme: true,
+            daltonisme: Daltonisme::Tritanopie,
             echelle: 130,
             contraste: true,
             camera: 50,
@@ -211,6 +312,43 @@ mod tests {
         assert_eq!(Accessibilite { camera: 65, ..a }.borne().camera, 75);
         assert_eq!(Accessibilite { echelle: 0, ..a }.borne().echelle, 80);
         assert_eq!(Accessibilite::default().facteur_interface(), 1.0);
+    }
+
+    #[test]
+    fn formes_de_daltonisme() {
+        for d in Daltonisme::TOUS {
+            assert_eq!(Daltonisme::lire(d.id()), Some(d));
+            let a = Accessibilite { daltonisme: d, ..Accessibilite::default() };
+            assert_eq!(Accessibilite::lire(&a.ecrire()), a);
+        }
+        // Préférence d'avant le choix de la forme.
+        assert_eq!(Accessibilite::lire("daltonisme = oui").daltonisme, Daltonisme::Deuteranopie);
+        assert_eq!(Accessibilite::lire("daltonisme = ???").daltonisme, Daltonisme::Aucun);
+        assert_eq!(Daltonisme::Aucun.autre(-1), Daltonisme::Tritanopie);
+        assert_eq!(Daltonisme::Tritanopie.autre(1), Daltonisme::Aucun);
+        assert!(matrice(Daltonisme::Aucun).is_none());
+    }
+
+    #[test]
+    fn filtre_garde_les_gris_et_separe_les_couleurs_confondues() {
+        let ecart = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+        // Couleurs que chaque forme confond (RVB linéaire) : rouge et vert, bleu et vert.
+        let paires = [
+            (Daltonisme::Protanopie, [0.6, 0.15, 0.1], [0.25, 0.3, 0.1]),
+            (Daltonisme::Deuteranopie, [0.6, 0.15, 0.1], [0.25, 0.3, 0.1]),
+            (Daltonisme::Tritanopie, [0.1, 0.3, 0.6], [0.1, 0.45, 0.3]),
+        ];
+        for (d, a, b) in paires {
+            let (Some(m), Some(s)) = (matrice(d), simulation(d)) else { panic!("{d:?}") };
+            for gris in [[1.0, 1.0, 1.0], [0.5, 0.5, 0.5], [0.0, 0.0, 0.0]] {
+                let g = appliquer(&m, gris);
+                assert!(ecart(g, gris) < 1e-4, "{d:?} : {gris:?} → {g:?}");
+            }
+            // Ce que la personne voit de la paire, sans puis avec le filtre : plus distinct.
+            let sans = ecart(appliquer(&s, a), appliquer(&s, b));
+            let avec = ecart(appliquer(&s, appliquer(&m, a)), appliquer(&s, appliquer(&m, b)));
+            assert!(avec > sans * 1.3, "{d:?} : {sans} → {avec}");
+        }
     }
 
     #[test]
