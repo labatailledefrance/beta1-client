@@ -661,8 +661,10 @@ fn cliquer(
         return;
     }
     let sous = clics.iter().find(|(_, r, v)| v.get() && r.cursor_over()).map(|x| *x.0);
-    let menu = &mut *menu;
-    // Survol de l'accueil : le bouton suit la souris (sans refaire le menu pour rien).
+    // Le menu n'est pris en écriture que s'il change : une écriture le marque modifié, et
+    // `dessiner` le refait. Refait à chaque image, ses boutons, neufs, n'étaient jamais
+    // sous la souris (mis en page après le calcul du survol) : aucun clic n'aboutissait.
+    // Survol de l'accueil : le bouton suit la souris.
     if let Some(Clic::Accueil(k)) = sous
         && menu.choix != k
         && menu.saisie.is_none()
@@ -671,12 +673,16 @@ fn cliquer(
     }
     if menu.ecran == Ecran::Serveurs && molette.delta.y != 0.0 && menu.saisie.is_none() {
         let max = menu.rangees(&serveur.adresse).len().saturating_sub(RANGEES);
-        menu.defile = if molette.delta.y < 0.0 { (menu.defile + 1).min(max) } else { menu.defile.saturating_sub(1) };
+        let defile = if molette.delta.y < 0.0 { (menu.defile + 1).min(max) } else { menu.defile.saturating_sub(1) };
+        if defile != menu.defile {
+            menu.defile = defile;
+        }
     }
     if !souris.just_pressed(MouseButton::Left) {
         return;
     }
     let Some(clic) = sous else { return };
+    let menu = &mut *menu;
     let choisi = menu.serveur_choisi(&serveur.adresse);
     match clic {
         Clic::Accueil(k) => {
