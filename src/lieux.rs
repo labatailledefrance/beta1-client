@@ -29,6 +29,24 @@ pub const NOMS: [&str; 14] = [
     "Eau potable",
 ];
 
+/// Icône de chaque catégorie (`icones/lieux/<icone>.png` de la publication d'assets).
+pub const ICONES: [&str; 14] = [
+    "ctm",
+    "fob",
+    "cnpe",
+    "barrage",
+    "base-aerienne",
+    "gare",
+    "port",
+    "mairie",
+    "survivants",
+    "base-militaire",
+    "raffinerie",
+    "usine-armement",
+    "hopital",
+    "eau-potable",
+];
+
 /// Couleur (sRGB) du symbole de chaque catégorie.
 pub const COULEURS: [[u8; 3]; 14] = [
     [230, 60, 60],

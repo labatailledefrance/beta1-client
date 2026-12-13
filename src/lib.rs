@@ -85,8 +85,12 @@ mod dossiers;
 mod emplacements;
 /// Explosions et départs de coup en planches animées.
 mod explosions;
+/// Fantassins en 3D : le personnage animé de leur type.
+mod fantassins;
 mod feux;
 mod foule;
+/// Icônes de l'interface, depuis la publication d'assets.
+mod icones;
 mod interface;
 mod mer;
 /// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.

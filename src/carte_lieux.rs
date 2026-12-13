@@ -13,7 +13,7 @@ use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
-use crate::lieux::{Boutons, COULEURS, ECHELLE_NOMS, NOMS, nommee};
+use crate::lieux::{Boutons, COULEURS, ECHELLE_NOMS, ICONES, NOMS, nommee};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -152,9 +152,18 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Ent
                 BoutonCategorie(cat),
                 BackgroundColor(crate::interface::charte::PANNEAU),
                 BorderColor::all(crate::interface::charte::TRAIT),
-                Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
+                Node {
+                    padding: UiRect::axes(px(8), px(1)),
+                    border: UiRect::all(px(1)),
+                    column_gap: px(6),
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
             ))
-            .with_child((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
+            .with_children(|b| {
+                b.spawn(crate::icones::noeud("lieux", ICONES[usize::from(cat).min(ICONES.len() - 1)], 16.0));
+                b.spawn((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
+            });
         }
     });
     for (k, nom, cat) in etiquettes {

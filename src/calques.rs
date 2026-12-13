@@ -54,6 +54,14 @@ impl Default for Calques {
 
 /// Couches, dans l'ordre des boutons : nom.
 const NOMS: [&str; 5] = ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle"];
+/// Icône de chaque bouton (`icones/<categorie>/<id>.png` de la publication d'assets).
+const ICONES: [Option<(&str, &str)>; 5] = [
+    Some(("couches", "densite-zombies")),
+    Some(("couches", "constructions")),
+    Some(("alertes", "unite-attaquee")),
+    None,
+    Some(("couches", "vue-controle")),
+];
 
 impl Calques {
     fn champ(&mut self, k: usize) -> Option<&mut bool> {
@@ -168,9 +176,20 @@ fn poser(mut commands: Commands) {
                         BoutonCouche(k),
                         BackgroundColor(PANNEAU),
                         BorderColor::all(TRAIT),
-                        Node { padding: UiRect::axes(px(8), px(1)), border: UiRect::all(px(1)), ..default() },
+                        Node {
+                            padding: UiRect::axes(px(8), px(1)),
+                            border: UiRect::all(px(1)),
+                            column_gap: px(6),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
                     ))
-                    .with_child((Text::new(*nom), TextColor(DOUX)));
+                    .with_children(|b| {
+                        if let Some((c, i)) = ICONES[k] {
+                            b.spawn(crate::icones::noeud(c, i, 16.0));
+                        }
+                        b.spawn((Text::new(*nom), TextColor(DOUX)));
+                    });
                 }
                 // Les catégories de lieux, dessous, une fois `lieux.bin` lu.
                 p.spawn((

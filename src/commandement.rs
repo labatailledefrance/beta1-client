@@ -607,6 +607,23 @@ impl Ordre {
         }
     }
 
+    /// Icône (`icones/ordres/<icone>.png` de la publication d'assets).
+    pub fn icone(self) -> &'static str {
+        match self {
+            Ordre::Rejoindre => "deplacer",
+            Ordre::Tenir => "tenir",
+            Ordre::Embarquer => "embarquer",
+            Ordre::Debarquer => "debarquer",
+            Ordre::Patrouiller => "patrouille-cercle",
+            Ordre::Frapper => "axe-de-frappe",
+            Ordre::MissionDeFeu => "mission-de-feu",
+            Ordre::Larguer => "axe-de-largage",
+            Ordre::Charger => "charger",
+            Ordre::Ravitailler => "ravitailler-groupe",
+            Ordre::Decontaminer => "decontaminer",
+        }
+    }
+
     /// Touche ou geste.
     pub fn touche(self) -> &'static str {
         match self {

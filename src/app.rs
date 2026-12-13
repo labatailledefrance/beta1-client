@@ -483,7 +483,7 @@ pub fn application(mode: Mode) -> App {
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin),
         crate::vehicules::VehiculesPlugin,
         crate::constructions::ConstructionsPlugin,
-        crate::foule::FoulePlugin,
+        (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
         crate::carte_lieux::CarteLieuxPlugin,
         crate::calques::CalquesPlugin { jeu },
         crate::mer::MerPlugin,
@@ -564,6 +564,7 @@ pub fn application(mode: Mode) -> App {
                 // Après l'éditeur, qui remplit ses poses avant les modèles.
                 .in_set(EtapeImage::Modeles),
             crate::foule::poser.after(dessiner),
+            crate::fantassins::poser.after(dessiner),
             capture_essai,
             mesurer_unites.after(extrapoler),
         ),
@@ -2201,9 +2202,15 @@ fn dessiner(
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     mut gizmos: Gizmos,
     (mode, plateformes): (Res<Mode>, Option<Res<crate::constructions::PlateformesPosees>>),
+    (fantassins, mut poses_fantassins): (
+        Res<crate::fantassins::FantassinsRes>,
+        ResMut<crate::fantassins::PosesFantassins>,
+    ),
 ) {
-    // Véhicules, aéronefs et zombies à poser avec leurs modèles : aucun si on ne dessine pas.
+    // Véhicules, aéronefs, fantassins et zombies à poser avec leurs modèles : aucun si on ne
+    // dessine pas.
     poses.0.clear();
+    poses_fantassins.0.clear();
     zombies3d.zombies.clear();
     zombies3d.corps.clear();
     zombies3d.tas.clear();
@@ -2244,10 +2251,16 @@ fn dessiner(
     if *mode == Mode::Editeur {
         return;
     }
-    let mut modeles = Modeles { vehicules: &vehicules, poses: &mut poses.0 };
+    let mut modeles = Modeles {
+        vehicules: &vehicules,
+        poses: &mut poses.0,
+        fantassins: &fantassins,
+        poses_fantassins: &mut poses_fantassins.0,
+    };
     dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     let hauteurs = |n: u32| ex.hauteur(n);
+    dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
     dessiner_aeronefs(
         v,
         relief,
@@ -2259,7 +2272,7 @@ fn dessiner(
         modeles,
         &mut gizmos,
     );
-    dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut gizmos);
+
     let modeles_plateformes = relief.is_some() && plateformes.is_some_and(|p| p.modeles);
     dessiner_plateformes(v, relief, &state.0, modeles_plateformes, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
@@ -2293,6 +2306,7 @@ fn dessiner(
                 cap: f32::from(e.cap) / 256.0 * std::f32::consts::TAU,
                 vitesse: e.vitesse(),
                 chasse,
+                feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
             });
             if chasse {
                 gizmos.circle(Isometry3d::from_translation(pieds), 0.6, orange).resolution(12);
@@ -2377,6 +2391,13 @@ fn dessiner_unites(
     let jaune = crate::interface::charte::PAPIER;
     // De loin, une taille minimale à l'écran pour les véhicules.
     let k = (PIXELS_VEHICULE * v.echelle / crate::selection::RAYON_VEHICULE).max(1.0);
+    // Tireurs de la dernière seconde : un fantassin là tire.
+    let tirs_recents: Vec<Pos> = state
+        .tirs
+        .iter()
+        .filter(|(_, recu)| state.tick_unites.saturating_sub(*recu) < u64::from(TICKS_PER_SECOND))
+        .map(|(t, _)| t.de)
+        .collect();
     for u in &state.unites {
         let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos));
         // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
@@ -2415,6 +2436,7 @@ fn dessiner_unites(
                         vol: None,
                         tourelle,
                         site,
+                        orientation: None,
                     })
                 }
                 None => {
@@ -2437,9 +2459,28 @@ fn dessiner_unites(
         }
         let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
         let couleur = if mordue { violet } else { vert };
-        gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
         let a = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
-        gizmos.line(c, c + Vec3::new(a.cos(), a.sin(), 0.0) * rayon * 2.0, couleur);
+        // Fantassin : son personnage (`fantassins`) s'il est prêt, sinon un cercle et son cap.
+        let id = state.catalogue.as_ref().and_then(|cat| cat.unites().get(usize::from(u.genre))).map(|t| t.id.as_str());
+        let personnage = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
+            .unwrap_or_else(|| crate::fantassins::DEFAUT.to_owned());
+        if modeles.fantassins.a_modele(&personnage) {
+            let vitesse = extrapolation.mouvement(u.numero).map_or(0.0, |m| m.vitesse);
+            let tire = tirs_recents.iter().any(|p| p.distance(u.pos) < 2.0);
+            modeles.poses_fantassins.push(crate::fantassins::PoseFantassin {
+                numero: u.numero,
+                modele: personnage,
+                pieds: c,
+                cap: a,
+                geste: crate::fantassins::Geste::de(vitesse, tire),
+            });
+            if mordue {
+                gizmos.circle(Isometry3d::from_translation(c), 0.7, couleur).resolution(12);
+            }
+        } else {
+            gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
+            gizmos.line(c, c + Vec3::new(a.cos(), a.sin(), 0.0) * rayon * 2.0, couleur);
+        }
         if sel.selection.0.contains(&u.numero) {
             gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
             if let Some(b) = u.but {
@@ -2532,6 +2573,11 @@ impl Extrapolees {
         self.unites.extrapolation.cap(numero)
     }
 
+    /// Mouvement d'une unité ou d'un navire : vitesse (m/s), virage.
+    pub(crate) fn mouvement(&self, numero: u32) -> Option<crate::extrapolation::Mouvement> {
+        self.unites.extrapolation.mouvement(numero)
+    }
+
     /// Hauteur dessinée d'un aéronef au-dessus du sol sous lui (m).
     pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
         let h = self.aeronefs.0.extrapolation.hauteur(numero)?;
@@ -2545,10 +2591,13 @@ impl Default for HorlogeAeronefs {
     }
 }
 
-/// Modèles des véhicules et des aéronefs : prêts ou non, et poses à remplir pour `vehicules`.
+/// Modèles des véhicules, des aéronefs et des fantassins : prêts ou non, et poses à remplir
+/// pour `vehicules` et `fantassins`.
 struct Modeles<'a> {
     vehicules: &'a crate::vehicules::VehiculesRes,
     poses: &'a mut Vec<crate::vehicules::PoseVehicule>,
+    fantassins: &'a crate::fantassins::FantassinsRes,
+    poses_fantassins: &'a mut Vec<crate::fantassins::PoseFantassin>,
 }
 
 /// Modèle 3D d'un type du catalogue, d'après l'affichage du serveur.
@@ -2590,6 +2639,7 @@ fn dessiner_navires(
                 vol: None,
                 tourelle: None,
                 site: None,
+                orientation: None,
             });
         } else {
             // Coque : étrave en pointe, poupe carrée.
@@ -2673,6 +2723,7 @@ fn dessiner_aeronefs(
                 vol: Some((a.phase, extrapolation.mouvement(a.numero).unwrap_or_default())),
                 tourelle: None,
                 site: None,
+                orientation: None,
             });
         } else if fixe {
             // Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.
@@ -2724,6 +2775,7 @@ fn dessiner_aeronefs(
 /// Munitions en vol (bombes) : corps fuselé pointé vers le point d'impact (il pique
 /// de plus en plus), ailettes, ombre au sol ; choisie ou tirée par un aéronef choisi :
 /// un cercle et la ligne jusqu'au point d'impact, où le souffle est tracé.
+#[allow(clippy::too_many_arguments)]
 fn dessiner_munitions(
     v: &Vue,
     relief: Option<&Terrain>,
@@ -2731,6 +2783,7 @@ fn dessiner_munitions(
     extrapolation: &crate::extrapolation::Extrapolation,
     hauteurs: &dyn Fn(u32) -> Option<f32>,
     sel: &SelectionRes,
+    modeles: &mut Modeles,
     gizmos: &mut Gizmos,
 ) {
     use std::f32::consts::TAU;
@@ -2751,12 +2804,31 @@ fn dessiner_munitions(
         let avant = vers.try_normalize().unwrap_or(Vec3::new(cap.cos(), cap.sin(), 0.0));
         let cote = Vec3::new(-avant.y, avant.x, 0.0).try_normalize().unwrap_or(Vec3::X);
         let dessus = avant.cross(cote).normalize_or_zero();
-        let (nez, queue) = (c + avant * 1.8 * k, c - avant * 1.5 * k);
-        gizmos.line(queue, nez, couleur);
-        for d in [cote, -cote, dessus, -dessus] {
-            gizmos.line(queue, queue - avant * 0.5 * k + d * 0.6 * k, couleur);
+        // Sur le relief : le modèle de la munition (nommée comme elle au catalogue des
+        // bombes), orienté sur sa trajectoire ; sinon, ou en attendant, en traits.
+        let bombe = state.catalogue.as_ref().and_then(|cat| cat.bombes().get(usize::from(m.bombe)));
+        let modele = bombe.map(|b| b.id.clone()).filter(|id| relief.is_some() && modeles.vehicules.a_modele(id));
+        match modele {
+            Some(modele) => modeles.poses.push(crate::vehicules::PoseVehicule {
+                numero: m.numero,
+                modele,
+                centre: c,
+                cap,
+                echelle: k,
+                vol: None,
+                tourelle: None,
+                site: None,
+                orientation: Some(Quat::from_mat3(&Mat3::from_cols(avant, cote, dessus))),
+            }),
+            None => {
+                let (nez, queue) = (c + avant * 1.8 * k, c - avant * 1.5 * k);
+                gizmos.line(queue, nez, couleur);
+                for d in [cote, -cote, dessus, -dessus] {
+                    gizmos.line(queue, queue - avant * 0.5 * k + d * 0.6 * k, couleur);
+                }
+                gizmos.circle(Isometry3d::from_translation(c), 0.5 * k, couleur).resolution(8);
+            }
         }
-        gizmos.circle(Isometry3d::from_translation(c), 0.5 * k, couleur).resolution(8);
         if h > 0.5 {
             gizmos.circle(Isometry3d::from_translation(bas), 1.5 * k, ombre).resolution(12);
             gizmos.line(bas, c, ombre);

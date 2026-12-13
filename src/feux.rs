@@ -196,7 +196,7 @@ fn centre(k: u32) -> [f32; 2] {
 }
 
 /// Case d'un point du repère de la tile.
-fn case(p: [f32; 2]) -> u32 {
+pub(crate) fn case(p: [f32; 2]) -> u32 {
     let i = ((p[0] + 500.0) / 2.0).clamp(0.0, 499.0) as u32;
     let j = ((p[1] + 500.0) / 2.0).clamp(0.0, 499.0) as u32;
     j * 500 + i

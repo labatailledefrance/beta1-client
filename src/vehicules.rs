@@ -82,6 +82,9 @@ pub struct PoseVehicule {
     /// Hausse du canon (rad, au-dessus de l'horizontale de la caisse) ; `None` : la pose du
     /// modèle. Une pièce d'artillerie : [`SITE_ROUTE`] en route, [`SITE_TIR`] en batterie.
     pub site: Option<f32>,
+    /// Orientation imposée (munition en vol, sur sa trajectoire), au lieu du cap ; le modèle
+    /// est alors posé par son centre, sans être relevé sur des roues.
+    pub orientation: Option<Quat>,
 }
 
 /// Hausse du canon d'une pièce d'artillerie en route : le tube passe au-dessus de la cabine
@@ -491,10 +494,11 @@ pub(crate) fn poser(
             (*a, phase)
         });
         let niveau = usize::from(p.centre.distance(camera) / p.echelle > LOIN);
-        let rotation = anim.map_or(Quat::from_rotation_z(p.cap), |(a, _)| a.rotation(p.cap));
-        // Un avion a son origine au centre : relevé sur ses roues.
+        let rotation =
+            p.orientation.unwrap_or_else(|| anim.map_or(Quat::from_rotation_z(p.cap), |(a, _)| a.rotation(p.cap)));
+        // Un avion a son origine au centre : relevé sur ses roues (pas une munition en vol).
         let releve = match (modele.genre, geo) {
-            (Genre::Avion, Some(g)) => -g.bas * p.echelle,
+            (Genre::Avion, Some(g)) if p.orientation.is_none() => -g.bas * p.echelle,
             _ => 0.0,
         };
         let racine_t = Transform::from_translation(p.centre + Vec3::Z * releve)
