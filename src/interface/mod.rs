@@ -106,6 +106,10 @@ struct EtatServeur;
 struct Onglet(Affichage);
 #[derive(Component)]
 struct PanneauDe(Affichage);
+/// Monte du bas de l'écran hors des panneaux d'un affichage (la minicarte) : les listes de la
+/// colonne des alertes s'arrêtent au-dessus.
+#[derive(Component)]
+pub struct Encombre;
 #[derive(Component)]
 struct PanneauSelection;
 #[derive(Component)]
@@ -152,6 +156,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<HauteurVisee>()
             .init_resource::<patrouille::Patrouillage>()
             .init_resource::<alertes::Journal>()
+            .init_resource::<alertes::Place>()
             .init_resource::<Symboles>();
         if !self.jeu {
             app.add_systems(Update, souris_sur_interface);
@@ -174,7 +179,11 @@ impl Plugin for InterfacePlugin {
                 construction::liste_chantiers,
                 logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                (alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme), alertes::journal.run_if(jeu_ouvert))
+                (
+                    alertes::ranger.run_if(jeu_ouvert),
+                    alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    alertes::journal.run_if(jeu_ouvert),
+                )
                     .chain(),
                 logistique::dessiner,
                 toast,

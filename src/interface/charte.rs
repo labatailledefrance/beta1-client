@@ -151,10 +151,12 @@ pub fn cartouche(mut node: Node) -> impl Bundle {
     (node, BackgroundColor(PANNEAU), BorderColor::all(TRAIT_CLAIR))
 }
 
-/// Cartouche, filet intérieur, qui contient le panneau.
+/// Cartouche, filet intérieur, qui contient le panneau ; il remplit la cartouche (un panneau de
+/// largeur fixe n'a pas de bande vide à droite).
 pub fn interieur(padding: UiRect, direction: FlexDirection, gap: f32) -> impl Bundle {
     (
         Node {
+            flex_grow: 1.0,
             border: UiRect::all(px(1)),
             padding,
             flex_direction: direction,
