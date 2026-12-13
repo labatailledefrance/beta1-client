@@ -10,9 +10,10 @@
 //! pour chaque zombie (un calcul par instance), on lit un résultat déjà rendu
 //! dans une table, comme une réponse en cache.
 //!
-//! Quatre variantes (tenues civiles), une teinte propre à chaque zombie, un
-//! maillage réduit au-delà de [`LOIN`] ; animations : attente, marche, course,
-//! coup, mort. Sur le relief seulement : sur la carte, les zombies restent des
+//! Six variantes (tenues civiles, d'homme et de femme), une teinte propre à chaque
+//! zombie, un maillage réduit au-delà de [`LOIN`] ; animations : attente, marche,
+//! course, coup, mort. Un zombie dans une case en feu prend la variante [`EN_FEU`].
+//! Variante absente de la publication (publication d'avant) : ignorée. Sur le relief seulement : sur la carte, les zombies restent des
 //! points (`dessiner`). Fichier absent ou illisible : des points aussi.
 //!
 //! **Corps** : un tir qui abat (`TirVue::abat`) fait tomber un corps là où le
@@ -35,7 +36,9 @@ use crate::rendu::{FouleExt, MatFoule};
 use crate::reseau::Requetes;
 
 /// Variantes de zombie (tenues), dans l'ordre des fichiers.
-pub const VARIANTES: [&str; 4] = ["casual", "worker", "farmer", "adv"];
+pub const VARIANTES: [&str; 6] = ["casual", "worker", "farmer", "adv", "femme_1", "femme_2"];
+/// Variante des zombies qui brûlent.
+pub const EN_FEU: &str = "en_feu";
 /// Au-delà de cette distance de la caméra (m), le maillage réduit.
 pub const LOIN: f32 = 110.0;
 /// Corps au sol au plus.
@@ -129,14 +132,19 @@ impl Vat {
     /// Ligne de la texture de l'animation `a` à l'instant `t` (s) ; `fige` : la dernière
     /// image reste (mort). Animation absente : la première image.
     pub fn image(&self, a: Animation, t: f32, fige: bool) -> u32 {
-        let Some(&(d, n, ips)) = self.animations.get(a as usize) else { return 0 };
+        self.image_rang(a as usize, t, fige)
+    }
+
+    /// Comme [`Vat::image`], pour l'animation de rang `rang` dans le fichier.
+    pub fn image_rang(&self, rang: usize, t: f32, fige: bool) -> u32 {
+        let Some(&(d, n, ips)) = self.animations.get(rang) else { return 0 };
         let k = (t.max(0.0) * ips) as u32;
         d + if fige { k.min(n - 1) } else { k % n }
     }
 
     /// Maillage : positions de la première image (pour la boîte englobante), numéro du
     /// sommet dans l'uv (colonne de la texture), couleurs.
-    fn maillage(&self) -> Mesh {
+    pub(crate) fn maillage(&self) -> Mesh {
         let n = self.positions.len();
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions.clone())
@@ -147,7 +155,7 @@ impl Vat {
     }
 
     /// Texture d'animation : une ligne par image, un texel par sommet.
-    fn texture(&self) -> Image {
+    pub(crate) fn texture(&self) -> Image {
         Image::new(
             Extent3d { width: self.sommets, height: self.images, depth_or_array_layers: 1 },
             TextureDimension::D2,
@@ -186,6 +194,8 @@ pub(crate) struct PoseZombie {
     pub cap: f32,
     pub vitesse: f32,
     pub chasse: bool,
+    /// Dans une case en feu.
+    pub feu: bool,
 }
 
 /// Un corps à poser : son identifiant, ses pieds dans le repère du rendu.
@@ -237,6 +247,7 @@ pub(crate) struct FouleRes {
     /// Fichiers reçus, par nom.
     recus: HashMap<String, Option<Vat>>,
     variantes: Vec<Variante>,
+    en_feu: Option<Variante>,
     /// Entités posées, par numéro court ; entités cachées, prêtes à resservir.
     vus: HashMap<u16, Entity>,
     libres: Vec<Entity>,
@@ -295,7 +306,7 @@ impl Plugin for FoulePlugin {
 }
 
 fn noms() -> impl Iterator<Item = String> {
-    VARIANTES.iter().flat_map(|v| [format!("zombie_{v}"), format!("zombie_{v}_loin")])
+    VARIANTES.iter().chain([&EN_FEU]).flat_map(|v| [format!("zombie_{v}"), format!("zombie_{v}_loin")])
 }
 
 fn charger(
@@ -325,11 +336,11 @@ fn charger(
         nouveaux = true;
     }
     // Tout reçu : les variantes complètes (près et loin) deviennent des maillages.
-    if !nouveaux || f.recus.len() < 2 * VARIANTES.len() {
+    if !nouveaux || f.recus.len() < 2 * (VARIANTES.len() + 1) {
         return;
     }
     let mut recus = std::mem::take(&mut f.recus);
-    for v in VARIANTES {
+    for v in VARIANTES.iter().chain([&EN_FEU]) {
         let (Some(Some(pres)), Some(Some(loin))) =
             (recus.remove(&format!("zombie_{v}")), recus.remove(&format!("zombie_{v}_loin")))
         else {
@@ -343,9 +354,13 @@ fn charger(
             });
             (meshes.add(vat.maillage()), mat, vat)
         });
-        f.variantes.push(Variante { niveaux });
+        if *v == EN_FEU {
+            f.en_feu = Some(Variante { niveaux });
+        } else {
+            f.variantes.push(Variante { niveaux });
+        }
     }
-    info!("zombies : {} variantes en 3D", f.variantes.len());
+    info!("zombies : {} variantes en 3D{}", f.variantes.len(), if f.en_feu.is_some() { ", et en feu" } else { "" });
 }
 
 /// Tirs qui abattent, à chaque nouvel état d'unités : un corps chacun.
@@ -390,7 +405,7 @@ pub(crate) fn poser(
     for e in f.retires.drain(..) {
         commands.entity(e).despawn();
     }
-    let FouleRes { vus, libres, variantes, corps, tas, .. } = f;
+    let FouleRes { vus, libres, variantes, en_feu, corps, tas, .. } = f;
     vus.retain(|n, e| {
         let garde = presents.contains(n);
         if !garde {
@@ -404,7 +419,10 @@ pub(crate) fn poser(
     for p in &poses.zombies {
         // Graine du zombie : sa variante, sa teinte, sa taille, sa phase.
         let graine = u32::from(p.n).wrapping_mul(2_654_435_761) >> 12;
-        let variante = &variantes[graine as usize % variantes.len()];
+        let variante = match en_feu {
+            Some(v) if p.feu => v,
+            _ => &variantes[graine as usize % variantes.len()],
+        };
         let loin = usize::from(p.pieds.distance(camera) > LOIN);
         let (mesh, mat, vat) = &variante.niveaux[loin];
         let rythme = 0.85 + (graine % 7) as f32 * 0.05;
@@ -626,9 +644,11 @@ mod tests {
         if !d.exists() {
             return;
         }
+        // Variantes d'une publication plus ancienne : absentes, ignorées comme en jeu.
         for nom in noms() {
-            let v = Vat::lire(&std::fs::read(d.join(format!("{nom}.vat"))).unwrap()).unwrap();
-            assert_eq!(v.animations.len(), 5, "{nom}");
+            let Ok(o) = std::fs::read(d.join(format!("{nom}.vat"))) else { continue };
+            let v = Vat::lire(&o).unwrap();
+            assert!(v.animations.len() >= 5, "{nom}");
         }
     }
 }

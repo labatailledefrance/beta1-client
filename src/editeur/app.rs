@@ -644,7 +644,8 @@ fn connaitre_types(state: Res<StateRes>, mut types: ResMut<Types>) {
                 vehicule: v.is_some(),
                 ecart: v.map_or(ECART_FORMATION, |v| v.ecart),
                 gabarit: v.map_or([0.6, 0.6], |v| [v.longueur, v.largeur]),
-                modele: modele_de(s, GenreModele::Unite, Some(&u.id)),
+                // Un fantassin nomme un personnage (`.vat`), pas un modèle de véhicule.
+                modele: v.and_then(|_| modele_de(s, GenreModele::Unite, Some(&u.id))),
                 artillerie: crate::state::artillerie(c, k as u16),
             },
         );
@@ -1193,6 +1194,7 @@ impl Dessin<'_, '_, '_, '_> {
                             vol: None,
                             tourelle: None,
                             site: t.filter(|t| t.artillerie).map(|_| SITE_ROUTE),
+                            orientation: None,
                         });
                     } else if let Some(t) = t.filter(|t| t.vehicule) {
                         // Gabarit au sol, au cap du groupe (comme au déploiement).
@@ -1231,6 +1233,7 @@ impl Dessin<'_, '_, '_, '_> {
                         vol: Some((PhaseVol::Pose, Mouvement::default())),
                         tourelle: None,
                         site: None,
+                        orientation: None,
                     });
                 } else {
                     let r = (6.0 * px).max(7.0);
@@ -1270,6 +1273,7 @@ impl Dessin<'_, '_, '_, '_> {
                         vol: None,
                         tourelle: None,
                         site: None,
+                        orientation: None,
                     });
                 }
                 let (l, b) = ((longueur / 2.0).max(4.0 * px), (largeur / 2.0).max(2.0 * px));

@@ -221,6 +221,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
         }
     }
     if let Some((nom, n)) = premier {
+        crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let unites = if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() };
         toast.montrer(format!("Ordre : {nom} — {unites}"));
     }
@@ -396,6 +397,13 @@ fn poser(mut commands: Commands) {
                                     k.spawn(touche(o.touche()));
                                 }
                             });
+                            b.spawn(Node {
+                                position_type: PositionType::Absolute,
+                                top: px(3),
+                                right: px(3),
+                                ..default()
+                            })
+                            .with_child(crate::icones::noeud("ordres", o.icone(), 22.0));
                             b.spawn((
                                 Node { margin: UiRect::top(px(14)), ..default() },
                                 children![(TexteOrdre(o), texte(o.nom(), 19.0, PAPIER))],

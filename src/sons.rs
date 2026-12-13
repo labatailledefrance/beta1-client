@@ -7,11 +7,19 @@
 //! [`SEUIL`]. Le son arrive avec le retard de sa propagation (340 m/s) : une
 //! bombe à 3 km s'entend presque 9 s après l'éclair.
 //!
-//! - Ponctuels : tirs (fusil ou mitrailleuse selon le tireur), explosions,
-//!   cris des zombies proches ; [`VOIX`] à la fois au plus, les plus proches d'abord.
-//! - En boucle : rotors des hélicoptères (au régime de leurs rotors), réacteurs
-//!   des avions, moteurs des véhicules en marche, les plus proches de chaque sorte ;
-//!   vent selon la météo, vagues près de la mer.
+//! - Ponctuels : tirs (le son de l'arme, proche ou lointain), explosions (selon leur
+//!   souffle), sifflement des obus qui arrivent, cris des zombies proches ; ordre donné,
+//!   nouvelle alerte, clic sur l'interface ; [`VOIX`] à la fois au plus, les plus
+//!   proches d'abord.
+//! - En boucle : rotors des hélicoptères (au régime de leurs rotors), réacteurs des
+//!   avions (postcombustion à la montée) et turbopropulseurs, moteurs des véhicules en
+//!   marche (chenillés, camions, autres) et des navires, les plus proches de chaque
+//!   sorte ; rumeur et course des zombies proches, incendies ; vent selon la météo,
+//!   pluie, oiseaux, vagues près de la mer ; musique au menu principal.
+//!
+//! Sons nommés ([`son_tir`], [`son_explosion`]…) : demandés à leur premier usage
+//! (`sons/<nom>.wav`, provisoires de `beta1-assets` en attendant les vrais). Pas
+//! encore reçu ou absent de la publication : le son générique de [`FICHIERS`], ou rien.
 //!
 //! M coupe ou remet le son. Sur la carte et le globe, seul le vent reste.
 //!
@@ -19,15 +27,17 @@
 //! client. Chaque fichier reçu est donc vérifié ([`valide`]) avant d'être confié
 //! au décodeur ; un fichier refusé est ignoré (pas de son).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{ETAT_CHASSE, PhaseVol, U_EN_MARCHE};
 use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume};
 use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
 
-use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes, StateRes, VueRes};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -72,6 +82,14 @@ const REACTEUR: usize = 20;
 const ROTOR: usize = 21;
 const VENT: usize = 22;
 const RANG_VAGUES: usize = FICHIERS.len();
+
+/// Ordres envoyés (`interface::envoyer`) : chaque nouvel ordre joue `interface-ordre`.
+pub static ORDRES_ENVOYES: AtomicU64 = AtomicU64::new(0);
+/// Distance (m) au-delà de laquelle un tir s'entend lointain, puis une explosion.
+const LOINTAIN_TIR: f32 = 300.0;
+const LOINTAIN_EXPLOSION: f32 = 1500.0;
+/// Un obus siffle dans ses dernières secondes de vol, s'il tombe à moins de cette distance (m).
+const SIFFLEMENT: (f32, f32) = (3.0, 900.0);
 
 /// Volume sous lequel un son n'est pas joué.
 pub const SEUIL: f32 = 0.02;
@@ -154,6 +172,7 @@ impl Plugin for SonsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SonsRes>()
             .insert_non_send(Requetes::<ReqSon>::new())
+            .insert_non_send(Requetes::<ReqNomme>::new())
             .add_systems(Update, (charger, couper, ponctuels, boucles));
     }
 }
@@ -161,28 +180,59 @@ impl Plugin for SonsPlugin {
 #[derive(Clone, Copy)]
 struct ReqSon(usize);
 
+/// Requête d'un son nommé : son rang dans `SonsRes::noms`.
+#[derive(Clone, Copy)]
+struct ReqNomme(usize);
+
 /// Sorte d'un bruit en boucle : chacune a son fichier et ses voix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Boucle {
     Rotor(u32),
     Reacteur(u32),
     Moteur(u32),
+    Navire(u32),
     Vent,
     Vagues,
+    Pluie,
+    Oiseaux,
+    Foule,
+    Course,
+    Incendie,
+    Musique,
 }
 
-/// Un son ponctuel en attente de sa propagation : instant (s), fichier, volume, vitesse de lecture.
+/// Un bruit en boucle voulu à cette image : sorte, volume, vitesse de lecture, son nommé
+/// (à défaut, le son générique de la sorte).
+type Voulue = (Boucle, f32, f32, Option<&'static str>);
+
+/// Un son ponctuel en attente de sa propagation : instant (s), sons nommés (le premier reçu
+/// est joué), à défaut le fichier générique, volume, vitesse de lecture.
 struct Attente {
     t: f32,
-    rang: usize,
+    noms: Vec<String>,
+    rang: Option<usize>,
     volume: f32,
     vitesse: f32,
+}
+
+/// Un son ponctuel à mettre en attente : sons nommés, fichier générique, distance (m).
+type Nouveau = (Vec<String>, Option<usize>, f32);
+
+/// Un son nommé : demandé, reçu, ou absent de la publication.
+enum Nomme {
+    Demande,
+    Recu(Handle<AudioSource>),
+    Absent,
 }
 
 #[derive(Resource, Default)]
 struct SonsRes {
     demande: bool,
     sons: Vec<Option<Handle<AudioSource>>>,
+    /// Sons nommés : état, et noms dans l'ordre des requêtes ; à demander.
+    nommes: HashMap<String, Nomme>,
+    noms: Vec<String>,
+    a_demander: Vec<String>,
     muet: bool,
     /// Dernier tick dont les tirs et les explosions ont été joués.
     vu: u64,
@@ -193,11 +243,33 @@ struct SonsRes {
     /// Prochain cri de zombie (s) et tirage pseudo-aléatoire (pas de déterminisme ici).
     prochain_cri: f32,
     alea: u64,
+    /// Obus qui ont déjà sifflé ; ordres envoyés et alertes déjà annoncés.
+    siffles: HashSet<u32>,
+    ordres: u64,
+    alerte: Option<u64>,
 }
 
 impl SonsRes {
     fn son(&self, rang: usize) -> Option<Handle<AudioSource>> {
         self.sons.get(rang).cloned().flatten()
+    }
+
+    /// Le son nommé, s'il est reçu ; sinon il est demandé (une fois).
+    fn nomme(&mut self, nom: &str) -> Option<Handle<AudioSource>> {
+        match self.nommes.get(nom) {
+            Some(Nomme::Recu(h)) => Some(h.clone()),
+            Some(_) => None,
+            None => {
+                self.nommes.insert(nom.to_owned(), Nomme::Demande);
+                self.a_demander.push(nom.to_owned());
+                None
+            }
+        }
+    }
+
+    /// Le premier son reçu parmi `noms`, à défaut le fichier générique.
+    fn choisir(&mut self, noms: &[String], rang: Option<usize>) -> Option<Handle<AudioSource>> {
+        noms.iter().find_map(|n| self.nomme(n)).or_else(|| rang.and_then(|r| self.son(r)))
     }
 
     fn tirer(&mut self) -> u64 {
@@ -214,18 +286,26 @@ impl SonsRes {
 fn charger(
     donnees: Res<DonneesRes>,
     requetes: NonSend<Requetes<ReqSon>>,
+    nommes: NonSend<Requetes<ReqNomme>>,
     mut s: ResMut<SonsRes>,
     mut sources: ResMut<Assets<AudioSource>>,
 ) {
-    if !s.demande
-        && let Some(p) = &donnees.0.publications
-    {
+    let Some(p) = &donnees.0.publications else { return };
+    if !s.demande {
         for (k, nom) in FICHIERS.iter().chain([&VAGUES]).enumerate() {
             requetes.get_essentiel(ReqSon(k), &p.url_assets(&format!("sons/{nom}")));
         }
         s.sons = vec![None; FICHIERS.len() + 1];
         s.demande = true;
         s.alea = 0x9E37_79B9_7F4A_7C15;
+    }
+    for nom in std::mem::take(&mut s.a_demander) {
+        if nom_sur(&nom) {
+            nommes.get_essentiel(ReqNomme(s.noms.len()), &p.url_assets(&format!("sons/{nom}.wav")));
+            s.noms.push(nom);
+        } else {
+            s.nommes.insert(nom, Nomme::Absent);
+        }
     }
     for (ReqSon(k), r) in requetes.drain() {
         let nom = FICHIERS.get(k).copied().unwrap_or(VAGUES);
@@ -237,6 +317,26 @@ fn charger(
             Err(e) => warn!("sons/{nom} absent ({e:?}) : pas de son"),
         }
     }
+    for (ReqNomme(k), r) in nommes.drain() {
+        let Some(nom) = s.noms.get(k).cloned() else { continue };
+        let etat = match r {
+            Ok(rep) if valide("x.wav", &rep.octets) => {
+                Nomme::Recu(sources.add(AudioSource { bytes: Arc::from(rep.octets) }))
+            }
+            Ok(_) => {
+                warn!("sons/{nom}.wav refusé (format inattendu) : son générique");
+                Nomme::Absent
+            }
+            // Publication d'avant les sons nommés : le son générique, sans bruit au journal.
+            Err(_) => Nomme::Absent,
+        };
+        s.nommes.insert(nom, etat);
+    }
+}
+
+/// Nom de son sûr dans une URL : `[a-z0-9-]`, 1 à 64 caractères.
+fn nom_sur(nom: &str) -> bool {
+    !nom.is_empty() && nom.len() <= 64 && nom.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-')
 }
 
 /// M : coupe ou remet le son.
@@ -255,7 +355,60 @@ fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>
     cameras.single().ok().map(|t| t.translation)
 }
 
-/// Tirs, explosions et cris : mis en attente selon leur distance, joués à l'heure.
+/// Sons d'un tir de l'arme `arme` (identifiant du catalogue), du préféré au moins bon :
+/// `tir-<arme>-lointain` puis `tir-<arme>` de loin, `tir-<arme>` de près ; le départ du
+/// projectile d'une pièce, d'un lance-roquettes ou d'un missile. Vide : le son générique
+/// de sa classe (les canons de 25 et de 120 mm en ont un).
+pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
+    let base = arme.strip_suffix("-coaxiale").unwrap_or(arme);
+    let depart = match base {
+        "canon-25" | "canon-120" | "grenade-incendiaire" => return Vec::new(),
+        "canon-155" => "depart-155",
+        "lance-roquettes-227" => "depart-roquette-227",
+        "at4-cs" => "depart-roquette",
+        "akeron-mp" => "depart-missile",
+        "lance-flammes" => "lance-flammes",
+        _ => "",
+    };
+    if !depart.is_empty() {
+        return vec![depart.to_owned()];
+    }
+    let proche = format!("tir-{base}");
+    if loin { vec![format!("{proche}-lointain"), proche] } else { vec![proche] }
+}
+
+/// Son d'une explosion, selon son souffle (m) : grenade, obus, roquette, bombe ; une bombe
+/// incendiaire est une bombe. De loin, sa version lointaine d'abord.
+pub fn son_explosion(rayon: u16, incendiaire: bool, loin: bool) -> Vec<String> {
+    let genre = match rayon {
+        _ if incendiaire => "bombe",
+        0..20 => "grenade",
+        20..56 => "obus",
+        56..76 => "roquette",
+        _ => "bombe",
+    };
+    let proche = format!("explosion-{genre}");
+    if loin { vec![format!("{proche}-lointaine"), proche] } else { vec![proche] }
+}
+
+/// Moteur d'un véhicule terrestre selon sa classe d'itinéraire.
+pub fn son_moteur(itineraire: &str, chenille: bool) -> Option<&'static str> {
+    if chenille {
+        Some("moteur-chenille")
+    } else if itineraire.contains("camion") || itineraire.contains("porte-char") {
+        Some("moteur-camion")
+    } else {
+        None
+    }
+}
+
+/// Moteur d'un avion : turbopropulseur (identifiant connu), sinon réacteur.
+pub fn turbopropulseur(id: &str) -> bool {
+    ["a400m", "c-130", "kc-130", "dash8", "canadair", "patroller", "reaper"].iter().any(|t| id.contains(t))
+}
+
+/// Tirs, explosions, sifflements, cris et sons de l'interface : mis en attente selon leur
+/// distance, joués à l'heure.
 #[allow(clippy::too_many_arguments)]
 fn ponctuels(
     mut commands: Commands,
@@ -265,20 +418,47 @@ fn ponctuels(
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     temps: Res<Time>,
+    souris: Res<ButtonInput<MouseButton>>,
+    survols: Query<&RelativeCursorPosition>,
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
 ) {
     let s = &mut *s;
     let maintenant = temps.elapsed_secs();
     s.voix.retain(|e| commands.get_entity(*e).is_ok());
+    let etat = &state.0;
+    // Interface : clic sur un panneau ou un bouton, ordre donné, nouvelle alerte.
+    let mut interface: Vec<&str> = Vec::new();
+    if souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over()) {
+        interface.push("interface-clic");
+    }
+    let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
+    if ordres != s.ordres {
+        s.ordres = ordres;
+        interface.push("interface-ordre");
+    }
+    let derniere = etat.alertes.iter().map(|a| a.depuis).max();
+    if derniere > s.alerte && s.alerte.is_some() {
+        interface.push("interface-alerte");
+    }
+    if derniere.is_some() {
+        s.alerte = s.alerte.max(derniere);
+    } else if s.alerte.is_none() {
+        s.alerte = Some(0);
+    }
+    for nom in interface {
+        let noms = vec![nom.to_owned()];
+        s.choisir(&noms, None);
+        s.attente.push(Attente { t: maintenant, noms, rang: None, volume: 0.5, vitesse: 1.0 });
+    }
     let (Some(v), Some(oeil)) = (&vue.0, oreille(&cameras, &globe)) else {
-        s.vu = state.0.tick_unites;
-        s.attente.clear();
+        s.vu = etat.tick_unites;
+        s.attente.retain(|a| a.rang.is_none());
+        jouer(&mut commands, s, maintenant);
         return;
     };
     let distance = |p: Pos| crate::app::sol(v, Some(&terrain), p).distance(oeil);
-    let etat = &state.0;
     // Nouveaux tirs et explosions depuis le dernier tick joué.
-    let mut nouveaux: Vec<(f32, (usize, f32))> = Vec::new();
+    let mut nouveaux: Vec<(f32, Nouveau)> = Vec::new();
     if s.vu > 0 {
         for (t, recu) in etat.tirs.iter().filter(|(_, r)| *r > s.vu) {
             let d = distance(t.de);
@@ -290,15 +470,36 @@ fn ponctuels(
                 Classe::Canon => (CANON_25, CANON),
                 Classe::CanonLourd => (CANON_120, CANON),
             };
-            nouveaux.push((volume(portee, d), (rang, d)));
+            let noms = arme.map(|a| son_tir(&a.id, d > LOINTAIN_TIR)).unwrap_or_default();
+            nouveaux.push((volume(portee, d), (noms, Some(rang), d)));
         }
         for (x, _) in etat.explosions.iter().filter(|(_, r)| *r > s.vu) {
             let d = distance(x.pos);
             let rang = if x.incendiaire || x.rayon >= 30 { EXPLOSION_LOURDE } else { EXPLOSION };
-            nouveaux.push((volume(BOUM, d), (rang, d)));
+            let noms = son_explosion(x.rayon, x.incendiaire, d > LOINTAIN_EXPLOSION);
+            nouveaux.push((volume(BOUM, d), (noms, Some(rang), d)));
         }
     }
     s.vu = etat.tick_unites;
+    // Obus qui arrivent : un sifflement, une fois, s'ils tombent près de l'oreille.
+    let presents: HashSet<u32> = etat.munitions.iter().map(|m| m.numero).collect();
+    s.siffles.retain(|n| presents.contains(n));
+    for m in &etat.munitions {
+        let obus = etat
+            .catalogue
+            .as_ref()
+            .and_then(|c| c.bombes().get(usize::from(m.bombe)))
+            .is_some_and(|b| b.id.starts_with("obus"));
+        let reste = f32::from(m.reste) / beta1_common::protocol::TICKS_PER_SECOND as f32;
+        if obus && reste <= SIFFLEMENT.0 && !s.siffles.contains(&m.numero) {
+            let d = distance(m.but);
+            if d < SIFFLEMENT.1 {
+                s.siffles.insert(m.numero);
+                let vol = volume(Portee { reference: 150.0, gain: 0.6 }, d);
+                nouveaux.push((vol, (vec!["sifflement-obus".to_owned()], None, 0.0)));
+            }
+        }
+    }
     // Cris : un zombie proche de temps en temps, plus souvent s'ils chassent.
     if maintenant >= s.prochain_cri {
         let proches: Vec<(f32, bool)> = etat
@@ -311,23 +512,29 @@ fn ponctuels(
         let tirage = s.tirer();
         if let Some(&(d, _)) = proches.get(tirage as usize % proches.len().max(1)) {
             let rang = ZOMBIES.start + (tirage >> 16) as usize % ZOMBIES.len();
-            nouveaux.push((volume(CRI, d), (rang, d)));
+            nouveaux.push((volume(CRI, d), (Vec::new(), Some(rang), d)));
         }
         let pause = if chasse { 0.6 } else { 2.0 } / (proches.len() as f32).sqrt().max(1.0);
         s.prochain_cri = maintenant + pause * (0.5 + (tirage >> 40) as f32 / (1u64 << 24) as f32);
     }
-    for (vol, (rang, d)) in plus_forts(nouveaux, PAR_IMAGE) {
+    for (vol, (noms, rang, d)) in plus_forts(nouveaux, PAR_IMAGE) {
+        // Demandés dès maintenant : reçus, souvent, avant l'arrivée du son.
+        s.choisir(&noms, None);
         let vitesse = 0.94 + (s.tirer() % 1000) as f32 / 1000.0 * 0.12;
-        s.attente.push(Attente { t: maintenant + d / SON, rang, volume: vol, vitesse });
+        s.attente.push(Attente { t: maintenant + d / SON, noms, rang, volume: vol, vitesse });
     }
-    // Ceux dont le son est arrivé : joués s'il reste des voix.
+    jouer(&mut commands, s, maintenant);
+}
+
+/// Joue les sons ponctuels arrivés, s'il reste des voix.
+fn jouer(commands: &mut Commands, s: &mut SonsRes, maintenant: f32) {
     let (prets, reste): (Vec<Attente>, Vec<Attente>) = s.attente.drain(..).partition(|a| a.t <= maintenant);
     s.attente = reste;
     for a in prets {
         if s.muet || s.voix.len() >= VOIX {
             continue;
         }
-        let Some(h) = s.son(a.rang) else { continue };
+        let Some(h) = s.choisir(&a.noms, a.rang) else { continue };
         let e = commands
             .spawn((
                 AudioPlayer(h),
@@ -364,6 +571,24 @@ pub fn classe(arme: Option<&beta1_common::catalogue::TypeArme>) -> Classe {
     }
 }
 
+/// Distance (m) de l'oreille à la tile en feu la plus proche, et nombre de ses cases en feu.
+fn incendie_proche(
+    state: &crate::state::ClientState,
+    v: &crate::vue::Vue,
+    terrain: &Terrain,
+    oeil: Vec3,
+) -> Option<(f32, u32)> {
+    state
+        .feux
+        .iter()
+        .filter(|(_, f)| !f.en_feu.is_empty())
+        .map(|(t, f)| {
+            let centre = crate::app::sol(v, Some(terrain), Pos { tile: *t, local: [0.0, 0.0] });
+            ((centre.distance(oeil) - 500.0).max(0.0), f.en_feu.len())
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
 /// Bruits en boucle : voulus à cette image (sorte → volume, vitesse), lancés,
 /// réglés ou arrêtés.
 #[allow(clippy::too_many_arguments)]
@@ -375,19 +600,24 @@ fn boucles(
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     ex: Res<Extrapolees>,
+    serveur: Res<ServeurRes>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut sinks: Query<&mut AudioSink>,
 ) {
     let s = &mut *s;
     let etat = &state.0;
-    let mut voulues: Vec<(Boucle, f32, f32)> = Vec::new();
+    let mut voulues: Vec<Voulue> = Vec::new();
+    // Musique : au menu principal seulement.
+    if serveur.au_menu() {
+        voulues.push((Boucle::Musique, 0.35, 1.0, Some("musique-menu")));
+    }
     // Vent : selon sa force, plus fort en altitude ; partout, même sur le globe.
     let vent = etat.meteo.vent_ms();
     let force = (vent[0].hypot(vent[1]) / 15.0).clamp(0.0, 1.0);
     let hauteur = cameras.single().map_or(0.0, |t| t.translation.z);
     let haut = (hauteur / 2000.0).clamp(0.0, 1.0);
-    voulues.push((Boucle::Vent, 0.06 + 0.3 * force + 0.15 * haut, 0.9 + 0.2 * force));
+    voulues.push((Boucle::Vent, 0.06 + 0.3 * force + 0.15 * haut, 0.9 + 0.2 * force, None));
     if let (Some(v), Some(oeil)) = (&vue.0, oreille(&cameras, &globe)) {
         let ici = |p: Pos, h: f32| crate::app::sol(v, Some(&terrain), p) + Vec3::Z * h;
         // Vagues : part de la mer autour du point visé, atténuée par la hauteur de l'œil.
@@ -398,8 +628,36 @@ fn boucles(
         let mer = autour.chain([v.centre]).filter(|p| terrain.altitude(*p).is_some_and(|h| h <= 0.5)).count();
         let vagues =
             mer as f32 / 9.0 * volume(Portee { reference: 300.0, gain: 0.5 }, oeil.distance(ici(v.centre, 0.0)));
-        voulues.push((Boucle::Vagues, vagues, 1.0));
-        // Aéronefs : rotor au régime, réacteur des avions, petit moteur des drones.
+        voulues.push((Boucle::Vagues, vagues, 1.0, None));
+        // Pluie, selon son intensité ; oiseaux, par temps calme, près du sol, sur la terre.
+        let pluie = etat.meteo.pluie_mmh();
+        let bas = 1.0 - (hauteur / 600.0).clamp(0.0, 1.0);
+        if pluie > 0.0 {
+            voulues.push((Boucle::Pluie, (0.1 + pluie / 8.0).min(0.6) * (0.4 + 0.6 * bas), 1.0, Some("pluie")));
+        } else if force < 0.5 && mer < 5 {
+            voulues.push((Boucle::Oiseaux, 0.12 * bas, 1.0, Some("oiseaux")));
+        }
+        // Incendie : la tile en feu la plus proche, d'autant plus fort qu'elle brûle.
+        if let Some((d, n)) = incendie_proche(etat, v, &terrain, oeil) {
+            let vol = volume(Portee { reference: 150.0, gain: 0.7 }, d) * (n as f32 / 400.0).clamp(0.2, 1.0);
+            voulues.push((Boucle::Incendie, vol, 1.0, Some("incendie")));
+        }
+        // Zombies proches : la rumeur de la foule, et la course de ceux qui chassent.
+        let (mut proches, mut chasseurs) = (0usize, 0usize);
+        for (p, e) in etat.zombies.positions_etats(0.0) {
+            if oeil.distance(ici(p, 0.0)) < 90.0 {
+                proches += 1;
+                chasseurs += usize::from(e == ETAT_CHASSE);
+            }
+        }
+        if proches > 3 {
+            voulues.push((Boucle::Foule, 0.5 * (proches as f32 / 40.0).min(1.0), 1.0, Some("zombies-foule")));
+        }
+        if chasseurs > 2 {
+            voulues.push((Boucle::Course, 0.45 * (chasseurs as f32 / 20.0).min(1.0), 1.0, Some("zombies-course")));
+        }
+        // Aéronefs : rotor au régime, réacteur des avions (postcombustion à la montée) ou
+        // turbopropulseur, petit moteur des drones.
         let (mut rotors, mut reacteurs, mut moteurs) = (Vec::new(), Vec::new(), Vec::new());
         for a in &etat.aeronefs {
             let Some(p) = ex.position(a.numero) else { continue };
@@ -407,45 +665,61 @@ fn boucles(
             let ty = etat.catalogue.as_ref().and_then(|c| c.aeronefs().get(usize::from(a.genre)));
             if ty.is_some_and(|t| t.voilure_fixe.is_some()) {
                 if a.phase != PhaseVol::Pose {
-                    reacteurs.push((volume(REACTEURS, d), (Boucle::Reacteur(a.numero), 1.0)));
+                    let nom = match ty {
+                        Some(t) if turbopropulseur(&t.id) => Some("turbopropulseur"),
+                        _ if a.phase == PhaseVol::Montee => Some("postcombustion"),
+                        _ => None,
+                    };
+                    reacteurs.push((volume(REACTEURS, d), (Boucle::Reacteur(a.numero), 1.0, nom)));
                 }
             } else if ty.is_some_and(|t| t.id.contains("spyranger") || t.id.contains("drone")) {
                 if a.phase != PhaseVol::Pose {
-                    moteurs.push((0.5 * volume(MOTEURS, d), (Boucle::Moteur(a.numero), 1.8)));
+                    moteurs.push((0.5 * volume(MOTEURS, d), (Boucle::Moteur(a.numero), 1.8, None)));
                 }
             } else {
                 let regime = vehicules.regime(a.numero).unwrap_or(if a.phase == PhaseVol::Pose { 0.0 } else { 1.0 });
                 if regime > 0.05 {
-                    rotors.push((volume(ROTORS, d) * regime, (Boucle::Rotor(a.numero), 0.55 + 0.45 * regime)));
+                    rotors.push((volume(ROTORS, d) * regime, (Boucle::Rotor(a.numero), 0.55 + 0.45 * regime, None)));
                 }
             }
         }
-        // Véhicules en marche ; les chenillés plus graves.
+        // Véhicules en marche : chenillés, camions, les autres.
         for u in etat.unites.iter().filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE != 0) {
             let p = ex.position(u.numero).unwrap_or(u.pos);
             let d = oeil.distance(ici(p, 0.0));
-            let chenille = etat.catalogue.as_ref().is_some_and(|c| {
-                c.unites()
-                    .get(usize::from(u.genre))
-                    .and_then(|t| c.itineraires().get(t.itineraire.0 as usize))
-                    .is_some_and(|i| i.chenille)
+            let itineraire = etat.catalogue.as_ref().and_then(|c| {
+                c.unites().get(usize::from(u.genre)).and_then(|t| c.itineraires().get(t.itineraire.0 as usize))
             });
-            moteurs.push((volume(MOTEURS, d), (Boucle::Moteur(u.numero), if chenille { 0.8 } else { 1.0 })));
+            let chenille = itineraire.is_some_and(|i| i.chenille);
+            let nom = itineraire.and_then(|i| son_moteur(&i.id, i.chenille));
+            moteurs.push((volume(MOTEURS, d), (Boucle::Moteur(u.numero), if chenille { 0.8 } else { 1.0 }, nom)));
         }
-        for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6)] {
-            voulues.extend(plus_forts(liste, n).into_iter().map(|(vol, (b, vit))| (b, vol, vit)));
+        // Navires en route.
+        let mut navires = Vec::new();
+        for n in etat.navires.iter().filter(|n| !n.echoue) {
+            let en_route = ex.mouvement(n.numero).is_some_and(|m| m.vitesse > 0.3);
+            if en_route {
+                let d = oeil.distance(ici(ex.position(n.numero).unwrap_or(n.pos), 0.0));
+                navires.push((
+                    volume(Portee { reference: 120.0, gain: 0.6 }, d),
+                    (Boucle::Navire(n.numero), 1.0, Some("moteur-navire")),
+                ));
+            }
+        }
+        for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6), (navires, 2)] {
+            voulues.extend(plus_forts(liste, n).into_iter().map(|(vol, (b, vit, nom))| (b, vol, vit, nom)));
         }
     }
     // Arrêt de celles qui ne sont plus voulues.
     s.boucles.retain(|b, e| {
-        let garde = voulues.iter().any(|(v, vol, _)| v == b && *vol > 0.0);
+        let garde = voulues.iter().any(|(v, vol, _, _)| v == b && *vol > 0.0);
         if !garde {
             commands.entity(*e).despawn();
         }
         garde
     });
     let muet = s.muet;
-    for (b, vol, vitesse) in voulues {
+    for (b, vol, vitesse, nom) in voulues {
         if vol <= 0.0 {
             continue;
         }
@@ -459,13 +733,15 @@ fn boucles(
             }
             None => {
                 let rang = match b {
-                    Boucle::Rotor(_) => ROTOR,
-                    Boucle::Reacteur(_) => REACTEUR,
-                    Boucle::Moteur(_) => MOTEUR,
-                    Boucle::Vent => VENT,
-                    Boucle::Vagues => RANG_VAGUES,
+                    Boucle::Rotor(_) => Some(ROTOR),
+                    Boucle::Reacteur(_) => Some(REACTEUR),
+                    Boucle::Moteur(_) => Some(MOTEUR),
+                    Boucle::Vent => Some(VENT),
+                    Boucle::Vagues => Some(RANG_VAGUES),
+                    _ => None,
                 };
-                let Some(h) = s.son(rang) else { continue };
+                let noms: Vec<String> = nom.into_iter().map(str::to_owned).collect();
+                let Some(h) = s.choisir(&noms, rang) else { continue };
                 // Départ décalé dans la boucle : deux rotors ne battent pas ensemble.
                 let depart = std::time::Duration::from_millis(s.tirer() % 3000);
                 let e = commands
@@ -497,6 +773,22 @@ mod tests {
         assert_eq!(volume(TIR, 5000.0), 0.0);
         assert!(volume(BOUM, 5000.0) > SEUIL);
         assert_eq!(volume(CRI, 500.0), 0.0);
+    }
+
+    #[test]
+    fn sons_des_armes() {
+        assert_eq!(son_tir("hk416f", false), ["tir-hk416f"]);
+        assert_eq!(son_tir("minimi", true), ["tir-minimi-lointain", "tir-minimi"]);
+        assert_eq!(son_tir("mitrailleuse-7-62-coaxiale", false), ["tir-mitrailleuse-7-62"]);
+        assert_eq!(son_tir("canon-155", true), ["depart-155"]);
+        assert!(son_tir("canon-25", false).is_empty());
+        assert_eq!(son_explosion(50, false, false), ["explosion-obus"]);
+        assert_eq!(son_explosion(30, true, true), ["explosion-bombe-lointaine", "explosion-bombe"]);
+        assert_eq!(son_explosion(60, false, false), ["explosion-roquette"]);
+        assert_eq!(son_explosion(5, false, false), ["explosion-grenade"]);
+        assert_eq!(son_moteur("chenille-lourd", true), Some("moteur-chenille"));
+        assert!(turbopropulseur("a400m") && !turbopropulseur("rafale-c-aasm"));
+        assert!(nom_sur("tir-hk416f") && !nom_sur("../x") && !nom_sur(""));
     }
 
     #[test]
