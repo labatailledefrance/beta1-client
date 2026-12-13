@@ -3,6 +3,10 @@
 //! de supervision : ce qui demande une action, le plus récent d'abord ; un clic
 //! choisit l'unité et la caméra la suit. Pas de résumé du front (D-04).
 //!
+//! Les alertes ont leur colonne, à gauche de celle des territoires et des interrupteurs des
+//! calques (bord droit) ; ses listes s'arrêtent au-dessus de ce qui monte du bas de l'écran
+//! (minicarte, panneaux) : autant de lignes que la place en laisse, les autres comptées.
+//!
 //! **Journal des alertes** (accessibilité, C-08) : chaque alerte vue depuis l'arrivée dans
 //! la partie, avec son heure de début et de fin, à relire à son rythme (bouton « Journal »
 //! du bandeau ou F4), page par page ; comme le journal d'une console de supervision, à côté
@@ -14,7 +18,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::protocol::{AlerteVue, GenreAlerte, TICKS_PER_SECOND};
 
 use super::charte::*;
-use super::{BANDEAU, Suivi, panneau};
+use super::{BANDEAU, BARRE, Suivi, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::selection::Selection;
 
@@ -22,13 +26,36 @@ use crate::selection::Selection;
 const MAX_LIGNES: usize = 6;
 /// Entrées gardées au plus dans le journal (les plus anciennes partent).
 const JOURNAL_MAX: usize = 500;
-/// Entrées par page du journal.
+/// Entrées par page du journal, au plus.
 const PAR_PAGE: usize = 10;
+/// Écart entre deux colonnes, et marge au-dessus de ce qui monte du bas (px).
+const MARGE: f32 = 12.0;
+/// Écart entre deux lignes d'une liste (px).
+const ECART: f32 = 3.0;
 
-/// Colonne du haut à droite : les territoires (posés plus tard, en tête), puis les
-/// alertes ; ils se suivent sans se chevaucher.
+/// Colonne du haut à droite : les territoires (posés plus tard).
 #[derive(Component)]
 pub struct ColonneDroite;
+/// Colonne des alertes et du journal, à gauche de la colonne de droite et des interrupteurs.
+#[derive(Component)]
+pub(super) struct ColonneAlertes;
+/// Pied du journal (pages, fermer).
+#[derive(Component)]
+pub(super) struct PiedJournal;
+
+/// Lignes qui tiennent dans la colonne des alertes : alertes en cours, entrées par page du
+/// journal ; mesurées sur la mise en page de l'image d'avant.
+#[derive(Resource)]
+pub struct Place {
+    alertes: usize,
+    journal: usize,
+}
+
+impl Default for Place {
+    fn default() -> Place {
+        Place { alertes: MAX_LIGNES, journal: PAR_PAGE }
+    }
+}
 /// Panneau des alertes.
 #[derive(Component)]
 pub(super) struct PanneauAlertes;
@@ -83,11 +110,13 @@ impl Journal {
         change
     }
 
-    /// Entrées de la page `page`, les plus récentes d'abord, et le nombre de pages.
-    pub fn page(&self, page: usize) -> (Vec<&Entree>, usize) {
-        let pages = self.entrees.len().div_ceil(PAR_PAGE).max(1);
+    /// Entrées de la page `page` (`par_page` par page), les plus récentes d'abord, et le
+    /// nombre de pages.
+    pub fn page(&self, page: usize, par_page: usize) -> (Vec<&Entree>, usize) {
+        let par_page = par_page.max(1);
+        let pages = self.entrees.len().div_ceil(par_page).max(1);
         let page = page.min(pages - 1);
-        (self.entrees.iter().rev().skip(page * PAR_PAGE).take(PAR_PAGE).collect(), pages)
+        (self.entrees.iter().rev().skip(page * par_page).take(par_page).collect(), pages)
     }
 }
 
@@ -162,15 +191,18 @@ pub fn age(secondes: u64) -> String {
 /// Lignes affichées : (unité, texte, âge), et le nombre des autres.
 type Lignes = (Vec<(u32, String, String)>, usize);
 
-/// Lignes à afficher : (unité, texte, âge), les plus récentes d'abord, [`MAX_LIGNES`] au
-/// plus, et le nombre des autres. `nom` donne le nom d'une unité.
-pub fn lignes(alertes: &[AlerteVue], tick: u64, nom: impl Fn(u32) -> String) -> Lignes {
+/// Lignes à afficher : (unité, texte, âge), les plus récentes d'abord, et le nombre des
+/// autres. `place` lignes tiennent ([`MAX_LIGNES`] au plus) : s'il y en a plus, la dernière
+/// place va à « et N autres » (une au moins reste). `nom` donne le nom d'une unité.
+pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(u32) -> String) -> Lignes {
     let mut a: Vec<&AlerteVue> = alertes.iter().collect();
     a.sort_by(|x, y| y.depuis.cmp(&x.depuis).then(x.unite.cmp(&y.unite)));
-    let autres = a.len().saturating_sub(MAX_LIGNES);
+    let place = place.clamp(1, MAX_LIGNES);
+    let montrees = if a.len() <= place { a.len() } else { (place - 1).max(1) };
+    let autres = a.len() - montrees;
     let l = a
         .into_iter()
-        .take(MAX_LIGNES)
+        .take(montrees)
         .map(|x| {
             let s = tick.saturating_sub(x.depuis) / u64::from(TICKS_PER_SECOND);
             (x.unite, format!("{} · {}", genre(x.genre), nom(x.unite)), age(s))
@@ -179,28 +211,26 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, nom: impl Fn(u32) -> String) -> 
     (l, autres)
 }
 
-/// Panneau (à la création de l'interface), caché sans alerte, dans la colonne de droite.
+/// Colonne de droite (les territoires y viendront) et colonne des alertes, à sa gauche :
+/// panneau des alertes, caché sans alerte, et journal (à la création de l'interface).
 pub(super) fn poser(commands: &mut Commands) {
-    let colonne = commands
-        .spawn((
-            ColonneDroite,
-            Node {
-                position_type: PositionType::Absolute,
-                right: px(12),
-                top: px(BANDEAU + 12.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::FlexEnd,
-                row_gap: px(10),
-                ..default()
-            },
-        ))
-        .id();
+    let colonne = || Node {
+        position_type: PositionType::Absolute,
+        right: px(MARGE),
+        top: px(BANDEAU + MARGE),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::FlexEnd,
+        row_gap: px(10),
+        ..default()
+    };
+    commands.spawn((ColonneDroite, colonne()));
+    let colonne = commands.spawn((ColonneAlertes, colonne())).id();
     let e = panneau(commands, Node { width: px(380), display: Display::None, ..default() }, PanneauAlertes);
     commands.entity(colonne).add_child(e);
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(8)), FlexDirection::Column, 4.0)).with_children(|i| {
             i.spawn(titre("Alertes", 20.0));
-            i.spawn((ListeAlertes, Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }));
+            i.spawn((ListeAlertes, Node { flex_direction: FlexDirection::Column, row_gap: px(ECART), ..default() }));
         });
     });
     let j = panneau(commands, Node { width: px(460), display: Display::None, ..default() }, PanneauJournal);
@@ -208,9 +238,87 @@ pub(super) fn poser(commands: &mut Commands) {
     commands.entity(j).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(8)), FlexDirection::Column, 4.0)).with_children(|i| {
             i.spawn(titre("Journal des alertes", 20.0));
-            i.spawn((ListeJournal, Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }));
+            i.spawn((ListeJournal, Node { flex_direction: FlexDirection::Column, row_gap: px(ECART), ..default() }));
         });
     });
+}
+
+/// Lignes de pas `pas` qui tiennent de `haut` à `bas`, `reste` pris par ce qui les entoure.
+pub fn tiennent(haut: f32, bas: f32, pas: f32, reste: f32) -> usize {
+    if pas <= 0.0 {
+        return 0;
+    }
+    ((bas - haut - reste) / pas).floor().max(0.0) as usize
+}
+
+/// Range la colonne des alertes : à gauche de la colonne de droite et des interrupteurs des
+/// calques ; dans chaque panneau (alertes, journal), autant de lignes que la place en laisse
+/// au-dessus de ce qui monte du bas de l'écran (minicarte, panneaux de l'affichage) et qui
+/// le croise. Mesuré sur la mise en page de l'image d'avant (pixels physiques).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(super) fn ranger(
+    mut place: ResMut<Place>,
+    fenetres: Query<&Window>,
+    mut colonne: Query<&mut Node, With<ColonneAlertes>>,
+    bord: Query<&ComputedNode, Or<(With<ColonneDroite>, With<crate::calques::ColonneInterrupteurs>)>>,
+    bas: Query<
+        (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
+        Or<(With<super::PanneauDe>, With<super::Encombre>)>,
+    >,
+    panneaux: Query<
+        (&ComputedNode, &UiGlobalTransform, Has<PanneauJournal>),
+        Or<(With<PanneauAlertes>, With<PanneauJournal>)>,
+    >,
+    listes: Query<(&ComputedNode, &UiGlobalTransform, Has<ListeJournal>), Or<(With<ListeAlertes>, With<ListeJournal>)>>,
+    lignes: Query<(&ComputedNode, Option<&ClicJournal>), Or<(With<BoutonAlerte>, With<ClicJournal>)>>,
+    pied: Query<&ComputedNode, With<PiedJournal>>,
+) {
+    // À gauche du bord droit : la plus large de ses colonnes (pixels logiques).
+    let large = bord.iter().map(|n| n.size().x * n.inverse_scale_factor()).fold(0.0, f32::max);
+    let droite = if large > 0.0 { MARGE + large + MARGE } else { MARGE };
+    if let Ok(mut n) = colonne.single_mut()
+        && n.right != px(droite)
+    {
+        n.right = px(droite);
+    }
+    let Ok(f) = fenetres.single() else { return };
+    let rect = |n: &ComputedNode, t: &UiGlobalTransform| Rect::from_center_size(t.translation, n.size());
+    for (n, t, journal) in &panneaux {
+        let (p, inv) = (rect(n, t), n.inverse_scale_factor());
+        let Some(l) = listes.iter().find(|(_, _, j)| *j == journal).map(|(n, t, _)| rect(n, t)) else { continue };
+        if p.height() <= 0.0 || inv <= 0.0 {
+            continue;
+        }
+        // Haut de ce qui monte du bas et croise le panneau ; sinon, la barre des onglets.
+        let fond = bas
+            .iter()
+            .filter(|(n, _, v)| v.get() && n.size().y > 0.0)
+            .map(|(n, t, _)| rect(n, t))
+            .filter(|r| r.min.x < p.max.x && r.max.x > p.min.x)
+            .map(|r| r.min.y)
+            .fold(f.physical_height() as f32 - BARRE / inv, f32::min)
+            - MARGE / inv;
+        let ecart = ECART / inv;
+        let apres = p.max.y - l.max.y;
+        // Pas d'une ligne : la plus haute affichée ; rien d'affiché, rien de mesuré.
+        let haute = lignes
+            .iter()
+            .filter(|(_, c)| if journal { matches!(c, Some(ClicJournal::Entree(_))) } else { c.is_none() })
+            .map(|(n, _)| n.size().y)
+            .fold(0.0, f32::max);
+        if haute <= 0.0 {
+            continue;
+        }
+        let (voulue, actuelle) = if journal {
+            let pied = pied.iter().map(|n| n.size().y).fold(0.0, f32::max);
+            (tiennent(l.min.y, fond, haute + ecart, pied + apres).clamp(1, PAR_PAGE), &mut place.journal)
+        } else {
+            (tiennent(l.min.y, fond, haute + ecart, apres - ecart).clamp(1, MAX_LIGNES), &mut place.alertes)
+        };
+        if *actuelle != voulue {
+            *actuelle = voulue;
+        }
+    }
 }
 
 /// Heure légale « 14:05:12 » d'un tick, dans la zone `zone` ; `None` avant l'horloge du serveur.
@@ -237,6 +345,7 @@ pub(super) fn journal(
     mut panneau: Query<&mut Node, With<PanneauJournal>>,
     contenu: Query<Entity, With<ListeJournal>>,
     menu: Res<super::options::Menu>,
+    place: Res<Place>,
     mut fait: Local<Option<PageFaite>>,
 ) {
     let s = &state.0;
@@ -288,7 +397,7 @@ pub(super) fn journal(
             _ => format!("unité {n}"),
         }
     };
-    let (entrees, pages) = j.page(j.page);
+    let (entrees, pages) = j.page(j.page, place.journal);
     let page = j.page.min(pages - 1);
     let total = j.entrees.len();
     let lignes: Vec<(String, String)> = entrees
@@ -314,7 +423,7 @@ pub(super) fn journal(
         }
         for (k, (t, fin)) in voulu.2.iter().enumerate() {
             // Rang dans le journal : les plus récentes d'abord.
-            let rang = total - 1 - (page * PAR_PAGE + k);
+            let rang = total - 1 - (page * place.journal.max(1) + k);
             let en_cours = fin == "en cours";
             l.spawn((
                 ClicJournal::Entree(rang),
@@ -334,33 +443,35 @@ pub(super) fn journal(
                 ],
             ));
         }
-        l.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|b| {
-            for (c, t) in [(ClicJournal::Page(false), "‹"), (ClicJournal::Page(true), "›")] {
+        l.spawn((PiedJournal, Node { column_gap: px(8), align_items: AlignItems::Center, ..default() })).with_children(
+            |b| {
+                for (c, t) in [(ClicJournal::Page(false), "‹"), (ClicJournal::Page(true), "›")] {
+                    b.spawn((
+                        c,
+                        RelativeCursorPosition::default(),
+                        Node {
+                            width: px(30),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(px(1)),
+                            ..default()
+                        },
+                        BackgroundColor(CADRE),
+                        BorderColor::all(TRAIT),
+                        children![texte(t, 18.0, PAPIER)],
+                    ));
+                }
+                b.spawn(texte(format!("page {} / {pages} · {total} alertes", page + 1), 16.0, DOUX));
+                b.spawn(Node { flex_grow: 1.0, ..default() });
                 b.spawn((
-                    c,
+                    ClicJournal::Fermer,
                     RelativeCursorPosition::default(),
-                    Node {
-                        width: px(30),
-                        justify_content: JustifyContent::Center,
-                        border: UiRect::all(px(1)),
-                        ..default()
-                    },
+                    Node { padding: UiRect::axes(px(8), px(0)), border: UiRect::all(px(1)), ..default() },
                     BackgroundColor(CADRE),
                     BorderColor::all(TRAIT),
-                    children![texte(t, 18.0, PAPIER)],
+                    children![texte("Fermer", 17.0, PAPIER)],
                 ));
-            }
-            b.spawn(texte(format!("page {} / {pages} · {total} alertes", page + 1), 16.0, DOUX));
-            b.spawn(Node { flex_grow: 1.0, ..default() });
-            b.spawn((
-                ClicJournal::Fermer,
-                RelativeCursorPosition::default(),
-                Node { padding: UiRect::axes(px(8), px(0)), border: UiRect::all(px(1)), ..default() },
-                BackgroundColor(CADRE),
-                BorderColor::all(TRAIT),
-                children![texte("Fermer", 17.0, PAPIER)],
-            ));
-        });
+            },
+        );
     });
     *fait = Some(voulu);
 }
@@ -377,6 +488,7 @@ pub(super) fn liste(
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
+    place: Res<Place>,
     mut faite: Local<Lignes>,
 ) {
     let s = &state.0;
@@ -407,7 +519,7 @@ pub(super) fn liste(
             _ => format!("unité {n}"),
         }
     };
-    let voulues = lignes(&s.alertes, s.tick_unites, nom);
+    let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, nom);
     if let Ok(mut n) = panneau.single_mut() {
         let d = if voulues.0.is_empty() { Display::None } else { Display::Flex };
         if n.display != d {
@@ -472,25 +584,39 @@ mod tests {
         // La même unité, une nouvelle alerte du même genre : une nouvelle entrée.
         assert!(j.noter(&[b, alerte(1, 300)], 310));
         assert_eq!(j.entrees.len(), 3);
-        let (page, pages) = j.page(0);
+        let (page, pages) = j.page(0, PAR_PAGE);
         assert_eq!((page[0].depuis, pages), (300, 1), "les plus récentes d'abord");
+        assert_eq!(j.page(0, 2).1, 2, "deux par page : deux pages");
         // Borné : les plus anciennes partent.
         for k in 0..(JOURNAL_MAX as u64 + 20) {
             j.noter(&[alerte(9, 1_000 + k)], 1_000 + k);
         }
         assert_eq!(j.entrees.len(), JOURNAL_MAX);
-        assert_eq!(j.page(999).0.len(), PAR_PAGE, "page au-delà : la dernière");
+        assert_eq!(j.page(999, PAR_PAGE).0.len(), PAR_PAGE, "page au-delà : la dernière");
+        assert_eq!(j.page(0, 0).0.len(), 1, "une par page au moins");
     }
 
     #[test]
     fn plus_recentes_d_abord_et_bornees() {
         let t = u64::from(TICKS_PER_SECOND);
         let a: Vec<AlerteVue> = (0..9).map(|k| alerte(k, k as u64 * 60 * t)).collect();
-        let (l, autres) = lignes(&a, 8 * 60 * t + 5 * t, |n| format!("u{n}"));
-        assert_eq!((l.len(), autres), (MAX_LIGNES, 3));
+        let (l, autres) = lignes(&a, 8 * 60 * t + 5 * t, MAX_LIGNES, |n| format!("u{n}"));
+        assert_eq!((l.len(), autres), (MAX_LIGNES - 1, 4), "la dernière place : « et 4 autres »");
         assert_eq!(l[0], (8, "Munitions basses · u8".to_owned(), "à l'instant".to_owned()));
         assert_eq!(l[1].2, "1 min");
+        let vide = |_| String::new();
+        assert_eq!(lignes(&a[..MAX_LIGNES], 0, MAX_LIGNES, vide).0.len(), MAX_LIGNES, "toutes tiennent");
+        assert_eq!(lignes(&a, 0, 3, vide).0.len(), 2, "peu de place");
+        assert_eq!(lignes(&a, 0, 0, vide).0.len(), 1, "une au moins");
         assert_eq!(age(45), "45 s");
         assert_eq!(age(7_300), "2 h");
+    }
+
+    #[test]
+    fn lignes_qui_tiennent() {
+        // 100 px de haut, des lignes de 20 px, 10 px pris autour : quatre.
+        assert_eq!(tiennent(0.0, 100.0, 20.0, 10.0), 4);
+        assert_eq!(tiennent(50.0, 40.0, 20.0, 0.0), 0, "rien au-dessus du bas");
+        assert_eq!(tiennent(0.0, 100.0, 0.0, 0.0), 0, "pas inconnu");
     }
 }

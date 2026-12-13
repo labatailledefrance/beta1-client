@@ -95,9 +95,13 @@ impl Calques {
     }
 }
 
-/// Colonne des interrupteurs, en bas à droite : couches, puis catégories de lieux.
+/// Section des catégories de lieux, sous les couches, dans la colonne des interrupteurs.
 #[derive(Component)]
 pub struct SectionLieux;
+/// Colonne des interrupteurs, en bas à droite : couches, puis catégories de lieux ; les
+/// alertes se rangent à sa gauche.
+#[derive(Component)]
+pub struct ColonneInterrupteurs;
 #[derive(Component)]
 struct BoutonCouche(usize);
 #[derive(Component)]
@@ -158,6 +162,7 @@ fn poser(mut commands: Commands) {
             r.spawn((
                 MiniCarte,
                 Bloque,
+                crate::interface::Encombre,
                 RelativeCursorPosition::default(),
                 ImageNode::default(),
                 BorderColor::all(TRAIT),
@@ -168,7 +173,11 @@ fn poser(mut commands: Commands) {
                 BorderColor::all(AMI),
                 Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)), ..default() },
             ));
-            r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() }).with_children(|p| {
+            r.spawn((
+                ColonneInterrupteurs,
+                Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() },
+            ))
+            .with_children(|p| {
                 for (k, nom) in NOMS.iter().enumerate() {
                     p.spawn((
                         RelativeCursorPosition::default(),
