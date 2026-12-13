@@ -8,6 +8,12 @@
 //! commune proche de la vue : son nom (`communes.bin` de la publication), ses zombies en vie
 //! et ses cadavres. Le bandeau du haut donne les totaux de la partie.
 //!
+//! Une étiquette prend la taille de son texte, quelle que soit la police (VT323, ou
+//! OpenDyslexic, bien plus large) : centrée sur la mairie, sans largeur imposée. Pour écarter
+//! celles qui se chevauchent, sa taille est celle que la mise en page a mesurée à l'image
+//! d'avant ; pas encore mesurée, elle est estimée avec une largeur de caractère recalibrée
+//! sur les mesures ([`Gabarit`]).
+//!
 //! Couleurs pour daltoniens (C-08) : rouge, jaune et vert sont le pire cas pour la
 //! protanopie et la deutéranopie ; elles deviennent vermillon, jaune et bleu (palette
 //! d'Okabe et Ito, de luminances bien distinctes), et les communes aux zombies sont
@@ -48,15 +54,67 @@ const OUTRE_MER: u32 = 97_000;
 pub const ECHELLE_ETIQUETTES: f32 = 80.0;
 /// Étiquettes au plus à l'écran.
 const ETIQUETTES: usize = 120;
-/// Largeur d'un caractère et hauteur d'une ligne des étiquettes (px, à peu près).
+/// Largeur d'un caractère et hauteur d'une ligne des étiquettes en VT323 (px), avant toute
+/// mesure.
 const CARACTERE: f32 = 7.5;
 const LIGNE: f32 = 18.0;
+/// Marge de chaque côté du texte d'une étiquette (px), dans son fond en contraste élevé.
+const MARGE: f32 = 4.0;
 
-/// Rectangle d'une étiquette centrée sur `s` (px) : (gauche, haut, largeur, hauteur).
-pub fn rectangle(s: Vec2, texte: &str) -> [f32; 4] {
-    let lignes = texte.lines().count().max(1) as f32;
-    let largeur = texte.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * CARACTERE + 8.0;
-    [s.x - largeur / 2.0, s.y - LIGNE / 2.0, largeur, lignes * LIGNE]
+/// Nombre de caractères de la plus longue ligne.
+fn colonnes(texte: &str) -> usize {
+    texte.lines().map(|l| l.chars().count()).max().unwrap_or(0)
+}
+
+/// Rectangle d'une étiquette de taille `taille` centrée sur `s` (px) : (gauche, haut,
+/// largeur, hauteur).
+pub fn rectangle(s: Vec2, taille: Vec2) -> [f32; 4] {
+    [s.x - taille.x / 2.0, s.y - taille.y / 2.0, taille.x, taille.y]
+}
+
+/// Taille des étiquettes : celles mesurées par la mise en page, et l'estimation des autres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gabarit {
+    /// Taille mesurée de l'étiquette de chaque commune (px de l'interface), marges comprises.
+    pub mesures: std::collections::HashMap<usize, Vec2>,
+    /// Largeur et hauteur d'un caractère, recalibrées sur les mesures (px).
+    pub caractere: Vec2,
+}
+
+impl Default for Gabarit {
+    fn default() -> Gabarit {
+        Gabarit { mesures: Default::default(), caractere: Vec2::new(CARACTERE, LIGNE) }
+    }
+}
+
+impl Gabarit {
+    /// Taille estimée d'un texte, sans mesure.
+    pub fn estimee(&self, texte: &str) -> Vec2 {
+        let lignes = texte.lines().count().max(1) as f32;
+        Vec2::new(colonnes(texte) as f32 * self.caractere.x + 2.0 * MARGE, lignes * self.caractere.y)
+    }
+
+    /// Taille de l'étiquette de la commune `k`, de texte `texte` : mesurée, sinon estimée.
+    pub fn taille(&self, k: usize, texte: &str) -> Vec2 {
+        self.mesures.get(&k).copied().unwrap_or_else(|| self.estimee(texte))
+    }
+
+    /// Retient la taille mesurée de l'étiquette de la commune `k`, qui montrait `texte`, et
+    /// recalibre le caractère (moyenne glissante : la police peut changer).
+    pub fn mesurer(&mut self, k: usize, texte: &str, taille: Vec2) {
+        let (n, lignes) = (colonnes(texte), texte.lines().count());
+        if taille.x <= 2.0 * MARGE || taille.y <= 0.0 || n == 0 || lignes == 0 {
+            return;
+        }
+        self.mesures.insert(k, taille);
+        let c = Vec2::new((taille.x - 2.0 * MARGE) / n as f32, taille.y / lignes as f32);
+        self.caractere = self.caractere * 0.9 + c * 0.1;
+    }
+
+    /// La police a changé : tout est à remesurer.
+    pub fn oublier(&mut self) {
+        *self = Gabarit::default();
+    }
 }
 
 /// Les étiquettes qui tiennent sans se chevaucher, dans l'ordre donné (les plus proches du
@@ -213,6 +271,7 @@ struct ControleRes {
     demandee: bool,
     /// Étiquettes : entité du texte, indice de la commune affichée.
     etiquettes: Vec<(Entity, Option<usize>)>,
+    gabarit: Gabarit,
 }
 
 /// Texte des totaux, dans le bandeau.
@@ -265,8 +324,13 @@ fn etiqueter(
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
-    mut textes: Query<(&mut Text, &mut Node, &mut Visibility)>,
+    mut textes: Query<(&mut Text, &mut Node, &mut Visibility, &ComputedNode)>,
+    (acces, polices): (Res<crate::accessibilite::Accessibilite>, Option<Res<crate::interface::charte::Polices>>),
 ) {
+    // Autre police (option pour la dyslexie, polices de la charte arrivées) : autres tailles.
+    if acces.is_changed() || polices.is_some_and(|p| p.is_changed()) {
+        c.gabarit.oublier();
+    }
     if c.etiquettes.is_empty() {
         for _ in 0..ETIQUETTES {
             let e = commands
@@ -278,7 +342,9 @@ fn etiqueter(
                     BackgroundColor(Color::NONE),
                     crate::interface::acces::EtiquetteCarte,
                     TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
-                    Node { position_type: PositionType::Absolute, ..default() },
+                    // Sans largeur imposée : la taille du texte ; centrée sur son point.
+                    Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(MARGE)), ..default() },
+                    UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
                     Visibility::Hidden,
                     GlobalZIndex(-1),
                 ))
@@ -313,8 +379,16 @@ fn etiqueter(
         voulues.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         voulues.truncate(ETIQUETTES * 3);
     }
-    let ControleRes { communes, etiquettes, .. } = &mut *c;
+    let ControleRes { communes, etiquettes, gabarit, .. } = &mut *c;
     let communes = communes.as_ref();
+    // Tailles mesurées par la mise en page à l'image d'avant, en pixels de l'interface.
+    for (e, affichee) in etiquettes.iter() {
+        if let (Some(k), Ok((t, _, vis, calcule))) = (affichee, textes.get(*e))
+            && *vis != Visibility::Hidden
+        {
+            gabarit.mesurer(*k, &t.0, calcule.size() * calcule.inverse_scale_factor());
+        }
+    }
     // Textes, puis seulement celles qui ne chevauchent pas une plus proche du centre ; en
     // pixels de l'interface (l'écran divisé par son échelle), comme leurs nœuds.
     let echelle = crate::accessibilite::echelle_ui();
@@ -326,19 +400,19 @@ fn etiqueter(
             Some((k, s, etiquette(&com.nom, state.0.communes.get(&com.code))))
         })
         .collect();
-    let rects: Vec<[f32; 4]> = avec_texte.iter().map(|(_, s, t)| rectangle(*s, t)).collect();
+    let rects: Vec<[f32; 4]> = avec_texte.iter().map(|(k, s, t)| rectangle(*s, gabarit.taille(*k, t))).collect();
     let gardes: Vec<usize> = sans_chevauchement(&rects).into_iter().take(ETIQUETTES).collect();
     for (rang, (e, affichee)) in etiquettes.iter_mut().enumerate() {
-        let Ok((mut t, mut n, mut vis)) = textes.get_mut(*e) else { continue };
-        match gardes.get(rang).map(|&g| (&avec_texte[g], rects[g])) {
-            Some(((k, _, texte), r)) => {
+        let Ok((mut t, mut n, mut vis, _)) = textes.get_mut(*e) else { continue };
+        match gardes.get(rang).map(|&g| &avec_texte[g]) {
+            Some((k, s, texte)) => {
                 if t.0 != *texte {
                     t.0 = texte.clone();
                 }
                 *affichee = Some(*k);
-                n.left = px(r[0]);
-                n.top = px(r[1]);
-                n.width = px(r[2]);
+                // Le centre de l'étiquette : `UiTransform` la décale de la moitié de sa taille.
+                n.left = px(s.x);
+                n.top = px(s.y);
                 if *vis != Visibility::Inherited {
                     *vis = Visibility::Inherited;
                 }
@@ -432,11 +506,37 @@ mod tests {
 
     #[test]
     fn etiquettes_sans_chevauchement() {
-        let a = rectangle(Vec2::new(100.0, 100.0), "Roscanvel\n405 zombies · 1 cadavre");
+        let g = Gabarit::default();
+        let t = "Roscanvel\n405 zombies · 1 cadavre";
+        let a = rectangle(Vec2::new(100.0, 100.0), g.taille(0, t));
         assert!(a[2] > 150.0 && (a[0] + a[2] / 2.0 - 100.0).abs() < 1e-3, "{a:?}");
-        let b = rectangle(Vec2::new(130.0, 110.0), "Crozon\n3 876 zombies · 0 cadavre");
-        let c = rectangle(Vec2::new(400.0, 100.0), "Lanvéoc\n903 zombies · 0 cadavre");
+        let b = rectangle(Vec2::new(130.0, 110.0), g.taille(1, "Crozon\n3 876 zombies · 0 cadavre"));
+        let c = rectangle(Vec2::new(400.0, 100.0), g.taille(2, "Lanvéoc\n903 zombies · 0 cadavre"));
         assert_eq!(sans_chevauchement(&[a, b, c]), vec![0, 2], "la deuxième chevauche la première");
+    }
+
+    #[test]
+    fn tailles_mesurees_puis_estimees() {
+        let mut g = Gabarit::default();
+        let t = "Roscanvel\n405 zombies · 1 cadavre";
+        assert_eq!(g.taille(7, t), g.estimee(t), "pas encore mesurée : estimée");
+        // OpenDyslexic : bien plus large que l'estimation pour VT323.
+        let mesuree = Vec2::new(300.0, 40.0);
+        g.mesurer(7, t, mesuree);
+        assert_eq!(g.taille(7, t), mesuree);
+        // Les autres étiquettes s'estiment désormais plus larges.
+        let avant = Gabarit::default().estimee("Crozon\n3 876 zombies · 0 cadavre").x;
+        for _ in 0..50 {
+            g.mesurer(7, t, mesuree);
+        }
+        let apres = g.estimee("Crozon\n3 876 zombies · 0 cadavre").x;
+        assert!(apres > avant * 1.4, "{avant} → {apres}");
+        assert!((g.caractere.y - 20.0).abs() < 0.5, "hauteur d'une ligne : {}", g.caractere.y);
+        // Mesure vide (nœud pas encore mis en page) : ignorée.
+        g.mesurer(8, t, Vec2::ZERO);
+        assert!(!g.mesures.contains_key(&8));
+        g.oublier();
+        assert_eq!(g, Gabarit::default());
     }
 
     #[test]
