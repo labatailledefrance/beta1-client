@@ -37,7 +37,7 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 
 Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran) et le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
 
-L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, couleurs pour daltoniens (vue contrôle, alertes, densités, lieux : palette d'Okabe et Ito, hachures et formes en plus de la couleur), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
+L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, daltonisme (protanopie, deutéranopie ou tritanopie : un filtre plein écran reporte les couleurs mal perçues sur celles qui le sont, interface et éditeur compris ; en plus, vue contrôle, alertes, densités et lieux en palette d'Okabe et Ito, avec hachures et formes), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
 
 | Commande | Effet |
 |---|---|
@@ -110,7 +110,8 @@ src/
                                affichages Construction et Logistique, menu d'options et crédits,
                                accessibilité appliquée (échelle, contraste élevé)
   options.rs                   réglages du joueur : graphismes, son, touches, fichiers de préférences
-  accessibilite.rs             réglages d'accessibilité, palettes pour daltoniens, éclat sans éclair
+  accessibilite.rs             réglages d'accessibilité, filtre et palettes pour daltoniens, éclat sans éclair
+  daltonisme.rs                filtre plein écran pour daltoniens (passe après l'interface)
   editeur/                     éditeur de scénario : interface (egui), fichier du scénario réécrit
                                sans perte (toml_edit), annuler et rétablir, copier-coller
   shaders/                     shaders WESL, intégrés au binaire

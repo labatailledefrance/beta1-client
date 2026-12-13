@@ -80,6 +80,7 @@ mod ciel_rendu;
 mod constructions;
 /// Vue contrôle par commune et totaux du bandeau.
 mod controle;
+mod daltonisme;
 /// Cache sur disque des fichiers immuables.
 mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.

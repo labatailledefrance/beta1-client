@@ -144,7 +144,7 @@ impl ReglageAcces {
     fn nom(self) -> &'static str {
         match self {
             ReglageAcces::Dyslexie => "Police pour la dyslexie",
-            ReglageAcces::Daltonisme => "Couleurs pour daltoniens",
+            ReglageAcces::Daltonisme => "Daltonisme",
             ReglageAcces::Echelle => "Échelle de l'interface",
             ReglageAcces::Contraste => "Contraste élevé",
             ReglageAcces::Camera => "Vitesse de la caméra",
@@ -156,7 +156,7 @@ impl ReglageAcces {
         let oui = |b: bool| if b { "Oui" } else { "Non" }.to_owned();
         match self {
             ReglageAcces::Dyslexie => oui(a.dyslexie),
-            ReglageAcces::Daltonisme => oui(a.daltonisme),
+            ReglageAcces::Daltonisme => a.daltonisme.nom().to_owned(),
             ReglageAcces::Echelle => format!("{} %", a.echelle),
             ReglageAcces::Contraste => oui(a.contraste),
             ReglageAcces::Camera => format!("{} %", a.camera),
@@ -168,7 +168,10 @@ impl ReglageAcces {
         match self {
             ReglageAcces::Dyslexie if a.dyslexie && dyslexie_absente => "police absente des données de ce serveur",
             ReglageAcces::Dyslexie => "OpenDyslexic dans tous les textes",
-            ReglageAcces::Daltonisme => "vue contrôle, alertes, calques, lieux",
+            ReglageAcces::Daltonisme if a.daltonisme == crate::accessibilite::Daltonisme::Aucun => {
+                "filtre plein écran et couleurs de la carte"
+            }
+            ReglageAcces::Daltonisme => "filtre plein écran ; carte : vue contrôle, alertes, calques, lieux",
             ReglageAcces::Echelle if a.facteur_interface() > crate::accessibilite::echelle_ui() + 0.001 => {
                 "limitée par la taille de la fenêtre"
             }
@@ -182,7 +185,7 @@ impl ReglageAcces {
     fn changer(self, a: &mut Accessibilite, sens: i32) {
         match self {
             ReglageAcces::Dyslexie => a.dyslexie = !a.dyslexie,
-            ReglageAcces::Daltonisme => a.daltonisme = !a.daltonisme,
+            ReglageAcces::Daltonisme => a.daltonisme = a.daltonisme.autre(sens),
             ReglageAcces::Echelle => a.echelle = (i32::from(a.echelle) + sens * i32::from(ECHELLE.2)).max(0) as u16,
             ReglageAcces::Contraste => a.contraste = !a.contraste,
             ReglageAcces::Camera => a.camera = (i32::from(a.camera) + sens * i32::from(CAMERA.2)).max(0) as u8,

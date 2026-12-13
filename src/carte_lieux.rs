@@ -139,10 +139,11 @@ fn recolorer(
     mut textes: Query<(&EtiquetteLieu, &mut TextColor)>,
     mut avant: Local<Option<bool>>,
 ) {
-    if *avant == Some(acces.daltonisme) {
+    let daltonisme = acces.daltonisme != crate::accessibilite::Daltonisme::Aucun;
+    if *avant == Some(daltonisme) {
         return;
     }
-    *avant = Some(acces.daltonisme);
+    *avant = Some(daltonisme);
     for (e, mut c) in &mut textes {
         let voulu = couleur(e.0);
         if c.0 != voulu {
