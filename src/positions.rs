@@ -119,10 +119,12 @@ pub fn regrouper(points: &mut [(u32, Vec2, Symbole, bool)], reunion: f32) -> Vec
     amas
 }
 
-/// L'amas dont l'icône est sous le point `p` de l'écran (le plus proche de son centre).
+/// L'amas dont l'icône est sous le point `p` de l'écran (le plus proche de son centre) ;
+/// les icônes suivent l'échelle de l'interface.
 pub fn sous(amas: &[Amas], p: Vec2) -> Option<&Amas> {
+    let k = crate::accessibilite::echelle_ui();
     amas.iter()
-        .filter(|a| (a.centre.x - p.x).abs() <= LARGEUR / 2.0 && (a.centre.y - p.y).abs() <= HAUTEUR / 2.0)
+        .filter(|a| (a.centre.x - p.x).abs() <= LARGEUR * k / 2.0 && (a.centre.y - p.y).abs() <= HAUTEUR * k / 2.0)
         .min_by(|a, b| a.centre.distance_squared(p).total_cmp(&b.centre.distance_squared(p)))
 }
 
@@ -192,7 +194,7 @@ fn calculer(
                 .is_ok_and(|i| s.unites[i].drapeaux & U_MORDUE != 0);
         points.push((p.numero, ecran, symbole(s.catalogue.as_ref(), p), mordue));
     }
-    icones.amas = regrouper(&mut points, REUNION);
+    icones.amas = regrouper(&mut points, REUNION * crate::accessibilite::echelle_ui());
 }
 
 /// Une icône posée à l'écran (rang dans la réserve) et son compte.
@@ -266,8 +268,9 @@ fn afficher(
         let choisie = a.numeros.iter().any(|x| sel.selection.0.contains(x));
         let epaisseur = if choisie { 2.0 } else { 1.0 };
         node.display = Display::Flex;
-        node.left = px(a.centre.x - LARGEUR / 2.0 - epaisseur);
-        node.top = px(a.centre.y - HAUTEUR / 2.0 - epaisseur);
+        let k = crate::accessibilite::echelle_ui();
+        node.left = px(a.centre.x / k - LARGEUR / 2.0 - epaisseur);
+        node.top = px(a.centre.y / k - HAUTEUR / 2.0 - epaisseur);
         node.width = px(LARGEUR + 2.0 * epaisseur);
         node.height = px(HAUTEUR + 2.0 * epaisseur);
         node.border = UiRect::all(px(epaisseur));

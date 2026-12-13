@@ -16,7 +16,8 @@
 //! - [`plages`] : plages HTTP regroupées par paquet (logique pure) ;
 //! - [`population`] : population de toutes les tiles, la France vue de loin (logique pure) ;
 //! - [`repli`] : repli face à la limite de débit (429), attente exponentielle (logique pure) ;
-//! - [`options`] : réglages du joueur, graphismes et touches réattribuables, fichiers de préférences (logique pure) ;
+//! - [`options`] : réglages du joueur, graphismes, volumes du son et touches réattribuables, fichiers de préférences (logique pure) ;
+//! - [`accessibilite`] : réglages d'accessibilité (police, couleurs pour daltoniens, échelle, contraste, caméra, épilepsie ; logique pure) ;
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`arbres`] : arbres semés d'après l'occupation du sol, densité réaliste, posés par morceaux de 125 m (logique pure) ;
 //! - [`modeles_arbres`] : modèles d'arbres faits par le projet, trois niveaux de détail, version brûlée et silhouette (`arbres.p24a` v2, textures `arbres.p24t` ; logique pure) ;
@@ -32,6 +33,7 @@
 //! - `reseau`, `disque`, `dossiers` et `app` : réseau, cache sur disque, dossiers de l'utilisateur
 //!   selon le système et application Bevy.
 
+pub mod accessibilite;
 pub mod arbres;
 pub mod batiments;
 pub mod cache;

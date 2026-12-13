@@ -17,6 +17,8 @@ pub const POLICE: &str = "polices/DotGothic16-Regular.ttf";
 /// Polices de l'interface (celles du site) : texte et titres.
 pub const POLICE_TEXTE: &str = "polices/VT323-Regular.ttf";
 pub const POLICE_TITRE: &str = "polices/Jersey10-Regular.ttf";
+/// Police de l'option d'accessibilité pour la dyslexie (OpenDyslexic, OFL-1.1).
+pub const POLICE_DYSLEXIE: &str = "polices/OpenDyslexic-Regular.otf";
 
 /// Chemins des publications courantes, validés : `/tiles/<id>/`, `/assets/<id>/`.
 #[derive(Debug, Clone, PartialEq, Eq)]

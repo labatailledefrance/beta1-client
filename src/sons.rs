@@ -21,7 +21,10 @@
 //! (`sons/<nom>.wav`, provisoires de `beta1-assets` en attendant les vrais). Pas
 //! encore reçu ou absent de la publication : le son générique de [`FICHIERS`], ou rien.
 //!
-//! M coupe ou remet le son. Sur la carte et le globe, seul le vent reste.
+//! Volumes par catégorie (onglet « Son » des options, [`crate::options::Volumes`]) : le
+//! général, puis les effets (bataille, machines, zombies), l'ambiance (vent, mer, pluie,
+//! oiseaux, incendies, musique) et les alertes et l'interface ; le général à zéro coupe tout
+//! le son. Sur la carte et le globe, seul le vent reste.
 //!
 //! Bevy décode un son avec un `unwrap()` : un fichier corrompu ferait tomber le
 //! client. Chaque fichier reçu est donc vérifié ([`valide`]) avant d'être confié
@@ -38,6 +41,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes, StateRes, VueRes};
+use crate::options::{Canal, Volumes};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -173,7 +177,7 @@ impl Plugin for SonsPlugin {
         app.init_resource::<SonsRes>()
             .insert_non_send(Requetes::<ReqSon>::new())
             .insert_non_send(Requetes::<ReqNomme>::new())
-            .add_systems(Update, (charger, couper, ponctuels, boucles));
+            .add_systems(Update, (charger, ponctuels, boucles));
     }
 }
 
@@ -201,18 +205,36 @@ enum Boucle {
     Musique,
 }
 
+impl Boucle {
+    /// Catégorie du son, pour son volume.
+    fn canal(self) -> Canal {
+        match self {
+            Boucle::Vent | Boucle::Vagues | Boucle::Pluie | Boucle::Oiseaux | Boucle::Incendie | Boucle::Musique => {
+                Canal::Ambiance
+            }
+            Boucle::Rotor(_)
+            | Boucle::Reacteur(_)
+            | Boucle::Moteur(_)
+            | Boucle::Navire(_)
+            | Boucle::Foule
+            | Boucle::Course => Canal::Effets,
+        }
+    }
+}
+
 /// Un bruit en boucle voulu à cette image : sorte, volume, vitesse de lecture, son nommé
 /// (à défaut, le son générique de la sorte).
 type Voulue = (Boucle, f32, f32, Option<&'static str>);
 
 /// Un son ponctuel en attente de sa propagation : instant (s), sons nommés (le premier reçu
-/// est joué), à défaut le fichier générique, volume, vitesse de lecture.
+/// est joué), à défaut le fichier générique, volume, vitesse de lecture, catégorie.
 struct Attente {
     t: f32,
     noms: Vec<String>,
     rang: Option<usize>,
     volume: f32,
     vitesse: f32,
+    canal: Canal,
 }
 
 /// Un son ponctuel à mettre en attente : sons nommés, fichier générique, distance (m).
@@ -233,7 +255,6 @@ struct SonsRes {
     nommes: HashMap<String, Nomme>,
     noms: Vec<String>,
     a_demander: Vec<String>,
-    muet: bool,
     /// Dernier tick dont les tirs et les explosions ont été joués.
     vu: u64,
     attente: Vec<Attente>,
@@ -339,14 +360,6 @@ fn nom_sur(nom: &str) -> bool {
     !nom.is_empty() && nom.len() <= 64 && nom.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-')
 }
 
-/// M : coupe ou remet le son.
-fn couper(clavier: Res<ButtonInput<KeyCode>>, touches: Res<crate::options::Touches>, mut s: ResMut<SonsRes>) {
-    if touches.juste(crate::options::Action::Son, &clavier) {
-        s.muet = !s.muet;
-        info!("son {}", if s.muet { "coupé" } else { "remis" });
-    }
-}
-
 /// Oreille : la caméra du rendu, si on est au sol (ni carte lointaine ni globe).
 fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>, globe: &GlobeRes) -> Option<Vec3> {
     if globe.actif() {
@@ -421,6 +434,7 @@ fn ponctuels(
     souris: Res<ButtonInput<MouseButton>>,
     survols: Query<&RelativeCursorPosition>,
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
+    volumes: Res<Volumes>,
 ) {
     let s = &mut *s;
     let maintenant = temps.elapsed_secs();
@@ -448,12 +462,12 @@ fn ponctuels(
     for nom in interface {
         let noms = vec![nom.to_owned()];
         s.choisir(&noms, None);
-        s.attente.push(Attente { t: maintenant, noms, rang: None, volume: 0.5, vitesse: 1.0 });
+        s.attente.push(Attente { t: maintenant, noms, rang: None, volume: 0.5, vitesse: 1.0, canal: Canal::Interface });
     }
     let (Some(v), Some(oeil)) = (&vue.0, oreille(&cameras, &globe)) else {
         s.vu = etat.tick_unites;
         s.attente.retain(|a| a.rang.is_none());
-        jouer(&mut commands, s, maintenant);
+        jouer(&mut commands, s, maintenant, &volumes);
         return;
     };
     let distance = |p: Pos| crate::app::sol(v, Some(&terrain), p).distance(oeil);
@@ -521,17 +535,18 @@ fn ponctuels(
         // Demandés dès maintenant : reçus, souvent, avant l'arrivée du son.
         s.choisir(&noms, None);
         let vitesse = 0.94 + (s.tirer() % 1000) as f32 / 1000.0 * 0.12;
-        s.attente.push(Attente { t: maintenant + d / SON, noms, rang, volume: vol, vitesse });
+        s.attente.push(Attente { t: maintenant + d / SON, noms, rang, volume: vol, vitesse, canal: Canal::Effets });
     }
-    jouer(&mut commands, s, maintenant);
+    jouer(&mut commands, s, maintenant, &volumes);
 }
 
-/// Joue les sons ponctuels arrivés, s'il reste des voix.
-fn jouer(commands: &mut Commands, s: &mut SonsRes, maintenant: f32) {
+/// Joue les sons ponctuels arrivés, s'il reste des voix, au volume de leur catégorie.
+fn jouer(commands: &mut Commands, s: &mut SonsRes, maintenant: f32, volumes: &Volumes) {
     let (prets, reste): (Vec<Attente>, Vec<Attente>) = s.attente.drain(..).partition(|a| a.t <= maintenant);
     s.attente = reste;
-    for a in prets {
-        if s.muet || s.voix.len() >= VOIX {
+    for mut a in prets {
+        a.volume *= volumes.gain(a.canal);
+        if a.volume < SEUIL || s.voix.len() >= VOIX {
             continue;
         }
         let Some(h) = s.choisir(&a.noms, a.rang) else { continue };
@@ -604,6 +619,7 @@ fn boucles(
     vehicules: Res<crate::vehicules::VehiculesRes>,
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut sinks: Query<&mut AudioSink>,
+    volumes: Res<Volumes>,
 ) {
     let s = &mut *s;
     let etat = &state.0;
@@ -718,12 +734,11 @@ fn boucles(
         }
         garde
     });
-    let muet = s.muet;
     for (b, vol, vitesse, nom) in voulues {
         if vol <= 0.0 {
             continue;
         }
-        let vol = if muet { 0.0 } else { vol };
+        let vol = vol * volumes.gain(b.canal());
         match s.boucles.get(&b) {
             Some(e) => {
                 if let Ok(mut sink) = sinks.get_mut(*e) {

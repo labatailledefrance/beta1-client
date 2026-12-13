@@ -1,7 +1,8 @@
-//! Réglages du joueur (menu d'options) : graphismes, un réglage à la fois, et touches
-//! du clavier réattribuables. Logique pure : valeurs par défaut, bornes, conflits,
-//! lecture et écriture des fichiers de préférences (`graphismes`, `touches`). Le menu
-//! et l'application au rendu sont dans `interface::options`.
+//! Réglages du joueur (menu d'options) : graphismes, un réglage à la fois, volumes du son
+//! par catégorie, et touches du clavier réattribuables. Logique pure : valeurs par défaut,
+//! bornes, conflits, lecture et écriture des fichiers de préférences (`graphismes`, `sons`,
+//! `touches`). Le menu et l'application au rendu sont dans `interface::options` ; les
+//! réglages d'accessibilité dans [`crate::accessibilite`].
 //!
 //! Les touches sont des positions physiques ([`KeyCode`]) : Z, Q, S, D sur un clavier
 //! AZERTY sont W, A, S, D en QWERTY. Leur nom à l'écran est celui que le clavier du
@@ -38,7 +39,7 @@ pub enum Action {
     Ravitailler,
     Decontaminer,
     Tourner,
-    Son,
+    JournalAlertes,
     Cinema,
     Capture,
     SuivreUnite,
@@ -76,7 +77,7 @@ impl Action {
         Action::Ravitailler,
         Action::Decontaminer,
         Action::Tourner,
-        Action::Son,
+        Action::JournalAlertes,
         Action::Cinema,
         Action::Capture,
         Action::SuivreUnite,
@@ -111,7 +112,7 @@ impl Action {
             Action::Ravitailler => "ravitailler",
             Action::Decontaminer => "decontaminer",
             Action::Tourner => "tourner",
-            Action::Son => "son",
+            Action::JournalAlertes => "journal-alertes",
             Action::Cinema => "cinema",
             Action::Capture => "capture",
             Action::SuivreUnite => "suivre-unite",
@@ -147,7 +148,7 @@ impl Action {
             Action::Ravitailler => "Ravitailler",
             Action::Decontaminer => "Décontaminer",
             Action::Tourner => "Tourner (construction, patrouille)",
-            Action::Son => "Couper le son",
+            Action::JournalAlertes => "Journal des alertes",
             Action::Cinema => "Mode cinéma (masquer l'interface)",
             Action::Capture => "Capture d'écran",
             Action::SuivreUnite => "Caméra : suivre l'unité choisie",
@@ -184,7 +185,7 @@ impl Action {
             Action::Ravitailler => (KeyV, None),
             Action::Decontaminer => (KeyX, None),
             Action::Tourner => (KeyR, None),
-            Action::Son => (KeyM, None),
+            Action::JournalAlertes => (F4, None),
             Action::Cinema => (KeyH, None),
             Action::Capture => (F12, None),
             Action::SuivreUnite => (KeyJ, None),
@@ -613,6 +614,80 @@ impl Graphismes {
     }
 }
 
+/// Catégorie d'un son, chacune son curseur (menu « Son ») sous le volume général.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Canal {
+    /// Tirs, explosions, sifflements, cris et foule des zombies, moteurs, rotors, réacteurs.
+    Effets,
+    /// Vent, mer, pluie, oiseaux, incendies, musique du menu.
+    Ambiance,
+    /// Clics, ordres donnés, nouvelles alertes.
+    Interface,
+}
+
+/// Pas des curseurs de volume (%).
+pub const VOLUME_PAS: u8 = 10;
+
+/// Volumes (%) : le général, puis un par catégorie. Le général à zéro coupe tout le son.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Volumes {
+    pub general: u8,
+    pub effets: u8,
+    pub ambiance: u8,
+    pub interface: u8,
+}
+
+impl Default for Volumes {
+    fn default() -> Self {
+        Volumes { general: 100, effets: 100, ambiance: 100, interface: 100 }
+    }
+}
+
+impl Volumes {
+    /// Ramenés entre 0 et 100, au pas.
+    pub fn borne(mut self) -> Volumes {
+        for v in [&mut self.general, &mut self.effets, &mut self.ambiance, &mut self.interface] {
+            *v = ((*v).min(100) + VOLUME_PAS / 2) / VOLUME_PAS * VOLUME_PAS;
+        }
+        self
+    }
+
+    /// Gain d'un son de la catégorie `c` : le général fois le sien.
+    pub fn gain(&self, c: Canal) -> f32 {
+        let canal = match c {
+            Canal::Effets => self.effets,
+            Canal::Ambiance => self.ambiance,
+            Canal::Interface => self.interface,
+        };
+        f32::from(self.general) / 100.0 * f32::from(canal) / 100.0
+    }
+
+    /// Fichier de préférences (`sons`) : `cle = valeur`, une ligne par curseur.
+    pub fn ecrire(&self) -> String {
+        format!(
+            "general = {}\neffets = {}\nambiance = {}\ninterface = {}\n",
+            self.general, self.effets, self.ambiance, self.interface
+        )
+    }
+
+    /// Lit le fichier : un curseur absent ou illisible garde sa valeur par défaut.
+    pub fn lire(texte: &str) -> Volumes {
+        let mut v = Volumes::default();
+        for ligne in texte.lines() {
+            let Some((cle, x)) = ligne.split_once('=') else { continue };
+            let Ok(x) = x.trim().parse::<u8>() else { continue };
+            match cle.trim() {
+                "general" => v.general = x,
+                "effets" => v.effets = x,
+                "ambiance" => v.ambiance = x,
+                "interface" => v.interface = x,
+                _ => {}
+            }
+        }
+        v.borne()
+    }
+}
+
 /// Distances de rendu en cours, lues par le relief, le bâti et les arbres à chaque image.
 static RELIEF_M: AtomicU32 = AtomicU32::new(0);
 static ARBRES_M: AtomicU32 = AtomicU32::new(0);
@@ -680,15 +755,15 @@ mod tests {
         assert_eq!(t.donner(Action::CameraAvant, 0, KeyCode::KeyW), None);
         assert_eq!(t.de(Action::CameraAvant), [Some(KeyCode::KeyW), None]);
         // Échap et les touches de modification ne se donnent pas.
-        assert_eq!(t.donner(Action::Son, 0, KeyCode::Escape), None);
-        assert_eq!(t.donner(Action::Son, 0, KeyCode::ShiftLeft), None);
-        assert_eq!(t.de(Action::Son), [Some(KeyCode::KeyM), None]);
+        assert_eq!(t.donner(Action::Cinema, 0, KeyCode::Escape), None);
+        assert_eq!(t.donner(Action::Cinema, 0, KeyCode::ShiftLeft), None);
+        assert_eq!(t.de(Action::Cinema), [Some(KeyCode::KeyH), None]);
     }
 
     #[test]
     fn touches_aller_retour() {
         let mut t = Touches::default();
-        t.donner(Action::Son, 1, KeyCode::F9);
+        t.donner(Action::Cinema, 1, KeyCode::F9);
         t.effacer(Action::Territoire6, 0);
         assert!(t.apprendre(KeyCode::KeyW, "z"));
         assert!(!t.apprendre(KeyCode::KeyW, "Z"));
@@ -703,16 +778,21 @@ mod tests {
     #[test]
     fn lire_resiste_aux_fichiers_abimes() {
         // Actions inconnues, touches inconnues, touche donnée deux fois, ligne vide.
-        let t = Touches::lire("inconnue = KeyA\ntenir = KeyQ Bidule\nson = KeyQ\nfrapper =\n\nsans egal\n");
+        let t = Touches::lire("inconnue = KeyA\ntenir = KeyQ Bidule\ncinema = KeyQ\nfrapper =\n\nsans egal\n");
         assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyQ), None]);
-        assert_eq!(t.de(Action::Son), [None, None]);
+        assert_eq!(t.de(Action::Cinema), [None, None]);
         assert_eq!(t.de(Action::Frapper), [None, None]);
         // Une action absente du fichier garde ses touches, sauf celles prises.
         assert_eq!(t.de(Action::Patrouiller), [Some(KeyCode::KeyP), None]);
-        let t = Touches::lire("son = KeyT");
-        assert_eq!(t.de(Action::Son), [Some(KeyCode::KeyT), None]);
+        let t = Touches::lire("cinema = KeyT");
+        assert_eq!(t.de(Action::Cinema), [Some(KeyCode::KeyT), None]);
         assert_eq!(t.de(Action::Tenir), [None, None]);
         assert_eq!(Touches::lire(""), Touches::default());
+        // L'ancienne action « son » (M, coupure du son, retirée) : ignorée, M reste libre.
+        let t = Touches::lire("son = KeyM\ntenir = KeyT\n");
+        assert_eq!(t.action_de(KeyCode::KeyM), None);
+        assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyT), None]);
+        assert_eq!(Touches::lire("son = KeyT"), Touches::default());
     }
 
     #[test]
@@ -758,5 +838,17 @@ mod tests {
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
         assert_eq!(g.batiments_km(), 7.0);
         assert_eq!(Graphismes { batiments: 3, ..g }.batiments_km(), 9.5);
+    }
+
+    #[test]
+    fn volumes_aller_retour_et_gains() {
+        let v = Volumes { general: 50, effets: 30, ambiance: 0, interface: 100 };
+        assert_eq!(Volumes::lire(&v.ecrire()), v);
+        assert_eq!(Volumes::lire(""), Volumes::default());
+        let b = Volumes::lire("general = 255\neffets = 44\nambiance = -3\ninterface = 6");
+        assert_eq!((b.general, b.effets, b.ambiance, b.interface), (100, 40, 100, 10));
+        assert!((v.gain(Canal::Effets) - 0.15).abs() < 1e-6);
+        assert_eq!(v.gain(Canal::Ambiance), 0.0);
+        assert_eq!(Volumes { general: 0, ..v }.gain(Canal::Interface), 0.0, "le général à zéro coupe tout");
     }
 }

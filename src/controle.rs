@@ -8,6 +8,11 @@
 //! commune proche de la vue : son nom (`communes.bin` de la publication), ses zombies en vie
 //! et ses cadavres. Le bandeau du haut donne les totaux de la partie.
 //!
+//! Couleurs pour daltoniens (C-08) : rouge, jaune et vert sont le pire cas pour la
+//! protanopie et la deutéranopie ; elles deviennent vermillon, jaune et bleu (palette
+//! d'Okabe et Ito, de luminances bien distinctes), et les communes aux zombies sont
+//! hachurées : l'état se lit sans la couleur (WCAG 1.4.1).
+//!
 //! Logique pure ici (couleurs, pixels, textes) ; les couches de la carte sont posées par
 //! `app` avec les tuiles, les étiquettes et le bandeau par ce module.
 
@@ -26,6 +31,14 @@ use crate::terrain::Terrain;
 pub const ROUGE: [u8; 3] = [168, 52, 44];
 pub const JAUNE: [u8; 3] = [196, 164, 64];
 pub const VERT: [u8; 3] = [72, 138, 76];
+/// Pour daltoniens : vermillon, jaune, bleu (Okabe et Ito), un peu assombris sous les étiquettes.
+pub const ROUGE_DALTONIEN: [u8; 3] = [200, 88, 0];
+pub const JAUNE_DALTONIEN: [u8; 3] = [226, 214, 62];
+pub const VERT_DALTONIEN: [u8; 3] = [0, 107, 168];
+/// Hachures des communes aux zombies (pour daltoniens) : un trait sombre toutes les
+/// [`PAS_HACHURES`] pixels, en diagonale.
+const HACHURE: [u8; 3] = [110, 46, 0];
+const PAS_HACHURES: usize = 6;
 /// Limite entre deux communes.
 const LIMITE: [u8; 3] = [32, 28, 30];
 /// Premier code de commune d'outre-mer (971…).
@@ -85,13 +98,22 @@ pub fn statut(code: u32, e: Option<&EtatCommune>) -> Option<Statut> {
     })
 }
 
-/// Couleur d'un statut.
-pub fn couleur(s: Statut) -> [u8; 3] {
-    match s {
-        Statut::Rouge => ROUGE,
-        Statut::Jaune => JAUNE,
-        Statut::Vert => VERT,
+/// Couleur d'un statut, pour daltoniens ou non.
+pub fn couleur(s: Statut, daltonisme: bool) -> [u8; 3] {
+    match (s, daltonisme) {
+        (Statut::Rouge, false) => ROUGE,
+        (Statut::Jaune, false) => JAUNE,
+        (Statut::Vert, false) => VERT,
+        (Statut::Rouge, true) => ROUGE_DALTONIEN,
+        (Statut::Jaune, true) => JAUNE_DALTONIEN,
+        (Statut::Vert, true) => VERT_DALTONIEN,
     }
+}
+
+/// Couleur d'une commune dans la vue contrôle : celle de son statut, et vrai si elle est
+/// hachurée (zombies, couleurs pour daltoniens).
+pub fn teinte(s: Statut, daltonisme: bool) -> ([u8; 3], bool) {
+    (couleur(s, daltonisme), daltonisme && s == Statut::Rouge)
 }
 
 /// Communes d'une tuile de la carte, en palette : ce qu'il en faut garder pour repeindre la
@@ -120,19 +142,25 @@ impl CommunesTuile {
 }
 
 /// Pixels RGBA (sRGB) de la vue contrôle d'une tuile : chaque commune opaque de sa couleur
-/// (`couleur(code)`), ses limites plus sombres ; transparent hors des communes ou pour une
-/// commune dont l'état n'est pas encore connu.
-pub fn pixels(t: &CommunesTuile, couleur: impl Fn(u32) -> Option<[u8; 3]>) -> Vec<u8> {
-    let couleurs: Vec<Option<[u8; 3]>> = t.palette.iter().map(|&c| couleur(c)).collect();
+/// (`couleur(code)` : couleur, hachures), ses limites plus sombres ; transparent hors des
+/// communes ou pour une commune dont l'état n'est pas encore connu.
+pub fn pixels(t: &CommunesTuile, couleur: impl Fn(u32) -> Option<([u8; 3], bool)>) -> Vec<u8> {
+    let couleurs: Vec<Option<([u8; 3], bool)>> = t.palette.iter().map(|&c| couleur(c)).collect();
     let mut px = vec![0u8; N * N * 4];
     for j in 0..N {
         for i in 0..N {
             let k = j * N + i;
             let x = t.indices[k];
-            let Some(Some(rgb)) = couleurs.get(usize::from(x)) else { continue };
+            let Some(Some((rgb, hachures))) = couleurs.get(usize::from(x)) else { continue };
             let limite = (i + 1 < N && t.indices[k + 1] != x && t.indices[k + 1] != u16::MAX)
                 || (j + 1 < N && t.indices[k + N] != x && t.indices[k + N] != u16::MAX);
-            let rgb = if limite { LIMITE } else { *rgb };
+            let rgb = if limite {
+                LIMITE
+            } else if *hachures && (i + j) % PAS_HACHURES < 2 {
+                HACHURE
+            } else {
+                *rgb
+            };
             px[k * 4..k * 4 + 3].copy_from_slice(&rgb);
             px[k * 4 + 3] = 255;
         }
@@ -244,8 +272,11 @@ fn etiqueter(
             let e = commands
                 .spawn((
                     Text::new(""),
-                    TextFont { font_size: bevy::text::FontSize::Px(15.0), ..default() },
+                    crate::interface::charte::Style::Texte(15.0),
                     TextColor(crate::interface::charte::PAPIER),
+                    // Fond uni en contraste élevé (transparent sinon).
+                    BackgroundColor(Color::NONE),
+                    crate::interface::acces::EtiquetteCarte,
                     TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
                     Node { position_type: PositionType::Absolute, ..default() },
                     Visibility::Hidden,
@@ -284,10 +315,13 @@ fn etiqueter(
     }
     let ControleRes { communes, etiquettes, .. } = &mut *c;
     let communes = communes.as_ref();
-    // Textes, puis seulement celles qui ne chevauchent pas une plus proche du centre.
+    // Textes, puis seulement celles qui ne chevauchent pas une plus proche du centre ; en
+    // pixels de l'interface (l'écran divisé par son échelle), comme leurs nœuds.
+    let echelle = crate::accessibilite::echelle_ui();
     let avec_texte: Vec<(usize, Vec2, String)> = voulues
         .iter()
-        .filter_map(|&(_, k, s)| {
+        .map(|&(d, k, s)| (d, k, s / echelle))
+        .filter_map(|(_, k, s)| {
             let com = communes?.communes().get(k)?;
             Some((k, s, etiquette(&com.nom, state.0.communes.get(&com.code))))
         })
@@ -362,12 +396,38 @@ mod tests {
         }
         let ct = CommunesTuile::de(&t);
         assert_eq!(ct.palette, vec![29_022, 29_238]);
-        let px = pixels(&ct, |c| (c == 29_238).then_some(ROUGE));
+        let px = pixels(&ct, |c| (c == 29_238).then_some((ROUGE, false)));
         let a = |i: usize, j: usize| &px[(j * N + i) * 4..(j * N + i) * 4 + 4];
         assert_eq!(a(10, 10), [ROUGE[0], ROUGE[1], ROUGE[2], 255]);
         assert_eq!(a(N / 2 - 1, 10)[..3], LIMITE, "limite");
         assert_eq!(a(200, 10)[3], 0, "commune inconnue : transparente");
         assert_eq!(a(10, 0)[3], 0, "mer : transparente");
+        // Pour daltoniens : la commune aux zombies est hachurée, les autres non.
+        let (rouge, h) = teinte(Statut::Rouge, true);
+        assert!(h && !teinte(Statut::Jaune, true).1 && !teinte(Statut::Rouge, false).1);
+        let px = pixels(&ct, |c| (c == 29_238).then_some((rouge, h)));
+        let a = |i: usize, j: usize| px[(j * N + i) * 4..(j * N + i) * 4 + 3].to_vec();
+        assert_eq!(a(6, 6), HACHURE.to_vec());
+        assert_eq!(a(7, 9), rouge.to_vec());
+    }
+
+    #[test]
+    fn couleurs_pour_daltoniens_distinctes() {
+        // Luminance relative (WCAG) : les trois états se distinguent sans la teinte.
+        let l = |c: [u8; 3]| {
+            let v = |x: u8| {
+                let x = f32::from(x) / 255.0;
+                if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * v(c[0]) + 0.7152 * v(c[1]) + 0.0722 * v(c[2])
+        };
+        let ratio = |a: [u8; 3], b: [u8; 3]| {
+            let (x, y) = (l(a).max(l(b)), l(a).min(l(b)));
+            (x + 0.05) / (y + 0.05)
+        };
+        assert!(ratio(JAUNE_DALTONIEN, ROUGE_DALTONIEN) > 2.5);
+        assert!(ratio(JAUNE_DALTONIEN, VERT_DALTONIEN) > 3.0);
+        assert!(ratio(ROUGE_DALTONIEN, VERT_DALTONIEN) > 1.2);
     }
 
     #[test]

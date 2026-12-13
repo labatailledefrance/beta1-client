@@ -10,6 +10,10 @@
 //!
 //! Avec un `effets.p24t` sans planche d'explosion (publication plus ancienne), le module
 //! `feux` garde ses boules de feu en sphères, et les départs ne sont pas dessinés.
+//!
+//! Mode épilepsie (C-08) : la boule de feu n'éclaire plus d'un coup, elle monte en une
+//! seconde jusqu'au tiers de son éclat ([`crate::accessibilite::eclat`]) ; un départ de coup
+//! n'est plus que sa fumée.
 
 use std::collections::BTreeMap;
 
@@ -265,6 +269,7 @@ fn poser(
     }
     let base_feu = COUCHES as f32;
     let base_fumee = (COUCHES + IMAGES_EXPLOSION) as f32;
+    let epilepsie = crate::accessibilite::epilepsie();
     for Voulu { cle: k, pied, bouche: bouche_dessinee, cote, duree, vie, incendiaire, age } in voulus {
         let effet = x.effets.entry(k).or_insert_with(|| {
             let mut panneau = |additif: bool| {
@@ -306,6 +311,8 @@ fn poser(
         // La fumée dérive au vent et, la planche finie, monte encore un peu.
         let monte = (age - duree).max(0.0) * 1.5;
         let p = base + Vec3::new(vent[0] * age * 0.6, vent[1] * age * 0.6, monte);
+        // Mode épilepsie : flammes sans éclair, aucune pour un départ.
+        let eclat = if depart && epilepsie { 0.0 } else { crate::accessibilite::eclat(age, epilepsie) };
         for ((ent, h), base, flammes) in [(&effet.feu, base_feu, true), (&effet.fumee, base_fumee, false)] {
             if let Ok((mut tr, mut vi)) = poses.get_mut(*ent) {
                 tr.translation = p;
@@ -315,6 +322,7 @@ fn poser(
                 }
             }
             if let Some(mut mat) = mats.get_mut(h) {
+                let op = if flammes { op * eclat } else { op };
                 mat.reglage = Vec4::new(base + a as f32, base + b as f32, fondu, op);
                 mat.teinte = match (flammes, incendiaire, depart) {
                     (true, true, _) => Vec4::new(1.0, 0.62, 0.38, 1.0),

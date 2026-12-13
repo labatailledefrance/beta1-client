@@ -11,7 +11,8 @@
 //! - des **braises** qui montent en tourbillonnant et filent au vent ;
 //! - un **panache de fumée** : des bouffées qui montent, grossissent et dérivent
 //!   avec le vent ;
-//! - une **lueur** orange sur ce qui entoure le foyer ;
+//! - une **lueur** orange sur ce qui entoure le foyer, qui vacille (fixe et flammes moins
+//!   vives en mode épilepsie, C-08) ;
 //! - le **sol brûlé** : des bandes noircies, une par plage de cases d'une ligne.
 //!
 //! Toute l'animation est dans le shader (`feu.wesl`) : le CPU ne refait le
@@ -533,8 +534,13 @@ fn poser(
         for (h, fumee) in [(&c.flammes, false), (&c.fumee, true)] {
             if let Some(mut m) = mats_feu.get_mut(h) {
                 m.reglage = Vec4::new(vent[0], vent[1], t, IMAGES as f32);
-                m.lumiere =
-                    if fumee { Vec4::new(clarte, clarte, clarte * 1.02, 1.0) } else { Vec4::new(1.0, 1.0, 1.0, 1.0) };
+                // Mode épilepsie : flammes moins vives (leur scintillement ne fait plus d'éclair).
+                let flammes = if crate::accessibilite::epilepsie() { 0.6 } else { 1.0 };
+                m.lumiere = if fumee {
+                    Vec4::new(clarte, clarte, clarte * 1.02, 1.0)
+                } else {
+                    Vec4::new(1.0, 1.0, 1.0, flammes)
+                };
             }
         }
     }
@@ -551,8 +557,12 @@ fn poser(
         if let Some((e, p, _)) = r.lueur
             && let Ok((mut tr, mut vi)) = poses.get_mut(e)
         {
-            // La lueur vacille.
-            let vacille = 1.0 + 0.15 * (t * 7.0).sin() * (t * 2.3 + p[0]).sin();
+            // La lueur vacille (fixe en mode épilepsie).
+            let vacille = if crate::accessibilite::epilepsie() {
+                1.0
+            } else {
+                1.0 + 0.15 * (t * 7.0).sin() * (t * 2.3 + p[0]).sin()
+            };
             tr.translation = Vec3::new(c[0] + p[0], c[1] + p[1], p[2] * vacille);
             if *vi != vis {
                 *vi = vis;

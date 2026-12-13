@@ -35,7 +35,9 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 
 ## Commandes en jeu
 
-Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, et de régler les graphismes un par un (passe pixel art, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran) et le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+
+L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, couleurs pour daltoniens (vue contrôle, alertes, densités, lieux : palette d'Okabe et Ito, hachures et formes en plus de la couleur), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
 
 | Commande | Effet |
 |---|---|
@@ -52,11 +54,11 @@ Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou l
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
 | En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
-| M | Couper ou remettre le son |
+| F4 | Ouvrir ou fermer le journal des alertes (aussi le bouton « Journal » en haut à droite) |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | J · K · Y · N | Caméra : suivre les unités choisies · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
 
-Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée (un chantier bloqué : la vue y va). L'affichage Construction liste les chantiers à moins de 2 km, les bloqués d'abord, et le total de ce qui leur manque ; au-dessus d'un chantier bloqué, un pictogramme dit pourquoi (matériaux, bâtisseurs, emprise occupée). Les chantiers qu'un serveur refuse sont annoncés en haut de l'écran. Le panneau de sélection montre aussi la santé des personnes choisies : moral, fatigue, faim, soif, usure et expérience moyens, et les blessés, malades et hommes en débandade. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
+Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée (un chantier bloqué : la vue y va). Le journal des alertes garde chacune depuis l'arrivée dans la partie, avec ses heures de début et de fin, page par page ; un clic y mène aussi. L'affichage Construction liste les chantiers à moins de 2 km, les bloqués d'abord, et le total de ce qui leur manque ; au-dessus d'un chantier bloqué, un pictogramme dit pourquoi (matériaux, bâtisseurs, emprise occupée). Les chantiers qu'un serveur refuse sont annoncés en haut de l'écran. Le panneau de sélection montre aussi la santé des personnes choisies : moral, fatigue, faim, soif, usure et expérience moyens, et les blessés, malades et hommes en débandade. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
 
 ## Éditeur de scénario
 
@@ -104,9 +106,11 @@ src/
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
   constructions.rs             chantiers et élément à poser
   selection.rs, commandement.rs,
-  interface/                   menu principal, sélection, ordres, bandeau, affichages Construction et
-                               Logistique, menu d'options et crédits
-  options.rs                   réglages du joueur : graphismes, touches, fichiers de préférences
+  interface/                   menu principal, sélection, ordres, bandeau, alertes et leur journal,
+                               affichages Construction et Logistique, menu d'options et crédits,
+                               accessibilité appliquée (échelle, contraste élevé)
+  options.rs                   réglages du joueur : graphismes, son, touches, fichiers de préférences
+  accessibilite.rs             réglages d'accessibilité, palettes pour daltoniens, éclat sans éclair
   editeur/                     éditeur de scénario : interface (egui), fichier du scénario réécrit
                                sans perte (toml_edit), annuler et rétablir, copier-coller
   shaders/                     shaders WESL, intégrés au binaire
@@ -133,10 +137,10 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_MESURE` | Définie : toutes les 5 s, écrit dans le journal les images par seconde, le temps CPU du monde et du rendu, le temps GPU de l'image et de chaque passe, et ce qui est dessiné (entités, maillages visibles par matériau, éléments des phases de rendu) ; coupe la synchronisation verticale. `tout` : en plus, tous les diagnostics de Bevy | absente |
 | `LBDF_FENETRE` | `LxH` : fenêtre de cette taille (pixels), pas agrandie, pour comparer des mesures | agrandie |
 | `LBDF_AFFICHAGE` | `construction` ou `logistique` : ouvre cet affichage | Commandement |
-| `LBDF_OPTIONS` | `graphismes` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
+| `LBDF_OPTIONS` | `graphismes`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
 | `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités en arrivant en partie et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
-| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
 | `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
 

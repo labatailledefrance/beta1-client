@@ -1,7 +1,10 @@
 //! Charte « encre et bleu horizon » : l'encre bleu-noir des cartes
 //! d'état-major, le papier, le bleu horizon des amis, le vermillon des
 //! zombies, le cuivre de ce qui demande attention. Panneaux en cartouches à
-//! double filet ; VT323 pour le texte, Jersey 10 pour les titres (celles du site).
+//! double filet ; VT323 pour le texte, Jersey 10 pour les titres (celles du site) ;
+//! OpenDyslexic partout avec l'option d'accessibilité. Contraste élevé : les couleurs
+//! des nœuds passent par [`fond_contraste`], [`texte_contraste`] et [`trait_contraste`]
+//! (`interface::acces`).
 
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
@@ -30,6 +33,13 @@ pub const AMI_FOND: Color = rgb(0x22344a);
 pub const ZOMBIE: Color = rgb(0xc4402e);
 pub const CHASSE: Color = rgb(0xff6a3f);
 pub const CUIVRE: Color = rgb(0xcf8a5b);
+/// Alertes, pour daltoniens : le jaune d'Okabe et Ito, loin du vermillon des zombies.
+pub const ALERTE_DALTONIEN: Color = rgb(0xf0e442);
+
+/// Couleur des alertes : cuivre, ou jaune avec les couleurs pour daltoniens.
+pub fn alerte() -> Color {
+    if crate::accessibilite::daltonisme() { ALERTE_DALTONIEN } else { CUIVRE }
+}
 pub const KO: Color = rgb(0xff9a85);
 
 /// Polices de l'interface, depuis la publication d'assets ; DotGothic16 en repli
@@ -38,7 +48,15 @@ pub const KO: Color = rgb(0xff9a85);
 pub struct Polices {
     pub texte: Handle<Font>,
     pub titre: Handle<Font>,
+    /// OpenDyslexic (option d'accessibilité), pour le texte comme pour les titres.
+    pub dyslexie: Handle<Font>,
+    /// Absente de la publication (publication d'avant) : l'option reste sans effet.
+    pub dyslexie_absente: bool,
 }
+
+/// Taille d'OpenDyslexic pour une taille de la charte : ses lettres sont bien plus larges
+/// et plus hautes que celles de VT323 et de Jersey 10, à taille égale.
+pub const DYSLEXIE: f32 = 0.68;
 
 /// Style d'un texte de l'interface : police et taille (px).
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -47,13 +65,28 @@ pub enum Style {
     Titre(f32),
 }
 
-/// Police d'un style : celle de la charte si chargée, sinon le repli.
+/// Police d'un style : OpenDyslexic si l'option est prise (`dyslexie`) et la police chargée,
+/// sinon celle de la charte si chargée, sinon le repli.
 pub fn police(
     style: Style,
     polices: Option<&Polices>,
     prete: impl Fn(&Handle<Font>) -> bool,
     repli: &Handle<Font>,
+    dyslexie: bool,
 ) -> TextFont {
+    let taille_style = match style {
+        Style::Texte(t) | Style::Titre(t) => t,
+    };
+    if dyslexie
+        && let Some(p) = polices
+        && prete(&p.dyslexie)
+    {
+        // Police dessinée, pas en pixels : lissée.
+        let mut f =
+            TextFont::from_font_size(FontSize::Px((taille_style * DYSLEXIE).round())).with_font(p.dyslexie.clone());
+        f.font_smoothing = FontSmoothing::AntiAliased;
+        return f;
+    }
     let (h, taille) = match (style, polices) {
         (Style::Texte(t), Some(p)) if prete(&p.texte) => (p.texte.clone(), t),
         (Style::Titre(t), Some(p)) if prete(&p.titre) => (p.titre.clone(), t),
@@ -63,6 +96,42 @@ pub fn police(
     let mut f = TextFont::from_font_size(FontSize::Px(taille)).with_font(h);
     f.font_smoothing = FontSmoothing::None;
     f
+}
+
+/// Texte d'aide plus clair (contraste élevé).
+pub const DOUX_CONTRASTE: Color = rgb(0xc9cfd5);
+/// Texte éteint plus clair (contraste élevé) : lisible, encore distinct du texte courant.
+pub const ETEINT_CONTRASTE: Color = rgb(0x8c96a1);
+/// Filets plus clairs (contraste élevé) : au moins 3:1 sur l'encre (WCAG 1.4.11).
+pub const TRAIT_CONTRASTE: Color = rgb(0x8796a6);
+pub const TRAIT_CLAIR_CONTRASTE: Color = rgb(0xb4c0cc);
+
+/// Fond d'un nœud en contraste élevé : opaque (sauf l'invisible).
+pub fn fond_contraste(c: Color) -> Color {
+    let a = c.alpha();
+    if a > 0.05 && a < 1.0 { c.with_alpha(1.0) } else { c }
+}
+
+/// Couleur d'un texte en contraste élevé : les gris d'aide et éteints, éclaircis.
+pub fn texte_contraste(c: Color) -> Color {
+    if c == DOUX {
+        DOUX_CONTRASTE
+    } else if c == ETEINT {
+        ETEINT_CONTRASTE
+    } else {
+        c
+    }
+}
+
+/// Couleur d'un filet en contraste élevé : les filets sombres, éclaircis.
+pub fn trait_contraste(c: Color) -> Color {
+    if c == TRAIT {
+        TRAIT_CONTRASTE
+    } else if c == TRAIT_CLAIR {
+        TRAIT_CLAIR_CONTRASTE
+    } else {
+        c
+    }
 }
 
 /// Texte de l'interface.

@@ -1,12 +1,14 @@
-//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, et touches du clavier
+//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, volumes du son par
+//! catégorie, accessibilité ([`crate::accessibilite`], C-08) et touches du clavier
 //! réattribuables (clic sur une case, puis la touche voulue). Ouvert par le bouton
 //! « Options » du bandeau ou par Échap quand rien n'est en cours (sinon Échap annule
 //! d'abord ce qui l'est), et par le menu principal. En partie, il propose « Quitter vers le
 //! menu » ; au menu, « Vider le cache ». Le même panneau montre les crédits, ouverts par le
 //! menu principal seulement (F-04, 2026-12-12) : le projet, ses données, les œuvres tierces
-//! de `ATTRIBUTIONS.md`, page par page, sur un seul écran. Les réglages s'appliquent tout de suite et sont gardés dans les
-//! préférences (fichiers `graphismes` et `touches`). La logique pure est dans
-//! [`crate::options`].
+//! de `ATTRIBUTIONS.md`, page par page, sur un seul écran. Les réglages s'appliquent tout de
+//! suite et sont gardés dans les préférences (fichiers `graphismes`, `sons`, `accessibilite`
+//! et `touches`), au jeu comme dans l'éditeur. La logique pure est dans [`crate::options`]
+//! et [`crate::accessibilite`].
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::{ButtonState, InputSystems};
@@ -18,17 +20,22 @@ use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 use super::charte::*;
 use super::patrouille::Patrouillage;
 use super::{Bloque, Suivi};
+use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
 use crate::app::{CameraPrincipale, Mode, SelectionRes, ServeurRes, jeu_ouvert};
 use crate::carte_lieux::{ecrire_pref, lire_pref};
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
-use crate::options::{ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, attribuable};
+use crate::options::{
+    ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
+};
 use crate::pixel::Pixel;
 use crate::reseau::Requetes;
 
 /// Fichiers de préférences.
 const GRAPHISMES: &str = "graphismes";
 const TOUCHES: &str = "touches";
+const SONS: &str = "sons";
+const ACCESSIBILITE: &str = "accessibilite";
 /// Œuvres par page de l'onglet Crédits.
 const PAR_PAGE: usize = 12;
 
@@ -61,8 +68,136 @@ struct ReqCredits;
 enum Onglet {
     #[default]
     Graphismes,
+    Son,
+    Accessibilite,
     Touches,
     Credits,
+}
+
+/// Un curseur de volume du menu « Son ».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Curseur {
+    General,
+    Effets,
+    Ambiance,
+    Interface,
+}
+
+impl Curseur {
+    const TOUS: [Curseur; 4] = [Curseur::General, Curseur::Effets, Curseur::Ambiance, Curseur::Interface];
+
+    fn nom(self) -> &'static str {
+        match self {
+            Curseur::General => "Volume général",
+            Curseur::Effets => "Effets",
+            Curseur::Ambiance => "Ambiance",
+            Curseur::Interface => "Alertes et interface",
+        }
+    }
+
+    fn note(self, v: &Volumes) -> &'static str {
+        match self {
+            Curseur::General if v.general == 0 => "son coupé",
+            Curseur::General => "à zéro : tout le son coupé",
+            Curseur::Effets => "tirs, explosions, zombies, moteurs",
+            Curseur::Ambiance => "vent, mer, pluie, oiseaux, incendies, musique",
+            Curseur::Interface => "clics, ordres donnés, nouvelles alertes",
+        }
+    }
+
+    fn valeur(self, v: &mut Volumes) -> &mut u8 {
+        match self {
+            Curseur::General => &mut v.general,
+            Curseur::Effets => &mut v.effets,
+            Curseur::Ambiance => &mut v.ambiance,
+            Curseur::Interface => &mut v.interface,
+        }
+    }
+
+    fn changer(self, v: &mut Volumes, sens: i32) {
+        let x = self.valeur(v);
+        *x = (i32::from(*x) + sens * i32::from(VOLUME_PAS)).clamp(0, 100) as u8;
+    }
+}
+
+/// Un réglage du menu « Accessibilité ».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReglageAcces {
+    Dyslexie,
+    Daltonisme,
+    Echelle,
+    Contraste,
+    Camera,
+    Epilepsie,
+}
+
+impl ReglageAcces {
+    const TOUS: [ReglageAcces; 6] = [
+        ReglageAcces::Dyslexie,
+        ReglageAcces::Daltonisme,
+        ReglageAcces::Echelle,
+        ReglageAcces::Contraste,
+        ReglageAcces::Camera,
+        ReglageAcces::Epilepsie,
+    ];
+
+    fn nom(self) -> &'static str {
+        match self {
+            ReglageAcces::Dyslexie => "Police pour la dyslexie",
+            ReglageAcces::Daltonisme => "Couleurs pour daltoniens",
+            ReglageAcces::Echelle => "Échelle de l'interface",
+            ReglageAcces::Contraste => "Contraste élevé",
+            ReglageAcces::Camera => "Vitesse de la caméra",
+            ReglageAcces::Epilepsie => "Mode épilepsie",
+        }
+    }
+
+    fn valeur(self, a: &Accessibilite) -> String {
+        let oui = |b: bool| if b { "Oui" } else { "Non" }.to_owned();
+        match self {
+            ReglageAcces::Dyslexie => oui(a.dyslexie),
+            ReglageAcces::Daltonisme => oui(a.daltonisme),
+            ReglageAcces::Echelle => format!("{} %", a.echelle),
+            ReglageAcces::Contraste => oui(a.contraste),
+            ReglageAcces::Camera => format!("{} %", a.camera),
+            ReglageAcces::Epilepsie => oui(a.epilepsie),
+        }
+    }
+
+    fn note(self, a: &Accessibilite, dyslexie_absente: bool) -> &'static str {
+        match self {
+            ReglageAcces::Dyslexie if a.dyslexie && dyslexie_absente => "police absente des données de ce serveur",
+            ReglageAcces::Dyslexie => "OpenDyslexic dans tous les textes",
+            ReglageAcces::Daltonisme => "vue contrôle, alertes, calques, lieux",
+            ReglageAcces::Echelle if a.facteur_interface() > crate::accessibilite::echelle_ui() + 0.001 => {
+                "limitée par la taille de la fenêtre"
+            }
+            ReglageAcces::Echelle => "panneaux, menus, étiquettes de la carte",
+            ReglageAcces::Contraste => "panneaux opaques, texte sur fond uni, contours",
+            ReglageAcces::Camera => "au plus : clavier, molette, vols",
+            ReglageAcces::Epilepsie => "tirs, explosions et feux sans éclair",
+        }
+    }
+
+    fn changer(self, a: &mut Accessibilite, sens: i32) {
+        match self {
+            ReglageAcces::Dyslexie => a.dyslexie = !a.dyslexie,
+            ReglageAcces::Daltonisme => a.daltonisme = !a.daltonisme,
+            ReglageAcces::Echelle => a.echelle = (i32::from(a.echelle) + sens * i32::from(ECHELLE.2)).max(0) as u16,
+            ReglageAcces::Contraste => a.contraste = !a.contraste,
+            ReglageAcces::Camera => a.camera = (i32::from(a.camera) + sens * i32::from(CAMERA.2)).max(0) as u8,
+            ReglageAcces::Epilepsie => a.epilepsie = !a.epilepsie,
+        }
+        *a = a.borne();
+    }
+}
+
+/// Une ligne à curseur du menu : un réglage graphique, un volume, un réglage d'accessibilité.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ligne {
+    Graphisme(Reglage),
+    Son(Curseur),
+    Acces(ReglageAcces),
 }
 
 /// Un réglage graphique du menu.
@@ -163,8 +298,8 @@ impl Reglage {
 enum Clic {
     Onglet(Onglet),
     Case(Action, usize),
-    Moins(Reglage),
-    Plus(Reglage),
+    Moins(Ligne),
+    Plus(Ligne),
     /// Page précédente (`false`) ou suivante (`true`) des crédits.
     Page(bool),
     ParDefaut,
@@ -204,11 +339,18 @@ impl Plugin for OptionsPlugin {
     fn build(&self, app: &mut App) {
         let graphismes = Graphismes::lire(&lire_pref(GRAPHISMES).unwrap_or_default());
         let touches = Touches::lire(&lire_pref(TOUCHES).unwrap_or_default());
+        let volumes = Volumes::lire(&lire_pref(SONS).unwrap_or_default());
+        let accessibilite = Accessibilite::lire(&lire_pref(ACCESSIBILITE).unwrap_or_default());
         crate::options::publier(&graphismes);
+        crate::accessibilite::publier(&accessibilite);
         app.insert_resource(graphismes)
             .insert_resource(touches)
+            .insert_resource(volumes)
+            .insert_resource(UiScale(1.0))
+            .insert_resource(accessibilite)
             .init_resource::<Menu>()
-            .add_systems(Update, (apprendre, appliquer));
+            .add_systems(Update, (apprendre, appliquer, super::acces::appliquer))
+            .add_systems(PostUpdate, super::acces::contraster.before(bevy::ui::UiSystems::Prepare));
         if self.jeu {
             // Les clics du menu après ceux du jeu (qui ne tournent pas menu ouvert) : un clic
             // qui ferme le menu ne retombe pas sur un bouton du jeu dessous. Avant les polices.
@@ -419,6 +561,7 @@ fn cliquer(
     mut menu: ResMut<Menu>,
     mut touches: ResMut<Touches>,
     mut graphismes: ResMut<Graphismes>,
+    (mut volumes, mut acces): (ResMut<Volumes>, ResMut<Accessibilite>),
     mut sortie: MessageWriter<AppExit>,
 ) {
     if !souris.just_pressed(MouseButton::Left) {
@@ -450,13 +593,33 @@ fn cliquer(
                 case + 1
             );
         }
-        Clic::Moins(r) | Clic::Plus(r) => {
+        Clic::Moins(l) | Clic::Plus(l) => {
             let sens = if matches!(clic, Clic::Plus(_)) { 1 } else { -1 };
-            let mut g = *graphismes;
-            r.changer(&mut g, sens);
-            if g != *graphismes {
-                *graphismes = g;
-                ecrire_pref(GRAPHISMES, &g.ecrire());
+            match l {
+                Ligne::Graphisme(r) => {
+                    let mut g = *graphismes;
+                    r.changer(&mut g, sens);
+                    if g != *graphismes {
+                        *graphismes = g;
+                        ecrire_pref(GRAPHISMES, &g.ecrire());
+                    }
+                }
+                Ligne::Son(c) => {
+                    let mut v = *volumes;
+                    c.changer(&mut v, sens);
+                    if v != *volumes {
+                        *volumes = v;
+                        ecrire_pref(SONS, &v.ecrire());
+                    }
+                }
+                Ligne::Acces(r) => {
+                    let mut a = *acces;
+                    r.changer(&mut a, sens);
+                    if a != *acces {
+                        *acces = a;
+                        ecrire_pref(ACCESSIBILITE, &a.ecrire());
+                    }
+                }
             }
         }
         Clic::ParDefaut if menu.onglet == Onglet::Credits => {}
@@ -465,6 +628,14 @@ fn cliquer(
                 Onglet::Graphismes => {
                     *graphismes = Graphismes::default();
                     ecrire_pref(GRAPHISMES, &graphismes.ecrire());
+                }
+                Onglet::Son => {
+                    *volumes = Volumes::default();
+                    ecrire_pref(SONS, &volumes.ecrire());
+                }
+                Onglet::Accessibilite => {
+                    *acces = Accessibilite::default();
+                    ecrire_pref(ACCESSIBILITE, &acces.ecrire());
                 }
                 Onglet::Touches => {
                     touches.par_defaut();
@@ -535,10 +706,13 @@ fn bouton(clic: Clic, libelle: String, largeur: f32, actif: bool) -> impl Bundle
     )
 }
 
-/// Essai (`LBDF_OPTIONS=graphismes`, `touches` ou `credits`) : le menu ouvert dès le lancement, sur cet onglet.
+/// Essai (`LBDF_OPTIONS=graphismes`, `son`, `accessibilite`, `touches` ou `credits`) : le menu
+/// ouvert dès le lancement, sur cet onglet.
 fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
         Ok("graphismes") => Onglet::Graphismes,
+        Ok("son") => Onglet::Son,
+        Ok("accessibilite") => Onglet::Accessibilite,
         Ok("touches") => Onglet::Touches,
         Ok("credits") => {
             ouvrir_credits(&mut menu, &mut touches);
@@ -607,16 +781,26 @@ fn poser(mut commands: Commands) {
 type TexteMenu = Or<(With<MessageMenu>, With<TitreMenu>)>;
 
 /// Montre ou cache le menu, et refait son contenu quand l'état ou les réglages changent.
+#[allow(clippy::too_many_arguments)]
 fn dessiner(
     mut commands: Commands,
     menu: Res<Menu>,
     (touches, graphismes, credits): (Res<Touches>, Res<Graphismes>, Res<Credits>),
+    (volumes, acces, polices): (Res<Volumes>, Res<Accessibilite>, Option<Res<Polices>>),
     mut racine: Query<&mut Node, With<RacineMenu>>,
     (contenu, boutons): (Query<Entity, With<ContenuMenu>>, Query<Entity, With<BoutonsMenu>>),
     mut textes: Query<(&mut Text, Has<TitreMenu>), TexteMenu>,
     serveur: Res<ServeurRes>,
 ) {
-    if !(menu.is_changed() || touches.is_changed() || graphismes.is_changed() || credits.is_changed()) {
+    let polices_changees = polices.as_ref().is_some_and(|p| p.is_changed());
+    if !(menu.is_changed()
+        || touches.is_changed()
+        || graphismes.is_changed()
+        || credits.is_changed()
+        || volumes.is_changed()
+        || acces.is_changed()
+        || polices_changees)
+    {
         return;
     }
     if let Ok(mut n) = racine.single_mut() {
@@ -664,13 +848,22 @@ fn dessiner(
         // Onglets des options ; les crédits n'en ont pas (ils ne s'ouvrent que du menu principal).
         if !credits_seuls {
             c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
-                for (onglet, nom) in [(Onglet::Graphismes, "Graphismes"), (Onglet::Touches, "Touches")] {
-                    o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
+                for (onglet, nom) in [
+                    (Onglet::Graphismes, "Graphismes"),
+                    (Onglet::Son, "Son"),
+                    (Onglet::Accessibilite, "Accessibilité"),
+                    (Onglet::Touches, "Touches"),
+                ] {
+                    o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 180.0, menu.onglet == onglet));
                 }
             });
         }
         match menu.onglet {
             Onglet::Graphismes => graphismes_(c, &graphismes),
+            Onglet::Son => son_(c, &volumes),
+            Onglet::Accessibilite => {
+                acces_(c, &acces, polices.as_ref().is_some_and(|p| p.dyslexie_absente));
+            }
             Onglet::Touches => touches_(c, &touches, menu.capture),
             Onglet::Credits => credits_(c, &credits, menu.page),
         }
@@ -735,20 +928,43 @@ fn credits_(c: &mut ChildSpawnerCommands, credits: &Credits, page: usize) {
     });
 }
 
+/// Une ligne à curseur : nom, ‹, valeur, ›, note.
+fn ligne(c: &mut ChildSpawnerCommands, nom: &str, valeur: String, note: &str, l: Ligne) {
+    c.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|n| {
+        n.spawn((Node { width: px(300), ..default() }, children![texte(nom, 19.0, PAPIER)]));
+        n.spawn(bouton(Clic::Moins(l), "‹".to_owned(), 36.0, false));
+        n.spawn((
+            Node { width: px(130), justify_content: JustifyContent::Center, ..default() },
+            children![texte(valeur, 19.0, PAPIER)],
+        ));
+        n.spawn(bouton(Clic::Plus(l), "›".to_owned(), 36.0, false));
+        n.spawn(texte(note, 17.0, DOUX));
+    });
+}
+
 /// Onglet Graphismes : un réglage par ligne, appliqué tout de suite.
 fn graphismes_(c: &mut ChildSpawnerCommands, g: &Graphismes) {
     c.spawn(texte("Chaque réglage s'applique tout de suite et reste d'une partie à l'autre.", 18.0, DOUX));
     for r in Reglage::TOUS {
-        c.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-            l.spawn((Node { width: px(300), ..default() }, children![texte(r.nom(), 19.0, PAPIER)]));
-            l.spawn(bouton(Clic::Moins(r), "‹".to_owned(), 36.0, false));
-            l.spawn((
-                Node { width: px(130), justify_content: JustifyContent::Center, ..default() },
-                children![texte(r.valeur(g), 19.0, PAPIER)],
-            ));
-            l.spawn(bouton(Clic::Plus(r), "›".to_owned(), 36.0, false));
-            l.spawn(texte(r.note(g), 17.0, DOUX));
-        });
+        ligne(c, r.nom(), r.valeur(g), r.note(g), Ligne::Graphisme(r));
+    }
+}
+
+/// Onglet Son : le volume général, puis un curseur par catégorie.
+fn son_(c: &mut ChildSpawnerCommands, v: &Volumes) {
+    c.spawn(texte("Chaque catégorie suit le volume général.", 18.0, DOUX));
+    for k in Curseur::TOUS {
+        let mut x = *v;
+        let valeur = format!("{} %", *k.valeur(&mut x));
+        ligne(c, k.nom(), valeur, k.note(v), Ligne::Son(k));
+    }
+}
+
+/// Onglet Accessibilité : un réglage par ligne, au jeu comme dans l'éditeur.
+fn acces_(c: &mut ChildSpawnerCommands, a: &Accessibilite, dyslexie_absente: bool) {
+    c.spawn(texte("Ces réglages valent aussi dans l'éditeur de scénario.", 18.0, DOUX));
+    for r in ReglageAcces::TOUS {
+        ligne(c, r.nom(), r.valeur(a), r.note(a, dyslexie_absente), Ligne::Acces(r));
     }
 }
 

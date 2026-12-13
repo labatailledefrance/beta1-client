@@ -168,7 +168,7 @@ pub(crate) struct OuvertureRes {
     /// Réponses des polices reçues, chargées ou non (trois en tout).
     polices: u8,
     /// Poignées des polices, réservées à la demande, remplies à la réception.
-    poignees: Option<[Handle<Font>; 3]>,
+    poignees: Option<[Handle<Font>; POLICES as usize]>,
     /// Instant de l'ouverture, recalé quand le joueur passe l'écran.
     debut: Option<f32>,
     /// Écran fermé, une fois pour toutes : l'écran de chargement prend la suite.
@@ -176,7 +176,7 @@ pub(crate) struct OuvertureRes {
 }
 
 /// Polices de l'interface demandées.
-const POLICES: u8 = 3;
+const POLICES: u8 = 4;
 
 impl OuvertureRes {
     /// Polices reçues (chargées ou non) : l'écran peut s'ouvrir.
@@ -292,6 +292,9 @@ const VITESSE_CLAVIER: f32 = 600.0;
 const PIXELS_PAR_CRAN: f32 = 100.0;
 /// Crans de zoom au plus par image : l'inertie d'un pavé tactile ne fait pas tout sauter.
 const CRANS_MAX: f32 = 3.0;
+/// Vitesse de la caméra bornée (accessibilité, C-08) : crans de zoom par seconde à 100 %,
+/// réduits avec le réglage ; sans borne, les crans s'appliquent d'un coup.
+const CRANS_PAR_SECONDE: f32 = 16.0;
 /// Rayon affiché d'un zombie : au moins 0,4 m, au moins 1 pixel.
 const RAYON_ZOMBIE: f32 = 0.4;
 const PIXELS_ZOMBIE: f32 = 1.0;
@@ -1088,12 +1091,18 @@ fn choisir_cache(
     }
     // D'abord les polices seules ; le reste attend qu'elles soient là (`ouv.attente`).
     // Polices : poignées réservées tout de suite, remplies à la réception.
-    let h = [(); 3].map(|_| fonts.reserve_handle());
-    for (k, f) in [donnees::POLICE, donnees::POLICE_TEXTE, donnees::POLICE_TITRE].iter().enumerate() {
+    let h = [(); POLICES as usize].map(|_| fonts.reserve_handle());
+    let chemins = [donnees::POLICE, donnees::POLICE_TEXTE, donnees::POLICE_TITRE, donnees::POLICE_DYSLEXIE];
+    for (k, f) in chemins.iter().enumerate() {
         requetes.get_essentiel(Requete::Police(k as u8), &p.url_assets(f));
     }
     commands.insert_resource(Police(h[0].clone()));
-    commands.insert_resource(crate::interface::charte::Polices { texte: h[1].clone(), titre: h[2].clone() });
+    commands.insert_resource(crate::interface::charte::Polices {
+        texte: h[1].clone(),
+        titre: h[2].clone(),
+        dyslexie: h[3].clone(),
+        dyslexie_absente: false,
+    });
     ouv.poignees = Some(h);
     info!("publications : {} et {}", p.tiles, p.assets);
     ouv.attente = Some(p);
@@ -1175,6 +1184,7 @@ fn poll_requetes(
     mut fonts: ResMut<Assets<Font>>,
     mut ouv: ResMut<OuvertureRes>,
     (mut serveur, temps): (ResMut<ServeurRes>, Res<Time>),
+    mut polices: Option<ResMut<crate::interface::charte::Polices>>,
 ) {
     for (cle, r) in requetes.drain() {
         // Police : remplit la poignée réservée ; sans la police de repli, l'erreur reste affichée.
@@ -1198,6 +1208,13 @@ fn poll_requetes(
                 Err(e) if k == 0 => {
                     warn!("police : {e}");
                     etat.0.erreur = Some(format!("police de l'interface : {e}"));
+                }
+                // Publication d'avant OpenDyslexic : l'option d'accessibilité reste sans effet.
+                Err(e) if usize::from(k) == POLICES as usize - 1 => {
+                    warn!("police OpenDyslexic absente ({e}) : option sans effet");
+                    if let Some(p) = polices.as_mut() {
+                        p.dyslexie_absente = true;
+                    }
                 }
                 // Publication d'avant les polices de la charte : DotGothic16 reste.
                 Err(e) => warn!("police {k} absente ({e}) : police de repli"),
@@ -1335,8 +1352,9 @@ pub(crate) fn apply_font(
     police: Option<Res<Police>>,
     polices: Option<Res<crate::interface::charte::Polices>>,
     fonts: Res<Assets<Font>>,
+    acces: Res<crate::accessibilite::Accessibilite>,
     mut textes: Query<(&mut TextFont, Option<&crate::interface::charte::Style>)>,
-    mut pretes: Local<(bool, bool, bool)>,
+    mut pretes: Local<(bool, bool, bool, bool, bool)>,
 ) {
     use crate::interface::charte::{Style, police as choisir};
     let Some(police) = police else { return };
@@ -1345,18 +1363,21 @@ pub(crate) fn apply_font(
         charge(&police.0),
         polices.as_ref().is_some_and(|p| charge(&p.texte)),
         polices.as_ref().is_some_and(|p| charge(&p.titre)),
+        polices.as_ref().is_some_and(|p| charge(&p.dyslexie)),
+        acces.dyslexie,
     );
     if !etat.0 {
         return;
     }
-    // Une police de plus est prête : tous les textes ; sinon, ceux apparus depuis.
+    // Une police de plus est prête, ou l'option a changé : tous les textes ; sinon, ceux
+    // apparus depuis.
     let tous = etat != *pretes;
     *pretes = etat;
     for (mut f, style) in &mut textes {
         if !tous && !f.is_added() {
             continue;
         }
-        *f = choisir(*style.unwrap_or(&Style::Texte(20.0)), polices.as_deref(), charge, &police.0);
+        *f = choisir(*style.unwrap_or(&Style::Texte(20.0)), polices.as_deref(), charge, &police.0, acces.dyslexie);
     }
 }
 
@@ -1575,7 +1596,8 @@ pub fn sous(
 /// Clavier, glisser à la souris, molette ou pavé tactile (vers le curseur), orbite au bouton du
 /// milieu ou par Alt + glisser (pavé tactile, souris sans bouton du milieu). Un élément de
 /// construction en main, le glisser trace une ligne ([`crate::constructions`]) : ni
-/// déplacement ni orbite au bouton gauche.
+/// déplacement ni orbite au bouton gauche. Vitesse de la caméra bornée (accessibilité) : le
+/// clavier et la molette vont moins vite ; le glisser et l'orbite suivent la main.
 #[allow(clippy::too_many_arguments)]
 fn commandes(
     mut vue: ResMut<VueRes>,
@@ -1593,10 +1615,11 @@ fn commandes(
     mut etat: Local<EtatCommandes>,
     (patrouillage, cinema): (Res<crate::interface::patrouille::Patrouillage>, Option<Res<crate::cinema::Cinema>>),
     externe: Res<crate::interface::InterfaceExterne>,
-    (touches, pose, affichage): (
+    (touches, pose, affichage, acces): (
         Res<crate::options::Touches>,
         Res<crate::constructions::Pose>,
         Res<crate::interface::Affichage>,
+        Res<crate::accessibilite::Accessibilite>,
     ),
 ) {
     let EtatCommandes { glisse_ui, elan, zoom } = &mut *etat;
@@ -1636,7 +1659,7 @@ fn commandes(
     if elan.length() < 1e-3 {
         *elan = Vec2::ZERO;
     }
-    let mut d = *elan * VITESSE_CLAVIER * dt;
+    let mut d = *elan * VITESSE_CLAVIER * acces.facteur_camera() * dt;
     // Maj + glisser : rectangle de sélection ; Alt + glisser : orbite ; pas de déplacement.
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let alt = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
@@ -1675,6 +1698,16 @@ fn commandes(
         let pas = if zoom.abs() < 0.002 { *zoom } else { pas };
         *zoom -= pas;
         (pas, None)
+    } else if acces.camera < 100 {
+        // Vitesse bornée : les crans s'accumulent et s'appliquent au plus vite permis.
+        *zoom += crans;
+        let max = CRANS_PAR_SECONDE * acces.facteur_camera() * dt;
+        let pas = zoom.clamp(-max, max);
+        *zoom -= pas;
+        if zoom.abs() < 1e-3 {
+            *zoom = 0.0;
+        }
+        (pas, curseur)
     } else {
         *zoom = 0.0;
         (crans, curseur)
@@ -1712,11 +1745,18 @@ struct EtatCommandes {
 }
 
 /// Vol en cours vers un territoire : par le globe, puis descente sur la carte.
-fn voler(mut vue: ResMut<VueRes>, mut globe: ResMut<GlobeRes>, temps: Res<Time>, fenetres: Query<&Window>) {
+fn voler(
+    mut vue: ResMut<VueRes>,
+    mut globe: ResMut<GlobeRes>,
+    temps: Res<Time>,
+    fenetres: Query<&Window>,
+    acces: Res<crate::accessibilite::Accessibilite>,
+) {
     let GlobeRes { globe: Some(g), vol, .. } = &mut *globe else { return };
     let (Some(v), Some(w)) = (&mut vue.0, vol.as_mut()) else { return };
     let h = hauteur(&fenetres);
-    let (p, d, fin) = w.avancer(temps.delta_secs());
+    // Vitesse de la caméra bornée (accessibilité) : le vol dure d'autant plus.
+    let (p, d, fin) = w.avancer(temps.delta_secs() * acces.facteur_camera());
     let arrivee = w.arrivee;
     if d > G0 {
         g.actif = true;
@@ -2503,7 +2543,9 @@ fn dessiner_unites(
     for (t, recu) in &state.tirs {
         // Les tirs s'estompent en DUREE_TIRS ticks.
         let age = state.tick_unites.saturating_sub(*recu) as f32 / DUREE_TIRS as f32;
-        let alpha = (1.0 - age).clamp(0.2, 1.0);
+        // Mode épilepsie : traceurs à demi éteints, sans éclat soudain.
+        let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
+        let alpha = (1.0 - age).clamp(0.2, 1.0) * doux;
         // Obus explosif : un traceur orangé, partant de la hauteur du canon.
         let obus = state
             .catalogue
@@ -2538,6 +2580,8 @@ fn cadre_selection(mut commands: Commands, sel: Res<SelectionRes>, mut cadre: Qu
             BorderColor::all(crate::interface::charte::PAPIER),
             BackgroundColor(Color::srgba(0.93, 0.89, 0.82, 0.08)),
             GlobalZIndex(10),
+            // Le monde se voit au travers, même en contraste élevé.
+            crate::interface::acces::SansContraste,
         ));
         return;
     };
@@ -2545,10 +2589,11 @@ fn cadre_selection(mut commands: Commands, sel: Res<SelectionRes>, mut cadre: Qu
         Some((a, b)) => {
             let (min, max) = (a.min(b), a.max(b));
             n.display = Display::Flex;
-            n.left = px(min.x);
-            n.top = px(min.y);
-            n.width = px(max.x - min.x);
-            n.height = px(max.y - min.y);
+            let k = crate::accessibilite::echelle_ui();
+            n.left = px(min.x / k);
+            n.top = px(min.y / k);
+            n.width = px((max.x - min.x) / k);
+            n.height = px((max.y - min.y) / k);
         }
         None => n.display = Display::None,
     }
@@ -2964,7 +3009,10 @@ fn peindre_controle(
         return;
     }
     let version = state.0.version_communes;
-    let couleur = |code: u32| crate::controle::statut(code, state.0.communes.get(&code)).map(crate::controle::couleur);
+    let daltonisme = crate::accessibilite::daltonisme();
+    let couleur = |code: u32| {
+        crate::controle::statut(code, state.0.communes.get(&code)).map(|s| crate::controle::teinte(s, daltonisme))
+    };
     let cote = beta1_common::carte::N as u32;
     let mut faites = 0;
     for (&k, t) in carte_res.tuiles.iter_mut() {

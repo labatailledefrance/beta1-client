@@ -6,7 +6,9 @@
 //! On l'ouvre par « Éditeur de scénario » au menu principal (on y choisit le serveur du
 //! contenu, puis le client se relance en éditeur), ou en ligne de commande :
 //!
-//!     labatailledefrance --editeur [scenario.toml]
+//! ```text
+//! labatailledefrance --editeur [scenario.toml]
+//! ```
 //!
 //! - [`document`] : le fichier du scénario, lu et réécrit sans perte (logique pure) ;
 //! - [`historique`] : annuler et rétablir (logique pure) ;

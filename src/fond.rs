@@ -3,6 +3,12 @@
 //! ne s'éteint pas. Ni serveur ni simulation : des messages du protocole, fabriqués ici et
 //! passés à l'état du client comme ceux d'une partie ; le catalogue et l'affichage (types,
 //! modèles) viennent du serveur par `GET /catalogue`. Logique pure, testée en natif.
+//!
+//! Épilepsie (WCAG 2.3.1, C-08) : on voit ce fond au premier lancement, avant d'avoir pu
+//! ouvrir les options. Il reste donc **toujours** sous trois éclairs par seconde, mode
+//! épilepsie pris ou non : une pièce toutes les [`ECART`] secondes au plus, deux départs de
+//! coup au plus dans toute seconde. Avec le mode, les coups s'espacent ([`ECART_DOUX`]) et
+//! les départs perdent leur éclair (`explosions`).
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
@@ -16,8 +22,11 @@ pub const PIECES: [(f64, f64); 4] =
 pub const CAP: f64 = 120.0;
 /// Temps entre deux salves (s).
 pub const SALVE: f32 = 9.0;
-/// Temps entre les coups de deux pièces d'une salve (s).
+/// Temps entre les coups de deux pièces d'une salve (s) : au moins 0,5 s, pour que deux
+/// départs au plus tombent dans une même seconde.
 pub const ECART: f32 = 0.6;
+/// Le même, en mode épilepsie (s) : un départ par seconde au plus.
+pub const ECART_DOUX: f32 = 1.5;
 /// Feu de lande, Lambert-93 (m) : son centre, à gauche des boutons dans la vue du menu
 /// (`app::VUE_MENU` : la caméra regarde vers le sud), et son étendue (m) le long des axes.
 pub const FEU: (f64, f64) = (107_003.0, 6_848_278.0);
@@ -63,8 +72,9 @@ pub fn pieces(c: &Catalogue) -> Vec<UniteVue> {
 
 /// Pièces qui tirent entre `t0` (exclu) et `t1` (inclus), secondes depuis le début de la
 /// scène : rangs dans [`PIECES`]. Chaque salve commence par la première pièce, une pièce
-/// toutes les [`ECART`] secondes ; la première salve part à [`ECART`].
-pub fn coups(t0: f32, t1: f32) -> Vec<usize> {
+/// toutes les `ecart` secondes ([`ECART`], ou [`ECART_DOUX`] en mode épilepsie) ; la première
+/// salve part à `ecart`.
+pub fn coups(t0: f32, t1: f32, ecart: f32) -> Vec<usize> {
     let mut v = Vec::new();
     if t1 <= t0 {
         return v;
@@ -73,7 +83,7 @@ pub fn coups(t0: f32, t1: f32) -> Vec<usize> {
     let derniere = (t1 / SALVE).floor() as i64;
     for s in premiere..=derniere {
         for k in 0..PIECES.len() {
-            let t = s as f32 * SALVE + (k + 1) as f32 * ECART;
+            let t = s as f32 * SALVE + (k + 1) as f32 * ecart;
             if t > t0 && t <= t1 {
                 v.push(k);
             }
@@ -147,14 +157,31 @@ mod tests {
         let mut tous = Vec::new();
         let mut t = 0.0;
         while t < 3.0 * SALVE {
-            tous.extend(coups(t, t + 0.05).into_iter().map(|k| (k, t)));
+            tous.extend(coups(t, t + 0.05, ECART).into_iter().map(|k| (k, t)));
             t += 0.05;
         }
         assert_eq!(tous.len(), 3 * PIECES.len());
         assert_eq!(tous.iter().take(4).map(|x| x.0).collect::<Vec<_>>(), [0, 1, 2, 3]);
-        assert!(coups(5.0, 5.0).is_empty() && coups(2.0, 1.0).is_empty());
+        assert!(coups(5.0, 5.0, ECART).is_empty() && coups(2.0, 1.0, ECART).is_empty());
         // Un grand pas (image lente) ne perd ni ne double aucun coup.
-        assert_eq!(coups(0.0, 2.0 * SALVE).len(), 2 * PIECES.len());
+        assert_eq!(coups(0.0, 2.0 * SALVE, ECART).len(), 2 * PIECES.len());
+        assert_eq!(coups(0.0, 2.0 * SALVE, ECART_DOUX).len(), 2 * PIECES.len());
+    }
+
+    #[test]
+    fn toujours_sous_trois_eclairs_par_seconde() {
+        // WCAG 2.3.1 : dans toute fenêtre d'une seconde, moins de trois départs de coup ;
+        // un seul en mode épilepsie. Fenêtres glissantes au centième, sur trois salves.
+        for (ecart, max) in [(ECART, 2), (ECART_DOUX, 1)] {
+            let mut t = 0.0;
+            while t < 3.0 * SALVE {
+                let n = coups(t, t + 1.0, ecart).len();
+                assert!(n <= max, "{n} départs entre {t} et {} s (écart {ecart})", t + 1.0);
+                t += 0.01;
+            }
+            // Une salve tient avant la suivante.
+            assert!(PIECES.len() as f32 * ecart + 1.0 < SALVE);
+        }
     }
 
     #[test]

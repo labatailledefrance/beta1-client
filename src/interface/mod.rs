@@ -3,6 +3,7 @@
 //! F3), panneaux de l'affichage courant, confirmation des ordres, retours dans
 //! le monde ([`monde`]). La logique pure est dans [`crate::commandement`].
 
+pub mod acces;
 pub mod alertes;
 mod chargement;
 pub mod charte;
@@ -150,6 +151,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<Suivi>()
             .init_resource::<HauteurVisee>()
             .init_resource::<patrouille::Patrouillage>()
+            .init_resource::<alertes::Journal>()
             .init_resource::<Symboles>();
         if !self.jeu {
             app.add_systems(Update, souris_sur_interface);
@@ -172,7 +174,8 @@ impl Plugin for InterfacePlugin {
                 construction::liste_chantiers,
                 logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme), alertes::journal.run_if(jeu_ouvert))
+                    .chain(),
                 logistique::dessiner,
                 toast,
                 monde::dessiner,
@@ -291,6 +294,7 @@ fn poser(mut commands: Commands) {
             // Totaux de la partie (D-04) : éliminés, incinérés, restants.
             b.spawn((crate::controle::BilanTexte, texte("", 20.0, PAPIER), entier()));
             b.spawn((EtatServeur, texte("", 20.0, DOUX)));
+            b.spawn(alertes::bouton_journal());
             b.spawn(options::bouton_options());
         });
 
