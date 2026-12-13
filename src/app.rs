@@ -295,6 +295,8 @@ const CRANS_MAX: f32 = 3.0;
 /// Vitesse de la caméra bornée (accessibilité, C-08) : crans de zoom par seconde à 100 %,
 /// réduits avec le réglage ; sans borne, les crans s'appliquent d'un coup.
 const CRANS_PAR_SECONDE: f32 = 16.0;
+/// Rayon de l'anneau aux pieds d'un zombie qui chasse, et d'un soldat qui n'est pas choisi (m).
+const ANNEAU_PIEDS: f32 = 0.6;
 /// Rayon affiché d'un zombie : au moins 0,4 m, au moins 1 pixel.
 const RAYON_ZOMBIE: f32 = 0.4;
 const PIXELS_ZOMBIE: f32 = 1.0;
@@ -2360,7 +2362,7 @@ fn dessiner(
                 feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
             });
             if chasse {
-                gizmos.circle(Isometry3d::from_translation(pieds), 0.6, orange).resolution(12);
+                gizmos.circle(Isometry3d::from_translation(pieds), ANNEAU_PIEDS, orange).resolution(12);
             }
             continue;
         }
@@ -2414,7 +2416,10 @@ fn poser_tas(
 
 /// Unités (sélection, but, mordues), tirs récents, rectangle de sélection. Un
 /// véhicule : sur le relief, son modèle s'il est prêt (posé par `vehicules`) ;
-/// sinon un rectangle de 7 × 3 m et un trait vers l'avant.
+/// sinon un rectangle de 7 × 3 m et un trait vers l'avant. Sur le relief, un anneau
+/// bleu au sol sous chaque soldat et véhicule qui n'est pas choisi, comme l'anneau des
+/// zombies qui chassent : nos unités se repèrent dans une scène chargée ou par mauvais
+/// temps ; choisies, elles ont l'anneau de la sélection, mordues, celui des mordus.
 #[allow(clippy::too_many_arguments)]
 fn dessiner_unites(
     v: &Vue,
@@ -2498,6 +2503,9 @@ fn dessiner_unites(
                 }
             }
             let r = crate::selection::RAYON_VEHICULE * k;
+            if !sel.selection.0.contains(&u.numero) {
+                gizmos.circle(Isometry3d::from_translation(c), r * 1.15, vert).resolution(20);
+            }
             if sel.selection.0.contains(&u.numero) {
                 gizmos.circle(Isometry3d::from_translation(c), r * 1.3, jaune).resolution(20);
                 if let Some(b) = u.but {
@@ -2527,6 +2535,9 @@ fn dessiner_unites(
             });
             if mordue {
                 gizmos.circle(Isometry3d::from_translation(c), 0.7, couleur).resolution(12);
+            } else if !sel.selection.0.contains(&u.numero) {
+                // Comme l'anneau d'un zombie qui chasse, en bleu.
+                gizmos.circle(Isometry3d::from_translation(c), ANNEAU_PIEDS, vert).resolution(12);
             }
         } else {
             gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
