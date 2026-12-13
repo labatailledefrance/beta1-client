@@ -43,6 +43,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::Malade => "Malade",
         GenreAlerte::Vivres => "Faim, soif",
         GenreAlerte::Attaquee => "Unité attaquée",
+        GenreAlerte::ChantierBloque => "Chantier bloqué",
     }
 }
 
@@ -110,22 +111,37 @@ pub(super) fn liste(
     souris: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
     mut suivi: ResMut<Suivi>,
+    mut vue: ResMut<crate::app::VueRes>,
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
     mut faite: Local<Lignes>,
 ) {
+    let s = &state.0;
     if souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        sel.selection = Selection([b.0].into_iter().collect());
-        suivi.0 = Some(vec![b.0]);
+        // Un chantier bloqué : la vue y va (ce n'est pas une unité qu'on suit).
+        let chantier =
+            s.alertes.iter().find(|a| a.unite == b.0 && a.genre == GenreAlerte::ChantierBloque).map(|a| a.pos);
+        match (chantier, vue.0.as_mut()) {
+            (Some(p), Some(v)) => {
+                suivi.0 = None;
+                v.centre = p;
+            }
+            _ => {
+                sel.selection = Selection([b.0].into_iter().collect());
+                suivi.0 = Some(vec![b.0]);
+            }
+        }
     }
-    let s = &state.0;
     let nom = |n: u32| {
         let genre = s.unites.iter().find(|u| u.numero == n).map(|u| u.genre);
+        // Un chantier : son type (les chantiers sont numérotés dans la suite des unités).
+        let chantier = || s.constructions.values().flatten().find(|c| c.numero == n).map(|c| c.genre);
         match (genre, s.catalogue.as_ref(), sel.textes.as_ref()) {
             (Some(g), Some(c), Some(t)) => t.nom_unite(c, g),
+            (None, Some(c), Some(t)) => chantier().map_or_else(|| format!("unité {n}"), |g| t.nom_construction(c, g)),
             _ => format!("unité {n}"),
         }
     };

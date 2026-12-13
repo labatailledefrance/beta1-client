@@ -559,6 +559,7 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::afficher_plateformes,
                 crate::constructions::poser_fantome.run_if(jeu_ouvert).run_if(en_jeu),
                 crate::constructions::etiqueter,
+                crate::constructions::pictogrammes,
             )
                 .chain()
                 // Après l'éditeur, qui remplit ses poses avant les modèles.
@@ -1572,7 +1573,9 @@ pub fn sous(
 }
 
 /// Clavier, glisser à la souris, molette ou pavé tactile (vers le curseur), orbite au bouton du
-/// milieu ou par Alt + glisser (pavé tactile, souris sans bouton du milieu).
+/// milieu ou par Alt + glisser (pavé tactile, souris sans bouton du milieu). Un élément de
+/// construction en main, le glisser trace une ligne ([`crate::constructions`]) : ni
+/// déplacement ni orbite au bouton gauche.
 #[allow(clippy::too_many_arguments)]
 fn commandes(
     mut vue: ResMut<VueRes>,
@@ -1590,7 +1593,11 @@ fn commandes(
     mut etat: Local<EtatCommandes>,
     (patrouillage, cinema): (Res<crate::interface::patrouille::Patrouillage>, Option<Res<crate::cinema::Cinema>>),
     externe: Res<crate::interface::InterfaceExterne>,
-    touches: Res<crate::options::Touches>,
+    (touches, pose, affichage): (
+        Res<crate::options::Touches>,
+        Res<crate::constructions::Pose>,
+        Res<crate::interface::Affichage>,
+    ),
 ) {
     let EtatCommandes { glisse_ui, elan, zoom } = &mut *etat;
     let cinema = cinema.is_some_and(|c| c.actif);
@@ -1602,8 +1609,9 @@ fn commandes(
     let h = hauteur(&fenetres);
     // Un glisser commencé sur un panneau ne déplace pas la caméra.
     // … ni un glisser qui pose un circuit de patrouille.
+    // … ni un glisser qui trace une ligne de construction.
     if boutons.just_pressed(MouseButton::Left) {
-        *glisse_ui = interface.0 || patrouillage.actif;
+        *glisse_ui = interface.0 || patrouillage.actif || pose.en_main(*affichage);
     }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let mut d = Vec2::ZERO;
