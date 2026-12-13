@@ -859,7 +859,8 @@ fn souris(
                 (centres != ch.centres).then(|| {
                     let voisins: Vec<VueConstruction> =
                         vues_constructions(&ed.doc, &types).into_iter().map(|(_, v)| v).collect();
-                    let elements = valider_chaine(cat, &ch.premier, &centres, &voisins, &terrain);
+                    let elements =
+                        crate::constructions::valider_ligne(cat, &ch.premier, &centres, &voisins, &[], &terrain);
                     (centres, elements)
                 })
             }),
@@ -941,64 +942,6 @@ fn souris(
             }
         }
     }
-}
-
-/// Les éléments d'une chaîne aux `centres`, du premier (tel qu'accroché) aux suivants,
-/// chacun avec le refus que le serveur lui opposerait : recouvrement, eau ou bâtiment,
-/// rien dessous. Un élément empilé se pose au centre exact de celui du dessous.
-fn valider_chaine(
-    catalogue: &Catalogue,
-    premier: &Placement,
-    centres: &[Pos],
-    voisins: &[VueConstruction],
-    terrain: &Terrain,
-) -> Vec<Placement> {
-    let mut faits: Vec<VueConstruction> = voisins.to_vec();
-    let mut r = Vec::with_capacity(centres.len());
-    for (k, &c) in centres.iter().enumerate() {
-        let x = if k == 0 {
-            premier.clone()
-        } else if premier.niveau == 0 {
-            let Some(mut x) =
-                placer(catalogue, premier.genre, c, premier.cap, true, &faits, &[], |q| terrain.altitude(q))
-            else {
-                continue;
-            };
-            if x.refus.is_none() && terrain_refuse(catalogue, &x, &faits, |t, k| terrain.constructible(t, k)) {
-                x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
-            }
-            x
-        } else {
-            let dessous = faits
-                .iter()
-                .filter(|w| w.genre == premier.genre && w.cap == premier.cap && w.niveau + 1 == premier.niveau)
-                .filter(|w| w.pos.distance(c) < 0.5)
-                .min_by(|a, b| a.pos.distance(c).total_cmp(&b.pos.distance(c)));
-            let pos = dessous.map_or(c, |w| w.pos);
-            let pris = faits
-                .iter()
-                .any(|w| w.genre == premier.genre && w.niveau == premier.niveau && w.pos.distance(pos) < EMPILE);
-            let refus = match (dessous, pris) {
-                (None, _) => Some("Rien dessous"),
-                (_, true) => Some("Déjà un élément à ce niveau"),
-                _ => None,
-            };
-            Placement { pos, accroche: Accroche::Dessus, remblai: 0.0, refus, ..premier.clone() }
-        };
-        if x.refus.is_none() {
-            faits.push(VueConstruction {
-                numero: u32::MAX - k as u32,
-                pos: x.pos,
-                genre: x.genre,
-                cap: x.cap,
-                niveau: x.niveau,
-                avancement: BATIE,
-                drapeaux: 0,
-            });
-        }
-        r.push(x);
-    }
-    r
 }
 
 /// Numéro d'un modèle posé : stable tant que l'objet, son rang et son modèle ne changent

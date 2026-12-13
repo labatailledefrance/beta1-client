@@ -573,11 +573,12 @@ pub enum Ordre {
     Larguer,
     Charger,
     Ravitailler,
+    Approvisionner,
     Decontaminer,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 11] = [
+    pub const TOUS: [Ordre; 12] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
@@ -588,6 +589,7 @@ impl Ordre {
         Ordre::Larguer,
         Ordre::Charger,
         Ordre::Ravitailler,
+        Ordre::Approvisionner,
         Ordre::Decontaminer,
     ];
 
@@ -603,6 +605,7 @@ impl Ordre {
             Ordre::Larguer => "Larguer",
             Ordre::Charger => "Charger",
             Ordre::Ravitailler => "Ravitailler",
+            Ordre::Approvisionner => "Approvisionner",
             Ordre::Decontaminer => "Décontaminer",
         }
     }
@@ -620,6 +623,7 @@ impl Ordre {
             Ordre::Larguer => "axe-de-largage",
             Ordre::Charger => "charger",
             Ordre::Ravitailler => "ravitailler-groupe",
+            Ordre::Approvisionner => "approvisionner-chantiers",
             Ordre::Decontaminer => "decontaminer",
         }
     }
@@ -627,7 +631,7 @@ impl Ordre {
     /// Touche ou geste.
     pub fn touche(self) -> &'static str {
         match self {
-            Ordre::Rejoindre | Ordre::Embarquer => "clic dr.",
+            Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner => "clic dr.",
             Ordre::Tenir => "T",
             Ordre::Debarquer => "B",
             Ordre::Patrouiller => "P",
@@ -794,6 +798,13 @@ pub fn possible(
                 Ok(())
             } else {
                 Err("Seuls des fantassins décontaminent : ils ramassent les corps et les mettent en tas.")
+            }
+        }
+        Ordre::Approvisionner => {
+            if vehicules_fret(sel, unites, c).is_empty() {
+                Err("Aucun véhicule logistique choisi : seul un véhicule à fret approvisionne des chantiers.")
+            } else {
+                Ok(())
             }
         }
         Ordre::Ravitailler => {

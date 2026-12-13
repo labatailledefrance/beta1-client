@@ -1,8 +1,9 @@
 //! Panneaux de l'affichage Construction (F2) : catégories, éléments du
-//! catalogue, fiche de l'élément choisi (coût détaillé et stock à portée des
-//! dépôts, remblai, bâtisseurs, durée, emprise), et l'étiquette qui suit le
-//! fantôme (accroche, remblai, touches). Le fantôme lui-même et la pose sont
-//! dans [`crate::constructions`].
+//! catalogue, fiche de l'élément choisi (coût détaillé, d'une ligne entière pendant
+//! un glisser, et stock des dépôts à sa portée des matériaux, remblai, bâtisseurs,
+//! durée selon leur nombre, emprise), la liste des chantiers proches avec le total
+//! de ce qui leur manque, et l'étiquette qui suit le fantôme (accroche, remblai,
+//! touches). Le fantôme lui-même et la pose sont dans [`crate::constructions`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -27,6 +28,13 @@ pub(super) struct BoutonElement(u16);
 pub(super) struct Fiche;
 #[derive(Component)]
 pub(super) struct EtiquetteFantome;
+#[derive(Component)]
+pub(super) struct ListeChantiers;
+
+/// Rayon autour du centre de la vue où l'on liste les chantiers (m).
+const RAYON_LISTE: f32 = 2000.0;
+/// Chantiers listés au plus, les bloqués d'abord, puis les plus proches.
+const LIGNES_CHANTIERS: usize = 8;
 
 /// Nom d'une catégorie.
 fn nom_categorie(c: Categorie) -> &'static str {
@@ -53,10 +61,11 @@ fn duree(secondes: f32) -> String {
     }
 }
 
-/// Stock d'une ressource dans les dépôts dont le rayon couvre `p`.
-fn a_portee(depots: &[DepotVue], p: Pos, ressource: IdRessource) -> Option<f32> {
+/// Stock d'une ressource dans les dépôts à portée de `p` : dans leur rayon, ou à moins de
+/// `portee` (la portée des matériaux d'un chantier : les bâtisseurs portent).
+fn a_portee(depots: &[DepotVue], p: Pos, portee: f32, ressource: IdRessource) -> Option<f32> {
     let mut total = None;
-    for d in depots.iter().filter(|d| d.pos.distance(p) <= d.rayon) {
+    for d in depots.iter().filter(|d| d.pos.distance(p) <= d.rayon.max(portee)) {
         if let Some((_, q)) = d.stocks.iter().find(|(r, _)| *r == ressource.0) {
             *total.get_or_insert(0.0) += *q;
         }
@@ -94,7 +103,7 @@ pub(super) fn poser(commands: &mut Commands) {
             });
             i.spawn((RangeeElements, Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }));
             i.spawn(texte(
-                "Clic : poser le chantier · R : pivoter · Alt : pose libre · Échap : lâcher · glisser : déplacer la vue",
+                "Clic : poser le chantier · glisser : une ligne · Maj : au niveau du dessus · R : pivoter · Alt : pose libre · Échap : lâcher",
                 17.0,
                 DOUX,
             ));
@@ -113,6 +122,20 @@ pub(super) fn poser(commands: &mut Commands) {
     );
     commands.entity(droite).with_children(|p| {
         p.spawn((Fiche, interieur(UiRect::all(px(10)), FlexDirection::Column, 4.0)));
+    });
+    let chantiers = panneau(
+        commands,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(1000),
+            bottom: px(BARRE + 12.0),
+            width: px(380),
+            ..default()
+        },
+        PanneauDe(Affichage::Construction),
+    );
+    commands.entity(chantiers).with_children(|p| {
+        p.spawn((ListeChantiers, interieur(UiRect::all(px(10)), FlexDirection::Column, 3.0)));
     });
     commands.spawn((
         EtiquetteFantome,
@@ -219,7 +242,9 @@ pub(super) fn choisir(
     });
 }
 
-/// Lignes de la fiche de l'élément `t` : (texte de gauche, texte de droite, couleur).
+/// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne) : (texte de gauche, texte de
+/// droite, couleur).
+#[allow(clippy::too_many_arguments)]
 fn lignes_fiche(
     t: &TypeConstruction,
     c: &Catalogue,
@@ -228,12 +253,18 @@ fn lignes_fiche(
     depots: &[DepotVue],
     ici: Pos,
     batisseurs_choisis: usize,
+    n: usize,
 ) -> Vec<(String, String, Color)> {
-    let mut l = vec![("Coût".to_owned(), "qté · à portée".to_owned(), DOUX)];
+    let mut l = Vec::new();
+    if n > 1 {
+        l.push((format!("Ligne de {n} éléments"), String::new(), PAPIER));
+    }
+    l.push(("Coût".to_owned(), "qté · à portée".to_owned(), DOUX));
     let mut manque = Vec::new();
     for (r, q) in &t.cout {
+        let q = &(q * n as f32);
         let nom = textes.nom_ressource(c, *r);
-        let dispo = a_portee(depots, ici, *r);
+        let dispo = a_portee(depots, ici, t.portee_materiaux, *r);
         let (txt, couleur) = match dispo {
             Some(d) if d >= *q => (nombre(d), PAPIER),
             Some(d) => {
@@ -260,7 +291,12 @@ fn lignes_fiche(
         n => (format!("{n} dans la sélection"), PAPIER),
     };
     l.push(("Choisis".to_owned(), choisis.0, choisis.1));
-    l.push(("Durée".to_owned(), duree(t.duree), PAPIER));
+    l.push((
+        "Durée".to_owned(),
+        format!("{} à {} · {} à {}", duree(t.duree), t.batisseurs_min, duree(t.duree / 2.0), 2 * t.batisseurs_min),
+        PAPIER,
+    ));
+    l.push(("Matériaux".to_owned(), format!("dépôts à {} m", nombre(t.portee_materiaux)), PAPIER));
     l.push((
         "Emprise".to_owned(),
         format!("{} × {} m, haut. {} m", nombre(t.longueur), nombre(t.largeur), nombre(t.hauteur)),
@@ -294,7 +330,8 @@ pub(super) fn fiche(
                 .filter(|u| sel.selection.0.contains(&u.numero) && t.batisseurs.iter().any(|b| b.0 == u.genre))
                 .count();
             let mut l = vec![(textes.nom_construction(c, g), String::new(), PAPIER)];
-            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), &state.0.depots, ici, choisis));
+            let n = pose.ligne.as_ref().map_or(1, |x| x.elements.iter().filter(|e| e.refus.is_none()).count().max(1));
+            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), &state.0.depots, ici, choisis, n));
             l
         }
         None => vec![("Choisissez un élément à construire.".to_owned(), String::new(), DOUX)],
@@ -314,6 +351,108 @@ pub(super) fn fiche(
                     r.spawn(texte(gauche.clone(), 18.0, if droite.is_empty() { *couleur } else { DOUX }));
                     if !droite.is_empty() {
                         r.spawn(texte(droite.clone(), 18.0, *couleur));
+                    }
+                });
+        }
+    });
+    *faite = voulue;
+}
+
+/// Lignes de la liste des chantiers à moins de [`RAYON_LISTE`] de `centre` : le compte (et des
+/// bloqués), les [`LIGNES_CHANTIERS`] premiers (bloqués d'abord, puis les plus proches), et le
+/// total de ce qui manque à tous ceux de la liste, qu'aucun dépôt à leur portée n'a.
+fn lignes_chantiers(
+    state: &crate::state::ClientState,
+    c: &Catalogue,
+    textes: &Textes,
+    centre: Pos,
+) -> Vec<(String, String, Color)> {
+    let mut chantiers: Vec<(bool, f32, beta1_common::geo::TileId, &beta1_common::protocol::ConstructionVue)> = state
+        .constructions
+        .iter()
+        .flat_map(|(t, l)| l.iter().map(move |x| (*t, x)))
+        .filter(|(_, x)| x.avancement != beta1_common::protocol::BATIE)
+        .map(|(t, x)| {
+            (crate::constructions::cause_blocage(x).is_some(), Pos { tile: t, local: x.local }.distance(centre), t, x)
+        })
+        .filter(|x| x.1 <= RAYON_LISTE)
+        .collect();
+    if chantiers.is_empty() {
+        return vec![("Aucun chantier à moins de 2 km.".to_owned(), String::new(), DOUX)];
+    }
+    chantiers.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    let bloques = chantiers.iter().filter(|x| x.0).count();
+    let mut l = vec![(
+        format!("Chantiers · {}", chantiers.len()),
+        if bloques > 0 { format!("{bloques} bloqués") } else { String::new() },
+        PAPIER,
+    )];
+    for (bloque, d, _, x) in chantiers.iter().take(LIGNES_CHANTIERS) {
+        let etat = crate::constructions::etat_chantier(x);
+        let etat = etat.strip_prefix("Chantier · ").unwrap_or(&etat).to_owned();
+        l.push((
+            format!("{} · {etat}", textes.nom_construction(c, x.genre)),
+            format!("{} m", nombre(*d)),
+            if *bloque { KO } else { DOUX },
+        ));
+    }
+    if chantiers.len() > LIGNES_CHANTIERS {
+        l.push((format!("et {} autres", chantiers.len() - LIGNES_CHANTIERS), String::new(), DOUX));
+    }
+    // Ce qui manque, à livrer : total par ressource sur les chantiers de la liste.
+    let mut total: std::collections::BTreeMap<u16, f32> = std::collections::BTreeMap::new();
+    for (_, _, t, x) in &chantiers {
+        for m in state.manques.get(t).into_iter().flatten().filter(|m| m.numero == x.numero) {
+            *total.entry(m.ressource).or_insert(0.0) += m.quantite;
+        }
+    }
+    if total.is_empty() {
+        l.push(("Rien ne manque à livrer.".to_owned(), String::new(), DOUX));
+    } else {
+        l.push(("Manque, à livrer".to_owned(), String::new(), CUIVRE));
+        for (r, q) in total {
+            l.push((textes.nom_ressource(c, IdRessource(r)), nombre(q), CUIVRE));
+        }
+    }
+    l
+}
+
+/// Liste des chantiers proches, refaite quand elle change.
+pub(super) fn liste_chantiers(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    vue: Res<VueRes>,
+    a: Res<Affichage>,
+    liste: Query<Entity, With<ListeChantiers>>,
+    mut faite: Local<Vec<(String, String, Color)>>,
+) {
+    let (Some(c), Some(textes), Some(v), true) =
+        (&state.0.catalogue, &sel.textes, &vue.0, *a == Affichage::Construction)
+    else {
+        return;
+    };
+    let Ok(e) = liste.single() else { return };
+    let voulue = lignes_chantiers(&state.0, c, textes, v.centre);
+    if *faite == voulue {
+        return;
+    }
+    commands.entity(e).despawn_children();
+    commands.entity(e).with_children(|i| {
+        for (k, (gauche, droite, couleur)) in voulue.iter().enumerate() {
+            if k == 0 {
+                i.spawn(Node { justify_content: JustifyContent::SpaceBetween, column_gap: px(12), ..default() })
+                    .with_children(|r| {
+                        r.spawn(titre(gauche, 22.0));
+                        r.spawn(texte(droite.clone(), 18.0, KO));
+                    });
+                continue;
+            }
+            i.spawn(Node { justify_content: JustifyContent::SpaceBetween, column_gap: px(12), ..default() })
+                .with_children(|r| {
+                    r.spawn(texte(gauche.clone(), 17.0, *couleur));
+                    if !droite.is_empty() {
+                        r.spawn(texte(droite.clone(), 17.0, *couleur));
                     }
                 });
         }
@@ -364,7 +503,7 @@ pub(super) fn etiquette(
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|i| {
         i.spawn(texte(voulue.0.clone(), 18.0, PAPIER));
-        i.spawn(texte("R pivoter · Alt pose libre · clic pour poser", 16.0, DOUX));
+        i.spawn(texte("clic : poser · glisser : une ligne · Maj : dessus · R pivoter · Alt pose libre", 16.0, DOUX));
     });
     *faite = Some(voulue);
 }
@@ -395,7 +534,9 @@ mod tests {
             mairie: false,
         };
         let depots = [d(0, 100.0, 40.0), d(1, 500.0, 8.0), d(2, 900.0, 100.0)];
-        assert_eq!(a_portee(&depots, ici, IdRessource(3)), Some(48.0));
-        assert_eq!(a_portee(&depots, ici, IdRessource(0)), None);
+        assert_eq!(a_portee(&depots, ici, 0.0, IdRessource(3)), Some(48.0));
+        assert_eq!(a_portee(&depots, ici, 0.0, IdRessource(0)), None);
+        // La portée des matériaux d'un chantier : les bâtisseurs portent depuis plus loin.
+        assert_eq!(a_portee(&depots, ici, 1000.0, IdRessource(3)), Some(148.0));
     }
 }

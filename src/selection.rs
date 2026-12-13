@@ -346,6 +346,21 @@ impl Selection {
                 if let Some((tile, batiment)) = batiment.filter(|_| chantier.is_none() && !au_sol.is_empty()) {
                     ordres.push((std::mem::take(&mut au_sol), Consigne::Entrer { tile, batiment }));
                 }
+                // Sur un chantier, les véhicules à fret approvisionnent ceux de la zone (D-03).
+                if let (Some(zone), Some(c)) = (chantier, c) {
+                    let fret = |n: &u32| {
+                        unites.iter().find(|u| u.numero == *n).is_some_and(|u| {
+                            c.unites()
+                                .get(usize::from(u.genre))
+                                .is_some_and(|t| t.vehicule.as_ref().is_some_and(|v| v.fret.is_some()))
+                        })
+                    };
+                    let (camions, autres): (Vec<u32>, Vec<u32>) = vehicules.iter().partition(|n| fret(n));
+                    if !camions.is_empty() {
+                        ordres.push((camions, Consigne::Approvisionner { zone }));
+                    }
+                    vehicules = autres;
+                }
                 if let (Some(zone), Some(c)) = (chantier, c) {
                     let batit = |n: &u32| {
                         unites.iter().find(|u| u.numero == *n).is_some_and(|u| {

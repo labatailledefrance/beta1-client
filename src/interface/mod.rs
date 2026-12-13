@@ -169,6 +169,7 @@ impl Plugin for InterfacePlugin {
                 construction::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 construction::fiche,
                 construction::etiquette,
+                construction::liste_chantiers,
                 logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -208,6 +209,7 @@ pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast
             Consigne::Charger { navette: false, .. } => "Charger",
             Consigne::Charger { navette: true, .. } => "Navette",
             Consigne::Ravitailler { .. } => "Ravitailler",
+            Consigne::Approvisionner { .. } => "Approvisionner",
             Consigne::Decontaminer { .. } => "Décontaminer",
             Consigne::Incinerer { .. } => "Incinérer",
             Consigne::MissionDeFeu { .. } => "Mission de feu",
@@ -1060,7 +1062,7 @@ fn ordres(
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
-        let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer))
+        let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner))
             || (sel.decontaminer && b.0 == Ordre::Decontaminer)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
@@ -1103,6 +1105,10 @@ fn ordres(
                 "Ravitailler — choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
                     .to_owned(),
             ),
+            (Some((Ordre::Approvisionner, Ok(()))), Affichage::Commandement) => Some(
+                "Approvisionner — clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
+                    .to_owned(),
+            ),
             (Some((Ordre::Frapper, Ok(()))), Affichage::Commandement) => Some(
                 "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
                     .to_owned(),
@@ -1142,6 +1148,10 @@ fn ordres(
     let Some((o, Ok(()))) = survol else { return };
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
+        Ordre::Approvisionner => {
+            sel.viser = true;
+            toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
+        }
         Ordre::Decontaminer => decontaminer(&mut sel, &mut toast),
         Ordre::Charger => chargement::ouvrir(&mut sel, &mut toast),
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut sel, &mut toast),

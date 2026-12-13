@@ -9,9 +9,9 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, AlerteVue, BatimentVue, ClientMessage, ConstructionVue, Depart, DepotVue, Estime, ExplosionVue,
-    FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue,
-    UniteVue,
+    AeronefVue, AlerteVue, BatimentVue, ClientMessage, ConstructionVue, Depart, DepotVue, ElementPose, Estime,
+    ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage,
+    TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -117,6 +117,11 @@ pub struct ClientState {
     pub version_corps: u64,
     /// Constructions et chantiers des tiles proches (dernier état reçu de chacune), numéros croissants.
     pub constructions: BTreeMap<TileId, Vec<ConstructionVue>>,
+    /// Ce qui manque aux chantiers de ces tiles, qu'aucun dépôt à leur portée n'a : à livrer.
+    pub manques: BTreeMap<TileId, Vec<beta1_common::protocol::ManqueChantier>>,
+    /// Derniers accusés des poses de ce client : (numéro d'arrivée, jeton, éléments, refus) ;
+    /// l'interface montre ceux qu'elle n'a pas vus.
+    pub accuses: Vec<Accuse>,
     /// Incrémenté à chaque message de constructions.
     pub version_constructions: u64,
     /// Dépôts proches de la vue (dernière liste reçue), numéros croissants.
@@ -184,6 +189,8 @@ impl Default for ClientState {
             corps: BTreeMap::new(),
             version_corps: 0,
             constructions: BTreeMap::new(),
+            manques: BTreeMap::new(),
+            accuses: Vec::new(),
             version_constructions: 0,
             depots: Vec::new(),
             cargaisons: BTreeMap::new(),
@@ -201,19 +208,34 @@ impl Default for ClientState {
     }
 }
 
+/// Accusé d'une pose : (numéro d'arrivée, jeton, éléments, refus (rang, raison)).
+pub type Accuse = (u64, u16, u16, Vec<(u16, beta1_common::protocol::RefusChantier)>);
+
 /// Premier message à envoyer.
 pub fn hello() -> Vec<u8> {
     ClientMessage::Hello { fingerprint: FINGERPRINT }.encode()
 }
 
-/// Chantier à poser (CONSTRUCTIONS.md) : le seul ordre possible sans unité ; les unités
-/// données (triées, sans doublon, 256 au plus) qui savent le bâtir y vont.
-pub fn construire(mut unites: Vec<u32>, construction: u16, pos: Pos, cap: u8, niveau: u8) -> Vec<u8> {
+/// Chantiers à poser (CONSTRUCTIONS.md) : un élément, une ligne ou un plan, en un ordre par
+/// part de [`MAX_ELEMENTS_POSE`](beta1_common::protocol::MAX_ELEMENTS_POSE) éléments, dans
+/// l'ordre (un élément empilé après celui du dessous) ; le seul ordre possible sans unité. Les
+/// unités données (triées, sans doublon, 256 au plus) qui savent bâtir y vont. Chaque part a
+/// son jeton, à partir de `jeton` : l'accusé du serveur le rend.
+pub fn construire(mut unites: Vec<u32>, elements: &[ElementPose], jeton: u16) -> Vec<Vec<u8>> {
     unites.sort_unstable();
     unites.dedup();
     unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
-    let consigne = beta1_common::protocol::Consigne::Construire { construction, pos, cap, niveau };
-    ClientMessage::Ordre { unites, consigne }.encode()
+    elements
+        .chunks(beta1_common::protocol::MAX_ELEMENTS_POSE)
+        .enumerate()
+        .map(|(k, part)| {
+            let consigne = beta1_common::protocol::Consigne::Construire {
+                elements: part.to_vec(),
+                jeton: jeton.wrapping_add(k as u16),
+            };
+            ClientMessage::Ordre { unites: unites.clone(), consigne }.encode()
+        })
+        .collect()
 }
 
 /// Ordre à des unités (D-02) : numéros triés, sans doublon, 256 au plus ; `None` sans unité.
@@ -351,6 +373,11 @@ impl ClientState {
             }
             (Ok(ServerMessage::Constructions { tiles, .. }), ConnectionStatus::Connected) => {
                 for t in tiles {
+                    if t.manques.is_empty() {
+                        self.manques.remove(&t.tile);
+                    } else {
+                        self.manques.insert(t.tile, t.manques);
+                    }
                     if t.liste.is_empty() {
                         self.constructions.remove(&t.tile);
                     } else {
@@ -358,6 +385,14 @@ impl ClientState {
                     }
                 }
                 self.version_constructions += 1;
+            }
+            (Ok(ServerMessage::AccusePose { jeton, elements, refus }), ConnectionStatus::Connected) => {
+                // Les seize derniers : l'interface montre ceux qu'elle n'a pas vus.
+                let serie = self.accuses.last().map_or(1, |a| a.0 + 1);
+                self.accuses.push((serie, jeton, elements, refus));
+                if self.accuses.len() > 16 {
+                    self.accuses.remove(0);
+                }
             }
             (Ok(ServerMessage::Depots { depots, .. }), ConnectionStatus::Connected) => self.depots = depots,
             (Ok(ServerMessage::Cargaisons { cargaisons, .. }), ConnectionStatus::Connected) => {
@@ -490,6 +525,32 @@ pub fn rayon_max(a: &beta1_common::catalogue::TypeArme) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pose_en_parts_et_accuses() {
+        use beta1_common::protocol::{Consigne, MAX_ELEMENTS_POSE, RefusChantier};
+        let p = Pos { tile: beta1_common::geo::TileId { ix: 396, iy: 6931 }, local: [0.0; 2] };
+        let e = ElementPose { construction: 1, pos: p, cap: 0, niveau: 0 };
+        // Une ligne de plus de MAX_ELEMENTS_POSE éléments : deux ordres, deux jetons.
+        let m = construire(vec![3, 1, 3], &vec![e; MAX_ELEMENTS_POSE + 2], u16::MAX);
+        assert_eq!(m.len(), 2);
+        let ordres: Vec<_> = m.iter().map(|b| ClientMessage::decode(b).unwrap()).collect();
+        match &ordres[1] {
+            ClientMessage::Ordre { unites, consigne: Consigne::Construire { elements, jeton } } => {
+                assert_eq!((unites.as_slice(), elements.len(), *jeton), (&[1, 3][..], 2, 0));
+            }
+            o => panic!("{o:?}"),
+        }
+        // Les accusés reçus sont numérotés, les seize derniers gardés.
+        let mut s = ClientState { status: ConnectionStatus::Connected, ..ClientState::default() };
+        for k in 0..20u16 {
+            s.receive(
+                &ServerMessage::AccusePose { jeton: k, elements: 2, refus: vec![(1, RefusChantier::Terrain)] }.encode(),
+            );
+        }
+        assert_eq!(s.accuses.len(), 16);
+        assert_eq!((s.accuses[15].0, s.accuses[15].1), (20, 19));
+    }
     use beta1_common::geo::TileId;
     use beta1_common::protocol::{Correction, Pose, vitesse_etat};
 
