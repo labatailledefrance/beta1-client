@@ -367,7 +367,10 @@ fn jouer_la_scene(temps: Res<Time>, mut scene: ResMut<Scene>, mut state: ResMut<
     let s = &mut state.0;
     s.tick = Some(tick);
     let tirs = match &s.catalogue {
-        Some(c) => crate::fond::coups(t0, t).into_iter().filter_map(|k| crate::fond::tir(c, k)).collect(),
+        Some(c) => {
+            let ecart = if crate::accessibilite::epilepsie() { crate::fond::ECART_DOUX } else { crate::fond::ECART };
+            crate::fond::coups(t0, t, ecart).into_iter().filter_map(|k| crate::fond::tir(c, k)).collect()
+        }
         None => Vec::new(),
     };
     s.receive(&crate::fond::unites(tick, &scene.pieces, tirs).encode());
@@ -816,7 +819,10 @@ fn accueil_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal, serveur: &Serveu
     ));
     // Message du retour d'une partie (connexion perdue), ou d'un refus.
     let message = menu.message.clone().unwrap_or_default();
-    c.spawn((texte(message, 20.0, KO), Node { height: px(56), margin: UiRect::top(px(10)), ..default() }));
+    c.spawn((
+        Node { height: px(56), margin: UiRect::top(px(10)), align_items: AlignItems::FlexStart, ..default() },
+        children![(texte(message, 20.0, KO), sur_la_scene())],
+    ));
     c.spawn(Node {
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Center,
@@ -840,12 +846,26 @@ fn accueil_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal, serveur: &Serveu
         right: droite.map_or(Val::Auto, px),
         ..default()
     };
-    c.spawn((texte(format!("Client {}", env!("CARGO_PKG_VERSION")), 20.0, DOUX), pied(Some(26.0), None)));
+    c.spawn((
+        texte(format!("Client {}", env!("CARGO_PKG_VERSION")), 20.0, DOUX),
+        pied(Some(26.0), None),
+        sur_la_scene(),
+    ));
     c.spawn((
         texte("Flèches : choisir · Entrée : valider", 20.0, DOUX),
         Node { position_type: PositionType::Absolute, bottom: px(18), ..default() },
+        sur_la_scene(),
     ));
-    c.spawn((texte("Jeu libre · AGPL-3.0 · labatailledefrance.fr", 20.0, DOUX), pied(None, Some(26.0))));
+    c.spawn((
+        texte("Jeu libre · AGPL-3.0 · labatailledefrance.fr", 20.0, DOUX),
+        pied(None, Some(26.0)),
+        sur_la_scene(),
+    ));
+}
+
+/// Texte posé sur la scène du fond : sur fond uni en contraste élevé (transparent sinon).
+fn sur_la_scene() -> impl Bundle {
+    (BackgroundColor(Color::NONE), super::acces::EtiquetteCarte)
 }
 
 /// Ligne d'état du serveur sous Jouer.
@@ -857,7 +877,7 @@ fn etat_officiel(serveur: &ServeurRes) -> impl Bundle {
         Some(Ok((e, _))) => (format!("{nom} · en ligne · {}", joueurs(e.joueurs)), AMI),
         Some(Err(_)) => (format!("{nom} · injoignable"), KO),
     };
-    (texte(t, 20.0, couleur), Node { margin: UiRect::vertical(px(-4)), ..default() })
+    (texte(t, 20.0, couleur), Node { margin: UiRect::vertical(px(-4)), ..default() }, sur_la_scene())
 }
 
 fn joueurs(n: u32) -> String {

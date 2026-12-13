@@ -484,8 +484,9 @@ pub(super) fn etiquette(
         return;
     };
     n.display = Display::Flex;
-    n.left = px(curseur.x + 24.0);
-    n.top = px(curseur.y - 64.0);
+    let k = crate::accessibilite::echelle_ui();
+    n.left = px(curseur.x / k + 24.0);
+    n.top = px(curseur.y / k - 64.0);
     let nom = |g: u16| sel.textes.as_ref().map_or_else(|| format!("{g}"), |x| x.nom_construction(c, g));
     let texte_haut = match (p.refus, p.accroche) {
         (Some(r), _) => r.to_owned(),

@@ -12,12 +12,20 @@ use beta1_common::protocol::{CASE_DENSITE, CASES_DENSITE};
 const NIVEAU_PLEIN: f32 = 96.0;
 /// Couleur au premier zombie (rouge sombre), et au haut de la rampe (orange vif).
 const COULEUR: [[f32; 3]; 2] = [[110.0, 20.0, 15.0], [245.0, 110.0, 40.0]];
+/// Rampe pour daltoniens : du pourpre sombre à l'ambre, de luminance croissante et loin du
+/// vert du sol pour les trois formes de daltonisme (comme les rampes « inferno », « plasma »).
+pub const COULEUR_DALTONIEN: [[f32; 3]; 2] = [[90.0, 25.0, 120.0], [250.0, 200.0, 50.0]];
+
+/// Rampe des densités, pour daltoniens ou non.
+pub fn rampe(daltonisme: bool) -> [[f32; 3]; 2] {
+    if daltonisme { COULEUR_DALTONIEN } else { COULEUR }
+}
 
 /// Couleur RGBA d'un niveau non nul, opaque : le territoire tenu par les zombies se lit d'un coup d'œil.
 pub fn couleur(v: u8) -> [u8; 4] {
     let t = (f32::from(v) / NIVEAU_PLEIN).min(1.0);
     let m = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
-    let [a, b] = COULEUR;
+    let [a, b] = rampe(crate::accessibilite::daltonisme());
     [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 

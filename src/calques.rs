@@ -21,7 +21,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geo::Pos;
 
 use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
-use crate::interface::charte::{AMI, CUIVRE, DOUX, PANNEAU, TRAIT};
+use crate::interface::charte::{AMI, DOUX, PANNEAU, TRAIT, alerte};
 use crate::interface::{BARRE, Bloque, Suivi};
 use crate::population::Etendue;
 use crate::terrain::Terrain;
@@ -231,7 +231,9 @@ fn cliquer(
     }
 }
 
-/// Couche « Alertes » : un anneau cuivre sur chaque unité en alerte, à plat ou sur le relief.
+/// Couche « Alertes » : un anneau cuivre sur chaque unité en alerte, à plat ou sur le relief ;
+/// pour daltoniens, jaune et cerné d'un triangle (la forme dit l'alerte sans la couleur) ; en
+/// contraste élevé, cerné de noir.
 #[allow(clippy::too_many_arguments)]
 fn alertes(
     c: Res<Calques>,
@@ -246,11 +248,22 @@ fn alertes(
     let (true, Some(v), Ok(f), false) = (c.alertes, &vue.0, fenetres.single(), globe.actif()) else { return };
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     let r = (PIXELS_ALERTE * v.echelle).max(3.0);
+    let (couleur, daltonisme, contraste) =
+        (alerte(), crate::accessibilite::daltonisme(), crate::accessibilite::contraste());
     for a in &state.0.alertes {
         let p = ex.position(a.unite).unwrap_or(a.pos);
         let c = sol(v, relief, p);
-        gizmos.circle(Isometry3d::from_translation(c), r, CUIVRE).resolution(16);
-        gizmos.circle(Isometry3d::from_translation(c), r * 1.4, CUIVRE.with_alpha(0.5)).resolution(16);
+        if contraste {
+            gizmos.circle(Isometry3d::from_translation(c), r * 0.85, Color::BLACK).resolution(16);
+            gizmos.circle(Isometry3d::from_translation(c), r * 1.15, Color::BLACK).resolution(16);
+        }
+        gizmos.circle(Isometry3d::from_translation(c), r, couleur).resolution(16);
+        if daltonisme {
+            let triangle = crate::lieux::sommets(crate::lieux::Forme::Triangle).unwrap_or_default();
+            gizmos.linestrip(triangle.into_iter().map(|s| c + Vec3::new(s[0], s[1], 0.0) * r * 2.0), couleur);
+        } else {
+            gizmos.circle(Isometry3d::from_translation(c), r * 1.4, couleur.with_alpha(0.5)).resolution(16);
+        }
     }
 }
 

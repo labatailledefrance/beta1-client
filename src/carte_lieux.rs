@@ -1,7 +1,9 @@
 //! Lieux d'intérêt sur la carte et le globe : `lieux.bin` de la
 //! publication, un symbole par lieu (disque face à la caméra), le nom des lieux
 //! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à
-//! droite, gardé dans les préférences du joueur. Logique pure dans [`crate::lieux`].
+//! droite, gardé dans les préférences du joueur. Couleurs pour daltoniens : une paire
+//! (couleur, forme) par catégorie ; contraste élevé : symboles cernés de noir. Logique
+//! pure dans [`crate::lieux`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -13,7 +15,7 @@ use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
-use crate::lieux::{Boutons, COULEURS, ECHELLE_NOMS, ICONES, NOMS, nommee};
+use crate::lieux::{Boutons, ECHELLE_NOMS, Forme, ICONES, NOMS, nommee};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -46,6 +48,10 @@ impl CarteLieux {
 #[derive(Component)]
 struct BoutonCategorie(u8);
 
+/// Texte à la couleur d'une catégorie (nom d'un lieu, bouton) : suit les couleurs pour daltoniens.
+#[derive(Component)]
+struct EtiquetteLieu(u8);
+
 /// Lieux d'intérêt.
 pub struct CarteLieuxPlugin;
 
@@ -56,7 +62,7 @@ impl Plugin for CarteLieuxPlugin {
             .add_systems(Startup, lire_boutons)
             .add_systems(
                 Update,
-                (charger, panneau, cliquer.run_if(crate::app::jeu_ouvert), dessiner)
+                (charger, panneau, recolorer, cliquer.run_if(crate::app::jeu_ouvert), dessiner)
                     .chain()
                     .after(crate::app::placer_camera),
             );
@@ -123,8 +129,46 @@ fn charger(
 }
 
 fn couleur(cat: u8) -> Color {
-    let [r, g, b] = COULEURS[usize::from(cat).min(COULEURS.len() - 1)];
+    let [r, g, b] = crate::lieux::couleur(cat, crate::accessibilite::daltonisme());
     Color::srgb_u8(r, g, b)
+}
+
+/// Couleurs pour daltoniens prises ou quittées : noms et boutons repeints.
+fn recolorer(
+    acces: Res<crate::accessibilite::Accessibilite>,
+    mut textes: Query<(&EtiquetteLieu, &mut TextColor)>,
+    mut avant: Local<Option<bool>>,
+) {
+    if *avant == Some(acces.daltonisme) {
+        return;
+    }
+    *avant = Some(acces.daltonisme);
+    for (e, mut c) in &mut textes {
+        let voulu = couleur(e.0);
+        if c.0 != voulu {
+            c.0 = voulu;
+        }
+    }
+}
+
+/// Symbole d'un lieu : sa forme au centre d'un cercle `r`, face à la caméra (`q`), en `p`.
+fn symbole(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, forme: Forme, c: Color) {
+    gizmos.circle(Isometry3d::new(p, q), r, c).resolution(10);
+    let r = r * 0.45;
+    match crate::lieux::sommets(forme) {
+        None => {
+            gizmos.circle(Isometry3d::new(p, q), r, c).resolution(8);
+        }
+        Some(s) => {
+            let point = |x: [f32; 2]| p + q * Vec3::new(x[0] * r, x[1] * r, 0.0);
+            if matches!(forme, Forme::Plus | Forme::Sautoir) {
+                gizmos.line(point(s[0]), point(s[1]), c);
+                gizmos.line(point(s[3]), point(s[4]), c);
+            } else {
+                gizmos.linestrip(s.into_iter().map(point), c);
+            }
+        }
+    }
 }
 
 /// Boutons des catégories présentes, en bas à droite, sous ceux des couches (`calques`) ;
@@ -162,7 +206,7 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Ent
             ))
             .with_children(|b| {
                 b.spawn(crate::icones::noeud("lieux", ICONES[usize::from(cat).min(ICONES.len() - 1)], 16.0));
-                b.spawn((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat))));
+                b.spawn((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat)), EtiquetteLieu(cat)));
             });
         }
     });
@@ -173,6 +217,10 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Ent
                 TextColor(couleur(cat)),
                 Node { position_type: PositionType::Absolute, ..default() },
                 Visibility::Hidden,
+                // Fond uni en contraste élevé (transparent sinon).
+                BackgroundColor(Color::NONE),
+                crate::interface::acces::EtiquetteCarte,
+                EtiquetteLieu(cat),
             ))
             .id();
         c.etiquettes.push((e, k));
@@ -242,13 +290,18 @@ fn dessiner(
             None => None,
         }
     };
+    let (daltonisme, contraste) = (crate::accessibilite::daltonisme(), crate::accessibilite::contraste());
     for (k, lieu) in l.lieux().iter().enumerate() {
         let Some(p) = ou(k) else { continue };
         let d = (oeil - p).length();
         let r = PIXELS * pixel * d;
         let q = Quat::from_rotation_arc(Vec3::Z, (oeil - p).normalize_or(Vec3::Z));
-        gizmos.circle(Isometry3d::new(p, q), r, couleur(lieu.categorie)).resolution(10);
-        gizmos.circle(Isometry3d::new(p, q), r * 0.45, couleur(lieu.categorie)).resolution(8);
+        // Contraste élevé : cerné de noir, lisible sur tous les fonds.
+        if contraste {
+            gizmos.circle(Isometry3d::new(p, q), r * 1.2, Color::BLACK).resolution(10);
+            gizmos.circle(Isometry3d::new(p, q), r * 0.8, Color::BLACK).resolution(10);
+        }
+        symbole(&mut gizmos, p, q, r, crate::lieux::forme(lieu.categorie, daltonisme), couleur(lieu.categorie));
     }
     for &(e, k) in &c.etiquettes {
         let Ok((mut n, mut vis)) = textes.get_mut(e) else { continue };
@@ -256,8 +309,9 @@ fn dessiner(
         let ecran = ou(k).filter(|_| v.echelle <= ECHELLE_NOMS).and_then(|p| cam.world_to_viewport(gt, p).ok());
         match ecran {
             Some(s) => {
-                n.left = px(s.x + 8.0);
-                n.top = px(s.y - 9.0);
+                let k = crate::accessibilite::echelle_ui();
+                n.left = px(s.x / k + 8.0);
+                n.top = px(s.y / k - 9.0);
                 if *vis != Visibility::Inherited {
                     *vis = Visibility::Inherited;
                 }

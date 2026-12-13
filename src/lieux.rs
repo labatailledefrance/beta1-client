@@ -65,6 +65,73 @@ pub const COULEURS: [[u8; 3]; 14] = [
     [80, 170, 255],
 ];
 
+/// Forme du symbole d'une catégorie, au centre de son cercle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forme {
+    Rond,
+    Carre,
+    Triangle,
+    Losange,
+    Plus,
+    Sautoir,
+    Hexagone,
+}
+
+/// Couleurs pour daltoniens (palette d'Okabe et Ito) et formes de chaque catégorie : la
+/// couleur seule ne suffit pas à distinguer quatorze catégories, la paire (couleur, forme),
+/// si (WCAG 1.4.1). Ordre de [`CATEGORIES`].
+pub const DALTONISME: [([u8; 3], Forme); 14] = {
+    use crate::accessibilite::okabe_ito::*;
+    [
+        (VERMILLON, Forme::Carre),
+        (BLEU, Forme::Losange),
+        (JAUNE, Forme::Triangle),
+        (BLEU_CIEL, Forme::Carre),
+        (BLANC, Forme::Plus),
+        (POURPRE, Forme::Hexagone),
+        (BLEU_CIEL, Forme::Losange),
+        (BLANC, Forme::Rond),
+        (VERT_BLEU, Forme::Rond),
+        (VERT_BLEU, Forme::Sautoir),
+        (ORANGE, Forme::Triangle),
+        (VERMILLON, Forme::Sautoir),
+        (VERMILLON, Forme::Plus),
+        (BLEU, Forme::Rond),
+    ]
+};
+
+/// Couleur (sRGB) du symbole de la catégorie `cat`, pour daltoniens ou non.
+pub fn couleur(cat: u8, daltonisme: bool) -> [u8; 3] {
+    let k = usize::from(cat).min(COULEURS.len() - 1);
+    if daltonisme { DALTONISME[k].0 } else { COULEURS[k] }
+}
+
+/// Forme du symbole de la catégorie `cat` : un rond sans les couleurs pour daltoniens.
+pub fn forme(cat: u8, daltonisme: bool) -> Forme {
+    if daltonisme { DALTONISME[usize::from(cat).min(DALTONISME.len() - 1)].1 } else { Forme::Rond }
+}
+
+/// Sommets d'une forme dans un cercle de rayon 1, dans le plan (x, y) ; fermée (le premier
+/// répété à la fin) ; `None` pour le rond, dessiné en cercle. Plus et sautoir : deux traits.
+pub fn sommets(f: Forme) -> Option<Vec<[f32; 2]>> {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
+    let polygone = |n: usize, depart: f32| -> Vec<[f32; 2]> {
+        (0..=n).map(|k| depart + TAU * k as f32 / n as f32).map(|a| [a.cos(), a.sin()]).collect()
+    };
+    match f {
+        Forme::Rond => None,
+        Forme::Carre => Some(polygone(4, FRAC_PI_2 / 2.0)),
+        Forme::Triangle => Some(polygone(3, FRAC_PI_2)),
+        Forme::Losange => Some(polygone(4, 0.0)),
+        Forme::Hexagone => Some(polygone(6, FRAC_PI_3 / 2.0)),
+        Forme::Plus => Some(vec![[-1.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [0.0, -1.0]]),
+        Forme::Sautoir => {
+            let d = std::f32::consts::FRAC_1_SQRT_2;
+            Some(vec![[-d, -d], [d, d], [0.0, 0.0], [-d, d], [d, -d]])
+        }
+    }
+}
+
 /// Catégories denses : seulement de près.
 const DENSES: [&str; 5] = ["mairies", "gares", "aerien", "ports", "hopitaux"];
 /// Échelle (m par pixel) au-delà de laquelle les catégories denses sont cachées.
@@ -182,6 +249,22 @@ mod tests {
         assert!(b.affiche(9, 300.0) && !b.affiche(9, 1_500.0), "militaire : jusqu'à une région");
         assert!(b.affiche(2, 20_000.0), "centrales : jusqu'au globe");
         assert!(nommee(1) && !nommee(6));
+    }
+
+    #[test]
+    fn paires_distinctes_pour_daltoniens() {
+        for (k, a) in DALTONISME.iter().enumerate() {
+            for b in &DALTONISME[k + 1..] {
+                assert_ne!(a, b, "deux catégories avec la même couleur et la même forme");
+            }
+        }
+        assert_eq!(forme(1, false), Forme::Rond);
+        assert_eq!(couleur(1, false), COULEURS[1]);
+        assert_ne!(couleur(1, true), COULEURS[1]);
+        let t = sommets(Forme::Triangle).unwrap();
+        assert_eq!(t.len(), 4);
+        assert!((t[0][1] - 1.0).abs() < 1e-6, "pointe en haut");
+        assert!(sommets(Forme::Rond).is_none());
     }
 
     #[test]

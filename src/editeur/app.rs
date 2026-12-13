@@ -84,8 +84,58 @@ impl Plugin for EditeurPlugin {
                     .after(EtapeImage::Dessin)
                     .before(EtapeImage::Modeles),
             )
-            .add_systems(EguiPrimaryContextPass, interface);
+            .add_systems(EguiPrimaryContextPass, (accessibilite, interface).chain());
     }
+}
+
+/// Accessibilité dans l'éditeur (C-08), dont l'interface est en egui : échelle (zoom d'egui),
+/// contraste élevé (textes blancs, fonds noirs, filets clairs), OpenDyslexic une fois la
+/// police chargée. Refait quand les réglages ou la police changent.
+fn accessibilite(
+    mut contexts: EguiContexts,
+    acces: Res<crate::accessibilite::Accessibilite>,
+    polices: Option<Res<crate::interface::charte::Polices>>,
+    fonts: Res<Assets<Font>>,
+    mut fait: Local<Option<(crate::accessibilite::Accessibilite, bool, u32)>>,
+    mut origine: Local<Option<egui::Visuals>>,
+) -> Result {
+    let dyslexie = polices.as_ref().and_then(|p| fonts.get(&p.dyslexie)).filter(|_| acces.dyslexie);
+    // L'échelle appliquée : la voulue, bornée par la taille de la fenêtre (`interface::acces`).
+    let zoom = crate::accessibilite::echelle_ui();
+    let etat = (*acces, dyslexie.is_some(), (zoom * 100.0).round() as u32);
+    if *fait == Some(etat) {
+        return Ok(());
+    }
+    let ctx = contexts.ctx_mut()?;
+    *fait = Some(etat);
+    ctx.set_zoom_factor(zoom);
+    let mut polices_egui = egui::FontDefinitions::default();
+    if let Some(f) = dyslexie {
+        let octets: &[u8] = f.data.as_ref();
+        polices_egui
+            .font_data
+            .insert("opendyslexic".into(), std::sync::Arc::new(egui::FontData::from_owned(octets.to_vec())));
+        for famille in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            polices_egui.families.entry(famille).or_default().insert(0, "opendyslexic".into());
+        }
+    }
+    ctx.set_fonts(polices_egui);
+    // Les couleurs d'egui d'avant, que le contraste élevé modifie et qu'on retrouve sans lui.
+    let mut v = origine.get_or_insert_with(|| ctx.global_style().visuals.clone()).clone();
+    if acces.contraste {
+        let clair = egui::Stroke::new(1.0, egui::Color32::from_gray(210));
+        v.override_text_color = Some(egui::Color32::WHITE);
+        v.window_fill = egui::Color32::BLACK;
+        v.panel_fill = egui::Color32::BLACK;
+        v.extreme_bg_color = egui::Color32::BLACK;
+        v.window_stroke = clair;
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active]
+        {
+            w.bg_stroke = clair;
+        }
+    }
+    ctx.set_visuals(v);
+    Ok(())
 }
 
 /// Ce que fait le clic gauche.
@@ -1538,7 +1588,9 @@ fn barre(
     actions: &mut Vec<Action>,
 ) -> egui::Rect {
     let r = egui::Panel::top("barre").show(racine, |ui| {
-        ui.horizontal(|ui| {
+        // Sur deux lignes au besoin : une échelle ou une police plus grandes (accessibilité) ne
+        // poussent pas « Menu principal » hors de l'écran.
+        ui.horizontal_wrapped(|ui| {
             let nom = ed.chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             ui.strong(nom).on_hover_text(ed.chemin.display().to_string());
             if ed.modifie() {

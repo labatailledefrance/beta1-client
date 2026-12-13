@@ -130,8 +130,10 @@ pub fn dessiner(
     for (mut n, mut img) in &mut symbole {
         match cam.world_to_viewport(gt, c3) {
             Ok(e) => {
-                n.left = px(e.x - 20.0);
-                n.top = px(e.y - 28.0 - ((haut.y - bas.y) / px_m / 2.0).min(200.0) - 18.0);
+                // Écran (pixels de la fenêtre) vers l'interface, à son échelle.
+                let k = crate::accessibilite::echelle_ui();
+                n.left = px(e.x / k - 20.0);
+                n.top = px((e.y - ((haut.y - bas.y) / px_m / 2.0).min(200.0)) / k - 46.0);
                 n.display = Display::Flex;
                 if let Some(h) = symboles.0.get(&principal)
                     && img.image != *h
@@ -186,8 +188,9 @@ pub fn dessiner(
     for (mut n, enfants) in &mut etiquette {
         match cam.world_to_viewport(gt, b + mat) {
             Ok(e) => {
-                n.left = px(e.x + 22.0);
-                n.top = px(e.y - 12.0);
+                let k = crate::accessibilite::echelle_ui();
+                n.left = px(e.x / k + 22.0);
+                n.top = px(e.y / k - 12.0);
                 n.display = Display::Flex;
                 let t = format!("Arrivée · {}", commandement::trajet(distance, secondes, &route));
                 if let Some(&e) = enfants.first()

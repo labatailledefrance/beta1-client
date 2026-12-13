@@ -29,7 +29,7 @@ pub fn couleur(info: &TileInfo, v: u8) -> [u8; 4] {
     }
     let t = (f32::from(v) / NIVEAU_PLEIN).min(1.0);
     let m = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
-    let [a, b] = COULEUR;
+    let [a, b] = if crate::accessibilite::daltonisme() { crate::densite::COULEUR_DALTONIEN } else { COULEUR };
     [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 

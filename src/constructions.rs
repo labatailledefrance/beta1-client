@@ -1308,8 +1308,9 @@ pub(crate) fn pictogrammes(
         match place {
             Some((ecran, cause)) => {
                 n.display = Display::Flex;
-                n.left = px(ecran.x - COTE_PICTOGRAMME / 2.0);
-                n.top = px(ecran.y - COTE_PICTOGRAMME);
+                let k = crate::accessibilite::echelle_ui();
+                n.left = px(ecran.x / k - COTE_PICTOGRAMME / 2.0);
+                n.top = px(ecran.y / k - COTE_PICTOGRAMME);
                 let voulue = crate::icones::Icone::de("chantiers", cause);
                 if let Some(mut i) = enfants.first().and_then(|e| icones.get_mut(*e).ok())
                     && *i != voulue
@@ -1383,8 +1384,9 @@ pub(crate) fn etiqueter(
         match place {
             Some((ecran, texte)) => {
                 n.display = Display::Flex;
-                n.left = px(ecran.x - 60.0);
-                n.top = px(ecran.y - 24.0);
+                let k = crate::accessibilite::echelle_ui();
+                n.left = px(ecran.x / k - 60.0);
+                n.top = px(ecran.y / k - 24.0);
                 if let Some(mut t) = enfants.first().and_then(|c| textes.get_mut(*c).ok())
                     && t.0 != *texte
                 {
