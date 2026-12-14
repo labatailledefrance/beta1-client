@@ -642,13 +642,18 @@ fn bandeau(
             if let Some(j) = s.joueurs {
                 v.push_str(&format!(" · {j} joueur{}", if j > 1 { "s" } else { "" }));
             }
+            // Le serveur ne suit plus : le temps ralentit pour tous (A-02).
+            let ralenti = s.cadence < beta1_common::protocol::CADENCE_PLEINE;
+            if ralenti {
+                v.push_str(&format!(" · temps ralenti à {} %", s.cadence));
+            }
             if reprise > 0 {
                 v.push_str(&format!(" · données saturées, reprise dans {reprise} s"));
             }
             if let Some(e) = &donnees.0.erreur {
                 v.push_str(&format!(" · {e}"));
             }
-            (v, DOUX)
+            (v, if ralenti { KO } else { DOUX })
         }
         ConnectionStatus::Connecting => ("Connexion au serveur…".to_owned(), DOUX),
         _ => (s.status_line(), KO),

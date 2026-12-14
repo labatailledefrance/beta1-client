@@ -144,7 +144,7 @@ fn poser(
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
-    temps: Res<Time>,
+    jeu: Res<crate::app::TempsDuJeu>,
     fenetres: Query<&Window>,
     mut sillages: ResMut<Sillages>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -152,7 +152,7 @@ fn poser(
     mut q: Query<&mut Visibility>,
 ) {
     let s = &state.0;
-    let maintenant = temps.elapsed_secs() * s.vitesse.max(1.0);
+    let maintenant = jeu.0;
     let Sillages { chemins, rendu } = &mut *sillages;
     // Chemins : un point de plus quand le navire a avancé d'un pas ; les plus vieux s'en vont.
     chemins.retain(|n, _| s.navires.iter().any(|x| x.numero == *n));
