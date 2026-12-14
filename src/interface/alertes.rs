@@ -3,14 +3,16 @@
 //! de supervision : ce qui demande une action, le plus récent d'abord ; un clic
 //! choisit l'unité et la caméra la suit. Pas de résumé du front (D-04).
 //!
-//! Les alertes ont leur colonne, à gauche de celle des territoires et des interrupteurs des
-//! calques (bord droit) ; ses listes s'arrêtent au-dessus de ce qui monte du bas de l'écran
-//! (minicarte, panneaux) : autant de lignes que la place en laisse, les autres comptées.
+//! Elles sont dans la colonne du haut à droite, sous les territoires, à gauche des
+//! interrupteurs des calques (le bord droit leur reste) ; ses listes s'arrêtent au-dessus de ce
+//! qui monte du bas de l'écran (minicarte, panneaux) : autant de lignes que la place en
+//! laisse, les autres comptées.
 //!
 //! **Journal des alertes** (accessibilité, C-08) : chaque alerte vue depuis l'arrivée dans
 //! la partie, avec son heure de début et de fin, à relire à son rythme (bouton « Journal »
-//! du bandeau ou F4), page par page ; comme le journal d'une console de supervision, à côté
-//! de la liste des alertes en cours. Gardé en mémoire le temps de la partie.
+//! du bandeau ou F4), page par page ; comme le journal d'une console de supervision. Ouvert,
+//! il prend la place de la liste des alertes en cours (il les montre aussi, « en cours »).
+//! Gardé en mémoire le temps de la partie.
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -33,12 +35,10 @@ const MARGE: f32 = 12.0;
 /// Écart entre deux lignes d'une liste (px).
 const ECART: f32 = 3.0;
 
-/// Colonne du haut à droite : les territoires (posés plus tard).
+/// Colonne du haut à droite, sous le bandeau et à gauche des interrupteurs des calques : les
+/// territoires (posés plus tard, en tête), les alertes, le journal.
 #[derive(Component)]
 pub struct ColonneDroite;
-/// Colonne des alertes et du journal, à gauche de la colonne de droite et des interrupteurs.
-#[derive(Component)]
-pub(super) struct ColonneAlertes;
 /// Pied du journal (pages, fermer).
 #[derive(Component)]
 pub(super) struct PiedJournal;
@@ -211,20 +211,24 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(u32) 
     (l, autres)
 }
 
-/// Colonne de droite (les territoires y viendront) et colonne des alertes, à sa gauche :
-/// panneau des alertes, caché sans alerte, et journal (à la création de l'interface).
+/// Colonne du haut à droite (les territoires y viendront en tête) : panneau des alertes,
+/// caché sans alerte, et journal (à la création de l'interface).
 pub(super) fn poser(commands: &mut Commands) {
-    let colonne = || Node {
-        position_type: PositionType::Absolute,
-        right: px(MARGE),
-        top: px(BANDEAU + MARGE),
-        flex_direction: FlexDirection::Column,
-        align_items: AlignItems::FlexEnd,
-        row_gap: px(10),
-        ..default()
-    };
-    commands.spawn((ColonneDroite, colonne()));
-    let colonne = commands.spawn((ColonneAlertes, colonne())).id();
+    let colonne = commands
+        .spawn((
+            ColonneDroite,
+            super::SousBandeau,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(MARGE),
+                top: px(BANDEAU + MARGE),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexEnd,
+                row_gap: px(10),
+                ..default()
+            },
+        ))
+        .id();
     let e = panneau(commands, Node { width: px(380), display: Display::None, ..default() }, PanneauAlertes);
     commands.entity(colonne).add_child(e);
     commands.entity(e).with_children(|p| {
@@ -251,16 +255,15 @@ pub fn tiennent(haut: f32, bas: f32, pas: f32, reste: f32) -> usize {
     ((bas - haut - reste) / pas).floor().max(0.0) as usize
 }
 
-/// Range la colonne des alertes : à gauche de la colonne de droite et des interrupteurs des
-/// calques ; dans chaque panneau (alertes, journal), autant de lignes que la place en laisse
+/// Range la colonne du haut à droite : à gauche des interrupteurs des calques ; dans chaque panneau (alertes, journal), autant de lignes que la place en laisse
 /// au-dessus de ce qui monte du bas de l'écran (minicarte, panneaux de l'affichage) et qui
 /// le croise. Mesuré sur la mise en page de l'image d'avant (pixels physiques).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn ranger(
     mut place: ResMut<Place>,
     fenetres: Query<&Window>,
-    mut colonne: Query<&mut Node, With<ColonneAlertes>>,
-    bord: Query<&ComputedNode, Or<(With<ColonneDroite>, With<crate::calques::ColonneInterrupteurs>)>>,
+    mut colonne: Query<&mut Node, With<ColonneDroite>>,
+    bord: Query<&ComputedNode, With<crate::calques::ColonneInterrupteurs>>,
     bas: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
         Or<(With<super::PanneauDe>, With<super::Encombre>)>,
@@ -273,7 +276,7 @@ pub(super) fn ranger(
     lignes: Query<(&ComputedNode, Option<&ClicJournal>), Or<(With<BoutonAlerte>, With<ClicJournal>)>>,
     pied: Query<&ComputedNode, With<PiedJournal>>,
 ) {
-    // À gauche du bord droit : la plus large de ses colonnes (pixels logiques).
+    // À gauche des interrupteurs (pixels logiques).
     let large = bord.iter().map(|n| n.size().x * n.inverse_scale_factor()).fold(0.0, f32::max);
     let droite = if large > 0.0 { MARGE + large + MARGE } else { MARGE };
     if let Ok(mut n) = colonne.single_mut()
@@ -488,7 +491,7 @@ pub(super) fn liste(
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
-    place: Res<Place>,
+    (place, journal): (Res<Place>, Res<Journal>),
     mut faite: Local<Lignes>,
 ) {
     let s = &state.0;
@@ -521,7 +524,8 @@ pub(super) fn liste(
     };
     let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, nom);
     if let Ok(mut n) = panneau.single_mut() {
-        let d = if voulues.0.is_empty() { Display::None } else { Display::Flex };
+        // Le journal ouvert en tient lieu.
+        let d = if voulues.0.is_empty() || journal.ouvert { Display::None } else { Display::Flex };
         if n.display != d {
             n.display = d;
         }
