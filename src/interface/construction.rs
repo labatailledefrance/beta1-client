@@ -109,34 +109,27 @@ pub(super) fn poser(commands: &mut Commands) {
             ));
         });
     });
-    let droite = panneau(
-        commands,
-        Node {
+    // À droite du catalogue, une colonne : les chantiers proches, puis la fiche de l'élément
+    // choisi, en bas (assez étroit pour laisser la place à la minicarte en 1600 de large).
+    let colonne = commands
+        .spawn(Node {
             position_type: PositionType::Absolute,
             left: px(628),
             bottom: px(BARRE + 12.0),
-            width: px(360),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(12),
             ..default()
-        },
-        PanneauDe(Affichage::Construction),
-    );
-    commands.entity(droite).with_children(|p| {
-        p.spawn((Fiche, interieur(UiRect::all(px(10)), FlexDirection::Column, 4.0)));
-    });
-    let chantiers = panneau(
-        commands,
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(1000),
-            bottom: px(BARRE + 12.0),
-            width: px(380),
-            ..default()
-        },
-        PanneauDe(Affichage::Construction),
-    );
+        })
+        .id();
+    let chantiers = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
     commands.entity(chantiers).with_children(|p| {
         p.spawn((ListeChantiers, interieur(UiRect::all(px(10)), FlexDirection::Column, 3.0)));
     });
+    let droite = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
+    commands.entity(droite).with_children(|p| {
+        p.spawn((Fiche, interieur(UiRect::all(px(10)), FlexDirection::Column, 4.0)));
+    });
+    commands.entity(colonne).add_children(&[chantiers, droite]);
     commands.spawn((
         EtiquetteFantome,
         Node {

@@ -106,6 +106,12 @@ struct EtatServeur;
 struct Onglet(Affichage);
 #[derive(Component)]
 struct PanneauDe(Affichage);
+/// Bandeau du haut : une rangée, deux quand ses textes n'y tiennent pas (police, échelle).
+#[derive(Component)]
+struct Bandeau;
+/// Rangé sous le bandeau (colonnes du haut à droite, confirmation des ordres) : suit sa hauteur.
+#[derive(Component)]
+pub(super) struct SousBandeau;
 /// Monte du bas de l'écran hors des panneaux d'un affichage (la minicarte) : les listes de la
 /// colonne des alertes s'arrêtent au-dessus.
 #[derive(Component)]
@@ -180,6 +186,7 @@ impl Plugin for InterfacePlugin {
                 logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
+                    sous_bandeau,
                     alertes::ranger.run_if(jeu_ouvert),
                     alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     alertes::journal.run_if(jeu_ouvert),
@@ -273,18 +280,23 @@ fn panneau(commands: &mut Commands, node: Node, extra: impl Bundle) -> Entity {
 }
 
 fn poser(mut commands: Commands) {
-    // Bandeau du haut.
+    // Bandeau du haut : ce qui n'y tient pas passe à la rangée suivante, à droite.
     commands
         .spawn((
+            Bandeau,
             Node {
                 position_type: PositionType::Absolute,
                 top: px(0),
                 left: px(0),
                 right: px(0),
-                height: px(BANDEAU),
-                padding: UiRect::axes(px(14), px(0)),
+                min_height: px(BANDEAU),
+                padding: UiRect::axes(px(14), px(2)),
                 column_gap: px(24),
+                row_gap: px(2),
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::FlexEnd,
                 align_items: AlignItems::Center,
+                align_content: AlignContent::Center,
                 border: UiRect::bottom(px(1)),
                 ..default()
             },
@@ -462,6 +474,7 @@ fn poser(mut commands: Commands) {
     commands
         .spawn((
             ToastNode,
+            SousBandeau,
             Node {
                 position_type: PositionType::Absolute,
                 top: px(BANDEAU + 12.0),
@@ -479,6 +492,19 @@ fn poser(mut commands: Commands) {
                 children![(ToastTexte, texte("", 20.0, PAPIER))],
             ));
         });
+}
+
+/// Range sous le bandeau ce qui doit l'être, à sa hauteur mesurée (image d'avant) : une
+/// rangée, ou deux quand la police ou l'échelle de l'interface élargit ses textes.
+fn sous_bandeau(bandeau: Query<&ComputedNode, With<Bandeau>>, mut sous: Query<&mut Node, With<SousBandeau>>) {
+    let Ok(b) = bandeau.single() else { return };
+    let haut = ((b.size().y * b.inverse_scale_factor()).max(BANDEAU) * 2.0).round() / 2.0;
+    let top = px(haut + 12.0);
+    for mut n in &mut sous {
+        if n.top != top {
+            n.top = top;
+        }
+    }
 }
 
 fn souris_sur_interface(

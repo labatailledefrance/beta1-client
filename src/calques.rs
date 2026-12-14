@@ -98,8 +98,8 @@ impl Calques {
 /// Section des catégories de lieux, sous les couches, dans la colonne des interrupteurs.
 #[derive(Component)]
 pub struct SectionLieux;
-/// Colonne des interrupteurs, en bas à droite : couches, puis catégories de lieux ; les
-/// alertes se rangent à sa gauche.
+/// Colonne des interrupteurs, en bas à droite : couches, puis catégories de lieux ; seule au
+/// bord droit, la colonne des territoires et des alertes se range à sa gauche.
 #[derive(Component)]
 pub struct ColonneInterrupteurs;
 #[derive(Component)]
