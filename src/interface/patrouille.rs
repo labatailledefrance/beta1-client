@@ -285,7 +285,7 @@ pub fn poser(
                 Pose::Largage => (largueurs, Consigne::Larguer { de, a }),
                 _ => (bombardiers, Consigne::Frapper { de, a }),
             };
-            envoyer(&connection, vec![ordre], &mut toast);
+            envoyer(&connection, vec![ordre], None, &mut toast);
         }
         p.arreter();
         return;
@@ -297,7 +297,13 @@ pub fn poser(
             && state.0.status == ConnectionStatus::Connected
         {
             let coups = p.coups;
-            envoyer(&connection, vec![(pieces, Consigne::MissionDeFeu { centre, rayon, coups })], &mut toast);
+            let formation = super::formation_choisie(&state.0, &sel);
+            envoyer(
+                &connection,
+                vec![(pieces, Consigne::MissionDeFeu { centre, rayon, coups })],
+                formation,
+                &mut toast,
+            );
         }
         p.arreter();
         return;
@@ -309,7 +315,7 @@ pub fn poser(
         if let Some(connection) = connection
             && state.0.status == ConnectionStatus::Connected
         {
-            envoyer(&connection, vec![(aeronefs, Consigne::Patrouiller(c))], &mut toast);
+            envoyer(&connection, vec![(aeronefs, Consigne::Patrouiller(c))], None, &mut toast);
         }
         p.arreter();
     }

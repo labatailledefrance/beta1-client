@@ -134,6 +134,8 @@ pub struct ClientState {
     pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
     /// Alertes communes (D-04), dernière liste entière reçue.
     pub alertes: Vec<AlerteVue>,
+    /// Organigramme (D-01) : les formations reçues.
+    pub organigramme: crate::organigramme::Organigramme,
     /// Totaux de la partie (bandeau, D-04), derniers reçus.
     pub bilan: Option<beta1_common::protocol::Bilan>,
     /// État de chaque commune reçu (vue contrôle, C-02) : code → état.
@@ -199,6 +201,7 @@ impl Default for ClientState {
             depots: Vec::new(),
             cargaisons: BTreeMap::new(),
             alertes: Vec::new(),
+            organigramme: crate::organigramme::Organigramme::default(),
             bilan: None,
             communes: BTreeMap::new(),
             version_communes: 0,
@@ -240,6 +243,11 @@ pub fn construire(mut unites: Vec<u32>, elements: &[ElementPose], jeton: u16) ->
             ClientMessage::Ordre { unites: unites.clone(), consigne }.encode()
         })
         .collect()
+}
+
+/// Ordre à une formation (D-01) : son chef le décompose, sur le serveur.
+pub fn ordre_formation(formation: u32, consigne: beta1_common::protocol::Consigne) -> Vec<u8> {
+    ClientMessage::OrdreFormation { formation, consigne }.encode()
 }
 
 /// Ordre à des unités (D-02) : numéros triés, sans doublon, 256 au plus ; `None` sans unité.
@@ -411,6 +419,9 @@ impl ClientState {
                 }
             }
             (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
+            (Ok(ServerMessage::Organigramme { formations, .. }), ConnectionStatus::Connected) => {
+                self.organigramme.recevoir(formations)
+            }
             (Ok(ServerMessage::Controle { bilan, communes, .. }), ConnectionStatus::Connected) => {
                 self.bilan = Some(bilan);
                 if !communes.is_empty() {

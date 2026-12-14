@@ -1901,6 +1901,19 @@ fn souris_unites(
             Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
         }
     }
+    // Échelon supérieur (D-01) : la sélection devient toute la formation au-dessus d'elle.
+    if touches.juste(crate::options::Action::EchelonSuperieur, &clavier) {
+        let o = &state.0.organigramme;
+        match o.superieure(&sel.selection.0) {
+            Some(f) => {
+                sel.selection.0 = o.unites(f);
+                let textes = sel.textes.clone().unwrap_or_default();
+                toast.montrer(format!("Choisie : {}", o.nom(f, state.0.catalogue.as_ref(), &textes)));
+            }
+            None if !sel.selection.0.is_empty() => toast.montrer("Aucun échelon au-dessus".to_owned()),
+            None => {}
+        }
+    }
     // Ordre Décontaminer : le clic donne le centre de la zone.
     let mut zone = None;
     // Bouton Rejoindre ou Embarquer, puis un clic sur le sol : comme un clic droit.
@@ -2072,7 +2085,8 @@ fn souris_unites(
     }
     let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
     if !ordres.is_empty() {
-        crate::interface::envoyer(&connection, ordres, &mut toast);
+        let formation = crate::interface::formation_choisie(&state.0, &sel);
+        crate::interface::envoyer(&connection, ordres, formation, &mut toast);
     }
 }
 

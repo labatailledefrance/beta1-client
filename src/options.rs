@@ -46,6 +46,7 @@ pub enum Action {
     PointCle,
     Trajectoire,
     EffacerTrajectoire,
+    EchelonSuperieur,
 }
 
 /// Touches d'une action au plus.
@@ -53,7 +54,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 30] = [
+    pub const TOUTES: [Action; 31] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -76,6 +77,7 @@ impl Action {
         Action::Charger,
         Action::Ravitailler,
         Action::Decontaminer,
+        Action::EchelonSuperieur,
         Action::Tourner,
         Action::JournalAlertes,
         Action::Cinema,
@@ -119,6 +121,7 @@ impl Action {
             Action::PointCle => "point-cle",
             Action::Trajectoire => "trajectoire",
             Action::EffacerTrajectoire => "effacer-trajectoire",
+            Action::EchelonSuperieur => "echelon-superieur",
         }
     }
 
@@ -155,6 +158,7 @@ impl Action {
             Action::PointCle => "Caméra : ajouter un point clé",
             Action::Trajectoire => "Caméra : jouer la trajectoire",
             Action::EffacerTrajectoire => "Caméra : effacer la trajectoire",
+            Action::EchelonSuperieur => "Choisir l'échelon supérieur (groupe, section, compagnie…)",
         }
     }
 
@@ -192,6 +196,7 @@ impl Action {
             Action::PointCle => (KeyK, None),
             Action::Trajectoire => (KeyY, None),
             Action::EffacerTrajectoire => (KeyN, None),
+            Action::EchelonSuperieur => (KeyE, None),
         };
         [Some(a), b]
     }
