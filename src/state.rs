@@ -94,6 +94,9 @@ pub struct ClientState {
     pub plateformes: Vec<beta1_common::protocol::PlateformeVue>,
     /// Vitesse du temps donnée au `Welcome` : 1 en partie, plus en essai local (tournage).
     pub vitesse: f32,
+    /// Cadence du temps du dernier `State`, en pour cent : sous 100, le serveur ne suit plus et
+    /// le temps ralentit pour tous (A-02).
+    pub cadence: u8,
     /// Bâtiments occupés proches de la vue (dernier message) : occupants et zombies entrés (B-02).
     pub batiments: Vec<BatimentVue>,
     /// Tick du dernier message d'unités.
@@ -180,6 +183,7 @@ impl Default for ClientState {
             batiments: Vec::new(),
             plateformes: Vec::new(),
             vitesse: 1.0,
+            cadence: beta1_common::protocol::CADENCE_PLEINE,
             tick_unites: 0,
             tirs: Vec::new(),
             explosions: Vec::new(),
@@ -247,6 +251,11 @@ pub fn ordre(mut unites: Vec<u32>, consigne: beta1_common::protocol::Consigne) -
 }
 
 impl ClientState {
+    /// Secondes de jeu par seconde réelle : la vitesse de l'essai, à la cadence du serveur.
+    pub fn vitesse_du_temps(&self) -> f32 {
+        self.vitesse.max(1.0) * f32::from(self.cadence) / 100.0
+    }
+
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
@@ -274,9 +283,10 @@ impl ClientState {
             (Ok(ServerMessage::Rejected { reason }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Rejected(reason)
             }
-            (Ok(ServerMessage::State { tick, joueurs }), ConnectionStatus::Connected) => {
+            (Ok(ServerMessage::State { tick, joueurs, cadence }), ConnectionStatus::Connected) => {
                 self.tick = Some(tick);
                 self.joueurs = Some(joueurs);
+                self.cadence = cadence;
             }
             (
                 Ok(ServerMessage::Zombies { tick, ancre, total, retraits, poses, corrections }),
@@ -794,7 +804,7 @@ mod tests {
         assert!(a.distance(BREST.offset([12.8, -2.5])) < 0.08, "{a:?}");
         // Correction d'un numéro inconnu : ignorée ; retrait.
         s.receive(&zombies(24, 3, vec![], vec![], vec![Correction { n: 99, d: [0, 0], cap: 0, ve: 0 }]));
-        s.receive(&ServerMessage::State { tick: 24, joueurs: 1 }.encode());
+        s.receive(&ServerMessage::State { tick: 24, joueurs: 1, cadence: 100 }.encode());
         assert!(s.status_line().contains("1 zombie suivis sur 3"), "{}", s.status_line());
         s.receive(&zombies(26, 0, vec![7], vec![], vec![]));
         assert!(s.zombies.estimes.is_empty());
@@ -804,12 +814,16 @@ mod tests {
     fn handshake_puis_etats() {
         let mut s = ClientState::default();
         assert_eq!(ClientMessage::decode(&hello()), Ok(ClientMessage::Hello { fingerprint: FINGERPRINT }));
-        s.receive(&ServerMessage::State { tick: 3, joueurs: 1 }.encode());
+        s.receive(&ServerMessage::State { tick: 3, joueurs: 1, cadence: 100 }.encode());
         assert_eq!((s.status, s.tick, s.invalid), (ConnectionStatus::Connecting, None, 1));
         s.receive(&welcome(10));
-        s.receive(&ServerMessage::State { tick: 12, joueurs: 1 }.encode());
+        s.receive(&ServerMessage::State { tick: 12, joueurs: 1, cadence: 100 }.encode());
         assert_eq!((s.status, s.tick), (ConnectionStatus::Connected, Some(12)));
         assert!(s.status_line().contains("tick 12"));
+        assert_eq!(s.vitesse_du_temps(), 1.0);
+        // Le serveur ne suit plus : le temps ralentit (A-02).
+        s.receive(&ServerMessage::State { tick: 13, joueurs: 1, cadence: 25 }.encode());
+        assert_eq!((s.cadence, s.vitesse_du_temps()), (25, 0.25));
     }
 
     #[test]
@@ -853,7 +867,7 @@ mod tests_meteo {
             .encode(),
         );
         assert_eq!(s.heure(0.0), Some(5_000));
-        s.receive(&ServerMessage::State { tick: 140, joueurs: 1 }.encode());
+        s.receive(&ServerMessage::State { tick: 140, joueurs: 1, cadence: 100 }.encode());
         assert_eq!(s.heure(0.5), Some(7_500));
         assert_eq!(s.meteo, MeteoLocale::CALME);
         let pluie = MeteoLocale { pluie: 30, ..MeteoLocale::CALME };

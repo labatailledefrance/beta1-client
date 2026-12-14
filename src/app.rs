@@ -514,6 +514,7 @@ pub fn application(mode: Mode) -> App {
     .init_resource::<OuvertureRes>()
     .init_resource::<IntroductionRes>()
     .init_resource::<Extrapolees>()
+    .init_resource::<TempsDuJeu>()
     .insert_resource(ClearColor(crate::interface::charte::ENCRE))
     .add_systems(Startup, setup)
     // Polices posées avant la mise en page : un texte créé dans l'image n'apparaît
@@ -529,7 +530,7 @@ pub fn application(mode: Mode) -> App {
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
                 commandes.run_if(jeu_ouvert),
-                extrapoler,
+                (avancer_temps_du_jeu, extrapoler).chain(),
                 crate::interface::suivre,
                 voler.run_if(hors_menu),
                 passer_globe.run_if(hors_menu),
@@ -2183,6 +2184,7 @@ pub(crate) fn placer_camera(
 #[derive(Default)]
 struct HorlogeZombies {
     tick: u64,
+    /// Temps du jeu (s) à la réception.
     recu: f32,
 }
 
@@ -2200,11 +2202,27 @@ pub fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     Vec3::new(m[0], m[1], z)
 }
 
+/// Temps du jeu (s) depuis le lancement : le temps réel, à la vitesse du serveur (accéléré en
+/// essai local, ralenti quand le serveur ne suit plus, A-02). Cumulé image par image : un
+/// changement de cadence infléchit l'horloge sans la faire sauter.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct TempsDuJeu(pub f32);
+
+/// Avance le temps du jeu de l'image, à la vitesse du temps en vigueur.
+pub(crate) fn avancer_temps_du_jeu(state: Res<StateRes>, temps: Res<Time>, mut jeu: ResMut<TempsDuJeu>) {
+    jeu.0 += temps.delta_secs() * state.0.vitesse_du_temps();
+}
+
 /// Unités et aéronefs estimés entre deux états, à chaque image ; avant le suivi
 /// de la caméra et le dessin, qui lisent les mêmes positions.
-pub(crate) fn extrapoler(state: Res<StateRes>, temps: Res<Time>, terrain: Res<Terrain>, mut ex: ResMut<Extrapolees>) {
-    // Temps du jeu : le temps réel, à la vitesse du serveur (accéléré en essai local).
-    let maintenant = temps.elapsed_secs() * state.0.vitesse;
+pub(crate) fn extrapoler(
+    state: Res<StateRes>,
+    jeu: Res<TempsDuJeu>,
+    temps: Res<Time>,
+    terrain: Res<Terrain>,
+    mut ex: ResMut<Extrapolees>,
+) {
+    let maintenant = jeu.0;
     let Extrapolees { unites, aeronefs, horloge, ecarts } = &mut *ex;
     let tick = state.0.tick_unites;
     if tick != unites.tick {
@@ -2246,7 +2264,7 @@ fn dessiner(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     fenetres: Query<&Window>,
-    temps: Res<Time>,
+    (temps, jeu): (Res<Time>, Res<TempsDuJeu>),
     terrain: Res<Terrain>,
     mut horloge: Local<HorlogeZombies>,
     ex: Res<Extrapolees>,
@@ -2270,10 +2288,11 @@ fn dessiner(
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, .. } = &*ex;
     if state.0.zombies.tick != horloge.tick {
-        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: maintenant };
+        *horloge = HorlogeZombies { tick: state.0.zombies.tick, recu: jeu.0 };
     }
-    // Ticks écoulés depuis le dernier message : les zombies avancent à l'estime entre deux états.
-    let dt = (maintenant - horloge.recu) * TICKS_PER_SECOND as f32 * state.0.vitesse;
+    // Ticks écoulés depuis le dernier message, en temps du jeu : les zombies avancent à
+    // l'estime entre deux états.
+    let dt = (jeu.0 - horloge.recu) * TICKS_PER_SECOND as f32;
     let Some(v) = &vue.0 else { return };
     if globe.actif() {
         return;
