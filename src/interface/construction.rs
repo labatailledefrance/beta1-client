@@ -215,10 +215,13 @@ pub(super) fn choisir(
             g.spawn((
                 BoutonElement(k as u16),
                 RelativeCursorPosition::default(),
+                // Hauteur minimale seulement : un nom ou un coût sur deux lignes (police, échelle)
+                // agrandit la carte, et toute sa rangée avec elle, au lieu de déborder.
                 Node {
                     width: px(136),
-                    height: px(60),
+                    min_height: px(60),
                     padding: UiRect::axes(px(6), px(4)),
+                    row_gap: px(4),
                     border: UiRect::all(px(1)),
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::SpaceBetween,
