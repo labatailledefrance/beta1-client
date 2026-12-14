@@ -210,30 +210,63 @@ pub(crate) fn decontaminer(sel: &mut SelectionRes, toast: &mut Toast) {
     toast.montrer("Décontaminer : clic au centre de la zone (Échap : annuler)".to_owned());
 }
 
-/// Envoie des ordres et confirme le premier en haut de l'écran.
-pub fn envoyer(connection: &Connection, ordres: Vec<(Vec<u32>, Consigne)>, toast: &mut Toast) {
+/// Nom d'une consigne, dans la confirmation d'un ordre.
+fn nom_consigne(c: &Consigne) -> &'static str {
+    match c {
+        Consigne::Tenir => "Tenir",
+        Consigne::Rejoindre { .. } => "Rejoindre",
+        Consigne::Embarquer { .. } => "Embarquer",
+        Consigne::Debarquer => "Débarquer",
+        Consigne::Entrer { .. } => "Entrer",
+        Consigne::Patrouiller(_) => "Patrouiller",
+        Consigne::Frapper { .. } => "Frapper",
+        Consigne::Construire { .. } => "Construire",
+        Consigne::Batir { .. } => "Bâtir",
+        Consigne::Charger { navette: false, .. } => "Charger",
+        Consigne::Charger { navette: true, .. } => "Navette",
+        Consigne::Ravitailler { .. } => "Ravitailler",
+        Consigne::Approvisionner { .. } => "Approvisionner",
+        Consigne::Decontaminer { .. } => "Décontaminer",
+        Consigne::Incinerer { .. } => "Incinérer",
+        Consigne::MissionDeFeu { .. } => "Mission de feu",
+        Consigne::Larguer { .. } => "Larguer",
+        Consigne::Detacher => "Détacher",
+        Consigne::Rattacher { .. } => "Rattacher",
+    }
+}
+
+/// Formation dont la sélection est exactement l'ensemble des unités (D-01), et son nom.
+pub(crate) fn formation_choisie(s: &crate::state::ClientState, sel: &SelectionRes) -> Option<(u32, String)> {
+    let f = s.organigramme.choisie(&sel.selection.0)?;
+    let textes = sel.textes.clone().unwrap_or_default();
+    Some((f, s.organigramme.nom(f, s.catalogue.as_ref(), &textes)))
+}
+
+/// Envoie des ordres et confirme le premier en haut de l'écran. Si la sélection est toute
+/// une formation (`formation`) et que les ordres n'ont qu'une consigne pour tous, un seul
+/// ordre part, à la formation : son chef le décompose sur le serveur (D-01).
+pub fn envoyer(
+    connection: &Connection,
+    ordres: Vec<(Vec<u32>, Consigne)>,
+    formation: Option<(u32, String)>,
+    toast: &mut Toast,
+) {
+    let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
+    if let (Some((f, nom_f)), Some((_, c0))) = (formation, ordres.first())
+        && ordres.iter().all(|(_, c)| c == c0)
+    {
+        if connection.send(&crate::state::ordre_formation(f, c0.clone())) {
+            crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            toast.montrer(format!("Ordre : {} — {nom_f}", nom_consigne(c0)));
+        } else {
+            warn!("ordre non envoyé");
+        }
+        return;
+    }
     let mut premier = None;
     for (numeros, consigne) in ordres {
         let n = numeros.len();
-        let nom = match consigne {
-            Consigne::Tenir => "Tenir",
-            Consigne::Rejoindre { .. } => "Rejoindre",
-            Consigne::Embarquer { .. } => "Embarquer",
-            Consigne::Debarquer => "Débarquer",
-            Consigne::Entrer { .. } => "Entrer",
-            Consigne::Patrouiller(_) => "Patrouiller",
-            Consigne::Frapper { .. } => "Frapper",
-            Consigne::Construire { .. } => "Construire",
-            Consigne::Batir { .. } => "Bâtir",
-            Consigne::Charger { navette: false, .. } => "Charger",
-            Consigne::Charger { navette: true, .. } => "Navette",
-            Consigne::Ravitailler { .. } => "Ravitailler",
-            Consigne::Approvisionner { .. } => "Approvisionner",
-            Consigne::Decontaminer { .. } => "Décontaminer",
-            Consigne::Incinerer { .. } => "Incinérer",
-            Consigne::MissionDeFeu { .. } => "Mission de feu",
-            Consigne::Larguer { .. } => "Larguer",
-        };
+        let nom = nom_consigne(&consigne);
         match ordre(numeros, consigne) {
             Some(m) if connection.send(&m) => {
                 premier.get_or_insert((nom, n));
@@ -675,6 +708,8 @@ struct ModeleSelection {
     /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
     /// et se met à jour en place, sans reconstruire le panneau.
     ordre: Option<&'static str>,
+    /// Nom de la formation choisie, si la sélection en est une (D-01).
+    formation: Option<String>,
 }
 
 /// Détail de l'ordre en cours (distance, durée).
@@ -746,6 +781,7 @@ fn selection(
         },
         sante: commandement::sante(&sel.selection, &unites),
         ordre: ordre.as_ref().map(|o| o.0),
+        formation: formation_choisie(s, &sel).map(|(_, nom)| nom),
     };
     let vide = m.cartes.is_empty();
     for mut n in &mut panneaux {
@@ -788,6 +824,10 @@ fn selection(
             }
             e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
                 n.spawn(titre("Sélection", 26.0));
+                // La formation choisie (D-01) : un ordre lui sera donné, que son chef décompose.
+                if let Some(f) = &m.formation {
+                    n.spawn(texte(f.clone(), 19.0, AMI));
+                }
                 let mut sous = if total > 1 { format!("{total} unités") } else { "1 unité".to_owned() };
                 if mordues > 0 {
                     sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
@@ -1216,7 +1256,7 @@ fn ordres(
                 n.sort_unstable();
                 vec![(n, Consigne::Debarquer)]
             };
-            envoyer(&connection, ordres, &mut toast);
+            envoyer(&connection, ordres, formation_choisie(s, &sel), &mut toast);
         }
     }
 }
@@ -1286,12 +1326,13 @@ fn essai_charger(
             navette: d.get(2).is_some_and(|n| *n > 0.0),
         }
     };
-    envoyer(connection, vec![(fret, consigne)], toast);
+    envoyer(connection, vec![(fret, consigne)], None, toast);
 }
 
 /// Essais : `LBDF_AFFICHAGE=construction|logistique` ouvre cet affichage ;
 /// `LBDF_SELECTION=n` choisit les n unités les plus proches du point visé, dès
-/// qu'il y en a (`tout` : toutes celles qu'on voit) ; `LBDF_REJOINDRE=dx,dy`
+/// qu'il y en a (`tout` : toutes celles qu'on voit), et `LBDF_ECHELON=k` k échelons
+/// au-dessus (D-01) ; `LBDF_REJOINDRE=dx,dy`
 /// l'envoie ensuite à ce décalage (m) de son centre. Une fois chacun.
 fn essai(
     connection: Option<NonSend<Connection>>,
@@ -1325,15 +1366,24 @@ fn essai(
     proches.sort_by(|x, y| x.0.total_cmp(&y.0));
     let combien = n.parse().unwrap_or(proches.len());
     sel.selection.0 = proches.into_iter().take(combien).map(|(_, k)| k).collect();
+    // `LBDF_ECHELON=k` : puis k échelons au-dessus (D-01), comme k appuis sur E.
+    let echelons: usize = std::env::var("LBDF_ECHELON").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
+    for _ in 0..echelons {
+        if let Some(f) = state.0.organigramme.superieure(&sel.selection.0) {
+            sel.selection.0 = state.0.organigramme.unites(f);
+        }
+    }
     fait.1 = true;
     let d: Vec<f32> =
         std::env::var("LBDF_REJOINDRE").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if let ([dx, dy], Some(connection), Some(c)) =
         (d.as_slice(), connection, commandement::centre(&sel.selection, &state.0.unites, &state.0.aeronefs))
     {
+        let formation = formation_choisie(&state.0, &sel);
         envoyer(
             &connection,
             vec![(sel.selection.numeros(), Consigne::Rejoindre { but: c.offset([*dx, *dy]) })],
+            formation,
             &mut toast,
         );
     }

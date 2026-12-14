@@ -59,6 +59,7 @@ pub mod maillage;
 pub mod modeles_arbres;
 pub mod modeles_vehicules;
 pub mod options;
+pub mod organigramme;
 pub mod ouverture;
 pub mod plages;
 pub mod population;
