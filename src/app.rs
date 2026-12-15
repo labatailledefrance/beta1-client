@@ -2353,7 +2353,11 @@ fn dessiner(
     mut poses: ResMut<crate::vehicules::PosesVehicules>,
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     mut gizmos: Gizmos,
-    (mode, plateformes): (Res<Mode>, Option<Res<crate::constructions::PlateformesPosees>>),
+    (mode, calques, plateformes): (
+        Res<Mode>,
+        Res<crate::calques::Calques>,
+        Option<Res<crate::constructions::PlateformesPosees>>,
+    ),
     (fantassins, mut poses_fantassins): (
         Res<crate::fantassins::FantassinsRes>,
         ResMut<crate::fantassins::PosesFantassins>,
@@ -2410,7 +2414,7 @@ fn dessiner(
         fantassins: &fantassins,
         poses_fantassins: &mut poses_fantassins.0,
     };
-    dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
+    dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, calques.cercles, &mut modeles, &mut gizmos);
     dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     let hauteurs = |n: u32| ex.hauteur(n);
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
@@ -2461,7 +2465,7 @@ fn dessiner(
                 chasse,
                 feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
             });
-            if chasse {
+            if chasse && calques.cercles {
                 gizmos.circle(Isometry3d::from_translation(pieds), ANNEAU_PIEDS, orange).resolution(12);
             }
             continue;
@@ -2519,7 +2523,8 @@ fn poser_tas(
 /// sinon un rectangle de 7 × 3 m et un trait vers l'avant. Sur le relief, un anneau
 /// bleu au sol sous chaque soldat et véhicule qui n'est pas choisi, comme l'anneau des
 /// zombies qui chassent : nos unités se repèrent dans une scène chargée ou par mauvais
-/// temps ; choisies, elles ont l'anneau de la sélection, mordues, celui des mordus.
+/// temps ; choisies, elles ont l'anneau de la sélection, mordues, celui des mordus. Sans
+/// `cercles` (calque), il ne reste que celui de la sélection.
 #[allow(clippy::too_many_arguments)]
 fn dessiner_unites(
     v: &Vue,
@@ -2527,6 +2532,7 @@ fn dessiner_unites(
     state: &ClientState,
     extrapolation: &crate::extrapolation::Extrapolation,
     sel: &SelectionRes,
+    cercles: bool,
     modeles: &mut Modeles,
     gizmos: &mut Gizmos,
 ) {
@@ -2603,7 +2609,7 @@ fn dessiner_unites(
                 }
             }
             let r = crate::selection::RAYON_VEHICULE * k;
-            if !sel.selection.0.contains(&u.numero) {
+            if cercles && !sel.selection.0.contains(&u.numero) {
                 gizmos.circle(Isometry3d::from_translation(c), r * 1.15, vert).resolution(20);
             }
             if sel.selection.0.contains(&u.numero) {
@@ -2633,7 +2639,9 @@ fn dessiner_unites(
                 cap: a,
                 geste: crate::fantassins::Geste::de(vitesse, tire),
             });
-            if mordue {
+            if !cercles {
+                // Le personnage seul.
+            } else if mordue {
                 gizmos.circle(Isometry3d::from_translation(c), 0.7, couleur).resolution(12);
             } else if !sel.selection.0.contains(&u.numero) {
                 // Comme l'anneau d'un zombie qui chasse, en bleu.

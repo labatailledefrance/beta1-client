@@ -6,9 +6,11 @@
 //!
 //! Couches : densité des zombies (population et densités, sur la carte et le
 //! globe seulement : le territoire repris d'un coup d'œil), dépôts (rayon et
-//! centre au sol, partout), alertes (un anneau sur chaque unité en alerte) et
+//! centre au sol, partout), alertes (un anneau sur chaque unité en alerte),
 //! la **minicarte** du territoire courant : mer, terre, étranger, zombies de
-//! chaque tile, rectangle de la vue ; un clic y porte la caméra.
+//! chaque tile, rectangle de la vue ; un clic y porte la caméra ; et les **cercles** au
+//! sol, sur le relief, sous nos unités et sous les zombies qui chassent (celui d'une unité
+//! choisie reste : on voit toujours à qui l'on donne un ordre).
 
 use std::sync::Arc;
 
@@ -44,23 +46,26 @@ pub struct Calques {
     pub minicarte: bool,
     /// Vue contrôle (C-02) : la carte découpée par commune, à la couleur de son statut.
     pub controle: bool,
+    /// Cercles au sol sous les unités et sous les zombies qui chassent.
+    pub cercles: bool,
 }
 
 impl Default for Calques {
     fn default() -> Calques {
-        Calques { zombies: true, depots: true, alertes: true, minicarte: true, controle: false }
+        Calques { zombies: true, depots: true, alertes: true, minicarte: true, controle: false, cercles: true }
     }
 }
 
 /// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 5] = ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle"];
+const NOMS: [&str; 6] = ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle", "Cercles"];
 /// Icône de chaque bouton (`icones/<categorie>/<id>.png` de la publication d'assets).
-const ICONES: [Option<(&str, &str)>; 5] = [
+const ICONES: [Option<(&str, &str)>; 6] = [
     Some(("couches", "densite-zombies")),
     Some(("couches", "constructions")),
     Some(("alertes", "unite-attaquee")),
     None,
     Some(("couches", "vue-controle")),
+    None,
 ];
 
 impl Calques {
@@ -71,22 +76,34 @@ impl Calques {
             2 => Some(&mut self.alertes),
             3 => Some(&mut self.minicarte),
             4 => Some(&mut self.controle),
+            5 => Some(&mut self.cercles),
             _ => None,
         }
     }
 
     fn valeur(self, k: usize) -> bool {
-        [self.zombies, self.depots, self.alertes, self.minicarte, self.controle].get(k).copied().unwrap_or(false)
+        [self.zombies, self.depots, self.alertes, self.minicarte, self.controle, self.cercles]
+            .get(k)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
     pub fn lire(s: &str) -> Calques {
         let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
-        // Une préférence d'avant la vue contrôle (4 couches) reste lue, contrôle éteint.
+        // Une préférence d'avant la vue contrôle (4 couches) ou les cercles (5) reste lue :
+        // contrôle éteint, cercles allumés.
         if !(4..=NOMS.len()).contains(&b.len()) || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
             return Calques::default();
         }
-        Calques { zombies: b[0], depots: b[1], alertes: b[2], minicarte: b[3], controle: b.get(4) == Some(&true) }
+        Calques {
+            zombies: b[0],
+            depots: b[1],
+            alertes: b[2],
+            minicarte: b[3],
+            controle: b.get(4) == Some(&true),
+            cercles: b.get(5) != Some(&false),
+        }
     }
 
     /// Texte à garder.
@@ -409,13 +426,15 @@ mod tests {
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "11110");
+        assert_eq!(c.ecrire(), "111101");
         c.depots = false;
         assert_eq!(Calques::lire(&c.ecrire()), c);
         assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
         assert!(!Calques::lire("0000\n").zombies);
         assert!(!Calques::lire("1111").controle, "préférence d'avant la vue contrôle");
         assert!(Calques::lire("11111").controle);
+        assert!(Calques::lire("11110").cercles, "préférence d'avant les cercles");
+        assert!(!Calques::lire("111100").cercles);
     }
 
     #[test]
