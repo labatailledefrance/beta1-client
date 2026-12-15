@@ -232,6 +232,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Larguer { .. } => "Larguer",
         Consigne::Detacher => "Détacher",
         Consigne::Rattacher { .. } => "Rattacher",
+        Consigne::Transborder { .. } => "Navette",
     }
 }
 
@@ -416,7 +417,7 @@ fn poser(mut commands: Commands) {
             position_type: PositionType::Absolute,
             left: px(628),
             bottom: px(BARRE + 12.0),
-            width: px(330),
+            width: px(LARGEUR_ORDRES),
             ..default()
         },
         (PanneauOrdres, PanneauDe(Affichage::Commandement)),
@@ -431,7 +432,7 @@ fn poser(mut commands: Commands) {
                             BoutonOrdre(o),
                             RelativeCursorPosition::default(),
                             Node {
-                                width: px(92),
+                                width: px(LARGEUR_ORDRE),
                                 height: px(60),
                                 border: UiRect::all(px(1)),
                                 flex_direction: FlexDirection::Column,
@@ -480,7 +481,7 @@ fn poser(mut commands: Commands) {
             position_type: PositionType::Absolute,
             left: px(628),
             bottom: px(BARRE + 12.0 + 190.0),
-            width: px(330),
+            width: px(LARGEUR_ORDRES),
             padding: UiRect::axes(px(10), px(6)),
             border: UiRect::all(px(1)),
             display: Display::None,
@@ -710,7 +711,18 @@ struct ModeleSelection {
     ordre: Option<&'static str>,
     /// Nom de la formation choisie, si la sélection en est une (D-01).
     formation: Option<String>,
+    /// Formations à bord des navires choisis (G-06).
+    a_bord: Option<String>,
 }
+
+/// Largeur d'un bouton d'ordre (px) : le plus long nom (« Approvisionner ») y tient, en
+/// OpenDyslexic aussi.
+const LARGEUR_ORDRE: f32 = 148.0;
+/// Largeur du panneau des ordres (px) : quatre boutons, leurs écarts, ses marges et ses filets.
+const LARGEUR_ORDRES: f32 = 4.0 * LARGEUR_ORDRE + 3.0 * 8.0 + 32.0;
+
+/// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
+const FORMATIONS_A_BORD: usize = 8;
 
 /// Détail de l'ordre en cours (distance, durée).
 #[derive(Component)]
@@ -767,7 +779,7 @@ fn selection(
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             let navires = sel.connues.navires(&s.navires);
-            k.extend(commandement::cartes_navires(&sel.selection, &navires, c, &textes));
+            k.extend(commandement::cartes_navires(&sel.selection, &navires, c, &textes, &s.noms_navires));
             // Choisies de loin, sur la carte ou le globe.
             let proches = unites
                 .iter()
@@ -782,6 +794,7 @@ fn selection(
         sante: commandement::sante(&sel.selection, &unites),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, &sel).map(|(_, nom)| nom),
+        a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
     };
     let vide = m.cartes.is_empty();
     for mut n in &mut panneaux {
@@ -841,6 +854,10 @@ fn selection(
                 }
             });
         });
+        // Formations à bord des navires choisis (G-06) : ce qu'une navette en débarquera.
+        if let Some(noms) = &m.a_bord {
+            p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
+        }
         // Santé des personnes : jauges moyennes, états.
         if let Some(sante) = &m.sante {
             p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(
@@ -1115,6 +1132,12 @@ pub(crate) fn suivre(
     v.recaler();
 }
 
+/// Navire d'une navette choisi : reste à désigner la grève.
+pub(crate) fn transborder(sel: &mut SelectionRes, navire: u32, toast: &mut Toast) {
+    sel.transborder = crate::app::Transbordement::Plage(navire);
+    toast.montrer("Navette : cliquez sur la grève où débarquer (Échap : annuler)".to_owned());
+}
+
 /// Barre d'ordres : état des boutons, info-bulle, clics.
 #[allow(clippy::too_many_arguments)]
 fn ordres(
@@ -1136,6 +1159,7 @@ fn ordres(
     // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent.
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
+    let engins = !commandement::engins(&sel.selection, &sel.connues.navires(&s.navires), c).is_empty();
     // Choisies de loin, sur la carte ou le globe : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
     let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
@@ -1143,11 +1167,13 @@ fn ordres(
     for (b, r, mut fond, mut bord) in &mut boutons {
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
+            Ordre::Transborder if engins => Ok(()),
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
         let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner))
             || (sel.decontaminer && b.0 == Ordre::Decontaminer)
+            || (sel.transborder != crate::app::Transbordement::Non && b.0 == Ordre::Transborder)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Largage && b.0 == Ordre::Larguer)
@@ -1209,6 +1235,10 @@ fn ordres(
                 "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
                     .to_owned(),
             ),
+            (Some((Ordre::Transborder, Ok(()))), Affichage::Commandement) => Some(
+                "Navette — clic droit sur le navire à vider (ou ce bouton, puis un clic), puis un clic sur la grève : les engins choisis y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé."
+                    .to_owned(),
+            ),
             (Some((Ordre::Patrouiller, Ok(()))), Affichage::Commandement) => Some(
                 "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
                     .to_owned(),
@@ -1237,6 +1267,10 @@ fn ordres(
             toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
         }
         Ordre::Decontaminer => decontaminer(&mut sel, &mut toast),
+        Ordre::Transborder => {
+            sel.transborder = crate::app::Transbordement::Navire;
+            toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
+        }
         Ordre::Charger => chargement::ouvrir(&mut sel, &mut toast),
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut sel, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),

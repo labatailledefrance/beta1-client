@@ -118,17 +118,19 @@ pub struct Carte {
     pub abri: Option<(usize, u32)>,
 }
 
-/// Cartes des navires choisis, par type : état, unités à bord ; leurs embarcations à bord
-/// en cargaison.
+/// Cartes des navires choisis, par type : état, unités à bord ; leurs embarcations et leurs
+/// stocks à bord en cargaison. `noms` : le nom de chaque navire du scénario, par rang ; un
+/// navire choisi seul de son type porte le sien (« Tonnerre (PHA) »).
 pub fn cartes_navires(
     sel: &Selection,
     navires: &[beta1_common::protocol::NavireVue],
     c: Option<&Catalogue>,
     textes: &Textes,
+    noms: &[String],
 ) -> Vec<Carte> {
-    let mut par: BTreeMap<u16, (Carte, u32)> = BTreeMap::new();
+    let mut par: BTreeMap<u16, (Carte, u32, u32, u16)> = BTreeMap::new();
     for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
-        let (carte, embarcations) = par.entry(n.genre).or_insert_with(|| {
+        let (carte, embarcations, tonnes, _) = par.entry(n.genre).or_insert_with(|| {
             let carte = Carte {
                 cle: (3, n.genre),
                 nom: c.map_or_else(|| format!("navire {}", n.genre), |c| textes.nom_navire(c, n.genre)),
@@ -144,20 +146,15 @@ pub fn cartes_navires(
                 cargaison: None,
                 abri: None,
             };
-            (carte, 0)
+            (carte, 0, 0, n.rang)
         });
         carte.nombre += 1;
         carte.membres.push(false);
         carte.numeros.push(n.numero);
-        let etat = if n.echoue {
-            "échoué"
-        } else if n.but.is_some() || n.patrouille.is_some() {
-            "en route"
-        } else {
-            "à flot"
-        };
-        // Le plus remarquable l'emporte : échoué, puis en route, puis à flot.
+        let etat = crate::selection::marche_navire(n);
+        // Le plus remarquable l'emporte : en navette, puis échoué, puis en route, puis à flot.
         let rang = |e: &Etat| match e {
+            Etat::Vol(x) if x.starts_with("navette") => 4,
             Etat::Vol("échoué") => 3,
             Etat::Vol("en route") => 2,
             Etat::Vol(_) => 1,
@@ -168,15 +165,73 @@ pub fn cartes_navires(
         }
         *carte.passagers.get_or_insert(0) += u32::from(n.unites);
         *embarcations += u32::from(n.embarcations);
+        *tonnes = tonnes.saturating_add(n.tonnes);
     }
     par.into_values()
-        .map(|(mut carte, embarcations)| {
+        .map(|(mut carte, embarcations, tonnes, rang)| {
+            let mut a_bord = Vec::new();
             if embarcations > 0 {
-                carte.cargaison = Some(vec![("Embarcations".to_owned(), embarcations.to_string())]);
+                a_bord.push(("Embarcations".to_owned(), embarcations.to_string()));
+            }
+            if tonnes > 0 {
+                a_bord.push(("Stocks".to_owned(), format!("{} t", milliers(tonnes as f32))));
+            }
+            carte.cargaison = (!a_bord.is_empty()).then_some(a_bord);
+            if let (1, Some(nom)) = (carte.nombre, noms.get(usize::from(rang)).filter(|n| !n.is_empty())) {
+                carte.nom = format!("{nom} ({})", carte.nom);
             }
             carte
         })
         .collect()
+}
+
+/// Formations à bord des navires choisis (G-06), par leur nom, la plus haute de chacune, dans
+/// l'ordre de l'organigramme : au plus `max` noms, puis combien d'autres. Un engin de
+/// débarquement n'y compte que pour ce qu'il a pris au navire qu'il vide.
+pub fn formations_a_bord(
+    sel: &Selection,
+    organigramme: &crate::organigramme::Organigramme,
+    c: Option<&Catalogue>,
+    textes: &Textes,
+    max: usize,
+) -> Option<String> {
+    let o = &organigramme.formations;
+    let a_bord = |n: Option<u32>| n.is_some_and(|n| sel.0.contains(&n));
+    let hautes: Vec<u32> = o
+        .values()
+        .filter(|f| a_bord(f.navire) && !f.parent.and_then(|p| o.get(&p)).is_some_and(|p| a_bord(p.navire)))
+        .map(|f| f.numero)
+        .collect();
+    let noms: Vec<String> = hautes.iter().take(max).map(|&f| organigramme.nom(f, c, textes)).collect();
+    match hautes.len().saturating_sub(max) {
+        _ if noms.is_empty() => None,
+        0 => Some(noms.join(", ")),
+        reste => Some(format!("{}, et {reste} autre{}", noms.join(", "), if reste > 1 { "s" } else { "" })),
+    }
+}
+
+/// Engins de débarquement parmi les navires choisis : ceux qui font la navette.
+pub fn engins(sel: &Selection, navires: &[beta1_common::protocol::NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
+    let engin = |genre: u16| c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.embarcation);
+    navires.iter().filter(|n| sel.0.contains(&n.numero) && engin(n.genre)).map(|n| n.numero).collect()
+}
+
+/// Navire sous le point `p` qu'une navette peut vider : le plus proche parmi ceux qui ne sont
+/// pas des engins de débarquement, à moins de la moitié de sa longueur ou de `rayon`.
+pub fn navire_a_vider(
+    p: Pos,
+    navires: &[beta1_common::protocol::NavireVue],
+    c: Option<&Catalogue>,
+    rayon: f32,
+) -> Option<u32> {
+    let engin = |genre: u16| c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.embarcation);
+    navires
+        .iter()
+        .filter(|n| !engin(n.genre))
+        .map(|n| (n.pos.distance(p), n))
+        .filter(|(d, n)| *d <= crate::selection::rayon_navire(c, n.genre).max(rayon))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.numero.cmp(&b.1.numero)))
+        .map(|(_, n)| n.numero)
 }
 
 /// Cartes des unités choisies de loin (`lointaines`, sur la carte ou le globe), connues
@@ -575,10 +630,11 @@ pub enum Ordre {
     Ravitailler,
     Approvisionner,
     Decontaminer,
+    Transborder,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 12] = [
+    pub const TOUS: [Ordre; 13] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
@@ -591,6 +647,7 @@ impl Ordre {
         Ordre::Ravitailler,
         Ordre::Approvisionner,
         Ordre::Decontaminer,
+        Ordre::Transborder,
     ];
 
     pub fn nom(self) -> &'static str {
@@ -607,6 +664,7 @@ impl Ordre {
             Ordre::Ravitailler => "Ravitailler",
             Ordre::Approvisionner => "Approvisionner",
             Ordre::Decontaminer => "Décontaminer",
+            Ordre::Transborder => "Navette",
         }
     }
 
@@ -625,13 +683,14 @@ impl Ordre {
             Ordre::Ravitailler => "ravitailler-groupe",
             Ordre::Approvisionner => "approvisionner-chantiers",
             Ordre::Decontaminer => "decontaminer",
+            Ordre::Transborder => "navette",
         }
     }
 
     /// Touche ou geste.
     pub fn touche(self) -> &'static str {
         match self {
-            Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner => "clic dr.",
+            Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Transborder => "clic dr.",
             Ordre::Tenir => "T",
             Ordre::Debarquer => "B",
             Ordre::Patrouiller => "P",
@@ -854,6 +913,8 @@ pub fn possible(
             let a = aeronefs.iter().any(|a| sel.0.contains(&a.numero) && a.passagers > 0);
             if v || a { Ok(()) } else { Err("Aucun véhicule ni aéronef choisi n'a de passagers.") }
         }
+        // Les navires ne sont pas dans ces listes : l'interface l'accorde aux engins ([`engins`]).
+        Ordre::Transborder => Err("Aucun engin de débarquement choisi : seuls eux vident un navire sur une grève."),
     }
 }
 
@@ -1111,7 +1172,7 @@ mod tests {
 
     #[test]
     fn cartes_des_navires() {
-        use beta1_common::protocol::NavireVue;
+        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue};
         let n = |numero, genre, echoue, unites, embarcations| NavireVue {
             numero,
             genre,
@@ -1122,15 +1183,109 @@ mod tests {
             patrouille: None,
             unites,
             embarcations,
+            tonnes: 0,
+            rang: numero as u16 - 1,
+            navette: None,
         };
-        let navires = [n(1, 0, false, 0, 2), n(2, 1, false, 11, 0), n(3, 1, true, 2, 0), n(4, 1, false, 0, 0)];
-        let k = cartes_navires(&sel(&[1, 2, 3]), &navires, None, &Textes::default());
+        let t = Textes::default();
+        let noms = ["Tonnerre".to_owned(), String::new(), String::new(), String::new()];
+        let mut navires = [n(1, 0, false, 0, 2), n(2, 1, false, 11, 0), n(3, 1, true, 2, 0), n(4, 1, false, 0, 0)];
+        navires[0].tonnes = 1254;
+        let k = cartes_navires(&sel(&[1, 2, 3]), &navires, None, &t, &noms);
         assert_eq!(k.len(), 2);
         assert_eq!((k[0].nombre, k[0].etat.clone(), k[0].symbole), (1, Etat::Vol("à flot"), Symbole::Navire));
-        assert_eq!(k[0].cargaison, Some(vec![("Embarcations".to_owned(), "2".to_owned())]));
+        assert_eq!(k[0].nom, "Tonnerre (navire 0)");
+        let cargaison =
+            vec![("Embarcations".to_owned(), "2".to_owned()), ("Stocks".to_owned(), "1\u{202f}254 t".to_owned())];
+        assert_eq!(k[0].cargaison, Some(cargaison));
         // Deux EDA-R choisies (la quatrième ne l'est pas) : l'échouée l'emporte, leurs unités s'ajoutent.
         assert_eq!((k[1].nombre, k[1].etat.clone(), k[1].passagers), (2, Etat::Vol("échoué"), Some(13)));
-        assert_eq!(k[1].numeros, vec![2, 3]);
+        assert_eq!((k[1].numeros.clone(), k[1].nom.as_str(), &k[1].cargaison), (vec![2, 3], "navire 1", &None));
+        // Une navette l'emporte sur l'échouage.
+        navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
+        let k = cartes_navires(&sel(&[2, 3]), &navires, None, &t, &noms);
+        assert_eq!(k[0].etat, Etat::Vol("navette : charge"));
+    }
+
+    #[test]
+    fn navire_a_vider_et_engins() {
+        let mut c = contenu();
+        let navire = |id: &str, embarcation, longueur| beta1_common::catalogue::TypeNavire {
+            id: id.into(),
+            vitesse: 9.0,
+            virage: 0.1,
+            tirant_eau: 1.3,
+            longueur,
+            largeur: 12.0,
+            passagers: 100,
+            vehicules: 2,
+            embarcations: 0,
+            embarcation,
+            portee_bruit: 0.0,
+            chargement: 0.0,
+            charge: 0.0,
+        };
+        c.navires = vec![navire("eda-r", true, 30.0), navire("ferry", false, 185.0)];
+        let c = Catalogue::new(c).unwrap();
+        let n = |numero, genre, x| beta1_common::protocol::NavireVue {
+            numero,
+            genre,
+            pos: BREST.offset([x, 0.0]),
+            cap: 0,
+            echoue: false,
+            but: None,
+            patrouille: None,
+            unites: 0,
+            embarcations: 0,
+            tonnes: 0,
+            rang: 0,
+            navette: None,
+        };
+        let navires = [n(1, 0, 0.0), n(2, 1, 60.0), n(3, 1, 500.0)];
+        assert_eq!(engins(&sel(&[1, 2]), &navires, Some(&c)), vec![1]);
+        // Un clic choisit la coque sous la souris, même contre celle d'un navire plus grand.
+        let bord = [n(1, 0, 0.0), n(2, 1, 0.0)];
+        let bord = [bord[0], beta1_common::protocol::NavireVue { pos: BREST.offset([0.0, 14.0]), ..bord[1] }];
+        let mut s = Selection::default();
+        let cibles = crate::selection::cibles_navires(&bord, Some(&c), |_| None);
+        s.cliquer(&cibles, BREST, 1.5, false);
+        assert!(s.0.contains(&1) && s.0.len() == 1);
+        s.cliquer(&cibles, BREST.offset([80.0, 14.0]), 1.5, false);
+        assert!(s.0.contains(&2) && s.0.len() == 1);
+        s.cliquer(&cibles, BREST.offset([0.0, 60.0]), 1.5, false);
+        assert!(s.0.is_empty(), "au large de la coque : rien");
+        // Un clic sur l'engin rangé contre le ferry désigne le ferry ; au large, rien.
+        assert_eq!(navire_a_vider(BREST, &navires, Some(&c), 1.5), Some(2));
+        assert_eq!(navire_a_vider(BREST.offset([420.0, 0.0]), &navires, Some(&c), 1.5), Some(3));
+        assert_eq!(navire_a_vider(BREST.offset([280.0, 0.0]), &navires, Some(&c), 1.5), None);
+    }
+
+    #[test]
+    fn formations_a_bord_d_un_navire() {
+        use beta1_common::protocol::{Echelon, FormationVue, Plages};
+        let f = |numero, parent: Option<u32>, navire| FormationVue {
+            numero,
+            modele: None,
+            echelon: if parent.is_some() { Echelon::Compagnie } else { Echelon::Regiment },
+            parent,
+            ordinal: numero as u8 + 1,
+            regiment: None,
+            membres: Plages::default(),
+            consigne: 0,
+            but: None,
+            propre: false,
+            dissoute: false,
+            navire,
+        };
+        let mut o = crate::organigramme::Organigramme::default();
+        // Deux régiments sur le navire 50 ; une compagnie du premier déjà sur l'engin 70.
+        o.recevoir(vec![f(0, None, Some(50)), f(1, Some(0), Some(70)), f(2, Some(0), Some(50)), f(3, None, Some(50))]);
+        let t = Textes::default();
+        let a_bord = |s: &[u32], max| formations_a_bord(&sel(s), &o, None, &t, max);
+        assert_eq!(a_bord(&[50], 8).as_deref(), Some("1er régiment, 4e régiment"));
+        assert_eq!(a_bord(&[50], 1).as_deref(), Some("1er régiment, et 1 autre"));
+        assert_eq!(a_bord(&[70], 8).as_deref(), Some("2e compagnie, 1er régiment"));
+        assert_eq!(a_bord(&[60], 8), None);
     }
 
     fn catalogue() -> Catalogue {
