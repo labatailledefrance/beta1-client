@@ -22,7 +22,7 @@ pub const RAYON_AERONEF: f32 = 8.0;
 /// Rayon d'un véhicule terrestre pour le clic (m).
 pub const RAYON_VEHICULE: f32 = 4.0;
 
-/// Ce qu'on peut choisir : numéro, position, rayon propre (m).
+/// Ce qu'on peut choisir : numéro, position, rayon propre (m) ; un navire est allongé.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cible {
     /// Numéro (celui des ordres).
@@ -31,6 +31,19 @@ pub struct Cible {
     pub pos: Pos,
     /// Rayon propre, ajouté à celui du clic.
     pub rayon: f32,
+    /// Demi-axe (m) : la cible est à `rayon` du segment de `pos - axe` à `pos + axe`, la coque
+    /// d'un navire ; nul pour un disque.
+    pub axe: [f32; 2],
+}
+
+impl Cible {
+    /// Distance de `p` au bord de la cible (m), négative dedans.
+    pub fn distance(&self, p: Pos) -> f32 {
+        let v = self.pos.vector_to(p);
+        let l2 = self.axe[0] * self.axe[0] + self.axe[1] * self.axe[1];
+        let t = if l2 > 0.0 { ((v[0] * self.axe[0] + v[1] * self.axe[1]) / l2).clamp(-1.0, 1.0) } else { 0.0 };
+        (v[0] - t * self.axe[0]).hypot(v[1] - t * self.axe[1]) - self.rayon
+    }
 }
 
 /// Unités et aéronefs, comme cibles du clic.
@@ -39,12 +52,14 @@ pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
         numero: u.numero,
         pos: u.pos,
         rayon: if u.vehicule.is_some() { RAYON_VEHICULE } else { 0.0 },
+        axe: [0.0; 2],
     });
-    u.chain(aeronefs.iter().map(|a| Cible { numero: a.numero, pos: a.pos, rayon: RAYON_AERONEF })).collect()
+    u.chain(aeronefs.iter().map(|a| Cible { numero: a.numero, pos: a.pos, rayon: RAYON_AERONEF, axe: [0.0; 2] }))
+        .collect()
 }
 
-/// Navires, comme cibles du clic (à leur position dessinée, `position`) : un disque de la
-/// moitié de leur longueur.
+/// Navires, comme cibles du clic (à leur position dessinée, `position`) : leur coque, pour
+/// choisir un engin de débarquement rangé contre celle d'un autre.
 pub fn cibles_navires(
     navires: &[NavireVue],
     c: Option<&Catalogue>,
@@ -52,27 +67,40 @@ pub fn cibles_navires(
 ) -> Vec<Cible> {
     navires
         .iter()
-        .map(|n| Cible { numero: n.numero, pos: position(n.numero).unwrap_or(n.pos), rayon: rayon_navire(c, n.genre) })
+        .map(|n| {
+            let t = c.and_then(|c| c.navires().get(usize::from(n.genre)));
+            let (longueur, largeur) = t.map_or((20.0, 20.0), |t| (t.longueur, t.largeur));
+            let (s, co) = (f32::from(n.cap) / 256.0 * std::f32::consts::TAU).sin_cos();
+            let l = (longueur - largeur).max(0.0) / 2.0;
+            let pos = position(n.numero).unwrap_or(n.pos);
+            Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe: [co * l, s * l] }
+        })
         .collect()
 }
 
-/// Rayon d'un navire pour le clic et le dessin (m) : la moitié de sa longueur, 10 m au moins.
+/// Rayon d'un navire pour le dessin de la sélection et la navette (m) : la moitié de sa longueur, 10 m au moins.
 pub fn rayon_navire(c: Option<&Catalogue>, genre: u16) -> f32 {
     c.and_then(|c| c.navires().get(usize::from(genre))).map_or(10.0, |t| (t.longueur / 2.0).max(10.0))
 }
 
+/// Ce que fait un navire : l'étape de sa navette, ou échoué, en route, à flot.
+pub fn marche_navire(n: &NavireVue) -> &'static str {
+    use beta1_common::protocol::EtapeNavette;
+    match n.navette.map(|x| x.etape) {
+        Some(EtapeNavette::VersNavire) => "navette : va au navire",
+        Some(EtapeNavette::Chargement) => "navette : charge",
+        Some(EtapeNavette::VersPlage) => "navette : va à la grève",
+        Some(EtapeNavette::Dechargement) if n.echoue => "navette : débarque",
+        Some(EtapeNavette::Dechargement) => "navette : s'échoue",
+        None if n.echoue => "échoué",
+        None if n.but.is_some() || n.patrouille.is_some() => "en route",
+        None => "à flot",
+    }
+}
+
 /// État d'un navire en mots : « échoué, 9 à bord, 2 embarcations ».
 pub fn etat_navire(n: &NavireVue) -> String {
-    let mut v = vec![
-        if n.echoue {
-            "échoué"
-        } else if n.but.is_some() || n.patrouille.is_some() {
-            "en route"
-        } else {
-            "à flot"
-        }
-        .to_owned(),
-    ];
+    let mut v = vec![marche_navire(n).to_owned()];
     if n.unites > 0 {
         v.push(format!("{} à bord", n.unites));
     }
@@ -89,7 +117,12 @@ pub const RAYON_MUNITION: f32 = 25.0;
 pub fn cibles_munitions(munitions: &[MunitionVue], position: impl Fn(u32) -> Option<Pos>) -> Vec<Cible> {
     munitions
         .iter()
-        .map(|m| Cible { numero: m.numero, pos: position(m.numero).unwrap_or(m.pos), rayon: RAYON_MUNITION })
+        .map(|m| Cible {
+            numero: m.numero,
+            pos: position(m.numero).unwrap_or(m.pos),
+            rayon: RAYON_MUNITION,
+            axe: [0.0; 2],
+        })
         .collect()
 }
 
@@ -210,7 +243,7 @@ impl Selection {
     pub fn cliquer(&mut self, cibles: &[Cible], p: Pos, rayon: f32, ajouter: bool) {
         let proche = cibles
             .iter()
-            .map(|c| (c.pos.distance(p) - c.rayon, c.numero))
+            .map(|c| (c.distance(p), c.numero))
             .filter(|(d, _)| *d <= rayon)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, n)| n);

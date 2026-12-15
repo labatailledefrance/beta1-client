@@ -208,6 +208,7 @@ mod tests {
             but: None,
             propre: false,
             dissoute: false,
+            navire: None,
         }
     }
 

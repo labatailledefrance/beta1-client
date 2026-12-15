@@ -88,6 +88,9 @@ pub struct ClientState {
     pub aeronefs: Vec<AeronefVue>,
     /// Navires à flot proches de la vue (dernier message), numéros croissants.
     pub navires: Vec<beta1_common::protocol::NavireVue>,
+    /// Nom affiché de chaque navire du scénario, par rang (vide : sans nom), posé quand le
+    /// catalogue et l'état du serveur sont connus.
+    pub noms_navires: Vec<String>,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -181,6 +184,7 @@ impl Default for ClientState {
             unites: Vec::new(),
             aeronefs: Vec::new(),
             navires: Vec::new(),
+            noms_navires: Vec::new(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),

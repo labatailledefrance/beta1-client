@@ -419,6 +419,20 @@ pub(crate) struct SelectionRes {
     pub(crate) navette: bool,
     /// Ordre Ravitailler : dépôt choisi, qui attend un clic sur l'unité à tenir ravitaillée.
     pub(crate) ravitailler: Option<u32>,
+    /// Navette de débarquement en cours de saisie.
+    pub(crate) transborder: Transbordement,
+}
+
+/// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Transbordement {
+    /// Aucune.
+    #[default]
+    Non,
+    /// Un clic désigne le navire à vider.
+    Navire,
+    /// Navire choisi (son numéro) : un clic désigne la grève.
+    Plage(u32),
 }
 
 /// Rayon de clic sur une unité (pixels).
@@ -536,7 +550,7 @@ pub fn application(mode: Mode) -> App {
                 passer_globe.run_if(hors_menu),
                 souris_unites.run_if(jeu_ouvert).run_if(en_jeu),
                 cadre_selection.run_if(en_jeu),
-                textes_selection,
+                (textes_selection, nommer_navires).chain(),
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
                 envoyer_suivies.run_if(en_jeu),
@@ -1886,7 +1900,7 @@ fn souris_unites(
     if clavier.just_pressed(KeyCode::Escape) {
         sel.viser = false;
         sel.decontaminer = false;
-        sel.decontaminer = false;
+        sel.transborder = Transbordement::Non;
     }
     if touches.juste(crate::options::Action::Decontaminer, &clavier) {
         let c = state.0.catalogue.as_ref();
@@ -1922,6 +1936,8 @@ fn souris_unites(
     let mut decharger = None;
     // Ordre Ravitailler, dépôt choisi : le clic désigne l'unité dont le groupe est tenu ravitaillé.
     let mut ravitailler = None;
+    // Navette de débarquement : le clic désigne le navire, puis la grève.
+    let mut transborder = None;
     if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur)
         && boutons.pressed(MouseButton::Left)
     {
@@ -1941,6 +1957,7 @@ fn souris_unites(
         match (bouge, maj, curseur) {
             (false, _, Some(c)) if sel.lot.is_some() => decharger = monde(c),
             (false, _, Some(c)) if sel.ravitailler.is_some() => ravitailler = monde(c),
+            (false, _, Some(c)) if sel.transborder != Transbordement::Non => transborder = monde(c),
             (false, _, Some(c)) if sel.decontaminer => {
                 zone = monde(c);
                 sel.decontaminer = false;
@@ -1991,7 +2008,24 @@ fn souris_unites(
     use beta1_common::protocol::Consigne;
     let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
-    let ordres = if let Some(zone) = zone {
+    // Engins de débarquement choisis : un clic droit sur un navire commence leur navette.
+    let navires_vus = sel.connues.navires(&state.0.navires);
+    let engins = crate::commandement::engins(&sel.selection, &navires_vus, state.0.catalogue.as_ref());
+    let a_vider = |p: Pos| {
+        crate::commandement::navire_a_vider(p, &state.0.navires, state.0.catalogue.as_ref(), rayon)
+            .filter(|_| !engins.is_empty())
+    };
+    let commencer = transborder.filter(|_| sel.transborder == Transbordement::Navire).or(droit);
+    let ordres = if let Some(n) = commencer.and_then(a_vider) {
+        crate::interface::transborder(&mut sel, n, &mut toast);
+        Vec::new()
+    } else if let (Some(p), Transbordement::Plage(navire)) = (transborder, sel.transborder) {
+        sel.transborder = Transbordement::Non;
+        vec![(engins.clone(), Consigne::Transborder { navire, plage: p })]
+    } else if transborder.is_some() {
+        toast.montrer("Navette : cliquez sur un navire à vider (Échap : annuler)".to_owned());
+        Vec::new()
+    } else if let Some(zone) = zone {
         let mut fantassins: Vec<u32> = unites_sel
             .iter()
             .filter(|u| u.vehicule.is_none())
@@ -2096,6 +2130,24 @@ fn textes_selection(state: Res<StateRes>, mut sel: ResMut<SelectionRes>) {
         && let Some(c) = &state.0.catalogue
     {
         sel.textes = Some(Textes::new(c));
+    }
+}
+
+/// Noms des navires du scénario (« Tonnerre »), une fois connus le catalogue et le scénario
+/// que joue le serveur.
+fn nommer_navires(serveur: Res<ServeurRes>, mut state: ResMut<StateRes>) {
+    if !state.0.noms_navires.is_empty() {
+        return;
+    }
+    let noms: Vec<String> = state
+        .0
+        .catalogue
+        .as_ref()
+        .and_then(|c| c.contenu().scenarios.iter().find(|s| s.id == serveur.scenario()))
+        .map(|s| s.navires.iter().map(|n| n.nom.clone()).collect())
+        .unwrap_or_default();
+    if !noms.is_empty() {
+        state.0.noms_navires = noms;
     }
 }
 
