@@ -10,7 +10,9 @@
 use std::collections::BTreeMap;
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, PointItineraire, UniteVue};
+use beta1_common::protocol::{
+    ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, NavireVue, PointItineraire, UniteVue,
+};
 
 use crate::selection::Selection;
 
@@ -89,10 +91,11 @@ pub fn restant(depart: Pos, points: &[PointItineraire], pos: Pos) -> Option<Rest
     Some(Restant { trace, distance, secondes })
 }
 
-/// Unités à suivre pour la sélection : les unités au sol choisies, par numéro croissant,
-/// [`MAX_SUIVIES`] au plus (les aéronefs volent droit vers leur but).
-pub fn a_suivre(sel: &Selection, unites: &[UniteVue]) -> Vec<u32> {
-    let mut n: Vec<u32> = unites.iter().map(|u| u.numero).filter(|n| sel.0.contains(n)).collect();
+/// Unités à suivre pour la sélection : les unités au sol et les navires choisis, par numéro
+/// croissant, [`MAX_SUIVIES`] au plus (les aéronefs volent droit vers leur but).
+pub fn a_suivre(sel: &Selection, unites: &[UniteVue], navires: &[NavireVue]) -> Vec<u32> {
+    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero));
+    let mut n: Vec<u32> = numeros.filter(|n| sel.0.contains(n)).collect();
     n.sort_unstable();
     n.dedup();
     n.truncate(MAX_SUIVIES);
@@ -145,9 +148,23 @@ pub fn route(unites: &[&UniteVue], aeronefs: bool, itineraires: &BTreeMap<u32, I
     if aeronefs || unites.is_empty() {
         return Route::Droite;
     }
+    la_plus_longue(unites.iter().map(|u| (u.numero, u.pos)), itineraires)
+}
+
+/// Route de navires choisis qui vont quelque part : comme [`route`], sans aéronefs.
+pub fn route_des_navires(navires: &[&NavireVue], itineraires: &BTreeMap<u32, ItineraireRecu>) -> Route {
+    if navires.is_empty() {
+        return Route::Droite;
+    }
+    la_plus_longue(navires.iter().map(|n| (n.numero, n.pos)), itineraires)
+}
+
+/// Celle du plus long à arriver, parmi des unités (numéro, position) ; un calcul en cours ou un
+/// échec l'emporte.
+fn la_plus_longue(unites: impl Iterator<Item = (u32, Pos)>, itineraires: &BTreeMap<u32, ItineraireRecu>) -> Route {
     let mut pire: Option<Restant> = None;
-    for u in unites {
-        let Some(i) = itineraires.get(&u.numero) else { return Route::Droite };
+    for (numero, pos) in unites {
+        let Some(i) = itineraires.get(&numero) else { return Route::Droite };
         match i.etat {
             EtatItineraire::Echec => return Route::Aucune,
             // Arrivée ou ordre retiré, pas encore vu dans l'état des unités.
@@ -155,7 +172,7 @@ pub fn route(unites: &[&UniteVue], aeronefs: bool, itineraires: &BTreeMap<u32, I
             EtatItineraire::Calcul => return Route::Calcul,
             EtatItineraire::Pret => {}
         }
-        let Some(r) = i.restant(u.pos) else { continue };
+        let Some(r) = i.restant(pos) else { continue };
         let plus_long = |a: &Restant, b: &Restant| match (a.secondes, b.secondes) {
             (Some(x), Some(y)) => x > y,
             (None, Some(_)) => true,
@@ -226,9 +243,9 @@ mod tests {
         let sel = Selection([3, 1, 40, 2].into_iter().collect());
         let unites: Vec<UniteVue> = (0..40).map(|n| unite(n, BREST)).collect();
         // 40 n'est pas une unité au sol vue (aéronef, chantier) : pas suivie.
-        assert_eq!(a_suivre(&sel, &unites), vec![1, 2, 3]);
+        assert_eq!(a_suivre(&sel, &unites, &[]), vec![1, 2, 3]);
         let tout = Selection((0..100).collect());
-        assert_eq!(a_suivre(&tout, &unites).len(), MAX_SUIVIES);
+        assert_eq!(a_suivre(&tout, &unites, &[]).len(), MAX_SUIVIES);
         let mut a = Abonnement::default();
         assert_eq!(a.message(vec![1, 2]), Some(ClientMessage::Suivre { unites: vec![1, 2] }));
         assert_eq!(a.message(vec![1, 2]), None);

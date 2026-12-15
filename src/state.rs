@@ -132,6 +132,9 @@ pub struct ClientState {
     pub version_constructions: u64,
     /// Dépôts proches de la vue (dernière liste reçue), numéros croissants.
     pub depots: Vec<DepotVue>,
+    /// Soutes d'aviation des navires vus (pont d'envol) : elles suivent leur navire et ne servent
+    /// que ce qui est sur son pont ; ni sur la carte, ni dans la liste des dépôts.
+    pub soutes: Vec<DepotVue>,
     /// Cargaison des véhicules à fret suivis (G-03) : numéro → (ressource, quantité),
     /// dernière reçue de chacun ; vide : il ne porte rien.
     pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
@@ -203,6 +206,7 @@ impl Default for ClientState {
             accuses: Vec::new(),
             version_constructions: 0,
             depots: Vec::new(),
+            soutes: Vec::new(),
             cargaisons: BTreeMap::new(),
             alertes: Vec::new(),
             organigramme: crate::organigramme::Organigramme::default(),
@@ -373,7 +377,9 @@ impl ClientState {
             }
             (Ok(ServerMessage::Itineraires { itineraires, .. }), ConnectionStatus::Connected) => {
                 for i in itineraires {
-                    let depart = self.unites.iter().find(|u| u.numero == i.numero).map(|u| u.pos);
+                    let unite = self.unites.iter().find(|u| u.numero == i.numero).map(|u| u.pos);
+                    let navire = || self.navires.iter().find(|n| n.numero == i.numero).map(|n| n.pos);
+                    let depart = unite.or_else(navire);
                     self.itineraires.insert(i.numero, crate::itineraires::ItineraireRecu::new(i, depart));
                 }
             }
@@ -416,7 +422,9 @@ impl ClientState {
                     self.accuses.remove(0);
                 }
             }
-            (Ok(ServerMessage::Depots { depots, .. }), ConnectionStatus::Connected) => self.depots = depots,
+            (Ok(ServerMessage::Depots { depots, .. }), ConnectionStatus::Connected) => {
+                (self.soutes, self.depots) = depots.into_iter().partition(|d| d.navire.is_some());
+            }
             (Ok(ServerMessage::Cargaisons { cargaisons, .. }), ConnectionStatus::Connected) => {
                 for c in cargaisons {
                     self.cargaisons.insert(c.numero, c.lots);
@@ -622,7 +630,7 @@ mod tests {
             tourelle: None,
             sante: None,
         };
-        let tir = TirVue::new(BREST, BREST.offset([30.0, 0.0]), true, 0, 0).unwrap();
+        let tir = TirVue::new(BREST, 0.0, BREST.offset([30.0, 0.0]), true, 0, 0).unwrap();
         s.receive(
             &ServerMessage::Unites {
                 tick: 10,
@@ -640,7 +648,7 @@ mod tests {
         assert_eq!((s.unites.len(), s.tirs.len()), (1, 1));
         // La pièce qui tire : l'unité à son départ ; cap vers l'est. Loin du départ : aucune.
         assert_eq!(pointage(&s.unites, &tir), Some((4, 0.0)));
-        let loin = TirVue::new(BREST.offset([0.0, 50.0]), BREST.offset([0.0, 80.0]), false, 0, 0).unwrap();
+        let loin = TirVue::new(BREST.offset([0.0, 50.0]), 0.0, BREST.offset([0.0, 80.0]), false, 0, 0).unwrap();
         assert_eq!(pointage(&s.unites, &loin), None);
         s.receive(
             &ServerMessage::Unites {

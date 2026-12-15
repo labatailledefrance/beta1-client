@@ -368,6 +368,9 @@ mod tests {
             emport: 0,
             frappe: None,
             emplacement: None,
+            pont: None,
+            munitions: 0,
+            fret: None,
         };
         let mut e = Extrapolation::aeronefs();
         e.recevoir_aeronefs(20, &[a(100)]);
@@ -394,6 +397,9 @@ mod tests {
             emport: 0,
             frappe: None,
             emplacement: None,
+            pont: None,
+            munitions: 0,
+            fret: None,
         };
         // Rafale à 250 m/s, états tous les 0,1 s : interpolé, pas pris pour un saut.
         let mut e = Extrapolation::aeronefs();

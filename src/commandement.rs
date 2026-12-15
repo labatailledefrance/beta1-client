@@ -185,6 +185,25 @@ pub fn cartes_navires(
         .collect()
 }
 
+/// Soute d'aviation d'un navire choisi seul, ressource par ressource, pour sa carte.
+pub fn soute_aviation(
+    numeros: &[u32],
+    soutes: &[DepotVue],
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Vec<(String, String)> {
+    let [numero] = numeros else { return Vec::new() };
+    let Some(d) = soutes.iter().find(|d| d.navire == Some(*numero)) else { return Vec::new() };
+    d.stocks
+        .iter()
+        .map(|&(r, q)| {
+            let id = IdRessource(r);
+            let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
+            (format!("Pont : {nom}"), quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
+        })
+        .collect()
+}
+
 /// Formations à bord des navires choisis (G-06), par leur nom, la plus haute de chacune, dans
 /// l'ordre de l'organigramme : au plus `max` noms, puis combien d'autres. Un engin de
 /// débarquement n'y compte que pour ce qu'il a pris au navire qu'il vide.
@@ -353,6 +372,14 @@ pub fn cartes(
         }
         carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(a.carburant)));
         *carte.passagers.get_or_insert(0) += u32::from(a.passagers);
+        // Ses armes de bord, toutes ensemble : le serveur n'en dit qu'une part de la dotation.
+        let arme = c.and_then(|c| {
+            let id = c.aeronefs().get(usize::from(a.genre))?.armes.first()?.dotation.arme;
+            c.armes().get(usize::from(id.0)).map(|t| textes.texte(&format!("arme-{}", t.id)))
+        });
+        if let Some(nom) = arme {
+            munitions.entry(cle).or_default().push((nom, pourcent(a.munitions)));
+        }
     }
     for (cle, liste) in munitions {
         if let Some(carte) = par.get_mut(&cle) {
@@ -516,6 +543,39 @@ pub enum OrdreEnCours {
     Divers,
     /// Tous les choisis sont des aéronefs en patrouille sur des circuits de même forme.
     Patrouiller { forme: Forme, rayon: u16 },
+    /// Des aéronefs au même travail : son nom, ce qu'ils en font.
+    Appareils(&'static str, &'static str),
+}
+
+/// Le travail d'un aéronef qui n'est ni un but ni un circuit : fret, navette, appontage.
+fn travail(a: &AeronefVue) -> Option<(&'static str, &'static str)> {
+    use beta1_common::protocol::EtapeFret;
+    let au_sol = a.phase == PhaseVol::Pose;
+    if a.pont.is_some() && !au_sol {
+        return Some(("Embarquer", "va se poser sur le pont du navire"));
+    }
+    let f = a.fret?;
+    let nom = if f.navette { "Navette de largage" } else { "Charger" };
+    let quoi = match (f.etape, f.navette) {
+        (EtapeFret::VersDepot, _) => "va au dépôt",
+        (EtapeFret::Chargement, _) => "charge au dépôt",
+        (EtapeFret::VersDestination, true) if au_sol => "chargé, va décoller",
+        (EtapeFret::VersDestination, true) => "largue sur l'axe, puis rentre",
+        (EtapeFret::VersDestination, false) => "livre",
+        (EtapeFret::Dechargement, _) => "décharge",
+    };
+    Some((nom, quoi))
+}
+
+/// Milieu de plusieurs positions.
+pub fn milieu(pos: &[Pos]) -> Option<Pos> {
+    let p0 = *pos.first()?;
+    let n = pos.len() as f32;
+    let (sx, sy) = pos.iter().fold((0.0, 0.0), |(x, y), p| {
+        let v = p0.vector_to(*p);
+        (x + v[0], y + v[1])
+    });
+    Some(p0.offset([sx / n, sy / n]))
 }
 
 /// Centre de la sélection (unités et aéronefs vus), s'il y en a.
@@ -526,13 +586,7 @@ pub fn centre(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue]) -> 
         .map(|u| u.pos)
         .chain(aeronefs.iter().filter(|a| sel.0.contains(&a.numero)).map(|a| a.pos))
         .collect();
-    let p0 = *pos.first()?;
-    let n = pos.len() as f32;
-    let (sx, sy) = pos.iter().fold((0.0, 0.0), |(x, y), p| {
-        let v = p0.vector_to(*p);
-        (x + v[0], y + v[1])
-    });
-    Some(p0.offset([sx / n, sy / n]))
+    milieu(&pos)
 }
 
 /// Ordre en cours : but commun, distance et durée par l'itinéraire réel s'il est connu
@@ -554,6 +608,13 @@ pub fn ordre_en_cours(
         && appareils.iter().all(|a| a.patrouille.is_some_and(|q| q.forme == p.forme))
     {
         return Some(OrdreEnCours::Patrouiller { forme: p.forme, rayon: p.rayon });
+    }
+    if choisies.is_empty()
+        && let Some(t) = appareils.first().and_then(|a| travail(a))
+        && appareils.iter().all(|a| travail(a).is_some_and(|x| x.0 == t.0))
+    {
+        let pareils = appareils.iter().all(|a| travail(a) == Some(t));
+        return Some(OrdreEnCours::Appareils(t.0, if pareils { t.1 } else { "chacun son étape" }));
     }
     let buts: Vec<Option<Pos>> = choisies.iter().map(|u| u.but).chain(appareils.iter().map(|a| a.but)).collect();
     if buts.iter().all(Option::is_none) {
@@ -581,6 +642,35 @@ pub fn ordre_en_cours(
         return Some(OrdreEnCours::Rejoindre { but: premier, distance: r.distance, secondes: r.secondes, route });
     }
     Some(OrdreEnCours::Rejoindre { but: premier, distance, secondes, route })
+}
+
+/// Ordre en cours de navires choisis : la route du plus long à arriver. Le point affiché est
+/// celui du premier ; une navette n'a pas d'autre ordre que son étape, sur sa carte.
+pub fn ordre_des_navires(
+    sel: &Selection,
+    navires: &[beta1_common::protocol::NavireVue],
+    c: Option<&Catalogue>,
+    itineraires: &BTreeMap<u32, ItineraireRecu>,
+) -> Option<OrdreEnCours> {
+    let choisis: Vec<&beta1_common::protocol::NavireVue> =
+        navires.iter().filter(|n| sel.0.contains(&n.numero)).collect();
+    if let Some(p) = choisis.first()?.patrouille
+        && choisis.iter().all(|n| n.patrouille.is_some_and(|q| q.forme == p.forme))
+    {
+        return Some(OrdreEnCours::Patrouiller { forme: p.forme, rayon: p.rayon });
+    }
+    let en_route: Vec<_> = choisis.iter().copied().filter(|n| n.but.is_some()).collect();
+    let Some((premier, but)) = en_route.first().and_then(|n| Some((*n, n.but?))) else {
+        return choisis.iter().all(|n| n.navette.is_none()).then_some(OrdreEnCours::Tenir);
+    };
+    let route = crate::itineraires::route_des_navires(&en_route, itineraires);
+    if let Route::Reelle(r) = &route {
+        return Some(OrdreEnCours::Rejoindre { but, distance: r.distance, secondes: r.secondes, route });
+    }
+    let distance = premier.pos.distance(but);
+    let vitesse = c.and_then(|c| c.navires().get(usize::from(premier.genre))).map(|t| t.vitesse);
+    let secondes = vitesse.filter(|v| *v > 0.0).map(|v| distance / v);
+    Some(OrdreEnCours::Rejoindre { but, distance, secondes, route })
 }
 
 /// « 412 m », « 1,2 km », « 38 km ».
@@ -713,6 +803,11 @@ pub fn a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
 /// Véhicules à fret de la sélection : ceux qui exécutent `Ravitailler`.
 pub fn vehicules_fret(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>) -> Vec<u32> {
     unites.iter().filter(|u| sel.0.contains(&u.numero) && a_fret(c, u.genre)).map(|u| u.numero).collect()
+}
+
+/// Le type d'aéronef `genre` largue-t-il du fret en plateformes ?
+pub fn largueur(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.aeronefs().get(usize::from(genre))).is_some_and(|t| t.largage.is_some())
 }
 
 /// Le type d'aéronef `genre` a-t-il du fret (avion de transport) ?
@@ -899,10 +994,7 @@ pub fn possible(
             }
         }
         Ordre::Larguer => {
-            let largueur = |a: &AeronefVue| {
-                c.and_then(|c| c.aeronefs().get(usize::from(a.genre))).is_some_and(|t| t.largage.is_some())
-            };
-            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(a)) {
+            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre)) {
                 Ok(())
             } else {
                 Err("Aucun avion choisi ne largue de fret.")
@@ -914,7 +1006,14 @@ pub fn possible(
             if v || a { Ok(()) } else { Err("Aucun véhicule ni aéronef choisi n'a de passagers.") }
         }
         // Les navires ne sont pas dans ces listes : l'interface l'accorde aux engins ([`engins`]).
-        Ordre::Transborder => Err("Aucun engin de débarquement choisi : seuls eux vident un navire sur une grève."),
+        // Un avion qui largue du fret, lui, en fait une navette de largage.
+        Ordre::Transborder => {
+            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre)) {
+                Ok(())
+            } else {
+                Err("Ni engin de débarquement ni avion de transport choisi : seuls eux font la navette.")
+            }
+        }
     }
 }
 
@@ -1159,8 +1258,7 @@ mod tests {
                 emport: None,
                 fret: None,
                 largage: None,
-                reconnaissance: 0.0,
-            }],
+                reconnaissance: 0.0,armes: vec![], }],
             textes: vec![Source {
                 module: "base".into(),
                 chemin: "locales/fr/base.ftl".into(),
@@ -1224,6 +1322,7 @@ mod tests {
             portee_bruit: 0.0,
             chargement: 0.0,
             charge: 0.0,
+            pont: None,
         };
         c.navires = vec![navire("eda-r", true, 30.0), navire("ferry", false, 185.0)];
         let c = Catalogue::new(c).unwrap();
@@ -1258,6 +1357,53 @@ mod tests {
         assert_eq!(navire_a_vider(BREST, &navires, Some(&c), 1.5), Some(2));
         assert_eq!(navire_a_vider(BREST.offset([420.0, 0.0]), &navires, Some(&c), 1.5), Some(3));
         assert_eq!(navire_a_vider(BREST.offset([280.0, 0.0]), &navires, Some(&c), 1.5), None);
+    }
+
+    #[test]
+    fn route_d_un_navire() {
+        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue};
+        let n = |numero, x, but| NavireVue {
+            numero,
+            genre: 0,
+            pos: BREST.offset([x, 0.0]),
+            cap: 0,
+            echoue: false,
+            but,
+            patrouille: None,
+            unites: 0,
+            embarcations: 0,
+            tonnes: 0,
+            rang: 0,
+            navette: None,
+        };
+        let but = BREST.offset([0.0, 6_000.0]);
+        let mut navires = [n(1, 0.0, Some(but)), n(2, 500.0, Some(but.offset([500.0, 0.0]))), n(3, 0.0, None)];
+        let mut its = BTreeMap::new();
+        let ordre = |s: &[u32], navires: &[NavireVue], its: &BTreeMap<u32, ItineraireRecu>| {
+            ordre_des_navires(&sel(s), navires, None, its)
+        };
+        assert_eq!(ordre(&[3], &navires, &its), Some(OrdreEnCours::Tenir));
+        assert_eq!(ordre(&[9], &navires, &its), None);
+        // Sans route connue, à vol d'oiseau ; puis celle du plus long à arriver, par le détour.
+        assert!(
+            matches!(ordre(&[1], &navires, &its), Some(OrdreEnCours::Rejoindre { distance, route: Route::Droite, .. }) if (distance - 6_000.0).abs() < 1.0)
+        );
+        let pret = |depart: Pos, points: Vec<Pos>| ItineraireRecu {
+            etat: EtatItineraire::Pret,
+            depart,
+            points: points.into_iter().map(|p| PointItineraire::new(p, 10.0)).collect(),
+        };
+        its.insert(1, pret(navires[0].pos, vec![BREST.offset([8_000.0, 0.0]), but]));
+        its.insert(2, pret(navires[1].pos, vec![but]));
+        let Some(OrdreEnCours::Rejoindre { distance, secondes, .. }) = ordre(&[1, 2, 3], &navires, &its) else {
+            panic!()
+        };
+        assert!((distance - 18_000.0).abs() < 5.0 && secondes.is_some_and(|s| (s - 1_800.0).abs() < 5.0));
+        its.insert(2, ItineraireRecu { etat: EtatItineraire::Echec, depart: BREST, points: vec![] });
+        assert!(matches!(ordre(&[1, 2], &navires, &its), Some(OrdreEnCours::Rejoindre { route: Route::Aucune, .. })));
+        // Une navette à quai dit ce qu'elle fait sur sa carte, pas ici.
+        navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
+        assert_eq!(ordre(&[3], &navires, &its), None);
     }
 
     #[test]
@@ -1412,6 +1558,9 @@ mod tests {
             emport: 0,
             frappe: None,
             emplacement: None,
+            pont: None,
+            munitions: 0,
+            fret: None,
         };
         let aeronefs = [avion(7, 1), avion(8, 0)];
         // Le NH90 (sans fret) n'en est pas ; l'A400M, si.
@@ -1457,6 +1606,7 @@ mod tests {
             rayon: 600.0,
             stocks: vec![(0, 900.0)],
             mairie: false,
+            navire: None,
         }];
         let cibles = [(1, o)];
         assert_eq!(destination(o.offset([1.0, 0.0]), &depots, &cibles, 4.0), Destination::Unite(1));

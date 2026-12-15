@@ -279,7 +279,14 @@ mod tests {
             lieu(7, pos(TileId { ix: 140, iy: 6828 }, 420.0), "Mairie voisine"),
         ])
         .unwrap();
-        let depot = |x: f32, mairie: bool| DepotVue { numero: 32, pos: pos(t, x), rayon: 60.0, stocks: vec![], mairie };
+        let depot = |x: f32, mairie: bool| DepotVue {
+            numero: 32,
+            pos: pos(t, x),
+            rayon: 60.0,
+            stocks: vec![],
+            mairie,
+            navire: None,
+        };
         // Le dépôt à 7 m de la mairie prend son nom ; un dépôt ordinaire garde son numéro.
         assert_eq!(nom_depot(&depot(-142.0, true), Some(&lieux)), "Mairie de Roscanvel");
         assert_eq!(nom_depot(&depot(-142.0, false), Some(&lieux)), "Dépôt 32");

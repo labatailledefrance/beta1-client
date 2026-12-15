@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, EtatVehicule, MunitionVue, NavireVue, PhaseVol, PositionVue, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, PositionVue, U_EN_MARCHE, UniteVue,
 };
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
@@ -76,6 +76,40 @@ pub fn cibles_navires(
             Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe: [co * l, s * l] }
         })
         .collect()
+}
+
+/// Navire à pont d'envol sous le point `p` (`rayon` : celui du clic), s'il y en a un : sa coque,
+/// élargie de la hauteur du pont, plus haut que le point visé sur la mer.
+pub fn pont_sous(
+    p: Pos,
+    navires: &[NavireVue],
+    c: Option<&Catalogue>,
+    rayon: f32,
+    position: impl Fn(u32) -> Option<Pos>,
+) -> Option<u32> {
+    let hauteur = |genre: u16| Some(c?.navires().get(usize::from(genre))?.pont.as_ref()?.hauteur);
+    let vus: Vec<NavireVue> = navires.iter().filter(|n| hauteur(n.genre).is_some()).copied().collect();
+    cibles_navires(&vus, c, position)
+        .iter()
+        .zip(&vus)
+        .map(|(x, n)| (x.distance(p) - hauteur(n.genre).unwrap_or(0.0), n.numero))
+        .filter(|(d, _)| *d <= rayon)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|x| x.1)
+}
+
+/// Clic droit sur un navire qui a un pont d'envol : les hélicoptères de ces ordres vont se
+/// poser sur son pont au lieu de rejoindre le point ; les autres gardent le leur.
+pub fn apponter(ordres: &mut Vec<(Vec<u32>, Consigne)>, aeronefs: &[AeronefVue], c: Option<&Catalogue>, navire: u32) {
+    let helico = |n: &u32| aeronefs.iter().any(|a| a.numero == *n && !avion(c, a.genre));
+    let mut a_poser = Vec::new();
+    for (numeros, _) in ordres.iter_mut().filter(|(_, o)| matches!(o, Consigne::Rejoindre { .. })) {
+        a_poser.extend(numeros.extract_if(.., |n| helico(n)));
+    }
+    if !a_poser.is_empty() {
+        a_poser.sort_unstable();
+        ordres.push((a_poser, Consigne::Embarquer { vehicule: navire }));
+    }
 }
 
 /// Rayon d'un navire pour le dessin de la sélection et la navette (m) : la moitié de sa longueur, 10 m au moins.
@@ -144,6 +178,15 @@ pub fn phase(p: PhaseVol) -> &'static str {
 /// frapper) attend qu'elle se libère (`avion` : voilure fixe).
 pub fn etat_aeronef(a: &AeronefVue, avion: bool) -> &'static str {
     let ordre_de_vol = a.but.is_some() || a.patrouille.is_some() || a.frappe.is_some();
+    let pose = a.phase == PhaseVol::Pose;
+    if a.pont.is_some() {
+        return if pose { "posé sur le pont" } else { "va se poser sur le pont" };
+    }
+    match a.fret.map(|f| f.etape).filter(|_| pose) {
+        Some(EtapeFret::Chargement) => return "charge",
+        Some(EtapeFret::Dechargement) => return "décharge",
+        _ => {}
+    }
     if crate::emplacements::bloque(a, avion) {
         "bloque la piste"
     } else if avion && a.phase == PhaseVol::Pose && a.emplacement.is_some() && ordre_de_vol {
@@ -680,8 +723,7 @@ mod tests {
                 emport: None,
                 fret: None,
                 largage: None,
-                reconnaissance: 0.0,
-            }],
+                reconnaissance: 0.0,armes: vec![], }],
             textes: vec![Source {
                 module: "base".into(),
                 chemin: "locales/fr/base.ftl".into(),
@@ -756,6 +798,9 @@ mod tests {
             emport: 0,
             frappe: None,
             emplacement: None,
+            pont: None,
+            munitions: 0,
+            fret: None,
         }
     }
 
@@ -902,6 +947,63 @@ mod tests {
         k.retenir(&mut s, &[], &[h], BREST);
         assert_eq!(s.numeros(), [8]);
         assert!(k.unites(&[]).is_empty());
+    }
+
+    /// Clic droit sur un PHA : les hélicoptères choisis vont sur son pont, le reste garde son
+    /// ordre ; un navire sans pont n'en reçoit pas.
+    #[test]
+    fn clic_droit_sur_un_pont_d_envol() {
+        use beta1_common::catalogue::{Contenu, PontEnvol, TypeNavire};
+        let navire = |id: &str, pont| TypeNavire {
+            id: id.into(),
+            vitesse: 9.0,
+            virage: 0.02,
+            tirant_eau: 6.0,
+            longueur: 200.0,
+            largeur: 32.0,
+            passagers: 0,
+            vehicules: 0,
+            embarcations: 0,
+            embarcation: false,
+            portee_bruit: 0.0,
+            chargement: 0.0,
+            charge: 0.0,
+            pont,
+        };
+        let pont = Some(PontEnvol { hauteur: 15.6, spots: vec![[0.0, 8.0]] });
+        let navires = vec![navire("ferry", None), navire("pha", pont)];
+        let c = Catalogue::new(Contenu { navires, ..catalogue().contenu().clone() }).unwrap();
+        let n = |numero, genre, x: f32| NavireVue {
+            numero,
+            genre,
+            pos: BREST.offset([x, 0.0]),
+            cap: 64,
+            echoue: false,
+            but: None,
+            patrouille: None,
+            unites: 0,
+            embarcations: 0,
+            tonnes: 0,
+            rang: 0,
+            navette: None,
+        };
+        let vus = [n(1, 1, 0.0), n(2, 0, 300.0)];
+        let sous = |x: f32, y: f32| pont_sous(BREST.offset([x, y]), &vus, Some(&c), 2.0, |_| None);
+        // Cap au nord : 32 m de large, 200 m de long, et la hauteur du pont autour.
+        assert_eq!(
+            [sous(0.0, 90.0), sous(30.0, 0.0), sous(60.0, 0.0), sous(300.0, 0.0)],
+            [Some(1), Some(1), None, None]
+        );
+        let but = Consigne::Rejoindre { but: BREST };
+        let aeronefs = [nh90(8, [0.0, 0.0], PhaseVol::Pose), nh90(9, [0.0, 0.0], PhaseVol::Croisiere)];
+        let mut ordres = vec![(vec![3, 4], but.clone()), (vec![8, 9], but.clone())];
+        apponter(&mut ordres, &aeronefs, Some(&c), 1);
+        ordres.retain(|(n, _)| !n.is_empty());
+        assert_eq!(ordres, [(vec![3, 4], but), (vec![8, 9], Consigne::Embarquer { vehicule: 1 })]);
+        // Posé sur le pont, ou en route vers lui : l'état le dit.
+        let a = AeronefVue { pont: Some(1), ..aeronefs[0] };
+        assert_eq!(etat_aeronef(&a, false), "posé sur le pont");
+        assert_eq!(etat_aeronef(&AeronefVue { phase: PhaseVol::Croisiere, ..a }, false), "va se poser sur le pont");
     }
 
     #[test]
