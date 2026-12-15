@@ -421,6 +421,12 @@ pub(crate) struct SelectionRes {
     pub(crate) ravitailler: Option<u32>,
     /// Navette de débarquement en cours de saisie.
     pub(crate) transborder: Transbordement,
+    /// Navette de largage : la liste des lots est ouverte pour elle.
+    pub(crate) largage: bool,
+    /// Navette de largage : ressources cochées, du dépôt ouvert dans la liste.
+    pub(crate) a_larguer: std::collections::BTreeSet<u16>,
+    /// Dépôt ouvert dans la liste des lots (`None` : le plus proche).
+    pub(crate) depot_ouvert: Option<u32>,
 }
 
 /// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
@@ -444,6 +450,9 @@ const PIXELS_UNITE: f32 = 3.0;
 const PIXELS_AERONEF: f32 = 6.0;
 /// Taille minimale d'un véhicule à l'écran (pixels de rayon).
 const PIXELS_VEHICULE: f32 = 5.0;
+/// Mitrailleuse de sabord d'un hélicoptère : à cette distance de son axe et à cette hauteur
+/// au-dessus de ses roues (m), celles du NH90.
+const PORTE: Vec2 = Vec2::new(2.2, 1.9);
 /// Rotation du rotor (rad/s) : assez lente pour se voir.
 const VITESSE_ROTOR: f32 = 9.0;
 
@@ -2081,6 +2090,11 @@ fn souris_unites(
             batiment,
             crate::constructions::incinerateur_sous(&state.0, p),
         );
+        // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser.
+        let c = state.0.catalogue.as_ref();
+        if let Some(n) = crate::selection::pont_sous(p, &state.0.navires, c, rayon, |n| ex.position(n)) {
+            crate::selection::apponter(&mut o, &aeronefs_sel, c, n);
+        }
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin.
         o.push((navires_sel.clone(), Consigne::Rejoindre { but: p }));
@@ -2180,7 +2194,8 @@ fn envoyer_suivies(
     if !sel.is_changed() && !state.is_changed() {
         return;
     }
-    let voulue = crate::itineraires::a_suivre(&sel.selection, &sel.connues.unites(&state.0.unites));
+    let (unites, navires) = (sel.connues.unites(&state.0.unites), sel.connues.navires(&state.0.navires));
+    let voulue = crate::itineraires::a_suivre(&sel.selection, &unites, &navires);
     let Some(m) = abonnement.message(voulue) else { return };
     if !connection.send(&m.encode()) {
         warn!("unités suivies non envoyées");
@@ -2656,8 +2671,17 @@ fn dessiner_unites(
             (false, true) => Color::srgba(0.93, 0.89, 0.82, alpha),
             (false, false) => Color::srgba(0.93, 0.89, 0.82, alpha * 0.45),
         };
-        let depart = if obus { pt(t.de) + Vec3::Z * 2.2 } else { pt(t.de) };
-        gizmos.line(depart, pt(t.vers()), couleur);
+        let (de, vers) = (pt(t.de), pt(t.vers()));
+        let depart = if t.hauteur > 0 {
+            // Arme de bord d'un aéronef : de la porte, du bord où il tire.
+            let bord = (vers - de).truncate().normalize_or_zero() * PORTE.x;
+            de + (bord).extend(f32::from(t.hauteur) + PORTE.y)
+        } else if obus {
+            de + Vec3::Z * 2.2
+        } else {
+            de
+        };
+        gizmos.line(depart, vers, couleur);
     }
 }
 
@@ -2804,10 +2828,17 @@ fn dessiner_navires(
         if sel.selection.0.contains(&n.numero) {
             let r = crate::selection::rayon_navire(state.catalogue.as_ref(), n.genre);
             gizmos.circle(Isometry3d::from_translation(c), r * 1.1, jaune).resolution(32);
-            if let Some(b) = n.but {
-                let b = sol(v, relief, b);
-                gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
-                gizmos.circle(Isometry3d::from_translation(b), 6.0, jaune).resolution(16);
+            // Sa route si elle est connue, sinon tout droit vers son but.
+            let route = state.itineraires.get(&n.numero).and_then(|i| i.restant(n.pos));
+            let trace: Vec<Vec3> = match (&route, n.but) {
+                (Some(r), _) => r.trace.iter().skip(1).map(|&p| sol(v, relief, p)).collect(),
+                (None, Some(b)) => vec![sol(v, relief, b)],
+                (None, None) => Vec::new(),
+            };
+            if let Some(&b) = trace.last() {
+                let trait_ = Color::srgba(0.93, 0.89, 0.82, 0.5);
+                gizmos.linestrip(std::iter::once(c).chain(trace.iter().copied()), trait_);
+                gizmos.circle(Isometry3d::from_translation(b), 6.0_f32.max(5.0 * v.echelle), jaune).resolution(16);
             }
         }
     }
@@ -2908,12 +2939,19 @@ fn dessiner_aeronefs(
                 gizmos.line(rotor - d, rotor + d, pales);
             }
         }
-        if h > 0.5 {
+        // Son ombre, sauf posé sur le pont d'un navire : elle serait sur la mer, sous la coque.
+        if h > 0.5 && !(a.pont.is_some() && a.phase == PhaseVol::Pose) {
             gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(16);
             gizmos.line(bas, c, ombre);
         }
         if sel.selection.0.contains(&a.numero) {
             gizmos.circle(Isometry3d::from_translation(c), r * 1.4, jaune).resolution(24);
+            // En route vers le pont d'un navire : un trait jusqu'à lui.
+            let navire = a.pont.filter(|_| a.phase != PhaseVol::Pose);
+            if let Some(n) = navire.and_then(|n| state.navires.iter().find(|x| x.numero == n)) {
+                let q = sol(v, relief, extrapolation.position(n.numero).unwrap_or(n.pos));
+                gizmos.line(c, q, Color::srgba(0.93, 0.89, 0.82, 0.3));
+            }
             if let Some(b) = a.but {
                 let b = sol(v, relief, b);
                 gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));

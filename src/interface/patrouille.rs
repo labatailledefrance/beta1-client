@@ -8,7 +8,8 @@
 //!
 //! Ordre Larguer (largage de fret, D-05) : L (ou le bouton), puis clic sur le début
 //! de l'axe et glisser dans son sens ; seuls les avions choisis capables de larguer
-//! reçoivent l'ordre.
+//! reçoivent l'ordre. Le même axe, tracé après le choix d'un dépôt et de ressources
+//! ([`super::chargement`]), donne une navette de largage.
 //!
 //! Mission de feu (D-02) : G (ou le bouton), puis clic au centre de la zone et glisser
 //! jusqu'à son rayon ; la portée des pièces choisies est tracée ; molette : coups par
@@ -31,6 +32,8 @@ pub enum Pose {
     Circuit,
     Frappe,
     Largage,
+    /// Axe d'une navette de largage : le dépôt et les ressources sont dans [`Patrouillage::navette`].
+    Navette,
     Feu,
 }
 
@@ -45,6 +48,8 @@ pub struct Patrouillage {
     pub forme: Forme,
     /// Coups par pièce de la mission de feu.
     pub coups: u16,
+    /// Navette de largage : dépôt et ressources à livrer (aucune : tout le dépôt).
+    navette: (u32, Vec<u16>),
     centre: Option<Pos>,
     bout: Option<Pos>,
 }
@@ -56,6 +61,7 @@ impl Default for Patrouillage {
             pose: Pose::Circuit,
             forme: Forme::Cercle,
             coups: COUPS_DEFAUT,
+            navette: (0, Vec::new()),
             centre: None,
             bout: None,
         }
@@ -71,7 +77,7 @@ impl Patrouillage {
 
     /// Axe de frappe ou de largage en cours de pose : (début, fin).
     pub fn axe(&self) -> Option<(Pos, Pos)> {
-        matches!(self.pose, Pose::Frappe | Pose::Largage).then_some((self.centre?, self.bout?))
+        matches!(self.pose, Pose::Frappe | Pose::Largage | Pose::Navette).then_some((self.centre?, self.bout?))
     }
 
     /// Zone de la mission de feu en cours de pose : (centre, rayon en m).
@@ -99,6 +105,15 @@ impl Patrouillage {
     pub fn commencer_largage(&mut self, toast: &mut Toast) {
         self.commencer_pose(Pose::Largage);
         toast.montrer("Largage : clic sur le début de l'axe et glisser dans son sens · Échap : annuler".to_owned());
+    }
+
+    /// Commence la pose de l'axe d'une navette de largage, depuis le dépôt `depot`.
+    pub fn commencer_navette(&mut self, depot: u32, ressources: Vec<u16>, toast: &mut Toast) {
+        self.commencer_pose(Pose::Navette);
+        self.navette = (depot, ressources);
+        toast.montrer(
+            "Navette de largage : clic sur le début de l'axe et glisser dans son sens · Échap : annuler".to_owned(),
+        );
     }
 
     /// Commence la pose d'une mission de feu (bouton ou touche G).
@@ -135,8 +150,7 @@ pub fn largueurs(state: &crate::state::ClientState, sel: &crate::app::SelectionR
     sel.connues
         .aeronefs(&state.aeronefs)
         .iter()
-        .filter(|a| sel.selection.0.contains(&a.numero))
-        .filter(|a| c.and_then(|c| c.aeronefs().get(usize::from(a.genre))).is_some_and(|t| t.largage.is_some()))
+        .filter(|a| sel.selection.0.contains(&a.numero) && crate::commandement::largueur(c, a.genre))
         .map(|a| a.numero)
         .collect()
 }
@@ -235,7 +249,7 @@ pub fn poser(
     let sans = match p.pose {
         Pose::Circuit => aeronefs.is_empty(),
         Pose::Frappe => bombardiers.is_empty(),
-        Pose::Largage => largueurs.is_empty(),
+        Pose::Largage | Pose::Navette => largueurs.is_empty(),
         Pose::Feu => pieces.is_empty(),
     };
     if clavier.just_pressed(KeyCode::Escape) || sans {
@@ -283,6 +297,10 @@ pub fn poser(
         {
             let ordre = match p.pose {
                 Pose::Largage => (largueurs, Consigne::Larguer { de, a }),
+                Pose::Navette => {
+                    let (depot, ressources) = p.navette.clone();
+                    (largueurs, Consigne::NavetteLargage { depot, ressources, de, a })
+                }
                 _ => (bombardiers, Consigne::Frapper { de, a }),
             };
             envoyer(&connection, vec![ordre], None, &mut toast);

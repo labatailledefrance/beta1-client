@@ -233,6 +233,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Detacher => "Détacher",
         Consigne::Rattacher { .. } => "Rattacher",
         Consigne::Transborder { .. } => "Navette",
+        Consigne::NavetteLargage { .. } => "Navette de largage",
     }
 }
 
@@ -733,6 +734,7 @@ fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
     match o {
         OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
         OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
+        OrdreEnCours::Appareils(nom, quoi) => (nom, (*quoi).to_owned()),
         OrdreEnCours::Patrouiller { forme, rayon } => (
             "Patrouiller",
             format!(
@@ -769,8 +771,12 @@ fn selection(
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
-    let ordre =
-        commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires).map(|o| ordre_texte(&o));
+    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
+        .or_else(|| {
+            let navires = sel.connues.navires(&s.navires);
+            commandement::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
+        })
+        .map(|o| ordre_texte(&o));
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
@@ -779,7 +785,14 @@ fn selection(
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             let navires = sel.connues.navires(&s.navires);
-            k.extend(commandement::cartes_navires(&sel.selection, &navires, c, &textes, &s.noms_navires));
+            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, &s.noms_navires);
+            for carte in &mut flotte {
+                let soute = commandement::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
+                if !soute.is_empty() {
+                    carte.cargaison.get_or_insert_default().extend(soute);
+                }
+            }
+            k.extend(flotte);
             // Choisies de loin, sur la carte ou le globe.
             let proches = unites
                 .iter()
@@ -1095,16 +1108,18 @@ pub(crate) fn suivre(
             (ex.position(m.numero).unwrap_or(m.pos), h)
         })
         .collect();
-    let en_vol = munitions.first().map(|&(p0, _)| {
-        let n = munitions.len() as f32;
-        let v = munitions.iter().fold([0.0, 0.0], |a, (p, _)| {
-            let d = p0.vector_to(*p);
-            [a[0] + d[0] / n, a[1] + d[1] / n]
-        });
-        p0.offset(v)
-    });
+    // Navires suivis : à leur position dessinée.
+    let navires: Vec<beta1_common::geo::Pos> = sel
+        .connues
+        .navires(&s.navires)
+        .iter()
+        .filter(|n| numeros.contains(&n.numero))
+        .map(|n| ex.position(n.numero).unwrap_or(n.pos))
+        .collect();
+    let en_mer = commandement::milieu(&navires);
+    let en_vol = commandement::milieu(&munitions.iter().map(|m| m.0).collect::<Vec<_>>());
     // À l'impact, la munition disparaît : le suivi s'arrête, la caméra reste sur le point d'impact.
-    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_vol) else {
+    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_mer).or(en_vol) else {
         // Plus rien à suivre (perdues, à bord, hors de la sélection).
         suivi.0 = None;
         return;
@@ -1160,11 +1175,16 @@ fn ordres(
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
     let engins = !commandement::engins(&sel.selection, &sel.connues.navires(&s.navires), c).is_empty();
+    // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
+    let largage = !engins && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
     // Choisies de loin, sur la carte ou le globe : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
     let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
     let mut survol = None;
+    // La liste des lots couvre la barre : ni survol ni clic au travers.
+    let couverte = sel.choisir_lot;
     for (b, r, mut fond, mut bord) in &mut boutons {
+        let dessus = r.cursor_over() && !couverte;
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
             Ordre::Transborder if engins => Ok(()),
@@ -1177,8 +1197,10 @@ fn ordres(
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Largage && b.0 == Ordre::Larguer)
+            || (sel.largage || patrouillage.actif && patrouillage.pose == patrouille::Pose::Navette)
+                && b.0 == Ordre::Transborder
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Feu && b.0 == Ordre::MissionDeFeu);
-        let (f, t) = match (&ok, vise, r.cursor_over()) {
+        let (f, t) = match (&ok, vise, dessus) {
             (_, true, _) => (AMI_FOND, AMI),
             (Ok(()), _, true) => (ACTIF, PAPIER),
             (Ok(()), _, false) => (CADRE, TRAIT),
@@ -1194,7 +1216,7 @@ fn ordres(
                 c.0 = couleur;
             }
         }
-        if r.cursor_over() {
+        if dessus {
             survol = Some((b.0, ok));
         }
     }
@@ -1205,7 +1227,7 @@ fn ordres(
                 Some("Rejoindre — clic droit sur le sol, ou ce bouton puis un clic sur le sol.".to_owned())
             }
             (Some((Ordre::Embarquer, Ok(()))), Affichage::Commandement) => {
-                Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt.".to_owned())
+                Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui.".to_owned())
             }
             (Some((Ordre::Charger, Ok(()))), Affichage::Commandement) => Some(
                 "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol."
@@ -1233,6 +1255,10 @@ fn ordres(
             ),
             (Some((Ordre::Decontaminer, Ok(()))), Affichage::Commandement) => Some(
                 "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
+                    .to_owned(),
+            ),
+            (Some((Ordre::Transborder, Ok(()))), Affichage::Commandement) if largage => Some(
+                "Navette de largage — choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
                     .to_owned(),
             ),
             (Some((Ordre::Transborder, Ok(()))), Affichage::Commandement) => Some(
@@ -1267,6 +1293,7 @@ fn ordres(
             toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
         }
         Ordre::Decontaminer => decontaminer(&mut sel, &mut toast),
+        Ordre::Transborder if largage => chargement::ouvrir_largage(&mut sel, &mut toast),
         Ordre::Transborder => {
             sel.transborder = crate::app::Transbordement::Navire;
             toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());

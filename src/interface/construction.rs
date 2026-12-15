@@ -529,6 +529,7 @@ mod tests {
             rayon: 600.0,
             stocks: vec![(3, q)],
             mairie: false,
+            navire: None,
         };
         let depots = [d(0, 100.0, 40.0), d(1, 500.0, 8.0), d(2, 900.0, 100.0)];
         assert_eq!(a_portee(&depots, ici, 0.0, IdRessource(3)), Some(48.0));

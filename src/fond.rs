@@ -100,7 +100,7 @@ pub fn tir(c: &Catalogue, k: usize) -> Option<TirVue> {
     let de = pos(*x, *y);
     let a = CAP.to_radians();
     let vers = de.offset([(a.sin() as f32) * VISE, (a.cos() as f32) * VISE]);
-    TirVue::new(de, vers, false, arme as u16, 0)
+    TirVue::new(de, 0.0, vers, false, arme as u16, 0)
 }
 
 /// Message des unités d'un instant : les pièces, et les départs de coup de cet instant.

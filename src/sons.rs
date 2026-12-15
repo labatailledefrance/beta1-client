@@ -475,7 +475,7 @@ fn ponctuels(
     let mut nouveaux: Vec<(f32, Nouveau)> = Vec::new();
     if s.vu > 0 {
         for (t, recu) in etat.tirs.iter().filter(|(_, r)| *r > s.vu) {
-            let d = distance(t.de);
+            let d = (crate::app::sol(v, Some(&terrain), t.de) + Vec3::Z * f32::from(t.hauteur)).distance(oeil);
             let h = (*recu ^ u64::from(t.de.local[0].to_bits())) as usize;
             let arme = etat.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme)));
             let (rang, portee) = match classe(arme) {
