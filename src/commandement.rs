@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use beta1_common::catalogue::{Catalogue, IdRessource, UniteCompte};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, DepotVue, Destination, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
+    AeronefVue, DepotVue, Destination, Forme, MunitionVue, NavireVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE,
+    U_MORDUE, UniteVue,
 };
 
 use crate::itineraires::{ItineraireRecu, Route};
@@ -229,24 +230,66 @@ pub fn formations_a_bord(
     }
 }
 
+/// Rayon d'une zone à bâtir, à approvisionner ou à décontaminer (m) : celui du serveur.
+pub const RAYON_ZONE: f32 = 60.0;
+/// Un engin libre à moins de cela d'un navire peut le vider sans qu'on l'ait choisi (m).
+const PORTEE_ENGINS: f32 = 2000.0;
+
+/// Ce type de navire est un engin de débarquement.
+pub fn embarcation(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.embarcation)
+}
+
+/// Le navire a des unités ou des stocks à débarquer.
+pub fn a_debarquer(n: &NavireVue) -> bool {
+    n.unites > 0 || n.tonnes > 0
+}
+
 /// Engins de débarquement parmi les navires choisis : ceux qui font la navette.
-pub fn engins(sel: &Selection, navires: &[beta1_common::protocol::NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
-    let engin = |genre: u16| c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.embarcation);
-    navires.iter().filter(|n| sel.0.contains(&n.numero) && engin(n.genre)).map(|n| n.numero).collect()
+pub fn engins(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
+    navires.iter().filter(|n| sel.0.contains(&n.numero) && embarcation(c, n.genre)).map(|n| n.numero).collect()
+}
+
+/// Le seul navire choisi qu'on puisse vider, sans engin de débarquement choisi avec lui : la
+/// navette se commande aussi depuis lui.
+pub fn porteur(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Option<u32> {
+    let mut choisis = navires.iter().filter(|n| sel.0.contains(&n.numero));
+    let (n, autre) = (choisis.next()?, choisis.next());
+    (autre.is_none() && !embarcation(c, n.genre) && a_debarquer(n)).then_some(n.numero)
+}
+
+/// Qui vide le navire `navire` quand on n'a choisi aucun engin : lui-même, s'il en porte (il les
+/// met à l'eau et chacun fait la navette), les engins qui le vident déjà, et ceux qui attendent
+/// près de lui, plus près que de tout autre navire. Croissants.
+pub fn engins_de(navire: u32, navires: &[NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
+    let Some(porteur) = navires.iter().find(|n| n.numero == navire) else { return Vec::new() };
+    let grands = || navires.iter().filter(|n| !embarcation(c, n.genre));
+    let libre = |n: &NavireVue| {
+        let d = n.pos.distance(porteur.pos);
+        n.navette.is_none()
+            && n.but.is_none()
+            && n.patrouille.is_none()
+            && d <= PORTEE_ENGINS
+            && grands().all(|g| g.numero == navire || g.pos.distance(n.pos) > d)
+    };
+    let mut v: Vec<u32> = navires
+        .iter()
+        .filter(|n| embarcation(c, n.genre) && (n.navette.is_some_and(|x| x.navire == navire) || libre(n)))
+        .map(|n| n.numero)
+        .collect();
+    if porteur.embarcations > 0 {
+        v.push(navire);
+    }
+    v.sort_unstable();
+    v
 }
 
 /// Navire sous le point `p` qu'une navette peut vider : le plus proche parmi ceux qui ne sont
 /// pas des engins de débarquement, à moins de la moitié de sa longueur ou de `rayon`.
-pub fn navire_a_vider(
-    p: Pos,
-    navires: &[beta1_common::protocol::NavireVue],
-    c: Option<&Catalogue>,
-    rayon: f32,
-) -> Option<u32> {
-    let engin = |genre: u16| c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.embarcation);
+pub fn navire_a_vider(p: Pos, navires: &[NavireVue], c: Option<&Catalogue>, rayon: f32) -> Option<u32> {
     navires
         .iter()
-        .filter(|n| !engin(n.genre))
+        .filter(|n| !embarcation(c, n.genre))
         .map(|n| (n.pos.distance(p), n))
         .filter(|(d, n)| *d <= crate::selection::rayon_navire(c, n.genre).max(rayon))
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.numero.cmp(&b.1.numero)))
@@ -915,14 +958,10 @@ pub fn possible(
                 return Err("Seuls des soldats embarquent.");
             }
             let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
-            let a_des_places = |u: &UniteVue| {
-                c.and_then(|c| c.unites().get(usize::from(u.genre)))
-                    .is_none_or(|t| t.vehicule.as_ref().is_some_and(|v| v.places > 0))
-            };
             let vehicule = unites.iter().any(|u| {
                 u.vehicule.is_some()
                     && u.drapeaux & U_EN_MARCHE == 0
-                    && a_des_places(u)
+                    && crate::selection::a_des_places(c, u)
                     && u.pos.distance(centre) <= PORTEE_EMBARQUER
             });
             let aeronef =
@@ -1145,7 +1184,7 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use beta1_common::catalogue::{
         ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
@@ -1153,9 +1192,9 @@ mod tests {
     use beta1_common::geo::TileId;
     use beta1_common::protocol::{EtatItineraire, EtatVehicule, PointItineraire};
 
-    const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
+    pub(crate) const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
 
-    fn u(numero: u32, genre: u16, d: [f32; 2]) -> UniteVue {
+    pub(crate) fn u(numero: u32, genre: u16, d: [f32; 2]) -> UniteVue {
         UniteVue {
             numero,
             genre,
@@ -1170,7 +1209,7 @@ mod tests {
         }
     }
 
-    fn contenu() -> Contenu {
+    pub(crate) fn contenu() -> Contenu {
         let unite = |id: &str, iti: u8| TypeUnite {
             id: id.into(),
             itineraire: IdItineraire(iti),
@@ -1305,8 +1344,8 @@ mod tests {
         assert_eq!(k[0].etat, Etat::Vol("navette : charge"));
     }
 
-    #[test]
-    fn navire_a_vider_et_engins() {
+    /// Catalogue d'essai avec un engin de débarquement (0) et un ferry (1).
+    pub(crate) fn avec_navires() -> Catalogue {
         let mut c = contenu();
         let navire = |id: &str, embarcation, longueur| beta1_common::catalogue::TypeNavire {
             id: id.into(),
@@ -1325,8 +1364,12 @@ mod tests {
             pont: None,
         };
         c.navires = vec![navire("eda-r", true, 30.0), navire("ferry", false, 185.0)];
-        let c = Catalogue::new(c).unwrap();
-        let n = |numero, genre, x| beta1_common::protocol::NavireVue {
+        Catalogue::new(c).unwrap()
+    }
+
+    /// Navire à `x` m à l'est de Brest, à flot et vide.
+    pub(crate) fn n(numero: u32, genre: u16, x: f32) -> NavireVue {
+        NavireVue {
             numero,
             genre,
             pos: BREST.offset([x, 0.0]),
@@ -1339,7 +1382,39 @@ mod tests {
             tonnes: 0,
             rang: 0,
             navette: None,
-        };
+        }
+    }
+
+    #[test]
+    fn qui_vide_un_navire() {
+        use beta1_common::protocol::{EtapeNavette, NavetteVue};
+        let c = avec_navires();
+        let c = Some(&c);
+        let plein = |n: NavireVue| NavireVue { unites: 87, ..n };
+        // Deux PHA à un kilomètre l'un de l'autre, leurs engins à l'eau près d'eux.
+        let mut navires =
+            vec![plein(n(1, 1, 0.0)), plein(n(2, 1, 1000.0)), n(3, 0, 150.0), n(4, 0, 900.0), n(5, 0, -300.0)];
+        assert_eq!(engins_de(1, &navires, c), vec![3, 5], "chacun les siens");
+        assert_eq!(engins_de(2, &navires, c), vec![4]);
+        // Un engin qui vide déjà l'autre, ou qu'on a envoyé ailleurs, n'est pas pris.
+        navires[2].navette = Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage });
+        navires[4].but = Some(BREST);
+        assert_eq!(engins_de(1, &navires, c), Vec::<u32>::new());
+        assert_eq!(engins_de(2, &navires, c), vec![3, 4], "le sien continue");
+        // Il en porte à son radier : l'ordre lui est donné aussi.
+        navires[0].embarcations = 2;
+        assert_eq!(engins_de(1, &navires, c), vec![1]);
+        // Le navire à vider choisi seul ; avec un engin, c'est l'engin qu'on commande.
+        assert_eq!(porteur(&sel(&[1]), &navires, c), Some(1));
+        assert_eq!(porteur(&sel(&[1, 3]), &navires, c), None);
+        assert_eq!(porteur(&sel(&[3]), &navires, c), None);
+        navires[0].unites = 0;
+        assert_eq!(porteur(&sel(&[1]), &navires, c), None, "plus rien à débarquer");
+    }
+
+    #[test]
+    fn navire_a_vider_et_engins() {
+        let c = avec_navires();
         let navires = [n(1, 0, 0.0), n(2, 1, 60.0), n(3, 1, 500.0)];
         assert_eq!(engins(&sel(&[1, 2]), &navires, Some(&c)), vec![1]);
         // Un clic choisit la coque sous la souris, même contre celle d'un navire plus grand.

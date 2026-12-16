@@ -58,6 +58,28 @@ pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
         .collect()
 }
 
+/// La cible la plus proche de `p`, à moins de `rayon` m (plus son rayon propre).
+pub fn plus_proche(cibles: &[Cible], p: Pos, rayon: f32) -> Option<u32> {
+    cibles
+        .iter()
+        .map(|c| (c.distance(p), c.numero))
+        .filter(|(d, _)| *d <= rayon)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, n)| n)
+}
+
+/// Le véhicule prend des passagers. Sans catalogue, on suppose des places : le serveur refusera
+/// au besoin.
+pub fn a_des_places(c: Option<&Catalogue>, u: &UniteVue) -> bool {
+    c.and_then(|c| c.unites().get(usize::from(u.genre)))
+        .is_none_or(|t| t.vehicule.as_ref().is_some_and(|v| v.places > 0))
+}
+
+/// Ce type de navire a un pont d'envol.
+pub fn pont(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.pont.is_some())
+}
+
 /// Navires, comme cibles du clic (à leur position dessinée, `position`) : leur coque, pour
 /// choisir un engin de débarquement rangé contre celle d'un autre.
 pub fn cibles_navires(
@@ -284,12 +306,7 @@ impl Selection {
     /// Sans `ajouter`, elle remplace la sélection (un clic dans le vide la vide) ; avec, elle
     /// y entre ou en sort.
     pub fn cliquer(&mut self, cibles: &[Cible], p: Pos, rayon: f32, ajouter: bool) {
-        let proche = cibles
-            .iter()
-            .map(|c| (c.distance(p), c.numero))
-            .filter(|(d, _)| *d <= rayon)
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-            .map(|(_, n)| n);
+        let proche = plus_proche(cibles, p, rayon);
         if !ajouter {
             self.0.clear();
         }
@@ -375,15 +392,10 @@ impl Selection {
         let soldats: Vec<u32> = choisies().filter(|u| u.vehicule.is_none()).map(|u| u.numero).collect();
         let vehicules: Vec<u32> = choisies().filter(|u| u.vehicule.is_some()).map(|u| u.numero).collect();
         let appareils: Vec<u32> = aeronefs.iter().map(|a| a.numero).filter(|n| self.0.contains(n)).collect();
-        // Sans catalogue, on suppose des places : le serveur refusera au besoin.
-        let a_des_places = |u: &UniteVue| {
-            c.and_then(|c| c.unites().get(usize::from(u.genre)))
-                .is_none_or(|t| t.vehicule.as_ref().is_some_and(|v| v.places > 0))
-        };
         let poses = aeronefs.iter().filter(|a| a.phase == PhaseVol::Pose).map(|a| (a.pos, RAYON_AERONEF, a.numero));
         let arretes = unites
             .iter()
-            .filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && a_des_places(u))
+            .filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && a_des_places(c, u))
             .map(|u| (u.pos, RAYON_VEHICULE, u.numero));
         let vise = poses
             .chain(arretes)

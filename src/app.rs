@@ -33,6 +33,7 @@ use bevy::window::WindowPlugin;
 use crate::carte;
 use crate::chargement::{Chargement, Etape};
 use crate::densite;
+use crate::designation::{self, Contexte, Designation, Eclats, Geste, Objet, Prevision};
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::globe::{self, G0, Globe, Passage, Vol};
 use crate::lancement::{Etat, Lancement, Relance};
@@ -41,7 +42,7 @@ use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
-use crate::selection::{Selection, Textes, cibles};
+use crate::selection::{self, Selection, Textes};
 use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
@@ -404,9 +405,9 @@ pub(crate) struct SelectionRes {
     /// Dernier état connu des unités choisies, vues ou non.
     pub(crate) connues: crate::selection::Connues,
     /// Coins (pixels de l'écran) du rectangle de sélection en cours.
-    rectangle: Option<(Vec2, Vec2)>,
-    /// Un bouton Rejoindre ou Embarquer attend un clic sur le sol.
-    pub(crate) viser: bool,
+    pub(crate) rectangle: Option<(Vec2, Vec2)>,
+    /// Un bouton Rejoindre, Embarquer ou Approvisionner attend un clic dans le monde.
+    pub(crate) viser: Option<crate::commandement::Ordre>,
     /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
     pub(crate) decontaminer: bool,
     /// Ordre Charger : la liste des lots des dépôts est ouverte.
@@ -421,12 +422,33 @@ pub(crate) struct SelectionRes {
     pub(crate) ravitailler: Option<u32>,
     /// Navette de débarquement en cours de saisie.
     pub(crate) transborder: Transbordement,
+    /// Engins qui la feront, retenus au choix du navire : il n'est plus en vue quand on clique
+    /// la grève.
+    pub(crate) engins: Vec<u32>,
     /// Navette de largage : la liste des lots est ouverte pour elle.
     pub(crate) largage: bool,
     /// Navette de largage : ressources cochées, du dépôt ouvert dans la liste.
     pub(crate) a_larguer: std::collections::BTreeSet<u16>,
     /// Dépôt ouvert dans la liste des lots (`None` : le plus proche).
     pub(crate) depot_ouvert: Option<u32>,
+}
+
+impl SelectionRes {
+    /// Un ordre attend sa cible dans le monde.
+    pub(crate) fn en_saisie(&self) -> bool {
+        self.lot.is_some()
+            || self.ravitailler.is_some()
+            || self.transborder != Transbordement::Non
+            || self.decontaminer
+            || self.viser.is_some()
+    }
+
+    /// Abandonne l'ordre en cours de saisie : un seul à la fois attend sa cible.
+    pub(crate) fn abandonner(&mut self) {
+        (self.viser, self.decontaminer, self.transborder) = (None, false, Transbordement::Non);
+        (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
+        (self.lot, self.ravitailler) = (None, None);
+    }
 }
 
 /// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
@@ -538,6 +560,14 @@ pub fn application(mode: Mode) -> App {
     .init_resource::<IntroductionRes>()
     .init_resource::<Extrapolees>()
     .init_resource::<TempsDuJeu>()
+    .init_resource::<Designation>()
+    .init_resource::<Eclats>()
+    .init_gizmo_group::<designation::TraitsDesignes>()
+    .init_gizmo_group::<designation::TraitsPossibles>()
+    .add_systems(
+        Startup,
+        (designation::poser_noeuds, crate::curseurs::preparer, crate::avancement::preparer).run_if(en_jeu),
+    )
     .insert_resource(ClearColor(crate::interface::charte::ENCRE))
     .add_systems(Startup, setup)
     // Polices posées avant la mise en page : un texte créé dans l'image n'apparaît
@@ -557,7 +587,7 @@ pub fn application(mode: Mode) -> App {
                 crate::interface::suivre,
                 voler.run_if(hors_menu),
                 passer_globe.run_if(hors_menu),
-                souris_unites.run_if(jeu_ouvert).run_if(en_jeu),
+                (designer, souris_unites).chain().run_if(jeu_ouvert).run_if(en_jeu),
                 cadre_selection.run_if(en_jeu),
                 (textes_selection, nommer_navires).chain(),
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
@@ -572,7 +602,7 @@ pub fn application(mode: Mode) -> App {
                 liste_territoires.run_if(en_jeu),
                 choisir_territoire.run_if(jeu_ouvert).run_if(crate::interface::options::menu_ferme),
                 placer_couches,
-                dessiner.in_set(EtapeImage::Dessin),
+                (dessiner, designer_dessin.run_if(jeu_ouvert).run_if(en_jeu)).chain().in_set(EtapeImage::Dessin),
             )
                 .chain()
                 .after(poll_network)
@@ -588,12 +618,19 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::afficher,
                 crate::constructions::afficher_plateformes,
                 crate::constructions::poser_fantome.run_if(jeu_ouvert).run_if(en_jeu),
-                crate::constructions::etiqueter,
                 crate::constructions::pictogrammes,
             )
                 .chain()
                 // Après l'éditeur, qui remplit ses poses avant les modèles.
                 .in_set(EtapeImage::Modeles),
+            (
+                designation::suivre_curseur,
+                designation::cerner_icone,
+                crate::curseurs::appliquer,
+                crate::avancement::afficher,
+            )
+                .after(designer_dessin)
+                .run_if(en_jeu),
             crate::foule::poser.after(dessiner),
             crate::fantassins::poser.after(dessiner),
             capture_essai,
@@ -669,6 +706,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     });
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.render_layers =
         bevy::camera::visibility::RenderLayers::layer(CALQUE_TRAITS);
+    designation::regler_traits(&mut gizmos, CALQUE_TRAITS);
     // Écran d'ouverture, opaque, par-dessus l'écran de chargement : noir tant que les
     // polices ne sont pas là, puis les organismes en fondu.
     commands.spawn((
@@ -1826,6 +1864,125 @@ fn passer_globe(
     }
 }
 
+/// Prévoit le prochain clic (surbrillance, curseur), et illumine ce qu'un clic vient de viser.
+/// Avant [`souris_unites`], qui exécute le clic avec les mêmes règles.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn designer(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    terrain: Res<Terrain>,
+    boutons: Res<ButtonInput<MouseButton>>,
+    sel: Res<SelectionRes>,
+    (interface, affichage): (Res<crate::interface::SourisSurInterface>, Res<crate::interface::Affichage>),
+    (patrouillage, pose): (Res<crate::interface::patrouille::Patrouillage>, Res<crate::constructions::Pose>),
+    (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
+    (temps, cinema): (Res<Time>, Res<crate::cinema::Cinema>),
+    mut appui: Local<Option<Vec2>>,
+    mut d: ResMut<Designation>,
+    mut eclats: ResMut<Eclats>,
+) {
+    let d = &mut *d;
+    *d = Designation::default();
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
+    let Some(curseur) = f.cursor_position().filter(|_| !interface.0 && !cinema.actif) else {
+        *appui = None;
+        return;
+    };
+    if patrouillage.actif {
+        d.prevision = Prevision::seul(Geste::Tracer);
+        return;
+    }
+    if pose.en_main(*affichage) {
+        let libre = pose.placement.as_ref().is_some_and(|p| p.refus.is_none());
+        d.prevision = Prevision::seul(if libre { Geste::Construire } else { Geste::Bloque });
+        return;
+    }
+    if *affichage != crate::interface::Affichage::Commandement {
+        return;
+    }
+    let maintenant = temps.elapsed_secs();
+    // Un clic : bouton gauche relâché là où il a été pressé (sinon, la caméra glisse).
+    if boutons.just_pressed(MouseButton::Left) {
+        *appui = Some(curseur);
+    }
+    let glisse = boutons.pressed(MouseButton::Left) && appui.is_some_and(|a| a.distance(curseur) > 4.0);
+    let clic = boutons.just_released(MouseButton::Left) && appui.take().is_some_and(|a| a.distance(curseur) <= 4.0);
+    if glisse {
+        return;
+    }
+    let ctx = Contexte::new(&state.0, &sel, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
+    let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
+    // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
+    let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !sel.en_saisie());
+    d.prevision = match (amas, sol) {
+        (Some(a), _) => Prevision::gauche(Geste::Choisir, Objet::Icone(a.centre)),
+        (None, Some(p)) => ctx.prevoir(p),
+        (None, None) => return,
+    };
+    if let Some(p) = sol {
+        d.possibles = ctx.possibles(p);
+    }
+    let p = &d.prevision;
+    let vise = if matches!(p.geste, Geste::Refus(_)) {
+        None
+    } else if clic {
+        // Le bouton gauche choisit, même là où le droit donnerait un ordre.
+        let choisi = || selection::plus_proche(&ctx.cibles(), sol?, ctx.rayon).map(Objet::Numero);
+        if p.droit { choisi() } else { p.objet.clone() }
+    } else if boutons.just_pressed(MouseButton::Right) {
+        let aller = || sol.filter(|p| !ctx.droit(*p).is_empty()).map(Objet::Sol);
+        if p.droit { p.objet.clone() } else { aller() }
+    } else {
+        None
+    };
+    if let Some(o) = vise {
+        eclats.eclairer(o, maintenant);
+    }
+}
+
+/// Dessine la surbrillance et les choix possibles, sur le relief ou la carte.
+#[allow(clippy::too_many_arguments)]
+fn designer_dessin(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    terrain: Res<Terrain>,
+    ex: Res<Extrapolees>,
+    temps: Res<Time>,
+    d: Res<Designation>,
+    mut eclats: ResMut<Eclats>,
+    mut designes: Gizmos<designation::TraitsDesignes>,
+    mut possibles: Gizmos<designation::TraitsPossibles>,
+) {
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
+    if globe.actif() {
+        return;
+    }
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex };
+    designation::dessiner(&scene, &d, &mut eclats, temps.elapsed_secs(), &mut designes, &mut possibles);
+}
+
+/// Point du monde sous le curseur ; sur le globe, dans le territoire de la vue, ou dans la
+/// première zone qui le porte.
+fn point_sous(
+    c: Vec2,
+    v: &Vue,
+    globe: &GlobeRes,
+    terrain: &Terrain,
+    cameras: &Query<(&Camera, &GlobalTransform)>,
+) -> Option<Pos> {
+    match sous(c, v, globe, terrain, cameras)? {
+        Sous::Sol(p) => Some(p),
+        Sous::Globe(g) => geodesie::dans_zone(v.zone(), g)
+            .or_else(|| (0..beta1_common::geo::ZONES.len() as u8).find_map(|z| geodesie::dans_zone(z, g))),
+    }
+}
+
 /// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller (sur un
 /// hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer) ; T : tenir ;
 /// B : débarquer.
@@ -1856,19 +2013,14 @@ fn souris_unites(
     }
     if *affichage != crate::interface::Affichage::Commandement {
         *appui = None;
-        sel.viser = false;
+        sel.viser = None;
         sel.decontaminer = false;
+        sel.transborder = Transbordement::Non;
         return;
     }
     let Ok(f) = fenetres.single() else { return };
     let curseur = f.cursor_position();
-    // Sur le globe : le point dans le territoire de la vue, ou dans la première zone qui le porte.
-    let monde = |c: Vec2| match sous(c, v, &globe, &terrain, &cameras) {
-        Some(Sous::Sol(p)) => Some(p),
-        Some(Sous::Globe(g)) => geodesie::dans_zone(v.zone(), g)
-            .or_else(|| (0..beta1_common::geo::ZONES.len() as u8).find_map(|z| geodesie::dans_zone(z, g))),
-        None => None,
-    };
+    let monde = |c: Vec2| point_sous(c, v, &globe, &terrain, &cameras);
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() || sel.is_changed() {
         let SelectionRes { selection, connues, .. } = &mut *sel;
@@ -1884,21 +2036,6 @@ fn souris_unites(
     }
     // Choisies vues ou non (la sélection survit au dézoom).
     let (unites_sel, aeronefs_sel) = (sel.connues.unites(&state.0.unites), sel.connues.aeronefs(&state.0.aeronefs));
-    // Navires choisis : ils rejoignent, tiennent, débarquent.
-    let navires_sel: Vec<u32> = sel
-        .connues
-        .navires(&state.0.navires)
-        .iter()
-        .map(|n| n.numero)
-        .filter(|n| sel.selection.0.contains(n))
-        .collect();
-    // Choisies de loin, sur la carte ou le globe : connues par leur seule position, elles
-    // rejoignent et tiennent.
-    let lointaines = crate::selection::lointaines(
-        &sel.selection,
-        unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero)).chain(navires_sel.clone()),
-        &state.0.positions,
-    );
     // Un clic sur un panneau ne va pas au monde.
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = curseur
@@ -1907,9 +2044,7 @@ fn souris_unites(
         *appui = Some((c, false));
     }
     if clavier.just_pressed(KeyCode::Escape) {
-        sel.viser = false;
-        sel.decontaminer = false;
-        sel.transborder = Transbordement::Non;
+        sel.abandonner();
     }
     if touches.juste(crate::options::Action::Decontaminer, &clavier) {
         let c = state.0.catalogue.as_ref();
@@ -1937,16 +2072,9 @@ fn souris_unites(
             None => {}
         }
     }
-    // Ordre Décontaminer : le clic donne le centre de la zone.
-    let mut zone = None;
-    // Bouton Rejoindre ou Embarquer, puis un clic sur le sol : comme un clic droit.
-    let mut vise = None;
-    // Ordre Charger, lot choisi : le clic donne la destination.
-    let mut decharger = None;
-    // Ordre Ravitailler, dépôt choisi : le clic désigne l'unité dont le groupe est tenu ravitaillé.
-    let mut ravitailler = None;
-    // Navette de débarquement : le clic désigne le navire, puis la grève.
-    let mut transborder = None;
+    // Un ordre attend sa cible : le clic la lui donne.
+    let saisie = sel.en_saisie();
+    let mut cible = None;
     if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur)
         && boutons.pressed(MouseButton::Left)
     {
@@ -1958,30 +2086,31 @@ fn souris_unites(
     if boutons.just_released(MouseButton::Left)
         && let Some((debut, bouge)) = appui.take()
     {
-        let mut toutes = cibles(&state.0.unites, &state.0.aeronefs);
-        toutes.extend(crate::selection::cibles_munitions(&state.0.munitions, |n| ex.position(n)));
-        toutes
-            .extend(crate::selection::cibles_navires(&state.0.navires, state.0.catalogue.as_ref(), |n| ex.position(n)));
-        let unites = &toutes;
+        let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
+        let (unites, depot) = {
+            let ctx = Contexte::new(&state.0, &sel, &ex, &terrain, rayon);
+            let sur_depot = |c: Vec2| monde(c).and_then(|p| ctx.depot_sous(p));
+            (ctx.cibles(), curseur.filter(|_| sel.choisir_lot && !bouge).and_then(sur_depot))
+        };
         match (bouge, maj, curseur) {
-            (false, _, Some(c)) if sel.lot.is_some() => decharger = monde(c),
-            (false, _, Some(c)) if sel.ravitailler.is_some() => ravitailler = monde(c),
-            (false, _, Some(c)) if sel.transborder != Transbordement::Non => transborder = monde(c),
-            (false, _, Some(c)) if sel.decontaminer => {
-                zone = monde(c);
-                sel.decontaminer = false;
-            }
-            (false, _, Some(c)) if sel.viser => {
-                vise = monde(c);
-                sel.viser = false;
+            (false, _, Some(c)) if saisie => cible = monde(c),
+            // Liste des lots ouverte : un clic sur un dépôt l'y ouvre, ou le choisit.
+            (false, _, Some(_)) if depot.is_some() => {
+                designation::choix_fait();
+                crate::interface::chargement::designer(&mut sel, depot.unwrap_or_default(), &mut toast);
             }
             (false, _, Some(c)) => match crate::positions::sous(&icones.amas, c).filter(|_| icones.actives) {
                 // Une icône de la carte ou du globe : toutes les unités qu'elle réunit.
-                Some(a) => sel.selection.choisir(&a.numeros, maj),
+                Some(a) => {
+                    sel.selection.choisir(&a.numeros, maj);
+                    designation::choix_fait();
+                }
                 None => match monde(c) {
                     Some(p) => {
-                        let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
-                        sel.selection.cliquer(unites, p, rayon, maj);
+                        sel.selection.cliquer(&unites, p, rayon, maj);
+                        if crate::selection::plus_proche(&unites, p, rayon).is_some() {
+                            designation::choix_fait();
+                        }
                     }
                     None if !maj => sel.selection.0.clear(),
                     None => {}
@@ -2017,107 +2146,84 @@ fn souris_unites(
     use beta1_common::protocol::Consigne;
     let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
     let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| curseur.and_then(monde)).flatten();
-    // Engins de débarquement choisis : un clic droit sur un navire commence leur navette.
-    let navires_vus = sel.connues.navires(&state.0.navires);
-    let engins = crate::commandement::engins(&sel.selection, &navires_vus, state.0.catalogue.as_ref());
-    let a_vider = |p: Pos| {
-        crate::commandement::navire_a_vider(p, &state.0.navires, state.0.catalogue.as_ref(), rayon)
-            .filter(|_| !engins.is_empty())
-    };
-    let commencer = transborder.filter(|_| sel.transborder == Transbordement::Navire).or(droit);
-    let ordres = if let Some(n) = commencer.and_then(a_vider) {
-        crate::interface::transborder(&mut sel, n, &mut toast);
-        Vec::new()
-    } else if let (Some(p), Transbordement::Plage(navire)) = (transborder, sel.transborder) {
-        sel.transborder = Transbordement::Non;
-        vec![(engins.clone(), Consigne::Transborder { navire, plage: p })]
-    } else if transborder.is_some() {
-        toast.montrer("Navette : cliquez sur un navire à vider (Échap : annuler)".to_owned());
-        Vec::new()
-    } else if let Some(zone) = zone {
-        let mut fantassins: Vec<u32> = unites_sel
-            .iter()
-            .filter(|u| u.vehicule.is_none())
-            .map(|u| u.numero)
-            .filter(|n| sel.selection.0.contains(n))
-            .collect();
-        fantassins.sort_unstable();
-        vec![(fantassins, Consigne::Decontaminer { zone })]
-    } else if let (Some(p), Some(depot)) = (ravitailler, sel.ravitailler) {
-        let fret = crate::commandement::vehicules_fret(&sel.selection, &unites_sel, state.0.catalogue.as_ref());
-        let unites: Vec<(u32, Pos)> = state
-            .0
-            .unites
-            .iter()
-            .filter(|u| !fret.contains(&u.numero))
-            .map(|u| (u.numero, ex.position(u.numero).unwrap_or(u.pos)))
-            .collect();
-        match crate::commandement::destination(p, &[], &unites, rayon) {
-            beta1_common::protocol::Destination::Unite(unite) => {
-                sel.ravitailler = None;
-                vec![(fret, Consigne::Ravitailler { unite, depot })]
-            }
-            _ => {
-                toast.montrer("Ravitailler : cliquez sur une unité du groupe (Échap : annuler)".to_owned());
-                Vec::new()
-            }
-        }
-    } else if let (Some(p), Some((depot, ressource))) = (decharger, sel.lot) {
-        sel.lot = None;
-        let fret =
-            crate::commandement::porteurs_fret(&sel.selection, &unites_sel, &aeronefs_sel, state.0.catalogue.as_ref());
-        // Unités qu'on peut ravitailler : toutes celles qu'on voit, sauf les véhicules envoyés.
-        let unites: Vec<(u32, Pos)> = state
-            .0
-            .unites
-            .iter()
-            .filter(|u| !fret.contains(&u.numero))
-            .map(|u| (u.numero, ex.position(u.numero).unwrap_or(u.pos)))
-            .collect();
-        let vers = crate::commandement::destination(p, &state.0.depots, &unites, rayon);
-        vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: sel.navette })]
-    } else if let Some(p) = vise.or(droit) {
-        sel.viser = false;
-        let chantier = crate::constructions::chantier_sous(&state.0, p);
-        let batiment = terrain.batiment_sous(p);
-        let mut o = sel.selection.clic_droit(
-            &unites_sel,
-            &aeronefs_sel,
-            state.0.catalogue.as_ref(),
-            p,
-            rayon,
-            chantier,
-            batiment,
-            crate::constructions::incinerateur_sous(&state.0, p),
-        );
-        // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser.
+    let mut navette = None;
+    let mut message = None;
+    // Les mêmes règles que la prévision ([`crate::designation`]) : le clic fait ce que le curseur annonce.
+    let ordres = {
+        let ctx = Contexte::new(&state.0, &sel, &ex, &terrain, rayon);
         let c = state.0.catalogue.as_ref();
-        if let Some(n) = crate::selection::pont_sous(p, &state.0.navires, c, rayon, |n| ex.position(n)) {
-            crate::selection::apponter(&mut o, &aeronefs_sel, c, n);
+        let refus = |p: Pos| match ctx.prevoir(p).geste {
+            Geste::Refus(pourquoi) => Some(format!("{pourquoi} (Échap : annuler)")),
+            _ => None,
+        };
+        if let Some(p) = cible {
+            message = refus(p);
+            if message.is_some() {
+                Vec::new()
+            } else if let Some((depot, ressource)) = sel.lot {
+                let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
+                let vers = crate::commandement::destination(p, &state.0.depots, &ctx.ravitaillables(&fret), rayon);
+                vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: sel.navette })]
+            } else if let Some(depot) = sel.ravitailler {
+                let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
+                match crate::commandement::destination(p, &[], &ctx.ravitaillables(&fret), rayon) {
+                    beta1_common::protocol::Destination::Unite(unite) => {
+                        vec![(fret, Consigne::Ravitailler { unite, depot })]
+                    }
+                    _ => Vec::new(),
+                }
+            } else if let Transbordement::Plage(navire) = sel.transborder {
+                vec![(sel.engins.clone(), Consigne::Transborder { navire, plage: p })]
+            } else if sel.transborder == Transbordement::Navire {
+                navette = ctx.a_vider(p);
+                Vec::new()
+            } else if sel.decontaminer {
+                let a_pied = ctx.unites.iter().filter(|u| u.vehicule.is_none()).map(|u| u.numero);
+                let mut fantassins: Vec<u32> = a_pied.filter(|n| sel.selection.0.contains(n)).collect();
+                fantassins.sort_unstable();
+                vec![(fantassins, Consigne::Decontaminer { zone: p })]
+            } else {
+                // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
+                ctx.droit(p)
+            }
+        } else if let Some(p) = droit {
+            navette = ctx.navette_sous(p).map(|(navire, _)| navire);
+            if navette.is_some() { Vec::new() } else { ctx.droit(p) }
+        } else if touches.juste(crate::options::Action::Tenir, &clavier) {
+            // Les munitions en vol choisies ne reçoivent pas d'ordre.
+            let commandables = ctx.unites.iter().map(|u| u.numero).chain(ctx.aeronefs.iter().map(|a| a.numero));
+            let mut n: Vec<u32> = commandables
+                .filter(|n| sel.selection.0.contains(n))
+                .chain(ctx.navires_choisis())
+                .chain(ctx.lointaines())
+                .collect();
+            n.sort_unstable();
+            vec![(n, Consigne::Tenir)]
+        } else if touches.juste(crate::options::Action::Debarquer, &clavier) {
+            let mut n = sel.selection.contenants(&ctx.unites, &ctx.aeronefs);
+            n.extend(ctx.navires_choisis());
+            n.sort_unstable();
+            vec![(n, Consigne::Debarquer)]
+        } else {
+            Vec::new()
         }
-        // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
-        // les unités choisies de loin.
-        o.push((navires_sel.clone(), Consigne::Rejoindre { but: p }));
-        o.push((lointaines.clone(), Consigne::Rejoindre { but: p }));
-        o
-    } else if touches.juste(crate::options::Action::Tenir, &clavier) {
-        // Les munitions en vol choisies ne reçoivent pas d'ordre.
-        let commandables = unites_sel.iter().map(|u| u.numero).chain(aeronefs_sel.iter().map(|a| a.numero));
-        let mut n: Vec<u32> = commandables
-            .filter(|n| sel.selection.0.contains(n))
-            .chain(navires_sel.clone())
-            .chain(lointaines.clone())
-            .collect();
-        n.sort_unstable();
-        vec![(n, Consigne::Tenir)]
-    } else if touches.juste(crate::options::Action::Debarquer, &clavier) {
-        let mut n = sel.selection.contenants(&unites_sel, &aeronefs_sel);
-        n.extend(navires_sel.iter().copied());
-        n.sort_unstable();
-        vec![(n, Consigne::Debarquer)]
-    } else {
-        Vec::new()
     };
+    // La cible est donnée : la saisie est finie, sauf si elle ne convenait pas.
+    if cible.is_some() && message.is_none() {
+        sel.abandonner();
+    }
+    if let Some(m) = message {
+        toast.montrer(m);
+    }
+    if let Some(n) = navette {
+        designation::choix_fait();
+        crate::interface::transborder(&mut sel, &state.0, n, &mut toast);
+    }
+    if ordres.iter().any(|(_, o)| *o == Consigne::Debarquer)
+        && crate::interface::debarquer_navire(&mut sel, &state.0, &mut toast)
+    {
+        return;
+    }
     let mut ordres = ordres;
     // Avions : pas d'ordre de se poser vers une piste sans emplacement libre.
     if let Some(c) = &state.0.catalogue

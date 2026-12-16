@@ -140,6 +140,9 @@ pub struct ClientState {
     pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
     /// Alertes communes (D-04), dernière liste entière reçue.
     pub alertes: Vec<AlerteVue>,
+    /// Actions en cours près de la vue, et leur avancement.
+    pub actions: Vec<beta1_common::protocol::ActionVue>,
+    pub zones_actives: Vec<beta1_common::protocol::ZoneActive>,
     /// Organigramme (D-01) : les formations reçues.
     pub organigramme: crate::organigramme::Organigramme,
     /// Totaux de la partie (bandeau, D-04), derniers reçus.
@@ -209,6 +212,8 @@ impl Default for ClientState {
             soutes: Vec::new(),
             cargaisons: BTreeMap::new(),
             alertes: Vec::new(),
+            actions: Vec::new(),
+            zones_actives: Vec::new(),
             organigramme: crate::organigramme::Organigramme::default(),
             bilan: None,
             communes: BTreeMap::new(),
@@ -429,6 +434,9 @@ impl ClientState {
                 for c in cargaisons {
                     self.cargaisons.insert(c.numero, c.lots);
                 }
+            }
+            (Ok(ServerMessage::Actions { unites, zones, .. }), ConnectionStatus::Connected) => {
+                (self.actions, self.zones_actives) = (unites, zones);
             }
             (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
             (Ok(ServerMessage::Organigramme { formations, .. }), ConnectionStatus::Connected) => {

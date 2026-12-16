@@ -27,6 +27,10 @@
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
+//! - [`designation`] : ce que fera le prochain clic : surbrillance, choix possibles, éclat ;
+//!   [`curseurs`] en fait un curseur ;
+//! - [`avancement`] : barres de progression des actions en cours ;
+//! - [`ambiance`] : vent sans fin et bruits de fond sans raccord ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
 //! - [`editeur`] : éditeur de scénario (`--editeur`, ou l'entrée du menu principal), qui écrit
 //!   le TOML du scénario d'un mod ;
@@ -34,7 +38,9 @@
 //!   selon le système et application Bevy.
 
 pub mod accessibilite;
+pub mod ambiance;
 pub mod arbres;
+pub mod avancement;
 pub mod batiments;
 pub mod cache;
 pub mod carte;
@@ -43,7 +49,9 @@ pub mod ciel;
 pub mod cinema;
 pub mod commandement;
 pub mod credits;
+pub mod curseurs;
 pub mod densite;
+pub mod designation;
 pub mod donnees;
 pub mod editeur;
 
