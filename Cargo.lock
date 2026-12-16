@@ -484,8 +484,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.57.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.57.0#9944cf9aeb8f1ea3d42d492d4dcf5f5f980c1574"
+version = "0.58.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.58.0#77c2b62527352d29a5093693de92aa5fbbc959be"
 dependencies = [
  "blake3",
  "libm",
@@ -1128,6 +1128,7 @@ dependencies = [
  "bevy_math",
  "bevy_mesh",
  "bevy_pbr",
+ "bevy_picking",
  "bevy_platform",
  "bevy_post_process",
  "bevy_ptr",
@@ -1330,6 +1331,28 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "wgpu-types",
+]
+
+[[package]]
+name = "bevy_picking"
+version = "0.20.1"
+source = "git+https://github.com/labatailledefrance/bevy?rev=774dc58e90b997b4cb9a5d9a15c83526b197d847#774dc58e90b997b4cb9a5d9a15c83526b197d847"
+dependencies = [
+ "bevy_app",
+ "bevy_asset",
+ "bevy_camera",
+ "bevy_derive",
+ "bevy_ecs",
+ "bevy_input",
+ "bevy_math",
+ "bevy_platform",
+ "bevy_reflect",
+ "bevy_shape",
+ "bevy_time",
+ "bevy_transform",
+ "bevy_window",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1775,7 +1798,9 @@ version = "0.20.1"
 source = "git+https://github.com/labatailledefrance/bevy?rev=774dc58e90b997b4cb9a5d9a15c83526b197d847#774dc58e90b997b4cb9a5d9a15c83526b197d847"
 dependencies = [
  "bevy_app",
+ "bevy_asset",
  "bevy_ecs",
+ "bevy_image",
  "bevy_input",
  "bevy_math",
  "bevy_platform",
@@ -1796,8 +1821,10 @@ dependencies = [
  "bevy_a11y",
  "bevy_android",
  "bevy_app",
+ "bevy_asset",
  "bevy_derive",
  "bevy_ecs",
+ "bevy_image",
  "bevy_input",
  "bevy_input_focus",
  "bevy_log",
@@ -1806,10 +1833,12 @@ dependencies = [
  "bevy_reflect",
  "bevy_tasks",
  "bevy_window",
+ "bytemuck",
  "js-sys",
  "tracing",
  "wasm-bindgen",
  "web-sys",
+ "wgpu-types",
  "winit",
 ]
 

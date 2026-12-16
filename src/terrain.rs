@@ -351,6 +351,13 @@ impl Terrain {
         None
     }
 
+    /// Contour au sol d'un bâtiment de la tile `t`, si elle est chargée.
+    pub fn contour(&self, t: TileId, id: u64) -> Option<Vec<Pos>> {
+        let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { return None };
+        let anneau = bati.bats.iter().find(|b| b.id == id)?.polygons.first()?.first()?;
+        Some(anneau.iter().map(|&[x, y]| Pos { tile: t, local: [0.0; 2] }.offset([x, y])).collect())
+    }
+
     /// Altitude du sol (m) en `p`, si sa tile est chargée.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         match self.tiles.get(&p.tile) {

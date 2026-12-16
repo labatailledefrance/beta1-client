@@ -34,7 +34,7 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{BATIE, ConstructionVue, ElementPose, RefusChantier};
 
 use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
-use crate::interface::charte::{AMI, PANNEAU, PAPIER, Style, ZOMBIE};
+use crate::interface::charte::{AMI, PAPIER, ZOMBIE};
 use crate::interface::{Affichage, SourisSurInterface, Toast};
 use crate::modeles_vehicules::{self, Modeles};
 use crate::reseau::{Connection, Requetes};
@@ -59,14 +59,12 @@ const REMBLAI_MIN: f32 = 0.05;
 const MARGE_ZOMBIE: f32 = 0.3;
 /// Déplacement du curseur au-delà duquel un appui est un glisser, pas un clic (px).
 const GLISSER: f32 = 4.0;
-/// Chantiers étiquetés au plus, les plus proches du centre de la vue.
-const ETIQUETTES: usize = 8;
 /// Pictogrammes de chantiers bloqués au plus, les plus proches du centre de la vue.
 const PICTOGRAMMES: usize = 32;
 /// Côté d'un pictogramme (px).
 const COTE_PICTOGRAMME: f32 = 32.0;
-/// Distance de la caméra au-delà de laquelle les chantiers ne sont plus étiquetés (m).
-const ETIQUETTES_JUSQU_A: f32 = 900.0;
+/// Distance de la caméra au-delà de laquelle les pictogrammes disparaissent (m).
+const PICTOGRAMMES_JUSQU_A: f32 = 1800.0;
 
 pub struct ConstructionsPlugin;
 
@@ -235,31 +233,29 @@ pub(crate) fn vues(state: &crate::state::ClientState, centre: Pos, rayon: f32) -
     v
 }
 
-/// Centre du chantier sous `p` (son emprise, à un mètre près), s'il y en a un.
-pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option<Pos> {
+/// Chantier sous `p` (son emprise, à un mètre près), s'il y en a un.
+pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option<Vue> {
     let c = state.catalogue.as_ref()?;
-    vues(state, p, 30.0)
-        .into_iter()
-        .filter(|v| !v.batie())
-        .find(|v| {
-            c.constructions().get(usize::from(v.genre)).is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 1.0))
-        })
-        .map(|v| v.pos)
+    vues(state, p, 30.0).into_iter().filter(|v| !v.batie()).find(|v| {
+        c.constructions().get(usize::from(v.genre)).is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 1.0))
+    })
 }
 
-/// Numéro de l'incinérateur bâti sous `p` (son emprise, à deux mètres près), s'il y en a un (A-16).
-pub(crate) fn incinerateur_sous(state: &crate::state::ClientState, p: Pos) -> Option<u32> {
+/// Incinérateur bâti sous `p` (son emprise, à deux mètres près), s'il y en a un (A-16).
+pub(crate) fn incinerateur_sous(state: &crate::state::ClientState, p: Pos) -> Option<Vue> {
     let c = state.catalogue.as_ref()?;
-    vues(state, p, 30.0)
-        .into_iter()
-        .filter(|v| v.batie())
-        .find(|v| {
-            c.constructions()
-                .get(usize::from(v.genre))
-                .filter(|t| t.incinerateur.is_some())
-                .is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 2.0))
-        })
-        .map(|v| v.numero)
+    vues(state, p, 30.0).into_iter().filter(|v| v.batie()).find(|v| {
+        c.constructions()
+            .get(usize::from(v.genre))
+            .filter(|t| t.incinerateur.is_some())
+            .is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 2.0))
+    })
+}
+
+/// Contour au sol d'une construction vue : les coins de son emprise.
+pub(crate) fn contour(c: Option<&Catalogue>, v: &Vue) -> Vec<Pos> {
+    let t = c.and_then(|c| c.constructions().get(usize::from(v.genre)));
+    t.map_or_else(|| vec![v.pos], |t| coins(&Emprise::de(t, v.pos, v.cap)).to_vec())
 }
 
 /// Coins de l'emprise, dans l'ordre (avant droit, avant gauche, arrière gauche, arrière droit).
@@ -1218,22 +1214,27 @@ impl Cle {
     }
 }
 
-/// Étiquette d'un chantier dans le monde.
-#[derive(Component)]
-pub(crate) struct EtiquetteChantier(usize);
-
-/// État d'un chantier, en mots.
-pub(crate) fn etat_chantier(c: &ConstructionVue) -> String {
-    use beta1_common::protocol::{C_BATISSEURS, C_BLOQUE, C_MATERIAUX, C_OCCUPEE};
-    let attente = if c.drapeaux & C_MATERIAUX != 0 {
+/// Ce qui se passe sur un chantier, en mots.
+pub(crate) fn travaux(c: &ConstructionVue) -> &'static str {
+    use beta1_common::protocol::{C_BATISSEURS, C_MATERIAUX, C_OCCUPEE};
+    if c.drapeaux & C_MATERIAUX != 0 {
         "attend une livraison"
     } else if c.drapeaux & C_OCCUPEE != 0 {
         "emprise occupée"
     } else if c.drapeaux & C_BATISSEURS != 0 {
         "attend les bâtisseurs"
     } else {
-        "en travaux"
-    };
+        EN_TRAVAUX
+    }
+}
+
+/// Un chantier qui avance.
+pub(crate) const EN_TRAVAUX: &str = "en travaux";
+
+/// État d'un chantier, en mots.
+pub(crate) fn etat_chantier(c: &ConstructionVue) -> String {
+    use beta1_common::protocol::C_BLOQUE;
+    let attente = travaux(c);
     let bloque = if c.drapeaux & C_BLOQUE != 0 { " · bloqué" } else { "" };
     format!("Chantier · {} % · {attente}{bloque}", u32::from(c.avancement) * 100 / 255)
 }
@@ -1288,7 +1289,7 @@ pub(crate) fn pictogrammes(
         return;
     }
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
-    let loin = globe.actif() || v.distance(f.height()) > 2.0 * ETIQUETTES_JUSQU_A;
+    let loin = globe.actif() || v.distance(f.height()) > PICTOGRAMMES_JUSQU_A;
     let mut bloques: Vec<(f32, Entity, &'static str)> = Vec::new();
     if !loin {
         for (t, l) in &state.0.constructions {
@@ -1316,81 +1317,6 @@ pub(crate) fn pictogrammes(
                     && *i != voulue
                 {
                     *i = voulue;
-                }
-            }
-            None => {
-                if n.display != Display::None {
-                    n.display = Display::None;
-                }
-            }
-        }
-    }
-}
-
-/// Étiquettes des chantiers les plus proches du centre de la vue, au-dessus d'eux.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn etiqueter(
-    mut commands: Commands,
-    state: Res<StateRes>,
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
-    m: Res<ModelesConstructions>,
-    fenetres: Query<&Window>,
-    cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
-    mut etiquettes: Query<(&EtiquetteChantier, &mut Node, &Children)>,
-    mut textes: Query<&mut Text>,
-    transforms: Query<&GlobalTransform>,
-    mut fait: Local<bool>,
-) {
-    if !*fait {
-        *fait = true;
-        for k in 0..ETIQUETTES {
-            commands.spawn((
-                EtiquetteChantier(k),
-                Node {
-                    position_type: PositionType::Absolute,
-                    padding: UiRect::axes(px(6), px(1)),
-                    border: UiRect::all(px(1)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(PANNEAU),
-                BorderColor::all(PAPIER),
-                GlobalZIndex(-2),
-                children![(Text::new(""), Style::Texte(16.0), TextColor(PAPIER))],
-            ));
-        }
-        return;
-    }
-    let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
-    let loin = globe.actif() || v.distance(f.height()) > ETIQUETTES_JUSQU_A;
-    let mut chantiers: Vec<(f32, Entity, String)> = Vec::new();
-    if !loin {
-        for (t, l) in &state.0.constructions {
-            for c in l.iter().filter(|c| c.avancement != BATIE) {
-                let p = Pos { tile: *t, local: c.local };
-                let Some((racine, _)) = m.posees.get(&c.numero) else { continue };
-                chantiers.push((p.distance(v.centre), *racine, etat_chantier(c)));
-            }
-        }
-    }
-    chantiers.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (e, mut n, enfants) in &mut etiquettes {
-        let place = chantiers.get(e.0).and_then(|(_, racine, texte)| {
-            let pos = transforms.get(*racine).ok()?.translation() + Vec3::Z * 3.0;
-            let ecran = cam.world_to_viewport(gt, pos).ok()?;
-            Some((ecran, texte))
-        });
-        match place {
-            Some((ecran, texte)) => {
-                n.display = Display::Flex;
-                let k = crate::accessibilite::echelle_ui();
-                n.left = px(ecran.x / k - 60.0);
-                n.top = px(ecran.y / k - 24.0);
-                if let Some(mut t) = enfants.first().and_then(|c| textes.get_mut(*c).ok())
-                    && t.0 != *texte
-                {
-                    t.0 = texte.clone();
                 }
             }
             None => {

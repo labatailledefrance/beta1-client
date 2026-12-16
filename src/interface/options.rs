@@ -513,7 +513,9 @@ fn echap(
     } else if menu.ouvert {
         fermer(&mut menu, &mut touches);
     } else {
-        let en_cours = sel.viser
+        let en_cours = sel.viser.is_some()
+            || sel.decontaminer
+            || sel.transborder != crate::app::Transbordement::Non
             || sel.choisir_lot
             || sel.lot.is_some()
             || sel.choisir_depot

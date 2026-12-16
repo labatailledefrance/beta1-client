@@ -5,7 +5,7 @@
 
 pub mod acces;
 pub mod alertes;
-mod chargement;
+pub(crate) mod chargement;
 pub mod charte;
 mod construction;
 mod logistique;
@@ -205,8 +205,8 @@ impl Plugin for InterfacePlugin {
 
 /// Ordre Décontaminer : attend un clic au centre de la zone.
 pub(crate) fn decontaminer(sel: &mut SelectionRes, toast: &mut Toast) {
+    sel.abandonner();
     sel.decontaminer = true;
-    sel.viser = false;
     toast.montrer("Décontaminer : clic au centre de la zone (Échap : annuler)".to_owned());
 }
 
@@ -1147,10 +1147,41 @@ pub(crate) fn suivre(
     v.recaler();
 }
 
-/// Navire d'une navette choisi : reste à désigner la grève.
-pub(crate) fn transborder(sel: &mut SelectionRes, navire: u32, toast: &mut Toast) {
+/// Navire d'une navette choisi : reste à désigner la grève, s'il y a des engins pour le vider.
+pub(crate) fn transborder(sel: &mut SelectionRes, s: &crate::state::ClientState, navire: u32, toast: &mut Toast) {
+    let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
+    let mut engins = commandement::engins(&sel.selection, &navires, c);
+    if engins.is_empty() {
+        engins = commandement::engins_de(navire, &navires, c);
+    }
+    sel.abandonner();
+    if engins.is_empty() {
+        toast.montrer(
+            "Navette : aucun engin de débarquement libre près de ce navire. Choisissez des engins, puis clic droit sur lui."
+                .to_owned(),
+        );
+        return;
+    }
+    // Le navire qui porte ses engins compte pour eux.
+    let portes = navires.iter().find(|x| x.numero == navire).map_or(0, |x| usize::from(x.embarcations));
+    let n = if engins.contains(&navire) { engins.len() - 1 + portes } else { engins.len() };
     sel.transborder = crate::app::Transbordement::Plage(navire);
-    toast.montrer("Navette : cliquez sur la grève où débarquer (Échap : annuler)".to_owned());
+    sel.engins = engins;
+    let s = if n > 1 { "s" } else { "" };
+    toast.montrer(format!("Navette de {n} engin{s} : cliquez sur la grève où débarquer (Échap : annuler)"));
+}
+
+/// Ordre Débarquer donné à un navire qu'on a choisi seul. Il met ses engins à l'eau ; s'il n'en a
+/// plus à bord, ses unités ne descendent que par une navette : elle commence (rend vrai).
+pub(crate) fn debarquer_navire(sel: &mut SelectionRes, s: &crate::state::ClientState, toast: &mut Toast) -> bool {
+    let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
+    let seul = commandement::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1);
+    let Some(n) = seul else { return false };
+    if navires.iter().any(|x| x.numero == n && x.embarcations > 0) {
+        return false;
+    }
+    transborder(sel, s, n, toast);
+    true
 }
 
 /// Barre d'ordres : état des boutons, info-bulle, clics.
@@ -1174,9 +1205,13 @@ fn ordres(
     // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent.
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
-    let engins = !commandement::engins(&sel.selection, &sel.connues.navires(&s.navires), c).is_empty();
+    let flotte = sel.connues.navires(&s.navires);
+    let engins = !commandement::engins(&sel.selection, &flotte, c).is_empty();
+    let porteur = commandement::porteur(&sel.selection, &flotte, c);
     // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
-    let largage = !engins && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
+    let largage = !engins
+        && porteur.is_none()
+        && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
     // Choisies de loin, sur la carte ou le globe : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
     let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
@@ -1187,11 +1222,11 @@ fn ordres(
         let dessus = r.cursor_over() && !couverte;
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
-            Ordre::Transborder if engins => Ok(()),
+            Ordre::Transborder if engins || porteur.is_some() => Ok(()),
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
-        let vise = (sel.viser && matches!(b.0, Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner))
+        let vise = (sel.viser == Some(b.0))
             || (sel.decontaminer && b.0 == Ordre::Decontaminer)
             || (sel.transborder != crate::app::Transbordement::Non && b.0 == Ordre::Transborder)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
@@ -1262,7 +1297,7 @@ fn ordres(
                     .to_owned(),
             ),
             (Some((Ordre::Transborder, Ok(()))), Affichage::Commandement) => Some(
-                "Navette — clic droit sur le navire à vider (ou ce bouton, puis un clic), puis un clic sur la grève : les engins choisis y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé."
+                "Navette — un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève."
                     .to_owned(),
             ),
             (Some((Ordre::Patrouiller, Ok(()))), Affichage::Commandement) => Some(
@@ -1287,14 +1322,21 @@ fn ordres(
     }
     let Some((o, Ok(()))) = survol else { return };
     match o {
-        Ordre::Rejoindre | Ordre::Embarquer => sel.viser = true,
+        Ordre::Rejoindre | Ordre::Embarquer => {
+            sel.abandonner();
+            sel.viser = Some(o);
+        }
         Ordre::Approvisionner => {
-            sel.viser = true;
+            sel.abandonner();
+            sel.viser = Some(o);
             toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
         }
         Ordre::Decontaminer => decontaminer(&mut sel, &mut toast),
         Ordre::Transborder if largage => chargement::ouvrir_largage(&mut sel, &mut toast),
+        // Un navire choisi : c'est lui que ses engins vident, reste la grève.
+        Ordre::Transborder if let Some(n) = porteur => transborder(&mut sel, s, n, &mut toast),
         Ordre::Transborder => {
+            sel.abandonner();
             sel.transborder = crate::app::Transbordement::Navire;
             toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
         }
@@ -1307,6 +1349,9 @@ fn ordres(
         Ordre::Tenir | Ordre::Debarquer => {
             let Some(connection) = connection else { return };
             if s.status != ConnectionStatus::Connected {
+                return;
+            }
+            if o == Ordre::Debarquer && debarquer_navire(&mut sel, s, &mut toast) {
                 return;
             }
             let ordres = if o == Ordre::Tenir {

@@ -11,7 +11,7 @@ publish = false
 
 # Versions exactes, les dernières publiées.
 [dependencies]
-beta1-common = { version = "=0.57.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.57.0" }
+beta1-common = { version = "=0.58.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.58.0" }
 # Empreinte de l'index national, vérifiée contre le MANIFESTE (même version que beta1-common).
 blake3 = "=1.8.9"
 # Client natif (F-04 : le navigateur est abandonné ; Linux, Windows et macOS) :
@@ -22,7 +22,7 @@ blake3 = "=1.8.9"
 bevy = { version = "=0.20.1", default-features = false, features = [
   "std", "async_executor", "bevy_log", "bevy_winit", "wayland", "x11", "3d_bevy_render",
   "ui_bevy_render", "default_font", "multi_threaded", "png",
-  "bevy_audio", "wav", "vorbis",
+  "bevy_audio", "wav", "vorbis", "custom_cursor",
 ] }
 # Triangulation des toits (emprises à trous), comme P-26 ; licence ISC.
 earcutr = "=0.5.0"

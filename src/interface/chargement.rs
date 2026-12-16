@@ -2,7 +2,7 @@
 //! dans un dépôt, puis le déchargent ailleurs. En deux temps, comme un bon de
 //! transport : le bouton Charger (ou C) ouvre la liste des dépôts proches de la
 //! sélection, le plus proche déplié sur ses lots (un clic sur un autre l'ouvre à sa place) ;
-//! un clic sur un lot le retient ; un clic dans le monde donne la
+//! un clic sur un dépôt dans le monde fait de même ; un clic sur un lot le retient ; un clic dans le monde donne la
 //! destination (`app::souris_unites`) : une unité à ravitailler, un dépôt, ou le sol
 //! (un dépôt au sol y naît). Toujours le plein (quantité 0) ; « Navette » en fait un
 //! ordre permanent qui recommence sans fin. Échap annule.
@@ -63,16 +63,27 @@ const TRACER: u16 = u16::MAX - 3;
 
 /// Ouvre la liste des lots (bouton Charger ou touche C).
 pub(super) fn ouvrir(sel: &mut SelectionRes, toast: &mut Toast) {
+    sel.abandonner();
     sel.choisir_lot = true;
-    sel.choisir_depot = false;
-    sel.lot = None;
-    sel.ravitailler = None;
     sel.navette = false;
-    sel.viser = false;
-    sel.largage = false;
     sel.a_larguer.clear();
     sel.depot_ouvert = None;
     toast.montrer("Charger : choisissez un lot dans un dépôt".to_owned());
+}
+
+/// Un dépôt désigné dans le monde pendant que la liste est ouverte : le choisir (Ravitailler), ou
+/// l'ouvrir dans la liste, comme un clic sur sa ligne.
+pub(crate) fn designer(sel: &mut SelectionRes, depot: u32, toast: &mut Toast) {
+    if sel.choisir_depot {
+        sel.choisir_lot = false;
+        sel.ravitailler = Some(depot);
+        toast.montrer(format!("Ravitailler depuis le dépôt {depot} : clic sur une unité du groupe"));
+    } else {
+        if sel.depot_ouvert != Some(depot) {
+            sel.a_larguer.clear();
+        }
+        sel.depot_ouvert = Some(depot);
+    }
 }
 
 /// Ouvre la liste des dépôts (bouton Ravitailler ou touche V).
@@ -244,15 +255,7 @@ pub(super) fn choisir(
     {
         match b.1 {
             NAVETTE => sel.navette = !sel.navette,
-            DEPOT if sel.choisir_depot => {
-                sel.choisir_lot = false;
-                sel.ravitailler = Some(b.0);
-                toast.montrer(format!("Ravitailler depuis le dépôt {} : clic sur une unité du groupe", b.0));
-            }
-            DEPOT => {
-                sel.depot_ouvert = Some(b.0);
-                sel.a_larguer.clear();
-            }
+            DEPOT => designer(&mut sel, b.0, &mut toast),
             TOUT | TRACER => {
                 sel.choisir_lot = false;
                 sel.largage = false;
@@ -291,6 +294,11 @@ pub(super) fn choisir(
     let Some(centre) = commandement::centre(&sel.selection, &unites, &aeronefs) else { return };
     let mut depots: Vec<_> = s.depots.iter().map(|d| (d.pos.distance(centre), d, lieux.nom_depot(d))).collect();
     depots.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.numero.cmp(&y.1.numero)));
+    // Les plus proches, et celui qu'on a ouvert d'un clic dans le monde.
+    let ouvert = depots.iter().skip(MAX_DEPOTS).position(|x| Some(x.1.numero) == sel.depot_ouvert);
+    if let Some(k) = ouvert {
+        depots.swap(MAX_DEPOTS - 1, MAX_DEPOTS + k);
+    }
     depots.truncate(MAX_DEPOTS);
     let contenu = Contenu {
         depots,

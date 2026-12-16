@@ -1,0 +1,806 @@
+//! Ce que fera le prochain clic : l'objet sous le curseur, l'ordre qu'il donnerait, et les
+//! autres choix possibles à l'écran. Trois retours au joueur (D-04) :
+//!
+//! - la **surbrillance** : l'objet désigné, cerné d'un trait plein ; tant qu'un ordre attend sa
+//!   cible, les choix possibles, cernés de pointillés ;
+//! - le **curseur** ([`crate::curseurs`]) et, pour un ordre, son nom à côté de lui ;
+//! - l'**éclat** : au clic, la surbrillance s'élargit et s'efface en une demi-seconde, avec un
+//!   son ([`crate::sons`]).
+//!
+//! La prévision ([`Contexte::prevoir`]) passe par les règles mêmes du clic ([`Contexte::droit`],
+//! [`crate::commandement::destination`]…) : ce que le curseur annonce est ce qui se passera.
+
+use bevy::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue};
+
+use crate::app::{Extrapolees, SelectionRes, Transbordement, sol};
+use crate::commandement::{self, Ordre};
+use crate::interface::charte::{KO, PAPIER, alerte};
+use crate::selection::{self, RAYON_AERONEF, RAYON_VEHICULE};
+use crate::state::ClientState;
+use crate::terrain::Terrain;
+use crate::vue::Vue;
+
+/// Clics qui ont choisi quelque chose dans le monde, sans donner d'ordre : chacun a son son.
+pub static CHOIX: AtomicU64 = AtomicU64::new(0);
+
+/// Durée d'un éclat (s).
+const ECLAT: f32 = 0.5;
+/// Éclats à la fois, au plus.
+const ECLATS: usize = 8;
+/// Choix possibles cernés au plus, les plus proches du curseur d'abord.
+const POSSIBLES: usize = 200;
+/// Rayon d'une surbrillance à l'écran, au moins (pixels).
+const PIXELS: f32 = 11.0;
+
+/// Ce que fait un clic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Geste {
+    /// Rien.
+    Rien,
+    /// Choisir une unité, un navire, une icône.
+    Choisir,
+    /// Ouvrir un dépôt dans la liste, ou y puiser.
+    Puiser,
+    /// Y envoyer la sélection.
+    Aller,
+    /// Monter à bord.
+    Embarquer,
+    /// Se poser sur un pont d'envol.
+    Apponter,
+    /// Entrer dans un bâtiment.
+    Entrer,
+    /// Bâtir les chantiers de la zone.
+    Batir,
+    /// Porter ce qui manque aux chantiers de la zone.
+    Approvisionner,
+    /// S'affecter à un incinérateur.
+    Incinerer,
+    /// Livrer le lot choisi.
+    Livrer,
+    /// Tenir ce groupe ravitaillé.
+    Ravitailler,
+    /// Vider ce navire avec les engins de débarquement.
+    Vider,
+    /// Débarquer sur cette grève.
+    Debarquer,
+    /// Centre d'une zone à décontaminer.
+    Decontaminer,
+    /// Poser un élément de construction.
+    Construire,
+    /// Élément qui ne tient pas là : son étiquette dit pourquoi.
+    Bloque,
+    /// Tracer un circuit, un axe, une zone de tir.
+    Tracer,
+    /// Rien n'est possible ici, et pourquoi.
+    Refus(&'static str),
+}
+
+impl Geste {
+    /// Nom à côté du curseur ; `None` : le curseur suffit.
+    pub fn nom(self) -> Option<&'static str> {
+        Some(match self {
+            Geste::Rien | Geste::Choisir | Geste::Aller | Geste::Construire | Geste::Bloque | Geste::Tracer => {
+                return None;
+            }
+            Geste::Puiser => "Ouvrir ce dépôt",
+            Geste::Embarquer => "Embarquer",
+            Geste::Apponter => "Se poser sur le pont",
+            Geste::Entrer => "Entrer",
+            Geste::Batir => "Bâtir",
+            Geste::Approvisionner => "Approvisionner les chantiers",
+            Geste::Incinerer => "S'affecter à l'incinérateur",
+            Geste::Livrer => "Livrer ici",
+            Geste::Ravitailler => "Ravitailler ce groupe",
+            Geste::Vider => "Vider ce navire",
+            Geste::Debarquer => "Débarquer ici",
+            Geste::Decontaminer => "Décontaminer ici",
+            Geste::Refus(pourquoi) => pourquoi,
+        })
+    }
+}
+
+/// Ce que vise un clic, et ce qu'on cerne.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Objet {
+    /// Une unité, un aéronef, un navire ou une munition en vol.
+    Numero(u32),
+    /// Un dépôt.
+    Depot(u32),
+    /// Une emprise ou un bâtiment : son contour au sol.
+    Contour(Vec<Pos>),
+    /// Un point du sol.
+    Sol(Pos),
+    /// Une zone : centre, rayon (m).
+    Zone(Pos, f32),
+    /// Une icône de la carte ou du globe : son centre à l'écran (pixels de la fenêtre).
+    Icone(Vec2),
+}
+
+/// Le prochain clic : ce qu'il fait, de quel bouton, sur quoi.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prevision {
+    pub geste: Geste,
+    /// Bouton droit ; sinon, le gauche.
+    pub droit: bool,
+    pub objet: Option<Objet>,
+}
+
+impl Prevision {
+    /// Un geste sans objet.
+    pub fn seul(geste: Geste) -> Prevision {
+        Prevision { geste, ..Prevision::RIEN }
+    }
+    const RIEN: Prevision = Prevision { geste: Geste::Rien, droit: false, objet: None };
+    pub fn gauche(geste: Geste, objet: Objet) -> Prevision {
+        Prevision { geste, droit: false, objet: Some(objet) }
+    }
+    fn droit(geste: Geste, objet: Objet) -> Prevision {
+        Prevision { geste, droit: true, objet: Some(objet) }
+    }
+    fn refus(pourquoi: &'static str) -> Prevision {
+        Prevision { geste: Geste::Refus(pourquoi), droit: false, objet: None }
+    }
+}
+
+/// Prochain clic et autres choix, recalculés à chaque image.
+#[derive(Resource, Debug)]
+pub struct Designation {
+    pub prevision: Prevision,
+    /// Choix possibles, quand un ordre attend sa cible.
+    pub possibles: Vec<Objet>,
+}
+
+impl Default for Designation {
+    fn default() -> Self {
+        Designation { prevision: Prevision::RIEN, possibles: Vec::new() }
+    }
+}
+
+/// Clics acceptés dont la surbrillance s'efface : (objet, instant).
+#[derive(Resource, Debug, Default)]
+pub struct Eclats(Vec<(Objet, f32)>);
+
+/// Anneau d'une icône de la carte ou du globe, dans l'interface (le globe n'a pas de sol).
+#[derive(Component)]
+pub struct AnneauIcone;
+
+impl Eclats {
+    /// Le jeu a compris le clic sur `objet` : il s'illumine, puis s'efface. Un second clic au
+    /// même endroit relance le premier éclat : jamais deux superposés.
+    pub fn eclairer(&mut self, objet: Objet, maintenant: f32) {
+        self.0.retain(|(o, t)| *o != objet && maintenant - t < ECLAT);
+        if self.0.len() == ECLATS {
+            self.0.remove(0);
+        }
+        self.0.push((objet, maintenant));
+    }
+}
+
+/// Un clic a choisi quelque chose dans le monde : un son.
+pub fn choix_fait() {
+    CHOIX.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Ce qu'il faut savoir pour dire ce que fait un clic.
+pub(crate) struct Contexte<'a> {
+    pub state: &'a ClientState,
+    pub sel: &'a SelectionRes,
+    pub ex: &'a Extrapolees,
+    pub terrain: &'a Terrain,
+    /// Unités, aéronefs et navires vus, et les choisis hors de vue.
+    pub unites: Vec<UniteVue>,
+    pub aeronefs: Vec<AeronefVue>,
+    pub navires: Vec<NavireVue>,
+    /// Rayon du clic (m).
+    pub rayon: f32,
+}
+
+impl<'a> Contexte<'a> {
+    pub fn new(
+        state: &'a ClientState,
+        sel: &'a SelectionRes,
+        ex: &'a Extrapolees,
+        terrain: &'a Terrain,
+        rayon: f32,
+    ) -> Self {
+        let unites = sel.connues.unites(&state.unites);
+        let aeronefs = sel.connues.aeronefs(&state.aeronefs);
+        let navires = sel.connues.navires(&state.navires);
+        Contexte { state, sel, ex, terrain, unites, aeronefs, navires, rayon }
+    }
+
+    fn choisi(&self, numero: u32) -> bool {
+        self.sel.selection.0.contains(&numero)
+    }
+
+    /// Navires choisis.
+    pub fn navires_choisis(&self) -> Vec<u32> {
+        self.navires.iter().map(|n| n.numero).filter(|n| self.choisi(*n)).collect()
+    }
+
+    /// Choisies de loin, sur la carte ou le globe : connues par leur seule position.
+    pub fn lointaines(&self) -> Vec<u32> {
+        let proches = self.unites.iter().map(|u| u.numero).chain(self.aeronefs.iter().map(|a| a.numero));
+        selection::lointaines(&self.sel.selection, proches.chain(self.navires_choisis()), &self.state.positions)
+    }
+
+    /// Navire sous `p` que des engins de débarquement peuvent vider.
+    pub fn a_vider(&self, p: Pos) -> Option<u32> {
+        commandement::navire_a_vider(p, &self.state.navires, self.state.catalogue.as_ref(), self.rayon)
+    }
+
+    /// Navire choisi que ses engins peuvent vider, s'il n'y en a qu'un et aucun engin choisi.
+    pub fn porteur(&self) -> Option<u32> {
+        commandement::porteur(&self.sel.selection, &self.navires, self.state.catalogue.as_ref())
+    }
+
+    /// Ordres d'un clic droit en `p`, hors navettes.
+    pub fn droit(&self, p: Pos) -> Vec<(Vec<u32>, Consigne)> {
+        let c = self.state.catalogue.as_ref();
+        let mut o = self.sel.selection.clic_droit(
+            &self.unites,
+            &self.aeronefs,
+            c,
+            p,
+            self.rayon,
+            crate::constructions::chantier_sous(self.state, p).map(|v| v.pos),
+            self.terrain.batiment_sous(p),
+            crate::constructions::incinerateur_sous(self.state, p).map(|v| v.numero),
+        );
+        // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser.
+        if let Some(n) = selection::pont_sous(p, &self.state.navires, c, self.rayon, |n| self.ex.position(n)) {
+            selection::apponter(&mut o, &self.aeronefs, c, n);
+        }
+        // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
+        // les unités choisies de loin.
+        o.push((self.navires_choisis(), Consigne::Rejoindre { but: p }));
+        o.push((self.lointaines(), Consigne::Rejoindre { but: p }));
+        o.retain(|(n, _)| !n.is_empty());
+        o
+    }
+
+    /// Unités qu'un lot peut ravitailler : toutes celles qu'on voit, sauf les porteurs `fret`.
+    pub fn ravitaillables(&self, fret: &[u32]) -> Vec<(u32, Pos)> {
+        let ici = |u: &UniteVue| (u.numero, self.ex.position(u.numero).unwrap_or(u.pos));
+        self.state.unites.iter().filter(|u| !fret.contains(&u.numero)).map(ici).collect()
+    }
+
+    /// Contour au sol de l'emprise d'une construction.
+    fn emprise(&self, v: &crate::constructions::Vue) -> Objet {
+        Objet::Contour(crate::constructions::contour(self.state.catalogue.as_ref(), v))
+    }
+
+    /// L'ordre le plus parlant d'un clic droit en `p`, et ce qu'il vise.
+    fn special(&self, p: Pos) -> Option<(Geste, Objet)> {
+        let ordres = self.droit(p);
+        let chantier = || crate::constructions::chantier_sous(self.state, p).map(|v| self.emprise(&v));
+        ordres.iter().find_map(|(_, o)| match *o {
+            Consigne::Embarquer { vehicule } => {
+                let pont = self.state.navires.iter().any(|n| n.numero == vehicule);
+                Some((if pont { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
+            }
+            Consigne::Entrer { tile, batiment } => {
+                Some((Geste::Entrer, Objet::Contour(self.terrain.contour(tile, batiment)?)))
+            }
+            Consigne::Batir { .. } => Some((Geste::Batir, chantier()?)),
+            Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, chantier()?)),
+            Consigne::Incinerer { .. } => {
+                let v = crate::constructions::incinerateur_sous(self.state, p)?;
+                Some((Geste::Incinerer, self.emprise(&v)))
+            }
+            _ => None,
+        })
+    }
+
+    /// Que de la mer à un kilomètre à la ronde ; faux tant que le relief n'est pas connu.
+    fn au_large(&self, p: Pos) -> bool {
+        let directions = (0..16).map(|k| (k as f32 * std::f32::consts::TAU / 16.0).sin_cos());
+        let autour = directions.flat_map(|(y, x)| [300.0, 600.0, 1000.0].map(|r| [x * r, y * r]));
+        autour.chain([[0.0; 2]]).all(|d| self.terrain.altitude(p.offset(d)).is_some_and(|h| h <= 0.5))
+    }
+
+    /// Dépôt sous `p`, au plus près de son centre.
+    pub fn depot_sous(&self, p: Pos) -> Option<u32> {
+        match commandement::destination(p, &self.state.depots, &[], self.rayon) {
+            Destination::Depot(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Ce que fera un clic en `p`.
+    pub fn prevoir(&self, p: Pos) -> Prevision {
+        let sel = self.sel;
+        let c = self.state.catalogue.as_ref();
+        if sel.lot.is_some() {
+            let fret = commandement::porteurs_fret(&sel.selection, &self.unites, &self.aeronefs, c);
+            let vers = commandement::destination(p, &self.state.depots, &self.ravitaillables(&fret), self.rayon);
+            let objet = match vers {
+                Destination::Unite(n) => Objet::Numero(n),
+                Destination::Depot(n) => Objet::Depot(n),
+                Destination::Point(p) => Objet::Sol(p),
+            };
+            return Prevision::gauche(Geste::Livrer, objet);
+        }
+        if sel.ravitailler.is_some() {
+            let fret = commandement::vehicules_fret(&sel.selection, &self.unites, c);
+            return match commandement::destination(p, &[], &self.ravitaillables(&fret), self.rayon) {
+                Destination::Unite(n) => Prevision::gauche(Geste::Ravitailler, Objet::Numero(n)),
+                _ => Prevision::refus("Choisir une unité du groupe à ravitailler"),
+            };
+        }
+        match sel.transborder {
+            Transbordement::Non => {}
+            Transbordement::Navire => {
+                return match self.a_vider(p) {
+                    Some(n) => Prevision::gauche(Geste::Vider, Objet::Numero(n)),
+                    None => Prevision::refus("Choisir un navire à vider"),
+                };
+            }
+            Transbordement::Plage(_) if self.au_large(p) => {
+                return Prevision::refus("Choisir une grève : pas de terre à un kilomètre");
+            }
+            Transbordement::Plage(_) => return Prevision::gauche(Geste::Debarquer, Objet::Sol(p)),
+        }
+        if sel.decontaminer {
+            return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, crate::commandement::RAYON_ZONE));
+        }
+        let special = self.special(p);
+        match sel.viser {
+            Some(Ordre::Embarquer) => {
+                return match special {
+                    Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer), o)) => Prevision::gauche(g, o),
+                    _ => Prevision::refus("Choisir un véhicule à l'arrêt, un aéronef posé ou un bâtiment"),
+                };
+            }
+            Some(Ordre::Approvisionner) => {
+                return match special {
+                    Some((Geste::Approvisionner, o)) => Prevision::gauche(Geste::Approvisionner, o),
+                    _ => Prevision::refus("Choisir un chantier"),
+                };
+            }
+            Some(_) => {
+                return match special {
+                    Some((g, o)) => Prevision::gauche(g, o),
+                    None => Prevision::gauche(Geste::Aller, Objet::Sol(p)),
+                };
+            }
+            None => {}
+        }
+        if sel.choisir_lot
+            && let Some(n) = self.depot_sous(p)
+        {
+            return Prevision::gauche(Geste::Puiser, Objet::Depot(n));
+        }
+        // Une navette commence d'un clic droit : des engins choisis vers un navire, ou d'un
+        // navire choisi vers un engin.
+        if let Some((_, objet)) = self.navette_sous(p) {
+            return Prevision::droit(Geste::Vider, Objet::Numero(objet));
+        }
+        if let Some((g, o)) = special {
+            return Prevision::droit(g, o);
+        }
+        if let Some(n) = selection::plus_proche(&self.cibles(), p, self.rayon) {
+            return Prevision::gauche(Geste::Choisir, Objet::Numero(n));
+        }
+        if self.droit(p).is_empty() { Prevision::RIEN } else { Prevision::droit(Geste::Aller, Objet::Sol(p)) }
+    }
+
+    /// Navette que commence un clic droit en `p` : (navire à vider, ce qu'on a désigné).
+    pub fn navette_sous(&self, p: Pos) -> Option<(u32, u32)> {
+        let c = self.state.catalogue.as_ref();
+        if !commandement::engins(&self.sel.selection, &self.navires, c).is_empty() {
+            return self.a_vider(p).map(|n| (n, n));
+        }
+        let porteur = self.porteur()?;
+        let engin = |n: &&NavireVue| commandement::embarcation(c, n.genre);
+        let engins: Vec<NavireVue> = self.state.navires.iter().filter(engin).copied().collect();
+        let cibles = selection::cibles_navires(&engins, c, |n| self.ex.position(n));
+        selection::plus_proche(&cibles, p, self.rayon).map(|n| (porteur, n))
+    }
+
+    /// Tout ce qu'un clic peut choisir.
+    pub fn cibles(&self) -> Vec<selection::Cible> {
+        let mut v = selection::cibles(&self.state.unites, &self.state.aeronefs);
+        v.extend(selection::cibles_munitions(&self.state.munitions, |n| self.ex.position(n)));
+        let c = self.state.catalogue.as_ref();
+        v.extend(selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n)));
+        v
+    }
+
+    /// Choix possibles quand un ordre attend sa cible, les plus proches de `p` d'abord.
+    pub fn possibles(&self, p: Pos) -> Vec<Objet> {
+        let (s, sel) = (self.state, self.sel);
+        let c = s.catalogue.as_ref();
+        let mut v: Vec<(f32, Objet)> = Vec::new();
+        let depots = |v: &mut Vec<(f32, Objet)>| {
+            v.extend(s.depots.iter().map(|d| (d.pos.distance(p), Objet::Depot(d.numero))));
+        };
+        let unites = |v: &mut Vec<(f32, Objet)>, fret: &[u32]| {
+            v.extend(self.ravitaillables(fret).into_iter().map(|(n, q)| (q.distance(p), Objet::Numero(n))));
+        };
+        if sel.lot.is_some() {
+            depots(&mut v);
+            unites(&mut v, &commandement::porteurs_fret(&sel.selection, &self.unites, &self.aeronefs, c));
+        } else if sel.ravitailler.is_some() {
+            unites(&mut v, &commandement::vehicules_fret(&sel.selection, &self.unites, c));
+        } else if sel.choisir_lot {
+            depots(&mut v);
+        } else if sel.transborder == Transbordement::Navire {
+            let pleins =
+                s.navires.iter().filter(|n| !commandement::embarcation(c, n.genre) && commandement::a_debarquer(n));
+            v.extend(pleins.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
+        } else if sel.viser == Some(Ordre::Embarquer) {
+            let soldats = self.unites.iter().any(|u| u.vehicule.is_none() && self.choisi(u.numero));
+            let vehicules = s.unites.iter().filter(|u| {
+                soldats && u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && selection::a_des_places(c, u)
+            });
+            v.extend(vehicules.map(|u| (u.pos.distance(p), Objet::Numero(u.numero))));
+            let poses = s.aeronefs.iter().filter(|a| soldats && a.phase == PhaseVol::Pose && !self.choisi(a.numero));
+            v.extend(poses.map(|a| (a.pos.distance(p), Objet::Numero(a.numero))));
+            let helicos = self.aeronefs.iter().any(|a| self.choisi(a.numero) && !selection::avion(c, a.genre));
+            let ponts = s.navires.iter().filter(|n| helicos && selection::pont(c, n.genre));
+            v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
+        } else if sel.viser == Some(Ordre::Approvisionner) {
+            let vues = crate::constructions::vues(s, p, 3_000.0);
+            v.extend(vues.iter().filter(|x| !x.batie()).map(|x| (x.pos.distance(p), self.emprise(x))));
+        }
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.truncate(POSSIBLES);
+        v.into_iter().map(|x| x.1).collect()
+    }
+}
+
+/// Traits de la surbrillance : pleins et larges.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct TraitsDesignes;
+/// Traits des choix possibles : en pointillés.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct TraitsPossibles;
+
+/// Largeurs et styles des traits, sur le calque `calque`.
+pub fn regler_traits(gizmos: &mut GizmoConfigStore, calque: usize) {
+    let calque = bevy::camera::visibility::RenderLayers::layer(calque);
+    let d = gizmos.config_mut::<TraitsDesignes>().0;
+    (d.line.width, d.render_layers) = (4.0, calque.clone());
+    let p = gizmos.config_mut::<TraitsPossibles>().0;
+    (p.line.width, p.line.style, p.render_layers) = (3.0, GizmoLineStyle::Dotted, calque);
+}
+
+/// Ce qu'il faut pour placer un objet dans le monde.
+pub(crate) struct Scene<'a> {
+    pub vue: &'a Vue,
+    pub relief: Option<&'a Terrain>,
+    pub state: &'a ClientState,
+    pub ex: &'a Extrapolees,
+}
+
+/// Cerne `objet` ; `marge` : de combien on l'élargit (1 : au plus près).
+fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marge: f32, couleur: Color) {
+    let (v, state) = (s.vue, s.state);
+    let pt = |p: Pos| sol(v, s.relief, p);
+    let au_moins = PIXELS * v.echelle;
+    let mut cercle = |c: Vec3, r: f32| {
+        g.circle(Isometry3d::from_translation(c), r.max(au_moins) * marge, couleur).resolution(32);
+    };
+    match objet {
+        Objet::Numero(n) => {
+            let ici = |p: Pos| pt(s.ex.position(*n).unwrap_or(p));
+            let h = Vec3::Z * if s.relief.is_some() { s.ex.hauteur(*n).unwrap_or(0.0) } else { 0.0 };
+            if let Some(u) = state.unites.iter().find(|u| u.numero == *n) {
+                cercle(ici(u.pos), if u.vehicule.is_some() { RAYON_VEHICULE * 1.7 } else { 1.3 });
+            } else if let Some(a) = state.aeronefs.iter().find(|a| a.numero == *n) {
+                cercle(ici(a.pos) + h, RAYON_AERONEF * 1.4);
+            } else if let Some(x) = state.navires.iter().find(|x| x.numero == *n) {
+                // La coque, un peu élargie.
+                let t = state.catalogue.as_ref().and_then(|c| c.navires().get(usize::from(x.genre)));
+                let (l, w) = t.map_or((10.0, 10.0), |t| (t.longueur / 2.0, t.largeur / 2.0));
+                let cap = f32::from(x.cap) / 256.0 * std::f32::consts::TAU;
+                let (l, w) = ((l + 4.0).max(au_moins) * marge, (w + 4.0).max(au_moins) * marge);
+                let (a, b) = (Vec3::new(cap.cos(), cap.sin(), 0.0) * l, Vec3::new(-cap.sin(), cap.cos(), 0.0) * w);
+                let c = ici(x.pos) + Vec3::Z;
+                g.linestrip(
+                    [c + a * 1.15, c + a * 0.6 + b, c - a + b, c - a - b, c + a * 0.6 - b, c + a * 1.15],
+                    couleur,
+                );
+            } else if let Some(m) = state.munitions.iter().find(|m| m.numero == *n) {
+                cercle(ici(m.pos) + h, selection::RAYON_MUNITION / 2.0);
+            }
+        }
+        Objet::Depot(n) => {
+            if let Some(d) = state.depots.iter().find(|d| d.numero == *n) {
+                cercle(pt(d.pos), 7.0);
+            }
+        }
+        Objet::Contour(points) => {
+            let n = points.len().max(1) as f32;
+            let bords: Vec<Vec3> = points.iter().map(|p| pt(*p) + Vec3::Z * 0.3).collect();
+            let centre = bords.iter().sum::<Vec3>() / n;
+            let large = |p: &Vec3| centre + (*p - centre) * marge;
+            g.linestrip(bords.iter().chain(bords.first()).map(large), couleur);
+        }
+        Objet::Sol(p) => {
+            // Quatre traits vers le point : « ici ».
+            let (c, r) = (pt(*p), au_moins.max(1.0) * marge);
+            for k in 0..4 {
+                let a = std::f32::consts::FRAC_PI_4 + k as f32 * std::f32::consts::FRAC_PI_2;
+                let d = Vec3::new(a.cos(), a.sin(), 0.0);
+                g.line(c + d * r * 0.45, c + d * r, couleur);
+            }
+        }
+        Objet::Zone(p, r) => cercle(pt(*p), *r),
+        Objet::Icone(_) => {}
+    }
+}
+
+/// Dessine la surbrillance, les choix possibles et les éclats.
+pub(crate) fn dessiner(
+    s: &Scene,
+    d: &Designation,
+    eclats: &mut Eclats,
+    maintenant: f32,
+    designes: &mut Gizmos<TraitsDesignes>,
+    possibles: &mut Gizmos<TraitsPossibles>,
+) {
+    let vise = d.prevision.objet.as_ref();
+    for o in d.possibles.iter().filter(|o| Some(*o) != vise) {
+        cerner(possibles, s, o, 1.0, alerte());
+    }
+    // « Y aller » ne cerne rien : le curseur suffit, et le sol n'est pas un choix parmi d'autres.
+    if let Some(o) = vise.filter(|_| d.prevision.geste != Geste::Aller) {
+        cerner(designes, s, o, 1.0, PAPIER);
+    }
+    eclats.0.retain(|(_, t)| maintenant - t < ECLAT);
+    for (o, t) in &eclats.0 {
+        let (marge, alpha) = eclat((maintenant - t) / ECLAT, crate::accessibilite::epilepsie());
+        cerner(designes, s, o, marge, PAPIER.with_alpha(alpha));
+    }
+}
+
+/// Un éclat à la part `t` (0 à 1) de sa durée : (marge, opacité). Une seule onde douce ; en
+/// mode `calme` (épilepsie), il s'efface sans bouger et part moins vif.
+fn eclat(t: f32, calme: bool) -> (f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let sortie = 1.0 - (1.0 - t) * (1.0 - t);
+    if calme { (1.0, 0.6 * (1.0 - t)) } else { (1.0 + 0.6 * sortie, (1.0 - t) * (1.0 - t * 0.3)) }
+}
+
+/// Nom de l'ordre à côté du curseur.
+#[derive(Component)]
+pub struct Bulle;
+
+/// Crée la bulle du curseur et l'anneau des icônes.
+pub fn poser_noeuds(mut commands: Commands) {
+    use crate::interface::charte::{PANNEAU, Style, TRAIT_CLAIR};
+    commands.spawn((
+        Bulle,
+        Node {
+            position_type: PositionType::Absolute,
+            padding: UiRect::axes(px(6), px(1)),
+            border: UiRect::all(px(1)),
+            display: Display::None,
+            ..default()
+        },
+        BackgroundColor(PANNEAU),
+        BorderColor::all(TRAIT_CLAIR),
+        GlobalZIndex(50),
+        children![(Text::new(""), Style::Texte(17.0), TextColor(PAPIER))],
+    ));
+    commands.spawn((
+        AnneauIcone,
+        Node {
+            position_type: PositionType::Absolute,
+            border: UiRect::all(px(2)),
+            border_radius: BorderRadius::all(px(6)),
+            display: Display::None,
+            ..default()
+        },
+        BorderColor::all(PAPIER),
+        GlobalZIndex(-1),
+    ));
+}
+
+/// Cerne l'icône sous le curseur, ou celle qu'on vient de choisir.
+pub fn cerner_icone(
+    d: Res<Designation>,
+    eclats: Res<Eclats>,
+    temps: Res<Time>,
+    mut anneau: Query<(&mut Node, &mut BorderColor), With<AnneauIcone>>,
+) {
+    let Ok((mut n, mut bord)) = anneau.single_mut() else { return };
+    let maintenant = temps.elapsed_secs();
+    let recent = eclats.0.iter().rev().find_map(|(o, t)| match o {
+        Objet::Icone(c) if maintenant - t < ECLAT => {
+            let (marge, alpha) = eclat((maintenant - t) / ECLAT, crate::accessibilite::epilepsie());
+            Some((*c, marge, alpha))
+        }
+        _ => None,
+    });
+    let place = recent.or(match d.prevision.objet {
+        Some(Objet::Icone(c)) => Some((c, 1.0, 1.0)),
+        _ => None,
+    });
+    let Some((c, marge, alpha)) = place else {
+        if n.display != Display::None {
+            n.display = Display::None;
+        }
+        return;
+    };
+    let k = crate::accessibilite::echelle_ui();
+    let cote = Vec2::new(crate::positions::LARGEUR + 10.0, crate::positions::HAUTEUR + 10.0) * marge;
+    (n.left, n.top) = (px(c.x / k - cote.x / 2.0), px(c.y / k - cote.y / 2.0));
+    (n.width, n.height, n.display) = (px(cote.x), px(cote.y), Display::Flex);
+    *bord = BorderColor::all(PAPIER.with_alpha(alpha));
+}
+
+/// Texte de la bulle : l'ordre, et le bouton quand c'est le droit.
+pub fn texte_bulle(p: &Prevision) -> Option<(String, bool)> {
+    let nom = p.geste.nom()?;
+    let refus = matches!(p.geste, Geste::Refus(_));
+    Some((if p.droit { format!("Clic droit : {}", minuscule(nom)) } else { nom.to_owned() }, refus))
+}
+
+fn minuscule(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |p| p.to_lowercase().chain(c).collect())
+}
+
+/// Suit le curseur et dit ce que fera le clic.
+pub fn suivre_curseur(
+    d: Res<Designation>,
+    fenetres: Query<&Window>,
+    mut bulle: Query<(&mut Node, &Children), With<Bulle>>,
+    mut textes: Query<(&mut Text, &mut TextColor)>,
+) {
+    let Ok((mut n, enfants)) = bulle.single_mut() else { return };
+    let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
+    let Some(((texte, refus), c)) = texte_bulle(&d.prevision).zip(curseur) else {
+        if n.display != Display::None {
+            n.display = Display::None;
+        }
+        return;
+    };
+    let k = crate::accessibilite::echelle_ui();
+    (n.left, n.top) = (px(c.x / k + 24.0), px(c.y / k + 26.0));
+    n.display = Display::Flex;
+    if let Some((mut t, mut couleur)) = enfants.first().and_then(|e| textes.get_mut(*e).ok()) {
+        if t.0 != texte {
+            t.0 = texte;
+        }
+        let voulue = if refus { KO } else { PAPIER };
+        if couleur.0 != voulue {
+            couleur.0 = voulue;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commandement::tests::{BREST, avec_navires, n, u};
+    use beta1_common::protocol::{DepotVue, EtatVehicule};
+
+    /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
+    /// 11 : ferry plein) et un dépôt (0).
+    fn monde() -> ClientState {
+        let vehicule = Some(EtatVehicule { carburant: 255, passagers: 0 });
+        let mut vbci = u(4, 4, [50.0, 0.0]);
+        vbci.vehicule = vehicule;
+        let mut camion = u(5, 5, [80.0, 0.0]);
+        camion.vehicule = vehicule;
+        ClientState {
+            catalogue: Some(avec_navires()),
+            unites: vec![u(1, 1, [0.0, 0.0]), u(2, 1, [5.0, 0.0]), u(3, 1, [10.0, 0.0]), vbci, camion],
+            navires: vec![n(10, 0, -400.0), beta1_common::protocol::NavireVue { unites: 40, ..n(11, 1, -700.0) }],
+            depots: vec![DepotVue {
+                numero: 0,
+                pos: BREST.offset([0.0, 200.0]),
+                rayon: 40.0,
+                stocks: vec![(0, 500.0)],
+                mairie: false,
+                navire: None,
+            }],
+            ..ClientState::default()
+        }
+    }
+
+    /// Geste prévu en (x, y) avec cette sélection, et son bouton.
+    fn geste(s: &ClientState, sel: &SelectionRes, x: f32, y: f32) -> (Geste, bool) {
+        let (ex, terrain) = (Extrapolees::default(), Terrain::default());
+        let p = Contexte::new(s, sel, &ex, &terrain, 1.5).prevoir(BREST.offset([x, y]));
+        (p.geste, p.droit)
+    }
+
+    fn choisies(n: &[u32]) -> SelectionRes {
+        SelectionRes { selection: crate::selection::Selection(n.iter().copied().collect()), ..default() }
+    }
+
+    #[test]
+    fn le_prochain_clic_selon_ce_qu_on_a_choisi() {
+        let s = monde();
+        // Rien de choisi : on choisit, ou rien.
+        assert_eq!(geste(&s, &choisies(&[]), 0.0, 0.0), (Geste::Choisir, false));
+        assert_eq!(geste(&s, &choisies(&[]), 30.0, 30.0), (Geste::Rien, false));
+        // Des soldats : y aller, embarquer dans le VBCI (à places), choisir le camion (sans).
+        let soldats = choisies(&[1, 2, 3]);
+        assert_eq!(geste(&s, &soldats, 30.0, 30.0), (Geste::Aller, true));
+        assert_eq!(geste(&s, &soldats, 50.0, 1.0), (Geste::Embarquer, true));
+        assert_eq!(geste(&s, &soldats, 80.0, 0.0), (Geste::Choisir, false));
+        // Un engin choisi, sur le ferry ; le ferry choisi, sur l'engin : la même navette.
+        assert_eq!(geste(&s, &choisies(&[10]), -700.0, 0.0), (Geste::Vider, true));
+        assert_eq!(geste(&s, &choisies(&[11]), -400.0, 0.0), (Geste::Vider, true));
+    }
+
+    #[test]
+    fn un_ordre_qui_attend_sa_cible() {
+        let s = monde();
+        let possibles = |sel: &SelectionRes| {
+            let (ex, terrain) = (Extrapolees::default(), Terrain::default());
+            Contexte::new(&s, sel, &ex, &terrain, 1.5).possibles(BREST)
+        };
+        let soldats = choisies(&[1, 2, 3]);
+        assert!(possibles(&soldats).is_empty(), "aucun ordre n'attend");
+        // Embarquer : le VBCI seul ; ailleurs, le curseur le refuse au lieu d'y envoyer les soldats.
+        let embarquer = SelectionRes { viser: Some(Ordre::Embarquer), ..soldats };
+        assert_eq!(possibles(&embarquer), vec![Objet::Numero(4)]);
+        assert_eq!(geste(&s, &embarquer, 50.0, 0.0), (Geste::Embarquer, false));
+        assert!(matches!(geste(&s, &embarquer, 30.0, 30.0), (Geste::Refus(_), false)));
+        // Navette : le ferry plein, pas l'engin ; puis la grève, n'importe où.
+        let navette = SelectionRes { transborder: Transbordement::Navire, ..choisies(&[10]) };
+        assert_eq!(possibles(&navette), vec![Objet::Numero(11)]);
+        assert_eq!(geste(&s, &navette, -700.0, 0.0), (Geste::Vider, false));
+        assert!(matches!(geste(&s, &navette, 0.0, 0.0), (Geste::Refus(_), false)));
+        let greve = SelectionRes { transborder: Transbordement::Plage(11), ..choisies(&[10]) };
+        assert_eq!(geste(&s, &greve, 0.0, 0.0), (Geste::Debarquer, false));
+        // Charger : liste ouverte, les dépôts ; lot choisi, dépôts et unités sauf le camion lui-même.
+        let liste = SelectionRes { choisir_lot: true, ..choisies(&[5]) };
+        assert_eq!(possibles(&liste), vec![Objet::Depot(0)]);
+        assert_eq!(geste(&s, &liste, 3.0, 200.0), (Geste::Puiser, false));
+        let lot = SelectionRes { lot: Some((0, 0)), ..choisies(&[5]) };
+        assert_eq!(possibles(&lot).len(), 5);
+        assert!(!possibles(&lot).contains(&Objet::Numero(5)));
+        assert_eq!(geste(&s, &lot, 30.0, 30.0), (Geste::Livrer, false));
+    }
+
+    #[test]
+    fn un_eclat_est_une_seule_onde_douce() {
+        for calme in [false, true] {
+            let v: Vec<(f32, f32)> = (0..=20).map(|k| eclat(k as f32 / 20.0, calme)).collect();
+            // L'opacité ne fait que baisser, jusqu'à rien ; il ne se resserre jamais.
+            assert!(v.windows(2).all(|x| x[1].1 < x[0].1 && x[1].0 >= x[0].0), "{v:?}");
+            assert_eq!(v[20].1, 0.0);
+        }
+        assert!((0..=20).all(|k| eclat(k as f32 / 20.0, true).0 == 1.0), "immobile en mode épilepsie");
+    }
+
+    #[test]
+    fn un_second_clic_relance_le_meme_eclat() {
+        let mut e = Eclats::default();
+        for k in 0..10 {
+            e.eclairer(Objet::Numero(7), 0.1 * k as f32);
+        }
+        assert_eq!(e.0.len(), 1);
+        for n in 0..20 {
+            e.eclairer(Objet::Numero(n), 1.0);
+        }
+        assert_eq!(e.0.len(), ECLATS);
+    }
+
+    #[test]
+    fn la_bulle_dit_le_bouton_et_l_ordre() {
+        let p = Prevision::droit(Geste::Embarquer, Objet::Numero(3));
+        assert_eq!(texte_bulle(&p), Some(("Clic droit : embarquer".to_owned(), false)));
+        let p = Prevision::gauche(Geste::Livrer, Objet::Depot(3));
+        assert_eq!(texte_bulle(&p), Some(("Livrer ici".to_owned(), false)));
+        assert_eq!(
+            texte_bulle(&Prevision::refus("Choisir un chantier")),
+            Some(("Choisir un chantier".to_owned(), true))
+        );
+        // Choisir et y aller : le curseur suffit.
+        assert_eq!(texte_bulle(&Prevision::gauche(Geste::Choisir, Objet::Numero(3))), None);
+        assert_eq!(texte_bulle(&Prevision::RIEN), None);
+    }
+}

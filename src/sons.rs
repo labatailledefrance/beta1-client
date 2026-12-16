@@ -15,7 +15,8 @@
 //!   avions (postcombustion à la montée) et turbopropulseurs, moteurs des véhicules en
 //!   marche (chenillés, camions, autres) et des navires, les plus proches de chaque
 //!   sorte ; rumeur et course des zombies proches, incendies ; vent selon la météo,
-//!   pluie, oiseaux, vagues près de la mer ; musique au menu principal.
+//!   pluie, oiseaux, vagues près de la mer ; musique au menu principal. Les bruits de fond
+//!   n'ont pas de raccord audible ([`crate::ambiance`]).
 //!
 //! Sons nommés ([`son_tir`], [`son_explosion`]…) : demandés à leur premier usage
 //! (`sons/<nom>.wav`, provisoires de `beta1-assets` en attendant les vrais). Pas
@@ -36,17 +37,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{ETAT_CHASSE, PhaseVol, U_EN_MARCHE};
-use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume};
+use bevy::audio::{AddAudioSource, AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use crate::ambiance::{Nappe, Vent};
 use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes, StateRes, VueRes};
 use crate::options::{Canal, Volumes};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
 /// Fichiers lus dans `sons/` de la publication d'assets.
-pub const FICHIERS: [&str; 23] = [
+pub const FICHIERS: [&str; 22] = [
     "fusil_0.wav",
     "fusil_1.wav",
     "fusil_2.wav",
@@ -69,7 +71,6 @@ pub const FICHIERS: [&str; 23] = [
     "moteur.wav",
     "reacteur.wav",
     "rotor.wav",
-    "vent.ogg",
 ];
 /// Vagues, à part : le tableau ci-dessus garde les rangs des sons de bataille.
 const VAGUES: &str = "vagues.ogg";
@@ -84,7 +85,6 @@ const ZOMBIES: std::ops::Range<usize> = 9..19;
 const MOTEUR: usize = 19;
 const REACTEUR: usize = 20;
 const ROTOR: usize = 21;
-const VENT: usize = 22;
 const RANG_VAGUES: usize = FICHIERS.len();
 
 /// Ordres envoyés (`interface::envoyer`) : chaque nouvel ordre joue `interface-ordre`.
@@ -174,7 +174,9 @@ pub struct SonsPlugin;
 
 impl Plugin for SonsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SonsRes>()
+        app.add_audio_source::<Vent>()
+            .add_audio_source::<Nappe>()
+            .init_resource::<SonsRes>()
             .insert_non_send(Requetes::<ReqSon>::new())
             .insert_non_send(Requetes::<ReqNomme>::new())
             .add_systems(Update, (charger, ponctuels, boucles));
@@ -206,6 +208,15 @@ enum Boucle {
 }
 
 impl Boucle {
+    /// Bruit de fond sans rythme : joué par morceaux enchaînés ([`Nappe`]), sans raccord audible.
+    /// Un moteur ou un rotor, lui, a sa période dans son fichier.
+    fn nappe(self) -> bool {
+        matches!(
+            self,
+            Boucle::Vagues | Boucle::Pluie | Boucle::Oiseaux | Boucle::Foule | Boucle::Incendie | Boucle::Navire(_)
+        )
+    }
+
     /// Catégorie du son, pour son volume.
     fn canal(self) -> Canal {
         match self {
@@ -261,12 +272,15 @@ struct SonsRes {
     /// Voix ponctuelles en cours.
     voix: Vec<Entity>,
     boucles: HashMap<Boucle, Entity>,
+    /// Nappes décodées, avec le fichier dont elles viennent ; `None` : trop court.
+    nappes: HashMap<Boucle, (AssetId<AudioSource>, Option<Handle<Nappe>>)>,
     /// Prochain cri de zombie (s) et tirage pseudo-aléatoire (pas de déterminisme ici).
     prochain_cri: f32,
     alea: u64,
-    /// Obus qui ont déjà sifflé ; ordres envoyés et alertes déjà annoncés.
+    /// Obus qui ont déjà sifflé ; ordres envoyés, choix faits et alertes déjà annoncés.
     siffles: HashSet<u32>,
     ordres: u64,
+    choix: u64,
     alerte: Option<u64>,
 }
 
@@ -445,6 +459,12 @@ fn ponctuels(
     if souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over()) {
         interface.push("interface-clic");
     }
+    // Clic dans le monde qui a choisi quelque chose.
+    let choix = crate::designation::CHOIX.load(Ordering::Relaxed);
+    if choix != s.choix {
+        s.choix = choix;
+        interface.push("interface-clic");
+    }
     let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
     if ordres != s.ordres {
         s.ordres = ordres;
@@ -620,6 +640,9 @@ fn boucles(
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut sinks: Query<&mut AudioSink>,
     volumes: Res<Volumes>,
+    sources: Res<Assets<AudioSource>>,
+    mut vents: ResMut<Assets<Vent>>,
+    mut nappes: ResMut<Assets<Nappe>>,
 ) {
     let s = &mut *s;
     let etat = &state.0;
@@ -633,7 +656,7 @@ fn boucles(
     let force = (vent[0].hypot(vent[1]) / 15.0).clamp(0.0, 1.0);
     let hauteur = cameras.single().map_or(0.0, |t| t.translation.z);
     let haut = (hauteur / 2000.0).clamp(0.0, 1.0);
-    voulues.push((Boucle::Vent, 0.06 + 0.3 * force + 0.15 * haut, 0.9 + 0.2 * force, None));
+    voulues.push((Boucle::Vent, 0.05 + 0.3 * force + 0.05 * haut, 0.9 + 0.2 * force, None));
     if let (Some(v), Some(oeil)) = (&vue.0, oreille(&cameras, &globe)) {
         let ici = |p: Pos, h: f32| crate::app::sol(v, Some(&terrain), p) + Vec3::Z * h;
         // Vagues : part de la mer autour du point visé, atténuée par la hauteur de l'œil.
@@ -649,13 +672,13 @@ fn boucles(
         let pluie = etat.meteo.pluie_mmh();
         let bas = 1.0 - (hauteur / 600.0).clamp(0.0, 1.0);
         if pluie > 0.0 {
-            voulues.push((Boucle::Pluie, (0.1 + pluie / 8.0).min(0.6) * (0.4 + 0.6 * bas), 1.0, Some("pluie")));
+            voulues.push((Boucle::Pluie, (0.05 + pluie / 25.0).min(0.25) * (0.4 + 0.6 * bas), 1.0, Some("pluie")));
         } else if force < 0.5 && mer < 5 {
-            voulues.push((Boucle::Oiseaux, 0.12 * bas, 1.0, Some("oiseaux")));
+            voulues.push((Boucle::Oiseaux, 0.05 * bas, 1.0, Some("oiseaux")));
         }
         // Incendie : la tile en feu la plus proche, d'autant plus fort qu'elle brûle.
         if let Some((d, n)) = incendie_proche(etat, v, &terrain, oeil) {
-            let vol = volume(Portee { reference: 150.0, gain: 0.7 }, d) * (n as f32 / 400.0).clamp(0.2, 1.0);
+            let vol = volume(Portee { reference: 150.0, gain: 0.4 }, d) * (n as f32 / 400.0).clamp(0.2, 1.0);
             voulues.push((Boucle::Incendie, vol, 1.0, Some("incendie")));
         }
         // Zombies proches : la rumeur de la foule, et la course de ceux qui chassent.
@@ -717,7 +740,7 @@ fn boucles(
             if en_route {
                 let d = oeil.distance(ici(ex.position(n.numero).unwrap_or(n.pos), 0.0));
                 navires.push((
-                    volume(Portee { reference: 120.0, gain: 0.6 }, d),
+                    volume(Portee { reference: 120.0, gain: 0.3 }, d),
                     (Boucle::Navire(n.numero), 1.0, Some("moteur-navire")),
                 ));
             }
@@ -751,22 +774,42 @@ fn boucles(
                     Boucle::Rotor(_) => Some(ROTOR),
                     Boucle::Reacteur(_) => Some(REACTEUR),
                     Boucle::Moteur(_) => Some(MOTEUR),
-                    Boucle::Vent => Some(VENT),
                     Boucle::Vagues => Some(RANG_VAGUES),
                     _ => None,
                 };
+                let reglages = PlaybackSettings { volume: Volume::Linear(vol), speed: vitesse, ..default() };
+                if b == Boucle::Vent {
+                    let vent = vents.add(Vent { graine: s.tirer() });
+                    s.boucles.insert(b, commands.spawn((AudioPlayer(vent), reglages)).id());
+                    continue;
+                }
                 let noms: Vec<String> = nom.into_iter().map(str::to_owned).collect();
                 let Some(h) = s.choisir(&noms, rang) else { continue };
+                if b.nappe() {
+                    // Décodée une fois ; trop courte, elle reste une boucle.
+                    let decodee = match s.nappes.get(&b) {
+                        Some((source, n)) if *source == h.id() => n.clone(),
+                        _ => {
+                            let Some(source) = sources.get(&h) else { continue };
+                            let n = Nappe::new(source, s.tirer()).map(|n| nappes.add(n));
+                            s.nappes.insert(b, (h.id(), n.clone()));
+                            n
+                        }
+                    };
+                    if let Some(n) = decodee {
+                        s.boucles.insert(b, commands.spawn((AudioPlayer(n), reglages)).id());
+                        continue;
+                    }
+                }
                 // Départ décalé dans la boucle : deux rotors ne battent pas ensemble.
                 let depart = std::time::Duration::from_millis(s.tirer() % 3000);
                 let e = commands
                     .spawn((
                         AudioPlayer(h),
                         PlaybackSettings {
-                            volume: Volume::Linear(vol),
-                            speed: vitesse,
+                            mode: bevy::audio::PlaybackMode::Loop,
                             start_position: Some(depart),
-                            ..PlaybackSettings::LOOP
+                            ..reglages
                         },
                     ))
                     .id();
@@ -894,7 +937,6 @@ mod tests {
         assert_eq!(FICHIERS[MOTEUR], "moteur.wav");
         assert_eq!(FICHIERS[REACTEUR], "reacteur.wav");
         assert_eq!(FICHIERS[ROTOR], "rotor.wav");
-        assert_eq!(FICHIERS[VENT], "vent.ogg");
         assert_eq!(FICHIERS[EXPLOSION_LOURDE], "explosion_1.wav");
         assert!(ZOMBIES.clone().all(|k| FICHIERS[k].starts_with("zombie_")));
         assert!(MITRAILLEUSES.iter().all(|&k| FICHIERS[k].starts_with("mitrailleuse_")));
