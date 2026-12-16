@@ -1,5 +1,5 @@
 //! Ce que fera le prochain clic : l'objet sous le curseur, l'ordre qu'il donnerait, et les
-//! autres choix possibles à l'écran. Trois retours au joueur (C-03) :
+//! autres choix possibles à l'écran. Trois retours au joueur (D-04) :
 //!
 //! - la **surbrillance** : l'objet désigné, cerné d'un trait plein ; tant qu'un ordre attend sa
 //!   cible, les choix possibles, cernés de pointillés ;

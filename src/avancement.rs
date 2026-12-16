@@ -1,4 +1,4 @@
-//! Barres de progression des actions en cours (C-03), au-dessus de ceux qui les font, sans rien
+//! Barres de progression des actions en cours (D-04), au-dessus de ceux qui les font, sans rien
 //! choisir : chargement, plein, munitions, mise en batterie, tir, soins, corps ramassés ou
 //! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), et chantiers (leur
 //! avancement est dans leur construction). Le bouton « Avancement » ([`crate::calques`]) les
