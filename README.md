@@ -42,7 +42,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | Commande | Effet |
 |---|---|
 | Flèches ou ZQSD (WASD en QWERTY), clic gauche glissé | Déplacer la caméra (sauf en Construction, un élément en main : le glisser trace une ligne) |
-| Molette ou pavé tactile (deux doigts) · bouton du milieu glissé, ou Alt + clic gauche glissé (Option sur Mac) | Zoomer vers le curseur (de très loin : le globe) · tourner autour du point visé, de près |
+| Molette ou pavé tactile (deux doigts) · bouton du milieu glissé, ou Alt + clic gauche glissé (Option sur Mac) | Zoomer vers le curseur (de très loin : le globe) · tourner autour du point visé, de près ; au plus bas, continuer vers le bas lève le regard vers le ciel |
 | 1 à 6 | Voler vers un territoire de la liste en haut à droite (métropole, Antilles, Guyane, La Réunion, Mayotte, Saint-Pierre-et-Miquelon) |
 | Clic · Maj + clic · Maj + glisser | Choisir une unité · en ajouter ou en retirer une · choisir celles du rectangle |
 | Clic droit | La sélection y va ; sur un véhicule arrêté ou un aéronef posé, les soldats choisis embarquent ; sur un chantier, les bâtisseurs choisis vont bâtir sa zone et les véhicules de fret choisis l'approvisionnent (ils y portent ce qui manque aux chantiers de la zone, du dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque) ; un avion se pose sur la piste la plus proche, s'il y reste un emplacement libre de son gabarit ; sur un navire qui a un pont d'envol (PHA), les hélicoptères choisis vont s'y poser et s'y ravitailler ; les engins de débarquement choisis en commencent la navette : un clic sur la grève, et ils y débarquent ses formations puis ses stocks, jusqu'à l'avoir vidé (un navire choisi, sur un engin : de même) |
@@ -136,7 +136,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
-| `LBDF_DEPART` | Caméra de départ : `x,y[,m/px[,inclinaison °[,cap °]]]`, x et y en km dans la projection du territoire | celle du serveur |
+| `LBDF_DEPART` | Caméra de départ : `x,y[,m/px[,inclinaison °[,cap °]]]`, x et y en km dans la projection du territoire ; sous 11,5°, le regard se lève (jusqu'à −51,6°) | celle du serveur |
 | `LBDF_VOL` | Secondes : passé ce délai depuis le lancement, la caméra avance comme la touche Z tenue (chargement en mouvement, avec `LBDF_DEPART` et `LBDF_MESURE`) | absente |
 | `LBDF_CAPTURE` | `fichier.png[,secondes[,nombre[,intervalle]]]` : capture d'écran après le chargement, puis sortie (`,@secondes` : depuis le lancement) ; avec `nombre`, une rafale `fichier-01.png`… espacée de `intervalle` secondes | 20 s |
 | `LBDF_MESURE` | Définie : toutes les 5 s, écrit dans le journal les images par seconde, le temps CPU du monde et du rendu, le temps GPU de l'image et de chaque passe, et ce qui est dessiné (entités, maillages visibles par matériau, éléments des phases de rendu) ; coupe la synchronisation verticale. `tout` : en plus, tous les diagnostics de Bevy | absente |

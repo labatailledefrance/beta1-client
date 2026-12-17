@@ -536,9 +536,6 @@ pub struct ResumeSante {
 
 /// Résumé de santé des personnes choisies ; `None` sans personne (véhicules, aéronefs seuls).
 pub fn sante(sel: &Selection, unites: &[UniteVue]) -> Option<ResumeSante> {
-    use beta1_common::protocol::{
-        S_BLESSE, S_BLESSE_GUERRE, S_DEBANDADE, S_GRAVE, S_INAPTE, S_MALADE, S_OPERE, S_PSYCHIQUE,
-    };
     let v: Vec<_> = unites.iter().filter(|u| sel.0.contains(&u.numero)).filter_map(|u| u.sante).collect();
     if v.is_empty() {
         return None;
@@ -556,7 +553,20 @@ pub fn sante(sel: &Selection, unites: &[UniteVue]) -> Option<ResumeSante> {
         ("Usure", moy(|s| s.usure), true),
         ("Expérience", moy(|s| s.experience), false),
     ];
-    let etats = [
+    let etats = ETATS_SANTE
+        .into_iter()
+        .map(|(bit, nom)| (nom, v.iter().filter(|s| s.etat & bit != 0).count()))
+        .filter(|(_, k)| *k > 0)
+        .collect();
+    Some(ResumeSante { jauges, etats })
+}
+
+/// États de santé `S_*`, en clair.
+pub const ETATS_SANTE: [(u8, &str); 8] = {
+    use beta1_common::protocol::{
+        S_BLESSE, S_BLESSE_GUERRE, S_DEBANDADE, S_GRAVE, S_INAPTE, S_MALADE, S_OPERE, S_PSYCHIQUE,
+    };
+    [
         (S_BLESSE, "blessé léger"),
         (S_GRAVE, "blessé grave"),
         (S_OPERE, "opéré"),
@@ -566,11 +576,125 @@ pub fn sante(sel: &Selection, unites: &[UniteVue]) -> Option<ResumeSante> {
         (S_BLESSE_GUERRE, "blessé de guerre"),
         (S_INAPTE, "inapte"),
     ]
-    .into_iter()
-    .map(|(bit, nom)| (nom, v.iter().filter(|s| s.etat & bit != 0).count()))
-    .filter(|(_, k)| *k > 0)
-    .collect();
-    Some(ResumeSante { jauges, etats })
+};
+
+/// États de santé `S_*` en clair (« blessé grave, malade ») ; vide s'il va bien.
+pub fn etat_sante(etat: u8) -> String {
+    ETATS_SANTE.iter().filter(|(bit, _)| etat & bit != 0).map(|(_, nom)| *nom).collect::<Vec<_>>().join(", ")
+}
+
+/// Contenant dont la fiche est ouverte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contenant {
+    /// Un bâtiment (B-02) : ses occupants en sortent.
+    Batiment,
+    /// Un véhicule ou un aéronef (son numéro) : ses passagers en débarquent.
+    Vehicule(u32),
+}
+
+/// Un occupant, sur une ligne de la fiche.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Occupant {
+    /// Numéro (celui des ordres).
+    pub numero: u32,
+    /// Nom de son type.
+    pub nom: String,
+    /// États de santé en clair ; vide s'il va bien.
+    pub etat: String,
+}
+
+/// Fiche d'un contenant : qui est dedans, et ce qu'on peut leur ordonner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fiche {
+    pub contenant: Contenant,
+    /// Nom du contenant (« Bâtiment », le type du véhicule).
+    pub nom: String,
+    /// Occupants, par numéro.
+    pub occupants: Vec<Occupant>,
+    /// Combien à bord (la liste d'un véhicule arrive à part : elle peut manquer un instant).
+    pub nombre: usize,
+    /// Zombies entrés (bâtiment).
+    pub zombies: u32,
+    /// Pourquoi personne ne peut descendre seul maintenant (aéronef en vol, sur un pont).
+    pub bloque: Option<&'static str>,
+    /// Tous peuvent descendre ensemble (sur un pont, ils passent à bord du navire).
+    pub tous: bool,
+    /// Le véhicule roule : ceux qu'on fait descendre attendront l'arrêt.
+    pub en_marche: bool,
+}
+
+/// Fiche du bâtiment `batiment` (sa tile, son identifiant) : vide s'il n'est pas dans la liste
+/// des bâtiments occupés (ses occupants sont à sa porte, dans la liste des unités).
+pub fn fiche_batiment(
+    batiment: (beta1_common::geo::TileId, u64),
+    batiments: &[beta1_common::protocol::BatimentVue],
+    unites: &[UniteVue],
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Fiche {
+    let b = batiments.iter().find(|b| (b.tile, b.batiment) == batiment);
+    let occupants: Vec<Occupant> = b
+        .into_iter()
+        .flat_map(|b| &b.occupants)
+        .filter_map(|n| unites.iter().find(|u| u.numero == *n))
+        .map(|u| Occupant {
+            numero: u.numero,
+            nom: c.map_or_else(|| "Unité".to_owned(), |c| textes.nom_unite(c, u.genre)),
+            etat: u.sante.map(|s| etat_sante(s.etat)).unwrap_or_default(),
+        })
+        .collect();
+    Fiche {
+        contenant: Contenant::Batiment,
+        nom: "Bâtiment".to_owned(),
+        nombre: b.map_or(0, |b| b.occupants.len()),
+        occupants,
+        zombies: b.map_or(0, |b| b.zombies),
+        bloque: None,
+        tous: true,
+        en_marche: false,
+    }
+}
+
+/// Fiche du véhicule ou de l'aéronef choisi, s'il n'y en a qu'un dans la sélection : ses
+/// passagers, d'après la dernière liste reçue (`passagers`) s'il en compte.
+pub fn fiche_vehicule(
+    sel: &Selection,
+    unites: &[UniteVue],
+    aeronefs: &[AeronefVue],
+    passagers: &BTreeMap<u32, Vec<beta1_common::protocol::PassagerVue>>,
+    c: Option<&Catalogue>,
+    textes: &Textes,
+) -> Option<Fiche> {
+    let vehicules = unites.iter().filter(|u| sel.0.contains(&u.numero) && crate::selection::a_des_places(c, u));
+    let vehicules = vehicules.map(|u| {
+        let nombre = u.vehicule.map_or(0, |e| usize::from(e.passagers));
+        let nom = c.map_or_else(|| "Véhicule".to_owned(), |c| textes.nom_unite(c, u.genre));
+        (u.numero, nom, nombre, (), u.drapeaux & U_EN_MARCHE != 0)
+    });
+    let appareils = aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && a.passagers > 0).map(|a| {
+        let (bloque, tous) = match (a.phase, a.pont) {
+            (PhaseVol::Pose, None) => (None, true),
+            (PhaseVol::Pose, Some(_)) => (Some("Sur un pont d'envol : tous passent à bord du navire"), true),
+            _ => (Some("En vol : ils descendront une fois posé"), false),
+        };
+        let nom = c.map_or_else(|| "Aéronef".to_owned(), |c| textes.nom_aeronef(c, a.genre));
+        (a.numero, nom, usize::from(a.passagers), (bloque, tous), false)
+    });
+    let mut contenants = vehicules.map(|(n, nom, k, _, m)| (n, nom, k, (None, true), m)).chain(appareils);
+    let (numero, nom, nombre, (bloque, tous), en_marche) = contenants.next()?;
+    if contenants.next().is_some() {
+        return None;
+    }
+    let liste = passagers.get(&numero).filter(|_| nombre > 0).map(Vec::as_slice).unwrap_or_default();
+    let occupants = liste
+        .iter()
+        .map(|p| Occupant {
+            numero: p.numero,
+            nom: c.map_or_else(|| "Unité".to_owned(), |c| textes.nom_unite(c, p.genre)),
+            etat: etat_sante(p.etat),
+        })
+        .collect();
+    Some(Fiche { contenant: Contenant::Vehicule(numero), nom, occupants, nombre, zombies: 0, bloque, tous, en_marche })
 }
 
 /// Ordre en cours de la sélection.
@@ -1544,6 +1668,82 @@ pub(crate) mod tests {
             assert_eq!(possible(o, &sel(&[32]), &[], &[], None), Err("Une munition en vol ne reçoit pas d'ordre."));
         }
         assert_eq!(possible(Ordre::Tenir, &sel(&[0, 32]), &[u(0, 1, [0.0, 0.0])], &[], None), Ok(()));
+    }
+
+    #[test]
+    fn fiches_d_un_batiment_d_un_vehicule_et_d_un_aeronef() {
+        use beta1_common::protocol::{BatimentVue, PassagerVue, S_GRAVE, S_MALADE, SanteVue};
+        let c = catalogue();
+        let t = Textes::new(&c);
+        let b = (BREST.tile, 42u64);
+        // Un bâtiment hors de la liste des bâtiments occupés : vide.
+        let f = fiche_batiment(b, &[], &[], Some(&c), &t);
+        assert_eq!((f.nombre, f.occupants.len(), f.zombies), (0, 0, 0));
+        let sante =
+            SanteVue { fatigue: 0, moral: 0, faim: 0, soif: 0, usure: 0, experience: 0, etat: S_GRAVE | S_MALADE };
+        let unites = vec![u(0, 0, [0.0, 0.0]), UniteVue { sante: Some(sante), ..u(1, 1, [0.0, 0.0]) }];
+        let occupe = [BatimentVue { tile: b.0, batiment: b.1, occupants: vec![0, 1], zombies: 2 }];
+        let f = fiche_batiment(b, &occupe, &unites, Some(&c), &t);
+        assert_eq!((f.nombre, f.zombies, f.contenant, f.tous), (2, 2, Contenant::Batiment, true));
+        let lignes: Vec<(&str, &str)> = f.occupants.iter().map(|o| (o.nom.as_str(), o.etat.as_str())).collect();
+        assert_eq!(lignes, [("Chef de groupe", ""), ("Fusilier", "blessé grave, malade")]);
+
+        // Un VBCI choisi : ses passagers, d'après la liste reçue.
+        let vbci = UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 2 }), ..u(9, 4, [20.0, 0.0]) };
+        let mut passagers = BTreeMap::new();
+        let p = |numero, genre, etat| PassagerVue { numero, genre, etat };
+        passagers.insert(9, vec![p(3, 3, 0), p(5, 1, S_GRAVE)]);
+        let unites = vec![u(0, 0, [0.0, 0.0]), vbci];
+        let f = fiche_vehicule(&sel(&[9]), &unites, &[], &passagers, Some(&c), &t).unwrap();
+        assert_eq!(
+            (f.contenant, f.nom.as_str(), f.nombre, f.bloque, f.tous),
+            (Contenant::Vehicule(9), "VBCI", 2, None, true)
+        );
+        let lignes: Vec<(u32, &str)> = f.occupants.iter().map(|o| (o.numero, o.etat.as_str())).collect();
+        assert_eq!(lignes, [(3, ""), (5, "blessé grave")]);
+        // Avec d'autres unités choisies, la fiche du seul véhicule ; en marche, ils attendront l'arrêt.
+        let roule = vec![u(0, 0, [0.0, 0.0]), UniteVue { drapeaux: U_EN_MARCHE, ..vbci }];
+        assert!(fiche_vehicule(&sel(&[0, 9]), &roule, &[], &passagers, Some(&c), &t).unwrap().en_marche);
+        // Vidé : la dernière liste reçue ne compte plus.
+        let vide = [UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 0 }), ..vbci }];
+        assert!(fiche_vehicule(&sel(&[9]), &vide, &[], &passagers, Some(&c), &t).unwrap().occupants.is_empty());
+        // Un fantassin n'a pas de fiche ; deux véhicules non plus.
+        assert!(fiche_vehicule(&sel(&[0]), &unites, &[], &passagers, Some(&c), &t).is_none());
+        let deux = [vbci, UniteVue { numero: 10, ..vbci }];
+        assert!(fiche_vehicule(&sel(&[9, 10]), &deux, &[], &passagers, Some(&c), &t).is_none());
+
+        // Un NH90 : posé, chacun peut descendre ; sur un pont, tous ensemble ; en vol, personne.
+        let nh90 = AeronefVue {
+            numero: 20,
+            genre: 0,
+            pos: BREST,
+            hauteur: 0,
+            cap: 0,
+            phase: PhaseVol::Pose,
+            carburant: 255,
+            passagers: 1,
+            but: None,
+            patrouille: None,
+            emport: 0,
+            frappe: None,
+            emplacement: None,
+            pont: None,
+            munitions: 0,
+            fret: None,
+        };
+        passagers.insert(20, vec![p(6, 1, 0)]);
+        let fiche = |a: AeronefVue| fiche_vehicule(&sel(&[20]), &[], &[a], &passagers, Some(&c), &t).unwrap();
+        let f = fiche(nh90);
+        assert_eq!((f.occupants.len(), f.bloque, f.tous), (1, None, true));
+        let f = fiche(AeronefVue { pont: Some(3), ..nh90 });
+        assert!(f.bloque.is_some() && f.tous);
+        let f = fiche(AeronefVue { phase: PhaseVol::Croisiere, ..nh90 });
+        assert!(f.bloque.is_some() && !f.tous);
+        // Sans passager, un aéronef n'a pas de fiche.
+        assert!(
+            fiche_vehicule(&sel(&[20]), &[], &[AeronefVue { passagers: 0, ..nh90 }], &passagers, Some(&c), &t)
+                .is_none()
+        );
     }
 
     #[test]

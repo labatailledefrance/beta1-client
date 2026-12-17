@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, NavireVue, PointItineraire, UniteVue,
+    AeronefVue, ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, NavireVue, PointItineraire, UniteVue,
 };
 
 use crate::selection::Selection;
@@ -91,10 +91,12 @@ pub fn restant(depart: Pos, points: &[PointItineraire], pos: Pos) -> Option<Rest
     Some(Restant { trace, distance, secondes })
 }
 
-/// Unités à suivre pour la sélection : les unités au sol et les navires choisis, par numéro
-/// croissant, [`MAX_SUIVIES`] au plus (les aéronefs volent droit vers leur but).
-pub fn a_suivre(sel: &Selection, unites: &[UniteVue], navires: &[NavireVue]) -> Vec<u32> {
-    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero));
+/// Unités à suivre pour la sélection : les unités au sol et les navires choisis, et les
+/// aéronefs choisis qui ont des passagers (leur liste ; ils volent droit vers leur but), par
+/// numéro croissant, [`MAX_SUIVIES`] au plus.
+pub fn a_suivre(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], navires: &[NavireVue]) -> Vec<u32> {
+    let portent = aeronefs.iter().filter(|a| a.passagers > 0).map(|a| a.numero);
+    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero)).chain(portent);
     let mut n: Vec<u32> = numeros.filter(|n| sel.0.contains(n)).collect();
     n.sort_unstable();
     n.dedup();
@@ -243,9 +245,9 @@ mod tests {
         let sel = Selection([3, 1, 40, 2].into_iter().collect());
         let unites: Vec<UniteVue> = (0..40).map(|n| unite(n, BREST)).collect();
         // 40 n'est pas une unité au sol vue (aéronef, chantier) : pas suivie.
-        assert_eq!(a_suivre(&sel, &unites, &[]), vec![1, 2, 3]);
+        assert_eq!(a_suivre(&sel, &unites, &[], &[]), vec![1, 2, 3]);
         let tout = Selection((0..100).collect());
-        assert_eq!(a_suivre(&tout, &unites, &[]).len(), MAX_SUIVIES);
+        assert_eq!(a_suivre(&tout, &unites, &[], &[]).len(), MAX_SUIVIES);
         let mut a = Abonnement::default();
         assert_eq!(a.message(vec![1, 2]), Some(ClientMessage::Suivre { unites: vec![1, 2] }));
         assert_eq!(a.message(vec![1, 2]), None);

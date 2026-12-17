@@ -5,7 +5,8 @@
 //! orbite, comme dans P-26). Le zoom se règle en **mètres par pixel** au centre
 //! de l'écran ; la distance de la caméra s'en déduit avec la hauteur de la
 //! fenêtre. De près, on voit le sol en biais ; de loin (au-delà de 6 km), la
-//! caméra est d'aplomb et le nord en haut : la carte d'état-major (C-02).
+//! caméra est d'aplomb et le nord en haut : la carte d'état-major (C-02). Sous
+//! l'orbite la plus basse, l'œil ne descend plus : il lève le regard vers le ciel.
 //!
 //! Le rendu travaille en mètres relatifs à une **origine** (une tile) proche de
 //! la caméra : des f32 précis au millimètre. Au-delà de 5 km, l'origine est
@@ -38,6 +39,12 @@ pub const CAP_NORD: f32 = -std::f32::consts::FRAC_PI_2;
 pub const INCLINAISON_DEPART: f32 = 0.9;
 /// Inclinaison d'aplomb (un peu moins que π/2 : `looking_at` garde un haut défini).
 pub const APLOMB: f32 = 1.5607;
+/// Orbite la plus basse (radians au-dessus de l'horizon) : en deçà, l'œil reste où il est et
+/// le regard se lève (on lève la tête).
+pub const ORBITE_MIN: f32 = 0.2;
+/// Regard levé au plus (radians) : le centre de l'écran à 52° au-dessus de l'horizon, le haut
+/// de l'écran à 72° (champ de 40°).
+pub const REGARD_MAX: f32 = 1.1;
 
 /// Interpolation douce de 0 (x ≤ a) à 1 (x ≥ b).
 pub fn lisse(a: f32, b: f32, x: f32) -> f32 {
@@ -56,7 +63,8 @@ pub struct Vue {
     pub origine: TileId,
     /// Cap de la caméra vue du point visé (radians, 0 : la caméra est à l'est).
     pub cap: f32,
-    /// Inclinaison voulue de près (radians au-dessus de l'horizon).
+    /// Inclinaison voulue de près (radians au-dessus de l'horizon) ; sous [`ORBITE_MIN`], de
+    /// combien le regard se lève (voir [`Vue::regard`]).
     pub inclinaison: f32,
     envoyee: Option<Pos>,
 }
@@ -97,7 +105,8 @@ impl Vue {
     /// Cap et inclinaison effectifs à `distance` m : d'aplomb au-delà de 6 km,
     /// nord en haut au-delà de 7 km (carte d'état-major).
     pub fn angles(&self, distance: f32) -> (f32, f32) {
-        let p = self.inclinaison + (APLOMB - self.inclinaison) * lisse(1200.0, 6000.0, distance);
+        let i = self.inclinaison.max(ORBITE_MIN);
+        let p = i + (APLOMB - i) * lisse(1200.0, 6000.0, distance);
         let mut d = (CAP_NORD - self.cap) % std::f32::consts::TAU;
         if d > std::f32::consts::PI {
             d -= std::f32::consts::TAU;
@@ -105,6 +114,13 @@ impl Vue {
             d += std::f32::consts::TAU;
         }
         (self.cap + d * lisse(2500.0, 7000.0, distance), p)
+    }
+
+    /// Regard levé (radians) au-dessus de la visée vers le point, à `distance` m : ce que
+    /// l'inclinaison voulue descend sous [`ORBITE_MIN`], de près (il s'efface avant 6 km, comme
+    /// l'inclinaison).
+    pub fn regard(&self, distance: f32) -> f32 {
+        (ORBITE_MIN - self.inclinaison).max(0.0) * (1.0 - lisse(1200.0, 6000.0, distance))
     }
 
     /// Œil de la caméra dans le repère du rendu, pour un point visé à l'altitude `z`.
@@ -133,7 +149,7 @@ impl Vue {
     /// Tourne la caméra autour du point visé (radians).
     pub fn orbiter(&mut self, cap: f32, inclinaison: f32) {
         self.cap = (self.cap + cap) % std::f32::consts::TAU;
-        self.inclinaison = (self.inclinaison + inclinaison).clamp(0.2, APLOMB);
+        self.inclinaison = (self.inclinaison + inclinaison).clamp(ORBITE_MIN - REGARD_MAX, APLOMB);
     }
 
     /// Multiplie l'échelle par `facteur` (> 1 : on s'éloigne), dans les bornes.
@@ -233,6 +249,28 @@ mod tests {
         // L'œil d'aplomb est au-dessus du point visé (à 1 % près : l'aplomb n'est pas tout à fait π/2), au sud.
         let o = w.oeil(10_000.0, 0.0);
         assert!(o[0].abs() < 1.0 && (-110.0..0.0).contains(&o[1]) && (o[2] - 10_000.0).abs() < 1.0, "{o:?}");
+    }
+
+    #[test]
+    fn sous_l_orbite_la_plus_basse_le_regard_se_leve() {
+        let mut v = Vue::new(BREST);
+        v.inclinaison = ORBITE_MIN + 0.1;
+        assert_eq!(v.regard(500.0), 0.0);
+        // On continue d'incliner : l'orbite reste au plus bas, le regard monte.
+        v.orbiter(0.0, -0.5);
+        assert_eq!(v.angles(500.0).1, ORBITE_MIN);
+        assert!((v.regard(500.0) - 0.4).abs() < 1e-6, "{}", v.regard(500.0));
+        let o = v.oeil(500.0, 0.0);
+        v.orbiter(0.0, -10.0);
+        assert!((v.regard(500.0) - REGARD_MAX).abs() < 1e-6);
+        assert_eq!(v.oeil(500.0, 0.0), o, "l'œil ne bouge plus");
+        // De loin, d'aplomb : plus de regard levé.
+        assert_eq!(v.regard(10_000.0), 0.0);
+        assert!((v.angles(10_000.0).1 - APLOMB).abs() < 1e-6);
+        // Et on redescend le regard avant de remonter l'orbite.
+        v.orbiter(0.0, REGARD_MAX + 0.3);
+        assert_eq!(v.regard(500.0), 0.0);
+        assert!((v.angles(500.0).1 - (ORBITE_MIN + 0.3)).abs() < 1e-5);
     }
 
     #[test]

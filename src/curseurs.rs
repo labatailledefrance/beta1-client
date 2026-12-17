@@ -34,7 +34,7 @@ enum Dessin {
 fn dessin(g: Geste) -> Option<Dessin> {
     Some(match g {
         Geste::Rien => return None,
-        Geste::Choisir | Geste::Puiser => Dessin::Choisir,
+        Geste::Choisir | Geste::Puiser | Geste::Fiche => Dessin::Choisir,
         Geste::Aller => Dessin::Aller,
         Geste::Embarquer | Geste::Apponter | Geste::Entrer => Dessin::Entrer,
         Geste::Batir | Geste::Construire => Dessin::Batir,
