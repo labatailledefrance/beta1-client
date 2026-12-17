@@ -39,7 +39,7 @@ ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "pl
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 # Certificats vérifiés par le magasin du système (H-06), pour HTTPS et WSS ; même rustls
 # que ureq et tungstenite.
-rustls = { version = "=0.23.48", default-features = false }
+rustls = { version = "=0.23.49", default-features = false }
 rustls-platform-verifier = "=0.7.1"
 
 # Éditeur de scénario (`--editeur`, entrée du menu principal) : interface egui (listes,
