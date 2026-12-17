@@ -75,6 +75,8 @@ pub enum Geste {
     Bloque,
     /// Tracer un circuit, un axe, une zone de tir.
     Tracer,
+    /// Ouvrir la fiche d'un bâtiment : qui est dedans.
+    Fiche,
     /// Rien n'est possible ici, et pourquoi.
     Refus(&'static str),
 }
@@ -87,6 +89,7 @@ impl Geste {
                 return None;
             }
             Geste::Puiser => "Ouvrir ce dépôt",
+            Geste::Fiche => "Voir qui est dedans",
             Geste::Embarquer => "Embarquer",
             Geste::Apponter => "Se poser sur le pont",
             Geste::Entrer => "Entrer",
@@ -386,6 +389,12 @@ impl<'a> Contexte<'a> {
         if let Some(n) = selection::plus_proche(&self.cibles(), p, self.rayon) {
             return Prevision::gauche(Geste::Choisir, Objet::Numero(n));
         }
+        // Rien de choisi : un clic sur un bâtiment ouvre sa fiche.
+        if sel.selection.0.is_empty()
+            && let Some(contour) = self.terrain.batiment_sous(p).and_then(|(t, b)| self.terrain.contour(t, b))
+        {
+            return Prevision::gauche(Geste::Fiche, Objet::Contour(contour));
+        }
         if self.droit(p).is_empty() { Prevision::RIEN } else { Prevision::droit(Geste::Aller, Objet::Sol(p)) }
     }
 
@@ -534,6 +543,11 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
         Objet::Zone(p, r) => cercle(pt(*p), *r),
         Objet::Icone(_) => {}
     }
+}
+
+/// Cerne le bâtiment dont la fiche est ouverte (en couleur amie, sous la surbrillance).
+pub(crate) fn cerner_fiche(s: &Scene, g: &mut Gizmos<TraitsDesignes>, contour: Vec<Pos>) {
+    cerner(g, s, &Objet::Contour(contour), 1.0, crate::interface::charte::AMI);
 }
 
 /// Dessine la surbrillance, les choix possibles et les éclats.

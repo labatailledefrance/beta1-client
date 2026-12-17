@@ -142,6 +142,9 @@ pub struct ClientState {
     /// Cargaison des véhicules à fret suivis (G-03) : numéro → (ressource, quantité),
     /// dernière reçue de chacun ; vide : il ne porte rien.
     pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
+    /// Passagers des véhicules et des aéronefs suivis : numéro → unités à bord, dernière liste
+    /// reçue de chacun (à croire seulement s'il compte des passagers).
+    pub passagers: BTreeMap<u32, Vec<beta1_common::protocol::PassagerVue>>,
     /// Alertes communes (D-04), dernière liste entière reçue.
     pub alertes: Vec<AlerteVue>,
     /// Actions en cours près de la vue, et leur avancement.
@@ -216,6 +219,7 @@ impl Default for ClientState {
             depots: Vec::new(),
             soutes: Vec::new(),
             cargaisons: BTreeMap::new(),
+            passagers: BTreeMap::new(),
             alertes: Vec::new(),
             actions: Vec::new(),
             zones_actives: Vec::new(),
@@ -446,6 +450,11 @@ impl ClientState {
             (Ok(ServerMessage::Cargaisons { cargaisons, .. }), ConnectionStatus::Connected) => {
                 for c in cargaisons {
                     self.cargaisons.insert(c.numero, c.lots);
+                }
+            }
+            (Ok(ServerMessage::Passagers { vehicules, .. }), ConnectionStatus::Connected) => {
+                for v in vehicules {
+                    self.passagers.insert(v.numero, v.unites);
                 }
             }
             (Ok(ServerMessage::Actions { unites, zones, .. }), ConnectionStatus::Connected) => {
@@ -781,6 +790,13 @@ mod tests {
             &ServerMessage::Cargaisons { tick: 8, cargaisons: vec![CargaisonVue { numero: 7, lots: vec![] }] }.encode(),
         );
         assert_eq!(s.cargaisons.get(&7), Some(&vec![]), "vide : il ne porte rien");
+        use beta1_common::protocol::{PassagerVue, PassagersVue};
+        let p = PassagerVue { numero: 12, genre: 1, etat: 0 };
+        s.receive(
+            &ServerMessage::Passagers { tick: 9, vehicules: vec![PassagersVue { numero: 7, unites: vec![p] }] }
+                .encode(),
+        );
+        assert_eq!(s.passagers.get(&7), Some(&vec![p]));
         let a = AlerteVue {
             unite: 3,
             genre: GenreAlerte::MunitionsBasses,

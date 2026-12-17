@@ -744,6 +744,7 @@ pub(crate) fn afficher_plateformes(
     mut p: ResMut<PlateformesPosees>,
     mut transforms: Query<&mut Transform>,
     mode: Res<Mode>,
+    ex: Res<crate::app::Extrapolees>,
 ) {
     let modeles =
         m.prets.as_ref().and_then(|x| Some((x.modeles.get(MODELE_PLATEFORME)?, x.modeles.get(MODELE_VOILE)?)));
@@ -769,7 +770,8 @@ pub(crate) fn afficher_plateformes(
     for x in plateformes {
         let hauteur = f32::from(x.hauteur) / 10.0;
         let en_vol = hauteur > 1.0;
-        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * hauteur);
+        let dessinee = hauteur + ex.ecart(x.numero);
+        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * dessinee);
         match p.posees.get(&x.numero) {
             Some((racine, vol)) if *vol == en_vol => {
                 if let Ok(mut tr) = transforms.get_mut(*racine) {

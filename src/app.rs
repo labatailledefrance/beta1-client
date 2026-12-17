@@ -431,6 +431,9 @@ pub(crate) struct SelectionRes {
     pub(crate) a_larguer: std::collections::BTreeSet<u16>,
     /// Dépôt ouvert dans la liste des lots (`None` : le plus proche).
     pub(crate) depot_ouvert: Option<u32>,
+    /// Bâtiment dont la fiche est ouverte (sa tile, son identifiant) : un clic dessus, sans
+    /// unité dessous ; la fiche se montre tant que rien n'est choisi.
+    pub(crate) batiment: Option<(beta1_common::geo::TileId, u64)>,
 }
 
 impl SelectionRes {
@@ -1957,6 +1960,7 @@ fn designer_dessin(
     mut eclats: ResMut<Eclats>,
     mut designes: Gizmos<designation::TraitsDesignes>,
     mut possibles: Gizmos<designation::TraitsPossibles>,
+    sel: Res<SelectionRes>,
 ) {
     let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
     if globe.actif() {
@@ -1965,6 +1969,11 @@ fn designer_dessin(
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex };
     designation::dessiner(&scene, &d, &mut eclats, temps.elapsed_secs(), &mut designes, &mut possibles);
+    // Le bâtiment dont la fiche est ouverte, tant que rien n'est choisi.
+    if let Some(contour) = sel.batiment.filter(|_| sel.selection.0.is_empty()).and_then(|(t, b)| terrain.contour(t, b))
+    {
+        designation::cerner_fiche(&scene, &mut designes, contour);
+    }
 }
 
 /// Point du monde sous le curseur ; sur le globe, dans le territoire de la vue, ou dans la
@@ -2045,6 +2054,7 @@ fn souris_unites(
     }
     if clavier.just_pressed(KeyCode::Escape) {
         sel.abandonner();
+        sel.batiment = None;
     }
     if touches.juste(crate::options::Action::Decontaminer, &clavier) {
         let c = state.0.catalogue.as_ref();
@@ -2108,7 +2118,13 @@ fn souris_unites(
                 None => match monde(c) {
                     Some(p) => {
                         sel.selection.cliquer(&unites, p, rayon, maj);
-                        if crate::selection::plus_proche(&unites, p, rayon).is_some() {
+                        let unite = crate::selection::plus_proche(&unites, p, rayon);
+                        // Sans unité dessous : la fiche du bâtiment, qui est dedans.
+                        let batiment = if unite.is_none() && !maj { terrain.batiment_sous(p) } else { None };
+                        if sel.batiment != batiment {
+                            sel.batiment = batiment;
+                        }
+                        if unite.is_some() || batiment.is_some() {
                             designation::choix_fait();
                         }
                     }
@@ -2301,7 +2317,8 @@ fn envoyer_suivies(
         return;
     }
     let (unites, navires) = (sel.connues.unites(&state.0.unites), sel.connues.navires(&state.0.navires));
-    let voulue = crate::itineraires::a_suivre(&sel.selection, &unites, &navires);
+    let aeronefs = sel.connues.aeronefs(&state.0.aeronefs);
+    let voulue = crate::itineraires::a_suivre(&sel.selection, &unites, &aeronefs, &navires);
     let Some(m) = abonnement.message(voulue) else { return };
     if !connection.send(&m.encode()) {
         warn!("unités suivies non envoyées");
@@ -2351,6 +2368,8 @@ pub(crate) fn placer_camera(
             o[2] = o[2].max(h + crate::vue::OEIL_SOL);
         }
         *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], *z), Vec3::Z);
+        // Sous l'orbite la plus basse : on lève la tête vers le ciel.
+        t.rotate_local_x(v.regard(dist));
         if let Projection::Perspective(p) = &mut *p {
             p.near = (dist * 0.01).clamp(0.1, 50_000.0);
             // Au sol, au moins jusqu'à l'horizon (relief lointain) ; au-dessus, selon la distance.
@@ -2410,7 +2429,7 @@ pub(crate) fn extrapoler(
     mut ex: ResMut<Extrapolees>,
 ) {
     let maintenant = jeu.0;
-    let Extrapolees { unites, aeronefs, horloge, ecarts } = &mut *ex;
+    let Extrapolees { unites, aeronefs, horloge, ecarts, plafonds } = &mut *ex;
     let tick = state.0.tick_unites;
     if tick != unites.tick {
         unites.tick = tick;
@@ -2423,24 +2442,71 @@ pub(crate) fn extrapoler(
     let serveur = horloge.maintenant(maintenant).unwrap_or(tick as f32 / TICKS_PER_SECOND as f32);
     unites.extrapolation.avancer(serveur);
     aeronefs.0.extrapolation.avancer(serveur);
-    // Patrouille : altitude fixe, sa hauteur de croisière au-dessus du point le plus haut
-    // du circuit (relief chargé) ; l'écart au sol sous lui y glisse en quelques secondes.
-    let k = 1.0 - (-temps.delta_secs() * 0.8).exp();
+    // Le serveur tient la hauteur au-dessus du sol : dessiné ainsi, un aéronef recopierait
+    // chaque bosse du relief. Il vole au-dessus d'une altitude de référence (son plafond),
+    // le relief le plus haut de sa route des secondes qui viennent, lissée : il monte avant
+    // une crête et redescend doucement après ; en patrouille, le point le plus haut du
+    // circuit (altitude fixe). Près du sol, la référence rejoint le sol sous lui : il se pose
+    // sur la piste. Munitions et plateformes partent du plafond de qui les lâche.
+    let dt = temps.delta_secs();
+    let ex = &aeronefs.0.extrapolation;
     let mut vus = std::collections::BTreeSet::new();
-    for a in &state.0.aeronefs {
-        vus.insert(a.numero);
-        let e = aeronefs.0.extrapolation.position(a.numero).unwrap_or(a.pos);
-        let voulu = match (a.patrouille, a.phase, terrain.altitude(e)) {
-            (Some(c), beta1_common::protocol::PhaseVol::Croisiere, Some(ici)) => {
-                let haut = (0..48).filter_map(|i| terrain.altitude(c.point(i as f32 / 48.0))).fold(ici, f32::max);
-                haut - ici
-            }
-            _ => 0.0,
+    let aeronefs_vus = state.0.aeronefs.iter().map(|a| {
+        let voie = match (a.patrouille, a.phase) {
+            (Some(c), beta1_common::protocol::PhaseVol::Croisiere) => Voie::Circuit(c),
+            _ => Voie::Devant,
         };
-        let x = ecarts.entry(a.numero).or_insert(0.0);
-        *x += (voulu - *x) * k;
+        (a.numero, a.pos, voie, None)
+    });
+    let munitions = state.0.munitions.iter().map(|m| (m.numero, m.pos, Voie::Devant, Some(m.tireur)));
+    for (numero, pos, voie, tireur) in aeronefs_vus.chain(munitions).collect::<Vec<_>>() {
+        vus.insert(numero);
+        let e = ex.position(numero).unwrap_or(pos);
+        let Some(ici) = terrain.altitude(e) else {
+            ecarts.insert(numero, 0.0);
+            continue;
+        };
+        let voulu = match voie {
+            Voie::Circuit(c) => (0..48).filter_map(|i| terrain.altitude(c.point(i as f32 / 48.0))).fold(ici, f32::max),
+            Voie::Devant => {
+                let cap = ex.cap(numero).unwrap_or(0.0);
+                let vitesse = ex.mouvement(numero).map_or(0.0, |m| m.vitesse);
+                crate::vol::devant(e, cap, vitesse, |p| terrain.altitude(p)).max(ici)
+            }
+        };
+        let depart = tireur.and_then(|t| plafonds.get(&t).copied()).unwrap_or(voulu);
+        let plafond = plafonds.entry(numero).or_insert(depart);
+        *plafond = crate::vol::lisser(*plafond, voulu, dt);
+        let h = ex.hauteur(numero).unwrap_or(0.0);
+        ecarts.insert(numero, crate::vol::ecart(*plafond, ici, h));
+    }
+    // Plateformes sous voile : du plafond de l'avion le plus proche au sol.
+    for p in &state.0.plateformes {
+        vus.insert(p.numero);
+        let Some(ici) = terrain.altitude(p.pos) else { continue };
+        let depart = state
+            .0
+            .aeronefs
+            .iter()
+            .filter(|a| a.pos.distance(p.pos) < 500.0)
+            .min_by(|a, b| a.pos.distance(p.pos).total_cmp(&b.pos.distance(p.pos)))
+            .and_then(|a| plafonds.get(&a.numero).copied())
+            .unwrap_or(ici);
+        let plafond = plafonds.entry(p.numero).or_insert(depart);
+        *plafond = crate::vol::lisser(*plafond, ici, dt);
+        ecarts.insert(p.numero, crate::vol::ecart(*plafond, ici, f32::from(p.hauteur) / 10.0));
     }
     ecarts.retain(|n, _| vus.contains(n));
+    plafonds.retain(|n, _| vus.contains(n));
+}
+
+/// Route dont on prend le relief le plus haut.
+#[derive(Clone, Copy)]
+enum Voie {
+    /// Le circuit d'une patrouille, en entier.
+    Circuit(beta1_common::protocol::Patrouille),
+    /// Devant lui, sur sa route des secondes qui viennent.
+    Devant,
 }
 
 /// Grille des tiles, zombies et unités, en traits posés au sol.
@@ -2549,7 +2615,7 @@ fn dessiner(
     );
 
     let modeles_plateformes = relief.is_some() && plateformes.is_some_and(|p| p.modeles);
-    dessiner_plateformes(v, relief, &state.0, modeles_plateformes, &mut gizmos);
+    dessiner_plateformes(v, relief, &state.0, &ex, modeles_plateformes, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -2889,9 +2955,11 @@ pub(crate) struct Extrapolees {
     aeronefs: HorlogeAeronefs,
     /// Horloge du serveur : l'âge des états sans la gigue du réseau.
     horloge: crate::extrapolation::HorlogeServeur,
-    /// Écart dessiné des aéronefs à leur hauteur au-dessus du sol (m) : en patrouille,
-    /// ils volent à altitude fixe (le serveur ne connaît pas encore le relief).
+    /// Écart dessiné des aéronefs, des munitions et des plateformes à leur hauteur au-dessus du
+    /// sol (m) : ils volent au-dessus de leur plafond, pas du sol sous eux ([`crate::vol`]).
     ecarts: BTreeMap<u32, f32>,
+    /// Plafond lissé de chacun (altitude de référence, m).
+    plafonds: BTreeMap<u32, f32>,
 }
 
 impl Extrapolees {
@@ -2910,10 +2978,16 @@ impl Extrapolees {
         self.unites.extrapolation.mouvement(numero)
     }
 
-    /// Hauteur dessinée d'un aéronef au-dessus du sol sous lui (m).
+    /// Hauteur dessinée d'un aéronef ou d'une munition au-dessus du sol sous lui (m).
     pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
         let h = self.aeronefs.0.extrapolation.hauteur(numero)?;
-        Some(h + self.ecarts.get(&numero).copied().unwrap_or(0.0))
+        Some(h + self.ecart(numero))
+    }
+
+    /// Écart dessiné au-dessus de la hauteur au sol reçue du serveur (m) : celui d'une
+    /// plateforme de largage, qui n'est pas extrapolée.
+    pub(crate) fn ecart(&self, numero: u32) -> f32 {
+        self.ecarts.get(&numero).copied().unwrap_or(0.0)
     }
 }
 
@@ -3196,7 +3270,14 @@ fn dessiner_munitions(
 /// voiles rondes au-dessus ; au sol, la voile affalée à côté (le temps de l'état suivant).
 /// Avec `modeles`, plateforme et voiles sont des modèles (`constructions::afficher_plateformes`) :
 /// seules les suspentes, l'ombre et la voile affalée restent en traits.
-fn dessiner_plateformes(v: &Vue, relief: Option<&Terrain>, state: &ClientState, modeles: bool, gizmos: &mut Gizmos) {
+fn dessiner_plateformes(
+    v: &Vue,
+    relief: Option<&Terrain>,
+    state: &ClientState,
+    ex: &Extrapolees,
+    modeles: bool,
+    gizmos: &mut Gizmos,
+) {
     let caisse = crate::interface::charte::CUIVRE;
     let voile = Color::srgb(0.55, 0.6, 0.45);
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
@@ -3204,7 +3285,7 @@ fn dessiner_plateformes(v: &Vue, relief: Option<&Terrain>, state: &ClientState, 
     let k = if modeles { 1.0 } else { (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0) };
     for p in &state.plateformes {
         let bas = sol(v, relief, p.pos);
-        let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 } else { 0.0 };
+        let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 + ex.ecart(p.numero) } else { 0.0 };
         let c = bas + Vec3::Z * h;
         let (l, w) = (3.05 * k, 1.35 * k);
         let coins = [
