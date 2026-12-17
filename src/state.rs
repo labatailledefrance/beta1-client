@@ -104,8 +104,12 @@ pub struct ClientState {
     pub batiments: Vec<BatimentVue>,
     /// Tick du dernier message d'unités.
     pub tick_unites: u64,
-    /// Tirs récents : (tir, tick de réception), gardés [`DUREE_TIRS`] ticks.
+    /// Tirs récents : (tir, tick de réception), gardés jusqu'à l'arrivée du projectile, puis
+    /// [`DUREE_TIRS`] ticks.
     pub tirs: Vec<(TirVue, u64)>,
+    /// Éclatements des obus en vol : (explosion, tick de leur arrivée), versés dans
+    /// [`ClientState::explosions`] à ce tick.
+    pub impacts: Vec<(ExplosionVue, u64)>,
     /// Explosions récentes : (explosion, tick de réception), gardées [`DUREE_EXPLOSIONS`] ticks.
     pub explosions: Vec<(ExplosionVue, u64)>,
     /// Pièces d'artillerie qui ont tiré (tir indirect) : numéro → (cap du dernier coup, rad
@@ -198,6 +202,7 @@ impl Default for ClientState {
             cadence: beta1_common::protocol::CADENCE_PLEINE,
             tick_unites: 0,
             tirs: Vec::new(),
+            impacts: Vec::new(),
             explosions: Vec::new(),
             pointages: BTreeMap::new(),
             feux: BTreeMap::new(),
@@ -355,7 +360,8 @@ impl ClientState {
                 self.aeronefs = aeronefs;
                 self.munitions = munitions;
                 self.tick_unites = tick;
-                self.tirs.retain(|(_, t)| t + DUREE_TIRS > tick);
+                let catalogue = self.catalogue.as_ref();
+                self.tirs.retain(|(x, t)| t + catalogue.map_or(0, |c| ticks_de_vol(c, x)) + DUREE_TIRS > tick);
                 // Départ d'un coup d'artillerie : la pièce qui l'a tiré reste pointée.
                 for t in &tirs {
                     let indirect = self
@@ -368,16 +374,23 @@ impl ClientState {
                     }
                 }
                 self.pointages.retain(|_, (_, t)| *t + DUREE_POINTAGE > tick);
-                // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet.
-                for t in &tirs {
-                    let rayon = self.catalogue.as_ref().map(|c| rayon_tir(c, t));
-                    if let Some(r) = rayon.filter(|r| *r > 0.0) {
-                        let rayon = r.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-                        self.explosions.push((ExplosionVue { pos: t.vers(), rayon, incendiaire: false }, tick));
+                // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet,
+                // quand l'obus y arrive (le serveur le fait éclater à ce tick).
+                if let Some(c) = self.catalogue.as_ref() {
+                    for t in &tirs {
+                        let r = rayon_tir(c, t);
+                        if r > 0.0 {
+                            let rayon = r.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+                            let x = ExplosionVue { pos: t.vers(), rayon, incendiaire: false };
+                            self.impacts.push((x, tick + ticks_de_vol(c, t)));
+                        }
                     }
                 }
                 self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
                 self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);
+                let arrives = self.impacts.iter().filter(|(_, a)| *a <= tick).map(|(x, _)| (*x, tick));
+                self.explosions.extend(arrives.collect::<Vec<_>>());
+                self.impacts.retain(|(_, a)| *a > tick);
                 self.explosions.extend(explosions.into_iter().map(|x| (x, tick)));
             }
             (Ok(ServerMessage::Itineraires { itineraires, .. }), ConnectionStatus::Connected) => {
@@ -536,6 +549,19 @@ pub fn rayon_tir(c: &Catalogue, t: &TirVue) -> f32 {
         .get(usize::from(t.arme))
         .and_then(|a| a.munitions.get(usize::from(t.munition)))
         .map_or(0.0, |m| m.rayon_effet)
+}
+
+/// Munition tirée par `t`.
+pub fn munition_tir<'a>(c: &'a Catalogue, t: &TirVue) -> Option<&'a beta1_common::catalogue::MunitionArme> {
+    c.armes().get(usize::from(t.arme)).and_then(|a| a.munitions.get(usize::from(t.munition)))
+}
+
+/// Ticks de vol du coup `t`, comme au serveur : du tireur (et sa hauteur) au point visé, à la
+/// vitesse de sa munition ; 0 sans vitesse (tir indirect).
+pub fn ticks_de_vol(c: &Catalogue, t: &TirVue) -> u64 {
+    let v = munition_tir(c, t).map_or(0.0, |m| m.vitesse);
+    let d = t.de.distance(t.vers()).hypot(f32::from(t.hauteur));
+    if v > 0.0 { (d / v * TICKS_PER_SECOND as f32).round().max(0.0) as u64 } else { 0 }
 }
 
 /// Pièce qui a tiré `t` : l'unité la plus proche de son départ, à moins de 6 m, et le cap du

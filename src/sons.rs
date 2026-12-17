@@ -906,6 +906,7 @@ mod tests {
                 efficacite: 1.0,
                 obus: None,
                 incendiaire: false,
+                vitesse: 900.0,
             }],
             portee: 100.0,
             portee_errants: 50.0,

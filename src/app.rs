@@ -43,7 +43,7 @@ use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 use crate::selection::{self, Selection, Textes};
-use crate::state::{ClientState, ConnectionStatus, DUREE_TIRS, hello};
+use crate::state::{ClientState, ConnectionStatus, hello};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::vue::{Vue, lisse};
@@ -2520,7 +2520,19 @@ fn dessiner(
         fantassins: &fantassins,
         poses_fantassins: &mut poses_fantassins.0,
     };
-    dessiner_unites(v, relief, &state.0, &unites.extrapolation, &sel, calques.cercles, &mut modeles, &mut gizmos);
+    // Heure du serveur (s), sans la gigue du réseau : les projectiles avancent image par image.
+    let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(state.0.tick_unites as f32 / TICKS_PER_SECOND as f32);
+    dessiner_unites(
+        v,
+        relief,
+        &state.0,
+        serveur,
+        &unites.extrapolation,
+        &sel,
+        calques.cercles,
+        &mut modeles,
+        &mut gizmos,
+    );
     dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     let hauteurs = |n: u32| ex.hauteur(n);
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
@@ -2636,6 +2648,7 @@ fn dessiner_unites(
     v: &Vue,
     relief: Option<&Terrain>,
     state: &ClientState,
+    serveur: f32,
     extrapolation: &crate::extrapolation::Extrapolation,
     sel: &SelectionRes,
     cercles: bool,
@@ -2768,36 +2781,65 @@ fn dessiner_unites(
             }
         }
     }
+    // Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point
+    // visé, en un trait lumineux de la longueur qu'il parcourt en [`TRAINEE`] s, comme un traceur
+    // vu à l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet.
+    // Le tir indirect n'en a pas : ses obus en vol sont dessinés (`dessiner_munitions`).
+    let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
     for (t, recu) in &state.tirs {
-        // Les tirs s'estompent en DUREE_TIRS ticks.
-        let age = state.tick_unites.saturating_sub(*recu) as f32 / DUREE_TIRS as f32;
-        // Mode épilepsie : traceurs à demi éteints, sans éclat soudain.
-        let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
-        let alpha = (1.0 - age).clamp(0.2, 1.0) * doux;
-        // Obus explosif : un traceur orangé, partant de la hauteur du canon.
-        let obus = state
-            .catalogue
-            .as_ref()
-            .and_then(|c| c.armes().get(usize::from(t.arme)))
-            .is_some_and(|a| crate::state::rayon_max(a) > 0.0);
-        let couleur = match (obus, t.abat) {
-            (true, _) => Color::srgba(1.0, 0.62, 0.25, alpha),
-            (false, true) => Color::srgba(0.93, 0.89, 0.82, alpha),
-            (false, false) => Color::srgba(0.93, 0.89, 0.82, alpha * 0.45),
+        let Some(c) = state.catalogue.as_ref() else { break };
+        let (Some(arme), Some(m)) = (c.armes().get(usize::from(t.arme)), crate::state::munition_tir(c, t)) else {
+            continue;
         };
-        let (de, vers) = (pt(t.de), pt(t.vers()));
+        if arme.indirect.is_some() || m.vitesse <= 0.0 {
+            continue;
+        }
+        let obus = m.rayon_effet > 0.0;
+        let vers = pt(t.vers()) + Vec3::Z * if obus { 0.3 } else { HAUTEUR_CIBLE };
+        let de = pt(t.de);
         let depart = if t.hauteur > 0 {
             // Arme de bord d'un aéronef : de la porte, du bord où il tire.
             let bord = (vers - de).truncate().normalize_or_zero() * PORTE.x;
-            de + (bord).extend(f32::from(t.hauteur) + PORTE.y)
-        } else if obus {
+            de + bord.extend(f32::from(t.hauteur) + PORTE.y)
+        } else if obus || arme.tourelle {
             de + Vec3::Z * 2.2
         } else {
-            de
+            de + Vec3::Z * HAUTEUR_EPAULE
         };
-        gizmos.line(depart, vers, couleur);
+        let longueur = depart.distance(vers);
+        if longueur < 0.5 {
+            continue;
+        }
+        let dir = (vers - depart) / longueur;
+        // Chemin parcouru depuis le départ du coup, à l'heure du serveur.
+        let age = (serveur - *recu as f32 / TICKS_PER_SECOND as f32).max(0.0);
+        let tete = age * m.vitesse;
+        let trainee = (m.vitesse * TRAINEE).clamp(1.5, 40.0);
+        if tete - trainee > longueur {
+            continue;
+        }
+        let (queue, tete) = ((tete - trainee).clamp(0.0, longueur), tete.min(longueur));
+        if m.incendiaire {
+            // Un jet, de l'arme à sa tête qui avance.
+            gizmos.line(depart, depart + dir * tete, Color::srgba(1.0, 0.45, 0.15, 0.85 * doux));
+            continue;
+        }
+        let couleur = if obus { Color::srgba(1.0, 0.62, 0.25, doux) } else { Color::srgba(1.0, 0.86, 0.55, doux) };
+        gizmos.line(depart + dir * queue, depart + dir * tete, couleur);
+        if m.vitesse < FUMEE_SOUS {
+            gizmos.line(depart, depart + dir * queue, Color::srgba(0.75, 0.75, 0.72, 0.3 * doux));
+        }
     }
 }
+
+/// Durée dont un traceur montre le chemin derrière lui (s) : la trace d'un projectile à l'œil.
+const TRAINEE: f32 = 0.025;
+/// Hauteur d'où tire un fantassin (m) : l'épaule.
+const HAUTEUR_EPAULE: f32 = 1.4;
+/// Hauteur visée sur un zombie (m) : le torse.
+const HAUTEUR_CIBLE: f32 = 1.1;
+/// Sous cette vitesse (m/s), le projectile est une roquette ou un missile : traînée de fumée.
+const FUMEE_SOUS: f32 = 400.0;
 
 /// Cadre du rectangle de sélection, à l'écran.
 #[derive(Component)]
