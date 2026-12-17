@@ -363,16 +363,19 @@ fn charger(
     info!("zombies : {} variantes en 3D{}", f.variantes.len(), if f.en_feu.is_some() { ", et en feu" } else { "" });
 }
 
-/// Tirs qui abattent, à chaque nouvel état d'unités : un corps chacun.
+/// Tirs qui abattent, à chaque nouvel état d'unités : un corps chacun, quand la balle arrive
+/// (le serveur retire alors le zombie).
 fn abattus(state: Res<StateRes>, temps: Res<Time>, mut f: ResMut<FouleRes>) {
     let tick = state.0.tick_unites;
     if tick == f.tick_tirs || !f.prete() {
         return;
     }
-    f.tick_tirs = tick;
+    let avant = std::mem::replace(&mut f.tick_tirs, tick);
     let t = temps.elapsed_secs();
+    let catalogue = state.0.catalogue.as_ref();
     for (tir, recu) in &state.0.tirs {
-        if *recu == tick && tir.abat {
+        let arrivee = recu + catalogue.map_or(0, |c| crate::state::ticks_de_vol(c, tir));
+        if tir.abat && arrivee > avant && arrivee <= tick {
             let vers = tir.vers();
             let d = tir.de.vector_to(vers);
             f.tomber(vers, d[1].atan2(d[0]), t);
