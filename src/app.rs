@@ -344,7 +344,7 @@ enum IndexPaquet {
 
 /// Carte de fond : paquets connus, tuiles en cache (une couche chacune).
 #[derive(Resource, Default)]
-struct CarteRes {
+pub(crate) struct CarteRes {
     /// Paquets qui existent (depuis l'index national) ; `None` tant qu'il n'est pas lu.
     existants: Option<std::collections::BTreeSet<(u32, i32, i32)>>,
     paquets: BTreeMap<(u32, i32, i32), IndexPaquet>,
@@ -541,7 +541,7 @@ pub fn application(mode: Mode) -> App {
         crate::calques::CalquesPlugin { jeu },
         crate::mer::MerPlugin,
         crate::ciel_rendu::CielPlugin,
-        crate::pixel::PixelPlugin,
+        (crate::pixel::PixelPlugin, crate::volumes::VolumesPlugin, crate::nucleaire::NucleairePlugin),
         crate::daltonisme::DaltonismePlugin,
         crate::interface::InterfacePlugin { jeu },
         crate::mesure::MesurePlugin,
@@ -553,6 +553,7 @@ pub fn application(mode: Mode) -> App {
     .init_resource::<StateRes>()
     .init_resource::<DonneesRes>()
     .init_resource::<VueRes>()
+    .init_resource::<Oeil>()
     .init_resource::<GlobeRes>()
     .init_resource::<Couches>()
     .init_resource::<CouchesPopulation>()
@@ -1882,7 +1883,7 @@ fn designer(
     (interface, affichage): (Res<crate::interface::SourisSurInterface>, Res<crate::interface::Affichage>),
     (patrouillage, pose): (Res<crate::interface::patrouille::Patrouillage>, Res<crate::constructions::Pose>),
     (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
-    (temps, cinema): (Res<Time>, Res<crate::cinema::Cinema>),
+    (temps, cinema, oeil): (Res<Time>, Res<crate::cinema::Cinema>, Res<Oeil>),
     mut appui: Local<Option<Vec2>>,
     mut d: ResMut<Designation>,
     mut eclats: ResMut<Eclats>,
@@ -1916,7 +1917,8 @@ fn designer(
     if glisse {
         return;
     }
-    let ctx = Contexte::new(&state.0, &sel, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
+    let mut ctx = Contexte::new(&state.0, &sel, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
+    ctx.oeil = oeil.0;
     let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
     // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
     let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !sel.en_saisie());
@@ -1976,9 +1978,13 @@ fn designer_dessin(
     }
 }
 
+/// Œil de la caméra : sa position au sol et son altitude (m), posé avec la caméra.
+#[derive(Resource, Default)]
+pub(crate) struct Oeil(pub Option<(Pos, f32)>);
+
 /// Point du monde sous le curseur ; sur le globe, dans le territoire de la vue, ou dans la
 /// première zone qui le porte.
-fn point_sous(
+pub(crate) fn point_sous(
     c: Vec2,
     v: &Vue,
     globe: &GlobeRes,
@@ -1996,7 +2002,7 @@ fn point_sous(
 /// hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer) ; T : tenir ;
 /// B : débarquer.
 #[allow(clippy::too_many_arguments)]
-fn souris_unites(
+pub(crate) fn souris_unites(
     connection: Option<NonSend<Connection>>,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
@@ -2012,11 +2018,16 @@ fn souris_unites(
     affichage: Res<crate::interface::Affichage>,
     mut toast: ResMut<crate::interface::Toast>,
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
-    (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
+    (ex, icones, oeil, ciblage): (
+        Res<Extrapolees>,
+        Res<crate::positions::IconesCarte>,
+        Res<Oeil>,
+        Res<crate::interface::dissuasion::Ciblage>,
+    ),
 ) {
     let Some(v) = &vue.0 else { return };
-    // Construction et logistique ont leurs propres clics.
-    if patrouillage.actif {
+    // Construction et logistique ont leurs propres clics, le ciblage nucléaire aussi.
+    if patrouillage.actif || ciblage.actif() {
         *appui = None;
         return;
     }
@@ -2098,7 +2109,8 @@ fn souris_unites(
     {
         let rayon = (PIXELS_CLIC * v.echelle).max(1.5);
         let (unites, depot) = {
-            let ctx = Contexte::new(&state.0, &sel, &ex, &terrain, rayon);
+            let mut ctx = Contexte::new(&state.0, &sel, &ex, &terrain, rayon);
+            ctx.oeil = oeil.0;
             let sur_depot = |c: Vec2| monde(c).and_then(|p| ctx.depot_sous(p));
             (ctx.cibles(), curseur.filter(|_| sel.choisir_lot && !bouge).and_then(sur_depot))
         };
@@ -2166,7 +2178,8 @@ fn souris_unites(
     let mut message = None;
     // Les mêmes règles que la prévision ([`crate::designation`]) : le clic fait ce que le curseur annonce.
     let ordres = {
-        let ctx = Contexte::new(&state.0, &sel, &ex, &terrain, rayon);
+        let mut ctx = Contexte::new(&state.0, &sel, &ex, &terrain, rayon);
+        ctx.oeil = oeil.0;
         let c = state.0.catalogue.as_ref();
         let refus = |p: Pos| match ctx.prevoir(p).geste {
             Geste::Refus(pourquoi) => Some(format!("{pourquoi} (Échap : annuler)")),
@@ -2343,6 +2356,7 @@ pub(crate) fn placer_camera(
     mut fond: ResMut<ClearColor>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
     visee: Res<crate::interface::HauteurVisee>,
+    mut oeil: ResMut<Oeil>,
 ) {
     let Some(v) = &vue.0 else { return };
     let dist = v.distance(hauteur(&fenetres));
@@ -2368,6 +2382,7 @@ pub(crate) fn placer_camera(
             o[2] = o[2].max(h + crate::vue::OEIL_SOL);
         }
         *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], *z), Vec3::Z);
+        oeil.0 = Some((v.position([o[0], o[1]]), o[2]));
         // Sous l'orbite la plus basse : on lève la tête vers le ciel.
         t.rotate_local_x(v.regard(dist));
         if let Projection::Perspective(p) = &mut *p {
@@ -2963,6 +2978,11 @@ pub(crate) struct Extrapolees {
 }
 
 impl Extrapolees {
+    /// Heure du serveur (s depuis le tick 0), sans la gigue du réseau, au temps du jeu `jeu`.
+    pub(crate) fn heure_serveur(&self, jeu: f32) -> Option<f32> {
+        self.horloge.maintenant(jeu)
+    }
+
     /// Position dessinée d'une unité ou d'un aéronef.
     pub(crate) fn position(&self, numero: u32) -> Option<Pos> {
         self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
@@ -3716,6 +3736,16 @@ fn carte_demander(
             *en_vol += 1;
         }
     }
+}
+
+/// Tuile de la carte du niveau `n` (32 km et plus : préchargée) qui contient la tile `t`, décodée.
+pub(crate) fn tuile_prechargee(carte_res: &CarteRes, n: u32, t: TileId) -> Option<beta1_common::carte::Tuile> {
+    let (x, y) = beta1_common::carte::repere(t.ix, t.iy, n);
+    let pq = carte::paquet((n, x, y));
+    let b = carte_res.complets.get(&pq)?;
+    let Some(IndexPaquet::Pret(m)) = carte_res.paquets.get(&pq) else { return None };
+    let &(o, l) = m.get(&(x, y))?;
+    beta1_common::carte::Tuile::decode(b.get(o as usize..(o + l) as usize)?).ok()
 }
 
 /// Index de paquets et tuiles reçus : décodés, peints, mis en cache.

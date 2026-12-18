@@ -8,6 +8,7 @@ pub mod alertes;
 pub(crate) mod chargement;
 pub mod charte;
 mod construction;
+pub(crate) mod dissuasion;
 mod logistique;
 pub mod menu;
 mod monde;
@@ -168,6 +169,19 @@ impl Plugin for InterfacePlugin {
             app.add_systems(Update, souris_sur_interface);
             return;
         }
+        app.init_resource::<dissuasion::Ciblage>().add_systems(
+            Update,
+            (
+                // Après le clic ordinaire, qui ignore un clic de ciblage : la saisie le consomme.
+                (dissuasion::cliquer, dissuasion::cibler)
+                    .chain()
+                    .after(crate::app::souris_unites)
+                    .run_if(options::menu_ferme),
+                dissuasion::panneaux.after(selection),
+                dissuasion::dessiner,
+            )
+                .run_if(jeu_ouvert),
+        );
         app.add_systems(Startup, (symboles, poser)).add_systems(
             Update,
             (
@@ -234,6 +248,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Rattacher { .. } => "Rattacher",
         Consigne::Transborder { .. } => "Navette",
         Consigne::NavetteLargage { .. } => "Navette de largage",
+        Consigne::Armer { .. } => "Armement",
     }
 }
 
@@ -503,6 +518,7 @@ fn poser(mut commands: Commands) {
     construction::poser(&mut commands);
     logistique::poser(&mut commands);
     chargement::poser(&mut commands);
+    dissuasion::poser(&mut commands);
     alertes::poser(&mut commands);
 
     // Confirmation des ordres.

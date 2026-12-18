@@ -45,6 +45,9 @@ struct Sortie {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> lumiere: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var planches: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var echantillon: sampler;
+// xy : centre de la vue (repère du rendu) ; w : rayon des feux reçus (m), au bord duquel
+// flammes et fumée s'estompent au lieu de s'arrêter au bord d'une tile.
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> portee: vec4<f32>;
 
 // Images par seconde des planches.
 const CADENCE: f32 = 18.0;
@@ -105,6 +108,7 @@ fn vertex(s: Sommet) -> Sortie {
         let clignote = 0.75 + 0.25 * sin(t * 17.0 + phase * 90.0);
         out.couche_alpha = vec3(0.0, s.param.y * (1.0 - a) * clignote, -1.0);
     }
+    out.couche_alpha.y *= 1.0 - smoothstep(portee.w * 0.75, portee.w, distance(pied.xy, portee.xy));
     out.clip = position_world_to_clip(pos);
     return out;
 }

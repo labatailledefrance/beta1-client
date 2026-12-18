@@ -112,7 +112,9 @@ fn fragment(e: Sortie) -> @location(0) vec4<f32> {
         let p = (d - l * cl) / rayon;
         let n = p - l * sqrt(max(1.0 - dot(p, p), 0.0));
         let eclaire = smoothstep(-0.08, 0.08, dot(n, normalize(soleil.xyz)));
-        let teinte = mix(vec3(0.05, 0.055, 0.07), vec3(0.85, 0.85, 0.8), eclaire);
+        // Face non éclairée : sombre la nuit, la couleur du ciel le jour (P-27 : un disque noir
+        // apparaissait en plein jour).
+        let teinte = mix(mix(vec3(0.05, 0.055, 0.07), c, soleil.w), vec3(0.85, 0.85, 0.8), eclaire);
         c = mix(c, teinte, smoothstep(1.0, 0.92, length(p)));
     }
     // Soleil : disque.

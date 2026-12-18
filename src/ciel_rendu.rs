@@ -146,14 +146,14 @@ impl Material for MatPluie {
 }
 
 #[derive(Component)]
-struct Ciel;
+pub(crate) struct Ciel;
 
 #[derive(Component)]
-struct Pluie;
+pub(crate) struct Pluie;
 
 /// Phases des animations (bornées : pas de temps absolu dans les shaders, C-01).
 #[derive(Resource, Default)]
-struct Phases {
+pub(crate) struct Phases {
     /// Défilement des nuages.
     nuages: Vec2,
     /// Temps de la pluie (s).
@@ -244,7 +244,7 @@ fn v4(c: [f32; 3], w: f32) -> Vec4 {
 
 /// Pose l'éclairage de l'heure, du lieu et de la météo.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn appliquer(
+pub(crate) fn appliquer(
     mut commands: Commands,
     etat: Res<StateRes>,
     vue: Res<VueRes>,
@@ -363,7 +363,9 @@ fn appliquer(
                 mc.lune = v4(e.lune, e.lune_eclairee);
                 mc.zenith = v4(e.zenith, (1.0 - e.jour) * (1.0 - e.nuages));
                 mc.horizon = v4(e.horizon, 1.0);
-                mc.nuages = v4(e.nuages_couleur, e.nuages);
+                // P-27 : la couche volumétrique remplace les nuages du dôme.
+                let dome = if crate::nucleaire::nuages_volumetriques() { 0.0 } else { e.nuages };
+                mc.nuages = v4(e.nuages_couleur, dome);
                 mc.defile = Vec4::new(phases.nuages.x, phases.nuages.y, 0.0, 0.0);
             }
         }

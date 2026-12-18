@@ -200,6 +200,9 @@ pub(crate) struct Contexte<'a> {
     pub navires: Vec<NavireVue>,
     /// Rayon du clic (m).
     pub rayon: f32,
+    /// Œil de la caméra : sa position au sol et son altitude (m), pour viser ce qui est haut
+    /// (un avion sur un pont, au-dessus de la mer).
+    pub oeil: Option<(Pos, f32)>,
 }
 
 impl<'a> Contexte<'a> {
@@ -213,7 +216,7 @@ impl<'a> Contexte<'a> {
         let unites = sel.connues.unites(&state.unites);
         let aeronefs = sel.connues.aeronefs(&state.aeronefs);
         let navires = sel.connues.navires(&state.navires);
-        Contexte { state, sel, ex, terrain, unites, aeronefs, navires, rayon }
+        Contexte { state, sel, ex, terrain, unites, aeronefs, navires, rayon, oeil: None }
     }
 
     fn choisi(&self, numero: u32) -> bool {
@@ -254,9 +257,17 @@ impl<'a> Contexte<'a> {
             self.terrain.batiment_sous(p),
             crate::constructions::incinerateur_sous(self.state, p).map(|v| v.numero),
         );
-        // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser.
+        // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser, et les avions
+        // embarqués sur un porte-avions.
         if let Some(n) = selection::pont_sous(p, &self.state.navires, c, self.rayon, |n| self.ex.position(n)) {
-            selection::apponter(&mut o, &self.aeronefs, c, n);
+            let avions = self
+                .state
+                .navires
+                .iter()
+                .find(|x| x.numero == n)
+                .and_then(|x| c?.navires().get(usize::from(x.genre))?.pont.as_ref())
+                .is_some_and(|p| p.avions);
+            selection::apponter(&mut o, &self.aeronefs, c, n, avions);
         }
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin.
@@ -414,6 +425,19 @@ impl<'a> Contexte<'a> {
     /// Tout ce qu'un clic peut choisir.
     pub fn cibles(&self) -> Vec<selection::Cible> {
         let mut v = selection::cibles(&self.state.unites, &self.state.aeronefs);
+        // Un aéronef sur un pont est au-dessus de la mer : on le vise là où le rayon de l'œil
+        // qui passe par lui touche la mer.
+        if let Some((oeil, z)) = self.oeil {
+            for c in v.iter_mut().filter(|c| c.priorite) {
+                let Some(a) = self.state.aeronefs.iter().find(|a| a.numero == c.numero) else { continue };
+                let h = f32::from(a.hauteur) / 10.0;
+                if z > h + 1.0 {
+                    let d = oeil.vector_to(c.pos);
+                    let t = h / (z - h);
+                    c.pos = c.pos.offset([d[0] * t, d[1] * t]);
+                }
+            }
+        }
         v.extend(selection::cibles_munitions(&self.state.munitions, |n| self.ex.position(n)));
         let c = self.state.catalogue.as_ref();
         v.extend(selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n)));

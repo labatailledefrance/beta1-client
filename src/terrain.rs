@@ -130,6 +130,8 @@ enum Tuile {
         bati_entites: Vec<(Entity, Handle<Mesh>)>,
         /// Morceaux maillés en bâti lointain (gros bâtiments seuls).
         bati_loin: bool,
+        /// Dégâts du souffle (P-27) : état montré de chaque bâtiment, morceaux à refaire.
+        degats: DegatsBati,
         /// Arbres de la tile (absents sans végétation).
         foret: Option<Box<Foret>>,
         /// Morceaux d'arbres posés (`arbres::MORCEAUX`).
@@ -145,6 +147,9 @@ enum Tuile {
         maree: Option<(Box<[u8]>, usize)>,
         /// Commune de chaque case de 10 m (absente : la tile n'a pas de carte des communes).
         communes: Option<Box<Communes10m>>,
+        /// Occupation du sol à 2 m (P-27 : la prévision de l'allumage nucléaire en tire le
+        /// combustible de chaque case, comme le serveur).
+        occupation: Option<std::sync::Arc<Vec<u8>>>,
     },
 }
 
@@ -213,7 +218,7 @@ pub struct Terrain {
     grain_sol: Option<Option<Handle<Image>>>,
     grain_sol_recu: Option<Option<grain::Tableau>>,
     /// Matériau des arbres (un seul : le vent est le même pour tous).
-    mat_arbres: Option<Handle<MatArbre>>,
+    pub(crate) mat_arbres: Option<Handle<MatArbre>>,
     /// Modèles d'arbres reçus, à poser (il faut `Assets<Mesh>`) ; `Some(None)` : absents.
     arbres_recus: Option<Option<Modeles>>,
     /// Textures des arbres reçues, à poser avec les modèles ; `Some(None)` : absentes.
@@ -288,7 +293,23 @@ impl Terrain {
         self.effets_recus.take()
     }
 
+    /// Bâtiments d'une tile chargée, s'il y en a.
+    pub fn bati(&self, t: TileId) -> Option<&Bati> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { bati, .. }) => bati.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Relief d'une tile chargée.
+    /// Tiles prêtes avec leur occupation du sol (P-27, prévision de l'allumage).
+    pub(crate) fn occupations(&self) -> impl Iterator<Item = (TileId, &Sol, &std::sync::Arc<Vec<u8>>)> + '_ {
+        self.tiles.iter().filter_map(|(t, x)| match x {
+            Tuile::Prete { sol, occupation: Some(o), .. } => Some((*t, &**sol, o)),
+            _ => None,
+        })
+    }
+
     pub fn sol(&self, t: TileId) -> Option<&Sol> {
         match self.tiles.get(&t) {
             Some(Tuile::Prete { sol, .. }) => Some(sol),
@@ -375,7 +396,9 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Terrain>().insert_non_send(Requetes::<Req>::new()).add_systems(
             Update,
-            (demander, recevoir, mailler, maree, souffler).chain().after(crate::app::placer_camera),
+            (demander, recevoir, degats_bati, mailler, maree, souffler, animer_chutes)
+                .chain()
+                .after(crate::app::placer_camera),
         );
     }
 }
@@ -522,8 +545,17 @@ fn demander(
 type Decodage = Task<Result<Option<Decodee>, ()>>;
 
 /// Tile décodée : sol, bâtiments, classes du sol, arbres, cases constructibles, pistes.
-type Decodee =
-    (Sol, Option<Bati>, Vec<u8>, Option<Foret>, Option<Bitmap>, Vec<Piste>, Vec<(u32, i32)>, Option<Communes10m>);
+type Decodee = (
+    Sol,
+    Option<Bati>,
+    Vec<u8>,
+    Option<Foret>,
+    Option<Bitmap>,
+    Vec<Piste>,
+    Vec<(u32, i32)>,
+    Option<Communes10m>,
+    Option<Vec<u8>>,
+);
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière) ; `Ok(None)` pour une
@@ -575,7 +607,7 @@ fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) ->
         .flatten()
         .and_then(|b| sections::communes(&b).ok())
         .map(|c| Communes10m::new(&c));
-    Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran, communes)))
+    Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran, communes, occ.map(<[u8]>::to_vec))))
 }
 
 /// Réponses reçues ; quelques tiles décodées par image.
@@ -728,26 +760,30 @@ fn recevoir(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, m
         };
         let (id, k, _) = t.decodages.swap_remove(i);
         let etat = match r {
-            Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran, communes))) => Tuile::Prete {
-                sol: Box::new(sol),
-                niveau: None,
-                entite: None,
-                mesh: None,
-                bati: bati.map(Box::new),
-                classes: Some(classes),
-                mat_sol: None,
-                departement: k,
-                bati_faits: 0,
-                bati_entites: Vec::new(),
-                bati_loin: false,
-                foret: foret.map(Box::new),
-                arbres_faits: vec![None; arbres::MORCEAUX],
-                constructibles: constructibles.map(Box::new),
-                pistes,
-                estran,
-                maree: None,
-                communes: communes.map(Box::new),
-            },
+            Ok(Some((sol, bati, classes, foret, constructibles, pistes, estran, communes, occupation))) => {
+                Tuile::Prete {
+                    sol: Box::new(sol),
+                    niveau: None,
+                    entite: None,
+                    mesh: None,
+                    bati: bati.map(Box::new),
+                    classes: Some(classes),
+                    mat_sol: None,
+                    departement: k,
+                    bati_faits: 0,
+                    bati_entites: Vec::new(),
+                    bati_loin: false,
+                    degats: DegatsBati::default(),
+                    foret: foret.map(Box::new),
+                    arbres_faits: vec![None; arbres::MORCEAUX],
+                    constructibles: constructibles.map(Box::new),
+                    pistes,
+                    estran,
+                    maree: None,
+                    communes: communes.map(Box::new),
+                    occupation: occupation.map(std::sync::Arc::new),
+                }
+            }
             Ok(None) => Tuile::Absente,
             Err(()) => {
                 warn!("relief : tile ({}, {}) illisible", id.ix, id.iy);
@@ -1338,13 +1374,16 @@ fn batir(
 ) {
     let pret = affichage.is_some() && t.grain.is_some();
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { sol, niveau, bati, bati_faits, bati_entites, bati_loin, .. } = tuile else { continue };
+        let Tuile::Prete { sol, niveau, bati, bati_faits, bati_entites, bati_loin, degats, .. } = tuile else {
+            continue;
+        };
         let jusqu_a = crate::options::niveau_batiments();
         let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= jusqu_a);
         let loin = niveau.is_some_and(|n| n > NIVEAU_BATI.min(jusqu_a));
         // Passée d'un côté à l'autre des 7 km : refaite au niveau voulu.
         if voulu && *bati_faits > 0 && *bati_loin != loin {
             rendre(commands, meshes, bati_entites);
+            degats.vider();
             *bati_faits = 0;
         }
         if voulu && *bati_faits == 0 {
@@ -1360,6 +1399,7 @@ fn batir(
                 }
             } else if *bati_faits > 0 {
                 rendre(commands, meshes, bati_entites);
+                degats.vider();
                 *bati_faits = 0;
             }
             continue;
@@ -1373,7 +1413,7 @@ fn batir(
                 }
             }
         }
-        if pret && *bati_faits < batiments::MORCEAUX {
+        if pret && (*bati_faits < batiments::MORCEAUX || degats.a_faire()) {
             let d = camera.distance(Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0])));
             travaux.push((1, d, Travail::Bati(*id)));
         }
@@ -1396,7 +1436,7 @@ fn faire_bati(
 ) -> usize {
     let Terrain { tiles, paquets, materiaux_bati, grain, .. } = t;
     let (Some(affichage), Some(grain)) = (affichage, grain.clone()) else { return 0 };
-    let Some(Tuile::Prete { sol, bati: Some(bati), departement, bati_faits, bati_entites, bati_loin, .. }) =
+    let Some(Tuile::Prete { sol, bati: Some(bati), departement, bati_faits, bati_entites, bati_loin, degats, .. }) =
         tiles.get_mut(&id)
     else {
         return 0;
@@ -1419,13 +1459,65 @@ fn faire_bati(
         .clone();
     let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
     let mut sommets = 0;
+    // Bâtiments qui s'effondrent (P-27) : leur maillage d'avant, qui s'affaisse.
+    for (liste, dir, debut) in std::mem::take(&mut degats.chutes) {
+        let m = bati.mailler_ces(liste.iter().copied(), sol, style, *bati_loin);
+        if m.indices.is_empty() {
+            continue;
+        }
+        sommets += m.positions.len();
+        let centres = bati.centres();
+        let n = liste.len().max(1) as f32;
+        let pivot = liste.iter().map(|(i, _)| sol.altitude(centres[*i as usize])).sum::<f32>() / n;
+        let h = meshes.add(mesh(m));
+        commands.spawn((
+            Mesh3d(h.clone()),
+            MeshMaterial3d(materiau.clone()),
+            Transform::from_xyz(c[0], c[1], 0.0),
+            bevy::light::NotShadowCaster,
+            Chute { tile: id, debut, pivot, dir, mesh: h },
+        ));
+    }
+    // Morceaux à refaire : le nouveau maillage posé avant que l'ancien ne parte (pas de trou).
+    let refaire: Vec<usize> = std::mem::take(&mut degats.refaire);
+    for k in refaire {
+        let m = bati.mailler(k, sol, style, *bati_loin, &degats.etats);
+        sommets += m.positions.len();
+        let neuf = (!m.indices.is_empty()).then(|| {
+            let h = meshes.add(mesh(m));
+            let mut e = commands.spawn((
+                Mesh3d(h.clone()),
+                MeshMaterial3d(materiau.clone()),
+                Transform::from_xyz(c[0], c[1], 0.0),
+            ));
+            if *bati_loin {
+                e.insert(bevy::light::NotShadowCaster);
+            }
+            (e.id(), h)
+        });
+        let mut i = 0;
+        while i < bati_entites.len() {
+            if degats.morceaux.get(i) == Some(&k) {
+                let (e, h) = bati_entites.remove(i);
+                degats.morceaux.remove(i);
+                commands.entity(e).despawn();
+                meshes.remove(&h);
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(x) = neuf {
+            bati_entites.push(x);
+            degats.morceaux.push(k);
+        }
+    }
     while *bati_faits < batiments::MORCEAUX && sommets < budget {
         let k = *bati_faits;
         *bati_faits += 1;
         if bati.morceaux[k].is_empty() {
             continue;
         }
-        let m = bati.mailler(k, sol, style, *bati_loin);
+        let m = bati.mailler(k, sol, style, *bati_loin, &degats.etats);
         if m.indices.is_empty() {
             continue;
         }
@@ -1437,8 +1529,163 @@ fn faire_bati(
             e.insert(bevy::light::NotShadowCaster);
         }
         bati_entites.push((e.id(), h));
+        degats.morceaux.push(k);
     }
     sommets
+}
+
+/// Dégâts du souffle sur les bâtiments d'une tile (P-27).
+/// Un effondrement à montrer : bâtiments et leur état d'avant, sens du souffle, horloge de l'explosion.
+type ChuteAFaire = (Vec<(u32, u8)>, [f32; 2], f64);
+
+#[derive(Default)]
+pub(crate) struct DegatsBati {
+    /// Morceau de chaque entité de `bati_entites`, dans le même ordre.
+    morceaux: Vec<usize>,
+    /// État montré de chaque bâtiment (vide : tous intacts).
+    etats: Vec<u8>,
+    /// Morceaux à refaire.
+    refaire: Vec<usize>,
+    /// Effondrements à montrer : bâtiments et leur état d'avant, sens du souffle, horloge de l'explosion.
+    chutes: Vec<ChuteAFaire>,
+    /// Heure d'arrivée du front sur chaque bâtiment (horloge de l'explosion), avec sa clé.
+    arrivees: Option<((usize, usize, u64), Vec<f64>)>,
+}
+
+impl DegatsBati {
+    /// Tout le bâti de la tile est rendu : plus rien d'ancien à remplacer ni à faire tomber.
+    fn vider(&mut self) {
+        self.morceaux.clear();
+        self.refaire.clear();
+        self.chutes.clear();
+    }
+    fn a_faire(&self) -> bool {
+        !self.refaire.is_empty() || !self.chutes.is_empty()
+    }
+}
+
+/// Durée d'un effondrement (s, horloge de l'explosion).
+const DUREE_CHUTE: f64 = 1.6;
+
+/// Un bâtiment qui s'effondre : son maillage d'avant s'affaisse sur ses gravats.
+#[derive(Component)]
+pub(crate) struct Chute {
+    tile: TileId,
+    debut: f64,
+    pivot: f32,
+    dir: [f32; 2],
+    mesh: Handle<Mesh>,
+}
+
+/// P-27 : l'état des bâtiments envoyé par le serveur, montré au passage du front de choc ;
+/// les morceaux touchés sont refaits, les effondrements lancés.
+fn degats_bati(state: Res<StateRes>, nucleaire: Res<crate::nucleaire::Nucleaire>, mut terrain: ResMut<Terrain>) {
+    if state.0.degats.is_empty() {
+        return;
+    }
+    let h = nucleaire.horloge;
+    for (id, tuile) in &mut terrain.tiles {
+        let Tuile::Prete { bati: Some(bati), bati_faits, degats, .. } = tuile else { continue };
+        let Some(etats) = state.0.degats.get(id) else { continue };
+        if etats.len() != bati.bats.len() {
+            continue;
+        }
+        let cle = (std::sync::Arc::as_ptr(etats) as usize, nucleaire.detonations.len(), nucleaire.calage);
+        if degats.arrivees.as_ref().is_none_or(|(c, _)| *c != cle) {
+            let centres = bati.centres();
+            let arr: Vec<f64> = etats
+                .iter()
+                .zip(&centres)
+                .map(|(&e, c)| {
+                    if e == 0 {
+                        return f64::INFINITY;
+                    }
+                    let p = Pos { tile: *id, local: *c };
+                    // Sans explosion connue : tout de suite.
+                    nucleaire
+                        .detonations
+                        .iter()
+                        .map(|d| {
+                            let v = d.pied.vector_to(p);
+                            d.debut + f64::from(d.lois.arrivee(v[0].hypot(v[1])))
+                        })
+                        .fold(
+                            if nucleaire.detonations.is_empty() { f64::NEG_INFINITY } else { f64::INFINITY },
+                            f64::min,
+                        )
+                })
+                .collect();
+            let n = etats.iter().filter(|&&e| e > 0).count();
+            let premier = arr.iter().copied().fold(f64::INFINITY, f64::min) - h;
+            info!("P-27 : dégâts de la tile ({}, {}) : {n} bâtiments touchés, front dans {premier:.1} s", id.ix, id.iy);
+            degats.arrivees = Some((cle, arr));
+        }
+        let Some((_, arr)) = &degats.arrivees else { continue };
+        if degats.etats.len() != etats.len() {
+            degats.etats = vec![0; etats.len()];
+        }
+        let mut chute = Vec::new();
+        let mut refaire = Vec::new();
+        let feux = state.0.feux_bati.get(id);
+        for i in 0..etats.len() {
+            // État montré : les dégâts au passage du front, et le bit de la carcasse brûlée.
+            let brule = feux.is_some_and(|f| f.get(i) == Some(&beta1_common::protocol::BATIMENT_BRULE));
+            let voulu = (if h >= arr[i] { etats[i] } else { 0 }) | if brule { batiments::BRULE } else { 0 };
+            if voulu == degats.etats[i] {
+                continue;
+            }
+            let k = batiments::morceau(&bati.bats[i]);
+            if k < *bati_faits {
+                refaire.push(k);
+                if voulu & 3 == beta1_common::protocol::BATIMENT_EFFONDRE && degats.etats[i] & 3 != voulu & 3 {
+                    chute.push((i as u32, degats.etats[i]));
+                }
+            }
+            degats.etats[i] = voulu;
+        }
+        refaire.sort_unstable();
+        refaire.dedup();
+        for k in refaire {
+            if !degats.refaire.contains(&k) {
+                degats.refaire.push(k);
+            }
+        }
+        if !chute.is_empty() {
+            // Sens du souffle : du point zéro de la première explosion vers la tile.
+            let dir = nucleaire.detonations.first().map_or([0.0, 0.0], |d| {
+                let v = d.pied.vector_to(Pos { tile: *id, local: [0.0, 0.0] });
+                let l = v[0].hypot(v[1]).max(1.0);
+                [v[0] / l, v[1] / l]
+            });
+            degats.chutes.push((chute, dir, h));
+        }
+    }
+}
+
+/// Les effondrements en cours : le maillage d'avant s'affaisse en accélérant (le pied tient,
+/// le haut tombe), poussé un peu par le souffle, puis disparaît sous les gravats.
+fn animer_chutes(
+    mut commands: Commands,
+    vue: Res<VueRes>,
+    nucleaire: Res<crate::nucleaire::Nucleaire>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut chutes: Query<(Entity, &mut Transform, &Chute)>,
+) {
+    let Some(v) = &vue.0 else { return };
+    for (e, mut tr, c) in &mut chutes {
+        let t = ((nucleaire.horloge - c.debut) / DUREE_CHUTE) as f32;
+        if t >= 1.0 {
+            commands.entity(e).despawn();
+            meshes.remove(&c.mesh);
+            continue;
+        }
+        let t = t.max(0.0);
+        let s = 1.0 - 0.94 * t * t;
+        let o = v.monde(Pos { tile: c.tile, local: [0.0, 0.0] });
+        let pousse = 4.0 * t * t;
+        tr.translation = Vec3::new(o[0] + c.dir[0] * pousse, o[1] + c.dir[1] * pousse, c.pivot * (1.0 - s));
+        tr.scale = Vec3::new(1.0, 1.0, s);
+    }
 }
 
 /// Image du grain : tableau de textures sRGB, mipmaps compris, répété.
@@ -1517,6 +1764,7 @@ mod tests {
             bati_faits: 0,
             bati_entites: Vec::new(),
             bati_loin: false,
+            degats: DegatsBati::default(),
             foret: None,
             arbres_faits: Vec::new(),
             constructibles: None,
@@ -1524,6 +1772,7 @@ mod tests {
             estran: Vec::new(),
             maree: None,
             communes: None,
+            occupation: None,
         };
         let tiles = BTreeMap::from([(tile(146), Tuile::Demandee), (tile(147), prete), (tile(148), Tuile::Absente)]);
         assert!(attendue(&tiles, tile(146)));

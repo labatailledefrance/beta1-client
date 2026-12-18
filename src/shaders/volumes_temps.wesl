@@ -1,0 +1,104 @@
+// Moteur volumétrique (P-27), reprojection temporelle : la passe de volume n'a recalculé qu'un
+// pixel sur quatre par bloc de 2 × 2 ; les autres reprennent l'historique, là où ce point du
+// volume (à sa distance moyenne) était à l'image précédente, borné par les voisins frais (pas de
+// traînée quand le nuage change) ; sinon, le voisin frais. Les pixels frais se mêlent à moitié à
+// l'historique (le grain du tirage du pas se moyenne). Quand tout est recalculé (éclair, saut de
+// caméra), l'image passe telle quelle.
+import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+
+struct Volumes {
+    monde_de_clip: mat4x4<f32>,
+    camera: vec4<f32>,
+    soleil: vec4<f32>,
+    lumiere: vec4<f32>,
+    ciel: vec4<f32>,
+    horizon: vec4<f32>,
+    pied: vec4<f32>,
+    boule: vec4<f32>,
+    tore: vec4<f32>,
+    colonne: vec4<f32>,
+    condensation: vec4<f32>,
+    roule: vec4<f32>,
+    eclair: vec4<f32>,
+    couche: vec4<f32>,
+    defile: vec4<f32>,
+    relief: vec4<f32>,
+    vent_haut: vec4<f32>,
+    clip_avant: mat4x4<f32>,
+    image: vec4<f32>,
+}
+
+@group(0) @binding(0) var nouveau: texture_2d<f32>;
+@group(0) @binding(1) var nouveau_d: texture_2d<f32>;
+@group(0) @binding(2) var avant: texture_2d<f32>;
+@group(0) @binding(3) var avant_d: texture_2d<f32>;
+@group(0) @binding(4) var echant: sampler;
+@group(0) @binding(5) var<uniform> u: Volumes;
+
+struct Sortie {
+    @location(0) couleur: vec4<f32>,
+    @location(1) distance: vec4<f32>,
+}
+
+fn sortie(c: vec4<f32>, d: f32) -> Sortie {
+    var s: Sortie;
+    s.couleur = c;
+    s.distance = vec4(d);
+    return s;
+}
+
+@fragment
+fn fragment(in: FullscreenVertexOutput) -> Sortie {
+    let px = vec2<i32>(in.position.xy);
+    let dims = vec2<i32>(textureDimensions(nouveau));
+    let m = dims - vec2(1);
+    if u.image.z > 0.5 {
+        return sortie(textureLoad(nouveau, px, 0), textureLoad(nouveau_d, px, 0).x);
+    }
+    var decalages = array<vec2<i32>, 4>(vec2(0, 0), vec2(1, 1), vec2(1, 0), vec2(0, 1));
+    let o = decalages[u32(u.image.y) & 3u];
+    let bloc = px & vec2(~1);
+    let frais = all((px & vec2(1)) == o);
+    // Les pixels frais de ce bloc et des trois voisins (vers le bas et la droite) : bornes.
+    var mini = vec4(1.0e9);
+    var maxi = vec4(-1.0e9);
+    for (var k = 0; k < 4; k++) {
+        let q = clamp(bloc + o + vec2(k & 1, k >> 1) * 2, vec2(0), m);
+        let c = textureLoad(nouveau, q, 0);
+        mini = min(mini, c);
+        maxi = max(maxi, c);
+    }
+    let q0 = clamp(bloc + o, vec2(0), m);
+    let c_frais = textureLoad(nouveau, q0, 0);
+    let d_frais = textureLoad(nouveau_d, q0, 0).x;
+    let c_ici = textureLoad(nouveau, px, 0);
+    let d_ici = textureLoad(nouveau_d, px, 0).x;
+    // Le point du volume vu par ce pixel, à sa distance moyenne, à l'image précédente.
+    let ndc = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let w = u.monde_de_clip * vec4(ndc, 0.5, 1.0);
+    let dir = normalize(w.xyz / w.w - u.camera.xyz);
+    let d = min(select(d_frais, d_ici, frais), 200000.0);
+    let c = u.clip_avant * vec4(u.camera.xyz + dir * d, 1.0);
+    var ok = false;
+    var hist = vec4(0.0);
+    var d_hist = d;
+    if c.w > 0.0 {
+        let n = c.xy / c.w;
+        let uvp = vec2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
+        if all(uvp >= vec2(0.0)) && all(uvp <= vec2(1.0)) {
+            hist = textureSampleLevel(avant, echant, uvp, 0.0);
+            d_hist = textureLoad(avant_d, clamp(vec2<i32>(uvp * vec2<f32>(dims)), vec2(0), m), 0).x;
+            ok = true;
+        }
+    }
+    // Bornée par les voisins frais (avec un peu de marge) : rien de ce qui a disparu ne reste.
+    let marge = (maxi - mini) * 0.1 + vec4(0.02);
+    hist = clamp(hist, mini - marge, maxi + marge);
+    if frais {
+        return sortie(select(c_ici, mix(hist, c_ici, 0.5), ok), d_ici);
+    }
+    if ok {
+        return sortie(hist, d_hist);
+    }
+    return sortie(c_frais, d_frais);
+}

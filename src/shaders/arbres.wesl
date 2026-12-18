@@ -23,6 +23,65 @@ import bevy_pbr::render::{
 // xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : temps (s, borné sur le CPU).
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> vent: vec4<f32>;
 
+// P-27 : souffle d'une explosion nucléaire. pied : point zéro (xy), âge (z, s), actif (w) ;
+// reglage : distance de la dernière ligne (x), durée de la phase négative (y, s) ; ligne k à
+// (k/63)² × reglage.x : arrivée du choc (s), vent de crête (m/s), phase positive (s), et en w le
+// vent de retour (m/s, partie entière) plus la part des arbres abattus (partie décimale).
+struct Souffle {
+    pied: vec4<f32>,
+    reglage: vec4<f32>,
+    table: array<vec4<f32>, 64>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> souffle: Souffle;
+
+// Position d'un sommet de poids `poids` (0 au pied, 1 à la cime) d'un arbre de `hauteur` m et
+// de tirage `alea` (0 à 1), au passage du souffle : plié vers l'extérieur par le front, ramené
+// vers le point zéro par la phase négative ; abattu selon la part de sa distance, couché en
+// éventail depuis le point zéro.
+fn souffle_nucleaire(wp: vec3<f32>, poids: f32, hauteur: f32, alea: f32) -> vec3<f32> {
+    if souffle.pied.w < 0.5 || poids <= 0.0 {
+        return wp;
+    }
+    let d = wp.xy - souffle.pied.xy;
+    let r = length(d);
+    let rmax = souffle.reglage.x;
+    if r >= rmax {
+        return wp;
+    }
+    let x = sqrt(r / rmax) * 63.0;
+    let k = min(u32(x), 62u);
+    let f = x - f32(k);
+    let s = mix(souffle.table[k], souffle.table[k + 1u], f);
+    let t = souffle.pied.z - s.x;
+    if t <= 0.0 {
+        return wp;
+    }
+    let sens = select(vec2(1.0, 0.0), d / r, r > 0.5);
+    let zrel = poids * hauteur;
+    let wa = souffle.table[k].w;
+    let wb = souffle.table[k + 1u].w;
+    let abattus = mix(fract(wa), fract(wb), f);
+    if alea < abattus {
+        // Abattu : bascule en une seconde et demie autour de son pied, cime vers l'extérieur.
+        let a = (1.45 + 0.08 * alea) * smoothstep(0.0, 1.2 + alea, t);
+        let pied = wp.z - zrel;
+        return vec3(wp.xy + sens * zrel * sin(a), pied + zrel * cos(a) + 0.15 * poids);
+    }
+    var v = 0.0;
+    let tau = t / max(s.z, 0.05);
+    if tau < 1.0 {
+        v = s.y * (1.0 - tau) * exp(-tau);
+    } else {
+        let tn = (t - s.z) / max(souffle.reglage.y, 0.1);
+        if tn < 1.0 {
+            v = -mix(floor(wa), floor(wb), f) * sin(3.14159265 * tn);
+        }
+    }
+    let penche = clamp(0.006 * v * abs(v) + 0.02 * v, -0.45 * hauteur, 0.45 * hauteur);
+    let dxy = sens * penche * poids * poids;
+    return vec3(wp.xy + dxy, wp.z - 0.2 * length(dxy) * poids);
+}
+
 // Déplacement d'un sommet de poids `poids` et de phase `phase` (0 à 1).
 fn flexion(poids: f32, phase: f32) -> vec3<f32> {
     let v = vent.xy;
@@ -55,6 +114,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // sans uv_b (maillage vide) ne compile pas.
 @if(VERTEX_UVS_B)
     wp = vec4(wp.xyz + flexion(v.uv_b.x, fract(v.uv_b.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
+    // P-27 : hauteur de l'arbre dans la partie entière de la phase (arbres fusionnés), sinon
+    // l'échelle verticale de l'instance (modèle de hauteur 1) ; tirage : l'orientation de l'arbre,
+    // celle de l'instance ou, fusionné, la phase qui la porte (`arbres::alea_souffle`) : stable
+    // quand l'origine du rendu est recalée, le même de près et de loin.
+@if(VERTEX_UVS_B)
+    wp = vec4(souffle_nucleaire(wp.xyz, v.uv_b.x, max(floor(v.uv_b.y), length(m[2].xyz)), fract(select(fract(v.uv_b.y), fract(atan2(m[0].y, m[0].x) / 6.2831853 + 1.0), abs(atan2(m[0].y, m[0].x)) > 1e-5) * 7.31)), 1.0);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {

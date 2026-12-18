@@ -102,15 +102,18 @@ mod explosions;
 mod fantassins;
 mod feux;
 mod foule;
+pub mod grondement;
 /// Icônes de l'interface, depuis la publication d'assets.
 mod icones;
 mod interface;
 mod mer;
 /// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.
 mod mesure;
+pub mod nucleaire;
 mod pixel;
 /// Toutes les unités sur la carte et le globe (C-02).
 mod positions;
+pub mod prevision;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;
@@ -119,6 +122,7 @@ mod sillage;
 mod sons;
 mod terrain;
 mod vehicules;
+mod volumes;
 
 /// Usage de la ligne de commande.
 const USAGE: &str = "usage : labatailledefrance [--editeur [scenario.toml]]";
