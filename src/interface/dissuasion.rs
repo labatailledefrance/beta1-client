@@ -1,0 +1,624 @@
+//! Dissuasion (G-05, H-04) : armement des avions, frappes nucléaires et votes.
+//!
+//! - **Armement** : un avion qui a des chargements, choisi seul, montre son panneau ; un clic sur
+//!   un chargement le lui fait prendre (ordre `Armer`), servi posé par un dépôt à portée ou par
+//!   la soute du navire qui le porte. Le stock à portée de chacun est affiché.
+//! - **Frappe nucléaire** : un avion qui porte un ASMP-A a un bouton « Frappe nucléaire » ; un
+//!   clic dans le monde donne la cible, et la demande part au serveur, qui ouvre un vote.
+//! - **Dissuasion** (panneau en haut à gauche) : le CTM, les missiles de chaque SNLE,
+//!   les tirs en cours ; « Tirer un M51 » attend une cible par tête (dix clics), puis demande
+//!   le vote. Retour arrière (ou clic droit) ôte la dernière cible ; Échap abandonne.
+//! - **Votes** (en haut, au milieu) : chaque vote ouvert, son compte, le temps qui reste, Pour et
+//!   Contre ; un vote clos montre son issue un moment.
+//!
+//! Les cibles se dessinent au sol : en cours de saisie (numérotées par la couleur), et celles des
+//! tirs et des votes en cours.
+
+use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
+
+use beta1_common::catalogue::{Catalogue, IdBombe};
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{
+    AeronefVue, ClientMessage, Consigne, Demande, EtatVote, PhaseVol, RefusDemande, TICKS_PER_SECOND,
+};
+
+use super::charte::*;
+use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
+use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::reseau::Connection;
+use crate::selection::Textes;
+use crate::terrain::Terrain;
+
+/// Saisie des cibles en cours.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub(crate) enum Ciblage {
+    /// Rien.
+    #[default]
+    Aucun,
+    /// La cible d'une frappe nucléaire de cet avion.
+    Avion(u32),
+    /// Les cibles d'un missile de ce SNLE, une par tête.
+    Missile {
+        /// Rang du SNLE dans le scénario.
+        snle: u8,
+        /// Têtes du missile.
+        tetes: u8,
+        /// Cibles déjà posées.
+        cibles: Vec<Pos>,
+    },
+}
+
+impl Ciblage {
+    /// Une saisie est en cours : les clics dans le monde lui reviennent.
+    pub(crate) fn actif(&self) -> bool {
+        *self != Ciblage::Aucun
+    }
+}
+
+/// Panneau d'armement d'un avion.
+#[derive(Component)]
+pub(super) struct PanneauArmement;
+/// Contenu du panneau d'armement.
+#[derive(Component)]
+pub(super) struct ListeArmement;
+/// Panneau de la dissuasion.
+#[derive(Component)]
+pub(super) struct PanneauDissuasion;
+/// Contenu du panneau de la dissuasion.
+#[derive(Component)]
+pub(super) struct ListeDissuasion;
+/// Panneau des votes.
+#[derive(Component)]
+pub(super) struct PanneauVotes;
+/// Contenu du panneau des votes.
+#[derive(Component)]
+pub(super) struct ListeVotes;
+
+/// Ce que fait un clic sur un bouton de ces panneaux.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub(super) enum Bouton {
+    /// Prendre ce chargement.
+    Armer(u32, u8),
+    /// Choisir la cible d'une frappe nucléaire de cet avion.
+    Frapper(u32),
+    /// Choisir les cibles d'un missile de ce SNLE.
+    Tirer(u8, u8),
+    /// Voter.
+    Voter(u32, bool),
+    /// Déplier ou replier le panneau de la dissuasion.
+    Deplier,
+}
+
+/// Panneau de la dissuasion déplié.
+#[derive(Resource, Default)]
+pub(super) struct Deplie(bool);
+
+/// Pose les trois panneaux, cachés.
+pub(super) fn poser(commands: &mut Commands) {
+    commands.init_resource::<Deplie>();
+    let e = panneau(
+        commands,
+        Node {
+            position_type: PositionType::Absolute,
+            // Au-dessus du panneau des ordres.
+            left: px(628),
+            bottom: px(BARRE + 360.0),
+            width: px(520),
+            display: Display::None,
+            ..default()
+        },
+        (PanneauDe(Affichage::Commandement), PanneauArmement),
+    );
+    commands.entity(e).with_children(|p| {
+        p.spawn((ListeArmement, interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)));
+    });
+    let e = panneau(
+        commands,
+        Node { position_type: PositionType::Absolute, left: px(12), top: px(48), width: px(400), ..default() },
+        (PanneauDe(Affichage::Commandement), PanneauDissuasion),
+    );
+    commands.entity(e).with_children(|p| {
+        p.spawn((ListeDissuasion, interieur(UiRect::all(px(10)), FlexDirection::Column, 5.0)));
+    });
+    let e = panneau(
+        commands,
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(70),
+            left: percent(50),
+            margin: UiRect::left(px(-260)),
+            width: px(520),
+            display: Display::None,
+            ..default()
+        },
+        PanneauVotes,
+    );
+    commands.entity(e).with_children(|p| {
+        p.spawn((ListeVotes, interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)));
+    });
+}
+
+/// Une ligne d'un panneau : texte, couleur, bouton éventuel (son action et s'il est actif).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Ligne {
+    texte: String,
+    taille: f32,
+    couleur: Color,
+    boutons: Vec<(String, Bouton, bool)>,
+}
+
+fn ligne(texte: impl Into<String>, taille: f32, couleur: Color) -> Ligne {
+    Ligne { texte: texte.into(), taille, couleur, boutons: Vec::new() }
+}
+
+/// Bombe et nombre d'un chargement d'un avion.
+fn chargement(c: &Catalogue, a: &AeronefVue, k: u8) -> Option<(IdBombe, u16)> {
+    c.aeronefs().get(usize::from(a.genre))?.emport(k)
+}
+
+/// La bombe est nucléaire.
+fn nucleaire(c: &Catalogue, b: IdBombe) -> bool {
+    c.bombe(b).is_some_and(|t| t.nucleaire.is_some())
+}
+
+/// Stock de la munition `r` à portée de l'avion : la soute du navire qui le porte, ou les dépôts
+/// au sol dont il est dans le rayon.
+fn a_portee(s: &crate::state::ClientState, a: &AeronefVue, r: u16) -> f32 {
+    let q = |d: &beta1_common::protocol::DepotVue| d.stocks.iter().find(|(x, _)| *x == r).map_or(0.0, |x| x.1);
+    match a.pont {
+        Some(n) => s.soutes.iter().filter(|d| d.navire == Some(n)).map(q).sum(),
+        None => s.depots.iter().filter(|d| !d.mairie && d.pos.distance(a.pos) <= d.rayon).map(q).sum(),
+    }
+}
+
+/// Lignes du panneau d'armement d'un avion.
+fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue, t: &Textes) -> Vec<Ligne> {
+    let Some(ty) = c.aeronefs().get(usize::from(a.genre)) else { return Vec::new() };
+    let mut v = vec![ligne(format!("Armement · {}", t.nom_aeronef(c, a.genre)), 22.0, PAPIER)];
+    let pose = a.phase == PhaseVol::Pose;
+    for (k, ch) in ty.chargements.iter().enumerate() {
+        let k = k as u8;
+        let nom = t.texte(&format!("chargement-{}", ch.id));
+        let munition = c.bombe(ch.bombe).map(|b| b.munition.0);
+        let (etat, actif, couleur) = if k == a.chargement && a.emport > 0 {
+            (format!("à bord : {}/{}", a.emport, ch.nombre), false, AMI)
+        } else if k == a.chargement {
+            let stock = munition.map_or(0.0, |r| a_portee(s, a, r));
+            let ou =
+                if pose { format!("en cours, {} à portée", stock.round()) } else { "pris au prochain poser".into() };
+            (ou, false, AMI)
+        } else {
+            let stock = munition.map_or(0.0, |r| a_portee(s, a, r));
+            if stock >= 1.0 {
+                (format!("{} à portée", stock.round()), true, PAPIER)
+            } else if pose {
+                ("aucun à portée".into(), false, DOUX)
+            } else {
+                ("en vol : choisi pour le prochain poser".into(), true, DOUX)
+            }
+        };
+        let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
+        if actif {
+            l.boutons.push(("Prendre".into(), Bouton::Armer(a.numero, k), true));
+        }
+        v.push(l);
+    }
+    // Une arme nucléaire à bord : la frappe se demande, sur un vote.
+    if a.emport > 0 && chargement(c, a, a.chargement).is_some_and(|(b, _)| nucleaire(c, b)) {
+        let mut l = ligne("Arme nucléaire à bord : la frappe passe par un vote des joueurs.", 17.0, CUIVRE);
+        l.boutons.push(("Frappe nucléaire…".into(), Bouton::Frapper(a.numero), true));
+        v.push(l);
+    } else if pose {
+        v.push(ligne("Posé : il change d'armement auprès d'un dépôt ou de la soute de son navire.", 16.0, DOUX));
+    }
+    v
+}
+
+/// Lignes du panneau de la dissuasion.
+fn lignes_dissuasion(
+    s: &crate::state::ClientState,
+    c: &Catalogue,
+    scenario: Option<&beta1_common::catalogue::Scenario>,
+    deplie: bool,
+    t: &Textes,
+) -> Vec<Ligne> {
+    let d = &s.dissuasion;
+    let snle = scenario.map(|x| x.snle.as_slice()).unwrap_or_default();
+    let mut tete = ligne("Dissuasion", 22.0, PAPIER);
+    tete.boutons.push((if deplie { "Replier" } else { "Déplier" }.into(), Bouton::Deplier, true));
+    let mut v = vec![tete];
+    if !deplie {
+        if !d.tirs.is_empty() {
+            v.push(ligne(format!("{} tir(s) de missile en cours", d.tirs.len()), 17.0, CUIVRE));
+        }
+        return v;
+    }
+    let regles = c.bombes().iter().find_map(|b| b.nucleaire.as_ref()?.balistique.as_ref());
+    match (d.ctm, regles) {
+        (None, _) => v.push(ligne("CTM de Rosnay : hors des données de ce serveur", 17.0, DOUX)),
+        (Some(_), Some(r)) => {
+            let tenu = d.garnison >= r.ctm.garnison && d.carburant >= r.ctm.consommation;
+            let carburant = t.nom_ressource(c, r.ctm.carburant);
+            v.push(ligne(
+                format!(
+                    "CTM de Rosnay : {} — garnison du génie {}/{}, {carburant} {:.0}/{:.0}",
+                    if tenu { "en état d'émettre" } else { "ne peut pas émettre" },
+                    d.garnison,
+                    r.ctm.garnison,
+                    d.carburant,
+                    r.ctm.consommation
+                ),
+                17.0,
+                if tenu { AMI } else { CUIVRE },
+            ));
+        }
+        (Some(_), None) => {}
+    }
+    for (k, x) in snle.iter().enumerate() {
+        let reste = d.missiles.get(k).copied().unwrap_or(0);
+        let tetes = c.bombe(x.missile).and_then(|b| b.nucleaire.as_ref()).map_or(1, |n| n.tetes);
+        let nom = t.nom_bombe(c, x.missile.0);
+        let mut l = ligne(format!("{} : {reste} {nom}", x.nom), 18.0, PAPIER);
+        if reste > 0 {
+            l.boutons.push((format!("Tirer ({tetes} cibles)…"), Bouton::Tirer(k as u8, tetes), true));
+        }
+        v.push(l);
+    }
+    if snle.is_empty() {
+        v.push(ligne("Aucun SNLE dans ce scénario", 17.0, DOUX));
+    }
+    let tick = s.tick.unwrap_or(0);
+    for tir in &d.tirs {
+        let nom = snle.get(usize::from(tir.snle)).map_or("SNLE", |x| x.nom.as_str());
+        let (quoi, quand) = if tick < tir.depart {
+            ("transmission de l'ordre", tir.depart)
+        } else {
+            ("missile en vol, arrivée", tir.arrivee)
+        };
+        let reste = quand.saturating_sub(tick) / u64::from(TICKS_PER_SECOND);
+        v.push(ligne(format!("{nom} : {quoi} dans {}", duree(reste)), 17.0, CUIVRE));
+    }
+    v
+}
+
+fn duree(s: u64) -> String {
+    format!("{} min {:02} s", s / 60, s % 60)
+}
+
+/// Lignes du panneau des votes.
+fn lignes_votes(
+    s: &crate::state::ClientState,
+    c: &Catalogue,
+    scenario: Option<&beta1_common::catalogue::Scenario>,
+    t: &Textes,
+) -> Vec<Ligne> {
+    let tick = s.tick.unwrap_or(s.tick_votes);
+    let mut v = Vec::new();
+    for x in &s.votes {
+        let quoi = match &x.demande {
+            Demande::FrappeNucleaire { avion, cible } => {
+                let nom = s
+                    .aeronefs
+                    .iter()
+                    .find(|a| a.numero == *avion)
+                    .map_or_else(|| format!("avion {avion}"), |a| t.nom_aeronef(c, a.genre));
+                format!("Frappe nucléaire : {nom} (n° {avion}), cible {}", lieu(*cible))
+            }
+            Demande::TirBalistique { snle, cibles } => {
+                let nom = scenario.and_then(|x| x.snle.get(usize::from(*snle))).map_or("un SNLE", |x| x.nom.as_str());
+                format!("Tir de missile balistique : {nom}, {} têtes", cibles.len())
+            }
+        };
+        let compte = format!("pour {} · contre {} · {} joueur(s) connecté(s)", x.pour, x.contre, x.votants);
+        match x.etat {
+            EtatVote::EnCours => {
+                let reste = x.fin.saturating_sub(tick) / u64::from(TICKS_PER_SECOND);
+                v.push(ligne(format!("Vote n° {} — {quoi}", x.numero), 19.0, PAPIER));
+                let ma_voix = match x.voix {
+                    Some(true) => "vous avez voté pour",
+                    Some(false) => "vous avez voté contre",
+                    None => "vous n'avez pas voté",
+                };
+                let mut l = ligne(format!("{compte} — {} — {ma_voix}", duree(reste)), 17.0, DOUX);
+                l.boutons.push(("Pour".into(), Bouton::Voter(x.numero, true), x.voix != Some(true)));
+                l.boutons.push(("Contre".into(), Bouton::Voter(x.numero, false), x.voix != Some(false)));
+                v.push(l);
+            }
+            etat => {
+                let (issue, couleur) = match etat {
+                    EtatVote::Acquis => ("acquis : l'ordre est donné", CUIVRE),
+                    EtatVote::Refuse => ("refusé", DOUX),
+                    _ => ("sans suite : l'arme ou le CTM n'est plus disponible", DOUX),
+                };
+                v.push(ligne(format!("Vote n° {} {issue} — {quoi} ({compte})", x.numero), 17.0, couleur));
+            }
+        }
+    }
+    v
+}
+
+/// Position en coordonnées de projection, en kilomètres.
+fn lieu(p: Pos) -> String {
+    let p = p.normalized();
+    format!(
+        "({:.1} ; {:.1} km)",
+        p.tile.ix as f32 + (p.local[0] + 500.0) / 1000.0,
+        p.tile.iy as f32 + (p.local[1] + 500.0) / 1000.0
+    )
+}
+
+/// Refait le contenu d'un panneau s'il a changé.
+fn refaire(commands: &mut Commands, racine: Entity, lignes: &[Ligne]) {
+    commands.entity(racine).despawn_children();
+    commands.entity(racine).with_children(|p| {
+        for l in lignes {
+            p.spawn(Node {
+                column_gap: px(8),
+                align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })
+            .with_children(|r| {
+                r.spawn((texte(l.texte.clone(), l.taille, l.couleur), Node { flex_shrink: 1.0, ..default() }));
+                r.spawn(Node { flex_grow: 1.0, ..default() });
+                for (nom, b, actif) in &l.boutons {
+                    r.spawn((
+                        b.clone(),
+                        RelativeCursorPosition::default(),
+                        Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
+                        BackgroundColor(CADRE),
+                        BorderColor::all(if *actif { TRAIT_CLAIR } else { TRAIT }),
+                        children![texte(nom.clone(), 17.0, if *actif { PAPIER } else { ETEINT })],
+                    ));
+                }
+            });
+        }
+    });
+}
+
+/// Contenu des trois panneaux, refait quand il change.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn panneaux(
+    mut commands: Commands,
+    a: Res<Affichage>,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    serveur: Res<crate::app::ServeurRes>,
+    deplie: Res<Deplie>,
+    mut noeuds: ParamSet<(
+        Query<&mut Node, With<PanneauArmement>>,
+        Query<&mut Node, With<PanneauDissuasion>>,
+        Query<&mut Node, With<PanneauVotes>>,
+    )>,
+    listes: Query<
+        (Entity, Has<ListeArmement>, Has<ListeDissuasion>),
+        Or<(With<ListeArmement>, With<ListeDissuasion>, With<ListeVotes>)>,
+    >,
+    mut faites: Local<[Vec<Ligne>; 3]>,
+) {
+    let s = &state.0;
+    let Some(c) = s.catalogue.as_ref() else { return };
+    let t = sel.textes.clone().unwrap_or_default();
+    let scenario = c.contenu().scenarios.iter().find(|x| x.id == serveur.scenario());
+    // Armement : un seul avion choisi, qui a des chargements ; pas pendant la liste des lots.
+    let aeronefs = sel.connues.aeronefs(&s.aeronefs);
+    let seul =
+        (sel.selection.0.len() == 1).then(|| aeronefs.iter().find(|x| sel.selection.0.contains(&x.numero))).flatten();
+    let armement = seul
+        .filter(|x| c.aeronefs().get(usize::from(x.genre)).is_some_and(|ty| !ty.chargements.is_empty()))
+        .filter(|_| !sel.choisir_lot && *a == Affichage::Commandement)
+        .map(|x| lignes_armement(s, x, c, &t))
+        .unwrap_or_default();
+    let dissuasion = if scenario.is_some_and(|x| !x.snle.is_empty()) || !s.dissuasion.tirs.is_empty() {
+        lignes_dissuasion(s, c, scenario, deplie.0, &t)
+    } else {
+        Vec::new()
+    };
+    let votes = lignes_votes(s, c, scenario, &t);
+    let montrer = |n: &mut Node, oui: bool| {
+        let d = if oui { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+    };
+    for mut n in &mut noeuds.p0() {
+        montrer(&mut n, !armement.is_empty());
+    }
+    for mut n in &mut noeuds.p1() {
+        montrer(&mut n, !dissuasion.is_empty());
+    }
+    for mut n in &mut noeuds.p2() {
+        montrer(&mut n, !votes.is_empty());
+    }
+    for (e, arm, dis) in &listes {
+        let (k, l) = if arm {
+            (0, &armement)
+        } else if dis {
+            (1, &dissuasion)
+        } else {
+            (2, &votes)
+        };
+        if faites[k] != *l {
+            refaire(&mut commands, e, l);
+            faites[k] = l.clone();
+        }
+    }
+}
+
+/// Clics sur les boutons des panneaux.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn cliquer(
+    connection: Option<NonSend<Connection>>,
+    souris: Res<ButtonInput<MouseButton>>,
+    mut boutons: Query<(&Bouton, &RelativeCursorPosition, &mut BackgroundColor)>,
+    mut ciblage: ResMut<Ciblage>,
+    mut deplie: ResMut<Deplie>,
+    mut toast: ResMut<Toast>,
+) {
+    let mut clic = None;
+    for (b, r, mut fond) in &mut boutons {
+        let dessus = r.cursor_over();
+        let f = if dessus { ACTIF } else { CADRE };
+        if fond.0 != f {
+            fond.0 = f;
+        }
+        if dessus && souris.just_pressed(MouseButton::Left) {
+            clic = Some(b.clone());
+        }
+    }
+    let envoyer = |m: ClientMessage| connection.as_ref().is_some_and(|c| c.send(&m.encode()));
+    match clic {
+        Some(Bouton::Armer(avion, k)) => {
+            if envoyer(ClientMessage::Ordre { unites: vec![avion], consigne: Consigne::Armer { chargement: k } }) {
+                toast.montrer("Armement : il le prend posé, auprès d'un dépôt ou de la soute de son navire".into());
+            }
+        }
+        Some(Bouton::Frapper(avion)) => {
+            *ciblage = Ciblage::Avion(avion);
+            toast.montrer("Frappe nucléaire : clic sur la cible (Échap : annuler)".into());
+        }
+        Some(Bouton::Tirer(snle, tetes)) => {
+            *ciblage = Ciblage::Missile { snle, tetes, cibles: Vec::new() };
+            toast.montrer(format!(
+                "Tir de missile : {tetes} cibles, une par clic (retour arrière : ôter la dernière, Échap : annuler)"
+            ));
+        }
+        Some(Bouton::Voter(vote, pour)) => {
+            if envoyer(ClientMessage::Voter { vote, pour }) {
+                toast.montrer(format!("Vote n° {vote} : voix {} envoyée", if pour { "pour" } else { "contre" }));
+            }
+        }
+        Some(Bouton::Deplier) => deplie.0 = !deplie.0,
+        None => {}
+    }
+}
+
+/// Saisie des cibles : clic gauche dans le monde, retour arrière ou clic droit, Échap ; la
+/// demande part quand les cibles sont toutes posées. Réponses du serveur en message.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn cibler(
+    connection: Option<NonSend<Connection>>,
+    (souris, clavier): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
+    interface: Res<super::SourisSurInterface>,
+    (vue, globe, terrain): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    mut state: ResMut<StateRes>,
+    mut ciblage: ResMut<Ciblage>,
+    mut toast: ResMut<Toast>,
+) {
+    for r in std::mem::take(&mut state.0.reponses) {
+        toast.montrer(match r {
+            Ok(n) => format!("Vote n° {n} ouvert : les joueurs connectés décident (2 min au plus)"),
+            Err(x) => refus(x).to_owned(),
+        });
+    }
+    if !ciblage.actif() {
+        return;
+    }
+    if clavier.just_pressed(KeyCode::Escape) {
+        *ciblage = Ciblage::Aucun;
+        toast.montrer("Ciblage abandonné".into());
+        return;
+    }
+    if let Ciblage::Missile { cibles, .. } = &mut *ciblage
+        && (clavier.just_pressed(KeyCode::Backspace) || souris.just_pressed(MouseButton::Right) && !interface.0)
+    {
+        cibles.pop();
+    }
+    if !souris.just_pressed(MouseButton::Left) || interface.0 {
+        return;
+    }
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
+    let Some(c) = f.cursor_position() else { return };
+    let Some(p) = crate::app::point_sous(c, v, &globe, &terrain, &cameras) else { return };
+    let envoyer = |d: Demande| connection.as_ref().is_some_and(|c| c.send(&ClientMessage::Demander(d).encode()));
+    match &mut *ciblage {
+        Ciblage::Aucun => {}
+        Ciblage::Avion(avion) => {
+            if envoyer(Demande::FrappeNucleaire { avion: *avion, cible: p.normalized() }) {
+                toast.montrer("Frappe nucléaire demandée : vote des joueurs".into());
+            }
+            *ciblage = Ciblage::Aucun;
+        }
+        Ciblage::Missile { snle, tetes, cibles } => {
+            cibles.push(p.normalized());
+            if cibles.len() >= usize::from(*tetes) {
+                if envoyer(Demande::TirBalistique { snle: *snle, cibles: cibles.clone() }) {
+                    toast.montrer("Tir de missile demandé : vote des joueurs".into());
+                }
+                *ciblage = Ciblage::Aucun;
+            } else {
+                toast.montrer(format!("Cible {} sur {tetes} posée", cibles.len()));
+            }
+        }
+    }
+}
+
+/// Raison d'un refus, en mots.
+fn refus(r: RefusDemande) -> &'static str {
+    match r {
+        RefusDemande::SansArme => "Refusé : cet avion ne porte pas d'arme nucléaire",
+        RefusDemande::HorsMonde => "Refusé : cible hors du monde du jeu",
+        RefusDemande::DejaEnVote => "Refusé : un vote est déjà ouvert pour cette arme",
+        RefusDemande::TropDeVotes => "Refusé : trop de votes ouverts",
+        RefusDemande::SansMissile => "Refusé : plus de missile à bord",
+        RefusDemande::Cibles => "Refusé : il faut une cible par tête",
+        RefusDemande::SansCtm => "Refusé : pas de CTM sur ce serveur",
+        RefusDemande::CtmSansGarnison => "Refusé : le CTM de Rosnay n'a pas sa garnison du génie",
+        RefusDemande::CtmSansCarburant => {
+            "Refusé : le CTM de Rosnay n'a pas de carburant pour ses groupes électrogènes"
+        }
+    }
+}
+
+/// Cibles au sol : celles de la saisie, des votes ouverts et des tirs en cours.
+pub(super) fn dessiner(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    terrain: Res<Terrain>,
+    ciblage: Res<Ciblage>,
+    fenetres: Query<&Window>,
+    mut gizmos: Gizmos,
+) {
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
+    if globe.actif() {
+        return;
+    }
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    // Taille à l'écran : quelques dizaines de pixels, au moins 300 m.
+    let r = (24.0 * v.echelle).max(300.0);
+    let croix = |gizmos: &mut Gizmos, p: Pos, couleur: Color| {
+        let c = sol(v, relief, p);
+        gizmos.line(c - (Vec3::X + Vec3::Y) * r, c + (Vec3::X + Vec3::Y) * r, couleur);
+        gizmos.line(c - (Vec3::X - Vec3::Y) * r, c + (Vec3::X - Vec3::Y) * r, couleur);
+        super::monde::cercle_au_sol(gizmos, v, relief, p, r, couleur);
+    };
+    if let Ciblage::Missile { cibles, .. } = &*ciblage {
+        for p in cibles {
+            croix(&mut gizmos, *p, CUIVRE);
+        }
+    }
+    for x in state.0.votes.iter().filter(|x| x.etat == EtatVote::EnCours) {
+        match &x.demande {
+            Demande::FrappeNucleaire { cible, .. } => croix(&mut gizmos, *cible, KO),
+            Demande::TirBalistique { cibles, .. } => {
+                for p in cibles {
+                    croix(&mut gizmos, *p, KO);
+                }
+            }
+        }
+    }
+    for t in &state.0.dissuasion.tirs {
+        for p in &t.cibles {
+            croix(&mut gizmos, *p, ZOMBIE);
+        }
+    }
+}
+
+/// Un avion porte-t-il une arme nucléaire ? (Le panneau d'ordres refuse alors l'axe de frappe.)
+pub(crate) fn arme_nucleaire(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
+    c.is_some_and(|c| a.emport > 0 && chargement(c, a, a.chargement).is_some_and(|(b, _)| nucleaire(c, b)))
+}

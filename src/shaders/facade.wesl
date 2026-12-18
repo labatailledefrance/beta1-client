@@ -50,6 +50,8 @@ var<private> ECHELLES: array<f32, 9> = array<f32, 9>(2.5, 2.5, 2.2, 3.0, 2.0, 2.
 const FENETRES: u32 = 1u;
 const COMMERCE: u32 = 2u;
 const PORTE: u32 = 4u;
+// Vitres soufflées (P-27) : toutes les fenêtres et vitrines brisées.
+const BRISEES: u32 = 8u;
 
 // Hachage entier (PCG) : même tirage sur toutes les machines.
 fn hache(x: u32) -> u32 {
@@ -99,7 +101,11 @@ fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: 
             let v = rect(f, vec2(0.08, 0.06), vec2(0.92, 0.78), aa);
             let e = rect(f, vec2(0.05, 0.03), vec2(0.95, 0.82), aa);
             c = mix(c, cadre * 0.8, e);
-            if r < 0.33 {
+            if (drapeaux & BRISEES) != 0u {
+                // Vitrine soufflée : trou noir, éclats restés dans le bas.
+                let eclats = 1.0 - smoothstep(0.12 - aa.y, 0.12 + aa.y, f.y - 0.05 * sin(f.x * 37.0));
+                c = mix(c, mix(vec3(0.01), verre * 3.0, eclats), v);
+            } else if r < 0.33 {
                 // Rideau de fer gris, coffre plus sombre en haut.
                 let coffre = rect(f, vec2(0.08, 0.68), vec2(0.92, 0.78), aa);
                 c = mix(c, mix(vec3(0.32, 0.33, 0.34), vec3(0.2, 0.2, 0.21), coffre), v);
@@ -123,7 +129,13 @@ fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: 
             let encadre = rect(f, a - vec2(0.04), b + vec2(0.04, 0.04), aa);
             let appui = rect(f, vec2(a.x - 0.06, a.y - 0.06), vec2(b.x + 0.06, a.y - 0.01), aa);
             c = mix(c, cadre, max(encadre, appui));
-            if r < parts.x {
+            if (drapeaux & BRISEES) != 0u {
+                // Soufflée : trou noir, un éclat resté dans un coin, tiré par cellule.
+                let g = (f - a) / (b - a);
+                let coin = select(g.x, 1.0 - g.x, r < 0.5);
+                let eclat = 1.0 - smoothstep(0.25 - aa.x * 3.0, 0.25 + aa.x * 3.0, coin + (1.0 - g.y) * 0.8);
+                c = mix(c, mix(vec3(0.006), verre * 3.0, eclat * step(0.4, r)), fen);
+            } else if r < parts.x {
                 // Volets fermés : deux battants, le second un peu plus sombre.
                 let battant = smoothstep(0.5 - aa.x, 0.5 + aa.x, f.x);
                 c = mix(c, teinte_volet * (1.0 - 0.12 * battant), fen);

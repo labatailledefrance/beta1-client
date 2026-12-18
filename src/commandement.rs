@@ -1132,10 +1132,13 @@ pub fn possible(
             }
         }
         Ordre::Frapper => {
-            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && a.emport > 0) {
-                Ok(())
-            } else {
+            let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && a.emport > 0);
+            if choisis().next().is_none() {
                 Err("Aucun aéronef choisi n'a de bombes à bord.")
+            } else if choisis().all(|a| crate::interface::dissuasion::arme_nucleaire(c, a)) {
+                Err("Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).")
+            } else {
+                Ok(())
             }
         }
         Ordre::MissionDeFeu => {
@@ -1418,7 +1421,7 @@ pub(crate) mod tests {
                 debit_plein: 6.7,
                 portee_bruit: 2000.0,
                 voilure_fixe: None,
-                emport: None,
+                chargements: Vec::new(),
                 fret: None,
                 largage: None,
                 reconnaissance: 0.0,armes: vec![], }],
@@ -1725,6 +1728,7 @@ pub(crate) mod tests {
             but: None,
             patrouille: None,
             emport: 0,
+            chargement: 0,
             frappe: None,
             emplacement: None,
             pont: None,
@@ -1831,6 +1835,7 @@ pub(crate) mod tests {
             but: None,
             patrouille: None,
             emport: 0,
+            chargement: 0,
             frappe: None,
             emplacement: None,
             pont: None,

@@ -71,6 +71,12 @@ pub struct Arbre {
     pub sous_etage: bool,
 }
 
+/// P-27 : tirage d'un arbre face au souffle (0 à 1), tiré de son orientation comme dans
+/// `arbres.wesl` : abattu si sous la part abattue à sa distance.
+pub fn alea_souffle(rotation: f32) -> f32 {
+    ((rotation / std::f32::consts::TAU).rem_euclid(1.0) * 7.31).fract()
+}
+
 /// Tirage dans [0, 1[.
 fn tirage(h: u64, k: u64) -> f32 {
     (hacher(h ^ k.wrapping_mul(0x9E37_79B9)) >> 40) as f32 / (1u64 << 24) as f32
@@ -332,7 +338,9 @@ impl Foret {
                 inst.echelle[1] *= HORIZON_ELARGI;
             }
             let Some(modele) = modeles.modeles.get(inst.modele as usize) else { continue };
-            let phase = tirage(u64::from(a.graine), 2);
+            // Phase tirée de l'orientation de l'arbre : le shader la retrouve aussi sur une instance
+            // (P-27 : l'arbre abattu ou debout est le même de près et de loin, [`alea_souffle`]).
+            let phase = (a.rotation / std::f32::consts::TAU).rem_euclid(1.0);
             if let (Rendu::Silhouette, Some(sil)) = (rendu, &modele.silhouette) {
                 poser_silhouette(&mut m, &inst, sil, phase);
                 continue;
@@ -356,7 +364,8 @@ impl Foret {
                 // Couche de texture en alpha (lue par `arbres_plat.wesl`).
                 m.couleurs.push([1.0, 1.0, 1.0, f32::from(niv.couches.get(k).copied().unwrap_or(0))]);
                 m.uv.push(niv.uv.get(k).copied().unwrap_or_default());
-                m.uv_b.push([p[2].clamp(0.0, 1.0), phase]);
+                // P-27 : hauteur de l'arbre (m) dans la partie entière de la phase.
+                m.uv_b.push([p[2].clamp(0.0, 1.0), phase + inst.echelle[2].floor()]);
             }
             m.indices.extend(niv.indices.iter().map(|i| base + i));
         }
@@ -383,7 +392,7 @@ fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: 
             m.normales.push(n);
             m.couleurs.push([1.0, 1.0, 1.0, f32::from(couche)]);
             m.uv.push([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]][k]);
-            m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0), phase]);
+            m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0), phase + ez.floor()]);
         }
         m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
     };
@@ -510,7 +519,7 @@ mod tests {
         assert!(haut_h <= 32.0, "{haut_h}");
         // Sol à 10 m : pieds au sol, poids de flexion 0 en bas et 1 à la cime.
         assert!(moyen.positions.iter().all(|p| p[2] >= 9.7));
-        assert!(moyen.uv_b.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1])));
+        assert!(moyen.uv_b.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..1.0).contains(&u[1].fract())));
         assert!(moyen.uv_b.iter().any(|u| u[0] == 1.0));
         assert_eq!(moyen.positions.len(), moyen.normales.len());
         assert_eq!(moyen.positions.len(), moyen.couleurs.len());

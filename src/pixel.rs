@@ -108,7 +108,7 @@ impl Plugin for PixelPlugin {
 }
 
 #[derive(Resource)]
-struct PixelPipeline {
+pub(crate) struct PixelPipeline {
     layout: BindGroupLayoutDescriptor,
     desc: RenderPipelineDescriptor,
     par_format: std::collections::HashMap<TextureFormat, CachedRenderPipelineId>,
@@ -160,7 +160,7 @@ fn preparer(p: Option<ResMut<PixelPipeline>>, cache: Res<PipelineCache>, vues: Q
     }
 }
 
-fn passe(
+pub(crate) fn passe(
     vue: ViewQuery<(&ViewTarget, &ExtractedView, &DynamicUniformIndex<Pixel>, &ViewPrepassTextures)>,
     p: Option<Res<PixelPipeline>>,
     cache: Res<PipelineCache>,

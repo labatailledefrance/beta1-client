@@ -34,6 +34,9 @@ pub struct Cible {
     /// Demi-axe (m) : la cible est à `rayon` du segment de `pos - axe` à `pos + axe`, la coque
     /// d'un navire ; nul pour un disque.
     pub axe: [f32; 2],
+    /// Prioritaire quand le clic tombe dessus : un aéronef posé sur le pont d'un navire, plutôt
+    /// que le navire.
+    pub priorite: bool,
 }
 
 impl Cible {
@@ -53,19 +56,29 @@ pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
         pos: u.pos,
         rayon: if u.vehicule.is_some() { RAYON_VEHICULE } else { 0.0 },
         axe: [0.0; 2],
+        priorite: false,
     });
-    u.chain(aeronefs.iter().map(|a| Cible { numero: a.numero, pos: a.pos, rayon: RAYON_AERONEF, axe: [0.0; 2] }))
-        .collect()
+    u.chain(aeronefs.iter().map(|a| Cible {
+        numero: a.numero,
+        pos: a.pos,
+        rayon: RAYON_AERONEF,
+        axe: [0.0; 2],
+        priorite: a.pont.is_some() && a.phase == beta1_common::protocol::PhaseVol::Pose,
+    }))
+    .collect()
 }
 
 /// La cible la plus proche de `p`, à moins de `rayon` m (plus son rayon propre).
 pub fn plus_proche(cibles: &[Cible], p: Pos, rayon: f32) -> Option<u32> {
-    cibles
-        .iter()
-        .map(|c| (c.distance(p), c.numero))
-        .filter(|(d, _)| *d <= rayon)
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(_, n)| n)
+    // Une cible prioritaire sous le clic (un avion sur un pont) passe avant les autres.
+    let sous: Vec<(f32, u32)> =
+        cibles.iter().filter(|c| c.priorite).map(|c| (c.distance(p), c.numero)).filter(|(d, _)| *d <= 0.0).collect();
+    let liste = if sous.is_empty() {
+        cibles.iter().map(|c| (c.distance(p), c.numero)).filter(|(d, _)| *d <= rayon).collect()
+    } else {
+        sous
+    };
+    liste.into_iter().min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|(_, n)| n)
 }
 
 /// Le véhicule prend des passagers. Sans catalogue, on suppose des places : le serveur refusera
@@ -95,7 +108,7 @@ pub fn cibles_navires(
             let (s, co) = (f32::from(n.cap) / 256.0 * std::f32::consts::TAU).sin_cos();
             let l = (longueur - largeur).max(0.0) / 2.0;
             let pos = position(n.numero).unwrap_or(n.pos);
-            Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe: [co * l, s * l] }
+            Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe: [co * l, s * l], priorite: false }
         })
         .collect()
 }
@@ -122,8 +135,21 @@ pub fn pont_sous(
 
 /// Clic droit sur un navire qui a un pont d'envol : les hélicoptères de ces ordres vont se
 /// poser sur son pont au lieu de rejoindre le point ; les autres gardent le leur.
-pub fn apponter(ordres: &mut Vec<(Vec<u32>, Consigne)>, aeronefs: &[AeronefVue], c: Option<&Catalogue>, navire: u32) {
-    let helico = |n: &u32| aeronefs.iter().any(|a| a.numero == *n && !avion(c, a.genre));
+pub fn apponter(
+    ordres: &mut Vec<(Vec<u32>, Consigne)>,
+    aeronefs: &[AeronefVue],
+    c: Option<&Catalogue>,
+    navire: u32,
+    avions: bool,
+) {
+    // Un hélicoptère, ou un avion embarqué sur un porte-avions (`avions`).
+    let embarque = |genre: u16| {
+        c.and_then(|c| c.aeronefs().get(usize::from(genre)))
+            .and_then(|t| t.voilure_fixe.as_ref())
+            .is_some_and(|f| f.embarque)
+    };
+    let helico =
+        |n: &u32| aeronefs.iter().any(|a| a.numero == *n && (!avion(c, a.genre) || avions && embarque(a.genre)));
     let mut a_poser = Vec::new();
     for (numeros, _) in ordres.iter_mut().filter(|(_, o)| matches!(o, Consigne::Rejoindre { .. })) {
         a_poser.extend(numeros.extract_if(.., |n| helico(n)));
@@ -178,6 +204,7 @@ pub fn cibles_munitions(munitions: &[MunitionVue], position: impl Fn(u32) -> Opt
             pos: position(m.numero).unwrap_or(m.pos),
             rayon: RAYON_MUNITION,
             axe: [0.0; 2],
+            priorite: false,
         })
         .collect()
 }
@@ -732,7 +759,7 @@ mod tests {
                 debit_plein: 6.7,
                 portee_bruit: 2000.0,
                 voilure_fixe: None,
-                emport: None,
+                chargements: Vec::new(),
                 fret: None,
                 largage: None,
                 reconnaissance: 0.0,armes: vec![], }],
@@ -808,6 +835,7 @@ mod tests {
             but: None,
             patrouille: None,
             emport: 0,
+            chargement: 0,
             frappe: None,
             emplacement: None,
             pont: None,
@@ -982,7 +1010,7 @@ mod tests {
             charge: 0.0,
             pont,
         };
-        let pont = Some(PontEnvol { hauteur: 15.6, spots: vec![[0.0, 8.0]] });
+        let pont = Some(PontEnvol { hauteur: 15.6, spots: vec![[0.0, 8.0]], avions: false });
         let navires = vec![navire("ferry", None), navire("pha", pont)];
         let c = Catalogue::new(Contenu { navires, ..catalogue().contenu().clone() }).unwrap();
         let n = |numero, genre, x: f32| NavireVue {
@@ -1009,7 +1037,7 @@ mod tests {
         let but = Consigne::Rejoindre { but: BREST };
         let aeronefs = [nh90(8, [0.0, 0.0], PhaseVol::Pose), nh90(9, [0.0, 0.0], PhaseVol::Croisiere)];
         let mut ordres = vec![(vec![3, 4], but.clone()), (vec![8, 9], but.clone())];
-        apponter(&mut ordres, &aeronefs, Some(&c), 1);
+        apponter(&mut ordres, &aeronefs, Some(&c), 1, false);
         ordres.retain(|(n, _)| !n.is_empty());
         assert_eq!(ordres, [(vec![3, 4], but), (vec![8, 9], Consigne::Embarquer { vehicule: 1 })]);
         // Posé sur le pont, ou en route vers lui : l'état le dit.

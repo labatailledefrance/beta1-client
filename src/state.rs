@@ -118,6 +118,9 @@ pub struct ClientState {
     pub pointages: BTreeMap<u32, (f32, u64)>,
     /// Feu des tiles proches (dernier état reçu de chacune) : cases en feu et brûlées (A-06).
     pub feux: BTreeMap<TileId, FeuTile>,
+    /// Tick du message qui a porté le dernier état du feu de chaque tile (P-27 : la prévision de
+    /// l'allumage nucléaire cède la place à l'état du serveur qui le contient).
+    pub feux_ticks: BTreeMap<TileId, u64>,
     /// Incrémenté à chaque message de feux.
     pub version_feux: u64,
     /// Corps des tiles proches (A-16) : (case de 10 m, nombre), cases croissantes ;
@@ -165,6 +168,19 @@ pub struct ClientState {
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
     pub meteo: MeteoLocale,
+    /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
+    pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
+    /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
+    pub degats: BTreeMap<TileId, Arc<Vec<u8>>>,
+    /// Feu des bâtiments par tile (P-27), pour les tiles où l'un brûle ou a brûlé.
+    pub feux_bati: BTreeMap<TileId, Arc<Vec<u8>>>,
+    /// Votes en cours et récents (H-04), au dernier état reçu, et son tick.
+    pub votes: Vec<beta1_common::protocol::VoteVue>,
+    pub tick_votes: u64,
+    /// Dissuasion (G-05) : CTM, missiles des SNLE, tirs en cours.
+    pub dissuasion: beta1_common::protocol::EtatDissuasion,
+    /// Réponses du serveur aux demandes de ce client, pas encore montrées.
+    pub reponses: Vec<Result<u32, beta1_common::protocol::RefusDemande>>,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
     /// Joueurs connectés, au dernier état reçu.
@@ -209,6 +225,7 @@ impl Default for ClientState {
             explosions: Vec::new(),
             pointages: BTreeMap::new(),
             feux: BTreeMap::new(),
+            feux_ticks: BTreeMap::new(),
             version_feux: 0,
             corps: BTreeMap::new(),
             version_corps: 0,
@@ -230,6 +247,13 @@ impl Default for ClientState {
             positions: Vec::new(),
             horloge: None,
             meteo: MeteoLocale::CALME,
+            nucleaires: Vec::new(),
+            degats: BTreeMap::new(),
+            feux_bati: BTreeMap::new(),
+            votes: Vec::new(),
+            tick_votes: 0,
+            dissuasion: Default::default(),
+            reponses: Vec::new(),
             invalid: 0,
             joueurs: None,
             itineraires: BTreeMap::new(),
@@ -405,8 +429,9 @@ impl ClientState {
                     self.itineraires.insert(i.numero, crate::itineraires::ItineraireRecu::new(i, depart));
                 }
             }
-            (Ok(ServerMessage::Feux { tiles, .. }), ConnectionStatus::Connected) => {
+            (Ok(ServerMessage::Feux { tick, tiles }), ConnectionStatus::Connected) => {
                 for t in tiles {
+                    self.feux_ticks.insert(t.tile, tick);
                     self.feux.insert(t.tile, t);
                 }
                 self.version_feux += 1;
@@ -475,6 +500,23 @@ impl ClientState {
             }
             (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
+            (Ok(ServerMessage::Nucleaire { explosions }), ConnectionStatus::Connected) => self.nucleaires = explosions,
+            (Ok(ServerMessage::Votes { tick, votes }), ConnectionStatus::Connected) => {
+                self.votes = votes;
+                self.tick_votes = tick;
+            }
+            (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
+            (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
+            (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
+                for t in tiles {
+                    if t.feux.iter().any(|&f| f > 0) {
+                        self.feux_bati.insert(t.tile, Arc::new(t.feux));
+                    } else {
+                        self.feux_bati.remove(&t.tile);
+                    }
+                    self.degats.insert(t.tile, Arc::new(t.etats));
+                }
+            }
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
                 // une tile revenue au départ qu'une fois.

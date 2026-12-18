@@ -282,7 +282,7 @@ pub fn axe_de_frappe(
 }
 
 /// Cercle au sol de centre `c` et de rayon `r` (m), en `n` segments.
-fn cercle_au_sol(
+pub(super) fn cercle_au_sol(
     gizmos: &mut Gizmos,
     v: &crate::vue::Vue,
     relief: Option<&Terrain>,

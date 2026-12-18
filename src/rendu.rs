@@ -11,7 +11,7 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
 
@@ -288,6 +288,28 @@ pub struct Vent {
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     pub textures: Option<Handle<Image>>,
+    /// P-27 : souffle d'une explosion nucléaire (`crate::nucleaire`).
+    #[uniform(103)]
+    pub souffle: Souffle,
+}
+
+/// P-27 : souffle d'une explosion nucléaire pour le shader des arbres : point zéro (repère du
+/// rendu), âge, et une table par distance au sol (arrivée du choc, vent de crête, phase
+/// positive, sort de l'arbre : 1 abattu, 0,5 effeuillé, 0 debout).
+#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
+pub struct Souffle {
+    /// xy : point zéro ; z : âge (s) ; w : actif (1) ou non (0).
+    pub pied: Vec4,
+    /// x : distance au sol de la dernière ligne (m) ; yzw : -.
+    pub reglage: Vec4,
+    /// Ligne k à la distance (k/63)² × reglage.x.
+    pub table: [Vec4; 64],
+}
+
+impl Default for Souffle {
+    fn default() -> Self {
+        Souffle { pied: Vec4::ZERO, reglage: Vec4::new(1.0, 0.0, 0.0, 0.0), table: [Vec4::ZERO; 64] }
+    }
 }
 
 impl MaterialExtension for Vent {
