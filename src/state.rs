@@ -189,12 +189,12 @@ pub struct ClientState {
     pub itineraires: BTreeMap<u32, crate::itineraires::ItineraireRecu>,
 }
 
-/// Ticks pendant lesquels un tir reste affiché.
-pub const DUREE_TIRS: u64 = 6;
+/// Ticks pendant lesquels un tir reste affiché : 0,3 s.
+pub const DUREE_TIRS: u64 = TICKS_PER_SECOND as u64 * 3 / 10;
 /// Ticks pendant lesquels une explosion reste affichée (boule de feu, puis fumée) : 20 s.
-pub const DUREE_EXPLOSIONS: u64 = 400;
+pub const DUREE_EXPLOSIONS: u64 = 20 * TICKS_PER_SECOND as u64;
 /// Ticks pendant lesquels une pièce reste pointée après son dernier coup : 90 s.
-pub const DUREE_POINTAGE: u64 = 1800;
+pub const DUREE_POINTAGE: u64 = 90 * TICKS_PER_SECOND as u64;
 
 impl Default for ClientState {
     fn default() -> Self {
