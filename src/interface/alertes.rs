@@ -139,28 +139,6 @@ pub(super) enum ClicJournal {
     Fermer,
 }
 
-/// Bouton « Journal » du bandeau, avec sa touche.
-pub fn bouton_journal() -> impl Bundle {
-    (
-        BoutonJournal,
-        super::Bloque,
-        RelativeCursorPosition::default(),
-        Node {
-            padding: UiRect::axes(px(10), px(2)),
-            column_gap: px(8),
-            align_items: AlignItems::Center,
-            border: UiRect::all(px(1)),
-            ..default()
-        },
-        BackgroundColor(CADRE),
-        BorderColor::all(TRAIT),
-        children![
-            texte("Journal", 19.0, PAPIER),
-            super::options::touche_action(crate::options::Action::JournalAlertes, "F4")
-        ],
-    )
-}
-
 /// Genre en mots.
 pub fn genre(g: GenreAlerte) -> &'static str {
     match g {
@@ -332,7 +310,7 @@ fn heure_du_tick(s: &crate::state::ClientState, zone: u8, tick: u64) -> Option<S
     Some(format!("{}:{secondes:02}", crate::ciel::heure_locale(zone, ms).replace(" h ", ":")))
 }
 
-/// Journal des alertes : tenu à chaque image ; ouvert par F4 ou le bouton du bandeau ; un
+/// Journal des alertes : tenu à chaque image ; ouvert par F4 ou son bouton de la barre des affichages ; un
 /// clic sur une entrée y porte la caméra (et suit l'unité), comme une alerte en cours.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn journal(

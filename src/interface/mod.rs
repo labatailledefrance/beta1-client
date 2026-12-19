@@ -1,7 +1,9 @@
 //! Interface du jeu (Bevy UI) : bandeau du haut (heure, météo, serveur),
 //! barre des affichages en bas (Commandement F1, Construction F2, Logistique
-//! F3), panneaux de l'affichage courant, confirmation des ordres, retours dans
-//! le monde ([`monde`]). La logique pure est dans [`crate::commandement`].
+//! F3, Dissuasion F5 ; à droite, le journal des alertes F4 et les filtres
+//! d'affichage F6), panneaux de l'affichage courant, confirmation des ordres,
+//! retours dans le monde ([`monde`]). La logique pure est dans
+//! [`crate::commandement`].
 
 pub mod acces;
 pub mod alertes;
@@ -44,14 +46,43 @@ pub enum Affichage {
     Commandement,
     Construction,
     Logistique,
+    /// Dissuasion (G-05, H-04) : le CTM, les missiles des SNLE, leurs tirs.
+    Dissuasion,
 }
 
 impl Affichage {
-    const TOUS: [(Affichage, &'static str, &'static str, Action); 3] = [
+    const TOUS: [(Affichage, &'static str, &'static str, Action); 4] = [
         (Affichage::Commandement, "Commandement", "F1", Action::Commandement),
         (Affichage::Construction, "Construction", "F2", Action::Construction),
         (Affichage::Logistique, "Logistique", "F3", Action::Logistique),
+        (Affichage::Dissuasion, "Dissuasion", "F5", Action::Dissuasion),
     ];
+}
+
+/// Bouton de la barre des affichages : son nom et sa touche ; un onglet, ou une bascule à droite
+/// (journal des alertes, filtres d'affichage).
+pub(crate) fn bouton_barre(nom: &str, action: Action, touche: &str) -> impl Bundle {
+    (
+        RelativeCursorPosition::default(),
+        Node {
+            height: px(42),
+            padding: UiRect::new(px(14), px(16), px(0), px(0)),
+            column_gap: px(10),
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+        children![titre(nom, 24.0), options::touche_action(action, touche)],
+    )
+}
+
+/// L'allure d'un bouton de la barre, actif (onglet courant, panneau ouvert) ou non.
+fn allure(actif: bool, n: &mut Node, f: &mut BackgroundColor, b: &mut BorderColor) {
+    n.height = px(if actif { 48 } else { 42 });
+    f.0 = if actif { ACTIF } else { CADRE };
+    *b = BorderColor::all(if actif { PAPIER } else { TRAIT });
 }
 
 /// Unités que la caméra suit (clic sur une carte de la sélection) ; un geste du
@@ -187,7 +218,7 @@ impl Plugin for InterfacePlugin {
             (
                 souris_sur_interface,
                 changer_affichage.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                onglets,
+                (crate::calques::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme), onglets, bascules),
                 bandeau,
                 selection,
                 (choisir_carte, fiche_cliquee).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -365,7 +396,6 @@ fn poser(mut commands: Commands) {
             // Totaux de la partie (D-04) : éliminés, incinérés, restants.
             b.spawn((crate::controle::BilanTexte, texte("", 20.0, PAPIER), entier()));
             b.spawn((EtatServeur, texte("", 20.0, DOUX)));
-            b.spawn(alertes::bouton_journal());
             b.spawn(options::bouton_options());
         });
 
@@ -391,25 +421,12 @@ fn poser(mut commands: Commands) {
         ))
         .with_children(|b| {
             for (a, nom, t, action) in Affichage::TOUS {
-                b.spawn((
-                    Onglet(a),
-                    RelativeCursorPosition::default(),
-                    Node {
-                        height: px(42),
-                        padding: UiRect::new(px(14), px(16), px(0), px(0)),
-                        column_gap: px(10),
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(px(1)),
-                        ..default()
-                    },
-                    BackgroundColor(CADRE),
-                    BorderColor::all(TRAIT),
-                ))
-                .with_children(|o| {
-                    o.spawn(titre(nom, 24.0));
-                    o.spawn(options::touche_action(action, t));
-                });
+                b.spawn((Onglet(a), bouton_barre(nom, action, t)));
             }
+            // À droite : le journal des alertes et les filtres d'affichage, qui s'ouvrent par-dessus.
+            b.spawn(Node { flex_grow: 1.0, ..default() });
+            b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
+            b.spawn((crate::calques::BoutonFiltres, bouton_barre("Filtres", Action::Filtres, "F6")));
         });
 
     // Commandement : sélection et ordres.
@@ -588,6 +605,24 @@ fn changer_affichage(
     }
 }
 
+/// Allure des bascules de la barre : journal des alertes, filtres d'affichage, ouverts ou non.
+#[allow(clippy::type_complexity)]
+fn bascules(
+    journal: Res<alertes::Journal>,
+    filtres: Res<crate::calques::Filtres>,
+    mut boutons: Query<
+        (Has<alertes::BoutonJournal>, &mut Node, &mut BackgroundColor, &mut BorderColor),
+        Or<(With<alertes::BoutonJournal>, With<crate::calques::BoutonFiltres>)>,
+    >,
+) {
+    if !journal.is_changed() && !filtres.is_changed() {
+        return;
+    }
+    for (j, mut n, mut f, mut b) in &mut boutons {
+        allure(if j { journal.ouvert } else { filtres.0 }, &mut n, &mut f, &mut b);
+    }
+}
+
 fn onglets(
     a: Res<Affichage>,
     mut onglets: Query<(&Onglet, &mut Node, &mut BackgroundColor, &mut BorderColor)>,
@@ -597,10 +632,7 @@ fn onglets(
         return;
     }
     for (o, mut n, mut f, mut b) in &mut onglets {
-        let actif = o.0 == *a;
-        n.height = px(if actif { 48 } else { 42 });
-        f.0 = if actif { ACTIF } else { CADRE };
-        *b = BorderColor::all(if actif { PAPIER } else { TRAIT });
+        allure(o.0 == *a, &mut n, &mut f, &mut b);
     }
     for (p, mut v) in &mut panneaux {
         let voulu = if p.0 == *a { Visibility::Inherited } else { Visibility::Hidden };
@@ -1629,6 +1661,7 @@ fn essai(
         match std::env::var("LBDF_AFFICHAGE").as_deref() {
             Ok("construction") => *a = Affichage::Construction,
             Ok("logistique") => *a = Affichage::Logistique,
+            Ok("dissuasion") => *a = Affichage::Dissuasion,
             _ => {}
         }
     }

@@ -5,9 +5,9 @@
 //!   la soute du navire qui le porte. Le stock à portée de chacun est affiché.
 //! - **Frappe nucléaire** : un avion qui porte un ASMP-A a un bouton « Frappe nucléaire » ; un
 //!   clic dans le monde donne la cible, et la demande part au serveur, qui ouvre un vote.
-//! - **Dissuasion** (panneau en haut à gauche) : le CTM, les missiles de chaque SNLE,
-//!   les tirs en cours ; « Tirer un M51 » attend une cible par tête (dix clics), puis demande
-//!   le vote. Retour arrière (ou clic droit) ôte la dernière cible ; Échap abandonne.
+//! - **Dissuasion** (onglet de la barre des affichages, F5 ; panneau en haut à gauche) : le CTM,
+//!   les missiles de chaque SNLE, les tirs en cours ; « Tirer un M51 » attend une cible par tête
+//!   (dix clics), puis demande le vote. Retour arrière (ou clic droit) ôte la dernière cible ; Échap abandonne.
 //! - **Votes** (en haut, au milieu) : chaque vote ouvert, son compte, le temps qui reste, Pour et
 //!   Contre ; un vote clos montre son issue un moment.
 //!
@@ -86,17 +86,10 @@ pub(super) enum Bouton {
     Tirer(u8, u8),
     /// Voter.
     Voter(u32, bool),
-    /// Déplier ou replier le panneau de la dissuasion.
-    Deplier,
 }
-
-/// Panneau de la dissuasion déplié.
-#[derive(Resource, Default)]
-pub(super) struct Deplie(bool);
 
 /// Pose les trois panneaux, cachés.
 pub(super) fn poser(commands: &mut Commands) {
-    commands.init_resource::<Deplie>();
     let e = panneau(
         commands,
         Node {
@@ -116,7 +109,7 @@ pub(super) fn poser(commands: &mut Commands) {
     let e = panneau(
         commands,
         Node { position_type: PositionType::Absolute, left: px(12), top: px(48), width: px(400), ..default() },
-        (PanneauDe(Affichage::Commandement), PanneauDissuasion),
+        (PanneauDe(Affichage::Dissuasion), PanneauDissuasion),
     );
     commands.entity(e).with_children(|p| {
         p.spawn((ListeDissuasion, interieur(UiRect::all(px(10)), FlexDirection::Column, 5.0)));
@@ -220,18 +213,13 @@ fn lignes_dissuasion(
     s: &crate::state::ClientState,
     c: &Catalogue,
     scenario: Option<&beta1_common::catalogue::Scenario>,
-    deplie: bool,
     t: &Textes,
 ) -> Vec<Ligne> {
     let d = &s.dissuasion;
     let snle = scenario.map(|x| x.snle.as_slice()).unwrap_or_default();
-    let mut tete = ligne("Dissuasion", 22.0, PAPIER);
-    tete.boutons.push((if deplie { "Replier" } else { "Déplier" }.into(), Bouton::Deplier, true));
-    let mut v = vec![tete];
-    if !deplie {
-        if !d.tirs.is_empty() {
-            v.push(ligne(format!("{} tir(s) de missile en cours", d.tirs.len()), 17.0, CUIVRE));
-        }
+    let mut v = vec![ligne("Dissuasion", 22.0, PAPIER)];
+    if snle.is_empty() && d.tirs.is_empty() {
+        v.push(ligne("Pas de SNLE dans ce scénario.", 17.0, DOUX));
         return v;
     }
     let regles = c.bombes().iter().find_map(|b| b.nucleaire.as_ref()?.balistique.as_ref());
@@ -385,7 +373,6 @@ pub(super) fn panneaux(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     serveur: Res<crate::app::ServeurRes>,
-    deplie: Res<Deplie>,
     mut noeuds: ParamSet<(
         Query<&mut Node, With<PanneauArmement>>,
         Query<&mut Node, With<PanneauDissuasion>>,
@@ -410,11 +397,7 @@ pub(super) fn panneaux(
         .filter(|_| !sel.choisir_lot && *a == Affichage::Commandement)
         .map(|x| lignes_armement(s, x, c, &t))
         .unwrap_or_default();
-    let dissuasion = if scenario.is_some_and(|x| !x.snle.is_empty()) || !s.dissuasion.tirs.is_empty() {
-        lignes_dissuasion(s, c, scenario, deplie.0, &t)
-    } else {
-        Vec::new()
-    };
+    let dissuasion = lignes_dissuasion(s, c, scenario, &t);
     let votes = lignes_votes(s, c, scenario, &t);
     let montrer = |n: &mut Node, oui: bool| {
         let d = if oui { Display::Flex } else { Display::None };
@@ -453,7 +436,6 @@ pub(super) fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
     mut boutons: Query<(&Bouton, &RelativeCursorPosition, &mut BackgroundColor)>,
     mut ciblage: ResMut<Ciblage>,
-    mut deplie: ResMut<Deplie>,
     mut toast: ResMut<Toast>,
 ) {
     let mut clic = None;
@@ -484,13 +466,10 @@ pub(super) fn cliquer(
                 "Tir de missile : {tetes} cibles, une par clic (retour arrière : ôter la dernière, Échap : annuler)"
             ));
         }
-        Some(Bouton::Voter(vote, pour)) => {
-            if envoyer(ClientMessage::Voter { vote, pour }) {
-                toast.montrer(format!("Vote n° {vote} : voix {} envoyée", if pour { "pour" } else { "contre" }));
-            }
+        Some(Bouton::Voter(vote, pour)) if envoyer(ClientMessage::Voter { vote, pour }) => {
+            toast.montrer(format!("Vote n° {vote} : voix {} envoyée", if pour { "pour" } else { "contre" }));
         }
-        Some(Bouton::Deplier) => deplie.0 = !deplie.0,
-        None => {}
+        Some(Bouton::Voter(..)) | None => {}
     }
 }
 

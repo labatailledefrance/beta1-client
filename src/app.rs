@@ -3276,11 +3276,11 @@ fn dessiner_munitions(
         if sel.selection.0.contains(&m.numero) || sel.selection.0.contains(&m.tireur) {
             gizmos.circle(Isometry3d::from_translation(c), 4.0 * k, jaune).resolution(16);
             gizmos.line(c, impact, Color::srgba(0.93, 0.89, 0.82, 0.3));
-            let souffle = state
-                .catalogue
-                .as_ref()
-                .and_then(|cat| cat.bombes().get(usize::from(m.bombe)))
-                .map_or(20.0, |b| b.rayon_souffle);
+            // Sa distance de sécurité : éclats, souffle qui blesse (G-05).
+            let souffle = state.catalogue.as_ref().map_or(20.0, |cat| {
+                let leger = cat.sante().map_or(1.5, |r| r.souffle_leger);
+                cat.bombes().get(usize::from(m.bombe)).map_or(20.0, |b| b.securite(leger))
+            });
             gizmos.circle(Isometry3d::from_translation(impact), souffle, couleur).resolution(32);
         }
     }
