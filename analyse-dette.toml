@@ -1,0 +1,94 @@
+# Dette d'architecture acceptée, écrite par `analyse regles --dette` : infractions aux règles
+# d'analyse.toml présentes quand elles sont arrivées. Elle ne fait pas échouer la CI mais ne
+# peut que rétrécir : rien n'y entre sans `--accepter`, et ce qui est corrigé en sort.
+
+ecritures = [
+    "accessibilite::Accessibilite <- interface",
+    "app::ChargementRes <- carte_lieux",
+    "app::ChargementRes <- terrain",
+    "app::DonneesRes <- carte_lieux",
+    "app::DonneesRes <- controle",
+    "app::DonneesRes <- terrain",
+    "app::SelectionRes <- interface",
+    "app::StateRes <- interface",
+    "app::VueRes <- calques",
+    "app::VueRes <- cinema",
+    "app::VueRes <- editeur",
+    "app::VueRes <- interface",
+    "ciel_rendu::HeureImposee <- editeur",
+    "constructions::Pose <- interface",
+    "constructions::PosesConstructions <- editeur",
+    "designation::Designation <- app",
+    "designation::Eclats <- app",
+    "fantassins::PosesFantassins <- app",
+    "foule::PosesZombies <- app",
+    "icones::Icone <- constructions",
+    "interface::InterfaceExterne <- editeur",
+    "interface::Suivi <- app",
+    "interface::Suivi <- calques",
+    "interface::Suivi <- cinema",
+    "interface::Toast <- app",
+    "interface::Toast <- cinema",
+    "interface::Toast <- constructions",
+    "interface::Toast <- nucleaire",
+    "interface::charte::Polices <- app",
+    "options::Graphismes <- interface",
+    "options::Touches <- interface",
+    "options::Volumes <- interface",
+    "terrain::Terrain <- feux",
+    "vehicules::PosesVehicules <- app",
+    "vehicules::PosesVehicules <- editeur",
+    "volumes::Volumes <- nucleaire",
+]
+cycles = [[
+    "calques",
+    "carte_lieux",
+    "cinema",
+    "commandement",
+    "constructions",
+    "editeur",
+    "emplacements",
+    "interface",
+    "organigramme",
+    "positions",
+    "selection",
+    "state",
+    "terrain",
+]]
+doublons = [
+    "daltonisme::passe ~ pixel::passe",
+    "feux::image_planches ~ terrain::image_grain",
+    "daltonisme::preparer ~ pixel::preparer",
+]
+motifs = []
+
+[fonctions]
+"app::application" = 173
+"app::carte_demander" = 164
+"app::dessiner_unites" = 195
+"app::poll_requetes" = 173
+"app::souris_unites" = 274
+"batiments::batiment" = 196
+"ciel_rendu::appliquer" = 155
+"constructions::poser_fantome" = 256
+"editeur::app::interface" = 192
+"editeur::app::proprietes" = 210
+"editeur::app::souris" = 208
+"feux::mailler" = 188
+"feux::poser" = 172
+"foule::poser" = 161
+"interface::monde::dessiner" = 188
+"interface::ordres" = 182
+"interface::patrouille::poser" = 152
+"interface::poser" = 215
+"interface::selection" = 274
+"nucleaire::animer" = 362
+"sons::boucles" = 194
+"state::ClientState::receive" = 217
+"terrain::mailler" = 183
+"terrain::recevoir" = 188
+"vehicules::poser" = 164
+
+[fichiers]
+"src/app.rs" = 4064
+"src/editeur/app.rs" = 2174
