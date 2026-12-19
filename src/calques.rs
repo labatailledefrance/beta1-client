@@ -1,7 +1,8 @@
 //! Calques de la carte (C-02, LOCATIONS.md « Carte et calques ») : un
 //! interrupteur par couche dynamique, au-dessus de ceux des catégories de lieux
-//! (`carte_lieux`), en bas à droite ; gardés dans les préférences du joueur,
-//! rien côté serveur. Comme les filtres d'une console de supervision : chacun
+//! (`carte_lieux`), en bas à droite ; la colonne des interrupteurs, les **filtres
+//! d'affichage**, s'ouvre et se ferme par son bouton de la barre des affichages
+//! (F6) ; gardés dans les préférences du joueur, rien côté serveur. Comme les filtres d'une console de supervision : chacun
 //! choisit ce qu'il regarde, le monde ne change pas.
 //!
 //! Couches : densité des zombies (population et densités, sur la carte et le
@@ -31,6 +32,8 @@ use crate::terrain::Terrain;
 
 /// Nom du fichier de préférence.
 const CLE: &str = "couches.boutons";
+/// Préférence : les filtres d'affichage ouverts.
+const CLE_OUVERTS: &str = "couches.ouvertes";
 /// Côté le plus long de la minicarte (pixels).
 const MINI: f32 = 240.0;
 /// Repeinte de la minicarte au plus toutes les … (s) : les comptes changent souvent.
@@ -126,6 +129,15 @@ impl Calques {
     }
 }
 
+/// Filtres d'affichage (la colonne des interrupteurs) ouverts : bascule de la barre des
+/// affichages (F6), gardée.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Filtres(pub bool);
+
+/// Bouton « Filtres » de la barre des affichages.
+#[derive(Component)]
+pub struct BoutonFiltres;
+
 /// Section des catégories de lieux, sous les couches, dans la colonne des interrupteurs.
 #[derive(Component)]
 pub struct SectionLieux;
@@ -158,6 +170,7 @@ pub struct CalquesPlugin {
 impl Plugin for CalquesPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(crate::carte_lieux::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
+            .insert_resource(Filtres(crate::carte_lieux::lire_pref(CLE_OUVERTS).is_none_or(|s| s.trim() != "0")))
             .init_resource::<Mini>();
         if !self.jeu {
             app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
@@ -243,6 +256,29 @@ fn poser(mut commands: Commands) {
                 ));
             });
         });
+}
+
+/// F6 ou un clic sur « Filtres » : la colonne des interrupteurs s'ouvre ou se ferme, et c'est gardé
+/// (enregistré par l'interface, avec sa barre).
+pub(crate) fn basculer(
+    clavier: Res<ButtonInput<KeyCode>>,
+    touches: Res<crate::options::Touches>,
+    souris: Res<ButtonInput<MouseButton>>,
+    bouton: Query<&RelativeCursorPosition, With<BoutonFiltres>>,
+    mut f: ResMut<Filtres>,
+    mut colonne: Query<&mut Node, With<ColonneInterrupteurs>>,
+) {
+    let clic = souris.just_pressed(MouseButton::Left) && bouton.iter().any(RelativeCursorPosition::cursor_over);
+    if touches.juste(crate::options::Action::Filtres, &clavier) || clic {
+        f.0 = !f.0;
+        crate::carte_lieux::ecrire_pref(CLE_OUVERTS, if f.0 { "1" } else { "0" });
+    }
+    let d = if f.0 { Display::Flex } else { Display::None };
+    for mut n in &mut colonne {
+        if n.display != d {
+            n.display = d;
+        }
+    }
 }
 
 /// Clic sur un interrupteur : la couche est allumée ou éteinte, et gardée.
