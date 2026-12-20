@@ -768,6 +768,171 @@ mod tests {
         assert_eq!(s.invalid, 0);
     }
 
+    /// Un canon de 25 mm à obus explosif de 5 m tiré en direct (arme 0) et un canon de 155 à
+    /// tir indirect (arme 1), dont l'obus est une bombe du catalogue, suivie en vol.
+    fn catalogue_artillerie() -> Catalogue {
+        use beta1_common::catalogue::{
+            Charge, Contenu, IdBombe, IdRessource, MunitionArme, TirIndirect, TypeArme, TypeBombe, TypeRessource,
+            UniteCompte,
+        };
+        let munition = |ressource, rayon_effet, vitesse, obus| MunitionArme {
+            ressource: IdRessource(ressource),
+            rayon_effet,
+            efficacite: 1.0,
+            obus,
+            incendiaire: false,
+            vitesse,
+        };
+        let arme = |id: &str, m, indirect| TypeArme {
+            id: id.into(),
+            munitions: vec![m],
+            portee: 30_000.0,
+            portee_errants: 50.0,
+            intervalle: 10.0,
+            rafale: [1, 1],
+            pause: [1.0, 1.0],
+            chargeur: 1,
+            rechargement: 1.0,
+            reaction: [0.5, 0.5],
+            touche_pres: 0.5,
+            distance_touche: 50.0,
+            touche_plancher: 0.0,
+            facteur_mouvement: 0.5,
+            portee_bruit: 100.0,
+            tourelle: false,
+            indirect,
+            groupe_min: 1,
+        };
+        let ressource = |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse: 1.0, volume: 1.0 };
+        let charge = Charge {
+            rendement: 6.0,
+            hauteur: 0.0,
+            bruit: 10_000.0,
+            eclats: None,
+            incendiaire: None,
+            cratere: None,
+            nucleaire: false,
+        };
+        let indirect = TirIndirect { portee_min: 1000.0, portee_max: 30_000.0, mise_en_batterie: 60.0 };
+        Catalogue::new(Contenu {
+            mods: vec![("base".into(), "0.1.0".into())],
+            ressources: vec![ressource("obus-155"), ressource("obus-25")],
+            bombes: vec![TypeBombe {
+                id: "obus-155".into(),
+                munition: IdRessource(0),
+                portee_largage: 40_000.0,
+                vitesse: 300.0,
+                precision: 10.0,
+                ecart_sans_guidage: 50.0,
+                charge,
+                nucleaire: None,
+            }],
+            armes: vec![
+                arme("a-canon-25", munition(1, 5.0, 1000.0, None), None),
+                arme("b-canon-155", munition(0, 0.0, 0.0, Some(IdBombe(0))), Some(indirect)),
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn obus_eclate_a_son_arrivee_et_piece_pointee() {
+        use beta1_common::protocol::{TirVue, UniteVue};
+        let mut s = ClientState { status: ConnectionStatus::Connected, ..ClientState::default() };
+        s.catalogue = Some(catalogue_artillerie());
+        let unite = |numero, pos| UniteVue {
+            numero,
+            genre: 0,
+            pos,
+            cap: 0,
+            drapeaux: 0,
+            but: None,
+            vehicule: None,
+            munitions: [None; 4],
+            tourelle: None,
+            sante: None,
+        };
+        let pieces = vec![unite(4, BREST), unite(5, BREST.offset([500.0, 0.0]))];
+        let unites = |tick, tirs| {
+            ServerMessage::Unites {
+                tick,
+                unites: pieces.clone(),
+                aeronefs: vec![],
+                navires: vec![],
+                tirs,
+                explosions: vec![],
+                munitions: vec![],
+                plateformes: vec![],
+                batiments: vec![],
+            }
+            .encode()
+        };
+        // Obus de 25 mm vers le nord, à 3 km : 3 s de vol (60 ticks) ; un coup de 155 vers l'est.
+        let vers = BREST.offset([0.0, 3000.0]);
+        let obus = TirVue::new(BREST, 0.0, vers, false, 0, 0).unwrap();
+        let depart = BREST.offset([500.0, 0.0]);
+        let coup = TirVue::new(depart, 0.0, depart.offset([3000.0, 0.0]), false, 1, 0).unwrap();
+        s.receive(&unites(10, vec![obus, coup]));
+        assert_eq!(ticks_de_vol(s.catalogue.as_ref().unwrap(), &obus), 60);
+        // Seule la pièce à tir indirect reste pointée, vers l'est.
+        assert_eq!(s.pointages.keys().copied().collect::<Vec<_>>(), [5]);
+        assert!(s.pointages[&5].0.abs() < 1e-4);
+        // L'obus explosif éclatera à son arrivée ; celui du 155, bombe suivie en vol, n'est pas là.
+        assert_eq!((s.impacts.len(), s.explosions.len()), (1, 0));
+        s.receive(&unites(69, vec![]));
+        assert_eq!((s.tirs.len(), s.impacts.len(), s.explosions.len()), (1, 1, 0), "l'obus en vol");
+        s.receive(&unites(70, vec![]));
+        assert_eq!((s.impacts.len(), s.explosions.len()), (0, 1));
+        let (x, tick) = s.explosions[0];
+        assert_eq!((x.pos.distance(vers) < 0.1, x.rayon, x.incendiaire, tick), (true, 5, false, 70));
+        // La pièce reste pointée 90 s ; l'éclatement s'efface après 20 s.
+        s.receive(&unites(10 + DUREE_POINTAGE - 1, vec![]));
+        assert_eq!((s.pointages.len(), s.explosions.len(), s.tirs.len()), (1, 0, 0));
+        s.receive(&unites(10 + DUREE_POINTAGE, vec![]));
+        assert!(s.pointages.is_empty());
+        assert_eq!(s.invalid, 0);
+    }
+
+    #[test]
+    fn tiles_videes_puis_oubliees() {
+        use beta1_common::protocol::{ConstructionsTile, DegatsTile, EtatCommune, ManqueChantier};
+        let mut s = ClientState { status: ConnectionStatus::Connected, ..ClientState::default() };
+        let t = BREST.tile;
+        let constructions = |manques: Vec<_>, liste: Vec<_>| {
+            ServerMessage::Constructions { tick: 1, tiles: vec![ConstructionsTile { tile: t, manques, liste }] }
+                .encode()
+        };
+        let chantier =
+            ConstructionVue { numero: 1, genre: 0, local: [0.0; 2], cap: 0, niveau: 0, avancement: 3, drapeaux: 0 };
+        s.receive(&constructions(vec![ManqueChantier { numero: 1, ressource: 0, quantite: 2.0 }], vec![chantier]));
+        assert_eq!((s.manques.len(), s.constructions.len(), s.version_constructions), (1, 1, 1));
+        // Chantier fini, plus rien ne manque : la tile n'a plus d'entrée.
+        s.receive(&constructions(vec![], vec![]));
+        assert_eq!((s.manques.len(), s.constructions.len(), s.version_constructions), (0, 0, 2));
+        // Bâtiments : en feu, puis éteints (l'état des dégâts reste).
+        let degats = |feux: Vec<u8>| {
+            ServerMessage::Degats { tick: 1, tiles: vec![DegatsTile { tile: t, etats: vec![1, 0], feux }] }.encode()
+        };
+        use beta1_common::protocol::{BATIMENT_BRULE, BATIMENT_EN_FEU, BATIMENT_SANS_FEU};
+        s.receive(&degats(vec![BATIMENT_SANS_FEU, BATIMENT_EN_FEU]));
+        assert!(s.feux_bati.contains_key(&t) && s.degats.contains_key(&t));
+        s.receive(&degats(vec![BATIMENT_SANS_FEU, BATIMENT_BRULE]));
+        assert!(s.feux_bati.contains_key(&t), "brûlé : sa façade noircie reste");
+        s.receive(&degats(vec![BATIMENT_SANS_FEU; 2]));
+        assert!(!s.feux_bati.contains_key(&t) && s.degats.contains_key(&t));
+        // Contrôle : le bilan à chaque message, la carte des communes seulement quand elle change.
+        let controle = |communes: Vec<EtatCommune>| {
+            ServerMessage::Controle { tick: 1, bilan: Default::default(), communes }.encode()
+        };
+        s.receive(&controle(vec![]));
+        assert_eq!((s.bilan.is_some(), s.version_communes), (true, 0));
+        let brest = EtatCommune { code: 29019, zombies: 3, corps: 0, mairie: false, incinerateur: false };
+        s.receive(&controle(vec![brest]));
+        assert_eq!((s.communes.len(), s.version_communes), (1, 1));
+        assert_eq!(s.invalid, 0);
+    }
+
     #[test]
     fn ordre_valide() {
         use beta1_common::protocol::{Consigne, MAX_UNITES_ORDRE};

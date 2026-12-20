@@ -1690,33 +1690,20 @@ fn animer_chutes(
 
 /// Image du grain : tableau de textures sRGB, mipmaps compris, répété.
 fn image_grain(g: grain::Tableau) -> Image {
-    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-    use bevy::render::render_resource::{
-        Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-    };
-    let mut image = Image::new(
-        Extent3d { width: g.cote, height: g.cote, depth_or_array_layers: g.couches },
-        TextureDimension::D2,
-        g.octets,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = g.niveaux;
-    // Couche par couche, chacune avec ses mipmaps : l'ordre du fichier.
-    image.data_order = TextureDataOrder::LayerMajor;
-    image.texture_view_descriptor =
-        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() });
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        // Filtrage anisotrope : le grain du sol reste net en vue rasante.
-        anisotropy_clamp: 16,
-        ..Default::default()
-    });
-    image
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
+    crate::rendu::image_tableau(
+        g,
+        ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            // Filtrage anisotrope : le grain du sol reste net en vue rasante.
+            anisotropy_clamp: 16,
+            ..Default::default()
+        },
+    )
 }
 
 /// Image de la carte des classes du sol : `R8Uint`, lue texel par texel.

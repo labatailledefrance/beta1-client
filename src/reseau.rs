@@ -167,14 +167,15 @@ impl Connection {
 
 /// URL du WebSocket : `LBDF_WS`, sinon `/ws` sur l'hôte de `LBDF_SERVEUR`.
 pub fn server_url() -> String {
-    if let Ok(u) = std::env::var("LBDF_WS") {
-        return u;
-    }
-    let b = base();
-    match b.split_once("://") {
+    std::env::var("LBDF_WS").unwrap_or_else(|_| ws_de(base()))
+}
+
+/// `/ws` sur l'hôte du serveur de données `base` : chiffré (`wss://`) si `base` l'est.
+fn ws_de(base: &str) -> String {
+    match base.split_once("://") {
         Some(("https", hote)) => format!("wss://{hote}/ws"),
         Some((_, hote)) => format!("ws://{hote}/ws"),
-        None => format!("ws://{b}/ws"),
+        None => format!("ws://{base}/ws"),
     }
 }
 
@@ -312,10 +313,15 @@ pub fn obtenir(url: String, max: u64, sortie: Sender<Result<Vec<u8>, String>>) {
     });
 }
 
-/// Requête bloquante (dans un thread) ; `Err(Sature)` sur un refus de la limite de débit.
+/// Requête bloquante (dans un thread) au serveur de données ; `Err(Sature)` sur un refus de
+/// la limite de débit.
 fn chercher(chemin: &str, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
-    let url = format!("{}{chemin}", base());
-    let mut req = agent().get(&url);
+    requete(&format!("{}{chemin}", base()), plage, MAX_REPONSE)
+}
+
+/// `GET url`, les octets `[a, b[` seulement avec `plage`, corps de `max` octets au plus.
+fn requete(url: &str, plage: Option<(u64, u64)>, max: u64) -> Result<Reponse, Echec> {
+    let mut req = agent().get(url);
     if let Some((a, b)) = plage {
         req = req.header("Range", &format!("bytes={a}-{}", b.saturating_sub(1)));
     }
@@ -334,7 +340,7 @@ fn chercher(chemin: &str, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
     let octets = r
         .body_mut()
         .with_config()
-        .limit(MAX_REPONSE)
+        .limit(max)
         .read_to_vec()
         .map_err(|e| Echec::Autre(format!("lecture ({url}) : {e}")))?;
     repli(|x| x.reussi(maintenant()));
@@ -347,12 +353,17 @@ type Reponses<K> = Arc<Mutex<VecDeque<(K, Result<Reponse, Echec>)>>>;
 /// remplace les fichiers de la publication d'assets (`/assets/<id>/<chemin>`),
 /// sans réseau ni cache ; `None` sans la variable ou pour une autre URL.
 fn asset_local(url: &str) -> Option<Result<Reponse, Echec>> {
-    let dossier = std::env::var_os("LBDF_ASSETS")?;
+    asset_dans(std::path::Path::new(&std::env::var_os("LBDF_ASSETS")?), url)
+}
+
+/// Le fichier de l'URL d'asset `url` dans `dossier` ; un chemin qui en sortirait est refusé.
+fn asset_dans(dossier: &std::path::Path, url: &str) -> Option<Result<Reponse, Echec>> {
     let relatif = url.strip_prefix("/assets/")?.split_once('/')?.1;
-    if relatif.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+    // Ni `..`, ni séparateur ou lecteur de Windows (`a\..\b`, `C:`) : rien hors du dossier.
+    if relatif.split('/').any(|s| s.is_empty() || s == "." || s == ".." || s.contains(['\\', ':'])) {
         return Some(Err(Echec::Autre(format!("LBDF_ASSETS : chemin refusé : {relatif}"))));
     }
-    let chemin = std::path::Path::new(&dossier).join(relatif);
+    let chemin = dossier.join(relatif);
     Some(
         std::fs::read(&chemin)
             .map(|octets| Reponse { debut: 0, octets })
@@ -464,5 +475,143 @@ impl<K: Copy + Send + 'static> Requetes<K> {
     /// Réponses reçues depuis le dernier appel.
     pub fn drain(&self) -> Vec<(K, Result<Reponse, Echec>)> {
         self.reponses.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn websocket_sur_l_hote_des_donnees() {
+        assert_eq!(ws_de("https://srv.labatailledefrance.fr"), "wss://srv.labatailledefrance.fr/ws");
+        assert_eq!(ws_de("https://exemple.fr:8443"), "wss://exemple.fr:8443/ws");
+        // En clair : seuls les essais locaux (`LBDF_SERVEUR=http://127.0.0.1:8000`).
+        assert_eq!(ws_de("http://127.0.0.1:8000"), "ws://127.0.0.1:8000/ws");
+        assert_eq!(ws_de("127.0.0.1:8000"), "ws://127.0.0.1:8000/ws");
+    }
+
+    #[test]
+    fn plage_dans_la_reponse() {
+        let r = Reponse { debut: 100, octets: (0..10).collect() };
+        assert_eq!(r.plage(100, 103), Some(&[0, 1, 2][..]));
+        assert_eq!(r.plage(107, 110), Some(&[7, 8, 9][..]));
+        assert_eq!(r.plage(99, 101), None, "commence avant la réponse");
+        assert_eq!(r.plage(108, 111), None, "finit après");
+        // Fichier entier rendu au lieu de la plage : les octets sont à leur place.
+        let entier = Reponse { debut: 0, octets: (0..200).map(|x| x as u8).collect() };
+        assert_eq!(entier.plage(100, 102), Some(&[100, 101][..]));
+    }
+
+    #[test]
+    fn assets_locaux_sans_sortir_du_dossier() {
+        let d = std::env::temp_dir().join(format!("lbdf-assets-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("polices")).unwrap();
+        std::fs::write(d.join("polices/a.ttf"), b"police").unwrap();
+        let lu = asset_dans(&d, "/assets/e6191330/polices/a.ttf").unwrap().unwrap();
+        assert_eq!((lu.debut, lu.octets.as_slice()), (0, &b"police"[..]));
+        assert!(asset_dans(&d, "/tiles/abc/index.bin").is_none(), "pas un asset : le réseau");
+        assert!(matches!(asset_dans(&d, "/assets/e6191330/polices/b.ttf"), Some(Err(_))), "absent");
+        for url in [
+            "/assets/e/../secret",
+            "/assets/e/polices/../../secret",
+            "/assets/e/./a.ttf",
+            "/assets/e//a.ttf",
+            "/assets/e/polices\\..\\..\\secret",
+            "/assets/e/C:/secret",
+        ] {
+            let r = asset_dans(&d, url);
+            assert!(matches!(&r, Some(Err(Echec::Autre(e))) if e.contains("refusé")), "{url}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Serveur HTTP d'un essai : rend `reponse` à la première requête ; le fil rend la requête reçue.
+    fn serveur(reponse: &[u8]) -> (String, std::thread::JoinHandle<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let reponse = reponse.to_vec();
+        let fil = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut req, mut b) = (Vec::new(), [0u8; 1024]);
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut b) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&b[..n]),
+                }
+            }
+            let _ = s.write_all(&reponse);
+            String::from_utf8_lossy(&req).into_owned()
+        });
+        (url, fil)
+    }
+
+    fn reponse(statut: &str, entetes: &str, corps: &[u8]) -> Vec<u8> {
+        let mut v =
+            format!("HTTP/1.1 {statut}\r\n{entetes}Content-Length: {}\r\nConnection: close\r\n\r\n", corps.len())
+                .into_bytes();
+        v.extend_from_slice(corps);
+        v
+    }
+
+    /// Requêtes au serveur de données, dans un seul essai : la limite de débit est commune
+    /// au processus (`REPLI`).
+    #[test]
+    fn requetes_http() {
+        // Fichier entier.
+        let (url, fil) = serveur(&reponse("200 OK", "", b"tile"));
+        let r = requete(&format!("{url}/tiles/abc/index.bin"), None, 1000).unwrap();
+        assert_eq!((r.debut, r.octets.as_slice()), (0, &b"tile"[..]));
+        let req = fil.join().unwrap();
+        assert!(req.starts_with("GET /tiles/abc/index.bin "), "{req}");
+        assert!(!req.to_ascii_lowercase().contains("range:"), "{req}");
+
+        // Plage : `Range` inclusif ; la réponse 206 commence au début demandé.
+        let (url, fil) = serveur(&reponse("206 Partial Content", "Content-Range: bytes 10-13/100\r\n", b"abcd"));
+        let r = requete(&format!("{url}/p"), Some((10, 14)), 1000).unwrap();
+        assert_eq!(r.plage(10, 14), Some(&b"abcd"[..]));
+        assert!(fil.join().unwrap().to_ascii_lowercase().contains("range: bytes=10-13"));
+
+        // Plage demandée, fichier entier rendu (200) : les octets partent de 0.
+        let (url, fil) = serveur(&reponse("200 OK", "", b"0123456789abcdef"));
+        let r = requete(&format!("{url}/p"), Some((10, 14)), 1000).unwrap();
+        assert_eq!(r.plage(10, 14), Some(&b"abcd"[..]));
+        fil.join().unwrap();
+
+        // Statut d'erreur : définitif.
+        let (url, fil) = serveur(&reponse("404 Not Found", "", b""));
+        assert!(matches!(requete(&format!("{url}/p"), None, 1000), Err(Echec::Autre(e)) if e.contains("404")));
+        fil.join().unwrap();
+
+        // Corps plus gros que la borne (serveur personnalisé, source non fiable) : refusé.
+        let (url, fil) = serveur(&reponse("200 OK", "", &[7; 2000]));
+        assert!(matches!(requete(&format!("{url}/p"), None, 1000), Err(Echec::Autre(e)) if e.starts_with("lecture")));
+        fil.join().unwrap();
+        let (url, fil) = serveur(&reponse("200 OK", "", &[7; 1000]));
+        assert_eq!(requete(&format!("{url}/p"), None, 1000).map(|r| r.octets.len()).ok(), Some(1000), "à la borne");
+        fil.join().unwrap();
+
+        // Limite de débit (429, puis 503) : saturé, pause commune jusqu'à la reprise.
+        let (url, fil) = serveur(&reponse("429 Too Many Requests", "Retry-After: 2\r\n", b""));
+        assert!(matches!(requete(&format!("{url}/p"), None, 1000), Err(Echec::Sature)));
+        fil.join().unwrap();
+        assert!(en_pause() && reprise_dans() > 1.0, "{}", reprise_dans());
+        let (url, fil) = serveur(&reponse("503 Service Unavailable", "", b""));
+        assert!(matches!(requete(&format!("{url}/p"), None, 1000), Err(Echec::Sature)));
+        fil.join().unwrap();
+
+        // Une réponse d'une requête déjà en vol ne raccourcit pas la pause.
+        let (url, fil) = serveur(&reponse("200 OK", "", b"ok"));
+        assert!(requete(&format!("{url}/p"), None, 1000).is_ok());
+        fil.join().unwrap();
+        assert!(en_pause());
+
+        // Serveur injoignable : définitif.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ferme = format!("http://{}/p", l.local_addr().unwrap());
+        drop(l);
+        assert!(matches!(requete(&ferme, None, 1000), Err(Echec::Autre(_))));
     }
 }

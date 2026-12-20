@@ -579,30 +579,18 @@ fn sol_en_feu(
 
 /// Planches d'effets en image : tableau de couches, bords nets (pas de répétition).
 pub fn image_planches(g: Tableau) -> Image {
-    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-    use bevy::render::render_resource::{
-        Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-    };
-    let mut image = Image::new(
-        Extent3d { width: g.cote, height: g.cote, depth_or_array_layers: g.couches },
-        TextureDimension::D2,
-        g.octets,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = g.niveaux;
-    image.data_order = TextureDataOrder::LayerMajor;
-    image.texture_view_descriptor =
-        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() });
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        ..Default::default()
-    });
-    image
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
+    crate::rendu::image_tableau(
+        g,
+        ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::ClampToEdge,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            ..Default::default()
+        },
+    )
 }
 
 /// Pose ou remplace le maillage `m` d'une place ; l'enlève s'il n'y en a plus.
