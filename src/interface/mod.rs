@@ -4,6 +4,9 @@
 //! d'affichage F6), panneaux de l'affichage courant, confirmation des ordres,
 //! retours dans le monde ([`monde`]). La logique pure est dans
 //! [`crate::commandement`].
+//!
+//! Les autres modules ne touchent ni au toast ni au suivi de la caméra : ils envoient une
+//! [`Annonce`] ou un [`ChangerSuivi`], que l'interface applique.
 
 pub mod acces;
 pub mod alertes;
@@ -16,6 +19,8 @@ pub mod menu;
 mod monde;
 pub mod options;
 pub mod patrouille;
+mod selection;
+use selection::*;
 
 use std::collections::BTreeMap;
 
@@ -121,6 +126,48 @@ impl Toast {
     }
 }
 
+/// Texte à montrer au joueur, en haut de l'écran : les autres modules l'envoient, l'interface
+/// seule écrit le [`Toast`].
+#[derive(Message)]
+pub struct Annonce(pub String);
+
+/// Ce qui montre un texte au joueur : le [`Toast`] dans l'interface, un envoi d'[`Annonce`]
+/// ailleurs. Les aides de l'interface prennent l'un ou l'autre.
+pub trait Annoncer {
+    /// Montre `texte`.
+    fn montrer(&mut self, texte: String);
+}
+
+impl Annoncer for Toast {
+    fn montrer(&mut self, texte: String) {
+        Toast::montrer(self, texte);
+    }
+}
+
+impl Annoncer for ResMut<'_, Toast> {
+    fn montrer(&mut self, texte: String) {
+        Toast::montrer(self, texte);
+    }
+}
+
+impl Annoncer for MessageWriter<'_, Annonce> {
+    fn montrer(&mut self, texte: String) {
+        self.write(Annonce(texte));
+    }
+}
+
+/// Unités que la caméra suivra désormais (`None` : plus aucune) : les autres modules
+/// l'envoient, l'interface seule écrit le [`Suivi`].
+#[derive(Message)]
+pub struct ChangerSuivi(pub Option<Vec<u32>>);
+
+/// Annonces reçues : au toast.
+fn annoncer(mut annonces: MessageReader<Annonce>, mut toast: ResMut<Toast>) {
+    for a in annonces.read() {
+        toast.montrer(a.0.clone());
+    }
+}
+
 /// Symboles APP-6 en images, par type.
 #[derive(Resource, Default)]
 pub struct Symboles(pub BTreeMap<Symbole, Handle<Image>>);
@@ -166,8 +213,6 @@ struct ToastNode;
 struct ToastTexte;
 #[derive(Component)]
 struct Aide;
-#[derive(Component)]
-struct CarteSel(Vec<u32>);
 
 /// Interface : celle du jeu (`jeu`), ou rien que le curseur sur les panneaux pour l'éditeur,
 /// qui a la sienne ([`InterfaceExterne`]).
@@ -186,7 +231,9 @@ pub struct InterfaceExterne {
 
 impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Affichage>()
+        app.add_message::<Annonce>()
+            .add_message::<ChangerSuivi>()
+            .init_resource::<Affichage>()
             .init_resource::<SourisSurInterface>()
             .init_resource::<InterfaceExterne>()
             .init_resource::<Toast>()
@@ -238,7 +285,7 @@ impl Plugin for InterfacePlugin {
                 )
                     .chain(),
                 logistique::dessiner,
-                toast,
+                (annoncer, toast).chain(),
                 monde::dessiner,
                 monde::apercu_patrouille,
                 essai,
@@ -249,7 +296,7 @@ impl Plugin for InterfacePlugin {
 }
 
 /// Ordre Décontaminer : attend un clic au centre de la zone.
-pub(crate) fn decontaminer(sel: &mut SelectionRes, toast: &mut Toast) {
+pub(crate) fn decontaminer(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
     sel.abandonner();
     sel.decontaminer = true;
     toast.montrer("Décontaminer : clic au centre de la zone (Échap : annuler)".to_owned());
@@ -297,7 +344,7 @@ pub fn envoyer(
     connection: &Connection,
     ordres: Vec<(Vec<u32>, Consigne)>,
     formation: Option<(u32, String)>,
-    toast: &mut Toast,
+    toast: &mut impl Annoncer,
 ) {
     let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
     if let (Some((f, nom_f)), Some((_, c0))) = (formation, ordres.first())
@@ -361,7 +408,41 @@ fn panneau(commands: &mut Commands, node: Node, extra: impl Bundle) -> Entity {
 }
 
 fn poser(mut commands: Commands) {
-    // Bandeau du haut : ce qui n'y tient pas passe à la rangée suivante, à droite.
+    poser_bandeau(&mut commands);
+    poser_barre(&mut commands);
+    poser_commandement(&mut commands);
+    construction::poser(&mut commands);
+    logistique::poser(&mut commands);
+    chargement::poser(&mut commands);
+    dissuasion::poser(&mut commands);
+    alertes::poser(&mut commands);
+
+    // Confirmation des ordres.
+    commands
+        .spawn((
+            ToastNode,
+            SousBandeau,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(BANDEAU + 12.0),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|t| {
+            t.spawn((
+                Node { padding: UiRect::axes(px(16), px(6)), border: UiRect::all(px(2)), ..default() },
+                BackgroundColor(PANNEAU),
+                BorderColor::all(AMI),
+                children![(ToastTexte, texte("", 20.0, PAPIER))],
+            ));
+        });
+}
+
+/// Bandeau du haut : heure, marée, météo, totaux de la partie, état du serveur ; ce qui n'y tient pas passe à la rangée suivante, à droite.
+fn poser_bandeau(commands: &mut Commands) {
     commands
         .spawn((
             Bandeau,
@@ -398,8 +479,10 @@ fn poser(mut commands: Commands) {
             b.spawn((EtatServeur, texte("", 20.0, DOUX)));
             b.spawn(options::bouton_options());
         });
+}
 
-    // Barre des affichages.
+/// Barre des affichages, en bas : un onglet par affichage, journal des alertes, filtres.
+fn poser_barre(commands: &mut Commands) {
     commands
         .spawn((
             Node {
@@ -428,10 +511,12 @@ fn poser(mut commands: Commands) {
             b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
             b.spawn((crate::calques::BoutonFiltres, bouton_barre("Filtres", Action::Filtres, "F6")));
         });
+}
 
-    // Commandement : sélection et ordres.
+/// Affichage Commandement : panneaux de la sélection et des ordres, bulle d'aide des ordres, aide.
+fn poser_commandement(commands: &mut Commands) {
     let sel = panneau(
-        &mut commands,
+        commands,
         Node {
             position_type: PositionType::Absolute,
             left: px(16),
@@ -445,7 +530,7 @@ fn poser(mut commands: Commands) {
         p.spawn((ContenuSelection, interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)));
     });
     let ord = panneau(
-        &mut commands,
+        commands,
         Node {
             position_type: PositionType::Absolute,
             left: px(628),
@@ -531,35 +616,6 @@ fn poser(mut commands: Commands) {
         Node { position_type: PositionType::Absolute, left: px(16), bottom: px(BARRE + 12.0), ..default() },
         children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller", 18.0, DOUX)],
     ));
-
-    construction::poser(&mut commands);
-    logistique::poser(&mut commands);
-    chargement::poser(&mut commands);
-    dissuasion::poser(&mut commands);
-    alertes::poser(&mut commands);
-
-    // Confirmation des ordres.
-    commands
-        .spawn((
-            ToastNode,
-            SousBandeau,
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(BANDEAU + 12.0),
-                width: percent(100),
-                justify_content: JustifyContent::Center,
-                display: Display::None,
-                ..default()
-            },
-        ))
-        .with_children(|t| {
-            t.spawn((
-                Node { padding: UiRect::axes(px(16), px(6)), border: UiRect::all(px(2)), ..default() },
-                BackgroundColor(PANNEAU),
-                BorderColor::all(AMI),
-                children![(ToastTexte, texte("", 20.0, PAPIER))],
-            ));
-        });
 }
 
 /// Range sous le bandeau ce qui doit l'être, à sa hauteur mesurée (image d'avant) : une
@@ -749,521 +805,16 @@ fn bandeau(
     }
 }
 
-/// Modèle du panneau de sélection : reconstruit quand il change.
-#[derive(Default, PartialEq)]
-struct ModeleSelection {
-    cartes: Vec<Carte>,
-    /// Santé des personnes choisies.
-    sante: Option<commandement::ResumeSante>,
-    /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
-    /// et se met à jour en place, sans reconstruire le panneau.
-    ordre: Option<&'static str>,
-    /// Nom de la formation choisie, si la sélection en est une (D-01).
-    formation: Option<String>,
-    /// Formations à bord des navires choisis (G-06).
-    a_bord: Option<String>,
-    /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
-    fiche: Option<commandement::Fiche>,
-}
-
-/// Lignes au plus de la fiche d'un contenant.
-const FICHE_LIGNES: usize = 12;
-
-/// Bouton de la fiche d'un contenant : ce que fait un clic.
-#[derive(Component, Clone)]
-enum BoutonFiche {
-    /// Envoie ces ordres ; le nom de l'action pour la confirmation.
-    Ordres(Vec<(Vec<u32>, Consigne)>, &'static str),
-    /// Choisit cette unité (occupant d'un bâtiment : elle est dans le monde, à sa porte).
-    Choisir(u32),
-}
-
 /// Largeur d'un bouton d'ordre (px) : le plus long nom (« Approvisionner ») y tient, en
 /// OpenDyslexic aussi.
 const LARGEUR_ORDRE: f32 = 148.0;
 /// Largeur du panneau des ordres (px) : quatre boutons, leurs écarts, ses marges et ses filets.
 const LARGEUR_ORDRES: f32 = 4.0 * LARGEUR_ORDRE + 3.0 * 8.0 + 32.0;
 
-/// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
-const FORMATIONS_A_BORD: usize = 8;
-
-/// Détail de l'ordre en cours (distance, durée).
-#[derive(Component)]
-struct OrdreDetail;
-
-/// Nom et détail de l'ordre en cours.
-fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
-    match o {
-        OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
-        OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
-        OrdreEnCours::Appareils(nom, quoi) => (nom, (*quoi).to_owned()),
-        OrdreEnCours::Patrouiller { forme, rayon } => (
-            "Patrouiller",
-            format!(
-                "{} de {}",
-                match forme {
-                    beta1_common::protocol::Forme::Cercle => "cercle",
-                    beta1_common::protocol::Forme::Huit => "huit",
-                },
-                commandement::distance(f32::from(*rayon))
-            ),
-        ),
-        OrdreEnCours::Rejoindre { distance, secondes, route, .. } => {
-            ("Rejoindre", commandement::trajet(*distance, *secondes, route))
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn selection(
-    mut commands: Commands,
-    state: Res<StateRes>,
-    sel: Res<SelectionRes>,
-    symboles: Res<Symboles>,
-    mut avant: Local<ModeleSelection>,
-    contenu: Query<Entity, With<ContenuSelection>>,
-    mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
-    mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
-    mut detail: Query<&mut Text, With<OrdreDetail>>,
-) {
-    if !state.is_changed() && !sel.is_changed() {
-        return;
-    }
-    let s = &state.0;
-    let textes = sel.textes.clone().unwrap_or_default();
-    let c = s.catalogue.as_ref();
-    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
-    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
-        .or_else(|| {
-            let navires = sel.connues.navires(&s.navires);
-            commandement::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
-        })
-        .map(|o| ordre_texte(&o));
-    let m = ModeleSelection {
-        cartes: {
-            let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
-            for carte in &mut k {
-                carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
-                carte.abri = commandement::abri(&carte.numeros, &s.batiments);
-            }
-            let navires = sel.connues.navires(&s.navires);
-            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, &s.noms_navires);
-            for carte in &mut flotte {
-                let soute = commandement::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
-                if !soute.is_empty() {
-                    carte.cargaison.get_or_insert_default().extend(soute);
-                }
-            }
-            k.extend(flotte);
-            // Choisies de loin, sur la carte ou le globe.
-            let proches = unites
-                .iter()
-                .map(|u| u.numero)
-                .chain(aeronefs.iter().map(|a| a.numero))
-                .chain(navires.iter().map(|n| n.numero));
-            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
-            k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
-            k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
-            k
-        },
-        sante: commandement::sante(&sel.selection, &unites),
-        ordre: ordre.as_ref().map(|o| o.0),
-        formation: formation_choisie(s, &sel).map(|(_, nom)| nom),
-        a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
-        fiche: match sel.batiment.filter(|_| sel.selection.0.is_empty()) {
-            Some(b) => Some(commandement::fiche_batiment(b, &s.batiments, &s.unites, c, &textes)),
-            None => commandement::fiche_vehicule(&sel.selection, &unites, &aeronefs, &s.passagers, c, &textes),
-        },
-    };
-    let vide = m.cartes.is_empty() && m.fiche.is_none();
-    for (mut n, ordres) in &mut panneaux {
-        // Un bâtiment seul : pas d'ordres, rien n'est choisi.
-        let d = if vide || ordres && m.cartes.is_empty() { Display::None } else { Display::Flex };
-        if n.display != d {
-            n.display = d;
-        }
-    }
-    for mut n in &mut aide {
-        let d = if vide { Display::Flex } else { Display::None };
-        if n.display != d {
-            n.display = d;
-        }
-    }
-    // Même panneau : seul le détail de l'ordre change, en place.
-    if *avant == m && !vide {
-        if let Some((_, d)) = &ordre {
-            for mut t in &mut detail {
-                if t.0 != *d {
-                    t.0.clone_from(d);
-                }
-            }
-        }
-        return;
-    }
-    let Ok(racine) = contenu.single() else { return };
-    commands.entity(racine).despawn_children();
-    if vide {
-        *avant = m;
-        return;
-    }
-    let total: usize = m.cartes.iter().map(|k| k.nombre).sum();
-    let mordues: usize = m.cartes.iter().map(|k| k.mordues).sum();
-    let principal = m.cartes.iter().max_by_key(|k| k.nombre).map(|k| k.symbole).unwrap_or(Symbole::Infanterie);
-    commands.entity(racine).with_children(|p| {
-        // Un bâtiment, rien de choisi : sa fiche seule.
-        if m.cartes.is_empty() {
-            if let Some(f) = &m.fiche {
-                fiche(p, f, &s.unites);
-            }
-            return;
-        }
-        // En-tête.
-        p.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|e| {
-            if let Some(h) = symboles.0.get(&principal) {
-                e.spawn((ImageNode::new(h.clone()), Node { width: px(40), height: px(28), ..default() }));
-            }
-            e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
-                n.spawn(titre("Sélection", 26.0));
-                // La formation choisie (D-01) : un ordre lui sera donné, que son chef décompose.
-                if let Some(f) = &m.formation {
-                    n.spawn(texte(f.clone(), 19.0, AMI));
-                }
-                let mut sous = if total > 1 { format!("{total} unités") } else { "1 unité".to_owned() };
-                if mordues > 0 {
-                    sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
-                }
-                n.spawn(texte(sous, 19.0, DOUX));
-            });
-            e.spawn(Node { flex_grow: 1.0, ..default() });
-            e.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }).with_children(|a| {
-                for (nom, p) in commandement::munitions(&m.cartes) {
-                    jauge(a, &nom, p);
-                }
-            });
-        });
-        // Formations à bord des navires choisis (G-06) : ce qu'une navette en débarquera.
-        if let Some(noms) = &m.a_bord {
-            p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
-        }
-        // Santé des personnes : jauges moyennes, états.
-        if let Some(sante) = &m.sante {
-            p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(
-                |g| {
-                    for &(nom, pourcent, haute_mauvaise) in &sante.jauges {
-                        jauge_sante(g, nom, pourcent, haute_mauvaise);
-                    }
-                },
-            );
-            if !sante.etats.is_empty() {
-                let t: Vec<String> = sante.etats.iter().map(|(nom, n)| format!("{n} {nom}")).collect();
-                p.spawn(texte(t.join(" · "), 17.0, CUIVRE));
-            }
-        }
-        // Ordre en cours.
-        if let Some((nom, detail)) = ordre {
-            p.spawn((
-                Node {
-                    padding: UiRect::axes(px(10), px(4)),
-                    column_gap: px(10),
-                    border: UiRect::left(px(3)),
-                    ..default()
-                },
-                BackgroundColor(ACTIF),
-                BorderColor::all(AMI),
-            ))
-            .with_children(|b| {
-                b.spawn(texte("Ordre", 19.0, DOUX));
-                b.spawn(texte(nom, 19.0, AMI));
-                b.spawn(Node { flex_grow: 1.0, ..default() });
-                b.spawn((OrdreDetail, texte(detail, 19.0, DOUX)));
-            });
-        }
-        // Cartes.
-        p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
-            |g| {
-                for k in &m.cartes {
-                    let alerte = k.mordues > 0;
-                    g.spawn((
-                        CarteSel(k.numeros.clone()),
-                        RelativeCursorPosition::default(),
-                        Node {
-                            width: px(184),
-                            padding: UiRect::all(px(7)),
-                            border: UiRect::all(px(1)),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(3),
-                            ..default()
-                        },
-                        BackgroundColor(CADRE),
-                        BorderColor::all(if alerte { CUIVRE } else { TRAIT }),
-                    ))
-                    .with_children(|c| {
-                        c.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() })
-                            .with_children(|l| {
-                                if let Some(h) = symboles.0.get(&k.symbole) {
-                                    l.spawn((
-                                        ImageNode::new(h.clone()),
-                                        Node { width: px(30), height: px(21), ..default() },
-                                    ));
-                                }
-                                l.spawn((
-                                    Node { flex_grow: 1.0, ..default() },
-                                    children![texte(k.nom.clone(), 20.0, PAPIER)],
-                                ));
-                                if k.nombre > 1 {
-                                    l.spawn(titre(&format!("×{}", k.nombre), 22.0));
-                                }
-                            });
-                        let (etat, couleur) = match (&k.etat, k.mordues) {
-                            (_, n) if n > 0 => (format!("{n} mordu{}", if n > 1 { "s" } else { "" }), CUIVRE),
-                            _ if k.abri.is_some_and(|(_, z)| z > 0) => {
-                                let (n, z) = k.abri.unwrap_or_default();
-                                (
-                                    format!(
-                                        "Dans un bâtiment ({n}) · {z} zombie{} entré{0}",
-                                        if z > 1 { "s" } else { "" }
-                                    ),
-                                    CUIVRE,
-                                )
-                            }
-                            _ if k.abri.is_some() => {
-                                (format!("Dans un bâtiment ({})", k.abri.unwrap_or_default().0), AMI)
-                            }
-                            (Etat::EnMarche, _) => ("En marche".to_owned(), AMI),
-                            (Etat::Arret, _) => ("À l'arrêt".to_owned(), DOUX),
-                            (Etat::Vol(p), _) => ((*p).to_owned(), AMI),
-                            (Etat::Impact(t), _) => (format!("En vol · impact dans {t} s"), CUIVRE),
-                        };
-                        c.spawn(texte(etat, 18.0, couleur));
-                        for (nom, p) in &k.armes {
-                            jauge(c, nom, *p);
-                        }
-                        if let Some(detail) = k.detail() {
-                            c.spawn(texte(detail, 17.0, DOUX));
-                        }
-                        // Cargaison en arbre : le véhicule, puis ses lots par ressource.
-                        if let Some(lots) = &k.cargaison {
-                            c.spawn(texte(
-                                if lots.is_empty() { "Cargaison : vide" } else { "Cargaison" },
-                                17.0,
-                                TOUCHE,
-                            ));
-                            for (i, (nom, q)) in lots.iter().enumerate() {
-                                let branche = if i + 1 == lots.len() { "└" } else { "├" };
-                                c.spawn(Node {
-                                    column_gap: px(10),
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    ..default()
-                                })
-                                .with_children(|l| {
-                                    l.spawn(texte(format!("{branche} {nom}"), 17.0, DOUX));
-                                    l.spawn(texte(q.clone(), 17.0, PAPIER));
-                                });
-                            }
-                        }
-                        c.spawn(Node { column_gap: px(3), flex_wrap: FlexWrap::Wrap, row_gap: px(3), ..default() })
-                            .with_children(|mm| {
-                                for &mordue in k.membres.iter().take(24) {
-                                    mm.spawn((
-                                        Node { width: px(9), height: px(9), ..default() },
-                                        BackgroundColor(if mordue { CUIVRE } else { AMI }),
-                                    ));
-                                }
-                            });
-                    });
-                }
-            },
-        );
-        // Le seul véhicule ou aéronef choisi : qui est à bord.
-        if let Some(f) = &m.fiche {
-            fiche(p, f, &s.unites);
-        }
-    });
-    *avant = m;
-}
-
-/// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous.
-fn fiche(p: &mut ChildSpawnerCommands, f: &commandement::Fiche, unites: &[beta1_common::protocol::UniteVue]) {
-    use commandement::Contenant;
-    let batiment = f.contenant == Contenant::Batiment;
-    let pos = |n: u32| unites.iter().find(|u| u.numero == n).map(|u| u.pos);
-    // L'ordre qui fait sortir ces occupants : d'un bâtiment, rejoindre leur place devant la
-    // porte (tout autre ordre que tenir les fait sortir) ; d'un véhicule, débarquer.
-    let sortir = |numeros: Vec<u32>| -> Option<Vec<(Vec<u32>, Consigne)>> {
-        match f.contenant {
-            Contenant::Batiment => {
-                let but = pos(*numeros.first()?)?;
-                Some(vec![(numeros, Consigne::Rejoindre { but })])
-            }
-            Contenant::Vehicule(_) => Some(vec![(numeros, Consigne::Debarquer)]),
-        }
-    };
-    let (dedans, action, tous) = if batiment {
-        ("À l'intérieur", "Sortir", "Tout sortir")
-    } else {
-        ("À bord", "Débarquer", "Tout débarquer")
-    };
-    p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(|b| {
-        b.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-            if batiment {
-                l.spawn(titre(&f.nom, 26.0));
-            }
-            let compte = match (f.nombre, batiment) {
-                (0, true) => "Personne à l'intérieur".to_owned(),
-                (0, false) => "Personne à bord".to_owned(),
-                (n, _) => format!("{dedans} : {n}"),
-            };
-            l.spawn(texte(compte, 19.0, if batiment { DOUX } else { PAPIER }));
-            l.spawn(Node { flex_grow: 1.0, ..default() });
-            let tout = match f.contenant {
-                Contenant::Vehicule(v) => Some(vec![(vec![v], Consigne::Debarquer)]),
-                Contenant::Batiment => sortir(f.occupants.iter().map(|o| o.numero).collect()),
-            };
-            if let Some(o) = tout.filter(|_| f.nombre > 0 && f.tous) {
-                bouton_fiche(l, tous, BoutonFiche::Ordres(o, tous));
-            }
-        });
-        if f.zombies > 0 {
-            let s = if f.zombies > 1 { "s" } else { "" };
-            b.spawn(texte(format!("{} zombie{s} entré{s}", f.zombies), 17.0, CUIVRE));
-        }
-        match f.bloque {
-            Some(pourquoi) if f.nombre > 0 => {
-                b.spawn(texte(pourquoi, 17.0, CUIVRE));
-            }
-            None if f.en_marche && f.nombre > 0 => {
-                b.spawn(texte("En marche : ils descendront à l'arrêt", 17.0, DOUX));
-            }
-            _ => {}
-        }
-        if f.nombre > 0 && f.occupants.is_empty() {
-            b.spawn(texte("Liste en cours…", 17.0, DOUX));
-        }
-        for o in f.occupants.iter().take(FICHE_LIGNES) {
-            b.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-                // L'occupant d'un bâtiment est dans le monde : un clic sur son nom le choisit.
-                if batiment {
-                    bouton_fiche(l, &o.nom, BoutonFiche::Choisir(o.numero));
-                } else {
-                    l.spawn(texte(o.nom.clone(), 18.0, PAPIER));
-                }
-                if !o.etat.is_empty() {
-                    l.spawn(texte(o.etat.clone(), 17.0, CUIVRE));
-                }
-                l.spawn(Node { flex_grow: 1.0, ..default() });
-                if let Some(ordres) = sortir(vec![o.numero]).filter(|_| f.bloque.is_none()) {
-                    bouton_fiche(l, action, BoutonFiche::Ordres(ordres, action));
-                }
-            });
-        }
-        if f.occupants.len() > FICHE_LIGNES {
-            b.spawn(texte(format!("… et {} autres", f.occupants.len() - FICHE_LIGNES), 17.0, DOUX));
-        }
-    });
-}
-
-/// Petit bouton de la fiche d'un contenant.
-fn bouton_fiche(p: &mut ChildSpawnerCommands, nom: &str, action: BoutonFiche) {
-    p.spawn((
-        action,
-        RelativeCursorPosition::default(),
-        Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
-        BackgroundColor(CADRE),
-        BorderColor::all(TRAIT),
-        children![texte(nom.to_owned(), 17.0, PAPIER)],
-    ));
-}
-
-/// Clic sur un bouton de la fiche : choisir un occupant, ou en faire sortir.
-fn fiche_cliquee(
-    connection: Option<NonSend<Connection>>,
-    souris: Res<ButtonInput<MouseButton>>,
-    mut sel: ResMut<SelectionRes>,
-    mut toast: ResMut<Toast>,
-    mut boutons: Query<(&BoutonFiche, &RelativeCursorPosition, &mut BackgroundColor)>,
-) {
-    let mut clic = None;
-    for (b, r, mut fond) in &mut boutons {
-        let dessus = r.cursor_over();
-        let f = if dessus { ACTIF } else { CADRE };
-        if fond.0 != f {
-            fond.0 = f;
-        }
-        if dessus && souris.just_pressed(MouseButton::Left) {
-            clic = Some(b.clone());
-        }
-    }
-    match clic {
-        Some(BoutonFiche::Choisir(n)) => {
-            sel.selection.0 = std::iter::once(n).collect();
-            sel.batiment = None;
-        }
-        Some(BoutonFiche::Ordres(ordres, nom)) => {
-            let Some(c) = &connection else { return };
-            let n: usize = ordres.iter().map(|(u, _)| u.len()).sum();
-            envoyer(c, ordres, None, &mut toast);
-            toast.montrer(format!("{nom} — {}", if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() }));
-        }
-        None => {}
-    }
-}
-
-/// Munitions d'une arme : « HK416F ▬▬▬ 76 % », en cuivre sous le seuil.
-fn jauge(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8) {
-    let bas = pourcent < commandement::MUNITIONS_BASSES;
-    let couleur = if bas { CUIVRE } else { TOUCHE };
-    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-        l.spawn(texte(nom.to_owned(), 17.0, DOUX));
-        l.spawn((Node { width: px(54), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
-            Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
-            BackgroundColor(couleur),
-        ));
-        l.spawn(texte(format!("{pourcent} %"), 17.0, if bas { CUIVRE } else { DOUX }));
-    });
-}
-
-/// Jauge de santé : « Moral ▬▬▬ 80 % », en cuivre du côté mauvais (sous 30 %, ou au-dessus de
-/// 70 % pour une jauge dont le haut est mauvais : fatigue, faim, soif, usure).
-fn jauge_sante(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8, haute_mauvaise: bool) {
-    let mauvais = if haute_mauvaise { pourcent > 70 } else { pourcent < 30 && nom != "Expérience" };
-    let couleur = if mauvais { CUIVRE } else { TOUCHE };
-    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-        l.spawn(texte(nom.to_owned(), 17.0, DOUX));
-        l.spawn((Node { width: px(44), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
-            Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
-            BackgroundColor(couleur),
-        ));
-        l.spawn(texte(format!("{pourcent} %"), 17.0, if mauvais { CUIVRE } else { DOUX }));
-    });
-}
-
-/// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
-/// Maj + clic : la sélection se réduit à ce type d'unité.
-fn choisir_carte(
-    souris: Res<ButtonInput<MouseButton>>,
-    clavier: Res<ButtonInput<KeyCode>>,
-    mut sel: ResMut<SelectionRes>,
-    mut suivi: ResMut<Suivi>,
-    cartes: Query<(&CarteSel, &RelativeCursorPosition)>,
-) {
-    if clavier.just_pressed(KeyCode::Escape) {
-        suivi.0 = None;
-    }
-    if !souris.just_pressed(MouseButton::Left) {
-        return;
-    }
-    if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {
-        if clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-            sel.selection.0 = c.0.iter().copied().collect();
-        } else {
-            suivi.0 = Some(c.0.clone());
-        }
-    }
-}
-
 /// La caméra suit les unités suivies : son point visé glisse vers leur centre.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn suivre(
+    mut changements: MessageReader<ChangerSuivi>,
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     mut suivi: ResMut<Suivi>,
@@ -1274,6 +825,10 @@ pub(crate) fn suivre(
     cinema: Option<Res<crate::cinema::Cinema>>,
     temps: Res<Time>,
 ) {
+    // Changements envoyés par la caméra, la minicarte, le cinéma : avant de suivre.
+    for c in changements.read() {
+        suivi.0.clone_from(&c.0);
+    }
     let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
         if hauteur.0 != 0.0 {
             hauteur.0 = 0.0;
@@ -1345,7 +900,12 @@ pub(crate) fn suivre(
 }
 
 /// Navire d'une navette choisi : reste à désigner la grève, s'il y a des engins pour le vider.
-pub(crate) fn transborder(sel: &mut SelectionRes, s: &crate::state::ClientState, navire: u32, toast: &mut Toast) {
+pub(crate) fn transborder(
+    sel: &mut SelectionRes,
+    s: &crate::state::ClientState,
+    navire: u32,
+    toast: &mut impl Annoncer,
+) {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
     let mut engins = commandement::engins(&sel.selection, &navires, c);
     if engins.is_empty() {
@@ -1370,7 +930,11 @@ pub(crate) fn transborder(sel: &mut SelectionRes, s: &crate::state::ClientState,
 
 /// Ordre Débarquer donné à un navire qu'on a choisi seul. Il met ses engins à l'eau ; s'il n'en a
 /// plus à bord, ses unités ne descendent que par une navette : elle commence (rend vrai).
-pub(crate) fn debarquer_navire(sel: &mut SelectionRes, s: &crate::state::ClientState, toast: &mut Toast) -> bool {
+pub(crate) fn debarquer_navire(
+    sel: &mut SelectionRes,
+    s: &crate::state::ClientState,
+    toast: &mut impl Annoncer,
+) -> bool {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
     let seul = commandement::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1);
     let Some(n) = seul else { return false };
@@ -1453,56 +1017,7 @@ fn ordres(
         }
     }
     if let Ok((mut n, enfants)) = bulle.single_mut() {
-        let voulu = match (survol, *a) {
-            (Some((o, Err(pourquoi))), Affichage::Commandement) => Some(format!("{} — {pourquoi}", o.nom())),
-            (Some((Ordre::Rejoindre, Ok(()))), Affichage::Commandement) => {
-                Some("Rejoindre — clic droit sur le sol, ou ce bouton puis un clic sur le sol.".to_owned())
-            }
-            (Some((Ordre::Embarquer, Ok(()))), Affichage::Commandement) => {
-                Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui.".to_owned())
-            }
-            (Some((Ordre::Charger, Ok(()))), Affichage::Commandement) => Some(
-                "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Ravitailler, Ok(()))), Affichage::Commandement) => Some(
-                "Ravitailler — choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Approvisionner, Ok(()))), Affichage::Commandement) => Some(
-                "Approvisionner — clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Frapper, Ok(()))), Affichage::Commandement) => Some(
-                "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
-                    .to_owned(),
-            ),
-            (Some((Ordre::MissionDeFeu, Ok(()))), Affichage::Commandement) => Some(
-                "Mission de feu — clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Larguer, Ok(()))), Affichage::Commandement) => Some(
-                "Larguer — clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Decontaminer, Ok(()))), Affichage::Commandement) => Some(
-                "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Transborder, Ok(()))), Affichage::Commandement) if largage => Some(
-                "Navette de largage — choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Transborder, Ok(()))), Affichage::Commandement) => Some(
-                "Navette — un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève."
-                    .to_owned(),
-            ),
-            (Some((Ordre::Patrouiller, Ok(()))), Affichage::Commandement) => Some(
-                "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
-                    .to_owned(),
-            ),
-            _ => None,
-        };
+        let voulu = survol.filter(|_| *a == Affichage::Commandement).and_then(|(o, ok)| bulle_ordre(o, ok, largage));
         let d = if voulu.is_some() { Display::Flex } else { Display::None };
         if n.display != d {
             n.display = d;
@@ -1564,6 +1079,61 @@ fn ordres(
     }
 }
 
+/// Bulle d'aide d'un bouton d'ordre survolé : pourquoi il est refusé, ou comment le donner.
+/// `largage` : un avion de transport choisi, dont la navette est celle du largage.
+fn bulle_ordre(o: Ordre, ok: Result<(), &str>, largage: bool) -> Option<String> {
+    match (o, ok) {
+        (o, Err(pourquoi)) => Some(format!("{} — {pourquoi}", o.nom())),
+        (Ordre::Rejoindre, Ok(())) => {
+            Some("Rejoindre — clic droit sur le sol, ou ce bouton puis un clic sur le sol.".to_owned())
+        }
+        (Ordre::Embarquer, Ok(())) => {
+            Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui.".to_owned())
+        }
+        (Ordre::Charger, Ok(())) => Some(
+            "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol."
+                .to_owned(),
+        ),
+        (Ordre::Ravitailler, Ok(())) => Some(
+            "Ravitailler — choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
+                .to_owned(),
+        ),
+        (Ordre::Approvisionner, Ok(())) => Some(
+            "Approvisionner — clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
+                .to_owned(),
+        ),
+        (Ordre::Frapper, Ok(())) => Some(
+            "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
+                .to_owned(),
+        ),
+        (Ordre::MissionDeFeu, Ok(())) => Some(
+            "Mission de feu — clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
+                .to_owned(),
+        ),
+        (Ordre::Larguer, Ok(())) => Some(
+            "Larguer — clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
+                .to_owned(),
+        ),
+        (Ordre::Decontaminer, Ok(())) => Some(
+            "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
+                .to_owned(),
+        ),
+        (Ordre::Transborder, Ok(())) if largage => Some(
+            "Navette de largage — choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
+                .to_owned(),
+        ),
+        (Ordre::Transborder, Ok(())) => Some(
+            "Navette — un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève."
+                .to_owned(),
+        ),
+        (Ordre::Patrouiller, Ok(())) => Some(
+            "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
 fn toast(
     temps: Res<Time>,
     mut t: ResMut<Toast>,
@@ -1594,7 +1164,7 @@ fn essai_charger(
     connection: Option<&Connection>,
     state: &StateRes,
     sel: &SelectionRes,
-    toast: &mut Toast,
+    toast: &mut impl Annoncer,
     fait: &mut bool,
 ) {
     let d: Vec<f32> =

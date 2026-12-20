@@ -37,33 +37,7 @@ pub fn dessiner(
 ) {
     if !*fait {
         *fait = true;
-        commands.spawn((
-            EtiquetteArrivee,
-            Node {
-                position_type: PositionType::Absolute,
-                padding: UiRect::axes(px(8), px(2)),
-                border: UiRect::all(px(1)),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(PANNEAU),
-            BorderColor::all(AMI),
-            // Sous les panneaux.
-            GlobalZIndex(-1),
-            children![(Text::new(""), Style::Texte(18.0), TextColor(PAPIER))],
-        ));
-        commands.spawn((
-            SymboleGroupe,
-            ImageNode::default(),
-            GlobalZIndex(-1),
-            Node {
-                position_type: PositionType::Absolute,
-                width: px(40),
-                height: px(28),
-                display: Display::None,
-                ..default()
-            },
-        ));
+        poser_noeuds(&mut commands);
         return;
     }
     let cacher = |n: &mut Node| {
@@ -159,11 +133,75 @@ pub fn dessiner(
         }
         return;
     };
+    let (b, mat) = dessiner_trajet(&mut gizmos, v, relief, (c3, centre, but), &route, px_m);
+    for (mut n, enfants) in &mut etiquette {
+        match cam.world_to_viewport(gt, b + mat) {
+            Ok(e) => {
+                let k = crate::accessibilite::echelle_ui();
+                n.left = px(e.x / k + 22.0);
+                n.top = px(e.y / k - 12.0);
+                n.display = Display::Flex;
+                let t = format!("Arrivée · {}", commandement::trajet(distance, secondes, &route));
+                if let Some(&e) = enfants.first()
+                    && let Ok(mut x) = textes.get_mut(e)
+                    && x.0 != t
+                {
+                    x.0 = t;
+                }
+            }
+            Err(_) => cacher(&mut n),
+        }
+    }
+}
+
+/// Nœuds de l'interface posés à la première image : l'étiquette d'arrivée et le symbole du
+/// groupe choisi, cachés.
+fn poser_noeuds(commands: &mut Commands) {
+    commands.spawn((
+        EtiquetteArrivee,
+        Node {
+            position_type: PositionType::Absolute,
+            padding: UiRect::axes(px(8), px(2)),
+            border: UiRect::all(px(1)),
+            display: Display::None,
+            ..default()
+        },
+        BackgroundColor(PANNEAU),
+        BorderColor::all(AMI),
+        // Sous les panneaux.
+        GlobalZIndex(-1),
+        children![(Text::new(""), Style::Texte(18.0), TextColor(PAPIER))],
+    ));
+    commands.spawn((
+        SymboleGroupe,
+        ImageNode::default(),
+        GlobalZIndex(-1),
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(40),
+            height: px(28),
+            display: Display::None,
+            ..default()
+        },
+    ));
+}
+
+/// Trajet vers `but` de la sélection au point `c3` (`centre` au sol), en pointillés : son
+/// itinéraire réel, ou à vol d'oiseau tant qu'il n'est pas connu ; puis le drapeau d'arrivée.
+/// Rend le pied et le haut du mât du drapeau.
+fn dessiner_trajet(
+    gizmos: &mut Gizmos,
+    v: &crate::vue::Vue,
+    relief: Option<&Terrain>,
+    (c3, centre, but): (Vec3, beta1_common::geo::Pos, beta1_common::geo::Pos),
+    route: &Route,
+    px_m: f32,
+) -> (Vec3, Vec3) {
     let b = sol(v, relief, but);
     // Itinéraire réel de la plus longue à arriver ; à vol d'oiseau tant qu'il n'est pas connu.
-    match &route {
-        Route::Reelle(r) => pointilles(&mut gizmos, v, relief, &r.trace, 8.0 * px_m, AMI),
-        Route::Aucune => pointilles(&mut gizmos, v, relief, &[centre, but], 8.0 * px_m, KO),
+    match route {
+        Route::Reelle(r) => pointilles(gizmos, v, relief, &r.trace, 8.0 * px_m, AMI),
+        Route::Aucune => pointilles(gizmos, v, relief, &[centre, but], 8.0 * px_m, KO),
         Route::Droite | Route::Calcul => {
             let pas = 8.0 * px_m;
             let longueur = (b - c3).length();
@@ -185,24 +223,7 @@ pub fn dessiner(
     gizmos.line(b, b + mat, PAPIER);
     let drapeau = [b + mat, b + mat * 0.65 + Vec3::X * 18.0 * px_m, b + mat * 0.3];
     gizmos.linestrip([drapeau[0], drapeau[1], drapeau[2]], AMI);
-    for (mut n, enfants) in &mut etiquette {
-        match cam.world_to_viewport(gt, b + mat) {
-            Ok(e) => {
-                let k = crate::accessibilite::echelle_ui();
-                n.left = px(e.x / k + 22.0);
-                n.top = px(e.y / k - 12.0);
-                n.display = Display::Flex;
-                let t = format!("Arrivée · {}", commandement::trajet(distance, secondes, &route));
-                if let Some(&e) = enfants.first()
-                    && let Ok(mut x) = textes.get_mut(e)
-                    && x.0 != t
-                {
-                    x.0 = t;
-                }
-            }
-            Err(_) => cacher(&mut n),
-        }
-    }
+    (b, mat)
 }
 
 /// Traits au plus d'un itinéraire en pointillés : au-delà, ils s'allongent.

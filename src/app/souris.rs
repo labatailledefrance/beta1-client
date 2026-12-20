@@ -1,0 +1,552 @@
+//! Ce que vise la souris : désignation, choix et ordres des unités au clic.
+
+#[allow(unused_imports)]
+use super::*;
+use crate::interface::Annoncer;
+
+/// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Transbordement {
+    /// Aucune.
+    #[default]
+    Non,
+    /// Un clic désigne le navire à vider.
+    Navire,
+    /// Navire choisi (son numéro) : un clic désigne la grève.
+    Plage(u32),
+}
+
+/// Rayon de clic sur une unité (pixels).
+pub(super) const PIXELS_CLIC: f32 = 10.0;
+
+/// Rayon affiché d'une unité : au moins 0,5 m, au moins 3 pixels.
+pub(super) const RAYON_UNITE: f32 = 0.5;
+
+pub(super) const PIXELS_UNITE: f32 = 3.0;
+
+/// Rayon du rotor d'un aéronef à l'écran, au moins (pixels).
+pub(super) const PIXELS_AERONEF: f32 = 6.0;
+
+/// Taille minimale d'un véhicule à l'écran (pixels de rayon).
+pub(super) const PIXELS_VEHICULE: f32 = 5.0;
+
+/// Prévoit le prochain clic (surbrillance, curseur), et illumine ce qu'un clic vient de viser.
+/// Avant [`souris_unites`], qui exécute le clic avec les mêmes règles.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn designer(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    terrain: Res<Terrain>,
+    boutons: Res<ButtonInput<MouseButton>>,
+    sel: Res<SelectionRes>,
+    (interface, affichage): (Res<crate::interface::SourisSurInterface>, Res<crate::interface::Affichage>),
+    (patrouillage, pose): (Res<crate::interface::patrouille::Patrouillage>, Res<crate::constructions::Pose>),
+    (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
+    (temps, cinema, oeil): (Res<Time>, Res<crate::cinema::Cinema>, Res<Oeil>),
+    mut appui: Local<Option<Vec2>>,
+    mut d: ResMut<Designation>,
+    mut eclats: ResMut<Eclats>,
+) {
+    let d = &mut *d;
+    *d = Designation::default();
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
+    let Some(curseur) = f.cursor_position().filter(|_| !interface.0 && !cinema.actif) else {
+        *appui = None;
+        return;
+    };
+    if patrouillage.actif {
+        d.prevision = Prevision::seul(Geste::Tracer);
+        return;
+    }
+    if pose.en_main(*affichage) {
+        let libre = pose.placement.as_ref().is_some_and(|p| p.refus.is_none());
+        d.prevision = Prevision::seul(if libre { Geste::Construire } else { Geste::Bloque });
+        return;
+    }
+    if *affichage != crate::interface::Affichage::Commandement {
+        return;
+    }
+    let maintenant = temps.elapsed_secs();
+    // Un clic : bouton gauche relâché là où il a été pressé (sinon, la caméra glisse).
+    if boutons.just_pressed(MouseButton::Left) {
+        *appui = Some(curseur);
+    }
+    let glisse = boutons.pressed(MouseButton::Left) && appui.is_some_and(|a| a.distance(curseur) > 4.0);
+    let clic = boutons.just_released(MouseButton::Left) && appui.take().is_some_and(|a| a.distance(curseur) <= 4.0);
+    if glisse {
+        return;
+    }
+    let mut ctx = Contexte::new(&state.0, &sel, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
+    ctx.oeil = oeil.0;
+    let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
+    // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
+    let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !sel.en_saisie());
+    d.prevision = match (amas, sol) {
+        (Some(a), _) => Prevision::gauche(Geste::Choisir, Objet::Icone(a.centre)),
+        (None, Some(p)) => ctx.prevoir(p),
+        (None, None) => return,
+    };
+    if let Some(p) = sol {
+        d.possibles = ctx.possibles(p);
+    }
+    let p = &d.prevision;
+    let vise = if matches!(p.geste, Geste::Refus(_)) {
+        None
+    } else if clic {
+        // Le bouton gauche choisit, même là où le droit donnerait un ordre.
+        let choisi = || selection::plus_proche(&ctx.cibles(), sol?, ctx.rayon).map(Objet::Numero);
+        if p.droit { choisi() } else { p.objet.clone() }
+    } else if boutons.just_pressed(MouseButton::Right) {
+        let aller = || sol.filter(|p| !ctx.droit(*p).is_empty()).map(Objet::Sol);
+        if p.droit { p.objet.clone() } else { aller() }
+    } else {
+        None
+    };
+    if let Some(o) = vise {
+        eclats.eclairer(o, maintenant);
+    }
+}
+
+/// Dessine la surbrillance et les choix possibles, sur le relief ou la carte.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn designer_dessin(
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    terrain: Res<Terrain>,
+    ex: Res<Extrapolees>,
+    temps: Res<Time>,
+    d: Res<Designation>,
+    mut eclats: ResMut<Eclats>,
+    mut designes: Gizmos<designation::TraitsDesignes>,
+    mut possibles: Gizmos<designation::TraitsPossibles>,
+    sel: Res<SelectionRes>,
+) {
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
+    if globe.actif() {
+        return;
+    }
+    let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
+    let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex };
+    designation::dessiner(&scene, &d, &mut eclats, temps.elapsed_secs(), &mut designes, &mut possibles);
+    // Le bâtiment dont la fiche est ouverte, tant que rien n'est choisi.
+    if let Some(contour) = sel.batiment.filter(|_| sel.selection.0.is_empty()).and_then(|(t, b)| terrain.contour(t, b))
+    {
+        designation::cerner_fiche(&scene, &mut designes, contour);
+    }
+}
+
+/// Œil de la caméra : sa position au sol et son altitude (m), posé avec la caméra.
+#[derive(Resource, Default)]
+pub(crate) struct Oeil(pub Option<(Pos, f32)>);
+
+/// Point du monde sous le curseur ; sur le globe, dans le territoire de la vue, ou dans la
+/// première zone qui le porte.
+pub(crate) fn point_sous(
+    c: Vec2,
+    v: &Vue,
+    globe: &GlobeRes,
+    terrain: &Terrain,
+    cameras: &Query<(&Camera, &GlobalTransform)>,
+) -> Option<Pos> {
+    match sous(c, v, globe, terrain, cameras)? {
+        Sous::Sol(p) => Some(p),
+        Sous::Globe(g) => geodesie::dans_zone(v.zone(), g)
+            .or_else(|| (0..beta1_common::geo::ZONES.len() as u8).find_map(|z| geodesie::dans_zone(z, g))),
+    }
+}
+
+/// Clic gauche bref : choisir ; Maj + glisser : rectangle ; clic droit : y aller (sur un
+/// hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer) ; T : tenir ;
+/// B : débarquer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn souris_unites(
+    connection: Option<NonSend<Connection>>,
+    vue: Res<VueRes>,
+    globe: Res<GlobeRes>,
+    state: Res<StateRes>,
+    fenetres: Query<&Window>,
+    cameras: Query<(&'static Camera, &'static GlobalTransform)>,
+    terrain: Res<Terrain>,
+    (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
+    boutons: Res<ButtonInput<MouseButton>>,
+    mut sel: ResMut<SelectionRes>,
+    mut appui: Local<Option<(Vec2, bool)>>,
+    interface: Res<crate::interface::SourisSurInterface>,
+    affichage: Res<crate::interface::Affichage>,
+    mut toast: MessageWriter<crate::interface::Annonce>,
+    patrouillage: Res<crate::interface::patrouille::Patrouillage>,
+    (ex, icones, oeil, ciblage): (
+        Res<Extrapolees>,
+        Res<crate::positions::IconesCarte>,
+        Res<Oeil>,
+        Res<crate::interface::dissuasion::Ciblage>,
+    ),
+) {
+    let Some(v) = &vue.0 else { return };
+    // Construction et logistique ont leurs propres clics, le ciblage nucléaire aussi.
+    if patrouillage.actif || ciblage.actif() {
+        *appui = None;
+        return;
+    }
+    if *affichage != crate::interface::Affichage::Commandement {
+        *appui = None;
+        sel.viser = None;
+        sel.decontaminer = false;
+        sel.transborder = Transbordement::Non;
+        return;
+    }
+    let Ok(f) = fenetres.single() else { return };
+    let r = Regard {
+        v,
+        hauteur: f.height(),
+        curseur: f.cursor_position(),
+        globe: &globe,
+        terrain: &terrain,
+        cameras: &cameras,
+        state: &state.0,
+        ex: &ex,
+        oeil: oeil.0,
+        icones: &icones,
+    };
+    let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if state.is_changed() || sel.is_changed() {
+        let SelectionRes { selection, connues, .. } = &mut *sel;
+        let s = &state.0;
+        connues.retenir_avec(selection, &s.unites, &s.aeronefs, &s.munitions, &s.navires, &s.positions, v.centre);
+    }
+    // Un clic sur un panneau ne va pas au monde.
+    if boutons.just_pressed(MouseButton::Left)
+        && let Some(c) = r.curseur
+        && !interface.0
+    {
+        *appui = Some((c, false));
+    }
+    if clavier.just_pressed(KeyCode::Escape) {
+        sel.abandonner();
+        sel.batiment = None;
+    }
+    raccourcis(&mut sel, &state.0, &clavier, &touches, &mut toast);
+    // Un ordre attend sa cible : le clic la lui donne.
+    let saisie = sel.en_saisie();
+    let mut cible = None;
+    if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), r.curseur)
+        && boutons.pressed(MouseButton::Left)
+    {
+        *bouge |= debut.distance(c) > 4.0;
+        if *bouge && maj {
+            sel.rectangle = Some((*debut, c));
+        }
+    }
+    if boutons.just_released(MouseButton::Left)
+        && let Some((debut, bouge)) = appui.take()
+    {
+        cible = relacher(&r, &mut sel, (debut, bouge), maj, saisie, &mut toast);
+        sel.rectangle = None;
+    }
+    let Some(connection) = connection else { return };
+    if state.0.status != ConnectionStatus::Connected {
+        return;
+    }
+    let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| r.curseur.and_then(|c| r.monde(c)));
+    let (ordres, navette, message) = ordres_du_clic(&r, &sel, cible, droit.flatten(), &clavier, &touches);
+    // La cible est donnée : la saisie est finie, sauf si elle ne convenait pas.
+    if cible.is_some() && message.is_none() {
+        sel.abandonner();
+    }
+    if let Some(m) = message {
+        toast.montrer(m);
+    }
+    if let Some(n) = navette {
+        designation::choix_fait();
+        crate::interface::transborder(&mut sel, &state.0, n, &mut toast);
+    }
+    if ordres.iter().any(|(_, o)| *o == beta1_common::protocol::Consigne::Debarquer)
+        && crate::interface::debarquer_navire(&mut sel, &state.0, &mut toast)
+    {
+        return;
+    }
+    let mut ordres = ordres;
+    // Avions : pas d'ordre de se poser vers une piste sans emplacement libre.
+    if let Some(c) = &state.0.catalogue
+        && let Some(raison) = crate::emplacements::filtrer(&mut ordres, c, &state.0.aeronefs, |roulage, gabarit, p| {
+            let pistes = terrain.pistes_autour(p)?;
+            let vues = crate::constructions::vues(&state.0, p, beta1_common::piste::RAYON_DESIGNATION + 2_000.0);
+            let e = crate::emplacements::emplacements(c, &vues, |q| terrain.pistes_autour(q));
+            let pris = crate::emplacements::pris(&state.0.aeronefs);
+            crate::emplacements::refus_poser(roulage, gabarit, p, &pistes, &e, &pris)
+        })
+    {
+        toast.montrer(format!("Se poser : {raison}"));
+    }
+    let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
+    if !ordres.is_empty() {
+        let formation = crate::interface::formation_choisie(&state.0, &sel);
+        crate::interface::envoyer(&connection, ordres, formation, &mut toast);
+    }
+}
+
+/// Ce que voit la souris : la vue et sa caméra, le monde reçu et dessiné.
+struct Regard<'a, 'w, 's> {
+    v: &'a Vue,
+    /// Hauteur de la fenêtre (pixels).
+    hauteur: f32,
+    curseur: Option<Vec2>,
+    globe: &'a GlobeRes,
+    terrain: &'a Terrain,
+    cameras: &'a Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
+    state: &'a crate::state::ClientState,
+    ex: &'a Extrapolees,
+    oeil: Option<(Pos, f32)>,
+    icones: &'a crate::positions::IconesCarte,
+}
+
+impl Regard<'_, '_, '_> {
+    /// Point du monde sous le pixel `c`.
+    fn monde(&self, c: Vec2) -> Option<Pos> {
+        point_sous(c, self.v, self.globe, self.terrain, self.cameras)
+    }
+
+    /// Ce que le prochain clic désignerait ([`designation`]), au rayon de clic.
+    fn contexte<'a>(&'a self, sel: &'a SelectionRes) -> Contexte<'a> {
+        let rayon = (PIXELS_CLIC * self.v.echelle).max(1.5);
+        let mut ctx = Contexte::new(self.state, sel, self.ex, self.terrain, rayon);
+        ctx.oeil = self.oeil;
+        ctx
+    }
+}
+
+/// Raccourcis de la sélection : décontaminer la zone, choisir l'échelon supérieur (D-01).
+fn raccourcis(
+    sel: &mut SelectionRes,
+    s: &crate::state::ClientState,
+    clavier: &ButtonInput<KeyCode>,
+    touches: &crate::options::Touches,
+    toast: &mut impl crate::interface::Annoncer,
+) {
+    if touches.juste(crate::options::Action::Decontaminer, clavier) {
+        // Choisies vues ou non (la sélection survit au dézoom).
+        let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+        let ordre = crate::commandement::Ordre::Decontaminer;
+        match crate::commandement::possible(ordre, &sel.selection, &unites, &aeronefs, s.catalogue.as_ref()) {
+            Ok(()) => crate::interface::decontaminer(sel, toast),
+            Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
+        }
+    }
+    // Échelon supérieur : la sélection devient toute la formation au-dessus d'elle.
+    if touches.juste(crate::options::Action::EchelonSuperieur, clavier) {
+        let o = &s.organigramme;
+        match o.superieure(&sel.selection.0) {
+            Some(f) => {
+                sel.selection.0 = o.unites(f);
+                let textes = sel.textes.clone().unwrap_or_default();
+                toast.montrer(format!("Choisie : {}", o.nom(f, s.catalogue.as_ref(), &textes)));
+            }
+            None if !sel.selection.0.is_empty() => toast.montrer("Aucun échelon au-dessus".to_owned()),
+            None => {}
+        }
+    }
+}
+
+/// Clic gauche relâché, appuyé en `debut` (`bouge` : glissé) : la cible d'un ordre en attente
+/// (rendue), un dépôt de la liste des lots, une icône, une unité, un bâtiment, ou le
+/// rectangle d'un glisser avec Maj.
+fn relacher(
+    r: &Regard,
+    sel: &mut SelectionRes,
+    (debut, bouge): (Vec2, bool),
+    maj: bool,
+    saisie: bool,
+    toast: &mut impl crate::interface::Annoncer,
+) -> Option<Pos> {
+    let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
+    let (unites, depot) = {
+        let ctx = r.contexte(sel);
+        let sur_depot = |c: Vec2| r.monde(c).and_then(|p| ctx.depot_sous(p));
+        (ctx.cibles(), r.curseur.filter(|_| sel.choisir_lot && !bouge).and_then(sur_depot))
+    };
+    match (bouge, maj, r.curseur) {
+        (false, _, Some(c)) if saisie => return r.monde(c),
+        // Liste des lots ouverte : un clic sur un dépôt l'y ouvre, ou le choisit.
+        (false, _, Some(_)) if depot.is_some() => {
+            designation::choix_fait();
+            crate::interface::chargement::designer(sel, depot.unwrap_or_default(), toast);
+        }
+        (false, _, Some(c)) => match crate::positions::sous(&r.icones.amas, c).filter(|_| r.icones.actives) {
+            // Une icône de la carte ou du globe : toutes les unités qu'elle réunit.
+            Some(a) => {
+                sel.selection.choisir(&a.numeros, maj);
+                designation::choix_fait();
+            }
+            None => match r.monde(c) {
+                Some(p) => {
+                    sel.selection.cliquer(&unites, p, rayon, maj);
+                    let unite = crate::selection::plus_proche(&unites, p, rayon);
+                    // Sans unité dessous : la fiche du bâtiment, qui est dedans.
+                    let batiment = if unite.is_none() && !maj { r.terrain.batiment_sous(p) } else { None };
+                    if sel.batiment != batiment {
+                        sel.batiment = batiment;
+                    }
+                    if unite.is_some() || batiment.is_some() {
+                        designation::choix_fait();
+                    }
+                }
+                None if !maj => sel.selection.0.clear(),
+                None => {}
+            },
+        },
+        (true, true, Some(c)) => {
+            // Rectangle de l'écran : chaque cible y est prise à l'endroit où elle est dessinée.
+            let relief = (r.v.distance(r.hauteur) <= crate::relief::VISIBLE).then_some(r.terrain);
+            let camera = r.cameras.iter().find(|(c, _)| c.order == 0);
+            let points = unites.iter().filter_map(|u| {
+                let (cam, gt) = camera.filter(|_| !r.globe.actif())?;
+                let p = r.ex.position(u.numero).unwrap_or(u.pos);
+                let h = relief.and(r.ex.hauteur(u.numero)).unwrap_or(0.0);
+                let e = cam.world_to_viewport(gt, sol(r.v, relief, p) + Vec3::Z * h).ok()?;
+                Some((u.numero, e.to_array()))
+            });
+            // Et les icônes de la carte ou du globe, à leur place à l'écran.
+            let amas = r
+                .icones
+                .amas
+                .iter()
+                .filter(|_| r.icones.actives)
+                .flat_map(|a| a.numeros.iter().map(move |&n| (n, a.centre.to_array())));
+            sel.selection.rectangle(points.chain(amas), debut.to_array(), c.to_array(), false);
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Ordres d'un clic (unités, consigne), navire à vider d'une navette, refus à montrer.
+type OrdresDuClic = (Vec<(Vec<u32>, beta1_common::protocol::Consigne)>, Option<u32>, Option<String>);
+
+/// Ordres que vaut ce clic, comme la prévision les annonce ([`crate::designation`]) : la
+/// `cible` d'un ordre en attente, le point du clic `droit`, ou un raccourci (Tenir,
+/// Débarquer) ; et le navire à vider d'une navette, le refus à montrer.
+fn ordres_du_clic(
+    r: &Regard,
+    sel: &SelectionRes,
+    cible: Option<Pos>,
+    droit: Option<Pos>,
+    clavier: &ButtonInput<KeyCode>,
+    touches: &crate::options::Touches,
+) -> OrdresDuClic {
+    use beta1_common::protocol::Consigne;
+    let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
+    let ctx = r.contexte(sel);
+    let c = r.state.catalogue.as_ref();
+    let refus = |p: Pos| match ctx.prevoir(p).geste {
+        Geste::Refus(pourquoi) => Some(format!("{pourquoi} (Échap : annuler)")),
+        _ => None,
+    };
+    let (mut navette, mut message) = (None, None);
+    let ordres = if let Some(p) = cible {
+        message = refus(p);
+        if message.is_some() {
+            Vec::new()
+        } else if let Some((depot, ressource)) = sel.lot {
+            let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
+            let vers = crate::commandement::destination(p, &r.state.depots, &ctx.ravitaillables(&fret), rayon);
+            vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: sel.navette })]
+        } else if let Some(depot) = sel.ravitailler {
+            let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
+            match crate::commandement::destination(p, &[], &ctx.ravitaillables(&fret), rayon) {
+                beta1_common::protocol::Destination::Unite(unite) => {
+                    vec![(fret, Consigne::Ravitailler { unite, depot })]
+                }
+                _ => Vec::new(),
+            }
+        } else if let Transbordement::Plage(navire) = sel.transborder {
+            vec![(sel.engins.clone(), Consigne::Transborder { navire, plage: p })]
+        } else if sel.transborder == Transbordement::Navire {
+            navette = ctx.a_vider(p);
+            Vec::new()
+        } else if sel.decontaminer {
+            let a_pied = ctx.unites.iter().filter(|u| u.vehicule.is_none()).map(|u| u.numero);
+            let mut fantassins: Vec<u32> = a_pied.filter(|n| sel.selection.0.contains(n)).collect();
+            fantassins.sort_unstable();
+            vec![(fantassins, Consigne::Decontaminer { zone: p })]
+        } else {
+            // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
+            ctx.droit(p)
+        }
+    } else if let Some(p) = droit {
+        navette = ctx.navette_sous(p).map(|(navire, _)| navire);
+        if navette.is_some() { Vec::new() } else { ctx.droit(p) }
+    } else if touches.juste(crate::options::Action::Tenir, clavier) {
+        // Les munitions en vol choisies ne reçoivent pas d'ordre.
+        let commandables = ctx.unites.iter().map(|u| u.numero).chain(ctx.aeronefs.iter().map(|a| a.numero));
+        let mut n: Vec<u32> = commandables
+            .filter(|n| sel.selection.0.contains(n))
+            .chain(ctx.navires_choisis())
+            .chain(ctx.lointaines())
+            .collect();
+        n.sort_unstable();
+        vec![(n, Consigne::Tenir)]
+    } else if touches.juste(crate::options::Action::Debarquer, clavier) {
+        let mut n = sel.selection.contenants(&ctx.unites, &ctx.aeronefs);
+        n.extend(ctx.navires_choisis());
+        n.sort_unstable();
+        vec![(n, Consigne::Debarquer)]
+    } else {
+        Vec::new()
+    };
+    (ordres, navette, message)
+}
+
+/// Textes du catalogue, une fois reçu (noms des unités de la sélection).
+pub(super) fn textes_selection(state: Res<StateRes>, mut sel: ResMut<SelectionRes>) {
+    if sel.textes.is_none()
+        && let Some(c) = &state.0.catalogue
+    {
+        sel.textes = Some(Textes::new(c));
+    }
+}
+
+/// Cadre du rectangle de sélection, à l'écran.
+#[derive(Component)]
+pub(super) struct CadreSelection;
+
+/// Cadre du rectangle de sélection : un nœud d'interface, dans le plan de l'écran.
+pub(super) fn cadre_selection(
+    mut commands: Commands,
+    sel: Res<SelectionRes>,
+    mut cadre: Query<&mut Node, With<CadreSelection>>,
+) {
+    let Ok(mut n) = cadre.single_mut() else {
+        commands.spawn((
+            CadreSelection,
+            Node {
+                position_type: PositionType::Absolute,
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+            BorderColor::all(crate::interface::charte::PAPIER),
+            BackgroundColor(Color::srgba(0.93, 0.89, 0.82, 0.08)),
+            GlobalZIndex(10),
+            // Le monde se voit au travers, même en contraste élevé.
+            crate::interface::acces::SansContraste,
+        ));
+        return;
+    };
+    match sel.rectangle {
+        Some((a, b)) => {
+            let (min, max) = (a.min(b), a.max(b));
+            n.display = Display::Flex;
+            let k = crate::accessibilite::echelle_ui();
+            n.left = px(min.x / k);
+            n.top = px(min.y / k);
+            n.width = px((max.x - min.x) / k);
+            n.height = px((max.y - min.y) / k);
+        }
+        None => n.display = Display::None,
+    }
+}

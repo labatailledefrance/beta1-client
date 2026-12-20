@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Consigne, Forme, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
 
-use super::{SourisSurInterface, Toast, envoyer};
+use super::{Annoncer, SourisSurInterface, Toast, envoyer};
 use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
 use crate::reseau::Connection;
 use crate::state::ConnectionStatus;
@@ -94,7 +94,7 @@ impl Patrouillage {
     }
 
     /// Commence la pose d'un axe de frappe (bouton ou touche F).
-    pub fn commencer_frappe(&mut self, toast: &mut Toast) {
+    pub fn commencer_frappe(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Frappe);
         toast.montrer(
             "Frappe : clic sur le premier point visé et glisser jusqu'au dernier · Échap : annuler".to_owned(),
@@ -102,13 +102,13 @@ impl Patrouillage {
     }
 
     /// Commence la pose d'un axe de largage (bouton ou touche L).
-    pub fn commencer_largage(&mut self, toast: &mut Toast) {
+    pub fn commencer_largage(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Largage);
         toast.montrer("Largage : clic sur le début de l'axe et glisser dans son sens · Échap : annuler".to_owned());
     }
 
     /// Commence la pose de l'axe d'une navette de largage, depuis le dépôt `depot`.
-    pub fn commencer_navette(&mut self, depot: u32, ressources: Vec<u16>, toast: &mut Toast) {
+    pub fn commencer_navette(&mut self, depot: u32, ressources: Vec<u16>, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Navette);
         self.navette = (depot, ressources);
         toast.montrer(
@@ -117,7 +117,7 @@ impl Patrouillage {
     }
 
     /// Commence la pose d'une mission de feu (bouton ou touche G).
-    pub fn commencer_feu(&mut self, toast: &mut Toast) {
+    pub fn commencer_feu(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Feu);
         toast.montrer(format!(
             "Mission de feu : clic au centre et glisser jusqu'au rayon · molette : coups par pièce ({}) · Échap : annuler",
@@ -126,7 +126,7 @@ impl Patrouillage {
     }
 
     /// Commence la pose (bouton ou touche P).
-    pub fn commencer(&mut self, toast: &mut Toast) {
+    pub fn commencer(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Circuit);
         toast.montrer("Patrouille : clic au centre et glisser · R : cercle ou huit · Échap : annuler".to_owned());
     }
@@ -186,6 +186,39 @@ pub fn circuit(c: Pos, b: Pos, forme: Forme) -> Option<Patrouille> {
     Some(Patrouille { centre: c, rayon, axe, forme })
 }
 
+/// Choisis qui recevraient chaque genre de tracé.
+struct Tracables {
+    /// Ceux qui patrouillent : les aéronefs et les navires choisis.
+    patrouilleurs: Vec<u32>,
+    /// Aéronefs choisis qui emportent des bombes.
+    bombardiers: Vec<u32>,
+    /// Avions choisis qui larguent du fret.
+    largueurs: Vec<u32>,
+    /// Pièces à tir indirect choisies.
+    pieces: Vec<u32>,
+}
+
+fn tracables(s: &crate::state::ClientState, sel: &SelectionRes) -> Tracables {
+    let mut patrouilleurs: Vec<u32> = sel
+        .connues
+        .aeronefs(&s.aeronefs)
+        .iter()
+        .map(|a| a.numero)
+        .chain(sel.connues.navires(&s.navires).iter().map(|n| n.numero))
+        .filter(|n| sel.selection.0.contains(n))
+        .collect();
+    patrouilleurs.sort_unstable();
+    let bombardiers: Vec<u32> = sel
+        .connues
+        .aeronefs(&s.aeronefs)
+        .iter()
+        .filter(|a| a.emport > 0 && sel.selection.0.contains(&a.numero))
+        .map(|a| a.numero)
+        .collect();
+    let pieces = pieces(s, sel).into_iter().map(|x| x.0).collect();
+    Tracables { patrouilleurs, bombardiers, largueurs: largueurs(s, sel), pieces }
+}
+
 /// Touches, clics et envoi de l'ordre.
 #[allow(clippy::too_many_arguments)]
 pub fn poser(
@@ -211,28 +244,10 @@ pub fn poser(
     if *affichage != super::Affichage::Commandement && !p.actif {
         return;
     }
-    // Ceux qui patrouillent : les aéronefs et les navires choisis.
-    let mut aeronefs: Vec<u32> = sel
-        .connues
-        .aeronefs(&state.0.aeronefs)
-        .iter()
-        .map(|a| a.numero)
-        .chain(sel.connues.navires(&state.0.navires).iter().map(|n| n.numero))
-        .filter(|n| sel.selection.0.contains(n))
-        .collect();
-    aeronefs.sort_unstable();
-    let bombardiers: Vec<u32> = sel
-        .connues
-        .aeronefs(&state.0.aeronefs)
-        .iter()
-        .filter(|a| a.emport > 0 && sel.selection.0.contains(&a.numero))
-        .map(|a| a.numero)
-        .collect();
+    let Tracables { patrouilleurs: aeronefs, bombardiers, largueurs, pieces } = tracables(&state.0, &sel);
     if touches.juste(Action::Patrouiller, &clavier) && !aeronefs.is_empty() {
         p.commencer(&mut toast);
     }
-    let largueurs = largueurs(&state.0, &sel);
-    let pieces: Vec<u32> = pieces(&state.0, &sel).into_iter().map(|x| x.0).collect();
     if touches.juste(Action::Frapper, &clavier) && !bombardiers.is_empty() {
         p.commencer_frappe(&mut toast);
     }

@@ -23,7 +23,7 @@ use beta1_common::protocol::DepotVue;
 
 use super::charte::*;
 use super::patrouille::Patrouillage;
-use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
+use super::{Affichage, Annoncer, BARRE, PanneauDe, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::commandement::{self, Ordre, quantite};
 use crate::selection::Textes;
@@ -62,7 +62,7 @@ const TOUT: u16 = u16::MAX - 2;
 const TRACER: u16 = u16::MAX - 3;
 
 /// Ouvre la liste des lots (bouton Charger ou touche C).
-pub(super) fn ouvrir(sel: &mut SelectionRes, toast: &mut Toast) {
+pub(super) fn ouvrir(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
     sel.abandonner();
     sel.choisir_lot = true;
     sel.navette = false;
@@ -73,7 +73,7 @@ pub(super) fn ouvrir(sel: &mut SelectionRes, toast: &mut Toast) {
 
 /// Un dépôt désigné dans le monde pendant que la liste est ouverte : le choisir (Ravitailler), ou
 /// l'ouvrir dans la liste, comme un clic sur sa ligne.
-pub(crate) fn designer(sel: &mut SelectionRes, depot: u32, toast: &mut Toast) {
+pub(crate) fn designer(sel: &mut SelectionRes, depot: u32, toast: &mut impl Annoncer) {
     if sel.choisir_depot {
         sel.choisir_lot = false;
         sel.ravitailler = Some(depot);
@@ -87,14 +87,14 @@ pub(crate) fn designer(sel: &mut SelectionRes, depot: u32, toast: &mut Toast) {
 }
 
 /// Ouvre la liste des dépôts (bouton Ravitailler ou touche V).
-pub(super) fn ouvrir_ravitailler(sel: &mut SelectionRes, toast: &mut Toast) {
+pub(super) fn ouvrir_ravitailler(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
     ouvrir(sel, toast);
     sel.choisir_depot = true;
     toast.montrer("Ravitailler : choisissez le dépôt où charger".to_owned());
 }
 
 /// Ouvre la liste des lots pour une navette de largage (bouton Navette, avion de transport).
-pub(super) fn ouvrir_largage(sel: &mut SelectionRes, toast: &mut Toast) {
+pub(super) fn ouvrir_largage(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
     ouvrir(sel, toast);
     sel.largage = true;
     toast.montrer("Navette de largage : tout le dépôt, ou les lots à livrer".to_owned());

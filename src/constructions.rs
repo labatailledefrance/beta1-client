@@ -35,7 +35,7 @@ use beta1_common::protocol::{BATIE, ConstructionVue, ElementPose, RefusChantier}
 
 use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
 use crate::interface::charte::{AMI, PAPIER, ZOMBIE};
-use crate::interface::{Affichage, SourisSurInterface, Toast};
+use crate::interface::{Affichage, Annonce, Annoncer, SourisSurInterface};
 use crate::modeles_vehicules::{self, Modeles};
 use crate::reseau::{Connection, Requetes};
 use crate::state::ConnectionStatus;
@@ -985,7 +985,7 @@ pub(crate) fn poser_fantome(
     mut m: ResMut<ModelesConstructions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut transforms: Query<&mut Transform>,
-    mut toast: ResMut<Toast>,
+    mut toast: MessageWriter<Annonce>,
     (mut appui, mut jeton, mut accuse_vu): (Local<Option<(Vec2, bool)>>, Local<u16>, Local<u64>),
     touches: Res<crate::options::Touches>,
 ) {

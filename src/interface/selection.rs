@@ -1,0 +1,506 @@
+//! Panneau de sélection : cartes des unités choisies, santé, ordre en cours, fiches des contenants (qui est dedans).
+
+#[allow(unused_imports)]
+use super::*;
+
+#[derive(Component)]
+pub(super) struct CarteSel(pub(super) Vec<u32>);
+
+/// Modèle du panneau de sélection : reconstruit quand il change.
+#[derive(Default, PartialEq)]
+pub(super) struct ModeleSelection {
+    pub(super) cartes: Vec<Carte>,
+    /// Santé des personnes choisies.
+    pub(super) sante: Option<commandement::ResumeSante>,
+    /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
+    /// et se met à jour en place, sans reconstruire le panneau.
+    pub(super) ordre: Option<&'static str>,
+    /// Nom de la formation choisie, si la sélection en est une (D-01).
+    pub(super) formation: Option<String>,
+    /// Formations à bord des navires choisis (G-06).
+    pub(super) a_bord: Option<String>,
+    /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
+    pub(super) fiche: Option<commandement::Fiche>,
+}
+
+/// Lignes au plus de la fiche d'un contenant.
+pub(super) const FICHE_LIGNES: usize = 12;
+
+/// Bouton de la fiche d'un contenant : ce que fait un clic.
+#[derive(Component, Clone)]
+pub(super) enum BoutonFiche {
+    /// Envoie ces ordres ; le nom de l'action pour la confirmation.
+    Ordres(Vec<(Vec<u32>, Consigne)>, &'static str),
+    /// Choisit cette unité (occupant d'un bâtiment : elle est dans le monde, à sa porte).
+    Choisir(u32),
+}
+
+/// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
+pub(super) const FORMATIONS_A_BORD: usize = 8;
+
+/// Détail de l'ordre en cours (distance, durée).
+#[derive(Component)]
+pub(super) struct OrdreDetail;
+
+/// Nom et détail de l'ordre en cours.
+pub(super) fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
+    match o {
+        OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
+        OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
+        OrdreEnCours::Appareils(nom, quoi) => (nom, (*quoi).to_owned()),
+        OrdreEnCours::Patrouiller { forme, rayon } => (
+            "Patrouiller",
+            format!(
+                "{} de {}",
+                match forme {
+                    beta1_common::protocol::Forme::Cercle => "cercle",
+                    beta1_common::protocol::Forme::Huit => "huit",
+                },
+                commandement::distance(f32::from(*rayon))
+            ),
+        ),
+        OrdreEnCours::Rejoindre { distance, secondes, route, .. } => {
+            ("Rejoindre", commandement::trajet(*distance, *secondes, route))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn selection(
+    mut commands: Commands,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    symboles: Res<Symboles>,
+    mut avant: Local<ModeleSelection>,
+    contenu: Query<Entity, With<ContenuSelection>>,
+    mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
+    mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
+    mut detail: Query<&mut Text, With<OrdreDetail>>,
+) {
+    if !state.is_changed() && !sel.is_changed() {
+        return;
+    }
+    let s = &state.0;
+    let (m, ordre) = modele(s, &sel);
+    let vide = m.cartes.is_empty() && m.fiche.is_none();
+    for (mut n, ordres) in &mut panneaux {
+        // Un bâtiment seul : pas d'ordres, rien n'est choisi.
+        let d = if vide || ordres && m.cartes.is_empty() { Display::None } else { Display::Flex };
+        if n.display != d {
+            n.display = d;
+        }
+    }
+    for mut n in &mut aide {
+        let d = if vide { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+    }
+    // Même panneau : seul le détail de l'ordre change, en place.
+    if *avant == m && !vide {
+        if let Some((_, d)) = &ordre {
+            for mut t in &mut detail {
+                if t.0 != *d {
+                    t.0.clone_from(d);
+                }
+            }
+        }
+        return;
+    }
+    let Ok(racine) = contenu.single() else { return };
+    commands.entity(racine).despawn_children();
+    if vide {
+        *avant = m;
+        return;
+    }
+    let total: usize = m.cartes.iter().map(|k| k.nombre).sum();
+    let mordues: usize = m.cartes.iter().map(|k| k.mordues).sum();
+    let principal = m.cartes.iter().max_by_key(|k| k.nombre).map(|k| k.symbole).unwrap_or(Symbole::Infanterie);
+    commands.entity(racine).with_children(|p| {
+        // Un bâtiment, rien de choisi : sa fiche seule.
+        if m.cartes.is_empty() {
+            if let Some(f) = &m.fiche {
+                fiche(p, f, &s.unites);
+            }
+            return;
+        }
+        // En-tête.
+        p.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|e| {
+            if let Some(h) = symboles.0.get(&principal) {
+                e.spawn((ImageNode::new(h.clone()), Node { width: px(40), height: px(28), ..default() }));
+            }
+            e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
+                n.spawn(titre("Sélection", 26.0));
+                // La formation choisie (D-01) : un ordre lui sera donné, que son chef décompose.
+                if let Some(f) = &m.formation {
+                    n.spawn(texte(f.clone(), 19.0, AMI));
+                }
+                let mut sous = if total > 1 { format!("{total} unités") } else { "1 unité".to_owned() };
+                if mordues > 0 {
+                    sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
+                }
+                n.spawn(texte(sous, 19.0, DOUX));
+            });
+            e.spawn(Node { flex_grow: 1.0, ..default() });
+            e.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }).with_children(|a| {
+                for (nom, p) in commandement::munitions(&m.cartes) {
+                    jauge(a, &nom, p);
+                }
+            });
+        });
+        // Formations à bord des navires choisis (G-06) : ce qu'une navette en débarquera.
+        if let Some(noms) = &m.a_bord {
+            p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
+        }
+        // Santé des personnes : jauges moyennes, états.
+        if let Some(sante) = &m.sante {
+            p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(
+                |g| {
+                    for &(nom, pourcent, haute_mauvaise) in &sante.jauges {
+                        jauge_sante(g, nom, pourcent, haute_mauvaise);
+                    }
+                },
+            );
+            if !sante.etats.is_empty() {
+                let t: Vec<String> = sante.etats.iter().map(|(nom, n)| format!("{n} {nom}")).collect();
+                p.spawn(texte(t.join(" · "), 17.0, CUIVRE));
+            }
+        }
+        // Ordre en cours.
+        if let Some((nom, detail)) = ordre {
+            p.spawn((
+                Node {
+                    padding: UiRect::axes(px(10), px(4)),
+                    column_gap: px(10),
+                    border: UiRect::left(px(3)),
+                    ..default()
+                },
+                BackgroundColor(ACTIF),
+                BorderColor::all(AMI),
+            ))
+            .with_children(|b| {
+                b.spawn(texte("Ordre", 19.0, DOUX));
+                b.spawn(texte(nom, 19.0, AMI));
+                b.spawn(Node { flex_grow: 1.0, ..default() });
+                b.spawn((OrdreDetail, texte(detail, 19.0, DOUX)));
+            });
+        }
+        // Cartes.
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
+            |g| {
+                for k in &m.cartes {
+                    carte(g, k, &symboles);
+                }
+            },
+        );
+        // Le seul véhicule ou aéronef choisi : qui est à bord.
+        if let Some(f) = &m.fiche {
+            fiche(p, f, &s.unites);
+        }
+    });
+    *avant = m;
+}
+
+/// Modèle du panneau pour la sélection `sel`, et le nom et le détail de son ordre en cours.
+fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection, Option<(&'static str, String)>) {
+    let textes = sel.textes.clone().unwrap_or_default();
+    let c = s.catalogue.as_ref();
+    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
+        .or_else(|| {
+            let navires = sel.connues.navires(&s.navires);
+            commandement::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
+        })
+        .map(|o| ordre_texte(&o));
+    let m = ModeleSelection {
+        cartes: {
+            let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
+            for carte in &mut k {
+                carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
+                carte.abri = commandement::abri(&carte.numeros, &s.batiments);
+            }
+            let navires = sel.connues.navires(&s.navires);
+            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, &s.noms_navires);
+            for carte in &mut flotte {
+                let soute = commandement::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
+                if !soute.is_empty() {
+                    carte.cargaison.get_or_insert_default().extend(soute);
+                }
+            }
+            k.extend(flotte);
+            // Choisies de loin, sur la carte ou le globe.
+            let proches = unites
+                .iter()
+                .map(|u| u.numero)
+                .chain(aeronefs.iter().map(|a| a.numero))
+                .chain(navires.iter().map(|n| n.numero));
+            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
+            k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
+            k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
+            k
+        },
+        sante: commandement::sante(&sel.selection, &unites),
+        ordre: ordre.as_ref().map(|o| o.0),
+        formation: formation_choisie(s, sel).map(|(_, nom)| nom),
+        a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
+        fiche: match sel.batiment.filter(|_| sel.selection.0.is_empty()) {
+            Some(b) => Some(commandement::fiche_batiment(b, &s.batiments, &s.unites, c, &textes)),
+            None => commandement::fiche_vehicule(&sel.selection, &unites, &aeronefs, &s.passagers, c, &textes),
+        },
+    };
+    (m, ordre)
+}
+
+/// Carte d'un type d'unité choisi : symbole, nom, nombre, état, armes, cargaison, membres.
+fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles) {
+    let alerte = k.mordues > 0;
+    g.spawn((
+        CarteSel(k.numeros.clone()),
+        RelativeCursorPosition::default(),
+        Node {
+            width: px(184),
+            padding: UiRect::all(px(7)),
+            border: UiRect::all(px(1)),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(3),
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(if alerte { CUIVRE } else { TRAIT }),
+    ))
+    .with_children(|c| {
+        c.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+            if let Some(h) = symboles.0.get(&k.symbole) {
+                l.spawn((ImageNode::new(h.clone()), Node { width: px(30), height: px(21), ..default() }));
+            }
+            l.spawn((Node { flex_grow: 1.0, ..default() }, children![texte(k.nom.clone(), 20.0, PAPIER)]));
+            if k.nombre > 1 {
+                l.spawn(titre(&format!("×{}", k.nombre), 22.0));
+            }
+        });
+        let (etat, couleur) = match (&k.etat, k.mordues) {
+            (_, n) if n > 0 => (format!("{n} mordu{}", if n > 1 { "s" } else { "" }), CUIVRE),
+            _ if k.abri.is_some_and(|(_, z)| z > 0) => {
+                let (n, z) = k.abri.unwrap_or_default();
+                (format!("Dans un bâtiment ({n}) · {z} zombie{} entré{0}", if z > 1 { "s" } else { "" }), CUIVRE)
+            }
+            _ if k.abri.is_some() => (format!("Dans un bâtiment ({})", k.abri.unwrap_or_default().0), AMI),
+            (Etat::EnMarche, _) => ("En marche".to_owned(), AMI),
+            (Etat::Arret, _) => ("À l'arrêt".to_owned(), DOUX),
+            (Etat::Vol(p), _) => ((*p).to_owned(), AMI),
+            (Etat::Impact(t), _) => (format!("En vol · impact dans {t} s"), CUIVRE),
+        };
+        c.spawn(texte(etat, 18.0, couleur));
+        for (nom, p) in &k.armes {
+            jauge(c, nom, *p);
+        }
+        if let Some(detail) = k.detail() {
+            c.spawn(texte(detail, 17.0, DOUX));
+        }
+        // Cargaison en arbre : le véhicule, puis ses lots par ressource.
+        if let Some(lots) = &k.cargaison {
+            c.spawn(texte(if lots.is_empty() { "Cargaison : vide" } else { "Cargaison" }, 17.0, TOUCHE));
+            for (i, (nom, q)) in lots.iter().enumerate() {
+                let branche = if i + 1 == lots.len() { "└" } else { "├" };
+                c.spawn(Node { column_gap: px(10), justify_content: JustifyContent::SpaceBetween, ..default() })
+                    .with_children(|l| {
+                        l.spawn(texte(format!("{branche} {nom}"), 17.0, DOUX));
+                        l.spawn(texte(q.clone(), 17.0, PAPIER));
+                    });
+            }
+        }
+        c.spawn(Node { column_gap: px(3), flex_wrap: FlexWrap::Wrap, row_gap: px(3), ..default() }).with_children(
+            |mm| {
+                for &mordue in k.membres.iter().take(24) {
+                    mm.spawn((
+                        Node { width: px(9), height: px(9), ..default() },
+                        BackgroundColor(if mordue { CUIVRE } else { AMI }),
+                    ));
+                }
+            },
+        );
+    });
+}
+
+/// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous.
+pub(super) fn fiche(
+    p: &mut ChildSpawnerCommands,
+    f: &commandement::Fiche,
+    unites: &[beta1_common::protocol::UniteVue],
+) {
+    use commandement::Contenant;
+    let batiment = f.contenant == Contenant::Batiment;
+    let pos = |n: u32| unites.iter().find(|u| u.numero == n).map(|u| u.pos);
+    // L'ordre qui fait sortir ces occupants : d'un bâtiment, rejoindre leur place devant la
+    // porte (tout autre ordre que tenir les fait sortir) ; d'un véhicule, débarquer.
+    let sortir = |numeros: Vec<u32>| -> Option<Vec<(Vec<u32>, Consigne)>> {
+        match f.contenant {
+            Contenant::Batiment => {
+                let but = pos(*numeros.first()?)?;
+                Some(vec![(numeros, Consigne::Rejoindre { but })])
+            }
+            Contenant::Vehicule(_) => Some(vec![(numeros, Consigne::Debarquer)]),
+        }
+    };
+    let (dedans, action, tous) = if batiment {
+        ("À l'intérieur", "Sortir", "Tout sortir")
+    } else {
+        ("À bord", "Débarquer", "Tout débarquer")
+    };
+    p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(|b| {
+        b.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+            if batiment {
+                l.spawn(titre(&f.nom, 26.0));
+            }
+            let compte = match (f.nombre, batiment) {
+                (0, true) => "Personne à l'intérieur".to_owned(),
+                (0, false) => "Personne à bord".to_owned(),
+                (n, _) => format!("{dedans} : {n}"),
+            };
+            l.spawn(texte(compte, 19.0, if batiment { DOUX } else { PAPIER }));
+            l.spawn(Node { flex_grow: 1.0, ..default() });
+            let tout = match f.contenant {
+                Contenant::Vehicule(v) => Some(vec![(vec![v], Consigne::Debarquer)]),
+                Contenant::Batiment => sortir(f.occupants.iter().map(|o| o.numero).collect()),
+            };
+            if let Some(o) = tout.filter(|_| f.nombre > 0 && f.tous) {
+                bouton_fiche(l, tous, BoutonFiche::Ordres(o, tous));
+            }
+        });
+        if f.zombies > 0 {
+            let s = if f.zombies > 1 { "s" } else { "" };
+            b.spawn(texte(format!("{} zombie{s} entré{s}", f.zombies), 17.0, CUIVRE));
+        }
+        match f.bloque {
+            Some(pourquoi) if f.nombre > 0 => {
+                b.spawn(texte(pourquoi, 17.0, CUIVRE));
+            }
+            None if f.en_marche && f.nombre > 0 => {
+                b.spawn(texte("En marche : ils descendront à l'arrêt", 17.0, DOUX));
+            }
+            _ => {}
+        }
+        if f.nombre > 0 && f.occupants.is_empty() {
+            b.spawn(texte("Liste en cours…", 17.0, DOUX));
+        }
+        for o in f.occupants.iter().take(FICHE_LIGNES) {
+            b.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+                // L'occupant d'un bâtiment est dans le monde : un clic sur son nom le choisit.
+                if batiment {
+                    bouton_fiche(l, &o.nom, BoutonFiche::Choisir(o.numero));
+                } else {
+                    l.spawn(texte(o.nom.clone(), 18.0, PAPIER));
+                }
+                if !o.etat.is_empty() {
+                    l.spawn(texte(o.etat.clone(), 17.0, CUIVRE));
+                }
+                l.spawn(Node { flex_grow: 1.0, ..default() });
+                if let Some(ordres) = sortir(vec![o.numero]).filter(|_| f.bloque.is_none()) {
+                    bouton_fiche(l, action, BoutonFiche::Ordres(ordres, action));
+                }
+            });
+        }
+        if f.occupants.len() > FICHE_LIGNES {
+            b.spawn(texte(format!("… et {} autres", f.occupants.len() - FICHE_LIGNES), 17.0, DOUX));
+        }
+    });
+}
+
+/// Petit bouton de la fiche d'un contenant.
+pub(super) fn bouton_fiche(p: &mut ChildSpawnerCommands, nom: &str, action: BoutonFiche) {
+    p.spawn((
+        action,
+        RelativeCursorPosition::default(),
+        Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+        children![texte(nom.to_owned(), 17.0, PAPIER)],
+    ));
+}
+
+/// Clic sur un bouton de la fiche : choisir un occupant, ou en faire sortir.
+pub(super) fn fiche_cliquee(
+    connection: Option<NonSend<Connection>>,
+    souris: Res<ButtonInput<MouseButton>>,
+    mut sel: ResMut<SelectionRes>,
+    mut toast: ResMut<Toast>,
+    mut boutons: Query<(&BoutonFiche, &RelativeCursorPosition, &mut BackgroundColor)>,
+) {
+    let mut clic = None;
+    for (b, r, mut fond) in &mut boutons {
+        let dessus = r.cursor_over();
+        let f = if dessus { ACTIF } else { CADRE };
+        if fond.0 != f {
+            fond.0 = f;
+        }
+        if dessus && souris.just_pressed(MouseButton::Left) {
+            clic = Some(b.clone());
+        }
+    }
+    match clic {
+        Some(BoutonFiche::Choisir(n)) => {
+            sel.selection.0 = std::iter::once(n).collect();
+            sel.batiment = None;
+        }
+        Some(BoutonFiche::Ordres(ordres, nom)) => {
+            let Some(c) = &connection else { return };
+            let n: usize = ordres.iter().map(|(u, _)| u.len()).sum();
+            envoyer(c, ordres, None, &mut toast);
+            toast.montrer(format!("{nom} — {}", if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() }));
+        }
+        None => {}
+    }
+}
+
+/// Munitions d'une arme : « HK416F ▬▬▬ 76 % », en cuivre sous le seuil.
+pub(super) fn jauge(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8) {
+    let bas = pourcent < commandement::MUNITIONS_BASSES;
+    let couleur = if bas { CUIVRE } else { TOUCHE };
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(texte(nom.to_owned(), 17.0, DOUX));
+        l.spawn((Node { width: px(54), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
+            Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
+            BackgroundColor(couleur),
+        ));
+        l.spawn(texte(format!("{pourcent} %"), 17.0, if bas { CUIVRE } else { DOUX }));
+    });
+}
+
+/// Jauge de santé : « Moral ▬▬▬ 80 % », en cuivre du côté mauvais (sous 30 %, ou au-dessus de
+/// 70 % pour une jauge dont le haut est mauvais : fatigue, faim, soif, usure).
+pub(super) fn jauge_sante(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8, haute_mauvaise: bool) {
+    let mauvais = if haute_mauvaise { pourcent > 70 } else { pourcent < 30 && nom != "Expérience" };
+    let couleur = if mauvais { CUIVRE } else { TOUCHE };
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(texte(nom.to_owned(), 17.0, DOUX));
+        l.spawn((Node { width: px(44), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
+            Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
+            BackgroundColor(couleur),
+        ));
+        l.spawn(texte(format!("{pourcent} %"), 17.0, if mauvais { CUIVRE } else { DOUX }));
+    });
+}
+
+/// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
+/// Maj + clic : la sélection se réduit à ce type d'unité.
+pub(super) fn choisir_carte(
+    souris: Res<ButtonInput<MouseButton>>,
+    clavier: Res<ButtonInput<KeyCode>>,
+    mut sel: ResMut<SelectionRes>,
+    mut suivi: ResMut<Suivi>,
+    cartes: Query<(&CarteSel, &RelativeCursorPosition)>,
+) {
+    if clavier.just_pressed(KeyCode::Escape) {
+        suivi.0 = None;
+    }
+    if !souris.just_pressed(MouseButton::Left) {
+        return;
+    }
+    if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {
+        if clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            sel.selection.0 = c.0.iter().copied().collect();
+        } else {
+            suivi.0 = Some(c.0.clone());
+        }
+    }
+}
