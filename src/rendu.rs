@@ -15,6 +15,30 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
+/// Tableau de textures sRGB (`grain::Tableau` : grain des bâtiments et du sol, planches
+/// d'effets), mipmaps compris, couche par couche comme dans le fichier, lu par `sampler`.
+pub fn image_tableau(g: crate::grain::Tableau, sampler: bevy::image::ImageSamplerDescriptor) -> Image {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{
+        Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    };
+    let mut image = Image::new_uninit(
+        Extent3d { width: g.cote, height: g.cote, depth_or_array_layers: g.couches },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    // Les octets portent tous les niveaux : `Image::new` n'en attend qu'un (et le vérifie en
+    // compilation de débogage).
+    image.data = Some(g.octets);
+    image.texture_descriptor.mip_level_count = g.niveaux;
+    image.data_order = TextureDataOrder::LayerMajor;
+    image.texture_view_descriptor =
+        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() });
+    image.sampler = bevy::image::ImageSampler::Descriptor(sampler);
+    image
+}
+
 /// Ordre de dessin du globe : avant tout.
 pub const ORDRE_GLOBE: f32 = -6e9;
 /// Ordre de dessin d'une tuile de la carte de niveau `n` : les grossiers d'abord.

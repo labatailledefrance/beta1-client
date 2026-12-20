@@ -57,7 +57,6 @@ cycles = [[
 ]]
 doublons = [
     "daltonisme::passe ~ pixel::passe",
-    "feux::image_planches ~ terrain::image_grain",
     "daltonisme::preparer ~ pixel::preparer",
 ]
 motifs = []
@@ -91,4 +90,3 @@ motifs = []
 
 [fichiers]
 "src/app.rs" = 4064
-"src/editeur/app.rs" = 2174

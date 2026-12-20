@@ -48,7 +48,7 @@ const RAYON_VOISINS: f32 = 40.0;
 /// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
 const RAYON_INCINERATEURS: f32 = 3000.0;
 /// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
-const EMPILE: f32 = 0.1;
+pub(crate) const EMPILE: f32 = 0.1;
 /// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
 const PAS_ROTATION: u8 = 16;
 /// Un quart de tour : le pas de R quand l'élément est accroché sur le côté d'un voisin.
@@ -422,14 +422,17 @@ pub fn placer_avec(
 /// Éléments d'une ligne : le `premier`, puis un par centre (pose libre au même cap, ou, au-dessus
 /// du sol, sur l'élément du même type qui est dessous), chacun avec le refus que le serveur lui
 /// opposerait, en tenant compte des éléments de la ligne posés avant lui. `zombies` : les
-/// positions des zombies proches (une emprise au sol qui en a un est refusée).
+/// positions des zombies proches (une emprise au sol qui en a un est refusée) ; `altitude` et
+/// `constructible` : le relief et les cases de 2 m où l'on bâtit, comme pour [`placer`] et
+/// [`terrain_refuse`].
 pub(crate) fn valider_ligne(
     catalogue: &Catalogue,
     premier: &Placement,
     centres: &[Pos],
     voisins: &[Vue],
     zombies: &[Pos],
-    terrain: &Terrain,
+    altitude: impl Fn(Pos) -> Option<f32>,
+    constructible: impl Fn(TileId, usize) -> Option<bool>,
 ) -> Vec<Placement> {
     let mut faits: Vec<Vue> = voisins.to_vec();
     let mut r = Vec::with_capacity(centres.len());
@@ -437,12 +440,10 @@ pub(crate) fn valider_ligne(
         let x = if k == 0 {
             premier.clone()
         } else if premier.niveau == 0 {
-            let Some(mut x) =
-                placer(catalogue, premier.genre, c, premier.cap, true, &faits, zombies, |q| terrain.altitude(q))
-            else {
+            let Some(mut x) = placer(catalogue, premier.genre, c, premier.cap, true, &faits, zombies, &altitude) else {
                 continue;
             };
-            if x.refus.is_none() && terrain_refuse(catalogue, &x, &faits, |t, k| terrain.constructible(t, k)) {
+            if x.refus.is_none() && terrain_refuse(catalogue, &x, &faits, &constructible) {
                 x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
             }
             x
@@ -466,7 +467,7 @@ pub(crate) fn valider_ligne(
                 .constructions()
                 .get(usize::from(premier.genre))
                 .and_then(|t| {
-                    let (b, _) = base_au_sol(&Emprise::de(t, pos, premier.cap), |q| terrain.altitude(q))?;
+                    let (b, _) = base_au_sol(&Emprise::de(t, pos, premier.cap), &altitude)?;
                     Some(b + t.hauteur * f32::from(premier.niveau))
                 })
                 .unwrap_or(premier.base);
@@ -486,6 +487,19 @@ pub(crate) fn valider_ligne(
         r.push(x);
     }
     r
+}
+
+/// [`valider_ligne`] sur le terrain chargé.
+pub(crate) fn valider_ligne_sur(
+    terrain: &Terrain,
+    catalogue: &Catalogue,
+    premier: &Placement,
+    centres: &[Pos],
+    voisins: &[Vue],
+    zombies: &[Pos],
+) -> Vec<Placement> {
+    let (altitude, constructible) = (|q| terrain.altitude(q), |t, k| terrain.constructible(t, k));
+    valider_ligne(catalogue, premier, centres, voisins, zombies, altitude, constructible)
 }
 
 /// Quarts de tour (0 à 3) du cap `voisin` au cap `choisi`, au plus proche.
@@ -1075,7 +1089,7 @@ pub(crate) fn poser_fantome(
                     let loin = centres.iter().map(|c| c.distance(l.premier.pos)).fold(0.0f32, f32::max);
                     let voisins = vues(&state.0, l.premier.pos, loin + RAYON_VOISINS);
                     let zombies = zombies_pres(l.premier.pos, loin + RAYON_VOISINS);
-                    let elements = valider_ligne(catalogue, &l.premier, &centres, &voisins, &zombies, &terrain)
+                    let elements = valider_ligne_sur(&terrain, catalogue, &l.premier, &centres, &voisins, &zombies)
                         .into_iter()
                         .map(|x| controler(x, &voisins))
                         .collect();
@@ -1469,6 +1483,63 @@ mod tests {
         let biais = [vue(1, ICI, 2, 32, 0)];
         let p = placer(&cat, 2, ICI.offset([1.0, 1.2]), 32 + QUART, false, &biais, &[], plat).unwrap();
         assert_eq!((p.accroche, p.cap), (Accroche::Cote(2), 32 + QUART));
+    }
+
+    #[test]
+    fn ligne_jugee_element_par_element() {
+        let cat = catalogue();
+        let plat = |_: Pos| Some(10.0);
+        let partout = |_: TileId, _: usize| Some(true);
+        let premier = placer(&cat, 1, ICI, 0, true, &[], &[], plat).unwrap();
+        let centres = |pas: f32, n: usize| (0..n).map(|k| ICI.offset([pas * k as f32, 0.0])).collect::<Vec<_>>();
+        let refus = |v: &[Placement]| v.iter().map(|p| p.refus).collect::<Vec<_>>();
+        // HESCO bout à bout : toute la ligne passe.
+        let v = valider_ligne(&cat, &premier, &centres(1.2, 4), &[], &[], plat, partout);
+        assert_eq!(refus(&v), [None; 4]);
+        // Trop serrés : chacun est jugé avec ceux posés avant lui ; un refusé ne gêne pas le suivant.
+        let v = valider_ligne(&cat, &premier, &centres(0.6, 3), &[], &[], plat, partout);
+        assert_eq!(refus(&v), [None, Some("Emprise occupée par une construction"), None]);
+        // Une construction déjà là.
+        let voisins = [vue(1, ICI.offset([4.0, 0.0]), 1, 0, 0)];
+        let v = valider_ligne(&cat, &premier, &centres(4.0, 3), &voisins, &[], plat, partout);
+        assert_eq!(refus(&v), [None, Some("Emprise occupée par une construction"), None]);
+        // Un zombie sous le troisième (des cases de 2 m à part : 4 m d'écart).
+        let v = valider_ligne(&cat, &premier, &centres(4.0, 3), &[], &[ICI.offset([8.1, 0.1])], plat, partout);
+        assert_eq!(refus(&v), [None, None, Some("Emprise occupée par des zombies")]);
+        // L'eau sous le deuxième.
+        let eau = beta1_common::emprise::Emprise::de(&cat.constructions()[1], ICI.offset([4.0, 0.0]), 0).cases();
+        let terre = |t: TileId, k: usize| Some(!eau.contains(&(t, k)));
+        let v = valider_ligne(&cat, &premier, &centres(4.0, 3), &[], &[], plat, terre);
+        assert_eq!(refus(&v), [None, Some("Sur l'eau, un bâtiment ou hors de la zone"), None]);
+    }
+
+    #[test]
+    fn ligne_au_niveau_du_dessus() {
+        let cat = catalogue();
+        let plat = |_: Pos| Some(10.0);
+        let partout = |_: TileId, _: usize| Some(true);
+        // Trois HESCO au sol tous les 4 m, le dernier déjà surmonté.
+        let x = |m: f32| ICI.offset([m, 0.0]);
+        let voisins =
+            [vue(1, x(0.0), 1, 0, 0), vue(2, x(4.0), 1, 0, 0), vue(3, x(8.0), 1, 0, 0), vue(4, x(8.0), 1, 0, 1)];
+        let premier = placer(&cat, 1, ICI.offset([0.1, 0.1]), 0, false, &voisins, &[], plat).unwrap();
+        assert_eq!((premier.accroche, premier.niveau), (Accroche::Dessus, 1));
+        // Le curseur à 20 cm du centre du dessous : l'élément se pose sur lui.
+        let centres = [x(0.0), ICI.offset([4.2, 0.1]), x(8.0), x(12.0), x(0.0)];
+        let v = valider_ligne(&cat, &premier, &centres, &voisins, &[], plat, partout);
+        let refus: Vec<_> = v.iter().map(|p| p.refus).collect();
+        assert_eq!(
+            refus,
+            [
+                None,
+                None,
+                Some("Déjà un élément à ce niveau"),
+                Some("Rien dessous"),
+                Some("Déjà un élément à ce niveau")
+            ]
+        );
+        assert_eq!((v[1].pos, v[1].accroche), (x(4.0), Accroche::Dessus));
+        assert!((v[1].base - 11.1).abs() < 1e-4, "un étage au-dessus du sol : {}", v[1].base);
     }
 
     #[test]

@@ -14,13 +14,17 @@
 //! - [`historique`] : annuler et rétablir (logique pure) ;
 //! - [`placement`] : places des membres d'un groupe, objet sous le curseur (logique pure) ;
 //! - [`ensemble`] : plusieurs objets à la fois, copier-coller, pose à la chaîne (logique pure) ;
+//! - `types` : ce que l'éditeur sait du catalogue reçu (logique pure) ;
+//! - `jugement` : ce que le serveur refuserait du scénario au démarrage (logique pure) ;
 //! - [`app`] : l'éditeur dans Bevy (interface egui, souris, dessin, enregistrement).
 
 pub mod app;
 pub mod document;
 pub mod ensemble;
 pub mod historique;
+mod jugement;
 pub mod placement;
+mod types;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

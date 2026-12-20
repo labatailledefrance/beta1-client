@@ -30,17 +30,19 @@ use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, VehiculesRes};
 use beta1_common::affichage::GenreModele;
-use beta1_common::catalogue::{Catalogue, Categorie, Gabarit, cap_scenario, degres_scenario};
+use beta1_common::catalogue::{Categorie, cap_scenario, degres_scenario};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
 use beta1_common::piste;
-use beta1_common::protocol::{BATIE, PhaseVol};
+use beta1_common::protocol::PhaseVol;
 
 use super::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, chaine, coller, copier, tourner_autour};
 use super::historique::Historique;
+use super::jugement::{avions_sans_emplacement, refus, refus_flotte, vues_constructions};
 use super::placement::{ECART_FORMATION, places, plus_proche};
+use super::types::{TypeAeronef, TypeConstruction, TypeNavire, TypeUnite, Types};
 
 /// Rayon de clic sur un objet (pixels).
 const PIXELS_CLIC: f32 = 12.0;
@@ -58,13 +60,8 @@ const ECHELLE_NOMS: f32 = 3.0;
 const PAS_ROTATION: u8 = 16;
 /// Pas de R pour un élément accroché sur le côté d'une voisine : un quart de tour.
 const QUART: u8 = 64;
-/// Marge (m) au-delà de laquelle deux constructions ne partagent aucune case de 2 m : la
-/// diagonale d'une case, arrondie au-dessus.
-const MARGE_CASES: f32 = 3.0;
 /// Voisines examinées pour l'accroche, à moins de cette distance du curseur (m).
 const RAYON_VOISINS: f32 = 40.0;
-/// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
-const EMPILE: f32 = 0.1;
 
 /// L'éditeur, avec le document du fichier ouvert ([`Edition::ouvrir`]).
 pub struct EditeurPlugin;
@@ -382,146 +379,6 @@ fn ecrire(chemin: &std::path::Path, texte: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, chemin)
 }
 
-/// Ce que l'éditeur sait d'un type d'unité du catalogue.
-#[derive(Debug, Clone)]
-struct TypeUnite {
-    nom: String,
-    vehicule: bool,
-    /// Écart en formation (m).
-    ecart: f32,
-    /// Gabarit au sol (m) d'un véhicule.
-    gabarit: [f32; 2],
-    modele: Option<String>,
-    /// Pièce d'artillerie : canon relevé au-dessus de la cabine, comme en route au jeu.
-    artillerie: bool,
-}
-
-/// Ce que l'éditeur sait d'un type d'aéronef.
-#[derive(Debug, Clone)]
-struct TypeAeronef {
-    nom: String,
-    modele: Option<String>,
-}
-
-/// Ce que l'éditeur sait d'un type de navire.
-#[derive(Debug, Clone)]
-struct TypeNavire {
-    nom: String,
-    modele: Option<String>,
-    longueur: f32,
-    largeur: f32,
-    /// Engin de débarquement : il peut être à bord d'un navire à radier.
-    embarcation: bool,
-    /// Il porte des embarcations (radier).
-    radier: bool,
-}
-
-/// Ce que l'éditeur sait d'un type de construction.
-#[derive(Debug, Clone)]
-struct TypeConstruction {
-    nom: String,
-    /// Indice dans le catalogue.
-    indice: u16,
-    categorie: Categorie,
-    niveaux: u8,
-}
-
-/// Types du catalogue reçu au handshake, par identifiant, et leurs noms.
-#[derive(Resource, Default)]
-struct Types {
-    pret: bool,
-    unites: BTreeMap<String, TypeUnite>,
-    aeronefs: BTreeMap<String, TypeAeronef>,
-    navires: BTreeMap<String, TypeNavire>,
-    constructions: BTreeMap<String, TypeConstruction>,
-    /// Ressources : (identifiant, nom), dans l'ordre du catalogue.
-    ressources: Vec<(String, String)>,
-}
-
-impl Types {
-    fn nom_unite<'a>(&'a self, id: &'a str) -> &'a str {
-        self.unites.get(id).map_or(id, |t| t.nom.as_str())
-    }
-
-    fn nom_ressource<'a>(&'a self, id: &'a str) -> &'a str {
-        self.ressources.iter().find(|(r, _)| r == id).map_or(id, |(_, n)| n.as_str())
-    }
-
-    /// Nom d'un objet dans les listes.
-    fn nom(&self, o: &Objet) -> String {
-        match &o.detail {
-            Detail::Groupe { membres, .. } => match membres.as_slice() {
-                [] => "Groupe vide".to_owned(),
-                [m] => self.nom_unite(m).to_owned(),
-                [m, reste @ ..] => format!("{} + {}", self.nom_unite(m), reste.len()),
-            },
-            Detail::Aeronef { genre, .. } => self.aeronefs.get(genre).map_or(genre.as_str(), |t| &t.nom).to_owned(),
-            Detail::Depot { stocks, .. } => format!("Dépôt ({} ressources)", stocks.len()),
-            Detail::Construction { genre, niveau } => {
-                let nom = self.constructions.get(genre).map_or(genre.as_str(), |t| &t.nom);
-                if *niveau > 0 { format!("{nom} (niveau {niveau})") } else { nom.to_owned() }
-            }
-            Detail::Navire { genre, nom, .. } => {
-                let t = self.navires.get(genre).map_or(genre.as_str(), |t| &t.nom);
-                match nom {
-                    Some(n) => format!("{t} « {n} »"),
-                    None => t.to_owned(),
-                }
-            }
-        }
-    }
-
-    /// Identifiants inconnus du catalogue dans un objet.
-    fn inconnus(&self, o: &Objet) -> Vec<String> {
-        if !self.pret {
-            return Vec::new();
-        }
-        match &o.detail {
-            Detail::Groupe { membres, .. } => {
-                membres.iter().filter(|m| !self.unites.contains_key(*m)).map(|m| format!("unité « {m} »")).collect()
-            }
-            Detail::Aeronef { genre, .. } => {
-                (!self.aeronefs.contains_key(genre)).then(|| format!("aéronef « {genre} »")).into_iter().collect()
-            }
-            Detail::Depot { stocks, .. } => stocks
-                .iter()
-                .filter(|(r, _)| !self.ressources.iter().any(|(x, _)| x == r))
-                .map(|(r, _)| format!("ressource « {r} »"))
-                .collect(),
-            Detail::Construction { genre, niveau } => match self.constructions.get(genre) {
-                None => vec![format!("construction « {genre} »")],
-                Some(t) if *niveau >= t.niveaux => vec![format!("niveau {niveau} (« {genre} » en a {})", t.niveaux)],
-                Some(_) => Vec::new(),
-            },
-            Detail::Navire { genre, .. } => {
-                (!self.navires.contains_key(genre)).then(|| format!("navire « {genre} »")).into_iter().collect()
-            }
-        }
-    }
-}
-
-/// Les constructions du document, comme le client les voit (indice = rang parmi elles).
-fn vues_constructions(doc: &Document, types: &Types) -> Vec<(Id, VueConstruction)> {
-    doc.objets()
-        .iter()
-        .filter_map(|o| {
-            let Detail::Construction { genre, niveau } = &o.detail else { return None };
-            let t = types.constructions.get(genre)?;
-            let pos = pos_de(o.lieu)?;
-            let vue = VueConstruction {
-                numero: o.id.rang as u32,
-                pos,
-                genre: t.indice,
-                cap: cap_scenario(o.cap),
-                niveau: *niveau,
-                avancement: BATIE,
-                drapeaux: 0,
-            };
-            Some((o.id, vue))
-        })
-        .collect()
-}
-
 /// Constructions du document et celles que le serveur refuserait, jugées une fois par image
 /// ([`juger`]) pour le dessin et les panneaux.
 #[derive(Resource, Default)]
@@ -537,147 +394,15 @@ fn juger(ed: Res<Edition>, types: Res<Types>, state: Res<StateRes>, terrain: Res
         .catalogue
         .as_ref()
         .map(|c| {
-            let mut r = refus(c, &vues, &terrain);
+            let constructible = |t, k| terrain.constructible(t, k);
+            let mut r = refus(c, &vues, constructible, |p| terrain.pistes_autour(p));
             let avions = avions_sans_emplacement(c, &ed.doc, &vues, &r);
             r.extend(avions);
-            r.extend(refus_flotte(&ed.doc, &types, &terrain));
+            r.extend(refus_flotte(&ed.doc, &types, constructible));
             r
         })
         .unwrap_or_default();
     j.vues = vues;
-}
-
-/// Avions du document qui n'auraient pas d'emplacement (comme le serveur les pose au
-/// démarrage) : dans l'ordre du fichier, chacun prend l'emplacement libre le plus proche, à
-/// moins de sa portée ; un emplacement refusé ne compte pas.
-fn avions_sans_emplacement(
-    c: &Catalogue,
-    doc: &Document,
-    vues: &[(Id, VueConstruction)],
-    refusees: &BTreeMap<Id, &'static str>,
-) -> Vec<(Id, &'static str)> {
-    let emplacements: Vec<(Pos, f32, Gabarit)> = vues
-        .iter()
-        .filter(|(id, v)| v.niveau == 0 && !refusees.contains_key(id))
-        .filter_map(|(_, v)| {
-            let e = c.constructions().get(usize::from(v.genre))?.emplacement?;
-            Some((v.pos, e.portee, e.gabarit))
-        })
-        .collect();
-    let avions: Vec<(Id, (Pos, Gabarit))> = doc
-        .objets()
-        .iter()
-        .filter_map(|o| {
-            let Detail::Aeronef { genre, .. } = &o.detail else { return None };
-            let f = c.aeronefs().iter().find(|a| a.id == *genre)?.voilure_fixe.as_ref()?;
-            Some((o.id, (pos_de(o.lieu)?, f.gabarit)))
-        })
-        .collect();
-    let positions: Vec<(Pos, Gabarit)> = avions.iter().map(|(_, p)| *p).collect();
-    piste::affecter(&positions, &emplacements)
-        .into_iter()
-        .zip(&avions)
-        .filter(|(k, _)| k.is_none())
-        .map(|(_, (id, _))| (*id, "Aucun emplacement d'avion libre à portée et à son gabarit"))
-        .collect()
-}
-
-/// Navires et passagers que le serveur refuserait au démarrage (comme `catalogue::compiler`) :
-/// nom en double, porteur introuvable, embarcation sans radier ; et un navire posé à terre
-/// (le serveur l'accepte, mais il n'en bougera pas).
-fn refus_flotte(doc: &Document, types: &Types, terrain: &Terrain) -> Vec<(Id, &'static str)> {
-    let mut r = Vec::new();
-    let mut noms: Vec<&str> = Vec::new();
-    for o in doc.objets() {
-        if let Some(n) = o.detail.nom_navire() {
-            if noms.contains(&n) {
-                r.push((o.id, "Nom de navire en double"));
-            }
-            noms.push(n);
-        }
-        let porteur = doc.porteur(o);
-        if o.detail.a_bord().is_some() {
-            let Some(porteur) = porteur else {
-                r.push((o.id, "Aucun navire de ce nom (avant lui, pour une embarcation)"));
-                continue;
-            };
-            if let (Detail::Navire { genre, .. }, Detail::Navire { genre: g, .. }) = (&o.detail, &porteur.detail) {
-                let embarcation = types.navires.get(genre).is_some_and(|t| t.embarcation);
-                let radier = types.navires.get(g).is_some_and(|t| t.radier);
-                if types.pret && !(embarcation && radier) {
-                    r.push((o.id, "Pas une embarcation, ou son porteur n'a pas de radier"));
-                }
-            }
-        }
-        // À flot : pas sur une case où l'on construirait (terre ferme).
-        if o.id.genre == Genre::Navire
-            && porteur.is_none()
-            && let Some(p) = pos_de(o.lieu)
-        {
-            let case = |v: f32| ((v + 500.0) / 2.0).floor().clamp(0.0, 499.0) as usize;
-            if terrain.constructible(p.tile, case(p.local[1]) * 500 + case(p.local[0])) == Some(true) {
-                r.push((o.id, "À terre : un navire se pose sur l'eau"));
-            }
-        }
-    }
-    r
-}
-
-/// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
-/// `constructions::deployer`) : case occupée (eau, bâtiment), rien dessous, emprise prise.
-/// Chaque construction n'est comparée qu'à ses voisines assez proches pour la recouvrir ou
-/// partager une case de 2 m avec elle : les autres ne changent rien au jugement.
-fn refus(catalogue: &Catalogue, vues: &[(Id, VueConstruction)], terrain: &Terrain) -> BTreeMap<Id, &'static str> {
-    let emprise =
-        |v: &VueConstruction| catalogue.constructions().get(usize::from(v.genre)).map(|t| Emprise::de(t, v.pos, v.cap));
-    // Demi-diagonale de chaque emprise : tout son contour est à moins de cette distance du centre.
-    let rayons: Vec<f32> = vues.iter().map(|(_, v)| emprise(v).map_or(0.0, |e| e.demi[0].hypot(e.demi[1]))).collect();
-    let mut r = BTreeMap::new();
-    for (k, (id, v)) in vues.iter().enumerate() {
-        let autres: Vec<VueConstruction> = vues
-            .iter()
-            .enumerate()
-            .filter(|(j, (_, w))| *j != k && w.pos.distance(v.pos) <= rayons[k] + rayons[*j] + MARGE_CASES)
-            .map(|(_, (_, w))| *w)
-            .collect();
-        let place = Placement {
-            genre: v.genre,
-            pos: v.pos,
-            cap: v.cap,
-            niveau: v.niveau,
-            accroche: Accroche::Libre,
-            base: 0.0,
-            sols: [0.0; 4],
-            remblai: 0.0,
-            refus: None,
-        };
-        let raison = if v.niveau == 0 {
-            terrain_refuse(catalogue, &place, &autres, |t, c| terrain.constructible(t, c))
-                .then_some("Sur l'eau, un bâtiment ou hors de la zone")
-        } else {
-            let dessous = autres.iter().any(|w| {
-                w.genre == v.genre && w.cap == v.cap && w.niveau + 1 == v.niveau && w.pos.distance(v.pos) < EMPILE
-            });
-            (!dessous).then_some("Rien dessous (même type, même cap, même centre, un niveau plus bas)")
-        };
-        let prise = emprise(v).is_some_and(|e| {
-            autres.iter().filter(|w| w.niveau == v.niveau).any(|w| emprise(w).is_some_and(|o| o.recouvre(&e)))
-        });
-        // Emplacement d'avion : une piste en dur à portée (tiles pas chargées : on ne sait pas).
-        let sans_piste =
-            catalogue.constructions().get(usize::from(v.genre)).and_then(|t| t.emplacement).is_some_and(|e| {
-                terrain
-                    .pistes_autour(v.pos)
-                    .is_some_and(|p| piste::rattacher(p.iter().map(|(r, x)| (*r, x)), v.pos, e.portee).is_none())
-            });
-        let raison = raison
-            .or(prise.then_some("Emprise prise par une autre construction"))
-            .or(sans_piste.then_some("Aucune piste en dur à portée"));
-        if let Some(x) = raison {
-            r.insert(*id, x);
-        }
-    }
-    r
 }
 
 /// Une fois le catalogue et l'affichage reçus : les types, leurs noms et leurs modèles.
@@ -910,7 +635,7 @@ fn souris(
                     let voisins: Vec<VueConstruction> =
                         vues_constructions(&ed.doc, &types).into_iter().map(|(_, v)| v).collect();
                     let elements =
-                        crate::constructions::valider_ligne(cat, &ch.premier, &centres, &voisins, &[], &terrain);
+                        crate::constructions::valider_ligne_sur(&terrain, cat, &ch.premier, &centres, &voisins, &[]);
                     (centres, elements)
                 })
             }),
