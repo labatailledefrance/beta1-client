@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use beta1_common::geo::Pos;
 
 use crate::app::{SelectionRes, VueRes};
-use crate::interface::{Suivi, Toast};
+use crate::interface::{Annonce, Annoncer, ChangerSuivi};
 use crate::options::{Action, Touches};
 
 /// Durée d'un segment de trajectoire (s).
@@ -127,8 +127,8 @@ fn touches(
     mut trajectoire: ResMut<Trajectoire>,
     vue: Res<VueRes>,
     sel: Res<SelectionRes>,
-    mut suivi: ResMut<Suivi>,
-    mut toast: ResMut<Toast>,
+    mut suivi: MessageWriter<ChangerSuivi>,
+    mut toast: MessageWriter<Annonce>,
     mut commands: Commands,
 ) {
     if t.juste(Action::Cinema, &clavier) {
@@ -152,9 +152,9 @@ fn touches(
     if t.juste(Action::SuivreUnite, &clavier) {
         let n = sel.selection.numeros();
         if n.is_empty() {
-            suivi.0 = None;
+            suivi.write(ChangerSuivi(None));
         } else {
-            suivi.0 = Some(n);
+            suivi.write(ChangerSuivi(Some(n)));
         }
     }
     if t.juste(Action::PointCle, &clavier)
@@ -178,7 +178,7 @@ fn touches(
             trajectoire.lecture = None;
         } else if trajectoire.points.len() >= 2 {
             trajectoire.lecture = Some(0.0);
-            suivi.0 = None;
+            suivi.write(ChangerSuivi(None));
         } else {
             toast.montrer("Trajectoire : au moins deux points clés (K)".to_owned());
         }

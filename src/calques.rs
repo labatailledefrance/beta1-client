@@ -26,7 +26,7 @@ use beta1_common::geo::Pos;
 
 use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
 use crate::interface::charte::{AMI, DOUX, PANNEAU, TRAIT, alerte};
-use crate::interface::{BARRE, Bloque, Suivi};
+use crate::interface::{BARRE, Bloque, ChangerSuivi};
 use crate::population::Etendue;
 use crate::terrain::Terrain;
 
@@ -421,7 +421,7 @@ fn minicarte(
     mini: Res<Mini>,
     souris: Res<ButtonInput<MouseButton>>,
     fenetres: Query<&Window>,
-    mut suivi: ResMut<Suivi>,
+    mut suivi: MessageWriter<ChangerSuivi>,
     mut carte: Query<(&mut Node, &mut ImageNode, &RelativeCursorPosition), (With<MiniCarte>, Without<CadreVue>)>,
     mut cadre: Query<&mut Node, (With<CadreVue>, Without<MiniCarte>)>,
 ) {
@@ -452,7 +452,7 @@ fn minicarte(
         && curseur.cursor_over()
         && let Some(r) = curseur.normalized
     {
-        suivi.0 = None;
+        suivi.write(ChangerSuivi(None));
         v.centre = point(&e, [r.x + 0.5, r.y + 0.5]);
         v.recaler();
     }

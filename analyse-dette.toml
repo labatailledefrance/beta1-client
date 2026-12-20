@@ -24,13 +24,6 @@ ecritures = [
     "foule::PosesZombies <- app",
     "icones::Icone <- constructions",
     "interface::InterfaceExterne <- editeur",
-    "interface::Suivi <- app",
-    "interface::Suivi <- calques",
-    "interface::Suivi <- cinema",
-    "interface::Toast <- app",
-    "interface::Toast <- cinema",
-    "interface::Toast <- constructions",
-    "interface::Toast <- nucleaire",
     "interface::charte::Polices <- app",
     "options::Graphismes <- interface",
     "options::Touches <- interface",
@@ -63,10 +56,6 @@ motifs = []
 
 [fonctions]
 "app::application" = 173
-"app::carte_demander" = 164
-"app::dessiner_unites" = 195
-"app::poll_requetes" = 173
-"app::souris_unites" = 274
 "batiments::batiment" = 196
 "ciel_rendu::appliquer" = 155
 "constructions::poser_fantome" = 256
@@ -76,11 +65,6 @@ motifs = []
 "feux::mailler" = 188
 "feux::poser" = 172
 "foule::poser" = 161
-"interface::monde::dessiner" = 188
-"interface::ordres" = 182
-"interface::patrouille::poser" = 152
-"interface::poser" = 201
-"interface::selection" = 267
 "nucleaire::animer" = 362
 "sons::boucles" = 194
 "state::ClientState::receive" = 217
@@ -89,4 +73,3 @@ motifs = []
 "vehicules::poser" = 164
 
 [fichiers]
-"src/app.rs" = 4064
