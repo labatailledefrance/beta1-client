@@ -62,7 +62,7 @@ pub fn pieces(c: &Catalogue) -> Vec<UniteVue> {
             cap,
             drapeaux: 0,
             but: None,
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0 }),
+            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 }),
             munitions: [Some(255), None, None, None],
             tourelle: None,
             sante: None,

@@ -726,6 +726,7 @@ mod tests {
                 largeur: 3.0,
                 vitesse_tourelle: 0.0,
                 seuil_alerte: 0.2,
+                souffle: [15.0, 40.0],
                 fret: None,
             }),
             ..unite(id)
@@ -798,7 +799,7 @@ mod tests {
     #[test]
     fn clic_droit_sur_un_incinerateur() {
         use beta1_common::protocol::EtatVehicule;
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0 });
+        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
         let unites = [
             u(0, 0, [0.0, 0.0]),
             u(1, 0, [2.0, 0.0]),
@@ -926,7 +927,7 @@ mod tests {
     #[test]
     fn vehicules_embarquer_rouler_debarquer() {
         use beta1_common::protocol::{EtatVehicule, U_EN_MARCHE};
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0 });
+        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
         let vbci = UniteVue { vehicule: etat, ..u(10, 3, [30.0, 0.0]) };
         let leclerc = UniteVue { vehicule: etat, ..u(11, 2, [60.0, 0.0]) };
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), vbci, leclerc];
