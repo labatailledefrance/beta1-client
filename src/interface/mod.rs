@@ -1038,15 +1038,8 @@ fn selection(
                         for (nom, p) in &k.armes {
                             jauge(c, nom, *p);
                         }
-                        let mut detail = Vec::new();
-                        if let Some(cb) = k.carburant {
-                            detail.push(format!("carburant {cb} %"));
-                        }
-                        if let Some(pa) = k.passagers {
-                            detail.push(format!("{pa} à bord"));
-                        }
-                        if !detail.is_empty() {
-                            c.spawn(texte(detail.join(" · "), 17.0, DOUX));
+                        if let Some(detail) = k.detail() {
+                            c.spawn(texte(detail, 17.0, DOUX));
                         }
                         // Cargaison en arbre : le véhicule, puis ses lots par ressource.
                         if let Some(lots) = &k.cargaison {

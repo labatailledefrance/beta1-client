@@ -108,6 +108,8 @@ pub struct Carte {
     pub carburant: Option<u8>,
     /// Passagers à bord, pour un véhicule ou un aéronef.
     pub passagers: Option<u32>,
+    /// Véhicules immobilisés, détruits par le souffle d'une explosion (G-05).
+    pub avaries: [usize; 2],
     /// Numéros des unités de la carte (clic : ne garder qu'elles).
     pub numeros: Vec<u32>,
     /// Munitions moyennes (%) par arme : (nom de l'arme, pourcentage).
@@ -117,6 +119,26 @@ pub struct Carte {
     pub cargaison: Option<Vec<(String, String)>>,
     /// Membres entrés dans un bâtiment et zombies entrés avec eux (B-02) ; `None` : aucun dedans.
     pub abri: Option<(usize, u32)>,
+}
+
+impl Carte {
+    /// Sa ligne de détail : carburant, passagers, véhicules immobilisés et détruits par le souffle
+    /// d'une explosion (G-05) ; `None` sans rien à dire.
+    pub fn detail(&self) -> Option<String> {
+        let mut d = Vec::new();
+        if let Some(cb) = self.carburant {
+            d.push(format!("carburant {cb} %"));
+        }
+        if let Some(pa) = self.passagers {
+            d.push(format!("{pa} à bord"));
+        }
+        match self.avaries {
+            [0, 0] => {}
+            [i, 0] => d.push(format!("{i} immobilisé{}", if i > 1 { "s" } else { "" })),
+            [i, n] => d.push(format!("{i} immobilisé(s), {n} détruit(s)")),
+        }
+        (!d.is_empty()).then(|| d.join(" · "))
+    }
 }
 
 /// Cartes des navires choisis, par type : état, unités à bord ; leurs embarcations et leurs
@@ -142,6 +164,7 @@ pub fn cartes_navires(
                 membres: Vec::new(),
                 carburant: None,
                 passagers: None,
+                avaries: [0; 2],
                 numeros: Vec::new(),
                 armes: Vec::new(),
                 cargaison: None,
@@ -324,6 +347,7 @@ pub fn cartes_lointaines(
             membres: Vec::new(),
             carburant: None,
             passagers: None,
+            avaries: [0; 2],
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
@@ -363,6 +387,7 @@ pub fn cartes(
             membres: Vec::new(),
             carburant: None,
             passagers: None,
+            avaries: [0; 2],
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
@@ -379,6 +404,11 @@ pub fn cartes(
         if let Some(e) = u.vehicule {
             carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(e.carburant)));
             *carte.passagers.get_or_insert(0) += u32::from(e.passagers);
+            if e.perte == u8::MAX {
+                carte.avaries[1] += 1;
+            } else if e.perte >= beta1_common::catalogue::IMMOBILISE {
+                carte.avaries[0] += 1;
+            }
         }
         // Munitions de chaque arme du type (canon, coaxiale, tourelleau…).
         for (k, m) in u.munitions.iter().enumerate() {
@@ -400,6 +430,7 @@ pub fn cartes(
             membres: Vec::new(),
             carburant: None,
             passagers: None,
+            avaries: [0; 2],
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
@@ -470,6 +501,7 @@ pub fn cartes_munitions(
             membres: Vec::new(),
             carburant: None,
             passagers: None,
+            avaries: [0; 2],
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
@@ -1367,6 +1399,7 @@ pub(crate) mod tests {
                 largeur: 3.0,
                 vitesse_tourelle: 0.0,
                 seuil_alerte: 0.2,
+                souffle: [15.0, 40.0],
                 fret: None,
             }),
             ..unite(id, iti)
@@ -1692,7 +1725,10 @@ pub(crate) mod tests {
         assert_eq!(lignes, [("Chef de groupe", ""), ("Fusilier", "blessé grave, malade")]);
 
         // Un VBCI choisi : ses passagers, d'après la liste reçue.
-        let vbci = UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 2 }), ..u(9, 4, [20.0, 0.0]) };
+        let vbci = UniteVue {
+            vehicule: Some(EtatVehicule { carburant: 255, passagers: 2, perte: 0 }),
+            ..u(9, 4, [20.0, 0.0])
+        };
         let mut passagers = BTreeMap::new();
         let p = |numero, genre, etat| PassagerVue { numero, genre, etat };
         passagers.insert(9, vec![p(3, 3, 0), p(5, 1, S_GRAVE)]);
@@ -1708,7 +1744,7 @@ pub(crate) mod tests {
         let roule = vec![u(0, 0, [0.0, 0.0]), UniteVue { drapeaux: U_EN_MARCHE, ..vbci }];
         assert!(fiche_vehicule(&sel(&[0, 9]), &roule, &[], &passagers, Some(&c), &t).unwrap().en_marche);
         // Vidé : la dernière liste reçue ne compte plus.
-        let vide = [UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 0 }), ..vbci }];
+        let vide = [UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 }), ..vbci }];
         assert!(fiche_vehicule(&sel(&[9]), &vide, &[], &passagers, Some(&c), &t).unwrap().occupants.is_empty());
         // Un fantassin n'a pas de fiche ; deux véhicules non plus.
         assert!(fiche_vehicule(&sel(&[0]), &unites, &[], &passagers, Some(&c), &t).is_none());
@@ -1756,7 +1792,10 @@ pub(crate) mod tests {
         let t = Textes::new(&c);
         let mut unites = vec![u(0, 0, [0.0, 0.0]), u(1, 1, [1.0, 0.0]), u(2, 1, [2.0, 0.0]), u(3, 3, [3.0, 0.0])];
         unites[2].drapeaux = U_MORDUE | U_EN_MARCHE;
-        unites.push(UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 3 }), ..u(9, 4, [20.0, 0.0]) });
+        unites.push(UniteVue {
+            vehicule: Some(EtatVehicule { carburant: 255, passagers: 3, perte: 0 }),
+            ..u(9, 4, [20.0, 0.0])
+        });
         let k = cartes(&sel(&[0, 1, 2, 3, 9]), &unites, &[], Some(&c), &t);
         let noms: Vec<(&str, usize)> = k.iter().map(|k| (k.nom.as_str(), k.nombre)).collect();
         assert_eq!(noms, [("Chef de groupe", 1), ("Fusilier", 2), ("Mitrailleur", 1), ("VBCI", 1)]);
@@ -1858,7 +1897,10 @@ pub(crate) mod tests {
         assert_eq!(possible(Ordre::Tenir, &s, &unites, &[], Some(&c)), Ok(()));
         assert!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)).is_err());
         assert!(possible(Ordre::Debarquer, &s, &unites, &[], Some(&c)).is_err());
-        let vbci = UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 2 }), ..u(9, 4, [100.0, 0.0]) };
+        let vbci = UniteVue {
+            vehicule: Some(EtatVehicule { carburant: 255, passagers: 2, perte: 0 }),
+            ..u(9, 4, [100.0, 0.0])
+        };
         unites.push(vbci);
         assert_eq!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)), Ok(()));
         // Le Leclerc n'a pas de places ; un VBCI trop loin ne compte pas.
@@ -1946,8 +1988,10 @@ pub(crate) mod tests {
         assert!(sante(&sel(&[7]), &unites).is_none());
         // Seuls des fantassins décontaminent.
         assert!(possible(Ordre::Decontaminer, &sel(&[0]), &unites, &[], Some(&c)).is_ok());
-        let vehicule =
-            vec![UniteVue { vehicule: Some(EtatVehicule { carburant: 255, passagers: 0 }), ..u(9, 0, [0.0, 0.0]) }];
+        let vehicule = vec![UniteVue {
+            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 }),
+            ..u(9, 0, [0.0, 0.0])
+        }];
         assert!(possible(Ordre::Decontaminer, &sel(&[9]), &vehicule, &[], Some(&c)).is_err());
     }
 }

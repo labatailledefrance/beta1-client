@@ -724,7 +724,7 @@ mod tests {
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
     /// 11 : ferry plein) et un dépôt (0).
     fn monde() -> ClientState {
-        let vehicule = Some(EtatVehicule { carburant: 255, passagers: 0 });
+        let vehicule = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
         let mut vbci = u(4, 4, [50.0, 0.0]);
         vbci.vehicule = vehicule;
         let mut camion = u(5, 5, [80.0, 0.0]);

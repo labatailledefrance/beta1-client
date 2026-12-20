@@ -3279,7 +3279,7 @@ fn dessiner_munitions(
             // Sa distance de sécurité : éclats, souffle qui blesse (G-05).
             let souffle = state.catalogue.as_ref().map_or(20.0, |cat| {
                 let leger = cat.sante().map_or(1.5, |r| r.souffle_leger);
-                cat.bombes().get(usize::from(m.bombe)).map_or(20.0, |b| b.securite(leger))
+                cat.bombes().get(usize::from(m.bombe)).map_or(20.0, |b| b.charge.securite(leger))
             });
             gizmos.circle(Isometry3d::from_translation(impact), souffle, couleur).resolution(32);
         }
