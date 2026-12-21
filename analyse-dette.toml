@@ -10,11 +10,6 @@ ecritures = [
     "app::DonneesRes <- controle",
     "app::DonneesRes <- terrain",
     "app::SelectionRes <- interface",
-    "app::StateRes <- interface",
-    "app::VueRes <- calques",
-    "app::VueRes <- cinema",
-    "app::VueRes <- editeur",
-    "app::VueRes <- interface",
     "ciel_rendu::HeureImposee <- editeur",
     "constructions::Pose <- interface",
     "constructions::PosesConstructions <- editeur",
@@ -40,11 +35,11 @@ doublons = [
 motifs = []
 
 [fonctions]
-"app::application" = 173
+"app::application" = 159
 "batiments::batiment" = 196
 "ciel_rendu::appliquer" = 155
 "constructions::poser_fantome" = 256
-"editeur::app::interface" = 192
+"editeur::app::interface" = 191
 "editeur::app::proprietes" = 210
 "editeur::app::souris" = 208
 "feux::mailler" = 188

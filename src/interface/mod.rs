@@ -803,7 +803,7 @@ pub(crate) fn suivre(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     mut suivi: ResMut<Suivi>,
-    mut vue: ResMut<VueRes>,
+    (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
     mut hauteur: ResMut<HauteurVisee>,
     globe: Res<crate::app::GlobeRes>,
     ex: Res<crate::app::Extrapolees>,
@@ -814,7 +814,7 @@ pub(crate) fn suivre(
     for c in changements.read() {
         suivi.0.clone_from(&c.0);
     }
-    let (Some(numeros), Some(v)) = (&suivi.0, &mut vue.0) else {
+    let (Some(numeros), Some(v)) = (&suivi.0, &vue.0) else {
         if hauteur.0 != 0.0 {
             hauteur.0 = 0.0;
         }
@@ -877,11 +877,10 @@ pub(crate) fn suivre(
     hauteur.0 = hauteurs.iter().sum::<f32>() / hauteurs.len().max(1) as f32;
     // Le point visé est sur les modèles interpolés : ils restent immobiles à l'écran ; en
     // mode cinéma, il glisse vers eux (suivi doux).
-    v.centre = match cinema {
+    viser.write(crate::app::Viser::centre(match cinema {
         Some(c) if c.actif => crate::cinema::glisser(v.centre, but, temps.delta_secs()),
         _ => but,
-    };
-    v.recaler();
+    }));
 }
 
 /// Navire d'une navette choisi : reste à désigner la grève, s'il y a des engins pour le vider.

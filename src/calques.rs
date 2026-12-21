@@ -415,7 +415,7 @@ fn peindre(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn minicarte(
     c: Res<Calques>,
-    mut vue: ResMut<VueRes>,
+    (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
     globe: Res<GlobeRes>,
     population: Res<CouchesPopulation>,
     mini: Res<Mini>,
@@ -446,15 +446,14 @@ fn minicarte(
         n.width = px(l);
         n.height = px(ht);
     }
-    let (Some(v), Ok(f)) = (&mut vue.0, fenetres.single()) else { return };
+    let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
     // Clic : la caméra va au point choisi (et ne suit plus personne).
     if souris.just_pressed(MouseButton::Left)
         && curseur.cursor_over()
         && let Some(r) = curseur.normalized
     {
         suivi.write(ChangerSuivi(None));
-        v.centre = point(&e, [r.x + 0.5, r.y + 0.5]);
-        v.recaler();
+        viser.write(crate::app::Viser::centre(point(&e, [r.x + 0.5, r.y + 0.5])));
     }
     // Rectangle de la vue : l'écran posé à plat autour du point visé, 4 pixels au moins.
     let [x, y] = place(&e, v.centre);

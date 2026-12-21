@@ -473,12 +473,12 @@ pub(super) fn cibler(
     (vue, globe, terrain): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
-    mut state: ResMut<StateRes>,
+    mut reponses: MessageReader<crate::app::ReponseDemande>,
     mut ciblage: ResMut<Ciblage>,
     mut toast: ResMut<Toast>,
 ) {
-    for r in std::mem::take(&mut state.0.reponses) {
-        toast.montrer(match r {
+    for crate::app::ReponseDemande(r) in reponses.read() {
+        toast.montrer(match *r {
             Ok(n) => format!("Vote n° {n} ouvert : les joueurs connectés décident (2 min au plus)"),
             Err(x) => refus(x).to_owned(),
         });

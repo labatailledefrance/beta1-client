@@ -1080,7 +1080,7 @@ fn interface(
     types: Res<Types>,
     state: Res<StateRes>,
     mut externe: ResMut<InterfaceExterne>,
-    mut vue: ResMut<VueRes>,
+    (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
     temps: Res<Time>,
     mut heure: ResMut<HeureImposee>,
     (terrain, fenetres, cameras): (Res<Terrain>, Query<&Window>, Query<(&Camera, &GlobalTransform)>),
@@ -1161,9 +1161,8 @@ fn interface(
             },
             Action::ToutChoisir => ed.selection = ed.doc.objets().iter().map(|o| o.id).collect(),
             Action::Centrer(l) => {
-                if let (Some(v), Some(p)) = (&mut vue.0, pos_de(l)) {
-                    v.centre = p;
-                    v.echelle = v.echelle.min(0.6);
+                if let (Some(v), Some(p)) = (&vue.0, pos_de(l)) {
+                    viser.write(crate::app::Viser::centre(p).avec_echelle(v.echelle.min(0.6)));
                 }
             }
             Action::Outil(o) => {

@@ -290,14 +290,18 @@ const HEURE_DU_FOND: i64 = 14;
 
 /// Au menu, sans serveur rejoint, le client n'a pas l'heure du monde : la scène du fond est
 /// à une heure fixe du jour (ciel, lumière), comme une scène fixe.
-fn heure_du_fond(serveur: Res<ServeurRes>, mut state: ResMut<crate::app::StateRes>) {
+fn heure_du_fond(
+    serveur: Res<ServeurRes>,
+    state: Res<crate::app::StateRes>,
+    mut etat: MessageWriter<crate::app::ModifierEtat>,
+) {
     if !serveur.au_menu() || state.0.horloge.is_some() {
         return;
     }
     let maintenant =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let jour = maintenant - maintenant.rem_euclid(86_400_000);
-    state.0.horloge = Some((0, jour + HEURE_DU_FOND * 3_600_000));
+    etat.write(crate::app::ModifierEtat::Horloge(0, jour + HEURE_DU_FOND * 3_600_000));
 }
 
 /// Taille au plus de la réponse de `GET /catalogue` (octets).
@@ -322,7 +326,7 @@ pub(crate) struct Scene {
 /// Demande le catalogue et l'affichage du serveur du menu (`GET /catalogue`), sans
 /// rejoindre la partie, puis les donne à l'état du client : la scène du fond a ses types
 /// et ses modèles. Sans eux (serveur ancien, injoignable), le fond reste le relief seul.
-fn catalogue_du_fond(mut scene: ResMut<Scene>, mut state: ResMut<crate::app::StateRes>) {
+fn catalogue_du_fond(mut scene: ResMut<Scene>, mut etat: MessageWriter<crate::app::ModifierEtat>) {
     if scene.prete {
         return;
     }
@@ -347,37 +351,38 @@ fn catalogue_du_fond(mut scene: ResMut<Scene>, mut state: ResMut<crate::app::Sta
     };
     scene.pieces = crate::fond::pieces(&catalogue);
     info!("fond du menu : {} pièces", scene.pieces.len());
-    let s = &mut state.0;
-    s.catalogue = Some(catalogue);
-    s.affichage = Some(affichage);
     // Les messages de la scène passent par la réception, comme ceux d'une partie.
-    s.status = crate::state::ConnectionStatus::Connected;
+    etat.write(crate::app::ModifierEtat::Scene(Box::new((catalogue, affichage))));
     scene.prete = true;
 }
 
 /// Joue la scène : le temps avance au rythme du jeu (20 ticks par seconde), les pièces
 /// tirent par salves, le feu brûle.
-fn jouer_la_scene(temps: Res<Time>, mut scene: ResMut<Scene>, mut state: ResMut<crate::app::StateRes>) {
+fn jouer_la_scene(
+    temps: Res<Time>,
+    mut scene: ResMut<Scene>,
+    state: Res<crate::app::StateRes>,
+    mut etat: MessageWriter<crate::app::ModifierEtat>,
+) {
     if !scene.prete || scene.pieces.is_empty() {
         return;
     }
     let t = temps.elapsed_secs();
     let t0 = std::mem::replace(&mut scene.t, t);
     let tick = 1 + (t * beta1_common::protocol::TICKS_PER_SECOND as f32) as u64;
-    let s = &mut state.0;
-    s.tick = Some(tick);
-    let tirs = match &s.catalogue {
+    let tirs = match &state.0.catalogue {
         Some(c) => {
             let ecart = if crate::accessibilite::epilepsie() { crate::fond::ECART_DOUX } else { crate::fond::ECART };
             crate::fond::coups(t0, t, ecart).into_iter().filter_map(|k| crate::fond::tir(c, k)).collect()
         }
         None => Vec::new(),
     };
-    s.receive(&crate::fond::unites(tick, &scene.pieces, tirs).encode());
+    let mut messages = vec![crate::fond::unites(tick, &scene.pieces, tirs).encode()];
     if !scene.feu {
-        s.receive(&crate::fond::feu(tick, false).encode());
+        messages.push(crate::fond::feu(tick, false).encode());
         scene.feu = true;
     }
+    etat.write(crate::app::ModifierEtat::Recevoir(tick, messages));
 }
 
 /// En quittant le menu : la scène s'efface (pièces, feu), puis l'état du client repart de

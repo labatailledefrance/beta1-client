@@ -659,8 +659,7 @@ pub(super) fn liste_territoires(
 /// Clic sur un territoire, ou touches 1 à 6 : la caméra y vole, par le globe, et le cadre.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn choisir_territoire(
-    vue: Res<VueRes>,
-    mut globe: ResMut<GlobeRes>,
+    (vue, globe, mut voler): (Res<VueRes>, Res<GlobeRes>, MessageWriter<crate::app::Voler>),
     clavier: Res<ButtonInput<KeyCode>>,
     souris: Res<ButtonInput<MouseButton>>,
     fenetres: Query<&Window>,
@@ -697,7 +696,7 @@ pub(super) fn choisir_territoire(
         arrivee.echelle = t.echelle(fenetre);
         let d1 = arrivee.distance(h);
         if let Some(de) = de {
-            globe.vol = Vol::new(de, v.distance(h), t.centre, d1);
+            voler.write(crate::app::Voler(Vol::new(de, v.distance(h), t.centre, d1)));
         }
     }
     for (b, _, mut fond) in &mut boutons {

@@ -3,6 +3,62 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Ce qu'une autre source que la connexion change à l'état reçu : la scène du fond du menu
+/// (connexion simulée, comme une partie), les réglages qui demandent de repeindre les couches.
+/// L'état reçu n'est écrit qu'ici.
+#[derive(Message, Debug, Clone)]
+pub(crate) enum ModifierEtat {
+    /// Catalogue et affichage de la scène du fond : connexion simulée.
+    Scene(Box<(beta1_common::catalogue::Catalogue, beta1_common::affichage::Affichage)>),
+    /// Heure de la scène du fond : (tick, ms depuis 1970).
+    Horloge(u64, i64),
+    /// Tick de la scène, puis ses messages du serveur encodés, reçus comme ceux d'une partie.
+    Recevoir(u64, Vec<Vec<u8>>),
+    /// Couleurs changées (daltonisme) : les couches de la carte se repeignent.
+    Repeindre,
+}
+
+/// Réponse du serveur à une demande du joueur (vote) : au panneau qui l'a faite.
+#[derive(Message, Debug, Clone)]
+pub(crate) struct ReponseDemande(pub Result<u32, beta1_common::protocol::RefusDemande>);
+
+/// Applique les changements demandés à l'état reçu, dans l'ordre.
+pub(super) fn modifier_etat(mut lus: MessageReader<ModifierEtat>, mut state: ResMut<StateRes>) {
+    if lus.is_empty() {
+        return;
+    }
+    let s = &mut state.0;
+    for m in lus.read() {
+        match m {
+            ModifierEtat::Scene(x) => {
+                s.catalogue = Some(x.0.clone());
+                s.affichage = Some(x.1.clone());
+                s.status = ConnectionStatus::Connected;
+            }
+            ModifierEtat::Horloge(tick, ms) => s.horloge = Some((*tick, *ms)),
+            ModifierEtat::Recevoir(tick, messages) => {
+                s.tick = Some(*tick);
+                for m in messages {
+                    s.receive(m);
+                }
+            }
+            ModifierEtat::Repeindre => {
+                s.version_communes += 1;
+                s.version_densites += 1;
+                s.version_comptes += 1;
+            }
+        }
+    }
+}
+
+/// Transmet les réponses du serveur aux demandes du joueur, reçues avec l'état.
+pub(super) fn transmettre_reponses(mut state: ResMut<StateRes>, mut sortie: MessageWriter<ReponseDemande>) {
+    if state.0.reponses.is_empty() {
+        return;
+    }
+    sortie.write_batch(std::mem::take(&mut state.0.reponses).into_iter().map(ReponseDemande));
+}
+
 /// Polices de l'interface, depuis la publication d'assets, réservées puis remplies ici à la
 /// réception ; DotGothic16 en repli tant qu'elles manquent (publication d'avant).
 #[derive(Resource)]
@@ -111,14 +167,10 @@ pub(super) fn deconnexion(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn poll_requetes(
-    mut commands: Commands,
     requetes: NonSend<Requetes<Requete>>,
     mut etat: ResMut<DonneesRes>,
     mut carte_res: ResMut<CarteRes>,
-    mut globe: ResMut<GlobeRes>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<MatGlobe>>,
+    mut monde: MessageWriter<crate::app::MondeRecu>,
     mut fonts: ResMut<Assets<Font>>,
     mut ouv: ResMut<OuvertureRes>,
     (mut serveur, temps): (ResMut<ServeurRes>, Res<Time>),
@@ -154,7 +206,9 @@ pub(super) fn poll_requetes(
             Requete::Monde => {
                 let empreinte = etat.0.empreinte_monde.clone().unwrap_or_default();
                 match donnees::lire_monde(&octets, &empreinte) {
-                    Ok(m) => poser_globe(&mut commands, &m, &mut images, &mut meshes, &mut mats, &mut globe),
+                    Ok(m) => {
+                        monde.write(crate::app::MondeRecu(m));
+                    }
                     Err(e) => etat.0.erreur = Some(e),
                 }
             }
@@ -314,19 +368,6 @@ pub(super) fn nommer_navires(serveur: Res<ServeurRes>, mut state: ResMut<StateRe
         .unwrap_or_default();
     if !noms.is_empty() {
         state.0.noms_navires = noms;
-    }
-}
-
-/// Envoie la vue au serveur quand la caméra a bougé.
-pub(super) fn envoyer_vue(connection: Option<NonSend<Connection>>, state: Res<StateRes>, mut vue: ResMut<VueRes>) {
-    let (Some(connection), Some(v)) = (connection, &mut vue.0) else { return };
-    if state.0.status != ConnectionStatus::Connected {
-        return;
-    }
-    if let Some(m) = v.message()
-        && !connection.send(&m.encode())
-    {
-        warn!("vue non envoyée");
     }
 }
 
