@@ -165,7 +165,8 @@ pub(crate) fn relancer(r: &Relance, sortie: &mut MessageWriter<AppExit>) {
     }
 }
 
-/// Écran de chargement du démarrage ; chaque module y note son étape.
+/// Écran de chargement du démarrage ; chaque module signale l'avancement de son étape
+/// ([`Signaler`]).
 #[derive(Resource, Default)]
 pub struct ChargementRes(pub(crate) Chargement);
 
@@ -235,6 +236,7 @@ fn ressources(app: &mut App) {
         .add_message::<ModifierEtat>()
         .add_message::<ReponseDemande>()
         .add_message::<Choisir>()
+        .add_message::<Signaler>()
         .init_resource::<StateRes>()
         .init_resource::<DonneesRes>()
         .init_resource::<VueRes>()
@@ -369,7 +371,7 @@ pub fn application(mode: Mode) -> App {
             choisir_cache.after(poll_requetes),
             ouverture.after(choisir_cache),
             deconnexion,
-            chargement.after(dessiner).after(ouverture),
+            (noter_chargement, chargement).chain().after(dessiner).after(ouverture),
             introduction.after(chargement),
             crate::vehicules::poser.in_set(EtapeImage::Modeles),
             (

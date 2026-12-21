@@ -734,8 +734,7 @@ fn bandeau(
     if let (Some(m), Some(v)) = (minute, &vue.0)
         && (annuaire.0 != Some((m, v.centre.tile)) || annuaire.1.is_none())
     {
-        *annuaire =
-            Annuaire(Some((m, v.centre.tile)), crate::terrain::prochaine_maree(&terrain, v.centre.tile, m * 60_000));
+        *annuaire = Annuaire(Some((m, v.centre.tile)), terrain.prochaine_maree(v.centre.tile, m * 60_000));
     }
     let h = s.heure(0.0).map(|ms| format!("{}  {}", heure(ms), crate::ciel::date_locale(zone, ms)));
     let m = match annuaire.1 {

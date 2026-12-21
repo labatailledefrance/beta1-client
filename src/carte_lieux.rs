@@ -11,7 +11,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geodesie;
 use beta1_common::lieux::Lieux;
 
-use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, VueRes};
+use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, Signaler, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
@@ -62,7 +62,13 @@ impl Plugin for CarteLieuxPlugin {
             .add_systems(Startup, lire_boutons)
             .add_systems(
                 Update,
-                (charger, panneau, recolorer, cliquer.run_if(crate::app::jeu_ouvert), dessiner)
+                (
+                    charger.before(crate::app::noter_chargement),
+                    panneau,
+                    recolorer,
+                    cliquer.run_if(crate::app::jeu_ouvert),
+                    dessiner,
+                )
                     .chain()
                     .after(crate::app::placer_camera),
             );
@@ -78,16 +84,15 @@ fn lire_boutons(mut c: ResMut<CarteLieux>) {
 /// Demande `lieux.bin`, puis le lit (empreinte du MANIFESTE).
 fn charger(
     requetes: NonSend<Requetes<Req>>,
-    mut donnees: ResMut<DonneesRes>,
+    donnees: Res<DonneesRes>,
     mut c: ResMut<CarteLieux>,
-    mut chargement: ResMut<ChargementRes>,
+    chargement: Res<ChargementRes>,
+    mut signaler: MessageWriter<Signaler>,
 ) {
     // Écran de chargement : rien à attendre si la publication n'a pas de lieux.
-    if donnees.0.departements.is_some() {
-        match donnees.0.empreinte_lieux {
-            Some(_) => chargement.0.noter(Etape::Lieux, u32::from(c.lieux.is_some()), 1),
-            None => chargement.0.noter(Etape::Lieux, 0, 0),
-        }
+    if !chargement.0.ferme && donnees.0.departements.is_some() {
+        let total = u32::from(donnees.0.empreinte_lieux.is_some());
+        signaler.write(Signaler::Etape(Etape::Lieux, u32::from(c.lieux.is_some()), total));
     }
     if !c.demande
         && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_lieux)
@@ -96,16 +101,15 @@ fn charger(
         c.demande = true;
     }
     for (_, r) in requetes.drain() {
-        let e = donnees.0.empreinte_lieux.clone().unwrap_or_default();
-        match r.map_err(|e| e.to_string()).and_then(|rep| {
-            donnees::verifier("lieux.bin", &rep.octets, &e)?;
-            Lieux::decode(&rep.octets).map_err(|_| "lieux.bin illisible".to_owned())
-        }) {
+        let e = donnees.0.empreinte_lieux.as_deref().unwrap_or_default();
+        match donnees::lire("lieux.bin", r.map(|rep| rep.octets), e, Lieux::decode) {
             Ok(l) => {
                 info!("lieux : {}", l.lieux().len());
                 c.lieux = Some(l);
             }
-            Err(e) => donnees.0.erreur = Some(e),
+            Err(e) => {
+                signaler.write(Signaler::Erreur(e));
+            }
         }
     }
 }
