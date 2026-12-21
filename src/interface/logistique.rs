@@ -111,7 +111,7 @@ pub(super) fn liste(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     souris: Res<ButtonInput<MouseButton>>,
-    mut vue: ResMut<VueRes>,
+    (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
     mut suivi: ResMut<Suivi>,
     boutons: Query<(&BoutonDepot, &RelativeCursorPosition)>,
     contenu: Query<Entity, With<ListeDepots>>,
@@ -123,11 +123,10 @@ pub(super) fn liste(
     }
     if souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
-        && let Some(v) = &mut vue.0
+        && vue.0.is_some()
     {
         suivi.0 = None;
-        v.centre = b.0;
-        v.recaler();
+        viser.write(crate::app::Viser::centre(b.0));
     }
     let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &sel.textes, &vue.0, contenu.single()) else {
         return;

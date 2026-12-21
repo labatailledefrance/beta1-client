@@ -24,13 +24,11 @@ use std::sync::{Arc, Mutex};
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
 use bevy::image::ImageSampler;
 use bevy::math::DVec3;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie;
 use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::ui::RelativeCursorPosition;
@@ -41,19 +39,19 @@ use crate::chargement::{Chargement, Etape};
 use crate::densite;
 use crate::designation::{self, Contexte, Designation, Eclats, Geste, Objet, Prevision};
 use crate::donnees::{self, EtatDonnees, Publications};
-use crate::globe::{self, G0, Globe, Passage, Vol};
+use crate::globe::{Globe, Vol};
 use crate::lancement::{Etat, Lancement, Relance};
-use crate::maillage::{self, Brut};
+use crate::maillage;
 use crate::plages;
 use crate::population::Population;
-use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
+use crate::rendu::{self, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 use crate::selection::{self, Selection};
 use crate::state::{ClientState, ConnectionStatus, hello};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
 use crate::textes::Textes;
-use crate::vue::{Vue, lisse};
+use crate::vue::Vue;
 
 mod camera;
 mod couches;
@@ -66,8 +64,8 @@ pub(crate) use camera::*;
 pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
-pub(crate) use liaison::Polices;
 use liaison::*;
+pub(crate) use liaison::{ModifierEtat, Polices, ReponseDemande};
 pub(crate) use souris::*;
 
 /// Ce que lance l'application : le jeu, ou l'éditeur de scénario ([`crate::editeur`]).
@@ -181,26 +179,6 @@ pub fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommandesDuJeu;
 
-/// Caméra, une fois la position de départ reçue du serveur.
-#[derive(Resource, Default)]
-pub struct VueRes(pub Option<Vue>);
-
-/// Globe : repère, vol en cours, morceaux posés.
-#[derive(Resource, Default)]
-pub struct GlobeRes {
-    pub(crate) globe: Option<Globe>,
-    vol: Option<Vol>,
-    /// Morceaux du globe et leur centre ECEF, une fois le masque des terres reçu.
-    morceaux: Vec<(Entity, DVec3)>,
-}
-
-impl GlobeRes {
-    /// Le globe est affiché (vue de loin) : pas de sol sous le curseur.
-    pub fn actif(&self) -> bool {
-        self.globe.as_ref().is_some_and(|g| g.actif)
-    }
-}
-
 /// Police de l'interface, une fois sa publication connue.
 #[derive(Resource)]
 pub(crate) struct Police(pub(crate) Handle<Font>);
@@ -267,6 +245,34 @@ pub fn run() {
     application(Mode::Jeu).run();
 }
 
+/// Ressources et messages du client que les plugins se partagent : état reçu du serveur,
+/// données, vue et globe, sélection, chargement, désignation.
+fn ressources(app: &mut App) {
+    app.add_message::<Viser>()
+        .add_message::<Voler>()
+        .add_message::<MondeRecu>()
+        .add_message::<ModifierEtat>()
+        .add_message::<ReponseDemande>()
+        .init_resource::<StateRes>()
+        .init_resource::<DonneesRes>()
+        .init_resource::<VueRes>()
+        .init_resource::<Oeil>()
+        .init_resource::<GlobeRes>()
+        .init_resource::<Couches>()
+        .init_resource::<CouchesPopulation>()
+        .init_resource::<CarteRes>()
+        .init_resource::<SelectionRes>()
+        .init_resource::<ChargementRes>()
+        .init_resource::<OuvertureRes>()
+        .init_resource::<IntroductionRes>()
+        .init_resource::<Extrapolees>()
+        .init_resource::<TempsDuJeu>()
+        .init_resource::<Designation>()
+        .init_resource::<Eclats>()
+        .init_gizmo_group::<designation::TraitsDesignes>()
+        .init_gizmo_group::<designation::TraitsPossibles>();
+}
+
 /// Application du client, connectée au serveur (`LBDF_SERVEUR`, `LBDF_WS`), prête à
 /// lancer : le jeu, ou la base de l'éditeur de scénario, qui y ajoute ses plugins.
 pub fn application(mode: Mode) -> App {
@@ -322,26 +328,9 @@ pub fn application(mode: Mode) -> App {
     // Outils de tournage (mode cinéma, captures, trajectoires de caméra) : au jeu seulement.
     .add_plugins(crate::cinema::CinemaPlugin)
     // Réglages du joueur (graphismes, touches) ; menu d'options au jeu seulement.
-    .add_plugins(crate::interface::options::OptionsPlugin { jeu })
-    .init_resource::<StateRes>()
-    .init_resource::<DonneesRes>()
-    .init_resource::<VueRes>()
-    .init_resource::<Oeil>()
-    .init_resource::<GlobeRes>()
-    .init_resource::<Couches>()
-    .init_resource::<CouchesPopulation>()
-    .init_resource::<CarteRes>()
-    .init_resource::<SelectionRes>()
-    .init_resource::<ChargementRes>()
-    .init_resource::<OuvertureRes>()
-    .init_resource::<IntroductionRes>()
-    .init_resource::<Extrapolees>()
-    .init_resource::<TempsDuJeu>()
-    .init_resource::<Designation>()
-    .init_resource::<Eclats>()
-    .init_gizmo_group::<designation::TraitsDesignes>()
-    .init_gizmo_group::<designation::TraitsPossibles>()
-    .add_systems(
+    .add_plugins(crate::interface::options::OptionsPlugin { jeu });
+    ressources(&mut app);
+    app.add_systems(
         Startup,
         (designation::poser_noeuds, crate::curseurs::preparer, crate::avancement::preparer).run_if(en_jeu),
     )
@@ -356,12 +345,13 @@ pub fn application(mode: Mode) -> App {
             poll_network,
             poll_requetes,
             (
-                camera_de_depart,
+                (camera_de_depart, poser_monde).chain(),
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
                 commandes.run_if(jeu_ouvert),
                 (avancer_temps_du_jeu, extrapoler).chain(),
-                crate::interface::suivre,
+                // Les visées et les vols demandés par les autres modules : la caméra seule écrit la vue.
+                (crate::interface::suivre, viser, demander_vol).chain(),
                 voler.run_if(hors_menu),
                 passer_globe.run_if(hors_menu),
                 (designer, souris_unites).chain().run_if(jeu_ouvert).run_if(en_jeu),
@@ -384,6 +374,8 @@ pub fn application(mode: Mode) -> App {
                 .chain()
                 .after(poll_network)
                 .after(poll_requetes),
+            // L'état reçu, changé par la scène du menu et les réglages, puis ses réponses transmises.
+            (modifier_etat, transmettre_reponses).chain().after(poll_network).before(camera_de_depart),
             choisir_cache.after(poll_requetes),
             ouverture.after(choisir_cache),
             deconnexion,
@@ -573,11 +565,6 @@ pub(crate) fn apply_font(
         }
         *f = choisir(*style.unwrap_or(&Style::Texte(20.0)), polices.as_deref(), charge, &police.0, acces.dyslexie);
     }
-}
-
-/// Hauteur de la fenêtre (pixels logiques).
-fn hauteur(fenetres: &Query<&Window>) -> f32 {
-    fenetres.single().map_or(720.0, |f| f.height())
 }
 
 /// Point visé par la caméra sous le curseur : au sol (carte du territoire) ou sur le globe.

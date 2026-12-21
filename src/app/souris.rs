@@ -140,10 +140,6 @@ pub(super) fn designer_dessin(
     }
 }
 
-/// Œil de la caméra : sa position au sol et son altitude (m), posé avec la caméra.
-#[derive(Resource, Default)]
-pub(crate) struct Oeil(pub Option<(Pos, f32)>);
-
 /// Point du monde sous le curseur ; sur le globe, dans le territoire de la vue, ou dans la
 /// première zone qui le porte.
 pub(crate) fn point_sous(

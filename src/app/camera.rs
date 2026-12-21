@@ -1,29 +1,152 @@
 //! Caméra : commandes du joueur, vols entre territoires, bascule carte et globe, départ et captures d'essai.
 
+use beta1_common::geo::{Pos, TileId};
+use beta1_common::geodesie;
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::math::DVec3;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
 #[allow(unused_imports)]
 use super::*;
+use crate::globe::{self, G0, Globe, Passage, Vol};
+use crate::maillage::{self, Brut};
+use crate::rendu::MatGlobe;
+use crate::terrain::Terrain;
+use crate::vue::{Vue, lisse};
+
+/// Caméra, une fois la position de départ reçue du serveur.
+#[derive(Resource, Default)]
+pub struct VueRes(pub Option<Vue>);
+
+/// Globe : repère, vol en cours, morceaux posés.
+#[derive(Resource, Default)]
+pub struct GlobeRes {
+    pub(crate) globe: Option<Globe>,
+    vol: Option<Vol>,
+    /// Morceaux du globe et leur centre ECEF, une fois le masque des terres reçu.
+    pub(crate) morceaux: Vec<(Entity, DVec3)>,
+}
+
+impl GlobeRes {
+    /// Le globe est affiché (vue de loin) : pas de sol sous le curseur.
+    pub fn actif(&self) -> bool {
+        self.globe.as_ref().is_some_and(|g| g.actif)
+    }
+}
+
+/// Œil de la caméra : sa position au sol et son altitude (m), posé avec la caméra.
+#[derive(Resource, Default)]
+pub(crate) struct Oeil(pub Option<(Pos, f32)>);
+
+/// Hauteur de la fenêtre (pixels logiques).
+pub(crate) fn hauteur(fenetres: &Query<&Window>) -> f32 {
+    fenetres.single().map_or(720.0, |f| f.height())
+}
+
+/// Demande de viser un point (minicarte, alerte, dépôt, suivi d'unités, trajectoire du mode
+/// cinéma, éditeur) : seule la caméra écrit la vue. L'échelle, le cap et l'inclinaison qui
+/// manquent restent ceux de la vue.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct Viser {
+    /// Point visé au sol.
+    pub centre: Pos,
+    /// Mètres par pixel au centre de l'écran.
+    pub echelle: Option<f32>,
+    /// Cap (radians).
+    pub cap: Option<f32>,
+    /// Inclinaison (radians).
+    pub inclinaison: Option<f32>,
+}
+
+impl Viser {
+    /// Viser `centre`, le reste de la vue gardé.
+    pub fn centre(centre: Pos) -> Viser {
+        Viser { centre, echelle: None, cap: None, inclinaison: None }
+    }
+
+    /// La même visée, à l'échelle `echelle` (m/px).
+    pub fn avec_echelle(self, echelle: f32) -> Viser {
+        Viser { echelle: Some(echelle), ..self }
+    }
+}
+
+/// Demande de vol d'un territoire à un autre, par le globe (`None` : plus de vol).
+#[derive(Message, Debug, Clone)]
+pub struct Voler(pub Option<Vol>);
+
+/// Masque des terres reçu du serveur de données : la caméra en pose le globe.
+#[derive(Message, Debug, Clone)]
+pub struct MondeRecu(pub beta1_common::monde::Monde);
+
+/// Applique les visées demandées, dans l'ordre : la dernière l'emporte.
+pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>) {
+    if lus.is_empty() {
+        return;
+    }
+    let Some(v) = vue.0.as_mut() else {
+        lus.clear();
+        return;
+    };
+    for m in lus.read() {
+        v.centre = m.centre;
+        if let Some(e) = m.echelle {
+            v.echelle = e;
+        }
+        if let Some(c) = m.cap {
+            v.cap = c;
+        }
+        if let Some(i) = m.inclinaison {
+            v.inclinaison = i;
+        }
+        v.recaler();
+    }
+}
+
+/// Applique les vols demandés.
+pub(crate) fn demander_vol(mut lus: MessageReader<Voler>, mut globe: ResMut<GlobeRes>) {
+    for m in lus.read() {
+        globe.vol = m.0.clone();
+    }
+}
+
+/// Pose le globe du masque des terres reçu.
+pub(crate) fn poser_monde(
+    mut lus: MessageReader<MondeRecu>,
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<MatGlobe>>,
+    mut globe: ResMut<GlobeRes>,
+) {
+    for m in lus.read() {
+        poser_globe(&mut commands, &m.0, &mut images, &mut meshes, &mut mats, &mut globe);
+    }
+}
 
 /// Vitesse de déplacement au clavier (pixels par seconde).
-pub(super) const VITESSE_CLAVIER: f32 = 600.0;
+pub(crate) const VITESSE_CLAVIER: f32 = 600.0;
 
 /// Défilement fin (pavé tactile, souris de macOS) : pixels qui valent un cran de molette.
-pub(super) const PIXELS_PAR_CRAN: f32 = 100.0;
+pub(crate) const PIXELS_PAR_CRAN: f32 = 100.0;
 
 /// Crans de zoom au plus par image : l'inertie d'un pavé tactile ne fait pas tout sauter.
-pub(super) const CRANS_MAX: f32 = 3.0;
+pub(crate) const CRANS_MAX: f32 = 3.0;
 
 /// Vitesse de la caméra bornée (accessibilité, C-08) : crans de zoom par seconde à 100 %,
 /// réduits avec le réglage ; sans borne, les crans s'appliquent d'un coup.
-pub(super) const CRANS_PAR_SECONDE: f32 = 16.0;
+pub(crate) const CRANS_PAR_SECONDE: f32 = 16.0;
 
 /// Tuiles de la carte au plus par territoire sur le globe.
-pub(super) const TUILES_GLOBE: usize = 96;
+pub(crate) const TUILES_GLOBE: usize = 96;
 
 /// Sous cette distance (m), le globe n'est pas dessiné (la carte le couvre).
-pub(super) const GLOBE_MIN: f32 = 30_000.0;
+pub(crate) const GLOBE_MIN: f32 = 30_000.0;
 
 /// Maillage Bevy d'un maillage brut.
-pub(super) fn mesh(b: Brut) -> Mesh {
+pub(crate) fn mesh(b: Brut) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.normales)
@@ -32,7 +155,7 @@ pub(super) fn mesh(b: Brut) -> Mesh {
 }
 
 /// Pose les morceaux du globe, avec le masque des terres en texture.
-pub(super) fn poser_globe(
+fn poser_globe(
     commands: &mut Commands,
     monde: &beta1_common::monde::Monde,
     images: &mut Assets<Image>,
@@ -63,9 +186,9 @@ pub(super) fn poser_globe(
 /// Crée la caméra et le globe à la position donnée par le serveur au handshake.
 /// Caméra du fond du menu (F-04) : la batterie de CAESAR à la pointe est d'Ouessant, comme
 /// `LBDF_DEPART` (x, y en km, échelle, inclinaison, cap).
-pub(super) const VUE_MENU: &str = "106.980,6848.290,0.02,18,90";
+pub(crate) const VUE_MENU: &str = "106.980,6848.290,0.02,18,90";
 
-pub(super) fn camera_de_depart(
+pub(crate) fn camera_de_depart(
     state: Res<StateRes>,
     serveur: Res<ServeurRes>,
     mut vue: ResMut<VueRes>,
@@ -96,7 +219,7 @@ pub(super) fn camera_de_depart(
 /// Essais : `LBDF_VOL=secondes` fait avancer la caméra comme la touche Z tenue,
 /// passé ce délai depuis le lancement : chargement des tiles en mouvement, à
 /// mesurer avec `LBDF_DEPART` et `LBDF_MESURE`.
-pub(super) fn vol_essai() -> Option<f32> {
+pub(crate) fn vol_essai() -> Option<f32> {
     static S: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LBDF_VOL").ok().and_then(|s| s.trim().parse().ok()))
 }
@@ -104,14 +227,14 @@ pub(super) fn vol_essai() -> Option<f32> {
 /// Essais : `LBDF_DEPART=x,y[,échelle m/px[,inclinaison °[,cap °]]]` remplace
 /// la caméra de départ donnée par le serveur : `x`, `y` en km dans la projection
 /// de la zone ; entiers, le centre de la tile ; décimaux, le point exact.
-pub(super) fn depart_essai(v: &mut Vue) {
+pub(crate) fn depart_essai(v: &mut Vue) {
     if let Ok(d) = std::env::var("LBDF_DEPART") {
         appliquer_depart(v, &d);
     }
 }
 
 /// Place la vue d'après `x,y[,échelle m/px[,inclinaison °[,cap °]]]` (voir [`depart_essai`]).
-pub(super) fn appliquer_depart(v: &mut Vue, d: &str) {
+pub(crate) fn appliquer_depart(v: &mut Vue, d: &str) {
     let n: Vec<f64> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if n.len() < 2 {
         return;
@@ -135,7 +258,7 @@ pub(super) fn appliquer_depart(v: &mut Vue, d: &str) {
 /// de la fenêtre après le chargement (20 s par défaut), puis quitte ; avec `nombre` > 1, une
 /// rafale de captures espacées de `intervalle` secondes (1 par défaut), `fichier-01.png`,
 /// `fichier-02.png`… : pour ne pas manquer un effet bref (départ du coup, impact).
-pub(super) fn capture_essai(
+pub(crate) fn capture_essai(
     mut commands: Commands,
     temps: Res<Time>,
     c: Res<ChargementRes>,
@@ -181,7 +304,7 @@ pub(super) fn capture_essai(
 /// déplacement ni orbite au bouton gauche. Vitesse de la caméra bornée (accessibilité) : le
 /// clavier et la molette vont moins vite ; le glisser et l'orbite suivent la main.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn commandes(
+pub(crate) fn commandes(
     mut vue: ResMut<VueRes>,
     mut globe: ResMut<GlobeRes>,
     clavier: Res<ButtonInput<KeyCode>>,
@@ -317,17 +440,17 @@ pub(super) fn commandes(
 
 /// État gardé d'une image à l'autre par [`commandes`].
 #[derive(Default)]
-pub(super) struct EtatCommandes {
+pub(crate) struct EtatCommandes {
     /// Le glisser en cours a commencé sur un panneau.
-    pub(super) glisse_ui: bool,
+    pub(crate) glisse_ui: bool,
     /// Élan de la caméra libre au clavier (mode cinéma), en fraction de la vitesse.
-    pub(super) elan: Vec2,
+    pub(crate) elan: Vec2,
     /// Crans de molette encore à appliquer (mode cinéma).
-    pub(super) zoom: f32,
+    pub(crate) zoom: f32,
 }
 
 /// Vol en cours vers un territoire : par le globe, puis descente sur la carte.
-pub(super) fn voler(
+pub(crate) fn voler(
     mut vue: ResMut<VueRes>,
     mut globe: ResMut<GlobeRes>,
     temps: Res<Time>,
@@ -357,7 +480,7 @@ pub(super) fn voler(
 }
 
 /// Entre et sort du mode globe selon la distance de la caméra.
-pub(super) fn passer_globe(
+pub(crate) fn passer_globe(
     mut vue: ResMut<VueRes>,
     mut globe: ResMut<GlobeRes>,
     population: Res<CouchesPopulation>,
@@ -433,5 +556,22 @@ pub(crate) fn placer_camera(
     let voulu = Color::srgb(m(0.07, 0.01), m(0.08, 0.012), m(0.07, 0.02));
     if fond.0 != voulu {
         fond.0 = voulu;
+    }
+}
+
+/// Envoie la vue au serveur quand la caméra a bougé.
+pub(crate) fn envoyer_vue(
+    connection: Option<NonSend<crate::reseau::Connection>>,
+    state: Res<StateRes>,
+    mut vue: ResMut<VueRes>,
+) {
+    let (Some(connection), Some(v)) = (connection, &mut vue.0) else { return };
+    if state.0.status != crate::state::ConnectionStatus::Connected {
+        return;
+    }
+    if let Some(m) = v.message()
+        && !connection.send(&m.encode())
+    {
+        warn!("vue non envoyée");
     }
 }

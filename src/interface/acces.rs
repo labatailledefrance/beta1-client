@@ -8,7 +8,6 @@
 use bevy::prelude::*;
 
 use crate::accessibilite::Accessibilite;
-use crate::app::StateRes;
 use crate::charte::*;
 use crate::icones::Icone;
 
@@ -42,7 +41,7 @@ pub fn appliquer(
     acces: Res<Accessibilite>,
     mut echelle: ResMut<UiScale>,
     fenetres: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    state: Option<ResMut<StateRes>>,
+    mut etat: MessageWriter<crate::app::ModifierEtat>,
     mut avant: Local<Option<Accessibilite>>,
 ) {
     let fenetre = fenetres.single().map_or((1920.0, 1080.0), |f| (f.width(), f.height()));
@@ -55,12 +54,8 @@ pub fn appliquer(
         return;
     }
     crate::accessibilite::publier(&acces);
-    if avant.is_some_and(|a| a.daltonisme != acces.daltonisme)
-        && let Some(mut s) = state
-    {
-        s.0.version_communes += 1;
-        s.0.version_densites += 1;
-        s.0.version_comptes += 1;
+    if avant.is_some_and(|a| a.daltonisme != acces.daltonisme) {
+        etat.write(crate::app::ModifierEtat::Repeindre);
     }
     *avant = Some(*acces);
 }

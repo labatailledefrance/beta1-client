@@ -69,6 +69,7 @@ impl Plugin for CinemaPlugin {
             (touches, masquer, jouer)
                 .chain()
                 .after(crate::interface::suivre)
+                .before(crate::app::viser)
                 .run_if(crate::app::jeu_ouvert)
                 .in_set(crate::app::CommandesDuJeu),
         );
@@ -207,17 +208,25 @@ fn masquer(mut cinema: ResMut<Cinema>, mut racines: Query<(Entity, &mut Visibili
 
 /// Lecture de la trajectoire : la vue suit la courbe ; à la fin, elle s'arrête sur le
 /// dernier point.
-fn jouer(temps: Res<Time>, mut trajectoire: ResMut<Trajectoire>, mut vue: ResMut<VueRes>) {
+fn jouer(
+    temps: Res<Time>,
+    mut trajectoire: ResMut<Trajectoire>,
+    vue: Res<VueRes>,
+    mut viser: MessageWriter<crate::app::Viser>,
+) {
     let Some(s) = trajectoire.lecture else { return };
-    let Some(v) = &mut vue.0 else { return };
+    if vue.0.is_none() {
+        return;
+    }
     let s = s + temps.delta_secs();
     match vue_a(&trajectoire.points, s) {
         Some(p) => {
-            v.centre = p.centre;
-            v.echelle = p.echelle;
-            v.cap = p.cap;
-            v.inclinaison = p.inclinaison;
-            v.recaler();
+            viser.write(crate::app::Viser {
+                centre: p.centre,
+                echelle: Some(p.echelle),
+                cap: Some(p.cap),
+                inclinaison: Some(p.inclinaison),
+            });
             trajectoire.lecture = Some(s);
         }
         None => trajectoire.lecture = None,

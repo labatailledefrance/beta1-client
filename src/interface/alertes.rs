@@ -320,7 +320,8 @@ pub(super) fn journal(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
     mut j: ResMut<Journal>,
-    (mut sel, mut suivi, mut vue): (ResMut<SelectionRes>, ResMut<Suivi>, ResMut<crate::app::VueRes>),
+    (mut sel, mut suivi): (ResMut<SelectionRes>, ResMut<Suivi>),
+    (vue, mut viser): (Res<crate::app::VueRes>, MessageWriter<crate::app::Viser>),
     bouton: Query<&RelativeCursorPosition, With<BoutonJournal>>,
     clics: Query<(&ClicJournal, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauJournal>>,
@@ -352,9 +353,9 @@ pub(super) fn journal(
                     if s.unites.iter().any(|u| u.numero == e.unite) {
                         sel.selection = Selection([e.unite].into_iter().collect());
                         suivi.0 = Some(vec![e.unite]);
-                    } else if let Some(v) = vue.0.as_mut() {
+                    } else if vue.0.is_some() {
                         suivi.0 = None;
-                        v.centre = e.pos;
+                        viser.write(crate::app::Viser::centre(e.pos));
                     }
                 }
             }
@@ -465,7 +466,7 @@ pub(super) fn liste(
     souris: Res<ButtonInput<MouseButton>>,
     mut sel: ResMut<SelectionRes>,
     mut suivi: ResMut<Suivi>,
-    mut vue: ResMut<crate::app::VueRes>,
+    (vue, mut viser): (Res<crate::app::VueRes>, MessageWriter<crate::app::Viser>),
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
@@ -479,10 +480,10 @@ pub(super) fn liste(
         // Un chantier bloqué : la vue y va (ce n'est pas une unité qu'on suit).
         let chantier =
             s.alertes.iter().find(|a| a.unite == b.0 && a.genre == GenreAlerte::ChantierBloque).map(|a| a.pos);
-        match (chantier, vue.0.as_mut()) {
-            (Some(p), Some(v)) => {
+        match (chantier, vue.0.as_ref()) {
+            (Some(p), Some(_)) => {
                 suivi.0 = None;
-                v.centre = p;
+                viser.write(crate::app::Viser::centre(p));
             }
             _ => {
                 sel.selection = Selection([b.0].into_iter().collect());
