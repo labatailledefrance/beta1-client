@@ -4,11 +4,6 @@
 
 ecritures = [
     "accessibilite::Accessibilite <- interface",
-    "app::ChargementRes <- carte_lieux",
-    "app::ChargementRes <- terrain",
-    "app::DonneesRes <- carte_lieux",
-    "app::DonneesRes <- controle",
-    "app::DonneesRes <- terrain",
     "ciel_rendu::HeureImposee <- editeur",
     "constructions::Pose <- interface",
     "constructions::PosesConstructions <- editeur",
@@ -21,7 +16,6 @@ ecritures = [
     "options::Graphismes <- interface",
     "options::Touches <- interface",
     "options::Volumes <- interface",
-    "terrain::Terrain <- feux",
     "vehicules::PosesVehicules <- app",
     "vehicules::PosesVehicules <- editeur",
     "volumes::Volumes <- nucleaire",
@@ -40,14 +34,11 @@ motifs = []
 "editeur::app::interface" = 191
 "editeur::app::proprietes" = 210
 "editeur::app::souris" = 208
-"feux::mailler" = 188
 "feux::poser" = 172
 "foule::poser" = 161
 "nucleaire::animer" = 362
 "sons::boucles" = 194
 "state::ClientState::receive" = 217
-"terrain::mailler" = 183
-"terrain::recevoir" = 188
 "vehicules::poser" = 164
 
 [fichiers]

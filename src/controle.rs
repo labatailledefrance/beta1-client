@@ -28,7 +28,7 @@ use beta1_common::carte::{N, SANS_COMMUNE, Tuile};
 use beta1_common::communes::Communes;
 use beta1_common::protocol::EtatCommune;
 
-use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Signaler, StateRes, VueRes};
 use crate::donnees;
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
@@ -290,7 +290,12 @@ impl Plugin for ControlePlugin {
 }
 
 /// Demande `communes.bin` (ligne `communes` du MANIFESTE), puis le lit.
-fn charger(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mut c: ResMut<ControleRes>) {
+fn charger(
+    requetes: NonSend<Requetes<Req>>,
+    donnees: Res<DonneesRes>,
+    mut c: ResMut<ControleRes>,
+    mut signaler: MessageWriter<Signaler>,
+) {
     if !c.demandee
         && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_communes)
     {
@@ -298,16 +303,15 @@ fn charger(requetes: NonSend<Requetes<Req>>, mut donnees: ResMut<DonneesRes>, mu
         c.demandee = true;
     }
     for (_, r) in requetes.drain() {
-        let e = donnees.0.empreinte_communes.clone().unwrap_or_default();
-        match r.map_err(|e| e.to_string()).and_then(|rep| {
-            donnees::verifier("communes.bin", &rep.octets, &e)?;
-            Communes::decode(&rep.octets).map_err(|_| "communes.bin illisible".to_owned())
-        }) {
+        let e = donnees.0.empreinte_communes.as_deref().unwrap_or_default();
+        match donnees::lire("communes.bin", r.map(|rep| rep.octets), e, Communes::decode) {
             Ok(x) => {
                 info!("communes : {}", x.communes().len());
                 c.communes = Some(x);
             }
-            Err(e) => donnees.0.erreur = Some(e),
+            Err(e) => {
+                signaler.write(Signaler::Erreur(e));
+            }
         }
     }
 }

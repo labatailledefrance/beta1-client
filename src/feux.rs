@@ -35,12 +35,14 @@ use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, Speci
 use bevy::shader::ShaderRef;
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{FeuTile, TICKS_PER_SECOND};
+use beta1_common::protocol::{BATIMENT_EFFONDRE, BATIMENT_EN_FEU, FeuTile, TICKS_PER_SECOND};
 
-use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::app::{DonneesRes, GlobeRes, StateRes, VueRes};
 use crate::arbres::Foret;
-use crate::grain::Tableau;
+use crate::batiments::Bati;
+use crate::grain::{self, Tableau};
 use crate::relief::Sol;
+use crate::reseau::Requetes;
 use crate::state::DUREE_EXPLOSIONS;
 use crate::terrain::Terrain;
 
@@ -192,9 +194,10 @@ impl Plugin for FeuxPlugin {
             .init_resource::<Feux>()
             .init_resource::<PlanchesEffets>()
             .init_resource::<crate::prevision::Prevision>()
+            .insert_non_send(Requetes::<Req>::new())
             .add_systems(
                 Update,
-                (crate::prevision::lancer, crate::prevision::montrer, mailler, poser)
+                (charger, crate::prevision::lancer, crate::prevision::montrer, mailler, poser)
                     .chain()
                     .after(crate::app::placer_camera),
             );
@@ -240,7 +243,7 @@ struct Communs {
 struct Feux {
     tiles: BTreeMap<TileId, Rendu>,
     communs: Option<Communs>,
-    /// Planches reçues, à poser comme image.
+    /// Planches d'effets, une fois reçues et posées comme image.
     planches: Option<Handle<Image>>,
     /// Explosions, par (position, tick de réception).
     explosions: BTreeMap<(i32, i32, i32, i32, u64), Boule>,
@@ -632,29 +635,109 @@ fn placer<M: Material>(
     }
 }
 
+/// Requête des planches d'effets (`effets.p24t`, publication d'assets).
+#[derive(Clone, Copy)]
+struct Req;
+
+/// Planches d'effets lues, avec ou sans la planche d'explosion.
+fn lire_planches(octets: &[u8]) -> Option<Tableau> {
+    grain::decoder(octets, COUCHES_EXPLOSIONS).or_else(|| grain::decoder(octets, COUCHES))
+}
+
+/// Demande les planches d'effets une fois la publication connue, puis les pose comme image.
+fn charger(
+    requetes: NonSend<Requetes<Req>>,
+    donnees: Res<DonneesRes>,
+    mut demandees: Local<bool>,
+    mut feux: ResMut<Feux>,
+    mut images: ResMut<Assets<Image>>,
+    mut partagees: ResMut<PlanchesEffets>,
+) {
+    if !*demandees && let Some(p) = &donnees.0.publications {
+        requetes.get_essentiel(Req, &p.url_assets(CHEMIN));
+        *demandees = true;
+    }
+    for (_, r) in requetes.drain() {
+        let Some(t) = r.ok().and_then(|rep| lire_planches(&rep.octets)) else {
+            warn!("{CHEMIN} absent ou illisible : feu sans flammes");
+            continue;
+        };
+        info!("effets : {} couches de {} px", t.couches, t.cote);
+        let couches = t.couches;
+        let h = images.add(image_planches(t));
+        *partagees = PlanchesEffets { image: Some(h.clone()), couches };
+        feux.planches = Some(h);
+    }
+}
+
+/// Rend tout ce qui est dessiné d'une tile.
+fn rendre(commands: &mut Commands, meshes: &mut Assets<Mesh>, r: Rendu) {
+    for (e, h) in [r.flammes, r.fumee, r.brule, r.sol_feu].into_iter().flatten() {
+        commands.entity(e).despawn();
+        meshes.remove(&h);
+    }
+    for (e, ..) in r.lueurs {
+        commands.entity(e).despawn();
+    }
+}
+
+/// Bâtiments en feu d'une tile, d'après l'état du feu et les dégâts de chacun ; aucun si
+/// l'état reçu ne va pas avec les bâtiments chargés.
+fn batiments_en_feu(etats: &[u8], degats: &[u8], bati: &Bati) -> Vec<BatimentEnFeu> {
+    if etats.len() != bati.bats.len() {
+        return Vec::new();
+    }
+    let centres = bati.centres();
+    etats
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| **e == BATIMENT_EN_FEU)
+        .map(|(i, _)| {
+            let b = &bati.bats[i];
+            BatimentEnFeu {
+                centre: centres[i],
+                hauteur: bati.repli.hauteur(b),
+                rayon: (beta1_common::batiment::emprise(b) / std::f32::consts::PI).sqrt().max(1.5),
+                effondre: degats.get(i) == Some(&BATIMENT_EFFONDRE),
+                graine: b.id,
+            }
+        })
+        .collect()
+}
+
+/// Lumières d'une tile en feu : une par quart de tile (500 m), au milieu de ses cases en feu,
+/// avec leur nombre ; un bâtiment en feu compte pour cent cases. Une seule par tile faisait de
+/// loin une grille de taches orange, une par kilomètre.
+fn foyers(cases: impl Iterator<Item = u32>, batiments: &[BatimentEnFeu]) -> Vec<([f32; 2], u32)> {
+    let mut quarts = [(0.0f64, 0.0f64, 0u32); 4];
+    for (c, poids) in cases.map(|k| (centre(k), 1)).chain(batiments.iter().map(|b| (b.centre, 100))) {
+        let q = &mut quarts[usize::from(c[0] >= 0.0) + 2 * usize::from(c[1] >= 0.0)];
+        q.0 += f64::from(c[0]) * f64::from(poids);
+        q.1 += f64::from(c[1]) * f64::from(poids);
+        q.2 += poids;
+    }
+    quarts
+        .into_iter()
+        .filter(|q| q.2 > 0)
+        .map(|(x, y, n)| ([(x / f64::from(n)) as f32, (y / f64::from(n)) as f32], n))
+        .collect()
+}
+
 /// Refait les maillages des tiles dont l'état du feu a changé (et dont le relief est là).
 #[allow(clippy::too_many_arguments)]
 fn mailler(
     mut commands: Commands,
     state: Res<StateRes>,
     nucleaire: Res<crate::nucleaire::Nucleaire>,
-    mut terrain: ResMut<Terrain>,
+    terrain: Res<Terrain>,
     mut feux: ResMut<Feux>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,
     mut materiaux: ResMut<Assets<StandardMaterial>>,
-    mut partagees: ResMut<PlanchesEffets>,
     (prevision, vue): (Res<crate::prevision::Prevision>, Res<VueRes>),
 ) {
     let f = &mut *feux;
-    if let Some(t) = terrain.prendre_effets() {
-        let couches = t.couches;
-        let h = images.add(image_planches(t));
-        *partagees = PlanchesEffets { image: Some(h.clone()), couches };
-        f.planches = Some(h);
-    }
     // Sans planches (fichier absent), pas de flammes : le sol brûlé et la fumée des explosions restent.
     let Some(planches) = f.planches.clone() else { return };
     let communs = f.communs.get_or_insert_with(|| {
@@ -696,16 +779,8 @@ fn mailler(
         })
         .copied()
         .collect();
-    for t in partis {
-        if let Some(r) = f.tiles.remove(&t) {
-            for (e, h) in [r.flammes, r.fumee, r.brule, r.sol_feu].into_iter().flatten() {
-                commands.entity(e).despawn();
-                meshes.remove(&h);
-            }
-            for (e, ..) in r.lueurs {
-                commands.entity(e).despawn();
-            }
-        }
+    for r in partis.iter().filter_map(|t| f.tiles.remove(t)) {
+        rendre(&mut commands, &mut meshes, r);
     }
     let toutes: std::collections::BTreeSet<TileId> =
         state.0.feux.keys().chain(state.0.feux_bati.keys()).copied().chain(prevision.tiles()).collect();
@@ -752,24 +827,8 @@ fn mailler(
         r.souffle = souffle;
         r.bati = bati;
         let degats = state.0.degats.get(t);
-        let en_feu: Vec<BatimentEnFeu> = match (feux_bati, bati_tile) {
-            (Some(fx), Some(bt)) if fx.len() == bt.bats.len() => {
-                let centres = bt.centres();
-                fx.iter()
-                    .enumerate()
-                    .filter(|(_, f)| **f == beta1_common::protocol::BATIMENT_EN_FEU)
-                    .map(|(i, _)| {
-                        let b = &bt.bats[i];
-                        BatimentEnFeu {
-                            centre: centres[i],
-                            hauteur: bt.repli.hauteur(b),
-                            rayon: (beta1_common::batiment::emprise(b) / std::f32::consts::PI).sqrt().max(1.5),
-                            effondre: degats.and_then(|d| d.get(i)).copied() == Some(3),
-                            graine: b.id,
-                        }
-                    })
-                    .collect()
-            }
+        let en_feu = match (feux_bati, bati_tile) {
+            (Some(etats), Some(b)) => batiments_en_feu(etats, degats.map_or(&[][..], |d| &d[..]), b),
             _ => Vec::new(),
         };
         let abattu =
@@ -779,30 +838,10 @@ fn mailler(
         placer(&mut commands, &mut meshes, &mut r.fumee, fumee.maillage(), &mat_fumee, true);
         placer(&mut commands, &mut meshes, &mut r.brule, sol_brule(etat, sol), &mat_brule, false);
         placer(&mut commands, &mut meshes, &mut r.sol_feu, sol_en_feu(etat, sol, foret, &abattu), &mat_lueur, false);
-        // Lumières : une par quart de tile (500 m), au milieu de ses cases en feu, d'autant plus
-        // forte qu'elles sont nombreuses ; un bâtiment en feu compte pour cent cases. Une seule
-        // par tile faisait de loin une grille de taches orange, une par kilomètre.
-        let mut quarts = [(0.0f64, 0.0f64, 0u32); 4];
-        let mut compter = |c: [f32; 2], poids: u32| {
-            let q = &mut quarts[usize::from(c[0] >= 0.0) + 2 * usize::from(c[1] >= 0.0)];
-            q.0 += f64::from(c[0]) * f64::from(poids);
-            q.1 += f64::from(c[1]) * f64::from(poids);
-            q.2 += poids;
-        };
-        for k in etat.en_feu.cases() {
-            compter(centre(k), 1);
-        }
-        for b in &en_feu {
-            compter(b.centre, 100);
-        }
         for (e, ..) in r.lueurs.drain(..) {
             commands.entity(e).despawn();
         }
-        for (sx, sy, n) in quarts {
-            if n == 0 {
-                continue;
-            }
-            let m = [(sx / f64::from(n)) as f32, (sy / f64::from(n)) as f32];
+        for (m, n) in foyers(etat.en_feu.cases(), &en_feu) {
             let e = commands
                 .spawn((
                     Transform::default(),
@@ -1011,6 +1050,33 @@ mod tests {
         for k in [0, 1, 777, 249_999] {
             assert_eq!(case(centre(k)), k);
         }
+    }
+
+    #[test]
+    fn un_foyer_par_quart_de_tile() {
+        assert!(foyers([].into_iter(), &[]).is_empty());
+        // Deux cases voisines au sud-ouest, un bâtiment au nord-est, qui compte pour cent.
+        let b = BatimentEnFeu { centre: [100.0, 200.0], hauteur: 9.0, rayon: 5.0, effondre: false, graine: 1 };
+        let f = foyers([0, 1].into_iter(), &[b]);
+        assert_eq!(f, [([-498.0, -499.0], 2), ([100.0, 200.0], 100)]);
+        // Une case de plus à côté du bâtiment déplace à peine son foyer.
+        let b = BatimentEnFeu { centre: [100.0, 200.0], hauteur: 9.0, rayon: 5.0, effondre: false, graine: 1 };
+        let f = foyers([case([201.0, 201.0])].into_iter(), &[b]);
+        assert!(f.len() == 1 && f[0].1 == 101 && (f[0].0[0] - 101.0).abs() < 0.1, "{f:?}");
+    }
+
+    #[test]
+    fn planches_avec_ou_sans_explosion() {
+        let fichier = |couches: u32| {
+            let mut b = b"P24T".to_vec();
+            b.extend([1u32.to_le_bytes(), couches.to_le_bytes()].concat());
+            b.resize(12 + 4 * couches as usize, 0);
+            b
+        };
+        for c in [COUCHES, COUCHES_EXPLOSIONS] {
+            assert_eq!(lire_planches(&fichier(c)).map(|t| t.couches), Some(c));
+        }
+        assert!(lire_planches(&fichier(3)).is_none());
     }
 
     #[test]

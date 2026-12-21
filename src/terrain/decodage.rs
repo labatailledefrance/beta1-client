@@ -1,0 +1,200 @@
+//! Décodage des tiles reçues, en tâches de fond sur tous les cœurs (relief, sol, bâtiments,
+//! semis des arbres : quelques millisecondes par tile). [`decoder`] ne dépend que des octets de
+//! la tile : cases constructibles, estran et pistes y sont calculés comme au serveur.
+
+use beta1_common::geo::TileId;
+use beta1_common::piste::{self, Piste};
+use beta1_common::tile::sections::{self, Bitmap};
+use beta1_common::tile::{self, SectionId, Tile, passage, relief as rel};
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
+
+use super::{Communes10m, Terrain, Tuile, attendue, maree};
+use crate::arbres::{self, Foret};
+use crate::batiments::Bati;
+use crate::modeles_arbres::Region;
+use crate::relief::Sol;
+use crate::sol;
+
+/// Tiles décodées en même temps, en tâches de fond.
+const DECODAGES_EN_VOL: usize = 16;
+
+/// Décodage d'une tile en tâche de fond.
+pub(super) type Decodage = Task<Result<Option<Decodee>, ()>>;
+
+/// Tile décodée.
+pub(super) struct Decodee {
+    pub sol: Sol,
+    pub bati: Option<Bati>,
+    /// Classes du sol (`sol::classes`).
+    pub classes: Vec<u8>,
+    pub foret: Option<Foret>,
+    /// Cases de 2 m où l'on bâtit.
+    pub constructibles: Option<Bitmap>,
+    pub pistes: Vec<Piste>,
+    /// Estran : (case, altitude en cm), par altitude.
+    pub estran: Vec<(u32, i32)>,
+    pub communes: Option<Communes10m>,
+    /// Occupation du sol à 2 m.
+    pub occupation: Option<Vec<u8>>,
+}
+
+/// Lance le décodage des tiles reçues. L'estran d'une tile se calcule depuis sa plus haute mer :
+/// les marées d'abord.
+pub(super) fn lancer(t: &mut Terrain) {
+    while t.decodages.len() < DECODAGES_EN_VOL && maree::pretes(t) {
+        let Some((id, k, b)) = t.recues.pop_front() else { break };
+        let plus_haute_mer = t.marees.as_ref().and_then(|m| m.as_ref()?.constantes(id)).map(|c| c.plus_haute_mer());
+        // Région forestière du département de la tile (modèles d'arbres pondérés).
+        let region =
+            t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
+        let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer) });
+        t.decodages.push((id, k, tache));
+    }
+}
+
+/// Range les tiles dont le décodage est fini.
+pub(super) fn poser(t: &mut Terrain) {
+    let mut i = 0;
+    while i < t.decodages.len() {
+        let Some(r) = block_on(future::poll_once(&mut t.decodages[i].2)) else {
+            i += 1;
+            continue;
+        };
+        let (id, k, _) = t.decodages.swap_remove(i);
+        ranger(t, id, k, r);
+    }
+}
+
+/// Range une tile décodée. Oubliée entre-temps (caméra partie), ou déjà prête (décodée deux
+/// fois), le résultat est jeté : écraser une tile prête perdrait les entités de ses maillages,
+/// qui resteraient affichées sous les nouveaux.
+fn ranger(t: &mut Terrain, id: TileId, departement: usize, r: Result<Option<Decodee>, ()>) {
+    if !attendue(&t.tiles, id) {
+        return;
+    }
+    let etat = match r {
+        Ok(Some(d)) => Tuile::prete(d, departement),
+        Ok(None) => Tuile::Absente,
+        Err(()) => {
+            warn!("relief : tile ({}, {}) illisible", id.ix, id.iy);
+            Tuile::Absente
+        }
+    };
+    t.tiles.insert(id, etat);
+}
+
+/// Section `id` d'une tile, lue par `lire` ; absente ou illisible : `None`.
+fn section<T, E>(t: &Tile, id: SectionId, lire: impl FnOnce(&[u8]) -> Result<T, E>) -> Option<T> {
+    lire(&t.section(id).ok().flatten()?).ok()
+}
+
+/// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
+/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière) ; `Ok(None)` pour une
+/// tile sans relief (pleine mer : la carte suffit). Hors du relief, une section illisible
+/// manque, sans perdre la tile.
+fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) -> Result<Option<Decodee>, ()> {
+    let t = tile::decode(b, true).map_err(|_| ())?;
+    let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
+    let r = rel::decode(&r, 2).map_err(|_| ())?;
+    let occupation = section(&t, SectionId::Occupation, |o| sections::occupation(o).map(<[u8]>::to_vec));
+    let occ = occupation.as_deref();
+    let Some(sol) = Sol::new(&r, occ) else { return Ok(None) };
+    let bati = match t.section(SectionId::Buildings).ok().flatten().map(|b| sections::buildings(&b)) {
+        Some(Ok(v)) if !v.is_empty() => Some(Bati::new(v)),
+        Some(Err(_)) => {
+            warn!("bâtiments illisibles");
+            None
+        }
+        _ => None,
+    };
+    let reseau = section(&t, SectionId::Network, sections::network);
+    let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
+    let foret = occ.map(|o| arbres::semer(id, o, &classes)).filter(|a| !a.is_empty()).map(|a| Foret::new(a, region));
+    // Cases constructibles et estran : le même calcul que le serveur.
+    let franchissable = section(&t, SectionId::Passable, sections::passable);
+    let exclues = section(&t, SectionId::Zone, sections::zone).and_then(|z| z.excluded);
+    let passages = occ.map(|o| passage::calculer(o, franchissable.as_ref(), exclues.as_ref()));
+    let constructibles = passages.as_deref().map(passage::constructibles);
+    let estran = match (occ, &passages, plus_haute_mer) {
+        (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),
+        _ => Vec::new(),
+    };
+    let pistes = section(&t, SectionId::Places, sections::places).map(|l| piste::pistes(&l)).unwrap_or_default();
+    let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
+    Ok(Some(Decodee { sol, bati, classes, foret, constructibles, pistes, estran, communes, occupation }))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::essais::{self, BATIMENT, COMMUNE, tile_en};
+    use super::*;
+
+    /// La tile d'essai décodée, sous une plus haute mer de 3 m.
+    pub fn decodee(id: TileId) -> Decodee {
+        decoder(id, &essais::tile_encodee(id), Region::Atlantique, Some(300)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn tile_entiere() {
+        let d = decodee(tile_en(146));
+        assert_eq!(d.sol.altitude([100.0, 0.0]), 10.0);
+        assert_eq!(d.bati.as_ref().map(|b| b.bats[0].id), Some(BATIMENT));
+        let case = |i: usize, j: usize| j * 500 + i;
+        let classe = |i, j| d.classes[case(i, j)];
+        assert_eq!((classe(50, 250), classe(470, 30)), (sol::classe::MER, sol::classe::FORET));
+        let foret = d.foret.as_ref().unwrap();
+        let plantes: Vec<usize> = (0..arbres::MORCEAUX).filter(|&k| !foret.morceaux[k].is_empty()).collect();
+        assert_eq!(plantes, [arbres::morceau([480.0, -480.0])], "le bois du coin sud-est, rien ailleurs");
+        let c = d.constructibles.as_ref().unwrap();
+        assert!(!c.get(50, 250) && c.get(300, 250));
+        assert_eq!(d.pistes.len(), 1);
+        assert_eq!(d.communes.as_ref().and_then(|c| c.code([0.0, 0.0])), Some(COMMUNE));
+        assert_eq!(d.occupation.as_ref().map(Vec::len), Some(500 * 500));
+    }
+
+    #[test]
+    fn estran_sous_la_plus_haute_mer() {
+        let id = tile_en(146);
+        let a = |d: &Decodee, i: u32| d.estran.iter().any(|&(k, _)| k == 250 * 500 + i);
+        let d = decodee(id);
+        assert!(a(&d, 120) && !a(&d, 300), "la grève à 1 m, pas la terre à 10 m");
+        // Plus haute mer sous la grève : elle ne se couvre pas ; tile hors des marées : pas d'estran.
+        let octets = essais::tile_encodee(id);
+        let basse = decoder(id, &octets, Region::Atlantique, Some(50)).unwrap().unwrap();
+        assert!(!a(&basse, 120));
+        assert!(decoder(id, &octets, Region::Atlantique, None).unwrap().unwrap().estran.is_empty());
+    }
+
+    #[test]
+    fn tile_sans_relief_illisible_ou_abimee() {
+        let id = tile_en(146);
+        assert!(matches!(decoder(id, &essais::pleine_mer(id), Region::Atlantique, None), Ok(None)));
+        assert!(decoder(id, b"pas une tile", Region::Atlantique, None).is_err());
+        let mut fausse = essais::tile_encodee(id);
+        fausse[40] ^= 1;
+        assert!(decoder(id, &fausse, Region::Atlantique, None).is_err(), "empreinte fausse");
+        // Bâtiments illisibles : la tile reste, sans eux.
+        let d = decoder(id, &essais::batiments_illisibles(id), Region::Atlantique, None).unwrap().unwrap();
+        assert!(d.bati.is_none() && d.sol.altitude([100.0, 0.0]) == 10.0);
+    }
+
+    #[test]
+    fn decodee_rangee_si_la_tile_est_attendue() {
+        let mut t = Terrain::default();
+        for ix in [146, 147, 148] {
+            t.tiles.insert(tile_en(ix), Tuile::Demandee);
+        }
+        ranger(&mut t, tile_en(146), 3, Ok(Some(decodee(tile_en(146)))));
+        ranger(&mut t, tile_en(147), 0, Ok(None));
+        ranger(&mut t, tile_en(148), 0, Err(()));
+        ranger(&mut t, tile_en(149), 0, Ok(None));
+        assert!(matches!(t.tiles.get(&tile_en(146)), Some(Tuile::Prete { departement: 3, .. })));
+        assert!(matches!(t.tiles.get(&tile_en(147)), Some(Tuile::Absente)));
+        assert!(matches!(t.tiles.get(&tile_en(148)), Some(Tuile::Absente)));
+        assert!(!t.tiles.contains_key(&tile_en(149)), "oubliée pendant son décodage");
+        // Décodée une seconde fois : la tile prête reste.
+        ranger(&mut t, tile_en(146), 0, Ok(None));
+        assert!(matches!(t.tiles.get(&tile_en(146)), Some(Tuile::Prete { departement: 3, .. })));
+    }
+}

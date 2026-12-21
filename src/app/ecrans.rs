@@ -75,6 +75,31 @@ pub(super) struct EcranLignes;
 #[derive(Component)]
 pub(super) struct EcranBarre;
 
+/// Ce que les autres modules signalent des données qu'ils chargent : l'app seule écrit l'écran
+/// de chargement et l'état des données.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub(crate) enum Signaler {
+    /// Avancement d'une étape de l'écran de chargement : (faits, total) ; total nul : rien à charger.
+    Etape(Etape, u32, u32),
+    /// Un fichier indispensable manque ou est refusé : montré au joueur.
+    Erreur(String),
+}
+
+/// Note ce que les modules ont signalé, dans l'ordre ; avant l'écran de chargement, pour qu'il
+/// ne se ferme pas sur l'avancement d'une image passée.
+pub(crate) fn noter_chargement(
+    mut lus: MessageReader<Signaler>,
+    mut c: ResMut<ChargementRes>,
+    mut donnees: ResMut<DonneesRes>,
+) {
+    for s in lus.read() {
+        match s {
+            Signaler::Etape(e, faits, total) => c.0.noter(*e, *faits, *total),
+            Signaler::Erreur(e) => donnees.0.erreur = Some(e.clone()),
+        }
+    }
+}
+
 /// Écran de chargement : note les étapes de ce module, affiche l'avancement ; une
 /// fois tout prêt, passe la main à l'introduction, qui le fermera ; une erreur y reste affichée.
 #[allow(clippy::too_many_arguments)]
@@ -420,4 +445,27 @@ pub(super) fn poser_ouverture(commands: &mut Commands, racine: Entity) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    #[test]
+    fn chargement_signale_par_les_modules() {
+        let mut w = World::new();
+        w.init_resource::<Messages<Signaler>>();
+        w.init_resource::<ChargementRes>();
+        w.init_resource::<DonneesRes>();
+        w.write_message(Signaler::Etape(Etape::Lieux, 0, 1));
+        w.write_message(Signaler::Etape(Etape::Lieux, 1, 1));
+        w.write_message(Signaler::Etape(Etape::ReliefDepart, 3, 9));
+        w.write_message(Signaler::Erreur("lieux.bin illisible".into()));
+        w.run_system_once(noter_chargement).unwrap();
+        let c = &w.resource::<ChargementRes>().0;
+        assert!(c.finie(Etape::Lieux) && !c.finie(Etape::ReliefDepart));
+        assert_eq!(w.resource::<DonneesRes>().0.erreur.as_deref(), Some("lieux.bin illisible"));
+    }
 }

@@ -119,10 +119,22 @@ pub fn verifier(nom: &str, octets: &[u8], empreinte: &str) -> Result<(), String>
     }
 }
 
-/// Lit `monde.bin` (masque des terres du globe) : empreinte, puis décodage strict.
+/// Lit un fichier national reçu (ou l'échec de sa requête) : empreinte annoncée par le
+/// MANIFESTE, puis décodage strict.
+pub fn lire<T, E>(
+    nom: &str,
+    recu: Result<impl AsRef<[u8]>, impl std::fmt::Display>,
+    empreinte: &str,
+    decoder: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<T, String> {
+    let octets = recu.map_err(|e| e.to_string())?;
+    verifier(nom, octets.as_ref(), empreinte)?;
+    decoder(octets.as_ref()).map_err(|_| format!("{nom} illisible"))
+}
+
+/// Lit `monde.bin` (masque des terres du globe).
 pub fn lire_monde(octets: &[u8], empreinte: &str) -> Result<beta1_common::monde::Monde, String> {
-    verifier("monde.bin", octets, empreinte)?;
-    beta1_common::monde::Monde::decode(octets).map_err(|_| "monde.bin illisible".to_owned())
+    lire("monde.bin", Ok::<_, String>(octets), empreinte, beta1_common::monde::Monde::decode)
 }
 
 /// La publication de tiles a une carte de fond (ligne `carte <empreinte>` du MANIFESTE).
@@ -130,10 +142,9 @@ pub fn a_une_carte(manifeste: &str) -> bool {
     entrees(manifeste).any(|l| l.starts_with("carte "))
 }
 
-/// Lit `index.bin` : empreinte annoncée par le MANIFESTE, puis décodage strict.
+/// Lit `index.bin`.
 pub fn lire_index(octets: &[u8], empreinte: &str) -> Result<NationalIndex, String> {
-    verifier("index.bin", octets, empreinte)?;
-    NationalIndex::decode(octets).map_err(|_| "index.bin illisible".to_owned())
+    lire("index.bin", Ok::<_, String>(octets), empreinte, NationalIndex::decode)
 }
 
 /// Nombre de fichiers d'une publication d'assets (`<sha256>  <chemin>` par ligne).
@@ -255,6 +266,17 @@ mod tests {
         assert_eq!(lire_index(&b, &e), Ok(x));
         assert!(lire_index(&b, "0000000000000000").is_err());
         assert!(lire_index(b"faux", &blake3::hash(b"faux").to_hex()[..16]).is_err());
+    }
+
+    #[test]
+    fn fichier_national() {
+        let e = blake3::hash(b"abc").to_hex()[..16].to_owned();
+        let longueur = |b: &[u8]| if b.is_empty() { Err(()) } else { Ok(b.len()) };
+        assert_eq!(lire("x.bin", Ok::<_, String>(b"abc"), &e, longueur), Ok(3));
+        assert_eq!(lire("x.bin", Err::<Vec<u8>, _>("HTTP 404"), &e, longueur), Err("HTTP 404".to_owned()));
+        assert_eq!(lire("x.bin", Ok::<_, String>(b"abc"), &e, |_| Err::<(), _>(())), Err("x.bin illisible".to_owned()));
+        let faux = lire("x.bin", Ok::<_, String>(b"abd"), &e, longueur).unwrap_err();
+        assert!(faux.starts_with("x.bin : empreinte ") && faux.ends_with(&e), "{faux}");
     }
 
     #[test]
