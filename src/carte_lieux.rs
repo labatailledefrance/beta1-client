@@ -69,26 +69,8 @@ impl Plugin for CarteLieuxPlugin {
     }
 }
 
-/// Préférence gardée : fichier `cle` du dossier des préférences ([`crate::dossiers::configuration`]).
-fn fichier_pref(cle: &str) -> Option<std::path::PathBuf> {
-    Some(crate::dossiers::configuration()?.join(cle))
-}
-
-/// Préférence `cle`, si elle est gardée.
-pub(crate) fn lire_pref(cle: &str) -> Option<String> {
-    std::fs::read_to_string(fichier_pref(cle)?).ok()
-}
-
-/// Garde la préférence `cle`.
-pub(crate) fn ecrire_pref(cle: &str, v: &str) {
-    if let Some(f) = fichier_pref(cle) {
-        let _ = f.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(f, v);
-    }
-}
-
 fn lire_boutons(mut c: ResMut<CarteLieux>) {
-    if let Some(s) = lire_pref(CLE) {
+    if let Some(s) = crate::dossiers::lire_pref(CLE) {
         c.boutons = Boutons::lire(&s);
     }
 }
@@ -195,8 +177,8 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Ent
                 RelativeCursorPosition::default(),
                 crate::interface::Bloque,
                 BoutonCategorie(cat),
-                BackgroundColor(crate::interface::charte::PANNEAU),
-                BorderColor::all(crate::interface::charte::TRAIT),
+                BackgroundColor(crate::charte::PANNEAU),
+                BorderColor::all(crate::charte::TRAIT),
                 Node {
                     padding: UiRect::axes(px(8), px(1)),
                     border: UiRect::all(px(1)),
@@ -249,7 +231,7 @@ fn cliquer(
         }
     }
     if change {
-        ecrire_pref(CLE, &c.boutons.ecrire());
+        crate::dossiers::ecrire_pref(CLE, &c.boutons.ecrire());
     }
 }
 

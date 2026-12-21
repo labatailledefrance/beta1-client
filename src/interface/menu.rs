@@ -17,9 +17,9 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use super::charte::*;
 use super::options;
 use crate::app::{OuvertureRes, ServeurRes, au_menu};
+use crate::charte::*;
 use crate::lancement::{Etat, OFFICIEL, Relance};
 use crate::options::Touches;
 use crate::serveurs::{self, NOM_PAR_DEFAUT, Serveur};

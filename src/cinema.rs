@@ -15,8 +15,9 @@ use bevy::prelude::*;
 
 use beta1_common::geo::Pos;
 
+use crate::annonces::{Annonce, Annoncer};
 use crate::app::{SelectionRes, VueRes};
-use crate::interface::{Annonce, Annoncer, ChangerSuivi};
+use crate::interface::ChangerSuivi;
 use crate::options::{Action, Touches};
 
 /// Durée d'un segment de trajectoire (s).
@@ -69,7 +70,7 @@ impl Plugin for CinemaPlugin {
                 .chain()
                 .after(crate::interface::suivre)
                 .run_if(crate::app::jeu_ouvert)
-                .run_if(crate::interface::options::menu_ferme),
+                .in_set(crate::app::CommandesDuJeu),
         );
     }
 }

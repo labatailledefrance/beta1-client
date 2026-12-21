@@ -44,7 +44,7 @@
 //!   au-dessus du relief, regard au cap `cap` (degrés, 0 = nord, sens horaire), `site` degrés
 //!   au-dessus de l'horizon.
 
-use crate::interface::Annoncer;
+use crate::annonces::Annoncer;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
@@ -368,7 +368,7 @@ fn declencher(
     state: Res<StateRes>,
     chargement: Res<crate::app::ChargementRes>,
     vue: Res<VueRes>,
-    mut toast: MessageWriter<crate::interface::Annonce>,
+    mut toast: MessageWriter<crate::annonces::Annonce>,
     carte_res: Res<crate::app::CarteRes>,
     (ex, jeu): (Res<crate::app::Extrapolees>, Res<crate::app::TempsDuJeu>),
     mut n: ResMut<Nucleaire>,

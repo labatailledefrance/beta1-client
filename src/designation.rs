@@ -17,8 +17,8 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue};
 
 use crate::app::{Extrapolees, SelectionRes, Transbordement, sol};
+use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
-use crate::interface::charte::{KO, PAPIER, alerte};
 use crate::selection::{self, RAYON_AERONEF, RAYON_VEHICULE};
 use crate::state::ClientState;
 use crate::terrain::Terrain;
@@ -571,7 +571,7 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
 
 /// Cerne le bâtiment dont la fiche est ouverte (en couleur amie, sous la surbrillance).
 pub(crate) fn cerner_fiche(s: &Scene, g: &mut Gizmos<TraitsDesignes>, contour: Vec<Pos>) {
-    cerner(g, s, &Objet::Contour(contour), 1.0, crate::interface::charte::AMI);
+    cerner(g, s, &Objet::Contour(contour), 1.0, crate::charte::AMI);
 }
 
 /// Dessine la surbrillance, les choix possibles et les éclats.
@@ -612,7 +612,7 @@ pub struct Bulle;
 
 /// Crée la bulle du curseur et l'anneau des icônes.
 pub fn poser_noeuds(mut commands: Commands) {
-    use crate::interface::charte::{PANNEAU, Style, TRAIT_CLAIR};
+    use crate::charte::{PANNEAU, Style, TRAIT_CLAIR};
     commands.spawn((
         Bulle,
         Node {

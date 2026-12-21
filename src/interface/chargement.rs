@@ -21,12 +21,13 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::protocol::DepotVue;
 
-use super::charte::*;
 use super::patrouille::Patrouillage;
-use super::{Affichage, Annoncer, BARRE, PanneauDe, Toast, panneau};
+use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
+use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
+use crate::charte::*;
 use crate::commandement::{self, Ordre, quantite};
-use crate::selection::Textes;
+use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
 const MAX_DEPOTS: usize = 4;

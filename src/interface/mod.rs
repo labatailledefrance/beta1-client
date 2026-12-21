@@ -6,12 +6,11 @@
 //! [`crate::commandement`].
 //!
 //! Les autres modules ne touchent ni au toast ni au suivi de la caméra : ils envoient une
-//! [`Annonce`] ou un [`ChangerSuivi`], que l'interface applique.
+//! [`Annonce`](crate::annonces::Annonce) ou un [`ChangerSuivi`], que l'interface applique.
 
 pub mod acces;
 pub mod alertes;
 pub(crate) mod chargement;
-pub mod charte;
 mod construction;
 pub(crate) mod dissuasion;
 mod logistique;
@@ -32,12 +31,14 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::protocol::{Consigne, TICKS_PER_SECOND};
 
+use crate::annonces::{Annonce, Annoncer};
 use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
-use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours, Symbole};
+use crate::charte::*;
+use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours};
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::{ConnectionStatus, ordre};
-use charte::*;
+use crate::symboles::Symbole;
 
 /// Hauteur de la barre des affichages (px).
 pub const BARRE: f32 = 52.0;
@@ -126,18 +127,6 @@ impl Toast {
     }
 }
 
-/// Texte à montrer au joueur, en haut de l'écran : les autres modules l'envoient, l'interface
-/// seule écrit le [`Toast`].
-#[derive(Message)]
-pub struct Annonce(pub String);
-
-/// Ce qui montre un texte au joueur : le [`Toast`] dans l'interface, un envoi d'[`Annonce`]
-/// ailleurs. Les aides de l'interface prennent l'un ou l'autre.
-pub trait Annoncer {
-    /// Montre `texte`.
-    fn montrer(&mut self, texte: String);
-}
-
 impl Annoncer for Toast {
     fn montrer(&mut self, texte: String) {
         Toast::montrer(self, texte);
@@ -147,12 +136,6 @@ impl Annoncer for Toast {
 impl Annoncer for ResMut<'_, Toast> {
     fn montrer(&mut self, texte: String) {
         Toast::montrer(self, texte);
-    }
-}
-
-impl Annoncer for MessageWriter<'_, Annonce> {
-    fn montrer(&mut self, texte: String) {
-        self.write(Annonce(texte));
     }
 }
 
@@ -233,6 +216,8 @@ impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Annonce>()
             .add_message::<ChangerSuivi>()
+            // Les commandes du jeu des autres modules ne passent que menu fermé.
+            .configure_sets(Update, crate::app::CommandesDuJeu.run_if(options::menu_ferme))
             .init_resource::<Affichage>()
             .init_resource::<SourisSurInterface>()
             .init_resource::<InterfaceExterne>()

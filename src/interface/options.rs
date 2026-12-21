@@ -17,14 +17,15 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 
-use super::charte::*;
 use super::patrouille::Patrouillage;
 use super::{Bloque, Suivi};
 use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
+use crate::app::Polices;
 use crate::app::{CameraPrincipale, Mode, SelectionRes, ServeurRes, jeu_ouvert};
-use crate::carte_lieux::{ecrire_pref, lire_pref};
+use crate::charte::*;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
+use crate::dossiers::{ecrire_pref, lire_pref};
 use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
 };

@@ -25,7 +25,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geo::Pos;
 
 use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
-use crate::interface::charte::{AMI, DOUX, PANNEAU, TRAIT, alerte};
+use crate::charte::{AMI, DOUX, PANNEAU, TRAIT, alerte};
 use crate::interface::{BARRE, Bloque, ChangerSuivi};
 use crate::population::Etendue;
 use crate::terrain::Terrain;
@@ -169,8 +169,8 @@ pub struct CalquesPlugin {
 
 impl Plugin for CalquesPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(crate::carte_lieux::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
-            .insert_resource(Filtres(crate::carte_lieux::lire_pref(CLE_OUVERTS).is_none_or(|s| s.trim() != "0")))
+        app.insert_resource(crate::dossiers::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
+            .insert_resource(Filtres(crate::dossiers::lire_pref(CLE_OUVERTS).is_none_or(|s| s.trim() != "0")))
             .init_resource::<Mini>();
         if !self.jeu {
             app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
@@ -271,7 +271,7 @@ pub(crate) fn basculer(
     let clic = souris.just_pressed(MouseButton::Left) && bouton.iter().any(RelativeCursorPosition::cursor_over);
     if touches.juste(crate::options::Action::Filtres, &clavier) || clic {
         f.0 = !f.0;
-        crate::carte_lieux::ecrire_pref(CLE_OUVERTS, if f.0 { "1" } else { "0" });
+        crate::dossiers::ecrire_pref(CLE_OUVERTS, if f.0 { "1" } else { "0" });
     }
     let d = if f.0 { Display::Flex } else { Display::None };
     for mut n in &mut colonne {
@@ -303,7 +303,7 @@ fn cliquer(
         }
     }
     if change {
-        crate::carte_lieux::ecrire_pref(CLE, &c.ecrire());
+        crate::dossiers::ecrire_pref(CLE, &c.ecrire());
     }
 }
 

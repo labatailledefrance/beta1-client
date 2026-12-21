@@ -1,0 +1,58 @@
+//! Symboles APP-6 simplifiés des unités, des aéronefs, des munitions et des navires : le
+//! signe de chacun d'après son type du catalogue, sur les cartes du panneau de sélection et
+//! sur la carte (positions).
+
+use beta1_common::catalogue::Catalogue;
+
+/// Symbole APP-6 simplifié : cadre ami, signe de l'arme ou du type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Symbole {
+    /// Infanterie : croix de Saint-André.
+    Infanterie,
+    /// Chef : infanterie, barre de commandement en bas.
+    Chef,
+    /// Mitrailleur : infanterie et flèche (arme collective).
+    Mitrailleur,
+    /// Véhicule à chenilles : ovale en bas du cadre.
+    Chenilles,
+    /// Véhicule à roues : deux roues en bas du cadre.
+    Roues,
+    /// Hélicoptère : nœud papillon couché.
+    Helicoptere,
+    /// Avion : silhouette en aile delta, nez en haut (pas le signe APP-6 de
+    /// la voilure fixe, trop proche du nœud papillon à cette taille).
+    Avion,
+    /// Drone : chevron.
+    Drone,
+    /// Munition en vol (bombe, missile) : corps fuselé, ailettes, nez vers la droite.
+    Munition,
+    /// Navire : coque et superstructure, de profil.
+    Navire,
+}
+
+impl Symbole {
+    /// Symbole d'un type d'unité du catalogue.
+    pub fn unite(c: &Catalogue, genre: u16) -> Symbole {
+        let Some(t) = c.unites().get(usize::from(genre)) else { return Symbole::Infanterie };
+        if t.vehicule.is_some() {
+            let chenille = c.itineraires().get(t.itineraire.0 as usize).is_some_and(|i| i.chenille);
+            return if chenille { Symbole::Chenilles } else { Symbole::Roues };
+        }
+        if t.id.contains("chef") {
+            Symbole::Chef
+        } else if t.id.contains("mitrailleur") {
+            Symbole::Mitrailleur
+        } else {
+            Symbole::Infanterie
+        }
+    }
+
+    /// Symbole d'un type d'aéronef.
+    pub fn aeronef(c: &Catalogue, genre: u16) -> Symbole {
+        match c.aeronefs().get(usize::from(genre)) {
+            Some(a) if a.id.contains("spyranger") || a.id.contains("drone") => Symbole::Drone,
+            Some(a) if a.voilure_fixe.is_some() => Symbole::Avion,
+            _ => Symbole::Helicoptere,
+        }
+    }
+}

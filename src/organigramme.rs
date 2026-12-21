@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use beta1_common::catalogue::{Catalogue, Echelon};
 use beta1_common::protocol::FormationVue;
 
-use crate::selection::Textes;
+use crate::textes::Textes;
 
 /// Formations connues, par numéro, et leurs index (refaits à chaque envoi du serveur).
 #[derive(Debug, Clone, Default, PartialEq)]

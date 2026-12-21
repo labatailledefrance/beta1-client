@@ -325,7 +325,7 @@ fn etiqueter(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
     mut textes: Query<(&mut Text, &mut Node, &mut Visibility, &ComputedNode)>,
-    (acces, polices): (Res<crate::accessibilite::Accessibilite>, Option<Res<crate::interface::charte::Polices>>),
+    (acces, polices): (Res<crate::accessibilite::Accessibilite>, Option<Res<crate::app::Polices>>),
 ) {
     // Autre police (option pour la dyslexie, polices de la charte arrivées) : autres tailles.
     if acces.is_changed() || polices.is_some_and(|p| p.is_changed()) {
@@ -336,8 +336,8 @@ fn etiqueter(
             let e = commands
                 .spawn((
                     Text::new(""),
-                    crate::interface::charte::Style::Texte(15.0),
-                    TextColor(crate::interface::charte::PAPIER),
+                    crate::charte::Style::Texte(15.0),
+                    TextColor(crate::charte::PAPIER),
                     // Fond uni en contraste élevé (transparent sinon).
                     BackgroundColor(Color::NONE),
                     crate::interface::acces::EtiquetteCarte,

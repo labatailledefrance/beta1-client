@@ -10,8 +10,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow, SystemCursorIcon};
 
+use crate::charte::{AMI, ENCRE, KO, PAPIER};
 use crate::designation::{Designation, Geste};
-use crate::interface::charte::{AMI, ENCRE, KO, PAPIER};
 
 /// Côté d'un curseur (pixels, à l'échelle 1).
 const COTE: usize = 32;

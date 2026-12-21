@@ -12,11 +12,11 @@ use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, TypeConstructio
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
-use super::charte::*;
 use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, panneau};
 use crate::app::{SelectionRes, StateRes, VueRes};
+use crate::charte::*;
 use crate::constructions::{Accroche, Placement, Pose};
-use crate::selection::Textes;
+use crate::textes::Textes;
 
 #[derive(Component)]
 pub(super) struct BoutonCategorie(Categorie);

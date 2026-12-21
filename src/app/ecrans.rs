@@ -155,7 +155,7 @@ pub(super) fn chargement(
         info!("chargement terminé");
         intro.debut = Some(temps.elapsed_secs());
         let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0") || *mode == Mode::Editeur;
-        let textes = state.0.catalogue.as_ref().map(crate::selection::Textes::new);
+        let textes = state.0.catalogue.as_ref().map(crate::textes::Textes::new);
         // Les textes du scénario du serveur, sinon ceux du mod (G-06).
         intro.textes = match textes {
             Some(t) if !sans => crate::lancement::textes_introduction(serveur.scenario(), |k| t.get(k)),
@@ -181,7 +181,7 @@ pub(super) fn introduction(
     mut aides: Query<&mut TextColor, (With<AideIntroduction>, Without<TexteIntroduction>)>,
     mut gizmos: ResMut<GizmoConfigStore>,
 ) {
-    use crate::interface::charte::{DOUX, ENCRE, PAPIER, Style, texte as libelle};
+    use crate::charte::{DOUX, ENCRE, PAPIER, Style, texte as libelle};
     use crate::introduction::{Moment, duree, moment, passer};
     let Some(debut) = intro.debut else { return };
     if c.0.ferme {
@@ -373,7 +373,7 @@ pub(super) fn passer_demande(clavier: &ButtonInput<KeyCode>, souris: &ButtonInpu
 /// Contenu de l'écran d'ouverture : une ligne d'en-tête, puis chaque source, ses
 /// organismes et ses données ; tout transparent, le fondu l'éclaire.
 pub(super) fn poser_ouverture(commands: &mut Commands, racine: Entity) {
-    use crate::interface::charte::{DOUX, PAPIER, Style, texte};
+    use crate::charte::{DOUX, PAPIER, Style, texte};
     use crate::ouverture::SOURCES;
     let invisible = |c: Color| c.with_alpha(0.0);
     commands.entity(racine).with_children(|r| {

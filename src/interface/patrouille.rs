@@ -20,7 +20,8 @@ use bevy::prelude::*;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Consigne, Forme, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
 
-use super::{Annoncer, SourisSurInterface, Toast, envoyer};
+use super::{SourisSurInterface, Toast, envoyer};
+use crate::annonces::Annoncer;
 use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
 use crate::reseau::Connection;
 use crate::state::ConnectionStatus;
