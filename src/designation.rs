@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue};
 
-use crate::app::{Extrapolees, SelectionRes, Transbordement, sol};
+use crate::app::{Extrapolees, SelectionRes, sol};
 use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
+use crate::interface::saisie::{SaisieOrdre, Transbordement};
 use crate::selection::{self, RAYON_AERONEF, RAYON_VEHICULE};
 use crate::state::ClientState;
 use crate::terrain::Terrain;
@@ -192,6 +193,8 @@ pub fn choix_fait() {
 pub(crate) struct Contexte<'a> {
     pub state: &'a ClientState,
     pub sel: &'a SelectionRes,
+    /// Ordre en cours de saisie, qui attend sa cible.
+    pub saisie: &'a SaisieOrdre,
     pub ex: &'a Extrapolees,
     pub terrain: &'a Terrain,
     /// Unités, aéronefs et navires vus, et les choisis hors de vue.
@@ -209,6 +212,7 @@ impl<'a> Contexte<'a> {
     pub fn new(
         state: &'a ClientState,
         sel: &'a SelectionRes,
+        saisie: &'a SaisieOrdre,
         ex: &'a Extrapolees,
         terrain: &'a Terrain,
         rayon: f32,
@@ -216,7 +220,7 @@ impl<'a> Contexte<'a> {
         let unites = sel.connues.unites(&state.unites);
         let aeronefs = sel.connues.aeronefs(&state.aeronefs);
         let navires = sel.connues.navires(&state.navires);
-        Contexte { state, sel, ex, terrain, unites, aeronefs, navires, rayon, oeil: None }
+        Contexte { state, sel, saisie, ex, terrain, unites, aeronefs, navires, rayon, oeil: None }
     }
 
     fn choisi(&self, numero: u32) -> bool {
@@ -327,9 +331,9 @@ impl<'a> Contexte<'a> {
 
     /// Ce que fera un clic en `p`.
     pub fn prevoir(&self, p: Pos) -> Prevision {
-        let sel = self.sel;
+        let (sel, saisie) = (self.sel, self.saisie);
         let c = self.state.catalogue.as_ref();
-        if sel.lot.is_some() {
+        if saisie.lot.is_some() {
             let fret = commandement::porteurs_fret(&sel.selection, &self.unites, &self.aeronefs, c);
             let vers = commandement::destination(p, &self.state.depots, &self.ravitaillables(&fret), self.rayon);
             let objet = match vers {
@@ -339,14 +343,14 @@ impl<'a> Contexte<'a> {
             };
             return Prevision::gauche(Geste::Livrer, objet);
         }
-        if sel.ravitailler.is_some() {
+        if saisie.ravitailler.is_some() {
             let fret = commandement::vehicules_fret(&sel.selection, &self.unites, c);
             return match commandement::destination(p, &[], &self.ravitaillables(&fret), self.rayon) {
                 Destination::Unite(n) => Prevision::gauche(Geste::Ravitailler, Objet::Numero(n)),
                 _ => Prevision::refus("Choisir une unité du groupe à ravitailler"),
             };
         }
-        match sel.transborder {
+        match saisie.transborder {
             Transbordement::Non => {}
             Transbordement::Navire => {
                 return match self.a_vider(p) {
@@ -359,11 +363,11 @@ impl<'a> Contexte<'a> {
             }
             Transbordement::Plage(_) => return Prevision::gauche(Geste::Debarquer, Objet::Sol(p)),
         }
-        if sel.decontaminer {
+        if saisie.decontaminer {
             return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, crate::commandement::RAYON_ZONE));
         }
         let special = self.special(p);
-        match sel.viser {
+        match saisie.viser {
             Some(Ordre::Embarquer) => {
                 return match special {
                     Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer), o)) => Prevision::gauche(g, o),
@@ -384,7 +388,7 @@ impl<'a> Contexte<'a> {
             }
             None => {}
         }
-        if sel.choisir_lot
+        if saisie.choisir_lot
             && let Some(n) = self.depot_sous(p)
         {
             return Prevision::gauche(Geste::Puiser, Objet::Depot(n));
@@ -446,7 +450,7 @@ impl<'a> Contexte<'a> {
 
     /// Choix possibles quand un ordre attend sa cible, les plus proches de `p` d'abord.
     pub fn possibles(&self, p: Pos) -> Vec<Objet> {
-        let (s, sel) = (self.state, self.sel);
+        let (s, sel, saisie) = (self.state, self.sel, self.saisie);
         let c = s.catalogue.as_ref();
         let mut v: Vec<(f32, Objet)> = Vec::new();
         let depots = |v: &mut Vec<(f32, Objet)>| {
@@ -455,18 +459,18 @@ impl<'a> Contexte<'a> {
         let unites = |v: &mut Vec<(f32, Objet)>, fret: &[u32]| {
             v.extend(self.ravitaillables(fret).into_iter().map(|(n, q)| (q.distance(p), Objet::Numero(n))));
         };
-        if sel.lot.is_some() {
+        if saisie.lot.is_some() {
             depots(&mut v);
             unites(&mut v, &commandement::porteurs_fret(&sel.selection, &self.unites, &self.aeronefs, c));
-        } else if sel.ravitailler.is_some() {
+        } else if saisie.ravitailler.is_some() {
             unites(&mut v, &commandement::vehicules_fret(&sel.selection, &self.unites, c));
-        } else if sel.choisir_lot {
+        } else if saisie.choisir_lot {
             depots(&mut v);
-        } else if sel.transborder == Transbordement::Navire {
+        } else if saisie.transborder == Transbordement::Navire {
             let pleins =
                 s.navires.iter().filter(|n| !commandement::embarcation(c, n.genre) && commandement::a_debarquer(n));
             v.extend(pleins.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
-        } else if sel.viser == Some(Ordre::Embarquer) {
+        } else if saisie.viser == Some(Ordre::Embarquer) {
             let soldats = self.unites.iter().any(|u| u.vehicule.is_none() && self.choisi(u.numero));
             let vehicules = s.unites.iter().filter(|u| {
                 soldats && u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && selection::a_des_places(c, u)
@@ -477,7 +481,7 @@ impl<'a> Contexte<'a> {
             let helicos = self.aeronefs.iter().any(|a| self.choisi(a.numero) && !selection::avion(c, a.genre));
             let ponts = s.navires.iter().filter(|n| helicos && selection::pont(c, n.genre));
             v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
-        } else if sel.viser == Some(Ordre::Approvisionner) {
+        } else if saisie.viser == Some(Ordre::Approvisionner) {
             let vues = crate::constructions::vues(s, p, 3_000.0);
             v.extend(vues.iter().filter(|x| !x.batie()).map(|x| (x.pos.distance(p), self.emprise(x))));
         }
@@ -746,9 +750,9 @@ mod tests {
     }
 
     /// Geste prévu en (x, y) avec cette sélection, et son bouton.
-    fn geste(s: &ClientState, sel: &SelectionRes, x: f32, y: f32) -> (Geste, bool) {
+    fn geste(s: &ClientState, (sel, saisie): (&SelectionRes, &SaisieOrdre), x: f32, y: f32) -> (Geste, bool) {
         let (ex, terrain) = (Extrapolees::default(), Terrain::default());
-        let p = Contexte::new(s, sel, &ex, &terrain, 1.5).prevoir(BREST.offset([x, y]));
+        let p = Contexte::new(s, sel, saisie, &ex, &terrain, 1.5).prevoir(BREST.offset([x, y]));
         (p.geste, p.droit)
     }
 
@@ -759,48 +763,51 @@ mod tests {
     #[test]
     fn le_prochain_clic_selon_ce_qu_on_a_choisi() {
         let s = monde();
+        let rien = SaisieOrdre::default();
         // Rien de choisi : on choisit, ou rien.
-        assert_eq!(geste(&s, &choisies(&[]), 0.0, 0.0), (Geste::Choisir, false));
-        assert_eq!(geste(&s, &choisies(&[]), 30.0, 30.0), (Geste::Rien, false));
+        assert_eq!(geste(&s, (&choisies(&[]), &rien), 0.0, 0.0), (Geste::Choisir, false));
+        assert_eq!(geste(&s, (&choisies(&[]), &rien), 30.0, 30.0), (Geste::Rien, false));
         // Des soldats : y aller, embarquer dans le VBCI (à places), choisir le camion (sans).
         let soldats = choisies(&[1, 2, 3]);
-        assert_eq!(geste(&s, &soldats, 30.0, 30.0), (Geste::Aller, true));
-        assert_eq!(geste(&s, &soldats, 50.0, 1.0), (Geste::Embarquer, true));
-        assert_eq!(geste(&s, &soldats, 80.0, 0.0), (Geste::Choisir, false));
+        assert_eq!(geste(&s, (&soldats, &rien), 30.0, 30.0), (Geste::Aller, true));
+        assert_eq!(geste(&s, (&soldats, &rien), 50.0, 1.0), (Geste::Embarquer, true));
+        assert_eq!(geste(&s, (&soldats, &rien), 80.0, 0.0), (Geste::Choisir, false));
         // Un engin choisi, sur le ferry ; le ferry choisi, sur l'engin : la même navette.
-        assert_eq!(geste(&s, &choisies(&[10]), -700.0, 0.0), (Geste::Vider, true));
-        assert_eq!(geste(&s, &choisies(&[11]), -400.0, 0.0), (Geste::Vider, true));
+        assert_eq!(geste(&s, (&choisies(&[10]), &rien), -700.0, 0.0), (Geste::Vider, true));
+        assert_eq!(geste(&s, (&choisies(&[11]), &rien), -400.0, 0.0), (Geste::Vider, true));
     }
 
     #[test]
     fn un_ordre_qui_attend_sa_cible() {
         let s = monde();
-        let possibles = |sel: &SelectionRes| {
+        let possibles = |(sel, saisie): (&SelectionRes, &SaisieOrdre)| {
             let (ex, terrain) = (Extrapolees::default(), Terrain::default());
-            Contexte::new(&s, sel, &ex, &terrain, 1.5).possibles(BREST)
+            Contexte::new(&s, sel, saisie, &ex, &terrain, 1.5).possibles(BREST)
         };
         let soldats = choisies(&[1, 2, 3]);
-        assert!(possibles(&soldats).is_empty(), "aucun ordre n'attend");
+        assert!(possibles((&soldats, &SaisieOrdre::default())).is_empty(), "aucun ordre n'attend");
         // Embarquer : le VBCI seul ; ailleurs, le curseur le refuse au lieu d'y envoyer les soldats.
-        let embarquer = SelectionRes { viser: Some(Ordre::Embarquer), ..soldats };
-        assert_eq!(possibles(&embarquer), vec![Objet::Numero(4)]);
-        assert_eq!(geste(&s, &embarquer, 50.0, 0.0), (Geste::Embarquer, false));
-        assert!(matches!(geste(&s, &embarquer, 30.0, 30.0), (Geste::Refus(_), false)));
+        let embarquer = (&soldats, &SaisieOrdre { viser: Some(Ordre::Embarquer), ..default() });
+        assert_eq!(possibles(embarquer), vec![Objet::Numero(4)]);
+        assert_eq!(geste(&s, embarquer, 50.0, 0.0), (Geste::Embarquer, false));
+        assert!(matches!(geste(&s, embarquer, 30.0, 30.0), (Geste::Refus(_), false)));
         // Navette : le ferry plein, pas l'engin ; puis la grève, n'importe où.
-        let navette = SelectionRes { transborder: Transbordement::Navire, ..choisies(&[10]) };
-        assert_eq!(possibles(&navette), vec![Objet::Numero(11)]);
-        assert_eq!(geste(&s, &navette, -700.0, 0.0), (Geste::Vider, false));
-        assert!(matches!(geste(&s, &navette, 0.0, 0.0), (Geste::Refus(_), false)));
-        let greve = SelectionRes { transborder: Transbordement::Plage(11), ..choisies(&[10]) };
-        assert_eq!(geste(&s, &greve, 0.0, 0.0), (Geste::Debarquer, false));
+        let engin = choisies(&[10]);
+        let navette = (&engin, &SaisieOrdre { transborder: Transbordement::Navire, ..default() });
+        assert_eq!(possibles(navette), vec![Objet::Numero(11)]);
+        assert_eq!(geste(&s, navette, -700.0, 0.0), (Geste::Vider, false));
+        assert!(matches!(geste(&s, navette, 0.0, 0.0), (Geste::Refus(_), false)));
+        let greve = (&engin, &SaisieOrdre { transborder: Transbordement::Plage(11), ..default() });
+        assert_eq!(geste(&s, greve, 0.0, 0.0), (Geste::Debarquer, false));
         // Charger : liste ouverte, les dépôts ; lot choisi, dépôts et unités sauf le camion lui-même.
-        let liste = SelectionRes { choisir_lot: true, ..choisies(&[5]) };
-        assert_eq!(possibles(&liste), vec![Objet::Depot(0)]);
-        assert_eq!(geste(&s, &liste, 3.0, 200.0), (Geste::Puiser, false));
-        let lot = SelectionRes { lot: Some((0, 0)), ..choisies(&[5]) };
-        assert_eq!(possibles(&lot).len(), 5);
-        assert!(!possibles(&lot).contains(&Objet::Numero(5)));
-        assert_eq!(geste(&s, &lot, 30.0, 30.0), (Geste::Livrer, false));
+        let camion = choisies(&[5]);
+        let liste = (&camion, &SaisieOrdre { choisir_lot: true, ..default() });
+        assert_eq!(possibles(liste), vec![Objet::Depot(0)]);
+        assert_eq!(geste(&s, liste, 3.0, 200.0), (Geste::Puiser, false));
+        let lot = (&camion, &SaisieOrdre { lot: Some((0, 0)), ..default() });
+        assert_eq!(possibles(lot).len(), 5);
+        assert!(!possibles(lot).contains(&Objet::Numero(5)));
+        assert_eq!(geste(&s, lot, 30.0, 30.0), (Geste::Livrer, false));
     }
 
     #[test]

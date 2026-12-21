@@ -21,7 +21,7 @@ use super::patrouille::Patrouillage;
 use super::{Bloque, Suivi};
 use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
 use crate::app::Polices;
-use crate::app::{CameraPrincipale, Mode, SelectionRes, ServeurRes, jeu_ouvert};
+use crate::app::{CameraPrincipale, Mode, ServeurRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
@@ -496,7 +496,7 @@ fn echap(
     clavier: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
     mut touches: ResMut<Touches>,
-    sel: Res<SelectionRes>,
+    saisie: Res<crate::interface::saisie::SaisieOrdre>,
     pose: Res<crate::constructions::Pose>,
     patrouillage: Res<Patrouillage>,
     suivi: Res<Suivi>,
@@ -515,13 +515,13 @@ fn echap(
     } else if menu.ouvert {
         fermer(&mut menu, &mut touches);
     } else {
-        let en_cours = sel.viser.is_some()
-            || sel.decontaminer
-            || sel.transborder != crate::app::Transbordement::Non
-            || sel.choisir_lot
-            || sel.lot.is_some()
-            || sel.choisir_depot
-            || sel.ravitailler.is_some()
+        let en_cours = saisie.viser.is_some()
+            || saisie.decontaminer
+            || saisie.transborder != crate::interface::saisie::Transbordement::Non
+            || saisie.choisir_lot
+            || saisie.lot.is_some()
+            || saisie.choisir_depot
+            || saisie.ravitailler.is_some()
             || pose.choisi.is_some()
             || patrouillage.actif
             || suivi.0.is_some();

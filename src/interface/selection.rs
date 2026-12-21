@@ -422,7 +422,7 @@ pub(super) fn bouton_fiche(p: &mut ChildSpawnerCommands, nom: &str, action: Bout
 pub(super) fn fiche_cliquee(
     connection: Option<NonSend<Connection>>,
     souris: Res<ButtonInput<MouseButton>>,
-    mut sel: ResMut<SelectionRes>,
+    mut choisir: MessageWriter<crate::app::Choisir>,
     mut toast: ResMut<Toast>,
     mut boutons: Query<(&BoutonFiche, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
@@ -439,8 +439,7 @@ pub(super) fn fiche_cliquee(
     }
     match clic {
         Some(BoutonFiche::Choisir(n)) => {
-            sel.selection.0 = std::iter::once(n).collect();
-            sel.batiment = None;
+            choisir.write(crate::app::Choisir { unites: std::iter::once(n).collect(), oublier_batiment: true });
         }
         Some(BoutonFiche::Ordres(ordres, nom)) => {
             let Some(c) = &connection else { return };
@@ -486,7 +485,7 @@ pub(super) fn jauge_sante(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8,
 pub(super) fn choisir_carte(
     souris: Res<ButtonInput<MouseButton>>,
     clavier: Res<ButtonInput<KeyCode>>,
-    mut sel: ResMut<SelectionRes>,
+    mut choisir: MessageWriter<crate::app::Choisir>,
     mut suivi: ResMut<Suivi>,
     cartes: Query<(&CarteSel, &RelativeCursorPosition)>,
 ) {
@@ -498,7 +497,7 @@ pub(super) fn choisir_carte(
     }
     if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {
         if clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-            sel.selection.0 = c.0.iter().copied().collect();
+            choisir.write(crate::app::Choisir { unites: c.0.iter().copied().collect(), oublier_batiment: false });
         } else {
             suivi.0 = Some(c.0.clone());
         }

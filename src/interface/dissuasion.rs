@@ -361,7 +361,7 @@ pub(super) fn panneaux(
     mut commands: Commands,
     a: Res<Affichage>,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
+    (sel, saisie): (Res<SelectionRes>, Res<super::saisie::SaisieOrdre>),
     serveur: Res<crate::app::ServeurRes>,
     mut noeuds: ParamSet<(
         Query<&mut Node, With<PanneauArmement>>,
@@ -384,7 +384,7 @@ pub(super) fn panneaux(
         (sel.selection.0.len() == 1).then(|| aeronefs.iter().find(|x| sel.selection.0.contains(&x.numero))).flatten();
     let armement = seul
         .filter(|x| c.aeronefs().get(usize::from(x.genre)).is_some_and(|ty| !ty.chargements.is_empty()))
-        .filter(|_| !sel.choisir_lot && *a == Affichage::Commandement)
+        .filter(|_| !saisie.choisir_lot && *a == Affichage::Commandement)
         .map(|x| lignes_armement(s, x, c, &t))
         .unwrap_or_default();
     let dissuasion = lignes_dissuasion(s, c, scenario, &t);

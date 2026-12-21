@@ -3,18 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::annonces::Annoncer;
-
-/// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Transbordement {
-    /// Aucune.
-    #[default]
-    Non,
-    /// Un clic désigne le navire à vider.
-    Navire,
-    /// Navire choisi (son numéro) : un clic désigne la grève.
-    Plage(u32),
-}
+use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 
 /// Rayon de clic sur une unité (pixels).
 pub(super) const PIXELS_CLIC: f32 = 10.0;
@@ -41,7 +30,7 @@ pub(super) fn designer(
     cameras: Query<(&Camera, &GlobalTransform)>,
     terrain: Res<Terrain>,
     boutons: Res<ButtonInput<MouseButton>>,
-    sel: Res<SelectionRes>,
+    (sel, saisie): (Res<SelectionRes>, Res<SaisieOrdre>),
     (interface, affichage): (Res<crate::interface::SourisSurInterface>, Res<crate::interface::Affichage>),
     (patrouillage, pose): (Res<crate::interface::patrouille::Patrouillage>, Res<crate::constructions::Pose>),
     (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
@@ -79,11 +68,11 @@ pub(super) fn designer(
     if glisse {
         return;
     }
-    let mut ctx = Contexte::new(&state.0, &sel, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
+    let mut ctx = Contexte::new(&state.0, &sel, &saisie, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
     ctx.oeil = oeil.0;
     let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
     // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
-    let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !sel.en_saisie());
+    let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !saisie.en_saisie());
     d.prevision = match (amas, sol) {
         (Some(a), _) => Prevision::gauche(Geste::Choisir, Objet::Icone(a.centre)),
         (None, Some(p)) => ctx.prevoir(p),
@@ -170,7 +159,7 @@ pub(crate) fn souris_unites(
     terrain: Res<Terrain>,
     (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
     boutons: Res<ButtonInput<MouseButton>>,
-    mut sel: ResMut<SelectionRes>,
+    (mut sel, saisie, mut saisir): (ResMut<SelectionRes>, Res<SaisieOrdre>, MessageWriter<Saisir>),
     mut appui: Local<Option<(Vec2, bool)>>,
     interface: Res<crate::interface::SourisSurInterface>,
     affichage: Res<crate::interface::Affichage>,
@@ -191,9 +180,9 @@ pub(crate) fn souris_unites(
     }
     if *affichage != crate::interface::Affichage::Commandement {
         *appui = None;
-        sel.viser = None;
-        sel.decontaminer = false;
-        sel.transborder = Transbordement::Non;
+        if saisie.viser.is_some() || saisie.decontaminer || saisie.transborder != Transbordement::Non {
+            saisir.write(Saisir::QuitterCommandement);
+        }
         return;
     }
     let Ok(f) = fenetres.single() else { return };
@@ -208,6 +197,7 @@ pub(crate) fn souris_unites(
         ex: &ex,
         oeil: oeil.0,
         icones: &icones,
+        saisie: &saisie,
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() || sel.is_changed() {
@@ -223,12 +213,12 @@ pub(crate) fn souris_unites(
         *appui = Some((c, false));
     }
     if clavier.just_pressed(KeyCode::Escape) {
-        sel.abandonner();
+        saisir.write(Saisir::Abandonner);
         sel.batiment = None;
     }
-    raccourcis(&mut sel, &state.0, &clavier, &touches, &mut toast);
+    raccourcis(&mut sel, &mut saisir, &state.0, (&clavier, &touches), &mut toast);
     // Un ordre attend sa cible : le clic la lui donne.
-    let saisie = sel.en_saisie();
+    let en_saisie = saisie.en_saisie();
     let mut cible = None;
     if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), r.curseur)
         && boutons.pressed(MouseButton::Left)
@@ -241,7 +231,7 @@ pub(crate) fn souris_unites(
     if boutons.just_released(MouseButton::Left)
         && let Some((debut, bouge)) = appui.take()
     {
-        cible = relacher(&r, &mut sel, (debut, bouge), maj, saisie, &mut toast);
+        cible = relacher(&r, &mut sel, (debut, bouge), maj, en_saisie, &mut saisir);
         sel.rectangle = None;
     }
     let Some(connection) = connection else { return };
@@ -252,18 +242,20 @@ pub(crate) fn souris_unites(
     let (ordres, navette, message) = ordres_du_clic(&r, &sel, cible, droit.flatten(), &clavier, &touches);
     // La cible est donnée : la saisie est finie, sauf si elle ne convenait pas.
     if cible.is_some() && message.is_none() {
-        sel.abandonner();
+        saisir.write(Saisir::Abandonner);
     }
     if let Some(m) = message {
         toast.montrer(m);
     }
     if let Some(n) = navette {
         designation::choix_fait();
-        crate::interface::transborder(&mut sel, &state.0, n, &mut toast);
+        saisir.write(Saisir::Transborder(n));
     }
+    // Un navire choisi seul, sans embarcations : son ordre Débarquer est une navette d'engins.
     if ordres.iter().any(|(_, o)| *o == beta1_common::protocol::Consigne::Debarquer)
-        && crate::interface::debarquer_navire(&mut sel, &state.0, &mut toast)
+        && let Some(n) = crate::interface::navire_a_debarquer(&sel, &state.0)
     {
+        saisir.write(Saisir::Transborder(n));
         return;
     }
     let mut ordres = ordres;
@@ -299,6 +291,8 @@ struct Regard<'a, 'w, 's> {
     ex: &'a Extrapolees,
     oeil: Option<(Pos, f32)>,
     icones: &'a crate::positions::IconesCarte,
+    /// Ordre en cours de saisie, qui attend sa cible.
+    saisie: &'a SaisieOrdre,
 }
 
 impl Regard<'_, '_, '_> {
@@ -310,7 +304,7 @@ impl Regard<'_, '_, '_> {
     /// Ce que le prochain clic désignerait ([`designation`]), au rayon de clic.
     fn contexte<'a>(&'a self, sel: &'a SelectionRes) -> Contexte<'a> {
         let rayon = (PIXELS_CLIC * self.v.echelle).max(1.5);
-        let mut ctx = Contexte::new(self.state, sel, self.ex, self.terrain, rayon);
+        let mut ctx = Contexte::new(self.state, sel, self.saisie, self.ex, self.terrain, rayon);
         ctx.oeil = self.oeil;
         ctx
     }
@@ -319,9 +313,9 @@ impl Regard<'_, '_, '_> {
 /// Raccourcis de la sélection : décontaminer la zone, choisir l'échelon supérieur (D-01).
 fn raccourcis(
     sel: &mut SelectionRes,
+    saisir: &mut MessageWriter<Saisir>,
     s: &crate::state::ClientState,
-    clavier: &ButtonInput<KeyCode>,
-    touches: &crate::options::Touches,
+    (clavier, touches): (&ButtonInput<KeyCode>, &crate::options::Touches),
     toast: &mut impl Annoncer,
 ) {
     if touches.juste(crate::options::Action::Decontaminer, clavier) {
@@ -329,7 +323,9 @@ fn raccourcis(
         let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
         let ordre = crate::commandement::Ordre::Decontaminer;
         match crate::commandement::possible(ordre, &sel.selection, &unites, &aeronefs, s.catalogue.as_ref()) {
-            Ok(()) => crate::interface::decontaminer(sel, toast),
+            Ok(()) => {
+                saisir.write(Saisir::Decontaminer);
+            }
             Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
         }
     }
@@ -357,20 +353,20 @@ fn relacher(
     (debut, bouge): (Vec2, bool),
     maj: bool,
     saisie: bool,
-    toast: &mut impl Annoncer,
+    saisir: &mut MessageWriter<Saisir>,
 ) -> Option<Pos> {
     let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
     let (unites, depot) = {
         let ctx = r.contexte(sel);
         let sur_depot = |c: Vec2| r.monde(c).and_then(|p| ctx.depot_sous(p));
-        (ctx.cibles(), r.curseur.filter(|_| sel.choisir_lot && !bouge).and_then(sur_depot))
+        (ctx.cibles(), r.curseur.filter(|_| r.saisie.choisir_lot && !bouge).and_then(sur_depot))
     };
     match (bouge, maj, r.curseur) {
         (false, _, Some(c)) if saisie => return r.monde(c),
         // Liste des lots ouverte : un clic sur un dépôt l'y ouvre, ou le choisit.
         (false, _, Some(_)) if depot.is_some() => {
             designation::choix_fait();
-            crate::interface::chargement::designer(sel, depot.unwrap_or_default(), toast);
+            saisir.write(Saisir::Depot(depot.unwrap_or_default()));
         }
         (false, _, Some(c)) => match crate::positions::sous(&r.icones.amas, c).filter(|_| r.icones.actives) {
             // Une icône de la carte ou du globe : toutes les unités qu'elle réunit.
@@ -447,11 +443,11 @@ fn ordres_du_clic(
         message = refus(p);
         if message.is_some() {
             Vec::new()
-        } else if let Some((depot, ressource)) = sel.lot {
+        } else if let Some((depot, ressource)) = r.saisie.lot {
             let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
             let vers = crate::commandement::destination(p, &r.state.depots, &ctx.ravitaillables(&fret), rayon);
-            vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: sel.navette })]
-        } else if let Some(depot) = sel.ravitailler {
+            vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: r.saisie.navette })]
+        } else if let Some(depot) = r.saisie.ravitailler {
             let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
             match crate::commandement::destination(p, &[], &ctx.ravitaillables(&fret), rayon) {
                 beta1_common::protocol::Destination::Unite(unite) => {
@@ -459,12 +455,12 @@ fn ordres_du_clic(
                 }
                 _ => Vec::new(),
             }
-        } else if let Transbordement::Plage(navire) = sel.transborder {
-            vec![(sel.engins.clone(), Consigne::Transborder { navire, plage: p })]
-        } else if sel.transborder == Transbordement::Navire {
+        } else if let Transbordement::Plage(navire) = r.saisie.transborder {
+            vec![(r.saisie.engins.clone(), Consigne::Transborder { navire, plage: p })]
+        } else if r.saisie.transborder == Transbordement::Navire {
             navette = ctx.a_vider(p);
             Vec::new()
-        } else if sel.decontaminer {
+        } else if r.saisie.decontaminer {
             let a_pied = ctx.unites.iter().filter(|u| u.vehicule.is_none()).map(|u| u.numero);
             let mut fantassins: Vec<u32> = a_pied.filter(|n| sel.selection.0.contains(n)).collect();
             fantassins.sort_unstable();

@@ -22,7 +22,6 @@ use beta1_common::protocol::{AlerteVue, GenreAlerte, TICKS_PER_SECOND};
 use super::{BANDEAU, BARRE, Suivi, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
-use crate::selection::Selection;
 
 /// Alertes affichées au plus ; les autres sont comptées.
 const MAX_LIGNES: usize = 6;
@@ -320,7 +319,7 @@ pub(super) fn journal(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
     mut j: ResMut<Journal>,
-    (mut sel, mut suivi): (ResMut<SelectionRes>, ResMut<Suivi>),
+    (sel, mut choisir, mut suivi): (Res<SelectionRes>, MessageWriter<crate::app::Choisir>, ResMut<Suivi>),
     (vue, mut viser): (Res<crate::app::VueRes>, MessageWriter<crate::app::Viser>),
     bouton: Query<&RelativeCursorPosition, With<BoutonJournal>>,
     clics: Query<(&ClicJournal, &RelativeCursorPosition)>,
@@ -351,7 +350,7 @@ pub(super) fn journal(
                 if let Some(e) = j.entrees.get(k) {
                     // L'unité, si elle est encore là ; sinon le lieu de l'alerte.
                     if s.unites.iter().any(|u| u.numero == e.unite) {
-                        sel.selection = Selection([e.unite].into_iter().collect());
+                        choisir.write(crate::app::Choisir { unites: [e.unite].into(), oublier_batiment: false });
                         suivi.0 = Some(vec![e.unite]);
                     } else if vue.0.is_some() {
                         suivi.0 = None;
@@ -464,7 +463,7 @@ pub(super) fn liste(
     mut commands: Commands,
     state: Res<StateRes>,
     souris: Res<ButtonInput<MouseButton>>,
-    mut sel: ResMut<SelectionRes>,
+    (sel, mut choisir): (Res<SelectionRes>, MessageWriter<crate::app::Choisir>),
     mut suivi: ResMut<Suivi>,
     (vue, mut viser): (Res<crate::app::VueRes>, MessageWriter<crate::app::Viser>),
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
@@ -486,7 +485,7 @@ pub(super) fn liste(
                 viser.write(crate::app::Viser::centre(p));
             }
             _ => {
-                sel.selection = Selection([b.0].into_iter().collect());
+                choisir.write(crate::app::Choisir { unites: [b.0].into(), oublier_batiment: false });
                 suivi.0 = Some(vec![b.0]);
             }
         }

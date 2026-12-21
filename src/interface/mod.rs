@@ -18,6 +18,7 @@ pub mod menu;
 mod monde;
 pub mod options;
 pub mod patrouille;
+pub(crate) mod saisie;
 mod selection;
 use selection::*;
 
@@ -216,6 +217,8 @@ impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Annonce>()
             .add_message::<ChangerSuivi>()
+            .init_resource::<saisie::SaisieOrdre>()
+            .add_message::<saisie::Saisir>()
             // Les commandes du jeu des autres modules ne passent que menu fermé.
             .configure_sets(Update, crate::app::CommandesDuJeu.run_if(options::menu_ferme))
             .init_resource::<Affichage>()
@@ -281,9 +284,9 @@ impl Plugin for InterfacePlugin {
 }
 
 /// Ordre Décontaminer : attend un clic au centre de la zone.
-pub(crate) fn decontaminer(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
-    sel.abandonner();
-    sel.decontaminer = true;
+pub(crate) fn decontaminer(saisie: &mut saisie::SaisieOrdre, toast: &mut impl Annoncer) {
+    saisie.abandonner();
+    saisie.decontaminer = true;
     toast.montrer("Décontaminer : clic au centre de la zone (Échap : annuler)".to_owned());
 }
 
@@ -885,7 +888,8 @@ pub(crate) fn suivre(
 
 /// Navire d'une navette choisi : reste à désigner la grève, s'il y a des engins pour le vider.
 pub(crate) fn transborder(
-    sel: &mut SelectionRes,
+    sel: &SelectionRes,
+    saisie: &mut saisie::SaisieOrdre,
     s: &crate::state::ClientState,
     navire: u32,
     toast: &mut impl Annoncer,
@@ -895,7 +899,7 @@ pub(crate) fn transborder(
     if engins.is_empty() {
         engins = commandement::engins_de(navire, &navires, c);
     }
-    sel.abandonner();
+    saisie.abandonner();
     if engins.is_empty() {
         toast.montrer(
             "Navette : aucun engin de débarquement libre près de ce navire. Choisissez des engins, puis clic droit sur lui."
@@ -906,8 +910,8 @@ pub(crate) fn transborder(
     // Le navire qui porte ses engins compte pour eux.
     let portes = navires.iter().find(|x| x.numero == navire).map_or(0, |x| usize::from(x.embarcations));
     let n = if engins.contains(&navire) { engins.len() - 1 + portes } else { engins.len() };
-    sel.transborder = crate::app::Transbordement::Plage(navire);
-    sel.engins = engins;
+    saisie.transborder = saisie::Transbordement::Plage(navire);
+    saisie.engins = engins;
     let s = if n > 1 { "s" } else { "" };
     toast.montrer(format!("Navette de {n} engin{s} : cliquez sur la grève où débarquer (Échap : annuler)"));
 }
@@ -915,18 +919,22 @@ pub(crate) fn transborder(
 /// Ordre Débarquer donné à un navire qu'on a choisi seul. Il met ses engins à l'eau ; s'il n'en a
 /// plus à bord, ses unités ne descendent que par une navette : elle commence (rend vrai).
 pub(crate) fn debarquer_navire(
-    sel: &mut SelectionRes,
+    sel: &SelectionRes,
+    saisie: &mut saisie::SaisieOrdre,
     s: &crate::state::ClientState,
     toast: &mut impl Annoncer,
 ) -> bool {
-    let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
-    let seul = commandement::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1);
-    let Some(n) = seul else { return false };
-    if navires.iter().any(|x| x.numero == n && x.embarcations > 0) {
-        return false;
-    }
-    transborder(sel, s, n, toast);
+    let Some(n) = navire_a_debarquer(sel, s) else { return false };
+    transborder(sel, saisie, s, n, toast);
     true
+}
+
+/// Navire choisi seul, sans embarcations à lui, dont l'ordre Débarquer se fait par une navette
+/// d'engins ([`transborder`]).
+pub(crate) fn navire_a_debarquer(sel: &SelectionRes, s: &crate::state::ClientState) -> Option<u32> {
+    let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
+    let n = commandement::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
+    (!navires.iter().any(|x| x.numero == n && x.embarcations > 0)).then_some(n)
 }
 
 /// Barre d'ordres : état des boutons, info-bulle, clics.
@@ -934,7 +942,7 @@ pub(crate) fn debarquer_navire(
 fn ordres(
     connection: Option<NonSend<Connection>>,
     state: Res<StateRes>,
-    mut sel: ResMut<SelectionRes>,
+    (sel, mut saisie): (Res<SelectionRes>, ResMut<saisie::SaisieOrdre>),
     souris: Res<ButtonInput<MouseButton>>,
     mut toast: ResMut<Toast>,
     mut patrouillage: ResMut<patrouille::Patrouillage>,
@@ -962,7 +970,7 @@ fn ordres(
     let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
     let mut survol = None;
     // La liste des lots couvre la barre : ni survol ni clic au travers.
-    let couverte = sel.choisir_lot;
+    let couverte = saisie.choisir_lot;
     for (b, r, mut fond, mut bord) in &mut boutons {
         let dessus = r.cursor_over() && !couverte;
         let ok = match b.0 {
@@ -971,13 +979,13 @@ fn ordres(
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
-        let vise = (sel.viser == Some(b.0))
-            || (sel.decontaminer && b.0 == Ordre::Decontaminer)
-            || (sel.transborder != crate::app::Transbordement::Non && b.0 == Ordre::Transborder)
+        let vise = (saisie.viser == Some(b.0))
+            || (saisie.decontaminer && b.0 == Ordre::Decontaminer)
+            || (saisie.transborder != crate::interface::saisie::Transbordement::Non && b.0 == Ordre::Transborder)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Largage && b.0 == Ordre::Larguer)
-            || (sel.largage || patrouillage.actif && patrouillage.pose == patrouille::Pose::Navette)
+            || (saisie.largage || patrouillage.actif && patrouillage.pose == patrouille::Pose::Navette)
                 && b.0 == Ordre::Transborder
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Feu && b.0 == Ordre::MissionDeFeu);
         let (f, t) = match (&ok, vise, dessus) {
@@ -1019,25 +1027,25 @@ fn ordres(
     let Some((o, Ok(()))) = survol else { return };
     match o {
         Ordre::Rejoindre | Ordre::Embarquer => {
-            sel.abandonner();
-            sel.viser = Some(o);
+            saisie.abandonner();
+            saisie.viser = Some(o);
         }
         Ordre::Approvisionner => {
-            sel.abandonner();
-            sel.viser = Some(o);
+            saisie.abandonner();
+            saisie.viser = Some(o);
             toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
         }
-        Ordre::Decontaminer => decontaminer(&mut sel, &mut toast),
-        Ordre::Transborder if largage => chargement::ouvrir_largage(&mut sel, &mut toast),
+        Ordre::Decontaminer => decontaminer(&mut saisie, &mut toast),
+        Ordre::Transborder if largage => chargement::ouvrir_largage(&mut saisie, &mut toast),
         // Un navire choisi : c'est lui que ses engins vident, reste la grève.
-        Ordre::Transborder if let Some(n) = porteur => transborder(&mut sel, s, n, &mut toast),
+        Ordre::Transborder if let Some(n) = porteur => transborder(&sel, &mut saisie, s, n, &mut toast),
         Ordre::Transborder => {
-            sel.abandonner();
-            sel.transborder = crate::app::Transbordement::Navire;
+            saisie.abandonner();
+            saisie.transborder = crate::interface::saisie::Transbordement::Navire;
             toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
         }
-        Ordre::Charger => chargement::ouvrir(&mut sel, &mut toast),
-        Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut sel, &mut toast),
+        Ordre::Charger => chargement::ouvrir(&mut saisie, &mut toast),
+        Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut saisie, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
         Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
         Ordre::Larguer => patrouillage.commencer_largage(&mut toast),
@@ -1047,7 +1055,7 @@ fn ordres(
             if s.status != ConnectionStatus::Connected {
                 return;
             }
-            if o == Ordre::Debarquer && debarquer_navire(&mut sel, s, &mut toast) {
+            if o == Ordre::Debarquer && debarquer_navire(&sel, &mut saisie, s, &mut toast) {
                 return;
             }
             let ordres = if o == Ordre::Tenir {
@@ -1195,7 +1203,7 @@ fn essai(
     connection: Option<NonSend<Connection>>,
     state: Res<StateRes>,
     vue: Res<VueRes>,
-    mut sel: ResMut<SelectionRes>,
+    (sel, mut choisir): (Res<SelectionRes>, MessageWriter<crate::app::Choisir>),
     mut a: ResMut<Affichage>,
     mut toast: ResMut<Toast>,
     mut fait: Local<(bool, bool, bool)>,
@@ -1223,24 +1231,27 @@ fn essai(
     let mut proches: Vec<(f32, u32)> = state.0.unites.iter().map(|u| (u.pos.distance(v.centre), u.numero)).collect();
     proches.sort_by(|x, y| x.0.total_cmp(&y.0));
     let combien = n.parse().unwrap_or(proches.len());
-    sel.selection.0 = proches.into_iter().take(combien).map(|(_, k)| k).collect();
+    // Choisies ici, puis envoyées à la sélection : l'ordre d'essai part avec elles.
+    let mut choisie = SelectionRes { textes: sel.textes.clone(), ..default() };
+    choisie.selection.0 = proches.into_iter().take(combien).map(|(_, k)| k).collect();
     // `LBDF_ECHELON=k` : puis k échelons au-dessus (D-01), comme k appuis sur E.
     let echelons: usize = std::env::var("LBDF_ECHELON").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
     for _ in 0..echelons {
-        if let Some(f) = state.0.organigramme.superieure(&sel.selection.0) {
-            sel.selection.0 = state.0.organigramme.unites(f);
+        if let Some(f) = state.0.organigramme.superieure(&choisie.selection.0) {
+            choisie.selection.0 = state.0.organigramme.unites(f);
         }
     }
+    choisir.write(crate::app::Choisir { unites: choisie.selection.0.clone(), oublier_batiment: false });
     fait.1 = true;
     let d: Vec<f32> =
         std::env::var("LBDF_REJOINDRE").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if let ([dx, dy], Some(connection), Some(c)) =
-        (d.as_slice(), connection, commandement::centre(&sel.selection, &state.0.unites, &state.0.aeronefs))
+        (d.as_slice(), connection, commandement::centre(&choisie.selection, &state.0.unites, &state.0.aeronefs))
     {
-        let formation = formation_choisie(&state.0, &sel);
+        let formation = formation_choisie(&state.0, &choisie);
         envoyer(
             &connection,
-            vec![(sel.selection.numeros(), Consigne::Rejoindre { but: c.offset([*dx, *dy]) })],
+            vec![(choisie.selection.numeros(), Consigne::Rejoindre { but: c.offset([*dx, *dy]) })],
             formation,
             &mut toast,
         );
