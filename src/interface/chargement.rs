@@ -63,41 +63,41 @@ const TOUT: u16 = u16::MAX - 2;
 const TRACER: u16 = u16::MAX - 3;
 
 /// Ouvre la liste des lots (bouton Charger ou touche C).
-pub(super) fn ouvrir(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
-    sel.abandonner();
-    sel.choisir_lot = true;
-    sel.navette = false;
-    sel.a_larguer.clear();
-    sel.depot_ouvert = None;
+pub(super) fn ouvrir(saisie: &mut super::saisie::SaisieOrdre, toast: &mut impl Annoncer) {
+    saisie.abandonner();
+    saisie.choisir_lot = true;
+    saisie.navette = false;
+    saisie.a_larguer.clear();
+    saisie.depot_ouvert = None;
     toast.montrer("Charger : choisissez un lot dans un dépôt".to_owned());
 }
 
 /// Un dépôt désigné dans le monde pendant que la liste est ouverte : le choisir (Ravitailler), ou
 /// l'ouvrir dans la liste, comme un clic sur sa ligne.
-pub(crate) fn designer(sel: &mut SelectionRes, depot: u32, toast: &mut impl Annoncer) {
-    if sel.choisir_depot {
-        sel.choisir_lot = false;
-        sel.ravitailler = Some(depot);
+pub(crate) fn designer(saisie: &mut super::saisie::SaisieOrdre, depot: u32, toast: &mut impl Annoncer) {
+    if saisie.choisir_depot {
+        saisie.choisir_lot = false;
+        saisie.ravitailler = Some(depot);
         toast.montrer(format!("Ravitailler depuis le dépôt {depot} : clic sur une unité du groupe"));
     } else {
-        if sel.depot_ouvert != Some(depot) {
-            sel.a_larguer.clear();
+        if saisie.depot_ouvert != Some(depot) {
+            saisie.a_larguer.clear();
         }
-        sel.depot_ouvert = Some(depot);
+        saisie.depot_ouvert = Some(depot);
     }
 }
 
 /// Ouvre la liste des dépôts (bouton Ravitailler ou touche V).
-pub(super) fn ouvrir_ravitailler(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
-    ouvrir(sel, toast);
-    sel.choisir_depot = true;
+pub(super) fn ouvrir_ravitailler(saisie: &mut super::saisie::SaisieOrdre, toast: &mut impl Annoncer) {
+    ouvrir(saisie, toast);
+    saisie.choisir_depot = true;
     toast.montrer("Ravitailler : choisissez le dépôt où charger".to_owned());
 }
 
 /// Ouvre la liste des lots pour une navette de largage (bouton Navette, avion de transport).
-pub(super) fn ouvrir_largage(sel: &mut SelectionRes, toast: &mut impl Annoncer) {
-    ouvrir(sel, toast);
-    sel.largage = true;
+pub(super) fn ouvrir_largage(saisie: &mut super::saisie::SaisieOrdre, toast: &mut impl Annoncer) {
+    ouvrir(saisie, toast);
+    saisie.largage = true;
     toast.montrer("Navette de largage : tout le dépôt, ou les lots à livrer".to_owned());
 }
 
@@ -211,7 +211,7 @@ pub(super) fn choisir(
     state: Res<StateRes>,
     (clavier, souris): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     touches: Res<crate::options::Touches>,
-    mut sel: ResMut<SelectionRes>,
+    (sel, mut saisie): (Res<SelectionRes>, ResMut<super::saisie::SaisieOrdre>),
     mut toast: ResMut<Toast>,
     mut patrouillage: ResMut<Patrouillage>,
     boutons: Query<(&BoutonLot, &RelativeCursorPosition)>,
@@ -227,10 +227,10 @@ pub(super) fn choisir(
     // Un avion de transport choisi seul charge aussi (fret aérien).
     let aeronefs = sel.connues.aeronefs(&s.aeronefs);
     if *a != Affichage::Commandement || clavier.just_pressed(KeyCode::Escape) {
-        sel.choisir_lot = false;
-        sel.lot = None;
-        sel.ravitailler = None;
-        sel.largage = false;
+        saisie.choisir_lot = false;
+        saisie.lot = None;
+        saisie.ravitailler = None;
+        saisie.largage = false;
     } else {
         for (action, o) in [
             (crate::options::Action::Charger, Ordre::Charger),
@@ -238,44 +238,44 @@ pub(super) fn choisir(
         ] {
             if touches.juste(action, &clavier) {
                 match (commandement::possible(o, &sel.selection, &unites, &aeronefs, c), o) {
-                    (Ok(()), Ordre::Charger) => ouvrir(&mut sel, &mut toast),
-                    (Ok(()), _) => ouvrir_ravitailler(&mut sel, &mut toast),
+                    (Ok(()), Ordre::Charger) => ouvrir(&mut saisie, &mut toast),
+                    (Ok(()), _) => ouvrir_ravitailler(&mut saisie, &mut toast),
                     (Err(pourquoi), _) => toast.montrer(pourquoi.to_owned()),
                 }
             }
         }
     }
     // Plus d'avion choisi : la navette de largage n'a plus personne.
-    if sel.largage && super::patrouille::largueurs(s, &sel).is_empty() {
-        sel.choisir_lot = false;
-        sel.largage = false;
+    if saisie.largage && super::patrouille::largueurs(s, &sel).is_empty() {
+        saisie.choisir_lot = false;
+        saisie.largage = false;
     }
-    if sel.choisir_lot
+    if saisie.choisir_lot
         && souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
         match b.1 {
-            NAVETTE => sel.navette = !sel.navette,
-            DEPOT => designer(&mut sel, b.0, &mut toast),
+            NAVETTE => saisie.navette = !saisie.navette,
+            DEPOT => designer(&mut saisie, b.0, &mut toast),
             TOUT | TRACER => {
-                sel.choisir_lot = false;
-                sel.largage = false;
-                let ressources = std::mem::take(&mut sel.a_larguer).into_iter().collect();
+                saisie.choisir_lot = false;
+                saisie.largage = false;
+                let ressources = std::mem::take(&mut saisie.a_larguer).into_iter().collect();
                 patrouillage.commencer_navette(b.0, ressources, &mut toast);
             }
-            r if sel.largage => {
-                if !sel.a_larguer.remove(&r) {
-                    sel.a_larguer.insert(r);
+            r if saisie.largage => {
+                if !saisie.a_larguer.remove(&r) {
+                    saisie.a_larguer.insert(r);
                 }
             }
             r => {
-                sel.choisir_lot = false;
-                sel.lot = Some((b.0, r));
+                saisie.choisir_lot = false;
+                saisie.lot = Some((b.0, r));
                 let nom = match (c, sel.textes.as_ref()) {
                     (Some(c), Some(t)) => t.nom_ressource(c, IdRessource(r)),
                     _ => format!("ressource {r}"),
                 };
-                let quoi = if sel.navette { "Navette" } else { "Charger" };
+                let quoi = if saisie.navette { "Navette" } else { "Charger" };
                 toast.montrer(format!(
                     "{quoi} : {nom} au dépôt {} ; clic sur la destination (unité, dépôt ou sol)",
                     b.0
@@ -284,11 +284,11 @@ pub(super) fn choisir(
         }
     }
     let Ok(mut noeud) = panneau.single_mut() else { return };
-    let d = if sel.choisir_lot { Display::Flex } else { Display::None };
+    let d = if saisie.choisir_lot { Display::Flex } else { Display::None };
     if noeud.display != d {
         noeud.display = d;
     }
-    if !sel.choisir_lot {
+    if !saisie.choisir_lot {
         return;
     }
     let (Some(c), Some(textes), Ok(e)) = (c, sel.textes.as_ref(), liste.single()) else { return };
@@ -296,20 +296,20 @@ pub(super) fn choisir(
     let mut depots: Vec<_> = s.depots.iter().map(|d| (d.pos.distance(centre), d, lieux.nom_depot(d))).collect();
     depots.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.numero.cmp(&y.1.numero)));
     // Les plus proches, et celui qu'on a ouvert d'un clic dans le monde.
-    let ouvert = depots.iter().skip(MAX_DEPOTS).position(|x| Some(x.1.numero) == sel.depot_ouvert);
+    let ouvert = depots.iter().skip(MAX_DEPOTS).position(|x| Some(x.1.numero) == saisie.depot_ouvert);
     if let Some(k) = ouvert {
         depots.swap(MAX_DEPOTS - 1, MAX_DEPOTS + k);
     }
     depots.truncate(MAX_DEPOTS);
     let contenu = Contenu {
         depots,
-        depots_seuls: sel.choisir_depot,
-        largage: sel.largage.then_some(&sel.a_larguer),
-        navette: sel.navette,
-        ouvert: sel.depot_ouvert,
+        depots_seuls: saisie.choisir_depot,
+        largage: saisie.largage.then_some(&saisie.a_larguer),
+        navette: saisie.navette,
+        ouvert: saisie.depot_ouvert,
     };
     let voulues = lignes(&contenu, c, textes);
-    let (titre_voulu, aide) = match (sel.choisir_depot, sel.largage) {
+    let (titre_voulu, aide) = match (saisie.choisir_depot, saisie.largage) {
         (true, _) => ("Ravitailler", "Clic sur le dépôt, puis sur une unité du groupe · Échap : annuler"),
         (_, true) => ("Navette de largage", "Clic sur un lot : le cocher · sur un dépôt : l'ouvrir · Échap : annuler"),
         _ => ("Charger", "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler"),

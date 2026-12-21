@@ -1,0 +1,107 @@
+//! Saisie d'un ordre qui attend sa cible dans le monde (D-01, D-03, G-06) : un bouton du
+//! panneau d'ordres, la liste des lots ou celle des dépôts l'arment ; le clic dans le monde la
+//! complète. L'interface seule l'écrit : la souris lit la saisie, et lui envoie ce que le
+//! clavier ou le clic y changent ([`Saisir`]).
+
+use bevy::prelude::*;
+
+use super::Toast;
+use crate::app::{SelectionRes, StateRes};
+
+/// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Transbordement {
+    /// Aucune.
+    #[default]
+    Non,
+    /// Un clic désigne le navire à vider.
+    Navire,
+    /// Navire choisi (son numéro) : un clic désigne la grève.
+    Plage(u32),
+}
+
+/// Ordre en cours de saisie.
+#[derive(Resource, Default)]
+pub(crate) struct SaisieOrdre {
+    /// Un bouton Rejoindre, Embarquer ou Approvisionner attend un clic dans le monde.
+    pub(crate) viser: Option<crate::commandement::Ordre>,
+    /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
+    pub(crate) decontaminer: bool,
+    /// Ordre Charger : la liste des lots des dépôts est ouverte.
+    pub(crate) choisir_lot: bool,
+    /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
+    pub(crate) lot: Option<(u32, u16)>,
+    /// Ordre Ravitailler : la liste des dépôts est ouverte (celle des lots, sinon).
+    pub(crate) choisir_depot: bool,
+    /// Ordre Charger en navette : recommencer sans fin.
+    pub(crate) navette: bool,
+    /// Ordre Ravitailler : dépôt choisi, qui attend un clic sur l'unité à tenir ravitaillée.
+    pub(crate) ravitailler: Option<u32>,
+    /// Navette de débarquement en cours de saisie.
+    pub(crate) transborder: Transbordement,
+    /// Engins qui la feront, retenus au choix du navire : il n'est plus en vue quand on clique
+    /// la grève.
+    pub(crate) engins: Vec<u32>,
+    /// Navette de largage : la liste des lots est ouverte pour elle.
+    pub(crate) largage: bool,
+    /// Navette de largage : ressources cochées, du dépôt ouvert dans la liste.
+    pub(crate) a_larguer: std::collections::BTreeSet<u16>,
+    /// Dépôt ouvert dans la liste des lots (`None` : le plus proche).
+    pub(crate) depot_ouvert: Option<u32>,
+}
+
+impl SaisieOrdre {
+    /// Un ordre attend sa cible dans le monde.
+    pub(crate) fn en_saisie(&self) -> bool {
+        self.lot.is_some()
+            || self.ravitailler.is_some()
+            || self.transborder != Transbordement::Non
+            || self.decontaminer
+            || self.viser.is_some()
+    }
+
+    /// Abandonne l'ordre en cours de saisie : un seul à la fois attend sa cible.
+    pub(crate) fn abandonner(&mut self) {
+        (self.viser, self.decontaminer, self.transborder) = (None, false, Transbordement::Non);
+        (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
+        (self.lot, self.ravitailler) = (None, None);
+    }
+}
+
+/// Ce que le clavier ou le clic dans le monde change à la saisie.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Saisir {
+    /// La cible est donnée, ou Échap : l'ordre en saisie est abandonné.
+    Abandonner,
+    /// Hors de l'affichage Commandement : plus de visée, de décontamination ni de navette.
+    QuitterCommandement,
+    /// Touche Décontaminer : un clic au sol donnera le centre de la zone.
+    Decontaminer,
+    /// Clic sur un dépôt pendant le choix d'un lot : sa liste s'ouvre.
+    Depot(u32),
+    /// Navire à vider par une navette de débarquement : un clic désignera la grève.
+    Transborder(u32),
+}
+
+/// Applique à la saisie ce que la souris et le clavier y ont changé, dans l'ordre.
+pub(crate) fn appliquer(
+    mut lus: MessageReader<Saisir>,
+    mut saisie: ResMut<SaisieOrdre>,
+    (sel, state): (Res<SelectionRes>, Res<StateRes>),
+    mut toast: ResMut<Toast>,
+) {
+    if lus.is_empty() {
+        return;
+    }
+    for m in lus.read() {
+        match *m {
+            Saisir::Abandonner => saisie.abandonner(),
+            Saisir::QuitterCommandement => {
+                (saisie.viser, saisie.decontaminer, saisie.transborder) = (None, false, Transbordement::Non);
+            }
+            Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
+            Saisir::Depot(d) => super::chargement::designer(&mut saisie, d, &mut toast),
+            Saisir::Transborder(n) => super::transborder(&sel, &mut saisie, &state.0, n, &mut toast),
+        }
+    }
+}

@@ -183,7 +183,8 @@ pub struct CommandesDuJeu;
 #[derive(Resource)]
 pub(crate) struct Police(pub(crate) Handle<Font>);
 
-/// Unités sélectionnées, textes du catalogue, rectangle de sélection en cours.
+/// Unités sélectionnées, textes du catalogue, rectangle de sélection en cours, bâtiment dont la
+/// fiche est ouverte. La saisie des ordres est à part ([`crate::interface::saisie::SaisieOrdre`]).
 #[derive(Resource, Default)]
 pub(crate) struct SelectionRes {
     pub(crate) selection: Selection,
@@ -192,51 +193,31 @@ pub(crate) struct SelectionRes {
     pub(crate) connues: crate::selection::Connues,
     /// Coins (pixels de l'écran) du rectangle de sélection en cours.
     pub(crate) rectangle: Option<(Vec2, Vec2)>,
-    /// Un bouton Rejoindre, Embarquer ou Approvisionner attend un clic dans le monde.
-    pub(crate) viser: Option<crate::commandement::Ordre>,
-    /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
-    pub(crate) decontaminer: bool,
-    /// Ordre Charger : la liste des lots des dépôts est ouverte.
-    pub(crate) choisir_lot: bool,
-    /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
-    pub(crate) lot: Option<(u32, u16)>,
-    /// Ordre Ravitailler : la liste des dépôts est ouverte (celle des lots, sinon).
-    pub(crate) choisir_depot: bool,
-    /// Ordre Charger en navette : recommencer sans fin.
-    pub(crate) navette: bool,
-    /// Ordre Ravitailler : dépôt choisi, qui attend un clic sur l'unité à tenir ravitaillée.
-    pub(crate) ravitailler: Option<u32>,
-    /// Navette de débarquement en cours de saisie.
-    pub(crate) transborder: Transbordement,
-    /// Engins qui la feront, retenus au choix du navire : il n'est plus en vue quand on clique
-    /// la grève.
-    pub(crate) engins: Vec<u32>,
-    /// Navette de largage : la liste des lots est ouverte pour elle.
-    pub(crate) largage: bool,
-    /// Navette de largage : ressources cochées, du dépôt ouvert dans la liste.
-    pub(crate) a_larguer: std::collections::BTreeSet<u16>,
-    /// Dépôt ouvert dans la liste des lots (`None` : le plus proche).
-    pub(crate) depot_ouvert: Option<u32>,
     /// Bâtiment dont la fiche est ouverte (sa tile, son identifiant) : un clic dessus, sans
     /// unité dessous ; la fiche se montre tant que rien n'est choisi.
     pub(crate) batiment: Option<(beta1_common::geo::TileId, u64)>,
 }
 
-impl SelectionRes {
-    /// Un ordre attend sa cible dans le monde.
-    pub(crate) fn en_saisie(&self) -> bool {
-        self.lot.is_some()
-            || self.ravitailler.is_some()
-            || self.transborder != Transbordement::Non
-            || self.decontaminer
-            || self.viser.is_some()
-    }
+/// L'interface change les unités choisies (carte, fiche, alerte, essai) : la souris seule écrit
+/// la sélection.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub(crate) struct Choisir {
+    /// Unités choisies.
+    pub unites: std::collections::BTreeSet<u32>,
+    /// La fiche du bâtiment ouverte se ferme aussi.
+    pub oublier_batiment: bool,
+}
 
-    /// Abandonne l'ordre en cours de saisie : un seul à la fois attend sa cible.
-    pub(crate) fn abandonner(&mut self) {
-        (self.viser, self.decontaminer, self.transborder) = (None, false, Transbordement::Non);
-        (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
-        (self.lot, self.ravitailler) = (None, None);
+/// Applique les choix de l'interface, dans l'ordre.
+pub(crate) fn choisir(mut lus: MessageReader<Choisir>, mut sel: ResMut<SelectionRes>) {
+    if lus.is_empty() {
+        return;
+    }
+    for c in lus.read() {
+        sel.selection.0.clone_from(&c.unites);
+        if c.oublier_batiment {
+            sel.batiment = None;
+        }
     }
 }
 
@@ -253,6 +234,7 @@ fn ressources(app: &mut App) {
         .add_message::<MondeRecu>()
         .add_message::<ModifierEtat>()
         .add_message::<ReponseDemande>()
+        .add_message::<Choisir>()
         .init_resource::<StateRes>()
         .init_resource::<DonneesRes>()
         .init_resource::<VueRes>()
@@ -354,7 +336,15 @@ pub fn application(mode: Mode) -> App {
                 (crate::interface::suivre, viser, demander_vol).chain(),
                 voler.run_if(hors_menu),
                 passer_globe.run_if(hors_menu),
-                (designer, souris_unites).chain().run_if(jeu_ouvert).run_if(en_jeu),
+                // Les choix de l'interface, puis la souris ; la saisie des ordres suit ce qu'elle y a changé.
+                (
+                    choisir,
+                    (designer, souris_unites, crate::interface::saisie::appliquer)
+                        .chain()
+                        .run_if(jeu_ouvert)
+                        .run_if(en_jeu),
+                )
+                    .chain(),
                 cadre_selection.run_if(en_jeu),
                 (textes_selection, nommer_navires).chain(),
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
@@ -407,6 +397,13 @@ pub fn application(mode: Mode) -> App {
         ),
     );
     app.configure_sets(Update, EtapeImage::Dessin.before(EtapeImage::Modeles));
+    connecter(&mut app, jeu, partie);
+    app
+}
+
+/// Plugins du jeu seul (sons, positions, sillages, contrôle, menu), connexion au serveur de
+/// jeu si la partie s'ouvre tout de suite, première requête au serveur de données.
+fn connecter(app: &mut App, jeu: bool, partie: bool) {
     if jeu {
         app.add_plugins((
             crate::sons::SonsPlugin,
@@ -430,7 +427,6 @@ pub fn application(mode: Mode) -> App {
     let requetes = Requetes::<Requete>::new();
     requetes.get_essentiel(Requete::Publications, donnees::URL_PUBLICATIONS);
     app.insert_non_send(requetes);
-    app
 }
 
 /// Calque des traits (zombies, unités), dessinés par la caméra des traits.
