@@ -509,8 +509,12 @@ impl Touches {
     }
 }
 
-/// Taille de la carte d'ombres (px), au choix.
-pub const CARTES_OMBRES: [usize; 4] = [1024, 2048, 4096, 8192];
+/// Taille de la carte d'ombres (px), au choix. La portée des cascades suit la distance de la
+/// caméra : à 2048, un texel d'ombre reste plus fin qu'un pixel de l'écran à toutes les
+/// distances, et 4096 n'y change presque rien pour deux fois le coût de la passe des ombres ;
+/// au-delà, ce coût explose (cinq fois celui de 4096 à 8192 sur la carte de référence, F-02)
+/// pour la même image.
+pub const CARTES_OMBRES: [usize; 3] = [1024, 2048, 4096];
 
 /// Réglages graphiques, chacun réglé à part.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
@@ -545,7 +549,7 @@ impl Default for Graphismes {
         Graphismes {
             pixel: true,
             ombres: true,
-            carte_ombres: 4096,
+            carte_ombres: 2048,
             cascades: 4,
             relief: 12.0,
             batiments: 3,
@@ -848,7 +852,9 @@ mod tests {
         let b = Graphismes::lire(
             "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\npixel = peut-etre",
         );
-        assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 4096, 1));
+        assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
+        // Une taille qui n'est plus au choix revient à celle par défaut.
+        assert_eq!(Graphismes::lire("carte-ombres = 8192").carte_ombres, 2048);
         assert!(b.pixel);
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
         assert_eq!(g.batiments_km(), 7.0);
