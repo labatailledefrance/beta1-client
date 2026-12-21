@@ -39,6 +39,7 @@
 
 pub mod accessibilite;
 pub mod ambiance;
+pub mod annonces;
 pub mod arbres;
 pub mod avancement;
 pub mod batiments;
@@ -77,14 +78,17 @@ pub mod selection;
 pub mod serveurs;
 pub mod sol;
 pub mod state;
+pub mod symboles;
 pub mod tas;
 pub mod territoires;
+pub mod textes;
 pub mod vol;
 pub mod vue;
 
 mod app;
 mod calques;
 mod carte_lieux;
+mod charte;
 mod ciel_rendu;
 /// Constructions : chantiers et constructions bâties, fantôme de l'affichage Construction.
 mod constructions;

@@ -3,6 +3,18 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Polices de l'interface, depuis la publication d'assets, réservées puis remplies ici à la
+/// réception ; DotGothic16 en repli tant qu'elles manquent (publication d'avant).
+#[derive(Resource)]
+pub struct Polices {
+    pub texte: Handle<Font>,
+    pub titre: Handle<Font>,
+    /// OpenDyslexic (option d'accessibilité), pour le texte comme pour les titres.
+    pub dyslexie: Handle<Font>,
+    /// Absente de la publication (publication d'avant) : l'option reste sans effet.
+    pub dyslexie_absente: bool,
+}
+
 /// Réponse de la sonde de `GET /etat` : l'état et la latence (ms).
 pub(super) type ReponseSonde = ((), Result<(Etat, u32), String>);
 
@@ -61,7 +73,7 @@ pub(super) fn choisir_cache(
         requetes.get_essentiel(Requete::Police(k as u8), &p.url_assets(f));
     }
     commands.insert_resource(Police(h[0].clone()));
-    commands.insert_resource(crate::interface::charte::Polices {
+    commands.insert_resource(crate::app::Polices {
         texte: h[1].clone(),
         titre: h[2].clone(),
         dyslexie: h[3].clone(),
@@ -110,7 +122,7 @@ pub(super) fn poll_requetes(
     mut fonts: ResMut<Assets<Font>>,
     mut ouv: ResMut<OuvertureRes>,
     (mut serveur, temps): (ResMut<ServeurRes>, Res<Time>),
-    mut polices: Option<ResMut<crate::interface::charte::Polices>>,
+    mut polices: Option<ResMut<crate::app::Polices>>,
 ) {
     for (cle, r) in requetes.drain() {
         if let Requete::Police(k) = cle {
@@ -173,7 +185,7 @@ fn recevoir_police(
     etat: &mut EtatDonnees,
     ouv: &mut OuvertureRes,
     fonts: &mut Assets<Font>,
-    polices: Option<&mut crate::interface::charte::Polices>,
+    polices: Option<&mut crate::app::Polices>,
 ) {
     ouv.polices += 1;
     if ouv.polices >= POLICES

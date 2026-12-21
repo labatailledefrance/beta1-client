@@ -13,8 +13,8 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{BATIE, GenreAction};
 
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
+use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
 use crate::constructions::{EN_TRAVAUX, travaux};
-use crate::interface::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
 use crate::state::ClientState;
 
 /// Barres à l'écran au plus.

@@ -24,7 +24,6 @@ ecritures = [
     "foule::PosesZombies <- app",
     "icones::Icone <- constructions",
     "interface::InterfaceExterne <- editeur",
-    "interface::charte::Polices <- app",
     "options::Graphismes <- interface",
     "options::Touches <- interface",
     "options::Volumes <- interface",
@@ -33,21 +32,7 @@ ecritures = [
     "vehicules::PosesVehicules <- editeur",
     "volumes::Volumes <- nucleaire",
 ]
-cycles = [[
-    "calques",
-    "carte_lieux",
-    "cinema",
-    "commandement",
-    "constructions",
-    "editeur",
-    "emplacements",
-    "interface",
-    "organigramme",
-    "positions",
-    "selection",
-    "state",
-    "terrain",
-]]
+cycles = []
 doublons = [
     "daltonisme::passe ~ pixel::passe",
     "daltonisme::preparer ~ pixel::preparer",

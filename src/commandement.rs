@@ -16,65 +16,14 @@ use beta1_common::protocol::{
 };
 
 use crate::itineraires::{ItineraireRecu, Route};
-use crate::selection::{Selection, Textes, phase};
+use crate::selection::{Selection, phase};
+use crate::symboles::Symbole;
+use crate::textes::Textes;
 
 /// Distance (m) au-delà de laquelle un véhicule n'est pas proposé pour embarquer.
 pub const PORTEE_EMBARQUER: f32 = 500.0;
 /// Munitions basses (%) : sous ce seuil, la jauge passe en cuivre (provisoire, commun à toutes les armes).
 pub const MUNITIONS_BASSES: u8 = 40;
-
-/// Symbole APP-6 simplifié : cadre ami, signe de l'arme ou du type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Symbole {
-    /// Infanterie : croix de Saint-André.
-    Infanterie,
-    /// Chef : infanterie, barre de commandement en bas.
-    Chef,
-    /// Mitrailleur : infanterie et flèche (arme collective).
-    Mitrailleur,
-    /// Véhicule à chenilles : ovale en bas du cadre.
-    Chenilles,
-    /// Véhicule à roues : deux roues en bas du cadre.
-    Roues,
-    /// Hélicoptère : nœud papillon couché.
-    Helicoptere,
-    /// Avion : silhouette en aile delta, nez en haut (pas le signe APP-6 de
-    /// la voilure fixe, trop proche du nœud papillon à cette taille).
-    Avion,
-    /// Drone : chevron.
-    Drone,
-    /// Munition en vol (bombe, missile) : corps fuselé, ailettes, nez vers la droite.
-    Munition,
-    /// Navire : coque et superstructure, de profil.
-    Navire,
-}
-
-impl Symbole {
-    /// Symbole d'un type d'unité du catalogue.
-    pub fn unite(c: &Catalogue, genre: u16) -> Symbole {
-        let Some(t) = c.unites().get(usize::from(genre)) else { return Symbole::Infanterie };
-        if t.vehicule.is_some() {
-            let chenille = c.itineraires().get(t.itineraire.0 as usize).is_some_and(|i| i.chenille);
-            return if chenille { Symbole::Chenilles } else { Symbole::Roues };
-        }
-        if t.id.contains("chef") {
-            Symbole::Chef
-        } else if t.id.contains("mitrailleur") {
-            Symbole::Mitrailleur
-        } else {
-            Symbole::Infanterie
-        }
-    }
-
-    /// Symbole d'un type d'aéronef.
-    pub fn aeronef(c: &Catalogue, genre: u16) -> Symbole {
-        match c.aeronefs().get(usize::from(genre)) {
-            Some(a) if a.id.contains("spyranger") || a.id.contains("drone") => Symbole::Drone,
-            Some(a) if a.voilure_fixe.is_some() => Symbole::Avion,
-            _ => Symbole::Helicoptere,
-        }
-    }
-}
 
 /// État agrégé d'une carte.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1009,6 +958,22 @@ pub fn largueur(c: Option<&Catalogue>, genre: u16) -> bool {
     c.and_then(|c| c.aeronefs().get(usize::from(genre))).is_some_and(|t| t.largage.is_some())
 }
 
+/// Un avion porte-t-il une arme nucléaire ? (Le panneau d'ordres refuse alors l'axe de frappe ;
+/// celui de dissuasion propose la frappe, sur un vote.)
+pub(crate) fn arme_nucleaire(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
+    c.is_some_and(|c| a.emport > 0 && chargement(c, a, a.chargement).is_some_and(|(b, _)| nucleaire(c, b)))
+}
+
+/// Bombe et nombre d'un chargement d'un avion.
+fn chargement(c: &Catalogue, a: &AeronefVue, k: u8) -> Option<(beta1_common::catalogue::IdBombe, u16)> {
+    c.aeronefs().get(usize::from(a.genre))?.emport(k)
+}
+
+/// La bombe est nucléaire.
+fn nucleaire(c: &Catalogue, b: beta1_common::catalogue::IdBombe) -> bool {
+    c.bombe(b).is_some_and(|t| t.nucleaire.is_some())
+}
+
 /// Le type d'aéronef `genre` a-t-il du fret (avion de transport) ?
 pub fn aeronef_a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
     c.and_then(|c| c.aeronefs().get(usize::from(genre))).is_some_and(|t| t.fret.is_some())
@@ -1167,7 +1132,7 @@ pub fn possible(
             let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && a.emport > 0);
             if choisis().next().is_none() {
                 Err("Aucun aéronef choisi n'a de bombes à bord.")
-            } else if choisis().all(|a| crate::interface::dissuasion::arme_nucleaire(c, a)) {
+            } else if choisis().all(|a| arme_nucleaire(c, a)) {
                 Err("Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).")
             } else {
                 Ok(())

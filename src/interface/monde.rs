@@ -4,11 +4,12 @@
 
 use bevy::prelude::*;
 
-use super::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style};
 use super::{Affichage, Symboles};
 use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
-use crate::commandement::{self, OrdreEnCours, Symbole};
+use crate::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style};
+use crate::commandement::{self, OrdreEnCours};
 use crate::itineraires::Route;
+use crate::symboles::Symbole;
 use crate::terrain::Terrain;
 
 #[derive(Component)]

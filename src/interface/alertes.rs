@@ -19,9 +19,9 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::protocol::{AlerteVue, GenreAlerte, TICKS_PER_SECOND};
 
-use super::charte::*;
 use super::{BANDEAU, BARRE, Suivi, panneau};
 use crate::app::{SelectionRes, StateRes};
+use crate::charte::*;
 use crate::selection::Selection;
 
 /// Alertes affichées au plus ; les autres sont comptées.

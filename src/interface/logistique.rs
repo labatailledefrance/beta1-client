@@ -12,12 +12,12 @@ use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
-use super::charte::*;
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::charte::*;
 use crate::commandement::{milliers, quantite};
-use crate::selection::Textes;
 use crate::terrain::Terrain;
+use crate::textes::Textes;
 
 /// Dépôts listés au plus.
 const MAX_DEPOTS: usize = 8;

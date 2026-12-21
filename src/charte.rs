@@ -9,6 +9,8 @@
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
 
+use crate::app::Polices;
+
 pub const fn rgb(c: u32) -> Color {
     Color::srgb(((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0)
 }
@@ -41,18 +43,6 @@ pub fn alerte() -> Color {
     if crate::accessibilite::daltonisme() { ALERTE_DALTONIEN } else { CUIVRE }
 }
 pub const KO: Color = rgb(0xff9a85);
-
-/// Polices de l'interface, depuis la publication d'assets ; DotGothic16 en repli
-/// tant qu'elles manquent (publication d'avant).
-#[derive(Resource)]
-pub struct Polices {
-    pub texte: Handle<Font>,
-    pub titre: Handle<Font>,
-    /// OpenDyslexic (option d'accessibilité), pour le texte comme pour les titres.
-    pub dyslexie: Handle<Font>,
-    /// Absente de la publication (publication d'avant) : l'option reste sans effet.
-    pub dyslexie_absente: bool,
-}
 
 /// Taille d'OpenDyslexic pour une taille de la charte : ses lettres sont bien plus larges
 /// et plus hautes que celles de VT323 et de Jersey 10, à taille égale.

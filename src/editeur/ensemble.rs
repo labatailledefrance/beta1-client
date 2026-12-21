@@ -5,14 +5,7 @@
 //! (un « template ») qu'on réapplique ailleurs : les écarts sont en mètres dans la
 //! projection, le collage les repose autour du point visé.
 
-use beta1_common::emprise::Emprise;
-use beta1_common::geo::Pos;
-
 use super::document::{Detail, Lieu, Objet};
-
-/// Éléments d'une chaîne au plus, le premier compris : un glisser trop long ne pose pas
-/// des milliers d'éléments par mégarde.
-pub const CHAINE_MAX: usize = 200;
 
 /// Objet du presse-papiers : écart (m, est et nord) au centre de la copie, cap (degrés,
 /// 0 = nord, sens horaire) et ce qui le distingue.
@@ -84,34 +77,10 @@ pub fn coller(copies: &[Copie], centre: Lieu) -> Vec<(Lieu, f64, Detail)> {
         .collect()
 }
 
-/// Centres d'une chaîne d'éléments de `longueur` × `largeur` (m) au cap `cap` (1/256 de
-/// tour depuis l'est), du `premier` vers `vers` : bout à bout le long de l'axe de
-/// l'élément, ou flanc contre flanc en travers, selon l'axe le plus proche du glisser.
-/// Le premier en tête ; [`CHAINE_MAX`] éléments au plus.
-pub fn chaine(premier: Pos, cap: u8, longueur: f32, largeur: f32, vers: Pos) -> Vec<Pos> {
-    let [ax, ay] = Emprise::new(premier, cap, longueur, largeur).axe;
-    let d = premier.vector_to(vers);
-    let (le_long, en_travers) = (d[0] * ax + d[1] * ay, -d[0] * ay + d[1] * ax);
-    let (dir, pas, distance) = if le_long.abs() >= en_travers.abs() {
-        ([ax, ay], longueur, le_long)
-    } else {
-        ([-ay, ax], largeur, en_travers)
-    };
-    if pas <= 0.0 {
-        return vec![premier];
-    }
-    let n = ((distance.abs() / pas).round() as usize).min(CHAINE_MAX - 1);
-    let s = distance.signum();
-    (0..=n).map(|k| premier.offset([dir[0] * pas * s * k as f32, dir[1] * pas * s * k as f32])).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::editeur::document::{Genre, Id};
-    use beta1_common::geo::TileId;
-
-    const ORIGINE: Pos = Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0, 0.0] };
 
     fn objet(rang: usize, x: f64, y: f64, cap: f64, niveau: u8) -> Objet {
         Objet {
@@ -149,23 +118,5 @@ mod tests {
         // Centre (100,67 ; 200) : les écarts sont gardés autour du point visé.
         assert!(proche(xs[1] - xs[0], 2.0) && proche(xs[2], xs[0]), "{xs:?}");
         assert!(collees.iter().all(|(l, cap, _)| proche(l.y, 2000.0) && *cap == 45.0));
-    }
-
-    #[test]
-    fn chaine_bout_a_bout_et_en_travers() {
-        // Cap 0 : l'axe de l'élément va vers l'est. Glisser de 5 m vers l'est : 1,8 m par élément.
-        let bout = chaine(ORIGINE, 0, 1.8, 0.86, ORIGINE.offset([5.0, 0.3]));
-        assert_eq!(bout.len(), 4);
-        assert!((ORIGINE.distance(bout[3]) - 5.4).abs() < 1e-3);
-        // Vers le sud : flanc contre flanc, 0,86 m par élément.
-        let travers = chaine(ORIGINE, 0, 1.8, 0.86, ORIGINE.offset([0.2, -2.0]));
-        assert_eq!(travers.len(), 3);
-        assert!((travers[2].local[1] - -1.72).abs() < 1e-3 && travers[2].local[0].abs() < 1e-3);
-        // En diagonale (cap 32 : nord-est), les éléments se touchent sans se recouvrir.
-        let diag = chaine(ORIGINE, 32, 1.18, 1.18, ORIGINE.offset([10.0, 10.0]));
-        assert!((diag[0].distance(diag[1]) - 1.18).abs() < 1e-3);
-        // Sur place : le premier seul ; trop loin : borné.
-        assert_eq!(chaine(ORIGINE, 0, 1.8, 0.86, ORIGINE).len(), 1);
-        assert_eq!(chaine(ORIGINE, 0, 1.0, 1.0, ORIGINE.offset([400.0, 0.0])).len(), CHAINE_MAX);
     }
 }

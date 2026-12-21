@@ -48,10 +48,11 @@ use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatGlobe, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
-use crate::selection::{self, Selection, Textes};
+use crate::selection::{self, Selection};
 use crate::state::{ClientState, ConnectionStatus, hello};
 use crate::terrain::Terrain;
 use crate::territoires::{self, Territoire};
+use crate::textes::Textes;
 use crate::vue::{Vue, lisse};
 
 mod camera;
@@ -65,6 +66,7 @@ pub(crate) use camera::*;
 pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
+pub(crate) use liaison::Polices;
 use liaison::*;
 pub(crate) use souris::*;
 
@@ -173,6 +175,11 @@ pub struct ChargementRes(pub(crate) Chargement);
 pub fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
     c.0.ferme
 }
+
+/// Commandes du joueur au clavier et à la souris, dans le jeu : l'interface ne les laisse
+/// passer que menu des options fermé. Un module y range ses systèmes sans connaître le menu.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CommandesDuJeu;
 
 /// Caméra, une fois la position de départ reçue du serveur.
 #[derive(Resource, Default)]
@@ -338,7 +345,7 @@ pub fn application(mode: Mode) -> App {
         Startup,
         (designation::poser_noeuds, crate::curseurs::preparer, crate::avancement::preparer).run_if(en_jeu),
     )
-    .insert_resource(ClearColor(crate::interface::charte::ENCRE))
+    .insert_resource(ClearColor(crate::charte::ENCRE))
     .add_systems(Startup, setup)
     // Polices posées avant la mise en page : un texte créé dans l'image n'apparaît
     // jamais avec la police par défaut.
@@ -370,7 +377,7 @@ pub fn application(mode: Mode) -> App {
                 (carte_recevoir, peindre_controle).chain(),
                 // Boutons des territoires : au jeu seulement (l'éditeur a ses panneaux).
                 liste_territoires.run_if(en_jeu),
-                choisir_territoire.run_if(jeu_ouvert).run_if(crate::interface::options::menu_ferme),
+                choisir_territoire.run_if(jeu_ouvert).in_set(CommandesDuJeu),
                 placer_couches,
                 (dessiner, designer_dessin.run_if(jeu_ouvert).run_if(en_jeu)).chain().in_set(EtapeImage::Dessin),
             )
@@ -483,7 +490,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         Ouverture,
         crate::interface::menu::AuMenu,
         GlobalZIndex(1001),
-        BackgroundColor(crate::interface::charte::ENCRE),
+        BackgroundColor(crate::charte::ENCRE),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -501,7 +508,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
             Ecran,
             crate::interface::menu::AuMenu,
             GlobalZIndex(1000),
-            BackgroundColor(crate::interface::charte::ENCRE),
+            BackgroundColor(crate::charte::ENCRE),
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
@@ -514,19 +521,19 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
             },
         ))
         .with_children(|c| {
-            c.spawn(crate::interface::charte::titre("La Bataille de France", 40.0));
+            c.spawn(crate::charte::titre("La Bataille de France", 40.0));
             c.spawn((
                 Node { width: px(320), height: px(8), border: UiRect::all(px(1)), ..default() },
-                BorderColor::all(crate::interface::charte::TRAIT_CLAIR),
+                BorderColor::all(crate::charte::TRAIT_CLAIR),
             ))
             .with_child((
                 EcranBarre,
                 Node { width: percent(0), height: percent(100), ..default() },
-                BackgroundColor(crate::interface::charte::AMI),
+                BackgroundColor(crate::charte::AMI),
             ));
             c.spawn((
                 EcranLignes,
-                crate::interface::charte::texte("", 20.0, crate::interface::charte::PAPIER),
+                crate::charte::texte("", 20.0, crate::charte::PAPIER),
                 Node { width: px(420), ..default() },
             ));
         });
@@ -537,13 +544,13 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
 /// d'assets ne les a pas. Un texte sans style de la charte prend le texte courant.
 pub(crate) fn apply_font(
     police: Option<Res<Police>>,
-    polices: Option<Res<crate::interface::charte::Polices>>,
+    polices: Option<Res<crate::app::Polices>>,
     fonts: Res<Assets<Font>>,
     acces: Res<crate::accessibilite::Accessibilite>,
-    mut textes: Query<(&mut TextFont, Option<&crate::interface::charte::Style>)>,
+    mut textes: Query<(&mut TextFont, Option<&crate::charte::Style>)>,
     mut pretes: Local<(bool, bool, bool, bool, bool)>,
 ) {
-    use crate::interface::charte::{Style, police as choisir};
+    use crate::charte::{Style, police as choisir};
     let Some(police) = police else { return };
     let charge = |h: &Handle<Font>| fonts.contains(h);
     let etat = (

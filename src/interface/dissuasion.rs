@@ -17,18 +17,18 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, IdBombe};
+use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
     AeronefVue, ClientMessage, Consigne, Demande, EtatVote, PhaseVol, RefusDemande, TICKS_PER_SECOND,
 };
 
-use super::charte::*;
 use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::charte::*;
 use crate::reseau::Connection;
-use crate::selection::Textes;
 use crate::terrain::Terrain;
+use crate::textes::Textes;
 
 /// Saisie des cibles en cours.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
@@ -145,16 +145,6 @@ fn ligne(texte: impl Into<String>, taille: f32, couleur: Color) -> Ligne {
     Ligne { texte: texte.into(), taille, couleur, boutons: Vec::new() }
 }
 
-/// Bombe et nombre d'un chargement d'un avion.
-fn chargement(c: &Catalogue, a: &AeronefVue, k: u8) -> Option<(IdBombe, u16)> {
-    c.aeronefs().get(usize::from(a.genre))?.emport(k)
-}
-
-/// La bombe est nucléaire.
-fn nucleaire(c: &Catalogue, b: IdBombe) -> bool {
-    c.bombe(b).is_some_and(|t| t.nucleaire.is_some())
-}
-
 /// Stock de la munition `r` à portée de l'avion : la soute du navire qui le porte, ou les dépôts
 /// au sol dont il est dans le rayon.
 fn a_portee(s: &crate::state::ClientState, a: &AeronefVue, r: u16) -> f32 {
@@ -198,7 +188,7 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
         v.push(l);
     }
     // Une arme nucléaire à bord : la frappe se demande, sur un vote.
-    if a.emport > 0 && chargement(c, a, a.chargement).is_some_and(|(b, _)| nucleaire(c, b)) {
+    if crate::commandement::arme_nucleaire(Some(c), a) {
         let mut l = ligne("Arme nucléaire à bord : la frappe passe par un vote des joueurs.", 17.0, CUIVRE);
         l.boutons.push(("Frappe nucléaire…".into(), Bouton::Frapper(a.numero), true));
         v.push(l);
@@ -595,9 +585,4 @@ pub(super) fn dessiner(
             croix(&mut gizmos, *p, ZOMBIE);
         }
     }
-}
-
-/// Un avion porte-t-il une arme nucléaire ? (Le panneau d'ordres refuse alors l'axe de frappe.)
-pub(crate) fn arme_nucleaire(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
-    c.is_some_and(|c| a.emport > 0 && chargement(c, a, a.chargement).is_some_and(|(b, _)| nucleaire(c, b)))
 }

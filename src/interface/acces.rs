@@ -7,9 +7,9 @@
 
 use bevy::prelude::*;
 
-use super::charte::*;
 use crate::accessibilite::Accessibilite;
 use crate::app::StateRes;
+use crate::charte::*;
 use crate::icones::Icone;
 
 /// Texte posé sur la carte, le monde ou la scène du menu (lieu, commune, état du serveur) :

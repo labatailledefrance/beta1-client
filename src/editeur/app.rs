@@ -18,16 +18,17 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 
 use crate::app::{EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, modele_de, sol, sous};
+use crate::charte;
 use crate::ciel::heure_du_jour;
 use crate::ciel_rendu::HeureImposee;
 use crate::constructions::{
     Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, placer, terrain_refuse,
 };
 use crate::extrapolation::Mouvement;
-use crate::interface::{InterfaceExterne, charte};
-use crate::selection::Textes;
+use crate::interface::InterfaceExterne;
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
+use crate::textes::Textes;
 use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, VehiculesRes};
 use beta1_common::affichage::GenreModele;
 use beta1_common::catalogue::{Categorie, cap_scenario, degres_scenario};
@@ -38,11 +39,12 @@ use beta1_common::piste;
 use beta1_common::protocol::PhaseVol;
 
 use super::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
-use super::ensemble::{Copie, centre, chaine, coller, copier, tourner_autour};
+use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
 use super::historique::Historique;
 use super::jugement::{avions_sans_emplacement, refus, refus_flotte, vues_constructions};
 use super::placement::{ECART_FORMATION, places, plus_proche};
 use super::types::{TypeAeronef, TypeConstruction, TypeNavire, TypeUnite, Types};
+use crate::constructions::chaine;
 
 /// Rayon de clic sur un objet (pixels).
 const PIXELS_CLIC: f32 = 12.0;
@@ -91,7 +93,7 @@ impl Plugin for EditeurPlugin {
 fn accessibilite(
     mut contexts: EguiContexts,
     acces: Res<crate::accessibilite::Accessibilite>,
-    polices: Option<Res<crate::interface::charte::Polices>>,
+    polices: Option<Res<crate::app::Polices>>,
     fonts: Res<Assets<Font>>,
     mut fait: Local<Option<(crate::accessibilite::Accessibilite, bool, u32)>>,
     mut origine: Local<Option<egui::Visuals>>,

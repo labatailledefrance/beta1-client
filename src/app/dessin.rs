@@ -301,9 +301,9 @@ pub(super) fn dessiner(
         gizmos.circle(Isometry3d::from_translation(Vec3::new(c[0], c[1], 0.0)), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     }
     let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
-    let rouge = crate::interface::charte::ZOMBIE;
+    let rouge = crate::charte::ZOMBIE;
     // En chasse : plus vif.
-    let orange = crate::interface::charte::CHASSE;
+    let orange = crate::charte::CHASSE;
     // Sur le relief, avec les modèles : des zombies en 3D (`foule`), un anneau orange
     // aux pieds de ceux qui chassent ; sinon, des points.
     let en_3d = relief.is_some() && foule.prete();
@@ -409,9 +409,9 @@ pub(super) fn dessiner_unites(
     };
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
     // Charte : amis en bleu horizon, mordus en cuivre, sélection en papier.
-    let vert = crate::interface::charte::AMI;
-    let violet = crate::interface::charte::CUIVRE;
-    let jaune = crate::interface::charte::PAPIER;
+    let vert = crate::charte::AMI;
+    let violet = crate::charte::CUIVRE;
+    let jaune = crate::charte::PAPIER;
     // De loin, une taille minimale à l'écran pour les véhicules.
     let k = (PIXELS_VEHICULE * v.echelle / crate::selection::RAYON_VEHICULE).max(1.0);
     // Tireurs de la dernière seconde : un fantassin là tire.
@@ -676,7 +676,7 @@ pub(super) fn dessiner_navires(
     modeles: &mut Modeles,
     gizmos: &mut Gizmos,
 ) {
-    let jaune = crate::interface::charte::PAPIER;
+    let jaune = crate::charte::PAPIER;
     for n in &state.navires {
         let p = extrapolation.position(n.numero).unwrap_or(n.pos);
         let cap = extrapolation.cap(n.numero).unwrap_or(f32::from(n.cap) / 256.0 * std::f32::consts::TAU);
@@ -704,7 +704,7 @@ pub(super) fn dessiner_navires(
             let (l, b) = (longueur / 2.0, largeur / 2.0);
             let q = |x: f32, y: f32| c + avant * x + cote * y;
             let coque = [q(l, 0.0), q(l * 0.7, b), q(-l, b), q(-l, -b), q(l * 0.7, -b), q(l, 0.0)];
-            let trait_ = if n.echoue { crate::interface::charte::CUIVRE } else { crate::interface::charte::AMI };
+            let trait_ = if n.echoue { crate::charte::CUIVRE } else { crate::charte::AMI };
             gizmos.linestrip(coque, trait_);
         }
         if sel.selection.0.contains(&n.numero) {
@@ -749,11 +749,11 @@ pub(super) fn dessiner_aeronefs(
 ) {
     use beta1_common::protocol::PhaseVol;
     use std::f32::consts::{FRAC_PI_2, TAU};
-    let couleur = crate::interface::charte::AMI;
-    let pales = crate::interface::charte::PAPIER;
+    let couleur = crate::charte::AMI;
+    let pales = crate::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
-    let jaune = crate::interface::charte::PAPIER;
-    let panne = crate::interface::charte::CUIVRE;
+    let jaune = crate::charte::PAPIER;
+    let panne = crate::charte::CUIVRE;
     // De loin, une taille minimale à l'écran (le rotor fait 8 m de rayon).
     let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
     for a in &state.aeronefs {
@@ -859,8 +859,8 @@ pub(super) fn dessiner_munitions(
     gizmos: &mut Gizmos,
 ) {
     use std::f32::consts::TAU;
-    let couleur = crate::interface::charte::CUIVRE;
-    let jaune = crate::interface::charte::PAPIER;
+    let couleur = crate::charte::CUIVRE;
+    let jaune = crate::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
     // De loin, une taille minimale à l'écran (la bombe fait 3 m).
     let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
@@ -930,7 +930,7 @@ pub(super) fn dessiner_plateformes(
     modeles: bool,
     gizmos: &mut Gizmos,
 ) {
-    let caisse = crate::interface::charte::CUIVRE;
+    let caisse = crate::charte::CUIVRE;
     let voile = Color::srgb(0.55, 0.6, 0.45);
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
     // De loin, une taille minimale à l'écran.

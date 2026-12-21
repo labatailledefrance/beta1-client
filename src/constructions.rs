@@ -33,9 +33,10 @@ use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{BATIE, ConstructionVue, ElementPose, RefusChantier};
 
+use crate::annonces::{Annonce, Annoncer};
 use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, SelectionRes, StateRes, VueRes};
-use crate::interface::charte::{AMI, PAPIER, ZOMBIE};
-use crate::interface::{Affichage, Annonce, Annoncer, SourisSurInterface};
+use crate::charte::{AMI, PAPIER, ZOMBIE};
+use crate::interface::{Affichage, SourisSurInterface};
 use crate::modeles_vehicules::{self, Modeles};
 use crate::reseau::{Connection, Requetes};
 use crate::state::ConnectionStatus;
@@ -185,7 +186,7 @@ impl Pose {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ligne {
     pub premier: Placement,
-    /// Centres alignés, le premier en tête ([`crate::editeur::ensemble::chaine`]).
+    /// Centres alignés, le premier en tête ([`chaine`]).
     pub centres: Vec<Pos>,
     pub elements: Vec<Placement>,
 }
@@ -1084,7 +1085,7 @@ pub(crate) fn poser_fantome(
     if boutons.pressed(MouseButton::Left) && appui.is_some_and(|(_, bouge)| bouge) {
         let revue = match (&pose.ligne, sol) {
             (Some(l), Some(p)) => catalogue.constructions().get(usize::from(l.premier.genre)).and_then(|t| {
-                let centres = crate::editeur::ensemble::chaine(l.premier.pos, l.premier.cap, t.longueur, t.largeur, p);
+                let centres = chaine(l.premier.pos, l.premier.cap, t.longueur, t.largeur, p);
                 (centres != l.centres).then(|| {
                     let loin = centres.iter().map(|c| c.distance(l.premier.pos)).fold(0.0f32, f32::max);
                     let voisins = vues(&state.0, l.premier.pos, loin + RAYON_VOISINS);
@@ -1344,6 +1345,31 @@ pub(crate) fn pictogrammes(
     }
 }
 
+/// Éléments d'une chaîne au plus, le premier compris : un glisser trop long ne pose pas
+/// des milliers d'éléments par mégarde.
+pub const CHAINE_MAX: usize = 200;
+
+/// Centres d'une chaîne d'éléments de `longueur` × `largeur` (m) au cap `cap` (1/256 de
+/// tour depuis l'est), du `premier` vers `vers` : bout à bout le long de l'axe de
+/// l'élément, ou flanc contre flanc en travers, selon l'axe le plus proche du glisser.
+/// Le premier en tête ; [`CHAINE_MAX`] éléments au plus.
+pub fn chaine(premier: Pos, cap: u8, longueur: f32, largeur: f32, vers: Pos) -> Vec<Pos> {
+    let [ax, ay] = Emprise::new(premier, cap, longueur, largeur).axe;
+    let d = premier.vector_to(vers);
+    let (le_long, en_travers) = (d[0] * ax + d[1] * ay, -d[0] * ay + d[1] * ax);
+    let (dir, pas, distance) = if le_long.abs() >= en_travers.abs() {
+        ([ax, ay], longueur, le_long)
+    } else {
+        ([-ay, ax], largeur, en_travers)
+    };
+    if pas <= 0.0 {
+        return vec![premier];
+    }
+    let n = ((distance.abs() / pas).round() as usize).min(CHAINE_MAX - 1);
+    let s = distance.signum();
+    (0..=n).map(|k| premier.offset([dir[0] * pas * s * k as f32, dir[1] * pas * s * k as f32])).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1351,6 +1377,24 @@ mod tests {
     use beta1_common::geo::TileId;
 
     const ICI: Pos = Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0, 0.0] };
+
+    #[test]
+    fn chaine_bout_a_bout_et_en_travers() {
+        // Cap 0 : l'axe de l'élément va vers l'est. Glisser de 5 m vers l'est : 1,8 m par élément.
+        let bout = chaine(ICI, 0, 1.8, 0.86, ICI.offset([5.0, 0.3]));
+        assert_eq!(bout.len(), 4);
+        assert!((ICI.distance(bout[3]) - 5.4).abs() < 1e-3);
+        // Vers le sud : flanc contre flanc, 0,86 m par élément.
+        let travers = chaine(ICI, 0, 1.8, 0.86, ICI.offset([0.2, -2.0]));
+        assert_eq!(travers.len(), 3);
+        assert!((travers[2].local[1] - -1.72).abs() < 1e-3 && travers[2].local[0].abs() < 1e-3);
+        // En diagonale (cap 32 : nord-est), les éléments se touchent sans se recouvrir.
+        let diag = chaine(ICI, 32, 1.18, 1.18, ICI.offset([10.0, 10.0]));
+        assert!((diag[0].distance(diag[1]) - 1.18).abs() < 1e-3);
+        // Sur place : le premier seul ; trop loin : borné.
+        assert_eq!(chaine(ICI, 0, 1.8, 0.86, ICI).len(), 1);
+        assert_eq!(chaine(ICI, 0, 1.0, 1.0, ICI.offset([400.0, 0.0])).len(), CHAINE_MAX);
+    }
 
     fn catalogue() -> Catalogue {
         let c = |id: &str, l, w, h, niveaux| TypeConstruction {

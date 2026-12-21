@@ -64,6 +64,24 @@ fn configuration_de(s: Systeme, var: impl Fn(&str) -> Option<PathBuf>) -> Option
     Some(base.join(JEU))
 }
 
+/// Préférence gardée : fichier `cle` du dossier des préférences ([`configuration`]).
+fn fichier_pref(cle: &str) -> Option<std::path::PathBuf> {
+    Some(configuration()?.join(cle))
+}
+
+/// Préférence `cle`, si elle est gardée.
+pub(crate) fn lire_pref(cle: &str) -> Option<String> {
+    std::fs::read_to_string(fichier_pref(cle)?).ok()
+}
+
+/// Garde la préférence `cle`.
+pub(crate) fn ecrire_pref(cle: &str, v: &str) {
+    if let Some(f) = fichier_pref(cle) {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, v);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

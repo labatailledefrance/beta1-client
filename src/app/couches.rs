@@ -135,9 +135,9 @@ pub(super) const TUILES_PAR_PASSE: usize = 64;
 pub(super) struct BoutonTerritoire(pub(super) Territoire);
 
 /// Fond des boutons de territoire : courant, autre.
-pub(super) const FOND_COURANT: Color = crate::interface::charte::AMI_FOND;
+pub(super) const FOND_COURANT: Color = crate::charte::AMI_FOND;
 
-pub(super) const FOND_AUTRE: Color = crate::interface::charte::PANNEAU;
+pub(super) const FOND_AUTRE: Color = crate::charte::PANNEAU;
 
 /// Image RGBA (sRGB) d'une couche.
 pub(super) fn image(largeur: u32, hauteur: u32, px: Vec<u8>, garder: bool) -> Image {
@@ -645,7 +645,7 @@ pub(super) fn liste_territoires(
                     crate::interface::Bloque,
                     BoutonTerritoire(t),
                     BackgroundColor(FOND_AUTRE),
-                    BorderColor::all(crate::interface::charte::TRAIT),
+                    BorderColor::all(crate::charte::TRAIT),
                     Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
                 ))
                 .with_child(Text::new(format!("{} {}", k + 1, t.nom)));

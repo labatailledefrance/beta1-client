@@ -21,9 +21,9 @@ use beta1_common::geodesie;
 use beta1_common::protocol::{PositionVue, Sorte, U_MORDUE};
 
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes};
-use crate::commandement::Symbole;
+use crate::charte::{CUIVRE, PAPIER, texte};
 use crate::interface::Symboles;
-use crate::interface::charte::{CUIVRE, PAPIER, texte};
+use crate::symboles::Symbole;
 
 /// Taille d'une icône à l'écran (pixels logiques) : le symbole du panneau (40 × 28), réduit.
 pub const LARGEUR: f32 = 30.0;
@@ -234,7 +234,7 @@ fn afficher(
                     padding: UiRect::axes(px(2), px(0)),
                     ..default()
                 },
-                BackgroundColor(crate::interface::charte::PANNEAU),
+                BackgroundColor(crate::charte::PANNEAU),
             ))
             .id();
         let icone = commands

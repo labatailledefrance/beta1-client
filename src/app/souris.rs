@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::interface::Annoncer;
+use crate::annonces::Annoncer;
 
 /// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -178,7 +178,7 @@ pub(crate) fn souris_unites(
     mut appui: Local<Option<(Vec2, bool)>>,
     interface: Res<crate::interface::SourisSurInterface>,
     affichage: Res<crate::interface::Affichage>,
-    mut toast: MessageWriter<crate::interface::Annonce>,
+    mut toast: MessageWriter<crate::annonces::Annonce>,
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
     (ex, icones, oeil, ciblage): (
         Res<Extrapolees>,
@@ -326,7 +326,7 @@ fn raccourcis(
     s: &crate::state::ClientState,
     clavier: &ButtonInput<KeyCode>,
     touches: &crate::options::Touches,
-    toast: &mut impl crate::interface::Annoncer,
+    toast: &mut impl Annoncer,
 ) {
     if touches.juste(crate::options::Action::Decontaminer, clavier) {
         // Choisies vues ou non (la sélection survit au dézoom).
@@ -361,7 +361,7 @@ fn relacher(
     (debut, bouge): (Vec2, bool),
     maj: bool,
     saisie: bool,
-    toast: &mut impl crate::interface::Annoncer,
+    toast: &mut impl Annoncer,
 ) -> Option<Pos> {
     let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
     let (unites, depot) = {
@@ -529,7 +529,7 @@ pub(super) fn cadre_selection(
                 display: Display::None,
                 ..default()
             },
-            BorderColor::all(crate::interface::charte::PAPIER),
+            BorderColor::all(crate::charte::PAPIER),
             BackgroundColor(Color::srgba(0.93, 0.89, 0.82, 0.08)),
             GlobalZIndex(10),
             // Le monde se voit au travers, même en contraste élevé.
