@@ -282,7 +282,8 @@ impl Reglage {
             Reglage::Pixel => g.pixel = !g.pixel,
             Reglage::Ombres => g.ombres = !g.ombres,
             Reglage::CarteOmbres => {
-                let k = CARTES_OMBRES.iter().position(|&c| c == g.carte_ombres).unwrap_or(2) as i32;
+                let rang = |t: usize| CARTES_OMBRES.iter().position(|&c| c == t);
+                let k = rang(g.carte_ombres).or(rang(Graphismes::default().carte_ombres)).unwrap_or(0) as i32;
                 g.carte_ombres = CARTES_OMBRES[(k + sens).clamp(0, CARTES_OMBRES.len() as i32 - 1) as usize];
             }
             Reglage::Cascades => g.cascades = (i32::from(g.cascades) + sens).clamp(1, 4) as u8,

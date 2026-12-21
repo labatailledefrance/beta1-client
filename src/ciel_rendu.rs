@@ -33,8 +33,6 @@ const PARTICULES: u32 = 6000;
 const BOITE: f32 = 36.0;
 /// Pluie et neige visibles seulement sous cette distance de la caméra au point visé (m).
 const PRES: f32 = 900.0;
-/// Taille des cartes d'ombres (une par cascade).
-const OMBRES: usize = 4096;
 
 /// Éclairage de la carte de fond en vue au sol (au-delà du relief maillé) :
 /// teinte (rgb multipliée) et brume (couleur, part en w). Neutre ailleurs.
@@ -178,7 +176,8 @@ impl Plugin for CielPlugin {
         bevy::asset::embedded_asset!(app, "shaders/ciel.wesl");
         bevy::asset::embedded_asset!(app, "shaders/pluie.wesl");
         app.add_plugins((MaterialPlugin::<MatCiel>::default(), MaterialPlugin::<MatPluie>::default()))
-            .insert_resource(DirectionalLightShadowMap { size: OMBRES })
+            // Taille des cartes d'ombres (une par cascade) : celle des réglages, posée dès la première image.
+            .insert_resource(DirectionalLightShadowMap { size: crate::options::Graphismes::default().carte_ombres })
             .init_resource::<LumiereCarte>()
             .init_resource::<Phases>()
             .init_resource::<HeureImposee>()
