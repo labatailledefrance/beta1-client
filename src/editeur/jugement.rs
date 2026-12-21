@@ -217,6 +217,7 @@ mod tests {
             emplacement,
             hopital: None,
             incinerateur: None,
+            remise: None,
         };
         let place = |portee, gabarit| Some(Emplacement { portee, gabarit });
         let avion = |id: &str, gabarit| TypeAeronef {

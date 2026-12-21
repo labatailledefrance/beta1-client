@@ -286,13 +286,18 @@ pub(crate) fn volume_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> f32 {
 /// Le serveur refuserait-il l'élément au sol pour son terrain (eau, bâtiment, hors de la
 /// zone) ? `constructible` dit si l'on bâtit sur une case de 2 m (`None` : inconnu, tile
 /// pas chargée). Une case sous un voisin bâti compte comme libre : un élément accolé y déborde.
+/// Une réparation de pont se pose sur le tablier, au-dessus de l'eau : jamais refusée ici (B-05).
 pub fn terrain_refuse(
     catalogue: &Catalogue,
     p: &Placement,
     voisins: &[Vue],
     constructible: impl Fn(TileId, usize) -> Option<bool>,
 ) -> bool {
-    let Some(t) = catalogue.constructions().get(usize::from(p.genre)).filter(|_| p.niveau == 0) else {
+    let Some(t) = catalogue
+        .constructions()
+        .get(usize::from(p.genre))
+        .filter(|t| p.niveau == 0 && t.remise != Some(beta1_common::catalogue::Remise::Pont))
+    else {
         return false;
     };
     let sous_voisins: std::collections::HashSet<(TileId, usize)> = voisins
@@ -939,6 +944,7 @@ pub(crate) fn nom_refus(r: RefusChantier) -> &'static str {
         RefusChantier::Dessous => "rien dessous",
         RefusChantier::Piste => "aucune piste en dur à portée",
         RefusChantier::Incinerateur => "un incinérateur déjà dans la commune",
+        RefusChantier::Rien => "rien à remettre en état dessous",
     }
 }
 
@@ -1413,6 +1419,7 @@ mod tests {
             emplacement: None,
             hopital: None,
             incinerateur: None,
+            remise: None,
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
@@ -1443,6 +1450,10 @@ mod tests {
                 c("conteneur", 6.0, 2.4, 2.9, 2),
                 c("hesco", 1.2, 1.2, 1.1, 2),
                 c("mur", 3.0, 0.5, 2.0, 1),
+                TypeConstruction {
+                    remise: Some(beta1_common::catalogue::Remise::Pont),
+                    ..c("reparation-pont", 10.0, 10.0, 0.5, 1)
+                },
             ],
             ..Default::default()
         })
@@ -1497,8 +1508,11 @@ mod tests {
         let q = Placement { pos: ICI, ..p.clone() };
         assert!(!terrain_refuse(&cat, &q, &voisin, terrain));
         // Empilé : le terrain n'y est pour rien.
-        let haut = Placement { niveau: 1, ..p };
+        let haut = Placement { niveau: 1, ..p.clone() };
         assert!(!terrain_refuse(&cat, &haut, &[], terrain));
+        // Une réparation de pont se pose sur le tablier, au-dessus de l'eau (B-05).
+        let reparation = Placement { genre: 3, ..p };
+        assert!(!terrain_refuse(&cat, &reparation, &[], |_, _| Some(false)));
     }
 
     #[test]
