@@ -10,8 +10,11 @@
 //!
 //! Teintes : style régional du département de la tile (B-02), reçu du
 //! serveur dans l'affichage (`beta1_common::affichage`), une teinte tirée par
-//! bâtiment et par matériau. Pas encore de textures ni de fenêtres : façades
-//! et passe pixel art viendront ensuite.
+//! bâtiment et par matériau ; fenêtres, portes et vitrines dessinées par le shader
+//! ([`facade`]).
+//!
+//! Les bâtiments sont opaques et rien ne montre ce qu'ils cachent (C-06) : ni transparence, ni
+//! silhouette d'unité ou de zombie ; on déplace la caméra pour voir.
 
 use std::collections::BTreeMap;
 

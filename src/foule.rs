@@ -1,4 +1,4 @@
-//! Zombies en 3D (E-01) : personnages animés de P-26, à l'animation précalculée
+//! Zombies en 3D (C-05, E-01) : personnages animés de P-26, à l'animation précalculée
 //! dans une texture (VAT, « vertex animation texture »).
 //!
 //! Chaque fichier `modeles/zombie_<variante>[_loin].vat` de la publication
@@ -8,13 +8,15 @@
 //! texture (`foule.wesl`) : le CPU ne fait qu'écrire, par zombie, sa place et
 //! le numéro de l'image (`MeshTag`). Analogie : au lieu de rejouer un squelette
 //! pour chaque zombie (un calcul par instance), on lit un résultat déjà rendu
-//! dans une table, comme une réponse en cache.
+//! dans une table, comme une réponse en cache. Une entité par zombie, au maillage et au
+//! matériau partagés par variante : Bevy les regroupe en dessins instanciés (C-05).
 //!
 //! Six variantes (tenues civiles, d'homme et de femme), une teinte propre à chaque
 //! zombie, un maillage réduit au-delà de [`LOIN`] ; animations : attente, marche,
 //! course, coup, mort. Un zombie dans une case en feu prend la variante [`EN_FEU`].
-//! Variante absente de la publication (publication d'avant) : ignorée. Sur le relief seulement : sur la carte, les zombies restent des
-//! points (`dessiner`). Fichier absent ou illisible : des points aussi.
+//! Variante absente de la publication (publication d'avant) : ignorée. Sur le relief
+//! seulement : sur la carte, les zombies restent des points (`dessiner`). Fichier absent ou
+//! illisible : des points aussi.
 //!
 //! **Corps** : un tir qui abat (`TirVue::abat`) fait tomber un corps là où le
 //! zombie a été touché, dos au tireur ; il reste au sol (affichage seulement, comme
