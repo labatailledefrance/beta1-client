@@ -7,9 +7,9 @@
 //! (un dépôt au sol y naît). Toujours le plein (quantité 0) ; « Navette » en fait un
 //! ordre permanent qui recommence sans fin. Échap annule.
 //!
-//! La même liste met un lot en caisses ou sur palettes, ou le déballe (D-05) : on choisit le
-//! travail en tête, puis un clic sur le lot donne l'ordre, sans destination. « Passer la
-//! cargaison » (Transvaser) attend un clic sur un autre véhicule à fret.
+//! La même liste met un lot en caisses, sur palettes ou en conteneurs, ou le déballe (D-05) : on
+//! choisit le travail en tête, puis un clic sur le lot donne l'ordre, sans destination. « Passer
+//! la cargaison » (Transvaser) attend un clic sur un autre véhicule à fret.
 //!
 //! Ordre Ravitailler (bouton ou V, D-03 « tenir ce groupe ravitaillé ») : la même
 //! liste, réduite aux dépôts ; un clic sur un dépôt, puis sur une unité : les
@@ -22,7 +22,7 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, IdRessource};
+use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
 use beta1_common::protocol::{Consigne, DepotVue};
 
 use super::patrouille::Patrouillage;
@@ -31,8 +31,8 @@ use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
-use crate::emballage::{Travail, colis};
-use crate::nombres::{arrondi, quantite};
+use crate::emballage::{self, Travail};
+use crate::nombres::arrondi;
 use crate::reseau::Connection;
 use crate::textes::Textes;
 
@@ -71,7 +71,7 @@ const TRACER: u16 = u16::MAX - 3;
 /// Ligne « Passer la cargaison à un véhicule » (pseudo-ressource).
 const TRANSVASER: u16 = u16::MAX - 4;
 /// Premier des travaux de [`Travail::TOUS`], un par pseudo-ressource.
-const TRAVAUX: u16 = u16::MAX - 8;
+const TRAVAUX: u16 = TRANSVASER - Travail::TOUS.len() as u16;
 
 /// Travail d'une pseudo-ressource.
 fn travail_de(r: u16) -> Option<Travail> {
@@ -165,12 +165,14 @@ pub(super) struct Contenu<'a> {
     pub(super) navette: bool,
     /// Travail choisi ; `None` : aucun véhicule à fret choisi, qui seul emballe.
     pub(super) travail: Option<Travail>,
+    /// Un véhicule choisi porte des conteneurs : ce qu'ils contiennent se charge aussi.
+    pub(super) leve: bool,
     pub(super) ouvert: Option<u32>,
 }
 
 /// Dépôt déplié : celui qu'on a ouvert s'il est encore là, sinon le plus proche qui a du stock.
 fn deplie(c: &Contenu) -> Option<u32> {
-    let a_du_stock = |d: &DepotVue| d.stocks.iter().any(|(_, q)| *q > 0.0);
+    let a_du_stock = |d: &DepotVue| !d.conteneurs.is_empty() || d.stocks.iter().any(|(_, q)| *q > 0.0);
     let mut proches = c.depots.iter().map(|x| x.1);
     c.ouvert
         .filter(|n| c.depots.iter().any(|x| x.1.numero == *n))
@@ -201,14 +203,13 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
         let n = depot.numero;
         let mut loin = format!("à {} m", (d / 10.0).round() * 10.0);
         if let Some(vides) = travail.vides(c, depot) {
-            loin = format!("{} palettes vides · {loin}", arrondi(vides.floor()));
+            loin = format!("{vides} · {loin}");
         }
         v.push(ligne(n, DEPOT, nom.clone(), loin, deplie == Some(n)));
         if deplie != Some(n) {
             continue;
         }
-        let stocks = depot.stocks.iter().map(|&(r, _)| (r, travail.a_faire(c, depot, r)));
-        let stocks: Vec<(u16, f32)> = stocks.filter(|(_, q)| *q > 0.0).collect();
+        let stocks = travail.lots(c, depot, x.leve);
         if let Some(coches) = x.largage.filter(|_| !stocks.is_empty()) {
             if coches.is_empty() {
                 let masse = |&(r, q): &(u16, f32)| c.ressource(IdRessource(r)).map_or(0.0, |t| t.masse * q);
@@ -222,10 +223,11 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
             }
         }
         for (r, q) in stocks {
-            let id = IdRessource(r);
             let coche = x.largage.is_some_and(|l| l.contains(&r));
-            let q = quantite(q, c.ressource(id).map(|t| t.unite));
-            let nom = textes.nom_ressource(c, id) + &colis(Some(c), &depot.emballes, r);
+            let (mut nom, q) = emballage::lot(Some(c), textes, &depot.emballes, (r, q));
+            if travail == Travail::Charger && x.leve {
+                nom += &emballage::dans_conteneurs(&depot.conteneurs, r);
+            }
             v.push(ligne(n, r, nom, q, coche));
         }
     }
@@ -237,11 +239,11 @@ fn pleine_largeur(l: &Ligne) -> bool {
     l.ressource >= TRANSVASER
 }
 
-/// Largeur d'une ligne (%) : les travaux côte à côte, les lots sur deux colonnes s'il y en a
+/// Largeur d'une ligne (%) : les travaux trois par rang, les lots sur deux colonnes s'il y en a
 /// beaucoup.
 fn largeur(l: &Ligne, double: bool) -> f32 {
     if travail_de(l.ressource).is_some() {
-        24.2
+        32.6
     } else if double && !pleine_largeur(l) {
         49.5
     } else {
@@ -372,8 +374,10 @@ pub(super) fn choisir(
         depots.swap(MAX_DEPOTS - 1, MAX_DEPOTS + k);
     }
     depots.truncate(MAX_DEPOTS);
+    let choisies = unites.iter().filter(|u| sel.selection.0.contains(&u.numero));
     let contenu = Contenu {
         depots,
+        leve: choisies.map(|u| u.genre).any(|g| emballage::leve(c, g)),
         depots_seuls: saisie.choisir_depot,
         travail: (!commandement::vehicules_fret(&sel.selection, &unites, Some(c)).is_empty()).then_some(saisie.travail),
         largage: saisie.largage.then_some(&saisie.a_larguer),
@@ -384,6 +388,9 @@ pub(super) fn choisir(
     let (titre_voulu, aide) = match (saisie.choisir_depot, saisie.largage) {
         (true, _) => ("Ravitailler", "Clic sur le dépôt, puis sur une unité du groupe · Échap : annuler"),
         (_, true) => ("Navette de largage", "Clic sur un lot : le cocher · sur un dépôt : l'ouvrir · Échap : annuler"),
+        _ if saisie.travail == Travail::Emballer(Colis::Conteneur) => {
+            ("Charger", "Clic sur un lot : ses palettes vont en conteneurs, sans vrac ni caisses · Échap : annuler")
+        }
         _ if saisie.travail != Travail::Charger => {
             ("Charger", "Clic sur un lot : le traiter en entier, sur place · sur un dépôt : l'ouvrir · Échap : annuler")
         }
@@ -433,6 +440,7 @@ mod tests {
     use super::*;
     use beta1_common::catalogue::{Contenu as Brut, TypeRessource, UniteCompte};
     use beta1_common::geo::Pos;
+    use beta1_common::protocol::ConteneurVue;
 
     #[test]
     fn un_seul_depot_deplie_et_lots_coches() {
@@ -445,6 +453,7 @@ mod tests {
             rayon: 50.0,
             stocks: stocks.to_vec(),
             emballes: vec![],
+            conteneurs: vec![],
             mairie: false,
             navire: None,
         };
@@ -459,6 +468,7 @@ mod tests {
                 largage: coches,
                 navette: false,
                 travail: None,
+                leve: false,
                 ouvert,
             }
         };
@@ -477,12 +487,21 @@ mod tests {
         // Un véhicule à fret : les travaux en tête ; emballer ne propose pas la navette. Ce contenu
         // n'emballe rien : aucun lot.
         let v = vues(Contenu { travail: Some(Travail::Charger), ..contenu(None, None) });
-        assert_eq!(v[..6].iter().map(|x| x.2).collect::<Vec<_>>(), [true, false, false, false, false, false]);
-        assert_eq!((v[4].1, v[5].1, v.len()), (TRANSVASER, NAVETTE, 11));
+        assert_eq!(v[..7].iter().map(|x| x.2).collect::<Vec<_>>(), [true, false, false, false, false, false, false]);
+        assert_eq!((v[5].1, v[6].1, v.len()), (TRANSVASER, NAVETTE, 12));
         let v = vues(Contenu { travail: Some(Travail::Deballer), ..contenu(None, None) });
-        assert_eq!(v[3..], [(0, TRAVAUX + 3, true), (0, DEPOT, false), (1, DEPOT, true), (2, DEPOT, false)]);
-        assert_eq!((0..4).filter_map(|k| travail_de(TRAVAUX + k)).collect::<Vec<_>>(), Travail::TOUS);
+        assert_eq!(v[4..], [(0, TRAVAUX + 4, true), (0, DEPOT, false), (1, DEPOT, true), (2, DEPOT, false)]);
+        assert_eq!((0..5).filter_map(|k| travail_de(TRAVAUX + k)).collect::<Vec<_>>(), Travail::TOUS);
         assert_eq!((travail_de(0), travail_de(TRANSVASER)), (None, None));
+        // Un camion à bras compte aussi ce qui est en conteneurs.
+        let conteneurs = vec![ConteneurVue { contenu: vec![(1, 40.0)] }];
+        let plein = DepotVue { conteneurs, ..d(1, &[(0, 5000.0)]) };
+        for (leve, lots) in [(false, 1), (true, 2)] {
+            let depots = vec![(0.0, &plein, "D".to_owned())];
+            let l = lignes(&Contenu { depots, leve, ..contenu(None, None) }, &c, &t);
+            assert_eq!(l.iter().filter(|x| x.ressource < TRAVAUX).count(), lots);
+            assert_eq!(l.last().unwrap().nom.ends_with(" · dans 1 conteneur"), leve);
+        }
         // Un autre dépôt ouvert : le premier se replie.
         let v = vues(contenu(Some(2), Some(&rien)));
         assert_eq!(v, [(0, DEPOT, false), (1, DEPOT, false), (2, DEPOT, true), (2, TOUT, true), (2, 1, false)]);

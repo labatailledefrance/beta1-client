@@ -984,14 +984,15 @@ mod tests {
 
     #[test]
     fn cargaisons_et_alertes_recues() {
-        use beta1_common::protocol::{AlerteVue, EmballeVue, GenreAlerte};
+        use beta1_common::protocol::{AlerteVue, ConteneurVue, EmballeVue, GenreAlerte};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
         let emballes = vec![EmballeVue { ressource: 2, caisses: 0.0, palettes: 9000.0 }];
-        let pleine = CargaisonVue { numero: 7, lots: vec![(2, 9000.0), (5, 12.0)], emballes };
+        let conteneurs = vec![ConteneurVue { contenu: vec![(2, 800.0), (9, 4.0)] }];
+        let pleine = CargaisonVue { numero: 7, lots: vec![(2, 9000.0), (5, 12.0)], emballes, conteneurs };
         s.receive(&ServerMessage::Cargaisons { tick: 4, cargaisons: vec![pleine.clone()] }.encode());
         assert_eq!(s.cargaisons.get(&7), Some(&pleine));
-        let vide = CargaisonVue { numero: 7, lots: vec![], emballes: vec![] };
+        let vide = CargaisonVue { numero: 7, lots: vec![], emballes: vec![], conteneurs: vec![] };
         s.receive(&ServerMessage::Cargaisons { tick: 8, cargaisons: vec![vide.clone()] }.encode());
         assert_eq!(s.cargaisons.get(&7), Some(&vide), "vide : il ne porte rien");
         use beta1_common::protocol::{PassagerVue, PassagersVue};
