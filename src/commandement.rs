@@ -1334,6 +1334,7 @@ pub(crate) mod tests {
             guidage: 0.0,
             reconnaissance: 0.0,
             experience: 0.0,
+            inventaire: None,
         };
         let vehicule = |id: &str, places, iti| TypeUnite {
             vitesse_marche: 10.0,
@@ -1666,8 +1667,7 @@ pub(crate) mod tests {
         // Un bâtiment hors de la liste des bâtiments occupés : vide.
         let f = fiche_batiment(b, &[], &[], Some(&c), &t);
         assert_eq!((f.nombre, f.occupants.len(), f.zombies), (0, 0, 0));
-        let sante =
-            SanteVue { fatigue: 0, moral: 0, faim: 0, soif: 0, usure: 0, experience: 0, etat: S_GRAVE | S_MALADE };
+        let sante = SanteVue { etat: S_GRAVE | S_MALADE, ..SanteVue::default() };
         let unites = vec![u(0, 0, [0.0, 0.0]), UniteVue { sante: Some(sante), ..u(1, 1, [0.0, 0.0]) }];
         let occupe = [BatimentVue { tile: b.0, batiment: b.1, occupants: vec![0, 1], zombies: 2 }];
         let f = fiche_batiment(b, &occupe, &unites, Some(&c), &t);

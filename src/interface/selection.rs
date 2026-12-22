@@ -12,6 +12,8 @@ pub(super) struct ModeleSelection {
     pub(super) cartes: Vec<Carte>,
     /// Santé des personnes choisies.
     pub(super) sante: Option<commandement::ResumeSante>,
+    /// Provisions des soldats choisis (D-05).
+    pub(super) provisions: Option<crate::inventaire::Resume>,
     /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
     /// et se met à jour en place, sans reconstruire le panneau.
     pub(super) ordre: Option<&'static str>,
@@ -166,6 +168,10 @@ pub(super) fn selection(
                 p.spawn(texte(t.join(" · "), 17.0, CUIVRE));
             }
         }
+        // Inventaire des soldats (D-05) : en cuivre si une provision est épuisée.
+        if let Some(i) = &m.provisions {
+            p.spawn(texte(format!("Inventaire : {}", i.texte), 17.0, if i.epuise { CUIVRE } else { PAPIER }));
+        }
         // Ordre en cours.
         if let Some((nom, detail)) = ordre {
             p.spawn((
@@ -240,6 +246,7 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
             k
         },
         sante: commandement::sante(&sel.selection, &unites),
+        provisions: crate::inventaire::resume(&sel.selection, &unites, c, &textes),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
         a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),

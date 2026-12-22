@@ -270,6 +270,7 @@ mod tests {
                 guidage: 0.0,
                 reconnaissance: 0.0,
                 experience: 0.0,
+                inventaire: None,
             }],
             constructions: vec![
                 c("emplacement-chasseur", 20.0, 20.0, 1, place(300.0, Gabarit::Chasseur)),
