@@ -712,8 +712,13 @@ mod tests {
         let sanitaire = TypeUnite { id: "equipier-sanitaire".into(), sanitaire: true, ..fusilier.clone() };
         let mut gbc = TypeUnite { id: "gbc-180".into(), ..vbci.clone() };
         if let Some(v) = gbc.vehicule.as_mut() {
-            v.fret =
-                Some(beta1_common::catalogue::Fret { masse: 4000.0, volume: 20_000.0, citerne: 0.0, debit: 500.0 });
+            v.fret = Some(beta1_common::catalogue::Fret {
+                masse: 4000.0,
+                volume: 20_000.0,
+                citerne: 0.0,
+                debit: 500.0,
+                levage: 0.0,
+            });
         }
         Catalogue::new(Contenu {
             ressources: base.ressources().to_vec(),

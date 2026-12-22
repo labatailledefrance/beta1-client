@@ -770,6 +770,7 @@ mod tests {
                 rayon: 40.0,
                 stocks: vec![(0, 500.0)],
                 emballes: vec![],
+                conteneurs: vec![],
                 mairie: false,
                 navire: None,
             }],

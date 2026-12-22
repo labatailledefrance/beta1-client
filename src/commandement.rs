@@ -1006,7 +1006,8 @@ pub fn destination(p: Pos, depots: &[DepotVue], unites: &[(u32, Pos)], rayon: f3
 }
 
 /// Cargaison totale par ressource des véhicules `numeros` dont on a reçu la cargaison :
-/// (nom et colis, quantité), dans l'ordre du catalogue ; `None` si aucun n'en a.
+/// (nom et colis, quantité), dans l'ordre du catalogue, puis leurs conteneurs ; `None` si aucun
+/// n'en a.
 pub fn cargaison(
     numeros: &[u32],
     cargaisons: &BTreeMap<u32, CargaisonVue>,
@@ -1015,12 +1016,14 @@ pub fn cargaison(
 ) -> Option<Vec<(String, String)>> {
     let mut total: BTreeMap<u16, f32> = BTreeMap::new();
     let mut emballes: Vec<EmballeVue> = Vec::new();
+    let mut conteneurs = Vec::new();
     let mut vue = false;
     for x in numeros.iter().filter_map(|n| cargaisons.get(n)) {
         vue = true;
         for &(r, q) in &x.lots {
             *total.entry(r).or_default() += q;
         }
+        conteneurs.extend_from_slice(&x.conteneurs);
         for e in &x.emballes {
             match emballes.iter_mut().find(|t| t.ressource == e.ressource) {
                 Some(t) => (t.caisses, t.palettes) = (t.caisses + e.caisses, t.palettes + e.palettes),
@@ -1029,16 +1032,9 @@ pub fn cargaison(
         }
     }
     vue.then(|| {
-        total
-            .into_iter()
-            .filter(|(_, q)| *q > 0.0)
-            .map(|(r, q)| {
-                let id = IdRessource(r);
-                let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
-                let nom = nom + &crate::emballage::colis(c, &emballes, r);
-                (nom, quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
-            })
-            .collect()
+        let lots = total.into_iter().filter(|(_, q)| *q > 0.0);
+        let lots = lots.map(|l| crate::emballage::lot(c, textes, &emballes, l));
+        lots.chain(crate::emballage::conteneurs(c, textes, &conteneurs)).collect()
     })
 }
 
@@ -1389,6 +1385,7 @@ pub(crate) mod tests {
                             volume: 20_000.0,
                             citerne: 0.0,
                             debit: 20.0,
+                            levage: 0.0,
                         });
                     }
                     v
@@ -1808,8 +1805,13 @@ pub(crate) mod tests {
         let mut x = contenu();
         let mut a400m = x.aeronefs[0].clone();
         a400m.id = "a400m".into();
-        a400m.fret =
-            Some(beta1_common::catalogue::Fret { masse: 37_000.0, volume: 340_000.0, citerne: 0.0, debit: 33.0 });
+        a400m.fret = Some(beta1_common::catalogue::Fret {
+            masse: 37_000.0,
+            volume: 340_000.0,
+            citerne: 0.0,
+            debit: 33.0,
+            levage: 0.0,
+        });
         // Identifiants triés : l'A400M passe devant le NH90 (genre 0, le NH90 devient 1).
         x.aeronefs.insert(0, a400m);
         let c = Catalogue::new(x).unwrap();
@@ -1879,6 +1881,7 @@ pub(crate) mod tests {
             rayon: 600.0,
             stocks: vec![(0, 900.0)],
             emballes: vec![],
+            conteneurs: vec![],
             mairie: false,
             navire: None,
         }];
@@ -1888,7 +1891,7 @@ pub(crate) mod tests {
         let p = o.offset([100.0, 0.0]);
         assert_eq!(destination(p, &depots, &cibles, 4.0), Destination::Point(p));
         let mut cargaisons = BTreeMap::new();
-        let porte = |numero, lots| CargaisonVue { numero, lots, emballes: vec![] };
+        let porte = |numero, lots| CargaisonVue { numero, lots, emballes: vec![], conteneurs: vec![] };
         assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), None, "pas encore reçue");
         cargaisons.insert(2, porte(2, vec![]));
         assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), Some(vec![]), "vide");

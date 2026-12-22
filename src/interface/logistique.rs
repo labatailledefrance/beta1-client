@@ -8,14 +8,15 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, IdRessource};
+use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
-use crate::nombres::{arrondi, quantite};
+use crate::emballage;
+use crate::nombres::arrondi;
 use crate::terrain::Terrain;
 use crate::textes::Textes;
 
@@ -30,7 +31,7 @@ pub(super) struct ListeDepots;
 #[derive(Component)]
 pub(super) struct BoutonDepot(Pos);
 
-/// Une ligne de la liste : un dépôt, sa distance, ses stocks (nom, quantité).
+/// Une ligne de la liste : un dépôt, sa distance, ses stocks puis ses conteneurs (nom, quantité).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
     pub pos: Pos,
@@ -71,11 +72,8 @@ pub(super) fn lignes(
                 titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), arrondi(depot.rayon)),
                 stocks: stocks
                     .into_iter()
-                    .map(|(r, q)| {
-                        let id = IdRessource(r);
-                        let nom = textes.nom_ressource(c, id) + &crate::emballage::colis(Some(c), &depot.emballes, r);
-                        (nom, quantite(q, c.ressource(id).map(|t| t.unite)))
-                    })
+                    .map(|l| emballage::lot(Some(c), textes, &depot.emballes, l))
+                    .chain(emballage::conteneurs(Some(c), textes, &depot.conteneurs))
                     .collect(),
             }
         })

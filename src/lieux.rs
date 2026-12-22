@@ -285,6 +285,7 @@ mod tests {
             rayon: 60.0,
             stocks: vec![],
             emballes: vec![],
+            conteneurs: vec![],
             mairie,
             navire: None,
         };
