@@ -1445,6 +1445,7 @@ mod tests {
                 guidage: 0.0,
                 reconnaissance: 0.0,
                 experience: 0.0,
+                inventaire: None,
             }],
             constructions: vec![
                 c("conteneur", 6.0, 2.4, 2.9, 2),

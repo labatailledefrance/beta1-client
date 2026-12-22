@@ -29,6 +29,21 @@ pub fn quantite(q: f32, unite: Option<UniteCompte>) -> String {
     }
 }
 
+/// Petite quantité, au dixième sous 10 (« 0,4 kg », « 4 L ») ; à l'entier au-delà, et pour ce qui
+/// se compte à la pièce.
+pub fn precise(q: f32, unite: Option<UniteCompte>) -> String {
+    let dixiemes = (q.max(0.0) * 10.0).round() as u64;
+    let symbole = match unite {
+        Some(UniteCompte::Litre) => "L",
+        Some(UniteCompte::Kilogramme) => "kg",
+        _ => return quantite(q, unite),
+    };
+    if dixiemes >= 100 || dixiemes.is_multiple_of(10) {
+        return quantite(q, unite);
+    }
+    format!("{},{} {symbole}", dixiemes / 10, dixiemes % 10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,6 +54,10 @@ mod tests {
         assert_eq!(milliers(12), "12");
         assert_eq!(arrondi(-3.0), "0");
         assert_eq!(quantite(12.4, Some(UniteCompte::Kilogramme)), "12 kg");
+        assert_eq!(precise(0.4, Some(UniteCompte::Kilogramme)), "0,4 kg");
+        assert_eq!(precise(3.98, Some(UniteCompte::Litre)), "4 L");
+        assert_eq!(precise(12.4, Some(UniteCompte::Litre)), "12 L");
+        assert_eq!(precise(1.5, Some(UniteCompte::Piece)), "2");
         assert_eq!(quantite(1_234_567.0, Some(UniteCompte::Piece)), "1\u{202f}234\u{202f}567");
     }
 }
