@@ -2,6 +2,9 @@
 //! semis des arbres : quelques millisecondes par tile). [`decoder`] ne dépend que des octets de
 //! la tile : cases constructibles, estran et pistes y sont calculés comme au serveur.
 
+use std::sync::Arc;
+
+use beta1_common::affichage::Marquage;
 use beta1_common::geo::TileId;
 use beta1_common::piste::{self, Piste};
 use beta1_common::tile::sections::{self, Bitmap};
@@ -14,6 +17,7 @@ use crate::arbres::{self, Foret};
 use crate::batiments::Bati;
 use crate::modeles_arbres::Region;
 use crate::relief::Sol;
+use crate::routes::{self, Routes};
 use crate::sol;
 
 /// Tiles décodées en même temps, en tâches de fond.
@@ -37,6 +41,8 @@ pub(super) struct Decodee {
     pub communes: Option<Communes10m>,
     /// Occupation du sol à 2 m.
     pub occupation: Option<Vec<u8>>,
+    /// Routes en rubans, carrefours et ponts (C-09).
+    pub routes: Option<Routes>,
 }
 
 /// Lance le décodage des tiles reçues. L'estran d'une tile se calcule depuis sa plus haute mer :
@@ -48,7 +54,9 @@ pub(super) fn lancer(t: &mut Terrain) {
         // Région forestière du département de la tile (modèles d'arbres pondérés).
         let region =
             t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
-        let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer) });
+        let marquage = t.marquage.clone();
+        let tache =
+            AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer, &marquage) });
         t.decodages.push((id, k, tache));
     }
 }
@@ -90,16 +98,22 @@ fn section<T, E>(t: &Tile, id: SectionId, lire: impl FnOnce(&[u8]) -> Result<T, 
 }
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
-/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière) ; `Ok(None)` pour une
-/// tile sans relief (pleine mer : la carte suffit). Hors du relief, une section illisible
-/// manque, sans perdre la tile.
-fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) -> Result<Option<Decodee>, ()> {
+/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière), routes (nombres du
+/// `marquage` de l'affichage) ; `Ok(None)` pour une tile sans relief (pleine mer : la carte
+/// suffit). Hors du relief, une section illisible manque, sans perdre la tile.
+fn decoder(
+    id: TileId,
+    b: &[u8],
+    region: Region,
+    plus_haute_mer: Option<i32>,
+    marquage: &Arc<Marquage>,
+) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
     let occupation = section(&t, SectionId::Occupation, |o| sections::occupation(o).map(<[u8]>::to_vec));
     let occ = occupation.as_deref();
-    let Some(sol) = Sol::new(&r, occ) else { return Ok(None) };
+    let Some(mut sol) = Sol::new(&r, occ) else { return Ok(None) };
     let bati = match t.section(SectionId::Buildings).ok().flatten().map(|b| sections::buildings(&b)) {
         Some(Ok(v)) if !v.is_empty() => Some(Bati::new(v)),
         Some(Err(_)) => {
@@ -109,12 +123,21 @@ fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) ->
         _ => None,
     };
     let reseau = section(&t, SectionId::Network, sections::network);
+    let ponts = section(&t, SectionId::Bridges, sections::bridges).unwrap_or_default();
+    let carrefours = section(&t, SectionId::Junctions, sections::junctions).unwrap_or_default();
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
-    let foret = occ.map(|o| arbres::semer(id, o, &classes)).filter(|a| !a.is_empty()).map(|a| Foret::new(a, region));
+    // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
+    let routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, marquage, occ, &mut sol));
+    let sous_les_arbres = sol::sous_les_arbres(&classes, reseau.as_ref());
+    let foret =
+        occ.map(|o| arbres::semer(id, o, &sous_les_arbres)).filter(|a| !a.is_empty()).map(|a| Foret::new(a, region));
     // Cases constructibles et estran : le même calcul que le serveur.
     let franchissable = section(&t, SectionId::Passable, sections::passable);
     let exclues = section(&t, SectionId::Zone, sections::zone).and_then(|z| z.excluded);
-    let passages = occ.map(|o| passage::calculer(o, franchissable.as_ref(), exclues.as_ref()));
+    // Sous un pont, l'eau ne sert qu'à l'affichage (B-05) : le client ne sait pas lesquels sont
+    // détruits, il les voit debout.
+    let tabliers: Vec<u32> = ponts.iter().flat_map(|p| p.water.iter().copied()).collect();
+    let passages = occ.map(|o| passage::calculer(o, franchissable.as_ref(), exclues.as_ref(), &tabliers));
     let constructibles = passages.as_deref().map(passage::constructibles);
     let estran = match (occ, &passages, plus_haute_mer) {
         (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),
@@ -122,7 +145,7 @@ fn decoder(id: TileId, b: &[u8], region: Region, plus_haute_mer: Option<i32>) ->
     };
     let pistes = section(&t, SectionId::Places, sections::places).map(|l| piste::pistes(&l)).unwrap_or_default();
     let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
-    Ok(Some(Decodee { sol, bati, classes, foret, constructibles, pistes, estran, communes, occupation }))
+    Ok(Some(Decodee { sol, bati, classes, foret, constructibles, pistes, estran, communes, occupation, routes }))
 }
 
 #[cfg(test)]
@@ -132,7 +155,7 @@ pub(super) mod tests {
 
     /// La tile d'essai décodée, sous une plus haute mer de 3 m.
     pub fn decodee(id: TileId) -> Decodee {
-        decoder(id, &essais::tile_encodee(id), Region::Atlantique, Some(300)).unwrap().unwrap()
+        decoder(id, &essais::tile_encodee(id), Region::Atlantique, Some(300), &Arc::default()).unwrap().unwrap()
     }
 
     #[test]
@@ -161,21 +184,22 @@ pub(super) mod tests {
         assert!(a(&d, 120) && !a(&d, 300), "la grève à 1 m, pas la terre à 10 m");
         // Plus haute mer sous la grève : elle ne se couvre pas ; tile hors des marées : pas d'estran.
         let octets = essais::tile_encodee(id);
-        let basse = decoder(id, &octets, Region::Atlantique, Some(50)).unwrap().unwrap();
+        let basse = decoder(id, &octets, Region::Atlantique, Some(50), &Arc::default()).unwrap().unwrap();
         assert!(!a(&basse, 120));
-        assert!(decoder(id, &octets, Region::Atlantique, None).unwrap().unwrap().estran.is_empty());
+        assert!(decoder(id, &octets, Region::Atlantique, None, &Arc::default()).unwrap().unwrap().estran.is_empty());
     }
 
     #[test]
     fn tile_sans_relief_illisible_ou_abimee() {
         let id = tile_en(146);
-        assert!(matches!(decoder(id, &essais::pleine_mer(id), Region::Atlantique, None), Ok(None)));
-        assert!(decoder(id, b"pas une tile", Region::Atlantique, None).is_err());
+        assert!(matches!(decoder(id, &essais::pleine_mer(id), Region::Atlantique, None, &Arc::default()), Ok(None)));
+        assert!(decoder(id, b"pas une tile", Region::Atlantique, None, &Arc::default()).is_err());
         let mut fausse = essais::tile_encodee(id);
         fausse[40] ^= 1;
-        assert!(decoder(id, &fausse, Region::Atlantique, None).is_err(), "empreinte fausse");
+        assert!(decoder(id, &fausse, Region::Atlantique, None, &Arc::default()).is_err(), "empreinte fausse");
         // Bâtiments illisibles : la tile reste, sans eux.
-        let d = decoder(id, &essais::batiments_illisibles(id), Region::Atlantique, None).unwrap().unwrap();
+        let d =
+            decoder(id, &essais::batiments_illisibles(id), Region::Atlantique, None, &Arc::default()).unwrap().unwrap();
         assert!(d.bati.is_none() && d.sol.altitude([100.0, 0.0]) == 10.0);
     }
 
