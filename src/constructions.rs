@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
@@ -84,9 +85,16 @@ impl Plugin for ConstructionsPlugin {
 pub(crate) struct ReqConstructions(usize);
 
 /// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : les vrais
-/// modèles, puis les provisoires (absents d'une publication ancienne : sans eux, des pavés).
-const FICHIERS: [&str; 2] =
-    [modeles_vehicules::CHEMIN_CONSTRUCTIONS, modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES];
+/// modèles, tiers puis du projet, et les provisoires (absents d'une publication ancienne :
+/// sans eux, des pavés).
+const FICHIERS: [&str; 3] = [
+    modeles_vehicules::CHEMIN_CONSTRUCTIONS,
+    modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
+    modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES,
+];
+
+/// Niveau lointain d'un modèle au-delà de cette distance de la caméra (m).
+const LOIN: f32 = 150.0;
 
 /// Suffixe du modèle d'une construction dont le dépôt est vidé.
 const VIDE: &str = "-vide";
@@ -513,10 +521,35 @@ fn quarts_depuis(voisin: u8, choisi: u8) -> u8 {
     ((u16::from(choisi.wrapping_sub(voisin)) + u16::from(QUART / 2)) / u16::from(QUART) % 4) as u8
 }
 
-/// Maillages de près d'un modèle et leurs matériaux (textures peintes) ; fantômes
-/// et chantiers prennent les mêmes maillages, d'une teinte unie.
+/// Maillages d'un modèle, leurs matériaux (textures peintes) et les distances où ils se
+/// voient ; fantômes et chantiers prennent les mêmes maillages, d'une teinte unie.
 struct ModeleConstruction {
-    maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>, VisibilityRange)>,
+}
+
+impl ModeleConstruction {
+    /// Pose les maillages sous `racine`, décalés, à leurs matériaux ou tous à `uni`.
+    fn poser(&self, commands: &mut Commands, racine: Entity, decalage: Vec3, uni: Option<&Handle<StandardMaterial>>) {
+        for (maillage, propre, portee) in &self.maillages {
+            commands.spawn((
+                Mesh3d(maillage.clone()),
+                MeshMaterial3d(uni.unwrap_or(propre).clone()),
+                portee.clone(),
+                Transform::from_translation(decalage),
+                ChildOf(racine),
+            ));
+        }
+    }
+}
+
+/// Distances de la caméra où se voit un niveau de détail ; un modèle sans niveau lointain
+/// garde celui de près.
+fn portee(niveau: usize, lointain: bool) -> VisibilityRange {
+    match niveau {
+        0 if lointain => VisibilityRange::abrupt(0.0, LOIN),
+        0 => VisibilityRange::abrupt(0.0, f32::INFINITY),
+        _ => VisibilityRange::abrupt(LOIN, f32::INFINITY),
+    }
 }
 
 /// Modèles et matériaux des constructions ; entités posées.
@@ -621,11 +654,13 @@ pub(crate) fn charger(
             }
             let nom = x.nom.clone();
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
+            let lointain = p.meshes.iter().any(|niveaux| !niveaux[1].is_empty());
             let maillages = p
                 .meshes
                 .iter()
-                .flat_map(|niveaux| niveaux[0].iter())
-                .map(|(h, k)| (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default()))
+                .flat_map(|niveaux| niveaux.iter().enumerate())
+                .flat_map(|(n, sous)| sous.iter().map(move |(h, k)| (n, h, k)))
+                .map(|(n, h, k)| (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default(), portee(n, lointain)))
                 .collect();
             prets.insert(nom, ModeleConstruction { maillages });
         }
@@ -704,10 +739,7 @@ fn poser_element(
     match modele {
         Some(m) => {
             // Bâti : ses textures ; chantier et fantômes : la teinte, unie.
-            for (h, propre) in &m.maillages {
-                let mat = if unis { materiau.clone() } else { propre.clone() };
-                commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(mat), Transform::IDENTITY, ChildOf(racine)));
-            }
+            m.poser(commands, racine, Vec3::ZERO, unis.then_some(&materiau));
         }
         // Sans modèle : un pavé à ses dimensions.
         None => {
@@ -803,20 +835,10 @@ pub(crate) fn afficher_plateformes(
                     commands.entity(*racine).despawn();
                 }
                 let racine = commands.spawn((t, Visibility::Visible)).id();
-                let mut poser = |m: &ModeleConstruction, decalage: Vec3| {
-                    for (mesh, mat) in &m.maillages {
-                        commands.spawn((
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(mat.clone()),
-                            Transform::from_translation(decalage),
-                            ChildOf(racine),
-                        ));
-                    }
-                };
-                poser(plateforme, Vec3::ZERO);
+                plateforme.poser(&mut commands, racine, Vec3::ZERO, None);
                 if en_vol {
                     for c in centres_voiles() {
-                        poser(voile, c);
+                        voile.poser(&mut commands, racine, c, None);
                     }
                 }
                 p.posees.insert(x.numero, (racine, en_vol));
@@ -1599,6 +1621,16 @@ mod tests {
         );
         assert_eq!((v[1].pos, v[1].accroche), (x(4.0), Accroche::Dessus));
         assert!((v[1].base - 11.1).abs() < 1e-4, "un étage au-dessus du sol : {}", v[1].base);
+    }
+
+    /// Un seul niveau de détail se voit à la fois, et toujours un.
+    #[test]
+    fn un_niveau_a_chaque_distance() {
+        for d in [0.0, 20.0, LOIN - 0.1, LOIN, LOIN + 0.1, 2500.0] {
+            let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true).is_visible_at_all(d)).collect();
+            assert_eq!(vus, [usize::from(d >= LOIN)], "{d} m");
+            assert!(portee(0, false).is_visible_at_all(d), "{d} m, sans niveau lointain");
+        }
     }
 
     #[test]
