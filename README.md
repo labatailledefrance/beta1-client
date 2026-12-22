@@ -133,7 +133,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 |---|---|---|
 | `LBDF_SERVEUR` | Serveur de données (`/publications.json`, tiles et assets), rejoint sans menu | menu principal, partie officielle |
 | `LBDF_WS` | URL du WebSocket du serveur de jeu, rejoint sans menu ; son hôte répond aussi à `/etat` | `/ws` sur l'hôte de `LBDF_SERVEUR` |
-| `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (`https://preprod.labatailledefrance.fr`) | `https://srv.labatailledefrance.fr` |
+| `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (par exemple `https://essai.exemple.fr`) | `https://srv.labatailledefrance.fr` |
 | `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `editeur` sur celle de l'éditeur, `jouer` rejoint dès qu'il s'affiche ; au menu, `LBDF_DEPART` remplace la vue du fond (cadrage) | accueil |
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
