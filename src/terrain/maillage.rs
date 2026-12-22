@@ -7,10 +7,11 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use super::bati::{batir, faire_bati, rendre};
+use super::routes::{RoutesMaillees, poser_ponts};
 use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::arbres::Palier;
-use crate::rendu::{MatArbre, MatBatiment, MatSol, SolExt};
+use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, RouteExt, SolExt};
 use crate::vue::Vue;
 use crate::{grain, relief, sol};
 
@@ -75,10 +76,12 @@ pub(super) fn mailler(
     mut mats_bati: ResMut<Assets<MatBatiment>>,
     mut mats_arbres: ResMut<Assets<MatArbre>>,
     mut images: ResMut<Assets<Image>>,
+    mut mats_routes: ResMut<Assets<MatRoute>>,
     mut poses: Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
     etat: Res<StateRes>,
 ) {
     let Some(v) = &vue.0 else { return };
+    habiller_routes(&mut terrain, etat.0.affichage.as_ref(), &mut mats_routes);
     let Ok(cam) = cameras.single() else { return };
     let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
     let cadre = Cadre { v, visible, camera: cam.translation };
@@ -112,6 +115,27 @@ pub(super) fn mailler(
         };
         budget = budget.saturating_sub(sommets);
     }
+    poser_ponts(&mut commands, t);
+}
+
+/// Marquage des routes : celui de l'affichage reçu (mod `base`), pour le matériau et les tiles à
+/// décoder ; les tiles déjà décodées gardent leurs largeurs.
+fn habiller_routes(
+    t: &mut Terrain,
+    affichage: Option<&beta1_common::affichage::Affichage>,
+    mats_routes: &mut Assets<MatRoute>,
+) {
+    if let Some(a) = affichage
+        && *t.marquage != *a.marquage()
+    {
+        t.marquage = std::sync::Arc::new(a.marquage().clone());
+        if let Some(mut m) = t.mat_routes.as_ref().and_then(|h| mats_routes.get_mut(h)) {
+            m.extension = RouteExt::new(&t.marquage);
+        }
+    }
+    if t.mat_routes.is_none() {
+        t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(&t.marquage)));
+    }
 }
 
 /// Oublie les tiles loin du point visé : données, entités et maillages.
@@ -127,7 +151,12 @@ fn oublier(
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > au_dela).copied().collect();
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, arbres_faits, .. }) = t.tiles.remove(&id) {
+        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, arbres_faits, routes_maillees, .. }) =
+            t.tiles.remove(&id)
+        {
+            if let Some(r) = routes_maillees {
+                r.rendre(meshes);
+            }
             for (e, h, _) in arbres_faits.into_iter().flatten() {
                 commands.entity(e).despawn();
                 if let Some(h) = h {
@@ -220,7 +249,10 @@ fn faire_relief(
     n: u8,
     meshes: &mut Assets<Mesh>,
 ) -> usize {
-    let Some(Tuile::Prete { sol, niveau, entite, mesh: m, mat_sol: Some((materiau, _)), .. }) = t.tiles.get_mut(&id)
+    let mat_routes = t.mat_routes.clone();
+    let Some(Tuile::Prete {
+        sol, niveau, entite, mesh: m, mat_sol: Some((materiau, _)), routes, routes_maillees, ..
+    }) = t.tiles.get_mut(&id)
     else {
         return 0;
     };
@@ -248,6 +280,15 @@ fn faire_relief(
                     ))
                     .id(),
             );
+            // Routes (C-09) : enfants du relief, à la même place, rendues avec lui.
+            if let (Some(e), Some(mat)) = (*entite, &mat_routes) {
+                if let Some(r) = routes.take() {
+                    *routes_maillees = Some(RoutesMaillees::new(*r, meshes));
+                }
+                if let Some(r) = routes_maillees {
+                    r.poser(commands, e, mat);
+                }
+            }
         }
     }
     *niveau = Some(n);
@@ -342,6 +383,7 @@ mod tests {
         w.init_resource::<Assets<MatSol>>();
         w.init_resource::<Assets<MatBatiment>>();
         w.init_resource::<Assets<MatArbre>>();
+        w.init_resource::<Assets<MatRoute>>();
         w.spawn((CameraPrincipale, Transform::from_xyz(0.0, 0.0, 300.0)));
         w
     }

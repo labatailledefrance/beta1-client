@@ -1,15 +1,16 @@
 //! Sol des tiles (E-01), en logique pure : une classe par case de 2 m,
-//! calculée au chargement depuis l'occupation du sol, les bâtiments, les
-//! routes et les voies ferrées de la tile ; rien n'est stocké.
+//! calculée au chargement depuis l'occupation du sol, les bâtiments et les
+//! sentiers de la tile ; rien n'est stocké.
 //!
 //! Le shader (`sol.wesl`) lit la classe des quatre cases voisines et mélange
 //! leurs teintes et leurs grains (`modeles/sol.p24t`, publication d'assets) :
 //! comme un éditeur de carte qui peint par calques, l'occupation d'abord, puis
-//! le sol urbain, les routes et les voies par-dessus ; la roche des pentes
-//! vient de l'inclinaison de la surface, dans le shader.
+//! le sol urbain et les sentiers par-dessus ; la roche des pentes vient de
+//! l'inclinaison de la surface, dans le shader. Les routes et les voies ferrées
+//! sont des rubans posés sur le sol (module `routes`, C-09).
 
 use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
-use beta1_common::tile::sections::{Building, Network};
+use beta1_common::tile::sections::{Building, Network, Road};
 
 /// Chemin du tableau de grain dans la publication d'assets.
 pub const CHEMIN: &str = "modeles/sol.p24t";
@@ -210,24 +211,43 @@ pub fn classes(occupation: Option<&[u8]>, bats: &[Building], reseau: Option<&Net
             }
         }
     }
-    // Voies ferrées, puis routes, au sol seulement (ni ponts ni tunnels).
+    // Sentiers et escaliers, au sol : les routes et les voies ferrées sont des rubans (C-09).
     if let Some(n) = reseau {
+        peindre_routes(&mut g, n, |r| matches!(r.nature, 7 | 8), false);
+    }
+    g
+}
+
+/// Classes où les arbres ne poussent pas sur les routes ni les voies ferrées au sol : celles du
+/// sol, routes et voies peintes par-dessus (elles sont des rubans à l'écran, C-09).
+pub fn sous_les_arbres(classes: &[u8], reseau: Option<&Network>) -> Vec<u8> {
+    let mut g = classes.to_vec();
+    if let Some(n) = reseau
+        && g.len() == COTE * COTE
+    {
+        peindre_routes(&mut g, n, |_| true, true);
+    }
+    g
+}
+
+/// Peint les routes au sol de `n` que retient `garder`, et ses voies ferrées si `voies`.
+fn peindre_routes(g: &mut [u8], n: &Network, garder: impl Fn(&Road) -> bool, voies: bool) {
+    if voies {
         for v in n.railways.iter().filter(|v| v.level == 0) {
             let demi = (3.0 + 4.5 * f32::from(v.tracks.max(1) - 1)) / 2.0;
             for w in v.points.windows(2) {
-                trait_epais(&mut g, [w[0][0], w[0][1]], [w[1][0], w[1][1]], demi, classe::BALLAST, true);
-            }
-        }
-        for r in n.roads.iter().filter(|r| r.level == 0 && !r.fictive) {
-            let k = if matches!(r.nature, 5..=7) { classe::TERRE } else { classe::ASPHALTE };
-            // Une case touchée dès que la route la frôle : sinon un sentier de 1,5 m disparaît.
-            let demi = largeur(r.nature, r.width_dm) / 2.0 + 0.5;
-            for w in r.points.windows(2) {
-                trait_epais(&mut g, [w[0][0], w[0][1]], [w[1][0], w[1][1]], demi, k, true);
+                trait_epais(g, [w[0][0], w[0][1]], [w[1][0], w[1][1]], demi, classe::BALLAST, true);
             }
         }
     }
-    g
+    for r in n.roads.iter().filter(|r| r.level == 0 && !r.fictive && garder(r)) {
+        let k = if matches!(r.nature, 5..=7) { classe::TERRE } else { classe::ASPHALTE };
+        // Une case touchée dès que la route la frôle : sinon un sentier de 1,5 m disparaît.
+        let demi = largeur(r.nature, r.width_dm) / 2.0 + 0.5;
+        for w in r.points.windows(2) {
+            trait_epais(g, [w[0][0], w[0][1]], [w[1][0], w[1][1]], demi, k, true);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -262,21 +282,12 @@ mod tests {
         };
         let route = |nature, width_dm, level, y: f32| Road {
             id: 1,
-            rank: 0,
             nature,
             importance: 3,
             level,
             width_dm,
-            lanes: 2,
-            direction: 0,
-            access: 0,
-            fictive: false,
-            urban: false,
-            speed: 50,
-            weight_dt: 0,
-            height_dm: 0,
-            width_limit_dm: 0,
             points: vec![[-200.0, y, 0.0], [200.0, y, 0.0]],
+            ..Road::default()
         };
         let reseau = Network {
             roads: vec![route(2, 60, 0, -100.0), route(7, 0, 0, -200.0), route(2, 60, 1, -150.0)],
@@ -291,10 +302,14 @@ mod tests {
         assert_eq!(g[case(5.0, 5.0)], classe::PAVES);
         assert_eq!(g[case(13.0, 5.0)], classe::PAVES);
         assert_eq!(g[case(20.0, 5.0)], classe::PRAIRIE);
-        // Route de 6 m : asphalte sur 3 m de part et d'autre, pas au-delà.
-        assert_eq!(g[case(0.0, -100.0)], classe::ASPHALTE);
-        assert_eq!(g[case(0.0, -102.5)], classe::ASPHALTE);
-        assert_eq!(g[case(0.0, -106.0)], classe::PRAIRIE);
+        // Route : un ruban posé dessus (C-09), rien de peint au sol ; peinte pour les arbres
+        // (asphalte sur 3 m de part et d'autre, pas au-delà), pas sur un pont.
+        assert_eq!(g[case(0.0, -100.0)], classe::PRAIRIE);
+        let a = sous_les_arbres(&g, Some(&reseau));
+        assert_eq!(a[case(0.0, -100.0)], classe::ASPHALTE);
+        assert_eq!(a[case(0.0, -102.5)], classe::ASPHALTE);
+        assert_eq!(a[case(0.0, -106.0)], classe::PRAIRIE);
+        assert_eq!(a[case(0.0, -150.0)], classe::PRAIRIE);
         // Sentier : terre ; route sur un pont : rien au sol.
         assert_eq!(g[case(0.0, -200.0)], classe::TERRE);
         assert_eq!(g[case(0.0, -150.0)], classe::PRAIRIE);

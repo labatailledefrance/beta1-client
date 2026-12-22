@@ -1,0 +1,249 @@
+// Routes (C-09, porté de P-28) : chaussée, accotements, marquages de l'IISR 7e partie, surfaces
+// des carrefours, béton des ouvrages.
+//
+// Repère du ruban (uv) : x = abscisse sur le tronçon entier (m), y = écart à l'axe (m, + à gauche
+// du sens de circulation). uv_b : x = profil (`routes::profil`), y = unité u (mm) × 100 +
+// demi-largeur de la chaussée (m). Couleur du sommet : r = longueur du tronçon (m), g et b =
+// longueur sans marquage au début et à la fin (carrefours, calculée par la chaîne) + 1000 ×
+// marques du bout (bits `MARK_*` des tiles), a = ligne axiale (0 discontinue, 1 continue,
+// 2 annonce). Les nombres de l'IISR sont des uniformes (`rendu::RouteExt`, mod `base`).
+
+import bevy_pbr::render::{
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::alpha_discard,
+};
+
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+// Modulations (trait, vide) en m, art. 113-1 B : T1 et T'1, T2 et T3, T'3 et T4, T'2 puis largeur
+// sans axe (art. 114) et retrait des rives.
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> modulations: array<vec4<f32>, 4>;
+// Largeur d'une voie, axe continu en amont d'un STOP (art. 117-4), lignes de STOP et de cédez.
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> lignes: vec4<f32>;
+// Ligne des feux ; passage piéton (art. 118) : longueur, bande, vide.
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> passage: vec4<f32>;
+
+// Profils (routes::profil).
+const TERRE: f32 = 0.0;
+const RUE: f32 = 1.0;
+const ROUTE: f32 = 2.0;
+const SEPAREE: f32 = 3.0;
+const BRETELLE: f32 = 4.0;
+const GIRATOIRE: f32 = 5.0;
+const SENS_UNIQUE: f32 = 6.0;
+const AUTOROUTE: f32 = 7.0;
+const RAIL: f32 = 8.0;
+const CARREFOUR: f32 = 9.0;
+// Voie ferrée : entraxe des voies, demi-écartement des rails (écartement normal 1,435 m), largeur
+// d'un champignon de rail, demi-longueur et pas des traverses (m).
+const ENTRAXE: f32 = 4.5;
+const DEMI_ECARTEMENT: f32 = 0.7175;
+const RAIL_LARGEUR: f32 = 0.072;
+const TRAVERSE = vec2(1.3, 0.6);
+const BETON: f32 = 10.0;
+
+const CONTINUE = vec2(1.0, 0.0);
+// Marques d'un bout (`tile::codes::MARK_*`).
+const CEDEZ: u32 = 1u;
+const STOP: u32 = 2u;
+const PIETONS: u32 = 4u;
+const FEUX: u32 = 8u;
+
+fn t1() -> vec2<f32> { return modulations[0].xy; }
+fn t1p() -> vec2<f32> { return modulations[0].zw; }
+fn t2() -> vec2<f32> { return modulations[1].xy; }
+fn t3() -> vec2<f32> { return modulations[1].zw; }
+fn t3p() -> vec2<f32> { return modulations[2].xy; }
+fn t4() -> vec2<f32> { return modulations[2].zw; }
+fn t2p() -> vec2<f32> { return modulations[3].xy; }
+
+fn hachage(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+fn bruit(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hachage(i);
+    let b = hachage(i + vec2(1.0, 0.0));
+    let c = hachage(i + vec2(0.0, 1.0));
+    let d = hachage(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Dans le trait d'une modulation (trait, vide), à l'abscisse s.
+fn tiret(s: f32, m: vec2<f32>) -> f32 {
+    if m.y <= 0.0 {
+        return 1.0;
+    }
+    let p = s - floor(s / (m.x + m.y)) * (m.x + m.y);
+    return select(0.0, 1.0, p < m.x);
+}
+
+// Couverture d'une ligne de largeur `l` centrée en `c` (écart à l'axe), adoucie sur `aa`.
+fn ligne(t: f32, c: f32, l: f32, aa: f32) -> f32 {
+    return 1.0 - smoothstep(-aa, aa, abs(t - c) - 0.5 * l);
+}
+
+// Marques transversales d'un bout, à la distance `d` (m) du bord du carrefour, vers l'amont ;
+// `cote` : la moitié de chaussée des véhicules qui arrivent (+1 à gauche de l'axe, -1 à droite,
+// 0 toute la chaussée).
+fn bout_de(code: u32, d: f32, t: f32, demi: f32, cote: f32, aa: f32, aas: f32) -> f32 {
+    var m = 0.0;
+    let dedans = select(step(0.0, t * cote), 1.0, cote == 0.0) * (1.0 - smoothstep(demi - 0.3 - aa, demi - 0.3 + aa, abs(t)));
+    var recul = 0.0;
+    if (code & PIETONS) != 0u {
+        // Passage piéton : bandes parallèles à l'axe, sur toute la chaussée.
+        let l = passage.y;
+        let dans = smoothstep(0.5 - aas, 0.5 + aas, d) * (1.0 - smoothstep(0.5 + l - aas, 0.5 + l + aas, d));
+        let bandes = tiret(t + demi, passage.zw);
+        m = max(m, dans * bandes * (1.0 - smoothstep(demi - 0.3 - aa, demi - 0.3 + aa, abs(t))));
+        recul = 0.5 + l + 2.0;
+    }
+    if (code & FEUX) != 0u {
+        m = max(m, ligne(d, recul + 0.5 * passage.x, passage.x, aas) * tiret(t + demi, t2p()) * dedans);
+    }
+    if (code & STOP) != 0u {
+        m = max(m, ligne(d, 0.5 * lignes.z, lignes.z, aas) * dedans);
+    }
+    if (code & CEDEZ) != 0u {
+        m = max(m, ligne(d, 0.5 * lignes.w, lignes.w, aas) * tiret(t + demi, t2p()) * dedans);
+    }
+    return m;
+}
+
+// Marquages d'un profil en (s, t).
+fn marquages(profil: f32, s: f32, t: f32, demi: f32, u: f32, aa: f32, aas: f32, longueur: f32, g: f32, b: f32, axe: f32) -> f32 {
+    let c0 = u32(floor(g / 1000.0));
+    let c1 = u32(floor(b / 1000.0));
+    let m0 = g - 1000.0 * floor(g / 1000.0);
+    let m1 = b - 1000.0 * floor(b / 1000.0);
+    let double = abs(profil - ROUTE) < 0.5 || abs(profil - RUE) < 0.5;
+    // Marques des bouts : dans la marge du carrefour, ou juste en amont.
+    var m = 0.0;
+    if c0 != 0u {
+        // Au début, on arrive vers s décroissant : à droite du conducteur, t > 0.
+        m = max(m, bout_de(c0, s - m0, t, demi, select(0.0, 1.0, double), aa, aas));
+    }
+    if c1 != 0u {
+        m = max(m, bout_de(c1, longueur - m1 - s, t, demi, select(0.0, -1.0, double), aa, aas));
+    }
+    // Lignes longitudinales : hors des carrefours et des passages piétons.
+    let p0 = m0 + select(0.0, passage.y + 1.0, (c0 & PIETONS) != 0u);
+    let p1 = m1 + select(0.0, passage.y + 1.0, (c1 & PIETONS) != 0u);
+    if s < p0 || s > longueur - p1 {
+        return m;
+    }
+    let largeur = 2.0 * demi;
+    let rive = demi - modulations[3].w - 1.5 * u;
+    // En amont d'un STOP ou d'un cédez-le-passage : axe continu.
+    let arret0 = (c0 & (STOP | CEDEZ)) != 0u && s < p0 + lignes.y;
+    let arret1 = (c1 & (STOP | CEDEZ)) != 0u && s > longueur - p1 - lignes.y;
+    let axe_min = modulations[3].z;
+    if abs(profil - ROUTE) < 0.5 {
+        if largeur >= axe_min {
+            var modulation = t1();
+            if round(axe) == 2.0 {
+                modulation = t3();
+            }
+            if round(axe) == 1.0 || arret0 || arret1 {
+                modulation = CONTINUE;
+            }
+            m = max(m, ligne(t, 0.0, 2.0 * u, aa) * tiret(s, modulation));
+            if largeur >= 6.0 {
+                m = max(m, ligne(abs(t), rive, 3.0 * u, aa) * tiret(s, t2()));
+            }
+        }
+    } else if abs(profil - RUE) < 0.5 {
+        if largeur >= axe_min {
+            let modulation = select(t1p(), CONTINUE, arret0 || arret1);
+            m = max(m, ligne(t, 0.0, 2.0 * u, aa) * tiret(s, modulation));
+        }
+    } else if abs(profil - SEPAREE) < 0.5 || abs(profil - AUTOROUTE) < 0.5 {
+        // Gauche (terre-plein central) : continue 3u ; droite : T4 3u le long d'une BAU,
+        // continue 3u sans BAU ; voies : T1 2u.
+        m = max(m, ligne(t, rive, 3.0 * u, aa));
+        let droite = select(CONTINUE, t4(), abs(profil - AUTOROUTE) < 0.5);
+        m = max(m, ligne(t, -rive, 3.0 * u, aa) * tiret(s, droite));
+        let n = max(1.0, round(largeur / lignes.x));
+        for (var k = 1.0; k < n; k += 1.0) {
+            m = max(m, ligne(t, -demi + k * largeur / n, 2.0 * u, aa) * tiret(s, t1()));
+        }
+    } else if abs(profil - BRETELLE) < 0.5 {
+        m = max(m, ligne(abs(t), rive, 3.0 * u, aa) * tiret(s, t3p()));
+    } else if abs(profil - GIRATOIRE) < 0.5 {
+        m = max(m, ligne(abs(t), rive, 3.0 * u, aa));
+    }
+    return m;
+}
+
+@fragment
+fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var in = vertex_output;
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    let s = in.uv.x;
+    let t = in.uv.y;
+    let profil = in.uv_b.x;
+    let u = floor(in.uv_b.y / 100.0) / 1000.0;
+    let demi = in.uv_b.y - 100.0 * floor(in.uv_b.y / 100.0);
+    // Dérivées en contrôle uniforme, avant toute branche.
+    let aa = max(fwidth(t), 0.005);
+    let aas = max(fwidth(s), 0.005);
+    let p = in.world_position.xy;
+    let grain = 0.75 * bruit(p * 1.7) + 0.25 * bruit(p * 9.0);
+    var c: vec3<f32>;
+    if abs(profil - RAIL) < 0.5 {
+        // Ballast, traverses de béton, rails d'acier ; voies centrées sur l'axe.
+        let voies = round(u * 1000.0);
+        let k = clamp(round(t / ENTRAXE + 0.5 * (voies - 1.0)), 0.0, voies - 1.0);
+        let d = t - (k - 0.5 * (voies - 1.0)) * ENTRAXE;
+        let ballast = vec3(0.17, 0.155, 0.14) * (0.75 + 0.5 * grain);
+        let sur_traverse = step(abs(d), TRAVERSE.x) * step(fract(s / TRAVERSE.y), 0.42);
+        let traverse = vec3(0.30, 0.29, 0.27) * (0.9 + 0.2 * grain);
+        let rail = 1.0 - smoothstep(-aa, aa, abs(abs(d) - DEMI_ECARTEMENT) - 0.5 * RAIL_LARGEUR);
+        let bord = smoothstep(demi - aa, demi + aa, abs(t));
+        c = mix(mix(ballast, traverse, sur_traverse), vec3(0.55, 0.55, 0.57), rail);
+        c = mix(c, vec3(0.20, 0.21, 0.14) * (0.7 + 0.6 * grain), bord);
+    } else if profil > BETON - 0.5 {
+        c = vec3(0.42, 0.41, 0.39) * (0.85 + 0.3 * grain);
+    } else if abs(profil - CARREFOUR) < 0.5 {
+        // Surface d'un carrefour : chaussée sans marquage.
+        c = vec3(0.075, 0.076, 0.08) * (0.8 + 0.4 * grain);
+    } else {
+        let asphalte = vec3(0.075, 0.076, 0.08) * (0.8 + 0.4 * grain);
+        let gravier = vec3(0.30, 0.27, 0.22) * (0.75 + 0.5 * grain);
+        let accotement = vec3(0.20, 0.21, 0.14) * (0.7 + 0.6 * grain);
+        let chaussee = select(asphalte, gravier, profil < TERRE + 0.5);
+        let hors = smoothstep(demi - aa, demi + aa, abs(t));
+        c = mix(chaussee, accotement, hors);
+        let m = marquages(profil, s, t, demi, u, aa, aas, in.color.r, in.color.g, in.color.b, in.color.a);
+        // Peinture un peu usée.
+        c = mix(c, vec3(0.78, 0.78, 0.74), m * (0.75 + 0.25 * grain));
+    }
+    pbr_input.material.base_color = vec4(c, 1.0);
+    pbr_input.material.perceptual_roughness = 0.92;
+    pbr_input.material.base_color = alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color
+    );
+@if(PREPASS_PIPELINE)
+    let out = deferred_output(in, pbr_input);
+@if(!PREPASS_PIPELINE)
+    var out: FragmentOutput;
+@if(!PREPASS_PIPELINE)
+    out.color = apply_pbr_lighting(pbr_input);
+@if(!PREPASS_PIPELINE)
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    return out;
+}

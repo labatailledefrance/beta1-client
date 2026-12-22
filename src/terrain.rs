@@ -46,8 +46,9 @@ use crate::batiments::Bati;
 use crate::grain;
 use crate::modeles_arbres::Modeles;
 use crate::relief::Sol;
-use crate::rendu::{MatArbre, MatBatiment, MatSol};
+use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol};
 use crate::reseau::Requetes;
+use crate::routes::Routes;
 
 mod bati;
 mod boisement;
@@ -57,6 +58,7 @@ mod essais;
 mod maillage;
 mod maree;
 mod reception;
+mod routes;
 
 use bati::DegatsBati;
 use decodage::{Decodage, Decodee};
@@ -127,6 +129,10 @@ enum Tuile {
         /// Occupation du sol à 2 m (P-27 : la prévision de l'allumage nucléaire en tire le
         /// combustible de chaque case, comme le serveur).
         occupation: Option<std::sync::Arc<Vec<u8>>>,
+        /// Routes décodées (C-09), à mailler avec le premier relief de la tile.
+        routes: Option<Box<Routes>>,
+        /// Leurs maillages, gardés pour reposer les enfants du relief s'il revient.
+        routes_maillees: Option<routes::RoutesMaillees>,
     },
 }
 
@@ -155,6 +161,8 @@ impl Tuile {
             maree: None,
             communes: d.communes.map(Box::new),
             occupation: d.occupation.map(std::sync::Arc::new),
+            routes: d.routes.map(Box::new),
+            routes_maillees: None,
         }
     }
 }
@@ -239,6 +247,13 @@ pub struct Terrain {
     au_menu: bool,
     /// Minute de jeu de la dernière marée affichée.
     minute_maree: Option<i64>,
+    /// Nombres du marquage des routes (affichage du serveur ; ceux de P-28 avant de le
+    /// connaître), pour les tiles à décoder.
+    marquage: std::sync::Arc<beta1_common::affichage::Marquage>,
+    /// Matériau des routes et des ponts.
+    mat_routes: Option<Handle<MatRoute>>,
+    /// Ponts posés : par identifiant, la tile qui le tient, son relief (parent) et l'entité.
+    ponts_poses: BTreeMap<u64, (TileId, Entity, Entity)>,
 }
 
 impl Terrain {

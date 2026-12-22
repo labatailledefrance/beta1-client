@@ -74,6 +74,7 @@ pub mod plages;
 pub mod population;
 pub mod relief;
 pub mod repli;
+pub mod routes;
 pub mod selection;
 pub mod serveurs;
 pub mod sol;

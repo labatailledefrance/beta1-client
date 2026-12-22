@@ -273,6 +273,59 @@ impl MaterialExtension for SolExt {
 /// Matériau du sol.
 pub type MatSol = ExtendedMaterial<StandardMaterial, SolExt>;
 
+/// Routes, carrefours et ponts (C-09) : extension du matériau standard, dont le shader
+/// (`routes.wesl`) trace la chaussée, les accotements, les marquages de l'IISR et le béton des
+/// ouvrages. Les nombres du marquage viennent de l'affichage (mod `base`), en mètres.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct RouteExt {
+    /// Modulations (trait, vide) : T1 et T'1, T2 et T3, T'3 et T4, T'2 puis largeur sous
+    /// laquelle il n'y a pas d'axe et retrait des rives.
+    #[uniform(100)]
+    pub modulations: [Vec4; 4],
+    /// Largeur d'une voie, axe continu en amont d'un STOP, lignes de STOP et de cédez-le-passage.
+    #[uniform(101)]
+    pub lignes: Vec4,
+    /// Ligne des feux ; passage piéton : longueur, largeur d'une bande, vide.
+    #[uniform(102)]
+    pub passage: Vec4,
+}
+
+impl RouteExt {
+    /// Uniformes du marquage de l'affichage.
+    pub fn new(m: &beta1_common::affichage::Marquage) -> RouteExt {
+        let v = |x: u32| x as f32 / 1000.0;
+        let t = |k: usize| (v(m.modulations[k][0]), v(m.modulations[k][1]));
+        let ((a, b), (c, d), (e, f), (g, h), (i, j), (k, l), (n, o)) = (t(0), t(1), t(2), t(3), t(4), t(5), t(6));
+        RouteExt {
+            modulations: [
+                Vec4::new(a, b, c, d),
+                Vec4::new(e, f, g, h),
+                Vec4::new(i, j, k, l),
+                Vec4::new(n, o, v(m.axe_min), v(m.retrait_rive)),
+            ],
+            lignes: Vec4::new(v(m.voie), v(m.amont), v(m.transversales[0]), v(m.transversales[1])),
+            passage: Vec4::new(v(m.transversales[2]), v(m.passage[0]), v(m.passage[1]), v(m.passage[2])),
+        }
+    }
+}
+
+impl MaterialExtension for RouteExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/routes.wesl".into()
+    }
+}
+
+/// Matériau des routes et des ponts.
+pub type MatRoute = ExtendedMaterial<StandardMaterial, RouteExt>;
+
+/// Matériau des routes : deux faces (tabliers), un peu en avant du relief qu'il recouvre.
+pub fn mat_route(m: &beta1_common::affichage::Marquage) -> MatRoute {
+    MatRoute {
+        base: StandardMaterial { perceptual_roughness: 0.92, cull_mode: None, depth_bias: 8.0, ..default() },
+        extension: RouteExt::new(m),
+    }
+}
+
 /// Mer au large (module `mer`) : teinte et grain de la classe « mer » du sol, dans le
 /// repère du monde (`mer.wesl`).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -386,6 +439,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/globe.wesl");
         bevy::asset::embedded_asset!(app, "shaders/facade.wesl");
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/routes.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_prepasse.wesl");
@@ -397,6 +451,7 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatGlobe>::default(),
             MaterialPlugin::<MatBatiment>::default(),
             MaterialPlugin::<MatSol>::default(),
+            MaterialPlugin::<MatRoute>::default(),
             MaterialPlugin::<MatArbre>::default(),
             MaterialPlugin::<MatFoule>::default(),
             MaterialPlugin::<MatMer>::default(),
