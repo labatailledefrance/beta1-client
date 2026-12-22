@@ -9,8 +9,8 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, AlerteVue, BatimentVue, ClientMessage, ConstructionVue, Depart, DepotVue, ElementPose, Estime,
-    ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage,
+    AeronefVue, AlerteVue, BatimentVue, CargaisonVue, ClientMessage, ConstructionVue, Depart, DepotVue, ElementPose,
+    Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage,
     TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
@@ -144,7 +144,7 @@ pub struct ClientState {
     pub soutes: Vec<DepotVue>,
     /// Cargaison des véhicules à fret suivis (G-03) : numéro → (ressource, quantité),
     /// dernière reçue de chacun ; vide : il ne porte rien.
-    pub cargaisons: BTreeMap<u32, Vec<(u16, f32)>>,
+    pub cargaisons: BTreeMap<u32, CargaisonVue>,
     /// Passagers des véhicules et des aéronefs suivis : numéro → unités à bord, dernière liste
     /// reçue de chacun (à croire seulement s'il compte des passagers).
     pub passagers: BTreeMap<u32, Vec<beta1_common::protocol::PassagerVue>>,
@@ -474,7 +474,7 @@ impl ClientState {
             }
             (Ok(ServerMessage::Cargaisons { cargaisons, .. }), ConnectionStatus::Connected) => {
                 for c in cargaisons {
-                    self.cargaisons.insert(c.numero, c.lots);
+                    self.cargaisons.insert(c.numero, c);
                 }
             }
             (Ok(ServerMessage::Passagers { vehicules, .. }), ConnectionStatus::Connected) => {
@@ -984,19 +984,16 @@ mod tests {
 
     #[test]
     fn cargaisons_et_alertes_recues() {
-        use beta1_common::protocol::{AlerteVue, CargaisonVue, GenreAlerte};
+        use beta1_common::protocol::{AlerteVue, EmballeVue, GenreAlerte};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
-        let lots = vec![(2, 9000.0), (5, 12.0)];
-        s.receive(
-            &ServerMessage::Cargaisons { tick: 4, cargaisons: vec![CargaisonVue { numero: 7, lots: lots.clone() }] }
-                .encode(),
-        );
-        assert_eq!(s.cargaisons.get(&7), Some(&lots));
-        s.receive(
-            &ServerMessage::Cargaisons { tick: 8, cargaisons: vec![CargaisonVue { numero: 7, lots: vec![] }] }.encode(),
-        );
-        assert_eq!(s.cargaisons.get(&7), Some(&vec![]), "vide : il ne porte rien");
+        let emballes = vec![EmballeVue { ressource: 2, caisses: 0.0, palettes: 9000.0 }];
+        let pleine = CargaisonVue { numero: 7, lots: vec![(2, 9000.0), (5, 12.0)], emballes };
+        s.receive(&ServerMessage::Cargaisons { tick: 4, cargaisons: vec![pleine.clone()] }.encode());
+        assert_eq!(s.cargaisons.get(&7), Some(&pleine));
+        let vide = CargaisonVue { numero: 7, lots: vec![], emballes: vec![] };
+        s.receive(&ServerMessage::Cargaisons { tick: 8, cargaisons: vec![vide.clone()] }.encode());
+        assert_eq!(s.cargaisons.get(&7), Some(&vide), "vide : il ne porte rien");
         use beta1_common::protocol::{PassagerVue, PassagersVue};
         let p = PassagerVue { numero: 12, genre: 1, etat: 0 };
         s.receive(

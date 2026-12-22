@@ -30,6 +30,7 @@ use beta1_common::protocol::EtatCommune;
 
 use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Signaler, StateRes, VueRes};
 use crate::donnees;
+use crate::nombres::milliers;
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -224,19 +225,6 @@ pub fn pixels(t: &CommunesTuile, couleur: impl Fn(u32) -> Option<([u8; 3], bool)
         }
     }
     px
-}
-
-/// Nombre avec espaces fines entre milliers : « 693 905 ».
-pub fn milliers(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (k, c) in s.chars().enumerate() {
-        if k > 0 && (s.len() - k).is_multiple_of(3) {
-            out.push('\u{202f}');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie et ses cadavres.
@@ -545,8 +533,6 @@ mod tests {
 
     #[test]
     fn textes() {
-        assert_eq!(milliers(693_905), "693\u{202f}905");
-        assert_eq!(milliers(12), "12");
         assert_eq!(etiquette("Roscanvel", Some(&e(405, 1, false))), "Roscanvel\n405 zombies · 1 cadavre");
         assert_eq!(etiquette("Roscanvel", None), "Roscanvel");
         let b = beta1_common::protocol::Bilan { elimines: 1_250, incineres: 0, restants: 41_000 };

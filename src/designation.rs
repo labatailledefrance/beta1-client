@@ -64,6 +64,8 @@ pub enum Geste {
     Livrer,
     /// Tenir ce groupe ravitaillé.
     Ravitailler,
+    /// Passer la cargaison à ce véhicule.
+    Transvaser,
     /// Vider ce navire avec les engins de débarquement.
     Vider,
     /// Débarquer sur cette grève.
@@ -99,6 +101,7 @@ impl Geste {
             Geste::Incinerer => "S'affecter à l'incinérateur",
             Geste::Livrer => "Livrer ici",
             Geste::Ravitailler => "Ravitailler ce groupe",
+            Geste::Transvaser => "Lui passer la cargaison",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Decontaminer => "Décontaminer ici",
@@ -287,6 +290,22 @@ impl<'a> Contexte<'a> {
         self.state.unites.iter().filter(|u| !fret.contains(&u.numero)).map(ici).collect()
     }
 
+    /// Véhicules à fret qui peuvent recevoir la cargaison des choisis : tous les autres.
+    fn receveurs(&self) -> Vec<(u32, Pos)> {
+        let c = self.state.catalogue.as_ref();
+        let fret = self.state.unites.iter().filter(|u| commandement::a_fret(c, u.genre));
+        let pos = |u: &UniteVue| self.ex.position(u.numero).unwrap_or(u.pos);
+        fret.filter(|u| !self.choisi(u.numero)).map(|u| (u.numero, pos(u))).collect()
+    }
+
+    /// Celui qu'un clic en `p` désigne.
+    pub fn receveur(&self, p: Pos) -> Option<u32> {
+        match commandement::destination(p, &[], &self.receveurs(), self.rayon) {
+            Destination::Unite(n) => Some(n),
+            _ => None,
+        }
+    }
+
     /// Contour au sol de l'emprise d'une construction.
     fn emprise(&self, v: &crate::constructions::Vue) -> Objet {
         Objet::Contour(crate::constructions::contour(self.state.catalogue.as_ref(), v))
@@ -348,6 +367,12 @@ impl<'a> Contexte<'a> {
             return match commandement::destination(p, &[], &self.ravitaillables(&fret), self.rayon) {
                 Destination::Unite(n) => Prevision::gauche(Geste::Ravitailler, Objet::Numero(n)),
                 _ => Prevision::refus("Choisir une unité du groupe à ravitailler"),
+            };
+        }
+        if saisie.transvaser {
+            return match self.receveur(p) {
+                Some(n) => Prevision::gauche(Geste::Transvaser, Objet::Numero(n)),
+                None => Prevision::refus("Choisir un autre véhicule logistique"),
             };
         }
         match saisie.transborder {
@@ -464,6 +489,8 @@ impl<'a> Contexte<'a> {
             unites(&mut v, &commandement::porteurs_fret(&sel.selection, &self.unites, &self.aeronefs, c));
         } else if saisie.ravitailler.is_some() {
             unites(&mut v, &commandement::vehicules_fret(&sel.selection, &self.unites, c));
+        } else if saisie.transvaser {
+            v.extend(self.receveurs().into_iter().map(|(n, q)| (q.distance(p), Objet::Numero(n))));
         } else if saisie.choisir_lot {
             depots(&mut v);
         } else if saisie.transborder == Transbordement::Navire {
@@ -742,6 +769,7 @@ mod tests {
                 pos: BREST.offset([0.0, 200.0]),
                 rayon: 40.0,
                 stocks: vec![(0, 500.0)],
+                emballes: vec![],
                 mairie: false,
                 navire: None,
             }],
@@ -808,6 +836,12 @@ mod tests {
         assert_eq!(possibles(lot).len(), 5);
         assert!(!possibles(lot).contains(&Objet::Numero(5)));
         assert_eq!(geste(&s, lot, 30.0, 30.0), (Geste::Livrer, false));
+        // Transvaser : un autre véhicule à fret seulement ; ici, il n'y en a pas.
+        let transvaser = (&camion, &SaisieOrdre { transvaser: true, ..default() });
+        assert!(possibles(transvaser).is_empty());
+        assert!(matches!(geste(&s, transvaser, 80.0, 0.0), (Geste::Refus(_), false)));
+        let vbci = (&choisies(&[4]), &SaisieOrdre { transvaser: true, ..default() });
+        assert_eq!(geste(&s, vbci, 80.0, 0.0), (Geste::Transvaser, false));
     }
 
     #[test]

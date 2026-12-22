@@ -44,6 +44,8 @@ fn nom(g: GenreAction) -> &'static str {
         GenreAction::Decontamination => "Décontamination",
         GenreAction::Incineration => "Incinération",
         GenreAction::Largage => "Largage",
+        GenreAction::Emballage => "Emballage",
+        GenreAction::Deballage => "Déballage",
     }
 }
 

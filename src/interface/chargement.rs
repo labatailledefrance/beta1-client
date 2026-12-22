@@ -7,6 +7,10 @@
 //! (un dépôt au sol y naît). Toujours le plein (quantité 0) ; « Navette » en fait un
 //! ordre permanent qui recommence sans fin. Échap annule.
 //!
+//! La même liste met un lot en caisses ou sur palettes, ou le déballe (D-05) : on choisit le
+//! travail en tête, puis un clic sur le lot donne l'ordre, sans destination. « Passer la
+//! cargaison » (Transvaser) attend un clic sur un autre véhicule à fret.
+//!
 //! Ordre Ravitailler (bouton ou V, D-03 « tenir ce groupe ravitaillé ») : la même
 //! liste, réduite aux dépôts ; un clic sur un dépôt, puis sur une unité : les
 //! véhicules à fret tiennent son groupe ravitaillé depuis ce dépôt.
@@ -19,14 +23,17 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, IdRessource};
-use beta1_common::protocol::DepotVue;
+use beta1_common::protocol::{Consigne, DepotVue};
 
 use super::patrouille::Patrouillage;
 use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
-use crate::commandement::{self, Ordre, quantite};
+use crate::commandement::{self, Ordre};
+use crate::emballage::{Travail, colis};
+use crate::nombres::{arrondi, quantite};
+use crate::reseau::Connection;
 use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
@@ -61,12 +68,22 @@ const NAVETTE: u16 = u16::MAX - 1;
 const TOUT: u16 = u16::MAX - 2;
 /// Navette de largage : ligne « Tracer l'axe », une fois des lots cochés (pseudo-ressource).
 const TRACER: u16 = u16::MAX - 3;
+/// Ligne « Passer la cargaison à un véhicule » (pseudo-ressource).
+const TRANSVASER: u16 = u16::MAX - 4;
+/// Premier des travaux de [`Travail::TOUS`], un par pseudo-ressource.
+const TRAVAUX: u16 = u16::MAX - 8;
+
+/// Travail d'une pseudo-ressource.
+fn travail_de(r: u16) -> Option<Travail> {
+    r.checked_sub(TRAVAUX).and_then(|k| Travail::TOUS.get(usize::from(k)).copied())
+}
 
 /// Ouvre la liste des lots (bouton Charger ou touche C).
 pub(super) fn ouvrir(saisie: &mut super::saisie::SaisieOrdre, toast: &mut impl Annoncer) {
     saisie.abandonner();
     saisie.choisir_lot = true;
     saisie.navette = false;
+    saisie.travail = Travail::Charger;
     saisie.a_larguer.clear();
     saisie.depot_ouvert = None;
     toast.montrer("Charger : choisissez un lot dans un dépôt".to_owned());
@@ -146,6 +163,8 @@ pub(super) struct Contenu<'a> {
     /// Navette de largage : lots cochés ; sinon, Charger en navette ou non.
     pub(super) largage: Option<&'a std::collections::BTreeSet<u16>>,
     pub(super) navette: bool,
+    /// Travail choisi ; `None` : aucun véhicule à fret choisi, qui seul emballe.
+    pub(super) travail: Option<Travail>,
     pub(super) ouvert: Option<u32>,
 }
 
@@ -163,24 +182,38 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
     let ligne =
         |depot, ressource, nom: String, quantite: String, choisie| Ligne { depot, ressource, nom, quantite, choisie };
     let mut v = Vec::new();
-    if !x.depots_seuls && x.largage.is_none() {
+    let travail = x.travail.filter(|_| !x.depots_seuls && x.largage.is_none());
+    if let Some(choisi) = travail {
+        for (k, t) in (TRAVAUX..).zip(Travail::TOUS) {
+            v.push(ligne(0, k, t.nom().to_owned(), String::new(), t == choisi));
+        }
+    }
+    let travail = travail.unwrap_or_default();
+    if !x.depots_seuls && x.largage.is_none() && travail == Travail::Charger {
+        if x.travail.is_some() {
+            v.push(ligne(0, TRANSVASER, "Passer la cargaison à un autre véhicule".to_owned(), String::new(), false));
+        }
         let oui = if x.navette { "oui" } else { "non" };
         v.push(ligne(0, NAVETTE, "Navette : recommencer sans fin".to_owned(), oui.to_owned(), x.navette));
     }
     let deplie = deplie(x).filter(|_| !x.depots_seuls);
     for (d, depot, nom) in &x.depots {
         let n = depot.numero;
-        let loin = format!("à {} m", (d / 10.0).round() * 10.0);
+        let mut loin = format!("à {} m", (d / 10.0).round() * 10.0);
+        if let Some(vides) = travail.vides(c, depot) {
+            loin = format!("{} palettes vides · {loin}", arrondi(vides.floor()));
+        }
         v.push(ligne(n, DEPOT, nom.clone(), loin, deplie == Some(n)));
         if deplie != Some(n) {
             continue;
         }
-        let stocks: Vec<(u16, f32)> = depot.stocks.iter().copied().filter(|(_, q)| *q > 0.0).collect();
+        let stocks = depot.stocks.iter().map(|&(r, _)| (r, travail.a_faire(c, depot, r)));
+        let stocks: Vec<(u16, f32)> = stocks.filter(|(_, q)| *q > 0.0).collect();
         if let Some(coches) = x.largage.filter(|_| !stocks.is_empty()) {
             if coches.is_empty() {
                 let masse = |&(r, q): &(u16, f32)| c.ressource(IdRessource(r)).map_or(0.0, |t| t.masse * q);
                 let tonnes = stocks.iter().map(masse).sum::<f32>() / 1000.0;
-                let tonnes = format!("{} t", commandement::milliers(tonnes.ceil()));
+                let tonnes = format!("{} t", arrondi(tonnes.ceil()));
                 v.push(ligne(n, TOUT, "Tout le dépôt : tracer l'axe".to_owned(), tonnes, true));
             } else {
                 let k = coches.len();
@@ -192,7 +225,8 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
             let id = IdRessource(r);
             let coche = x.largage.is_some_and(|l| l.contains(&r));
             let q = quantite(q, c.ressource(id).map(|t| t.unite));
-            v.push(ligne(n, r, textes.nom_ressource(c, id), q, coche));
+            let nom = textes.nom_ressource(c, id) + &colis(Some(c), &depot.emballes, r);
+            v.push(ligne(n, r, nom, q, coche));
         }
     }
     v
@@ -200,7 +234,63 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
 
 /// Une ligne qui n'est pas un lot prend toute la largeur.
 fn pleine_largeur(l: &Ligne) -> bool {
-    l.ressource >= TRACER
+    l.ressource >= TRANSVASER
+}
+
+/// Largeur d'une ligne (%) : les travaux côte à côte, les lots sur deux colonnes s'il y en a
+/// beaucoup.
+fn largeur(l: &Ligne, double: bool) -> f32 {
+    if travail_de(l.ressource).is_some() {
+        24.2
+    } else if double && !pleine_largeur(l) {
+        49.5
+    } else {
+        100.0
+    }
+}
+
+/// Clic sur une ligne de la liste ; rend l'ordre qu'il donne tout de suite (emballer, déballer),
+/// les autres attendent leur cible.
+fn cliquer(
+    &BoutonLot(depot, ressource): &BoutonLot,
+    saisie: &mut super::saisie::SaisieOrdre,
+    patrouillage: &mut Patrouillage,
+    nom: impl Fn(u16) -> String,
+    toast: &mut impl Annoncer,
+) -> Option<Consigne> {
+    match ressource {
+        NAVETTE => saisie.navette = !saisie.navette,
+        DEPOT => designer(saisie, depot, toast),
+        TOUT | TRACER => {
+            saisie.choisir_lot = false;
+            saisie.largage = false;
+            let ressources = std::mem::take(&mut saisie.a_larguer).into_iter().collect();
+            patrouillage.commencer_navette(depot, ressources, toast);
+        }
+        TRANSVASER => {
+            saisie.abandonner();
+            saisie.transvaser = true;
+            toast.montrer("Passer la cargaison : clic sur un autre véhicule logistique (Échap : annuler)".to_owned());
+        }
+        r if saisie.largage => {
+            if !saisie.a_larguer.remove(&r) {
+                saisie.a_larguer.insert(r);
+            }
+        }
+        r if let Some(t) = travail_de(r) => saisie.travail = t,
+        r => {
+            saisie.choisir_lot = false;
+            let consigne = saisie.travail.consigne(depot, r);
+            if consigne.is_some() {
+                return consigne;
+            }
+            saisie.lot = Some((depot, r));
+            let quoi = if saisie.navette { "Navette" } else { "Charger" };
+            let nom = nom(r);
+            toast.montrer(format!("{quoi} : {nom} au dépôt {depot} ; clic sur la destination (unité, dépôt ou sol)"));
+        }
+    }
+    None
 }
 
 /// Touche C, Échap, clic sur une ligne ; liste refaite quand elle change.
@@ -208,7 +298,7 @@ fn pleine_largeur(l: &Ligne) -> bool {
 pub(super) fn choisir(
     mut commands: Commands,
     a: Res<Affichage>,
-    state: Res<StateRes>,
+    (state, connection): (Res<StateRes>, Option<NonSend<Connection>>),
     (clavier, souris): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     touches: Res<crate::options::Touches>,
     (sel, mut saisie): (Res<SelectionRes>, ResMut<super::saisie::SaisieOrdre>),
@@ -254,33 +344,14 @@ pub(super) fn choisir(
         && souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        match b.1 {
-            NAVETTE => saisie.navette = !saisie.navette,
-            DEPOT => designer(&mut saisie, b.0, &mut toast),
-            TOUT | TRACER => {
-                saisie.choisir_lot = false;
-                saisie.largage = false;
-                let ressources = std::mem::take(&mut saisie.a_larguer).into_iter().collect();
-                patrouillage.commencer_navette(b.0, ressources, &mut toast);
-            }
-            r if saisie.largage => {
-                if !saisie.a_larguer.remove(&r) {
-                    saisie.a_larguer.insert(r);
-                }
-            }
-            r => {
-                saisie.choisir_lot = false;
-                saisie.lot = Some((b.0, r));
-                let nom = match (c, sel.textes.as_ref()) {
-                    (Some(c), Some(t)) => t.nom_ressource(c, IdRessource(r)),
-                    _ => format!("ressource {r}"),
-                };
-                let quoi = if saisie.navette { "Navette" } else { "Charger" };
-                toast.montrer(format!(
-                    "{quoi} : {nom} au dépôt {} ; clic sur la destination (unité, dépôt ou sol)",
-                    b.0
-                ));
-            }
+        let nom = |r| match (c, sel.textes.as_ref()) {
+            (Some(c), Some(t)) => t.nom_ressource(c, IdRessource(r)),
+            _ => format!("ressource {r}"),
+        };
+        let consigne = cliquer(b, &mut saisie, &mut patrouillage, nom, &mut *toast);
+        if let (Some(consigne), Some(connection)) = (consigne, &connection) {
+            let fret = commandement::vehicules_fret(&sel.selection, &unites, c);
+            super::envoyer(connection, vec![(fret, consigne)], None, &mut *toast);
         }
     }
     let Ok(mut noeud) = panneau.single_mut() else { return };
@@ -304,6 +375,7 @@ pub(super) fn choisir(
     let contenu = Contenu {
         depots,
         depots_seuls: saisie.choisir_depot,
+        travail: (!commandement::vehicules_fret(&sel.selection, &unites, Some(c)).is_empty()).then_some(saisie.travail),
         largage: saisie.largage.then_some(&saisie.a_larguer),
         navette: saisie.navette,
         ouvert: saisie.depot_ouvert,
@@ -312,6 +384,9 @@ pub(super) fn choisir(
     let (titre_voulu, aide) = match (saisie.choisir_depot, saisie.largage) {
         (true, _) => ("Ravitailler", "Clic sur le dépôt, puis sur une unité du groupe · Échap : annuler"),
         (_, true) => ("Navette de largage", "Clic sur un lot : le cocher · sur un dépôt : l'ouvrir · Échap : annuler"),
+        _ if saisie.travail != Travail::Charger => {
+            ("Charger", "Clic sur un lot : le traiter en entier, sur place · sur un dépôt : l'ouvrir · Échap : annuler")
+        }
         _ => ("Charger", "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler"),
     };
     for (mut t, est_titre) in &mut libelles {
@@ -323,11 +398,12 @@ pub(super) fn choisir(
     if *faite == voulues {
         return;
     }
-    let double = voulues.iter().filter(|l| !pleine_largeur(l)).count() > UNE_COLONNE;
+    let double =
+        voulues.iter().filter(|l| !pleine_largeur(l) && travail_de(l.ressource).is_none()).count() > UNE_COLONNE;
     noeud.width = px(if double { LARGEUR_DOUBLE } else { LARGEUR });
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|l| {
-        if voulues.iter().all(|x| x.ressource == NAVETTE) {
+        if !voulues.iter().any(|x| x.ressource == DEPOT) {
             l.spawn(texte("Aucun dépôt connu n'a de stock.", 18.0, DOUX));
         }
         for x in &voulues {
@@ -336,7 +412,7 @@ pub(super) fn choisir(
                 BoutonLot(x.depot, x.ressource),
                 RelativeCursorPosition::default(),
                 Node {
-                    width: percent(if double && !pleine_largeur(x) { 49.5 } else { 100.0 }),
+                    width: percent(largeur(x, double)),
                     justify_content: JustifyContent::SpaceBetween,
                     column_gap: px(12),
                     padding: UiRect::axes(px(8), px(3)),
@@ -368,6 +444,7 @@ mod tests {
             pos: Pos::new(100, 6800, 0.0, 0.0),
             rayon: 50.0,
             stocks: stocks.to_vec(),
+            emballes: vec![],
             mairie: false,
             navire: None,
         };
@@ -376,7 +453,14 @@ mod tests {
         let (rien, un) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::from([1]));
         let contenu = |ouvert, coches| {
             let depots = [&a, &b, &e].into_iter().enumerate().map(|(k, d)| (k as f32 * 100.0, d, format!("D{k}")));
-            Contenu { depots: depots.collect(), depots_seuls: false, largage: coches, navette: false, ouvert }
+            Contenu {
+                depots: depots.collect(),
+                depots_seuls: false,
+                largage: coches,
+                navette: false,
+                travail: None,
+                ouvert,
+            }
         };
         let vues = |x: Contenu| -> Vec<(u32, u16, bool)> {
             lignes(&x, &c, &t).iter().map(|l| (l.depot, l.ressource, l.choisie)).collect()
@@ -390,6 +474,15 @@ mod tests {
         assert_eq!((l[2].ressource, l[2].quantite.as_str()), (TOUT, "6 t"));
         let v = vues(contenu(Some(1), Some(&un)));
         assert_eq!(v[2..5], [(1, TRACER, true), (1, 0, false), (1, 1, true)]);
+        // Un véhicule à fret : les travaux en tête ; emballer ne propose pas la navette. Ce contenu
+        // n'emballe rien : aucun lot.
+        let v = vues(Contenu { travail: Some(Travail::Charger), ..contenu(None, None) });
+        assert_eq!(v[..6].iter().map(|x| x.2).collect::<Vec<_>>(), [true, false, false, false, false, false]);
+        assert_eq!((v[4].1, v[5].1, v.len()), (TRANSVASER, NAVETTE, 11));
+        let v = vues(Contenu { travail: Some(Travail::Deballer), ..contenu(None, None) });
+        assert_eq!(v[3..], [(0, TRAVAUX + 3, true), (0, DEPOT, false), (1, DEPOT, true), (2, DEPOT, false)]);
+        assert_eq!((0..4).filter_map(|k| travail_de(TRAVAUX + k)).collect::<Vec<_>>(), Travail::TOUS);
+        assert_eq!((travail_de(0), travail_de(TRANSVASER)), (None, None));
         // Un autre dépôt ouvert : le premier se replie.
         let v = vues(contenu(Some(2), Some(&rien)));
         assert_eq!(v, [(0, DEPOT, false), (1, DEPOT, false), (2, DEPOT, true), (2, TOUT, true), (2, 1, false)]);

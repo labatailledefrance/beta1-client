@@ -31,6 +31,10 @@ pub(crate) struct SaisieOrdre {
     pub(crate) choisir_lot: bool,
     /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
     pub(crate) lot: Option<(u32, u16)>,
+    /// Ce que le choix d'un lot en fait : le charger, l'emballer, le déballer (D-05).
+    pub(crate) travail: crate::emballage::Travail,
+    /// Ordre Transvaser : un clic désigne le véhicule qui reçoit la cargaison (D-05).
+    pub(crate) transvaser: bool,
     /// Ordre Ravitailler : la liste des dépôts est ouverte (celle des lots, sinon).
     pub(crate) choisir_depot: bool,
     /// Ordre Charger en navette : recommencer sans fin.
@@ -57,6 +61,7 @@ impl SaisieOrdre {
             || self.ravitailler.is_some()
             || self.transborder != Transbordement::Non
             || self.decontaminer
+            || self.transvaser
             || self.viser.is_some()
     }
 
@@ -64,7 +69,7 @@ impl SaisieOrdre {
     pub(crate) fn abandonner(&mut self) {
         (self.viser, self.decontaminer, self.transborder) = (None, false, Transbordement::Non);
         (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
-        (self.lot, self.ravitailler) = (None, None);
+        (self.lot, self.ravitailler, self.transvaser) = (None, None, false);
     }
 }
 
@@ -98,6 +103,7 @@ pub(crate) fn appliquer(
             Saisir::Abandonner => saisie.abandonner(),
             Saisir::QuitterCommandement => {
                 (saisie.viser, saisie.decontaminer, saisie.transborder) = (None, false, Transbordement::Non);
+                saisie.transvaser = false;
             }
             Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
             Saisir::Depot(d) => super::chargement::designer(&mut saisie, d, &mut toast),

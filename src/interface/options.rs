@@ -515,13 +515,9 @@ fn echap(
     } else if menu.ouvert {
         fermer(&mut menu, &mut touches);
     } else {
-        let en_cours = saisie.viser.is_some()
-            || saisie.decontaminer
-            || saisie.transborder != crate::interface::saisie::Transbordement::Non
+        let en_cours = saisie.en_saisie()
             || saisie.choisir_lot
-            || saisie.lot.is_some()
             || saisie.choisir_depot
-            || saisie.ravitailler.is_some()
             || pose.choisi.is_some()
             || patrouillage.actif
             || suivi.0.is_some();
