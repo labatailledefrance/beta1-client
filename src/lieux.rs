@@ -284,6 +284,7 @@ mod tests {
             pos: pos(t, x),
             rayon: 60.0,
             stocks: vec![],
+            emballes: vec![],
             mairie,
             navire: None,
         };

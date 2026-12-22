@@ -55,7 +55,7 @@ pub mod densite;
 pub mod designation;
 pub mod donnees;
 pub mod editeur;
-
+pub mod emballage;
 pub mod extrapolation;
 pub mod fond;
 pub mod globe;
@@ -67,6 +67,7 @@ pub mod lieux;
 pub mod maillage;
 pub mod modeles_arbres;
 pub mod modeles_vehicules;
+pub mod nombres;
 pub mod options;
 pub mod organigramme;
 pub mod ouverture;

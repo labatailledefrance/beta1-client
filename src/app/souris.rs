@@ -180,7 +180,11 @@ pub(crate) fn souris_unites(
     }
     if *affichage != crate::interface::Affichage::Commandement {
         *appui = None;
-        if saisie.viser.is_some() || saisie.decontaminer || saisie.transborder != Transbordement::Non {
+        if saisie.viser.is_some()
+            || saisie.decontaminer
+            || saisie.transvaser
+            || saisie.transborder != Transbordement::Non
+        {
             saisir.write(Saisir::QuitterCommandement);
         }
         return;
@@ -455,6 +459,9 @@ fn ordres_du_clic(
                 }
                 _ => Vec::new(),
             }
+        } else if r.saisie.transvaser {
+            let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
+            ctx.receveur(p).map(|vers| (fret, Consigne::Transvaser { vers })).into_iter().collect()
         } else if let Transbordement::Plage(navire) = r.saisie.transborder {
             vec![(r.saisie.engins.clone(), Consigne::Transborder { navire, plage: p })]
         } else if r.saisie.transborder == Transbordement::Navire {

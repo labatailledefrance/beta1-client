@@ -8,14 +8,15 @@
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::{Catalogue, IdRessource, UniteCompte};
+use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, DepotVue, Destination, Forme, MunitionVue, NavireVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE,
-    U_MORDUE, UniteVue,
+    AeronefVue, CargaisonVue, DepotVue, Destination, EmballeVue, Forme, MunitionVue, NavireVue, PhaseVol,
+    TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
 };
 
 use crate::itineraires::{ItineraireRecu, Route};
+use crate::nombres::{milliers, quantite};
 use crate::selection::{Selection, phase};
 use crate::symboles::Symbole;
 use crate::textes::Textes;
@@ -147,7 +148,7 @@ pub fn cartes_navires(
                 a_bord.push(("Embarcations".to_owned(), embarcations.to_string()));
             }
             if tonnes > 0 {
-                a_bord.push(("Stocks".to_owned(), format!("{} t", milliers(tonnes as f32))));
+                a_bord.push(("Stocks".to_owned(), format!("{} t", milliers(u64::from(tonnes)))));
             }
             carte.cargaison = (!a_bord.is_empty()).then_some(a_bord);
             if let (1, Some(nom)) = (carte.nombre, noms.get(usize::from(rang)).filter(|n| !n.is_empty())) {
@@ -1004,43 +1005,27 @@ pub fn destination(p: Pos, depots: &[DepotVue], unites: &[(u32, Pos)], rayon: f3
     Destination::Point(p)
 }
 
-/// Entier à la française, espaces fines entre milliers : « 30 000 ».
-pub fn milliers(x: f32) -> String {
-    let n = x.round().max(0.0) as u64;
-    let s = n.to_string();
-    let mut r = String::new();
-    for (k, c) in s.chars().enumerate() {
-        if k > 0 && (s.len() - k).is_multiple_of(3) {
-            r.push('\u{202f}');
-        }
-        r.push(c);
-    }
-    r
-}
-
-/// Quantité avec son unité de compte : « 30 000 L », « 12 kg », « 48 ».
-pub fn quantite(q: f32, unite: Option<UniteCompte>) -> String {
-    match unite {
-        Some(UniteCompte::Litre) => format!("{} L", milliers(q)),
-        Some(UniteCompte::Kilogramme) => format!("{} kg", milliers(q)),
-        _ => milliers(q),
-    }
-}
-
 /// Cargaison totale par ressource des véhicules `numeros` dont on a reçu la cargaison :
-/// (nom, quantité), dans l'ordre du catalogue ; `None` si aucun n'en a.
+/// (nom et colis, quantité), dans l'ordre du catalogue ; `None` si aucun n'en a.
 pub fn cargaison(
     numeros: &[u32],
-    cargaisons: &BTreeMap<u32, Vec<(u16, f32)>>,
+    cargaisons: &BTreeMap<u32, CargaisonVue>,
     c: Option<&Catalogue>,
     textes: &Textes,
 ) -> Option<Vec<(String, String)>> {
     let mut total: BTreeMap<u16, f32> = BTreeMap::new();
+    let mut emballes: Vec<EmballeVue> = Vec::new();
     let mut vue = false;
-    for lots in numeros.iter().filter_map(|n| cargaisons.get(n)) {
+    for x in numeros.iter().filter_map(|n| cargaisons.get(n)) {
         vue = true;
-        for &(r, q) in lots {
+        for &(r, q) in &x.lots {
             *total.entry(r).or_default() += q;
+        }
+        for e in &x.emballes {
+            match emballes.iter_mut().find(|t| t.ressource == e.ressource) {
+                Some(t) => (t.caisses, t.palettes) = (t.caisses + e.caisses, t.palettes + e.palettes),
+                None => emballes.push(*e),
+            }
         }
     }
     vue.then(|| {
@@ -1050,6 +1035,7 @@ pub fn cargaison(
             .map(|(r, q)| {
                 let id = IdRessource(r);
                 let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
+                let nom = nom + &crate::emballage::colis(c, &emballes, r);
                 (nom, quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
             })
             .collect()
@@ -1892,6 +1878,7 @@ pub(crate) mod tests {
             pos: o.offset([200.0, 0.0]),
             rayon: 600.0,
             stocks: vec![(0, 900.0)],
+            emballes: vec![],
             mairie: false,
             navire: None,
         }];
@@ -1901,18 +1888,17 @@ pub(crate) mod tests {
         let p = o.offset([100.0, 0.0]);
         assert_eq!(destination(p, &depots, &cibles, 4.0), Destination::Point(p));
         let mut cargaisons = BTreeMap::new();
+        let porte = |numero, lots| CargaisonVue { numero, lots, emballes: vec![] };
         assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), None, "pas encore reçue");
-        cargaisons.insert(2, vec![]);
+        cargaisons.insert(2, porte(2, vec![]));
         assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), Some(vec![]), "vide");
-        cargaisons.insert(2, vec![(0, 4_000.0)]);
-        cargaisons.insert(6, vec![(0, 500.5)]);
+        cargaisons.insert(2, porte(2, vec![(0, 4_000.0)]));
+        cargaisons.insert(6, porte(6, vec![(0, 500.5)]));
         assert_eq!(
             cargaison(&[2, 6], &cargaisons, Some(&c), &t),
             Some(vec![("ressource-f-34".to_owned(), "4\u{202f}501 L".to_owned())]),
             "total par ressource, nom par le texte (absent ici : sa clé)"
         );
-        assert_eq!(quantite(12.4, Some(UniteCompte::Kilogramme)), "12 kg");
-        assert_eq!(quantite(1_234_567.0, Some(UniteCompte::Piece)), "1\u{202f}234\u{202f}567");
     }
 
     #[test]

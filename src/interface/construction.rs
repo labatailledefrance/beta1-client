@@ -62,12 +62,13 @@ fn duree(secondes: f32) -> String {
 }
 
 /// Stock d'une ressource dans les dépôts à portée de `p` : dans leur rayon, ou à moins de
-/// `portee` (la portée des matériaux d'un chantier : les bâtisseurs portent).
+/// `portee` (la portée des matériaux d'un chantier : les bâtisseurs portent) ; ce qui est sur
+/// palettes ne se distribue pas (D-05).
 fn a_portee(depots: &[DepotVue], p: Pos, portee: f32, ressource: IdRessource) -> Option<f32> {
     let mut total = None;
     for d in depots.iter().filter(|d| d.pos.distance(p) <= d.rayon.max(portee)) {
-        if let Some((_, q)) = d.stocks.iter().find(|(r, _)| *r == ressource.0) {
-            *total.get_or_insert(0.0) += *q;
+        if let Some(q) = crate::emballage::disponible(d, ressource.0) {
+            *total.get_or_insert(0.0) += q;
         }
     }
     total
@@ -528,6 +529,7 @@ mod tests {
             pos: ici.offset([x, 0.0]),
             rayon: 600.0,
             stocks: vec![(3, q)],
+            emballes: vec![],
             mairie: false,
             navire: None,
         };

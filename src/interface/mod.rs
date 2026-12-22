@@ -315,6 +315,9 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Transborder { .. } => "Navette",
         Consigne::NavetteLargage { .. } => "Navette de largage",
         Consigne::Armer { .. } => "Armement",
+        Consigne::Emballer { .. } => "Emballer",
+        Consigne::Deballer { .. } => "Déballer",
+        Consigne::Transvaser { .. } => "Transvaser",
     }
 }
 
@@ -980,6 +983,7 @@ fn ordres(
         };
         let vise = (saisie.viser == Some(b.0))
             || (saisie.decontaminer && b.0 == Ordre::Decontaminer)
+            || (saisie.transvaser && b.0 == Ordre::Charger)
             || (saisie.transborder != crate::interface::saisie::Transbordement::Non && b.0 == Ordre::Transborder)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
             || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
@@ -1082,7 +1086,7 @@ fn bulle_ordre(o: Ordre, ok: Result<(), &str>, largage: bool) -> Option<String> 
             Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui.".to_owned())
         }
         (Ordre::Charger, Ok(())) => Some(
-            "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol."
+            "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule."
                 .to_owned(),
         ),
         (Ordre::Ravitailler, Ok(())) => Some(

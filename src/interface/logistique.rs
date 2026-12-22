@@ -1,6 +1,6 @@
 //! Affichage Logistique (F3, G-03) : les dépôts reçus du serveur (`Depots`),
 //! les plus proches du point visé d'abord, avec leurs stocks aux noms exacts de
-//! RESOURCES.md (textes `ressource-<id>`) et à l'unité de compte du catalogue.
+//! RESOURCES.md (textes `ressource-<id>`), leurs colis (D-05) et à l'unité de compte du catalogue.
 //! Un clic sur un dépôt y porte la caméra ; son rayon de service est tracé au
 //! sol (en Logistique et en Construction, où il dit ce qui est à portée).
 //! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où.
@@ -15,7 +15,7 @@ use beta1_common::protocol::DepotVue;
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
-use crate::commandement::{milliers, quantite};
+use crate::nombres::{arrondi, quantite};
 use crate::terrain::Terrain;
 use crate::textes::Textes;
 
@@ -68,12 +68,13 @@ pub(super) fn lignes(
             stocks.sort_by_key(|(r, _)| *r);
             LigneDepot {
                 pos: depot.pos,
-                titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), milliers(depot.rayon)),
+                titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), arrondi(depot.rayon)),
                 stocks: stocks
                     .into_iter()
                     .map(|(r, q)| {
                         let id = IdRessource(r);
-                        (textes.nom_ressource(c, id), quantite(q, c.ressource(id).map(|t| t.unite)))
+                        let nom = textes.nom_ressource(c, id) + &crate::emballage::colis(Some(c), &depot.emballes, r);
+                        (nom, quantite(q, c.ressource(id).map(|t| t.unite)))
                     })
                     .collect(),
             }

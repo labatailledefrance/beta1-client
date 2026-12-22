@@ -148,7 +148,7 @@ fn ligne(texte: impl Into<String>, taille: f32, couleur: Color) -> Ligne {
 /// Stock de la munition `r` à portée de l'avion : la soute du navire qui le porte, ou les dépôts
 /// au sol dont il est dans le rayon.
 fn a_portee(s: &crate::state::ClientState, a: &AeronefVue, r: u16) -> f32 {
-    let q = |d: &beta1_common::protocol::DepotVue| d.stocks.iter().find(|(x, _)| *x == r).map_or(0.0, |x| x.1);
+    let q = |d: &beta1_common::protocol::DepotVue| crate::emballage::disponible(d, r).unwrap_or(0.0);
     match a.pont {
         Some(n) => s.soutes.iter().filter(|d| d.navire == Some(n)).map(q).sum(),
         None => s.depots.iter().filter(|d| !d.mairie && d.pos.distance(a.pos) <= d.rayon).map(q).sum(),
