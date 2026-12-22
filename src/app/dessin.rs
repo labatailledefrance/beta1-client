@@ -920,8 +920,8 @@ pub(super) fn dessiner_munitions(
 
 /// Plateformes de largage sous voile : la plateforme (6 × 2,7 m), ses suspentes et trois
 /// voiles rondes au-dessus ; au sol, la voile affalée à côté (le temps de l'état suivant).
-/// Avec `modeles`, plateforme et voiles sont des modèles (`constructions::afficher_plateformes`) :
-/// seules les suspentes, l'ombre et la voile affalée restent en traits.
+/// Avec `modeles`, tout cela est en modèles (`constructions::afficher_plateformes`) : seule
+/// l'ombre reste en traits.
 pub(super) fn dessiner_plateformes(
     v: &Vue,
     relief: Option<&Terrain>,
@@ -954,17 +954,17 @@ pub(super) fn dessiner_plateformes(
         }
         if h > 1.0 {
             // Trois voiles de 15 m, à 25 m au-dessus, reliées aux coins.
-            for d in crate::constructions::centres_voiles() {
-                let centre = c + d * k;
-                if !modeles {
+            if !modeles {
+                for place in crate::constructions::voiles_en_vol() {
+                    let centre = c + place.translation * k;
                     gizmos.circle(Isometry3d::from_translation(centre), 7.5 * k, voile).resolution(16);
-                }
-                for coin in &coins {
-                    gizmos.line(*coin, centre, voile.with_alpha(0.4));
+                    for coin in &coins {
+                        gizmos.line(*coin, centre, voile.with_alpha(0.4));
+                    }
                 }
             }
             gizmos.circle(Isometry3d::from_translation(bas), 4.0 * k, ombre).resolution(12);
-        } else {
+        } else if !modeles {
             // Au sol : la voile affalée, une tache allongée sous le vent.
             gizmos.ellipse(
                 Isometry3d::from_translation(bas + Vec3::new(10.0 * k, 0.0, 0.0)),
