@@ -844,9 +844,22 @@ pub(super) fn dessiner_aeronefs(
     }
 }
 
-/// Munitions en vol (bombes) : corps fuselé pointé vers le point d'impact (il pique
-/// de plus en plus), ailettes, ombre au sol ; choisie ou tirée par un aéronef choisi :
-/// un cercle et la ligne jusqu'au point d'impact, où le souffle est tracé.
+/// Moitié de la longueur d'une munition en vol à l'écran, au moins (pixels).
+const PIXELS_MUNITION: f32 = 4.0;
+/// Moitié de la longueur d'une munition dessinée en traits (m) : une bombe.
+const DEMI_MUNITION: f32 = 1.65;
+
+/// Axe d'une munition en vol, d'après son mouvement : un obus se lève au départ, puis pique.
+/// `None` tant qu'on ne l'a pas vue avancer.
+fn axe_munition(cap: f32, m: crate::extrapolation::Mouvement) -> Option<Vec3> {
+    let v = Vec3::new(cap.cos() * m.vitesse, cap.sin() * m.vitesse, m.vz);
+    (v.length() > 1.0).then(|| v.normalize())
+}
+
+/// Munitions en vol (bombes, obus, roquettes, missiles) : corps pointé sur sa trajectoire
+/// ([`axe_munition`]), à défaut vers le point d'impact, ailettes, ombre au sol ; choisie ou
+/// tirée par un aéronef choisi : un cercle et la ligne jusqu'au point d'impact, où le souffle
+/// est tracé.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dessiner_munitions(
     v: &Vue,
@@ -862,24 +875,32 @@ pub(super) fn dessiner_munitions(
     let couleur = crate::charte::CUIVRE;
     let jaune = crate::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
-    // De loin, une taille minimale à l'écran (la bombe fait 3 m).
-    let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
     for m in &state.munitions {
         let p = extrapolation.position(m.numero).unwrap_or(m.pos);
         let bas = sol(v, relief, p);
         let h = if relief.is_some() { hauteurs(m.numero).unwrap_or(f32::from(m.hauteur) / 10.0) } else { 0.0 };
         let c = bas + Vec3::Z * h;
         let impact = sol(v, relief, m.but);
-        // Axe : vers le point d'impact ; à plat sur la carte, ou à défaut selon son cap.
+        // Axe : sa trajectoire, à défaut vers le point d'impact ; à plat sur la carte.
         let cap = extrapolation.cap(m.numero).unwrap_or(f32::from(m.cap) / 256.0 * TAU);
         let vers = if relief.is_some() { impact - c } else { Vec3::new(impact.x - c.x, impact.y - c.y, 0.0) };
-        let avant = vers.try_normalize().unwrap_or(Vec3::new(cap.cos(), cap.sin(), 0.0));
+        let avant = extrapolation
+            .mouvement(m.numero)
+            .filter(|_| relief.is_some())
+            .and_then(|x| axe_munition(cap, x))
+            .or_else(|| vers.try_normalize())
+            .unwrap_or(Vec3::new(cap.cos(), cap.sin(), 0.0));
         let cote = Vec3::new(-avant.y, avant.x, 0.0).try_normalize().unwrap_or(Vec3::X);
         let dessus = avant.cross(cote).normalize_or_zero();
         // Sur le relief : le modèle de la munition (nommée comme elle au catalogue des
         // bombes), orienté sur sa trajectoire ; sinon, ou en attendant, en traits.
         let bombe = state.catalogue.as_ref().and_then(|cat| cat.bombes().get(usize::from(m.bombe)));
         let modele = bombe.map(|b| b.id.clone()).filter(|id| relief.is_some() && modeles.vehicules.a_modele(id));
+        // De loin, une taille minimale à l'écran : `r`, la moitié de sa longueur dessinée (m).
+        let demi = modele.as_deref().and_then(|id| modeles.vehicules.demi_longueur(id)).filter(|&d| d > 0.0);
+        let demi = demi.unwrap_or(DEMI_MUNITION);
+        let r = demi.max(PIXELS_MUNITION * v.echelle);
+        let k = r / demi;
         match modele {
             Some(modele) => modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: m.numero,
@@ -902,11 +923,11 @@ pub(super) fn dessiner_munitions(
             }
         }
         if h > 0.5 {
-            gizmos.circle(Isometry3d::from_translation(bas), 1.5 * k, ombre).resolution(12);
+            gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(12);
             gizmos.line(bas, c, ombre);
         }
         if sel.selection.0.contains(&m.numero) || sel.selection.0.contains(&m.tireur) {
-            gizmos.circle(Isometry3d::from_translation(c), 4.0 * k, jaune).resolution(16);
+            gizmos.circle(Isometry3d::from_translation(c), 2.5 * r, jaune).resolution(16);
             gizmos.line(c, impact, Color::srgba(0.93, 0.89, 0.82, 0.3));
             // Sa distance de sécurité : éclats, souffle qui blesse (G-05).
             let souffle = state.catalogue.as_ref().map_or(20.0, |cat| {
@@ -972,5 +993,22 @@ pub(super) fn dessiner_plateformes(
                 voile,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn munition_dans_l_axe_de_sa_trajectoire() {
+        let m = |vitesse, vz| crate::extrapolation::Mouvement { vitesse, vz, virage: 0.0 };
+        // Vers le nord : un obus part nez haut à 45°, puis retombe nez bas.
+        let nord = std::f32::consts::FRAC_PI_2;
+        let monte = axe_munition(nord, m(200.0, 200.0)).unwrap();
+        assert!(monte.distance(Vec3::new(0.0, 0.5f32.sqrt(), 0.5f32.sqrt())) < 1e-4, "{monte:?}");
+        assert!(axe_munition(nord, m(200.0, -200.0)).unwrap().z < -0.7);
+        // Un seul état reçu : pas d'axe, elle vise le point d'impact.
+        assert_eq!(axe_munition(nord, m(0.0, 0.0)), None);
     }
 }
