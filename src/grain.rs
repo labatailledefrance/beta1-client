@@ -1,6 +1,5 @@
-//! Grain des matériaux des bâtiments (B-02, E-01), en logique pure : lecture
-//! du tableau `batiments.p24t` de la publication d'assets (`beta1-assets`) et
-//! couche de chaque matériau.
+//! Grain des matériaux des bâtiments vus de loin (B-02, E-01), en logique pure : lecture
+//! du tableau `batiments.p24t` de la publication d'assets (`beta1-assets`).
 //!
 //! Format (petit-boutien) : `"P24T"`, u32 côté, u32 nombre de couches, puis
 //! pour chaque couche ses mipmaps RGBA 8 bits (sRGB), du côté à 1 px. Chaque
@@ -14,31 +13,6 @@ pub const CHEMIN: &str = "modeles/batiments.p24t";
 pub const COUCHES: u32 = 9;
 /// Côté maximal accepté (px) : borne contre un fichier hostile.
 const COTE_MAX: u32 = 2048;
-
-/// Couche d'un mur, selon son matériau principal (0 inconnu : enduit).
-pub fn couche_mur(materiau: u8) -> u8 {
-    match materiau {
-        1 => 0,
-        2 => 1,
-        4 => 3,
-        6 => 4,
-        _ => 2,
-    }
-}
-
-/// Couche d'un toit, selon son matériau principal ; inconnu : tuiles si la
-/// teinte tire sur le rouge, sinon ardoises. `terrasse` : toit plat sans matériau.
-pub fn couche_toit(materiau: u8, teinte: [u8; 3], terrasse: bool) -> u8 {
-    match materiau {
-        1 => 5,
-        2 => 6,
-        3 => 7,
-        4 => 8,
-        _ if terrasse => 8,
-        _ if teinte[0] > teinte[2].saturating_add(24) => 5,
-        _ => 6,
-    }
-}
 
 /// Code d'un sommet, porté par l'alpha de sa couleur : couche, et 16 pour un toit.
 /// Le shader le relit (`floor(alpha × 32)`) puis remet l'alpha à 1.
@@ -114,12 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn couches_et_codes() {
-        assert_eq!((couche_mur(1), couche_mur(3), couche_mur(4), couche_mur(0)), (0, 2, 3, 2));
-        assert_eq!(couche_toit(2, [0; 3], false), 6);
-        assert_eq!(couche_toit(0, [150, 90, 70], false), 5);
-        assert_eq!(couche_toit(0, [90, 98, 110], false), 6);
-        assert_eq!(couche_toit(0, [90, 98, 110], true), 8);
+    fn codes() {
         for (c, t) in [(0u8, false), (8, true), (15, true)] {
             let code = (alpha(c, t) * 32.0).floor() as u8;
             assert_eq!((code & 15, code >= 16), (c, t));

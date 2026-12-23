@@ -28,7 +28,6 @@ doublons = [
 motifs = []
 
 [fonctions]
-"batiments::batiment" = 196
 "ciel_rendu::appliquer" = 155
 "constructions::poser_fantome" = 256
 "editeur::app::interface" = 191

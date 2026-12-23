@@ -15,6 +15,7 @@ use bevy::prelude::*;
 
 use super::{Index, Morceaux, Terrain, Tuile, attendue, decodage, distance};
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, Signaler, VueRes};
+use crate::batiments::textures::{self, Textures};
 use crate::chargement::Etape;
 use crate::donnees::{self, Publications};
 use crate::modeles_arbres::{self, Modeles};
@@ -32,6 +33,8 @@ pub(super) enum Req {
     GrainSol,
     /// Grain des matériaux des bâtiments (`batiments.p24t`, publication d'assets).
     Grain,
+    /// Matières des bâtiments vus de près (`matieres.p24m`, publication d'assets).
+    Matieres,
     /// Modèles d'arbres (`arbres.p24a`, publication d'assets).
     Arbres,
     /// Textures des arbres (`arbres.p24t`, publication d'assets).
@@ -105,6 +108,7 @@ fn demander_fichiers(t: &mut Terrain, p: &Publications, marees: bool, requetes: 
     }
     requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
     requetes.get_essentiel(Req::GrainSol, &p.url_assets(sol::CHEMIN));
+    requetes.get_essentiel(Req::Matieres, &p.url_assets(textures::CHEMIN));
     requetes.get_essentiel(Req::Arbres, &p.url_assets(modeles_arbres::CHEMIN));
     requetes.get_essentiel(Req::TexturesArbres, &p.url_assets(modeles_arbres::CHEMIN_TEXTURES));
     if marees {
@@ -250,6 +254,7 @@ pub(super) fn recevoir(
             }
             Req::Grain => t.grain_recu = Some(lire_grain(r, grain::CHEMIN, grain::COUCHES, "bâtiments sans grain")),
             Req::GrainSol => t.grain_sol_recu = Some(lire_grain(r, sol::CHEMIN, sol::COUCHES, "sol sans grain")),
+            Req::Matieres => t.matieres_recues = Some(lire_matieres(r)),
             Req::Arbres => t.arbres_recus = Some(lire_modeles(r)),
             Req::TexturesArbres => t.textures_arbres_recues = Some(lire_textures(r)),
             Req::Index(cle) => ranger_index(t, cle, r),
@@ -267,6 +272,15 @@ fn lire_grain(r: Recu, chemin: &str, couches: u32, sans: &str) -> Option<grain::
         warn!("{chemin} absent ou illisible : {sans}");
     }
     tableau
+}
+
+/// Matières des bâtiments reçues.
+fn lire_matieres(r: Recu) -> Option<Textures> {
+    let t = r.ok().and_then(|rep| textures::decoder(&rep.octets));
+    if t.is_none() {
+        warn!("{} absent ou illisible : bâtiments sans détail", textures::CHEMIN);
+    }
+    t
 }
 
 /// Modèles d'arbres reçus.
@@ -441,5 +455,6 @@ mod tests {
         assert_eq!(lire_textures(recu(p24t.clone())).map(|t| (t.cote, t.couches)), Some((1, 1)));
         assert!(lire_grain(recu(p24t), "x.p24t", 2, "sans grain").is_none(), "une couche au lieu de deux");
         assert!(lire_textures(recu(b"P24T".to_vec())).is_none(), "tronqué");
+        assert!(lire_matieres(recu(b"P24M".to_vec())).is_none(), "tronqué");
     }
 }

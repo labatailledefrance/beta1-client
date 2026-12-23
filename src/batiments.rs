@@ -1,28 +1,53 @@
-//! Bâtiments des tiles (B-02, P-08), en logique pure : hauteur et matériaux,
-//! forme du toit, maillage par morceaux de 250 m. Porté de P-26
-//! (`client/scene.rs`) et de P-08 (`batiment.rs`), sans les monuments écrits
-//! à la main.
+//! Bâtiments des tiles (B-02, P-08), en logique pure : hauteurs et matériaux de repli, maillage par
+//! morceaux de 250 m, détail d'un bâtiment proche.
 //!
-//! Rien n'est stocké : la tile donne l'emprise et quelques attributs de la
-//! BD TOPO, le client en tire le maillage au chargement, toujours le même
-//! (graine = identifiant du bâtiment). Comme un `helm template` : les values
-//! viennent de la tile, le template est ici.
+//! Rien n'est stocké : la tile donne l'emprise et quelques attributs de la BD TOPO, le client en
+//! tire le maillage au chargement, toujours le même (graine = identifiant du bâtiment). Comme un
+//! `helm template` : les values viennent de la tile, le template est ici.
 //!
-//! Teintes : style régional du département de la tile (B-02), reçu du
-//! serveur dans l'affichage (`beta1_common::affichage`), une teinte tirée par
-//! bâtiment et par matériau ; fenêtres, portes et vitrines dessinées par le shader
-//! ([`facade`]).
+//! Un bâtiment s'étudie d'abord ([`etude`] : corps, famille, toit, teintes), puis se dessine selon la
+//! distance et son état :
+//!
+//! - de loin ([`masse`]), murs et toit seuls ; fenêtres, portes et vitrines viennent du shader
+//!   ([`facade`]) ;
+//! - de près ([`detail`]), le modèle de sa famille ([`habitat`], [`usages`], [`natures`],
+//!   [`edifices`]) : baies percées, menuiseries, couverture, abandon ;
+//! - soufflé ou effondré ([`ruine`]).
+//!
+//! Teintes : style régional du département de la tile (B-02), reçu du serveur dans l'affichage
+//! (`beta1_common::affichage`), une teinte tirée par bâtiment et par matériau.
 //!
 //! Les bâtiments sont opaques et rien ne montre ce qu'ils cachent (C-06) : ni transparence, ni
 //! silhouette d'unité ou de zombie ; on déplace la caméra pour voir.
 
+mod corps;
+mod couverture;
+pub mod detail;
+mod edifices;
+mod etude;
+mod famille;
+mod habitat;
+mod masse;
+mod matiere;
+mod natures;
+mod ouvertures;
+mod ruine;
+pub mod textures;
+mod toits;
+mod trousse;
+mod usages;
+mod vegetation;
+
 use std::collections::BTreeMap;
 
 use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
+use beta1_common::batiment::emprise;
 use beta1_common::tile::sections::Building;
 
-use crate::grain;
 use crate::relief::{Maillage, Sol, lineaire};
+use detail::Detail;
+use etude::{Etude, Lieu};
+use famille::Famille;
 
 /// Côté d'un morceau (m) : la tile de 1 km en 4 × 4 (B-02, rendu en morceaux fusionnés).
 pub const MORCEAU: f32 = 250.0;
@@ -71,19 +96,17 @@ pub mod facade {
     }
 }
 
-// Codes de la BD TOPO (`codes::USAGES`, `codes::BUILDING_NATURES`), dans l'ordre du format.
+// Codes de la BD TOPO (`codes::USAGES`), dans l'ordre du format.
 const RESIDENTIEL: u8 = 0;
-const INDIFFERENCIE: u8 = 1;
 const ANNEXE: u8 = 2;
 const COMMERCE: u8 = 3;
 const INDUSTRIEL: u8 = 4;
 const SPORTIF: u8 = 5;
 const RELIGIEUX: u8 = 6;
 const AGRICOLE: u8 = 7;
-const SILO: u8 = 6;
-const TOUR: u8 = 8;
-const FORT: u8 = 11;
-const PHARE: u8 = 14;
+
+/// Bit de l'état montré : le bâtiment a brûlé (carcasse noircie, P-27).
+pub const BRULE: u8 = 4;
 
 /// Matériau principal (premier chiffre du code des fichiers fonciers repris par
 /// la BD TOPO ; à vérifier) : murs 1 pierre, 2 meulière, 3 béton, 4 brique,
@@ -101,20 +124,6 @@ pub fn hacher(mut x: u64) -> u64 {
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
 }
-
-/// Aire (m²) d'un anneau.
-fn aire(r: &[[f32; 2]]) -> f32 {
-    signee(r).abs()
-}
-
-/// Aire signée (positive : sens direct).
-fn signee(r: &[[f32; 2]]) -> f32 {
-    let n = r.len();
-    (0..n).map(|k| r[k][0] * r[(k + 1) % n][1] - r[(k + 1) % n][0] * r[k][1]).sum::<f32>() / 2.0
-}
-
-/// Aire de l'emprise extérieure d'un bâtiment (m²) : le calcul du serveur.
-use beta1_common::batiment::{emprise, point_de_porte};
 
 /// Classe d'emprise (P-08) : < 20, < 100, < 500, < 2 000 m², au-delà.
 fn classe(a: f32) -> u8 {
@@ -211,418 +220,6 @@ fn varier(c: [u8; 3], g: u64, k: u64) -> [f32; 4] {
     [lineaire(c[0]) * f, lineaire(c[1]) * f, lineaire(c[2]) * f, 1.0]
 }
 
-/// Rectangle englobant orienté d'aire minimale (sur les directions des arêtes) :
-/// centre, axe long, demi-longueur, demi-largeur.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Obb {
-    c: [f32; 2],
-    a: [f32; 2],
-    l: f32,
-    w: f32,
-}
-
-impl Obb {
-    fn new(pts: &[[f32; 2]]) -> Obb {
-        let mut best: Option<(f32, Obb)> = None;
-        for k in 0..pts.len() {
-            let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
-            let l = (q[0] - p[0]).hypot(q[1] - p[1]);
-            if l < 0.5 {
-                continue;
-            }
-            let a = [(q[0] - p[0]) / l, (q[1] - p[1]) / l];
-            let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-            for s in pts {
-                let (u, v) = (s[0] * a[0] + s[1] * a[1], -s[0] * a[1] + s[1] * a[0]);
-                u0 = u0.min(u);
-                u1 = u1.max(u);
-                v0 = v0.min(v);
-                v1 = v1.max(v);
-            }
-            let surface = (u1 - u0) * (v1 - v0);
-            if best.as_ref().is_none_or(|b| surface < b.0) {
-                let (uc, vc) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
-                let c = [uc * a[0] - vc * a[1], uc * a[1] + vc * a[0]];
-                let (hl, hw) = ((u1 - u0) / 2.0, (v1 - v0) / 2.0);
-                let o = if hl >= hw { Obb { c, a, l: hl, w: hw } } else { Obb { c, a: [-a[1], a[0]], l: hw, w: hl } };
-                best = Some((surface, o));
-            }
-        }
-        best.map_or(Obb { c: pts[0], a: [1.0, 0.0], l: 1.0, w: 1.0 }, |b| b.1)
-    }
-
-    /// Coordonnées (u le long de l'axe, v en travers) depuis le centre.
-    fn uv(&self, p: [f32; 2]) -> (f32, f32) {
-        let d = [p[0] - self.c[0], p[1] - self.c[1]];
-        (d[0] * self.a[0] + d[1] * self.a[1], -d[0] * self.a[1] + d[1] * self.a[0])
-    }
-}
-
-/// Forme du toit (P-08, sans la mansarde pour l'instant).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Forme {
-    /// Toit plat.
-    Plat,
-    /// Deux pans, faîtage sur l'axe long.
-    Deux,
-    /// Quatre pans (croupes).
-    Quatre,
-}
-
-/// Toit : fonction affine par morceaux sur le rectangle englobant orienté.
-#[derive(Debug, Clone, Copy)]
-struct Toit {
-    o: Obb,
-    f: Forme,
-    z0: f32,
-    dz: f32,
-}
-
-impl Toit {
-    /// Altitude du toit au point `p`.
-    fn z(&self, p: [f32; 2]) -> f32 {
-        let (u, v) = self.o.uv(p);
-        match self.f {
-            Forme::Plat => self.z0,
-            Forme::Deux => self.z0 + self.dz * (1.0 - v.abs() / self.o.w).max(0.0),
-            Forme::Quatre => self.z0 + (self.dz / self.o.w * (self.o.w - v.abs()).min(self.o.l - u.abs())).max(0.0),
-        }
-    }
-    /// Droites de pli, α u + β v + γ = 0 : faîtage et arêtiers.
-    fn plis(&self) -> Vec<[f32; 3]> {
-        let r = self.o.l - self.o.w;
-        match self.f {
-            Forme::Plat => vec![],
-            Forme::Deux => vec![[0.0, 1.0, 0.0]],
-            Forme::Quatre => vec![[0.0, 1.0, 0.0], [1.0, 1.0, r], [1.0, -1.0, r], [1.0, 1.0, -r], [1.0, -1.0, -r]],
-        }
-    }
-    fn cote(&self, d: &[f32; 3], p: [f32; 2]) -> f32 {
-        let (u, v) = self.o.uv(p);
-        d[0] * u + d[1] * v + d[2]
-    }
-}
-
-impl Maillage {
-    /// Polygone convexe plan, normale tournée du côté de `vers`.
-    fn face(&mut self, pts: &[[f32; 3]], vers: [f32; 3], c: [f32; 4]) {
-        let a = pts[0];
-        let mut n = [0.0f32; 3];
-        for k in 1..pts.len() - 1 {
-            let (u, v) = (sub(pts[k], a), sub(pts[k + 1], a));
-            let x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-            n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
-        }
-        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        if l < 1e-6 {
-            return;
-        }
-        let retour = n[0] * vers[0] + n[1] * vers[1] + n[2] * vers[2] < 0.0;
-        let s = if retour { -1.0 / l } else { 1.0 / l };
-        let n = [n[0] * s, n[1] * s, n[2] * s];
-        let i0 = self.positions.len() as u32;
-        for p in pts {
-            self.positions.push(*p);
-            self.normales.push(n);
-            self.couleurs.push(c);
-            // Toit : repère en mètres de la tile, pour le grain.
-            self.uv.push([p[0], p[1]]);
-            self.uv_b.push([0.0, 0.0]);
-        }
-        for k in 1..pts.len() as u32 - 1 {
-            if retour {
-                self.indices.extend_from_slice(&[i0, i0 + k + 1, i0 + k]);
-            } else {
-                self.indices.extend_from_slice(&[i0, i0 + k, i0 + k + 1]);
-            }
-        }
-    }
-
-    /// Mur vertical de `a` à `b`, extérieur à droite, du pied `z0` au haut `za`, `zb` ;
-    /// repère de façade : travées `ua` à `ub`, niveaux depuis `rdc`, code `code`.
-    #[allow(clippy::too_many_arguments)]
-    fn mur(
-        &mut self,
-        a: [f32; 2],
-        b: [f32; 2],
-        z0: f32,
-        za: f32,
-        zb: f32,
-        c: [f32; 4],
-        (ua, ub, rdc): (f32, f32, f32),
-        code: [f32; 2],
-    ) {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let l = dx.hypot(dy);
-        if l < 1e-3 {
-            return;
-        }
-        let n = [dy / l, -dx / l, 0.0];
-        let i = self.positions.len() as u32;
-        for (p, u) in [([a[0], a[1], z0], ua), ([b[0], b[1], z0], ub), ([b[0], b[1], zb], ub), ([a[0], a[1], za], ua)] {
-            self.positions.push(p);
-            self.normales.push(n);
-            self.couleurs.push(c);
-            self.uv.push([u, (p[2] - rdc) / ETAGE]);
-            self.uv_b.push(code);
-        }
-        self.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
-    }
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/// Forme et hauteur du toit (m) d'une partie de bâtiment.
-fn forme(b: &Building, toit: u8, o: &Obb, surface: f32) -> (Forme, f32) {
-    let tour = matches!(b.nature, SILO | TOUR | FORT | PHARE);
-    let plat = toit == 4 || b.roof_dm.is_some_and(|h| (h as f32) / 10.0 < TOIT_PLAT);
-    if tour || plat || surface < 14.0 {
-        return (Forme::Plat, 0.0);
-    }
-    // Emprise proche d'un rectangle : toit à pans ; sinon croupes douces.
-    let plein = surface / (4.0 * o.l * o.w).max(1.0);
-    let (f, mut dz) = if plein > 0.6 {
-        (
-            if o.l / o.w < 1.5 && hacher(b.id ^ 7).is_multiple_of(2) { Forme::Quatre } else { Forme::Deux },
-            (o.w * 0.85).min(8.0),
-        )
-    } else {
-        (Forme::Quatre, (o.w * 0.5).min(5.0))
-    };
-    if let Some(h) = b.roof_dm {
-        dz = (h as f32 / 10.0).min(o.w * 1.7).min(14.0);
-    } else if toit == 3 {
-        // Zinc et tôle : pentes douces.
-        dz *= 0.5;
-    }
-    (f, dz)
-}
-
-/// Tirage dans [0, 1[ pour un bâtiment et un point : le même pour deux murs qui partagent un coin.
-fn alea_point(g: u64, p: [f32; 2]) -> f32 {
-    let k = (u64::from(p[0].to_bits()) << 32) | u64::from(p[1].to_bits());
-    (hacher(g ^ hacher(k)) >> 40) as f32 / (1u64 << 24) as f32
-}
-
-/// Assombrit une couleur (suie), alpha (couche du grain) gardé.
-fn suie(c: [f32; 4], k: f32) -> [f32; 4] {
-    [c[0] * k, c[1] * k, c[2] * k, c[3]]
-}
-
-/// Bit de l'état montré : le bâtiment a brûlé (carcasse noircie, P-27).
-pub const BRULE: u8 = 4;
-
-/// Ajoute un bâtiment au maillage, posé sur `sol` (repère de la tile), dans l'état `etat` après
-/// un souffle (P-27, `beta1_common::protocol::BATIMENT_*`) : intact ; vitres soufflées ; toit
-/// arraché et façade éventrée (pignons debout, intérieur noirci à nu) ; effondré (pans de murs
-/// déchiquetés autour d'un tas de gravats) ; plus [`BRULE`] : noirci par le feu.
-pub fn batiment(m: &mut Maillage, b: &Building, repli: &Repli, sol: &Sol, style: &Style, etat: u8) {
-    let brule = etat & BRULE != 0;
-    let etat = etat & 3;
-    let g = hacher(b.id);
-    let (mat_mur, mat_toit) = repli.materiaux(b, g);
-    let teinte_toit = teinte(&style.toits[usize::from(mat_toit)], g, 9);
-    // L'alpha porte la couche du grain (`grain::alpha`), relue par le shader.
-    let mut mur = varier(teinte(&style.murs[usize::from(mat_mur)], g, 5), g, 1);
-    mur[3] = grain::alpha(grain::couche_mur(mat_mur), false);
-    let mut toit_c = varier(teinte_toit, g, 2);
-    toit_c[3] = grain::alpha(grain::couche_toit(mat_toit, teinte_toit, false), true);
-    let mut terrasse = mur;
-    terrasse[3] = grain::alpha(grain::couche_toit(mat_toit, teinte_toit, true), true);
-    let h = repli.hauteur(b);
-    // Éventré : murs noircis ; effondré : gravats gris de poussière.
-    let mur = match etat {
-        0 | 1 => mur,
-        2 => suie(mur, 0.62),
-        _ => {
-            // Gravats : la teinte du mur, ternie de poussière et de suie.
-            let gris = 0.18 * (mur[0] + mur[1] + mur[2]) / 3.0;
-            [mur[0] * 0.38 + gris, mur[1] * 0.36 + gris, mur[2] * 0.33 + gris, mur[3]]
-        }
-    };
-    // Brûlé : la suie du feu par-dessus.
-    let mur = if brule { suie(mur, 0.45) } else { mur };
-    let mut gravats = mur;
-    gravats[3] = grain::alpha(grain::couche_mur(mat_mur), true);
-    let mut charbon = suie(mur, 0.2);
-    charbon[3] = terrasse[3];
-    // Fenêtres : logements, commerces, bâti indifférencié ; pas les annexes, hangars, tours ni églises.
-    let fenetres = !b.light && b.nature == 0 && matches!(b.usage1, RESIDENTIEL | INDIFFERENCIE | COMMERCE);
-    let fenetres = fenetres && etat < 3;
-    let mut drapeaux = if fenetres { facade::FENETRES } else { 0 };
-    if fenetres && (b.usage1 == COMMERCE || b.usage2 == COMMERCE) {
-        drapeaux |= facade::COMMERCE;
-    }
-    if fenetres && etat >= 1 {
-        drapeaux |= facade::BRISEES;
-    }
-    let porte = point_de_porte(b);
-    // Largeur visée d'une travée (style) : chaque mur en compte un nombre entier.
-    let travee = f32::from(style.facade.travee_dm) / 10.0;
-    for poly in &b.polygons {
-        let Some(ext) = poly.first().filter(|r| r.len() >= 3) else { continue };
-        let sols: Vec<f32> = ext.iter().map(|p| sol.altitude(*p)).collect();
-        let bas = sols.iter().copied().fold(f32::MAX, f32::min);
-        let haut = sols.iter().copied().fold(f32::MIN, f32::max);
-        let rdc = bas + (haut - bas).min(SOCLE_MAX);
-        let o = Obb::new(ext);
-        let surface = aire(ext);
-        let (f, dz) = forme(b, mat_toit, &o, surface);
-        let t = Toit { o, f, z0: (bas + h).max(rdc + 2.2), dz };
-        // Effondré : le tas de gravats, en croupes douces, d'environ un quart de la hauteur.
-        let tas = Toit { o, f: Forme::Quatre, z0: rdc + 0.3, dz: (h * 0.28).clamp(0.8, 6.0).min(o.w * 0.9) };
-        let plis = if etat >= 3 { Vec::new() } else { t.plis() };
-        // Murs : extérieur en sens direct, trous en sens inverse ; coupés aux plis du toit.
-        for (k, anneau) in poly.iter().enumerate() {
-            let mut an = anneau.clone();
-            if (signee(&an) > 0.0) != (k == 0) {
-                an.reverse();
-            }
-            for i in 0..an.len() {
-                let (a, bb) = (an[i], an[(i + 1) % an.len()]);
-                let mut ts = vec![0.0f32, 1.0];
-                for d in &plis {
-                    let (fa, fb) = (t.cote(d, a), t.cote(d, bb));
-                    if fa * fb < 0.0 {
-                        ts.push(fa / (fa - fb));
-                    }
-                }
-                ts.sort_by(f32::total_cmp);
-                // Un nombre entier de travées par mur ; trop court : sans fenêtres.
-                let l = (bb[0] - a[0]).hypot(bb[1] - a[1]);
-                let tr = (l / travee).round();
-                let d = if tr >= 1.0 { drapeaux } else { 0 };
-                let case =
-                    porte.and_then(|p| sur_segment(p, a, bb)).map(|s| ((s * tr) as u32).min(tr.max(1.0) as u32 - 1));
-                let code = facade::code(g, t.z0 - rdc, case, d);
-                for w in ts.windows(2) {
-                    let pt = |s: f32| [a[0] + (bb[0] - a[0]) * s, a[1] + (bb[1] - a[1]) * s];
-                    let (q0, q1) = (pt(w[0]), pt(w[1]));
-                    if etat >= 3 {
-                        // Pans de murs déchiquetés, de 0,5 à 2,5 m.
-                        let z = |q: [f32; 2]| rdc + 0.5 + 2.0 * alea_point(g, q);
-                        m.mur(q0, q1, bas - ENFOUI, z(q0), z(q1), mur, (tr * w[0], tr * w[1], rdc), code);
-                        continue;
-                    }
-                    m.mur(q0, q1, bas - ENFOUI, t.z(q0), t.z(q1), mur, (tr * w[0], tr * w[1], rdc), code);
-                    if etat == 2 {
-                        // Sans toit, l'intérieur se voit : la face intérieure du mur, noircie.
-                        m.mur(q1, q0, rdc, t.z(q1), t.z(q0), charbon, (0.0, 0.0, rdc), [0.0, 0.0]);
-                    }
-                }
-            }
-        }
-        // Toit : triangulation de l'emprise (trous compris), triangles coupés le long des plis.
-        let mut plat = Vec::new();
-        let mut trous = Vec::new();
-        for (k, anneau) in poly.iter().enumerate() {
-            if k > 0 {
-                trous.push(plat.len() / 2);
-            }
-            for p in anneau {
-                plat.push(f64::from(p[0]));
-                plat.push(f64::from(p[1]));
-            }
-        }
-        let Ok(tri) = earcutr::earcut(&plat, &trous, 2) else { continue };
-        let pt = |i: usize| [plat[2 * i] as f32, plat[2 * i + 1] as f32];
-        let mut morceaux: Vec<Vec<[f32; 2]>> =
-            tri.as_chunks::<3>().0.iter().map(|c| c.iter().map(|i| pt(*i)).collect()).collect();
-        for d in &plis {
-            let mut out = Vec::with_capacity(morceaux.len() * 2);
-            for p in morceaux {
-                for s in [1.0, -1.0] {
-                    let mut r = Vec::new();
-                    for k in 0..p.len() {
-                        let (a, bb) = (p[k], p[(k + 1) % p.len()]);
-                        let (fa, fb) = (t.cote(d, a) * s, t.cote(d, bb) * s);
-                        if fa >= 0.0 {
-                            r.push(a);
-                        }
-                        if fa * fb < 0.0 {
-                            let x = fa / (fa - fb);
-                            r.push([a[0] + (bb[0] - a[0]) * x, a[1] + (bb[1] - a[1]) * x]);
-                        }
-                    }
-                    if r.len() >= 3 {
-                        out.push(r);
-                    }
-                }
-            }
-            morceaux = out;
-        }
-        // Toit plat sans matériau de toiture connu : couleur du mur (terrasse).
-        let c = if f == Forme::Plat && mat_toit == 0 { terrasse } else { toit_c };
-        match etat {
-            // Toit arraché : le dernier plancher, à nu et noirci, sous le haut des murs.
-            2 => {
-                let z = (t.z0 - 2.5).max(rdc + 0.3);
-                for p in morceaux {
-                    let q: Vec<[f32; 3]> = p.iter().map(|p| [p[0], p[1], z]).collect();
-                    m.face(&q, [0.0, 0.0, 1.0], charbon);
-                }
-            }
-            // Effondré : le tas, coupé le long de ses propres plis.
-            3 => {
-                let mut tri: Vec<Vec<[f32; 2]>> = morceaux;
-                for d in &tas.plis() {
-                    let mut out = Vec::with_capacity(tri.len() * 2);
-                    for p in tri {
-                        for s in [1.0, -1.0] {
-                            let mut r = Vec::new();
-                            for k in 0..p.len() {
-                                let (a, bb) = (p[k], p[(k + 1) % p.len()]);
-                                let (fa, fb) = (tas.cote(d, a) * s, tas.cote(d, bb) * s);
-                                if fa >= 0.0 {
-                                    r.push(a);
-                                }
-                                if fa * fb < 0.0 {
-                                    let x = fa / (fa - fb);
-                                    r.push([a[0] + (bb[0] - a[0]) * x, a[1] + (bb[1] - a[1]) * x]);
-                                }
-                            }
-                            if r.len() >= 3 {
-                                out.push(r);
-                            }
-                        }
-                    }
-                    tri = out;
-                }
-                // Bosselé : chaque sommet levé ou abaissé (le même pour les faces qui le partagent),
-                // et une teinte par face, de la poussière claire aux débris noircis.
-                for (n, p) in tri.into_iter().enumerate() {
-                    let q: Vec<[f32; 3]> = p
-                        .iter()
-                        .map(|p| [p[0], p[1], (tas.z(*p) + 1.2 * (alea_point(g ^ 3, *p) - 0.5)).max(rdc + 0.1)])
-                        .collect();
-                    let k = 0.7 + 0.5 * ((hacher(g ^ n as u64) >> 40) as f32 / (1u64 << 24) as f32);
-                    m.face(&q, [0.0, 0.0, 1.0], suie(gravats, k));
-                }
-            }
-            _ => {
-                for p in morceaux {
-                    let q: Vec<[f32; 3]> = p.iter().map(|p| [p[0], p[1], t.z(*p)]).collect();
-                    m.face(&q, [0.0, 0.0, 1.0], c);
-                }
-            }
-        }
-    }
-}
-
-/// Abscisse relative (0..1) de `p` sur le segment `a`–`b`, s'il y est (à 5 cm près).
-fn sur_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l2 = dx * dx + dy * dy;
-    if l2 < 1e-6 {
-        return None;
-    }
-    let s = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
-    let ecart = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / l2.sqrt();
-    ((-1e-3..=1.0 + 1e-3).contains(&s) && ecart < 0.05).then_some(s.clamp(0.0, 1.0))
-}
-
 /// Emprise (m²) et hauteur (m) à partir desquelles un bâtiment se voit au-delà de 7 km.
 const EMPRISE_LOIN: f32 = 100.0;
 const HAUTEUR_LOIN: f32 = 12.0;
@@ -641,6 +238,64 @@ pub fn morceau(b: &Building) -> usize {
     q(p[1]) * 4 + q(p[0])
 }
 
+/// Écart (m) sous lequel deux bâtiments se touchent.
+const MITOYEN: f32 = 0.6;
+
+/// Paires de bâtiments voisins (`i`, `j`), dans les deux sens, triées : celles dont les boîtes se
+/// touchent, à [`MITOYEN`] près. Un balayage d'ouest en est ne compare que ceux qui se recouvrent.
+fn voisinage(bats: &[Building]) -> Vec<(u32, u32)> {
+    let mut boites: Vec<([f32; 4], u32)> = Vec::with_capacity(bats.len());
+    for (k, b) in bats.iter().enumerate() {
+        let points = b.polygons.iter().filter_map(|p| p.first()).flatten();
+        let [x0, x1, y0, y1] = points.fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |[a, b, c, d], p| {
+            [a.min(p[0]), b.max(p[0]), c.min(p[1]), d.max(p[1])]
+        });
+        if x0 <= x1 {
+            boites.push(([x0, x1 + MITOYEN, y0, y1 + MITOYEN], k as u32));
+        }
+    }
+    boites.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.1.cmp(&b.1)));
+    let mut out = Vec::new();
+    for (k, (a, i)) in boites.iter().enumerate() {
+        for (b, j) in boites[k + 1..].iter().take_while(|(b, _)| b[0] <= a[1]) {
+            if a[2] <= b[3] && b[2] <= a[3] {
+                out.extend([(*i, *j), (*j, *i)]);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// D'où un bâtiment se montre en détail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Portee {
+    /// Centre de l'emprise (m, repère de la tile).
+    pub centre: [f32; 2],
+    /// Rayon de l'emprise (m).
+    pub rayon: f32,
+    /// Portée (m) à partir du bord de l'emprise, au réglage ordinaire : un hangar se détaille de
+    /// plus loin qu'une remise, une église de plus loin encore.
+    pub portee: f32,
+}
+
+/// Portées ordinaires (m) d'un bâtiment, et d'un édifice remarquable.
+const PORTEE: f32 = 300.0;
+const PORTEE_EDIFICE: f32 = 1200.0;
+
+fn portee(b: &Building, repli: &Repli) -> Portee {
+    let r = b.polygons.iter().filter_map(|p| p.first()).flatten();
+    let n = r.clone().count().max(1) as f32;
+    let centre = r.clone().fold([0.0, 0.0], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n]);
+    let rayon = r.map(|p| (p[0] - centre[0]).hypot(p[1] - centre[1])).fold(0.0, f32::max);
+    let portee = if Famille::de_nature(b.nature).is_some_and(Famille::remarquable) {
+        PORTEE_EDIFICE * (repli.hauteur(b) / 15.0).clamp(0.7, 2.0)
+    } else {
+        PORTEE * (emprise(b).sqrt() / 12.0).clamp(0.6, 1.6)
+    };
+    Portee { centre, rayon, portee }
+}
+
 /// Bâtiments d'une tile, prêts à mailler morceau par morceau.
 #[derive(Debug, Clone)]
 pub struct Bati {
@@ -650,6 +305,23 @@ pub struct Bati {
     pub repli: Repli,
     /// Indices des bâtiments de chaque morceau.
     pub morceaux: [Vec<u32>; MORCEAUX],
+    /// Portée du détail de chaque bâtiment.
+    pub portees: Vec<Portee>,
+    /// La plus grande de ces portées.
+    pub portee_max: f32,
+    /// Paires de voisins, triées.
+    voisins: Vec<(u32, u32)>,
+}
+
+/// Ce que montre un morceau.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Montre<'a> {
+    /// Le bâti lointain seul ([`lointain`]).
+    pub loin: bool,
+    /// État de chaque bâtiment de la tile ; vide : tous intacts.
+    pub etats: &'a [u8],
+    /// Bâtiments montrés en détail, absents du morceau ; triés.
+    pub sauf: &'a [u32],
 }
 
 impl Bati {
@@ -660,46 +332,48 @@ impl Bati {
         for (k, b) in bats.iter().enumerate() {
             morceaux[morceau(b)].push(k as u32);
         }
-        Bati { bats, repli, morceaux }
+        let portees: Vec<Portee> = bats.iter().map(|b| portee(b, &repli)).collect();
+        let portee_max = portees.iter().map(|p| p.portee).fold(0.0, f32::max);
+        Bati { voisins: voisinage(&bats), bats, repli, morceaux, portees, portee_max }
     }
 
-    /// Maillage du morceau `k`, aux teintes de `style` ; `loin` : le bâti
-    /// lointain seul ([`lointain`]).
-    /// Maillage du morceau `k`, chaque bâtiment dans son état (`etats`, ordre des bâtiments ; vide :
-    /// tous intacts).
-    pub fn mailler(&self, k: usize, sol: &Sol, style: &Style, loin: bool, etats: &[u8]) -> Maillage {
+    /// Étude du bâtiment `i`, une par emprise.
+    fn etudier<'a>(&'a self, i: u32, sol: &'a Sol, style: &'a Style) -> Vec<Etude<'a>> {
+        let lieu = Lieu { repli: &self.repli, sol, style };
+        let debut = self.voisins.partition_point(|v| v.0 < i);
+        let autres = self.voisins[debut..].iter().take_while(|v| v.0 == i).map(|v| &self.bats[v.1 as usize]);
+        lieu.etudier(&self.bats[i as usize], &lieu.voisins(autres))
+    }
+
+    /// Maillage du morceau `k`, aux teintes de `style`.
+    pub fn mailler(&self, k: usize, sol: &Sol, style: &Style, montre: &Montre<'_>) -> Maillage {
         let liste = self.morceaux.get(k).map_or(&[][..], |v| &v[..]);
-        self.mailler_ces(liste.iter().map(|&i| (i, etats.get(i as usize).copied().unwrap_or(0))), sol, style, loin)
+        let visibles = liste.iter().filter(|i| montre.sauf.binary_search(i).is_err());
+        let visibles = visibles.filter(|i| !montre.loin || lointain(&self.bats[**i as usize], &self.repli));
+        self.mailler_ces(visibles.map(|&i| (i, montre.etats.get(i as usize).copied().unwrap_or(0))), sol, style)
     }
 
-    /// Maillage des bâtiments donnés (indice, état).
-    pub fn mailler_ces(
-        &self,
-        liste: impl Iterator<Item = (u32, u8)>,
-        sol: &Sol,
-        style: &Style,
-        loin: bool,
-    ) -> Maillage {
+    /// Maillage des bâtiments donnés (indice, état), vus de loin. L'état suit le souffle (P-27,
+    /// `beta1_common::protocol::BATIMENT_*`) : intact, vitres soufflées, éventré, effondré, plus
+    /// [`BRULE`].
+    pub fn mailler_ces(&self, liste: impl Iterator<Item = (u32, u8)>, sol: &Sol, style: &Style) -> Maillage {
         let mut m = Maillage::default();
         for (i, etat) in liste {
-            let b = &self.bats[i as usize];
-            if !loin || lointain(b, &self.repli) {
-                batiment(&mut m, b, &self.repli, sol, style, etat);
+            for e in self.etudier(i, sol, style) {
+                if detail::montrable(etat) { masse::masse(&mut m, &e, etat) } else { ruine::ruine(&mut m, &e, etat) }
             }
         }
         m
     }
 
-    /// Centre de chaque bâtiment (m, repère de la tile) : moyenne de son premier contour.
+    /// Le bâtiment `i` vu de près, dans un état [`detail::montrable`].
+    pub fn detailler(&self, i: u32, sol: &Sol, style: &Style, etat: u8) -> Detail {
+        detail::detailler(&self.etudier(i, sol, style), etat)
+    }
+
+    /// Centre de chaque bâtiment (m, repère de la tile).
     pub fn centres(&self) -> Vec<[f32; 2]> {
-        self.bats
-            .iter()
-            .map(|b| {
-                let r = b.polygons.first().and_then(|p| p.first()).map_or(&[][..], |r| &r[..]);
-                let n = r.len().max(1) as f32;
-                r.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n])
-            })
-            .collect()
+        self.portees.iter().map(|p| p.centre).collect()
     }
 }
 
@@ -707,6 +381,7 @@ impl Bati {
 pub(crate) mod tests {
     use super::*;
     use beta1_common::affichage::{Affichage, Contenu, DEFAUT};
+    use beta1_common::tile::relief::Nodes;
 
     /// Affichage d'essai : un style par défaut, une teinte par matériau.
     pub fn affichage() -> Affichage {
@@ -715,24 +390,26 @@ pub(crate) mod tests {
             departements: Vec::new(),
             murs: [0u8, 1, 2, 3, 4, 5, 6].map(|k| vec![[k * 20, 0, 0]]),
             toits: [0u8, 1, 2, 3, 4].map(|k| vec![[0, k * 20, 0]]),
-            facade: beta1_common::affichage::Facade::default(),
+            facade: Default::default(),
+            habitat: Default::default(),
         };
         Affichage::new(Contenu { styles: vec![s], modeles: Vec::new(), marquage: Default::default() })
             .unwrap_or_else(|_| panic!())
     }
 
-    fn style() -> Style {
+    pub(crate) fn style() -> Style {
         affichage().style("D029").clone()
     }
-    use beta1_common::tile::relief::Nodes;
 
-    fn plat_a(z_cm: i32) -> Sol {
+    /// Sol plat, à `z_cm` (cm).
+    pub fn plat_a(z_cm: i32) -> Sol {
         let mut r = Nodes::new(2);
         r.cm.iter_mut().for_each(|v| *v = z_cm);
         Sol::new(&r, None).unwrap_or_else(|| panic!())
     }
 
-    fn bat(id: u64, ext: Vec<[f32; 2]>) -> Building {
+    /// Maison de brique et d'ardoise, haute de 9 m.
+    pub fn bat(id: u64, ext: Vec<[f32; 2]>) -> Building {
         Building {
             id,
             nature: 0,
@@ -749,8 +426,14 @@ pub(crate) mod tests {
         }
     }
 
-    fn rect(x: f32, y: f32, l: f32, w: f32) -> Vec<[f32; 2]> {
+    /// Contour d'un rectangle, en sens direct.
+    pub fn rect(x: f32, y: f32, l: f32, w: f32) -> Vec<[f32; 2]> {
         vec![[x, y], [x + l, y], [x + l, y + w], [x, y + w]]
+    }
+
+    /// Un bâtiment seul, vu de loin.
+    fn seul(b: &Building, sol: &Sol, etat: u8) -> Maillage {
+        Bati::new(vec![b.clone()]).mailler_ces([(0, etat)].into_iter(), sol, &style())
     }
 
     fn zmax(m: &Maillage) -> f32 {
@@ -775,12 +458,7 @@ pub(crate) mod tests {
         let sol = plat_a(1000);
         let mut b = bat(1, rect(0.0, 0.0, 20.0, 10.0));
         b.roof_dm = Some(40);
-        let r = Repli::new(std::slice::from_ref(&b));
-        let maille = |etat| {
-            let mut m = Maillage::default();
-            batiment(&mut m, &b, &r, &sol, &style(), etat);
-            m
-        };
+        let maille = |etat| seul(&b, &sol, etat);
         let (intact, vitres, eventre, effondre) = (maille(0), maille(1), maille(2), maille(3));
         // Vitres soufflées : la même géométrie, le drapeau des vitres brisées sur les murs.
         assert_eq!(intact.positions, vitres.positions);
@@ -801,16 +479,12 @@ pub(crate) mod tests {
         let sol = plat_a(1000);
         let mut b = bat(1, rect(0.0, 0.0, 20.0, 10.0));
         b.roof_dm = Some(40);
-        let r = Repli::new(std::slice::from_ref(&b));
-        let mut m = Maillage::default();
-        batiment(&mut m, &b, &r, &sol, &style(), 0);
+        let m = seul(&b, &sol, 0);
         assert_eq!(m.positions.len(), m.normales.len());
         assert_eq!(m.positions.len(), m.couleurs.len());
         assert_eq!(m.indices.len() % 3, 0);
         // Gouttière à 10 + 9 m, faîtage 4 m plus haut ; murs enfouis de 1,5 m.
         let toit = 10.0 + 9.0 + 4.0;
-        let forme = forme(&b, 2, &Obb::new(&rect(0.0, 0.0, 20.0, 10.0)), 200.0).0;
-        assert!(forme == Forme::Deux || forme == Forme::Quatre);
         assert!((zmax(&m) - toit).abs() < 1e-3, "{}", zmax(&m));
         assert!(m.positions.iter().all(|p| p[2] >= 10.0 - ENFOUI - 1e-3));
         // Normales unitaires ; faces du toit tournées vers le haut.
@@ -820,12 +494,12 @@ pub(crate) mod tests {
                 assert!(n[2] >= -1e-3);
             }
         }
-        // Teintes du style : murs de brique (rouge seul), toit d'ardoise (vert seul).
+        // Teintes du style : murs de brique (rouge seul), toit d'ardoise (vert, taché de mousse).
         for (n, c) in m.normales.iter().zip(&m.couleurs) {
             if n[2].abs() < 1e-3 {
                 assert!(c[0] > 0.0 && c[1] == 0.0 && c[2] == 0.0, "{c:?}");
             } else if n[2] > 0.1 {
-                assert!(c[0] == 0.0 && c[1] > 0.0 && c[2] == 0.0, "{c:?}");
+                assert!(c[1] > c[0] && c[1] > c[2], "{c:?}");
             }
         }
         // Triangles des murs tournés vers l'extérieur (le centre est en 10, 5).
@@ -850,9 +524,7 @@ pub(crate) mod tests {
         let mut b = bat(3, rect(0.0, 0.0, 20.0, 10.0));
         // Porte sur la première arête (0, 0) → (20, 0), à 5 m.
         b.door = Some((0, 40));
-        let r = Repli::new(std::slice::from_ref(&b));
-        let mut m = Maillage::default();
-        batiment(&mut m, &b, &r, &sol, &style(), 0);
+        let m = seul(&b, &sol, 0);
         assert_eq!((m.uv.len(), m.uv_b.len()), (m.positions.len(), m.positions.len()));
         let mut portes = 0;
         for ((p, n), (uv, code)) in m.positions.iter().zip(&m.normales).zip(m.uv.iter().zip(&m.uv_b)) {
@@ -861,8 +533,8 @@ pub(crate) mod tests {
             }
             let (_, gouttiere, case, d) = facade::decoder(*code);
             assert!(d & facade::FENETRES != 0 && (gouttiere - 9.0).abs() < 1.5);
-            // Niveaux depuis le rez-de-chaussée (sol plat à 0 m), travées entières.
-            assert!((uv[1] - p[2] / 3.0).abs() < 1e-4);
+            // Trois niveaux de 2,9 m depuis le rez-de-chaussée (sol plat à 0 m), travées entières.
+            assert!((uv[1] - p[2] / 2.9).abs() < 1e-4);
             if d & facade::PORTE != 0 {
                 // 20 m : 7 travées ; 5 m depuis le coin → case 1.
                 assert_eq!((case, p[1].abs() < 1e-3), (1, true));
@@ -879,9 +551,7 @@ pub(crate) mod tests {
         // Toit de béton et cour au milieu.
         b.materials = Some((3, 4));
         b.polygons[0].push(rect(-40.0, -40.0, 20.0, 20.0).into_iter().rev().collect());
-        let r = Repli::new(std::slice::from_ref(&b));
-        let mut m = Maillage::default();
-        batiment(&mut m, &b, &r, &sol, &style(), 0);
+        let m = seul(&b, &sol, 0);
         assert!((zmax(&m) - 9.0).abs() < 1e-3);
         // Aire du toit = 1 600 - 400 m².
         let mut a = 0.0;
@@ -917,8 +587,12 @@ pub(crate) mod tests {
         assert_eq!(morceau(&sans), 3 * 4);
         assert_eq!(bati.morceaux[2 * 4 + 2].len(), 6);
         let sol = plat_a(0);
-        assert!(!bati.mailler(10, &sol, &style(), false, &[]).indices.is_empty());
-        assert!(bati.mailler(0, &sol, &style(), false, &[]).indices.is_empty());
+        let tout = bati.mailler(10, &sol, &style(), &Montre::default());
+        assert!(!tout.indices.is_empty());
+        assert!(bati.mailler(0, &sol, &style(), &Montre::default()).indices.is_empty());
+        // Un bâtiment montré en détail quitte son morceau.
+        let sauf = bati.mailler(10, &sol, &style(), &Montre { sauf: &[2], ..Montre::default() });
+        assert!(sauf.indices.len() < tout.indices.len());
     }
 
     #[test]
@@ -942,7 +616,34 @@ pub(crate) mod tests {
         let k = morceau(&bati.bats[0]);
         assert_eq!(k, morceau(&bati.bats[1]));
         let sol = plat_a(0);
-        let (pres, loin) = (bati.mailler(k, &sol, &style(), false, &[]), bati.mailler(k, &sol, &style(), true, &[]));
+        let maille = |loin| bati.mailler(k, &sol, &style(), &Montre { loin, ..Montre::default() });
+        let (pres, loin) = (maille(false), maille(true));
         assert!(!loin.indices.is_empty() && loin.indices.len() < pres.indices.len());
+    }
+
+    #[test]
+    fn voisins_et_portees() {
+        let maison = |id, x| bat(id, rect(x, 0.0, 6.0, 9.0));
+        let mut eglise = bat(4, rect(100.0, 0.0, 30.0, 12.0));
+        eglise.nature = 2;
+        let bati = Bati::new(vec![maison(1, 12.0), maison(2, 0.0), maison(3, 6.2), eglise]);
+        assert_eq!(bati.voisins, [(0, 2), (1, 2), (2, 0), (2, 1)]);
+        let p = &bati.portees;
+        assert!((p[0].centre[0] - 15.0).abs() < 1e-3 && (p[0].rayon - 5.408).abs() < 1e-2);
+        assert!(p[3].portee > 2.0 * p[0].portee, "une église se détaille de plus loin");
+    }
+
+    #[test]
+    fn de_pres_et_de_loin_meme_hauteur() {
+        let sol = plat_a(1000);
+        for (l, w) in [(12.0, 9.0), (20.0, 10.0), (9.0, 14.0)] {
+            let mut b = bat(5, rect(0.0, 0.0, l, w));
+            b.roof_dm = Some(40);
+            let bati = Bati::new(vec![b.clone()]);
+            let (loin, pres) = (seul(&b, &sol, 0), bati.detailler(0, &sol, &style(), 0));
+            // Souches et faîtières dépassent seules du toit vu de loin.
+            let ecart = zmax(&pres.plein) - zmax(&loin);
+            assert!((-0.05..2.5).contains(&ecart), "{l} × {w} : {ecart}");
+        }
     }
 }

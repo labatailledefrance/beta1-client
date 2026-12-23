@@ -1,0 +1,126 @@
+//! Étude d'un bâtiment (B-02) : de ce qu'en dit la tile à ce qui se dessine, corps, famille, toit et
+//! teintes. La même étude sert de près ([`super::detail`]) et de loin ([`super::masse`]) : un
+//! bâtiment ne change ni de toit ni de couleur quand on s'en approche.
+
+use beta1_common::affichage::Style;
+use beta1_common::batiment::point_de_porte;
+use beta1_common::tile::sections::Building;
+
+use super::corps::{Corps, Releve, Voisin, distance};
+use super::famille::{Famille, Teintes, toiture};
+use super::natures::Clocher;
+use super::toits::Toiture;
+use super::trousse::{P2, aretes};
+use super::{COMMERCE, Repli, SOCLE_MAX, TOIT_PLAT, hacher};
+use crate::relief::Sol;
+
+/// Ce qu'il faut savoir de la tile pour étudier ses bâtiments.
+#[derive(Clone, Copy)]
+pub struct Lieu<'a> {
+    /// Hauteurs et matériaux de repli.
+    pub repli: &'a Repli,
+    /// Relief.
+    pub sol: &'a Sol,
+    /// Style régional.
+    pub style: &'a Style,
+}
+
+/// Une emprise d'un bâtiment, prête à dessiner.
+pub struct Etude<'a> {
+    /// Corps.
+    pub b: Corps<'a>,
+    /// Famille.
+    pub f: Famille,
+    /// Toit.
+    pub t: Toiture,
+    /// Teintes.
+    pub p: Teintes,
+    /// Commerce au rez-de-chaussée d'un immeuble.
+    pub boutique: bool,
+    /// Clocher d'une église.
+    pub clocher: Option<Clocher>,
+}
+
+/// Altitudes du sol sous une emprise : la plus basse, et celle du rez-de-chaussée, au plus
+/// [`SOCLE_MAX`] au-dessus (au-delà, le bâtiment s'enfonce dans la pente).
+pub fn assise(sol: &Sol, contour: &[P2]) -> P2 {
+    let (bas, haut) =
+        contour.iter().map(|p| sol.altitude(*p)).fold((f32::MAX, f32::MIN), |(bas, haut), z| (bas.min(z), haut.max(z)));
+    [bas, bas + (haut - bas).min(SOCLE_MAX)]
+}
+
+/// Second matériau des murs d'un code des fichiers fonciers (façade en pierre, cour en brique) ;
+/// 0 s'il n'y en a pas.
+fn second(code: u8) -> u8 {
+    if code >= 10 && (1..=6).contains(&(code % 10)) { code % 10 } else { 0 }
+}
+
+impl<'a> Lieu<'a> {
+    /// Emprises de bâtiments, telles que les voient leurs voisins.
+    pub fn voisins<'b>(&self, bats: impl Iterator<Item = &'b Building>) -> Vec<Voisin> {
+        bats.flat_map(|b| {
+            let h = self.repli.hauteur(b);
+            b.polygons.iter().filter_map(|p| p.first()).map(move |r| (r, h))
+        })
+        .map(|(r, h)| Voisin { p: r.clone(), z: assise(self.sol, r)[0] + h })
+        .collect()
+    }
+
+    /// Étudie chaque emprise d'un bâtiment, entouré de `voisins`.
+    pub fn etudier(&self, b: &Building, voisins: &[Voisin]) -> Vec<Etude<'a>> {
+        let graine = hacher(b.id);
+        let materiaux = self.repli.materiaux(b, graine);
+        let plat = materiaux.1 == 4 || b.roof_dm.is_some_and(|h| (h as f32) / 10.0 < TOIT_PLAT);
+        let h = self.repli.hauteur(b);
+        let porte = point_de_porte(b);
+        let une = |anneaux: &Vec<Vec<P2>>| {
+            let sols = assise(self.sol, anneaux.first()?);
+            // La porte n'est que sur une des emprises.
+            let porte = porte.filter(|q| aretes(&anneaux[0]).any(|(a, c)| distance(*q, a, c) < 0.1));
+            let r = Releve {
+                anneaux,
+                porte,
+                h: (sols[0] + h - sols[1]).max(2.2),
+                dz: b.roof_dm.map(|d| d as f32 / 10.0).filter(|d| *d >= TOIT_PLAT),
+                niveaux: b.floors.filter(|n| *n > 0),
+                materiaux,
+                second: b.materials.map_or(0, |m| second(m.0)),
+                sols,
+                graine,
+            };
+            let c = Corps::new(&r, voisins, self.sol, self.style)?;
+            let f = Famille::new(b, &c, plat);
+            let t = toiture(f, &c, plat);
+            let p = Teintes::new(f, &c);
+            let boutique = matches!(f, Famille::Habitat(_)) && (b.usage1 == COMMERCE || b.usage2 == COMMERCE);
+            let clocher = if f == Famille::Eglise { Clocher::new(&c, &t) } else { None };
+            Some(Etude { b: c, f, t, p, boutique, clocher })
+        };
+        b.polygons.iter().filter_map(une).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batiments::corps::tests::{sol_plat, style};
+    use crate::batiments::tests::{bat, rect};
+
+    #[test]
+    fn porte_voisin_et_second_materiau() {
+        let (sol, st) = (sol_plat(), style());
+        let mut b = bat(1, rect(0.0, 0.0, 6.0, 9.0));
+        b.door = Some((0, 40));
+        b.materials = Some((14, 2));
+        let v = bat(2, rect(6.0, 0.0, 6.0, 9.0));
+        let bats = [b, v];
+        let repli = Repli::new(&bats);
+        let lieu = Lieu { repli: &repli, sol: &sol, style: &st };
+        let e = lieu.etudier(&bats[0], &lieu.voisins(bats[1..].iter()));
+        assert_eq!(e.len(), 1);
+        assert_eq!((e[0].b.materiaux.0, e[0].b.second), (1, 4));
+        assert!(e[0].b.porte.is_some());
+        assert_eq!(e[0].b.cotes().iter().filter(|c| !c.libre()).count(), 1, "un mitoyen, à droite");
+        assert_eq!((second(4), second(19), second(41)), (0, 0, 1));
+    }
+}
