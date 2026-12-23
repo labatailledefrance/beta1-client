@@ -12,9 +12,10 @@
 //! le reste à l'image suivante.
 //!
 //! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 12 km,
-//! par morceaux de 250 m ; au-delà de 7 km, seul le bâti qui compte dans le
-//! paysage (ni annexes légères ni petites emprises), sans ombre portée ; plus
-//! loin, leurs maillages sont rendus.
+//! par morceaux de 250 m, en tâches de fond ; au-delà de 7 km, seul le bâti qui
+//! compte dans le paysage (ni annexes légères ni petites emprises), sans ombre
+//! portée ; plus loin, leurs maillages sont rendus. Les plus proches se montrent
+//! un par un, en détail ([`bati_detail`], E-01), dans un budget de triangles.
 //!
 //! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile et
 //! posés par morceaux de 125 m avec les modèles d'`arbres.p24a`
@@ -33,7 +34,9 @@
 //! par le protocole, client et serveur la calculent chacun.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
+use beta1_common::affichage::Style;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::marees::Marees;
 use beta1_common::paquets::Paquets;
@@ -43,6 +46,7 @@ use bevy::prelude::*;
 
 use crate::arbres::{self, Foret, Palier};
 use crate::batiments::Bati;
+use crate::batiments::textures::Textures;
 use crate::grain;
 use crate::modeles_arbres::Modeles;
 use crate::relief::Sol;
@@ -51,6 +55,7 @@ use crate::reseau::Requetes;
 use crate::routes::Routes;
 
 mod bati;
+mod bati_detail;
 mod boisement;
 mod decodage;
 #[cfg(test)]
@@ -60,7 +65,7 @@ mod maree;
 mod reception;
 mod routes;
 
-use bati::DegatsBati;
+use bati::BatiPose;
 use decodage::{Decodage, Decodee};
 
 /// Tiles d'une plage : (tile, décalage, taille).
@@ -91,26 +96,21 @@ enum Tuile {
     /// Mer, ou hors des données.
     Absente,
     Prete {
-        sol: Box<Sol>,
+        /// Relief, lu aussi par les tâches qui maillent les bâtiments.
+        sol: Arc<Sol>,
         niveau: Option<u8>,
         entite: Option<Entity>,
         mesh: Option<Handle<Mesh>>,
         /// Bâtiments de la tile (absents en mer ou à la campagne vide).
-        bati: Option<Box<Bati>>,
+        bati: Option<Arc<Bati>>,
         /// Classes du sol (`sol::classes`), en attendant d'être une image du GPU.
         classes: Option<Vec<u8>>,
         /// Matériau du sol de la tile et sa carte des classes.
         mat_sol: Option<(Handle<MatSol>, Handle<Image>)>,
         /// Rang du département de la tile dans `paquets.bin` : il choisit le style (B-02).
         departement: usize,
-        /// Morceaux de bâtiments déjà maillés (0 à 16).
-        bati_faits: usize,
-        /// Entités des morceaux maillés non vides.
-        bati_entites: Vec<(Entity, Handle<Mesh>)>,
-        /// Morceaux maillés en bâti lointain (gros bâtiments seuls).
-        bati_loin: bool,
-        /// Dégâts du souffle (P-27) : état montré de chaque bâtiment, morceaux à refaire.
-        degats: DegatsBati,
+        /// Bâtiments posés : morceaux, détails, dégâts montrés.
+        pose: Box<BatiPose>,
         /// Arbres de la tile (absents sans végétation).
         foret: Option<Box<Foret>>,
         /// Morceaux d'arbres posés (`arbres::MORCEAUX`).
@@ -141,18 +141,15 @@ impl Tuile {
     /// `paquets.bin`.
     fn prete(d: Decodee, departement: usize) -> Tuile {
         Tuile::Prete {
-            sol: Box::new(d.sol),
+            sol: Arc::new(d.sol),
             niveau: None,
             entite: None,
             mesh: None,
-            bati: d.bati.map(Box::new),
+            bati: d.bati.map(Arc::new),
             classes: Some(d.classes),
             mat_sol: None,
             departement,
-            bati_faits: 0,
-            bati_entites: Vec::new(),
-            bati_loin: false,
-            degats: DegatsBati::default(),
+            pose: Box::default(),
             foret: d.foret.map(Box::new),
             arbres_faits: vec![None; arbres::MORCEAUX],
             constructibles: d.constructibles.map(Box::new),
@@ -220,8 +217,13 @@ pub struct Terrain {
     /// Plages en vol : (rang du département, tiles).
     plages: BTreeMap<u32, (usize, Morceaux)>,
     prochaine: u32,
-    /// Matériaux des bâtiments, un par style (façades dessinées par le shader).
-    materiaux_bati: BTreeMap<String, Handle<MatBatiment>>,
+    /// Styles des bâtiments et leurs matériaux (façades dessinées par le shader).
+    materiaux_bati: BTreeMap<String, (Arc<Style>, Handle<MatBatiment>)>,
+    /// Matières des bâtiments vus de près reçues, à poser (il faut `Assets<Image>`) ;
+    /// `Some(None)` : absentes.
+    matieres_recues: Option<Option<Textures>>,
+    /// Matériaux du détail, une fois les matières posées ; sans eux, pas de détail.
+    mats_detail: Option<bati_detail::Materiaux>,
     /// Grain des matériaux : prêt (`Some`) ou absent (`Some(None)` : teintes unies).
     grain: Option<Option<Handle<Image>>>,
     /// Tableau reçu, à poser comme image (il faut `Assets<Image>`).
@@ -376,6 +378,8 @@ impl Plugin for TerrainPlugin {
                 // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
                 (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
                 bati::degats_bati,
+                bati_detail::habiller,
+                bati_detail::choisir,
                 maillage::mailler,
                 maree::maree,
                 boisement::souffler,

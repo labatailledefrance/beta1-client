@@ -6,7 +6,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
-use super::bati::{batir, faire_bati, rendre};
+use super::bati::{batir, faire_bati};
 use super::routes::{RoutesMaillees, poser_ponts};
 use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
@@ -44,7 +44,7 @@ pub(super) struct Cadre<'a> {
 pub(super) enum Travail {
     /// Relief d'une tile au niveau voulu.
     Relief(TileId, u8),
-    /// Morceaux de bâtiments qui manquent à une tile.
+    /// Maillages de bâtiments d'une tile, finis en tâche de fond, à poser.
     Bati(TileId),
     /// Morceau d'arbres d'une tile au palier voulu.
     Arbres(TileId, usize, Palier),
@@ -97,7 +97,7 @@ pub(super) fn mailler(
     let mut travaux: Travaux = Vec::new();
     poser_relief(&mut commands, cadre, t, &mut meshes, &mut poses, &mut travaux);
     let affichage = etat.0.affichage.as_ref();
-    batir(&mut commands, cadre, t, affichage, &mut meshes, &mut poses, &mut travaux);
+    batir(&mut commands, cadre, t, affichage, &mut meshes, &mut mats_bati, &mut poses, &mut travaux);
     let materiau = boisement::materiau(t, &mut mats_arbres);
     boisement::preparer(t, &materiau, &mut mats_arbres, &mut meshes, &mut images);
     boisement::bruler(t, &etat.0.feux);
@@ -110,7 +110,7 @@ pub(super) fn mailler(
         }
         let sommets = match travail {
             Travail::Relief(id, n) => faire_relief(&mut commands, v, t, id, n, &mut meshes),
-            Travail::Bati(id) => faire_bati(&mut commands, v, t, id, affichage, &mut meshes, &mut mats_bati, budget),
+            Travail::Bati(id) => faire_bati(&mut commands, v, t, id, &mut meshes, budget),
             Travail::Arbres(id, k, p) => boisement::faire_arbres(&mut commands, v, t, id, k, p, &materiau, &mut meshes),
         };
         budget = budget.saturating_sub(sommets);
@@ -151,7 +151,7 @@ fn oublier(
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > au_dela).copied().collect();
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, mut bati_entites, mat_sol, arbres_faits, routes_maillees, .. }) =
+        if let Some(Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, .. }) =
             t.tiles.remove(&id)
         {
             if let Some(r) = routes_maillees {
@@ -173,7 +173,7 @@ fn oublier(
             if let Some(m) = mesh {
                 meshes.remove(&m);
             }
-            rendre(commands, meshes, &mut bati_entites);
+            pose.rendre(commands, meshes);
         }
     }
 }
@@ -314,20 +314,7 @@ pub(super) fn mesh(m: relief::Maillage) -> Mesh {
 
 /// Image du grain : tableau de textures sRGB, mipmaps compris, répété.
 pub(super) fn image_grain(g: grain::Tableau) -> Image {
-    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
-    crate::rendu::image_tableau(
-        g,
-        ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            // Filtrage anisotrope : le grain du sol reste net en vue rasante.
-            anisotropy_clamp: 16,
-            ..Default::default()
-        },
-    )
+    crate::rendu::image_tableau(g, crate::rendu::repete())
 }
 
 /// Image de la carte des classes du sol : `R8Uint`, lue texel par texel.
@@ -346,6 +333,7 @@ pub(super) fn image_classes(classes: Vec<u8>) -> Image {
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPool};
 
     use super::super::decodage::tests::decodee;
     use super::super::essais::{centre, tile_en};
@@ -394,8 +382,21 @@ mod tests {
         (n, w.resource::<Assets<Mesh>>().len(), w.resource::<Assets<Image>>().len())
     }
 
+    /// Maille jusqu'à ce que les tâches de fond aient rendu `n` entités.
+    fn attendre(w: &mut World, n: usize) {
+        for _ in 0..500 {
+            w.run_system_once(mailler).unwrap();
+            if poses(w).0 == n {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{:?} au lieu de {n} entités", poses(w));
+    }
+
     #[test]
     fn tile_maillee_une_fois_le_grain_connu_puis_oubliee_au_loin() {
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
         let mut w = monde();
         w.run_system_once(mailler).unwrap();
         assert_eq!(poses(&mut w), (0, 0, 0), "le sol attend son grain");
@@ -404,7 +405,7 @@ mod tests {
         (t.grain_sol_recu, t.grain_recu) = (Some(None), Some(None));
         w.run_system_once(mailler).unwrap();
         assert_eq!(poses(&mut w), (1, 1, 1));
-        w.run_system_once(mailler).unwrap();
+        attendre(&mut w, 2);
         assert_eq!(poses(&mut w), (2, 2, 1));
         w.run_system_once(mailler).unwrap();
         assert_eq!(poses(&mut w), (2, 2, 1), "rien à refaire");

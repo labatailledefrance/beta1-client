@@ -213,19 +213,21 @@ enum Reglage {
     Cascades,
     Relief,
     Batiments,
+    Detail,
     Arbres,
     Vsync,
     PleinEcran,
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 9] = [
+    const TOUS: [Reglage; 10] = [
         Reglage::Pixel,
         Reglage::Ombres,
         Reglage::CarteOmbres,
         Reglage::Cascades,
         Reglage::Relief,
         Reglage::Batiments,
+        Reglage::Detail,
         Reglage::Arbres,
         Reglage::Vsync,
         Reglage::PleinEcran,
@@ -239,6 +241,7 @@ impl Reglage {
             Reglage::Cascades => "Cascades d'ombres",
             Reglage::Relief => "Distance du relief",
             Reglage::Batiments => "Bâtiments jusqu'à",
+            Reglage::Detail => "Détail des bâtiments",
             Reglage::Arbres => "Distance des arbres",
             Reglage::Vsync => "Synchronisation verticale",
             Reglage::PleinEcran => "Plein écran",
@@ -256,6 +259,8 @@ impl Reglage {
             Reglage::Cascades => g.cascades.to_string(),
             Reglage::Relief => km(g.relief),
             Reglage::Batiments => km(g.batiments_km()),
+            Reglage::Detail if g.detail == 0 => oui(false),
+            Reglage::Detail => format!("{} m", g.detail_m()),
             Reglage::Arbres => km(g.arbres),
             Reglage::Vsync => oui(g.vsync),
             Reglage::PleinEcran => oui(g.plein_ecran),
@@ -271,6 +276,7 @@ impl Reglage {
             Reglage::Cascades => "plus : plus nettes de loin",
             Reglage::Relief => "au-delà : la carte",
             Reglage::Batiments => "au plus la distance du relief",
+            Reglage::Detail => "au-delà : façades simplifiées",
             Reglage::Vsync if crate::mesure::active() => "coupée par LBDF_MESURE",
             _ => "",
         }
@@ -290,6 +296,7 @@ impl Reglage {
             Reglage::Cascades => g.cascades = (i32::from(g.cascades) + sens).clamp(1, 4) as u8,
             Reglage::Relief => g.relief = pas(g.relief, RELIEF),
             Reglage::Batiments => g.batiments = (i32::from(g.batiments) + sens).clamp(1, 3) as u8,
+            Reglage::Detail => g.detail = (i32::from(g.detail) + sens).clamp(0, 3) as u8,
             Reglage::Arbres => g.arbres = pas(g.arbres, ARBRES),
             Reglage::Vsync => g.vsync = !g.vsync,
             Reglage::PleinEcran => g.plein_ecran = !g.plein_ecran,

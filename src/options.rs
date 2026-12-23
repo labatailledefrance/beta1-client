@@ -531,6 +531,8 @@ pub struct Graphismes {
     pub relief: f32,
     /// Bâtiments jusqu'au niveau de relief : 1 (3,5 km), 2 (7 km), 3 (la distance du relief).
     pub batiments: u8,
+    /// Bâtiments proches en détail : 0 (aucun) à 3 ([`Graphismes::detail_m`]).
+    pub detail: u8,
     /// Distance des arbres (km).
     pub arbres: f32,
     /// Synchronisation verticale.
@@ -553,6 +555,7 @@ impl Default for Graphismes {
             cascades: 4,
             relief: 12.0,
             batiments: 3,
+            detail: 2,
             arbres: 6.0,
             vsync: true,
             plein_ecran: false,
@@ -573,6 +576,7 @@ impl Graphismes {
         self.arbres = pas(self.arbres, ARBRES);
         self.cascades = self.cascades.clamp(1, 4);
         self.batiments = self.batiments.clamp(1, 3);
+        self.detail = self.detail.min(3);
         if !CARTES_OMBRES.contains(&self.carte_ombres) {
             self.carte_ombres = Graphismes::default().carte_ombres;
         }
@@ -582,13 +586,14 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\narbres = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nvsync = {}\nplein-ecran = {}\n",
             oui(self.pixel),
             oui(self.ombres),
             self.carte_ombres,
             self.cascades,
             self.relief,
             self.batiments,
+            self.detail,
             self.arbres,
             oui(self.vsync),
             oui(self.plein_ecran),
@@ -614,6 +619,7 @@ impl Graphismes {
                 "cascades" => g.cascades = v.parse().unwrap_or(g.cascades),
                 "relief" => g.relief = f.unwrap_or(g.relief),
                 "batiments" => g.batiments = v.parse().unwrap_or(g.batiments),
+                "detail-batiments" => g.detail = v.parse().unwrap_or(g.detail),
                 "arbres" => g.arbres = f.unwrap_or(g.arbres),
                 "vsync" => g.vsync = b.unwrap_or(g.vsync),
                 "plein-ecran" => g.plein_ecran = b.unwrap_or(g.plein_ecran),
@@ -631,7 +637,16 @@ impl Graphismes {
             _ => self.relief,
         }
     }
+
+    /// Distance où une maison se montre en détail (m), pour le menu ; 0 : jamais.
+    pub fn detail_m(&self) -> u32 {
+        (DETAILS[usize::from(self.detail.min(3))].0 * 300.0).round() as u32
+    }
 }
+
+/// Détail des bâtiments, par réglage : part de la portée ordinaire (300 m pour une maison,
+/// `batiments::Portee`), triangles au plus.
+const DETAILS: [(f32, usize); 4] = [(0.0, 0), (0.5, 1_000_000), (1.0, 2_500_000), (5.0 / 3.0, 5_000_000)];
 
 /// Catégorie d'un son, chacune son curseur (menu « Son ») sous le volume général.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,12 +726,15 @@ impl Volumes {
 static RELIEF_M: AtomicU32 = AtomicU32::new(0);
 static ARBRES_M: AtomicU32 = AtomicU32::new(0);
 static BATIMENTS: AtomicU32 = AtomicU32::new(0);
+/// Réglage du détail plus un ; 0 : pas encore publié.
+static DETAIL: AtomicU32 = AtomicU32::new(0);
 
 /// Publie les distances de rendu des réglages.
 pub fn publier(g: &Graphismes) {
     RELIEF_M.store((g.relief * 1000.0).to_bits(), Ordering::Relaxed);
     ARBRES_M.store((g.arbres * 1000.0).to_bits(), Ordering::Relaxed);
     BATIMENTS.store(u32::from(g.batiments), Ordering::Relaxed);
+    DETAIL.store(u32::from(g.detail) + 1, Ordering::Relaxed);
 }
 
 /// Lit une distance publiée, sinon celle des réglages par défaut.
@@ -743,6 +761,12 @@ pub fn niveau_batiments() -> u8 {
         0 => Graphismes::default().batiments,
         n => n.clamp(1, 3) as u8,
     }
+}
+
+/// Bâtiments proches en détail : part de leur portée, triangles au plus.
+pub fn detail_batiments() -> (f32, usize) {
+    let n = DETAIL.load(Ordering::Relaxed).checked_sub(1).unwrap_or(u32::from(Graphismes::default().detail));
+    DETAILS[n.min(3) as usize]
 }
 
 #[cfg(test)]
@@ -843,6 +867,7 @@ mod tests {
             cascades: 2,
             relief: 9.5,
             batiments: 2,
+            detail: 3,
             arbres: 3.0,
             vsync: false,
             plein_ecran: true,
@@ -850,13 +875,14 @@ mod tests {
         assert_eq!(Graphismes::lire(&g.ecrire()), g);
         assert_eq!(Graphismes::lire(""), Graphismes::default());
         let b = Graphismes::lire(
-            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\npixel = peut-etre",
+            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\npixel = peut-etre",
         );
         assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
         // Une taille qui n'est plus au choix revient à celle par défaut.
         assert_eq!(Graphismes::lire("carte-ombres = 8192").carte_ombres, 2048);
         assert!(b.pixel);
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
+        assert_eq!((b.detail, b.detail_m(), Graphismes::default().detail_m()), (3, 500, 300));
         assert_eq!(g.batiments_km(), 7.0);
         assert_eq!(Graphismes { batiments: 3, ..g }.batiments_km(), 9.5);
     }

@@ -1,270 +1,369 @@
 //! Bâtiments des tiles (B-02) : morceaux posés selon la distance, dégâts du souffle montrés au
-//! passage du front (G-05), effondrements. Les maillages sont dans [`crate::batiments`].
+//! passage du front (G-05), effondrements. Les maillages sont dans [`crate::batiments`], ceux des
+//! bâtiments proches dans [`super::bati_detail`].
+//!
+//! Une boucle de réconciliation : à chaque image, ce que chaque morceau devrait montrer
+//! ([`Contenu`]) est comparé à ce qu'il montre ; l'écart se maille en tâche de fond, et l'ancien
+//! maillage reste jusqu'au nouveau. Le thread principal ne fait que poser.
 
-use beta1_common::affichage::Affichage;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use beta1_common::affichage::{Affichage, Style};
 use beta1_common::geo::{Pos, TileId};
+use beta1_common::paquets::Paquets;
 use beta1_common::protocol::{BATIMENT_BRULE, BATIMENT_EFFONDRE};
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 
+use super::bati_detail::{self, Details, Entites};
 use super::maillage::{Cadre, Travail, Travaux, mesh};
 use super::{Terrain, Tuile};
 use crate::app::{CameraPrincipale, StateRes, VueRes};
-use crate::batiments;
+use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
 use crate::nucleaire::{Detonation, Nucleaire};
+use crate::relief::Sol;
 use crate::rendu::{Facade, MatBatiment};
 use crate::vue::Vue;
 
 /// Niveau de relief le moins fin qui porte tous les bâtiments (jusqu'à 7 km) ; le bâti
 /// lointain va jusqu'au niveau des réglages (`crate::options::niveau_batiments`, 3 par défaut).
-const NIVEAU_BATI: u8 = 2;
+pub(super) const NIVEAU_BATI: u8 = 2;
 /// Durée d'un effondrement (s, horloge de l'explosion).
 const DUREE_CHUTE: f64 = 1.6;
+/// Morceaux en préparation au plus, toutes tiles comprises : la file reste courte, et la tile la
+/// plus proche passe avant celles demandées plus tôt.
+const EN_VOL: usize = 24;
 
-/// Rend les maillages des bâtiments d'une tile.
-pub(super) fn rendre(commands: &mut Commands, meshes: &mut Assets<Mesh>, entites: &mut Vec<(Entity, Handle<Mesh>)>) {
-    for (e, h) in entites.drain(..) {
+/// Rend des entités et leurs maillages.
+pub(super) fn rendre(commands: &mut Commands, meshes: &mut Assets<Mesh>, entites: Entites) {
+    for (e, h) in entites {
         commands.entity(e).despawn();
         meshes.remove(&h);
     }
 }
 
-/// Bâtiments : tiles qui en portent à moins de 12 km (niveau de relief voulu),
-/// rendus plus loin, posés comme le relief, cachés sur la carte et le globe ; les
-/// tiles dont des morceaux manquent vont dans `travaux`. Sans affichage du
-/// serveur, ni grain (reçu ou absent), rien n'est maillé.
-pub(super) fn batir(
-    commands: &mut Commands,
-    cadre: Cadre,
-    t: &mut Terrain,
-    affichage: Option<&Affichage>,
-    meshes: &mut Assets<Mesh>,
-    poses: &mut Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
-    travaux: &mut Travaux,
-) {
-    let Cadre { v, visible, camera } = cadre;
-    let pret = affichage.is_some() && t.grain.is_some();
-    for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { sol, niveau, bati, bati_faits, bati_entites, bati_loin, degats, .. } = tuile else {
-            continue;
-        };
-        let jusqu_a = crate::options::niveau_batiments();
-        let voulu = visible && bati.is_some() && niveau.is_some_and(|n| n <= jusqu_a);
-        let loin = niveau.is_some_and(|n| n > NIVEAU_BATI.min(jusqu_a));
-        // Passée d'un côté à l'autre des 7 km : refaite au niveau voulu.
-        if voulu && *bati_faits > 0 && *bati_loin != loin {
-            rendre(commands, meshes, bati_entites);
-            degats.vider();
-            *bati_faits = 0;
-        }
-        if voulu && *bati_faits == 0 {
-            *bati_loin = loin;
-        }
-        if !voulu {
-            if *bati_faits > 0 && !visible {
-                // Globe ou carte : caché, gardé pour le retour au sol.
-                for (e, _) in bati_entites.iter() {
-                    if let Ok((_, mut vis)) = poses.get_mut(*e) {
-                        *vis = Visibility::Hidden;
-                    }
-                }
-            } else if *bati_faits > 0 {
-                rendre(commands, meshes, bati_entites);
-                degats.vider();
-                *bati_faits = 0;
-            }
-            continue;
-        }
-        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
-        for (e, _) in bati_entites.iter() {
-            if let Ok((mut tr, mut vis)) = poses.get_mut(*e) {
-                tr.translation = Vec3::new(c[0], c[1], 0.0);
-                if *vis != Visibility::Inherited {
-                    *vis = Visibility::Inherited;
-                }
-            }
-        }
-        if pret && (*bati_faits < batiments::MORCEAUX || degats.a_faire()) {
-            let d = camera.distance(Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0])));
-            travaux.push((1, d, Travail::Bati(*id)));
-        }
-    }
+/// Ce que montre un morceau de bâtiments.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Contenu {
+    /// Le bâti lointain seul.
+    loin: bool,
+    /// Version des états de ses bâtiments ([`Morceau::version`]).
+    version: u32,
+    /// Bâtiments montrés en détail, absents du morceau ; triés.
+    caches: Vec<u32>,
 }
 
-/// Maille les morceaux de bâtiments qui manquent à la tile `id`, aux teintes du
-/// style de son département, tant que `budget` n'est pas atteint ; rend le
-/// nombre de sommets maillés.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn faire_bati(
-    commands: &mut Commands,
-    v: &Vue,
-    t: &mut Terrain,
-    id: TileId,
-    affichage: Option<&Affichage>,
-    meshes: &mut Assets<Mesh>,
-    mats_bati: &mut Assets<MatBatiment>,
-    budget: usize,
-) -> usize {
-    let Terrain { tiles, paquets, materiaux_bati, grain, .. } = t;
-    let (Some(affichage), Some(grain)) = (affichage, grain.clone()) else { return 0 };
-    let Some(Tuile::Prete { sol, bati: Some(bati), departement, bati_faits, bati_entites, bati_loin, degats, .. }) =
-        tiles.get_mut(&id)
-    else {
-        return 0;
-    };
-    let d = paquets.as_ref().and_then(|p| p.departements().get(*departement)).map_or("", |(d, _)| d.as_str());
-    let style = affichage.style(d);
-    let materiau = materiaux_bati
-        .entry(style.id.clone())
-        .or_insert_with(|| {
-            mats_bati.add(MatBatiment {
-                base: StandardMaterial {
-                    base_color: Color::WHITE,
-                    perceptual_roughness: 1.0,
-                    reflectance: 0.1,
-                    ..default()
-                },
-                extension: Facade::new(&style.facade, grain),
-            })
-        })
-        .clone();
-    let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
-    let mut sommets = 0;
-    // Bâtiments qui s'effondrent (P-27) : leur maillage d'avant, qui s'affaisse.
-    for (liste, dir, debut) in std::mem::take(&mut degats.chutes) {
-        let m = bati.mailler_ces(liste.iter().copied(), sol, style, *bati_loin);
-        if m.indices.is_empty() {
-            continue;
-        }
-        sommets += m.positions.len();
-        let centres = bati.centres();
-        let n = liste.len().max(1) as f32;
-        let pivot = liste.iter().map(|(i, _)| sol.altitude(centres[*i as usize])).sum::<f32>() / n;
-        let h = meshes.add(mesh(m));
-        commands.spawn((
-            Mesh3d(h.clone()),
-            MeshMaterial3d(materiau.clone()),
-            Transform::from_xyz(c[0], c[1], 0.0),
-            bevy::light::NotShadowCaster,
-            Chute { tile: id, debut, pivot, dir, mesh: h },
-        ));
-    }
-    // Morceaux à refaire : le nouveau maillage posé avant que l'ancien ne parte (pas de trou).
-    let refaire: Vec<usize> = std::mem::take(&mut degats.refaire);
-    for k in refaire {
-        let m = bati.mailler(k, sol, style, *bati_loin, &degats.etats);
-        sommets += m.positions.len();
-        let neuf = (!m.indices.is_empty()).then(|| {
-            let h = meshes.add(mesh(m));
-            let mut e = commands.spawn((
-                Mesh3d(h.clone()),
-                MeshMaterial3d(materiau.clone()),
-                Transform::from_xyz(c[0], c[1], 0.0),
-            ));
-            if *bati_loin {
-                e.insert(bevy::light::NotShadowCaster);
-            }
-            (e.id(), h)
-        });
-        let mut i = 0;
-        while i < bati_entites.len() {
-            if degats.morceaux.get(i) == Some(&k) {
-                let (e, h) = bati_entites.remove(i);
-                degats.morceaux.remove(i);
-                commands.entity(e).despawn();
-                meshes.remove(&h);
-            } else {
-                i += 1;
-            }
-        }
-        if let Some(x) = neuf {
-            bati_entites.push(x);
-            degats.morceaux.push(k);
-        }
-    }
-    while *bati_faits < batiments::MORCEAUX && sommets < budget {
-        let k = *bati_faits;
-        *bati_faits += 1;
-        if bati.morceaux[k].is_empty() {
-            continue;
-        }
-        let m = bati.mailler(k, sol, style, *bati_loin, &degats.etats);
-        if m.indices.is_empty() {
-            continue;
-        }
-        sommets += m.positions.len();
-        let h = meshes.add(mesh(m));
-        let mut e =
-            commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::from_xyz(c[0], c[1], 0.0)));
-        if *bati_loin {
-            e.insert(bevy::light::NotShadowCaster);
-        }
-        bati_entites.push((e.id(), h));
-        degats.morceaux.push(k);
-    }
-    sommets
+/// Maillages d'un morceau, prêts à poser.
+struct Mailles {
+    /// Le morceau ; `None` : rien à montrer.
+    corps: Option<Mesh>,
+    /// Bâtiments qui s'effondrent, dans leur état d'avant, et leur pied (altitude moyenne).
+    chute: Option<(Mesh, f32)>,
+    sommets: usize,
 }
 
-/// Un effondrement à montrer : bâtiments et leur état d'avant, sens du souffle, horloge de l'explosion.
-type ChuteAFaire = (Vec<(u32, u8)>, [f32; 2], f64);
-
-/// Dégâts du souffle sur les bâtiments d'une tile (P-27).
+/// Un morceau de bâtiments (250 m).
 #[derive(Default)]
-pub(super) struct DegatsBati {
-    /// Morceau de chaque entité de `bati_entites`, dans le même ordre.
-    morceaux: Vec<usize>,
+struct Morceau {
+    /// Monte quand l'état d'un de ses bâtiments change.
+    version: u32,
+    /// Ce qu'il montre ; `None` : rien n'a encore été posé.
+    montre: Option<Contenu>,
+    entite: Option<(Entity, Handle<Mesh>)>,
+    /// Maillage en préparation.
+    tache: Option<(Contenu, Task<Mailles>)>,
+    /// Bâtiments à faire tomber (indice, état d'avant) avec le prochain maillage.
+    chutes: Vec<(u32, u8)>,
+}
+
+/// Bâtiments posés d'une tile.
+#[derive(Default)]
+pub(super) struct BatiPose {
+    morceaux: [Morceau; MORCEAUX],
+    /// Bâtiments montrés en détail.
+    pub details: Details,
+    /// Style du département et son matériau, connus au premier maillage.
+    pub tenue: Option<(Arc<Style>, Handle<MatBatiment>)>,
     /// État montré de chaque bâtiment (vide : tous intacts).
     etats: Vec<u8>,
-    /// Morceaux à refaire, chacun une fois.
-    refaire: Vec<usize>,
-    /// Effondrements à montrer.
-    chutes: Vec<ChuteAFaire>,
+    /// Sens du dernier souffle : les bâtiments tombent en s'éloignant du point zéro.
+    souffle: [f32; 2],
     /// Heure d'arrivée du front sur chaque bâtiment (horloge de l'explosion), avec sa clé.
     arrivees: Option<((usize, usize, u64), Vec<f64>)>,
 }
 
-impl DegatsBati {
-    /// Tout le bâti de la tile est rendu : plus rien d'ancien à remplacer ni à faire tomber.
-    fn vider(&mut self) {
-        self.morceaux.clear();
-        self.refaire.clear();
-        self.chutes.clear();
+impl BatiPose {
+    /// État montré du bâtiment `i`.
+    pub fn etat(&self, i: u32) -> u8 {
+        self.etats.get(i as usize).copied().unwrap_or(0)
     }
 
-    fn a_faire(&self) -> bool {
-        !self.refaire.is_empty() || !self.chutes.is_empty()
+    /// Rend tout ce qui est posé, et abandonne ce qui se prépare.
+    pub fn rendre(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        for m in &mut self.morceaux {
+            rendre(commands, meshes, m.entite.take().into_iter().collect());
+            *m = Morceau { version: m.version, ..Morceau::default() };
+        }
+        self.details.rendre(commands, meshes);
     }
 
-    /// Prend l'état à montrer de chaque bâtiment : ceux qui changent, dans un des `faits`
-    /// premiers morceaux (déjà maillés), font refaire le leur (`morceau`). Rend les bâtiments
-    /// qui s'effondrent, avec leur état d'avant.
-    fn montrer(
-        &mut self,
-        voulus: impl ExactSizeIterator<Item = u8>,
-        morceau: impl Fn(usize) -> usize,
-        faits: usize,
-    ) -> Vec<(u32, u8)> {
+    /// Place les entités en `place` ; `None` : cachées (carte ou globe), gardées pour le retour.
+    fn placer(
+        &self,
+        place: Option<Vec3>,
+        poses: &mut Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
+    ) {
+        let morceaux = self.morceaux.iter().filter_map(|m| m.entite.as_ref()).map(|(e, _)| (*e, true));
+        for (e, voit) in morceaux.chain(self.details.entites()) {
+            let Ok((mut tr, mut vis)) = poses.get_mut(e) else { continue };
+            if let Some(p) = place.filter(|p| *p != tr.translation) {
+                tr.translation = p;
+            }
+            vis.set_if_neq(if voit && place.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        }
+    }
+
+    /// Un maillage attend d'être posé.
+    fn fini(&self) -> bool {
+        self.details.fini() || self.morceaux.iter().any(|m| m.tache.as_ref().is_some_and(|(_, t)| t.is_finished()))
+    }
+
+    /// Morceaux dont le contenu n'est plus celui voulu, sans maillage en préparation.
+    fn a_refaire(&self, bati: &Bati, loin: bool) -> Vec<(usize, Contenu)> {
+        let (mut caches, occupes) = (self.details.prets(bati), self.details.en_preparation(bati));
+        let mut out = Vec::new();
+        for (k, m) in self.morceaux.iter().enumerate() {
+            if bati.morceaux[k].is_empty() || m.tache.is_some() {
+                continue;
+            }
+            let voulu = Contenu { loin, version: m.version, caches: std::mem::take(&mut caches[k]) };
+            let refaire = match &m.montre {
+                None => true,
+                Some(c) if *c == voulu => false,
+                // D'autres détails arrivent : un seul maillage pour tous.
+                Some(c) => !occupes[k] || c.loin != voulu.loin || c.version != voulu.version,
+            };
+            if refaire {
+                out.push((k, voulu));
+            }
+        }
+        out
+    }
+
+    /// Lance le maillage du morceau `k`.
+    fn preparer(&mut self, k: usize, contenu: Contenu, bati: &Arc<Bati>, sol: &Arc<Sol>, style: &Arc<Style>) {
+        let m = &mut self.morceaux[k];
+        let mut chutes = std::mem::take(&mut m.chutes);
+        // Un bâtiment en détail tombe avec ses propres entités ; loin, les petits ne se voyaient pas.
+        let detaille = |i: &u32| m.montre.as_ref().is_some_and(|c| c.caches.binary_search(i).is_ok());
+        let visible = |i: u32| !contenu.loin || batiments::lointain(&bati.bats[i as usize], &bati.repli);
+        chutes.retain(|(i, _)| !detaille(i) && visible(*i));
+        let (bati, sol, style, etats, c) =
+            (bati.clone(), sol.clone(), style.clone(), self.etats.clone(), contenu.clone());
+        let tache = async move {
+            let corps = bati.mailler(k, &sol, &style, &Montre { loin: c.loin, etats: &etats, sauf: &c.caches });
+            let chute = bati.mailler_ces(chutes.iter().copied(), &sol, &style);
+            let pied = chutes.iter().map(|(i, _)| sol.altitude(bati.portees[*i as usize].centre)).sum::<f32>();
+            Mailles {
+                sommets: corps.positions.len() + chute.positions.len(),
+                corps: (!corps.indices.is_empty()).then(|| mesh(corps)),
+                chute: (!chute.indices.is_empty()).then(|| (mesh(chute), pied / chutes.len().max(1) as f32)),
+            }
+        };
+        m.tache = Some((contenu, AsyncComputeTaskPool::get().spawn(tache)));
+    }
+
+    /// Pose le maillage du morceau `k`, s'il est fini, à la place de l'ancien ; rend ses sommets.
+    fn poser(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>, k: usize, lieu: &Lieu<'_>) -> usize {
+        let Some((_, materiau)) = &self.tenue else { return 0 };
+        let m = &mut self.morceaux[k];
+        let Some((contenu, tache)) = m.tache.take_if(|(_, t)| t.is_finished()) else { return 0 };
+        let mailles = block_on(tache);
+        let place = Transform::from_translation(lieu.place);
+        let ancienne = m.entite.take();
+        if let Some(corps) = mailles.corps {
+            let h = meshes.add(corps);
+            let mut e = match &ancienne {
+                Some((e, _)) => commands.entity(*e),
+                None => commands.spawn((MeshMaterial3d(materiau.clone()), place)),
+            };
+            e.insert(Mesh3d(h.clone()));
+            if contenu.loin {
+                e.insert(NotShadowCaster);
+            } else {
+                e.remove::<NotShadowCaster>();
+            }
+            m.entite = Some((e.id(), h));
+        } else if let Some((e, _)) = &ancienne {
+            commands.entity(*e).despawn();
+        }
+        if let Some((_, h)) = ancienne {
+            meshes.remove(&h);
+        }
+        let chute = |pivot, mesh| Chute { tile: lieu.id, debut: None, pivot, dir: self.souffle, mesh };
+        if let Some((tombe, pivot)) = mailles.chute {
+            let h = meshes.add(tombe);
+            let c = (Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), place, NotShadowCaster, chute(pivot, h));
+            commands.spawn(c);
+        }
+        // Les détails que le morceau laisse paraissent ; ceux qu'il reprend partent, ou tombent.
+        for (i, entites) in self.details.echanger(commands, lieu.bati, k, &contenu.caches) {
+            if degre(self.etat(i)) == BATIMENT_EFFONDRE {
+                let pivot = lieu.sol.altitude(lieu.bati.portees[i as usize].centre);
+                for (e, h) in entites {
+                    commands.entity(e).insert((NotShadowCaster, chute(pivot, h)));
+                }
+            } else {
+                rendre(commands, meshes, entites);
+            }
+        }
+        self.morceaux[k].montre = Some(contenu);
+        mailles.sommets
+    }
+
+    /// Prend l'état à montrer de chaque bâtiment (`morceau` : le sien) : les morceaux de ceux qui
+    /// changent sont à refaire, ceux qui s'effondrent tombent avec leur état d'avant.
+    fn montrer(&mut self, voulus: impl ExactSizeIterator<Item = u8>, morceau: impl Fn(usize) -> usize) {
         if self.etats.len() != voulus.len() {
             self.etats = vec![0; voulus.len()];
         }
-        let mut chute = Vec::new();
+        let mut changes = [false; MORCEAUX];
         for (i, voulu) in voulus.enumerate() {
             let avant = std::mem::replace(&mut self.etats[i], voulu);
             if voulu == avant {
                 continue;
             }
             let k = morceau(i);
-            if k >= faits {
-                continue;
+            changes[k] = true;
+            if !detail::montrable(voulu) {
+                self.details.renoncer(i as u32);
             }
-            if !self.refaire.contains(&k) {
-                self.refaire.push(k);
-            }
-            if degre(voulu) == BATIMENT_EFFONDRE && degre(avant) != BATIMENT_EFFONDRE {
-                chute.push((i as u32, avant));
+            // Un morceau pas encore posé le sera déjà effondré.
+            let pose = self.morceaux[k].montre.is_some();
+            if pose && degre(voulu) == BATIMENT_EFFONDRE && degre(avant) != BATIMENT_EFFONDRE {
+                self.morceaux[k].chutes.push((i as u32, avant));
             }
         }
-        chute
+        for (m, _) in self.morceaux.iter_mut().zip(changes).filter(|(_, c)| *c) {
+            m.version = m.version.wrapping_add(1);
+        }
     }
+}
+
+/// Une tile et sa place dans le repère du rendu.
+struct Lieu<'a> {
+    id: TileId,
+    place: Vec3,
+    bati: &'a Bati,
+    sol: &'a Sol,
+}
+
+/// Bâtiments : tiles qui en portent à moins de 12 km (niveau de relief voulu), rendus plus loin,
+/// posés comme le relief, cachés sur la carte et le globe. Lance les maillages qui manquent ; les
+/// tiles qui en ont à poser vont dans `travaux`. Sans affichage du serveur, ni grain (reçu ou
+/// absent), rien n'est maillé.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn batir(
+    commands: &mut Commands,
+    cadre: Cadre,
+    t: &mut Terrain,
+    affichage: Option<&Affichage>,
+    meshes: &mut Assets<Mesh>,
+    mats_bati: &mut Assets<MatBatiment>,
+    poses: &mut Query<(&mut Transform, &mut Visibility), Without<CameraPrincipale>>,
+    travaux: &mut Travaux,
+) {
+    let Cadre { v, visible, camera } = cadre;
+    let jusqu_a = crate::options::niveau_batiments();
+    let Terrain { tiles, paquets, materiaux_bati, grain, .. } = t;
+    let mut file: Vec<(f32, TileId, usize, Contenu)> = Vec::new();
+    let mut en_vol = 0;
+    for (id, tuile) in tiles.iter_mut() {
+        let Tuile::Prete { sol, niveau, bati: Some(bati), departement, pose, .. } = tuile else { continue };
+        if !visible {
+            pose.placer(None, poses);
+            continue;
+        }
+        let Some(n) = niveau.filter(|n| *n <= jusqu_a) else {
+            pose.rendre(commands, meshes);
+            continue;
+        };
+        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
+        pose.placer(Some(Vec3::new(c[0], c[1], 0.0)), poses);
+        let (Some(affichage), Some(grain)) = (affichage, &*grain) else { continue };
+        if pose.tenue.is_none() {
+            let style = affichage.style(nom(paquets.as_ref(), *departement));
+            pose.tenue = Some(tenue(style, grain, materiaux_bati, mats_bati));
+        }
+        let taches = pose.morceaux.iter().map(|m| m.tache.as_ref().map(|(c, _)| c));
+        let attendus: Vec<Option<&Contenu>> = taches.collect();
+        en_vol += attendus.iter().flatten().count();
+        let attendu = |k: usize, i: u32| attendus[k].is_some_and(|c| c.caches.binary_search(&i).is_ok());
+        pose.details.nettoyer(commands, meshes, bati, attendu);
+        let d = camera.distance(Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0])));
+        if pose.fini() {
+            travaux.push((1, d, Travail::Bati(*id)));
+        }
+        let loin = n > NIVEAU_BATI.min(jusqu_a);
+        file.extend(pose.a_refaire(bati, loin).into_iter().map(|(k, contenu)| (d, *id, k, contenu)));
+    }
+    file.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    for (_, id, k, contenu) in file.into_iter().take(EN_VOL.saturating_sub(en_vol)) {
+        let Some(Tuile::Prete { sol, bati: Some(bati), pose, .. }) = tiles.get_mut(&id) else { continue };
+        if let Some((style, _)) = pose.tenue.clone() {
+            pose.preparer(k, contenu, bati, sol, &style);
+        }
+    }
+    if visible {
+        bati_detail::preparer(t);
+    }
+}
+
+/// Code du département de rang `k` dans `paquets.bin`.
+fn nom(paquets: Option<&Paquets>, k: usize) -> &str {
+    paquets.and_then(|p| p.departements().get(k)).map_or("", |(d, _)| d.as_str())
+}
+
+/// Un style et son matériau de façades, le même pour toutes les tiles.
+fn tenue(
+    style: &Style,
+    grain: &Option<Handle<Image>>,
+    materiaux: &mut BTreeMap<String, (Arc<Style>, Handle<MatBatiment>)>,
+    mats: &mut Assets<MatBatiment>,
+) -> (Arc<Style>, Handle<MatBatiment>) {
+    let nouveau = || {
+        let base =
+            StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
+        let m = MatBatiment { base, extension: Facade::new(&style.facade, grain.clone()) };
+        (Arc::new(style.clone()), mats.add(m))
+    };
+    materiaux.entry(style.id.clone()).or_insert_with(nouveau).clone()
+}
+
+/// Pose les maillages finis de la tile `id`, détails d'abord, tant que `budget` n'est pas atteint ;
+/// rend le nombre de sommets.
+pub(super) fn faire_bati(
+    commands: &mut Commands,
+    v: &Vue,
+    t: &mut Terrain,
+    id: TileId,
+    meshes: &mut Assets<Mesh>,
+    budget: usize,
+) -> usize {
+    let Terrain { tiles, mats_detail, .. } = t;
+    let Some(Tuile::Prete { sol, bati: Some(bati), pose, .. }) = tiles.get_mut(&id) else { return 0 };
+    let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
+    let lieu = Lieu { id, place: Vec3::new(c[0], c[1], 0.0), bati, sol };
+    let mut sommets = mats_detail.as_ref().map_or(0, |m| pose.details.poser(commands, meshes, m, lieu.place, budget));
+    for k in 0..MORCEAUX {
+        if sommets >= budget {
+            break;
+        }
+        sommets += pose.poser(commands, meshes, k, &lieu);
+    }
+    sommets
 }
 
 /// Degré des dégâts d'un état montré, sans le bit de la carcasse brûlée.
@@ -311,28 +410,26 @@ pub(super) fn degats_bati(state: Res<StateRes>, nucleaire: Res<Nucleaire>, mut t
     }
     let h = nucleaire.horloge;
     for (id, tuile) in &mut terrain.tiles {
-        let Tuile::Prete { bati: Some(bati), bati_faits, degats, .. } = tuile else { continue };
+        let Tuile::Prete { bati: Some(bati), pose, .. } = tuile else { continue };
         let Some(etats) = state.0.degats.get(id) else { continue };
         if etats.len() != bati.bats.len() {
             continue;
         }
-        let cle = (std::sync::Arc::as_ptr(etats) as usize, nucleaire.detonations.len(), nucleaire.calage);
-        if degats.arrivees.as_ref().is_none_or(|(c, _)| *c != cle) {
+        let cle = (Arc::as_ptr(etats) as usize, nucleaire.detonations.len(), nucleaire.calage);
+        if pose.arrivees.as_ref().is_none_or(|(c, _)| *c != cle) {
             let arr = arrivees(*id, etats, &bati.centres(), &nucleaire.detonations);
             let n = etats.iter().filter(|&&e| e > 0).count();
             let premier = arr.iter().copied().fold(f64::INFINITY, f64::min) - h;
             info!("P-27 : dégâts de la tile ({}, {}) : {n} bâtiments touchés, front dans {premier:.1} s", id.ix, id.iy);
-            degats.arrivees = Some((cle, arr));
+            pose.arrivees = Some((cle, arr));
         }
-        let Some((cle, arr)) = degats.arrivees.take() else { continue };
+        let Some((cle, arr)) = pose.arrivees.take() else { continue };
         let feux = state.0.feux_bati.get(id);
         let brule = |i: usize| feux.is_some_and(|f| f.get(i) == Some(&BATIMENT_BRULE));
         let voulus = etats.iter().zip(&arr).enumerate().map(|(i, (&e, &a))| montre(e, h >= a, brule(i)));
-        let chute = degats.montrer(voulus, |i| batiments::morceau(&bati.bats[i]), *bati_faits);
-        degats.arrivees = Some((cle, arr));
-        if !chute.is_empty() {
-            degats.chutes.push((chute, sens_du_souffle(*id, &nucleaire.detonations), h));
-        }
+        pose.montrer(voulus, |i| batiments::morceau(&bati.bats[i]));
+        pose.arrivees = Some((cle, arr));
+        pose.souffle = sens_du_souffle(*id, &nucleaire.detonations);
     }
 }
 
@@ -340,7 +437,8 @@ pub(super) fn degats_bati(state: Res<StateRes>, nucleaire: Res<Nucleaire>, mut t
 #[derive(Component)]
 pub(super) struct Chute {
     tile: TileId,
-    debut: f64,
+    /// Première image de la chute (horloge de l'explosion).
+    debut: Option<f64>,
     pivot: f32,
     dir: [f32; 2],
     mesh: Handle<Mesh>,
@@ -353,11 +451,12 @@ pub(super) fn animer_chutes(
     vue: Res<VueRes>,
     nucleaire: Res<Nucleaire>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut chutes: Query<(Entity, &mut Transform, &Chute)>,
+    mut chutes: Query<(Entity, &mut Transform, &mut Chute)>,
 ) {
     let Some(v) = &vue.0 else { return };
-    for (e, mut tr, c) in &mut chutes {
-        let t = ((nucleaire.horloge - c.debut) / DUREE_CHUTE) as f32;
+    for (e, mut tr, mut c) in &mut chutes {
+        let debut = *c.debut.get_or_insert(nucleaire.horloge);
+        let t = ((nucleaire.horloge - debut) / DUREE_CHUTE) as f32;
         if t >= 1.0 {
             commands.entity(e).despawn();
             meshes.remove(&c.mesh);
@@ -379,6 +478,7 @@ mod tests {
 
     use super::super::essais::{centre, tile_en};
     use super::*;
+    use crate::batiments::tests::{bat, rect};
 
     #[test]
     fn front_au_plus_tot_des_explosions() {
@@ -401,18 +501,40 @@ mod tests {
         assert_eq!(montre(BATIMENT_EFFONDRE, true, false), BATIMENT_EFFONDRE);
         assert_eq!(montre(BATIMENT_EVENTRE, true, true), BATIMENT_EVENTRE | batiments::BRULE);
 
-        // Bâtiments 0 et 1 dans le morceau 0, 2 dans le morceau 1, 3 dans le 5, pas encore maillé.
+        // Bâtiments 0 et 1 dans le morceau 0, 2 dans le morceau 1, 3 dans le 5, pas encore posé.
         let morceau = |i: usize| [0, 0, 1, 5][i];
-        let mut d = DegatsBati::default();
-        assert!(d.montrer([0; 4].into_iter(), morceau, 2).is_empty() && !d.a_faire());
+        let mut p = BatiPose::default();
+        for k in [0, 1] {
+            p.morceaux[k].montre = Some(Contenu::default());
+        }
+        let vu = |p: &BatiPose| [0, 1, 5].map(|k| (p.morceaux[k].version, p.morceaux[k].chutes.clone()));
+        p.montrer([0; 4].into_iter(), morceau);
+        assert_eq!(vu(&p), [(0, vec![]), (0, vec![]), (0, vec![])]);
         let voulus = [BATIMENT_EVENTRE, BATIMENT_EFFONDRE, 0, BATIMENT_EFFONDRE];
-        assert_eq!(d.montrer(voulus.into_iter(), morceau, 2), [(1, 0)], "un effondrement à montrer");
-        assert_eq!(d.refaire, [0], "chaque morceau une fois ; le 5 se maillera déjà effondré");
+        p.montrer(voulus.into_iter(), morceau);
+        let attendu = [(1, vec![(1, 0)]), (0, vec![]), (1, vec![])];
+        assert_eq!(vu(&p), attendu, "un effondrement à montrer ; le morceau 5 se posera déjà effondré");
+        assert_eq!((p.etat(1), p.etat(2)), (BATIMENT_EFFONDRE, 0));
         // Rien de neuf : rien à refaire. La carcasse qui brûle ne s'effondre pas une seconde fois.
-        d.refaire.clear();
-        assert!(d.montrer(voulus.into_iter(), morceau, 2).is_empty() && !d.a_faire());
+        p.montrer(voulus.into_iter(), morceau);
+        assert_eq!(vu(&p), attendu);
         let brulee = [voulus[0], voulus[1] | batiments::BRULE, 0, voulus[3]];
-        assert!(d.montrer(brulee.into_iter(), morceau, 2).is_empty());
-        assert_eq!(d.refaire, [0]);
+        p.montrer(brulee.into_iter(), morceau);
+        assert_eq!(vu(&p)[0], (2, vec![(1, 0)]));
+    }
+
+    #[test]
+    fn morceaux_a_refaire_quand_leur_contenu_change() {
+        let bati = Bati::new(vec![bat(1, rect(0.0, 0.0, 12.0, 12.0)), bat(2, rect(300.0, 0.0, 12.0, 12.0))]);
+        let mut p = BatiPose::default();
+        let a_refaire = |p: &BatiPose, loin| p.a_refaire(&bati, loin).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(a_refaire(&p, false), [10, 11], "les seuls qui portent des bâtiments");
+        for k in [10, 11] {
+            p.morceaux[k].montre = Some(Contenu::default());
+        }
+        assert!(a_refaire(&p, false).is_empty());
+        assert_eq!(a_refaire(&p, true), [10, 11], "passé au bâti lointain");
+        p.montrer([0, 1].into_iter(), |i| batiments::morceau(&bati.bats[i]));
+        assert_eq!(a_refaire(&p, false), [11]);
     }
 }

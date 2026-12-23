@@ -7,35 +7,54 @@
 //! densités). Comme des calques empilés : le dernier posé est au-dessus. Le
 //! relief, opaque, cache les couches plates (posées à z = 0) là où il est.
 
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::shader::ShaderRef;
 
-/// Tableau de textures sRGB (`grain::Tableau` : grain des bâtiments et du sol, planches
-/// d'effets), mipmaps compris, couche par couche comme dans le fichier, lu par `sampler`.
-pub fn image_tableau(g: crate::grain::Tableau, sampler: bevy::image::ImageSamplerDescriptor) -> Image {
-    use bevy::asset::RenderAssetUsages;
-    use bevy::render::render_resource::{
-        Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-    };
-    let mut image = Image::new_uninit(
-        Extent3d { width: g.cote, height: g.cote, depth_or_array_layers: g.couches },
-        TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
+use crate::batiments::textures::{self, Textures};
+
+/// Échantillonnage d'une texture répétée, anisotrope : le grain reste net en vue rasante.
+pub fn repete() -> ImageSamplerDescriptor {
+    ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..Default::default()
+    }
+}
+
+/// Image d'un tableau de textures sRGB (`crate::grain`), mipmaps compris.
+pub fn image_tableau(g: crate::grain::Tableau, sampler: ImageSamplerDescriptor) -> Image {
+    tableau([g.cote, g.couches, g.niveaux], g.octets, TextureFormat::Rgba8UnormSrgb, sampler)
+}
+
+/// Image d'un tableau de textures : côté, couches, niveaux de mipmaps ; `octets` couche par couche.
+fn tableau(
+    [cote, couches, niveaux]: [u32; 3],
+    octets: Vec<u8>,
+    format: TextureFormat,
+    sampler: ImageSamplerDescriptor,
+) -> Image {
+    let taille = Extent3d { width: cote, height: cote, depth_or_array_layers: couches };
+    let mut image = Image::new_uninit(taille, TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
     // Les octets portent tous les niveaux : `Image::new` n'en attend qu'un (et le vérifie en
     // compilation de débogage).
-    image.data = Some(g.octets);
-    image.texture_descriptor.mip_level_count = g.niveaux;
+    image.data = Some(octets);
+    image.texture_descriptor.mip_level_count = niveaux;
     image.data_order = TextureDataOrder::LayerMajor;
     image.texture_view_descriptor =
         Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() });
-    image.sampler = bevy::image::ImageSampler::Descriptor(sampler);
+    image.sampler = ImageSampler::Descriptor(sampler);
     image
 }
 
@@ -330,6 +349,54 @@ pub fn mat_route(m: &beta1_common::affichage::Marquage) -> MatRoute {
     }
 }
 
+/// Bâtiments vus de près (B-02, E-01) : extension du matériau standard ; chaque sommet dit sa
+/// matière, sa teinte et son usure, le shader (`detail.wesl`) y pose texture, relief et saleté. Les
+/// mêmes textures servent à tous les styles.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct DetailExt {
+    /// Couleurs des matières opaques.
+    #[texture(100, dimension = "2d_array")]
+    #[sampler(101)]
+    pub couleurs: Handle<Image>,
+    /// Reliefs des matières opaques (normales, x et y).
+    #[texture(102, dimension = "2d_array")]
+    pub reliefs: Handle<Image>,
+    /// Couleurs et découpe des matières ajourées.
+    #[texture(103, dimension = "2d_array")]
+    pub ajours: Handle<Image>,
+}
+
+impl MaterialExtension for DetailExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/detail.wesl".into()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/detail_prepasse.wesl".into()
+    }
+}
+
+/// Matériau des bâtiments vus de près.
+pub type MatDetail = ExtendedMaterial<StandardMaterial, DetailExt>;
+
+/// Matériaux des pièces pleines et des pièces ajourées (découpées, vues des deux faces).
+pub fn mats_detail(t: Textures, images: &mut Assets<Image>, mats: &mut Assets<MatDetail>) -> [Handle<MatDetail>; 2] {
+    let niveaux = t.cote.trailing_zeros() + 1;
+    let mut image = |octets, couches, format| images.add(tableau([t.cote, couches, niveaux], octets, format, repete()));
+    let extension = DetailExt {
+        couleurs: image(t.couleurs, textures::OPAQUES, TextureFormat::Bc1RgbaUnormSrgb),
+        reliefs: image(t.reliefs, textures::OPAQUES, TextureFormat::Bc5RgUnorm),
+        ajours: image(t.ajours, textures::AJOURS, TextureFormat::Bc3RgbaUnormSrgb),
+    };
+    let pleines = StandardMaterial::default();
+    let ajourees = StandardMaterial {
+        alpha_mode: AlphaMode::Mask(0.5),
+        double_sided: true,
+        cull_mode: None,
+        ..StandardMaterial::default()
+    };
+    [pleines, ajourees].map(|base| mats.add(MatDetail { base, extension: extension.clone() }))
+}
+
 /// Mer au large (module `mer`) : teinte et grain de la classe « mer » du sol, dans le
 /// repère du monde (`mer.wesl`).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -442,6 +509,8 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/globe.wesl");
         bevy::asset::embedded_asset!(app, "shaders/facade.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/detail.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/detail_prepasse.wesl");
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
         bevy::asset::embedded_asset!(app, "shaders/routes.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
@@ -454,6 +523,7 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),
             MaterialPlugin::<MatBatiment>::default(),
+            MaterialPlugin::<MatDetail>::default(),
             MaterialPlugin::<MatSol>::default(),
             MaterialPlugin::<MatRoute>::default(),
             MaterialPlugin::<MatArbre>::default(),
