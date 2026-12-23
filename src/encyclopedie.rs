@@ -262,7 +262,8 @@ impl Livre<'_> {
             }
             Rubrique::Armes => {
                 let x = c.armes().get(k)?;
-                (modele(self.porteur(k)), self.description("arme", &x.id), self.arme(e.rang, x))
+                let sujet = Sujet::arme(c, a, e.rang).or_else(|| self.porteur(k));
+                (modele(sujet), self.description("arme", &x.id), self.arme(e.rang, x))
             }
             Rubrique::Munitions => {
                 let b = c.bombes().get(k)?;
@@ -451,8 +452,8 @@ impl Livre<'_> {
         Some(vec![s])
     }
 
-    /// Modèle à montrer pour l'arme `k` : ce qui la porte, le premier du catalogue, un soldat
-    /// d'abord (une arme n'a pas de modèle à elle).
+    /// Modèle à montrer pour l'arme `k` sans modèle à elle (canon, coaxiale) : ce qui la porte, le
+    /// premier du catalogue, un soldat d'abord.
     fn porteur(&self, k: usize) -> Option<Sujet> {
         let c = self.c;
         let porte = |u: &TypeUnite| u.armes.iter().any(|d| usize::from(d.arme.0) == k);
@@ -883,6 +884,21 @@ mod tests {
         assert_eq!(lignes(&fiche(Rubrique::Formations, 1), "Subordonnées"), [("formation-groupe", "×3")]);
         assert_eq!(lignes(&fiche(Rubrique::Formations, 0), "Fait partie de"), [("formation-section", "×3")]);
         assert_eq!(livre.chef(IdFormation(1), 0), Some(IdUnite(0)));
+    }
+
+    /// Une arme à qui le mod donne un modèle se montre elle-même ; les autres, par ce qui les porte.
+    #[test]
+    fn une_arme_montre_son_modele() {
+        use beta1_common::affichage::{GenreModele, Modele};
+        let c = crate::state::tests::catalogue_artillerie();
+        let textes = Textes::new(&c);
+        let mut contenu = crate::batiments::tests::affichage().contenu().clone();
+        contenu.modeles = vec![Modele { genre: GenreModele::Arme, id: "a-canon-25".into(), modele: "canon".into() }];
+        let affichage = Affichage::new(contenu).unwrap_or_else(|_| panic!());
+        let livre = Livre { c: &c, affichage: Some(&affichage), textes: &textes };
+        let image = |k| livre.fiche(entree(Rubrique::Armes, k)).unwrap().image;
+        assert_eq!(image(0), Some(Image::Modele(Sujet::Vehicule("canon".into()))));
+        assert_eq!(image(1), None, "ni modèle, ni porteur");
     }
 
     #[test]

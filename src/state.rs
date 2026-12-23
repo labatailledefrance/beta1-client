@@ -641,7 +641,7 @@ pub fn rayon_max(a: &beta1_common::catalogue::TypeArme) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -770,7 +770,7 @@ mod tests {
 
     /// Un canon de 25 mm à obus explosif de 5 m tiré en direct (arme 0) et un canon de 155 à
     /// tir indirect (arme 1), dont l'obus est une bombe du catalogue, suivie en vol.
-    fn catalogue_artillerie() -> Catalogue {
+    pub fn catalogue_artillerie() -> Catalogue {
         use beta1_common::catalogue::{
             Charge, Contenu, IdBombe, IdRessource, MunitionArme, TirIndirect, TypeArme, TypeBombe, TypeRessource,
             UniteCompte,

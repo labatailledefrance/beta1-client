@@ -1,6 +1,6 @@
 //! Constructions (CONSTRUCTIONS.md) : chantiers et constructions bâties reçus du
 //! serveur, posés sur le relief avec leur modèle (`modeles/constructions.p24v`, et
-//! `modeles/constructions-provisoires.p24v` pour les modèles provisoires) ; une
+//! `modeles/constructions-projet.p24v` pour ceux du projet) ; une
 //! construction qui porte un dépôt (plateforme de largage) prend le modèle
 //! `<modèle>-vide` quand son dépôt est vidé ; un dépôt au sol montre ses stocks en piles ([`piles`]) ;
 //! un chantier est un fantôme couleur papier. Un élément posé sur une pente
@@ -91,13 +91,12 @@ impl Plugin for ConstructionsPlugin {
 #[derive(Clone, Copy)]
 pub(crate) struct ReqConstructions(usize);
 
-/// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : les vrais
-/// modèles, tiers puis du projet, et les provisoires (absents d'une publication ancienne :
-/// sans eux, des pavés) ; puis ce qu'on pose dans les dépôts ([`piles`]).
-const FICHIERS: [&str; 4] = [
+/// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : tiers, puis du
+/// projet (une construction sans modèle est un pavé) ; puis ce qu'on pose dans les dépôts
+/// ([`piles`]).
+const FICHIERS: [&str; 3] = [
     modeles_vehicules::CHEMIN_CONSTRUCTIONS,
     modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
-    modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES,
     modeles_vehicules::CHEMIN_OBJETS_PROJET,
 ];
 
