@@ -15,9 +15,9 @@
 //!
 //! Analogie : la tile transmet la recette de la route (les values d'un chart), le client la rend.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use beta1_common::affichage::{Marquage, Ouvrages};
+use beta1_common::affichage::{Affichage, Marquage, Ouvrages};
 use beta1_common::tile::codes::{DECK_RAILWAY, OCC_SALT, OCC_SEA, ZONE_SOLID, ZONE_WARNING};
 use beta1_common::tile::sections::{Bridge, Deck, Geometry, Junction, Network, Railway, Road};
 
@@ -47,6 +47,27 @@ pub mod profil {
     pub const CARREFOUR: f32 = 9.0;
     /// Béton : tablier, garde-corps, piles, têtes de tunnel.
     pub const BETON: f32 = 10.0;
+    /// Pièce d'un grand ouvrage, à la teinte du sommet.
+    pub const PEINT: f32 = 11.0;
+}
+
+/// Ce que l'affichage du serveur règle des routes.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Reglages {
+    /// Nombres du marquage et des ouvrages.
+    pub marquage: Marquage,
+    /// Ponts d'un grand ouvrage, qui a ses propres piles ([`crate::grands_ouvrages`]).
+    pub grands_ouvrages: BTreeSet<u64>,
+}
+
+impl Reglages {
+    /// Réglages de l'affichage reçu.
+    pub fn new(a: &Affichage) -> Reglages {
+        Reglages {
+            marquage: a.marquage().clone(),
+            grands_ouvrages: a.grands_ouvrages().iter().flat_map(|o| o.ponts.iter().copied()).collect(),
+        }
+    }
 }
 
 /// En deçà, une altitude de la BD TOPO est inconnue (elle vaut −1000).
@@ -284,10 +305,11 @@ pub fn construire(
     reseau: &Network,
     ponts: &[Bridge],
     carrefours: &[Junction],
-    m: &Marquage,
+    reglages: &Reglages,
     occupation: Option<&[u8]>,
     sol: &mut Sol,
 ) -> Routes {
+    let m = &reglages.marquage;
     let routes: Vec<&Road> = reseau
         .roads
         .iter()
@@ -324,7 +346,7 @@ pub fn construire(
         surface(&mut out.rubans, contour, *z);
     }
     tetes_de_tunnel(&mut out.ouvrages, reseau, &rubans, m);
-    out.ponts = ponts.iter().filter_map(|p| Some((p.id, pont(p, m, sol)?))).collect();
+    out.ponts = ponts.iter().filter_map(|p| Some((p.id, pont(p, reglages, sol)?))).collect();
     out
 }
 
@@ -629,6 +651,12 @@ fn tete_de_tunnel(m: &mut Maillage, p: [f32; 2], vers: [f32; 2], z: f32, demi: f
 /// Ajoute un quadrilatère de béton (sens direct vu de sa normale) ; `piece` : tablier, flanc,
 /// dessous, garde-corps, pile.
 fn quad(m: &mut Maillage, p: [[f32; 3]; 4], piece: f32) {
+    facette(m, p, [profil::BETON, piece], [0.0, 0.0, 0.0, 1.0]);
+}
+
+/// Ajoute un quadrilatère (sens direct vu de sa normale) ; `uv_b` : son profil et sa précision,
+/// `couleur` : linéaire, lue par le seul profil [`profil::PEINT`].
+pub(crate) fn facette(m: &mut Maillage, p: [[f32; 3]; 4], uv_b: [f32; 2], couleur: [f32; 4]) {
     let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
     let v = [p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2]];
     let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
@@ -638,8 +666,8 @@ fn quad(m: &mut Maillage, p: [[f32; 3]; 4], piece: f32) {
         m.positions.push(q);
         m.normales.push([c[0] / l, c[1] / l, c[2] / l]);
         m.uv.push([q[0], q[2]]);
-        m.uv_b.push([profil::BETON, piece]);
-        m.couleurs.push([0.0, 0.0, 0.0, 1.0]);
+        m.uv_b.push(uv_b);
+        m.couleurs.push(couleur);
     }
     m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -663,7 +691,9 @@ fn dans_la_tile(p: [f32; 2]) -> bool {
 /// porté (axe, largeur, altitude), garde-corps de part et d'autre, piles réparties le long de
 /// l'ouvrage jusqu'au relief (C-09). Hors de la tile, le relief est inconnu : la pile descend au
 /// niveau de la mer, cachée sous le sol. Sans tronçon porté : rien, l'emprise n'a pas d'altitude.
-fn pont(p: &Bridge, m: &Marquage, sol: &Sol) -> Option<Maillage> {
+/// Un grand ouvrage a ses propres piles : ici, son seul tablier.
+fn pont(p: &Bridge, reglages: &Reglages, sol: &Sol) -> Option<Maillage> {
+    let m = &reglages.marquage;
     let mut o = Maillage::default();
     for d in p.decks.iter().filter(|d| d.points.len() >= 2 && d.points.iter().all(|q| q[2] > ALTITUDE_INCONNUE)) {
         let axe = Axe::new(&d.points);
@@ -677,7 +707,9 @@ fn pont(p: &Bridge, m: &Marquage, sol: &Sol) -> Option<Maillage> {
             let x = |k: usize| axe.total() * k as f32 / tranches as f32;
             tranche(&mut o, axe.point_a(x(k)), axe.point_a(x(k + 1)), demi, &m.ouvrages);
         }
-        piles(&mut o, &axe, demi, sol, &m.ouvrages);
+        if !reglages.grands_ouvrages.contains(&p.id) {
+            piles(&mut o, &axe, demi, sol, &m.ouvrages);
+        }
     }
     (!o.indices.is_empty()).then_some(o)
 }
@@ -791,8 +823,7 @@ mod tests {
         let mut sol = sol_plat(10.0);
         let r = route(vec![[-100.0, 0.0, 0.0], [100.0, 0.0, 0.0]], 2, 0);
         let reseau = Network { roads: vec![r], railways: Vec::new() };
-        let m = Marquage::default();
-        let out = construire(&reseau, &[], &[], &m, None, &mut sol);
+        let out = construire(&reseau, &[], &[], &Reglages::default(), None, &mut sol);
         let rb = &out.rubans;
         assert_eq!(rb.positions.len(), 2 * 101, "un point tous les 2 m, deux sommets par point");
         // Abscisse du tronçon : 100 m au début du morceau.
@@ -818,7 +849,7 @@ mod tests {
             &Network { roads: vec![r], railways: Vec::new() },
             &[p],
             &[],
-            &Marquage::default(),
+            &Reglages::default(),
             None,
             &mut sol,
         );
@@ -844,7 +875,9 @@ mod tests {
         let mut m = Marquage::default();
         m.ouvrages.garde_corps = [3_000, 250];
         m.ouvrages.portee = 16_000;
-        let out = construire(&Network { roads: Vec::new(), railways: vec![v] }, &[p], &[], &m, None, &mut sol);
+        let reseau = Network { roads: Vec::new(), railways: vec![v] };
+        let mut reglages = Reglages { marquage: m, ..Reglages::default() };
+        let out = construire(&reseau, std::slice::from_ref(&p), &[], &reglages, None, &mut sol);
         let (_, pont) = &out.ponts[0];
         let max = |f: fn(&[f32; 3]) -> f32| pont.positions.iter().map(f).fold(f32::MIN, f32::max);
         // Largeur : ballast de deux voies (3,2 + 4,5 m) et les accotements (0,8 m de chaque côté).
@@ -853,6 +886,10 @@ mod tests {
         assert!((max(|q| q[2]) - 23.0).abs() < 1e-3);
         let pieds = pont.positions.iter().filter(|q| q[2] < 0.0).count();
         assert_eq!(pieds, 3 * 4 * 2, "quatre faces par pile, deux sommets au pied de chacune");
+        // Pont d'un grand ouvrage : son tablier, sans les piles générées.
+        reglages.grands_ouvrages.insert(5);
+        let seul = construire(&reseau, &[p], &[], &reglages, None, &mut sol_plat(0.0));
+        assert!(seul.ponts[0].1.positions.iter().all(|q| q[2] > 18.0));
         // La voie au sol monte au viaduc.
         let z_bout = out.rubans.positions[out.rubans.positions.len() - 1][2];
         assert!((z_bout - (20.0 + DESSUS)).abs() < 1e-3, "{z_bout}");
@@ -885,7 +922,7 @@ mod tests {
             level: 0,
             outline: vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
         };
-        let out = construire(&Network::default(), &[], &[j], &Marquage::default(), None, &mut sol);
+        let out = construire(&Network::default(), &[], &[j], &Reglages::default(), None, &mut sol);
         assert_eq!(out.rubans.positions.len(), 5);
         assert_eq!(out.rubans.uv_b[0][0], profil::CARREFOUR);
         assert!(out.rubans.positions.iter().all(|p| (p[2] - (5.0 + DESSOUS + DESSUS_CARREFOUR)).abs() < 1e-3));

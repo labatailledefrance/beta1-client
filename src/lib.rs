@@ -63,6 +63,7 @@ pub mod extrapolation;
 pub mod fond;
 pub mod globe;
 pub mod grain;
+pub mod grands_ouvrages;
 pub mod introduction;
 pub mod inventaire;
 pub mod itineraires;

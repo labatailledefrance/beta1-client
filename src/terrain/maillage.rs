@@ -1,6 +1,8 @@
 //! Maillage de ce qui entoure la caméra : niveau de détail du relief, tiles oubliées, puis les
 //! maillages à refaire (relief, bâtiments, arbres) dans le budget de sommets de l'image.
 
+use std::sync::Arc;
+
 use beta1_common::geo::{Pos, TileId};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -12,6 +14,7 @@ use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::arbres::Palier;
 use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, RouteExt, SolExt};
+use crate::routes::Reglages;
 use crate::vue::Vue;
 use crate::{grain, relief, sol};
 
@@ -118,23 +121,21 @@ pub(super) fn mailler(
     poser_ponts(&mut commands, t);
 }
 
-/// Marquage des routes : celui de l'affichage reçu (mod `base`), pour le matériau et les tiles à
+/// Réglages des routes : ceux de l'affichage reçu (mod `base`), pour le matériau et les tiles à
 /// décoder ; les tiles déjà décodées gardent leurs largeurs.
 fn habiller_routes(
     t: &mut Terrain,
     affichage: Option<&beta1_common::affichage::Affichage>,
     mats_routes: &mut Assets<MatRoute>,
 ) {
-    if let Some(a) = affichage
-        && *t.marquage != *a.marquage()
-    {
-        t.marquage = std::sync::Arc::new(a.marquage().clone());
+    if let Some(r) = affichage.map(Reglages::new).filter(|r| *r != *t.reglages_routes) {
+        t.reglages_routes = Arc::new(r);
         if let Some(mut m) = t.mat_routes.as_ref().and_then(|h| mats_routes.get_mut(h)) {
-            m.extension = RouteExt::new(&t.marquage);
+            m.extension = RouteExt::new(&t.reglages_routes.marquage);
         }
     }
     if t.mat_routes.is_none() {
-        t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(&t.marquage)));
+        t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(&t.reglages_routes.marquage)));
     }
 }
 
@@ -296,7 +297,7 @@ fn faire_relief(
 }
 
 /// Maillage Bevy d'un maillage du relief.
-pub(super) fn mesh(m: relief::Maillage) -> Mesh {
+pub(crate) fn mesh(m: relief::Maillage) -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normales)

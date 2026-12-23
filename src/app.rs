@@ -298,7 +298,7 @@ pub fn application(mode: Mode) -> App {
             // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
-        crate::terrain::TerrainPlugin,
+        (crate::terrain::TerrainPlugin, crate::grands_ouvrages::GrandsOuvragesPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin),
         crate::vehicules::VehiculesPlugin,
         crate::constructions::ConstructionsPlugin,

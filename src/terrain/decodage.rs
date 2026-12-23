@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use beta1_common::affichage::Marquage;
 use beta1_common::geo::TileId;
 use beta1_common::piste::{self, Piste};
 use beta1_common::tile::sections::{self, Bitmap};
@@ -17,7 +16,7 @@ use crate::arbres::{self, Foret};
 use crate::batiments::Bati;
 use crate::modeles_arbres::Region;
 use crate::relief::Sol;
-use crate::routes::{self, Routes};
+use crate::routes::{self, Reglages, Routes};
 use crate::sol;
 
 /// Tiles décodées en même temps, en tâches de fond.
@@ -56,9 +55,9 @@ pub(super) fn lancer(t: &mut Terrain) {
         // Région forestière du département de la tile (modèles d'arbres pondérés).
         let region =
             t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
-        let marquage = t.marquage.clone();
+        let reglages = t.reglages_routes.clone();
         let tache =
-            AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer, &marquage) });
+            AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer, &reglages) });
         t.decodages.push((id, k, tache));
     }
 }
@@ -100,15 +99,15 @@ fn section<T, E>(t: &Tile, id: SectionId, lire: impl FnOnce(&[u8]) -> Result<T, 
 }
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
-/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière), routes (nombres du
-/// `marquage` de l'affichage) ; `Ok(None)` pour une tile sans relief (pleine mer : la carte
+/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière), routes (`reglages` de
+/// l'affichage) ; `Ok(None)` pour une tile sans relief (pleine mer : la carte
 /// suffit). Hors du relief, une section illisible manque, sans perdre la tile.
 fn decoder(
     id: TileId,
     b: &[u8],
     region: Region,
     plus_haute_mer: Option<i32>,
-    marquage: &Arc<Marquage>,
+    reglages: &Arc<Reglages>,
 ) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
@@ -129,7 +128,7 @@ fn decoder(
     let carrefours = section(&t, SectionId::Junctions, sections::junctions).unwrap_or_default();
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
     // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
-    let routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, marquage, occ, &mut sol));
+    let routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, reglages, occ, &mut sol));
     let sous_les_arbres = sol::sous_les_arbres(&classes, reseau.as_ref());
     let voies = sol::voies(&sous_les_arbres);
     let foret =
