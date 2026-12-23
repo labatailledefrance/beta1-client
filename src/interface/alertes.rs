@@ -3,9 +3,8 @@
 //! de supervision : ce qui demande une action, le plus récent d'abord ; un clic
 //! choisit l'unité et la caméra la suit. Pas de résumé du front (D-04).
 //!
-//! Elles sont dans la colonne du haut à droite, sous les territoires, à gauche des
-//! interrupteurs des calques (le bord droit leur reste) ; ses listes s'arrêtent au-dessus de ce
-//! qui monte du bas de l'écran (minicarte, panneaux) : autant de lignes que la place en
+//! Elles sont dans la colonne du haut à droite ; ses listes s'arrêtent au-dessus de ce qui monte
+//! du bas de l'écran (minicarte, panneaux, menus de la barre) : autant de lignes que la place en
 //! laisse, les autres comptées.
 //!
 //! **Journal des alertes** (accessibilité, C-08) : chaque alerte vue depuis l'arrivée dans
@@ -34,10 +33,6 @@ const MARGE: f32 = 12.0;
 /// Écart entre deux lignes d'une liste (px).
 const ECART: f32 = 3.0;
 
-/// Colonne du haut à droite, sous le bandeau et à gauche des interrupteurs des calques : les
-/// territoires (posés plus tard, en tête), les alertes, le journal.
-#[derive(Component)]
-pub struct ColonneDroite;
 /// Pied du journal (pages, fermer).
 #[derive(Component)]
 pub(super) struct PiedJournal;
@@ -188,12 +183,11 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(u32) 
     (l, autres)
 }
 
-/// Colonne du haut à droite (les territoires y viendront en tête) : panneau des alertes,
+/// Colonne du haut à droite, sous le bandeau : panneau des alertes,
 /// caché sans alerte, et journal (à la création de l'interface).
 pub(super) fn poser(commands: &mut Commands) {
     let colonne = commands
         .spawn((
-            ColonneDroite,
             super::SousBandeau,
             Node {
                 position_type: PositionType::Absolute,
@@ -232,15 +226,13 @@ pub fn tiennent(haut: f32, bas: f32, pas: f32, reste: f32) -> usize {
     ((bas - haut - reste) / pas).floor().max(0.0) as usize
 }
 
-/// Range la colonne du haut à droite : à gauche des interrupteurs des calques ; dans chaque panneau (alertes, journal), autant de lignes que la place en laisse
+/// Range la colonne du haut à droite : dans chaque panneau (alertes, journal), autant de lignes que la place en laisse
 /// au-dessus de ce qui monte du bas de l'écran (minicarte, panneaux de l'affichage) et qui
 /// le croise. Mesuré sur la mise en page de l'image d'avant (pixels physiques).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn ranger(
     mut place: ResMut<Place>,
     fenetres: Query<&Window>,
-    mut colonne: Query<&mut Node, With<ColonneDroite>>,
-    bord: Query<&ComputedNode, With<crate::calques::ColonneInterrupteurs>>,
     bas: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
         Or<(With<super::PanneauDe>, With<super::Encombre>)>,
@@ -253,14 +245,6 @@ pub(super) fn ranger(
     lignes: Query<(&ComputedNode, Option<&ClicJournal>), Or<(With<BoutonAlerte>, With<ClicJournal>)>>,
     pied: Query<&ComputedNode, With<PiedJournal>>,
 ) {
-    // À gauche des interrupteurs (pixels logiques).
-    let large = bord.iter().map(|n| n.size().x * n.inverse_scale_factor()).fold(0.0, f32::max);
-    let droite = if large > 0.0 { MARGE + large + MARGE } else { MARGE };
-    if let Ok(mut n) = colonne.single_mut()
-        && n.right != px(droite)
-    {
-        n.right = px(droite);
-    }
     let Ok(f) = fenetres.single() else { return };
     let rect = |n: &ComputedNode, t: &UiGlobalTransform| Rect::from_center_size(t.translation, n.size());
     for (n, t, journal) in &panneaux {

@@ -2,6 +2,10 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::charte::{PAPIER, ligne, texte};
+use crate::interface::barre::{Contenu, FermeLeMenu, MenuBarre};
+use crate::interface::options::touche_action;
+use crate::options::Action;
 
 /// Une couche plate : entité, image, matériau, et maillage drapé (s'il a été fait).
 pub(super) struct Couche {
@@ -134,10 +138,20 @@ pub(super) const TUILES_PAR_PASSE: usize = 64;
 #[derive(Component)]
 pub(super) struct BoutonTerritoire(pub(super) Territoire);
 
+/// Touches des territoires, dans l'ordre de la liste.
+const TOUCHES_TERRITOIRES: [Action; 6] = [
+    Action::Territoire1,
+    Action::Territoire2,
+    Action::Territoire3,
+    Action::Territoire4,
+    Action::Territoire5,
+    Action::Territoire6,
+];
+
 /// Fond des boutons de territoire : courant, autre.
 pub(super) const FOND_COURANT: Color = crate::charte::AMI_FOND;
 
-pub(super) const FOND_AUTRE: Color = crate::charte::PANNEAU;
+pub(super) const FOND_AUTRE: Color = crate::charte::CADRE;
 
 /// Image RGBA (sRGB) d'une couche.
 pub(super) fn image(largeur: u32, hauteur: u32, px: Vec<u8>, garder: bool) -> Image {
@@ -625,34 +639,28 @@ pub(super) fn carte_recevoir(
     }
 }
 
-/// Liste des territoires, en haut à droite, dès que la population est connue : en tête de
-/// la colonne de droite, au-dessus des alertes.
+/// Liste des territoires (métropole et outre-mer), dans leur menu de la barre des affichages, dès
+/// que la population est connue : chacun avec sa touche.
 pub(super) fn liste_territoires(
     mut commands: Commands,
     couches: Res<CouchesPopulation>,
-    colonne: Query<Entity, With<crate::interface::alertes::ColonneDroite>>,
+    menus: Query<(Entity, &Contenu)>,
+    touches: Res<crate::options::Touches>,
     mut faite: Local<bool>,
 ) {
     let (false, Some(pop)) = (*faite, &couches.population) else { return };
     let liste = territoires::territoires(&pop.etendues);
-    let Ok(colonne) = colonne.single() else { return };
-    let e = commands
-        .spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() })
-        .with_children(|c| {
-            for (k, t) in liste.into_iter().enumerate() {
-                c.spawn((
-                    RelativeCursorPosition::default(),
-                    crate::interface::Bloque,
-                    BoutonTerritoire(t),
-                    BackgroundColor(FOND_AUTRE),
-                    BorderColor::all(crate::charte::TRAIT),
-                    Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
-                ))
-                .with_child(Text::new(format!("{} {}", k + 1, t.nom)));
-            }
-        })
-        .id();
-    commands.entity(colonne).insert_children(0, &[e]);
+    let Some((menu, _)) = menus.iter().find(|(_, c)| c.0 == MenuBarre::Territoires) else { return };
+    commands.entity(menu).with_children(|m| {
+        for (k, t) in liste.into_iter().enumerate() {
+            m.spawn((ligne(100.0), BoutonTerritoire(t), FermeLeMenu)).with_children(|b| {
+                if let Some(a) = TOUCHES_TERRITOIRES.get(k) {
+                    b.spawn(touche_action(*a, &touches.texte(*a)));
+                }
+                b.spawn(texte(t.nom, 20.0, PAPIER));
+            });
+        }
+    });
     *faite = true;
 }
 
@@ -668,19 +676,10 @@ pub(super) fn choisir_territoire(
     reglees: Res<crate::options::Touches>,
 ) {
     let Some(v) = &vue.0 else { return };
-    use crate::options::Action;
-    let touches = [
-        Action::Territoire1,
-        Action::Territoire2,
-        Action::Territoire3,
-        Action::Territoire4,
-        Action::Territoire5,
-        Action::Territoire6,
-    ];
     let mut choisi = None;
     let clic = souris.just_pressed(MouseButton::Left);
     for (k, (b, curseur, _)) in boutons.iter().enumerate() {
-        let touche = !externe.clavier && touches.get(k).is_some_and(|t| reglees.juste(*t, &clavier));
+        let touche = !externe.clavier && TOUCHES_TERRITOIRES.get(k).is_some_and(|t| reglees.juste(*t, &clavier));
         if (clic && curseur.cursor_over()) || touche {
             choisi = Some(b.0);
         }

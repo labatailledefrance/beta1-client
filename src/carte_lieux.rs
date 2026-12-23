@@ -158,7 +158,7 @@ fn symbole(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, forme: Forme, c: Color
     }
 }
 
-/// Boutons des catégories présentes, en bas à droite, sous ceux des couches (`calques`) ;
+/// Boutons des catégories présentes, dans le menu Filtres, sous ceux des couches (`calques`) ;
 /// étiquettes des lieux nommés.
 fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Entity, With<SectionLieux>>) {
     let (Some(l), Ok(section)) = (&c.lieux, section.single()) else { return };
@@ -177,21 +177,8 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Ent
         .collect();
     commands.entity(section).with_children(|p| {
         for cat in presentes {
-            p.spawn((
-                RelativeCursorPosition::default(),
-                crate::interface::Bloque,
-                BoutonCategorie(cat),
-                BackgroundColor(crate::charte::PANNEAU),
-                BorderColor::all(crate::charte::TRAIT),
-                Node {
-                    padding: UiRect::axes(px(8), px(1)),
-                    border: UiRect::all(px(1)),
-                    column_gap: px(6),
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|b| {
+            p.spawn((crate::charte::ligne(crate::calques::COLONNE), BoutonCategorie(cat))).with_children(|b| {
+                b.spawn(crate::charte::case());
                 b.spawn(crate::icones::noeud("lieux", ICONES[usize::from(cat).min(ICONES.len() - 1)], 16.0));
                 b.spawn((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat)), EtiquetteLieu(cat)));
             });
@@ -219,20 +206,18 @@ fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Ent
 fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
     mut c: ResMut<CarteLieux>,
-    mut boutons: Query<(&BoutonCategorie, &RelativeCursorPosition, &mut BackgroundColor)>,
+    boutons: Query<(&BoutonCategorie, &RelativeCursorPosition, Entity, &Children)>,
+    mut fonds: Query<&mut BackgroundColor>,
 ) {
     let clic = souris.just_pressed(MouseButton::Left);
     let mut change = false;
-    for (b, curseur, mut fond) in &mut boutons {
+    for (b, curseur, ligne, enfants) in &boutons {
         let k = usize::from(b.0);
         if clic && curseur.cursor_over() {
             c.boutons.0[k] = !c.boutons.0[k];
             change = true;
         }
-        let f = crate::calques::bouton(c.boutons.0[k]);
-        if fond.0 != f {
-            fond.0 = f;
-        }
+        crate::calques::peindre_interrupteur(c.boutons.0[k], ligne, enfants, &mut fonds);
     }
     if change {
         crate::dossiers::ecrire_pref(CLE, &c.boutons.ecrire());

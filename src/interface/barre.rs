@@ -1,0 +1,193 @@
+//! Menus de la barre des affichages (D-04) : **Territoires** (métropole et outre-mer : la caméra
+//! y vole) et **Filtres** (couches et catégories de lieux, C-02). Un menu s'ouvre au-dessus de
+//! son bouton, un seul à la fois ; il se ferme par le même bouton, Échap ou un clic ailleurs.
+//!
+//! Leur contenu vient des autres modules, qui le posent dans [`Contenu`] : les territoires de
+//! `app`, les couches de [`crate::calques`], les lieux de [`crate::carte_lieux`].
+
+use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
+
+use super::defilement::{self, MARGE};
+use super::{BARRE, Encombre, panneau};
+use crate::charte::{interieur, titre};
+
+/// Un menu de la barre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuBarre {
+    Territoires,
+    Filtres,
+}
+
+impl MenuBarre {
+    /// Son titre et sa largeur (px).
+    fn cadre(self) -> (&'static str, f32) {
+        match self {
+            MenuBarre::Territoires => ("Territoires", 280.0),
+            MenuBarre::Filtres => ("Filtres", 440.0),
+        }
+    }
+}
+
+/// Menu ouvert ; `None` : aucun.
+#[derive(Resource, Default)]
+pub struct MenuOuvert(pub Option<MenuBarre>);
+
+/// Où les autres modules posent le contenu d'un menu.
+#[derive(Component)]
+pub struct Contenu(pub MenuBarre);
+/// Un choix qui ferme son menu (un territoire).
+#[derive(Component)]
+pub struct FermeLeMenu;
+/// Bouton d'un menu, dans la barre.
+#[derive(Component)]
+pub(super) struct BoutonMenu(pub(super) MenuBarre);
+/// Panneau d'un menu.
+#[derive(Component)]
+pub(super) struct PanneauMenu(MenuBarre);
+
+/// Panneaux des menus (à la création de l'interface), fermés et vides.
+pub(super) fn poser(commands: &mut Commands) {
+    for m in [MenuBarre::Territoires, MenuBarre::Filtres] {
+        let (nom, largeur) = m.cadre();
+        let noeud = Node {
+            position_type: PositionType::Absolute,
+            right: px(MARGE),
+            bottom: px(BARRE + MARGE),
+            width: px(largeur),
+            display: Display::None,
+            ..default()
+        };
+        // Par-dessus les panneaux et la minicarte ; la liste des alertes s'arrête au-dessus.
+        let e = panneau(commands, noeud, (PanneauMenu(m), Encombre, GlobalZIndex(8)));
+        commands.entity(e).with_children(|p| {
+            p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
+                i.spawn(titre(nom, 22.0));
+                let colonne = Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() };
+                defilement::poser(i, e, colonne, Contenu(m));
+            });
+        });
+    }
+}
+
+/// Ce que fait le joueur : le bouton d'un menu (ou sa touche), ou ce qui ferme (Échap, un clic
+/// ailleurs, un choix fait).
+#[derive(Clone, Copy)]
+enum Geste {
+    Bouton(MenuBarre),
+    Fermer,
+}
+
+/// Menu ouvert après un geste.
+fn apres(ouvert: Option<MenuBarre>, geste: Geste) -> Option<MenuBarre> {
+    match geste {
+        Geste::Bouton(m) if ouvert != Some(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// Bouton, F6 (Filtres), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
+pub(super) fn basculer(
+    clavier: Res<ButtonInput<KeyCode>>,
+    touches: Res<crate::options::Touches>,
+    souris: Res<ButtonInput<MouseButton>>,
+    boutons: Query<(&BoutonMenu, &RelativeCursorPosition)>,
+    panneaux: Query<(&PanneauMenu, &RelativeCursorPosition)>,
+    choix: Query<&RelativeCursorPosition, With<FermeLeMenu>>,
+    mut ouvert: ResMut<MenuOuvert>,
+) {
+    let clic = souris.just_pressed(MouseButton::Left);
+    let bouton = boutons.iter().find(|(_, r)| clic && r.cursor_over).map(|(b, _)| b.0);
+    let geste = if touches.juste(crate::options::Action::Filtres, &clavier) {
+        Geste::Bouton(MenuBarre::Filtres)
+    } else if let Some(m) = bouton {
+        Geste::Bouton(m)
+    } else {
+        let dedans = panneaux.iter().any(|(p, r)| ouvert.0 == Some(p.0) && r.cursor_over);
+        let fait = choix.iter().any(RelativeCursorPosition::cursor_over);
+        if !clavier.just_pressed(KeyCode::Escape) && (!clic || (dedans && !fait)) {
+            return;
+        }
+        Geste::Fermer
+    };
+    let voulu = apres(ouvert.0, geste);
+    if ouvert.0 != voulu {
+        ouvert.0 = voulu;
+    }
+}
+
+/// Montre le menu ouvert au-dessus de son bouton, bord droit sur bord droit.
+pub(super) fn montrer(
+    ouvert: Res<MenuOuvert>,
+    fenetres: Query<&Window>,
+    boutons: Query<(&BoutonMenu, &ComputedNode, &UiGlobalTransform)>,
+    mut panneaux: Query<(&PanneauMenu, &mut Node)>,
+) {
+    let Ok(f) = fenetres.single() else { return };
+    let ecran = f.width() / crate::accessibilite::echelle_ui();
+    for (p, mut n) in &mut panneaux {
+        let d = if ouvert.0 == Some(p.0) { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+        let Some((_, b, t)) = boutons.iter().find(|(b, _, _)| b.0 == p.0) else { continue };
+        let bord = (t.translation.x + b.size().x / 2.0) * b.inverse_scale_factor();
+        let droite = px((ecran - bord).max(0.0).round());
+        if n.right != droite {
+            n.right = droite;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+    use MenuBarre::{Filtres, Territoires};
+
+    /// Menu ouvert après un clic, le curseur sur les nœuds `sur`, `avant` ouvert.
+    fn clic(avant: MenuBarre, sur: impl FnOnce(&mut World)) -> Option<MenuBarre> {
+        let mut w = World::new();
+        w.init_resource::<ButtonInput<KeyCode>>();
+        w.init_resource::<ButtonInput<MouseButton>>();
+        w.insert_resource(crate::options::Touches::lire(""));
+        w.insert_resource(MenuOuvert(Some(avant)));
+        w.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        sur(&mut w);
+        w.run_system_once(basculer).unwrap();
+        w.resource::<MenuOuvert>().0
+    }
+
+    #[test]
+    fn un_clic_dans_un_menu_ne_le_ferme_que_sur_un_territoire() {
+        let dessus = || RelativeCursorPosition { cursor_over: true, normalized: None };
+        // Un filtre : le menu reste ouvert, on en règle plusieurs.
+        let v = clic(Filtres, |w| {
+            w.spawn((PanneauMenu(Filtres), dessus()));
+        });
+        assert_eq!(v, Some(Filtres));
+        // Un territoire : on y va, le menu se ferme.
+        let v = clic(Territoires, |w| {
+            w.spawn((PanneauMenu(Territoires), dessus()));
+            w.spawn((FermeLeMenu, dessus()));
+        });
+        assert_eq!(v, None);
+        // Ailleurs, puis sur le bouton de l'autre menu.
+        assert_eq!(clic(Filtres, |_| {}), None);
+        let v = clic(Filtres, |w| {
+            w.spawn((BoutonMenu(Territoires), dessus()));
+        });
+        assert_eq!(v, Some(Territoires));
+    }
+
+    #[test]
+    fn un_seul_menu_a_la_fois() {
+        assert_eq!(apres(None, Geste::Bouton(Filtres)), Some(Filtres));
+        // Le même bouton le ferme, l'autre le remplace.
+        assert_eq!(apres(Some(Filtres), Geste::Bouton(Filtres)), None);
+        assert_eq!(apres(Some(Filtres), Geste::Bouton(Territoires)), Some(Territoires));
+        assert_eq!(apres(Some(Territoires), Geste::Fermer), None);
+        assert_eq!(apres(None, Geste::Fermer), None);
+    }
+}

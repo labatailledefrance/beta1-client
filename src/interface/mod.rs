@@ -1,7 +1,7 @@
 //! Interface du jeu (Bevy UI) : bandeau du haut (heure, météo, serveur),
 //! barre des affichages en bas (Commandement F1, Construction F2, Logistique
-//! F3, Dissuasion F5 ; à droite, le journal des alertes F4 et les filtres
-//! d'affichage F6), panneaux de l'affichage courant, confirmation des ordres,
+//! F3, Dissuasion F5 ; à droite, le journal des alertes F4 et deux menus,
+//! Territoires et Filtres F6 : [`barre`]), panneaux de l'affichage courant, confirmation des ordres,
 //! retours dans le monde ([`monde`]). La logique pure est dans
 //! [`crate::commandement`].
 //!
@@ -10,8 +10,10 @@
 
 pub mod acces;
 pub mod alertes;
+pub mod barre;
 pub(crate) mod chargement;
 mod construction;
+mod defilement;
 pub(crate) mod dissuasion;
 mod logistique;
 pub mod menu;
@@ -68,11 +70,19 @@ impl Affichage {
 
 /// Bouton de la barre des affichages : son nom et sa touche ; un onglet, ou une bascule à droite
 /// (journal des alertes, filtres d'affichage).
-pub(crate) fn bouton_barre(nom: &str, action: Action, touche: &str) -> impl Bundle {
+fn bouton_barre(nom: &str, action: Action, touche: &str) -> impl Bundle {
+    (cadre_barre(), children![titre(nom, 24.0), options::touche_action(action, touche)])
+}
+
+/// Bouton de la barre des affichages, vide. Barre trop étroite (petit écran, grande échelle de
+/// l'interface) : les boutons se resserrent et leur touche est rognée, aucun ne sort de l'écran.
+fn cadre_barre() -> impl Bundle {
     (
         RelativeCursorPosition::default(),
         Node {
             height: px(42),
+            min_width: px(0),
+            overflow: Overflow::clip_x(),
             padding: UiRect::new(px(14), px(16), px(0), px(0)),
             column_gap: px(10),
             align_items: AlignItems::Center,
@@ -81,7 +91,6 @@ pub(crate) fn bouton_barre(nom: &str, action: Action, touche: &str) -> impl Bund
         },
         BackgroundColor(CADRE),
         BorderColor::all(TRAIT),
-        children![titre(nom, 24.0), options::touche_action(action, touche)],
     )
 }
 
@@ -175,7 +184,7 @@ struct Bandeau;
 /// Rangé sous le bandeau (colonnes du haut à droite, confirmation des ordres) : suit sa hauteur.
 #[derive(Component)]
 pub(super) struct SousBandeau;
-/// Monte du bas de l'écran hors des panneaux d'un affichage (la minicarte) : les listes de la
+/// Monte du bas de l'écran hors des panneaux d'un affichage (la minicarte, un menu) : les listes de la
 /// colonne des alertes s'arrêtent au-dessus.
 #[derive(Component)]
 pub struct Encombre;
@@ -230,6 +239,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<patrouille::Patrouillage>()
             .init_resource::<alertes::Journal>()
             .init_resource::<alertes::Place>()
+            .init_resource::<barre::MenuOuvert>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
@@ -254,7 +264,8 @@ impl Plugin for InterfacePlugin {
             (
                 souris_sur_interface,
                 changer_affichage.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                (crate::calques::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme), onglets, bascules),
+                (barre::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme), barre::montrer, onglets, bascules)
+                    .chain(),
                 bandeau,
                 selection,
                 (choisir_carte, fiche_cliquee).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -265,9 +276,10 @@ impl Plugin for InterfacePlugin {
                 construction::etiquette,
                 construction::liste_chantiers,
                 logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                (chargement::choisir, chargement::ranger).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
+                chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
                     sous_bandeau,
+                    defilement::ranger.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     alertes::ranger.run_if(jeu_ouvert),
                     alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     alertes::journal.run_if(jeu_ouvert),
@@ -408,6 +420,7 @@ fn poser(mut commands: Commands) {
     chargement::poser(&mut commands);
     dissuasion::poser(&mut commands);
     alertes::poser(&mut commands);
+    barre::poser(&mut commands);
 
     // Confirmation des ordres.
     commands
@@ -498,10 +511,14 @@ fn poser_barre(commands: &mut Commands) {
             for (a, nom, t, action) in Affichage::TOUS {
                 b.spawn((Onglet(a), bouton_barre(nom, action, t)));
             }
-            // À droite : le journal des alertes et les filtres d'affichage, qui s'ouvrent par-dessus.
+            // À droite : le journal des alertes et les menus, qui s'ouvrent par-dessus. Chaque
+            // territoire a sa touche, montrée dans le menu.
             b.spawn(Node { flex_grow: 1.0, ..default() });
             b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
-            b.spawn((crate::calques::BoutonFiltres, bouton_barre("Filtres", Action::Filtres, "F6")));
+            let territoires = (cadre_barre(), children![titre("Territoires", 24.0)]);
+            b.spawn((barre::BoutonMenu(barre::MenuBarre::Territoires), territoires));
+            let filtres = bouton_barre("Filtres", Action::Filtres, "F6");
+            b.spawn((barre::BoutonMenu(barre::MenuBarre::Filtres), filtres));
         });
 }
 
@@ -685,21 +702,22 @@ fn changer_affichage(
     }
 }
 
-/// Allure des bascules de la barre : journal des alertes, filtres d'affichage, ouverts ou non.
+/// Allure des bascules de la barre : journal des alertes et menus, ouverts ou non.
 #[allow(clippy::type_complexity)]
 fn bascules(
     journal: Res<alertes::Journal>,
-    filtres: Res<crate::calques::Filtres>,
+    menu: Res<barre::MenuOuvert>,
     mut boutons: Query<
-        (Has<alertes::BoutonJournal>, &mut Node, &mut BackgroundColor, &mut BorderColor),
-        Or<(With<alertes::BoutonJournal>, With<crate::calques::BoutonFiltres>)>,
+        (Option<&barre::BoutonMenu>, &mut Node, &mut BackgroundColor, &mut BorderColor),
+        Or<(With<alertes::BoutonJournal>, With<barre::BoutonMenu>)>,
     >,
 ) {
-    if !journal.is_changed() && !filtres.is_changed() {
+    if !journal.is_changed() && !menu.is_changed() {
         return;
     }
-    for (j, mut n, mut f, mut b) in &mut boutons {
-        allure(if j { journal.ouvert } else { filtres.0 }, &mut n, &mut f, &mut b);
+    for (m, mut n, mut f, mut b) in &mut boutons {
+        let ouvert = m.map_or(journal.ouvert, |m| menu.0 == Some(m.0));
+        allure(ouvert, &mut n, &mut f, &mut b);
     }
 }
 
