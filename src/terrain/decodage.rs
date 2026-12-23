@@ -35,6 +35,8 @@ pub(super) struct Decodee {
     pub foret: Option<Foret>,
     /// Cases de 2 m où l'on bâtit.
     pub constructibles: Option<Bitmap>,
+    /// Cases d'une route ou d'une voie ferrée (`sol::voies`).
+    pub voies: Bitmap,
     pub pistes: Vec<Piste>,
     /// Estran : (case, altitude en cm), par altitude.
     pub estran: Vec<(u32, i32)>,
@@ -129,6 +131,7 @@ fn decoder(
     // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
     let routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, marquage, occ, &mut sol));
     let sous_les_arbres = sol::sous_les_arbres(&classes, reseau.as_ref());
+    let voies = sol::voies(&sous_les_arbres);
     let foret =
         occ.map(|o| arbres::semer(id, o, &sous_les_arbres)).filter(|a| !a.is_empty()).map(|a| Foret::new(a, region));
     // Cases constructibles et estran : le même calcul que le serveur.
@@ -145,7 +148,7 @@ fn decoder(
     };
     let pistes = section(&t, SectionId::Places, sections::places).map(|l| piste::pistes(&l)).unwrap_or_default();
     let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
-    Ok(Some(Decodee { sol, bati, classes, foret, constructibles, pistes, estran, communes, occupation, routes }))
+    Ok(Some(Decodee { sol, bati, classes, foret, constructibles, voies, pistes, estran, communes, occupation, routes }))
 }
 
 #[cfg(test)]

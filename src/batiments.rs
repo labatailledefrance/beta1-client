@@ -393,8 +393,9 @@ pub(crate) mod tests {
             facade: Default::default(),
             habitat: Default::default(),
         };
-        Affichage::new(Contenu { styles: vec![s], modeles: Vec::new(), marquage: Default::default() })
-            .unwrap_or_else(|_| panic!())
+        let contenu =
+            Contenu { styles: vec![s], modeles: Vec::new(), marquage: Default::default(), grands_ouvrages: Vec::new() };
+        Affichage::new(contenu).unwrap_or_else(|_| panic!())
     }
 
     pub(crate) fn style() -> Style {
