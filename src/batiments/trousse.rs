@@ -201,6 +201,29 @@ impl Trousse {
         self.poly(&p, fi);
     }
 
+    /// Nappe courbe, aux normales lissées : rangées de même longueur, du bas vers le haut, chacune de
+    /// gauche à droite vue de l'extérieur ; matière projetée à plat.
+    pub fn nappe(&mut self, g: &[Vec<P3>], fi: Fini) {
+        let e = fi.mat.echelle();
+        let normale = |j: usize, k: usize| {
+            let l = &g[j];
+            let du = sub(l[(k + 1).min(l.len() - 1)], l[k.saturating_sub(1)]);
+            let dv = sub(g[(j + 1).min(g.len() - 1)][k], g[j.saturating_sub(1)][k]);
+            let n = croix(du, dv);
+            if norme(n) > 1e-6 { unite(n) } else { [0.0, 0.0, 1.0] }
+        };
+        for j in 0..g.len().saturating_sub(1) {
+            for k in 0..g[j].len().min(g[j + 1].len()).saturating_sub(1) {
+                let q = [(j, k), (j, k + 1), (j + 1, k + 1), (j + 1, k)];
+                for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                    let p = t.map(|(j, k)| g[j][k]);
+                    let n = t.map(|(j, k)| normale(j, k));
+                    self.emettre(&p, Some(&p.map(|p| [p[0] / e, p[1] / e])), Some(&n), fi);
+                }
+            }
+        }
+    }
+
     fn emettre(&mut self, pts: &[P3], uv: Option<&[P2]>, normales: Option<&[P3]>, fi: Fini) {
         // Sommets confondus retirés.
         let mut q: Vec<usize> = Vec::with_capacity(pts.len());
@@ -619,6 +642,30 @@ pub(super) mod tests {
         let c = [9.5, 1.0, 2.5];
         for (p, n) in m.plein.positions.iter().zip(&m.plein.normales) {
             assert!(dot(sub(*p, c), *n) > 0.0);
+        }
+    }
+
+    #[test]
+    fn nappe_lissee() {
+        // Un talus qui tourne autour d'un coin : tout regarde vers le haut et dehors.
+        let mut m = Trousse::new(1);
+        let rang = |r: f32, z: f32| -> Vec<P3> {
+            (0..7)
+                .map(|k| {
+                    let (s, c) = (k as f32 * 0.25).sin_cos();
+                    [r * c, r * s, z]
+                })
+                .collect()
+        };
+        m.nappe(&[rang(3.0, 0.0), rang(1.5, 0.8), rang(0.0, 2.0)], fini(Mat::Gravier, 0xffffff));
+        assert_eq!(m.plein.indices.len(), 3 * (12 + 6));
+        for (p, n) in m.plein.positions.iter().zip(&m.plein.normales) {
+            assert!((norme(*n) - 1.0).abs() < 1e-4 && n[2] > 0.0);
+            assert!(p[0] * n[0] + p[1] * n[1] > -1e-4);
+        }
+        for t in m.plein.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|k| m.plein.positions[k as usize]);
+            assert!(croix(sub(b, a), sub(c, a))[2] > 0.0);
         }
     }
 

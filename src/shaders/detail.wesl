@@ -119,6 +119,11 @@ fn bruit(p: vec3<f32>, n: i32) -> f32 {
     return somme / total;
 }
 
+// Couleurs passées au soleil : les teintes vives s'éteignent, les pâles ne bougent pas.
+fn passer(c: vec3<f32>) -> vec3<f32> {
+    return mix(vec3(max(c.r, max(c.g, c.b))), c, 0.86);
+}
+
 // Le temps passé sur une matière : `p` en mètres dans la tile, `h` au-dessus du rez-de-chaussée,
 // `egout` sous le bord du toit, `sale` part de salissure.
 fn patine(c: vec3<f32>, couche: u32, mousses: f32, p: vec3<f32>, h: f32, egout: f32, sale: f32) -> vec3<f32> {
@@ -139,7 +144,7 @@ fn patine(c: vec3<f32>, couche: u32, mousses: f32, p: vec3<f32>, h: f32, egout: 
     if mousses > 0.0 {
         if couche >= 12u && couche <= 14u {
             // Terre cuite passée : moins de rouge, plus de brun.
-            out *= vec3(0.90, 0.78, 0.47);
+            out *= vec3(0.90, 0.86, 0.62);
         }
         let plaques = saturate((bruit(p * 0.9, 4) - 0.5) * 3.4);
         out = mix(out, vec3(0.085, 0.088, 0.050), plaques * mousses);
@@ -204,6 +209,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         pbr_input.material.perceptual_roughness = s.x;
         pbr_input.material.metallic = s.y;
     }
+    c = passer(c);
     pbr_input.material.reflectance = vec3(reflet);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,

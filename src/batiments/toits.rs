@@ -5,7 +5,7 @@
 //! s'en déduisent par des découpes de polygones convexes : ni booléen, ni cas particulier pour une
 //! noue, une demi-croupe ou un pignon coupé par une aile plus basse.
 
-use super::trousse::{P2, aire, aretes, decaler_par, dist};
+use super::trousse::{P2, aire, aretes, decaler_par, dedans, dist};
 
 /// Pan de toit : altitude `g · p + c`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -301,6 +301,17 @@ impl Face {
     }
 }
 
+/// Pan de mur intérieur : une aile y dépasse les autres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Refend {
+    /// Bouts, l'extérieur de l'aile à droite.
+    pub mur: [P2; 2],
+    /// Altitude des autres ailes à chaque bout.
+    pub bas: P2,
+    /// Altitude de l'aile à chaque bout.
+    pub haut: P2,
+}
+
 /// Toit d'un bâtiment.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Toiture {
@@ -311,6 +322,15 @@ pub struct Toiture {
     pub decoupe: Vec<[(P2, bool); 3]>,
     /// Altitude d'un toit plat.
     pub z0: f32,
+}
+
+impl Refend {
+    /// `r`, qui suit, est dans l'alignement : un seul pan suffit.
+    fn prolonge(&self, r: &Refend) -> bool {
+        let t = dist(self.mur[0], self.mur[1]) / dist(self.mur[0], r.mur[1]).max(1e-3);
+        let droit = |a: P2, b: P2| (a[0] + (b[1] - a[0]) * t - a[1]).abs() < 0.015;
+        droit(self.bas, r.bas) && droit(self.haut, r.haut)
+    }
 }
 
 impl Toiture {
@@ -369,7 +389,8 @@ impl Toiture {
                     let e = if o < i { 2e-3 } else { -2e-3 };
                     let mut region: Vec<(P2, f32)> =
                         autre.plans.iter().map(|q| ([q.g[0] - p.g[0], q.g[1] - p.g[1]], q.c - p.c + e)).collect();
-                    region.extend(aretes(&autre.dom).map(|(a, b)| {
+                    // Ses murs, pas son débord : sous un débord plus haut, le pan continue.
+                    region.extend(aretes(&autre.murs).map(|(a, b)| {
                         let g = [a[1] - b[1], b[0] - a[0]];
                         (g, -g[0] * a[0] - g[1] * a[1])
                     }));
@@ -379,6 +400,55 @@ impl Toiture {
             }
         }
         if self.decoupe.is_empty() { out } else { self.decouper(&out) }
+    }
+
+    /// Le toit garde ce point : dans la découpe, s'il en a une.
+    pub fn garde(&self, q: P2) -> bool {
+        self.decoupe.is_empty() || self.decoupe.iter().any(|t| dedans(q, &t.map(|c| c.0)))
+    }
+
+    /// Murs intérieurs qui dépassent des ailes plus basses : bouts d'une aile contre une autre.
+    pub fn refends(&self) -> Vec<Refend> {
+        let mut out: Vec<Refend> = Vec::new();
+        if self.ailes.len() < 2 {
+            return out;
+        }
+        for (i, aile) in self.ailes.iter().enumerate() {
+            for (a, b) in aretes(&aile.murs) {
+                let l = dist(a, b).max(1e-3);
+                let n = ((l / 0.25) as usize).clamp(4, 60);
+                let u = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+                // Juste dedans : cette aile ; juste dehors : les autres.
+                let point = |k: usize, d: f32| {
+                    let s = l * k as f32 / n as f32;
+                    [a[0] + u[0] * s + u[1] * d, a[1] + u[1] * s - u[0] * d]
+                };
+                let bas = |k: usize| {
+                    let q = point(k, 0.03);
+                    let autres = self.ailes.iter().enumerate().filter(|(j, o)| *j != i && o.couvre(q, 0.0));
+                    autres.map(|(_, o)| o.z(q)).fold(f32::MIN, f32::max)
+                };
+                let mut suite = false;
+                for k in 0..n {
+                    let mur = [point(k, 0.0), point(k + 1, 0.0)];
+                    let (za, zb) = (bas(k), bas(k + 1));
+                    let (ha, hb) = (aile.z(point(k, -0.02)), aile.z(point(k + 1, -0.02)));
+                    let vu =
+                        za.min(zb) > f32::MIN && (ha - za).max(hb - zb) >= 0.03 && mur.iter().all(|q| self.garde(*q));
+                    if !vu {
+                        suite = false;
+                        continue;
+                    }
+                    let r = Refend { mur, bas: [za.min(ha), zb.min(hb)], haut: [ha, hb] };
+                    match out.last_mut().filter(|_| suite) {
+                        Some(d) if d.prolonge(&r) => (d.mur[1], d.bas[1], d.haut[1]) = (r.mur[1], r.bas[1], r.haut[1]),
+                        _ => out.push(r),
+                    }
+                    suite = true;
+                }
+            }
+        }
+        out
     }
 
     /// Faces coupées par l'emprise.
@@ -480,6 +550,25 @@ mod tests {
         let double = Toiture { ailes: vec![a.clone(), a], ..Toiture::default() };
         assert!((plan(&double.faces()) - 128.0).abs() < 0.05);
         assert!(b.z([-5.0, 4.0]) > 6.9);
+    }
+
+    #[test]
+    fn debord_au_dessus_d_une_aile() {
+        // Un appentis plus haut que l'égout du grand toit : le pan continue sous son débord, et un
+        // refend ferme l'écart au droit de son mur.
+        let a = Aile::pans(Rect::droit([-5.0, 5.0], [-3.0, 3.0]), 4.0, 1.5, [None; 2], [0.0; 4]);
+        let r = Rect { c: [0.0, -3.0], a: [0.0, 1.0], l: 2.0, w: 2.0 };
+        let b = Aile::appentis(r, 4.0, 0.35, [0.5, 0.0, 0.5, 0.3]);
+        let t = Toiture { ailes: vec![a, b], ..Toiture::default() };
+        let sous = t.faces().iter().filter(|f| f.aile == 0).any(|f| {
+            let q = f.points();
+            dedans([2.25, -2.8], &q)
+        });
+        assert!(sous, "le grand pan manque sous le débord");
+        let cotes = t.refends().iter().filter(|r| r.mur.iter().all(|p| (p[0] - 2.0).abs() < 1e-3)).count();
+        assert!(cotes >= 1, "{:?}", t.refends());
+        assert!(t.refends().len() < 12, "pans alignés réunis");
+        assert!(t.refends().iter().all(|r| r.haut[0] >= r.bas[0] && r.haut[1] >= r.bas[1]));
     }
 
     #[test]

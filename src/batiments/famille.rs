@@ -10,7 +10,7 @@ use super::matiere::{Fini, Mat, fini};
 use super::ouvertures::{Etat, Fen, Ouv, Pan, etat, hauteur, marches, pan, socle, travees};
 use super::toits::{Aile, Plan, Rect, Toiture};
 use super::trousse::{P2, Trousse, aretes};
-use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, principal, teinte, varier};
+use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, facade, teinte, varier};
 
 /// Modèle d'un bâtiment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,7 +35,7 @@ pub enum Famille {
     Silo,
     /// Tribune de stade.
     Tribune,
-    /// Mairie, école, bâtiment public.
+    /// Mairie.
     Mairie,
     /// Église.
     Eglise,
@@ -73,6 +73,9 @@ pub(super) const CREOLE: u8 = 9;
 pub(super) const ATLANTIQUE: u8 = 10;
 const _: () = assert!(HABITATS.len() == ATLANTIQUE as usize + 2);
 
+/// Emprise (m²) à partir de laquelle une construction légère agricole est une étable, et non un abri.
+const ETABLE: f32 = 200.0;
+
 /// Nature « Industriel, agricole ou commercial ».
 const ACTIVITE: u8 = 1;
 
@@ -94,14 +97,19 @@ const NATURES: [Famille; 13] = [
 ];
 
 impl Famille {
-    /// Famille d'un bâtiment ; `plat` : la BD TOPO lui donne un toit-terrasse.
-    pub fn new(b: &Building, c: &Corps<'_>, plat: bool) -> Famille {
+    /// Famille d'un bâtiment ; `plat` : la BD TOPO lui donne un toit-terrasse ; `mairie` : la tile y
+    /// place une mairie.
+    pub fn new(b: &Building, c: &Corps<'_>, plat: bool, mairie: bool) -> Famille {
         if let Some(f) = Famille::de_nature(b.nature) {
             return f;
         }
         let s = c.surface();
-        if b.light {
+        if b.light && !(b.usage1 == AGRICOLE && s >= ETABLE) {
             return Famille::Legere;
+        }
+        // Une mairie récente, de béton ou à terrasse, reste un immeuble ordinaire.
+        if mairie && !plat && !matches!(c.materiaux.0, 3 | 5) {
+            return Famille::Mairie;
         }
         match b.usage1 {
             ANNEXE => Famille::Annexe,
@@ -111,7 +119,6 @@ impl Famille {
             COMMERCE if s > 450.0 && c.h < 11.0 && c.niveaux <= 2 => Famille::Commerce,
             _ if b.nature == ACTIVITE && s > 250.0 => Famille::Industriel,
             _ if s < 24.0 && c.h < 3.6 => Famille::Annexe,
-            _ if public(b, c, s) => Famille::Mairie,
             _ => Famille::Habitat(habitat(c, plat)),
         }
     }
@@ -119,6 +126,11 @@ impl Famille {
     /// Famille que donne la seule nature, pour celles qui sont remarquables.
     pub fn de_nature(nature: u8) -> Option<Famille> {
         usize::from(nature).checked_sub(2).and_then(|k| NATURES.get(k)).copied()
+    }
+
+    /// Bâtiment d'activité, bâti autrement que les maisons d'à côté.
+    pub fn activite(self) -> bool {
+        matches!(self, Famille::Commerce | Famille::Industriel | Famille::Agricole | Famille::Sportif | Famille::Legere)
     }
 
     /// Bâtiment rare et haut, montré en détail de plus loin.
@@ -135,20 +147,6 @@ impl Famille {
                 | Famille::Phare
         )
     }
-}
-
-/// Bâtiment public d'avant-guerre : sans logement, isolé, symétrique, d'une taille de mairie.
-fn public(b: &Building, c: &Corps<'_>, s: f32) -> bool {
-    let services = b.usage1 == COMMERCE || b.usage2 == COMMERCE;
-    let ancien = b.materials.and_then(|m| principal(m.0)).is_some_and(|m| matches!(m, 1 | 2 | 4));
-    services
-        && ancien
-        && b.dwellings.unwrap_or(0) == 0
-        && (2..=3).contains(&c.niveaux)
-        && (120.0..420.0).contains(&s)
-        && c.largeur() > 12.0
-        && c.rectangles().len() == 1
-        && c.cotes().iter().all(Cote::libre)
 }
 
 /// Habitat selon le gabarit, l'âge que trahissent les matériaux, et le style régional.
@@ -171,6 +169,12 @@ fn habitat(c: &Corps<'_>, plat: bool) -> u8 {
     h.ancienne
 }
 
+/// Bâtiment d'élevage à claire-voie, et non grange de maçonnerie : grand, et d'autre chose que de
+/// pierre ou de brique s'il est bas.
+pub fn elevage(b: &Corps<'_>, mur: Mat) -> bool {
+    b.surface() >= 90.0 && (b.h >= 7.0 || !matches!(mur, Mat::Granite | Mat::Moellon | Mat::Brique))
+}
+
 /// Matières et teintes d'un bâtiment, les mêmes de près et de loin.
 #[derive(Debug, Clone, Copy)]
 pub struct Teintes {
@@ -185,10 +189,32 @@ pub struct Teintes {
 }
 
 impl Teintes {
+    /// Murs et toit d'une famille au gros œuvre partout le même.
+    fn propres(f: Famille) -> Option<[Fini; 2]> {
+        Some(match f {
+            Famille::Silo => [fini(Mat::Tole, 0xb0b4b4), fini(Mat::Tole, 0xa8acac)],
+            Famille::Serre => [fini(Mat::Verre, VERRE); 2],
+            Famille::Phare => [taille(0xdedcd4), uni(0xa83c34)],
+            Famille::Moulin => [fini(Mat::Enduit, 0xdcd6c8), fini(Mat::Ardoise, 0x77695a)],
+            _ => return None,
+        })
+    }
+
     /// Teintes d'un bâtiment de famille `f` aux couleurs de son style.
     pub fn new(f: Famille, c: &Corps<'_>) -> Teintes {
+        if let Some([mur, toit]) = Teintes::propres(f) {
+            return Teintes { mur, toit, volet: uni(0x5a6a70), porte: 0x5a6a70 };
+        }
         let (s, g) = (c.style, c.graine);
         let (mur, toit) = c.materiaux;
+        // Toit de tôle, faute de mieux : celle des toits de métal du pays.
+        let tole =
+            matches!(f, Famille::Agricole | Famille::Annexe | Famille::Legere | Famille::Industriel | Famille::Sportif);
+        let toit = if tole && toit == 0 { 3 } else { toit };
+        // « Bois » : la charpente d'un colombage, dont le mur est l'enduit ; les planches peintes
+        // des îles, à la couleur du pays.
+        let peint = matches!(f, Famille::Habitat(COLOMBAGES | CREOLE | ATLANTIQUE)) && mur == 6;
+        let mur = if peint { 0 } else { mur };
         let tm = teinte(&s.murs[usize::from(mur).min(s.murs.len() - 1)], g, 5);
         let tt = teinte(&s.toits[usize::from(toit).min(s.toits.len() - 1)], g, 9);
         let couleur = |t, k| {
@@ -216,6 +242,8 @@ impl Teintes {
             (Famille::Sportif, _) => Mat::BetonLisse,
             (Famille::Agricole, 0) => Mat::Parpaing,
             (Famille::Agricole, 1 | 2) => pierre,
+            // Un garage de la couleur de la brique est en brique.
+            (Famille::Annexe, 0) if ecart(tm) > 60 => Mat::Brique,
             (Famille::Annexe, 0) => Mat::Parpaing,
             (_, 3 | 5) => Mat::Enduit,
             _ => pierre,
@@ -241,12 +269,17 @@ impl Teintes {
             _ if ecart(tt) > 30 => tuile,
             _ => Mat::Ardoise,
         };
-        let volet = teinte(&s.facade.volets, g, 11);
-        // Un magasin a le bardage de son enseigne, pas la teinte du pays.
-        let mur = if f == Famille::Commerce { fini(mur, 0xc9c8c2) } else { Fini { mat: mur, c: couleur(tm, 1) } };
+        let volets = &s.facade.volets;
+        let volet = volets.get(facade::volets(g, volets.len())).copied().unwrap_or([128; 3]);
+        let mur = match f {
+            // Un magasin a le bardage de son enseigne, pas la teinte du pays.
+            Famille::Commerce => fini(mur, 0xc9c8c2),
+            Famille::Agricole if elevage(c, mur) => bois(0x8a7458),
+            _ => Fini { mat: mur, c: couleur(tm, 1) },
+        };
         Teintes {
             mur,
-            toit: Fini { mat: toit, c: couleur(tt, 2) },
+            toit: if toit == Mat::ToleRouille { fini(toit, 0x7c5342) } else { Fini { mat: toit, c: couleur(tt, 2) } },
             volet: Fini { mat: Mat::PlanchesPeintes, c: couleur(volet, 12) },
             porte: u32::from_be_bytes([0, volet[0], volet[1], volet[2]]),
         }
@@ -448,6 +481,9 @@ fn chapelles(c: &Corps<'_>) -> Toiture {
     }
     Toiture { ailes, decoupe: Vec::new(), z0: h }
 }
+
+/// Verre d'une serre, le jour.
+pub const VERRE: u32 = 0x93a8a2;
 
 /// Un bâtiment à dessiner : son corps, son toit, ses teintes.
 pub struct Projet<'a> {

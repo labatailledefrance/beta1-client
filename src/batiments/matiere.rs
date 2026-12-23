@@ -212,8 +212,6 @@ pub mod textes {
 
     /// « MAIRIE ».
     pub const MAIRIE: Texte = texte(Mat::Texte, 0, 6.02);
-    /// « ÉCOLE ».
-    pub const ECOLE: Texte = texte(Mat::Texte, 1, 4.11);
     /// « LIBERTÉ · ÉGALITÉ · FRATERNITÉ ».
     pub const DEVISE: Texte = texte(Mat::Texte, 2, 22.05);
     /// « BOULANGERIE ».
