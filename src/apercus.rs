@@ -67,7 +67,7 @@ const GRACE: f32 = 0.15;
 /// Ce que montre un aperçu.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Sujet {
-    /// Véhicule, aéronef, navire ou munition : `modeles/vehicules/<nom>.p24v`.
+    /// Véhicule, aéronef, navire, arme ou munition : `modeles/vehicules/<nom>.p24v`.
     Vehicule(String),
     /// Personnage animé : `modeles/<nom>.vat`.
     Personnage(String),
@@ -101,6 +101,12 @@ impl Sujet {
     pub fn navire(c: &Catalogue, a: Option<&Affichage>, genre: u16) -> Option<Sujet> {
         let t = c.navires().get(usize::from(genre))?;
         Some(Sujet::Vehicule(a?.modele(GenreModele::Navire, &t.id)?.to_owned()))
+    }
+
+    /// Arme seule, si le mod lui donne un modèle.
+    pub fn arme(c: &Catalogue, a: Option<&Affichage>, genre: u16) -> Option<Sujet> {
+        let t = c.armes().get(usize::from(genre))?;
+        Some(Sujet::Vehicule(a?.modele(GenreModele::Arme, &t.id)?.to_owned()))
     }
 
     pub fn construction(c: &Catalogue, a: Option<&Affichage>, genre: u16) -> Option<Sujet> {

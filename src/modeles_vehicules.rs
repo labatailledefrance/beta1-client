@@ -29,8 +29,6 @@ pub const DOSSIER: &str = "modeles/vehicules";
 pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
 /// Constructions modélisées par le projet (beta1-assets, `blender/constructions.py`), même format.
 pub const CHEMIN_CONSTRUCTIONS_PROJET: &str = "modeles/constructions-projet.p24v";
-/// Modèles provisoires des constructions (beta1-assets, `blender/provisoires.py`).
-pub const CHEMIN_CONSTRUCTIONS_PROVISOIRES: &str = "modeles/constructions-provisoires.p24v";
 /// Cargaison et piles des dépôts (beta1-assets, `blender/objets.py`), même format.
 pub const CHEMIN_OBJETS_PROJET: &str = "modeles/objets-projet.p24v";
 /// Niveaux de détail par pièce.
