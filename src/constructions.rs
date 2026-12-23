@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
@@ -41,6 +42,10 @@ use crate::modeles_vehicules::{self, Modeles};
 use crate::reseau::{Connection, Requetes};
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
+
+mod largage;
+
+pub(crate) use largage::{PlateformesPosees, afficher_plateformes, voiles_en_vol};
 
 /// Constructions dessinées à moins de cette distance du centre de la vue (m).
 const RAYON_DESSIN: f32 = 2500.0;
@@ -84,17 +89,21 @@ impl Plugin for ConstructionsPlugin {
 pub(crate) struct ReqConstructions(usize);
 
 /// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : les vrais
-/// modèles, puis les provisoires (absents d'une publication ancienne : sans eux, des pavés).
-const FICHIERS: [&str; 2] =
-    [modeles_vehicules::CHEMIN_CONSTRUCTIONS, modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES];
+/// modèles, tiers puis du projet, et les provisoires (absents d'une publication ancienne :
+/// sans eux, des pavés).
+const FICHIERS: [&str; 3] = [
+    modeles_vehicules::CHEMIN_CONSTRUCTIONS,
+    modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
+    modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES,
+];
+
+/// Niveau lointain d'un modèle au-delà de cette distance de la caméra (m).
+const LOIN: f32 = 150.0;
 
 /// Suffixe du modèle d'une construction dont le dépôt est vidé.
 const VIDE: &str = "-vide";
 /// Distance (m) au plus entre une construction et le dépôt qu'elle porte.
 const DEPOT_PORTE: f32 = 3.0;
-/// Modèles d'une plateforme de largage en vol, et de chacune de ses voiles.
-const MODELE_PLATEFORME: &str = "plateforme-largage-lourd";
-const MODELE_VOILE: &str = "voile-largage";
 
 /// Constructions que l'éditeur de scénario ([`crate::editeur`]) fait dessiner en
 /// [`Mode::Editeur`], à la place de celles du serveur ; vidé et rempli par l'éditeur à chaque image.
@@ -513,10 +522,35 @@ fn quarts_depuis(voisin: u8, choisi: u8) -> u8 {
     ((u16::from(choisi.wrapping_sub(voisin)) + u16::from(QUART / 2)) / u16::from(QUART) % 4) as u8
 }
 
-/// Maillages de près d'un modèle et leurs matériaux (textures peintes) ; fantômes
-/// et chantiers prennent les mêmes maillages, d'une teinte unie.
+/// Maillages d'un modèle, leurs matériaux (textures peintes) et les distances où ils se
+/// voient ; fantômes et chantiers prennent les mêmes maillages, d'une teinte unie.
 struct ModeleConstruction {
-    maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>, VisibilityRange)>,
+}
+
+impl ModeleConstruction {
+    /// Pose les maillages à leur `place` sous `racine`, à leurs matériaux ou tous à `uni`.
+    fn poser(&self, commands: &mut Commands, racine: Entity, place: Transform, uni: Option<&Handle<StandardMaterial>>) {
+        for (maillage, propre, portee) in &self.maillages {
+            commands.spawn((
+                Mesh3d(maillage.clone()),
+                MeshMaterial3d(uni.unwrap_or(propre).clone()),
+                portee.clone(),
+                place,
+                ChildOf(racine),
+            ));
+        }
+    }
+}
+
+/// Distances de la caméra où se voit un niveau de détail ; un modèle sans niveau lointain
+/// garde celui de près.
+fn portee(niveau: usize, lointain: bool) -> VisibilityRange {
+    match niveau {
+        0 if lointain => VisibilityRange::abrupt(0.0, LOIN),
+        0 => VisibilityRange::abrupt(0.0, f32::INFINITY),
+        _ => VisibilityRange::abrupt(LOIN, f32::INFINITY),
+    }
 }
 
 /// Modèles et matériaux des constructions ; entités posées.
@@ -621,11 +655,21 @@ pub(crate) fn charger(
             }
             let nom = x.nom.clone();
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
+            // La toile d'une voile laisse passer le jour.
+            if nom == largage::VOILE {
+                for h in &p.materiaux {
+                    if let Some(mut mat) = mats.get_mut(h) {
+                        mat.diffuse_transmission = largage::TOILE_TRAVERSEE;
+                    }
+                }
+            }
+            let lointain = p.meshes.iter().any(|niveaux| !niveaux[1].is_empty());
             let maillages = p
                 .meshes
                 .iter()
-                .flat_map(|niveaux| niveaux[0].iter())
-                .map(|(h, k)| (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default()))
+                .flat_map(|niveaux| niveaux.iter().enumerate())
+                .flat_map(|(n, sous)| sous.iter().map(move |(h, k)| (n, h, k)))
+                .map(|(n, h, k)| (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default(), portee(n, lointain)))
                 .collect();
             prets.insert(nom, ModeleConstruction { maillages });
         }
@@ -704,10 +748,7 @@ fn poser_element(
     match modele {
         Some(m) => {
             // Bâti : ses textures ; chantier et fantômes : la teinte, unie.
-            for (h, propre) in &m.maillages {
-                let mat = if unis { materiau.clone() } else { propre.clone() };
-                commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(mat), Transform::IDENTITY, ChildOf(racine)));
-            }
+            m.poser(commands, racine, Transform::IDENTITY, unis.then_some(&materiau));
         }
         // Sans modèle : un pavé à ses dimensions.
         None => {
@@ -730,99 +771,6 @@ fn poser_element(
         ));
     }
     racine
-}
-
-/// Plateformes de largage dessinées avec leurs modèles : numéro → (racine, en vol) ; vide
-/// tant que les modèles manquent (elles restent alors en traits, `app::dessiner_plateformes`).
-#[derive(Resource, Default)]
-pub(crate) struct PlateformesPosees {
-    /// Les modèles sont là : les traits ne dessinent plus que les suspentes.
-    pub(crate) modeles: bool,
-    posees: HashMap<u32, (Entity, bool)>,
-}
-
-/// Centres des jupes des trois voiles d'une plateforme en vol, depuis la plateforme (m) :
-/// à 25 m au-dessus, écartées de 9 m.
-pub(crate) fn centres_voiles() -> [Vec3; 3] {
-    std::array::from_fn(|j| {
-        let a = j as f32 / 3.0 * std::f32::consts::TAU;
-        Vec3::new(a.cos() * 9.0, a.sin() * 9.0, 25.0)
-    })
-}
-
-/// Pose les plateformes de largage avec leurs modèles : la plateforme chargée, et en vol ses
-/// trois voiles ; au sol, la construction (et son dépôt) prend le relais.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn afficher_plateformes(
-    mut commands: Commands,
-    state: Res<StateRes>,
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
-    terrain: Res<Terrain>,
-    fenetres: Query<&Window>,
-    m: Res<ModelesConstructions>,
-    mut p: ResMut<PlateformesPosees>,
-    mut transforms: Query<&mut Transform>,
-    mode: Res<Mode>,
-    ex: Res<crate::app::Extrapolees>,
-) {
-    let modeles =
-        m.prets.as_ref().and_then(|x| Some((x.modeles.get(MODELE_PLATEFORME)?, x.modeles.get(MODELE_VOILE)?)));
-    p.modeles = modeles.is_some();
-    let h = fenetres.single().map_or(720.0, |f| f.height());
-    let visible = |v: &crate::vue::Vue| !globe.actif() && v.distance(h) <= crate::relief::VISIBLE;
-    let (Some((plateforme, voile)), Some(v)) =
-        (modeles, vue.0.as_ref().filter(|v| visible(v) && *mode != Mode::Editeur))
-    else {
-        for (racine, _) in p.posees.drain().map(|(_, x)| x) {
-            commands.entity(racine).despawn();
-        }
-        return;
-    };
-    let plateformes = &state.0.plateformes;
-    p.posees.retain(|numero, (racine, _)| {
-        let garde = plateformes.iter().any(|x| x.numero == *numero);
-        if !garde {
-            commands.entity(*racine).despawn();
-        }
-        garde
-    });
-    for x in plateformes {
-        let hauteur = f32::from(x.hauteur) / 10.0;
-        let en_vol = hauteur > 1.0;
-        let dessinee = hauteur + ex.ecart(x.numero);
-        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * dessinee);
-        match p.posees.get(&x.numero) {
-            Some((racine, vol)) if *vol == en_vol => {
-                if let Ok(mut tr) = transforms.get_mut(*racine) {
-                    *tr = t;
-                }
-            }
-            ancienne => {
-                if let Some((racine, _)) = ancienne {
-                    commands.entity(*racine).despawn();
-                }
-                let racine = commands.spawn((t, Visibility::Visible)).id();
-                let mut poser = |m: &ModeleConstruction, decalage: Vec3| {
-                    for (mesh, mat) in &m.maillages {
-                        commands.spawn((
-                            Mesh3d(mesh.clone()),
-                            MeshMaterial3d(mat.clone()),
-                            Transform::from_translation(decalage),
-                            ChildOf(racine),
-                        ));
-                    }
-                };
-                poser(plateforme, Vec3::ZERO);
-                if en_vol {
-                    for c in centres_voiles() {
-                        poser(voile, c);
-                    }
-                }
-                p.posees.insert(x.numero, (racine, en_vol));
-            }
-        }
-    }
 }
 
 /// Nom du modèle d'un type de construction, d'après l'affichage.
@@ -929,6 +877,9 @@ pub(crate) fn afficher(
                     vide.or_else(|| prets.modeles.get(n))
                 });
                 let racine = poser_element(&mut commands, &mut meshes, prets, modele, t, cle, sols, racine_t);
+                if *teinte == BATI && nom_modele(affichage, t) == Some(largage::PLATEFORME) {
+                    largage::poser_voiles_au_sol(&mut commands, prets, &terrain, racine, &e, c.numero, cle.base);
+                }
                 m.posees.insert(c.numero, (racine, cle));
             }
         }
@@ -1599,6 +1550,16 @@ mod tests {
         );
         assert_eq!((v[1].pos, v[1].accroche), (x(4.0), Accroche::Dessus));
         assert!((v[1].base - 11.1).abs() < 1e-4, "un étage au-dessus du sol : {}", v[1].base);
+    }
+
+    /// Un seul niveau de détail se voit à la fois, et toujours un.
+    #[test]
+    fn un_niveau_a_chaque_distance() {
+        for d in [0.0, 20.0, LOIN - 0.1, LOIN, LOIN + 0.1, 2500.0] {
+            let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true).is_visible_at_all(d)).collect();
+            assert_eq!(vus, [usize::from(d >= LOIN)], "{d} m");
+            assert!(portee(0, false).is_visible_at_all(d), "{d} m, sans niveau lointain");
+        }
     }
 
     #[test]
