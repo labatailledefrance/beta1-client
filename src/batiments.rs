@@ -42,12 +42,14 @@ use std::collections::BTreeMap;
 
 use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
 use beta1_common::batiment::emprise;
-use beta1_common::tile::sections::Building;
+use beta1_common::tile::codes::PLACE_KINDS;
+use beta1_common::tile::sections::{Building, Geometry, Place};
 
 use crate::relief::{Maillage, Sol, lineaire};
 use detail::Detail;
 use etude::{Etude, Lieu};
 use famille::Famille;
+use trousse::dedans;
 
 /// Côté d'un morceau (m) : la tile de 1 km en 4 × 4 (B-02, rendu en morceaux fusionnés).
 pub const MORCEAU: f32 = 250.0;
@@ -93,6 +95,19 @@ pub mod facade {
     pub fn decoder(c: [f32; 2]) -> (u32, f32, u32, u32) {
         let (x, y) = (c[0].round() as u32, c[1].round() as u32);
         (x & 2047, (y >> 8) as f32 * 1.5, y & 255, x >> 11)
+    }
+
+    /// Couleur des volets d'un bâtiment, parmi les `n` de son style : le tirage de `facade.wesl`,
+    /// pour qu'ils n'en changent pas quand on approche.
+    pub fn volets(graine: u64, n: usize) -> usize {
+        let hache = |x: u32| {
+            let v = x.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+            let w = ((v >> ((v >> 28) + 4)) ^ v).wrapping_mul(277_803_737);
+            (w >> 22) ^ w
+        };
+        let h = hache(hache((graine & 2047) as u32) ^ hache(4 * 83_492_791));
+        let part = (h & 0xFFFF) as f32 / 65_536.0;
+        ((part * n as f32) as usize).min(3).min(n.saturating_sub(1))
     }
 }
 
@@ -198,15 +213,17 @@ impl Repli {
     /// Matériaux (murs, toit) : ceux du bâtiment, sinon tirés, toujours les
     /// mêmes, parmi ceux connus de la tile ; 0 si la tile n'en connaît aucun.
     pub fn materiaux(&self, b: &Building, g: u64) -> (u8, u8) {
-        let (m, t) = b.materials.map_or((None, None), |(m, t)| {
-            (
-                principal(m).filter(|m| usize::from(*m) < MURS.len()),
-                principal(t).filter(|t| usize::from(*t) < TOITS.len()),
-            )
-        });
+        let (m, t) = materiaux_connus(b);
         let tirer = |v: &[u8], k: u64| if v.is_empty() { 0 } else { v[(hacher(g ^ k) % v.len() as u64) as usize] };
         (m.unwrap_or_else(|| tirer(&self.murs, 1)), t.unwrap_or_else(|| tirer(&self.toits, 2)))
     }
+}
+
+/// Matériaux (murs, toit) que la BD TOPO donne au bâtiment lui-même.
+fn materiaux_connus(b: &Building) -> (Option<u8>, Option<u8>) {
+    b.materials.map_or((None, None), |(m, t)| {
+        (principal(m).filter(|m| usize::from(*m) < MURS.len()), principal(t).filter(|t| usize::from(*t) < TOITS.len()))
+    })
 }
 
 /// Teinte tirée dans une liste du style, toujours la même pour un bâtiment.
@@ -311,6 +328,8 @@ pub struct Bati {
     pub portee_max: f32,
     /// Paires de voisins, triées.
     voisins: Vec<(u32, u32)>,
+    /// Mairies de la tile.
+    mairies: Vec<u32>,
 }
 
 /// Ce que montre un morceau.
@@ -334,7 +353,31 @@ impl Bati {
         }
         let portees: Vec<Portee> = bats.iter().map(|b| portee(b, &repli)).collect();
         let portee_max = portees.iter().map(|p| p.portee).fold(0.0, f32::max);
-        Bati { voisins: voisinage(&bats), bats, repli, morceaux, portees, portee_max }
+        Bati { voisins: voisinage(&bats), bats, repli, morceaux, portees, portee_max, mairies: Vec::new() }
+    }
+
+    /// Reconnaît les mairies parmi les bâtiments, d'après les lieux de la tile.
+    pub fn avec_mairies(mut self, lieux: &[Place]) -> Bati {
+        let mairie = |l: &&Place| PLACE_KINDS.get(usize::from(l.kind)) == Some(&"Mairie");
+        self.mairies = lieux.iter().filter(mairie).filter_map(|l| self.mairie(&l.geometry)).collect();
+        self
+    }
+
+    /// Bâtiment d'une mairie : le plus grand de sa zone, ou celui sous son point.
+    fn mairie(&self, zone: &Geometry) -> Option<u32> {
+        let dans = |k: usize| {
+            let (b, c) = (&self.bats[k], self.portees[k].centre);
+            !b.light
+                && b.usage1 != ANNEXE
+                && Famille::de_nature(b.nature).is_none()
+                && match zone {
+                    Geometry::Polygons(p) => p.iter().filter_map(|p| p.first()).any(|r| dedans(c, r)),
+                    Geometry::Point(q) => b.polygons.iter().filter_map(|p| p.first()).any(|r| dedans(*q, r)),
+                    _ => false,
+                }
+        };
+        let taille = |k: &usize| emprise(&self.bats[*k]);
+        (0..self.bats.len()).filter(|k| dans(*k)).max_by(|a, b| taille(a).total_cmp(&taille(b))).map(|k| k as u32)
     }
 
     /// Étude du bâtiment `i`, une par emprise.
@@ -342,7 +385,7 @@ impl Bati {
         let lieu = Lieu { repli: &self.repli, sol, style };
         let debut = self.voisins.partition_point(|v| v.0 < i);
         let autres = self.voisins[debut..].iter().take_while(|v| v.0 == i).map(|v| &self.bats[v.1 as usize]);
-        lieu.etudier(&self.bats[i as usize], &lieu.voisins(autres))
+        lieu.etudier(&self.bats[i as usize], &lieu.voisins(autres), self.mairies.contains(&i))
     }
 
     /// Maillage du morceau `k`, aux teintes de `style`.
@@ -495,10 +538,10 @@ pub(crate) mod tests {
                 assert!(n[2] >= -1e-3);
             }
         }
-        // Teintes du style : murs de brique (rouge seul), toit d'ardoise (vert, taché de mousse).
+        // Teintes du style, passées : murs de brique (rouge), toit d'ardoise (vert, taché de mousse).
         for (n, c) in m.normales.iter().zip(&m.couleurs) {
             if n[2].abs() < 1e-3 {
-                assert!(c[0] > 0.0 && c[1] == 0.0 && c[2] == 0.0, "{c:?}");
+                assert!(c[0] > 5.0 * c[1] && c[1] == c[2], "{c:?}");
             } else if n[2] > 0.1 {
                 assert!(c[1] > c[0] && c[1] > c[2], "{c:?}");
             }
@@ -563,6 +606,35 @@ pub(crate) mod tests {
             }
         }
         assert!((a - 1200.0).abs() < 0.5, "{a}");
+    }
+
+    #[test]
+    fn volets_tires_comme_le_shader() {
+        // Toutes les couleurs servent, à peu près autant ; une seule couleur, ou aucune.
+        let mut n = [0; 3];
+        (0..2048).for_each(|g| n[facade::volets(g, 3)] += 1);
+        assert!(n.iter().all(|k| (560..810).contains(k)), "{n:?}");
+        assert_eq!((facade::volets(7, 1), facade::volets(7, 0)), (0, 0));
+        assert_eq!(facade::volets(5, 3), facade::volets(5 + 2048, 3), "onze bits de graine, comme le code du mur");
+    }
+
+    #[test]
+    fn mairies_de_la_tile() {
+        let mut bats: Vec<Building> =
+            (0..4).map(|k| bat(k, rect(k as f32 * 30.0, 0.0, 12.0 + k as f32, 9.0))).collect();
+        bats[2].usage1 = ANNEXE;
+        let lieu = |kind: u8, geometry| Place { kind, id: 1, name: String::new(), detail: String::new(), geometry };
+        // Une parcelle sur les trois premiers : le plus grand, hors annexe. Le quatrième est une gare.
+        let zone = lieu(0, Geometry::Polygons(vec![vec![rect(-5.0, -5.0, 85.0, 20.0)]]));
+        let gare = lieu(4, Geometry::Polygons(vec![vec![rect(85.0, -5.0, 40.0, 20.0)]]));
+        let bati = Bati::new(bats.clone()).avec_mairies(&[zone, gare]);
+        assert_eq!(bati.mairies, [1]);
+        let (sol, st) = (plat_a(0), affichage().style("D029").clone());
+        assert_eq!(bati.etudier(1, &sol, &st)[0].f, Famille::Mairie);
+        assert_ne!(bati.etudier(0, &sol, &st)[0].f, Famille::Mairie);
+        // Un point sur un bâtiment, un autre dans un pré.
+        let points = [[95.0, 4.0], [300.0, 300.0]].map(|p| lieu(0, Geometry::Point(p)));
+        assert_eq!(Bati::new(bats).avec_mairies(&points).mairies, [3]);
     }
 
     #[test]

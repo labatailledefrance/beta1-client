@@ -3,14 +3,16 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use super::corps::{Cote, Face};
+use super::corps::{Corps, Cote, Face};
 use super::couverture::{Couverture, Souche, dalle, egouts, terrasse};
-use super::famille::{Murs, Projet, bois, croisee, etages, facades, percer, perron, taille, uni};
+use super::famille::{
+    Murs, Projet, VERRE, bois, cours, croisee, elevage, etages, facades, facades_de, percer, perron, taille, uni,
+};
 use super::habitat::{Baies, faitage, reguliere, toit};
 use super::matiere::{Fini, Mat, fini, textes};
 use super::ouvertures::{
     Claveaux, FEN, Fen, Garde, Garniture, HARPE, Harpe, Ouv, Pan, Porte, appui, cadre, chainage, claveaux, fond, harpe,
-    hauteur, linteau, marches, noir, pan, travees, vitre,
+    hauteur, linteau, marches, noir, pan, socle, travees, vitre,
 };
 use super::trousse::{P2, P3, Trousse, decaler, dedans, dist};
 use super::vegetation::{herbes, lierre_au_hasard, massif};
@@ -94,7 +96,6 @@ pub fn mairie(m: &mut Trousse, q: &Projet<'_>) {
     let (n, e) = etages(b, zs);
     let pi = uni(0xd8ccb2);
     let pt = taille(0xd8ccb2);
-    let ecole = m.alea.chance(0.35);
     let r = Baies {
         zs,
         pas: [2.9, 1.15],
@@ -128,7 +129,7 @@ pub fn mairie(m: &mut Trousse, q: &Projet<'_>) {
             }
             if let Some(o) = ouvs.iter().find(|o| o.genre == 'p').filter(|_| c.libre()) {
                 perron(m, b, c, o, zs, taille(0xb4ac9a));
-                avant_corps(m, q, c, o.centre(), (zs, e, n), if ecole { textes::ECOLE } else { textes::MAIRIE });
+                avant_corps(m, q, c, o.centre(), (zs, e, n), textes::MAIRIE);
             }
         },
     );
@@ -662,20 +663,82 @@ fn auvent(m: &mut Trousse, q: &Projet<'_>, c: &Cote, x: f32, blanc: Fini) {
     }
 }
 
-/// Bâtiment d'élevage : murs bas, claire-voie de planches, portail coulissant, balles de paille.
+/// Long pan ouvert d'une étable : le plus long côté libre sans porte, au sud si deux se valent.
+fn pan_ouvert(b: &Corps<'_>) -> Option<Cote> {
+    let valeur = |c: &Cote| c.l * (1.0 + 0.1 * (b.monde(c.b)[0] - b.monde(c.a)[0]) / c.l);
+    b.cotes()
+        .into_iter()
+        .filter(|c| c.libre() && c.l > 12.0 && b.h > 3.6 && b.porte_sur(c).is_none())
+        .max_by(|c, d| valeur(c).total_cmp(&valeur(d)))
+}
+
+/// Habille le long pan ouvert d'une étable : poteaux d'acier, muret, cornadis, bandeau de planches,
+/// paille et abreuvoir. Les autres murs se voient alors du dedans.
+fn ouvrir(m: &mut Trousse, q: &Projet<'_>, c: &Cote, [be, bo]: [Fini; 2]) {
+    let b = q.b;
+    for k in b.cotes().iter().filter(|k| k.i != c.i) {
+        let haut = q.t.profil(k.a, k.b);
+        m.sur(k.a, k.b, |m, _| {
+            for w in haut.windows(2).filter(|w| w[1][0] - w[0][0] > 0.01) {
+                let ([u, hu], [v, hv]) = (w[0], w[1]);
+                let p = [[u, 0.06, b.fond], [v, 0.06, b.fond], [v, 0.06, hv], [u, 0.06, hu]];
+                m.poly_r(&p, be.fonce(0.45), true);
+            }
+        });
+    }
+    m.plat(&b.p, 0.02, fini(Mat::Beton, 0x6e675a));
+    let haut = q.t.profil(c.a, c.b);
+    m.sur(c.a, c.b, |m, l| {
+        let n = (l / 5.0).round().max(2.0) as usize;
+        for k in 0..=n {
+            let x = (l * k as f32 / n as f32).clamp(0.15, l - 0.15);
+            m.boite([x - 0.1, x + 0.1], [-0.02, 0.24], [0.0, hauteur(&haut, x) - 0.05], uni(0x6f3a30), "zZ");
+        }
+        m.boite([0.0, l], [0.0, 0.2], [b.fond, 1.1], be, "zxX");
+        for z in [1.45, 1.8] {
+            m.tube([0.0, 0.1, z], [l, 0.1, z], [0.03; 2], uni(0x8a8f8e), 5);
+        }
+        for w in haut.windows(2).filter(|w| w[1][0] - w[0][0] > 0.01) {
+            let ([u, hu], [v, hv]) = (w[0], w[1]);
+            let p = |y: f32| [[u, y, hu - 1.7], [v, y, hv - 1.7], [v, y, hv], [u, y, hu]];
+            m.poly(&p(0.0), bo);
+            m.poly_r(&p(0.06), bo.fonce(0.6), true);
+        }
+        for (d, z) in [(3.2, 0.02), (4.9, 0.02), (6.6, 0.02), (4.05, 1.32), (13.0, 0.02), (14.7, 0.02)] {
+            if d < l - 1.0 {
+                botte(m, [l - d, 1.4, z], 0.75, FRAC_PI_2);
+            }
+        }
+        if l > 14.0 {
+            let (x, t) = ([l - 11.4, l - 9.0], (l - 10.2) / l);
+            let z = b.sol([c.a[0] + (c.b[0] - c.a[0]) * t, c.a[1] + (c.b[1] - c.a[1]) * t]);
+            m.boite(x, [-1.3, -0.5], [z - 0.2, z + 0.6], fini(Mat::Zinc, 0x9a9ea0), "zZ");
+            m.poly(
+                &[[x[0], -1.3, z + 0.59], [x[1], -1.3, z + 0.59], [x[1], -0.5, z + 0.59], [x[0], -0.5, z + 0.59]],
+                vitre(),
+            );
+        }
+    });
+}
+
+/// Bâtiment d'élevage : murs bas, claire-voie de planches, long pan ouvert, portail coulissant, balles
+/// de paille.
 pub fn agricole(m: &mut Trousse, q: &Projet<'_>) {
     let b = q.b;
-    if b.surface() < 90.0 || matches!(q.p.mur.mat, Mat::Granite | Mat::Moellon | Mat::Brique) && b.h < 7.0 {
+    if !elevage(b, q.p.mur.mat) {
         grange(m, q);
         return;
     }
-    let (be, bo) = (fini(Mat::Beton, 0xa8a398), bois(0x8a7458));
+    let (be, bo) = (fini(Mat::Beton, 0xa8a398), q.p.mur);
+    let ouvert = pan_ouvert(b);
     let zb = 2.2f32.min(b.h * 0.45);
     let zp = 4.6f32.min(b.h - 0.35);
-    facades(
+    let murs = Murs::new(b, uni(0x141210)).socle(zb, 0.02, be);
+    facades_de(
         m,
         q,
-        &Murs::new(b, uni(0x141210)).socle(zb, 0.02, be),
+        &murs,
+        |c| ouvert.is_none_or(|o| o.i != c.i),
         |_, c| {
             let mut out = Vec::new();
             if let Some(s) = b.porte_sur(c).filter(|_| c.l > 7.0) {
@@ -704,6 +767,18 @@ pub fn agricole(m: &mut Trousse, q: &Projet<'_>) {
             }
         },
     );
+    cours(m, q, &murs);
+    // Contre un voisin plus bas, le muret monte jusqu'à son toit, et la claire-voie le dépasse.
+    for c in b.cotes().iter().filter(|c| !c.libre()) {
+        let z = zb.max(c.aveugle).min(b.h);
+        m.sur(c.a, c.b, |m, l| {
+            socle(m, l, &[], [b.fond, z], 0.02, be);
+            claire_voie(m, q, c, &[], z, bo);
+        });
+    }
+    if let Some(c) = &ouvert {
+        ouvrir(m, q, c, [be, bo]);
+    }
     let metal = if q.p.toit.mat == Mat::Gravier { fini(Mat::Tole, 0x8f918c) } else { q.p.toit };
     toit(
         m,
@@ -1003,7 +1078,7 @@ pub fn serre(m: &mut Trousse, q: &Projet<'_>) {
     let verre = |m: &mut Trousse, p: &[P3], trou: f32| {
         let r = m.alea.tirer();
         if r > trou {
-            let c = fini(Mat::Verre, if r > 0.22 { 0xc8d4d0 } else { 0xdfe4de });
+            let c = fini(Mat::Verre, if r > 0.22 { VERRE } else { 0xbcc6be });
             m.deux_faces(p, c, c.fonce(0.8));
         }
     };

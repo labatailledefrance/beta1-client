@@ -115,8 +115,9 @@ fn decoder(
     let occupation = section(&t, SectionId::Occupation, |o| sections::occupation(o).map(<[u8]>::to_vec));
     let occ = occupation.as_deref();
     let Some(mut sol) = Sol::new(&r, occ) else { return Ok(None) };
+    let lieux = section(&t, SectionId::Places, sections::places).unwrap_or_default();
     let bati = match t.section(SectionId::Buildings).ok().flatten().map(|b| sections::buildings(&b)) {
-        Some(Ok(v)) if !v.is_empty() => Some(Bati::new(v)),
+        Some(Ok(v)) if !v.is_empty() => Some(Bati::new(v).avec_mairies(&lieux)),
         Some(Err(_)) => {
             warn!("bâtiments illisibles");
             None
@@ -145,7 +146,7 @@ fn decoder(
         (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),
         _ => Vec::new(),
     };
-    let pistes = section(&t, SectionId::Places, sections::places).map(|l| piste::pistes(&l)).unwrap_or_default();
+    let pistes = piste::pistes(&lieux);
     let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
     Ok(Some(Decodee { sol, bati, classes, foret, constructibles, voies, pistes, estran, communes, occupation, routes }))
 }

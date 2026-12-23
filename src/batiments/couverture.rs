@@ -124,40 +124,9 @@ pub fn couvrir(m: &mut Trousse, b: &Corps<'_>, t: &Toiture, c: &Couverture, refe
             }
         }
     }
-    refends(m, t, refend);
-}
-
-/// Murs intérieurs qui dépassent des ailes plus basses : bouts d'une aile contre une autre.
-fn refends(m: &mut Trousse, t: &Toiture, fi: Fini) {
-    if t.ailes.len() < 2 {
-        return;
-    }
-    for (i, aile) in t.ailes.iter().enumerate() {
-        for (a, b) in aretes(&aile.murs) {
-            let l = dist(a, b);
-            let n = ((l / 0.25) as usize).clamp(4, 60);
-            let (dx, dy) = ((b[0] - a[0]) / l.max(1e-3), (b[1] - a[1]) / l.max(1e-3));
-            // Juste dedans : cette aile ; juste dehors : les autres.
-            let point = |k: usize, d: f32| {
-                let s = l * k as f32 / n as f32;
-                [a[0] + dx * s + dy * d, a[1] + dy * s - dx * d]
-            };
-            let bas = |k: usize| {
-                let q = point(k, 0.03);
-                let autres = t.ailes.iter().enumerate().filter(|(j, o)| *j != i && o.couvre(q, 0.0));
-                autres.map(|(_, o)| o.z(q)).fold(f32::MIN, f32::max)
-            };
-            for k in 0..n {
-                let (p, q) = (point(k, 0.0), point(k + 1, 0.0));
-                let (za, zb) = (bas(k), bas(k + 1));
-                let (ha, hb) = (aile.z(point(k, -0.02)), aile.z(point(k + 1, -0.02)));
-                if za.min(zb) == f32::MIN || (ha - za).max(hb - zb) < 0.03 {
-                    continue;
-                }
-                let (za, zb) = (za.min(ha), zb.min(hb));
-                m.poly(&[[p[0], p[1], za], [q[0], q[1], zb], [q[0], q[1], hb], [p[0], p[1], ha]], fi);
-            }
-        }
+    for r in t.refends() {
+        let ([a, b], [za, zb], [ha, hb]) = (r.mur, r.bas, r.haut);
+        m.poly(&[[a[0], a[1], za], [b[0], b[1], zb], [b[0], b[1], hb], [a[0], a[1], ha]], refend);
     }
 }
 
@@ -357,11 +326,13 @@ pub fn egouts(t: &Toiture) -> Vec<Egout> {
 }
 
 impl Egout {
-    /// Le pan est à nu au point (x, y) : ni bout de croupe, ni autre aile par-dessus.
+    /// Le pan est à nu au point (x, y) : ni bout de croupe, ni autre aile par-dessus ; découpé par
+    /// l'emprise, son égout est bien au droit d'un mur.
     pub fn libre(&self, t: &Toiture, [x, y]: P2) -> bool {
         let d = [(self.b[0] - self.a[0]) / self.l, (self.b[1] - self.a[1]) / self.l];
-        let p = [self.a[0] + d[0] * x - d[1] * y, self.a[1] + d[1] * x + d[0] * y];
-        (t.z(p) - self.z - self.pente * y).abs() < 0.06
+        let point = |y: f32| [self.a[0] + d[0] * x - d[1] * y, self.a[1] + d[1] * x + d[0] * y];
+        let au_mur = t.decoupe.is_empty() || t.garde(point(0.7)) && !t.garde(point(-1.3));
+        au_mur && (t.z(point(y)) - self.z - self.pente * y).abs() < 0.06
     }
 }
 

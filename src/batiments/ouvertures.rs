@@ -284,7 +284,7 @@ pub fn pan(m: &mut Trousse, p: &Pan, ouvs: &[Ouv]) {
     for o in ouvs {
         let t = p.tableau.unwrap_or(p.fi);
         for (a, b) in aretes(&o.contour()) {
-            m.poly(&[[b[0], 0.0, b[1]], [a[0], 0.0, a[1]], [a[0], o.prof, a[1]], [b[0], o.prof, b[1]]], t);
+            m.poly(&[[a[0], 0.0, a[1]], [b[0], 0.0, b[1]], [b[0], o.prof, b[1]], [a[0], o.prof, a[1]]], t);
         }
     }
     m.egout = SANS_EGOUT;
@@ -855,6 +855,15 @@ mod tests {
         let face: f32 = 8.0 * 4.0 - 1.0 - 2.0;
         // Mur, plus les embrasures : 4 m de tour sur 20 cm, 6 m sur 30 cm.
         assert!((surface(&m.plein) - (face + 0.8 + 1.8)).abs() < 1e-2, "{}", surface(&m.plein));
+        // Le mur regarde dehors, les embrasures le milieu de leur ouverture.
+        for (p, n) in m.plein.positions.iter().zip(&m.plein.normales) {
+            if n[1].abs() > 0.5 {
+                assert!(n[1] < 0.0);
+            } else {
+                let c = if p[0] < 3.5 { [2.0, 1.5] } else { [5.0, 1.0] };
+                assert!(n[0] * (c[0] - p[0]) + n[2] * (c[1] - p[2]) > 0.0, "{p:?} {n:?}");
+            }
+        }
     }
 
     #[test]

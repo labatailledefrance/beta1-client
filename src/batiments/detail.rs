@@ -92,9 +92,13 @@ mod tests {
     use beta1_common::tile::sections::Building;
 
     fn detail(b: &Building, st: &Style, etat: u8) -> Detail {
+        detail_de(b, st, etat, false)
+    }
+
+    fn detail_de(b: &Building, st: &Style, etat: u8, mairie: bool) -> Detail {
         let (sol, repli) = (sol_plat(), Repli::new(std::slice::from_ref(b)));
         let lieu = Lieu { repli: &repli, sol: &sol, style: st };
-        detailler(&lieu.etudier(b, &[]), etat)
+        detailler(&lieu.etudier(b, &[], mairie), etat)
     }
 
     /// Ce qui cloche dans un maillage : vide, trop lourd, tableaux de longueurs différentes, valeurs
@@ -173,6 +177,14 @@ mod tests {
                         voir(&b, 1, format!("usage {u}, forme {k}, {h} dm, toit {toit:?}"));
                     }
                 }
+            }
+        }
+        for (k, f) in formes.iter().enumerate() {
+            for h in [45, 104, 160] {
+                let mut b = bat(k as u64, f.clone());
+                (b.height_dm, b.door) = (Some(h), Some((0, 40)));
+                let d = detail_de(&b, &st, 0, true);
+                fautes.extend(defauts(&d, 90.0).into_iter().map(|x| format!("mairie, forme {k}, {h} dm : {x}")));
             }
         }
         aucune(&fautes);

@@ -155,8 +155,10 @@ fn lucarnes(m: &mut Trousse, q: &Projet<'_>, (pas, y): (f32, f32), l: &Lucarne, 
     if e.pente < 0.4 || e.pente * e.w < l.h + l.dz * 0.4 {
         return;
     }
+    // Son dessus peut sortir du brisis, pas son devant.
+    let fond = y + (l.prof * 0.5).min(0.8);
     for x in super::ouvertures::travees(e.l, pas, 1.0, l.l) {
-        if !e.libre(q.t, [x - l.l / 2.0, y]) || !e.libre(q.t, [x + l.l / 2.0, y + 0.8]) {
+        if !e.libre(q.t, [x - l.l / 2.0, y]) || !e.libre(q.t, [x + l.l / 2.0, fond]) {
             continue;
         }
         m.sur(e.a, e.b, |m, _| {

@@ -117,7 +117,7 @@ fn couche(mat: Mat) -> u8 {
 /// passée, mousses, zinc terni.
 fn vieilli(f: Fini) -> [f32; 3] {
     let [r, v, b] = match f.mat {
-        Mat::Canal | Mat::Plate | Mat::Mecanique => [f.c[0] * 0.90, f.c[1] * 0.78, f.c[2] * 0.47],
+        Mat::Canal | Mat::Plate | Mat::Mecanique => [f.c[0] * 0.90, f.c[1] * 0.86, f.c[2] * 0.62],
         Mat::Zinc => [f.c[0], f.c[1] * 0.94, f.c[2] * 0.86],
         _ => f.c,
     };
@@ -134,6 +134,9 @@ fn vieilli(f: Fini) -> [f32; 3] {
 /// Couleur d'une matière, de loin ; `toit` : son grain se lit en mètres, dans le plan de la face.
 pub fn couleur(f: Fini, toit: bool) -> Couleur {
     let c = if toit { vieilli(f) } else { f.c };
+    // Comme `passer` dans `detail.wesl`.
+    let vif = c[0].max(c[1]).max(c[2]);
+    let c = c.map(|x| vif + (x - vif) * 0.86);
     [c[0], c[1], c[2], grain::alpha(couche(f.mat), toit)]
 }
 
@@ -241,6 +244,12 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
             pts.iter().map(|p| [p[0] * d[1] - p[1] * d[0], -(p[0] * d[0] + p[1] * d[1]) * long]).collect();
         let q: Vec<P3> = pts.iter().map(|p| poser(b, *p, plan.z(*p))).collect();
         m.face(&q, &uv, if plan.raide && e.f == Famille::Industriel { verriere } else { toit });
+    }
+    let rdc = b.origine[2];
+    for r in e.t.refends() {
+        let t = Travees { u: [0.0, dist(r.mur[0], r.mur[1]) / 2.5], niveaux: [rdc, ETAGE], code: [0.0; 2] };
+        let bas = r.bas[0].min(r.bas[1]);
+        m.mur(r.mur.map(|p| b.monde(p)), [rdc + bas, rdc + r.haut[0], rdc + r.haut[1]], mur, &t);
     }
     if let Some(c) = &e.clocher {
         clocher(m, e, c, mur, toit);

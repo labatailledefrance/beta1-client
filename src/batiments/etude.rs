@@ -11,7 +11,7 @@ use super::famille::{Famille, Teintes, toiture};
 use super::natures::Clocher;
 use super::toits::Toiture;
 use super::trousse::{P2, aretes};
-use super::{COMMERCE, Repli, SOCLE_MAX, TOIT_PLAT, hacher};
+use super::{COMMERCE, Repli, SOCLE_MAX, TOIT_PLAT, hacher, materiaux_connus};
 use crate::relief::Sol;
 
 /// Ce qu'il faut savoir de la tile pour étudier ses bâtiments.
@@ -66,11 +66,11 @@ impl<'a> Lieu<'a> {
         .collect()
     }
 
-    /// Étudie chaque emprise d'un bâtiment, entouré de `voisins`.
-    pub fn etudier(&self, b: &Building, voisins: &[Voisin]) -> Vec<Etude<'a>> {
+    /// Étudie chaque emprise d'un bâtiment, entouré de `voisins` ; `mairie` : c'en est une.
+    pub fn etudier(&self, b: &Building, voisins: &[Voisin], mairie: bool) -> Vec<Etude<'a>> {
         let graine = hacher(b.id);
         let materiaux = self.repli.materiaux(b, graine);
-        let plat = materiaux.1 == 4 || b.roof_dm.is_some_and(|h| (h as f32) / 10.0 < TOIT_PLAT);
+        let bas = b.roof_dm.is_some_and(|h| (h as f32) / 10.0 < TOIT_PLAT);
         let h = self.repli.hauteur(b);
         let porte = point_de_porte(b);
         let une = |anneaux: &Vec<Vec<P2>>| {
@@ -88,8 +88,14 @@ impl<'a> Lieu<'a> {
                 sols,
                 graine,
             };
-            let c = Corps::new(&r, voisins, self.sol, self.style)?;
-            let f = Famille::new(b, &c, plat);
+            let mut c = Corps::new(&r, voisins, self.sol, self.style)?;
+            let f = Famille::new(b, &c, bas || materiaux.1 == 4, mairie);
+            // Un hangar ou une usine aux matériaux inconnus n'est pas de la pierre des maisons de la tile.
+            if f.activite() {
+                let (murs, toit) = materiaux_connus(b);
+                c.materiaux = (murs.unwrap_or(0), toit.unwrap_or(0));
+            }
+            let plat = bas || c.materiaux.1 == 4;
             let t = toiture(f, &c, plat);
             let p = Teintes::new(f, &c);
             let boutique = matches!(f, Famille::Habitat(_)) && (b.usage1 == COMMERCE || b.usage2 == COMMERCE);
@@ -105,6 +111,7 @@ mod tests {
     use super::*;
     use crate::batiments::corps::tests::{sol_plat, style};
     use crate::batiments::tests::{bat, rect};
+    use crate::batiments::{AGRICOLE, INDUSTRIEL};
 
     #[test]
     fn porte_voisin_et_second_materiau() {
@@ -116,11 +123,37 @@ mod tests {
         let bats = [b, v];
         let repli = Repli::new(&bats);
         let lieu = Lieu { repli: &repli, sol: &sol, style: &st };
-        let e = lieu.etudier(&bats[0], &lieu.voisins(bats[1..].iter()));
+        let e = lieu.etudier(&bats[0], &lieu.voisins(bats[1..].iter()), false);
         assert_eq!(e.len(), 1);
         assert_eq!((e[0].b.materiaux.0, e[0].b.second), (1, 4));
         assert!(e[0].b.porte.is_some());
         assert_eq!(e[0].b.cotes().iter().filter(|c| !c.libre()).count(), 1, "un mitoyen, à droite");
         assert_eq!((second(4), second(19), second(41)), (0, 0, 1));
+    }
+
+    #[test]
+    fn activites_sans_la_pierre_des_voisins() {
+        // Une maison de pierre à ardoises, une remise, et trois bâtiments aux matériaux inconnus.
+        let (sol, st) = (sol_plat(), style());
+        let mut maison = bat(1, rect(0.0, 0.0, 9.0, 9.0));
+        maison.materials = Some((10, 20));
+        let mut bats = vec![maison];
+        for (usage, leger, l) in
+            [(0, false, 9.0), (INDUSTRIEL, false, 40.0), (AGRICOLE, true, 22.0), (AGRICOLE, true, 8.0)]
+        {
+            let mut b = bat(bats.len() as u64 + 1, rect(60.0 * bats.len() as f32, 0.0, l, l.min(16.0)));
+            (b.usage1, b.light, b.height_dm, b.materials) = (usage, leger, Some(60), None);
+            bats.push(b);
+        }
+        let repli = Repli::new(&bats);
+        let lieu = Lieu { repli: &repli, sol: &sol, style: &st };
+        let vu: Vec<_> =
+            bats.iter().map(|b| lieu.etudier(b, &[], false).remove(0)).map(|e| (e.f, e.b.materiaux)).collect();
+        let habitat = vu[0].0;
+        assert!(matches!(habitat, Famille::Habitat(_)));
+        assert_eq!(vu[1], (habitat, (1, 2)), "une maison prend les matériaux de la tile");
+        assert_eq!(vu[2], (Famille::Industriel, (0, 0)));
+        assert_eq!(vu[3], (Famille::Agricole, (0, 0)), "une étable, même de construction légère");
+        assert_eq!(vu[4], (Famille::Legere, (0, 0)), "un abri de ferme");
     }
 }

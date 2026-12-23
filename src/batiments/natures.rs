@@ -3,7 +3,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-use super::corps::{Corps, Cote, Face};
+use super::corps::{Corps, Cote, Face, distance};
 use super::couverture::{Batiere, Couverture, Faitage, Genre, Lucarne, Souche, couvrir, egouts, faitiere, terrasse};
 use super::famille::{MAS, Murs, Projet, bois, croisee, etages, facades, perron, taille, uni};
 use super::habitat::{BAIES, Baies, faitage, reguliere, toit};
@@ -180,8 +180,10 @@ fn vaisseau(m: &mut Trousse, q: &Projet<'_>, pi: Fini, c: Option<&Clocher>, (pas
                 let o = Ouv::axe(s.clamp(w + 0.3, (k.l - w - 0.3).max(w + 0.3)), w, 0.0, hp).ogive(w * 1.3, 12);
                 let p = Porte { double: w > 0.6, ..Porte::planches(0x5a4632) };
                 out.push(o.prof(0.5).avec(p.pose()).genre('p'));
-                // Rosace dans le pignon ; `facades` l'écarte s'il est trop bas.
-                let (r, z) = ((large * 0.65).min(0.9), hp.max(h) + 0.6);
+            }
+            // Rosace dans le pignon ; `facades` l'écarte si le mur est trop bas.
+            if porte.is_some() || lancettes == 1 {
+                let (r, z) = ((large * 0.65).min(0.9), h + 0.6);
                 let o = Ouv::axe(k.l / 2.0, r, z, z + 2.0 * r).rond(10).prof(0.35);
                 out.push(o.avec(verriere(pi, 1)).genre('r'));
             }
@@ -224,7 +226,7 @@ fn vaisseau(m: &mut Trousse, q: &Projet<'_>, pi: Fini, c: Option<&Clocher>, (pas
             for i in 0..=n {
                 let s = (k.l * i as f32 / n as f32).clamp(0.4, k.l - 0.4);
                 if ouvs.iter().all(|o| s + 0.45 < o.s0 || s - 0.45 > o.s1) {
-                    contrefort(m, s, [b.fond, h], [0.6, 0.75], q.p.mur, pi);
+                    contrefort(m, s, [b.fond, h * 0.85], [0.6, 0.75], q.p.mur, pi);
                 }
             }
         },
@@ -433,8 +435,13 @@ pub fn chapelle(m: &mut Trousse, q: &Projet<'_>) {
     if let Some(a) = q.t.ailes.first().filter(|a| a.zr > b.h + 0.8)
         && let Some(f) = a.faite
     {
+        // Sur le pignon, plutôt que sur la croupe du chevet ; de deux pignons, le plus près de la porte.
         let porte = b.facade().map_or([0.0, b.y[0]], |c| c.a);
-        let f = if dist(f[1], porte) < dist(f[0], porte) { [f[1], f[0]] } else { f };
+        let rang = |p: P2| {
+            let bord = aretes(&b.p).map(|(u, v)| distance(p, u, v)).fold(f32::MAX, f32::min);
+            (bord > 0.5, dist(p, porte))
+        };
+        let f = if rang(f[1]) < rang(f[0]) { [f[1], f[0]] } else { f };
         clocheton(m, f, a.zr, pi);
     }
     // Calvaire à l'écart de la façade.
@@ -990,7 +997,7 @@ fn blockhaus(m: &mut Trousse, q: &Projet<'_>) {
         );
         m.cyl([0.0; 2], [0.61; 2], [h + 0.02, h + 0.03], noir(), 20, true);
     }
-    talus(m, q, hw * 0.75);
+    talus(m, q, hw * 0.75, front);
     for _ in 0..(b.surface() * 0.5).min(60.0) as usize {
         let p = [m.alea.entre(b.x[0], b.x[1]), m.alea.entre(b.y[0], b.y[1])];
         if dedans(p, &sur) && dist(p, [0.0; 2]) > 1.3 {
@@ -1033,40 +1040,90 @@ fn impact(m: &mut Trousse, [x, z]: P2, r: f32, fi: Fini, y: f32) {
     m.plaque(&q, y, fi);
 }
 
-/// Remblai de terre contre les murs sans ouverture, du haut `z` au sol.
-fn talus(m: &mut Trousse, q: &Projet<'_>, z: f32) {
-    let b = q.b;
+/// Point d'un mur enterré : où, vers où la terre s'étale, et jusqu'où au plus.
+type Pied = (P2, P2, f32);
+
+/// Pourtour enterré, en suites de côtés ; la terre tourne en éventail aux saillants, et s'arrête à
+/// la bissectrice des angles rentrants.
+fn enterres(b: &Corps<'_>, front: Option<usize>) -> Vec<Vec<Pied>> {
     let cotes = b.cotes();
-    let plein: Vec<bool> =
-        cotes.iter().map(|c| c.libre() && b.porte_sur(c).is_none() && c.face != Face::Avant).collect();
-    let terre = fini(Mat::Gravier, 0x6b6f42);
-    let e = decaler(&b.p, 3.2, true);
-    let n = b.p.len();
-    for (i, c) in cotes.iter().enumerate().filter(|(i, _)| plein[*i]) {
-        let j = (i + 1) % n;
-        let (h0, h1) = (if plein[(i + n - 1) % n] { z } else { z * 0.2 }, if plein[j] { z } else { z * 0.2 });
-        let k = ((c.l / 1.4) as usize).clamp(1, 30);
-        let point = |t: f32, u: f32| {
-            let m = |p: [P2; 2]| [p[0][0] + (p[1][0] - p[0][0]) * t, p[0][1] + (p[1][1] - p[0][1]) * t];
-            let (a, b_) = (m([c.a, c.b]), m([e[i], e[j]]));
-            let p = [a[0] + (b_[0] - a[0]) * u, a[1] + (b_[1] - a[1]) * u];
-            let bord = (t.min(1.0 - t) * 4.0).min(1.0);
-            let h = z * bord + (h0 + (h1 - h0) * t) * (1.0 - bord);
-            let sol = b.sol(p);
-            [p[0], p[1], sol - 0.08 + (h - sol).max(0.0) * (1.0 - u).powf(1.3)]
-        };
-        for s in 0..k {
-            let (t0, t1) = (s as f32 / k as f32, (s + 1) as f32 / k as f32);
-            for r in 0..4 {
-                let (u0, u1) = (r as f32 / 4.0, (r + 1) as f32 / 4.0);
-                m.poly(&[point(t0, u1), point(t1, u1), point(t1, u0)], terre);
-                m.poly(&[point(t0, u1), point(t1, u0), point(t0, u0)], terre);
-                if m.alea.chance(0.5) {
-                    let p = point(m.alea.entre(t0, t1), m.alea.entre(u0, u1));
-                    let g = m.alea.entre(0.35, 0.7);
-                    massif(m, p, [g * 0.6, g], (Mat::Touffe, 2), [0.95, 0.9, 0.6]);
-                }
+    let n = cotes.len();
+    let plein: Vec<bool> = cotes
+        .iter()
+        .map(|c| c.libre() && b.porte_sur(c).is_none() && c.face != Face::Avant && Some(c.i) != front)
+        .collect();
+    let dehors = |c: &Cote| [(c.b[1] - c.a[1]) / c.l.max(1e-3), (c.a[0] - c.b[0]) / c.l.max(1e-3)];
+    let tour = |i: usize, j: usize| {
+        let (o, d) = (dehors(&cotes[i]), dehors(&cotes[j]));
+        (o[0] * d[1] - o[1] * d[0]).atan2(o[0] * d[0] + o[1] * d[1])
+    };
+    let borne = |i: usize, j: usize, s: f32| {
+        let a = tour(i, j);
+        if plein[i] && plein[j] && a < -0.05 { s * ((PI + a) / 2.0).tan() } else { f32::MAX }
+    };
+    let debut = plein.iter().position(|p| !p).unwrap_or(0);
+    let mut suites: Vec<Vec<Pied>> = Vec::new();
+    let mut suite: Vec<Pied> = Vec::new();
+    for c in (0..n).map(|k| &cotes[(debut + k) % n]) {
+        if !plein[c.i] {
+            suites.extend((!suite.is_empty()).then(|| std::mem::take(&mut suite)));
+            continue;
+        }
+        let (avant, apres) = ((c.i + n - 1) % n, (c.i + 1) % n);
+        if let Some((_, o, _)) = suite.last().copied() {
+            let a = tour(avant, c.i);
+            let pas = (a / 0.3).ceil().max(1.0) as usize;
+            for k in 1..pas {
+                let (s, co) = (a * k as f32 / pas as f32).sin_cos();
+                suite.push((c.a, [o[0] * co - o[1] * s, o[0] * s + o[1] * co], f32::MAX));
             }
+        }
+        let k = ((c.l / 0.7) as usize).clamp(1, 40);
+        for i in 0..=k {
+            let t = i as f32 / k as f32;
+            let loin = borne(avant, c.i, c.l * t).min(borne(c.i, apres, c.l * (1.0 - t)));
+            suite.push(([c.a[0] + (c.b[0] - c.a[0]) * t, c.a[1] + (c.b[1] - c.a[1]) * t], dehors(c), loin));
+        }
+    }
+    suites.extend((!suite.is_empty()).then_some(suite));
+    suites
+}
+
+/// Remblai contre les murs, sauf devant la porte et l'embrasure `front`, semé de landes ; il monte à
+/// `z`, et meurt aux deux bouts.
+fn talus(m: &mut Trousse, q: &Projet<'_>, z: f32, front: Option<usize>) {
+    const RANGS: usize = 6;
+    let b = q.b;
+    for pied in enterres(b, front) {
+        // Avancée le long du remblai, prise à mi-pente : un éventail compte aussi.
+        let mut s = vec![0.0];
+        for w in pied.windows(2) {
+            let milieu = |(p, d, l): Pied| [p[0] + d[0] * l.min(1.6), p[1] + d[1] * l.min(1.6)];
+            s.push(s[s.len() - 1] + dist(milieu(w[0]), milieu(w[1])));
+        }
+        let long = s[s.len() - 1];
+        let part: Vec<f32> = s.iter().map(|x| (x.min(long - x) / 3.2).clamp(0.0, 1.0).powf(0.7)).collect();
+        let rang = |j: usize| -> Vec<P3> {
+            let u = 1.0 - j as f32 / RANGS as f32;
+            let point = |(k, (p, d, loin)): (usize, &Pied)| {
+                // Régulier près d'un angle rentrant : les deux pentes s'y rejoignent.
+                let libre = if *loin < 6.0 { 0.0 } else { 1.0 };
+                let plein = (3.4 + 0.45 * libre * (s[k] * 0.9).sin()) * (0.12 + 0.88 * part[k]);
+                let e = (u * plein).min(*loin);
+                let u = e / plein;
+                let p = [p[0] + d[0] * e, p[1] + d[1] * e];
+                let onde = 1.0 + 0.32 * libre * (s[k] * 2.3 + j as f32).sin() * u * (1.0 - u);
+                let sol = b.sol(p);
+                [p[0], p[1], sol - 0.08 + (z * part[k] - sol).max(0.0) * (1.0 - u).powf(1.3) * onde]
+            };
+            pied.iter().enumerate().map(point).collect()
+        };
+        let g: Vec<Vec<P3>> = (0..=RANGS).map(rang).collect();
+        m.nappe(&g, fini(Mat::Gravier, 0x6b6f42));
+        for _ in 0..(pied.len() * 2).min(90) {
+            let p = g[m.alea.entier(RANGS)][m.alea.entier(pied.len())];
+            let h = m.alea.entre(0.35, 0.7);
+            massif(m, [p[0], p[1], p[2] - 0.05], [h * 0.6, h], (Mat::Touffe, 2), [0.95, 0.9, 0.6]);
         }
     }
 }
