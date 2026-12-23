@@ -288,6 +288,9 @@ pub struct RouteExt {
     /// Ligne des feux ; passage piéton : longueur, largeur d'une bande, vide.
     #[uniform(102)]
     pub passage: Vec4,
+    /// Voies ferrées : entraxe de deux voies (x).
+    #[uniform(103)]
+    pub rails: Vec4,
 }
 
 impl RouteExt {
@@ -305,6 +308,7 @@ impl RouteExt {
             ],
             lignes: Vec4::new(v(m.voie), v(m.amont), v(m.transversales[0]), v(m.transversales[1])),
             passage: Vec4::new(v(m.transversales[2]), v(m.passage[0]), v(m.passage[1]), v(m.passage[2])),
+            rails: Vec4::new(v(m.ouvrages.rails[1]), 0.0, 0.0, 0.0),
         }
     }
 }

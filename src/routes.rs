@@ -9,16 +9,17 @@
 //! Ce qui demande de voir plus loin qu'une tile vient de la chaîne, rangé dans la tile : les
 //! bouts de chaque tronçon (marge du carrefour, feux, STOP, cédez-le-passage, passage piéton),
 //! les zones de la ligne axiale, la surface de chaque carrefour, les tabliers entiers des ponts.
-//! Les nombres de l'IISR (unité u, largeurs par défaut) viennent de l'affichage ([`Marquage`],
-//! mod `base`) ; le shader `routes.wesl` trace les lignes.
+//! Les nombres de l'IISR (unité u, largeurs par défaut) et ceux des ouvrages (profil en long,
+//! tabliers, piles, têtes de tunnel, voies ferrées) viennent de l'affichage ([`Marquage`], mod
+//! `base`) ; le shader `routes.wesl` trace les lignes. Ne restent ici que ceux du maillage.
 //!
 //! Analogie : la tile transmet la recette de la route (les values d'un chart), le client la rend.
 
 use std::collections::HashMap;
 
-use beta1_common::affichage::Marquage;
-use beta1_common::tile::codes::{OCC_SALT, OCC_SEA, ZONE_SOLID, ZONE_WARNING};
-use beta1_common::tile::sections::{Bridge, Geometry, Junction, Network, Road};
+use beta1_common::affichage::{Marquage, Ouvrages};
+use beta1_common::tile::codes::{DECK_RAILWAY, OCC_SALT, OCC_SEA, ZONE_SOLID, ZONE_WARNING};
+use beta1_common::tile::sections::{Bridge, Deck, Geometry, Junction, Network, Railway, Road};
 
 use crate::relief::{COTE, MER, Maillage, Sol};
 
@@ -52,34 +53,17 @@ pub mod profil {
 const ALTITUDE_INCONNUE: f32 = -500.0;
 /// Écart des sommets le long d'un ruban (m).
 const PAS: f32 = 2.0;
-/// Demi-fenêtre du lissage du profil en long (m).
-const LISSAGE: f32 = 14.0;
-/// Longueur du raccord d'une route au sol à un pont (m).
-const RAMPE: f32 = 40.0;
 /// Le ruban au-dessus de son profil (m).
 const DESSUS: f32 = 0.05;
 /// La surface d'un carrefour au-dessus de son relief aplani (m) : sous les rubans.
 const DESSUS_CARREFOUR: f32 = 0.02;
 /// Le relief aplani sous le profil (m).
 const DESSOUS: f32 = 0.15;
-/// Le relief aplani au-delà du bord de la chaussée (m) : une maille du relief.
+/// Le relief aplani au-delà du bord de la chaussée (m) : une maille du relief (4 m) et un peu
+/// plus, sinon le relief dépasse le ruban entre deux nœuds.
 const DEBORD: f32 = 4.5;
-/// Épaisseur d'un tablier (m).
-const TABLIER: f32 = 1.4;
-/// Hauteur d'un garde-corps au-dessus du tablier (m).
-const GARDE_CORPS: f32 = 1.0;
-/// Épaisseur d'un garde-corps (m).
-const GARDE_CORPS_EPAISSEUR: f32 = 0.25;
-/// Portée visée entre deux piles (m).
-const PORTEE: f32 = 32.0;
 /// Longueur d'une tranche de tablier (m) : il suit la pente de la chaussée.
 const TRANCHE: f32 = 8.0;
-/// Entraxe de deux voies ferrées (m).
-const ENTRAXE: f32 = 4.5;
-/// Ballast d'une voie seule (m).
-const BALLAST: f32 = 3.2;
-/// Tête de tunnel : hauteur, épaisseur, débord de part et d'autre de la chaussée (m).
-const TETE: [f32; 3] = [6.5, 1.2, 1.5];
 /// Demi-côté d'une tile (m).
 const DEMI_TILE: f32 = 500.0;
 
@@ -92,6 +76,22 @@ pub struct Routes {
     pub ouvrages: Maillage,
     /// Ponts entiers, par identifiant : chacun dessiné une fois, par une seule tile.
     pub ponts: Vec<(u64, Maillage)>,
+}
+
+/// Mètres d'un nombre de l'affichage (mm).
+fn metres(mm: u32) -> f32 {
+    mm as f32 / 1000.0
+}
+
+/// Demi-largeur (m) du ballast de `voies` voies ferrées.
+fn demi_ballast(voies: u32, m: &Marquage) -> f32 {
+    let [ballast, entraxe] = m.ouvrages.rails.map(metres);
+    (ballast + entraxe * (voies.max(1) - 1) as f32) / 2.0
+}
+
+/// Demi-largeur (m) d'un tablier, sans ses accotements : la chaussée ou le ballast qu'il porte.
+fn demi_tablier(d: &Deck, m: &Marquage) -> f32 {
+    if d.nature == DECK_RAILWAY { demi_ballast(d.width_dm, m) } else { largeur(d.nature, d.width_dm, m) / 2.0 }
 }
 
 /// Largeur (m) d'une chaussée : celle de la BD TOPO (au moins la largeur minimale), sinon celle
@@ -187,17 +187,17 @@ fn abscisses(pts: &[[f32; 2]], debut: f32) -> Vec<f32> {
     s
 }
 
-/// Moyenne glissante d'un profil en long sur ± [`LISSAGE`] m.
-fn lisser(s: &[f32], z: &[f32]) -> Vec<f32> {
+/// Moyenne glissante d'un profil en long sur ± `demi` m.
+fn lisser(s: &[f32], z: &[f32], demi: f32) -> Vec<f32> {
     let n = z.len();
     let (mut a, mut b, mut somme) = (0usize, 0usize, 0.0f64);
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        while b < n && s[b] <= s[i] + LISSAGE {
+        while b < n && s[b] <= s[i] + demi {
             somme += f64::from(z[b]);
             b += 1;
         }
-        while s[a] < s[i] - LISSAGE {
+        while s[a] < s[i] - demi {
             somme -= f64::from(z[a]);
             a += 1;
         }
@@ -227,7 +227,7 @@ fn ruban_route(r: &Road, m: &Marquage, sol: &Sol) -> Ruban {
     let s = abscisses(&pts, r.offset_dm as f32 / 10.0);
     let au_sol = r.level == 0;
     let z = if au_sol {
-        lisser(&s, &pts.iter().map(|&p| sol.altitude(p)).collect::<Vec<_>>())
+        lisser(&s, &pts.iter().map(|&p| sol.altitude(p)).collect::<Vec<_>>(), metres(m.ouvrages.lissage))
     } else if d.iter().any(|p| p[2] < ALTITUDE_INCONNUE) {
         // Altitude restée inconnue (la chaîne n'a rien trouvé) : la droite entre les bouts.
         let (za, zb) = (sol.altitude(pts[0]), sol.altitude(pts[pts.len() - 1]));
@@ -253,6 +253,32 @@ fn ruban_route(r: &Road, m: &Marquage, sol: &Sol) -> Ruban {
     }
 }
 
+/// Ruban de ballast d'une voie ferrée de la tile, au sol ou sur ouvrage.
+fn ruban_voie(v: &Railway, m: &Marquage, sol: &Sol) -> Ruban {
+    let d = densifier(&v.points);
+    let pts: Vec<[f32; 2]> = d.iter().map(|p| [p[0], p[1]]).collect();
+    let s = abscisses(&pts, v.offset_dm as f32 / 10.0);
+    let z = if v.level == 0 || d.iter().any(|p| p[2] < ALTITUDE_INCONNUE) {
+        lisser(&s, &pts.iter().map(|&p| sol.altitude(p)).collect::<Vec<_>>(), metres(m.ouvrages.lissage))
+    } else {
+        d.iter().map(|p| p[2]).collect()
+    };
+    let voies = v.tracks.max(1);
+    Ruban {
+        pts,
+        z,
+        total: s[s.len() - 1],
+        s,
+        demi: demi_ballast(u32::from(voies), m),
+        profil: profil::RAIL,
+        au_sol: v.level == 0,
+        bouts: [(0.0, 0); 2],
+        axe: Vec::new(),
+        u: f32::from(voies) / 1000.0,
+        inverse: false,
+    }
+}
+
 /// Routes, carrefours et ponts d'une tile ; aplanit le relief sous les chaussées.
 pub fn construire(
     reseau: &Network,
@@ -271,7 +297,9 @@ pub fn construire(
     // remblai que le relief de l'IGN garde parfois.
     creuser_sous_ponts(sol, ponts);
     let mut rubans: Vec<Ruban> = routes.iter().map(|r| ruban_route(r, m, sol)).collect();
-    // Rampes : une route au sol qui touche le bout d'un tablier part de son altitude.
+    let voies = reseau.railways.iter().filter(|v| v.level >= 0 && v.points.len() >= 2);
+    rubans.extend(voies.map(|v| ruban_voie(v, m, sol)));
+    // Rampes : une route ou une voie au sol qui touche le bout d'un tablier part de son altitude.
     let tabliers: HashMap<(i32, i32), f32> = ponts
         .iter()
         .flat_map(|p| &p.decks)
@@ -281,36 +309,10 @@ pub fn construire(
         .map(|p| (cle([p[0], p[1]]), p[2]))
         .collect();
     for r in rubans.iter_mut().filter(|r| r.au_sol) {
-        rampes(r, &tabliers);
-    }
-    // Voies ferrées : des rubans de ballast, au sol ou sur ouvrage.
-    for v in reseau.railways.iter().filter(|v| v.level >= 0 && v.points.len() >= 2) {
-        let d = densifier(&v.points);
-        let pts: Vec<[f32; 2]> = d.iter().map(|p| [p[0], p[1]]).collect();
-        let s = abscisses(&pts, v.offset_dm as f32 / 10.0);
-        let au_sol = v.level == 0 || d.iter().any(|p| p[2] < ALTITUDE_INCONNUE);
-        let z = if au_sol {
-            lisser(&s, &pts.iter().map(|&p| sol.altitude(p)).collect::<Vec<_>>())
-        } else {
-            d.iter().map(|p| p[2]).collect()
-        };
-        let voies = v.tracks.max(1);
-        rubans.push(Ruban {
-            pts,
-            z,
-            total: s[s.len() - 1],
-            s,
-            demi: (BALLAST + ENTRAXE * f32::from(voies - 1)) / 2.0,
-            profil: profil::RAIL,
-            au_sol: v.level == 0,
-            bouts: [(0.0, 0); 2],
-            axe: Vec::new(),
-            u: f32::from(voies) / 1000.0,
-            inverse: false,
-        });
+        rampes(r, &tabliers, metres(m.ouvrages.rampe));
     }
     sol_sur_la_carte(sol, ponts, occupation);
-    let accotement = m.accotement as f32 / 1000.0;
+    let accotement = metres(m.accotement);
     aplanir(sol, &rubans, accotement);
     let surfaces: Vec<(Vec<[f32; 2]>, f32)> =
         carrefours.iter().filter(|c| c.level == 0).filter_map(|c| aplanir_carrefour(sol, c)).collect();
@@ -321,13 +323,13 @@ pub fn construire(
     for (contour, z) in &surfaces {
         surface(&mut out.rubans, contour, *z);
     }
-    tetes_de_tunnel(&mut out.ouvrages, reseau, &rubans, accotement);
+    tetes_de_tunnel(&mut out.ouvrages, reseau, &rubans, m);
     out.ponts = ponts.iter().filter_map(|p| Some((p.id, pont(p, m, sol)?))).collect();
     out
 }
 
-/// Raccorde les bouts d'une route au sol aux tabliers qu'ils touchent, sur [`RAMPE`] m.
-fn rampes(r: &mut Ruban, tabliers: &HashMap<(i32, i32), f32>) {
+/// Raccorde les bouts d'une route au sol aux tabliers qu'ils touchent, sur `rampe` m.
+fn rampes(r: &mut Ruban, tabliers: &HashMap<(i32, i32), f32>, rampe: f32) {
     let n = r.pts.len();
     let (s0, s1) = (r.s[0], r.s[n - 1]);
     for k in 0..2 {
@@ -336,8 +338,8 @@ fn rampes(r: &mut Ruban, tabliers: &HashMap<(i32, i32), f32>) {
         let ecart = zt - r.z[i0];
         for i in 0..n {
             let d = if k == 0 { r.s[i] - s0 } else { s1 - r.s[i] };
-            if d < RAMPE {
-                r.z[i] += ecart * (1.0 - d / RAMPE);
+            if d < rampe {
+                r.z[i] += ecart * (1.0 - d / rampe);
             }
         }
     }
@@ -588,7 +590,7 @@ fn ruban(m: &mut Maillage, r: &Ruban, accotement: f32) {
 }
 
 /// Têtes de tunnel : où une route au sol rejoint une route sous terre.
-fn tetes_de_tunnel(m: &mut Maillage, reseau: &Network, rubans: &[Ruban], accotement: f32) {
+fn tetes_de_tunnel(o: &mut Maillage, reseau: &Network, rubans: &[Ruban], m: &Marquage) {
     let souterrains: std::collections::HashSet<(i32, i32)> = reseau
         .roads
         .iter()
@@ -600,19 +602,20 @@ fn tetes_de_tunnel(m: &mut Maillage, reseau: &Network, rubans: &[Ruban], accotem
         let n = r.pts.len();
         for (i, j) in [(0, 1.min(n - 1)), (n - 1, n.saturating_sub(2))] {
             if souterrains.contains(&cle(r.pts[i])) {
-                tete_de_tunnel(m, r.pts[i], r.pts[j], r.z[i], r.demi + accotement);
+                let demi = r.demi + metres(m.accotement);
+                tete_de_tunnel(o, r.pts[i], r.pts[j], r.z[i], demi, m.ouvrages.tunnel.map(metres));
             }
         }
     }
 }
 
 /// Tête de tunnel générique en `p`, la route venant de `vers` : deux piédroits et un linteau de
-/// béton, en travers de la chaussée.
-fn tete_de_tunnel(m: &mut Maillage, p: [f32; 2], vers: [f32; 2], z: f32, demi: f32) {
+/// béton, en travers de la chaussée. `tete` : hauteur, épaisseur, débord, linteau (m).
+fn tete_de_tunnel(m: &mut Maillage, p: [f32; 2], vers: [f32; 2], z: f32, demi: f32, tete: [f32; 4]) {
     let (dx, dy) = (vers[0] - p[0], vers[1] - p[1]);
     let l = dx.hypot(dy).max(1e-3);
     let (a, t) = ([dx / l, dy / l], [-dy / l, dx / l]);
-    let [h, e, deb] = TETE;
+    let [h, e, deb, linteau] = tete;
     let pt = |da: f32, dt: f32| [p[0] + a[0] * da + t[0] * dt, p[1] + a[1] * da + t[1] * dt];
     let (w0, w1) = (demi, demi + deb);
     for cote in [1.0f32, -1.0] {
@@ -620,7 +623,7 @@ fn tete_de_tunnel(m: &mut Maillage, p: [f32; 2], vers: [f32; 2], z: f32, demi: f
         let (u, v) = (u.min(v), u.max(v));
         pave(m, [pt(0.0, u), pt(e, u), pt(e, v), pt(0.0, v)], z - 2.0, z + h);
     }
-    pave(m, [pt(0.0, -w1), pt(e, -w1), pt(e, w1), pt(0.0, w1)], z + h - 1.5, z + h);
+    pave(m, [pt(0.0, -w1), pt(e, -w1), pt(e, w1), pt(0.0, w1)], z + h - linteau, z + h);
 }
 
 /// Ajoute un quadrilatère de béton (sens direct vu de sa normale) ; `piece` : tablier, flanc,
@@ -656,26 +659,25 @@ fn dans_la_tile(p: [f32; 2]) -> bool {
     p[0].abs() <= DEMI_TILE && p[1].abs() <= DEMI_TILE
 }
 
-/// Un pont entier, dessiné depuis ses tabliers : la chaussée de chaque tronçon porté (axe,
-/// largeur, altitude), garde-corps de part et d'autre, piles réparties le long de l'ouvrage
-/// jusqu'au relief (C-09). Hors de la tile, le relief est inconnu : la pile descend au niveau
-/// de la mer, cachée sous le sol. Sans tablier (passerelle, voie ferrée) : pas encore dessiné.
+/// Un pont entier, dessiné depuis ses tabliers : la chaussée ou le ballast de chaque tronçon
+/// porté (axe, largeur, altitude), garde-corps de part et d'autre, piles réparties le long de
+/// l'ouvrage jusqu'au relief (C-09). Hors de la tile, le relief est inconnu : la pile descend au
+/// niveau de la mer, cachée sous le sol. Sans tronçon porté : rien, l'emprise n'a pas d'altitude.
 fn pont(p: &Bridge, m: &Marquage, sol: &Sol) -> Option<Maillage> {
     let mut o = Maillage::default();
-    let accotement = m.accotement as f32 / 1000.0;
     for d in p.decks.iter().filter(|d| d.points.len() >= 2 && d.points.iter().all(|q| q[2] > ALTITUDE_INCONNUE)) {
         let axe = Axe::new(&d.points);
         if axe.total() < 2.0 {
             continue;
         }
-        let demi = largeur(d.nature, d.width_dm, m) / 2.0 + accotement;
+        let demi = demi_tablier(d, m) + metres(m.accotement);
         // Tranches de tablier, qui suivent la pente de la chaussée.
         let tranches = (axe.total() / TRANCHE).ceil().max(1.0) as usize;
         for k in 0..tranches {
             let x = |k: usize| axe.total() * k as f32 / tranches as f32;
-            tranche(&mut o, axe.point_a(x(k)), axe.point_a(x(k + 1)), demi);
+            tranche(&mut o, axe.point_a(x(k)), axe.point_a(x(k + 1)), demi, &m.ouvrages);
         }
-        piles(&mut o, &axe, demi, sol);
+        piles(&mut o, &axe, demi, sol, &m.ouvrages);
     }
     (!o.indices.is_empty()).then_some(o)
 }
@@ -714,35 +716,38 @@ impl Axe {
 
 /// Une tranche de tablier entre deux points de l'axe : dessus (sous le ruban de la chaussée),
 /// flancs, dessous, et un garde-corps de chaque côté.
-fn tranche(o: &mut Maillage, (p0, z0, n0): PointAxe, (p1, z1, n1): PointAxe, demi: f32) {
+fn tranche(o: &mut Maillage, (p0, z0, n0): PointAxe, (p1, z1, n1): PointAxe, demi: f32, ouv: &Ouvrages) {
+    let (tablier, [hauteur, epaisseur]) = (metres(ouv.tablier), ouv.garde_corps.map(metres));
     let b0 = |t: f32, z: f32| [p0[0] + n0[0] * t, p0[1] + n0[1] * t, z];
     let b1 = |t: f32, z: f32| [p1[0] + n1[0] * t, p1[1] + n1[1] * t, z];
     let (d0, d1) = (z0 - 0.02, z1 - 0.02);
-    let (s0, s1) = (z0 - TABLIER, z1 - TABLIER);
+    let (s0, s1) = (z0 - tablier, z1 - tablier);
     quad(o, [b0(-demi, d0), b1(-demi, d1), b1(demi, d1), b0(demi, d0)], 0.0);
     quad(o, [b0(-demi, s0), b1(-demi, s1), b1(-demi, z1), b0(-demi, z0)], 1.0);
     quad(o, [b1(demi, s1), b0(demi, s0), b0(demi, z0), b1(demi, z1)], 1.0);
     quad(o, [b0(demi, s0), b1(demi, s1), b1(-demi, s1), b0(-demi, s0)], 2.0);
-    let (h0, h1) = (z0 + GARDE_CORPS, z1 + GARDE_CORPS);
-    for (t, e) in [(-demi, GARDE_CORPS_EPAISSEUR), (demi, -GARDE_CORPS_EPAISSEUR)] {
+    let (h0, h1) = (z0 + hauteur, z1 + hauteur);
+    for (t, e) in [(-demi, epaisseur), (demi, -epaisseur)] {
         quad(o, [b0(t, z0), b1(t, z1), b1(t, h1), b0(t, h0)], 3.0);
         quad(o, [b1(t + e, z1), b0(t + e, z0), b0(t + e, h0), b1(t + e, h1)], 3.0);
         quad(o, [b0(t, h0), b1(t, h1), b1(t + e, h1), b0(t + e, h0)], 3.0);
     }
 }
 
-/// Piles : une tous les [`PORTEE`] m, du dessous du tablier au relief.
-fn piles(o: &mut Maillage, axe: &Axe, demi: f32, sol: &Sol) {
-    let travees = (axe.total() / PORTEE).round().max(1.0) as usize;
-    let largeur_pile = (demi * 1.2).clamp(1.5, 12.0);
+/// Piles : une par portée, du dessous du tablier au relief.
+fn piles(o: &mut Maillage, axe: &Axe, demi: f32, sol: &Sol, ouv: &Ouvrages) {
+    let travees = (axe.total() / metres(ouv.portee)).round().max(1.0) as usize;
+    let [min, max] = ouv.pile_bornes.map(metres);
+    // La part est en millièmes.
+    let largeur_pile = (2.0 * demi * metres(ouv.pile_part)).clamp(min, max);
     for k in 1..travees {
         let (c, z, n) = axe.point_a(axe.total() * k as f32 / travees as f32);
-        let haut = z - TABLIER;
+        let haut = z - metres(ouv.tablier);
         let bas = if dans_la_tile(c) { sol.altitude(c).max(MER) - 2.0 } else { MER - 2.0 };
         if haut - bas < 1.0 {
             continue;
         }
-        let (e, l) = (0.8f32, largeur_pile / 2.0);
+        let (e, l) = (metres(ouv.pile) / 2.0, largeur_pile / 2.0);
         let a = [n[1], -n[0]];
         let coin = |da: f32, dt: f32| [c[0] + a[0] * da + n[0] * dt, c[1] + a[1] * da + n[1] * dt];
         pave(o, [coin(-e, -l), coin(e, -l), coin(e, l), coin(-e, l)], bas, haut);
@@ -824,6 +829,31 @@ mod tests {
         assert!(m.positions.iter().any(|q| q[0] > 650.0));
         assert!(m.positions.iter().any(|q| q[2] < MER - 1.0));
         // La rampe monte au tablier.
+        let z_bout = out.rubans.positions[out.rubans.positions.len() - 1][2];
+        assert!((z_bout - (20.0 + DESSUS)).abs() < 1e-3, "{z_bout}");
+    }
+
+    #[test]
+    fn pont_ferroviaire_et_nombres_de_l_affichage() {
+        let mut sol = sol_plat(0.0);
+        // Deux voies sur un viaduc de 64 m, à 20 m ; une voie au sol arrive à son bout.
+        let deck =
+            Deck { road: 7, nature: DECK_RAILWAY, width_dm: 2, points: vec![[0.0, 0.0, 20.0], [64.0, 0.0, 20.0]] };
+        let p = Bridge { id: 5, railways: 1, decks: vec![deck], ..Bridge::default() };
+        let v = Railway { id: 8, tracks: 2, points: vec![[-100.0, 0.0, 0.0], [0.0, 0.0, 0.0]], ..Railway::default() };
+        let mut m = Marquage::default();
+        m.ouvrages.garde_corps = [3_000, 250];
+        m.ouvrages.portee = 16_000;
+        let out = construire(&Network { roads: Vec::new(), railways: vec![v] }, &[p], &[], &m, None, &mut sol);
+        let (_, pont) = &out.ponts[0];
+        let max = |f: fn(&[f32; 3]) -> f32| pont.positions.iter().map(f).fold(f32::MIN, f32::max);
+        // Largeur : ballast de deux voies (3,2 + 4,5 m) et les accotements (0,8 m de chaque côté).
+        assert!((max(|q| q[1]) - (3.85 + 0.8)).abs() < 1e-3);
+        // Le garde-corps suit l'affichage ; trois piles pour quatre travées de 16 m.
+        assert!((max(|q| q[2]) - 23.0).abs() < 1e-3);
+        let pieds = pont.positions.iter().filter(|q| q[2] < 0.0).count();
+        assert_eq!(pieds, 3 * 4 * 2, "quatre faces par pile, deux sommets au pied de chacune");
+        // La voie au sol monte au viaduc.
         let z_bout = out.rubans.positions[out.rubans.positions.len() - 1][2];
         assert!((z_bout - (20.0 + DESSUS)).abs() < 1e-3, "{z_bout}");
     }
