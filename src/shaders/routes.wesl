@@ -31,6 +31,8 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> lignes: vec4<f32>;
 // Ligne des feux ; passage piéton (art. 118) : longueur, bande, vide.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> passage: vec4<f32>;
+// Voies ferrées : entraxe de deux voies (x).
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> rails: vec4<f32>;
 
 // Profils (routes::profil).
 const TERRE: f32 = 0.0;
@@ -43,9 +45,8 @@ const SENS_UNIQUE: f32 = 6.0;
 const AUTOROUTE: f32 = 7.0;
 const RAIL: f32 = 8.0;
 const CARREFOUR: f32 = 9.0;
-// Voie ferrée : entraxe des voies, demi-écartement des rails (écartement normal 1,435 m), largeur
-// d'un champignon de rail, demi-longueur et pas des traverses (m).
-const ENTRAXE: f32 = 4.5;
+// Voie ferrée : demi-écartement des rails (écartement normal 1,435 m), largeur d'un champignon de
+// rail, demi-longueur et pas des traverses (m).
 const DEMI_ECARTEMENT: f32 = 0.7175;
 const RAIL_LARGEUR: f32 = 0.072;
 const TRAVERSE = vec2(1.3, 0.6);
@@ -205,8 +206,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     if abs(profil - RAIL) < 0.5 {
         // Ballast, traverses de béton, rails d'acier ; voies centrées sur l'axe.
         let voies = round(u * 1000.0);
-        let k = clamp(round(t / ENTRAXE + 0.5 * (voies - 1.0)), 0.0, voies - 1.0);
-        let d = t - (k - 0.5 * (voies - 1.0)) * ENTRAXE;
+        let k = clamp(round(t / rails.x + 0.5 * (voies - 1.0)), 0.0, voies - 1.0);
+        let d = t - (k - 0.5 * (voies - 1.0)) * rails.x;
         let ballast = vec3(0.17, 0.155, 0.14) * (0.75 + 0.5 * grain);
         let sur_traverse = step(abs(d), TRAVERSE.x) * step(fract(s / TRAVERSE.y), 0.42);
         let traverse = vec3(0.30, 0.29, 0.27) * (0.9 + 0.2 * grain);
