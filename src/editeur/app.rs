@@ -24,19 +24,17 @@ use crate::ciel_rendu::HeureImposee;
 use crate::constructions::{
     Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, placer, terrain_refuse,
 };
-use crate::extrapolation::Mouvement;
 use crate::interface::InterfaceExterne;
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 use crate::textes::Textes;
-use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, VehiculesRes};
+use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, VehiculesRes, Vol};
 use beta1_common::affichage::GenreModele;
 use beta1_common::catalogue::{Categorie, cap_scenario, degres_scenario};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
 use beta1_common::piste;
-use beta1_common::protocol::PhaseVol;
 
 use super::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
@@ -950,7 +948,7 @@ impl Dessin<'_, '_, '_, '_> {
                         centre: c,
                         cap: radians,
                         echelle: 1.0,
-                        vol: Some((PhaseVol::Pose, Mouvement::default())),
+                        vol: Some(Vol::POSE),
                         tourelle: None,
                         site: None,
                         orientation: None,

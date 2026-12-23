@@ -11,8 +11,9 @@
 //! virage (inclinaison d'un virage coordonné, tan φ = v ω / g), tangage (piqué
 //! d'un hélicoptère qui avance, assiette d'un avion qui monte ou descend),
 //! lissés comme un filtre passe-bas ; rotors qui accélèrent au décollage et
-//! ralentissent posés ; postcombustion d'un avion au décollage. Un avion a
-//! son origine au centre du modèle : il est relevé sur ses roues.
+//! ralentissent posés ; postcombustion d'un avion au décollage ; train sorti au
+//! sol et près du sol, replié ailleurs. Un avion a son origine au centre du
+//! modèle : il est relevé sur ses roues.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -26,7 +27,7 @@ use beta1_common::protocol::PhaseVol;
 
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::extrapolation::Mouvement;
-use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Role, SousMaillage, Texture};
+use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMaillage, Texture};
 use crate::reseau::Requetes;
 
 /// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle).
@@ -49,6 +50,9 @@ const PIQUE_MAX: f32 = 0.2;
 const ASSIETTE_MAX: f32 = 0.45;
 /// Postcombustion : pendant le roulage au décollage et le début de la montée (s).
 const POSTCOMBUSTION: f32 = 20.0;
+/// Train : sorti sous cette hauteur au-dessus du sol ou de la mer (m), et durée de la manœuvre (s).
+const HAUTEUR_TRAIN: f32 = 250.0;
+const MANOEUVRE_TRAIN: f32 = 3.0;
 /// Pesanteur (m/s²).
 const G: f32 = 9.81;
 
@@ -67,16 +71,40 @@ impl Plugin for VehiculesPlugin {
 #[derive(Clone, Copy)]
 struct ReqVehicules(u16);
 
+/// Vol d'un aéronef : sa phase, son mouvement récent, sa hauteur au-dessus du relief (m).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vol {
+    pub phase: PhaseVol,
+    pub mouvement: Mouvement,
+    pub hauteur: f32,
+}
+
+impl Vol {
+    /// Un aéronef posé, immobile.
+    pub const POSE: Vol =
+        Vol { phase: PhaseVol::Pose, mouvement: Mouvement { vitesse: 0.0, vz: 0.0, virage: 0.0 }, hauteur: 0.0 };
+
+    /// Posé, ou sur la piste.
+    fn au_sol(&self) -> bool {
+        matches!(self.phase, PhaseVol::Pose | PhaseVol::Roulage | PhaseVol::Taxi)
+    }
+
+    /// Repli voulu du train : 0 sorti, 1 rentré.
+    fn repli(&self) -> f32 {
+        if self.au_sol() || self.hauteur < HAUTEUR_TRAIN { 0.0 } else { 1.0 }
+    }
+}
+
 /// Un véhicule ou un aéronef à poser, d'après `dessiner` : centre du rendu
 /// (au sol pour un véhicule), cap (rad), échelle (taille minimale à l'écran) ;
-/// pour un aéronef, sa phase de vol et son mouvement récent.
+/// pour un aéronef, son vol.
 pub struct PoseVehicule {
     pub numero: u32,
     pub modele: String,
     pub centre: Vec3,
     pub cap: f32,
     pub echelle: f32,
-    pub vol: Option<(PhaseVol, Mouvement)>,
+    pub vol: Option<Vol>,
     /// Cap de la tourelle (rad, repère de la carte), si le véhicule en a une.
     pub tourelle: Option<f32>,
     /// Hausse du canon (rad, au-dessus de l'horizontale de la caisse) ; `None` : la pose du
@@ -106,11 +134,14 @@ pub(crate) struct Anim {
     pub decollage: bool,
     /// Durée (s) depuis le début de la montée.
     pub montee: f32,
+    /// Repli du train : 0 sorti, 1 rentré.
+    pub repli: f32,
 }
 
 impl Anim {
     /// Avance l'animation de `dt` s pour un aéronef de genre `genre`.
-    pub fn avancer(&mut self, genre: Genre, phase: PhaseVol, m: Mouvement, dt: f32) {
+    pub fn avancer(&mut self, genre: Genre, vol: Vol, dt: f32) {
+        let Vol { phase, mouvement: m, .. } = vol;
         let en_vol = phase != PhaseVol::Pose;
         let voulu = if en_vol { 1.0 } else { 0.0 };
         let pas = if en_vol { dt / MISE_EN_REGIME } else { dt / RALENTI };
@@ -126,8 +157,9 @@ impl Anim {
             // Au sol, il garde ce qu'il était : décollage depuis l'emplacement, ou atterrissage.
             PhaseVol::Roulage | PhaseVol::Taxi => {}
         }
-        let au_sol = matches!(phase, PhaseVol::Pose | PhaseVol::Roulage | PhaseVol::Taxi);
-        let (roulis, tangage) = if au_sol {
+        let pas = dt / MANOEUVRE_TRAIN;
+        self.repli += (vol.repli() - self.repli).clamp(-pas, pas);
+        let (roulis, tangage) = if vol.au_sol() {
             (0.0, 0.0)
         } else {
             // Virage coordonné : tan φ = v ω / g.
@@ -477,6 +509,41 @@ fn autour(pivot: [f32; 3], axe: u8, angle: f32) -> Transform {
     Transform::from_matrix(Mat4::from_translation(p) * Mat4::from_axis_angle(a, angle) * Mat4::from_translation(-p))
 }
 
+/// Jambe de train repliée de `repli` (0 sortie, 1 rentrée) : un quart de tour vers l'arrière
+/// (axe Y) ou vers l'axe de l'avion (axe X) ; rentrée, elle est réduite à rien.
+fn jambe(pivot: [f32; 3], axe: u8, repli: f32) -> Transform {
+    let sens = if axe == 0 { -pivot[1].signum() } else { 1.0 };
+    let t = autour(pivot, axe, sens * repli * std::f32::consts::FRAC_PI_2);
+    if repli < 1.0 { t } else { Transform::from_translation(Vec3::from(pivot)).with_scale(Vec3::splat(1e-3)) }
+}
+
+/// Pièces mobiles d'un véhicule ou d'un aéronef, à cet instant.
+struct Mobiles {
+    /// Cap de la tourelle par rapport à la caisse (rad).
+    tourelle: Option<f32>,
+    /// Hausse du canon (rad).
+    site: Option<f32>,
+    anim: Anim,
+}
+
+impl Mobiles {
+    /// Pose de la pièce `k` dans le repère de sa parente ; `None` : elle garde la sienne.
+    fn pose(&self, k: usize, piece: &Piece) -> Option<Transform> {
+        let angle = match piece.role {
+            Role::Caisse => return None,
+            Role::Tourelle => self.tourelle?,
+            // Axe Y, vers la gauche : un angle négatif lève la bouche.
+            Role::Canon => -self.site?,
+            Role::Rotor if self.anim.regime <= 0.0 => 0.3 * k as f32,
+            // Celui d'axe Z est le principal ; les autres tournent plus vite.
+            Role::Rotor if piece.axe == 2 => self.anim.rotor,
+            Role::Rotor => self.anim.rotor * VITESSE_QUEUE / VITESSE_ROTOR,
+            Role::Train => return Some(jambe(piece.pivot, piece.axe, self.anim.repli)),
+        };
+        Some(autour(piece.pivot, piece.axe, angle))
+    }
+}
+
 /// Pose les véhicules et les aéronefs de [`PosesVehicules`] (après `dessiner`, dans `app`).
 pub(crate) fn poser(
     mut commands: Commands,
@@ -509,14 +576,15 @@ pub(crate) fn poser(
             continue;
         };
         let (modele, geo) = (&pret.modele, Some(*geo));
-        let anim = p.vol.map(|(phase, m)| {
+        let anim = p.vol.map(|vol| {
             let a = v.anims.entry(p.numero).or_insert_with(|| Anim {
-                // Vu pour la première fois en vol : rotors déjà en régime.
-                regime: if phase == PhaseVol::Pose { 0.0 } else { 1.0 },
+                // Vu pour la première fois en vol : rotors déjà en régime, train déjà rentré.
+                regime: if vol.phase == PhaseVol::Pose { 0.0 } else { 1.0 },
+                repli: vol.repli(),
                 ..Anim::default()
             });
-            a.avancer(modele.genre, phase, m, dt);
-            (*a, phase)
+            a.avancer(modele.genre, vol, dt);
+            (*a, vol.phase)
         });
         let niveau = usize::from(p.centre.distance(camera) / p.echelle > LOIN);
         let rotation =
@@ -552,59 +620,42 @@ pub(crate) fn poser(
             }
             *affiche = niveau;
         }
-        // Tourelle : tournée vers son cap reçu, par rapport à la caisse, lissée (les états
-        // arrivent à 10 Hz) ; le canon, son enfant, la suit.
-        if let Some(cap_tourelle) = p.tourelle {
-            let voulu = ecart_angle(p.cap, cap_tourelle);
-            let a = v.tourelles.entry(p.numero).or_insert(voulu);
-            *a += ecart_angle(*a, voulu) * (1.0 - (-dt * 8.0).exp());
-            for (k, piece) in modele.pieces.iter().enumerate() {
-                if piece.role == Role::Tourelle
-                    && let Ok(mut tr) = transforms.get_mut(pieces[k].0)
-                {
-                    *tr = autour(piece.pivot, piece.axe, *a);
-                }
-            }
-        }
-        // Canon : relevé de sa hausse autour de son axe (Y, vers la gauche : un angle négatif
-        // lève la bouche), lissé ; il suit la tourelle, son parent.
-        if let Some(site) = p.site {
-            let a = v.sites.entry(p.numero).or_insert(site);
-            *a += (site - *a) * (1.0 - (-dt * 3.0).exp());
-            for (k, piece) in modele.pieces.iter().enumerate() {
-                if piece.role == Role::Canon
-                    && let Ok(mut tr) = transforms.get_mut(pieces[k].0)
-                {
-                    *tr = autour(piece.pivot, piece.axe, -*a);
-                }
-            }
-            // Bouche : le bout du tube, à travers le canon, ses parents (tourelle) et la racine.
-            if let Some((k, bout)) = geo.and_then(|g| g.bouche) {
-                let mut m = Mat4::IDENTITY;
-                let mut i = Some(k);
-                while let Some(j) = i {
-                    let locale = transforms.get(pieces[j].0).map_or(Mat4::IDENTITY, |t| t.to_matrix());
-                    m = locale * m;
-                    i = modele.pieces[j].parent;
-                }
-                let monde = racine_t.to_matrix() * m;
-                v.bouches.insert(p.numero, monde.transform_point3(Vec3::from(bout)));
-            }
-        }
-        // Rotors : le premier d'axe Z est le principal ; les autres tournent plus vite.
-        let (angle, regime) = anim.map_or((0.0, 0.0), |(a, _)| (a.rotor, a.regime));
+        // Tourelle (son cap reçu, par rapport à la caisse) et canon (sa hausse) : lissés, les états
+        // arrivent à 10 Hz.
+        let mobiles = Mobiles {
+            tourelle: p.tourelle.map(|cap| {
+                let voulu = ecart_angle(p.cap, cap);
+                let a = v.tourelles.entry(p.numero).or_insert(voulu);
+                *a += ecart_angle(*a, voulu) * (1.0 - (-dt * 8.0).exp());
+                *a
+            }),
+            site: p.site.map(|site| {
+                let a = v.sites.entry(p.numero).or_insert(site);
+                *a += (site - *a) * (1.0 - (-dt * 3.0).exp());
+                *a
+            }),
+            anim: anim.map_or_else(Anim::default, |(a, _)| a),
+        };
         for (k, piece) in modele.pieces.iter().enumerate() {
-            if piece.role != Role::Rotor {
-                continue;
+            if let Some(pose) = mobiles.pose(k, piece)
+                && let Ok(mut tr) = transforms.get_mut(pieces[k].0)
+            {
+                *tr = pose;
             }
-            let a = if regime > 0.0 {
-                if piece.axe == 2 { angle } else { angle * VITESSE_QUEUE / VITESSE_ROTOR }
-            } else {
-                0.3 * k as f32
-            };
-            if let Ok(mut tr) = transforms.get_mut(pieces[k].0) {
-                *tr = autour(piece.pivot, piece.axe, a);
+        }
+        // Bouche : le bout du tube, à travers le canon, ses parents (tourelle) et la racine.
+        if p.site.is_some()
+            && let Some((k, bout)) = geo.and_then(|g| g.bouche)
+        {
+            let mut m = Mat4::IDENTITY;
+            let mut i = Some(k);
+            while let Some(j) = i {
+                let locale = transforms.get(pieces[j].0).map_or(Mat4::IDENTITY, |t| t.to_matrix());
+                m = locale * m;
+                i = modele.pieces[j].parent;
             }
+            let monde = racine_t.to_matrix() * m;
+            v.bouches.insert(p.numero, monde.transform_point3(Vec3::from(bout)));
         }
         // Postcombustion : deux flammes qui vacillent, à l'arrière d'un avion qui décolle.
         let allumee = modele.genre == Genre::Avion && anim.is_some_and(|(a, phase)| a.postcombustion(phase));
@@ -653,7 +704,7 @@ mod tests {
     /// Avance l'animation `n` secondes, par pas de 1/60 s.
     fn pendant(a: &mut Anim, genre: Genre, phase: PhaseVol, m: Mouvement, n: f32) {
         for _ in 0..(n * 60.0) as usize {
-            a.avancer(genre, phase, m, 1.0 / 60.0);
+            a.avancer(genre, Vol { phase, mouvement: m, hauteur: 0.0 }, 1.0 / 60.0);
         }
     }
 
@@ -691,6 +742,62 @@ mod tests {
         // Posé : à plat, le rotor ralentit en RALENTI.
         pendant(&mut a, Genre::Helicoptere, PhaseVol::Pose, Mouvement::default(), RALENTI / 2.0);
         assert!(a.tangage.abs() < 1e-3 && (a.regime - 0.5).abs() < 0.02, "{a:?}");
+    }
+
+    #[test]
+    fn train_rentre_loin_du_sol() {
+        let mut a = Anim::default();
+        let mut voler = |phase, hauteur, s: f32| {
+            for _ in 0..(s * 60.0) as usize {
+                a.avancer(Genre::Avion, Vol { phase, mouvement: Mouvement::default(), hauteur }, 1.0 / 60.0);
+            }
+            a.repli
+        };
+        // Sorti au parking, et sur un pont haut au-dessus de la mer.
+        assert_eq!(voler(PhaseVol::Pose, HAUTEUR_TRAIN * 2.0, 1.0), 0.0);
+        assert_eq!(voler(PhaseVol::Montee, HAUTEUR_TRAIN / 2.0, 1.0), 0.0);
+        // Rentré en montée, en MANOEUVRE_TRAIN ; ressorti avant de se poser.
+        assert!((voler(PhaseVol::Montee, HAUTEUR_TRAIN * 2.0, MANOEUVRE_TRAIN / 2.0) - 0.5).abs() < 0.02);
+        assert_eq!(voler(PhaseVol::Croisiere, HAUTEUR_TRAIN * 2.0, MANOEUVRE_TRAIN), 1.0);
+        assert_eq!(voler(PhaseVol::Descente, HAUTEUR_TRAIN / 2.0, MANOEUVRE_TRAIN + 0.1), 0.0);
+    }
+
+    #[test]
+    fn jambes_repliees_vers_l_arriere_et_vers_l_axe() {
+        // Roue à 1 m sous le pivot, à mi-course puis au bout.
+        let roue = |pivot: [f32; 3], axe, repli| {
+            jambe(pivot, axe, repli).transform_point(Vec3::from(pivot) - Vec3::Z) - Vec3::from(pivot)
+        };
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(roue([4.0, 0.0, 1.0], 1, 0.0).distance(Vec3::NEG_Z) < 1e-4);
+        assert!(roue([4.0, 0.0, 1.0], 1, 0.5).distance(Vec3::new(-d, 0.0, -d)) < 1e-4);
+        assert!(roue([0.0, 1.3, 1.0], 0, 0.5).distance(Vec3::new(0.0, -d, -d)) < 1e-4);
+        assert!(roue([0.0, -1.3, 1.0], 0, 0.5).distance(Vec3::new(0.0, d, -d)) < 1e-4);
+        // Rentrée : plus rien à voir.
+        assert!(roue([4.0, 0.0, 1.0], 1, 1.0).length() < 0.01);
+    }
+
+    #[test]
+    fn pieces_mobiles_selon_leur_role() {
+        let piece =
+            |role, axe| Piece { role, axe, parent: Some(0), pivot: [1.0, 0.0, 2.0], niveaux: Default::default() };
+        let tourne = |m: &Mobiles, k, role, axe, v: Vec3| m.pose(k, &piece(role, axe)).map(|t| t.rotation * v);
+        let proche = |a: Option<Vec3>, b: Vec3| a.is_some_and(|a| a.distance(b) < 1e-4);
+        let quart = std::f32::consts::FRAC_PI_2;
+        let immobile = Mobiles { tourelle: None, site: None, anim: Anim::default() };
+        assert!(immobile.pose(0, &piece(Role::Caisse, 2)).is_none());
+        assert!(immobile.pose(1, &piece(Role::Tourelle, 2)).is_none());
+        assert!(immobile.pose(2, &piece(Role::Canon, 1)).is_none());
+        // Arrêtés, les rotors ne sont pas tous au même angle ; le train est sorti.
+        assert!(proche(tourne(&immobile, 0, Role::Rotor, 2, Vec3::X), Vec3::X));
+        assert!(!proche(tourne(&immobile, 1, Role::Rotor, 2, Vec3::X), Vec3::X));
+        assert!(proche(tourne(&immobile, 1, Role::Train, 1, Vec3::X), Vec3::X));
+        // Tourelle vers la gauche, bouche levée, rotor principal d'un quart de tour.
+        let anim = Anim { regime: 1.0, rotor: quart, ..Anim::default() };
+        let m = Mobiles { tourelle: Some(quart), site: Some(quart), anim };
+        assert!(proche(tourne(&m, 1, Role::Tourelle, 2, Vec3::X), Vec3::Y));
+        assert!(proche(tourne(&m, 2, Role::Canon, 1, Vec3::X), Vec3::Z));
+        assert!(proche(tourne(&m, 1, Role::Rotor, 2, Vec3::X), Vec3::Y));
     }
 
     #[test]

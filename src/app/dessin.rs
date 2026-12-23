@@ -785,7 +785,11 @@ pub(super) fn dessiner_aeronefs(
                 centre: c,
                 cap,
                 echelle: k,
-                vol: Some((a.phase, extrapolation.mouvement(a.numero).unwrap_or_default())),
+                vol: Some(crate::vehicules::Vol {
+                    phase: a.phase,
+                    mouvement: extrapolation.mouvement(a.numero).unwrap_or_default(),
+                    hauteur: h,
+                }),
                 tourelle: None,
                 site: None,
                 orientation: None,
