@@ -38,6 +38,5 @@ motifs = []
 "nucleaire::animer" = 362
 "sons::boucles" = 194
 "state::ClientState::receive" = 217
-"vehicules::poser" = 164
 
 [fichiers]

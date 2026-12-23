@@ -79,6 +79,9 @@ pub enum Role {
     Canon,
     /// Rotor ou hélice, autour de son axe.
     Rotor,
+    /// Jambe de train ou son logement, repliée d'un quart de tour autour de son axe : vers l'arrière (axe Y)
+    /// ou vers l'axe de l'avion (axe X).
+    Train,
 }
 
 /// Texture décodée : RGBA 8 bits sRGB, tous les niveaux de mipmaps à la suite
@@ -337,6 +340,7 @@ impl Modeles {
                     1 => Role::Tourelle,
                     2 => Role::Canon,
                     3 => Role::Rotor,
+                    4 => Role::Train,
                     r => return Err(format!("p24v : {nom}, rôle {r} inconnu")),
                 };
                 let axe = l.u8()?;
