@@ -67,6 +67,7 @@ mod routes;
 
 use bati::BatiPose;
 use decodage::{Decodage, Decodee};
+pub(crate) use maillage::mesh;
 
 /// Tiles d'une plage : (tile, décalage, taille).
 type Morceaux = Vec<(TileId, u64, u64)>;
@@ -252,9 +253,9 @@ pub struct Terrain {
     au_menu: bool,
     /// Minute de jeu de la dernière marée affichée.
     minute_maree: Option<i64>,
-    /// Nombres du marquage des routes (affichage du serveur ; ceux de P-28 avant de le
-    /// connaître), pour les tiles à décoder.
-    marquage: std::sync::Arc<beta1_common::affichage::Marquage>,
+    /// Réglages des routes (affichage du serveur ; ceux de P-28 avant de le connaître), pour les
+    /// tiles à décoder.
+    reglages_routes: Arc<crate::routes::Reglages>,
     /// Matériau des routes et des ponts.
     mat_routes: Option<Handle<MatRoute>>,
     /// Ponts posés : par identifiant, la tile qui le tient, son relief (parent) et l'entité.
@@ -262,6 +263,11 @@ pub struct Terrain {
 }
 
 impl Terrain {
+    /// Matériau des routes et des ponts, une fois l'affichage du serveur connu.
+    pub(crate) fn materiau_routes(&self) -> Option<Handle<MatRoute>> {
+        self.mat_routes.clone()
+    }
+
     /// Grain du sol, une fois connu : `Some(None)` si le fichier est absent ou illisible.
     pub(crate) fn grain_sol(&self) -> Option<Option<Handle<Image>>> {
         self.grain_sol.clone()

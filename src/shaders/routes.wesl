@@ -51,6 +51,7 @@ const DEMI_ECARTEMENT: f32 = 0.7175;
 const RAIL_LARGEUR: f32 = 0.072;
 const TRAVERSE = vec2(1.3, 0.6);
 const BETON: f32 = 10.0;
+const PEINT: f32 = 11.0;
 
 const CONTINUE = vec2(1.0, 0.0);
 // Marques d'un bout (`tile::codes::MARK_*`).
@@ -215,6 +216,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let bord = smoothstep(demi - aa, demi + aa, abs(t));
         c = mix(mix(ballast, traverse, sur_traverse), vec3(0.55, 0.55, 0.57), rail);
         c = mix(c, vec3(0.20, 0.21, 0.14) * (0.7 + 0.6 * grain), bord);
+    } else if profil > PEINT - 0.5 {
+        // Grand ouvrage : la teinte de la pièce, un peu salie.
+        c = in.color.rgb * (0.85 + 0.3 * grain);
     } else if profil > BETON - 0.5 {
         c = vec3(0.42, 0.41, 0.39) * (0.85 + 0.3 * grain);
     } else if abs(profil - CARREFOUR) < 0.5 {
