@@ -30,7 +30,8 @@
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`designation`] : ce que fera le prochain clic : surbrillance, choix possibles, éclat ;
 //!   [`curseurs`] en fait un curseur ;
-//! - [`avancement`] : barres de progression des actions en cours ;
+//! - [`avancement`] : barres de progression des actions en cours ; [`actions`] : leur nom, ce
+//!   qu'en dit le panneau de sélection et leur place à l'écran (logique pure) ;
 //! - [`ambiance`] : vent sans fin et bruits de fond sans raccord ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
 //! - [`editeur`] : éditeur de scénario (`--editeur`, ou l'entrée du menu principal), qui écrit
@@ -39,6 +40,7 @@
 //!   selon le système et application Bevy.
 
 pub mod accessibilite;
+pub mod actions;
 pub mod ambiance;
 pub mod annonces;
 pub mod arbres;

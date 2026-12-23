@@ -10,8 +10,9 @@
 use bevy::prelude::*;
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{BATIE, GenreAction};
+use beta1_common::protocol::BATIE;
 
+use crate::actions::{BarresPlacees, nom};
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
 use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
 use crate::constructions::{EN_TRAVAUX, travaux};
@@ -31,24 +32,6 @@ const CARACTERE: f32 = 7.5;
 /// Au-delà de cette distance (m), seuls les chantiers commencés ont une barre.
 const CHANTIERS_JUSQU_A: f32 = 900.0;
 
-/// Nom d'une action.
-fn nom(g: GenreAction) -> &'static str {
-    match g {
-        GenreAction::Chargement => "Chargement",
-        GenreAction::Dechargement => "Déchargement",
-        GenreAction::Carburant => "Carburant",
-        GenreAction::Munitions => "Munitions",
-        GenreAction::MiseEnBatterie => "Mise en batterie",
-        GenreAction::MissionDeFeu => "Mission de feu",
-        GenreAction::Soins => "Opération",
-        GenreAction::Decontamination => "Décontamination",
-        GenreAction::Incineration => "Incinération",
-        GenreAction::Largage => "Largage",
-        GenreAction::Emballage => "Emballage",
-        GenreAction::Deballage => "Déballage",
-    }
-}
-
 /// Une barre à l'écran : où (px d'interface, son bas au milieu), quoi, la part faite (0 à 100),
 /// l'état (un chantier qui attend) et combien d'actions elle réunit.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,10 +50,20 @@ impl Barre {
         format!("{}{n} · {} %{etat}", self.nom, self.part.floor())
     }
 
+    /// Largeur de la barre et de son texte (px d'interface).
+    fn largeur(&self) -> f32 {
+        (self.texte().chars().count() as f32 * CARACTERE).max(LARGEUR)
+    }
+
+    /// Ce qu'elle prend à l'écran, son texte compris (px d'interface).
+    fn cadre(&self) -> Rect {
+        let demi = self.largeur() / 2.0;
+        Rect::from_corners(self.place - Vec2::new(demi, HAUTEUR), self.place + Vec2::X * demi)
+    }
+
     /// Les deux se couvriraient à l'écran.
     fn couvre(&self, autre: &Barre) -> bool {
-        let large = |b: &Barre| (b.texte().chars().count() as f32 * CARACTERE).max(LARGEUR);
-        (self.place.x - autre.place.x).abs() < (large(self) + large(autre)) / 2.0
+        (self.place.x - autre.place.x).abs() < (self.largeur() + autre.largeur()) / 2.0
             && (self.place.y - autre.place.y).abs() < HAUTEUR
     }
 
@@ -213,6 +206,7 @@ pub(crate) fn afficher(
     mut textes: Query<(&mut Text, &mut Visibility)>,
     enfants: Query<&Children, Without<NoeudBarre>>,
     mut jauges: Query<&mut Node, With<Jauge>>,
+    mut placees: MessageWriter<BarresPlacees>,
 ) {
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
@@ -235,6 +229,7 @@ pub(crate) fn afficher(
         }
     }
     let barres = reunir(barres, taille / 2.0);
+    placees.write(BarresPlacees(barres.iter().map(Barre::cadre).collect()));
     let avec_texte = barres.len() <= AVEC_TEXTE;
     for (n, mut noeud, e) in &mut noeuds {
         let Some(b) = barres.get(n.0) else {
@@ -316,5 +311,13 @@ mod tests {
     #[test]
     fn une_barre_n_affiche_cent_que_finie() {
         assert_eq!(barre(0.0, 0.0, "Chantier", 99.9).texte(), "Chantier · 99 %");
+    }
+
+    #[test]
+    fn le_cadre_d_une_barre_contient_son_texte() {
+        // « Emballage · 5 % » : 15 caractères, plus larges que la barre ; son bas est à sa place.
+        assert_eq!(barre(200.0, 300.0, "Emballage", 5.0).cadre(), Rect::new(143.75, 266.0, 256.25, 300.0));
+        // Un texte court : la largeur de la barre.
+        assert_eq!(barre(200.0, 300.0, "Tir", 5.0).cadre().width(), LARGEUR);
     }
 }
