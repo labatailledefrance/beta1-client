@@ -2,7 +2,7 @@
 //! serveur, posés sur le relief avec leur modèle (`modeles/constructions.p24v`, et
 //! `modeles/constructions-provisoires.p24v` pour les modèles provisoires) ; une
 //! construction qui porte un dépôt (plateforme de largage) prend le modèle
-//! `<modèle>-vide` quand son dépôt est vidé ;
+//! `<modèle>-vide` quand son dépôt est vidé ; un dépôt au sol montre ses stocks en piles ([`piles`]) ;
 //! un chantier est un fantôme couleur papier. Un élément posé sur une pente
 //! repose sur un remblai de terre : un prisme entre le sol, aux quatre coins, et
 //! sa base, à l'altitude du plus haut des coins (B-05).
@@ -44,8 +44,10 @@ use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 
 mod largage;
+mod piles;
 
 pub(crate) use largage::{PlateformesPosees, afficher_plateformes, voiles_en_vol};
+pub(crate) use piles::{CoursPosees, afficher_depots};
 
 /// Constructions dessinées à moins de cette distance du centre de la vue (m).
 const RAYON_DESSIN: f32 = 2500.0;
@@ -78,6 +80,7 @@ impl Plugin for ConstructionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ModelesConstructions>()
             .init_resource::<PlateformesPosees>()
+            .init_resource::<CoursPosees>()
             .init_resource::<Pose>()
             .init_resource::<PosesConstructions>()
             .insert_non_send(Requetes::<ReqConstructions>::new());
@@ -90,15 +93,24 @@ pub(crate) struct ReqConstructions(usize);
 
 /// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : les vrais
 /// modèles, tiers puis du projet, et les provisoires (absents d'une publication ancienne :
-/// sans eux, des pavés).
-const FICHIERS: [&str; 3] = [
+/// sans eux, des pavés) ; puis ce qu'on pose dans les dépôts ([`piles`]).
+const FICHIERS: [&str; 4] = [
     modeles_vehicules::CHEMIN_CONSTRUCTIONS,
     modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
     modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROVISOIRES,
+    modeles_vehicules::CHEMIN_OBJETS_PROJET,
 ];
 
-/// Niveau lointain d'un modèle au-delà de cette distance de la caméra (m).
-const LOIN: f32 = 150.0;
+/// Distances de la caméra (m) où un modèle prend son niveau lointain, puis disparaît.
+#[derive(Clone, Copy)]
+struct Distances {
+    loin: f32,
+    fin: f32,
+}
+
+/// Une construction se voit de partout ; une caisse ou une palette, de près.
+const D_CONSTRUCTION: Distances = Distances { loin: 150.0, fin: f32::INFINITY };
+const D_OBJET: Distances = Distances { loin: 40.0, fin: 1200.0 };
 
 /// Suffixe du modèle d'une construction dont le dépôt est vidé.
 const VIDE: &str = "-vide";
@@ -526,6 +538,8 @@ fn quarts_depuis(voisin: u8, choisi: u8) -> u8 {
 /// voient ; fantômes et chantiers prennent les mêmes maillages, d'une teinte unie.
 struct ModeleConstruction {
     maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>, VisibilityRange)>,
+    /// Longueur, largeur et hauteur (m), de part et d'autre de l'origine.
+    taille: Vec3,
 }
 
 impl ModeleConstruction {
@@ -545,12 +559,18 @@ impl ModeleConstruction {
 
 /// Distances de la caméra où se voit un niveau de détail ; un modèle sans niveau lointain
 /// garde celui de près.
-fn portee(niveau: usize, lointain: bool) -> VisibilityRange {
+fn portee(niveau: usize, lointain: bool, d: Distances) -> VisibilityRange {
     match niveau {
-        0 if lointain => VisibilityRange::abrupt(0.0, LOIN),
-        0 => VisibilityRange::abrupt(0.0, f32::INFINITY),
-        _ => VisibilityRange::abrupt(LOIN, f32::INFINITY),
+        0 if lointain => VisibilityRange::abrupt(0.0, d.loin),
+        0 => VisibilityRange::abrupt(0.0, d.fin),
+        _ => VisibilityRange::abrupt(d.loin, d.fin),
     }
+}
+
+/// Longueur, largeur et hauteur d'un modèle posé sur son origine, d'après ses sommets.
+fn taille(x: &modeles_vehicules::Modele) -> Vec3 {
+    let demi = x.points(0).fold(Vec3::ZERO, |m, p| m.max(Vec3::from_array(*p).abs()));
+    demi * Vec3::new(2.0, 2.0, 1.0)
 }
 
 /// Modèles et matériaux des constructions ; entités posées.
@@ -649,11 +669,13 @@ pub(crate) fn charger(
     }
     {
         let mut prets = HashMap::new();
-        for x in m.lus.iter_mut().flat_map(|l| l.take().unwrap_or_default()) {
+        let lus = m.lus.iter_mut().zip(FICHIERS);
+        for (fichier, x) in lus.flat_map(|(l, f)| l.take().unwrap_or_default().into_iter().map(move |x| (f, x))) {
             if prets.contains_key(&x.nom) {
                 continue;
             }
-            let nom = x.nom.clone();
+            let distances = if fichier == modeles_vehicules::CHEMIN_OBJETS_PROJET { D_OBJET } else { D_CONSTRUCTION };
+            let (nom, taille) = (x.nom.clone(), taille(&x));
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
             // La toile d'une voile laisse passer le jour.
             if nom == largage::VOILE {
@@ -669,9 +691,11 @@ pub(crate) fn charger(
                 .iter()
                 .flat_map(|niveaux| niveaux.iter().enumerate())
                 .flat_map(|(n, sous)| sous.iter().map(move |(h, k)| (n, h, k)))
-                .map(|(n, h, k)| (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default(), portee(n, lointain)))
+                .map(|(n, h, k)| {
+                    (h.clone(), p.materiaux.get(*k).cloned().unwrap_or_default(), portee(n, lointain, distances))
+                })
                 .collect();
-            prets.insert(nom, ModeleConstruction { maillages });
+            prets.insert(nom, ModeleConstruction { maillages, taille });
         }
         let translucide = |c: Color| StandardMaterial {
             base_color: c,
@@ -778,6 +802,15 @@ fn nom_modele<'a>(affichage: Option<&'a beta1_common::affichage::Affichage>, t: 
     affichage.and_then(|a| a.modele(beta1_common::affichage::GenreModele::Construction, &t.id))
 }
 
+/// Le modèle de ce type montre lui-même le stock de son dépôt : il en a un autre, vidé ([`VIDE`]).
+fn montre_son_stock(
+    prets: &Prets,
+    affichage: Option<&beta1_common::affichage::Affichage>,
+    t: &TypeConstruction,
+) -> bool {
+    nom_modele(affichage, t).is_some_and(|n| prets.modeles.contains_key(&format!("{n}{VIDE}")))
+}
+
 /// Transform de la racine d'un élément dans le rendu.
 fn transform(v: &crate::vue::Vue, pos: Pos, cap: u8, base: f32) -> Transform {
     let m = v.monde(pos);
@@ -856,7 +889,7 @@ pub(crate) fn afficher(
             base: base0 + t.hauteur * f32::from(c.niveau),
             vide: *mode != Mode::Editeur
                 && *teinte == BATI
-                && nom_modele(affichage, t).is_some_and(|n| prets.modeles.contains_key(&format!("{n}{VIDE}")))
+                && montre_son_stock(prets, affichage, t)
                 && !state.0.depots.iter().any(|d| !d.stocks.is_empty() && d.pos.distance(c.pos) <= DEPOT_PORTE),
         };
         let racine_t = transform(v, c.pos, c.cap, cle.base);
@@ -1556,9 +1589,9 @@ mod tests {
     #[test]
     fn un_niveau_a_chaque_distance() {
         for d in [0.0, 20.0, LOIN - 0.1, LOIN, LOIN + 0.1, 2500.0] {
-            let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true).is_visible_at_all(d)).collect();
+            let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true, D_CONSTRUCTION).is_visible_at_all(d)).collect();
             assert_eq!(vus, [usize::from(d >= LOIN)], "{d} m");
-            assert!(portee(0, false).is_visible_at_all(d), "{d} m, sans niveau lointain");
+            assert!(portee(0, false, D_CONSTRUCTION).is_visible_at_all(d), "{d} m, sans niveau lointain");
         }
     }
 

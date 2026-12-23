@@ -10,7 +10,7 @@
 //! sont des rubans posés sur le sol (module `routes`, C-09).
 
 use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
-use beta1_common::tile::sections::{Building, Network, Road};
+use beta1_common::tile::sections::{Bitmap, Building, Network, Road};
 
 /// Chemin du tableau de grain dans la publication d'assets.
 pub const CHEMIN: &str = "modeles/sol.p24t";
@@ -230,6 +230,19 @@ pub fn sous_les_arbres(classes: &[u8], reseau: Option<&Network>) -> Vec<u8> {
     g
 }
 
+/// Cases d'une route revêtue ou d'une voie ferrée au sol, d'après les classes de [`sous_les_arbres`].
+pub fn voies(sous_les_arbres: &[u8]) -> Bitmap {
+    let mut words = vec![0u64; (COTE * COTE).div_ceil(64)];
+    for (k, &c) in sous_les_arbres.iter().enumerate() {
+        if matches!(c, classe::ASPHALTE | classe::BALLAST)
+            && let Some(w) = words.get_mut(k >> 6)
+        {
+            *w |= 1 << (k & 63);
+        }
+    }
+    Bitmap { words }
+}
+
 /// Peint les routes au sol de `n` que retient `garder`, et ses voies ferrées si `voies`.
 fn peindre_routes(g: &mut [u8], n: &Network, garder: impl Fn(&Road) -> bool, voies: bool) {
     if voies {
@@ -310,6 +323,10 @@ mod tests {
         assert_eq!(a[case(0.0, -102.5)], classe::ASPHALTE);
         assert_eq!(a[case(0.0, -106.0)], classe::PRAIRIE);
         assert_eq!(a[case(0.0, -150.0)], classe::PRAIRIE);
+        // Rien ne se pose sur la chaussée ; à côté, si.
+        let v = voies(&a);
+        let sur = |x: f32, y: f32| v.get(case(x, y) % COTE, case(x, y) / COTE);
+        assert!(sur(0.0, -100.0) && sur(0.0, -102.5) && !sur(0.0, -106.0) && !sur(0.0, -200.0));
         // Sentier : terre ; route sur un pont : rien au sol.
         assert_eq!(g[case(0.0, -200.0)], classe::TERRE);
         assert_eq!(g[case(0.0, -150.0)], classe::PRAIRIE);

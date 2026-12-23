@@ -117,6 +117,8 @@ enum Tuile {
         arbres_faits: Vec<Option<MorceauArbres>>,
         /// Cases de 2 m où l'on bâtit, comme le serveur les voit (`tile::passage`).
         constructibles: Option<Box<Bitmap>>,
+        /// Cases de 2 m d'une route ou d'une voie ferrée au sol.
+        voies: Box<Bitmap>,
         /// Pistes en dur rangées dans la tile, dans l'ordre de leur rang (`piste::pistes`).
         pistes: Vec<Piste>,
         /// Estran de la tile (`passage::estran`) : (case, altitude en cm), par altitude.
@@ -153,6 +155,7 @@ impl Tuile {
             foret: d.foret.map(Box::new),
             arbres_faits: vec![None; arbres::MORCEAUX],
             constructibles: d.constructibles.map(Box::new),
+            voies: Box::new(d.voies),
             pistes: d.pistes,
             estran: d.estran,
             maree: None,
@@ -307,6 +310,21 @@ impl Terrain {
             Some(Tuile::Absente) => Some(false),
             _ => None,
         }
+    }
+
+    /// Une route ou une voie ferrée passe sur la case `k` (`j * 500 + i`) de la tile `t`.
+    pub(crate) fn voie(&self, t: TileId, k: usize) -> bool {
+        matches!(self.tiles.get(&t), Some(Tuile::Prete { voies, .. })
+            if voies.words.get(k >> 6).is_some_and(|w| w >> (k & 63) & 1 == 1))
+    }
+
+    /// Pieds des arbres de l'étage dominant à moins de `rayon` de `p` (moins d'une tile).
+    pub(crate) fn troncs(&self, p: Pos, rayon: f32) -> Vec<Pos> {
+        piste::tiles_autour(p.tile)
+            .filter_map(|t| Some((t, self.foret(t)?)))
+            .flat_map(|(t, f)| f.arbres.iter().filter(|a| !a.sous_etage).map(move |a| Pos { tile: t, local: a.pos }))
+            .filter(|a| a.distance(p) < rayon)
+            .collect()
     }
 
     /// Commune de la case de 10 m de `p` (`Some(None)` : aucune) ; `None` tant que sa tile
