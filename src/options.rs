@@ -42,6 +42,7 @@ pub enum Action {
     Tourner,
     JournalAlertes,
     Filtres,
+    Encyclopedie,
     Cinema,
     Capture,
     SuivreUnite,
@@ -56,7 +57,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 33] = [
+    pub const TOUTES: [Action; 34] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -84,6 +85,7 @@ impl Action {
         Action::Tourner,
         Action::JournalAlertes,
         Action::Filtres,
+        Action::Encyclopedie,
         Action::Cinema,
         Action::Capture,
         Action::SuivreUnite,
@@ -121,6 +123,7 @@ impl Action {
             Action::Tourner => "tourner",
             Action::JournalAlertes => "journal-alertes",
             Action::Filtres => "filtres-affichage",
+            Action::Encyclopedie => "encyclopedie",
             Action::Cinema => "cinema",
             Action::Capture => "capture",
             Action::SuivreUnite => "suivre-unite",
@@ -160,6 +163,7 @@ impl Action {
             Action::Tourner => "Tourner (construction, patrouille)",
             Action::JournalAlertes => "Journal des alertes",
             Action::Filtres => "Filtres d'affichage (couches, lieux)",
+            Action::Encyclopedie => "Encyclopédie",
             Action::Cinema => "Mode cinéma (masquer l'interface)",
             Action::Capture => "Capture d'écran",
             Action::SuivreUnite => "Caméra : suivre l'unité choisie",
@@ -200,6 +204,7 @@ impl Action {
             Action::Tourner => (KeyR, None),
             Action::JournalAlertes => (F4, None),
             Action::Filtres => (F6, None),
+            Action::Encyclopedie => (F7, None),
             Action::Cinema => (KeyH, None),
             Action::Capture => (F12, None),
             Action::SuivreUnite => (KeyJ, None),

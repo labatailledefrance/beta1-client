@@ -8,11 +8,13 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
+use super::defilement::{self, MARGE};
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
+use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
 use crate::emballage;
@@ -31,13 +33,18 @@ pub(super) struct ListeDepots;
 #[derive(Component)]
 pub(super) struct BoutonDepot(Pos);
 
-/// Une ligne de la liste : un dépôt, sa distance, ses stocks puis ses conteneurs (nom, quantité).
+/// Une ligne de la liste : un dépôt, sa distance, ses stocks (ressource, nom, quantité) puis ses
+/// conteneurs (nom, quantité).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
     pub pos: Pos,
     pub titre: String,
-    pub stocks: Vec<(String, String)>,
+    pub stocks: Vec<(u16, String, String)>,
+    pub conteneurs: Vec<(String, String)>,
 }
+
+/// Largeur du modèle d'un stock (px).
+const VIGNETTE: f32 = 64.0;
 
 /// Distance en mots : « ici », « à 350 m », « à 12,4 km ».
 fn distance(d: f32) -> String {
@@ -72,9 +79,12 @@ pub(super) fn lignes(
                 titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), arrondi(depot.rayon)),
                 stocks: stocks
                     .into_iter()
-                    .map(|l| emballage::lot(Some(c), textes, &depot.emballes, l))
-                    .chain(emballage::conteneurs(Some(c), textes, &depot.conteneurs))
+                    .map(|l| {
+                        let (nom, quantite) = emballage::lot(Some(c), textes, &depot.emballes, l);
+                        (l.0, nom, quantite)
+                    })
                     .collect(),
+                conteneurs: emballage::conteneurs(Some(c), textes, &depot.conteneurs),
             }
         })
         .collect()
@@ -87,7 +97,7 @@ pub(super) fn poser(commands: &mut Commands) {
         Node {
             position_type: PositionType::Absolute,
             left: px(16),
-            bottom: px(BARRE + 12.0),
+            bottom: px(BARRE + MARGE),
             width: px(600),
             ..default()
         },
@@ -96,7 +106,8 @@ pub(super) fn poser(commands: &mut Commands) {
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
             i.spawn(titre("Logistique", 26.0));
-            i.spawn((ListeDepots, Node { flex_direction: FlexDirection::Column, row_gap: px(6), ..default() }));
+            let colonne = Node { flex_direction: FlexDirection::Column, row_gap: px(6), ..default() };
+            defilement::poser(i, e, colonne, ListeDepots);
             i.spawn(texte("Clic sur un dépôt : y aller", 17.0, DOUX));
         });
     });
@@ -156,10 +167,16 @@ pub(super) fn liste(
             ))
             .with_children(|b| {
                 b.spawn(texte(d.titre.clone(), 19.0, PAPIER));
-                if d.stocks.is_empty() {
+                if d.stocks.is_empty() && d.conteneurs.is_empty() {
                     b.spawn(texte("vide", 17.0, DOUX));
                 }
-                for (nom, q) in &d.stocks {
+                b.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: percent(2), row_gap: px(4), ..default() })
+                    .with_children(|g| {
+                        for (r, nom, q) in &d.stocks {
+                            stock(g, c, state.0.affichage.as_ref(), *r, nom, q);
+                        }
+                    });
+                for (nom, q) in &d.conteneurs {
                     b.spawn(Node { justify_content: JustifyContent::SpaceBetween, column_gap: px(12), ..default() })
                         .with_children(|r| {
                             r.spawn(texte(nom.clone(), 17.0, DOUX));
@@ -170,6 +187,31 @@ pub(super) fn liste(
         }
     });
     *faite = voulues;
+}
+
+/// Un stock d'un dépôt, sur une demi-largeur : ce à quoi il ressemble, son nom, sa quantité.
+fn stock(
+    g: &mut ChildSpawnerCommands,
+    c: &Catalogue,
+    affichage: Option<&beta1_common::affichage::Affichage>,
+    ressource: u16,
+    nom: &str,
+    quantite: &str,
+) {
+    let id = IdRessource(ressource);
+    // Le modèle tourne quand le curseur est sur le stock.
+    let rangee = Node { width: percent(49), column_gap: px(8), align_items: AlignItems::Center, ..default() };
+    g.spawn((rangee, RelativeCursorPosition::default())).with_children(|r| {
+        if let Some(s) = Sujet::ressource(c, affichage, id) {
+            r.spawn(vignette(s, VIGNETTE));
+        } else if let Some(t) = c.ressource(id) {
+            r.spawn(crate::icones::noeud("ressources", &t.id, 32.0));
+        }
+        r.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|t| {
+            t.spawn(texte(nom.to_owned(), 17.0, DOUX));
+            t.spawn(texte(quantite.to_owned(), 17.0, PAPIER));
+        });
+    });
 }
 
 /// Rayon de service des dépôts, tracé au sol, et leur centre : en Logistique et

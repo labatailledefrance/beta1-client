@@ -257,12 +257,15 @@ impl Materiaux<'_, '_> {
     }
 }
 
+/// La lumière du monde, soleil ou lune.
+type LumiereDuMonde<'w, 's> = Query<'w, 's, &'static DirectionalLight, With<crate::app::Soleil>>;
+
 /// Cumule l'image du monde ; à la fin de la période, écrit le relevé dans le journal.
 fn journal(
     (debut, temps, store, p): (Res<Debut>, Res<Time>, Res<DiagnosticsStore>, Res<Partage>),
     mut cumul: Local<Monde>,
     visibles: Query<(&Mesh3d, &ViewVisibility)>,
-    (lumieres, fenetres): (Query<&DirectionalLight>, Query<&Window, With<PrimaryWindow>>),
+    (lumieres, fenetres): (LumiereDuMonde, Query<&Window, With<PrimaryWindow>>),
     (materiaux, vue): (Materiaux, Res<crate::app::VueRes>),
 ) {
     let Some(d) = debut.0 else { return };

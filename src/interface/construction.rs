@@ -12,10 +12,13 @@ use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, TypeConstructio
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
+use super::defilement::{self, Borne, MARGE};
 use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, panneau};
+use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
 use crate::constructions::{Accroche, Placement, Pose};
+use crate::nombres::nombre;
 use crate::textes::Textes;
 
 #[derive(Component)]
@@ -31,6 +34,8 @@ pub(super) struct EtiquetteFantome;
 #[derive(Component)]
 pub(super) struct ListeChantiers;
 
+/// Largeur de la carte d'un élément (px) : quatre par rangée.
+const CARTE: f32 = 132.0;
 /// Rayon autour du centre de la vue où l'on liste les chantiers (m).
 const RAYON_LISTE: f32 = 2000.0;
 /// Chantiers listés au plus, les bloqués d'abord, puis les plus proches.
@@ -43,12 +48,6 @@ fn nom_categorie(c: Categorie) -> &'static str {
         Categorie::Franchissement => "Franchissement",
         Categorie::Soutien => "Soutien",
     }
-}
-
-/// Nombre à la française : une décimale au plus, virgule.
-fn nombre(x: f32) -> String {
-    let r = (x * 10.0).round() / 10.0;
-    if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r:.1}").replace('.', ",") }
 }
 
 /// Durée en mots : « ≈ 15 min », « ≈ 1 h 30 ».
@@ -81,7 +80,7 @@ pub(super) fn poser(commands: &mut Commands) {
         Node {
             position_type: PositionType::Absolute,
             left: px(16),
-            bottom: px(BARRE + 12.0),
+            bottom: px(BARRE + MARGE),
             width: px(600),
             ..default()
         },
@@ -102,7 +101,8 @@ pub(super) fn poser(commands: &mut Commands) {
                     ));
                 }
             });
-            i.spawn((RangeeElements, Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }));
+            let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() };
+            defilement::poser(i, gauche, rangee, RangeeElements);
             i.spawn(texte(
                 "Clic : poser le chantier · glisser : une ligne · Maj : au niveau du dessus · R : pivoter · Alt : pose libre · Échap : lâcher",
                 17.0,
@@ -116,7 +116,7 @@ pub(super) fn poser(commands: &mut Commands) {
         .spawn(Node {
             position_type: PositionType::Absolute,
             left: px(628),
-            bottom: px(BARRE + 12.0),
+            bottom: px(BARRE + MARGE),
             flex_direction: FlexDirection::Column,
             row_gap: px(12),
             ..default()
@@ -124,11 +124,18 @@ pub(super) fn poser(commands: &mut Commands) {
         .id();
     let chantiers = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
     commands.entity(chantiers).with_children(|p| {
-        p.spawn((ListeChantiers, interieur(UiRect::all(px(10)), FlexDirection::Column, 3.0)));
+        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
+            // La fiche passe d'abord : la liste défile dans ce qu'elle lui laisse de la colonne.
+            let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() };
+            defilement::poser_dans(i, chantiers, Borne::barre(colonne), lignes, ListeChantiers);
+        });
     });
     let droite = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
     commands.entity(droite).with_children(|p| {
-        p.spawn((Fiche, interieur(UiRect::all(px(10)), FlexDirection::Column, 4.0)));
+        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
+            let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() };
+            defilement::poser(i, droite, lignes, Fiche);
+        });
     });
     commands.entity(colonne).add_children(&[chantiers, droite]);
     commands.spawn((
@@ -162,7 +169,7 @@ pub(super) fn choisir(
         Without<BoutonCategorie>,
     >,
     rangee: Query<Entity, With<RangeeElements>>,
-    mut faite: Local<Option<(Categorie, usize)>>,
+    mut faite: Local<Option<(Categorie, usize, bool)>>,
 ) {
     let Some(c) = &state.0.catalogue else { return };
     let clic = *a == Affichage::Construction && souris.just_pressed(MouseButton::Left);
@@ -192,8 +199,10 @@ pub(super) fn choisir(
         }
         *bord = BorderColor::all(t);
     }
-    // Rangée : refaite quand la catégorie ou le catalogue change.
-    let voulue = (pose.categorie, c.constructions().len());
+    // Rangée : refaite quand la catégorie ou le catalogue change, ou que l'affichage (les modèles)
+    // arrive.
+    let affichage = state.0.affichage.as_ref();
+    let voulue = (pose.categorie, c.constructions().len(), affichage.is_some());
     if *faite == Some(voulue) || sel.textes.is_none() {
         return;
     }
@@ -213,13 +222,14 @@ pub(super) fn choisir(
                     format!("{} {}", nombre(*q), nom.to_lowercase())
                 },
             );
+            let modele = Sujet::construction(c, affichage, k as u16);
             g.spawn((
                 BoutonElement(k as u16),
                 RelativeCursorPosition::default(),
                 // Hauteur minimale seulement : un nom ou un coût sur deux lignes (police, échelle)
                 // agrandit la carte, et toute sa rangée avec elle, au lieu de déborder.
                 Node {
-                    width: px(136),
+                    width: px(CARTE),
                     min_height: px(60),
                     padding: UiRect::axes(px(6), px(4)),
                     row_gap: px(4),
@@ -230,8 +240,14 @@ pub(super) fn choisir(
                 },
                 BackgroundColor(CADRE),
                 BorderColor::all(TRAIT),
-                children![texte(nom, 19.0, PAPIER), texte(cout, 15.0, DOUX)],
-            ));
+            ))
+            .with_children(|b| {
+                if let Some(m) = modele {
+                    b.spawn(vignette(m, CARTE - 14.0));
+                }
+                b.spawn(texte(nom, 19.0, PAPIER));
+                b.spawn(texte(cout, 15.0, DOUX));
+            });
         }
         if aucun {
             g.spawn(texte("Rien encore dans cette catégorie.", 18.0, DOUX));
@@ -511,10 +527,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nombres_et_durees() {
-        assert_eq!(nombre(2.0), "2");
-        assert_eq!(nombre(0.44), "0,4");
-        assert_eq!(nombre(1.18), "1,2");
+    fn durees() {
         assert_eq!(duree(900.0), "≈ 15 min");
         assert_eq!(duree(10.0), "≈ 1 min");
         assert_eq!(duree(5400.0), "≈ 1 h 30");

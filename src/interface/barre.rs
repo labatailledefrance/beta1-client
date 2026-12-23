@@ -1,9 +1,10 @@
-//! Menus de la barre des affichages (D-04) : **Territoires** (métropole et outre-mer : la caméra
-//! y vole) et **Filtres** (couches et catégories de lieux, C-02). Un menu s'ouvre au-dessus de
-//! son bouton, un seul à la fois ; il se ferme par le même bouton, Échap ou un clic ailleurs.
+//! Menus de la barre des affichages (D-04) : **Encyclopédie** ([`super::encyclopedie`]),
+//! **Territoires** (métropole et outre-mer : la caméra y vole) et **Filtres** (couches et
+//! catégories de lieux, C-02). Un menu s'ouvre au-dessus de son bouton, un seul à la fois ; il se
+//! ferme par le même bouton, Échap ou un clic ailleurs.
 //!
-//! Leur contenu vient des autres modules, qui le posent dans [`Contenu`] : les territoires de
-//! `app`, les couches de [`crate::calques`], les lieux de [`crate::carte_lieux`].
+//! Le contenu des deux derniers vient des autres modules, qui le posent dans [`Contenu`] : les
+//! territoires de `app`, les couches de [`crate::calques`], les lieux de [`crate::carte_lieux`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -11,10 +12,12 @@ use bevy::ui::RelativeCursorPosition;
 use super::defilement::{self, MARGE};
 use super::{BARRE, Encombre, panneau};
 use crate::charte::{interieur, titre};
+use crate::options::Action;
 
 /// Un menu de la barre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuBarre {
+    Encyclopedie,
     Territoires,
     Filtres,
 }
@@ -23,6 +26,7 @@ impl MenuBarre {
     /// Son titre et sa largeur (px).
     fn cadre(self) -> (&'static str, f32) {
         match self {
+            MenuBarre::Encyclopedie => ("Encyclopédie", super::encyclopedie::LARGEUR),
             MenuBarre::Territoires => ("Territoires", 280.0),
             MenuBarre::Filtres => ("Filtres", 440.0),
         }
@@ -44,9 +48,9 @@ pub struct FermeLeMenu;
 pub(super) struct BoutonMenu(pub(super) MenuBarre);
 /// Panneau d'un menu.
 #[derive(Component)]
-pub(super) struct PanneauMenu(MenuBarre);
+pub(super) struct PanneauMenu(pub(super) MenuBarre);
 
-/// Panneaux des menus (à la création de l'interface), fermés et vides.
+/// Panneaux des menus Territoires et Filtres (à la création de l'interface), fermés et vides.
 pub(super) fn poser(commands: &mut Commands) {
     for m in [MenuBarre::Territoires, MenuBarre::Filtres] {
         let (nom, largeur) = m.cadre();
@@ -86,7 +90,7 @@ fn apres(ouvert: Option<MenuBarre>, geste: Geste) -> Option<MenuBarre> {
     }
 }
 
-/// Bouton, F6 (Filtres), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
+/// Bouton, F6 (Filtres), F7 (Encyclopédie), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
 pub(super) fn basculer(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
@@ -98,9 +102,9 @@ pub(super) fn basculer(
 ) {
     let clic = souris.just_pressed(MouseButton::Left);
     let bouton = boutons.iter().find(|(_, r)| clic && r.cursor_over).map(|(b, _)| b.0);
-    let geste = if touches.juste(crate::options::Action::Filtres, &clavier) {
-        Geste::Bouton(MenuBarre::Filtres)
-    } else if let Some(m) = bouton {
+    let raccourcis = [(Action::Filtres, MenuBarre::Filtres), (Action::Encyclopedie, MenuBarre::Encyclopedie)];
+    let touche = raccourcis.iter().find(|x| touches.juste(x.0, &clavier)).map(|x| x.1);
+    let geste = if let Some(m) = touche.or(bouton) {
         Geste::Bouton(m)
     } else {
         let dedans = panneaux.iter().any(|(p, r)| ouvert.0 == Some(p.0) && r.cursor_over);
@@ -116,7 +120,14 @@ pub(super) fn basculer(
     }
 }
 
-/// Montre le menu ouvert au-dessus de son bouton, bord droit sur bord droit.
+/// Place d'un menu large de `largeur` dont le bouton finit à `bord`, sur un écran large de `ecran`
+/// (px) : (largeur, écart au bord droit). Bord droit sur bord droit, mais tout entier à l'écran.
+fn place(ecran: f32, bord: f32, largeur: f32) -> (f32, f32) {
+    let largeur = largeur.min(ecran - 2.0 * MARGE).max(0.0);
+    (largeur, (ecran - bord).min(ecran - largeur - MARGE).max(0.0).round())
+}
+
+/// Montre le menu ouvert au-dessus de son bouton.
 pub(super) fn montrer(
     ouvert: Res<MenuOuvert>,
     fenetres: Query<&Window>,
@@ -132,9 +143,9 @@ pub(super) fn montrer(
         }
         let Some((_, b, t)) = boutons.iter().find(|(b, _, _)| b.0 == p.0) else { continue };
         let bord = (t.translation.x + b.size().x / 2.0) * b.inverse_scale_factor();
-        let droite = px((ecran - bord).max(0.0).round());
-        if n.right != droite {
-            n.right = droite;
+        let (largeur, droite) = place(ecran, bord, p.0.cadre().1);
+        if (n.width, n.right) != (px(largeur), px(droite)) {
+            (n.width, n.right) = (px(largeur), px(droite));
         }
     }
 }
@@ -179,6 +190,16 @@ mod tests {
             w.spawn((BoutonMenu(Territoires), dessus()));
         });
         assert_eq!(v, Some(Territoires));
+    }
+
+    #[test]
+    fn un_menu_tient_a_l_ecran() {
+        // Sous son bouton, bord droit sur bord droit.
+        assert_eq!(place(1920.0, 1800.0, 440.0), (440.0, 120.0));
+        // Trop large pour s'y aligner : décalé vers la droite.
+        assert_eq!(place(1280.0, 1000.0, 1040.0), (1040.0, 228.0));
+        // Écran étroit (grande échelle) : resserré.
+        assert_eq!(place(853.0, 700.0, 1040.0), (829.0, 12.0));
     }
 
     #[test]

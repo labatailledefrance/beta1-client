@@ -588,6 +588,26 @@ pub(crate) struct ModelesConstructions {
     fantomes: Vec<(Entity, Cle)>,
 }
 
+impl ModelesConstructions {
+    /// Le modèle `nom` est-il prêt ? (Tous sont demandés au démarrage.)
+    pub(crate) fn a_modele(&self, nom: &str) -> bool {
+        self.prets.as_ref().is_some_and(|p| p.modeles.contains_key(nom))
+    }
+
+    /// Modèle d'une pile de la famille de ressources `famille`, s'il est prêt.
+    pub(crate) fn pile(&self, famille: &str) -> Option<String> {
+        piles::SUR_PALETTES.iter().map(|p| format!("{p}{famille}")).find(|n| self.a_modele(n))
+    }
+
+    /// Le modèle `nom` vu de près, s'il est prêt.
+    pub(crate) fn au_repos(&self, nom: &str) -> Option<crate::vehicules::AuRepos> {
+        let m = self.prets.as_ref()?.modeles.get(nom)?;
+        let pres = m.maillages.iter().filter(|(_, _, portee)| portee.is_visible_at_all(0.0));
+        let demi = (m.taille * 0.5).with_z(0.0);
+        Some((pres.map(|(h, mat, _)| (h.clone(), mat.clone())).collect(), [-demi, demi.with_z(m.taille.z)]))
+    }
+}
+
 struct Prets {
     modeles: HashMap<String, ModeleConstruction>,
     bati: Handle<StandardMaterial>,

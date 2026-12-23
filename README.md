@@ -59,7 +59,9 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
 | En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
-| F4 | Ouvrir ou fermer le journal des alertes (aussi le bouton « Journal » en haut à droite) |
+| F4 | Ouvrir ou fermer le journal des alertes (aussi le bouton « Journal » de la barre du bas) |
+| F5 · F6 | Affichage Dissuasion · menu Filtres : couches et catégories de lieux de la carte |
+| F7 | Encyclopédie : une fiche par unité, arme, munition, construction, ressource, formation, bâtiment, lieu et ordre, avec son modèle qui tourne ; un nom précédé de « › » mène à sa fiche |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
 
@@ -110,10 +112,13 @@ src/
   batiments.rs, arbres.rs,
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
   constructions.rs             chantiers et élément à poser
+  apercus.rs, exemples.rs      modèles 3D de l'interface, dessinés à part ; bâtiments types
+  encyclopedie.rs              fiches de l'encyclopédie, tirées du catalogue du serveur
   selection.rs, commandement.rs,
   organigramme.rs,
   interface/                   menu principal, sélection, ordres, bandeau, alertes et leur journal,
-                               affichages Construction et Logistique, menu d'options et crédits,
+                               affichages Construction et Logistique, encyclopédie, menu d'options
+                               et crédits,
                                accessibilité appliquée (échelle, contraste élevé)
   options.rs                   réglages du joueur : graphismes, son, touches, fichiers de préférences
   accessibilite.rs             réglages d'accessibilité, filtre et palettes pour daltoniens, éclat sans éclair

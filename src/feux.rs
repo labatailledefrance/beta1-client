@@ -870,7 +870,7 @@ fn poser(
     terrain: Res<Terrain>,
     temps: Res<Time>,
     fenetres: Query<&Window>,
-    soleil: Query<&DirectionalLight>,
+    soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
     mut feux: ResMut<Feux>,
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,

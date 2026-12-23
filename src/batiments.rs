@@ -485,6 +485,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn batiments_types_de_l_encyclopedie() {
+        let (sol, style) = (plat_a(0), style());
+        for e in crate::exemples::BATIMENTS {
+            let (b, lieux, _) = crate::exemples::batiment(e.id).unwrap_or_else(|| panic!("{}", e.id));
+            let bati = Bati::new(vec![b]).avec_mairies(&lieux);
+            let etudes = bati.etudier(0, &sol, &style);
+            let mairie = etudes.iter().any(|x| x.f == famille::Famille::Mairie);
+            assert_eq!(mairie, e.id == "mairie", "{}", e.id);
+            assert!(!bati.detailler(0, &sol, &style, 0).plein.positions.is_empty(), "{} : sans maillage", e.id);
+        }
+    }
+
+    #[test]
     fn codes_et_hachage() {
         assert_eq!(principal(4), Some(4));
         assert_eq!(principal(41), Some(4));

@@ -1,7 +1,8 @@
 //! Interface du jeu (Bevy UI) : bandeau du haut (heure, météo, serveur),
 //! barre des affichages en bas (Commandement F1, Construction F2, Logistique
-//! F3, Dissuasion F5 ; à droite, le journal des alertes F4 et deux menus,
-//! Territoires et Filtres F6 : [`barre`]), panneaux de l'affichage courant, confirmation des ordres,
+//! F3, Dissuasion F5 ; à droite, le journal des alertes F4, l'encyclopédie F7
+//! ([`encyclopedie`]) et deux menus, Territoires et Filtres F6 : [`barre`]),
+//! panneaux de l'affichage courant, confirmation des ordres,
 //! retours dans le monde ([`monde`]). La logique pure est dans
 //! [`crate::commandement`].
 //!
@@ -15,6 +16,7 @@ pub(crate) mod chargement;
 mod construction;
 mod defilement;
 pub(crate) mod dissuasion;
+mod encyclopedie;
 mod logistique;
 pub mod menu;
 mod monde;
@@ -83,8 +85,8 @@ fn cadre_barre() -> impl Bundle {
             height: px(42),
             min_width: px(0),
             overflow: Overflow::clip_x(),
-            padding: UiRect::new(px(14), px(16), px(0), px(0)),
-            column_gap: px(10),
+            padding: UiRect::axes(px(11), px(0)),
+            column_gap: px(8),
             align_items: AlignItems::Center,
             border: UiRect::all(px(1)),
             ..default()
@@ -240,6 +242,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<alertes::Journal>()
             .init_resource::<alertes::Place>()
             .init_resource::<barre::MenuOuvert>()
+            .init_resource::<encyclopedie::Page>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
@@ -264,7 +267,14 @@ impl Plugin for InterfacePlugin {
             (
                 souris_sur_interface,
                 changer_affichage.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                (barre::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme), barre::montrer, onglets, bascules)
+                (
+                    barre::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    barre::montrer,
+                    encyclopedie::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    encyclopedie::montrer,
+                    onglets,
+                    bascules,
+                )
                     .chain(),
                 bandeau,
                 selection,
@@ -421,6 +431,7 @@ fn poser(mut commands: Commands) {
     dissuasion::poser(&mut commands);
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
+    encyclopedie::poser(&mut commands);
 
     // Confirmation des ordres.
     commands
@@ -486,7 +497,7 @@ fn poser_bandeau(commands: &mut Commands) {
         });
 }
 
-/// Barre des affichages, en bas : un onglet par affichage, journal des alertes, filtres.
+/// Barre des affichages, en bas : un onglet par affichage, journal des alertes, encyclopédie, menus.
 fn poser_barre(commands: &mut Commands) {
     commands
         .spawn((
@@ -515,6 +526,8 @@ fn poser_barre(commands: &mut Commands) {
             // territoire a sa touche, montrée dans le menu.
             b.spawn(Node { flex_grow: 1.0, ..default() });
             b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
+            let encyclopedie = bouton_barre("Encyclopédie", Action::Encyclopedie, "F7");
+            b.spawn((barre::BoutonMenu(barre::MenuBarre::Encyclopedie), encyclopedie));
             let territoires = (cadre_barre(), children![titre("Territoires", 24.0)]);
             b.spawn((barre::BoutonMenu(barre::MenuBarre::Territoires), territoires));
             let filtres = bouton_barre("Filtres", Action::Filtres, "F6");
@@ -536,7 +549,10 @@ fn poser_commandement(commands: &mut Commands) {
         (PanneauSelection, PanneauDe(Affichage::Commandement)),
     );
     commands.entity(sel).with_children(|p| {
-        p.spawn((ContenuSelection, interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)));
+        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
+            let colonne = Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() };
+            defilement::poser(i, sel, colonne, ContenuSelection);
+        });
     });
     let ord = panneau(
         commands,
@@ -1063,7 +1079,7 @@ fn ordres(
         }
     }
     if let Ok((mut n, enfants)) = bulle.single_mut() {
-        let voulu = survol.filter(|_| *a == Affichage::Commandement).and_then(|(o, ok)| bulle_ordre(o, ok, largage));
+        let voulu = survol.filter(|_| *a == Affichage::Commandement).map(|(o, ok)| bulle_ordre(o, ok, largage));
         let d = if voulu.is_some() { Display::Flex } else { Display::None };
         if n.display != d {
             n.display = d;
@@ -1127,57 +1143,11 @@ fn ordres(
 
 /// Bulle d'aide d'un bouton d'ordre survolé : pourquoi il est refusé, ou comment le donner.
 /// `largage` : un avion de transport choisi, dont la navette est celle du largage.
-fn bulle_ordre(o: Ordre, ok: Result<(), &str>, largage: bool) -> Option<String> {
-    match (o, ok) {
-        (o, Err(pourquoi)) => Some(format!("{} — {pourquoi}", o.nom())),
-        (Ordre::Rejoindre, Ok(())) => {
-            Some("Rejoindre — clic droit sur le sol, ou ce bouton puis un clic sur le sol.".to_owned())
-        }
-        (Ordre::Embarquer, Ok(())) => {
-            Some("Embarquer — clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui.".to_owned())
-        }
-        (Ordre::Charger, Ok(())) => Some(
-            "Charger — choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule."
-                .to_owned(),
-        ),
-        (Ordre::Ravitailler, Ok(())) => Some(
-            "Ravitailler — choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
-                .to_owned(),
-        ),
-        (Ordre::Approvisionner, Ok(())) => Some(
-            "Approvisionner — clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
-                .to_owned(),
-        ),
-        (Ordre::Frapper, Ok(())) => Some(
-            "Frapper — clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
-                .to_owned(),
-        ),
-        (Ordre::MissionDeFeu, Ok(())) => Some(
-            "Mission de feu — clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
-                .to_owned(),
-        ),
-        (Ordre::Larguer, Ok(())) => Some(
-            "Larguer — clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
-                .to_owned(),
-        ),
-        (Ordre::Decontaminer, Ok(())) => Some(
-            "Décontaminer — clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
-                .to_owned(),
-        ),
-        (Ordre::Transborder, Ok(())) if largage => Some(
-            "Navette de largage — choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
-                .to_owned(),
-        ),
-        (Ordre::Transborder, Ok(())) => Some(
-            "Navette — un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève."
-                .to_owned(),
-        ),
-        (Ordre::Patrouiller, Ok(())) => Some(
-            "Patrouiller — clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
-                .to_owned(),
-        ),
-        _ => None,
-    }
+fn bulle_ordre(o: Ordre, ok: Result<(), &str>, largage: bool) -> String {
+    let texte = ok.err().unwrap_or_else(|| crate::encyclopedie::aide_ordre(o, largage));
+    // La navette de largage a son nom (sa barre d'ordres dit « Navette »).
+    let nom = if largage && o == Ordre::Transborder { "Navette de largage" } else { o.nom() };
+    format!("{nom} — {texte}")
 }
 
 fn toast(

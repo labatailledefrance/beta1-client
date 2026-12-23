@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 use beta1_common::affichage::Style;
 use beta1_common::geo::{Pos, TileId};
+use beta1_common::tile::relief::Nodes;
+use beta1_common::tile::sections::{Building, Place};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::mesh::{AttributeQuantization, MeshAttributeCompressionFlags, MeshCompressionArgs};
 use bevy::prelude::*;
@@ -158,6 +160,16 @@ fn compresser(m: Maillage) -> Option<Mesh> {
         debug!("maillage d'un bâtiment non compressé : {e:?}");
     }
     Some(mesh)
+}
+
+/// Maillages d'un bâtiment type, hors de toute tile (encyclopédie), sur un sol plat à l'altitude
+/// zéro : pièces pleines, pièces ajourées. `lieux` : ceux de sa tile, s'il en est un.
+pub(crate) fn modele(b: Building, lieux: &[Place], style: &Style) -> Option<[Option<Mesh>; 2]> {
+    let mut plat = Nodes::new(2);
+    plat.cm.fill(0);
+    let sol = Sol::new(&plat, None)?;
+    let d = Bati::new(vec![b]).avec_mairies(lieux).detailler(0, &sol, style, 0);
+    Some([compresser(d.plein), compresser(d.ajoure)])
 }
 
 /// Entités d'un bâtiment en détail et leurs maillages.

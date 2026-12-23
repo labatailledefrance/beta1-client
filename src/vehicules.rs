@@ -172,6 +172,10 @@ pub(crate) struct ModelePret {
 /// Un sous-maillage envoyé au GPU et l'indice de son matériau.
 pub(crate) type MaillagePret = (Handle<Mesh>, usize);
 
+/// Un modèle au repos, vu de près, pour l'aperçu de l'interface : maillages et matériaux, et les
+/// coins de sa boîte (m, repère du modèle).
+pub(crate) type AuRepos = (Vec<(Handle<Mesh>, Handle<StandardMaterial>)>, [Vec3; 2]);
+
 /// Envoie au GPU les maillages et les textures d'un modèle lu.
 pub(crate) fn preparer(
     mut modele: Modele,
@@ -247,6 +251,8 @@ struct Communs {
 struct Geometrie {
     /// Point le plus bas (m, repère du modèle).
     bas: f32,
+    /// Coins de sa boîte (m).
+    boite: [Vec3; 2],
     /// Moitié de sa longueur (m).
     demi: f32,
     /// Tuyères : centre de l'arrière du modèle (m) et écart entre les deux (m).
@@ -261,6 +267,7 @@ impl Geometrie {
     fn de(m: &Modele) -> Geometrie {
         let points = || m.points(0);
         let bas = points().map(|p| p[2]).fold(f32::MAX, f32::min);
+        let boite = points().map(|p| Vec3::from(*p)).fold([Vec3::MAX, Vec3::MIN], |[a, b], p| [a.min(p), b.max(p)]);
         let (derriere, devant) = points().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
         // Fuselage : les points proches de l'axe (ni ailes ni empennages latéraux) et
         // dans la moitié basse de cette tranche (pas la dérive, qui recule plus loin
@@ -286,6 +293,7 @@ impl Geometrie {
         );
         Geometrie {
             bas: fini(bas),
+            boite,
             demi: fini((devant - derriere) * 0.5),
             tuyeres: [fini(arriere), fini(y), fini(z)],
             ecart: (large * 0.5).clamp(0.3, 0.8),
@@ -343,6 +351,14 @@ impl VehiculesRes {
     /// Moitié de la longueur du modèle `nom` (m), s'il est prêt.
     pub fn demi_longueur(&self, nom: &str) -> Option<f32> {
         self.prets.get(nom).map(|(_, g)| g.demi)
+    }
+
+    /// Le modèle `nom` au repos, s'il est prêt.
+    pub(crate) fn au_repos(&self, nom: &str) -> Option<AuRepos> {
+        let (pret, g) = self.prets.get(nom)?;
+        let maillages = pret.meshes.iter().flat_map(|niveaux| &niveaux[0]);
+        let materiau = |k: usize| pret.materiaux.get(k).cloned().unwrap_or_default();
+        Some((maillages.map(|(h, k)| (h.clone(), materiau(*k))).collect(), g.boite))
     }
 
     /// Le modèle `nom` est-il prêt à être affiché ? S'il ne l'est pas, il est
