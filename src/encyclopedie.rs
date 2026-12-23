@@ -1,0 +1,900 @@
+//! Encyclopédie (D-04) : une fiche par élément du jeu, tirée du catalogue du serveur. Rien n'est
+//! écrit ici de ce qui décrit le jeu : les nombres sont ceux de la simulation, les liens entre
+//! fiches (qui porte cette arme, ce que bâtit ce soldat) se déduisent du catalogue, et la
+//! description est le texte `encyclopedie-<genre>-<id>` du mod, s'il en a un. Un mod qui ajoute
+//! un objet a donc sa fiche. En logique pure ; [`crate::interface::encyclopedie`] l'affiche.
+//!
+//! Analogie : la page d'un service dans un catalogue généré depuis l'inventaire, avec ses
+//! dépendances dans les deux sens.
+
+use beta1_common::affichage::Affichage;
+use beta1_common::catalogue::{
+    Catalogue, Categorie, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite, Remise,
+    TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte,
+};
+
+use crate::apercus::Sujet;
+use crate::commandement::{Ordre, distance, duree};
+use crate::exemples::BATIMENTS;
+use crate::nombres::{arrondi, nombre, precise, quantite};
+use crate::textes::Textes;
+
+/// Une rubrique de l'encyclopédie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rubrique {
+    Unites,
+    Aeronefs,
+    Navires,
+    Armes,
+    Munitions,
+    Constructions,
+    Ressources,
+    Zombies,
+    Formations,
+    Batiments,
+    Lieux,
+    Ordres,
+}
+
+impl Rubrique {
+    /// Toutes, dans l'ordre des onglets.
+    pub const TOUTES: [Rubrique; 12] = [
+        Rubrique::Unites,
+        Rubrique::Aeronefs,
+        Rubrique::Navires,
+        Rubrique::Armes,
+        Rubrique::Munitions,
+        Rubrique::Constructions,
+        Rubrique::Ressources,
+        Rubrique::Zombies,
+        Rubrique::Formations,
+        Rubrique::Batiments,
+        Rubrique::Lieux,
+        Rubrique::Ordres,
+    ];
+
+    /// Nom de son onglet.
+    pub fn nom(self) -> &'static str {
+        match self {
+            Rubrique::Unites => "Unités",
+            Rubrique::Aeronefs => "Aéronefs",
+            Rubrique::Navires => "Navires",
+            Rubrique::Armes => "Armes",
+            Rubrique::Munitions => "Munitions",
+            Rubrique::Constructions => "Constructions",
+            Rubrique::Ressources => "Ressources",
+            Rubrique::Zombies => "Zombies",
+            Rubrique::Formations => "Formations",
+            Rubrique::Batiments => "Bâtiments",
+            Rubrique::Lieux => "Lieux",
+            Rubrique::Ordres => "Ordres",
+        }
+    }
+}
+
+/// Une entrée : sa rubrique, et son rang dans le catalogue (ou dans la liste de la rubrique).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Entree {
+    pub rubrique: Rubrique,
+    pub rang: u16,
+}
+
+fn entree(rubrique: Rubrique, rang: u16) -> Entree {
+    Entree { rubrique, rang }
+}
+
+/// Image d'une fiche.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Image {
+    /// Modèle 3D, qui tourne.
+    Modele(Sujet),
+    /// Icône de la publication d'assets : (catégorie, identifiant).
+    Icone(&'static str, String),
+}
+
+/// Une ligne d'une fiche ; `lien` : la fiche de ce qu'elle nomme.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ligne {
+    pub nom: String,
+    pub valeur: String,
+    pub lien: Option<Entree>,
+}
+
+/// Des lignes sous un titre.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub titre: &'static str,
+    pub lignes: Vec<Ligne>,
+}
+
+impl Section {
+    fn new(titre: &'static str) -> Section {
+        Section { titre, lignes: Vec::new() }
+    }
+
+    fn ligne(&mut self, nom: &str, valeur: impl Into<String>) {
+        self.lignes.push(Ligne { nom: nom.to_owned(), valeur: valeur.into(), lien: None });
+    }
+
+    fn lien(&mut self, nom: impl Into<String>, valeur: impl Into<String>, lien: Entree) {
+        self.lignes.push(Ligne { nom: nom.into(), valeur: valeur.into(), lien: Some(lien) });
+    }
+}
+
+/// Une fiche.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fiche {
+    pub nom: String,
+    pub image: Option<Image>,
+    pub description: Option<String>,
+    /// Sections, jamais vides.
+    pub sections: Vec<Section>,
+}
+
+/// De quoi écrire les fiches.
+#[derive(Clone, Copy)]
+pub struct Livre<'a> {
+    pub c: &'a Catalogue,
+    pub affichage: Option<&'a Affichage>,
+    pub textes: &'a Textes,
+}
+
+/// Mètres par seconde, en km/h.
+fn vitesse(ms: f32) -> String {
+    format!("{} km/h", nombre((ms * 3.6).round()))
+}
+
+fn metres(m: f32) -> String {
+    format!("{} m", nombre(m))
+}
+
+/// Durée courte : « 45 s », « 2,5 s », puis « ≈ 5 min ».
+fn temps(s: f32) -> String {
+    if s < 90.0 { format!("{} s", nombre(s)) } else { duree(s) }
+}
+
+/// Un intervalle : « 2 à 4 s », ou une seule valeur.
+fn entre(a: f32, b: f32, unite: &str) -> String {
+    if a == b { format!("{} {unite}", nombre(a)) } else { format!("{} à {} {unite}", nombre(a), nombre(b)) }
+}
+
+/// Rendement : « 87 kg de TNT », « 100 kt de TNT ».
+fn rendement(kg: f32) -> String {
+    match kg {
+        k if k >= 1e6 => format!("{} kt de TNT", nombre(k / 1e6)),
+        k if k >= 1e3 => format!("{} t de TNT", nombre(k / 1e3)),
+        k => format!("{} kg de TNT", nombre(k)),
+    }
+}
+
+fn gabarit(g: Gabarit) -> &'static str {
+    match g {
+        Gabarit::Chasseur => "chasseur",
+        Gabarit::GrosPorteur => "gros porteur",
+    }
+}
+
+fn fret(s: &mut Section, f: &Fret) {
+    s.ligne("Fret", format!("{} kg, {} m³", arrondi(f.masse), nombre(f.volume / 1000.0)));
+    if f.citerne > 0.0 {
+        s.ligne("Citerne", format!("{} L", arrondi(f.citerne)));
+    }
+    if f.levage > 0.0 {
+        s.ligne("Conteneur plein", format!("pris ou posé en {}", temps(f.levage)));
+    }
+}
+
+impl Livre<'_> {
+    /// Entrées d'une rubrique et leur nom, dans l'ordre de la liste.
+    pub fn entrees(&self, r: Rubrique) -> Vec<(Entree, String)> {
+        let nombre = match r {
+            Rubrique::Unites => self.c.unites().len(),
+            Rubrique::Aeronefs => self.c.aeronefs().len(),
+            Rubrique::Navires => self.c.navires().len(),
+            Rubrique::Armes => self.c.armes().len(),
+            Rubrique::Munitions => self.c.bombes().len(),
+            Rubrique::Constructions => self.c.constructions().len(),
+            Rubrique::Ressources => self.c.ressources().len(),
+            Rubrique::Zombies => self.c.zombies().len(),
+            Rubrique::Formations => self.c.formations().len(),
+            Rubrique::Batiments => BATIMENTS.len(),
+            Rubrique::Lieux => crate::lieux::NOMS.len(),
+            Rubrique::Ordres => Ordre::TOUS.len(),
+        };
+        let mut v: Vec<_> = (0..nombre as u16).map(|k| entree(r, k)).map(|e| (e, self.nom(e))).collect();
+        match r {
+            // Rangés par genre dans leur liste.
+            Rubrique::Batiments | Rubrique::Lieux | Rubrique::Ordres => {}
+            // Du groupe au régiment ; des soldats aux véhicules.
+            Rubrique::Formations => v.sort_by_cached_key(|(e, nom)| {
+                (self.c.formation(IdFormation(e.rang)).map(|f| f.echelon as u8), tri(nom))
+            }),
+            Rubrique::Unites => v.sort_by_cached_key(|(e, nom)| {
+                (self.c.unite(IdUnite(e.rang)).is_some_and(|u| u.vehicule.is_some()), tri(nom))
+            }),
+            _ => v.sort_by_cached_key(|(_, nom)| tri(nom)),
+        }
+        v
+    }
+
+    /// Nom d'une entrée.
+    pub fn nom(&self, e: Entree) -> String {
+        let (c, t, k) = (self.c, self.textes, usize::from(e.rang));
+        let texte =
+            |genre: &str, id: Option<&String>| id.map_or_else(String::new, |id| t.texte(&format!("{genre}-{id}")));
+        match e.rubrique {
+            Rubrique::Unites => t.nom_unite(c, e.rang),
+            Rubrique::Aeronefs => t.nom_aeronef(c, e.rang),
+            Rubrique::Navires => t.nom_navire(c, e.rang),
+            Rubrique::Armes => texte("arme", c.armes().get(k).map(|a| &a.id)),
+            Rubrique::Munitions => t.nom_bombe(c, e.rang),
+            Rubrique::Constructions => t.nom_construction(c, e.rang),
+            Rubrique::Ressources => t.nom_ressource(c, IdRessource(e.rang)),
+            Rubrique::Zombies => texte("zombie", c.zombies().get(k).map(|z| &z.id)),
+            Rubrique::Formations => texte("formation", c.formations().get(k).map(|f| &f.id)),
+            Rubrique::Batiments => BATIMENTS.get(k).map_or("", |b| b.nom).to_owned(),
+            Rubrique::Lieux => crate::lieux::NOMS.get(k).copied().unwrap_or_default().to_owned(),
+            Rubrique::Ordres => Ordre::TOUS.get(k).map_or("", |o| o.nom()).to_owned(),
+        }
+    }
+
+    /// Description du mod, s'il en a une.
+    fn description(&self, genre: &str, id: &str) -> Option<String> {
+        self.textes.get(&format!("encyclopedie-{genre}-{id}")).map(str::to_owned)
+    }
+
+    /// Fiche d'une entrée ; `None` : elle n'est pas de ce catalogue.
+    pub fn fiche(&self, e: Entree) -> Option<Fiche> {
+        let (c, a, k) = (self.c, self.affichage, usize::from(e.rang));
+        let modele = |s: Option<Sujet>| s.map(Image::Modele);
+        let (image, description, sections) = match e.rubrique {
+            Rubrique::Unites => {
+                let u = c.unites().get(k)?;
+                (modele(Sujet::unite(c, a, e.rang)), self.description("unite", &u.id), self.unite(e.rang, u))
+            }
+            Rubrique::Aeronefs => {
+                let x = c.aeronefs().get(k)?;
+                (modele(Sujet::aeronef(c, a, e.rang)), self.description("aeronef", &x.id), self.aeronef(x))
+            }
+            Rubrique::Navires => {
+                let n = c.navires().get(k)?;
+                (modele(Sujet::navire(c, a, e.rang)), self.description("navire", &n.id), self.navire(k)?)
+            }
+            Rubrique::Armes => {
+                let x = c.armes().get(k)?;
+                (modele(self.porteur(k)), self.description("arme", &x.id), self.arme(e.rang, x))
+            }
+            Rubrique::Munitions => {
+                let b = c.bombes().get(k)?;
+                (modele(Sujet::bombe(c, IdBombe(e.rang))), self.description("bombe", &b.id), self.munition(e.rang, b))
+            }
+            Rubrique::Constructions => {
+                let x = c.constructions().get(k)?;
+                let sujet = Sujet::construction(c, a, e.rang);
+                (modele(sujet), self.description("construction", &x.id), self.construction(x))
+            }
+            Rubrique::Ressources => {
+                let r = c.ressources().get(k)?;
+                let icone = Image::Icone("ressources", r.id.clone());
+                let image = modele(Sujet::ressource(c, a, IdRessource(e.rang))).unwrap_or(icone);
+                (Some(image), self.description("ressource", &r.id), self.ressource(IdRessource(e.rang)))
+            }
+            Rubrique::Zombies => {
+                let z = c.zombies().get(k)?;
+                (modele(Some(Sujet::zombie())), self.description("zombie", &z.id), self.zombie(k)?)
+            }
+            Rubrique::Formations => {
+                let f = c.formations().get(k)?;
+                let sujet = self.chef(IdFormation(e.rang), 0).and_then(|u| Sujet::unite(c, a, u.0));
+                (modele(sujet), self.description("formation", &f.id), self.formation(IdFormation(e.rang))?)
+            }
+            Rubrique::Batiments => {
+                let b = BATIMENTS.get(k)?;
+                (modele(Some(Sujet::Batiment(b.id))), self.description("batiment", b.id), batiment(k)?)
+            }
+            Rubrique::Lieux => {
+                let id = *beta1_common::lieux::CATEGORIES.get(k)?;
+                (Some(self.image_lieu(k)?), self.description("lieu", id), Vec::new())
+            }
+            Rubrique::Ordres => {
+                let o = *Ordre::TOUS.get(k)?;
+                let mut s = Section::new("Commande");
+                s.ligne("Touche", o.touche());
+                (
+                    Some(Image::Icone("ordres", o.icone().to_owned())),
+                    Some(crate::organigramme::majuscule(aide_ordre(o, false))),
+                    vec![s],
+                )
+            }
+        };
+        let sections = sections.into_iter().filter(|s| !s.lignes.is_empty()).collect();
+        Some(Fiche { nom: self.nom(e), image, description, sections })
+    }
+
+    /// Ligne d'une quantité d'une ressource, liée à sa fiche.
+    fn lien_ressource(&self, s: &mut Section, r: IdRessource, q: f32) {
+        let unite = self.c.ressource(r).map(|t| t.unite);
+        s.lien(self.textes.nom_ressource(self.c, r), precise(q, unite), entree(Rubrique::Ressources, r.0));
+    }
+
+    /// Section des entrées d'une rubrique que retient `garder` : (rang) → valeur affichée.
+    fn renvois(&self, titre: &'static str, r: Rubrique, garder: impl Fn(u16) -> Option<String>) -> Section {
+        let mut s = Section::new(titre);
+        for (e, nom) in self.entrees(r) {
+            if let Some(valeur) = garder(e.rang) {
+                s.lien(nom, valeur, e);
+            }
+        }
+        s
+    }
+
+    fn unite(&self, rang: u16, u: &TypeUnite) -> Vec<Section> {
+        let (c, t) = (self.c, self.textes);
+        let mut s = Section::new("Caractéristiques");
+        match &u.vehicule {
+            None => {
+                s.ligne("Au pas", vitesse(u.vitesse_marche));
+                s.ligne("À la course", vitesse(u.vitesse_course));
+            }
+            Some(v) => {
+                s.ligne("Vitesse sur route", vitesse(u.vitesse_course));
+                s.ligne("Vitesse hors route", vitesse(u.vitesse_marche));
+                if let Some(i) = c.itineraires().get(usize::from(u.itineraire.0)) {
+                    s.ligne("Itinéraire", t.texte(&format!("itineraire-{}", i.id)));
+                }
+                s.ligne("Longueur × largeur", format!("{} × {}", nombre(v.longueur), metres(v.largeur)));
+                if v.places > 0 {
+                    s.ligne("Places", v.places.to_string());
+                }
+                self.lien_ressource(&mut s, v.carburant, v.reservoir);
+                if v.consommation > 0.0 {
+                    s.ligne("Autonomie", distance(v.reservoir / v.consommation));
+                }
+                s.ligne("Bruit entendu à", distance(v.portee_bruit));
+                if let Some(f) = &v.fret {
+                    fret(&mut s, f);
+                }
+            }
+        }
+        if u.guidage > 0.0 {
+            s.ligne("Guide les frappes à", distance(u.guidage));
+        }
+        if u.reconnaissance > 0.0 {
+            s.ligne("Reconnaissance", distance(u.reconnaissance));
+        }
+        if let Some(i) = &u.inventaire {
+            let sac = i.sac.map_or(0.0, |x| x.masse);
+            s.ligne("Charge portée", format!("{} kg", arrondi(i.porte.masse + sac)));
+        }
+        let mut armes = Section::new("Armement");
+        for d in &u.armes {
+            let e = entree(Rubrique::Armes, d.arme.0);
+            let coups: u32 = d.coups.iter().sum();
+            armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
+        }
+        let id = IdUnite(rang);
+        let batit = self.renvois("Peut bâtir", Rubrique::Constructions, |k| {
+            c.construction(IdConstruction(k)).filter(|x| x.batisseurs.contains(&id)).map(|x| duree(x.duree))
+        });
+        let formations = self.renvois("Dans les formations", Rubrique::Formations, |k| {
+            let n = c.formation(IdFormation(k))?.membres.iter().filter(|m| **m == id).count();
+            (n > 0).then(|| format!("×{n}"))
+        });
+        vec![s, armes, batit, formations]
+    }
+
+    fn aeronef(&self, x: &TypeAeronef) -> Vec<Section> {
+        let mut s = Section::new("Caractéristiques");
+        s.ligne("Croisière", format!("{} à {}", vitesse(x.vitesse), distance(x.hauteur_croisiere)));
+        match &x.voilure_fixe {
+            None => s.ligne("Décollage", "vertical, de partout"),
+            Some(v) => {
+                s.ligne("Décollage", format!("piste de {}", metres(v.roulage)));
+                s.ligne("Emplacement", gabarit(v.gabarit));
+                if v.embarque {
+                    s.ligne("Porte-avions", "catapulté, apponte");
+                }
+            }
+        }
+        if x.places > 0 {
+            s.ligne("Places", x.places.to_string());
+        }
+        self.lien_ressource(&mut s, x.carburant, x.reservoir);
+        if x.consommation > 0.0 {
+            s.ligne("Autonomie", duree(x.reservoir / x.consommation));
+        }
+        s.ligne("Bruit entendu à", distance(x.portee_bruit));
+        if x.reconnaissance > 0.0 {
+            s.ligne("Reconnaissance", distance(x.reconnaissance));
+        }
+        if let Some(f) = &x.fret {
+            fret(&mut s, f);
+        }
+        if let Some(l) = &x.largage {
+            s.ligne("Largage", format!("plateformes de {} kg à {}", arrondi(l.charge), distance(l.hauteur)));
+        }
+        let mut chargements = Section::new("Chargements");
+        for ch in &x.chargements {
+            let nom = self.textes.texte(&format!("chargement-{}", ch.id));
+            chargements.lien(nom, format!("×{}", ch.nombre), entree(Rubrique::Munitions, ch.bombe.0));
+        }
+        let mut armes = Section::new("Armes de bord");
+        for x in &x.armes {
+            let e = entree(Rubrique::Armes, x.dotation.arme.0);
+            let coups: u32 = x.dotation.coups.iter().sum();
+            armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
+        }
+        vec![s, chargements, armes]
+    }
+
+    fn navire(&self, k: usize) -> Option<Vec<Section>> {
+        let n = self.c.navires().get(k)?;
+        let mut s = Section::new("Caractéristiques");
+        s.ligne("Vitesse", format!("{} nœuds", nombre((n.vitesse * 1.944).round())));
+        s.ligne("Longueur × largeur", format!("{} × {}", nombre(n.longueur), metres(n.largeur)));
+        s.ligne("Tirant d'eau", metres(n.tirant_eau));
+        for (nom, x) in [("Unités à pied", n.passagers), ("Véhicules", n.vehicules), ("Embarcations", n.embarcations)]
+        {
+            if x > 0 {
+                s.ligne(nom, format!("{x} au plus"));
+            }
+        }
+        if n.embarcation {
+            s.ligne("Débarquement", "s'échoue sur la grève");
+            s.ligne("Stocks par rotation", format!("{} kg", arrondi(n.charge)));
+        }
+        if let Some(p) = &n.pont {
+            let quoi = if p.avions { "hélicoptères et avions embarqués" } else { "hélicoptères" };
+            s.ligne("Pont d'envol", format!("{} places, {quoi}", p.spots.len()));
+        }
+        s.ligne("Bruit entendu à", distance(n.portee_bruit));
+        Some(vec![s])
+    }
+
+    /// Modèle à montrer pour l'arme `k` : ce qui la porte, le premier du catalogue, un soldat
+    /// d'abord (une arme n'a pas de modèle à elle).
+    fn porteur(&self, k: usize) -> Option<Sujet> {
+        let c = self.c;
+        let porte = |u: &TypeUnite| u.armes.iter().any(|d| usize::from(d.arme.0) == k);
+        let unite = |pied: bool| c.unites().iter().position(|u| u.vehicule.is_none() == pied && porte(u));
+        let aeronef = || c.aeronefs().iter().position(|a| a.armes.iter().any(|d| usize::from(d.dotation.arme.0) == k));
+        match unite(true).or_else(|| unite(false)) {
+            Some(u) => Sujet::unite(c, self.affichage, u as u16),
+            None => Sujet::aeronef(c, self.affichage, aeronef()? as u16),
+        }
+    }
+
+    fn arme(&self, rang: u16, x: &TypeArme) -> Vec<Section> {
+        let c = self.c;
+        let mut s = Section::new("Caractéristiques");
+        match &x.indirect {
+            None => {
+                s.ligne("Portée", distance(x.portee));
+                s.ligne("Sur un zombie qui erre", distance(x.portee_errants));
+                if x.rafale[1] > 1 {
+                    s.ligne("Rafale", entre(f32::from(x.rafale[0]), f32::from(x.rafale[1]), "coups"));
+                    s.ligne("Cadence", format!("{} coups par minute", arrondi(60.0 / x.intervalle.max(0.01))));
+                }
+            }
+            Some(i) => {
+                s.ligne("Portée", format!("{} à {}", distance(i.portee_min), distance(i.portee_max)));
+                s.ligne("Tir", "indirect, sur ordre");
+                s.ligne("Mise en batterie", temps(i.mise_en_batterie));
+                s.ligne("Entre deux coups", entre(x.pause[0], x.pause[1], "s"));
+            }
+        }
+        s.ligne("Chargeur", format!("{} coups", x.chargeur));
+        s.ligne("Rechargement", temps(x.rechargement));
+        s.ligne("Bruit entendu à", distance(x.portee_bruit));
+        if x.groupe_min > 1 {
+            s.ligne("Ne tire que sur", format!("{} zombies au moins", x.groupe_min));
+        }
+        let mut m = Section::new("Munitions");
+        for y in &x.munitions {
+            let effet = match (y.obus, y.incendiaire, y.rayon_effet > 0.0) {
+                (_, true, _) => "incendiaire".to_owned(),
+                (None, _, true) => format!("explose, {}", metres(y.rayon_effet)),
+                _ => String::new(),
+            };
+            let lien = match y.obus {
+                Some(b) => entree(Rubrique::Munitions, b.0),
+                None => entree(Rubrique::Ressources, y.ressource.0),
+            };
+            m.lien(self.textes.nom_ressource(c, y.ressource), effet, lien);
+        }
+        let unites = self.renvois("Portée par", Rubrique::Unites, |k| {
+            c.unite(IdUnite(k)).filter(|u| u.armes.iter().any(|d| d.arme.0 == rang)).map(|_| String::new())
+        });
+        let aeronefs = self.renvois("À bord de", Rubrique::Aeronefs, |k| {
+            let n = c.aeronefs().get(usize::from(k))?.armes.iter().filter(|d| d.dotation.arme.0 == rang).count();
+            (n > 0).then(|| format!("×{n}"))
+        });
+        vec![s, m, unites, aeronefs]
+    }
+
+    fn munition(&self, rang: u16, b: &TypeBombe) -> Vec<Section> {
+        let c = self.c;
+        let mut s = Section::new("Caractéristiques");
+        s.ligne("Rendement", rendement(b.charge.rendement));
+        if let Some(n) = &b.nucleaire {
+            s.ligne("Têtes", format!("{}, une cible chacune", n.tetes));
+            s.ligne("Emploi", "sur un vote des joueurs");
+        }
+        if b.charge.hauteur > 0.0 {
+            s.ligne("Explose à", distance(b.charge.hauteur));
+        }
+        if let Some(e) = &b.charge.eclats {
+            s.ligne("Éclats", metres(e.rayon));
+        }
+        if let Some(r) = b.charge.incendiaire {
+            s.ligne("Allume la végétation à", metres(r));
+        }
+        if let Some(r) = b.charge.cratere {
+            s.ligne("Cratère", format!("{} de rayon", metres(r)));
+        }
+        if b.nucleaire.as_ref().is_none_or(|n| n.balistique.is_none()) {
+            s.ligne("Écart avec un JTAC", format!("{} au plus", metres(b.precision)));
+            s.ligne("Écart sans JTAC", format!("{} au plus", metres(b.ecart_sans_guidage)));
+        }
+        s.ligne("Bruit entendu à", distance(b.charge.bruit));
+        let mut stock = Section::new("En stock");
+        let e = entree(Rubrique::Ressources, b.munition.0);
+        stock.lien(self.nom(e), String::new(), e);
+        let aeronefs = self.renvois("Sous les ailes de", Rubrique::Aeronefs, |k| {
+            let a = c.aeronefs().get(usize::from(k))?;
+            a.chargements.iter().find(|x| x.bombe.0 == rang).map(|x| format!("×{}", x.nombre))
+        });
+        let armes = self.renvois("Tirée par", Rubrique::Armes, |k| {
+            let a = c.armes().get(usize::from(k))?;
+            a.munitions.iter().any(|m| m.obus.is_some_and(|o| o.0 == rang)).then(String::new)
+        });
+        vec![s, stock, aeronefs, armes]
+    }
+
+    fn construction(&self, x: &TypeConstruction) -> Vec<Section> {
+        let mut s = Section::new("Caractéristiques");
+        s.ligne(
+            "Catégorie",
+            match x.categorie {
+                Categorie::Defenses => "défenses",
+                Categorie::Franchissement => "franchissement",
+                Categorie::Soutien => "soutien",
+            },
+        );
+        s.ligne("Longueur × largeur", format!("{} × {}", nombre(x.longueur), metres(x.largeur)));
+        s.ligne("Hauteur", metres(x.hauteur));
+        if x.niveaux > 1 {
+            s.ligne("Empilable", format!("{} niveaux", x.niveaux));
+        }
+        s.ligne("Passage", if x.franchissable { "libre" } else { "fermé" });
+        if let Some(e) = &x.emplacement {
+            s.ligne("Accueille", format!("un avion, gabarit {}", gabarit(e.gabarit)));
+            s.ligne("Piste", format!("à {} au plus", distance(e.portee)));
+        }
+        if let Some(h) = &x.hopital {
+            s.ligne("Blessés opérés à la fois", h.lits.to_string());
+            s.ligne("Prend les blessés à", distance(h.rayon));
+        }
+        if let Some(i) = &x.incinerateur {
+            s.ligne("Corps brûlés", format!("{} par heure", arrondi(i.debit)));
+            s.ligne("Équipes", format!("cherchent les corps à {}", distance(i.portee)));
+            if let Some((r, q)) = i.combustible {
+                s.ligne("Pour chaque corps", "");
+                self.lien_ressource(&mut s, r, q);
+            }
+        }
+        match x.remise {
+            Some(Remise::Cratere) => s.ligne("Une fois bâti", "les cratères de son emprise sont comblés"),
+            Some(Remise::Pont) => s.ligne("Une fois bâti", "le pont est remis en état"),
+            None => {}
+        }
+        let mut chantier = Section::new("Chantier");
+        for (r, q) in &x.cout {
+            self.lien_ressource(&mut chantier, *r, *q);
+        }
+        if x.cout.is_empty() {
+            chantier.ligne("Matériaux", "terre, prise sur place");
+        }
+        chantier.ligne("Bâtisseurs", format!("{} au moins, le double au plus", x.batisseurs_min));
+        chantier.ligne("Durée", format!("{}, moitié moins avec le double", duree(x.duree)));
+        let batisseurs =
+            self.renvois("Bâtie par", Rubrique::Unites, |k| x.batisseurs.contains(&IdUnite(k)).then(String::new));
+        vec![s, chantier, batisseurs]
+    }
+
+    fn ressource(&self, r: IdRessource) -> Vec<Section> {
+        let c = self.c;
+        let Some(x) = c.ressource(r) else { return Vec::new() };
+        let mut s = Section::new("Caractéristiques");
+        let compte = match x.unite {
+            UniteCompte::Litre => "au litre",
+            UniteCompte::Kilogramme => "au kilogramme",
+            UniteCompte::Piece => "à la pièce",
+        };
+        s.ligne("Se compte", compte);
+        let kilo = Some(UniteCompte::Kilogramme);
+        if x.unite != UniteCompte::Kilogramme {
+            s.ligne(
+                "Masse",
+                if x.masse < 0.1 { format!("{} g", arrondi(x.masse * 1000.0)) } else { precise(x.masse, kilo) },
+            );
+        }
+        if x.unite != UniteCompte::Litre {
+            s.ligne(
+                "Volume",
+                if x.volume < 0.1 { "moins de 0,1 L".to_owned() } else { precise(x.volume, Some(UniteCompte::Litre)) },
+            );
+        }
+        let quantite = |q: f32| quantite(q, Some(x.unite));
+        let armes = self.renvois("Tirée par", Rubrique::Armes, |k| {
+            c.armes().get(usize::from(k))?.munitions.iter().any(|m| m.ressource == r).then(String::new)
+        });
+        let bombes =
+            self.renvois("Munition", Rubrique::Munitions, |k| (c.bombe(IdBombe(k))?.munition == r).then(String::new));
+        let mut moteurs = self.renvois("Carburant de", Rubrique::Unites, |k| {
+            let v = c.unite(IdUnite(k))?.vehicule.as_ref()?;
+            (v.carburant == r).then(|| quantite(v.reservoir))
+        });
+        let aeronefs = self.renvois("", Rubrique::Aeronefs, |k| {
+            let a = c.aeronefs().get(usize::from(k))?;
+            (a.carburant == r).then(|| quantite(a.reservoir))
+        });
+        let chantiers = self.renvois("Matériau de", Rubrique::Constructions, |k| {
+            let x = c.construction(IdConstruction(k))?;
+            x.cout.iter().find(|m| m.0 == r).map(|m| quantite(m.1))
+        });
+        moteurs.lignes.extend(aeronefs.lignes);
+        vec![s, armes, bombes, moteurs, chantiers]
+    }
+
+    fn zombie(&self, k: usize) -> Option<Vec<Section>> {
+        let z = self.c.zombies().get(k)?;
+        // Du tick à la seconde.
+        let ticks = |n: u32| temps(n as f32 / beta1_common::protocol::TICKS_PER_SECOND as f32);
+        let mut s = Section::new("Comportement");
+        s.ligne("Errance", vitesse(z.vitesse_errance));
+        s.ligne("Course", vitesse(z.vitesse_course));
+        s.ligne("Dans l'eau", format!("{} % de sa vitesse", arrondi(z.facteur_eau * 100.0)));
+        s.ligne("Voit à", distance(z.portee_vue));
+        s.ligne("Sent à", metres(z.rayon_odorat));
+        s.ligne("Attiré par la fumée à", distance(z.rayon_fumee));
+        s.ligne("Oublie une proie perdue après", ticks(z.memoire_proie));
+        s.ligne("Donne l'alerte autour de lui à", metres(z.rayon_relais));
+        let mut morsure = Section::new("Morsure et mort");
+        morsure.ligne("Un mordu devient zombie en", ticks(z.delai_zombification));
+        morsure.ligne("En feu, il avance encore", ticks(z.duree_brulure));
+        morsure.ligne("Pour l'abattre", "toucher la tête");
+        Some(vec![s, morsure])
+    }
+
+    /// Premier membre d'une formation dans l'ordre de commandement, ou d'une subordonnée ;
+    /// `profondeur` : échelons déjà descendus.
+    fn chef(&self, f: IdFormation, profondeur: u8) -> Option<IdUnite> {
+        let t = self.c.formation(f).filter(|_| profondeur < 8)?;
+        t.membres.first().copied().or_else(|| t.elements.iter().find_map(|e| self.chef(e.modele, profondeur + 1)))
+    }
+
+    fn formation(&self, id: IdFormation) -> Option<Vec<Section>> {
+        let c = self.c;
+        let f = c.formation(id)?;
+        let mut s = Section::new("Caractéristiques");
+        s.ligne("Échelon", crate::organigramme::echelon(f.echelon));
+        s.ligne("Effectif", format!("{} unités", arrondi(c.effectif(id) as f32)));
+        s.ligne("Écart du dispositif", metres(f.ecart));
+        let mut elements = Section::new("Subordonnées");
+        for e in &f.elements {
+            let lien = entree(Rubrique::Formations, e.modele.0);
+            elements.lien(self.nom(lien), format!("×{}", e.nombre), lien);
+        }
+        // Membres directs, regroupés par type, dans l'ordre de commandement.
+        let mut types: Vec<(IdUnite, usize)> = Vec::new();
+        for m in &f.membres {
+            match types.iter_mut().find(|x| x.0 == *m) {
+                Some(x) => x.1 += 1,
+                None => types.push((*m, 1)),
+            }
+        }
+        let mut membres = Section::new(if f.elements.is_empty() { "Membres" } else { "Commandement" });
+        for (u, n) in types {
+            membres.lien(self.textes.nom_unite(c, u.0), format!("×{n}"), entree(Rubrique::Unites, u.0));
+        }
+        let dans = self.renvois("Fait partie de", Rubrique::Formations, |k| {
+            let e = c.formation(IdFormation(k))?.elements.iter().find(|e| e.modele == id)?;
+            Some(format!("×{}", e.nombre))
+        });
+        Some(vec![s, elements, membres, dans])
+    }
+
+    /// Image d'une catégorie de lieux : le bâtiment type qui lui ressemble, sinon son icône.
+    fn image_lieu(&self, k: usize) -> Option<Image> {
+        Some(match *beta1_common::lieux::CATEGORIES.get(k)? {
+            "mairies" => Image::Modele(Sujet::Batiment("mairie")),
+            "armement" => Image::Modele(Sujet::Batiment("usine")),
+            _ => Image::Icone("lieux", (*crate::lieux::ICONES.get(k)?).to_owned()),
+        })
+    }
+}
+
+fn batiment(k: usize) -> Option<Vec<Section>> {
+    let b = BATIMENTS.get(k)?;
+    let mut s = Section::new("Cet exemple");
+    s.ligne("Hauteur sous le toit", metres(b.hauteur_dm as f32 / 10.0));
+    s.ligne("Surface au sol", format!("{} m²", arrondi(b.surface())));
+    if let Some(n) = b.etages {
+        s.ligne("Niveaux", n.to_string());
+    }
+    Some(vec![s])
+}
+
+/// Clé de tri d'un nom : sans majuscules ni accents.
+fn tri(nom: &str) -> String {
+    nom.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+
+/// Comment donner un ordre. `largage` : un avion de transport choisi, dont la navette est celle du
+/// largage.
+pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
+    match o {
+        Ordre::Rejoindre => "clic droit sur le sol, ou ce bouton puis un clic sur le sol.",
+        Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
+        Ordre::Embarquer => {
+            "clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
+        }
+        Ordre::Debarquer => {
+            "les passagers descendent à l'arrêt ; un navire met ses engins à l'eau, ou demande la grève où les faire débarquer."
+        }
+        Ordre::Charger => {
+            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule."
+        }
+        Ordre::Ravitailler => {
+            "choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
+        }
+        Ordre::Approvisionner => {
+            "clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
+        }
+        Ordre::Frapper => {
+            "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
+        }
+        Ordre::MissionDeFeu => {
+            "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
+        }
+        Ordre::Larguer => {
+            "clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
+        }
+        Ordre::Decontaminer => {
+            "clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
+        }
+        Ordre::Transborder if largage => {
+            "choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
+        }
+        Ordre::Transborder => {
+            "un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève."
+        }
+        Ordre::Patrouiller => {
+            "clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beta1_common::catalogue::{Contenu, TypeFormation};
+    use beta1_common::protocol::Echelon;
+
+    /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
+    /// groupe qui en a deux, et une section de trois groupes.
+    fn catalogue() -> Catalogue {
+        let base = crate::commandement::tests::contenu();
+        let fusilier = IdUnite(1);
+        let mur = TypeConstruction {
+            id: "mur".into(),
+            categorie: Categorie::Defenses,
+            longueur: 6.0,
+            largeur: 1.0,
+            hauteur: 2.0,
+            niveaux: 2,
+            cout: vec![(IdRessource(0), 40.0)],
+            batisseurs: vec![fusilier],
+            batisseurs_min: 2,
+            duree: 600.0,
+            portee_materiaux: 300.0,
+            franchissable: false,
+            emplacement: None,
+            hopital: None,
+            incinerateur: None,
+            remise: None,
+        };
+        let groupe = TypeFormation {
+            id: "groupe".into(),
+            echelon: Echelon::Groupe,
+            membres: vec![IdUnite(0), fusilier, fusilier],
+            elements: vec![],
+            ecart: 20.0,
+            numerotee: true,
+        };
+        let element = beta1_common::catalogue::ElementFormation { modele: IdFormation(0), nombre: 3 };
+        let section = TypeFormation {
+            id: "section".into(),
+            echelon: Echelon::Section,
+            membres: vec![],
+            elements: vec![element],
+            ..groupe.clone()
+        };
+        let mut textes = base.textes.clone();
+        textes[0].source.push_str("encyclopedie-unite-fusilier = Combat à pied.\nconstruction-mur = Mur\n");
+        Catalogue::new(Contenu { constructions: vec![mur], formations: vec![groupe, section], textes, ..base }).unwrap()
+    }
+
+    fn lignes<'a>(f: &'a Fiche, titre: &str) -> Vec<(&'a str, &'a str)> {
+        let s = f.sections.iter().find(|s| s.titre == titre);
+        s.map_or_else(Vec::new, |s| s.lignes.iter().map(|l| (l.nom.as_str(), l.valeur.as_str())).collect())
+    }
+
+    #[test]
+    fn chaque_entree_a_sa_fiche_et_chaque_lien_mene_quelque_part() {
+        let c = catalogue();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        for r in Rubrique::TOUTES {
+            for (e, nom) in livre.entrees(r) {
+                let f = livre.fiche(e).unwrap_or_else(|| panic!("{nom} : sans fiche"));
+                assert!(!nom.is_empty() && f.nom == nom, "{r:?} {}", e.rang);
+                assert!(f.sections.iter().all(|s| !s.lignes.is_empty()), "{nom} : section vide");
+                for l in f.sections.iter().flat_map(|s| &s.lignes) {
+                    assert!(l.lien.is_none_or(|x| livre.fiche(x).is_some()), "{nom} → {} : lien mort", l.nom);
+                }
+            }
+        }
+        // Hors du catalogue : rien, sans paniquer.
+        assert_eq!(livre.fiche(entree(Rubrique::Navires, 0)), None);
+        assert_eq!(livre.fiche(entree(Rubrique::Unites, 999)), None);
+    }
+
+    #[test]
+    fn les_renvois_vont_dans_les_deux_sens() {
+        let c = catalogue();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let fiche = |r, k| livre.fiche(entree(r, k)).unwrap();
+        let fusilier = fiche(Rubrique::Unites, 1);
+        assert_eq!(fusilier.description.as_deref(), Some("Combat à pied."));
+        assert_eq!(lignes(&fusilier, "Peut bâtir"), [("Mur", "≈ 10 min")]);
+        assert_eq!(lignes(&fusilier, "Dans les formations"), [("formation-groupe", "×2")]);
+        let mur = fiche(Rubrique::Constructions, 0);
+        assert_eq!(lignes(&mur, "Bâtie par"), [("Fusilier", "")]);
+        assert_eq!(lignes(&mur, "Chantier")[0], ("ressource-f-34", "40 L"));
+        let gazole = fiche(Rubrique::Ressources, 0);
+        assert_eq!(lignes(&gazole, "Matériau de"), [("Mur", "40 L")]);
+        let moteurs = lignes(&gazole, "Carburant de");
+        assert!(moteurs.contains(&("Leclerc", "500 L")) && moteurs.contains(&("NH90 Caïman", "2\u{202f}500 L")));
+        // Du haut vers le bas de l'organigramme, et retour.
+        assert_eq!(lignes(&fiche(Rubrique::Formations, 1), "Subordonnées"), [("formation-groupe", "×3")]);
+        assert_eq!(lignes(&fiche(Rubrique::Formations, 0), "Fait partie de"), [("formation-section", "×3")]);
+        assert_eq!(livre.chef(IdFormation(1), 0), Some(IdUnite(0)));
+    }
+
+    #[test]
+    fn les_listes_sont_rangees() {
+        let c = catalogue();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let noms: Vec<String> = livre.entrees(Rubrique::Unites).into_iter().map(|x| x.1).collect();
+        // Les soldats, puis les véhicules, par ordre alphabétique.
+        assert_eq!(noms, ["Chef de groupe", "Fusilier", "Mitrailleur", "Leclerc", "unite-vtl", "VBCI"]);
+        assert_eq!(tri("Écluse Évreux"), "ecluse evreux");
+        assert_eq!((rendement(87.0), rendement(1e8)), ("87 kg de TNT".to_owned(), "100 kt de TNT".to_owned()));
+        assert_eq!((vitesse(22.2), temps(45.0)), ("80 km/h".to_owned(), "45 s".to_owned()));
+    }
+}

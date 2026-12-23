@@ -23,7 +23,9 @@ use beta1_common::protocol::{
     AeronefVue, ClientMessage, Consigne, Demande, EtatVote, PhaseVol, RefusDemande, TICKS_PER_SECOND,
 };
 
-use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
+use super::defilement::{self, Borne, MARGE};
+use super::{Affichage, BARRE, PanneauDe, SousBandeau, Toast, panneau};
+use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
 use crate::reseau::Connection;
@@ -88,32 +90,41 @@ pub(super) enum Bouton {
     Voter(u32, bool),
 }
 
+/// Bas du panneau d'armement, au-dessus de celui des ordres (px).
+const BAS_ARMEMENT: f32 = BARRE + 360.0;
+
+/// Pose dans le panneau `e`, dont le bas est à `bas` px de celui de l'écran, une liste de lignes
+/// qui défile.
+fn poser_liste(commands: &mut Commands, e: Entity, bas: f32, ecart: f32, liste: impl Bundle) {
+    commands.entity(e).with_children(|p| {
+        p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
+            let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(ecart), ..default() };
+            defilement::poser_dans(i, e, Borne { cadre: e, bas }, lignes, liste);
+        });
+    });
+}
+
 /// Pose les trois panneaux, cachés.
 pub(super) fn poser(commands: &mut Commands) {
     let e = panneau(
         commands,
         Node {
             position_type: PositionType::Absolute,
-            // Au-dessus du panneau des ordres.
             left: px(628),
-            bottom: px(BARRE + 360.0),
+            bottom: px(BAS_ARMEMENT),
             width: px(520),
             display: Display::None,
             ..default()
         },
         (PanneauDe(Affichage::Commandement), PanneauArmement),
     );
-    commands.entity(e).with_children(|p| {
-        p.spawn((ListeArmement, interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)));
-    });
+    poser_liste(commands, e, BAS_ARMEMENT, 6.0, ListeArmement);
     let e = panneau(
         commands,
         Node { position_type: PositionType::Absolute, left: px(12), top: px(48), width: px(400), ..default() },
-        (PanneauDe(Affichage::Dissuasion), PanneauDissuasion),
+        (PanneauDe(Affichage::Dissuasion), PanneauDissuasion, SousBandeau),
     );
-    commands.entity(e).with_children(|p| {
-        p.spawn((ListeDissuasion, interieur(UiRect::all(px(10)), FlexDirection::Column, 5.0)));
-    });
+    poser_liste(commands, e, BARRE + MARGE, 5.0, ListeDissuasion);
     let e = panneau(
         commands,
         Node {
@@ -127,14 +138,18 @@ pub(super) fn poser(commands: &mut Commands) {
         },
         PanneauVotes,
     );
-    commands.entity(e).with_children(|p| {
-        p.spawn((ListeVotes, interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)));
-    });
+    // Plus bas que le bandeau : autant de moins pour la liste.
+    poser_liste(commands, e, BARRE + 3.0 * MARGE, 8.0, ListeVotes);
 }
 
-/// Une ligne d'un panneau : texte, couleur, bouton éventuel (son action et s'il est actif).
+/// Largeur du modèle au début d'une ligne (px).
+const VIGNETTE: f32 = 96.0;
+
+/// Une ligne d'un panneau : modèle éventuel, texte, couleur, boutons (leur action et s'ils sont
+/// actifs).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Ligne {
+    apercu: Option<Sujet>,
     texte: String,
     taille: f32,
     couleur: Color,
@@ -142,7 +157,7 @@ pub(super) struct Ligne {
 }
 
 fn ligne(texte: impl Into<String>, taille: f32, couleur: Color) -> Ligne {
-    Ligne { texte: texte.into(), taille, couleur, boutons: Vec::new() }
+    Ligne { apercu: None, texte: texte.into(), taille, couleur, boutons: Vec::new() }
 }
 
 /// Stock de la munition `r` à portée de l'avion : la soute du navire qui le porte, ou les dépôts
@@ -182,6 +197,7 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
             }
         };
         let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
+        l.apercu = Sujet::bombe(c, ch.bombe);
         if actif {
             l.boutons.push(("Prendre".into(), Bouton::Armer(a.numero, k), true));
         }
@@ -238,6 +254,7 @@ fn lignes_dissuasion(
         let tetes = c.bombe(x.missile).and_then(|b| b.nucleaire.as_ref()).map_or(1, |n| n.tetes);
         let nom = t.nom_bombe(c, x.missile.0);
         let mut l = ligne(format!("{} : {reste} {nom}", x.nom), 18.0, PAPIER);
+        l.apercu = Sujet::bombe(c, x.missile);
         if reste > 0 {
             l.boutons.push((format!("Tirer ({tetes} cibles)…"), Bouton::Tirer(k as u8, tetes), true));
         }
@@ -331,13 +348,13 @@ fn refaire(commands: &mut Commands, racine: Entity, lignes: &[Ligne]) {
     commands.entity(racine).despawn_children();
     commands.entity(racine).with_children(|p| {
         for l in lignes {
-            p.spawn(Node {
-                column_gap: px(8),
-                align_items: AlignItems::Center,
-                flex_wrap: FlexWrap::Wrap,
-                ..default()
-            })
-            .with_children(|r| {
+            // Le modèle tourne quand le curseur est sur la ligne.
+            let rangee =
+                Node { column_gap: px(8), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, ..default() };
+            p.spawn((rangee, RelativeCursorPosition::default())).with_children(|r| {
+                if let Some(s) = &l.apercu {
+                    r.spawn(vignette(s.clone(), VIGNETTE));
+                }
                 r.spawn((texte(l.texte.clone(), l.taille, l.couleur), Node { flex_shrink: 1.0, ..default() }));
                 r.spawn(Node { flex_grow: 1.0, ..default() });
                 for (nom, b, actif) in &l.boutons {

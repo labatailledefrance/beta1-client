@@ -185,7 +185,8 @@ pub fn ordinal(e: Echelon, n: u8) -> String {
     format!("{n}{suffixe} {}", echelon(e))
 }
 
-fn majuscule(s: &str) -> String {
+/// Première lettre en majuscule.
+pub(crate) fn majuscule(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or_else(String::new, |p| p.to_uppercase().chain(c).collect())
 }

@@ -52,7 +52,7 @@ const DEMI_PISTE: f32 = 40.0;
 const TRAVERS: f32 = 0.03;
 
 /// Préfixes des modèles, par ordre de préférence, de ce qui est sur palettes et du reste.
-const SUR_PALETTES: [&str; 3] = ["palette-", "tas-", ""];
+pub(super) const SUR_PALETTES: [&str; 3] = ["palette-", "tas-", ""];
 const EN_VRAC: [&str; 3] = ["tas-", "palette-", ""];
 
 /// Les piles d'un même modèle, et leur nombre à montrer.

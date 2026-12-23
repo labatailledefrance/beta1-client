@@ -92,6 +92,8 @@ pub mod textes;
 pub mod vol;
 pub mod vue;
 
+/// Aperçus 3D de l'interface : le modèle d'un élément du jeu, qui tourne.
+mod apercus;
 mod app;
 mod calques;
 mod carte_lieux;
@@ -107,6 +109,10 @@ mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.
 mod dossiers;
 mod emplacements;
+/// Encyclopédie : une fiche par élément du jeu, tirée du catalogue.
+mod encyclopedie;
+/// Bâtiments types de l'encyclopédie.
+mod exemples;
 /// Explosions et départs de coup en planches animées.
 mod explosions;
 /// Fantassins en 3D : le personnage animé de leur type.

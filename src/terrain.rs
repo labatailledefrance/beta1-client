@@ -50,7 +50,7 @@ use crate::batiments::textures::Textures;
 use crate::grain;
 use crate::modeles_arbres::Modeles;
 use crate::relief::Sol;
-use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol};
+use crate::rendu::{MatArbre, MatBatiment, MatDetail, MatRoute, MatSol};
 use crate::reseau::Requetes;
 use crate::routes::Routes;
 
@@ -66,6 +66,7 @@ mod reception;
 mod routes;
 
 use bati::BatiPose;
+pub(crate) use bati_detail::modele;
 use decodage::{Decodage, Decodee};
 pub(crate) use maillage::mesh;
 
@@ -266,6 +267,11 @@ impl Terrain {
     /// Matériau des routes et des ponts, une fois l'affichage du serveur connu.
     pub(crate) fn materiau_routes(&self) -> Option<Handle<MatRoute>> {
         self.mat_routes.clone()
+    }
+
+    /// Matériaux des bâtiments vus de près (pleins, ajourés), une fois leurs textures posées.
+    pub(crate) fn mats_detail(&self) -> Option<&[Handle<MatDetail>; 2]> {
+        self.mats_detail.as_ref()
     }
 
     /// Grain du sol, une fois connu : `Some(None)` si le fichier est absent ou illisible.

@@ -502,6 +502,9 @@ pub(crate) fn passer_globe(
     }
 }
 
+/// La caméra du monde et celle des traits, qui le voient du même œil.
+type CamerasDuMonde = Or<(With<CameraPrincipale>, With<crate::daltonisme::CameraFiltree>)>;
+
 /// Place la caméra (orbite autour du point visé), le repère du globe et le fond.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn placer_camera(
@@ -512,7 +515,7 @@ pub(crate) fn placer_camera(
     temps: Res<Time>,
     mut z: Local<f32>,
     mut fond: ResMut<ClearColor>,
-    mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut cameras: Query<(&mut Transform, &mut Projection), CamerasDuMonde>,
     visee: Res<crate::interface::HauteurVisee>,
     mut oeil: ResMut<Oeil>,
 ) {

@@ -193,7 +193,7 @@ fn poser(
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
-    soleil: Query<&DirectionalLight>,
+    soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
     planches: Res<PlanchesEffets>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
     mut x: ResMut<Explosions>,

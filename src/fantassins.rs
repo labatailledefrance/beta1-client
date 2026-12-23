@@ -111,6 +111,19 @@ impl FantassinsRes {
             }
         }
     }
+
+    /// Le personnage `nom`, s'il est prêt : maillage, matériau, et ses sommets à sa première image.
+    #[allow(clippy::type_complexity)]
+    pub fn au_repos(&self, nom: &str) -> Option<(Handle<Mesh>, Handle<MatFoule>, &[[f32; 3]])> {
+        let p = self.prets.get(nom)?.as_ref()?;
+        Some((p.mesh.clone(), p.mat.clone(), &p.vat.positions))
+    }
+
+    /// Étiquette (`MeshTag`) du personnage `nom` qui attend, à l'instant `t` (s).
+    pub fn attente(&self, nom: &str, t: f32) -> u32 {
+        let vat = self.prets.get(nom).and_then(Option::as_ref).map(|p| &p.vat);
+        vat.map_or(0, |v| v.image_rang(Geste::Attente.rang(v.animations.len()).0, t, false)) & 0xffff
+    }
 }
 
 #[derive(Clone, Copy)]

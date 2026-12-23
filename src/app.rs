@@ -416,6 +416,7 @@ fn connecter(app: &mut App, jeu: bool, partie: bool) {
             crate::positions::PositionsPlugin,
             crate::sillage::SillagePlugin,
             crate::controle::ControlePlugin,
+            crate::apercus::ApercusPlugin,
         ));
         if app.world().resource::<ServeurRes>().lancement.menu() {
             app.add_plugins(crate::interface::menu::MenuPlugin);
@@ -443,6 +444,10 @@ const CALQUE_TRAITS: usize = 1;
 #[derive(Component)]
 pub struct CameraPrincipale;
 
+/// Lumière du monde, soleil ou lune (les aperçus de l'interface ont la leur).
+#[derive(Component)]
+pub struct Soleil;
+
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: ResMut<GizmoConfigStore>) {
     let projection =
         Projection::Perspective(PerspectiveProjection { fov: crate::vue::FOV, near: 0.5, far: 60_000.0, ..default() });
@@ -467,6 +472,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     commands.insert_resource(Quad(meshes.add(Rectangle::new(1.0, 1.0))));
     // Soleil (ou lune) : posé à chaque image par `ciel_rendu` selon l'heure, le lieu et la météo.
     commands.spawn((
+        Soleil,
         DirectionalLight { illuminance: 9000.0, color: Color::srgb(1.0, 0.95, 0.85), ..default() },
         Transform::from_xyz(-1.0, -1.0, 1.2).looking_at(Vec3::ZERO, Vec3::Z),
     ));

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::apercus::{Sujet, vignette};
 
 #[derive(Component)]
 pub(super) struct CarteSel(pub(super) Vec<u32>);
@@ -195,7 +196,7 @@ pub(super) fn selection(
         p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
             |g| {
                 for k in &m.cartes {
-                    carte(g, k, &symboles);
+                    carte(g, k, &symboles, sujet(k, s));
                 }
             },
         );
@@ -263,14 +264,30 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
     (m, ordre)
 }
 
-/// Carte d'un type d'unité choisi : symbole, nom, nombre, état, armes, cargaison, membres.
-fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles) {
+/// Largeur d'une carte (px) : trois par rangée ; et celle de son modèle.
+const CARTE: f32 = 180.0;
+const VIGNETTE: f32 = 112.0;
+
+/// Modèle de ce que montre une carte, d'après sa clé.
+fn sujet(k: &Carte, s: &crate::state::ClientState) -> Option<Sujet> {
+    let (c, a, genre) = (s.catalogue.as_ref()?, s.affichage.as_ref(), k.cle.1);
+    match k.cle.0 {
+        3 if k.symbole == Symbole::Munition => Sujet::bombe(c, beta1_common::catalogue::IdBombe(genre)),
+        // Au-delà de 3 : hors de vue, 4 + sorte.
+        0 | 1 | 4 => Sujet::unite(c, a, genre),
+        2 | 5 => Sujet::aeronef(c, a, genre),
+        _ => Sujet::navire(c, a, genre),
+    }
+}
+
+/// Carte d'un type d'unité choisi : modèle, symbole, nombre, nom, état, armes, cargaison, membres.
+fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: Option<Sujet>) {
     let alerte = k.mordues > 0;
     g.spawn((
         CarteSel(k.numeros.clone()),
         RelativeCursorPosition::default(),
         Node {
-            width: px(184),
+            width: px(CARTE),
             padding: UiRect::all(px(7)),
             border: UiRect::all(px(1)),
             flex_direction: FlexDirection::Column,
@@ -282,14 +299,19 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles) {
     ))
     .with_children(|c| {
         c.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-            if let Some(h) = symboles.0.get(&k.symbole) {
-                l.spawn((ImageNode::new(h.clone()), Node { width: px(30), height: px(21), ..default() }));
+            if let Some(m) = modele {
+                l.spawn(vignette(m, VIGNETTE));
             }
-            l.spawn((Node { flex_grow: 1.0, ..default() }, children![texte(k.nom.clone(), 20.0, PAPIER)]));
-            if k.nombre > 1 {
-                l.spawn(titre(&format!("×{}", k.nombre), 22.0));
-            }
+            l.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(|n| {
+                if let Some(h) = symboles.0.get(&k.symbole) {
+                    n.spawn((ImageNode::new(h.clone()), Node { width: px(30), height: px(21), ..default() }));
+                }
+                if k.nombre > 1 {
+                    n.spawn(titre(&format!("×{}", k.nombre), 22.0));
+                }
+            });
         });
+        c.spawn(texte(k.nom.clone(), 20.0, PAPIER));
         let (etat, couleur) = match (&k.etat, k.mordues) {
             (_, n) if n > 0 => (format!("{n} mordu{}", if n > 1 { "s" } else { "" }), CUIVRE),
             _ if k.abri.is_some_and(|(_, z)| z > 0) => {

@@ -24,7 +24,7 @@ use bevy::shader::ShaderRef;
 
 use beta1_common::geodesie::geo_de;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
 use crate::ciel::{self, Eclairage};
 
 /// Particules de pluie ou de neige au plus.
@@ -253,7 +253,7 @@ pub(crate) fn appliquer(
     mut phases: ResMut<Phases>,
     mut ambiante: ResMut<GlobalAmbientLight>,
     mut lumiere_carte: ResMut<LumiereCarte>,
-    mut lumieres: Query<(Entity, &mut DirectionalLight, &mut Transform), (Without<Ciel>, Without<Pluie>)>,
+    mut lumieres: Query<(Entity, &mut DirectionalLight, &mut Transform), (With<Soleil>, Without<Ciel>, Without<Pluie>)>,
     cameras: Query<
         (Entity, &Transform, &Projection),
         (With<CameraPrincipale>, With<Camera>, Without<DirectionalLight>),

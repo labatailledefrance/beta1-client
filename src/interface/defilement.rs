@@ -1,39 +1,100 @@
-//! Listes qui défilent : une liste posée dans un panneau qui monte de la barre du bas s'arrête
-//! sous le bandeau ; plus longue, la molette la fait défiler (petit écran, grande échelle de
-//! l'interface, C-08).
+//! Listes qui défilent : un panneau qui monte de la barre du bas s'arrête sous le bandeau ; plus
+//! longue que la place, sa liste défile, à la molette ou en tirant l'ascenseur qui paraît à sa
+//! droite (petit écran, grande échelle de l'interface, C-08).
 
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::{BARRE, Bandeau};
-use crate::charte::{AMI, texte};
+use crate::charte::{TOUCHE, TRAIT};
 
 /// Marge entre un panneau et la barre du bas (px).
 pub(super) const MARGE: f32 = 12.0;
 /// Défilement par cran de molette (px).
 const CRAN: f32 = 84.0;
+/// Largeur de l'ascenseur, et hauteur minimale de son curseur (px).
+const ASCENSEUR: f32 = 8.0;
+const CURSEUR: f32 = 16.0;
 
-/// Une liste qui défile, dans `panneau` ; `suite` dit qu'elle continue.
+/// Ce qui borne une liste : la hauteur du nœud `cadre`, posé à `bas` px du bas de l'écran.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Borne {
+    pub cadre: Entity,
+    pub bas: f32,
+}
+
+impl Borne {
+    /// Panneau posé sur la barre du bas.
+    pub fn barre(cadre: Entity) -> Borne {
+        Borne { cadre, bas: BARRE + MARGE }
+    }
+}
+
+/// Une liste qui défile : à la molette quand le curseur est sur `souris`. Sans borne, sa hauteur
+/// vient de la mise en page.
 #[derive(Component)]
 pub(super) struct Defile {
-    panneau: Entity,
-    suite: Entity,
+    souris: Entity,
+    borne: Option<Borne>,
+    rail: Entity,
+    curseur: Entity,
 }
 
-/// Pose dans `p`, à l'intérieur de `panneau`, une liste qui défile (`noeud` : sa disposition).
-pub(super) fn poser(p: &mut ChildSpawnerCommands, panneau: Entity, mut noeud: Node, extra: impl Bundle) {
+/// Pose dans `p`, à l'intérieur de `panneau`, posé sur la barre du bas, une liste qui défile
+/// (`noeud` : sa disposition).
+pub(super) fn poser(p: &mut ChildSpawnerCommands, panneau: Entity, noeud: Node, extra: impl Bundle) {
+    poser_dans(p, panneau, Borne::barre(panneau), noeud, extra);
+}
+
+/// La même, dans un panneau que borne autre chose : une colonne de panneaux, un bas plus haut.
+pub(super) fn poser_dans(p: &mut ChildSpawnerCommands, souris: Entity, borne: Borne, noeud: Node, extra: impl Bundle) {
+    enveloppe(p, Some(souris), Some(borne), Node::default(), noeud, extra);
+}
+
+/// Une liste qui prend la hauteur que son parent, une colonne, lui laisse.
+pub(super) fn poser_libre(p: &mut ChildSpawnerCommands, noeud: Node, extra: impl Bundle) {
+    let cadre = Node { flex_grow: 1.0, flex_basis: px(0), min_height: px(0), ..default() };
+    enveloppe(p, None, None, cadre, noeud, extra);
+}
+
+/// La liste et son ascenseur, côte à côte. La place de l'ascenseur est toujours prise : quand il
+/// paraît, la liste ne change pas de largeur.
+fn enveloppe(
+    p: &mut ChildSpawnerCommands,
+    souris: Option<Entity>,
+    borne: Option<Borne>,
+    cadre: Node,
+    mut noeud: Node,
+    extra: impl Bundle,
+) {
     noeud.overflow = Overflow::scroll_y();
-    let liste = p.spawn((noeud, extra)).id();
-    let cachee = Node { display: Display::None, ..default() };
-    let suite = p.spawn((texte("Molette : la suite de la liste", 17.0, AMI), cachee)).id();
-    p.commands().entity(liste).insert(Defile { panneau, suite });
+    noeud.flex_grow = 1.0;
+    noeud.flex_basis = px(0);
+    noeud.min_width = px(0);
+    let mut e = p.spawn((RelativeCursorPosition::default(), Node { column_gap: px(4), ..cadre }));
+    let souris = souris.unwrap_or(e.id());
+    e.with_children(|c| {
+        let liste = c.spawn((noeud, extra)).id();
+        let curseur = Node { position_type: PositionType::Absolute, width: percent(100), ..default() };
+        let curseur = c.commands().spawn((curseur, BackgroundColor(TOUCHE))).id();
+        let rail = c
+            .spawn((
+                RelativeCursorPosition::default(),
+                Node { width: px(ASCENSEUR), flex_shrink: 0.0, ..default() },
+                BackgroundColor(TRAIT),
+                Visibility::Hidden,
+            ))
+            .add_child(curseur)
+            .id();
+        c.commands().entity(liste).insert(Defile { souris, borne, rail, curseur });
+    });
 }
 
-/// Hauteur laissée à une liste (px d'interface) : de `haut`, sous le bandeau, à la barre du bas,
-/// moins `reste`, ce que son panneau montre d'autre.
-fn hauteur_permise(ecran: f32, haut: f32, reste: f32) -> f32 {
-    (ecran - haut - BARRE - MARGE - reste).max(0.0).floor()
+/// Hauteur laissée à une liste (px d'interface) : de `haut`, sous le bandeau, au `bas` de son
+/// cadre, moins `reste`, ce que ce cadre montre d'autre.
+fn hauteur_permise(ecran: f32, haut: f32, bas: f32, reste: f32) -> f32 {
+    (ecran - haut - bas - reste).max(0.0).floor()
 }
 
 /// Défilement après la molette : de `avant`, `delta` px vers le haut, sans dépasser `fin`.
@@ -41,15 +102,34 @@ fn defiler(avant: f32, delta: f32, fin: f32) -> f32 {
     (avant - delta).clamp(0.0, fin.max(0.0))
 }
 
-/// Tient chaque liste entre le bandeau et la barre du bas, et la fait défiler à la molette quand
-/// elle est plus longue. Mesuré sur la mise en page de l'image d'avant.
+/// Curseur de l'ascenseur : haut et hauteur, en part du rail, pour une liste de `contenu` px dont
+/// `vu` se voient (sur un rail de même hauteur), défilée de `y`.
+fn ascenseur(vu: f32, contenu: f32, y: f32) -> (f32, f32) {
+    let hauteur = (vu / contenu.max(1.0)).max(CURSEUR / vu.max(1.0)).min(1.0);
+    let fin = (contenu - vu).max(1.0);
+    ((y / fin).clamp(0.0, 1.0) * (1.0 - hauteur), hauteur)
+}
+
+/// Défilement qui met le milieu du curseur de l'ascenseur à la part `ou` du rail.
+fn tirer(vu: f32, contenu: f32, ou: f32) -> f32 {
+    let (_, hauteur) = ascenseur(vu, contenu, 0.0);
+    ((ou - hauteur * 0.5) / (1.0 - hauteur).max(0.01)).clamp(0.0, 1.0) * (contenu - vu).max(0.0)
+}
+
+/// Tient chaque liste entre le bandeau et le bas de son cadre, et la fait défiler, à la molette ou
+/// à l'ascenseur, quand elle est plus longue. Mesuré sur la mise en page de l'image d'avant.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ranger(
     fenetres: Query<&Window>,
     molette: Res<AccumulatedMouseScroll>,
+    bouton: Res<ButtonInput<MouseButton>>,
     bandeau: Query<&ComputedNode, With<Bandeau>>,
-    panneaux: Query<(&ComputedNode, &RelativeCursorPosition)>,
-    mut listes: Query<(&Defile, &ComputedNode, &mut Node, &mut ScrollPosition)>,
-    mut suites: Query<&mut Node, Without<Defile>>,
+    cadres: Query<&ComputedNode>,
+    curseurs: Query<&RelativeCursorPosition>,
+    mut listes: Query<(Entity, &Defile, &ComputedNode, &mut Node, &mut ScrollPosition)>,
+    mut rails: Query<&mut Visibility>,
+    mut noeuds: Query<&mut Node, Without<Defile>>,
+    mut tire: Local<Option<Entity>>,
 ) {
     let (Ok(f), Ok(b)) = (fenetres.single(), bandeau.single()) else { return };
     let k = crate::accessibilite::echelle_ui();
@@ -57,24 +137,46 @@ pub(super) fn ranger(
         MouseScrollUnit::Line => molette.delta.y * CRAN,
         MouseScrollUnit::Pixel => molette.delta.y / k,
     };
-    for (d, l, mut noeud, mut defilement) in &mut listes {
-        let Ok((p, souris)) = panneaux.get(d.panneau) else { continue };
+    if !bouton.pressed(MouseButton::Left) {
+        *tire = None;
+    }
+    for (e, d, l, mut noeud, mut defilement) in &mut listes {
         let inv = l.inverse_scale_factor();
-        let haut = hauteur_permise(f.height() / k, super::dessous(b), (p.size().y - l.size().y) * inv);
-        if noeud.max_height != px(haut) {
-            noeud.max_height = px(haut);
+        if let Some((b0, c)) = d.borne.and_then(|x| Some((x, cadres.get(x.cadre).ok()?))) {
+            let reste = (c.size().y - l.size().y) * inv;
+            let haut = px(hauteur_permise(f.height() / k, super::dessous(b), b0.bas, reste));
+            if noeud.max_height != haut {
+                noeud.max_height = haut;
+            }
         }
         // Rien au-delà de ce qui se voit (ou panneau fermé) : en haut.
-        let fin = ((l.content_size().y - l.size().y) * inv).max(0.0);
-        let y = defiler(defilement.y, if souris.cursor_over { delta } else { 0.0 }, fin);
+        let (vu, contenu) = (l.size().y * inv, l.content_size().y * inv);
+        let fin = (contenu - vu).max(0.0);
+        let deborde = fin >= 1.0;
+        let rail = curseurs.get(d.rail).ok().filter(|_| deborde);
+        if bouton.just_pressed(MouseButton::Left) && rail.is_some_and(|r| r.cursor_over) {
+            *tire = Some(e);
+        }
+        let ou = rail.filter(|_| *tire == Some(e)).and_then(|r| r.normalized);
+        let y = match ou {
+            Some(p) => tirer(vu, contenu, p.y + 0.5),
+            None => {
+                let dessus = curseurs.get(d.souris).is_ok_and(|r| r.cursor_over);
+                defiler(defilement.y, if dessus { delta } else { 0.0 }, fin)
+            }
+        };
         if defilement.y != y {
             defilement.y = y;
         }
-        let voulu = if fin >= 1.0 { Display::Flex } else { Display::None };
-        if let Ok(mut n) = suites.get_mut(d.suite)
-            && n.display != voulu
+        if let Ok(mut v) = rails.get_mut(d.rail) {
+            v.set_if_neq(if deborde { Visibility::Inherited } else { Visibility::Hidden });
+        }
+        let (haut, hauteur) = ascenseur(vu, contenu, y);
+        if let Ok(mut n) = noeuds.get_mut(d.curseur)
+            && deborde
+            && (n.top, n.height) != (percent(haut * 100.0), percent(hauteur * 100.0))
         {
-            n.display = voulu;
+            (n.top, n.height) = (percent(haut * 100.0), percent(hauteur * 100.0));
         }
     }
 }
@@ -86,10 +188,10 @@ mod tests {
     #[test]
     fn une_liste_tient_sous_le_bandeau_et_defile() {
         // 1280 × 720, bandeau d'une rangée, 80 px de titre et d'aide : du bandeau à la barre.
-        let h = hauteur_permise(720.0, 48.0, 80.0);
-        assert_eq!(h, 720.0 - 48.0 - 80.0 - BARRE - MARGE);
+        let bas = BARRE + MARGE;
+        assert_eq!(hauteur_permise(720.0, 48.0, bas, 80.0), 720.0 - 48.0 - 80.0 - BARRE - MARGE);
         // Écran trop petit pour quoi que ce soit : rien, jamais une hauteur négative.
-        assert_eq!(hauteur_permise(100.0, 48.0, 80.0), 0.0);
+        assert_eq!(hauteur_permise(100.0, 48.0, bas, 80.0), 0.0);
         // Vers le bas (molette négative), jusqu'à la fin ; vers le haut, jusqu'au début.
         assert_eq!(defiler(0.0, -CRAN, 100.0), CRAN);
         assert_eq!(defiler(CRAN, -CRAN, 100.0), 100.0);
@@ -97,5 +199,21 @@ mod tests {
         // La liste raccourcit : le défilement suit.
         assert_eq!(defiler(100.0, 0.0, 30.0), 30.0);
         assert_eq!(defiler(100.0, 0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn l_ascenseur_dit_ou_l_on_est_et_se_tire() {
+        // 400 px vus sur 1 000 : deux cinquièmes du rail, du haut au bas.
+        assert_eq!(ascenseur(400.0, 1000.0, 0.0), (0.0, 0.4));
+        assert_eq!(ascenseur(400.0, 1000.0, 600.0), (0.6, 0.4));
+        // Liste très longue : le curseur garde une hauteur qui se voit et s'attrape.
+        assert_eq!(ascenseur(400.0, 100_000.0, 0.0).1, CURSEUR / 400.0);
+        // Tiré à une place, il y est.
+        for y in [0.0, 150.0, 600.0] {
+            let (haut, hauteur) = ascenseur(400.0, 1000.0, y);
+            assert!((tirer(400.0, 1000.0, haut + hauteur * 0.5) - y).abs() < 0.01);
+        }
+        assert_eq!(tirer(400.0, 1000.0, -3.0), 0.0);
+        assert_eq!(tirer(400.0, 1000.0, 3.0), 600.0);
     }
 }
