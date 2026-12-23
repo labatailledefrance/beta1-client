@@ -1585,13 +1585,16 @@ mod tests {
         assert!((v[1].base - 11.1).abs() < 1e-4, "un étage au-dessus du sol : {}", v[1].base);
     }
 
-    /// Un seul niveau de détail se voit à la fois, et toujours un.
+    /// Un seul niveau de détail se voit à la fois, et toujours un jusqu'à la distance de fin.
     #[test]
     fn un_niveau_a_chaque_distance() {
-        for d in [0.0, 20.0, LOIN - 0.1, LOIN, LOIN + 0.1, 2500.0] {
-            let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true, D_CONSTRUCTION).is_visible_at_all(d)).collect();
-            assert_eq!(vus, [usize::from(d >= LOIN)], "{d} m");
-            assert!(portee(0, false, D_CONSTRUCTION).is_visible_at_all(d), "{d} m, sans niveau lointain");
+        for x in [D_CONSTRUCTION, D_OBJET] {
+            for d in [0.0, 20.0, x.loin - 0.1, x.loin, x.loin + 0.1, 1100.0, 2500.0] {
+                let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true, x).is_visible_at_all(d)).collect();
+                let attendu = if d < x.fin { vec![usize::from(d >= x.loin)] } else { vec![] };
+                assert_eq!(vus, attendu, "{d} m");
+                assert_eq!(portee(0, false, x).is_visible_at_all(d), d < x.fin, "{d} m, sans niveau lointain");
+            }
         }
     }
 
