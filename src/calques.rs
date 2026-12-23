@@ -1,9 +1,9 @@
 //! Calques de la carte (C-02, LOCATIONS.md « Carte et calques ») : un
 //! interrupteur par couche dynamique, au-dessus de ceux des catégories de lieux
-//! (`carte_lieux`), en bas à droite ; la colonne des interrupteurs, les **filtres
-//! d'affichage**, s'ouvre et se ferme par son bouton de la barre des affichages
-//! (F6) ; gardés dans les préférences du joueur, rien côté serveur. Comme les filtres d'une console de supervision : chacun
-//! choisit ce qu'il regarde, le monde ne change pas.
+//! (`carte_lieux`), dans le menu **Filtres** de la barre des affichages
+//! ([`crate::interface::barre`], F6) ; gardés dans les préférences du joueur, rien côté serveur.
+//! Comme les filtres d'une console de supervision : chacun choisit ce qu'il regarde, le monde ne
+//! change pas.
 //!
 //! Couches : densité des zombies (population et densités, sur la carte et le
 //! globe seulement : le territoire repris d'un coup d'œil), dépôts (rayon et
@@ -25,15 +25,14 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geo::Pos;
 
 use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
-use crate::charte::{AMI, DOUX, PANNEAU, TRAIT, alerte};
+use crate::charte::{AMI, DOUX, PAPIER, TRAIT, alerte, case, interrupteur, ligne, texte};
+use crate::interface::barre::{Contenu, MenuBarre};
 use crate::interface::{BARRE, Bloque, ChangerSuivi};
 use crate::population::Etendue;
 use crate::terrain::Terrain;
 
 /// Nom du fichier de préférence.
 const CLE: &str = "couches.boutons";
-/// Préférence : les filtres d'affichage ouverts.
-const CLE_OUVERTS: &str = "couches.ouvertes";
 /// Côté le plus long de la minicarte (pixels).
 const MINI: f32 = 240.0;
 /// Repeinte de la minicarte au plus toutes les … (s) : les comptes changent souvent.
@@ -129,22 +128,9 @@ impl Calques {
     }
 }
 
-/// Filtres d'affichage (la colonne des interrupteurs) ouverts : bascule de la barre des
-/// affichages (F6), gardée.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Filtres(pub bool);
-
-/// Bouton « Filtres » de la barre des affichages.
-#[derive(Component)]
-pub struct BoutonFiltres;
-
-/// Section des catégories de lieux, sous les couches, dans la colonne des interrupteurs.
+/// Section des catégories de lieux, sous les couches, dans le menu Filtres.
 #[derive(Component)]
 pub struct SectionLieux;
-/// Colonne des interrupteurs, en bas à droite : couches, puis catégories de lieux ; seule au
-/// bord droit, la colonne des territoires et des alertes se range à sa gauche.
-#[derive(Component)]
-pub struct ColonneInterrupteurs;
 #[derive(Component)]
 struct BoutonCouche(usize);
 #[derive(Component)]
@@ -170,13 +156,13 @@ pub struct CalquesPlugin {
 impl Plugin for CalquesPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(crate::dossiers::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
-            .insert_resource(Filtres(crate::dossiers::lire_pref(CLE_OUVERTS).is_none_or(|s| s.trim() != "0")))
             .init_resource::<Mini>();
         if !self.jeu {
             app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
             return;
         }
-        app.add_systems(Startup, poser).add_systems(
+        // Après l'interface, qui pose les menus à la création.
+        app.add_systems(PostStartup, poser).add_systems(
             Update,
             (cliquer.run_if(crate::app::jeu_ouvert), alertes, peindre, minicarte.run_if(crate::app::jeu_ouvert))
                 .after(crate::app::placer_camera),
@@ -184,99 +170,63 @@ impl Plugin for CalquesPlugin {
     }
 }
 
-/// Bouton d'un interrupteur (couche ou catégorie de lieux), allumé ou non.
-pub fn bouton(allume: bool) -> Color {
-    if allume { PANNEAU } else { Color::srgba(0.06, 0.08, 0.1, 0.3) }
-}
-
-/// Minicarte et colonne des interrupteurs dans une même rangée, en bas à droite :
-/// la minicarte se range à gauche de la colonne, quelle que soit sa largeur (les
-/// catégories de lieux n'arrivent qu'une fois `lieux.bin` lu).
-fn poser(mut commands: Commands) {
+/// Minicarte, en bas à droite, et interrupteurs des couches, dans le menu Filtres ; les
+/// catégories de lieux viennent dessous, une fois `lieux.bin` lu.
+fn poser(mut commands: Commands, menus: Query<(Entity, &Contenu)>) {
     commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            bottom: px(BARRE + 12.0),
-            right: px(12),
-            column_gap: px(12),
-            align_items: AlignItems::FlexEnd,
-            ..default()
-        })
-        .with_children(|r| {
-            r.spawn((
-                MiniCarte,
-                Bloque,
-                crate::interface::Encombre,
-                RelativeCursorPosition::default(),
-                ImageNode::default(),
-                BorderColor::all(TRAIT),
-                Node { border: UiRect::all(px(1)), display: Display::None, ..default() },
-            ))
-            .with_child((
-                CadreVue,
-                BorderColor::all(AMI),
-                Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)), ..default() },
-            ));
-            r.spawn((
-                ColonneInterrupteurs,
-                Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() },
-            ))
-            .with_children(|p| {
-                for (k, nom) in NOMS.iter().enumerate() {
-                    p.spawn((
-                        RelativeCursorPosition::default(),
-                        Bloque,
-                        BoutonCouche(k),
-                        BackgroundColor(PANNEAU),
-                        BorderColor::all(TRAIT),
-                        Node {
-                            padding: UiRect::axes(px(8), px(1)),
-                            border: UiRect::all(px(1)),
-                            column_gap: px(6),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|b| {
-                        if let Some((c, i)) = ICONES[k] {
-                            b.spawn(crate::icones::noeud(c, i, 16.0));
-                        }
-                        b.spawn((Text::new(*nom), TextColor(DOUX)));
-                    });
-                }
-                // Les catégories de lieux, dessous, une fois `lieux.bin` lu.
-                p.spawn((
-                    SectionLieux,
-                    Node {
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(2),
-                        margin: UiRect::top(px(6)),
-                        ..default()
-                    },
-                ));
-            });
+        .spawn((
+            MiniCarte,
+            Bloque,
+            crate::interface::Encombre,
+            RelativeCursorPosition::default(),
+            ImageNode::default(),
+            BorderColor::all(TRAIT),
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(BARRE + 12.0),
+                right: px(12),
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_child((
+            CadreVue,
+            BorderColor::all(AMI),
+            Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)), ..default() },
+        ));
+    let Some((menu, _)) = menus.iter().find(|(_, c)| c.0 == MenuBarre::Filtres) else { return };
+    let rangee = || Node { flex_wrap: FlexWrap::Wrap, row_gap: px(3), column_gap: percent(1), ..default() };
+    commands.entity(menu).with_children(|m| {
+        m.spawn(texte("Couches", 18.0, DOUX));
+        m.spawn(rangee()).with_children(|r| {
+            for (k, nom) in NOMS.iter().enumerate() {
+                r.spawn((ligne(COLONNE), BoutonCouche(k))).with_children(|b| {
+                    b.spawn(case());
+                    if let Some((c, i)) = ICONES[k] {
+                        b.spawn(crate::icones::noeud(c, i, 16.0));
+                    }
+                    b.spawn(texte(*nom, 20.0, PAPIER));
+                });
+            }
         });
+        m.spawn(texte("Lieux", 18.0, DOUX));
+        m.spawn((SectionLieux, rangee()));
+    });
 }
 
-/// F6 ou un clic sur « Filtres » : la colonne des interrupteurs s'ouvre ou se ferme, et c'est gardé
-/// (enregistré par l'interface, avec sa barre).
-pub(crate) fn basculer(
-    clavier: Res<ButtonInput<KeyCode>>,
-    touches: Res<crate::options::Touches>,
-    souris: Res<ButtonInput<MouseButton>>,
-    bouton: Query<&RelativeCursorPosition, With<BoutonFiltres>>,
-    mut f: ResMut<Filtres>,
-    mut colonne: Query<&mut Node, With<ColonneInterrupteurs>>,
-) {
-    let clic = souris.just_pressed(MouseButton::Left) && bouton.iter().any(RelativeCursorPosition::cursor_over);
-    if touches.juste(crate::options::Action::Filtres, &clavier) || clic {
-        f.0 = !f.0;
-        crate::dossiers::ecrire_pref(CLE_OUVERTS, if f.0 { "1" } else { "0" });
-    }
-    let d = if f.0 { Display::Flex } else { Display::None };
-    for mut n in &mut colonne {
-        if n.display != d {
-            n.display = d;
+/// Part (%) du menu Filtres que prend un interrupteur : deux par rang.
+pub const COLONNE: f32 = 49.5;
+
+/// Allure d'un interrupteur (couche ou catégorie de lieux), allumé ou non : sa ligne, et sa case
+/// (premier enfant).
+pub fn peindre_interrupteur(allume: bool, ligne: Entity, enfants: &Children, fonds: &mut Query<&mut BackgroundColor>) {
+    let (fond, case) = interrupteur(allume);
+    for (e, f) in enfants.first().map(|c| (*c, case)).into_iter().chain([(ligne, fond)]) {
+        if let Ok(mut x) = fonds.get_mut(e)
+            && x.0 != f
+        {
+            x.0 = f;
         }
     }
 }
@@ -285,11 +235,12 @@ pub(crate) fn basculer(
 fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
     mut c: ResMut<Calques>,
-    mut boutons: Query<(&BoutonCouche, &RelativeCursorPosition, &mut BackgroundColor)>,
+    boutons: Query<(&BoutonCouche, &RelativeCursorPosition, Entity, &Children)>,
+    mut fonds: Query<&mut BackgroundColor>,
 ) {
     let clic = souris.just_pressed(MouseButton::Left);
     let mut change = false;
-    for (b, curseur, mut fond) in &mut boutons {
+    for (b, curseur, ligne, enfants) in &boutons {
         if clic
             && curseur.cursor_over()
             && let Some(v) = c.champ(b.0)
@@ -297,10 +248,7 @@ fn cliquer(
             *v = !*v;
             change = true;
         }
-        let f = bouton(c.valeur(b.0));
-        if fond.0 != f {
-            fond.0 = f;
-        }
+        peindre_interrupteur(c.valeur(b.0), ligne, enfants, &mut fonds);
     }
     if change {
         crate::dossiers::ecrire_pref(CLE, &c.ecrire());
@@ -469,8 +417,30 @@ fn minicarte(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use beta1_common::geo::TileId;
+
+    #[test]
+    fn le_menu_filtres_montre_chaque_couche_et_son_etat() {
+        let mut w = World::new();
+        w.init_resource::<ButtonInput<MouseButton>>();
+        w.insert_resource(Calques::default());
+        w.spawn((Contenu(MenuBarre::Territoires), Node::default()));
+        let menu = w.spawn((Contenu(MenuBarre::Filtres), Node::default())).id();
+        w.run_system_once(poser).unwrap();
+        w.run_system_once(cliquer).unwrap();
+        // Deux titres, la rangée des couches et celle des lieux, remplie plus tard.
+        assert_eq!(w.get::<Children>(menu).map(|c| c.len()), Some(4));
+        assert_eq!(w.query::<&SectionLieux>().iter(&w).count(), 1);
+        let mut pleines = [None; NOMS.len()];
+        for (b, enfants) in w.query::<(&BoutonCouche, &Children)>().iter(&w) {
+            pleines[b.0] = enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
+        }
+        // Tout est allumé par défaut, sauf la vue contrôle.
+        assert_eq!(pleines, [true, true, true, true, false, true, true].map(Some));
+    }
 
     #[test]
     fn preferences() {

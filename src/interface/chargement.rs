@@ -19,15 +19,15 @@
 //! « Tout le dépôt », ou les lots cochés d'un clic puis « Tracer l'axe » ; reste à tracer
 //! l'axe de largage ([`super::patrouille`]).
 //!
-//! La liste tient entre le bandeau et la barre du bas : plus longue, la molette la fait défiler.
+//! La liste tient entre le bandeau et la barre du bas, et défile ([`super::defilement`]).
 
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
 use beta1_common::protocol::{Consigne, DepotVue};
 
+use super::defilement::{self, MARGE};
 use super::patrouille::Patrouillage;
 use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
@@ -41,16 +41,13 @@ use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
 const MAX_DEPOTS: usize = 4;
-/// Bord gauche du panneau, et sa marge avec ce qui l'entoure (px).
+/// Bord gauche du panneau (px).
 const GAUCHE: f32 = 628.0;
-const MARGE: f32 = 12.0;
 /// Largeur du panneau, sur une et sur deux colonnes (px).
 const LARGEUR: f32 = 380.0;
 const LARGEUR_DOUBLE: f32 = 720.0;
 /// Au-delà, les lots d'un dépôt se rangent sur deux colonnes.
 const UNE_COLONNE: usize = 12;
-/// Défilement de la liste par cran de molette (px).
-const CRAN: f32 = 84.0;
 
 /// Panneau de la liste des lots.
 #[derive(Component)]
@@ -64,9 +61,6 @@ pub(super) struct TitreLots;
 /// Aide sous la liste.
 #[derive(Component)]
 pub(super) struct AideLots;
-/// Dit que la liste continue, quand elle ne tient pas à l'écran.
-#[derive(Component)]
-pub(super) struct SuiteLots;
 /// Un lot de la liste : (dépôt, ressource).
 #[derive(Component)]
 pub(super) struct BoutonLot(u32, u16);
@@ -147,16 +141,8 @@ pub(super) fn poser(commands: &mut Commands) {
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
             i.spawn((TitreLots, titre("Charger", 24.0)));
-            let liste = Node {
-                flex_wrap: FlexWrap::Wrap,
-                row_gap: px(6),
-                column_gap: percent(1),
-                overflow: Overflow::scroll_y(),
-                ..default()
-            };
-            i.spawn((ListeLots, liste));
-            let suite = Node { display: Display::None, ..default() };
-            i.spawn((SuiteLots, texte("Molette : la suite de la liste", 17.0, AMI), suite));
+            let liste = Node { flex_wrap: FlexWrap::Wrap, row_gap: px(6), column_gap: percent(1), ..default() };
+            defilement::poser(i, e, liste, ListeLots);
             i.spawn((AideLots, texte("", 17.0, DOUX)));
         });
     });
@@ -468,53 +454,6 @@ fn remplir(commands: &mut Commands, e: Entity, lignes: &[Ligne], double: bool) {
     });
 }
 
-/// Hauteur laissée à la liste (px d'interface) : de `haut`, sous le bandeau, à la barre du bas,
-/// moins `reste`, ce que le panneau montre d'autre.
-fn hauteur_permise(ecran: f32, haut: f32, reste: f32) -> f32 {
-    (ecran - haut - BARRE - MARGE - reste).max(0.0).floor()
-}
-
-/// Défilement après la molette : de `avant`, `delta` px vers le haut, sans dépasser `fin`.
-fn defiler(avant: f32, delta: f32, fin: f32) -> f32 {
-    (avant - delta).clamp(0.0, fin.max(0.0))
-}
-
-/// Tient la liste entre le bandeau et la barre du bas, et la fait défiler à la molette quand elle
-/// est plus longue. Mesuré sur la mise en page de l'image d'avant.
-#[allow(clippy::type_complexity)]
-pub(super) fn ranger(
-    fenetres: Query<&Window>,
-    molette: Res<AccumulatedMouseScroll>,
-    bandeau: Query<&ComputedNode, With<super::Bandeau>>,
-    panneau: Query<(&ComputedNode, &RelativeCursorPosition), With<PanneauLots>>,
-    mut liste: Query<(&ComputedNode, &mut Node, &mut ScrollPosition), With<ListeLots>>,
-    mut suite: Query<&mut Node, (With<SuiteLots>, Without<ListeLots>)>,
-) {
-    let (Ok(f), Ok(b), Ok((p, souris))) = (fenetres.single(), bandeau.single(), panneau.single()) else { return };
-    let Ok((l, mut noeud, mut defilement)) = liste.single_mut() else { return };
-    let (k, inv) = (crate::accessibilite::echelle_ui(), l.inverse_scale_factor());
-    let haut = hauteur_permise(f.height() / k, super::dessous(b), (p.size().y - l.size().y) * inv);
-    if noeud.max_height != px(haut) {
-        noeud.max_height = px(haut);
-    }
-    // Rien au-delà de ce qui se voit (ou liste fermée) : en haut.
-    let fin = ((l.content_size().y - l.size().y) * inv).max(0.0);
-    let delta = match molette.unit {
-        MouseScrollUnit::Line => molette.delta.y * CRAN,
-        MouseScrollUnit::Pixel => molette.delta.y / k,
-    };
-    let y = defiler(defilement.y, if souris.cursor_over { delta } else { 0.0 }, fin);
-    if defilement.y != y {
-        defilement.y = y;
-    }
-    let d = if fin >= 1.0 { Display::Flex } else { Display::None };
-    for mut n in &mut suite {
-        if n.display != d {
-            n.display = d;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,22 +471,6 @@ mod tests {
         assert!(!deux_colonnes(&liste(12), 1920.0));
         assert!(deux_colonnes(&liste(13), 1920.0));
         assert!(!deux_colonnes(&liste(13), 1280.0));
-    }
-
-    #[test]
-    fn la_liste_tient_sous_le_bandeau_et_defile() {
-        // 1280 × 720, bandeau d'une rangée, 80 px de titre et d'aide : du bandeau à la barre.
-        let h = hauteur_permise(720.0, 48.0, 80.0);
-        assert_eq!(h, 720.0 - 48.0 - 80.0 - BARRE - MARGE);
-        // Écran trop petit pour quoi que ce soit : rien, jamais une hauteur négative.
-        assert_eq!(hauteur_permise(100.0, 48.0, 80.0), 0.0);
-        // Vers le bas (molette négative), jusqu'à la fin ; vers le haut, jusqu'au début.
-        assert_eq!(defiler(0.0, -CRAN, 100.0), CRAN);
-        assert_eq!(defiler(CRAN, -CRAN, 100.0), 100.0);
-        assert_eq!(defiler(50.0, CRAN, 100.0), 0.0);
-        // La liste raccourcit : le défilement suit.
-        assert_eq!(defiler(100.0, 0.0, 30.0), 30.0);
-        assert_eq!(defiler(100.0, 0.0, 0.0), 0.0);
     }
 
     #[test]

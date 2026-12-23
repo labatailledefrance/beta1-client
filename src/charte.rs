@@ -8,6 +8,7 @@
 
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSmoothing};
+use bevy::ui::RelativeCursorPosition;
 
 use crate::app::Polices;
 
@@ -156,6 +157,38 @@ pub fn interieur(padding: UiRect, direction: FlexDirection, gap: f32) -> impl Bu
         },
         BorderColor::all(TRAIT),
     )
+}
+
+/// Une ligne d'un menu, cliquable, sur `largeur` % du menu.
+pub fn ligne(largeur: f32) -> impl Bundle {
+    (
+        RelativeCursorPosition::default(),
+        Node {
+            width: percent(largeur),
+            padding: UiRect::axes(px(8), px(1)),
+            border: UiRect::all(px(1)),
+            column_gap: px(8),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+    )
+}
+
+/// Case d'un interrupteur, vide ; pleine quand il est allumé (la forme le dit, pas seulement la
+/// couleur, C-08).
+pub fn case() -> impl Bundle {
+    (
+        Node { width: px(12), height: px(12), flex_shrink: 0.0, border: UiRect::all(px(1)), ..default() },
+        BackgroundColor(Color::NONE),
+        BorderColor::all(PAPIER),
+    )
+}
+
+/// Fonds de la ligne et de la case d'un interrupteur, allumé ou éteint.
+pub fn interrupteur(allume: bool) -> (Color, Color) {
+    if allume { (AMI_FOND, PAPIER) } else { (CADRE, Color::NONE) }
 }
 
 /// Touche de clavier : « T », « F1 », « clic dr. ».
