@@ -18,7 +18,10 @@
 //! Navette de largage (bouton Navette, un avion de transport choisi, D-05) : la même liste ;
 //! « Tout le dépôt », ou les lots cochés d'un clic puis « Tracer l'axe » ; reste à tracer
 //! l'axe de largage ([`super::patrouille`]).
+//!
+//! La liste tient entre le bandeau et la barre du bas : plus longue, la molette la fait défiler.
 
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -38,11 +41,16 @@ use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
 const MAX_DEPOTS: usize = 4;
+/// Bord gauche du panneau, et sa marge avec ce qui l'entoure (px).
+const GAUCHE: f32 = 628.0;
+const MARGE: f32 = 12.0;
 /// Largeur du panneau, sur une et sur deux colonnes (px).
 const LARGEUR: f32 = 380.0;
 const LARGEUR_DOUBLE: f32 = 720.0;
 /// Au-delà, les lots d'un dépôt se rangent sur deux colonnes.
 const UNE_COLONNE: usize = 12;
+/// Défilement de la liste par cran de molette (px).
+const CRAN: f32 = 84.0;
 
 /// Panneau de la liste des lots.
 #[derive(Component)]
@@ -56,6 +64,9 @@ pub(super) struct TitreLots;
 /// Aide sous la liste.
 #[derive(Component)]
 pub(super) struct AideLots;
+/// Dit que la liste continue, quand elle ne tient pas à l'écran.
+#[derive(Component)]
+pub(super) struct SuiteLots;
 /// Un lot de la liste : (dépôt, ressource).
 #[derive(Component)]
 pub(super) struct BoutonLot(u32, u16);
@@ -124,19 +135,28 @@ pub(super) fn poser(commands: &mut Commands) {
         commands,
         Node {
             position_type: PositionType::Absolute,
-            left: px(628),
-            bottom: px(BARRE + 12.0),
+            left: px(GAUCHE),
+            bottom: px(BARRE + MARGE),
             width: px(LARGEUR),
             display: Display::None,
             ..default()
         },
-        (PanneauDe(Affichage::Commandement), PanneauLots),
+        // Au-dessus des panneaux qu'elle croise sur un petit écran (alertes, ordres).
+        (PanneauDe(Affichage::Commandement), PanneauLots, GlobalZIndex(5)),
     );
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
             i.spawn((TitreLots, titre("Charger", 24.0)));
-            let liste = Node { flex_wrap: FlexWrap::Wrap, row_gap: px(6), column_gap: percent(1), ..default() };
+            let liste = Node {
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: px(6),
+                column_gap: percent(1),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            };
             i.spawn((ListeLots, liste));
+            let suite = Node { display: Display::None, ..default() };
+            i.spawn((SuiteLots, texte("Molette : la suite de la liste", 17.0, AMI), suite));
             i.spawn((AideLots, texte("", 17.0, DOUX)));
         });
     });
@@ -311,7 +331,8 @@ pub(super) fn choisir(
     liste: Query<Entity, With<ListeLots>>,
     mut libelles: Query<(&mut Text, Has<TitreLots>), Or<(With<TitreLots>, With<AideLots>)>>,
     lieux: Res<crate::carte_lieux::CarteLieux>,
-    mut faite: Local<Vec<Ligne>>,
+    fenetres: Query<&Window>,
+    mut faite: Local<(Vec<Ligne>, bool)>,
 ) {
     let s = &state.0;
     let c = s.catalogue.as_ref();
@@ -402,18 +423,31 @@ pub(super) fn choisir(
             t.0 = v.to_owned();
         }
     }
-    if *faite == voulues {
+    let ecran = fenetres.single().map_or(0.0, |f| f.width() / crate::accessibilite::echelle_ui());
+    let double = deux_colonnes(&voulues, ecran);
+    if faite.0 == voulues && faite.1 == double {
         return;
     }
-    let double =
-        voulues.iter().filter(|l| !pleine_largeur(l) && travail_de(l.ressource).is_none()).count() > UNE_COLONNE;
     noeud.width = px(if double { LARGEUR_DOUBLE } else { LARGEUR });
+    remplir(&mut commands, e, &voulues, double);
+    *faite = (voulues, double);
+}
+
+/// Les lots se rangent sur deux colonnes : ils sont nombreux, et l'écran (`ecran` px
+/// d'interface) est assez large.
+fn deux_colonnes(lignes: &[Ligne], ecran: f32) -> bool {
+    let lots = lignes.iter().filter(|l| !pleine_largeur(l) && travail_de(l.ressource).is_none()).count();
+    lots > UNE_COLONNE && GAUCHE + LARGEUR_DOUBLE + MARGE <= ecran
+}
+
+/// Refait les lignes de la liste `e`.
+fn remplir(commands: &mut Commands, e: Entity, lignes: &[Ligne], double: bool) {
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|l| {
-        if !voulues.iter().any(|x| x.ressource == DEPOT) {
+        if !lignes.iter().any(|x| x.ressource == DEPOT) {
             l.spawn(texte("Aucun dépôt connu n'a de stock.", 18.0, DOUX));
         }
-        for x in &voulues {
+        for x in lignes {
             let (fond, bord) = if x.choisie { (AMI_FOND, AMI) } else { (CADRE, TRAIT) };
             l.spawn((
                 BoutonLot(x.depot, x.ressource),
@@ -432,7 +466,53 @@ pub(super) fn choisir(
             ));
         }
     });
-    *faite = voulues;
+}
+
+/// Hauteur laissée à la liste (px d'interface) : de `haut`, sous le bandeau, à la barre du bas,
+/// moins `reste`, ce que le panneau montre d'autre.
+fn hauteur_permise(ecran: f32, haut: f32, reste: f32) -> f32 {
+    (ecran - haut - BARRE - MARGE - reste).max(0.0).floor()
+}
+
+/// Défilement après la molette : de `avant`, `delta` px vers le haut, sans dépasser `fin`.
+fn defiler(avant: f32, delta: f32, fin: f32) -> f32 {
+    (avant - delta).clamp(0.0, fin.max(0.0))
+}
+
+/// Tient la liste entre le bandeau et la barre du bas, et la fait défiler à la molette quand elle
+/// est plus longue. Mesuré sur la mise en page de l'image d'avant.
+#[allow(clippy::type_complexity)]
+pub(super) fn ranger(
+    fenetres: Query<&Window>,
+    molette: Res<AccumulatedMouseScroll>,
+    bandeau: Query<&ComputedNode, With<super::Bandeau>>,
+    panneau: Query<(&ComputedNode, &RelativeCursorPosition), With<PanneauLots>>,
+    mut liste: Query<(&ComputedNode, &mut Node, &mut ScrollPosition), With<ListeLots>>,
+    mut suite: Query<&mut Node, (With<SuiteLots>, Without<ListeLots>)>,
+) {
+    let (Ok(f), Ok(b), Ok((p, souris))) = (fenetres.single(), bandeau.single(), panneau.single()) else { return };
+    let Ok((l, mut noeud, mut defilement)) = liste.single_mut() else { return };
+    let (k, inv) = (crate::accessibilite::echelle_ui(), l.inverse_scale_factor());
+    let haut = hauteur_permise(f.height() / k, super::dessous(b), (p.size().y - l.size().y) * inv);
+    if noeud.max_height != px(haut) {
+        noeud.max_height = px(haut);
+    }
+    // Rien au-delà de ce qui se voit (ou liste fermée) : en haut.
+    let fin = ((l.content_size().y - l.size().y) * inv).max(0.0);
+    let delta = match molette.unit {
+        MouseScrollUnit::Line => molette.delta.y * CRAN,
+        MouseScrollUnit::Pixel => molette.delta.y / k,
+    };
+    let y = defiler(defilement.y, if souris.cursor_over { delta } else { 0.0 }, fin);
+    if defilement.y != y {
+        defilement.y = y;
+    }
+    let d = if fin >= 1.0 { Display::Flex } else { Display::None };
+    for mut n in &mut suite {
+        if n.display != d {
+            n.display = d;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -441,6 +521,34 @@ mod tests {
     use beta1_common::catalogue::{Contenu as Brut, TypeRessource, UniteCompte};
     use beta1_common::geo::Pos;
     use beta1_common::protocol::ConteneurVue;
+
+    #[test]
+    fn deux_colonnes_si_l_ecran_les_porte() {
+        let ligne =
+            |ressource| Ligne { depot: 1, ressource, nom: String::new(), quantite: String::new(), choisie: false };
+        // Les travaux et les lignes de toute la largeur ne sont pas des lots.
+        let liste =
+            |lots: u16| -> Vec<Ligne> { [TRAVAUX, NAVETTE, DEPOT].into_iter().chain(0..lots).map(ligne).collect() };
+        assert!(!deux_colonnes(&liste(12), 1920.0));
+        assert!(deux_colonnes(&liste(13), 1920.0));
+        assert!(!deux_colonnes(&liste(13), 1280.0));
+    }
+
+    #[test]
+    fn la_liste_tient_sous_le_bandeau_et_defile() {
+        // 1280 × 720, bandeau d'une rangée, 80 px de titre et d'aide : du bandeau à la barre.
+        let h = hauteur_permise(720.0, 48.0, 80.0);
+        assert_eq!(h, 720.0 - 48.0 - 80.0 - BARRE - MARGE);
+        // Écran trop petit pour quoi que ce soit : rien, jamais une hauteur négative.
+        assert_eq!(hauteur_permise(100.0, 48.0, 80.0), 0.0);
+        // Vers le bas (molette négative), jusqu'à la fin ; vers le haut, jusqu'au début.
+        assert_eq!(defiler(0.0, -CRAN, 100.0), CRAN);
+        assert_eq!(defiler(CRAN, -CRAN, 100.0), 100.0);
+        assert_eq!(defiler(50.0, CRAN, 100.0), 0.0);
+        // La liste raccourcit : le défilement suit.
+        assert_eq!(defiler(100.0, 0.0, 30.0), 30.0);
+        assert_eq!(defiler(100.0, 0.0, 0.0), 0.0);
+    }
 
     #[test]
     fn un_seul_depot_deplie_et_lots_coches() {

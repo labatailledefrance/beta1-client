@@ -94,6 +94,8 @@ pub enum EtapeImage {
     Dessin,
     /// Modèles posés d'après les poses.
     Modeles,
+    /// Barres des actions en cours placées : ce qui s'en écarte se dessine après.
+    Barres,
 }
 
 #[derive(Resource, Default)]
@@ -237,6 +239,7 @@ fn ressources(app: &mut App) {
         .add_message::<ReponseDemande>()
         .add_message::<Choisir>()
         .add_message::<Signaler>()
+        .add_message::<crate::actions::BarresPlacees>()
         .init_resource::<StateRes>()
         .init_resource::<DonneesRes>()
         .init_resource::<VueRes>()
@@ -388,7 +391,7 @@ pub fn application(mode: Mode) -> App {
                 designation::suivre_curseur,
                 designation::cerner_icone,
                 crate::curseurs::appliquer,
-                crate::avancement::afficher,
+                crate::avancement::afficher.in_set(EtapeImage::Barres),
             )
                 .after(designer_dessin)
                 .run_if(en_jeu),

@@ -217,7 +217,12 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
             let navires = sel.connues.navires(&s.navires);
             commandement::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
         })
-        .map(|o| ordre_texte(&o));
+        .map(|o| {
+            // Sans but, mais au travail (chargement, emballage…) : elles ne tiennent pas.
+            let sans_but = matches!(o, OrdreEnCours::Tenir);
+            let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
+            travail.unwrap_or_else(|| ordre_texte(&o))
+        });
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);

@@ -17,6 +17,9 @@ pub struct EtiquetteArrivee;
 #[derive(Component)]
 pub struct SymboleGroupe;
 
+/// Taille du symbole du groupe choisi (px d'interface).
+const SYMBOLE: Vec2 = Vec2::new(40.0, 28.0);
+
 /// Crée les nœuds à la première image, puis les place.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn dessiner(
@@ -33,6 +36,7 @@ pub fn dessiner(
     mut etiquette: Query<(&mut Node, &Children), (With<EtiquetteArrivee>, Without<SymboleGroupe>)>,
     mut symbole: Query<(&mut Node, &mut ImageNode), (With<SymboleGroupe>, Without<EtiquetteArrivee>)>,
     mut textes: Query<&mut Text>,
+    mut barres: MessageReader<crate::actions::BarresPlacees>,
     mut fait: Local<bool>,
     mut gizmos: Gizmos,
 ) {
@@ -102,13 +106,16 @@ pub fn dessiner(
     .max_by_key(|k| k.nombre)
     .map_or(Symbole::Infanterie, |k| k.symbole);
     let c3 = sol(v, relief, centre);
+    let barres = barres.read().last().map_or(&[][..], |b| &b.0[..]);
     for (mut n, mut img) in &mut symbole {
         match cam.world_to_viewport(gt, c3) {
             Ok(e) => {
                 // Écran (pixels de la fenêtre) vers l'interface, à son échelle.
                 let k = crate::accessibilite::echelle_ui();
-                n.left = px(e.x / k - 20.0);
-                n.top = px((e.y - ((haut.y - bas.y) / px_m / 2.0).min(200.0)) / k - 46.0);
+                let dessus = e.y - ((haut.y - bas.y) / px_m / 2.0).min(200.0);
+                let coin = Vec2::new(e.x / k - SYMBOLE.x / 2.0, dessus / k - 18.0 - SYMBOLE.y);
+                let coin = crate::actions::degager(barres, coin, SYMBOLE);
+                (n.left, n.top) = (px(coin.x), px(coin.y));
                 n.display = Display::Flex;
                 if let Some(h) = symboles.0.get(&principal)
                     && img.image != *h
@@ -179,8 +186,8 @@ fn poser_noeuds(commands: &mut Commands) {
         GlobalZIndex(-1),
         Node {
             position_type: PositionType::Absolute,
-            width: px(40),
-            height: px(28),
+            width: px(SYMBOLE.x),
+            height: px(SYMBOLE.y),
             display: Display::None,
             ..default()
         },

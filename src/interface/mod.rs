@@ -28,7 +28,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::ui::RelativeCursorPosition;
+use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
 use beta1_common::protocol::{Consigne, TICKS_PER_SECOND};
 
@@ -230,7 +230,8 @@ impl Plugin for InterfacePlugin {
             .init_resource::<patrouille::Patrouillage>()
             .init_resource::<alertes::Journal>()
             .init_resource::<alertes::Place>()
-            .init_resource::<Symboles>();
+            .init_resource::<Symboles>()
+            .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
             app.add_systems(Update, souris_sur_interface);
             return;
@@ -264,7 +265,7 @@ impl Plugin for InterfacePlugin {
                 construction::etiquette,
                 construction::liste_chantiers,
                 logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (chargement::choisir, chargement::ranger).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
                     sous_bandeau,
                     alertes::ranger.run_if(jeu_ouvert),
@@ -274,7 +275,7 @@ impl Plugin for InterfacePlugin {
                     .chain(),
                 logistique::dessiner,
                 (annoncer, toast).chain(),
-                monde::dessiner,
+                monde::dessiner.after(crate::app::EtapeImage::Barres),
                 monde::apercu_patrouille,
                 essai,
             )
@@ -609,15 +610,47 @@ fn poser_commandement(commands: &mut Commands) {
     ));
 }
 
+/// Où commence ce qui se range sous le bandeau `b` (px d'interface).
+fn dessous(b: &ComputedNode) -> f32 {
+    ((b.size().y * b.inverse_scale_factor()).max(BANDEAU) * 2.0).round() / 2.0 + 12.0
+}
+
 /// Range sous le bandeau ce qui doit l'être, à sa hauteur mesurée (image d'avant) : une
 /// rangée, ou deux quand la police ou l'échelle de l'interface élargit ses textes.
 fn sous_bandeau(bandeau: Query<&ComputedNode, With<Bandeau>>, mut sous: Query<&mut Node, With<SousBandeau>>) {
     let Ok(b) = bandeau.single() else { return };
-    let haut = ((b.size().y * b.inverse_scale_factor()).max(BANDEAU) * 2.0).round() / 2.0;
-    let top = px(haut + 12.0);
+    let top = px(dessous(b));
     for mut n in &mut sous {
         if n.top != top {
             n.top = top;
+        }
+    }
+}
+
+/// Un clic ne va qu'au panneau du dessus : le curseur n'est plus sur ce que ce panneau couvre
+/// (boutons et panneaux dessinés avant lui, hors de sa propre arborescence). Bevy dit seulement
+/// si le curseur est dans le cadre d'un nœud, pas si un autre le cache.
+#[allow(clippy::type_complexity)]
+fn couvrir(
+    mut noeuds: Query<(
+        Entity,
+        &ComputedStackIndex,
+        &InheritedVisibility,
+        &Node,
+        Has<Bloque>,
+        &mut RelativeCursorPosition,
+    )>,
+    parents: Query<&ChildOf>,
+) {
+    let dessus = noeuds
+        .iter()
+        .filter(|(_, _, v, n, bloque, r)| *bloque && r.cursor_over && v.get() && n.display != Display::None)
+        .max_by_key(|x| x.1.0)
+        .map(|x| (x.1.0, parents.root_ancestor(x.0)));
+    let Some((rang, racine)) = dessus else { return };
+    for (e, i, _, _, _, mut r) in &mut noeuds {
+        if r.cursor_over && i.0 < rang && parents.root_ancestor(e) != racine {
+            r.cursor_over = false;
         }
     }
 }
@@ -1258,5 +1291,51 @@ fn essai(
             formation,
             &mut toast,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    /// Un nœud sous le curseur, au rang `rang` de la pile.
+    fn noeud(rang: u32) -> impl Bundle {
+        let r = RelativeCursorPosition { cursor_over: true, normalized: None };
+        (Node::default(), InheritedVisibility::VISIBLE, ComputedStackIndex(rang), r)
+    }
+
+    #[test]
+    fn un_clic_ne_traverse_pas_un_panneau() {
+        let mut w = World::new();
+        // Un bandeau et son bouton ; par-dessus, un panneau et sa ligne ; plus haut, une bulle.
+        let bandeau = w.spawn((noeud(1), Bloque)).id();
+        let options = w.spawn((noeud(2), ChildOf(bandeau))).id();
+        let panneau = w.spawn((noeud(5), Bloque)).id();
+        let ligne = w.spawn((noeud(6), ChildOf(panneau))).id();
+        // Dans la même arborescence, dessiné avant : pas couvert.
+        let colonne = w.spawn(noeud(4)).id();
+        w.entity_mut(panneau).insert(ChildOf(colonne));
+        let bulle = w.spawn(noeud(9)).id();
+        // Caché : il ne couvre rien.
+        let menu = w.spawn((noeud(12), Bloque)).id();
+        w.entity_mut(menu).insert(InheritedVisibility::HIDDEN);
+        w.run_system_once(couvrir).unwrap();
+        let sur = |e| w.get::<RelativeCursorPosition>(e).unwrap().cursor_over;
+        assert_eq!([bandeau, options].map(sur), [false, false]);
+        assert_eq!([colonne, panneau, ligne, bulle].map(sur), [true; 4]);
+    }
+
+    #[test]
+    fn sans_panneau_dessus_les_boutons_repondent() {
+        let mut w = World::new();
+        let bandeau = w.spawn((noeud(1), Bloque)).id();
+        let options = w.spawn((noeud(2), ChildOf(bandeau))).id();
+        // Un panneau fermé (sans affichage) ne couvre rien.
+        let ferme = w.spawn((noeud(5), Bloque)).id();
+        w.get_mut::<Node>(ferme).unwrap().display = Display::None;
+        w.run_system_once(couvrir).unwrap();
+        assert!([bandeau, options].iter().all(|e| w.get::<RelativeCursorPosition>(*e).unwrap().cursor_over));
     }
 }
