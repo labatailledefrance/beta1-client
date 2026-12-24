@@ -17,6 +17,7 @@ use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
+use crate::constructions::Pose;
 use crate::emballage;
 use crate::nombres::arrondi;
 use crate::terrain::Terrain;
@@ -225,6 +226,7 @@ pub(super) fn dessiner(
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
     calques: Res<crate::calques::Calques>,
+    pose: Res<Pose>,
     mut gizmos: Gizmos,
 ) {
     let couche = calques.depots;
@@ -240,6 +242,13 @@ pub(super) fn dessiner(
         let x = (10.0 * v.echelle).max(3.0);
         gizmos.rect(Isometry3d::from_translation(c), Vec2::splat(2.0 * x), couleur);
         gizmos.line(c + Vec3::new(-x, -x, 0.0), c + Vec3::new(x, x, 0.0), couleur);
+    }
+    // Celui des dépôts en main, avant de les poser.
+    let Some(c) = &state.0.catalogue else { return };
+    for p in pose.montres() {
+        if let Some(rayon) = c.constructions().get(usize::from(p.genre)).and_then(|t| t.depot) {
+            super::monde::cercle_au_sol(&mut gizmos, v, relief, p.pos, rayon, AMI);
+        }
     }
 }
 

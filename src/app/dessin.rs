@@ -201,9 +201,10 @@ pub(super) fn dessiner(
     mut poses: ResMut<crate::vehicules::PosesVehicules>,
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     mut gizmos: Gizmos,
-    (mode, calques, plateformes): (
+    (mode, calques, sommets, plateformes): (
         Res<Mode>,
         Res<crate::calques::Calques>,
+        Res<crate::constructions::sommets::Sommets>,
         Option<Res<crate::constructions::PlateformesPosees>>,
     ),
     (fantassins, mut poses_fantassins): (
@@ -315,7 +316,7 @@ pub(super) fn dessiner(
     }
     for (n, p, e) in state.0.zombies.suivis(dt) {
         let chasse = e.etat() == beta1_common::protocol::ETAT_CHASSE;
-        let pieds = sol(v, relief, p);
+        let pieds = sol(v, relief, p) + Vec3::Z * relief.map_or(0.0, |t| sommets.hauteur(p, |q| t.altitude(q)));
         if en_3d {
             zombies3d.zombies.push(crate::foule::PoseZombie {
                 n,
@@ -964,13 +965,9 @@ pub(super) fn dessiner_plateformes(
         let bas = sol(v, relief, p.pos);
         let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 + ex.ecart(p.numero) } else { 0.0 };
         let c = bas + Vec3::Z * h;
-        let (l, w) = (3.05 * k, 1.35 * k);
-        let coins = [
-            c + Vec3::new(-l, -w, 0.0),
-            c + Vec3::new(l, -w, 0.0),
-            c + Vec3::new(l, w, 0.0),
-            c + Vec3::new(-l, w, 0.0),
-        ];
+        let cap = Quat::from_rotation_z(f32::from(p.cap) / 256.0 * std::f32::consts::TAU);
+        let coins = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| c + cap * Vec3::new(3.05 * k * x, 1.35 * k * y, 0.0));
         if !modeles {
             for i in 0..4 {
                 gizmos.line(coins[i], coins[(i + 1) % 4], caisse);

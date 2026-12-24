@@ -15,6 +15,7 @@ use beta1_common::catalogue::{
 
 use crate::apercus::Sujet;
 use crate::commandement::{Ordre, distance, duree};
+use crate::constructions::face_aux_zombies;
 use crate::exemples::BATIMENTS;
 use crate::nombres::{arrondi, nombre, precise, quantite};
 use crate::textes::Textes;
@@ -568,6 +569,12 @@ impl Livre<'_> {
             s.ligne("Empilable", format!("{} niveaux", x.niveaux));
         }
         s.ligne("Passage", if x.franchissable { "libre" } else { "fermé" });
+        if let Some(f) = self.c.zombies().first().and_then(|z| face_aux_zombies(x, z)) {
+            s.ligne("Zombies", f);
+        }
+        if let Some(rayon) = x.depot {
+            s.ligne("Dépôt", format!("sert les unités à {}", distance(rayon)));
+        }
         if let Some(e) = &x.emplacement {
             s.ligne("Accueille", format!("un avion, gabarit {}", gabarit(e.gabarit)));
             s.ligne("Piste", format!("à {} au plus", distance(e.portee)));
@@ -822,6 +829,8 @@ mod tests {
                 demontage: 0.5,
                 recuperation: 0.25,
             },
+            obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None },
+            depot: None,
         };
         let groupe = TypeFormation {
             id: "groupe".into(),
