@@ -270,8 +270,12 @@ impl Sources<'_> {
         }
     }
 
-    /// Le modèle à montrer, s'il est prêt et qu'il a une forme.
+    /// Le modèle à montrer, s'il est prêt et qu'il a une forme. S'il n'est pas prêt, il est
+    /// demandé : rien d'autre ne charge une arme, ni une unité absente de la vue.
     fn montre(&self, s: &Sujet) -> Option<Montre> {
+        if !self.pret(s) {
+            return None;
+        }
         let peints = |(maillages, boite): crate::vehicules::AuRepos| Montre {
             maillages: maillages.into_iter().map(|(h, m)| (h, Matiere::Peinte(m))).collect(),
             boite,
@@ -627,7 +631,27 @@ impl Plugin for ApercusPlugin {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
+
+    /// La grande vue n'a pas d'atelier pour demander à sa place ce qui n'est pas chargé.
+    #[test]
+    fn montrer_un_modele_absent_le_demande() {
+        fn montrer(s: Sources) {
+            assert!(s.montre(&Sujet::Vehicule("hk416f".into())).is_none());
+            assert!(s.montre(&Sujet::Personnage("soldat-chef".into())).is_none());
+        }
+        let mut w = World::new();
+        w.init_resource::<VehiculesRes>();
+        w.init_resource::<ModelesConstructions>();
+        w.init_resource::<FantassinsRes>();
+        w.init_resource::<Terrain>();
+        w.init_resource::<Batis>();
+        w.run_system_once(montrer).unwrap();
+        assert_eq!(w.resource::<VehiculesRes>().a_demander(), ["hk416f"]);
+        assert_eq!(w.resource::<FantassinsRes>().a_demander(), ["soldat-chef"]);
+    }
 
     /// À tout azimut, les huit coins de la boîte sont dans l'image, et l'un d'eux près du bord.
     #[test]

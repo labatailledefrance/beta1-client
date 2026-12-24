@@ -407,6 +407,12 @@ impl VehiculesRes {
         }
         false
     }
+
+    /// Modèles à demander au prochain passage de [`charger`].
+    #[cfg(test)]
+    pub(crate) fn a_demander(&self) -> Vec<String> {
+        self.manquants.lock().map(|m| m.iter().cloned().collect()).unwrap_or_default()
+    }
 }
 
 fn charger(
