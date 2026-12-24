@@ -14,7 +14,7 @@ use beta1_common::protocol::BATIE;
 
 use super::document::{Detail, Document, Genre, Id, pos_de};
 use super::types::Types;
-use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, terrain_refuse};
+use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, genent, terrain_refuse};
 
 /// Marge (m) au-delà de laquelle deux constructions ne partagent aucune case de 2 m : la
 /// diagonale d'une case, arrondie au-dessus.
@@ -166,8 +166,11 @@ pub(super) fn refus(
             });
             (!dessous).then_some("Rien dessous (même type, même cap, même centre, un niveau plus bas)")
         };
-        let prise = emprise(v).is_some_and(|e| {
-            autres.iter().filter(|w| w.niveau == v.niveau).any(|w| emprise(w).is_some_and(|o| o.recouvre(&e)))
+        let type_de = |v: &VueConstruction| catalogue.constructions().get(usize::from(v.genre));
+        let prise = type_de(v).zip(emprise(v)).is_some_and(|(t, e)| {
+            let gene =
+                |w: &VueConstruction| type_de(w).zip(emprise(w)).is_some_and(|(tw, o)| genent((t, &e), (tw, &o)));
+            autres.iter().filter(|w| w.niveau == v.niveau).any(gene)
         });
         // Emplacement d'avion : une piste en dur à portée (tiles pas chargées : on ne sait pas).
         let sans_piste =
@@ -231,6 +234,8 @@ mod tests {
             vitesse: 250.0,
             vitesse_verticale: 20.0,
             hauteur_croisiere: 3000.0,
+            longueur: 15.3,
+            envergure: 10.9,
             places: 0,
             carburant: IdRessource(0),
             reservoir: 1000.0,

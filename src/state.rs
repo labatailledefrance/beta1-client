@@ -271,19 +271,22 @@ pub fn hello() -> Vec<u8> {
 
 /// Chantiers à poser (CONSTRUCTIONS.md) : un élément, une ligne ou un plan, en un ordre par
 /// part de [`MAX_ELEMENTS_POSE`](beta1_common::protocol::MAX_ELEMENTS_POSE) éléments, dans
-/// l'ordre (un élément empilé après celui du dessous) ; le seul ordre possible sans unité. Les
-/// unités données (triées, sans doublon, 256 au plus) qui savent bâtir y vont. Chaque part a
-/// son jeton, à partir de `jeton` : l'accusé du serveur le rend.
+/// l'ordre (un élément empilé après celui du dessous) ; le seul ordre possible sans unité. Toutes
+/// les parts portent la zone de la pose entière : les unités données (triées, sans doublon, 256 au
+/// plus) qui savent bâtir y vont. Chaque part a son jeton, à partir de `jeton` : l'accusé du serveur
+/// le rend.
 pub fn construire(mut unites: Vec<u32>, elements: &[ElementPose], jeton: u16) -> Vec<Vec<u8>> {
     unites.sort_unstable();
     unites.dedup();
     unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
+    let Some(zone) = beta1_common::protocol::ZonePose::de(elements) else { return Vec::new() };
     elements
         .chunks(beta1_common::protocol::MAX_ELEMENTS_POSE)
         .enumerate()
         .map(|(k, part)| {
             let consigne = beta1_common::protocol::Consigne::Construire {
                 elements: part.to_vec(),
+                zone,
                 jeton: jeton.wrapping_add(k as u16),
             };
             ClientMessage::Ordre { unites: unites.clone(), consigne }.encode()
@@ -649,13 +652,18 @@ pub(crate) mod tests {
         use beta1_common::protocol::{Consigne, MAX_ELEMENTS_POSE, RefusChantier};
         let p = Pos { tile: beta1_common::geo::TileId { ix: 396, iy: 6931 }, local: [0.0; 2] };
         let e = ElementPose { construction: 1, pos: p, cap: 0, niveau: 0 };
-        // Une ligne de plus de MAX_ELEMENTS_POSE éléments : deux ordres, deux jetons.
-        let m = construire(vec![3, 1, 3], &vec![e; MAX_ELEMENTS_POSE + 2], u16::MAX);
+        // Une ligne de plus de MAX_ELEMENTS_POSE éléments : deux ordres, deux jetons, une zone, qui
+        // couvre aussi l'élément à 300 m de l'autre part.
+        let mut elements = vec![e; MAX_ELEMENTS_POSE + 2];
+        elements[0].pos = p.offset([300.0, 0.0]);
+        let zone = beta1_common::protocol::ZonePose::de(&elements).unwrap();
+        let m = construire(vec![3, 1, 3], &elements, u16::MAX);
         assert_eq!(m.len(), 2);
         let ordres: Vec<_> = m.iter().map(|b| ClientMessage::decode(b).unwrap()).collect();
         match &ordres[1] {
-            ClientMessage::Ordre { unites, consigne: Consigne::Construire { elements, jeton } } => {
+            ClientMessage::Ordre { unites, consigne: Consigne::Construire { elements, zone: z, jeton } } => {
                 assert_eq!((unites.as_slice(), elements.len(), *jeton), (&[1, 3][..], 2, 0));
+                assert!(*z == zone && zone.rayon > 100, "{zone:?}");
             }
             o => panic!("{o:?}"),
         }
