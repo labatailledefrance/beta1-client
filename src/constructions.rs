@@ -1224,6 +1224,8 @@ pub(crate) mod tests {
                 hauteur_dm: 1,
                 chenille: false,
                 vmax: [5; 7],
+                pluie: 1.0,
+                neige: 1.0,
             }],
             unites: vec![TypeUnite {
                 id: "sapeur".into(),
@@ -1240,6 +1242,7 @@ pub(crate) mod tests {
                 reconnaissance: 0.0,
                 experience: 0.0,
                 inventaire: None,
+                vue_de_nuit: None,
             }],
             constructions: vec![
                 c("conteneur", 6.0, 2.4, 2.9, 2),

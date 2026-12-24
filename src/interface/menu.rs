@@ -879,14 +879,11 @@ fn etat_officiel(serveur: &ServeurRes) -> impl Bundle {
     let (t, couleur) = match &serveur.etat {
         None => (format!("{nom} · interrogation…"), DOUX),
         Some(Ok((e, _))) if !e.compatible() => (format!("{nom} · version différente (serveur {})", e.serveur), CUIVRE),
-        Some(Ok((e, _))) => (format!("{nom} · en ligne · {}", joueurs(e.joueurs)), AMI),
+        Some(Ok((e, _))) if e.plein() => (format!("{nom} · plein · {}", e.en_joueurs()), CUIVRE),
+        Some(Ok((e, _))) => (format!("{nom} · en ligne · {}", e.en_joueurs()), AMI),
         Some(Err(_)) => (format!("{nom} · injoignable"), KO),
     };
     (texte(t, 20.0, couleur), Node { margin: UiRect::vertical(px(-4)), ..default() }, sur_la_scene())
-}
-
-fn joueurs(n: u32) -> String {
-    if n > 1 { format!("{n} joueurs") } else { format!("{n} joueur") }
 }
 
 /// Liste des serveurs : personnalisés (à rejoindre), ou du contenu de l'éditeur (le serveur
@@ -972,7 +969,10 @@ fn rangee(l: &mut ChildSpawnerCommands, k: usize, x: &Serveur, sonde: Option<&So
         Some(Sonde::Pret(e, _)) if !e.compatible() => {
             (format!("Version différente : serveur {}, ce client ne le joint pas", e.serveur), CUIVRE, None)
         }
-        Some(Sonde::Pret(e, ms)) => ("En ligne".to_owned(), AMI, Some((joueurs(e.joueurs), format!("{ms} ms")))),
+        Some(Sonde::Pret(e, ms)) => {
+            let (etat, couleur) = if e.plein() { ("Plein : aucune place", CUIVRE) } else { ("En ligne", AMI) };
+            (etat.to_owned(), couleur, Some((e.en_joueurs(), format!("{ms} ms"))))
+        }
     };
     let barres = match sonde {
         Some(Sonde::Pret(e, ms)) if e.compatible() => match ms {

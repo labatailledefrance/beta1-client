@@ -1,7 +1,8 @@
 //! Alertes communes dans le HUD (D-04) : la liste du serveur (`Alertes`), la même
 //! pour tous, en haut à droite : genre, unité, depuis quand. Comme une console
-//! de supervision : ce qui demande une action, le plus récent d'abord ; un clic
-//! choisit l'unité et la caméra la suit. Pas de résumé du front (D-04).
+//! de supervision : ce qui presse d'abord ([`Priorite`]), puis le plus récent ; une alerte
+//! critique le dit en toutes lettres, pas par la seule couleur (C-08). Un clic choisit l'unité et
+//! la caméra la suit, ou va au lieu de l'alerte. Pas de résumé du front (D-04).
 //!
 //! Elles sont dans la colonne du haut à droite ; ses listes s'arrêtent au-dessus de ce qui monte
 //! du bas de l'écran (minicarte, panneaux, menus de la barre) : autant de lignes que la place en
@@ -13,12 +14,15 @@
 //! il prend la place de la liste des alertes en cours (il les montre aussi, « en cours »).
 //! Gardé en mémoire le temps de la partie.
 
+use std::cmp::Reverse;
+
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::protocol::{AlerteVue, GenreAlerte, TICKS_PER_SECOND};
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
 
-use super::{BANDEAU, BARRE, Suivi, panneau};
+use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::state::ClientState;
@@ -58,16 +62,25 @@ pub(super) struct PanneauAlertes;
 /// Contenu du panneau.
 #[derive(Component)]
 pub(super) struct ListeAlertes;
-/// Une alerte : clic, son unité.
+/// Une alerte : où mène son clic.
 #[derive(Component)]
-pub(super) struct BoutonAlerte(u32);
+pub(super) struct BoutonAlerte(Vers);
+
+/// Où mène le clic sur une alerte.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Vers {
+    /// À une unité : choisie, la caméra la suit.
+    Unite(u32),
+    /// À un lieu : la vue y va.
+    Lieu(Pos),
+}
 
 /// Une alerte vue : son début et, une fois réglée, sa fin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entree {
     pub unite: u32,
     pub genre: GenreAlerte,
-    pub pos: beta1_common::geo::Pos,
+    pub pos: Pos,
     /// Tick de début (celui du serveur), et de fin quand l'alerte a quitté la liste.
     pub depuis: u64,
     pub fin: Option<u64>,
@@ -151,25 +164,46 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ChantierBloque => "Chantier bloqué",
         GenreAlerte::ConstructionAttaquee => "Construction attaquée",
         GenreAlerte::ConstructionDetruite => "Construction détruite",
+        GenreAlerte::VehiculeImmobilise => "Véhicule immobilisé",
+        GenreAlerte::PontDetruit => "Pont détruit",
+        GenreAlerte::Vote => "Vote ouvert",
+        GenreAlerte::ExplosionNucleaire => "Explosion nucléaire",
     }
 }
 
-/// Alerte d'une construction, pas d'une unité qu'on choisit et qu'on suit : la vue va à son lieu.
-fn de_construction(g: GenreAlerte) -> bool {
-    matches!(g, GenreAlerte::ChantierBloque | GenreAlerte::ConstructionAttaquee | GenreAlerte::ConstructionDetruite)
+/// Où mène le clic sur l'alerte `genre` de `n`, apparue en `pos`.
+fn vers(genre: GenreAlerte, n: u32, pos: Pos) -> Vers {
+    if genre.d_unite() { Vers::Unite(n) } else { Vers::Lieu(pos) }
 }
 
-/// Nom de ce que vise une alerte : le type de l'unité, ou celui de la construction (numérotée dans
-/// la suite des unités) ; son numéro si on ne la voit pas, ou plus.
-fn nom_vise(s: &ClientState, textes: Option<&Textes>, genre: GenreAlerte, n: u32) -> String {
+/// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
+/// numéro si on ne la voit pas, ou plus), le numéro du vote.
+fn en_mots(s: &ClientState, textes: Option<&Textes>, g: GenreAlerte, n: u32) -> String {
     let noms = s.catalogue.as_ref().zip(textes);
-    let nom = if de_construction(genre) {
+    let vise = if g.de_construction() {
         let construction = s.constructions.values().flatten().find(|c| c.numero == n);
-        construction.zip(noms).map(|(x, (c, t))| t.nom_construction(c, x.genre))
+        let nom = construction.zip(noms).map(|(x, (c, t))| t.nom_construction(c, x.genre));
+        nom.unwrap_or_else(|| format!("n° {n}"))
+    } else if g.d_unite() {
+        let unite = s.unites.iter().find(|u| u.numero == n);
+        let nom = unite.zip(noms).map(|(x, (c, t))| t.nom_unite(c, x.genre));
+        nom.unwrap_or_else(|| format!("unité {n}"))
+    } else if g == GenreAlerte::Vote {
+        format!("n° {n}")
     } else {
-        s.unites.iter().find(|u| u.numero == n).zip(noms).map(|(x, (c, t))| t.nom_unite(c, x.genre))
+        return genre(g).to_owned();
     };
-    nom.unwrap_or_else(|| if de_construction(genre) { format!("n° {n}") } else { format!("unité {n}") })
+    format!("{} · {vise}", genre(g))
+}
+
+/// Dit au joueur qu'un de ses ordres n'a pas été pris, et pourquoi (H-02).
+pub(super) fn dire_perdu(mut lus: MessageReader<crate::app::OrdrePerdu>, mut toast: ResMut<Toast>) {
+    let Some(crate::app::OrdrePerdu(raison)) = lus.read().last() else { return };
+    let texte = match raison {
+        RaisonPerdu::Debit => "Ordre refusé : trop d'ordres à la fois, réessayez dans quelques secondes",
+        RaisonPerdu::Charge => "Ordre refusé : le serveur en reçoit trop, réessayez dans quelques secondes",
+    };
+    toast.montrer(texte.to_owned());
 }
 
 /// Âge en mots : « à l'instant », « 40 s », « 3 min », « 2 h ».
@@ -182,15 +216,24 @@ pub fn age(secondes: u64) -> String {
     }
 }
 
-/// Lignes affichées : (unité, texte, âge), et le nombre des autres.
-type Lignes = (Vec<(u32, String, String)>, usize);
+/// Une ligne de la liste : où mène son clic, texte, âge, critique ou non.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ligne {
+    vers: Vers,
+    texte: String,
+    age: String,
+    critique: bool,
+}
 
-/// Lignes à afficher : (unité, texte, âge), les plus récentes d'abord, et le nombre des
+/// Lignes affichées, et le nombre des autres.
+type Lignes = (Vec<Ligne>, usize);
+
+/// Lignes à afficher, les plus pressantes d'abord, puis les plus récentes, et le nombre des
 /// autres. `place` lignes tiennent ([`MAX_LIGNES`] au plus) : s'il y en a plus, la dernière
-/// place va à « et N autres » (une au moins reste). `nom` donne le nom de ce que vise une alerte.
-pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(&AlerteVue) -> String) -> Lignes {
+/// place va à « et N autres » (une au moins reste). `mots` dit une alerte en mots.
+pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, mots: impl Fn(&AlerteVue) -> String) -> Lignes {
     let mut a: Vec<&AlerteVue> = alertes.iter().collect();
-    a.sort_by(|x, y| y.depuis.cmp(&x.depuis).then(x.unite.cmp(&y.unite)));
+    a.sort_by_key(|x| (Reverse((x.genre.priorite(), x.depuis)), x.unite, x.genre));
     let place = place.clamp(1, MAX_LIGNES);
     let montrees = if a.len() <= place { a.len() } else { (place - 1).max(1) };
     let autres = a.len() - montrees;
@@ -199,7 +242,9 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(&Aler
         .take(montrees)
         .map(|x| {
             let s = tick.saturating_sub(x.depuis) / u64::from(TICKS_PER_SECOND);
-            (x.unite, format!("{} · {}", genre(x.genre), nom(x)), age(s))
+            let critique = x.genre.priorite() == Priorite::Critique;
+            let texte = if critique { format!("Urgent · {}", mots(x)) } else { mots(x) };
+            Ligne { vers: vers(x.genre, x.unite, x.pos), texte, age: age(s), critique }
         })
         .collect();
     (l, autres)
@@ -355,7 +400,7 @@ pub(super) fn journal(
             ClicJournal::Entree(k) => {
                 if let Some(e) = j.entrees.get(k) {
                     // L'unité, si elle est encore là ; sinon le lieu de l'alerte.
-                    if s.unites.iter().any(|u| u.numero == e.unite) {
+                    if e.genre.d_unite() && s.unites.iter().any(|u| u.numero == e.unite) {
                         choisir.write(crate::app::Choisir { unites: [e.unite].into(), oublier_batiment: false });
                         suivi.0 = Some(vec![e.unite]);
                     } else if vue.0.is_some() {
@@ -388,7 +433,7 @@ pub(super) fn journal(
                 Some(h) => format!("réglée à {h}"),
                 None => "en cours".to_owned(),
             };
-            (format!("{debut} · {} · {}", genre(e.genre), nom_vise(s, sel.textes.as_ref(), e.genre, e.unite)), fin)
+            (format!("{debut} · {}", en_mots(s, sel.textes.as_ref(), e.genre, e.unite)), fin)
         })
         .collect();
     let voulu = (page, pages, lignes);
@@ -475,20 +520,20 @@ pub(super) fn liste(
     if souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        let construction = s.alertes.iter().find(|a| a.unite == b.0 && de_construction(a.genre)).map(|a| a.pos);
-        match (construction, vue.0.as_ref()) {
-            (Some(p), Some(_)) => {
+        match b.0 {
+            Vers::Lieu(p) if vue.0.is_some() => {
                 suivi.0 = None;
                 viser.write(crate::app::Viser::centre(p));
             }
-            _ => {
-                choisir.write(crate::app::Choisir { unites: [b.0].into(), oublier_batiment: false });
-                suivi.0 = Some(vec![b.0]);
+            Vers::Lieu(_) => {}
+            Vers::Unite(n) => {
+                choisir.write(crate::app::Choisir { unites: [n].into(), oublier_batiment: false });
+                suivi.0 = Some(vec![n]);
             }
         }
     }
-    let nom = |a: &AlerteVue| nom_vise(s, sel.textes.as_ref(), a.genre, a.unite);
-    let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, nom);
+    let mots = |a: &AlerteVue| en_mots(s, sel.textes.as_ref(), a.genre, a.unite);
+    let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, mots);
     if let Ok(mut n) = panneau.single_mut() {
         // Le journal ouvert en tient lieu.
         let d = if voulues.0.is_empty() || journal.ouvert { Display::None } else { Display::Flex };
@@ -502,21 +547,21 @@ pub(super) fn liste(
     }
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|l| {
-        for (unite, t, a) in &voulues.0 {
+        for x in &voulues.0 {
             l.spawn((
-                BoutonAlerte(*unite),
+                BoutonAlerte(x.vers),
                 RelativeCursorPosition::default(),
                 Node {
                     width: percent(100),
                     justify_content: JustifyContent::SpaceBetween,
                     column_gap: px(10),
                     padding: UiRect::axes(px(6), px(2)),
-                    border: UiRect::all(px(1)),
+                    border: UiRect::all(px(if x.critique { 2 } else { 1 })),
                     ..default()
                 },
                 BackgroundColor(CADRE),
                 BorderColor::all(alerte()),
-                children![texte(t.clone(), 17.0, alerte()), texte(a, 17.0, DOUX)],
+                children![texte(x.texte.clone(), 17.0, alerte()), texte(x.age.clone(), 17.0, DOUX)],
             ));
         }
         if voulues.1 > 0 {
@@ -529,7 +574,7 @@ pub(super) fn liste(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::geo::{Pos, TileId};
+    use beta1_common::geo::TileId;
 
     fn alerte(unite: u32, depuis: u64) -> AlerteVue {
         AlerteVue {
@@ -543,9 +588,35 @@ mod tests {
     #[test]
     fn une_construction_disparue_garde_son_numero() {
         let s = ClientState::default();
-        assert_eq!(nom_vise(&s, None, GenreAlerte::ConstructionDetruite, 5), "n° 5");
-        assert_eq!(nom_vise(&s, None, GenreAlerte::Attaquee, 5), "unité 5");
-        assert!(de_construction(GenreAlerte::ChantierBloque) && !de_construction(GenreAlerte::Attaquee));
+        let mots = |g| en_mots(&s, None, g, 5);
+        assert_eq!(mots(GenreAlerte::ConstructionDetruite), "Construction détruite · n° 5");
+        assert_eq!(mots(GenreAlerte::Attaquee), "Unité attaquée · unité 5");
+        // Le numéro d'une traversée ou d'une explosion ne dit rien au joueur.
+        assert_eq!(mots(GenreAlerte::PontDetruit), "Pont détruit");
+        assert_eq!(mots(GenreAlerte::Vote), "Vote ouvert · n° 5");
+    }
+
+    #[test]
+    fn le_clic_va_a_l_unite_ou_au_lieu() {
+        let p = alerte(1, 0).pos;
+        for g in GenreAlerte::TOUS {
+            let v = vers(g, 7, p);
+            assert_eq!(v == Vers::Unite(7), g.d_unite(), "{g:?}");
+        }
+        // Le numéro d'un vote n'est pas celui d'une unité.
+        assert_eq!(vers(GenreAlerte::Vote, 7, p), Vers::Lieu(p));
+        assert_eq!(vers(GenreAlerte::ChantierBloque, 7, p), Vers::Lieu(p));
+        assert_eq!(vers(GenreAlerte::VehiculeImmobilise, 7, p), Vers::Unite(7));
+    }
+
+    #[test]
+    fn les_plus_pressantes_d_abord() {
+        let a = |genre, depuis| AlerteVue { genre, ..alerte(1, depuis) };
+        let v = [a(GenreAlerte::Releve, 900), a(GenreAlerte::MunitionsBasses, 500), a(GenreAlerte::Vote, 100)];
+        let (l, _) = lignes(&v, 1_000, MAX_LIGNES, |a| genre(a.genre).to_owned());
+        let textes: Vec<&str> = l.iter().map(|x| x.texte.as_str()).collect();
+        assert_eq!(textes, ["Urgent · Vote ouvert", "Munitions basses", "Relève"]);
+        assert_eq!(l.iter().map(|x| x.critique).collect::<Vec<_>>(), [true, false, false]);
     }
 
     #[test]
@@ -580,8 +651,10 @@ mod tests {
         let a: Vec<AlerteVue> = (0..9).map(|k| alerte(k, k as u64 * 60 * t)).collect();
         let (l, autres) = lignes(&a, 8 * 60 * t + 5 * t, MAX_LIGNES, |a| format!("u{}", a.unite));
         assert_eq!((l.len(), autres), (MAX_LIGNES - 1, 4), "la dernière place : « et 4 autres »");
-        assert_eq!(l[0], (8, "Munitions basses · u8".to_owned(), "à l'instant".to_owned()));
-        assert_eq!(l[1].2, "1 min");
+        let premiere =
+            Ligne { vers: Vers::Unite(8), texte: "u8".to_owned(), age: "à l'instant".to_owned(), critique: false };
+        assert_eq!(l[0], premiere);
+        assert_eq!(l[1].age, "1 min");
         let vide = |_: &AlerteVue| String::new();
         assert_eq!(lignes(&a[..MAX_LIGNES], 0, MAX_LIGNES, vide).0.len(), MAX_LIGNES, "toutes tiennent");
         assert_eq!(lignes(&a, 0, 3, vide).0.len(), 2, "peu de place");

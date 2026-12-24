@@ -10,7 +10,7 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Catalogue, Categorie, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite, Remise,
-    TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte,
+    TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -157,6 +157,16 @@ fn temps(s: f32) -> String {
 /// Un intervalle : « 2 à 4 s », ou une seule valeur.
 fn entre(a: f32, b: f32, unite: &str) -> String {
     if a == b { format!("{} {unite}", nombre(a)) } else { format!("{} à {} {unite}", nombre(a), nombre(b)) }
+}
+
+/// Ce que voit la nuit qui n'a pas d'optique : « 50 m, 150 m sous la pleine lune » (A-11).
+fn de_nuit(v: VueDeNuit) -> String {
+    format!("{}, {} sous la pleine lune", metres(v.noire), metres(v.pleine_lune))
+}
+
+/// La vue la nuit de qui porte une arme.
+fn tir_de_nuit(s: &mut Section, v: Option<VueDeNuit>) {
+    s.ligne("Vise la nuit à", v.map_or_else(|| "comme le jour".to_owned(), de_nuit));
 }
 
 /// Rendement : « 87 kg de TNT », « 100 kt de TNT ».
@@ -343,6 +353,9 @@ impl Livre<'_> {
                 s.ligne("Vitesse hors route", vitesse(u.vitesse_marche));
                 if let Some(i) = c.itineraires().get(usize::from(u.itineraire.0)) {
                     s.ligne("Itinéraire", t.texte(&format!("itineraire-{}", i.id)));
+                    let part = |x: f32| format!("{} % de sa vitesse", arrondi(x * 100.0));
+                    s.ligne("Hors route, sous une forte pluie", part(i.pluie));
+                    s.ligne("Sur route, neige ou verglas", part(i.neige));
                 }
                 s.ligne("Longueur × largeur", format!("{} × {}", nombre(v.longueur), metres(v.largeur)));
                 if v.places > 0 {
@@ -373,6 +386,9 @@ impl Livre<'_> {
             let e = entree(Rubrique::Armes, d.arme.0);
             let coups: u32 = d.coups.iter().sum();
             armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
+        }
+        if !u.armes.is_empty() {
+            tir_de_nuit(&mut armes, u.vue_de_nuit);
         }
         let id = IdUnite(rang);
         let batit = self.renvois("Peut bâtir", Rubrique::Constructions, |k| {
@@ -425,6 +441,9 @@ impl Livre<'_> {
             let e = entree(Rubrique::Armes, x.dotation.arme.0);
             let coups: u32 = x.dotation.coups.iter().sum();
             armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
+        }
+        if !x.armes.is_empty() {
+            tir_de_nuit(&mut armes, x.vue_de_nuit);
         }
         vec![s, chargements, armes]
     }
@@ -663,7 +682,9 @@ impl Livre<'_> {
         s.ligne("Errance", vitesse(z.vitesse_errance));
         s.ligne("Course", vitesse(z.vitesse_course));
         s.ligne("Dans l'eau", format!("{} % de sa vitesse", arrondi(z.facteur_eau * 100.0)));
-        s.ligne("Voit à", distance(z.portee_vue));
+        s.ligne("Voit à, à découvert", distance(z.portee_vue));
+        s.ligne("Voit à, en ville", distance(z.portee_vue_ville));
+        s.ligne("Voit à, la nuit", de_nuit(z.vue_de_nuit));
         s.ligne("Sent à", metres(z.rayon_odorat));
         s.ligne("Attiré par la fumée à", distance(z.rayon_fumee));
         s.ligne("Oublie une proie perdue après", ticks(z.memoire_proie));
@@ -927,5 +948,7 @@ mod tests {
         assert_eq!(tri("Écluse Évreux"), "ecluse evreux");
         assert_eq!((rendement(87.0), rendement(1e8)), ("87 kg de TNT".to_owned(), "100 kt de TNT".to_owned()));
         assert_eq!((vitesse(22.2), temps(45.0)), ("80 km/h".to_owned(), "45 s".to_owned()));
+        let yeux = VueDeNuit { noire: 50.0, pleine_lune: 150.0 };
+        assert_eq!(de_nuit(yeux), "50 m, 150 m sous la pleine lune");
     }
 }

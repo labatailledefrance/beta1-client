@@ -275,7 +275,9 @@ fn alertes(
     let (couleur, daltonisme, contraste) =
         (alerte(), crate::accessibilite::daltonisme(), crate::accessibilite::contraste());
     for a in &state.0.alertes {
-        let p = ex.position(a.unite).unwrap_or(a.pos);
+        // Une unité a bougé depuis ; un lieu, non.
+        let unite = a.genre.d_unite().then(|| ex.position(a.unite)).flatten();
+        let p = unite.unwrap_or(a.pos);
         let c = sol(v, relief, p);
         if contraste {
             gizmos.circle(Isometry3d::from_translation(c), r * 0.85, Color::BLACK).resolution(16);

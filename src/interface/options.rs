@@ -497,7 +497,7 @@ fn appliquer(
 }
 
 /// Échap : annule la touche attendue, ferme le menu, ou l'ouvre quand rien n'est en cours
-/// (ordre en saisie, élément à poser, patrouille, suivi, menu de la barre : Échap les annule d'abord).
+/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, menu de la barre : Échap les annule d'abord).
 #[allow(clippy::too_many_arguments)]
 fn echap(
     clavier: Res<ButtonInput<KeyCode>>,
@@ -505,7 +505,7 @@ fn echap(
     mut touches: ResMut<Touches>,
     saisie: Res<crate::interface::saisie::SaisieOrdre>,
     pose: Res<crate::constructions::Pose>,
-    patrouillage: Res<Patrouillage>,
+    (patrouillage, trace): (Res<Patrouillage>, Res<super::parcours::Trace>),
     suivi: Res<Suivi>,
     barre: Res<super::barre::MenuOuvert>,
     serveur: Res<ServeurRes>,
@@ -528,6 +528,7 @@ fn echap(
             || saisie.choisir_depot
             || pose.outil != crate::constructions::Outil::Aucun
             || patrouillage.actif
+            || trace.en_cours()
             || suivi.0.is_some()
             || barre.0.is_some();
         if !en_cours {

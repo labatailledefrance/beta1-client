@@ -1079,7 +1079,9 @@ pub fn possible(
             if aeronefs.iter().any(|a| sel.0.contains(&a.numero)) {
                 Ok(())
             } else {
-                Err("Seuls les aéronefs patrouillent.")
+                Err(
+                    "Un circuit, pour les aéronefs. Au sol et en mer : Maj + clic droit à chaque point, puis sur le premier.",
+                )
             }
         }
         Ordre::Charger => {
@@ -1331,6 +1333,7 @@ pub(crate) mod tests {
             reconnaissance: 0.0,
             experience: 0.0,
             inventaire: None,
+            vue_de_nuit: None,
         };
         let vehicule = |id: &str, places, iti| TypeUnite {
             vitesse_marche: 10.0,
@@ -1359,6 +1362,8 @@ pub(crate) mod tests {
             hauteur_dm: 0,
             chenille,
             vmax: [8; 7],
+            pluie: 1.0,
+            neige: 1.0,
         };
         Contenu {
             ressources: vec![beta1_common::catalogue::TypeRessource {
@@ -1408,7 +1413,10 @@ pub(crate) mod tests {
                 chargements: Vec::new(),
                 fret: None,
                 largage: None,
-                reconnaissance: 0.0,armes: vec![], }],
+                reconnaissance: 0.0,
+                armes: vec![],
+                vue_de_nuit: None,
+            }],
             textes: vec![Source {
                 module: "base".into(),
                 chemin: "locales/fr/base.ftl".into(),
@@ -1578,6 +1586,7 @@ pub(crate) mod tests {
             etat: EtatItineraire::Pret,
             depart,
             points: points.into_iter().map(|p| PointItineraire::new(p, 10.0)).collect(),
+            suite: Default::default(),
         };
         its.insert(1, pret(navires[0].pos, vec![BREST.offset([8_000.0, 0.0]), but]));
         its.insert(2, pret(navires[1].pos, vec![but]));
@@ -1585,7 +1594,10 @@ pub(crate) mod tests {
             panic!()
         };
         assert!((distance - 18_000.0).abs() < 5.0 && secondes.is_some_and(|s| (s - 1_800.0).abs() < 5.0));
-        its.insert(2, ItineraireRecu { etat: EtatItineraire::Echec, depart: BREST, points: vec![] });
+        its.insert(
+            2,
+            ItineraireRecu { etat: EtatItineraire::Echec, depart: BREST, points: vec![], suite: Default::default() },
+        );
         assert!(matches!(ordre(&[1, 2], &navires, &its), Some(OrdreEnCours::Rejoindre { route: Route::Aucune, .. })));
         // Une navette à quai dit ce qu'elle fait sur sa carte, pas ici.
         navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
@@ -1777,8 +1789,12 @@ pub(crate) mod tests {
         }
         // Itinéraires réels : la distance et la durée sont celles de la plus longue à arriver.
         let mut its = BTreeMap::new();
-        let pret =
-            |depart: Pos, points: Vec<PointItineraire>| ItineraireRecu { etat: EtatItineraire::Pret, depart, points };
+        let pret = |depart: Pos, points: Vec<PointItineraire>| ItineraireRecu {
+            etat: EtatItineraire::Pret,
+            depart,
+            points,
+            suite: Default::default(),
+        };
         let coude = BREST.offset([0.0, 300.0]);
         its.insert(0, pret(unites[0].pos, vec![PointItineraire::new(coude, 2.0), PointItineraire::new(but, 1.0)]));
         match ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &its) {
