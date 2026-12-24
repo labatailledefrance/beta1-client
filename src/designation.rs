@@ -19,6 +19,7 @@ use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, Phase
 use crate::app::{Extrapolees, SelectionRes, sol};
 use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
+use crate::constructions::Ouvrage;
 use crate::interface::saisie::{SaisieOrdre, Transbordement};
 use crate::selection::{self, RAYON_AERONEF, RAYON_VEHICULE};
 use crate::state::ClientState;
@@ -56,6 +57,12 @@ pub enum Geste {
     Entrer,
     /// Bâtir les chantiers de la zone.
     Batir,
+    /// Réparer les constructions de la zone.
+    Reparer,
+    /// Démonter une construction.
+    Demonter,
+    /// Renoncer à démonter une construction.
+    Garder,
     /// Porter ce qui manque aux chantiers de la zone.
     Approvisionner,
     /// S'affecter à un incinérateur.
@@ -97,6 +104,9 @@ impl Geste {
             Geste::Apponter => "Se poser sur le pont",
             Geste::Entrer => "Entrer",
             Geste::Batir => "Bâtir",
+            Geste::Reparer => "Réparer",
+            Geste::Demonter => "Démonter",
+            Geste::Garder => "Ne plus démonter",
             Geste::Approvisionner => "Approvisionner les chantiers",
             Geste::Incinerer => "S'affecter à l'incinérateur",
             Geste::Livrer => "Livrer ici",
@@ -150,6 +160,18 @@ impl Prevision {
     }
     fn refus(pourquoi: &'static str) -> Prevision {
         Prevision { geste: Geste::Refus(pourquoi), droit: false, objet: None }
+    }
+}
+
+/// Ce que fera un clic de l'outil Démonter au point `p` du sol, sous le curseur ; `haut` : sur
+/// l'élément du haut de la pile seulement ([`crate::constructions::demontage`]).
+pub(crate) fn demontage(state: &ClientState, p: Option<Pos>, haut: bool) -> Prevision {
+    match p.and_then(|p| crate::constructions::demontage::designee(state, p, haut)) {
+        Some((v, _)) => {
+            let geste = if v.a_demonter() { Geste::Garder } else { Geste::Demonter };
+            Prevision::gauche(geste, Objet::Contour(crate::constructions::contour(state.catalogue.as_ref(), &v)))
+        }
+        None => Prevision::refus("Choisir une construction à démonter"),
     }
 }
 
@@ -314,7 +336,7 @@ impl<'a> Contexte<'a> {
     /// L'ordre le plus parlant d'un clic droit en `p`, et ce qu'il vise.
     fn special(&self, p: Pos) -> Option<(Geste, Objet)> {
         let ordres = self.droit(p);
-        let chantier = || crate::constructions::chantier_sous(self.state, p).map(|v| self.emprise(&v));
+        let chantier = || crate::constructions::chantier_sous(self.state, p);
         ordres.iter().find_map(|(_, o)| match *o {
             Consigne::Embarquer { vehicule } => {
                 let pont = self.state.navires.iter().any(|n| n.numero == vehicule);
@@ -323,8 +345,16 @@ impl<'a> Contexte<'a> {
             Consigne::Entrer { tile, batiment } => {
                 Some((Geste::Entrer, Objet::Contour(self.terrain.contour(tile, batiment)?)))
             }
-            Consigne::Batir { .. } => Some((Geste::Batir, chantier()?)),
-            Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, chantier()?)),
+            Consigne::Batir { .. } => {
+                let v = chantier()?;
+                let geste = match v.ouvrage {
+                    Some(Ouvrage::Reparation) => Geste::Reparer,
+                    Some(Ouvrage::Demontage) => Geste::Demonter,
+                    Some(Ouvrage::Chantier) | None => Geste::Batir,
+                };
+                Some((geste, self.emprise(&v)))
+            }
+            Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
             Consigne::Incinerer { .. } => {
                 let v = crate::constructions::incinerateur_sous(self.state, p)?;
                 Some((Geste::Incinerer, self.emprise(&v)))
@@ -510,7 +540,9 @@ impl<'a> Contexte<'a> {
             v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
         } else if saisie.viser == Some(Ordre::Approvisionner) {
             let vues = crate::constructions::vues(s, p, 3_000.0);
-            v.extend(vues.iter().filter(|x| !x.batie()).map(|x| (x.pos.distance(p), self.emprise(x))));
+            let a_livrer =
+                |x: &&crate::constructions::Vue| matches!(x.ouvrage, Some(Ouvrage::Chantier | Ouvrage::Reparation));
+            v.extend(vues.iter().filter(a_livrer).map(|x| (x.pos.distance(p), self.emprise(x))));
         }
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.truncate(POSSIBLES);
@@ -843,6 +875,17 @@ mod tests {
         assert!(matches!(geste(&s, transvaser, 80.0, 0.0), (Geste::Refus(_), false)));
         let vbci = (&choisies(&[4]), &SaisieOrdre { transvaser: true, ..default() });
         assert_eq!(geste(&s, vbci, 80.0, 0.0), (Geste::Transvaser, false));
+    }
+
+    #[test]
+    fn le_curseur_dit_ce_que_fera_l_outil_demonter() {
+        use crate::constructions::tests::ICI;
+        let s = crate::constructions::demontage::tests::monde();
+        let geste = |x: f32| demontage(&s, Some(ICI.offset([x, 0.0])), false).geste;
+        assert_eq!(geste(0.0), Geste::Demonter);
+        assert_eq!(geste(5.0), Geste::Garder, "à démonter : on y renonce");
+        assert!(matches!(geste(20.0), Geste::Refus(_)));
+        assert!(matches!(demontage(&s, None, false).geste, Geste::Refus(_)), "hors du sol");
     }
 
     #[test]

@@ -903,8 +903,16 @@ pub(crate) mod tests {
             ServerMessage::Constructions { tick: 1, tiles: vec![ConstructionsTile { tile: t, manques, liste }] }
                 .encode()
         };
-        let chantier =
-            ConstructionVue { numero: 1, genre: 0, local: [0.0; 2], cap: 0, niveau: 0, avancement: 3, drapeaux: 0 };
+        let chantier = ConstructionVue {
+            numero: 1,
+            genre: 0,
+            local: [0.0; 2],
+            cap: 0,
+            niveau: 0,
+            avancement: 3,
+            drapeaux: 0,
+            vie: beta1_common::protocol::INTACTE,
+        };
         s.receive(&constructions(vec![ManqueChantier { numero: 1, ressource: 0, quantite: 2.0 }], vec![chantier]));
         assert_eq!((s.manques.len(), s.constructions.len(), s.version_constructions), (1, 1, 1));
         // Chantier fini, plus rien ne manque : la tile n'a plus d'entrée.

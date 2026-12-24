@@ -1,8 +1,8 @@
 //! Barres de progression des actions en cours (D-04), au-dessus de ceux qui les font, sans rien
 //! choisir : chargement, plein, munitions, mise en batterie, tir, soins, corps ramassés ou
-//! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), et chantiers (leur
-//! avancement est dans leur construction). Le bouton « Avancement » ([`crate::calques`]) les
-//! éteint.
+//! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), et constructions :
+//! chantiers, réparations, démontages, barre de vie de celles qui sont endommagées. Le bouton
+//! « Avancement » ([`crate::calques`]) les éteint.
 //!
 //! Plusieurs barres d'une même action au même endroit de l'écran n'en font qu'une, à leur
 //! moyenne : « Chargement ×4 · 45 % ».
@@ -15,7 +15,7 @@ use beta1_common::protocol::BATIE;
 use crate::actions::{BarresPlacees, nom};
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
 use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
-use crate::constructions::{EN_TRAVAUX, travaux};
+use crate::constructions::{EN_TRAVAUX, barre};
 use crate::state::ClientState;
 
 /// Barres à l'écran au plus.
@@ -112,7 +112,8 @@ struct Action {
     etat: Option<&'static str>,
 }
 
-/// Actions en cours ; `pres` : les chantiers qui n'ont pas commencé aussi.
+/// Actions en cours ; `pres` : les chantiers qui n'ont pas commencé et les constructions
+/// endommagées aussi.
 fn actions(state: &ClientState, ex: &Extrapolees, pres: bool) -> Vec<Action> {
     let mut v = Vec::new();
     for a in &state.actions {
@@ -137,14 +138,11 @@ fn actions(state: &ClientState, ex: &Extrapolees, pres: bool) -> Vec<Action> {
         etat: None,
     }));
     for (t, l) in &state.constructions {
-        let chantiers = l.iter().filter(|c| c.avancement != BATIE && (pres || c.avancement > 0));
-        // Sous le chantier : au-dessus, le pictogramme dit ce qui le bloque.
-        v.extend(chantiers.map(|c| Action {
-            pos: Pos { tile: *t, local: c.local },
-            hauteur: None,
-            nom: "Chantier",
-            part: f32::from(c.avancement) / 255.0 * 100.0,
-            etat: Some(travaux(c)),
+        let montrees = l.iter().filter(|c| pres || (1..BATIE).contains(&c.avancement));
+        // Sous la construction : au-dessus, le pictogramme dit ce qui la bloque.
+        v.extend(montrees.filter_map(|c| {
+            let (nom, part, etat) = barre(c)?;
+            Some(Action { pos: Pos { tile: *t, local: c.local }, hauteur: None, nom, part, etat })
         }));
     }
     v

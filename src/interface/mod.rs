@@ -281,7 +281,10 @@ impl Plugin for InterfacePlugin {
                 (choisir_carte, fiche_cliquee).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 ordres.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 patrouille::poser.run_if(jeu_ouvert).run_if(options::menu_ferme),
-                construction::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (construction::choisir, construction::outil_demonter)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
                 construction::fiche,
                 construction::etiquette,
                 construction::liste_chantiers,
@@ -325,6 +328,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Frapper { .. } => "Frapper",
         Consigne::Construire { .. } => "Construire",
         Consigne::Batir { .. } => "Bâtir",
+        Consigne::Demonter { .. } => "Démonter",
         Consigne::Charger { navette: false, .. } => "Charger",
         Consigne::Charger { navette: true, .. } => "Navette",
         Consigne::Ravitailler { .. } => "Ravitailler",

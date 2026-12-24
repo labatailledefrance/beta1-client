@@ -21,6 +21,8 @@ use beta1_common::protocol::{AlerteVue, GenreAlerte, TICKS_PER_SECOND};
 use super::{BANDEAU, BARRE, Suivi, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
+use crate::state::ClientState;
+use crate::textes::Textes;
 
 /// Alertes affichées au plus ; les autres sont comptées.
 const MAX_LIGNES: usize = 6;
@@ -147,7 +149,27 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::Vivres => "Faim, soif",
         GenreAlerte::Attaquee => "Unité attaquée",
         GenreAlerte::ChantierBloque => "Chantier bloqué",
+        GenreAlerte::ConstructionAttaquee => "Construction attaquée",
+        GenreAlerte::ConstructionDetruite => "Construction détruite",
     }
+}
+
+/// Alerte d'une construction, pas d'une unité qu'on choisit et qu'on suit : la vue va à son lieu.
+fn de_construction(g: GenreAlerte) -> bool {
+    matches!(g, GenreAlerte::ChantierBloque | GenreAlerte::ConstructionAttaquee | GenreAlerte::ConstructionDetruite)
+}
+
+/// Nom de ce que vise une alerte : le type de l'unité, ou celui de la construction (numérotée dans
+/// la suite des unités) ; son numéro si on ne la voit pas, ou plus.
+fn nom_vise(s: &ClientState, textes: Option<&Textes>, genre: GenreAlerte, n: u32) -> String {
+    let noms = s.catalogue.as_ref().zip(textes);
+    let nom = if de_construction(genre) {
+        let construction = s.constructions.values().flatten().find(|c| c.numero == n);
+        construction.zip(noms).map(|(x, (c, t))| t.nom_construction(c, x.genre))
+    } else {
+        s.unites.iter().find(|u| u.numero == n).zip(noms).map(|(x, (c, t))| t.nom_unite(c, x.genre))
+    };
+    nom.unwrap_or_else(|| if de_construction(genre) { format!("n° {n}") } else { format!("unité {n}") })
 }
 
 /// Âge en mots : « à l'instant », « 40 s », « 3 min », « 2 h ».
@@ -165,8 +187,8 @@ type Lignes = (Vec<(u32, String, String)>, usize);
 
 /// Lignes à afficher : (unité, texte, âge), les plus récentes d'abord, et le nombre des
 /// autres. `place` lignes tiennent ([`MAX_LIGNES`] au plus) : s'il y en a plus, la dernière
-/// place va à « et N autres » (une au moins reste). `nom` donne le nom d'une unité.
-pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(u32) -> String) -> Lignes {
+/// place va à « et N autres » (une au moins reste). `nom` donne le nom de ce que vise une alerte.
+pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(&AlerteVue) -> String) -> Lignes {
     let mut a: Vec<&AlerteVue> = alertes.iter().collect();
     a.sort_by(|x, y| y.depuis.cmp(&x.depuis).then(x.unite.cmp(&y.unite)));
     let place = place.clamp(1, MAX_LIGNES);
@@ -177,7 +199,7 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, nom: impl Fn(u32) 
         .take(montrees)
         .map(|x| {
             let s = tick.saturating_sub(x.depuis) / u64::from(TICKS_PER_SECOND);
-            (x.unite, format!("{} · {}", genre(x.genre), nom(x.unite)), age(s))
+            (x.unite, format!("{} · {}", genre(x.genre), nom(x)), age(s))
         })
         .collect();
     (l, autres)
@@ -355,13 +377,6 @@ pub(super) fn journal(
         return;
     }
     let zone = vue.0.as_ref().map_or(0, |v| v.zone());
-    let nom = |n: u32| {
-        let genre = s.unites.iter().find(|u| u.numero == n).map(|u| u.genre);
-        match (genre, s.catalogue.as_ref(), sel.textes.as_ref()) {
-            (Some(g), Some(c), Some(t)) => t.nom_unite(c, g),
-            _ => format!("unité {n}"),
-        }
-    };
     let (entrees, pages) = j.page(j.page, place.journal);
     let page = j.page.min(pages - 1);
     let total = j.entrees.len();
@@ -373,7 +388,7 @@ pub(super) fn journal(
                 Some(h) => format!("réglée à {h}"),
                 None => "en cours".to_owned(),
             };
-            (format!("{debut} · {} · {}", genre(e.genre), nom(e.unite)), fin)
+            (format!("{debut} · {} · {}", genre(e.genre), nom_vise(s, sel.textes.as_ref(), e.genre, e.unite)), fin)
         })
         .collect();
     let voulu = (page, pages, lignes);
@@ -460,10 +475,8 @@ pub(super) fn liste(
     if souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        // Un chantier bloqué : la vue y va (ce n'est pas une unité qu'on suit).
-        let chantier =
-            s.alertes.iter().find(|a| a.unite == b.0 && a.genre == GenreAlerte::ChantierBloque).map(|a| a.pos);
-        match (chantier, vue.0.as_ref()) {
+        let construction = s.alertes.iter().find(|a| a.unite == b.0 && de_construction(a.genre)).map(|a| a.pos);
+        match (construction, vue.0.as_ref()) {
             (Some(p), Some(_)) => {
                 suivi.0 = None;
                 viser.write(crate::app::Viser::centre(p));
@@ -474,16 +487,7 @@ pub(super) fn liste(
             }
         }
     }
-    let nom = |n: u32| {
-        let genre = s.unites.iter().find(|u| u.numero == n).map(|u| u.genre);
-        // Un chantier : son type (les chantiers sont numérotés dans la suite des unités).
-        let chantier = || s.constructions.values().flatten().find(|c| c.numero == n).map(|c| c.genre);
-        match (genre, s.catalogue.as_ref(), sel.textes.as_ref()) {
-            (Some(g), Some(c), Some(t)) => t.nom_unite(c, g),
-            (None, Some(c), Some(t)) => chantier().map_or_else(|| format!("unité {n}"), |g| t.nom_construction(c, g)),
-            _ => format!("unité {n}"),
-        }
-    };
+    let nom = |a: &AlerteVue| nom_vise(s, sel.textes.as_ref(), a.genre, a.unite);
     let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, nom);
     if let Ok(mut n) = panneau.single_mut() {
         // Le journal ouvert en tient lieu.
@@ -537,6 +541,14 @@ mod tests {
     }
 
     #[test]
+    fn une_construction_disparue_garde_son_numero() {
+        let s = ClientState::default();
+        assert_eq!(nom_vise(&s, None, GenreAlerte::ConstructionDetruite, 5), "n° 5");
+        assert_eq!(nom_vise(&s, None, GenreAlerte::Attaquee, 5), "unité 5");
+        assert!(de_construction(GenreAlerte::ChantierBloque) && !de_construction(GenreAlerte::Attaquee));
+    }
+
+    #[test]
     fn journal_debut_et_fin() {
         let mut j = Journal::default();
         let a = alerte(1, 100);
@@ -566,11 +578,11 @@ mod tests {
     fn plus_recentes_d_abord_et_bornees() {
         let t = u64::from(TICKS_PER_SECOND);
         let a: Vec<AlerteVue> = (0..9).map(|k| alerte(k, k as u64 * 60 * t)).collect();
-        let (l, autres) = lignes(&a, 8 * 60 * t + 5 * t, MAX_LIGNES, |n| format!("u{n}"));
+        let (l, autres) = lignes(&a, 8 * 60 * t + 5 * t, MAX_LIGNES, |a| format!("u{}", a.unite));
         assert_eq!((l.len(), autres), (MAX_LIGNES - 1, 4), "la dernière place : « et 4 autres »");
         assert_eq!(l[0], (8, "Munitions basses · u8".to_owned(), "à l'instant".to_owned()));
         assert_eq!(l[1].2, "1 min");
-        let vide = |_| String::new();
+        let vide = |_: &AlerteVue| String::new();
         assert_eq!(lignes(&a[..MAX_LIGNES], 0, MAX_LIGNES, vide).0.len(), MAX_LIGNES, "toutes tiennent");
         assert_eq!(lignes(&a, 0, 3, vide).0.len(), 2, "peu de place");
         assert_eq!(lignes(&a, 0, 0, vide).0.len(), 1, "une au moins");
