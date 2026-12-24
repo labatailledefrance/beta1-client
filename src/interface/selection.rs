@@ -15,6 +15,8 @@ pub(super) struct ModeleSelection {
     pub(super) sante: Option<commandement::ResumeSante>,
     /// Provisions des soldats choisis (D-05).
     pub(super) provisions: Option<crate::inventaire::Resume>,
+    /// Attelages et avaries des véhicules choisis.
+    pub(super) vehicules: Option<crate::depannage::Etat>,
     /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
     /// et se met à jour en place, sans reconstruire le panneau.
     pub(super) ordre: Option<&'static str>,
@@ -173,6 +175,9 @@ pub(super) fn selection(
         if let Some(i) = &m.provisions {
             p.spawn(texte(format!("Inventaire : {}", i.texte), 17.0, if i.epuise { CUIVRE } else { PAPIER }));
         }
+        if let Some(e) = &m.vehicules {
+            vehicules(p, e);
+        }
         // Ordre en cours.
         if let Some((nom, detail)) = ordre {
             p.spawn((
@@ -253,6 +258,7 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
         },
         sante: commandement::sante(&sel.selection, &unites),
         provisions: crate::inventaire::resume(&sel.selection, &unites, c, &textes),
+        vehicules: crate::depannage::etat(&sel.selection, &unites),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
         a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
@@ -354,6 +360,22 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: O
             },
         );
     });
+}
+
+/// Attelages des véhicules choisis, un bouton pour dételer, et ce qui est à réparer.
+fn vehicules(p: &mut ChildSpawnerCommands, e: &crate::depannage::Etat) {
+    if let Some(t) = e.attelages() {
+        p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+            l.spawn(texte(t, 17.0, PAPIER));
+            if !e.tracteurs.is_empty() {
+                let ordres = vec![(e.tracteurs.clone(), Consigne::Deteler)];
+                bouton_fiche(l, "Dételer", BoutonFiche::Ordres(ordres, "Dételer"));
+            }
+        });
+    }
+    if let Some(t) = e.reparations() {
+        p.spawn(texte(t, 17.0, CUIVRE));
+    }
 }
 
 /// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous.

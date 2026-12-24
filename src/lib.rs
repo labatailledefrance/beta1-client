@@ -56,6 +56,7 @@ pub mod commandement;
 pub mod credits;
 pub mod curseurs;
 pub mod densite;
+pub mod depannage;
 pub mod designation;
 pub mod donnees;
 pub mod editeur;

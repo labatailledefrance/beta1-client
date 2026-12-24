@@ -12,7 +12,7 @@
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{EtatVehicule, FeuTile, Plages, ServerMessage, TirVue, UniteVue};
+use beta1_common::protocol::{Attelage, EtatVehicule, FeuTile, Plages, ServerMessage, TirVue, UniteVue};
 use beta1_common::tile::sections::GRID;
 
 /// Pièces de la batterie, Lambert-93 (m) : celles du scénario `roscanvel`.
@@ -62,7 +62,7 @@ pub fn pieces(c: &Catalogue) -> Vec<UniteVue> {
             cap,
             drapeaux: 0,
             but: None,
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 }),
+            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre }),
             munitions: [Some(255), None, None, None],
             tourelle: None,
             sante: None,

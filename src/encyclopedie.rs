@@ -9,8 +9,8 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Abri, Catalogue, Categorie, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite, Remise,
-    Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
+    Abri, Catalogue, Categorie, Depannage, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite,
+    Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -340,6 +340,15 @@ impl Livre<'_> {
         s.lien(self.textes.nom_ressource(self.c, r), precise(q, unite), entree(Rubrique::Ressources, r.0));
     }
 
+    /// Ce qu'un dépanneur remorque, et comment.
+    fn depannage(&self, s: &mut Section, d: &Depannage) {
+        let classes = d.classes.iter().filter_map(|i| self.c.itineraires().get(usize::from(i.0)));
+        let noms: Vec<String> = classes.map(|i| self.textes.texte(&format!("itineraire-{}", i.id))).collect();
+        s.ligne("Remorque", noms.join(", "));
+        s.ligne("Attelle en", duree(d.attelage));
+        s.ligne("Vitesse, un véhicule derrière lui", vitesse(d.vitesse));
+    }
+
     /// Ce qu'un incinérateur ou une fosse commune fait des corps (A-16).
     fn traitement(&self, s: &mut Section, t: &Traitement) {
         s.ligne(
@@ -403,6 +412,9 @@ impl Livre<'_> {
                 if let Some(f) = &v.fret {
                     fret(&mut s, f);
                 }
+                if let Some(d) = &v.depannage {
+                    self.depannage(&mut s, d);
+                }
             }
         }
         if u.guidage > 0.0 {
@@ -432,7 +444,14 @@ impl Livre<'_> {
             let n = c.formation(IdFormation(k))?.membres.iter().filter(|m| **m == id).count();
             (n > 0).then(|| format!("×{n}"))
         });
-        vec![s, armes, batit, formations]
+        let mut reparation = Section::new("Réparation en atelier");
+        if let Some(v) = &u.vehicule {
+            for (r, q) in &v.reparation.cout {
+                self.lien_ressource(&mut reparation, *r, *q);
+            }
+            reparation.ligne("Durée", format!("{}, d'une barre de vie vide", duree(v.reparation.duree)));
+        }
+        vec![s, armes, reparation, batit, formations]
     }
 
     fn aeronef(&self, x: &TypeAeronef) -> Vec<Section> {
@@ -635,6 +654,14 @@ impl Livre<'_> {
         if let Some(h) = &x.hopital {
             s.ligne("Blessés opérés à la fois", h.lits.to_string());
             s.ligne("Prend les blessés à", distance(h.rayon));
+        }
+        if let Some(l) = &x.logement {
+            s.ligne("Abrite", format!("{} personnes, à {} au plus", l.places, metres(l.rayon)));
+            s.ligne("Par temps froid", "chauffée au bois d'un dépôt à portée");
+        }
+        if let Some(a) = &x.atelier {
+            s.ligne("Répare", format!("{} véhicules à la fois, à {} au plus", a.postes, metres(a.rayon)));
+            s.ligne("Pièces", format!("d'un dépôt à {} au plus", distance(x.portee_materiaux)));
         }
         if let Some(t) = &x.traitement {
             self.traitement(&mut s, t);
@@ -874,6 +901,8 @@ mod tests {
             franchissable: false,
             emplacement: None,
             hopital: None,
+            logement: None,
+            atelier: None,
             traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {

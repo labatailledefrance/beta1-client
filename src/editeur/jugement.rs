@@ -219,6 +219,8 @@ mod tests {
             franchissable: emplacement.is_some(),
             emplacement,
             hopital: None,
+            logement: None,
+            atelier: None,
             traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {
