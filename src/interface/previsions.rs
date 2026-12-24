@@ -30,7 +30,7 @@ const UNE_HEURE: i64 = 3_600_000;
 const TRANCHE: i64 = 3;
 
 /// Ce que montre le menu, et la tile visée et l'heure pour lesquelles l'annuaire est fait.
-struct Montre {
+pub(super) struct Montre {
     ici: (TileId, i64),
     meteo: PrevisionVue,
     /// `None` : marées pas encore lues ; `Some(None)` : aucune côte à portée.
