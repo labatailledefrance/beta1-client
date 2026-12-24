@@ -219,7 +219,7 @@ mod tests {
             franchissable: emplacement.is_some(),
             emplacement,
             hopital: None,
-            incinerateur: None,
+            traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {
                 points: 3600.0,

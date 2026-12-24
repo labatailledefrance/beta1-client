@@ -71,6 +71,8 @@ pub enum Geste {
     Approvisionner,
     /// S'affecter à un incinérateur.
     Incinerer,
+    /// S'affecter à une fosse commune.
+    Enterrer,
     /// Livrer le lot choisi.
     Livrer,
     /// Tenir ce groupe ravitaillé.
@@ -115,6 +117,7 @@ impl Geste {
             Geste::Garder => "Ne plus démonter",
             Geste::Approvisionner => "Approvisionner les chantiers",
             Geste::Incinerer => "S'affecter à l'incinérateur",
+            Geste::Enterrer => "S'affecter à la fosse commune",
             Geste::Livrer => "Livrer ici",
             Geste::Ravitailler => "Ravitailler ce groupe",
             Geste::Transvaser => "Lui passer la cargaison",
@@ -174,6 +177,9 @@ impl Prevision {
 pub(crate) fn demontage(state: &ClientState, p: Option<Pos>, haut: bool) -> Prevision {
     match p.and_then(|p| crate::constructions::demontage::designee(state, p, haut)) {
         Some((v, _)) => {
+            if let Some(pourquoi) = crate::constructions::demontage::refus(state.catalogue.as_ref(), &v) {
+                return Prevision::refus(pourquoi);
+            }
             let geste = if v.a_demonter() { Geste::Garder } else { Geste::Demonter };
             Prevision::gauche(geste, Objet::Contour(crate::constructions::contour(state.catalogue.as_ref(), &v)))
         }
@@ -299,7 +305,9 @@ impl<'a> Contexte<'a> {
             self.rayon,
             crate::constructions::chantier_sous(self.state, p).map(|v| v.pos),
             self.terrain.batiment_sous(p),
-            crate::constructions::incinerateur_sous(self.state, p).map(|v| v.numero),
+            crate::constructions::site_sous(self.state, p)
+                .filter(|(v, _)| !crate::constructions::fosse_pleine(self.state, v))
+                .map(|(v, _)| v.numero),
         );
         // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser, et les avions
         // embarqués sur un porte-avions.
@@ -370,9 +378,9 @@ impl<'a> Contexte<'a> {
                 Some((geste, self.emprise(&v)))
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
-            Consigne::Incinerer { .. } => {
-                let v = crate::constructions::incinerateur_sous(self.state, p)?;
-                Some((Geste::Incinerer, self.emprise(&v)))
+            Consigne::TraiterCorps { .. } => {
+                let (v, t) = crate::constructions::site_sous(self.state, p)?;
+                Some((if t.fosse() { Geste::Enterrer } else { Geste::Incinerer }, self.emprise(&v)))
             }
             _ => None,
         })
@@ -820,6 +828,7 @@ mod tests {
                 conteneurs: vec![],
                 mairie: false,
                 navire: None,
+                fosse: None,
             }],
             ..ClientState::default()
         }

@@ -9,9 +9,9 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, AlerteVue, BatimentVue, CargaisonVue, ClientMessage, ConstructionVue, Depart, DepotVue, ElementPose,
-    Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason, ServerMessage,
-    TICKS_PER_SECOND, TirVue, UniteVue,
+    ActivesVues, AeronefVue, AlerteVue, BatimentVue, CargaisonVue, ClientMessage, ConstructionVue, Depart, DepotVue,
+    ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason,
+    ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -82,6 +82,8 @@ pub struct ClientState {
     pub densites: BTreeMap<TileId, Vec<u8>>,
     /// Incrémenté à chaque message de densités (la couche se repeint).
     pub version_densites: u64,
+    /// Tiles actives autour de la vue (A-01) ; `None` avant le premier message.
+    pub actives: Option<ActivesVues>,
     /// Unités proches de la vue (dernier message), numéros croissants.
     pub unites: Vec<UniteVue>,
     /// Aéronefs proches de la vue (dernier message), numéros croissants.
@@ -212,6 +214,7 @@ impl Default for ClientState {
             zombies: ZombiesSuivis::default(),
             densites: BTreeMap::new(),
             version_densites: 0,
+            actives: None,
             unites: Vec::new(),
             aeronefs: Vec::new(),
             navires: Vec::new(),
@@ -377,9 +380,7 @@ impl ClientState {
                 }
             }
             (Ok(ServerMessage::Densites { tiles, .. }), ConnectionStatus::Connected) => {
-                for t in tiles {
-                    self.densites.insert(t.tile, t.niveaux);
-                }
+                self.densites.extend(tiles.into_iter().map(|t| (t.tile, t.niveaux)));
                 self.version_densites += 1;
             }
             (
@@ -509,6 +510,7 @@ impl ClientState {
                 }
             }
             (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
+            (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Nucleaire { explosions }), ConnectionStatus::Connected) => self.nucleaires = explosions,
             (Ok(ServerMessage::Votes { tick, votes }), ConnectionStatus::Connected) => {
@@ -1071,6 +1073,18 @@ pub(crate) mod tests {
         s.receive(&ServerMessage::Corps { tick: 80, tiles: vec![CorpsTile { tile: t, cases: vec![] }] }.encode());
         assert!(s.corps.is_empty(), "liste vide : plus de corps dans la tile");
         assert_eq!((s.version_corps, s.invalid), (2, 0));
+    }
+
+    #[test]
+    fn tiles_actives_recues() {
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        assert!(s.actives.is_none(), "rien n'est grisé avant de savoir");
+        for active in [true, false] {
+            let v = ActivesVues::autour(BREST.tile, |t| active && t == BREST.tile);
+            s.receive(&ServerMessage::Actives(v).encode());
+            assert_eq!(s.actives.map(|v| v.active(BREST.tile)), Some(active));
+        }
     }
 
     #[test]

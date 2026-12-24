@@ -487,6 +487,7 @@ mod tests {
             conteneurs: vec![],
             mairie: false,
             navire: None,
+            fosse: None,
         };
         // Le plus proche est vide : c'est le suivant qui s'ouvre.
         let (a, b, e) = (d(0, &[(0, 0.0)]), d(1, &[(0, 5000.0), (1, 500.0)]), d(2, &[(1, 10.0)]));

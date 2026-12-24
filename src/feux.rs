@@ -13,7 +13,9 @@
 //!   avec le vent ;
 //! - une **lueur** orange sur ce qui entoure le foyer, qui vacille (fixe et flammes moins
 //!   vives en mode épilepsie, C-08) ;
-//! - le **sol brûlé** : des bandes noircies, une par plage de cases d'une ligne.
+//! - le **sol brûlé** : des bandes noircies, une par plage de cases d'une ligne ;
+//! - au-dessus d'un **incinérateur en marche** (A-16), une fumée plus mince : les zombies la voient
+//!   aussi.
 //!
 //! Toute l'animation est dans le shader (`feu.wesl`) : le CPU ne refait le
 //! maillage d'une tile que quand son feu change (toutes les 2 s au plus).
@@ -35,7 +37,7 @@ use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, Speci
 use bevy::shader::ShaderRef;
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{BATIMENT_EFFONDRE, BATIMENT_EN_FEU, FeuTile, TICKS_PER_SECOND};
+use beta1_common::protocol::{BATIMENT_EFFONDRE, BATIMENT_EN_FEU, FeuTile, GenreAction, TICKS_PER_SECOND, ZoneActive};
 
 use crate::app::{DonneesRes, GlobeRes, StateRes, VueRes};
 use crate::arbres::Foret;
@@ -74,6 +76,12 @@ const BRAISES_MAX: usize = 2500;
 const FUMEES_MAX: usize = 120;
 /// Temps de maillage des feux par image : le reste attend l'image suivante.
 const BUDGET_MAILLAGE: std::time::Duration = std::time::Duration::from_millis(6);
+/// Bouffées de fumée d'un incinérateur.
+const BOUFFEES: u64 = 6;
+/// Hauteur au-dessus de son pied d'où part une bouffée (m, `feu.wesl`) : les cimes d'un incendie.
+const DEPART_FUMEE: f32 = 25.0;
+/// Haut de la cheminée d'un incinérateur, au-dessus du sol (m).
+const CHEMINEE: f32 = 3.0;
 /// Longueur d'un pan de sol brûlé (cases de 2 m).
 const PAN: u32 = 5;
 
@@ -214,6 +222,8 @@ struct Rendu {
     souffle: u32,
     /// Clé du feu des bâtiments (P-27) : état reçu et bâtiments chargés.
     bati: (usize, usize),
+    /// Incinérateurs en marche (repère de la tile).
+    fours: Vec<[f32; 2]>,
     flammes: Option<(Entity, Handle<Mesh>)>,
     fumee: Option<(Entity, Handle<Mesh>)>,
     brule: Option<(Entity, Handle<Mesh>)>,
@@ -327,6 +337,29 @@ pub(crate) struct BatimentEnFeu {
     pub rayon: f32,
     pub effondre: bool,
     pub graine: u64,
+}
+
+/// Incinérateurs en marche (A-16), par tile : d'où monte leur fumée, dans le repère de la tile.
+fn incinerateurs(zones: &[ZoneActive]) -> BTreeMap<TileId, Vec<[f32; 2]>> {
+    let mut v: BTreeMap<TileId, Vec<[f32; 2]>> = BTreeMap::new();
+    for z in zones.iter().filter(|z| z.genre == GenreAction::Incineration) {
+        let Pos { tile, local } = z.pos.normalized();
+        v.entry(tile).or_default().push(local);
+    }
+    v
+}
+
+/// Fumée des incinérateurs `fours` d'une tile : une colonne mince, de la cheminée.
+fn fumer(fours: &[[f32; 2]], sol: &Sol, fumee: &mut Elements) {
+    for (i, p) in fours.iter().enumerate() {
+        let u = |k: u64| tirage((i as u64) << 8 | k);
+        let pied = [p[0], p[1], sol.altitude(*p) + CHEMINEE - DEPART_FUMEE];
+        for k in 0..BOUFFEES {
+            // Les bouffées se suivent, à peu près au même rythme.
+            let phase = (k as f32 + 0.5 * u(k)) / BOUFFEES as f32;
+            fumee.ajouter(pied, 5.0 + 2.0 * u(16 + k), phase, FUMEE, 0.7, 70.0 + 30.0 * u(32 + k));
+        }
+    }
 }
 
 /// Flammes au plus des bâtiments d'une tile.
@@ -770,20 +803,14 @@ fn mailler(
     });
     let (mat_flammes, mat_fumee, mat_brule) = (communs.flammes.clone(), communs.fumee.clone(), communs.brule.clone());
     let mat_lueur = communs.lueur.clone();
+    let mut fours = incinerateurs(&state.0.zones_actives);
+    let recues = state.0.feux.keys().chain(state.0.feux_bati.keys()).chain(fours.keys()).copied();
+    let toutes: std::collections::BTreeSet<TileId> = recues.chain(prevision.tiles()).collect();
     // Tiles oubliées par l'état (hors de portée) : rien à garder.
-    let partis: Vec<TileId> = f
-        .tiles
-        .keys()
-        .filter(|t| {
-            !state.0.feux.contains_key(t) && !state.0.feux_bati.contains_key(t) && prevision.etat(**t).is_none()
-        })
-        .copied()
-        .collect();
+    let partis: Vec<TileId> = f.tiles.keys().filter(|t| !toutes.contains(t)).copied().collect();
     for r in partis.iter().filter_map(|t| f.tiles.remove(t)) {
         rendre(&mut commands, &mut meshes, r);
     }
-    let toutes: std::collections::BTreeSet<TileId> =
-        state.0.feux.keys().chain(state.0.feux_bati.keys()).copied().chain(prevision.tiles()).collect();
     // Les plus proches de la vue d'abord, dans un budget de temps par image : à l'éclair, toutes
     // les tiles prévues changent à la fois (P-27).
     let mut toutes: Vec<TileId> = toutes.into_iter().collect();
@@ -804,10 +831,10 @@ fn mailler(
         let feux_bati = state.0.feux_bati.get(t);
         let bati_tile = terrain.bati(*t);
         let bati = (feux_bati.map_or(0, |a| std::sync::Arc::as_ptr(a) as usize), bati_tile.map_or(0, |b| b.bats.len()));
-        let a_faire = f
-            .tiles
-            .get(t)
-            .is_none_or(|r| r.etat != *etat || r.arbres != arbres || r.souffle != souffle || r.bati != bati);
+        let fours = fours.remove(t).unwrap_or_default();
+        let a_faire = f.tiles.get(t).is_none_or(|r| {
+            r.etat != *etat || r.arbres != arbres || r.souffle != souffle || r.bati != bati || r.fours != fours
+        });
         if !a_faire {
             continue;
         }
@@ -816,6 +843,7 @@ fn mailler(
             arbres,
             souffle,
             bati,
+            fours: Vec::new(),
             flammes: None,
             fumee: None,
             brule: None,
@@ -833,7 +861,9 @@ fn mailler(
         };
         let abattu =
             |p: [f32; 2], rotation: f32| crate::nucleaire::abattu(&nucleaire, Pos { tile: *t, local: p }, rotation);
-        let (feu, fumee) = elements(*t, etat, sol, foret, &abattu, &en_feu);
+        let (feu, mut fumee) = elements(*t, etat, sol, foret, &abattu, &en_feu);
+        fumer(&fours, sol, &mut fumee);
+        r.fours = fours;
         placer(&mut commands, &mut meshes, &mut r.flammes, feu.maillage(), &mat_flammes, true);
         placer(&mut commands, &mut meshes, &mut r.fumee, fumee.maillage(), &mat_fumee, true);
         placer(&mut commands, &mut meshes, &mut r.brule, sol_brule(etat, sol), &mat_brule, false);
@@ -1098,6 +1128,15 @@ mod tests {
         assert_eq!(genres(&feu, FLAMME), 1000);
         assert!(genres(&feu, BRAISE) > 100);
         assert!(genres(&fumee, FUMEE) >= 3);
+        // Un incinérateur en marche : une colonne de plus, depuis sa cheminée.
+        let zone = |genre| ZoneActive { pos: Pos { tile: t, local: [510.0, 0.0] }, genre, part: 0 };
+        let fours = incinerateurs(&[zone(GenreAction::Inhumation), zone(GenreAction::Incineration)]);
+        let voisine = TileId { ix: 176, iy: 6825 };
+        assert_eq!(fours, BTreeMap::from([(voisine, vec![[-490.0, 0.0]])]), "une fosse ne fume pas");
+        let mut colonne = Elements::default();
+        fumer(&fours[&voisine], &plat(), &mut colonne);
+        assert_eq!(genres(&colonne, FUMEE), BOUFFEES as usize);
+        assert_eq!(colonne.pied[0], [-490.0, 0.0, CHEMINEE - DEPART_FUMEE]);
         // Rien sans case en feu.
         let vide = FeuTile { en_feu: Plages::default(), ..e };
         assert!(elements(t, &vide, &plat(), None, &|_, _| None, &[]).0.maillage().is_none());

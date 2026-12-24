@@ -93,7 +93,8 @@ fn vertex(s: Sommet) -> Sortie {
     } else if genre < 1.5 {
         // Fumée : monte, grossit, dérive au vent, s'efface.
         let a = fract(t / VIE_FUMEE + phase);
-        // Elle part au-dessus des cimes et monte vite au début (la chaleur la porte).
+        // Elle part au-dessus des cimes (25 m : DEPART_FUMEE de feux.rs) et monte vite au début (la
+        // chaleur la porte).
         let centre = pied + vec3(0.0, 0.0, 25.0 + sqrt(a) * s.param.z) + vec3(vent * a * VIE_FUMEE * 0.85, 0.0);
         let tl = taille * (0.8 + 2.4 * a);
         pos = centre + (droite_cam * s.coin.x * 0.5 + haut_cam * (s.coin.y - 0.5)) * tl;

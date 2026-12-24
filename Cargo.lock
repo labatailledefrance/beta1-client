@@ -469,6 +469,7 @@ dependencies = [
  "bevy_egui",
  "blake3",
  "earcutr",
+ "naga",
  "rfd",
  "rustls",
  "rustls-platform-verifier",
@@ -484,8 +485,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.82.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.82.0#7e7b1510e7945d5c340d7c51373437ee5cd159a0"
+version = "0.84.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.84.0#f159e03a26d3960318f1b7bfce4e7f8f38a2f37a"
 dependencies = [
  "blake3",
  "libm",

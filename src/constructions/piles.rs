@@ -437,6 +437,7 @@ mod tests {
             conteneurs: vec![ConteneurVue { contenu: vec![(3, 500.0)] }],
             mairie: false,
             navire: None,
+            fosse: None,
         }
     }
 

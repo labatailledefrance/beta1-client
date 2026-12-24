@@ -10,7 +10,7 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Catalogue, Categorie, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite, Remise,
-    TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
+    Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -329,6 +329,27 @@ impl Livre<'_> {
         s.lien(self.textes.nom_ressource(self.c, r), precise(q, unite), entree(Rubrique::Ressources, r.0));
     }
 
+    /// Ce qu'un incinérateur ou une fosse commune fait des corps (A-16).
+    fn traitement(&self, s: &mut Section, t: &Traitement) {
+        s.ligne(
+            if t.fosse() { "Corps mis en terre" } else { "Corps brûlés" },
+            format!("{} par heure", arrondi(t.debit)),
+        );
+        if let Some(n) = t.capacite {
+            s.ligne("Contient", format!("{} corps, puis il en faut une autre", arrondi(n as f32)));
+            s.ligne("Démontage", "impossible une fois creusée");
+        }
+        s.ligne("Équipes", format!("cherchent les corps à {}", distance(t.portee)));
+        s.ligne("Moral des équipes", format!("baisse {} fois plus vite qu'à ramasser les corps", nombre(t.moral)));
+        if t.fumee > 0.0 {
+            s.ligne("Fumée", format!("attire les zombies à {}, plus loin sous le vent", distance(t.fumee)));
+        }
+        if let Some((r, q)) = t.combustible {
+            s.ligne("Pour chaque corps", "");
+            self.lien_ressource(s, r, q);
+        }
+    }
+
     /// Section des entrées d'une rubrique que retient `garder` : (rang) → valeur affichée.
     fn renvois(&self, titre: &'static str, r: Rubrique, garder: impl Fn(u16) -> Option<String>) -> Section {
         let mut s = Section::new(titre);
@@ -602,13 +623,8 @@ impl Livre<'_> {
             s.ligne("Blessés opérés à la fois", h.lits.to_string());
             s.ligne("Prend les blessés à", distance(h.rayon));
         }
-        if let Some(i) = &x.incinerateur {
-            s.ligne("Corps brûlés", format!("{} par heure", arrondi(i.debit)));
-            s.ligne("Équipes", format!("cherchent les corps à {}", distance(i.portee)));
-            if let Some((r, q)) = i.combustible {
-                s.ligne("Pour chaque corps", "");
-                self.lien_ressource(&mut s, r, q);
-            }
+        if let Some(t) = &x.traitement {
+            self.traitement(&mut s, t);
         }
         match x.remise {
             Some(Remise::Cratere) => s.ligne("Une fois bâti", "les cratères de son emprise sont comblés"),
@@ -686,7 +702,10 @@ impl Livre<'_> {
         s.ligne("Voit à, en ville", distance(z.portee_vue_ville));
         s.ligne("Voit à, la nuit", de_nuit(z.vue_de_nuit));
         s.ligne("Sent à", metres(z.rayon_odorat));
-        s.ligne("Attiré par la fumée à", distance(z.rayon_fumee));
+        s.ligne("Attiré par la fumée d'un incendie à", distance(z.rayon_fumee));
+        s.ligne("Le vent porte la fumée", format!("jusqu'au double, dès {}", vitesse(z.vent_fumee)));
+        let part = format!("{} % d'entre eux par minute", arrondi(z.migration * 100.0));
+        s.ligne("Loin de nous, avancent vers le bruit", part);
         s.ligne("Oublie une proie perdue après", ticks(z.memoire_proie));
         s.ligne("Donne l'alerte autour de lui à", metres(z.rayon_relais));
         let mut morsure = Section::new("Morsure et mort");
@@ -842,7 +861,7 @@ mod tests {
             franchissable: false,
             emplacement: None,
             hopital: None,
-            incinerateur: None,
+            traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {
                 points: 3600.0,

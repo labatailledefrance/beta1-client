@@ -26,6 +26,7 @@ enum Dessin {
     Livrer,
     Naviguer,
     Bruler,
+    Enterrer,
     Viser,
     Interdit,
 }
@@ -41,6 +42,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
         Geste::Approvisionner | Geste::Livrer | Geste::Ravitailler | Geste::Transvaser => Dessin::Livrer,
         Geste::Vider | Geste::Debarquer => Dessin::Naviguer,
         Geste::Incinerer => Dessin::Bruler,
+        Geste::Enterrer => Dessin::Enterrer,
         Geste::Decontaminer | Geste::Tracer => Dessin::Viser,
         Geste::Refus(_) | Geste::Bloque => Dessin::Interdit,
     })
@@ -64,8 +66,35 @@ const FLECHE: &[&str] = &[
     "     ##",
 ];
 
+/// Viseur, dessiné seul : le point visé est son centre.
+const VISEUR: &[&str] = &[
+    "          ###          ",
+    "          ###          ",
+    "       #########       ",
+    "     ####     ####     ",
+    "    ##           ##    ",
+    "   ##             ##   ",
+    "   ##             ##   ",
+    "  ##               ##  ",
+    "  ##               ##  ",
+    "  #                 #  ",
+    "####       #       ####",
+    "####      ###      ####",
+    "####       #       ####",
+    "  #                 #  ",
+    "  ##               ##  ",
+    "  ##               ##  ",
+    "   ##             ##   ",
+    "   ##             ##   ",
+    "    ##           ##    ",
+    "     ####     ####     ",
+    "       #########       ",
+    "          ###          ",
+    "          ###          ",
+];
+
 impl Dessin {
-    const TOUS: [Dessin; 9] = [
+    const TOUS: [Dessin; 10] = [
         Dessin::Choisir,
         Dessin::Aller,
         Dessin::Entrer,
@@ -73,6 +102,7 @@ impl Dessin {
         Dessin::Livrer,
         Dessin::Naviguer,
         Dessin::Bruler,
+        Dessin::Enterrer,
         Dessin::Viser,
         Dessin::Interdit,
     ];
@@ -174,32 +204,21 @@ impl Dessin {
                 " ###  #### ",
                 "  #######  ",
             ],
-            // Un viseur, seul : le point visé est son centre.
-            Dessin::Viser => &[
-                "          ###          ",
-                "          ###          ",
-                "       #########       ",
-                "     ####     ####     ",
-                "    ##           ##    ",
-                "   ##             ##   ",
-                "   ##             ##   ",
-                "  ##               ##  ",
-                "  ##               ##  ",
-                "  #                 #  ",
-                "####       #       ####",
-                "####      ###      ####",
-                "####       #       ####",
-                "  #                 #  ",
-                "  ##               ##  ",
-                "  ##               ##  ",
-                "   ##             ##   ",
-                "   ##             ##   ",
-                "    ##           ##    ",
-                "     ####     ####     ",
-                "       #########       ",
-                "          ###          ",
-                "          ###          ",
+            // Une pelle.
+            Dessin::Enterrer => &[
+                "   #####   ",
+                "     #     ",
+                "     #     ",
+                "     #     ",
+                "     #     ",
+                "  #######  ",
+                "  #######  ",
+                "  #######  ",
+                "   #####   ",
+                "    ###    ",
+                "     #     ",
             ],
+            Dessin::Viser => VISEUR,
             // Un rond barré.
             Dessin::Interdit => &[
                 "   #####   ",

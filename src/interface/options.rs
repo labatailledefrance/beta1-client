@@ -21,7 +21,7 @@ use super::patrouille::Patrouillage;
 use super::{Bloque, Suivi};
 use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
 use crate::app::Polices;
-use crate::app::{CameraPrincipale, Mode, ServeurRes, jeu_ouvert};
+use crate::app::{Mode, ServeurRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
@@ -29,7 +29,6 @@ use crate::dossiers::{ecrire_pref, lire_pref};
 use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
 };
-use crate::pixel::Pixel;
 use crate::reseau::Requetes;
 
 /// Fichiers de préférences.
@@ -447,13 +446,11 @@ fn apprendre(mut lues: MessageReader<KeyboardInput>, mut touches: ResMut<Touches
     }
 }
 
-/// Applique les réglages graphiques quand ils changent : distances, passe pixel art,
+/// Applique les réglages graphiques quand ils changent (la passe pixel art lit le sien) : distances,
 /// ombres, fenêtre (au jeu seulement : l'éditeur garde la sienne).
 fn appliquer(
     g: Res<Graphismes>,
     mode: Res<Mode>,
-    mut commands: Commands,
-    cameras: Query<(Entity, Has<Pixel>), With<CameraPrincipale>>,
     carte_ombres: Option<ResMut<DirectionalLightShadowMap>>,
     mut fenetres: Query<&mut Window, With<PrimaryWindow>>,
     mut fait: Local<bool>,
@@ -463,14 +460,6 @@ fn appliquer(
     }
     *fait = true;
     crate::options::publier(&g);
-    let pixel = g.pixel && crate::pixel::active();
-    for (e, a) in &cameras {
-        if pixel && !a {
-            commands.entity(e).insert(Pixel::retenu(0.5));
-        } else if !pixel && a {
-            commands.entity(e).remove::<Pixel>();
-        }
-    }
     if let Some(mut o) = carte_ombres
         && o.size != g.carte_ombres
     {

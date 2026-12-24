@@ -95,6 +95,8 @@ pub mod vue;
 /// Aperçus 3D de l'interface : le modèle d'un élément du jeu, qui tourne.
 mod apercus;
 mod app;
+/// Brouillard de guerre : les tiles inactives, ternies.
+mod brouillard;
 mod calques;
 mod carte_lieux;
 mod charte;
