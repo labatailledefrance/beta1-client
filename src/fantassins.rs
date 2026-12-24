@@ -112,6 +112,12 @@ impl FantassinsRes {
         }
     }
 
+    /// Modèles à demander au prochain passage de [`charger`].
+    #[cfg(test)]
+    pub(crate) fn a_demander(&self) -> Vec<String> {
+        self.manquants.lock().map(|m| m.iter().cloned().collect()).unwrap_or_default()
+    }
+
     /// Le personnage `nom`, s'il est prêt : maillage, matériau, et ses sommets à sa première image.
     #[allow(clippy::type_complexity)]
     pub fn au_repos(&self, nom: &str) -> Option<(Handle<Mesh>, Handle<MatFoule>, &[[f32; 3]])> {
