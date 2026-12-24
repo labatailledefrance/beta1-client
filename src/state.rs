@@ -1202,8 +1202,10 @@ mod tests_meteo {
             numero: 7,
             etat: EtatItineraire::Pret,
             points: vec![PointItineraire::new(p.offset([30.0, 40.0]), 1.5)],
+            suite: Default::default(),
         };
-        let calcul = ItineraireVue { numero: 9, etat: EtatItineraire::Calcul, points: vec![] };
+        let sans_points = |etat| ItineraireVue { numero: 9, etat, points: vec![], suite: Default::default() };
+        let calcul = sans_points(EtatItineraire::Calcul);
         s.receive(&ServerMessage::Itineraires { tick: 101, itineraires: vec![pret, calcul] }.encode());
         assert_eq!(s.itineraires.len(), 2);
         // Unité 7 hors de l'état des unités : départ au premier point.
@@ -1211,7 +1213,7 @@ mod tests_meteo {
         assert!(r.distance < 0.01);
         assert!(s.itineraires[&9].restant(p).is_none());
         // Un nouvel envoi remplace l'ancien.
-        let echec = ItineraireVue { numero: 9, etat: EtatItineraire::Echec, points: vec![] };
+        let echec = sans_points(EtatItineraire::Echec);
         s.receive(&ServerMessage::Itineraires { tick: 102, itineraires: vec![echec] }.encode());
         assert_eq!(s.itineraires[&9].etat, EtatItineraire::Echec);
         assert_eq!(s.itineraires.len(), 2);
