@@ -26,13 +26,15 @@ pub fn nom(g: GenreAction) -> &'static str {
         GenreAction::Largage => "Largage",
         GenreAction::Emballage => "Emballage",
         GenreAction::Deballage => "Déballage",
+        GenreAction::Attelage => "Attelage",
+        GenreAction::Reparation => "Réparation",
     }
 }
 
 /// Se fait sans ordre, l'unité tient sa position pendant ce temps : le plein, les munitions,
-/// les soins.
+/// les soins, la réparation en atelier.
 fn sans_ordre(g: GenreAction) -> bool {
-    matches!(g, GenreAction::Carburant | GenreAction::Munitions | GenreAction::Soins)
+    matches!(g, GenreAction::Carburant | GenreAction::Munitions | GenreAction::Soins | GenreAction::Reparation)
 }
 
 /// Ce que font sur ordre les unités `choisies`, sans but où aller : le nom de leur travail et son

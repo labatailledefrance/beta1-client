@@ -79,6 +79,8 @@ pub enum Geste {
     Ravitailler,
     /// Passer la cargaison à ce véhicule.
     Transvaser,
+    /// Remorquer ce véhicule jusqu'à l'atelier.
+    Depanner,
     /// Vider ce navire avec les engins de débarquement.
     Vider,
     /// Débarquer sur cette grève.
@@ -121,6 +123,7 @@ impl Geste {
             Geste::Livrer => "Livrer ici",
             Geste::Ravitailler => "Ravitailler ce groupe",
             Geste::Transvaser => "Lui passer la cargaison",
+            Geste::Depanner => "Dépanner",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Decontaminer => "Décontaminer ici",
@@ -321,6 +324,7 @@ impl<'a> Contexte<'a> {
                 .is_some_and(|p| p.avions);
             selection::apponter(&mut o, &self.aeronefs, c, n, avions);
         }
+        crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin.
         o.push((self.navires_choisis(), Consigne::Rejoindre { but: p }));
@@ -378,6 +382,7 @@ impl<'a> Contexte<'a> {
                 Some((geste, self.emprise(&v)))
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
+            Consigne::Depanner { vehicule } => Some((Geste::Depanner, Objet::Numero(vehicule))),
             Consigne::TraiterCorps { .. } => {
                 let (v, t) = crate::constructions::site_sous(self.state, p)?;
                 Some((if t.fosse() { Geste::Enterrer } else { Geste::Incinerer }, self.emprise(&v)))
@@ -526,7 +531,8 @@ impl<'a> Contexte<'a> {
         v
     }
 
-    /// Choix possibles quand un ordre attend sa cible, les plus proches de `p` d'abord.
+    /// Choix possibles quand un ordre attend sa cible, les plus proches de `p` d'abord ; sinon, ce que
+    /// les dépanneurs choisis peuvent aller chercher.
     pub fn possibles(&self, p: Pos) -> Vec<Objet> {
         let (s, sel, saisie) = (self.state, self.sel, self.saisie);
         let c = s.catalogue.as_ref();
@@ -566,6 +572,9 @@ impl<'a> Contexte<'a> {
             let a_livrer =
                 |x: &&crate::constructions::Vue| matches!(x.ouvrage, Some(Ouvrage::Chantier | Ouvrage::Reparation));
             v.extend(vues.iter().filter(a_livrer).map(|x| (x.pos.distance(p), self.emprise(x))));
+        } else {
+            let pannes = crate::depannage::a_depanner(&sel.selection, &self.unites, c);
+            v.extend(pannes.into_iter().map(|(u, _)| (u.pos.distance(p), Objet::Numero(u.numero))));
         }
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.truncate(POSSIBLES);
@@ -805,12 +814,12 @@ pub fn suivre_curseur(
 mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_navires, n, u};
-    use beta1_common::protocol::{DepotVue, EtatVehicule};
+    use beta1_common::protocol::{Attelage, DepotVue, EtatVehicule};
 
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
     /// 11 : ferry plein) et un dépôt (0).
     fn monde() -> ClientState {
-        let vehicule = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
+        let vehicule = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
         let mut vbci = u(4, 4, [50.0, 0.0]);
         vbci.vehicule = vehicule;
         let mut camion = u(5, 5, [80.0, 0.0]);

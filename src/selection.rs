@@ -660,6 +660,8 @@ mod tests {
                 souffle: [15.0, 40.0],
                 gue: 1.0,
                 fret: None,
+                depannage: None,
+                reparation: beta1_common::catalogue::Reparation { cout: vec![], duree: 4800.0 },
             }),
             ..unite(id)
         };
@@ -742,8 +744,8 @@ mod tests {
 
     #[test]
     fn clic_droit_sur_un_site_de_traitement() {
-        use beta1_common::protocol::EtatVehicule;
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
+        use beta1_common::protocol::{Attelage, EtatVehicule};
+        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
         let unites = [
             u(0, 0, [0.0, 0.0]),
             u(1, 0, [2.0, 0.0]),
@@ -870,8 +872,8 @@ mod tests {
 
     #[test]
     fn vehicules_embarquer_rouler_debarquer() {
-        use beta1_common::protocol::{EtatVehicule, U_EN_MARCHE};
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
+        use beta1_common::protocol::{Attelage, EtatVehicule, U_EN_MARCHE};
+        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
         let vbci = UniteVue { vehicule: etat, ..u(10, 3, [30.0, 0.0]) };
         let leclerc = UniteVue { vehicule: etat, ..u(11, 2, [60.0, 0.0]) };
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), vbci, leclerc];
