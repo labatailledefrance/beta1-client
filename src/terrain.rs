@@ -53,6 +53,7 @@ use crate::relief::Sol;
 use crate::rendu::{MatArbre, MatBatiment, MatDetail, MatRoute, MatSol};
 use crate::reseau::Requetes;
 use crate::routes::Routes;
+use crate::state::ClientState;
 
 mod bati;
 mod bati_detail;
@@ -368,14 +369,24 @@ impl Terrain {
     /// Bâtiment où l'on peut entrer sous `p` (B-02) : la tile qui le possède et son
     /// identifiant, s'il y en a un dans les tiles chargées autour.
     pub fn batiment_sous(&self, p: Pos) -> Option<(TileId, u64)> {
+        self.occupable_sous(p).map(|(t, _, id)| (t, id))
+    }
+
+    /// Le même, si l'on peut y entrer d'après l'état reçu ([`ClientState::habitable`]).
+    pub fn batiment_habitable_sous(&self, p: Pos, state: &ClientState) -> Option<(TileId, u64)> {
+        self.occupable_sous(p).filter(|&(t, i, _)| state.habitable(t, i)).map(|(t, _, id)| (t, id))
+    }
+
+    /// Bâtiment occupable sous `p` : sa tile, son rang dans la section de la tile, son identifiant.
+    fn occupable_sous(&self, p: Pos) -> Option<(TileId, usize, u64)> {
         for t in piste::tiles_autour(p.tile) {
             let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { continue };
             let q = Pos { tile: t, local: [0.0; 2] }.vector_to(p);
-            if let Some(b) = bati.bats.iter().find(|b| {
+            if let Some((i, b)) = bati.bats.iter().enumerate().find(|(_, b)| {
                 beta1_common::batiment::occupable(b)
                     && b.polygons.iter().filter_map(|x| x.first()).any(|anneau| dedans(anneau, q))
             }) {
-                return Some((t, b.id));
+                return Some((t, i, b.id));
             }
         }
         None
