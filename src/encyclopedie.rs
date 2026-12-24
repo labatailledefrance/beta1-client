@@ -704,6 +704,8 @@ impl Livre<'_> {
         s.ligne("Sent à", metres(z.rayon_odorat));
         s.ligne("Attiré par la fumée d'un incendie à", distance(z.rayon_fumee));
         s.ligne("Le vent porte la fumée", format!("jusqu'au double, dès {}", vitesse(z.vent_fumee)));
+        let part = format!("{} % d'entre eux par minute", arrondi(z.migration * 100.0));
+        s.ligne("Loin de nous, avancent vers le bruit", part);
         s.ligne("Oublie une proie perdue après", ticks(z.memoire_proie));
         s.ligne("Donne l'alerte autour de lui à", metres(z.rayon_relais));
         let mut morsure = Section::new("Morsure et mort");

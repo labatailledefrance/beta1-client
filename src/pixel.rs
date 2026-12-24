@@ -4,6 +4,10 @@
 //! d'après la profondeur assombris de 17 %, sans tramage. Shader `pixel.wesl`, adapté de
 //! pixelart-gaussiansplat (Mert Cobanov, MIT).
 //!
+//! Elle porte aussi le voile du brouillard de guerre ([`crate::brouillard`], A-01) : elle a déjà la
+//! couleur en OKLab et la profondeur, donc la tile de chaque pixel. L'option « Passe pixel art »
+//! coupe la palette et les contours, pas ce voile ; sans aucun des trois, l'image passe telle quelle.
+//!
 //! Posée sur la caméra principale avec un `DepthPrepass`, sans MSAA ; elle
 //! s'exécute après le tonemapping. `LBDF_PIXEL=0` la coupe (image brute).
 
@@ -21,6 +25,9 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
+use crate::brouillard::Brouillard;
+use crate::options::Graphismes;
+
 /// Réglages de la passe, en uniformes.
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
 #[extract_app(RenderApp)]
@@ -31,6 +38,12 @@ pub struct Pixel {
     pub s: Vec4,
     /// Palette en OKLab.
     pub lab: [Vec4; 64],
+    /// Matrice clip → monde (repère du rendu).
+    pub monde_de_clip: Mat4,
+    /// Brouillard de guerre : coin sud-ouest de ses tiles (m, repère du rendu), force (0..1).
+    pub voile: Vec4,
+    /// Tiles sous le brouillard, un bit chacune, d'ouest en est puis du sud au nord.
+    pub grisees: [UVec4; 8],
 }
 
 /// Palette écrite à la main (sRGB) : pierre, ardoise, sable, herbe, mer,
@@ -73,7 +86,21 @@ impl Pixel {
         for (k, c) in PALETTE.iter().enumerate() {
             lab[k] = oklab(*c);
         }
-        Pixel { r: Vec4::new(1.0, 1.0, 0.5, 0.0), s: Vec4::new(proche, PALETTE.len() as f32, FORCE, 0.0), lab }
+        let mut p = Pixel {
+            r: Vec4::X,
+            s: Vec4::new(proche, PALETTE.len() as f32, FORCE, 0.0),
+            lab,
+            monde_de_clip: Mat4::IDENTITY,
+            voile: Vec4::ZERO,
+            grisees: [UVec4::ZERO; 8],
+        };
+        p.choisir(true);
+        p
+    }
+
+    /// Avec ou sans la palette et les contours (option « Passe pixel art »).
+    fn choisir(&mut self, art: bool) {
+        (self.r.y, self.r.z) = if art { (1.0, 0.5) } else { (0.0, 0.0) };
     }
 }
 
@@ -82,12 +109,14 @@ pub fn active() -> bool {
     std::env::var("LBDF_PIXEL").map_or(true, |v| v != "0")
 }
 
-/// Plan proche de la caméra suivi à chaque image (la profondeur s'y rapporte).
-fn suivre(mut cameras: Query<(&mut Pixel, &Projection)>) {
-    for (mut p, proj) in &mut cameras {
-        if let Projection::Perspective(pp) = proj
-            && p.s.x != pp.near
-        {
+/// À chaque image, une fois la caméra placée : l'option du joueur, le brouillard de guerre, le plan
+/// proche (la profondeur s'y rapporte) et la matrice qui rend sa place à chaque pixel.
+fn suivre(g: Res<Graphismes>, brouillard: Res<Brouillard>, mut cameras: Query<(&mut Pixel, &Projection, &Transform)>) {
+    for (mut p, projection, camera) in &mut cameras {
+        p.choisir(g.pixel);
+        (p.voile, p.grisees) = (brouillard.voile, brouillard.grisees);
+        p.monde_de_clip = camera.to_matrix() * projection.get_clip_from_view().inverse();
+        if let Projection::Perspective(pp) = projection {
             p.s.x = pp.near;
         }
     }
@@ -211,5 +240,39 @@ pub fn poser(camera: &mut EntityCommands) {
     camera.insert((bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted, Msaa::Off, DepthPrepass));
     if active() {
         camera.insert(Pixel::retenu(0.5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    use super::*;
+
+    /// Un shader refusé ne se verrait qu'à l'écran : la passe disparaît, sans erreur du jeu.
+    #[test]
+    fn le_shader_est_valide_et_lit_les_memes_uniformes() {
+        let (_, corps) = include_str!("shaders/pixel.wesl").split_once("::FullscreenVertexOutput;\n").unwrap();
+        // Ce qu'il importe de Bevy.
+        let source = format!(
+            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }}\n{corps}"
+        );
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let mut v = Validator::new(ValidationFlags::all(), Capabilities::empty());
+        if let Err(e) = v.validate(&module) {
+            panic!("{}", e.emit_to_string(&source));
+        }
+        let reglages = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Reglages")).unwrap().1;
+        let naga::TypeInner::Struct { span, .. } = reglages.inner else { panic!("{reglages:?}") };
+        assert_eq!(u64::from(span), Pixel::min_size().get());
+    }
+
+    #[test]
+    fn l_option_ne_coupe_que_la_palette_et_les_contours() {
+        let mut p = Pixel::retenu(0.5);
+        assert_eq!((p.r.y, p.r.z), (1.0, 0.5));
+        p.voile.z = 1.0;
+        p.choisir(false);
+        assert_eq!((p.r.y, p.r.z, p.voile.z), (0.0, 0.0, 1.0));
     }
 }

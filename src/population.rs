@@ -88,6 +88,11 @@ impl Population {
         niveau(self.depart.zombies(t.tile, t.inhabitants))
     }
 
+    /// La tile `t` a de la terre de France.
+    pub fn de_france(&self, t: TileId) -> bool {
+        self.index.rank(t).and_then(|k| self.index.get(k)).is_some_and(|x| x.flags & 1 != 0)
+    }
+
     /// Zombies de toute la France au départ.
     pub fn total_depart(&self) -> u64 {
         self.index.tiles().iter().map(|t| u64::from(self.depart.zombies(t.tile, t.inhabitants))).sum()

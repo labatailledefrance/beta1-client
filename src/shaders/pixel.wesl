@@ -1,6 +1,7 @@
 // Passe pixel art (E-01, portée de P-24), adaptée de pixelart-gaussiansplat (Mert Cobanov, MIT) aux
 // maillages : grille fixe à l'écran, vote de palette sur 4 échantillons par
-// pixel d'art (un seul pour un pixel d'art de 1), contours d'après la profondeur.
+// pixel d'art (un seul pour un pixel d'art de 1), contours d'après la profondeur ; puis le voile du
+// brouillard de guerre (A-01).
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 @group(0) @binding(0) var ecran: texture_2d<f32>;
@@ -11,6 +12,12 @@ struct Reglages {
     // proche, nombre de couleurs, force de la palette, -
     s: vec4<f32>,
     lab: array<vec4<f32>, 64>,
+    // clip → monde (repère du rendu)
+    monde_de_clip: mat4x4<f32>,
+    // brouillard de guerre : coin sud-ouest de ses tiles (m), force (0..1), -
+    voile: vec4<f32>,
+    // tiles sous le brouillard : 32 × 32 bits, d'ouest en est puis du sud au nord
+    grisees: array<vec4<u32>, 8>,
 }
 @group(0) @binding(2) var<uniform> u: Reglages;
 
@@ -38,6 +45,30 @@ fn dist(p: vec2<i32>) -> f32 {
     return u.s.x / max(textureLoad(prof, clamp(p, vec2(0), t), 0), 1e-6);
 }
 
+// La tile `t` du carré est sous le brouillard (0 ou 1) ; au-delà du carré, comme à son bord.
+fn grisee(t: vec2<i32>) -> f32 {
+    let p = clamp(t, vec2(0), vec2(31));
+    let k = u32(p.y * 32 + p.x);
+    return f32((u.grisees[k / 128u][(k / 32u) % 4u] >> (k % 32u)) & 1u);
+}
+// Force du brouillard (0..1) au point que montre le pixel `p`, fondue sur 300 m entre deux tiles ;
+// aucune sur le ciel.
+fn brouillard(p: vec2<i32>) -> f32 {
+    if u.voile.z <= 0.0 { return 0.0; }
+    let taille = vec2<i32>(textureDimensions(prof));
+    let q = clamp(p, vec2(0), taille - 1);
+    let z = textureLoad(prof, q, 0);
+    if z <= 0.0 { return 0.0; }
+    let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(taille);
+    let m = u.monde_de_clip * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
+    let c = (m.xy / m.w - u.voile.xy) / 1000.0 - 0.5;
+    let t = vec2<i32>(floor(c));
+    let f = smoothstep(vec2(0.35), vec2(0.65), fract(c));
+    let sud = mix(grisee(t), grisee(t + vec2(1, 0)), f.x);
+    let nord = mix(grisee(t + vec2(0, 1)), grisee(t + vec2(1, 1)), f.x);
+    return u.voile.z * mix(sud, nord, f.y);
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let n = i32(u.r.x);
@@ -45,6 +76,11 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let base = cel * n;
     let q = max(n / 4, 0);
     let lim = vec2<i32>(textureDimensions(ecran)) - 1;
+    let voile = brouillard(base + vec2(n / 2));
+    // Ni palette, ni contours, ni brouillard : l'image telle quelle.
+    if u.r.y < 0.5 && u.r.z <= 0.0 && voile <= 0.0 {
+        return textureLoad(ecran, min(base, lim), 0);
+    }
     // Échantillons distincts : un seul quand le pixel d'art fait un pixel (réglage retenu),
     // les quatre tomberaient sur le même (couleur et vote de palette faits quatre fois).
     let m = select(4, 1, n == 1);
@@ -90,5 +126,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let bord = smoothstep(0.012, 0.03, saut / d) * step(d, 2500.0);
         c = vec3(c.x * (1.0 - 0.34 * bord * u.r.z), c.yz);
     }
+    // Brouillard de guerre : presque sans couleur, et un peu plus sombre (il se voit sans les couleurs).
+    c = vec3(c.x * (1.0 - 0.15 * voile), c.yz * (1.0 - 0.75 * voile));
     return vec4(max(rgb(c), vec3(0.0)), 1.0);
 }

@@ -307,7 +307,7 @@ pub fn application(mode: Mode) -> App {
         (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
         crate::carte_lieux::CarteLieuxPlugin,
         crate::calques::CalquesPlugin { jeu },
-        crate::mer::MerPlugin,
+        (crate::mer::MerPlugin, crate::brouillard::BrouillardPlugin),
         crate::ciel_rendu::CielPlugin,
         (crate::pixel::PixelPlugin, crate::volumes::VolumesPlugin, crate::nucleaire::NucleairePlugin),
         crate::daltonisme::DaltonismePlugin,
