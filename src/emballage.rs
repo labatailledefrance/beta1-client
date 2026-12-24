@@ -210,6 +210,7 @@ mod tests {
             conteneurs,
             mairie: false,
             navire: None,
+            fosse: None,
         }
     }
 

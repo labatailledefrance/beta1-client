@@ -1902,6 +1902,7 @@ pub(crate) mod tests {
             conteneurs: vec![],
             mairie: false,
             navire: None,
+            fosse: None,
         }];
         let cibles = [(1, o)];
         assert_eq!(destination(o.offset([1.0, 0.0]), &depots, &cibles, 4.0), Destination::Unite(1));

@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 
+use beta1_common::catalogue::Catalogue;
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{ClientMessage, Consigne, MAX_UNITES_ORDRE};
@@ -49,6 +50,13 @@ pub(crate) fn designee(state: &ClientState, p: Pos, haut: bool) -> Option<(Vue, 
         return pile.iter().max_by_key(|v| v.niveau).map(|v| (*v, 1));
     }
     pile.iter().min_by_key(|v| v.niveau).map(|v| (*v, pile.len()))
+}
+
+/// Pourquoi `v` ne se démonte pas ; `None` : elle se démonte. Une fosse commune encore en chantier
+/// se démonte : personne n'y est enterré.
+pub(crate) fn refus(c: Option<&Catalogue>, v: &Vue) -> Option<&'static str> {
+    let t = c?.constructions().get(usize::from(v.genre))?;
+    (v.batie() && !t.demontable()).then_some("On ne rouvre pas une fosse commune")
 }
 
 /// Annonce d'un ordre donné : `n` éléments, `batisseurs` envoyés.
@@ -98,6 +106,10 @@ pub(crate) fn demonter(
     let haut = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let vise = point_sous(c, v, &globe, &terrain, &cameras).and_then(|p| designee(&state.0, p, haut));
     let Some((x, n)) = vise else { return };
+    if let Some(pourquoi) = refus(Some(catalogue), &x) {
+        toast.montrer(pourquoi.to_owned());
+        return;
+    }
     let Some(connexion) = connection.filter(|_| state.0.status == ConnectionStatus::Connected) else {
         warn!("démontage non envoyé : pas de connexion");
         return;
@@ -123,7 +135,7 @@ pub(crate) fn demonter(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::constructions::tests::{ICI, catalogue};
+    use crate::constructions::tests::{ICI, catalogue, vue};
     use beta1_common::protocol::{BATIE, C_DEMONTAGE, ConstructionVue, INTACTE};
 
     /// Deux HESCO l'un sur l'autre (1, 2) et un troisième à côté (3), à démonter.
@@ -153,6 +165,15 @@ pub(crate) mod tests {
         assert_eq!(numero(0.0, true), Some((2, 1)), "le haut seulement");
         assert_eq!(numero(5.0, false), Some((3, 1)));
         assert_eq!(numero(20.0, false), None);
+    }
+
+    #[test]
+    fn une_fosse_creusee_ne_se_demonte_pas() {
+        let c = catalogue();
+        let fosse = vue(1, ICI, 4, 0, 0);
+        assert!(refus(Some(&c), &fosse).is_some());
+        assert_eq!(refus(Some(&c), &Vue { avancement: 100, ..fosse }), None, "encore en chantier");
+        assert_eq!(refus(Some(&c), &vue(2, ICI, 1, 0, 0)), None, "un HESCO");
     }
 
     #[test]

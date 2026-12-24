@@ -22,6 +22,7 @@ pub fn nom(g: GenreAction) -> &'static str {
         GenreAction::Soins => "Opération",
         GenreAction::Decontamination => "Décontamination",
         GenreAction::Incineration => "Incinération",
+        GenreAction::Inhumation => "Mise en terre",
         GenreAction::Largage => "Largage",
         GenreAction::Emballage => "Emballage",
         GenreAction::Deballage => "Déballage",

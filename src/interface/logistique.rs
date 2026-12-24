@@ -10,7 +10,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::DepotVue;
+use beta1_common::protocol::{DepotVue, FosseVue};
 
 use super::defilement::{self, MARGE};
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
@@ -34,12 +34,13 @@ pub(super) struct ListeDepots;
 #[derive(Component)]
 pub(super) struct BoutonDepot(Pos);
 
-/// Une ligne de la liste : un dépôt, sa distance, ses stocks (ressource, nom, quantité) puis ses
-/// conteneurs (nom, quantité).
+/// Une ligne de la liste : un dépôt, sa distance, ce que contient une fosse commune, ses stocks
+/// (ressource, nom, quantité) puis ses conteneurs (nom, quantité).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
     pub pos: Pos,
     pub titre: String,
+    pub fosse: Option<String>,
     pub stocks: Vec<(u16, String, String)>,
     pub conteneurs: Vec<(String, String)>,
 }
@@ -55,6 +56,16 @@ fn distance(d: f32) -> String {
         format!("à {} m", (d / 10.0).round() * 10.0)
     } else {
         format!("à {} km", format!("{:.1}", d / 1_000.0).replace('.', ","))
+    }
+}
+
+/// Remplissage d'une fosse commune : « 312 corps sur 500 », « 500 corps : pleine ».
+fn fosse(f: FosseVue) -> String {
+    let corps = arrondi(f.corps as f32);
+    if f.corps >= f.capacite {
+        format!("{corps} corps : pleine")
+    } else {
+        format!("{corps} corps sur {}", arrondi(f.capacite as f32))
     }
 }
 
@@ -78,6 +89,7 @@ pub(super) fn lignes(
             LigneDepot {
                 pos: depot.pos,
                 titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), arrondi(depot.rayon)),
+                fosse: depot.fosse.map(fosse),
                 stocks: stocks
                     .into_iter()
                     .map(|l| {
@@ -168,7 +180,9 @@ pub(super) fn liste(
             ))
             .with_children(|b| {
                 b.spawn(texte(d.titre.clone(), 19.0, PAPIER));
-                if d.stocks.is_empty() && d.conteneurs.is_empty() {
+                if let Some(f) = &d.fosse {
+                    b.spawn(texte(f.clone(), 17.0, PAPIER));
+                } else if d.stocks.is_empty() && d.conteneurs.is_empty() {
                     b.spawn(texte("vide", 17.0, DOUX));
                 }
                 b.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: percent(2), row_gap: px(4), ..default() })
@@ -255,6 +269,12 @@ pub(super) fn dessiner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remplissage_d_une_fosse() {
+        assert_eq!(fosse(FosseVue { corps: 312, capacite: 500 }), "312 corps sur 500");
+        assert_eq!(fosse(FosseVue { corps: 500, capacite: 500 }), "500 corps : pleine");
+    }
 
     #[test]
     fn distances() {

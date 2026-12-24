@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, TypeConstruction};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::ElementPose;
 
@@ -44,6 +44,11 @@ pub(crate) fn accuses(state: Res<StateRes>, mut toast: MessageWriter<Annonce>, m
     }
 }
 
+/// Un incinérateur : un seul par commune ; des fosses communes, autant qu'on veut (A-16).
+fn incinerateur(t: &TypeConstruction) -> bool {
+    t.traitement.is_some_and(|x| !x.fosse())
+}
+
 /// Ce que le client sait du monde, pour juger une pose comme le ferait le serveur.
 struct Monde<'a> {
     state: &'a ClientState,
@@ -67,7 +72,7 @@ impl Monde<'_> {
             let t = self.catalogue.constructions().get(usize::from(x.genre))?;
             if t.emplacement.is_some_and(|e| self.sans_piste(x.pos, e.portee)) {
                 Some("Aucune piste en dur à portée")
-            } else if t.incinerateur.is_some() && self.commune_servie(x.pos) {
+            } else if incinerateur(t) && self.commune_servie(x.pos) {
                 Some("Un incinérateur est déjà dans cette commune")
             } else {
                 None
@@ -90,7 +95,7 @@ impl Monde<'_> {
         let Some(Some(code)) = self.terrain.commune(p) else { return false };
         let vu = vues(self.state, p, RAYON_INCINERATEURS).iter().any(|v| {
             let t = self.catalogue.constructions().get(usize::from(v.genre));
-            t.is_some_and(|t| t.incinerateur.is_some()) && self.terrain.commune(v.pos) == Some(Some(code))
+            t.is_some_and(incinerateur) && self.terrain.commune(v.pos) == Some(Some(code))
         });
         vu || self.state.communes.get(&code).is_some_and(|e| e.incinerateur)
     }

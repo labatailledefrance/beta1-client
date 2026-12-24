@@ -30,7 +30,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
-use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction, TypeZombie};
+use beta1_common::catalogue::{Catalogue, Categorie, Traitement, TypeConstruction, TypeZombie};
 pub(crate) use beta1_common::emprise::EMPILE;
 use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
@@ -327,15 +327,20 @@ pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option
     })
 }
 
-/// Incinérateur bâti sous `p` (son emprise, à deux mètres près), s'il y en a un (A-16).
-pub(crate) fn incinerateur_sous(state: &crate::state::ClientState, p: Pos) -> Option<Vue> {
+/// Incinérateur ou fosse commune, bâti sous `p` (son emprise, à deux mètres près), s'il y en a un (A-16).
+pub(crate) fn site_sous(state: &crate::state::ClientState, p: Pos) -> Option<(Vue, Traitement)> {
     let c = state.catalogue.as_ref()?;
-    vues(state, p, 30.0).into_iter().filter(|v| v.batie()).find(|v| {
-        c.constructions()
-            .get(usize::from(v.genre))
-            .filter(|t| t.incinerateur.is_some())
-            .is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 2.0))
+    vues(state, p, 30.0).into_iter().filter(|v| v.batie()).find_map(|v| {
+        let t = c.constructions().get(usize::from(v.genre))?;
+        let traitement = t.traitement.filter(|_| Emprise::de(t, v.pos, v.cap).contient(p, 2.0))?;
+        Some((v, traitement))
     })
+}
+
+/// `v` est une fosse commune pleine : son dépôt, à son centre, le dit.
+pub(crate) fn fosse_pleine(state: &crate::state::ClientState, v: &Vue) -> bool {
+    let sien = state.depots.iter().filter(|d| d.pos.distance(v.pos) < 1.0);
+    sien.filter_map(|d| d.fosse).any(|f| f.corps >= f.capacite)
 }
 
 /// Contour au sol d'une construction vue : les coins de son emprise.
@@ -1192,7 +1197,8 @@ pub(crate) mod tests {
         assert_eq!(chaine(ICI, 0, 1.0, 1.0, ICI.offset([400.0, 0.0])).len(), CHAINE_MAX);
     }
 
-    /// Conteneurs (0) et HESCO (1) sur deux niveaux, murs (2), réparation de pont (3).
+    /// Conteneurs (0) et HESCO (1) sur deux niveaux, murs (2), réparation de pont (3), fosse commune
+    /// de cent places (4).
     pub(crate) fn catalogue() -> Catalogue {
         let c = |id: &str, l, w, h, niveaux| TypeConstruction {
             id: id.into(),
@@ -1209,7 +1215,7 @@ pub(crate) mod tests {
             franchissable: false,
             emplacement: None,
             hopital: None,
-            incinerateur: None,
+            traitement: None,
             remise: None,
             solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },
             obstacle: Obstacle { cout: 40, traversee: None },
@@ -1252,6 +1258,17 @@ pub(crate) mod tests {
                     remise: Some(beta1_common::catalogue::Remise::Pont),
                     ..c("reparation-pont", 10.0, 10.0, 0.5, 1)
                 },
+                TypeConstruction {
+                    traitement: Some(Traitement {
+                        debit: 240.0,
+                        portee: 5000.0,
+                        combustible: None,
+                        capacite: Some(100),
+                        fumee: 0.0,
+                        moral: 1.5,
+                    }),
+                    ..c("tombes", 12.0, 5.0, 0.8, 1)
+                },
             ],
             ..Default::default()
         })
@@ -1260,6 +1277,44 @@ pub(crate) mod tests {
 
     pub(crate) fn vue(numero: u32, pos: Pos, genre: u16, cap: u8, niveau: u8) -> Vue {
         Vue { numero, pos, genre, cap, niveau, avancement: BATIE, ouvrage: None }
+    }
+
+    #[test]
+    fn la_fosse_sous_le_curseur_et_son_remplissage() {
+        use beta1_common::protocol::{DepotVue, FosseVue};
+        let fosse = ConstructionVue {
+            numero: 7,
+            genre: 4,
+            local: ICI.local,
+            cap: 0,
+            niveau: 0,
+            avancement: BATIE,
+            drapeaux: 0,
+            vie: beta1_common::protocol::INTACTE,
+        };
+        let depot = |pos, corps| DepotVue {
+            numero: 1,
+            pos,
+            rayon: 15.0,
+            stocks: vec![],
+            emballes: vec![],
+            conteneurs: vec![],
+            mairie: false,
+            navire: None,
+            fosse: Some(FosseVue { corps, capacite: 100 }),
+        };
+        let mut s = crate::state::ClientState {
+            catalogue: Some(catalogue()),
+            constructions: [(ICI.tile, vec![fosse])].into(),
+            depots: vec![depot(ICI, 99), depot(ICI.offset([80.0, 0.0]), 100)],
+            ..Default::default()
+        };
+        let (v, t) = site_sous(&s, ICI.offset([3.0, 1.0])).unwrap();
+        assert_eq!((v.numero, t.fosse()), (7, true));
+        assert!(site_sous(&s, ICI.offset([20.0, 0.0])).is_none());
+        assert!(!fosse_pleine(&s, &v), "la fosse pleine est une autre");
+        s.depots[0] = depot(ICI, 100);
+        assert!(fosse_pleine(&s, &v));
     }
 
     #[test]

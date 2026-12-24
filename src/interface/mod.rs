@@ -340,7 +340,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Ravitailler { .. } => "Ravitailler",
         Consigne::Approvisionner { .. } => "Approvisionner",
         Consigne::Decontaminer { .. } => "Décontaminer",
-        Consigne::Incinerer { .. } => "Incinérer",
+        Consigne::TraiterCorps { .. } => "Traiter les corps",
         Consigne::MissionDeFeu { .. } => "Mission de feu",
         Consigne::Larguer { .. } => "Larguer",
         Consigne::Detacher => "Détacher",

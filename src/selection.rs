@@ -327,7 +327,7 @@ impl Selection {
     /// choisis restent ; sur un chantier (`chantier` : son centre), ceux qui savent bâtir
     /// vont bâtir sa zone, les autres y vont ; sur un bâtiment où l'on peut entrer
     /// (`batiment` : sa tile et son identifiant), les soldats choisis y entrent et les
-    /// véhicules y vont ; sur un incinérateur bâti (`incinerateur` : son numéro), les
+    /// véhicules y vont ; sur un incinérateur ou une fosse commune (`site` : son numéro), les
     /// personnes sanitaires et les véhicules qui ont un plateau s'y affectent (A-16), les autres
     /// y vont ; ailleurs, soldats et véhicules y vont (une formation). Les aéronefs choisis y
     /// vont et s'y posent.
@@ -341,7 +341,7 @@ impl Selection {
         rayon: f32,
         chantier: Option<Pos>,
         batiment: Option<(TileId, u64)>,
-        incinerateur: Option<u32>,
+        site: Option<u32>,
     ) -> Vec<(Vec<u32>, Consigne)> {
         let choisies = || unites.iter().filter(|u| self.0.contains(&u.numero));
         let soldats: Vec<u32> = choisies().filter(|u| u.vehicule.is_none()).map(|u| u.numero).collect();
@@ -367,7 +367,7 @@ impl Selection {
             }
             None => {
                 let (mut au_sol, mut vehicules) = (soldats, vehicules);
-                if let (Some(site), Some(c)) = (incinerateur, c) {
+                if let (Some(site), Some(c)) = (site, c) {
                     let type_de = |n: &u32| {
                         unites.iter().find(|u| u.numero == *n).and_then(|u| c.unites().get(usize::from(u.genre)))
                     };
@@ -382,7 +382,7 @@ impl Selection {
                     affectes.extend(camions);
                     affectes.sort_unstable();
                     if !affectes.is_empty() {
-                        ordres.push((affectes, Consigne::Incinerer { site }));
+                        ordres.push((affectes, Consigne::TraiterCorps { site }));
                     }
                     (au_sol, vehicules) = (autres, autres_vehicules);
                 }
@@ -739,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn clic_droit_sur_un_incinerateur() {
+    fn clic_droit_sur_un_site_de_traitement() {
         use beta1_common::protocol::EtatVehicule;
         let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0 });
         let unites = [
@@ -756,7 +756,7 @@ mod tests {
         // Les sanitaires et le camion à plateau s'y affectent ; le fusilier et le VBCI y vont.
         assert_eq!(
             s.clic_droit(&unites, &[], Some(&c), p, 1.0, None, None, Some(77)),
-            [(vec![0, 1, 3], Consigne::Incinerer { site: 77 }), (vec![2, 4], Consigne::Rejoindre { but: p })]
+            [(vec![0, 1, 3], Consigne::TraiterCorps { site: 77 }), (vec![2, 4], Consigne::Rejoindre { but: p })]
         );
         // Ailleurs, tous y vont.
         assert_eq!(

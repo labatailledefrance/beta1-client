@@ -429,6 +429,7 @@ mod tests {
             rayon_relais: 2.5,
             fraicheur_alerte: 60,
             rayon_fumee: 2500.0,
+            vent_fumee: 12.0,
             duree_attirance: 600,
             rayon_contact: 1.0,
             delai_zombification: 200,

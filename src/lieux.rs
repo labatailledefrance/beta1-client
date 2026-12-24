@@ -186,11 +186,18 @@ pub fn nom_mairie(lieux: &Lieux, pos: Pos) -> Option<&str> {
 }
 
 /// Nom d'un dépôt dans les listes : celui de sa mairie (« Mairie de Roscanvel »), sinon
-/// « Mairie 32 » ou « Dépôt 32 ».
+/// « Mairie 32 », « Fosse commune 32 » ou « Dépôt 32 ».
 pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
     match lieux.and_then(|l| if d.mairie { nom_mairie(l, d.pos) } else { None }) {
         Some(nom) => nom.to_owned(),
-        None => format!("{} {}", if d.mairie { "Mairie" } else { "Dépôt" }, d.numero),
+        None => {
+            let sorte = match (d.mairie, d.fosse) {
+                (true, _) => "Mairie",
+                (_, Some(_)) => "Fosse commune",
+                _ => "Dépôt",
+            };
+            format!("{sorte} {}", d.numero)
+        }
     }
 }
 
@@ -288,10 +295,14 @@ mod tests {
             conteneurs: vec![],
             mairie,
             navire: None,
+            fosse: None,
         };
         // Le dépôt à 7 m de la mairie prend son nom ; un dépôt ordinaire garde son numéro.
         assert_eq!(nom_depot(&depot(-142.0, true), Some(&lieux)), "Mairie de Roscanvel");
         assert_eq!(nom_depot(&depot(-142.0, false), Some(&lieux)), "Dépôt 32");
+        let fosse = beta1_common::protocol::FosseVue { corps: 3, capacite: 500 };
+        let fosse = DepotVue { fosse: Some(fosse), ..depot(-142.0, false) };
+        assert_eq!(nom_depot(&fosse, Some(&lieux)), "Fosse commune 32");
         // Plus proche de la mairie de la tile voisine (de l'autre côté du bord) : la sienne.
         assert_eq!(nom_mairie(&lieux, pos(t, -480.0)), Some("Mairie voisine"));
         // Loin de toute mairie, ou sans les lieux : son numéro.
