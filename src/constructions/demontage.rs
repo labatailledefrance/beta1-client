@@ -9,7 +9,7 @@ use beta1_common::emprise::Emprise;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{ClientMessage, Consigne, MAX_UNITES_ORDRE};
 
-use super::{EMPILE, GLISSER, Ouvrage, Pose, Vue, vues};
+use super::{EMPILE, GLISSER, Outil, Ouvrage, Pose, Vue, vues};
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
 use crate::interface::{Affichage, SourisSurInterface};
@@ -79,12 +79,12 @@ pub(crate) fn demonter(
     mut toast: MessageWriter<Annonce>,
     mut appui: Local<Option<Vec2>>,
 ) {
-    if !pose.demonter {
+    if pose.outil != Outil::Demonter {
         *appui = None;
         return;
     }
     if *affichage != Affichage::Construction || clavier.just_pressed(KeyCode::Escape) {
-        pose.demonter = false;
+        pose.prendre(Outil::Aucun);
         return;
     }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());

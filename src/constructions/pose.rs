@@ -1,0 +1,287 @@
+//! La souris de l'affichage Construction (F2) : ce qui est en main sous elle, jugé comme le
+//! serveur le jugera, et l'ordre `Construire` d'un clic (un élément, un plan) ou d'un glisser (une
+//! ligne).
+
+use std::collections::{BTreeSet, HashSet};
+
+use bevy::prelude::*;
+
+use beta1_common::catalogue::Catalogue;
+use beta1_common::geo::{Pos, TileId};
+use beta1_common::protocol::ElementPose;
+
+use super::plan::{self, PlanPose};
+use super::{
+    Accroche, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, accuse, chaine, emprise_refusee, placer_avec,
+    sous_voisins, valider_ligne_sur, vues,
+};
+use crate::annonces::{Annonce, Annoncer};
+use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
+use crate::interface::{Affichage, SourisSurInterface};
+use crate::reseau::Connection;
+use crate::state::{ClientState, ConnectionStatus};
+use crate::terrain::Terrain;
+
+/// Voisins examinés pour l'accroche, à moins de cette distance du curseur (m).
+const RAYON_VOISINS: f32 = 40.0;
+/// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
+const RAYON_INCINERATEURS: f32 = 3000.0;
+/// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
+const PAS_ROTATION: u8 = 16;
+/// Un plan est jugé à nouveau quand son pivot bouge de plus que cela (m)…
+const PAS_PLAN: f32 = 0.05;
+/// … ou au bout de ce temps (s) : zombies, chantiers et relief changent sous lui.
+const REVOIR_PLAN: f32 = 0.5;
+
+/// Accusés de pose du serveur : les refus, au joueur qui a posé.
+pub(crate) fn accuses(state: Res<StateRes>, mut toast: MessageWriter<Annonce>, mut vu: Local<u64>) {
+    let dernier = *vu;
+    for (serie, _, elements, refus) in state.0.accuses.iter().filter(|a| a.0 > dernier) {
+        if let Some(t) = accuse(*elements, refus) {
+            toast.montrer(t);
+        }
+        *vu = *serie;
+    }
+}
+
+/// Ce que le client sait du monde, pour juger une pose comme le ferait le serveur.
+struct Monde<'a> {
+    state: &'a ClientState,
+    catalogue: &'a Catalogue,
+    terrain: &'a Terrain,
+}
+
+impl Monde<'_> {
+    fn zombies(&self, p: Pos, rayon: f32) -> Vec<Pos> {
+        self.state.zombies.positions(0.0).filter(|z| z.distance(p) < rayon).collect()
+    }
+
+    /// Le terrain refuserait-il l'élément ? `sous` : cases sous les voisins ([`sous_voisins`]).
+    fn mauvais_terrain(&self, x: &Placement, sous: &HashSet<(TileId, usize)>) -> bool {
+        emprise_refusee(self.catalogue, x, sous, |t, k| self.terrain.constructible(t, k))
+    }
+
+    /// Le placement, avec le refus que les pistes et les incinérateurs de la commune lui opposeraient.
+    fn controler(&self, x: Placement) -> Placement {
+        let lieu = || {
+            let t = self.catalogue.constructions().get(usize::from(x.genre))?;
+            if t.emplacement.is_some_and(|e| self.sans_piste(x.pos, e.portee)) {
+                Some("Aucune piste en dur à portée")
+            } else if t.incinerateur.is_some() && self.commune_servie(x.pos) {
+                Some("Un incinérateur est déjà dans cette commune")
+            } else {
+                None
+            }
+        };
+        let refus = x.refus.or_else(lieu);
+        Placement { refus, ..x }
+    }
+
+    /// Aucune piste en dur à moins de `portee` de `p`, comme le serveur la cherche ; faux tant que les
+    /// tiles autour ne sont pas toutes chargées.
+    fn sans_piste(&self, p: Pos, portee: f32) -> bool {
+        let pistes = self.terrain.pistes_autour(p);
+        pistes.is_some_and(|l| beta1_common::piste::rattacher(l.iter().map(|(r, q)| (*r, q)), p, portee).is_none())
+    }
+
+    /// Un incinérateur, en chantier ou bâti, est déjà dans la commune de `p` (A-16) ; le serveur le dit
+    /// par commune, les constructions vues le disent pour celles qu'il n'a pas encore comptées.
+    fn commune_servie(&self, p: Pos) -> bool {
+        let Some(Some(code)) = self.terrain.commune(p) else { return false };
+        let vu = vues(self.state, p, RAYON_INCINERATEURS).iter().any(|v| {
+            let t = self.catalogue.constructions().get(usize::from(v.genre));
+            t.is_some_and(|t| t.incinerateur.is_some()) && self.terrain.commune(v.pos) == Some(Some(code))
+        });
+        vu || self.state.communes.get(&code).is_some_and(|e| e.incinerateur)
+    }
+
+    /// L'élément `genre` sous la souris en `p` (`libre` : sans accroche ; `dessus` : il s'empile).
+    fn element(&self, genre: u16, p: Pos, cap: u8, (libre, dessus): (bool, bool)) -> Option<Placement> {
+        let voisins = vues(self.state, p, RAYON_VOISINS);
+        let zombies = self.zombies(p, RAYON_VOISINS);
+        let altitude = |q| self.terrain.altitude(q);
+        let mut x = placer_avec(self.catalogue, genre, p, cap, libre, dessus, &voisins, &zombies, altitude)?;
+        if x.refus.is_none() && self.mauvais_terrain(&x, &sous_voisins(self.catalogue, &voisins)) {
+            x.refus = Some(TERRAIN);
+        }
+        Some(self.controler(x))
+    }
+
+    /// La ligne `l` tirée jusqu'en `vers` ; `None` si elle ne change pas.
+    fn ligne(&self, l: &Ligne, vers: Pos) -> Option<Ligne> {
+        let premier = &l.premier;
+        let t = self.catalogue.constructions().get(usize::from(premier.genre))?;
+        let centres = chaine(premier.pos, premier.cap, t.longueur, t.largeur, vers);
+        if centres == l.centres {
+            return None;
+        }
+        let rayon = centres.iter().map(|c| c.distance(premier.pos)).fold(0.0f32, f32::max) + RAYON_VOISINS;
+        let voisins = vues(self.state, premier.pos, rayon);
+        let zombies = self.zombies(premier.pos, rayon);
+        let elements = valider_ligne_sur(self.terrain, self.catalogue, premier, &centres, &voisins, &zombies);
+        let elements = elements.into_iter().map(|x| self.controler(x)).collect();
+        Some(Ligne { premier: premier.clone(), centres, elements })
+    }
+
+    /// Le plan d'indice `plan`, son pivot en `pivot`, tourné de `tour`.
+    fn plan(&self, plan: u16, pivot: Pos, tour: u8) -> Option<PlanPose> {
+        let x = self.catalogue.plans().get(usize::from(plan))?;
+        let rayon = plan::rayon(self.catalogue, x) + RAYON_VOISINS;
+        let voisins = vues(self.state, pivot, rayon);
+        let zombies = self.zombies(pivot, rayon);
+        let (altitude, constructible) = (|q| self.terrain.altitude(q), |t, k| self.terrain.constructible(t, k));
+        let elements = plan::valider(self.catalogue, x, (pivot, tour), &voisins, &zombies, altitude, constructible);
+        let elements = elements.into_iter().map(|x| self.controler(x)).collect();
+        Some(PlanPose { plan, pivot, tour, elements })
+    }
+}
+
+/// Affichage Construction : juge ce qui est en main sous la souris ; R le fait pivoter, Alt pose
+/// librement, Maj empile, un clic bref pose l'élément ou le plan, un glisser trace une ligne posée
+/// d'un coup (avec un plan, il déplace la caméra), Échap lâche ce qui est en main.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn poser(
+    connection: Option<NonSend<Connection>>,
+    (state, vue, globe, terrain, sel): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<SelectionRes>),
+    (affichage, interface, clavier, boutons): (
+        Res<Affichage>,
+        Res<SourisSurInterface>,
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+    ),
+    (touches, temps): (Res<crate::options::Touches>, Res<Time>),
+    (fenetres, cameras): (Query<&Window>, Query<(&Camera, &GlobalTransform)>),
+    mut pose: ResMut<Pose>,
+    mut toast: MessageWriter<Annonce>,
+    (mut appui, mut jeton, mut revu): (Local<Option<(Vec2, bool)>>, Local<u16>, Local<f32>),
+) {
+    let actif = *affichage == Affichage::Construction && !globe.actif();
+    if actif && clavier.just_pressed(KeyCode::Escape) && pose.posable(*affichage).is_some() {
+        pose.prendre(Outil::Aucun);
+    }
+    let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if actif && touches.juste(crate::options::Action::Tourner, &clavier) {
+        // Accroché sur le côté d'un voisin : un quart de tour depuis l'orientation montrée ;
+        // en pose libre, un seizième de tour.
+        let (depart, pas) = match &pose.placement {
+            Some(p) if matches!(p.accroche, Accroche::Cote(_)) => (p.cap, QUART),
+            _ => (pose.cap, PAS_ROTATION),
+        };
+        pose.cap = if maj { depart.wrapping_sub(pas) } else { depart.wrapping_add(pas) };
+    }
+    let libre = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
+    let (Some(v), Some(catalogue)) = (&vue.0, &state.0.catalogue) else { return };
+    // Point du sol sous la souris, hors des panneaux.
+    let sol = curseur.filter(|_| actif && !interface.0).and_then(|c| point_sous(c, v, &globe, &terrain, &cameras));
+    let monde = Monde { state: &state.0, catalogue, terrain: &terrain };
+    // Ce qui est sous la souris (le premier élément d'une ligne en cours ne bouge plus).
+    let placement = match (pose.outil, sol) {
+        (Outil::Element(genre), Some(p)) => monde.element(genre, p, pose.cap, (libre, maj)),
+        _ => None,
+    };
+    if pose.placement != placement {
+        pose.placement = placement;
+    }
+    match (pose.outil, sol) {
+        (Outil::Plan(k), Some(p)) => {
+            let place = |x: &PlanPose| (x.plan, x.tour) == (k, pose.cap) && x.pivot.distance(p) <= PAS_PLAN;
+            let maintenant = temps.elapsed_secs();
+            if maintenant - *revu >= REVOIR_PLAN || !pose.plan.as_ref().is_some_and(place) {
+                *revu = maintenant;
+                pose.plan = monde.plan(k, p, pose.cap);
+            }
+        }
+        _ if pose.plan.is_some() => pose.plan = None,
+        _ => {}
+    }
+    // Appui : le premier élément d'une ligne, si l'on glisse ; un clic bref le pose seul.
+    if boutons.just_pressed(MouseButton::Left) {
+        *appui = curseur.filter(|_| !interface.0 && pose.posable(*affichage).is_some() && actif).map(|c| (c, false));
+        pose.ligne = appui.and(pose.placement.clone()).map(|premier| Ligne {
+            premier: premier.clone(),
+            centres: vec![premier.pos],
+            elements: vec![premier],
+        });
+    }
+    if let (Some((debut, bouge)), Some(c)) = (appui.as_mut(), curseur) {
+        *bouge |= debut.distance(c) > GLISSER;
+    }
+    // Glisser : les éléments alignés du premier au curseur, revus quand ils changent.
+    if boutons.pressed(MouseButton::Left)
+        && appui.is_some_and(|(_, bouge)| bouge)
+        && let (Some(l), Some(p)) = (&pose.ligne, sol)
+        && let Some(revue) = monde.ligne(l, p)
+    {
+        pose.ligne = Some(revue);
+    }
+    if !boutons.just_released(MouseButton::Left) {
+        return;
+    }
+    let Some((_, bouge)) = appui.take() else { return };
+    let ligne = pose.ligne.take();
+    let (elements, plan) = match (bouge, ligne, &pose.plan) {
+        (true, Some(l), _) => (l.elements, None),
+        (false, None, Some(p)) => (p.elements.clone(), Some(p.plan)),
+        (false, _, _) => (pose.placement.iter().cloned().collect(), None),
+        (true, None, _) => return,
+    };
+    if let Some(t) = envoyer(connection.as_deref(), &monde, &sel, (&elements, plan), &mut jeton) {
+        toast.montrer(t);
+    }
+}
+
+/// Envoie ce qui est posable d'une pose (les `elements`, d'un `plan` ou non), en une seule zone, et y
+/// envoie les bâtisseurs choisis ; rend ce qu'il faut en dire au joueur.
+fn envoyer(
+    connexion: Option<&Connection>,
+    monde: &Monde,
+    sel: &SelectionRes,
+    (elements, plan): (&[Placement], Option<u16>),
+    jeton: &mut u16,
+) -> Option<String> {
+    let bons: Vec<&Placement> = elements.iter().filter(|x| x.refus.is_none()).collect();
+    let Some(premier) = bons.first() else {
+        return elements.first().map(|x| x.refus.unwrap_or("Refusé").to_owned());
+    };
+    let Some(connexion) = connexion.filter(|_| monde.state.status == ConnectionStatus::Connected) else {
+        warn!("chantier non envoyé : pas de connexion");
+        return None;
+    };
+    let types = monde.catalogue.constructions();
+    let genres: BTreeSet<u16> = bons.iter().map(|x| x.genre).collect();
+    let metiers: BTreeSet<u16> =
+        genres.iter().filter_map(|g| types.get(usize::from(*g))).flat_map(|t| &t.batisseurs).map(|b| b.0).collect();
+    let choisie = |n: u32| sel.selection.0.contains(&n);
+    let batisseurs = monde.state.unites.iter().filter(|u| choisie(u.numero) && metiers.contains(&u.genre)).count();
+    let a_poser: Vec<ElementPose> =
+        bons.iter().map(|x| ElementPose { construction: x.genre, pos: x.pos, cap: x.cap, niveau: x.niveau }).collect();
+    let messages = crate::state::construire(sel.selection.0.iter().copied().collect(), &a_poser, *jeton);
+    *jeton = jeton.wrapping_add(messages.len() as u16);
+    if !messages.iter().all(|b| connexion.send(b)) {
+        return None;
+    }
+    let textes = sel.textes.as_ref();
+    let quoi = match (plan, bons.len()) {
+        (Some(k), n) => {
+            let nom = textes.map_or_else(|| format!("plan {k}"), |x| x.nom_plan(monde.catalogue, k));
+            format!("{nom} : {n} chantiers")
+        }
+        (None, n) => {
+            let nom = textes.map_or_else(
+                || format!("construction {}", premier.genre),
+                |x| x.nom_construction(monde.catalogue, premier.genre),
+            );
+            if n == 1 { format!("Chantier : {nom}") } else { format!("Ligne : {n} × {nom}") }
+        }
+    };
+    let ecartes = match elements.len() - bons.len() {
+        0 => String::new(),
+        n => format!(" ({n} impossibles, laissés)"),
+    };
+    Some(match batisseurs {
+        0 => format!("{quoi}{ecartes} — sans bâtisseur"),
+        1 => format!("{quoi}{ecartes} — 1 bâtisseur"),
+        n => format!("{quoi}{ecartes} — {n} bâtisseurs"),
+    })
+}

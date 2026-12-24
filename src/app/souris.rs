@@ -50,12 +50,12 @@ pub(super) fn designer(
         d.prevision = Prevision::seul(Geste::Tracer);
         return;
     }
-    if pose.en_main(*affichage) {
-        let libre = pose.placement.as_ref().is_some_and(|p| p.refus.is_none());
+    if let Some(libre) = pose.posable(*affichage) {
         d.prevision = Prevision::seul(if libre { Geste::Construire } else { Geste::Bloque });
         return;
     }
-    let demonter = pose.demonter && *affichage == crate::interface::Affichage::Construction;
+    let demonter =
+        pose.outil == crate::constructions::Outil::Demonter && *affichage == crate::interface::Affichage::Construction;
     if !demonter && *affichage != crate::interface::Affichage::Commandement {
         return;
     }

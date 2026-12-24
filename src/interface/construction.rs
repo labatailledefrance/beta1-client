@@ -1,5 +1,5 @@
 //! Panneaux de l'affichage Construction (F2) : catégories, éléments du
-//! catalogue, fiche de l'élément choisi (coût détaillé, d'une ligne entière pendant
+//! catalogue, plans ([`super::plans`]), fiche de l'élément choisi (coût détaillé, d'une ligne entière pendant
 //! un glisser, et stock des dépôts à sa portée des matériaux, remblai, bâtisseurs,
 //! durée selon leur nombre, emprise, ce que rend son démontage), l'outil Démonter, la
 //! liste des chantiers, réparations et démontages proches avec le total de ce qui leur
@@ -14,23 +14,24 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
 use super::defilement::{self, Borne, MARGE};
-use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, panneau};
+use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, panneau, plans};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
-use crate::constructions::{Accroche, Placement, Pose};
+use crate::constructions::{Accroche, Onglet, Outil, Placement, Pose};
 use crate::nombres::nombre;
 use crate::textes::Textes;
 
 #[derive(Component)]
-pub(super) struct BoutonCategorie(Categorie);
+pub(super) struct BoutonOnglet(Onglet);
 /// Outil Démonter, au bout des catégories.
 #[derive(Component)]
 pub(super) struct BoutonDemonter;
 #[derive(Component)]
 pub(super) struct RangeeElements;
+/// Carte d'un élément ou d'un plan : ce qu'elle met en main.
 #[derive(Component)]
-pub(super) struct BoutonElement(u16);
+pub(super) struct BoutonElement(Outil);
 #[derive(Component)]
 pub(super) struct Fiche;
 #[derive(Component)]
@@ -40,22 +41,29 @@ pub(super) struct ListeChantiers;
 
 /// Largeur de la carte d'un élément (px) : quatre par rangée.
 const CARTE: f32 = 132.0;
+/// Image d'une carte (px) : aperçu 3D, ou vue de dessus d'un plan aux mêmes proportions.
+const LARGEUR_IMAGE: f32 = CARTE - 14.0;
+const HAUTEUR_IMAGE: f32 = 74.0;
 /// Rayon autour du centre de la vue où l'on liste les chantiers (m).
 const RAYON_LISTE: f32 = 2000.0;
 /// Chantiers listés au plus, les bloqués d'abord, puis les plus proches.
 const LIGNES_CHANTIERS: usize = 8;
 
-/// Nom d'une catégorie.
-fn nom_categorie(c: Categorie) -> &'static str {
-    match c {
-        Categorie::Defenses => "Défenses",
-        Categorie::Franchissement => "Franchissement",
-        Categorie::Soutien => "Soutien",
+/// Une ligne de fiche ou de liste : texte de gauche, texte de droite, couleur.
+pub(super) type Ligne = (String, String, Color);
+
+/// Nom d'un onglet.
+fn nom_onglet(o: Onglet) -> &'static str {
+    match o {
+        Onglet::Categorie(Categorie::Defenses) => "Défenses",
+        Onglet::Categorie(Categorie::Franchissement) => "Franchissement",
+        Onglet::Categorie(Categorie::Soutien) => "Soutien",
+        Onglet::Plans => "Plans",
     }
 }
 
 /// Durée en mots : « ≈ 15 min », « ≈ 1 h 30 ».
-fn duree(secondes: f32) -> String {
+pub(super) fn duree(secondes: f32) -> String {
     let min = (secondes / 60.0).round() as u32;
     match (min / 60, min % 60) {
         (0, m) => format!("≈ {} min", m.max(1)),
@@ -67,7 +75,7 @@ fn duree(secondes: f32) -> String {
 /// Stock d'une ressource dans les dépôts à portée de `p` : dans leur rayon, ou à moins de
 /// `portee` (la portée des matériaux d'un chantier : les bâtisseurs portent) ; ce qui est sur
 /// palettes ne se distribue pas (D-05).
-fn a_portee(depots: &[DepotVue], p: Pos, portee: f32, ressource: IdRessource) -> Option<f32> {
+pub(super) fn a_portee(depots: &[DepotVue], p: Pos, portee: f32, ressource: IdRessource) -> Option<f32> {
     let mut total = None;
     for d in depots.iter().filter(|d| d.pos.distance(p) <= d.rayon.max(portee)) {
         if let Some(q) = crate::emballage::disponible(d, ressource.0) {
@@ -93,15 +101,16 @@ pub(super) fn poser(commands: &mut Commands) {
     commands.entity(gauche).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {
             i.spawn(titre("Construction", 26.0));
-            i.spawn(Node { column_gap: px(8), ..default() }).with_children(|r| {
-                for c in Categorie::TOUTES {
+            let onglets = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(6), ..default() };
+            i.spawn(onglets).with_children(|r| {
+                for o in Categorie::TOUTES.map(Onglet::Categorie).into_iter().chain([Onglet::Plans]) {
                     r.spawn((
-                        BoutonCategorie(c),
+                        BoutonOnglet(o),
                         RelativeCursorPosition::default(),
                         Node { padding: UiRect::axes(px(10), px(2)), border: UiRect::all(px(1)), ..default() },
                         BackgroundColor(CADRE),
                         BorderColor::all(TRAIT),
-                        children![texte(nom_categorie(c), 19.0, PAPIER)],
+                        children![texte(nom_onglet(o), 19.0, PAPIER)],
                     ));
                 }
                 r.spawn((
@@ -121,7 +130,7 @@ pub(super) fn poser(commands: &mut Commands) {
             let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() };
             defilement::poser(i, gauche, rangee, RangeeElements);
             i.spawn(texte(
-                "Clic : poser le chantier · glisser : une ligne · Maj : au niveau du dessus · R : pivoter · Alt : pose libre · Échap : lâcher",
+                "Clic : poser le chantier · glisser : une ligne (un plan : la carte) · Maj : au niveau du dessus · R : pivoter · Alt : pose libre · Échap : lâcher",
                 17.0,
                 DOUX,
             ));
@@ -171,7 +180,19 @@ pub(super) fn poser(commands: &mut Commands) {
     ));
 }
 
-/// Clics sur les catégories et les éléments ; rangée des éléments de la catégorie.
+/// Le premier de ce que montre un onglet, à prendre en main.
+fn premier(c: &Catalogue, o: Onglet) -> Outil {
+    match o {
+        Onglet::Categorie(x) => {
+            let k = c.constructions().iter().position(|t| t.categorie == x);
+            k.map_or(Outil::Aucun, |k| Outil::Element(k as u16))
+        }
+        Onglet::Plans if c.plans().is_empty() => Outil::Aucun,
+        Onglet::Plans => Outil::Plan(0),
+    }
+}
+
+/// Clics sur les onglets et les cartes ; rangée des cartes de l'onglet.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn choisir(
     mut commands: Commands,
@@ -180,33 +201,33 @@ pub(super) fn choisir(
     souris: Res<ButtonInput<MouseButton>>,
     a: Res<Affichage>,
     mut pose: ResMut<Pose>,
-    mut categories: Query<(&BoutonCategorie, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
-    mut elements: Query<
+    mut onglets: Query<(&BoutonOnglet, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
+    mut cartes: Query<
         (&BoutonElement, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor),
-        Without<BoutonCategorie>,
+        Without<BoutonOnglet>,
     >,
     rangee: Query<Entity, With<RangeeElements>>,
-    mut faite: Local<Option<(Categorie, usize, bool)>>,
+    mut images: ResMut<Assets<Image>>,
+    mut faite: Local<Option<(Onglet, usize, usize, bool)>>,
 ) {
     let Some(c) = &state.0.catalogue else { return };
     let clic = *a == Affichage::Construction && souris.just_pressed(MouseButton::Left);
-    for (b, r, mut fond, mut bord) in &mut categories {
-        if clic && r.cursor_over() && pose.categorie != b.0 {
-            pose.categorie = b.0;
-            pose.choisir(c.constructions().iter().position(|t| t.categorie == b.0).map(|k| k as u16));
+    for (b, r, mut fond, mut bord) in &mut onglets {
+        if clic && r.cursor_over() && pose.onglet != b.0 {
+            pose.onglet = b.0;
+            pose.prendre(premier(c, b.0));
         }
-        let (f, t) = if pose.categorie == b.0 { (ACTIF, PAPIER) } else { (CADRE, TRAIT) };
+        let (f, t) = if pose.onglet == b.0 { (ACTIF, PAPIER) } else { (CADRE, TRAIT) };
         if fond.0 != f {
             fond.0 = f;
         }
         *bord = BorderColor::all(t);
     }
-    for (b, r, mut fond, mut bord) in &mut elements {
+    for (b, r, mut fond, mut bord) in &mut cartes {
         if clic && r.cursor_over() {
-            pose.choisir(Some(b.0));
+            pose.prendre(b.0);
         }
-        let choisi = pose.choisi == Some(b.0);
-        let (f, t) = match (choisi, r.cursor_over()) {
+        let (f, t) = match (pose.outil == b.0, r.cursor_over()) {
             (true, _) => (AMI_FOND, AMI),
             (false, true) => (ACTIF, PAPIER),
             (false, false) => (CADRE, TRAIT),
@@ -216,60 +237,96 @@ pub(super) fn choisir(
         }
         *bord = BorderColor::all(t);
     }
-    // Rangée : refaite quand la catégorie ou le catalogue change, ou que l'affichage (les modèles)
+    // Rangée : refaite quand l'onglet ou le catalogue change, ou que l'affichage (les modèles)
     // arrive.
-    let affichage = state.0.affichage.as_ref();
-    let voulue = (pose.categorie, c.constructions().len(), affichage.is_some());
-    if *faite == Some(voulue) || sel.textes.is_none() {
+    let voulue = (pose.onglet, c.constructions().len(), c.plans().len(), state.0.affichage.is_some());
+    let (Some(textes), Ok(r)) = (&sel.textes, rangee.single()) else { return };
+    if *faite == Some(voulue) {
         return;
     }
     *faite = Some(voulue);
-    let Ok(r) = rangee.single() else { return };
     commands.entity(r).despawn_children();
-    let textes = sel.textes.as_ref();
-    commands.entity(r).with_children(|g| {
-        let mut aucun = true;
-        for (k, t) in c.constructions().iter().enumerate().filter(|(_, t)| t.categorie == pose.categorie) {
-            aucun = false;
-            let nom = textes.map_or_else(|| t.id.clone(), |x| x.nom_construction(c, k as u16));
-            let cout = t.cout.first().map_or_else(
-                || "terre sur place".to_owned(),
-                |(r, q)| {
-                    let nom = textes.map_or_else(|| format!("ressource {}", r.0), |x| x.nom_ressource(c, *r));
-                    format!("{} {}", nombre(*q), nom.to_lowercase())
-                },
-            );
-            let modele = Sujet::construction(c, affichage, k as u16);
-            g.spawn((
-                BoutonElement(k as u16),
-                RelativeCursorPosition::default(),
-                // Hauteur minimale seulement : un nom ou un coût sur deux lignes (police, échelle)
-                // agrandit la carte, et toute sa rangée avec elle, au lieu de déborder.
-                Node {
-                    width: px(CARTE),
-                    min_height: px(60),
-                    padding: UiRect::axes(px(6), px(4)),
-                    row_gap: px(4),
-                    border: UiRect::all(px(1)),
-                    flex_direction: FlexDirection::Column,
-                    justify_content: JustifyContent::SpaceBetween,
-                    ..default()
-                },
-                BackgroundColor(CADRE),
-                BorderColor::all(TRAIT),
-            ))
-            .with_children(|b| {
-                if let Some(m) = modele {
-                    b.spawn(vignette(m, CARTE - 14.0));
-                }
-                b.spawn(texte(nom, 19.0, PAPIER));
-                b.spawn(texte(cout, 15.0, DOUX));
-            });
-        }
-        if aucun {
-            g.spawn(texte("Rien encore dans cette catégorie.", 18.0, DOUX));
-        }
+    commands.entity(r).with_children(|g| match pose.onglet {
+        Onglet::Categorie(x) => cartes_elements(g, c, textes, state.0.affichage.as_ref(), x),
+        Onglet::Plans => cartes_plans(g, c, textes, &mut images),
     });
+}
+
+/// Une carte : ce qu'elle met en main, son image (posée par `image`), un nom et un détail.
+fn carte(
+    g: &mut ChildSpawnerCommands,
+    outil: Outil,
+    image: impl FnOnce(&mut ChildSpawnerCommands),
+    (nom, detail): (String, String),
+) {
+    g.spawn((
+        BoutonElement(outil),
+        RelativeCursorPosition::default(),
+        // Hauteur minimale seulement : un nom ou un coût sur deux lignes (police, échelle)
+        // agrandit la carte, et toute sa rangée avec elle, au lieu de déborder.
+        Node {
+            width: px(CARTE),
+            min_height: px(60),
+            padding: UiRect::axes(px(6), px(4)),
+            row_gap: px(4),
+            border: UiRect::all(px(1)),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+    ))
+    .with_children(|b| {
+        image(b);
+        b.spawn(texte(nom, 19.0, PAPIER));
+        b.spawn(texte(detail, 15.0, DOUX));
+    });
+}
+
+/// Cartes des éléments d'une catégorie : aperçu 3D, nom, premier matériau.
+fn cartes_elements(
+    g: &mut ChildSpawnerCommands,
+    c: &Catalogue,
+    textes: &Textes,
+    affichage: Option<&beta1_common::affichage::Affichage>,
+    categorie: Categorie,
+) {
+    let elements = || c.constructions().iter().enumerate().filter(|(_, t)| t.categorie == categorie);
+    for (k, t) in elements() {
+        let k = k as u16;
+        let cout = t.cout.first().map_or_else(
+            || "terre sur place".to_owned(),
+            |(r, q)| format!("{} {}", nombre(*q), textes.nom_ressource(c, *r).to_lowercase()),
+        );
+        let apercu = |b: &mut ChildSpawnerCommands| {
+            if let Some(m) = Sujet::construction(c, affichage, k) {
+                b.spawn(vignette(m, LARGEUR_IMAGE));
+            }
+        };
+        carte(g, Outil::Element(k), apercu, (textes.nom_construction(c, k), cout));
+    }
+    if elements().next().is_none() {
+        g.spawn(texte("Rien encore dans cette catégorie.", 18.0, DOUX));
+    }
+}
+
+/// Cartes des plans : vue de dessus, nom, nombre d'éléments.
+fn cartes_plans(g: &mut ChildSpawnerCommands, c: &Catalogue, textes: &Textes, images: &mut Assets<Image>) {
+    // Deux pixels d'image par pixel d'interface : net jusqu'à l'échelle 2.
+    let taille = (2 * LARGEUR_IMAGE as u32, 2 * HAUTEUR_IMAGE as u32);
+    for (k, p) in c.plans().iter().enumerate() {
+        let image = images.add(plans::vue_de_dessus(c, p, taille));
+        let dessin = |b: &mut ChildSpawnerCommands| {
+            let node = Node { width: px(LARGEUR_IMAGE), height: px(HAUTEUR_IMAGE), flex_shrink: 0.0, ..default() };
+            b.spawn((ImageNode::new(image), node));
+        };
+        let detail = format!("{} éléments", p.elements.len());
+        carte(g, Outil::Plan(k as u16), dessin, (textes.nom_plan(c, k as u16), detail));
+    }
+    if c.plans().is_empty() {
+        g.spawn(texte("Aucun plan dans les mods de ce serveur.", 18.0, DOUX));
+    }
 }
 
 /// Clic sur l'outil Démonter : pris en main, ou rangé.
@@ -283,7 +340,7 @@ pub(super) fn outil_demonter(
     if *a == Affichage::Construction && r.cursor_over() && souris.just_pressed(MouseButton::Left) {
         pose.basculer_demontage();
     }
-    let (f, t) = match (pose.demonter, r.cursor_over()) {
+    let (f, t) = match (pose.outil == Outil::Demonter, r.cursor_over()) {
         (true, _) => (AMI_FOND, AMI),
         (false, true) => (ACTIF, PAPIER),
         (false, false) => (CADRE, TRAIT),
@@ -295,7 +352,7 @@ pub(super) fn outil_demonter(
 }
 
 /// Fiche de l'outil Démonter.
-fn lignes_demontage() -> Vec<(String, String, Color)> {
+fn lignes_demontage() -> Vec<Ligne> {
     let l = |a: &str, b: &str| (a.to_owned(), b.to_owned(), PAPIER);
     vec![
         l("Démonter", ""),
@@ -307,8 +364,7 @@ fn lignes_demontage() -> Vec<(String, String, Color)> {
     ]
 }
 
-/// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne) : (texte de gauche, texte de
-/// droite, couleur).
+/// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne).
 #[allow(clippy::too_many_arguments)]
 fn lignes_fiche(
     t: &TypeConstruction,
@@ -319,7 +375,7 @@ fn lignes_fiche(
     ici: Pos,
     batisseurs_choisis: usize,
     n: usize,
-) -> Vec<(String, String, Color)> {
+) -> Vec<Ligne> {
     let mut l = Vec::new();
     if n > 1 {
         l.push((format!("Ligne de {n} éléments"), String::new(), PAPIER));
@@ -384,26 +440,29 @@ pub(super) fn fiche(
     vue: Res<VueRes>,
     pose: Res<Pose>,
     fiche: Query<Entity, With<Fiche>>,
-    mut faite: Local<Vec<(String, String, Color)>>,
+    mut faite: Local<Vec<Ligne>>,
 ) {
     let (Some(c), Some(textes), Some(v)) = (&state.0.catalogue, &sel.textes, &vue.0) else { return };
     let Ok(f) = fiche.single() else { return };
-    let voulue = match pose.choisi.and_then(|g| c.constructions().get(usize::from(g)).map(|t| (g, t))) {
-        Some((g, t)) => {
+    // Types des unités choisies, un par unité.
+    let choisies = || state.0.unites.iter().filter(|u| sel.selection.0.contains(&u.numero)).map(|u| u.genre);
+    let depots = &state.0.depots;
+    let voulue = match pose.outil {
+        Outil::Element(g) => {
+            let Some(t) = c.constructions().get(usize::from(g)) else { return };
             let ici = pose.placement.as_ref().map_or(v.centre, |p| p.pos);
-            let choisis = state
-                .0
-                .unites
-                .iter()
-                .filter(|u| sel.selection.0.contains(&u.numero) && t.batisseurs.iter().any(|b| b.0 == u.genre))
-                .count();
+            let choisis = choisies().filter(|u| t.batisseurs.iter().any(|b| b.0 == *u)).count();
             let mut l = vec![(textes.nom_construction(c, g), String::new(), PAPIER)];
             let n = pose.ligne.as_ref().map_or(1, |x| x.elements.iter().filter(|e| e.refus.is_none()).count().max(1));
-            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), &state.0.depots, ici, choisis, n));
+            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), depots, ici, choisis, n));
             l
         }
-        None if pose.demonter => lignes_demontage(),
-        None => vec![("Choisissez un élément à construire.".to_owned(), String::new(), DOUX)],
+        Outil::Plan(k) => {
+            let ici = pose.plan.as_ref().map_or(v.centre, |p| p.pivot);
+            plans::lignes_plan((c, textes), k, pose.plan.as_ref(), depots, ici, &choisies().collect::<Vec<_>>())
+        }
+        Outil::Demonter => lignes_demontage(),
+        Outil::Aucun => vec![("Choisissez un élément ou un plan à construire.".to_owned(), String::new(), DOUX)],
     };
     if *faite == voulue {
         return;
@@ -411,7 +470,7 @@ pub(super) fn fiche(
     commands.entity(f).despawn_children();
     commands.entity(f).with_children(|i| {
         for (k, (gauche, droite, couleur)) in voulue.iter().enumerate() {
-            if k == 0 && (pose.choisi.is_some() || pose.demonter) {
+            if k == 0 && pose.outil != Outil::Aucun {
                 i.spawn(titre(gauche, 24.0));
                 continue;
             }
@@ -431,12 +490,7 @@ pub(super) fn fiche(
 /// [`RAYON_LISTE`] de `centre` : le compte (et des
 /// bloqués), les [`LIGNES_CHANTIERS`] premiers (bloqués d'abord, puis les plus proches), et le
 /// total de ce qui manque à tous ceux de la liste, qu'aucun dépôt à leur portée n'a.
-fn lignes_chantiers(
-    state: &crate::state::ClientState,
-    c: &Catalogue,
-    textes: &Textes,
-    centre: Pos,
-) -> Vec<(String, String, Color)> {
+fn lignes_chantiers(state: &crate::state::ClientState, c: &Catalogue, textes: &Textes, centre: Pos) -> Vec<Ligne> {
     let mut chantiers: Vec<(bool, f32, beta1_common::geo::TileId, &beta1_common::protocol::ConstructionVue)> = state
         .constructions
         .iter()
@@ -495,7 +549,7 @@ pub(super) fn liste_chantiers(
     vue: Res<VueRes>,
     a: Res<Affichage>,
     liste: Query<Entity, With<ListeChantiers>>,
-    mut faite: Local<Vec<(String, String, Color)>>,
+    mut faite: Local<Vec<Ligne>>,
 ) {
     let (Some(c), Some(textes), Some(v), true) =
         (&state.0.catalogue, &sel.textes, &vue.0, *a == Affichage::Construction)
@@ -530,7 +584,30 @@ pub(super) fn liste_chantiers(
     *faite = voulue;
 }
 
-/// Étiquette près du fantôme : accroche, remblai ou refus, et les touches.
+/// Ce que dit l'étiquette près du fantôme d'un élément (accroche, remblai ou refus) ou d'un plan
+/// (chantiers, impossibles), les touches, et si rien ne peut se poser là ; `None` sans fantôme.
+fn textes_etiquette(pose: &Pose, nom: impl Fn(u16) -> String) -> Option<(String, &'static str, bool)> {
+    if let Some(p) = &pose.plan {
+        let total = p.elements.len();
+        let t = match p.impossibles() {
+            (0, _) => format!("{total} chantiers"),
+            (n, raison) => format!("{} chantiers · {n} impossibles : {}", total - n, raison.unwrap_or_default()),
+        };
+        return Some((t, "clic : tout poser · R pivoter · Échap lâcher", p.impossibles().0 == total));
+    }
+    let p = pose.placement.as_ref()?;
+    let haut = match (p.refus, p.accroche) {
+        (Some(r), _) => r.to_owned(),
+        (None, Accroche::Libre) => "Pose libre".to_owned(),
+        (None, Accroche::Cote(g)) => format!("Accroché au {} voisin", nom(g).to_lowercase()),
+        (None, Accroche::Dessus) => format!("Empilé sur le {} (niveau {})", nom(p.genre).to_lowercase(), p.niveau + 1),
+    };
+    let haut = if p.remblai > 0.05 { format!("{haut} · remblai {} m³", nombre(p.remblai)) } else { haut };
+    let touches = "clic : poser · glisser : une ligne · Maj : dessus · R pivoter · Alt pose libre";
+    Some((haut, touches, p.refus.is_some()))
+}
+
+/// Étiquette près du fantôme ([`textes_etiquette`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn etiquette(
     mut commands: Commands,
@@ -541,13 +618,16 @@ pub(super) fn etiquette(
     interface: Res<SourisSurInterface>,
     fenetres: Query<&Window>,
     mut etiquette: Query<(Entity, &mut Node, &mut BorderColor), With<EtiquetteFantome>>,
-    mut faite: Local<Option<(String, bool)>>,
+    mut faite: Local<Option<(String, &'static str, bool)>>,
 ) {
     let Ok((e, mut n, mut bord)) = etiquette.single_mut() else { return };
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
-    let (Some(p), Some(c), true, false, Some(curseur)) =
-        (&pose.placement, &state.0.catalogue, *a == Affichage::Construction, interface.0, curseur)
-    else {
+    let nom = |g: u16| match (&sel.textes, &state.0.catalogue) {
+        (Some(t), Some(c)) => t.nom_construction(c, g),
+        _ => format!("{g}"),
+    };
+    let voulue = textes_etiquette(&pose, nom).filter(|_| *a == Affichage::Construction && !interface.0);
+    let (Some(voulue), Some(curseur)) = (voulue, curseur) else {
         if n.display != Display::None {
             n.display = Display::None;
         }
@@ -557,24 +637,14 @@ pub(super) fn etiquette(
     let k = crate::accessibilite::echelle_ui();
     n.left = px(curseur.x / k + 24.0);
     n.top = px(curseur.y / k - 64.0);
-    let nom = |g: u16| sel.textes.as_ref().map_or_else(|| format!("{g}"), |x| x.nom_construction(c, g));
-    let texte_haut = match (p.refus, p.accroche) {
-        (Some(r), _) => r.to_owned(),
-        (None, Accroche::Libre) => "Pose libre".to_owned(),
-        (None, Accroche::Cote(g)) => format!("Accroché au {} voisin", nom(g).to_lowercase()),
-        (None, Accroche::Dessus) => format!("Empilé sur le {} (niveau {})", nom(p.genre).to_lowercase(), p.niveau + 1),
-    };
-    let texte_haut =
-        if p.remblai > 0.05 { format!("{texte_haut} · remblai {} m³", nombre(p.remblai)) } else { texte_haut };
-    let voulue = (texte_haut, p.refus.is_some());
     if faite.as_ref() == Some(&voulue) {
         return;
     }
-    *bord = BorderColor::all(if voulue.1 { ZOMBIE } else { AMI });
+    *bord = BorderColor::all(if voulue.2 { ZOMBIE } else { AMI });
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|i| {
         i.spawn(texte(voulue.0.clone(), 18.0, PAPIER));
-        i.spawn(texte("clic : poser · glisser : une ligne · Maj : dessus · R pivoter · Alt pose libre", 16.0, DOUX));
+        i.spawn(texte(voulue.1, 16.0, DOUX));
     });
     *faite = Some(voulue);
 }

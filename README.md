@@ -57,7 +57,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | Bouton Navette (navires) | Un PHA, un ferry ou un roulier choisi : un clic sur la grève ; les engins qu'il porte se mettent à l'eau et y débarquent ses formations puis ses stocks, avec ceux qui attendent près de lui |
 | X (fantassins) | Décontaminer : clic au centre de la zone ; ils y ramassent les corps et les mettent en tas au centre |
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
-| En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |
+| En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément ou le plan choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
 | F4 | Ouvrir ou fermer le journal des alertes (aussi le bouton « Journal » de la barre du bas) |
 | F5 · F6 | Affichage Dissuasion · menu Filtres : couches et catégories de lieux de la carte |
@@ -78,6 +78,8 @@ labatailledefrance --editeur [scenario.toml]
 Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement ; le fichier est réécrit sans perte (commentaires, ordre et mise en forme gardés). Pour un mod qui ajoute des types, lancer un serveur local sur ce mod (`--mods`, `--scenario`) et pointer `LBDF_SERVEUR` et `LBDF_WS` dessus. « Menu principal », dans la barre du haut, ramène au menu.
 
 Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement libre de son gabarit n'est à portée (un chasseur prend aussi un emplacement gros porteur, pas l'inverse). Un navire se pose sur l'eau ; nommé, il peut porter des groupes et, s'il a un radier, des embarcations posées après lui (« À bord de », dans leurs propriétés). Les formations du scénario (`[[scenario.formations]]`) sont gardées telles quelles, sans être montrées.
+
+Des constructions choisies ensemble s'enregistrent en **plan de pose** (panneau de la sélection, « Plan de pose ») : le fichier `plans/<identifiant>.toml` du mod, que les joueurs trouvent dans l'onglet « Plans » de l'affichage Construction et posent d'un clic. Son nom s'écrit dans les textes du mod (`plan-<identifiant>`).
 
 | Geste | Effet |
 |---|---|
@@ -111,7 +113,8 @@ src/
   relief.rs, sol.rs, mer.rs,
   batiments.rs, arbres.rs,
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
-  constructions.rs             chantiers et élément à poser
+  constructions.rs,
+  constructions/               chantiers, élément ou plan à poser, démontage
   apercus.rs, exemples.rs      modèles 3D de l'interface, dessinés à part ; bâtiments types
   encyclopedie.rs              fiches de l'encyclopédie, tirées du catalogue du serveur
   selection.rs, commandement.rs,

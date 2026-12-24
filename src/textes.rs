@@ -57,6 +57,13 @@ impl Textes {
             None => format!("construction {genre}"),
         }
     }
+    /// Nom d'un plan de construction.
+    pub fn nom_plan(&self, c: &Catalogue, plan: u16) -> String {
+        match c.plans().get(usize::from(plan)) {
+            Some(p) => self.texte(&format!("plan-{}", p.id)),
+            None => format!("plan {plan}"),
+        }
+    }
     /// Nom d'une ressource (noms exacts de RESOURCES.md, texte `ressource-<id>`).
     pub fn nom_ressource(&self, c: &Catalogue, r: beta1_common::catalogue::IdRessource) -> String {
         match c.ressource(r) {

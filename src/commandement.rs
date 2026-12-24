@@ -1396,6 +1396,8 @@ pub(crate) mod tests {
                 vitesse: 72.0,
                 vitesse_verticale: 6.0,
                 hauteur_croisiere: 150.0,
+                longueur: 16.1,
+                envergure: 16.3,
                 places: 20,
                 carburant: beta1_common::catalogue::IdRessource(0),
                 reservoir: 2500.0,

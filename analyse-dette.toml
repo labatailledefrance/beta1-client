@@ -29,8 +29,7 @@ motifs = []
 
 [fonctions]
 "ciel_rendu::appliquer" = 155
-"constructions::poser_fantome" = 256
-"editeur::app::interface" = 191
+"editeur::app::interface" = 184
 "editeur::app::proprietes" = 210
 "editeur::app::souris" = 208
 "feux::poser" = 172

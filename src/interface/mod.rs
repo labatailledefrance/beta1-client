@@ -22,6 +22,7 @@ pub mod menu;
 mod monde;
 pub mod options;
 pub mod patrouille;
+mod plans;
 pub(crate) mod saisie;
 mod selection;
 use selection::*;

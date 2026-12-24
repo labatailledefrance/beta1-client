@@ -30,7 +30,7 @@ use crate::terrain::Terrain;
 use crate::textes::Textes;
 use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, VehiculesRes, Vol};
 use beta1_common::affichage::GenreModele;
-use beta1_common::catalogue::{Categorie, cap_scenario, degres_scenario};
+use beta1_common::catalogue::{Categorie, cap_scenario, degres_scenario, identifiant_valide};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
@@ -41,6 +41,7 @@ use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
 use super::historique::Historique;
 use super::jugement::{avions_sans_emplacement, refus, refus_flotte, vues_constructions};
 use super::placement::{ECART_FORMATION, places, plus_proche};
+use super::plan;
 use super::types::{TypeAeronef, TypeConstruction, TypeNavire, TypeUnite, Types};
 use crate::constructions::chaine;
 
@@ -350,6 +351,23 @@ impl Edition {
             }
             Err(e) => self.message = Some((format!("Écriture impossible : {e}"), true)),
         }
+    }
+
+    /// Écrit les constructions choisies en plan de pose `id` du mod ([`plan`]).
+    fn enregistrer_plan(&mut self, id: &str) {
+        let chemin = plan::chemin(&self.chemin, id);
+        let ecrit = plan::texte(&self.objets_choisis()).and_then(|(t, n)| {
+            let dossier = chemin.parent().map_or(Ok(()), std::fs::create_dir_all);
+            dossier.and_then(|()| ecrire(&chemin, &t)).map_err(|e| format!("Écriture impossible : {e}"))?;
+            Ok(n)
+        });
+        self.message = Some(match ecrit {
+            Ok(n) => {
+                let nom = format!("son nom s'écrit dans locales/fr du mod : plan-{id} = …");
+                (format!("Plan de {n} constructions enregistré : {} ; {nom}", chemin.display()), false)
+            }
+            Err(e) => (e, true),
+        });
     }
 
     /// Relit le fichier sur le disque ; les modifications non enregistrées vont dans l'historique.
@@ -1061,6 +1079,8 @@ enum Action {
     Couper,
     Coller,
     Enregistrer(bool),
+    /// Écrire les constructions choisies en plan de pose de cet identifiant.
+    Plan(String),
     Recharger,
     Annuler,
     Retablir,
@@ -1131,16 +1151,8 @@ fn interface(
     // de sélection, ou une construction à poser (glisser : à la chaîne) : pas à la caméra.
     let pose = matches!(ed.outil, Outil::Poser(Detail::Construction { .. })) && ed.placement.is_some();
     let souris = ed.sur_egui || ed.survol.is_some() || ed.glisse.is_some() || ed.boite.is_some() || pose;
-    if let Some([a, b]) = ed.boite {
-        let r = egui::Rect::from_two_pos(egui::pos2(a.x, a.y), egui::pos2(b.x, b.y));
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "boite".into()));
-        p.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(0x86, 0xa3, 0xc9, 30));
-        p.rect_stroke(
-            r,
-            0.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(0x86, 0xa3, 0xc9)),
-            egui::StrokeKind::Inside,
-        );
+    if let Some(coins) = ed.boite {
+        dessiner_boite(ctx, coins);
     }
     // Un champ de saisie, ou Ctrl enfoncé (Ctrl+S, Ctrl+D…) : les lettres ne bougent pas la caméra.
     let clavier = ctx.egui_wants_keyboard_input() || ctx.input(|i| i.modifiers.command);
@@ -1245,6 +1257,7 @@ fn interface(
                 }
             }
             Action::Enregistrer(forcer) => ed.enregistrer(forcer, refusees.len()),
+            Action::Plan(id) => ed.enregistrer_plan(&id),
             Action::Recharger => ed.recharger(),
             Action::Annuler => ed.annuler(),
             Action::Retablir => ed.retablir(),
@@ -1756,6 +1769,38 @@ fn choisir_porteur(
     change
 }
 
+/// Rectangle de sélection (Maj + glisser), ses coins à l'écran.
+fn dessiner_boite(ctx: &egui::Context, [a, b]: [Vec2; 2]) {
+    let r = egui::Rect::from_two_pos(egui::pos2(a.x, a.y), egui::pos2(b.x, b.y));
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "boite".into()));
+    p.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(0x86, 0xa3, 0xc9, 30));
+    let trait_ = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x86, 0xa3, 0xc9));
+    p.rect_stroke(r, 0.0, trait_, egui::StrokeKind::Inside);
+}
+
+/// Enregistrer les constructions choisies en plan de pose, que le joueur posera d'un clic.
+fn plan_de_pose(ui: &mut egui::Ui, ed: &Edition, actions: &mut Vec<Action>) {
+    let n = ed.selection.iter().filter(|id| id.genre == Genre::Construction).count();
+    if n == 0 {
+        return;
+    }
+    ui.separator();
+    ui.label(format!("Plan de pose : {n} construction(s)"));
+    let cle = egui::Id::new("plan-de-pose");
+    let mut id: String = ui.data_mut(|d| d.get_temp(cle)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut id).hint_text("poste-de-combat").desired_width(150.0));
+        let valide = identifiant_valide(&id);
+        let existe = valide && plan::chemin(&ed.chemin, &id).exists();
+        let bouton = egui::Button::new(if existe { "Remplacer" } else { "Enregistrer" });
+        let aide = "Dans plans/ du mod ; identifiant en minuscules, chiffres et tirets";
+        if ui.add_enabled(valide, bouton).on_hover_text(aide).on_disabled_hover_text(aide).clicked() {
+            actions.push(Action::Plan(id.clone()));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(cle, id));
+}
+
 /// Plusieurs objets choisis : leur nombre par genre, et ce qu'on fait d'un bloc.
 fn plusieurs(
     ui: &mut egui::Ui,
@@ -1791,6 +1836,7 @@ fn plusieurs(
             actions.push(Action::Supprimer);
         }
     });
+    plan_de_pose(ui, ed, actions);
 }
 
 fn aide(racine: &mut egui::Ui, ed: &Edition) -> egui::Rect {
