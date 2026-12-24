@@ -64,7 +64,7 @@ fn annonce(nom: &str, n: usize, annuler: bool, batisseurs: usize) -> String {
 
 /// Un clic bref de l'outil en main donne l'ordre `Demonter` ; Échap le range, et quitter
 /// l'affichage aussi.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn demonter(
     connection: Option<NonSend<Connection>>,
     (state, vue, globe, terrain, sel): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<SelectionRes>),
