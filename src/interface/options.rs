@@ -527,6 +527,7 @@ fn echap(
             || saisie.choisir_lot
             || saisie.choisir_depot
             || pose.choisi.is_some()
+            || pose.demonter
             || patrouillage.actif
             || suivi.0.is_some()
             || barre.0.is_some();

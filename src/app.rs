@@ -383,6 +383,7 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::afficher_plateformes,
                 crate::constructions::afficher_depots,
                 crate::constructions::poser_fantome.run_if(jeu_ouvert).run_if(en_jeu),
+                crate::constructions::demontage::demonter.run_if(jeu_ouvert).run_if(en_jeu),
                 crate::constructions::pictogrammes,
             )
                 .chain()

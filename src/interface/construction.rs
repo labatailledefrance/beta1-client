@@ -1,8 +1,9 @@
 //! Panneaux de l'affichage Construction (F2) : catégories, éléments du
 //! catalogue, fiche de l'élément choisi (coût détaillé, d'une ligne entière pendant
 //! un glisser, et stock des dépôts à sa portée des matériaux, remblai, bâtisseurs,
-//! durée selon leur nombre, emprise), la liste des chantiers proches avec le total
-//! de ce qui leur manque, et l'étiquette qui suit le fantôme (accroche, remblai,
+//! durée selon leur nombre, emprise, ce que rend son démontage), l'outil Démonter, la
+//! liste des chantiers, réparations et démontages proches avec le total de ce qui leur
+//! manque, et l'étiquette qui suit le fantôme (accroche, remblai,
 //! touches). Le fantôme lui-même et la pose sont dans [`crate::constructions`].
 
 use bevy::prelude::*;
@@ -23,6 +24,9 @@ use crate::textes::Textes;
 
 #[derive(Component)]
 pub(super) struct BoutonCategorie(Categorie);
+/// Outil Démonter, au bout des catégories.
+#[derive(Component)]
+pub(super) struct BoutonDemonter;
 #[derive(Component)]
 pub(super) struct RangeeElements;
 #[derive(Component)]
@@ -100,6 +104,19 @@ pub(super) fn poser(commands: &mut Commands) {
                         children![texte(nom_categorie(c), 19.0, PAPIER)],
                     ));
                 }
+                r.spawn((
+                    BoutonDemonter,
+                    RelativeCursorPosition::default(),
+                    Node {
+                        padding: UiRect::axes(px(10), px(2)),
+                        border: UiRect::all(px(1)),
+                        margin: UiRect::left(auto()),
+                        ..default()
+                    },
+                    BackgroundColor(CADRE),
+                    BorderColor::all(TRAIT),
+                    children![texte("Démonter", 19.0, PAPIER)],
+                ));
             });
             let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() };
             defilement::poser(i, gauche, rangee, RangeeElements);
@@ -176,7 +193,7 @@ pub(super) fn choisir(
     for (b, r, mut fond, mut bord) in &mut categories {
         if clic && r.cursor_over() && pose.categorie != b.0 {
             pose.categorie = b.0;
-            pose.choisi = c.constructions().iter().position(|t| t.categorie == b.0).map(|k| k as u16);
+            pose.choisir(c.constructions().iter().position(|t| t.categorie == b.0).map(|k| k as u16));
         }
         let (f, t) = if pose.categorie == b.0 { (ACTIF, PAPIER) } else { (CADRE, TRAIT) };
         if fond.0 != f {
@@ -186,7 +203,7 @@ pub(super) fn choisir(
     }
     for (b, r, mut fond, mut bord) in &mut elements {
         if clic && r.cursor_over() {
-            pose.choisi = Some(b.0);
+            pose.choisir(Some(b.0));
         }
         let choisi = pose.choisi == Some(b.0);
         let (f, t) = match (choisi, r.cursor_over()) {
@@ -255,6 +272,41 @@ pub(super) fn choisir(
     });
 }
 
+/// Clic sur l'outil Démonter : pris en main, ou rangé.
+pub(super) fn outil_demonter(
+    souris: Res<ButtonInput<MouseButton>>,
+    a: Res<Affichage>,
+    mut pose: ResMut<Pose>,
+    mut bouton: Query<(&RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor), With<BoutonDemonter>>,
+) {
+    let Ok((r, mut fond, mut bord)) = bouton.single_mut() else { return };
+    if *a == Affichage::Construction && r.cursor_over() && souris.just_pressed(MouseButton::Left) {
+        pose.basculer_demontage();
+    }
+    let (f, t) = match (pose.demonter, r.cursor_over()) {
+        (true, _) => (AMI_FOND, AMI),
+        (false, true) => (ACTIF, PAPIER),
+        (false, false) => (CADRE, TRAIT),
+    };
+    if fond.0 != f {
+        fond.0 = f;
+        *bord = BorderColor::all(t);
+    }
+}
+
+/// Fiche de l'outil Démonter.
+fn lignes_demontage() -> Vec<(String, String, Color)> {
+    let l = |a: &str, b: &str| (a.to_owned(), b.to_owned(), PAPIER);
+    vec![
+        l("Démonter", ""),
+        l("Clic", "la construction et ce qu'elle porte"),
+        l("Maj + clic", "l'élément du haut seulement"),
+        l("Sur une construction à démonter", "y renoncer"),
+        l("Matériaux", "une part, laissée au sol"),
+        l("Échap", "ranger l'outil"),
+    ]
+}
+
 /// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne) : (texte de gauche, texte de
 /// droite, couleur).
 #[allow(clippy::too_many_arguments)]
@@ -318,6 +370,9 @@ fn lignes_fiche(
     if t.niveaux > 1 {
         l.push(("Empilable".to_owned(), format!("{} niveaux", t.niveaux), PAPIER));
     }
+    let rendu = nombre((t.solidite.recuperation * 100.0).round());
+    let demontage = format!("{} · rend {rendu} % des matériaux", duree(t.duree * t.solidite.demontage));
+    l.push(("Démontage".to_owned(), demontage, PAPIER));
     l
 }
 
@@ -347,6 +402,7 @@ pub(super) fn fiche(
             l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), &state.0.depots, ici, choisis, n));
             l
         }
+        None if pose.demonter => lignes_demontage(),
         None => vec![("Choisissez un élément à construire.".to_owned(), String::new(), DOUX)],
     };
     if *faite == voulue {
@@ -355,7 +411,7 @@ pub(super) fn fiche(
     commands.entity(f).despawn_children();
     commands.entity(f).with_children(|i| {
         for (k, (gauche, droite, couleur)) in voulue.iter().enumerate() {
-            if k == 0 && pose.choisi.is_some() {
+            if k == 0 && (pose.choisi.is_some() || pose.demonter) {
                 i.spawn(titre(gauche, 24.0));
                 continue;
             }
@@ -371,7 +427,8 @@ pub(super) fn fiche(
     *faite = voulue;
 }
 
-/// Lignes de la liste des chantiers à moins de [`RAYON_LISTE`] de `centre` : le compte (et des
+/// Lignes de la liste des chantiers (réparations et démontages compris) à moins de
+/// [`RAYON_LISTE`] de `centre` : le compte (et des
 /// bloqués), les [`LIGNES_CHANTIERS`] premiers (bloqués d'abord, puis les plus proches), et le
 /// total de ce qui manque à tous ceux de la liste, qu'aucun dépôt à leur portée n'a.
 fn lignes_chantiers(
@@ -384,7 +441,7 @@ fn lignes_chantiers(
         .constructions
         .iter()
         .flat_map(|(t, l)| l.iter().map(move |x| (*t, x)))
-        .filter(|(_, x)| x.avancement != beta1_common::protocol::BATIE)
+        .filter(|(_, x)| x.ouverte())
         .map(|(t, x)| {
             (crate::constructions::cause_blocage(x).is_some(), Pos { tile: t, local: x.local }.distance(centre), t, x)
         })
@@ -401,7 +458,7 @@ fn lignes_chantiers(
         PAPIER,
     )];
     for (bloque, d, _, x) in chantiers.iter().take(LIGNES_CHANTIERS) {
-        let etat = crate::constructions::etat_chantier(x);
+        let etat = crate::constructions::etat_ouvrage(x);
         let etat = etat.strip_prefix("Chantier · ").unwrap_or(&etat).to_owned();
         l.push((
             format!("{} · {etat}", textes.nom_construction(c, x.genre)),

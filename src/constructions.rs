@@ -43,9 +43,13 @@ use crate::reseau::{Connection, Requetes};
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 
+pub(crate) mod demontage;
+mod etat;
 mod largage;
 mod piles;
 
+pub use etat::Ouvrage;
+pub(crate) use etat::{EN_TRAVAUX, barre, cause_blocage, etat_ouvrage};
 pub(crate) use largage::{PlateformesPosees, afficher_plateformes, voiles_en_vol};
 pub(crate) use piles::{CoursPosees, afficher_depots};
 
@@ -184,11 +188,13 @@ pub(crate) struct Pose {
     pub placement: Option<Placement>,
     /// Ligne tracée d'un glisser, tant que le bouton est tenu.
     pub ligne: Option<Ligne>,
+    /// Outil Démonter en main, à la place d'un élément ([`demontage`]).
+    pub demonter: bool,
 }
 
 impl Default for Pose {
     fn default() -> Pose {
-        Pose { categorie: Categorie::Defenses, choisi: None, cap: 0, placement: None, ligne: None }
+        Pose { categorie: Categorie::Defenses, choisi: None, cap: 0, placement: None, ligne: None, demonter: false }
     }
 }
 
@@ -197,6 +203,17 @@ impl Pose {
     /// ligne, il ne déplace pas la caméra.
     pub fn en_main(&self, affichage: Affichage) -> bool {
         affichage == Affichage::Construction && self.choisi.is_some()
+    }
+
+    /// Prend un élément en main (ou le lâche) : l'outil Démonter est rangé.
+    pub fn choisir(&mut self, genre: Option<u16>) {
+        (self.choisi, self.demonter) = (genre, false);
+    }
+
+    /// Prend l'outil Démonter, ou le range : l'élément en main est lâché.
+    pub fn basculer_demontage(&mut self) {
+        self.demonter = !self.demonter;
+        (self.choisi, self.ligne) = (None, None);
     }
 }
 
@@ -220,7 +237,8 @@ pub struct Vue {
     pub cap: u8,
     pub niveau: u8,
     pub avancement: u8,
-    pub drapeaux: u8,
+    /// Ce que des bâtisseurs ont à y faire, s'il y a quelque chose.
+    pub ouvrage: Option<Ouvrage>,
 }
 
 impl Vue {
@@ -232,7 +250,7 @@ impl Vue {
             cap: c.cap,
             niveau: c.niveau,
             avancement: c.avancement,
-            drapeaux: c.drapeaux,
+            ouvrage: Ouvrage::de(c),
         }
     }
     /// Bâtie (pas un chantier).
@@ -254,10 +272,11 @@ pub(crate) fn vues(state: &crate::state::ClientState, centre: Pos, rayon: f32) -
     v
 }
 
-/// Chantier sous `p` (son emprise, à un mètre près), s'il y en a un.
+/// Construction sous `p` (son emprise, à un mètre près) où des bâtisseurs ont à faire : chantier,
+/// réparation ou démontage.
 pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option<Vue> {
     let c = state.catalogue.as_ref()?;
-    vues(state, p, 30.0).into_iter().filter(|v| !v.batie()).find(|v| {
+    vues(state, p, 30.0).into_iter().filter(|v| v.ouvrage.is_some()).find(|v| {
         c.constructions().get(usize::from(v.genre)).is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 1.0))
     })
 }
@@ -507,7 +526,7 @@ pub(crate) fn valider_ligne(
                 cap: x.cap,
                 niveau: x.niveau,
                 avancement: BATIE,
-                drapeaux: 0,
+                ouvrage: None,
             });
         }
         r.push(x);
@@ -871,7 +890,7 @@ pub(crate) fn afficher(
                     cap: c.cap,
                     niveau: c.niveau,
                     avancement: BATIE,
-                    drapeaux: 0,
+                    ouvrage: None,
                 };
                 let teinte = match c.teinte {
                     Teinte::Batie => BATI,
@@ -1240,49 +1259,6 @@ impl Cle {
     }
 }
 
-/// Ce qui se passe sur un chantier, en mots.
-pub(crate) fn travaux(c: &ConstructionVue) -> &'static str {
-    use beta1_common::protocol::{C_BATISSEURS, C_MATERIAUX, C_OCCUPEE};
-    if c.drapeaux & C_MATERIAUX != 0 {
-        "attend une livraison"
-    } else if c.drapeaux & C_OCCUPEE != 0 {
-        "emprise occupée"
-    } else if c.drapeaux & C_BATISSEURS != 0 {
-        "attend les bâtisseurs"
-    } else {
-        EN_TRAVAUX
-    }
-}
-
-/// Un chantier qui avance.
-pub(crate) const EN_TRAVAUX: &str = "en travaux";
-
-/// État d'un chantier, en mots.
-pub(crate) fn etat_chantier(c: &ConstructionVue) -> String {
-    use beta1_common::protocol::C_BLOQUE;
-    let attente = travaux(c);
-    let bloque = if c.drapeaux & C_BLOQUE != 0 { " · bloqué" } else { "" };
-    format!("Chantier · {} % · {attente}{bloque}", u32::from(c.avancement) * 100 / 255)
-}
-
-/// Pictogramme de la cause d'un chantier bloqué (`icones/chantiers/<id>.png`) : il lui manque
-/// des matériaux qu'aucun dépôt à portée n'a, son emprise est occupée, ou il n'avance plus depuis
-/// 2 min (ses bâtisseurs en nombre insuffisant) ; `None` sinon.
-pub(crate) fn cause_blocage(c: &ConstructionVue) -> Option<&'static str> {
-    use beta1_common::protocol::{C_BLOQUE, C_MATERIAUX, C_OCCUPEE};
-    if c.avancement == BATIE {
-        None
-    } else if c.drapeaux & C_MATERIAUX != 0 {
-        Some("materiaux")
-    } else if c.drapeaux & C_OCCUPEE != 0 {
-        Some("emprise-occupee")
-    } else if c.drapeaux & C_BLOQUE != 0 {
-        Some("batisseurs")
-    } else {
-        None
-    }
-}
-
 /// Pictogramme au-dessus d'un chantier bloqué.
 #[derive(Component)]
 pub(crate) struct Pictogramme(usize);
@@ -1380,12 +1356,12 @@ pub fn chaine(premier: Pos, cap: u8, longueur: f32, largeur: f32, vers: Pos) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, IdUnite, TypeUnite};
+    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, IdUnite, Solidite, TypeUnite};
     use beta1_common::geo::TileId;
 
-    const ICI: Pos = Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0, 0.0] };
+    pub(crate) const ICI: Pos = Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0, 0.0] };
 
     #[test]
     fn chaine_bout_a_bout_et_en_travers() {
@@ -1405,7 +1381,8 @@ mod tests {
         assert_eq!(chaine(ICI, 0, 1.0, 1.0, ICI.offset([400.0, 0.0])).len(), CHAINE_MAX);
     }
 
-    fn catalogue() -> Catalogue {
+    /// Conteneurs (0) et HESCO (1) sur deux niveaux, murs (2), réparation de pont (3).
+    pub(crate) fn catalogue() -> Catalogue {
         let c = |id: &str, l, w, h, niveaux| TypeConstruction {
             id: id.into(),
             categorie: Categorie::Defenses,
@@ -1423,6 +1400,7 @@ mod tests {
             hopital: None,
             incinerateur: None,
             remise: None,
+            solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
@@ -1465,7 +1443,7 @@ mod tests {
     }
 
     fn vue(numero: u32, pos: Pos, genre: u16, cap: u8, niveau: u8) -> Vue {
-        Vue { numero, pos, genre, cap, niveau, avancement: BATIE, drapeaux: 0 }
+        Vue { numero, pos, genre, cap, niveau, avancement: BATIE, ouvrage: None }
     }
 
     #[test]
@@ -1670,36 +1648,5 @@ mod tests {
             accuse(1, &[(0, RefusChantier::Piste)]).unwrap(),
             "Chantier refusé : aucune piste en dur à portée (1)"
         );
-    }
-
-    #[test]
-    fn causes_des_blocages() {
-        use beta1_common::protocol::{C_BATISSEURS, C_BLOQUE, C_MATERIAUX, C_OCCUPEE};
-        let c = |drapeaux| ConstructionVue {
-            numero: 1,
-            genre: 0,
-            local: [0.0; 2],
-            cap: 0,
-            niveau: 0,
-            avancement: 3,
-            drapeaux,
-        };
-        // En file, sans bâtisseur : pas bloqué ; sans avancer depuis 2 min, si.
-        assert_eq!(cause_blocage(&c(C_BATISSEURS)), None);
-        assert_eq!(cause_blocage(&c(C_BATISSEURS | C_BLOQUE)), Some("batisseurs"));
-        assert_eq!(cause_blocage(&c(C_MATERIAUX)), Some("materiaux"));
-        assert_eq!(cause_blocage(&c(C_OCCUPEE | C_BLOQUE)), Some("emprise-occupee"));
-        assert_eq!(cause_blocage(&ConstructionVue { avancement: BATIE, ..c(0) }), None);
-        assert!(etat_chantier(&c(C_MATERIAUX | C_BLOQUE)).ends_with("attend une livraison · bloqué"));
-    }
-
-    #[test]
-    fn etats_des_chantiers() {
-        use beta1_common::protocol::{C_BATISSEURS, C_MATERIAUX};
-        let c =
-            ConstructionVue { numero: 1, genre: 0, local: [0.0; 2], cap: 0, niveau: 0, avancement: 51, drapeaux: 0 };
-        assert_eq!(etat_chantier(&c), "Chantier · 20 % · en travaux");
-        let c = ConstructionVue { drapeaux: C_MATERIAUX | C_BATISSEURS, ..c };
-        assert_eq!(etat_chantier(&c), "Chantier · 20 % · attend une livraison");
     }
 }

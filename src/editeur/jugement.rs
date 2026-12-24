@@ -34,7 +34,7 @@ pub(super) fn vues_constructions(doc: &Document, types: &Types) -> Vec<(Id, VueC
                 cap: cap_scenario(o.cap),
                 niveau: *niveau,
                 avancement: BATIE,
-                drapeaux: 0,
+                ouvrage: None,
             };
             Some((o.id, vue))
         })
@@ -218,6 +218,12 @@ mod tests {
             hopital: None,
             incinerateur: None,
             remise: None,
+            solidite: beta1_common::catalogue::Solidite {
+                points: 3600.0,
+                seuils: [5.0, 15.0],
+                demontage: 0.5,
+                recuperation: 0.25,
+            },
         };
         let place = |portee, gabarit| Some(Emplacement { portee, gabarit });
         let avion = |id: &str, gabarit| TypeAeronef {
@@ -285,7 +291,7 @@ mod tests {
 
     fn vue(rang: usize, pos: Pos, genre: u16, niveau: u8) -> (Id, VueConstruction) {
         let id = Id { genre: Genre::Construction, rang };
-        (id, VueConstruction { numero: rang as u32, pos, genre, cap: 0, niveau, avancement: BATIE, drapeaux: 0 })
+        (id, VueConstruction { numero: rang as u32, pos, genre, cap: 0, niveau, avancement: BATIE, ouvrage: None })
     }
 
     fn partout(_: TileId, _: usize) -> Option<bool> {

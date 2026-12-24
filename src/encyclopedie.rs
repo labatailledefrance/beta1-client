@@ -816,6 +816,12 @@ mod tests {
             hopital: None,
             incinerateur: None,
             remise: None,
+            solidite: beta1_common::catalogue::Solidite {
+                points: 3600.0,
+                seuils: [5.0, 15.0],
+                demontage: 0.5,
+                recuperation: 0.25,
+            },
         };
         let groupe = TypeFormation {
             id: "groupe".into(),

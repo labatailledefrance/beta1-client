@@ -29,7 +29,7 @@ pub(super) fn designer(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     terrain: Res<Terrain>,
-    boutons: Res<ButtonInput<MouseButton>>,
+    (boutons, clavier): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     (sel, saisie): (Res<SelectionRes>, Res<SaisieOrdre>),
     (interface, affichage): (Res<crate::interface::SourisSurInterface>, Res<crate::interface::Affichage>),
     (patrouillage, pose): (Res<crate::interface::patrouille::Patrouillage>, Res<crate::constructions::Pose>),
@@ -55,7 +55,8 @@ pub(super) fn designer(
         d.prevision = Prevision::seul(if libre { Geste::Construire } else { Geste::Bloque });
         return;
     }
-    if *affichage != crate::interface::Affichage::Commandement {
+    let demonter = pose.demonter && *affichage == crate::interface::Affichage::Construction;
+    if !demonter && *affichage != crate::interface::Affichage::Commandement {
         return;
     }
     let maintenant = temps.elapsed_secs();
@@ -68,9 +69,17 @@ pub(super) fn designer(
     if glisse {
         return;
     }
+    let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
+    if demonter {
+        let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        d.prevision = designation::demontage(&state.0, sol, maj);
+        if let Some(o) = d.prevision.objet.clone().filter(|_| clic) {
+            eclats.eclairer(o, maintenant);
+        }
+        return;
+    }
     let mut ctx = Contexte::new(&state.0, &sel, &saisie, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
     ctx.oeil = oeil.0;
-    let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
     // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
     let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !saisie.en_saisie());
     d.prevision = match (amas, sol) {
