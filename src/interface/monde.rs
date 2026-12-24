@@ -239,7 +239,7 @@ const MAX_TRAITS: f32 = 2_000.0;
 
 /// Polyligne `trace` en pointillés posés sur le sol, traits de `pas` m (allongés pour en
 /// dessiner [`MAX_TRAITS`] au plus) ; les traits suivent les coudes.
-fn pointilles(
+pub(super) fn pointilles(
     gizmos: &mut Gizmos,
     v: &crate::vue::Vue,
     relief: Option<&Terrain>,

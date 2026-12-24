@@ -22,6 +22,10 @@ pub(crate) enum ModifierEtat {
 #[derive(Message, Debug, Clone)]
 pub(crate) struct ReponseDemande(pub Result<u32, beta1_common::protocol::RefusDemande>);
 
+/// Un ordre du joueur s'est perdu (H-02) : l'interface le lui dit.
+#[derive(Message, Debug, Clone)]
+pub(crate) struct OrdrePerdu(pub beta1_common::protocol::RaisonPerdu);
+
 /// Applique les changements demandés à l'état reçu, dans l'ordre.
 pub(super) fn modifier_etat(mut lus: MessageReader<ModifierEtat>, mut state: ResMut<StateRes>) {
     if lus.is_empty() {
@@ -51,12 +55,17 @@ pub(super) fn modifier_etat(mut lus: MessageReader<ModifierEtat>, mut state: Res
     }
 }
 
-/// Transmet les réponses du serveur aux demandes du joueur, reçues avec l'état.
-pub(super) fn transmettre_reponses(mut state: ResMut<StateRes>, mut sortie: MessageWriter<ReponseDemande>) {
-    if state.0.reponses.is_empty() {
+/// Transmet les réponses du serveur aux demandes et aux ordres du joueur, reçues avec l'état.
+pub(super) fn transmettre_reponses(
+    mut state: ResMut<StateRes>,
+    mut sortie: MessageWriter<ReponseDemande>,
+    mut perdus: MessageWriter<OrdrePerdu>,
+) {
+    if state.0.reponses.is_empty() && state.0.ordre_perdu.is_none() {
         return;
     }
     sortie.write_batch(std::mem::take(&mut state.0.reponses).into_iter().map(ReponseDemande));
+    perdus.write_batch(state.0.ordre_perdu.take().map(OrdrePerdu));
 }
 
 /// Polices de l'interface, depuis la publication d'assets, réservées puis remplies ici à la

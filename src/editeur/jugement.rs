@@ -257,6 +257,7 @@ mod tests {
             largage: None,
             reconnaissance: 0.0,
             armes: vec![],
+            vue_de_nuit: None,
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
@@ -268,6 +269,8 @@ mod tests {
                 hauteur_dm: 1,
                 chenille: false,
                 vmax: [5; 7],
+                pluie: 1.0,
+                neige: 1.0,
             }],
             unites: vec![TypeUnite {
                 id: "sapeur".into(),
@@ -284,6 +287,7 @@ mod tests {
                 reconnaissance: 0.0,
                 experience: 0.0,
                 inventaire: None,
+                vue_de_nuit: None,
             }],
             constructions: vec![
                 c("emplacement-chasseur", 20.0, 20.0, 1, place(300.0, Gabarit::Chasseur)),

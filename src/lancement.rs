@@ -193,6 +193,9 @@ pub struct Etat {
     /// Joueurs connectés.
     #[serde(default)]
     pub joueurs: u32,
+    /// Joueurs au plus ; absent : sans limite.
+    #[serde(default)]
+    pub joueurs_max: Option<u32>,
 }
 
 impl Etat {
@@ -207,6 +210,20 @@ impl Etat {
     /// Le serveur parle le protocole de ce client.
     pub fn compatible(&self) -> bool {
         self.empreinte.eq_ignore_ascii_case(&empreinte_locale())
+    }
+
+    /// Il n'y a plus de place : il refuserait ce client.
+    pub fn plein(&self) -> bool {
+        self.joueurs_max.is_some_and(|max| self.joueurs >= max)
+    }
+
+    /// Ses joueurs en mots : « 3 joueurs », ou « 3 / 200 joueurs » s'il a une limite.
+    pub fn en_joueurs(&self) -> String {
+        let s = if self.joueurs_max.unwrap_or(self.joueurs) > 1 { "s" } else { "" };
+        match self.joueurs_max {
+            Some(max) => format!("{} / {max} joueur{s}", self.joueurs),
+            None => format!("{} joueur{s}", self.joueurs),
+        }
     }
 }
 
@@ -316,6 +333,23 @@ mod tests {
         )
         .unwrap();
         assert!(e.compatible() && e.joueurs == 3 && e.scenario == "roscanvel");
+        assert_eq!((e.plein(), e.en_joueurs()), (false, "3 joueurs".to_owned()), "sans limite");
+        let place = |json: &str| {
+            let e = Etat::lire(json.as_bytes()).unwrap();
+            (e.plein(), e.en_joueurs())
+        };
+        assert_eq!(
+            place(r#"{"format":1,"empreinte":"","joueurs":3,"joueurs_max":4}"#),
+            (false, "3 / 4 joueurs".to_owned())
+        );
+        assert_eq!(
+            place(r#"{"format":1,"empreinte":"","joueurs":4,"joueurs_max":4}"#),
+            (true, "4 / 4 joueurs".to_owned())
+        );
+        assert_eq!(
+            place(r#"{"format":1,"empreinte":"","joueurs":1,"joueurs_max":null}"#),
+            (false, "1 joueur".to_owned())
+        );
         let e = Etat::lire(br#"{"format":1,"empreinte":"0000000000000000"}"#).unwrap();
         assert!(!e.compatible() && e.scenario.is_empty());
         assert!(Etat::lire(b"<html>").is_err());

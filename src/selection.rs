@@ -641,6 +641,7 @@ mod tests {
             reconnaissance: 0.0,
             experience: 0.0,
             inventaire: None,
+            vue_de_nuit: None,
         };
         let vehicule = |id: &str, places| TypeUnite {
             vehicule: Some(Motorisation {
@@ -675,6 +676,8 @@ mod tests {
                 hauteur_dm: 0,
                 chenille: true,
                 vmax: [8; 7],
+                pluie: 1.0,
+                neige: 1.0,
             }],
             unites: vec![unite("chef-de-groupe"), unite("fusilier"), vehicule("leclerc", 0), vehicule("vbci", 9)],
             aeronefs: vec![TypeAeronef {
@@ -694,7 +697,10 @@ mod tests {
                 chargements: Vec::new(),
                 fret: None,
                 largage: None,
-                reconnaissance: 0.0,armes: vec![], }],
+                reconnaissance: 0.0,
+                armes: vec![],
+                vue_de_nuit: None,
+            }],
             textes: vec![Source {
                 module: "base".into(),
                 chemin: "locales/fr/base.ftl".into(),

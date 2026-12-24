@@ -66,7 +66,7 @@ pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
 use liaison::*;
-pub(crate) use liaison::{ModifierEtat, Polices, ReponseDemande};
+pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande};
 pub(crate) use souris::*;
 
 /// Ce que lance l'application : le jeu, ou l'éditeur de scénario ([`crate::editeur`]).
@@ -238,6 +238,7 @@ fn ressources(app: &mut App) {
         .add_message::<MondeRecu>()
         .add_message::<ModifierEtat>()
         .add_message::<ReponseDemande>()
+        .add_message::<OrdrePerdu>()
         .add_message::<Choisir>()
         .add_message::<Signaler>()
         .add_message::<crate::actions::BarresPlacees>()
@@ -345,7 +346,7 @@ pub fn application(mode: Mode) -> App {
                 // Les choix de l'interface, puis la souris ; la saisie des ordres suit ce qu'elle y a changé.
                 (
                     choisir,
-                    (designer, souris_unites, crate::interface::saisie::appliquer)
+                    (designer, crate::interface::parcours::poser, souris_unites, crate::interface::saisie::appliquer)
                         .chain()
                         .run_if(jeu_ouvert)
                         .run_if(en_jeu),

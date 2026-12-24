@@ -11,8 +11,10 @@
 //! 3° d'écart en Corse) : soleil, lune et vent sont tournés de cet écart.
 
 use beta1_common::astres;
+use beta1_common::catalogue::TypeZombie;
 use beta1_common::geodesie::{self, Geo};
 use beta1_common::protocol::MeteoLocale;
+use beta1_common::vue::Conditions;
 
 /// Éclairement du soleil haut, sans nuage (lux, réglage de P-24).
 pub const LUX_SOLEIL: f32 = 11_000.0;
@@ -299,6 +301,16 @@ pub fn resume(m: &MeteoLocale) -> String {
     s
 }
 
+/// Distance (m) à laquelle les zombies voient à découvert en `g`, quand la nuit ou le temps la
+/// réduit (A-11) ; `None` : ils voient comme en plein jour.
+pub fn vue_des_zombies(heure_ms: i64, g: Geo, m: &MeteoLocale, zombies: &[TypeZombie]) -> Option<f32> {
+    let la = Conditions::new(heure_ms, g, m);
+    let vue =
+        |de: Conditions| zombies.iter().map(|z| de.distance(z.portee_vue, Some(z.vue_de_nuit))).fold(0.0f32, f32::max);
+    let (la, jour) = (vue(la), vue(Conditions::PLEIN_JOUR));
+    (la < jour).then_some(la)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +405,45 @@ mod tests {
         assert_eq!(resume(&MeteoLocale::CALME), "14 °C, peu nuageux, vent 1 m/s du sud-ouest");
         let m = MeteoLocale { vent: [-18, 0], rafales: 40, nuages: 100, pluie: 12, humidite: 95, ..MeteoLocale::CALME };
         assert_eq!(resume(&m), "14 °C, couvert, pluie, brume, vent 9 m/s de l'est (rafales 20)");
+    }
+
+    #[test]
+    fn les_zombies_voient_moins_la_nuit_et_dans_le_brouillard() {
+        let zombie = TypeZombie {
+            id: "ordinaire".into(),
+            vitesse_errance: 0.5,
+            vitesse_course: 3.0,
+            ecart_vitesse: 0.18,
+            ecart_direction: 0.35,
+            facteur_eau: 0.4,
+            periode_cap: 80,
+            cos_demi_cone: 0.5,
+            portee_vue: 800.0,
+            portee_vue_ville: 400.0,
+            bati_ville: 0.2,
+            vue_de_nuit: beta1_common::catalogue::VueDeNuit { noire: 50.0, pleine_lune: 150.0 },
+            rayon_odorat: 10.0,
+            perception_errance: 20,
+            perception_chasse: 5,
+            memoire_proie: 1200,
+            rayon_relais: 2.5,
+            fraicheur_alerte: 60,
+            rayon_fumee: 2500.0,
+            duree_attirance: 600,
+            rayon_contact: 1.0,
+            delai_zombification: 200,
+            duree_brulure: 600,
+            souffle_letal: 50.0,
+            morsure_interieur: 0.2,
+            coups: 1.0,
+            entassement: 16.0,
+            escalade: 0.25,
+        };
+        let vue = |h, m| vue_des_zombies(ms(2026, 6, 21, h, 0), BREST, &m, std::slice::from_ref(&zombie));
+        assert_eq!(vue(12, MeteoLocale::CALME), None, "plein jour");
+        assert_eq!(vue(0, MeteoLocale { nuages: 100, ..MeteoLocale::CALME }), Some(50.0), "nuit noire");
+        let brouillard = vue(12, MeteoLocale { humidite: 100, ..MeteoLocale::CALME });
+        assert!(brouillard.is_some_and(|d| (150.0..250.0).contains(&d)), "{brouillard:?}");
     }
 
     #[test]

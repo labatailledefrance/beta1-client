@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, NavireVue, PointItineraire, UniteVue,
+    AeronefVue, ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, NavireVue, Parcours, PointItineraire,
+    UniteVue,
 };
 
 use crate::selection::Selection;
@@ -25,6 +26,8 @@ pub struct ItineraireRecu {
     pub depart: Pos,
     /// Points restants à la réception, l'arrivée en dernier.
     pub points: Vec<PointItineraire>,
+    /// Suite de son parcours : les points de passage après celui-ci (D-02).
+    pub suite: Parcours,
 }
 
 impl ItineraireRecu {
@@ -33,7 +36,7 @@ impl ItineraireRecu {
         // Sans point ni position (aucun itinéraire, unité hors de vue), le départ ne sert pas.
         let nulle = Pos { tile: beta1_common::geo::TileId { ix: 0, iy: 0 }, local: [0.0, 0.0] };
         let depart = depart.or_else(|| i.points.first().map(|p| p.pos)).unwrap_or(nulle);
-        ItineraireRecu { etat: i.etat, depart, points: i.points }
+        ItineraireRecu { etat: i.etat, depart, points: i.points, suite: i.suite }
     }
 
     /// Ce qui reste depuis `pos` ; `None` sans itinéraire prêt.
@@ -260,18 +263,34 @@ mod tests {
     #[test]
     fn route_de_la_selection() {
         let (a, b) = (unite(1, BREST), unite(2, BREST.offset([0.0, 50.0])));
-        let pret = |points: Vec<PointItineraire>| ItineraireRecu { etat: EtatItineraire::Pret, depart: BREST, points };
+        let pret = |points: Vec<PointItineraire>| ItineraireRecu {
+            etat: EtatItineraire::Pret,
+            depart: BREST,
+            points,
+            suite: Default::default(),
+        };
         let mut its = BTreeMap::new();
         assert_eq!(route(&[&a, &b], false, &its), Route::Droite);
         its.insert(1, pret(vec![pt(100.0, 0.0, 1.0), pt(100.0, 100.0, 1.0)]));
-        its.insert(2, ItineraireRecu { etat: EtatItineraire::Calcul, depart: BREST, points: vec![] });
+        its.insert(
+            2,
+            ItineraireRecu { etat: EtatItineraire::Calcul, depart: BREST, points: vec![], suite: Default::default() },
+        );
         assert_eq!(route(&[&a, &b], false, &its), Route::Calcul);
-        its.insert(2, ItineraireRecu { etat: EtatItineraire::Echec, depart: BREST, points: vec![] });
+        its.insert(
+            2,
+            ItineraireRecu { etat: EtatItineraire::Echec, depart: BREST, points: vec![], suite: Default::default() },
+        );
         assert_eq!(route(&[&a, &b], false, &its), Route::Aucune);
         // La plus longue à arriver : b va droit à 100 m, a fait 200 m.
         its.insert(
             2,
-            ItineraireRecu { etat: EtatItineraire::Pret, depart: b.pos, points: vec![pt(100.0, 100.0, 1.0)] },
+            ItineraireRecu {
+                etat: EtatItineraire::Pret,
+                depart: b.pos,
+                points: vec![pt(100.0, 100.0, 1.0)],
+                suite: Default::default(),
+            },
         );
         match route(&[&a, &b], false, &its) {
             Route::Reelle(r) => assert!((r.distance - 200.0).abs() < 0.01, "{}", r.distance),

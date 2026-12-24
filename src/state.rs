@@ -181,6 +181,8 @@ pub struct ClientState {
     pub dissuasion: beta1_common::protocol::EtatDissuasion,
     /// Réponses du serveur aux demandes de ce client, pas encore montrées.
     pub reponses: Vec<Result<u32, beta1_common::protocol::RefusDemande>>,
+    /// Pourquoi un ordre de ce client s'est perdu (H-02), pas encore dit au joueur.
+    pub ordre_perdu: Option<beta1_common::protocol::RaisonPerdu>,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
     /// Joueurs connectés, au dernier état reçu.
@@ -254,6 +256,7 @@ impl Default for ClientState {
             tick_votes: 0,
             dissuasion: Default::default(),
             reponses: Vec::new(),
+            ordre_perdu: None,
             invalid: 0,
             joueurs: None,
             itineraires: BTreeMap::new(),
@@ -311,6 +314,15 @@ impl ClientState {
     /// Secondes de jeu par seconde réelle : la vitesse de l'essai, à la cadence du serveur.
     pub fn vitesse_du_temps(&self) -> f32 {
         self.vitesse.max(1.0) * f32::from(self.cadence) / 100.0
+    }
+
+    /// Garde l'accusé d'une pose, avec les seize derniers : l'interface montre ceux qu'elle n'a pas vus.
+    fn noter_accuse(&mut self, jeton: u16, elements: u16, refus: Vec<(u16, beta1_common::protocol::RefusChantier)>) {
+        let serie = self.accuses.last().map_or(1, |a| a.0 + 1);
+        self.accuses.push((serie, jeton, elements, refus));
+        if self.accuses.len() > 16 {
+            self.accuses.remove(0);
+        }
     }
 
     /// Applique un message du serveur.
@@ -465,12 +477,7 @@ impl ClientState {
                 self.version_constructions += 1;
             }
             (Ok(ServerMessage::AccusePose { jeton, elements, refus }), ConnectionStatus::Connected) => {
-                // Les seize derniers : l'interface montre ceux qu'elle n'a pas vus.
-                let serie = self.accuses.last().map_or(1, |a| a.0 + 1);
-                self.accuses.push((serie, jeton, elements, refus));
-                if self.accuses.len() > 16 {
-                    self.accuses.remove(0);
-                }
+                self.noter_accuse(jeton, elements, refus)
             }
             (Ok(ServerMessage::Depots { depots, .. }), ConnectionStatus::Connected) => {
                 (self.soutes, self.depots) = depots.into_iter().partition(|d| d.navire.is_some());
@@ -510,6 +517,7 @@ impl ClientState {
             }
             (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
+            (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
                 for t in tiles {
                     if t.feux.iter().any(|&f| f > 0) {
@@ -1035,6 +1043,9 @@ pub(crate) mod tests {
         assert_eq!((s.bilan, s.communes.len(), s.communes[&2].zombies, s.version_communes), (Some(bilan), 2, 0, 2));
         s.receive(&ServerMessage::Alertes { tick: 10, alertes: vec![] }.encode());
         assert!(s.alertes.is_empty() && s.invalid == 0);
+        let raison = beta1_common::protocol::RaisonPerdu::Debit;
+        s.receive(&ServerMessage::OrdrePerdu { raison }.encode());
+        assert_eq!(s.ordre_perdu, Some(raison));
         let p = PositionVue::new(
             12,
             3,

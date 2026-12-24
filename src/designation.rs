@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue};
+use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, PhaseVol, Sorte, U_EN_MARCHE, UniteVue};
 
 use crate::app::{Extrapolees, SelectionRes, sol};
 use crate::charte::{KO, PAPIER, alerte};
@@ -49,6 +49,10 @@ pub enum Geste {
     Puiser,
     /// Y envoyer la sélection.
     Aller,
+    /// Poser un point de passage.
+    Passage,
+    /// Refermer le parcours sur son premier point.
+    Boucler,
     /// Monter à bord.
     Embarquer,
     /// Se poser sur un pont d'envol.
@@ -98,6 +102,8 @@ impl Geste {
             Geste::Rien | Geste::Choisir | Geste::Aller | Geste::Construire | Geste::Bloque | Geste::Tracer => {
                 return None;
             }
+            Geste::Passage => "Point de passage",
+            Geste::Boucler => "Tourner en boucle",
             Geste::Puiser => "Ouvrir ce dépôt",
             Geste::Fiche => "Voir qui est dedans",
             Geste::Embarquer => "Embarquer",
@@ -155,10 +161,10 @@ impl Prevision {
     pub fn gauche(geste: Geste, objet: Objet) -> Prevision {
         Prevision { geste, droit: false, objet: Some(objet) }
     }
-    fn droit(geste: Geste, objet: Objet) -> Prevision {
+    pub fn droit(geste: Geste, objet: Objet) -> Prevision {
         Prevision { geste, droit: true, objet: Some(objet) }
     }
-    fn refus(pourquoi: &'static str) -> Prevision {
+    pub fn refus(pourquoi: &'static str) -> Prevision {
         Prevision { geste: Geste::Refus(pourquoi), droit: false, objet: None }
     }
 }
@@ -261,6 +267,15 @@ impl<'a> Contexte<'a> {
     pub fn lointaines(&self) -> Vec<u32> {
         let proches = self.unites.iter().map(|u| u.numero).chain(self.aeronefs.iter().map(|a| a.numero));
         selection::lointaines(&self.sel.selection, proches.chain(self.navires_choisis()), &self.state.positions)
+    }
+
+    /// Choisis qui suivent des points de passage (D-02) : unités au sol et navires, vus ou non.
+    pub fn marcheurs(&self) -> Vec<u32> {
+        let volent = self.state.positions.iter().filter(|p| p.sorte == Sorte::Aeronef);
+        let volent: std::collections::BTreeSet<u32> = volent.map(|p| p.numero).collect();
+        let au_sol = self.unites.iter().map(|u| u.numero).filter(|n| self.choisi(*n));
+        let loin = self.lointaines().into_iter().filter(|n| !volent.contains(n));
+        au_sol.chain(self.navires_choisis()).chain(loin).collect()
     }
 
     /// Navire sous `p` que des engins de débarquement peuvent vider.

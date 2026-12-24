@@ -21,6 +21,7 @@ mod logistique;
 pub mod menu;
 mod monde;
 pub mod options;
+pub(crate) mod parcours;
 pub mod patrouille;
 mod plans;
 pub(crate) mod saisie;
@@ -240,6 +241,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<Suivi>()
             .init_resource::<HauteurVisee>()
             .init_resource::<patrouille::Patrouillage>()
+            .init_resource::<parcours::Trace>()
             .init_resource::<alertes::Journal>()
             .init_resource::<alertes::Place>()
             .init_resource::<barre::MenuOuvert>()
@@ -297,12 +299,13 @@ impl Plugin for InterfacePlugin {
                     alertes::ranger.run_if(jeu_ouvert),
                     alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     alertes::journal.run_if(jeu_ouvert),
+                    alertes::dire_perdu,
                 )
                     .chain(),
                 logistique::dessiner,
                 (annoncer, toast).chain(),
                 monde::dessiner.after(crate::app::EtapeImage::Barres),
-                monde::apercu_patrouille,
+                (monde::apercu_patrouille, parcours::dessiner).chain(),
                 essai,
             )
                 .chain(),
@@ -326,6 +329,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Debarquer => "Débarquer",
         Consigne::Entrer { .. } => "Entrer",
         Consigne::Patrouiller(_) => "Patrouiller",
+        Consigne::Parcourir(p) if p.boucle => "Patrouiller",
+        Consigne::Parcourir(_) => "Points de passage",
         Consigne::Frapper { .. } => "Frapper",
         Consigne::Construire { .. } => "Construire",
         Consigne::Batir { .. } => "Bâtir",
@@ -644,7 +649,7 @@ fn poser_commandement(commands: &mut Commands) {
         Aide,
         PanneauDe(Affichage::Commandement),
         Node { position_type: PositionType::Absolute, left: px(16), bottom: px(BARRE + 12.0), ..default() },
-        children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller", 18.0, DOUX)],
+        children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller · Maj + clic droit : points de passage", 18.0, DOUX)],
     ));
 }
 
@@ -828,8 +833,16 @@ fn bandeau(
     for mut t in &mut maree {
         maj(&mut t, m.clone());
     }
+    // La météo, et la vue des zombies quand la nuit ou le temps la réduit (A-11).
+    let mut ciel = if s.horloge.is_some() { crate::ciel::resume(&s.meteo) } else { String::new() };
+    if let (Some(ms), Some(v), Some(c)) = (s.heure(0.0), &vue.0, &s.catalogue)
+        && let Some(d) = beta1_common::geodesie::geo_de(v.centre)
+            .and_then(|g| crate::ciel::vue_des_zombies(ms, g, &s.meteo, c.zombies()))
+    {
+        ciel.push_str(&format!(" · les zombies voient à {}", crate::commandement::distance(d)));
+    }
     for mut t in &mut meteo {
-        maj(&mut t, if s.horloge.is_some() { crate::ciel::resume(&s.meteo) } else { String::new() });
+        maj(&mut t, ciel.clone());
     }
     let reprise = crate::reseau::reprise_dans().ceil() as u32;
     let (texte, couleur) = match s.status {

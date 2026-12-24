@@ -35,7 +35,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
     Some(match g {
         Geste::Rien => return None,
         Geste::Choisir | Geste::Puiser | Geste::Fiche => Dessin::Choisir,
-        Geste::Aller => Dessin::Aller,
+        Geste::Aller | Geste::Passage | Geste::Boucler => Dessin::Aller,
         Geste::Embarquer | Geste::Apponter | Geste::Entrer => Dessin::Entrer,
         Geste::Batir | Geste::Construire | Geste::Reparer | Geste::Demonter | Geste::Garder => Dessin::Batir,
         Geste::Approvisionner | Geste::Livrer | Geste::Ravitailler | Geste::Transvaser => Dessin::Livrer,

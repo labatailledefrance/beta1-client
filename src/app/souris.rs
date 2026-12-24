@@ -6,7 +6,7 @@ use crate::annonces::Annoncer;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 
 /// Rayon de clic sur une unité (pixels).
-pub(super) const PIXELS_CLIC: f32 = 10.0;
+pub(crate) const PIXELS_CLIC: f32 = 10.0;
 
 /// Rayon affiché d'une unité : au moins 0,5 m, au moins 3 pixels.
 pub(super) const RAYON_UNITE: f32 = 0.5;
@@ -32,7 +32,11 @@ pub(super) fn designer(
     (boutons, clavier): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     (sel, saisie): (Res<SelectionRes>, Res<SaisieOrdre>),
     (interface, affichage): (Res<crate::interface::SourisSurInterface>, Res<crate::interface::Affichage>),
-    (patrouillage, pose): (Res<crate::interface::patrouille::Patrouillage>, Res<crate::constructions::Pose>),
+    (patrouillage, pose, trace): (
+        Res<crate::interface::patrouille::Patrouillage>,
+        Res<crate::constructions::Pose>,
+        Res<crate::interface::parcours::Trace>,
+    ),
     (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
     (temps, cinema, oeil): (Res<Time>, Res<crate::cinema::Cinema>, Res<Oeil>),
     mut appui: Local<Option<Vec2>>,
@@ -70,8 +74,8 @@ pub(super) fn designer(
         return;
     }
     let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
+    let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if demonter {
-        let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         d.prevision = designation::demontage(&state.0, sol, maj);
         if let Some(o) = d.prevision.objet.clone().filter(|_| clic) {
             eclats.eclairer(o, maintenant);
@@ -89,6 +93,13 @@ pub(super) fn designer(
     };
     if let Some(p) = sol {
         d.possibles = ctx.possibles(p);
+        // Maj tenue : un point de passage, là où le clic droit donnerait un ordre.
+        if maj
+            && (trace.en_cours() || d.prevision.droit)
+            && let Some(passage) = crate::interface::parcours::prevoir(&trace, &ctx, p)
+        {
+            d.prevision = passage;
+        }
     }
     let p = &d.prevision;
     let vise = if matches!(p.geste, Geste::Refus(_)) {
@@ -251,7 +262,9 @@ pub(crate) fn souris_unites(
     if state.0.status != ConnectionStatus::Connected {
         return;
     }
-    let droit = (boutons.just_pressed(MouseButton::Right) && !interface.0).then(|| r.curseur.and_then(|c| r.monde(c)));
+    // Avec Maj, le clic droit pose un point de passage ([`crate::interface::parcours`]).
+    let droit = boutons.just_pressed(MouseButton::Right) && !interface.0 && !maj;
+    let droit = droit.then(|| r.curseur.and_then(|c| r.monde(c)));
     let (ordres, navette, message) = ordres_du_clic(&r, &sel, cible, droit.flatten(), &clavier, &touches);
     // La cible est donnée : la saisie est finie, sauf si elle ne convenait pas.
     if cible.is_some() && message.is_none() {
