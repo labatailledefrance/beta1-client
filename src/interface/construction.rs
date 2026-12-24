@@ -1,7 +1,7 @@
 //! Panneaux de l'affichage Construction (F2) : catégories, éléments du
 //! catalogue, plans ([`super::plans`]), fiche de l'élément choisi (coût détaillé, d'une ligne entière pendant
 //! un glisser, et stock des dépôts à sa portée des matériaux, remblai, bâtisseurs,
-//! durée selon leur nombre, emprise, ce que rend son démontage), l'outil Démonter, la
+//! durée selon leur nombre, emprise, effet sur les zombies, ce que rend son démontage), l'outil Démonter, la
 //! liste des chantiers, réparations et démontages proches avec le total de ce qui leur
 //! manque, et l'étiquette qui suit le fantôme (accroche, remblai,
 //! touches). Le fantôme lui-même et la pose sont dans [`crate::constructions`].
@@ -18,7 +18,7 @@ use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, panneau, plans};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
-use crate::constructions::{Accroche, Onglet, Outil, Placement, Pose};
+use crate::constructions::{Accroche, Onglet, Outil, Placement, Pose, face_aux_zombies};
 use crate::nombres::nombre;
 use crate::textes::Textes;
 
@@ -425,6 +425,12 @@ fn lignes_fiche(
     ));
     if t.niveaux > 1 {
         l.push(("Empilable".to_owned(), format!("{} niveaux", t.niveaux), PAPIER));
+    }
+    if let Some(f) = c.zombies().first().and_then(|z| face_aux_zombies(t, z)) {
+        l.push(("Zombies".to_owned(), f, PAPIER));
+    }
+    if let Some(rayon) = t.depot {
+        l.push(("Dépôt".to_owned(), format!("sert les unités à {} m", nombre(rayon)), PAPIER));
     }
     let rendu = nombre((t.solidite.recuperation * 100.0).round());
     let demontage = format!("{} · rend {rendu} % des matériaux", duree(t.duree * t.solidite.demontage));

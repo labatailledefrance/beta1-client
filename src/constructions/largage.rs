@@ -132,7 +132,9 @@ pub(crate) fn afficher_plateformes(
         let hauteur = f32::from(x.hauteur) / 10.0;
         let en_vol = hauteur > 1.0;
         let dessinee = hauteur + ex.ecart(x.numero);
-        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * dessinee);
+        // Au cap qu'elle garde au sol, une fois construction.
+        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * dessinee)
+            .with_rotation(Quat::from_rotation_z(f32::from(x.cap) / 256.0 * TAU));
         match p.posees.get(&x.numero) {
             Some((racine, vol)) if *vol == en_vol => {
                 if let Ok(mut tr) = transforms.get_mut(*racine) {

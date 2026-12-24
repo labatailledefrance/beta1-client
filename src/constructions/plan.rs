@@ -3,12 +3,12 @@
 //! serveur le jugera ; ceux qu'il refuserait sont montrés en vermillon et laissés à la pose.
 
 use beta1_common::catalogue::{Catalogue, Plan, TypeConstruction};
-use beta1_common::emprise::Emprise;
+use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
 
 use super::{
     Accroche, EMPILE, MARGE_ZOMBIE, OCCUPEE, Placement, RIEN_DESSOUS, TERRAIN, Vue, ZOMBIES, base_au_sol,
-    emprise_refusee, genent, sous_voisins, volume_remblai,
+    emprise_refusee, sous_voisins, volume_remblai,
 };
 
 /// Un plan sous la souris.

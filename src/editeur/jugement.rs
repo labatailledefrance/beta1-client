@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 
 use beta1_common::catalogue::{Catalogue, Gabarit, cap_scenario};
-use beta1_common::emprise::Emprise;
+use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::protocol::BATIE;
 
 use super::document::{Detail, Document, Genre, Id, pos_de};
 use super::types::Types;
-use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, genent, terrain_refuse};
+use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, terrain_refuse};
 
 /// Marge (m) au-delà de laquelle deux constructions ne partagent aucune case de 2 m : la
 /// diagonale d'une case, arrondie au-dessus.
@@ -227,6 +227,8 @@ mod tests {
                 demontage: 0.5,
                 recuperation: 0.25,
             },
+            obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None },
+            depot: None,
         };
         let place = |portee, gabarit| Some(Emplacement { portee, gabarit });
         let avion = |id: &str, gabarit| TypeAeronef {

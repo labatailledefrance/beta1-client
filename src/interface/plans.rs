@@ -15,7 +15,6 @@ use beta1_common::protocol::DepotVue;
 
 use super::construction::{Ligne, a_portee, duree};
 use crate::charte::*;
-use crate::constructions::par_dessus;
 use crate::constructions::plan::PlanPose;
 use crate::nombres::nombre;
 use crate::textes::Textes;
@@ -68,7 +67,7 @@ pub(super) fn vue_de_dessus(c: &Catalogue, plan: &Plan, (l, h): (u32, u32)) -> I
         .iter()
         .filter_map(|e| {
             let t = c.constructions().get(usize::from(e.genre.0))?;
-            Some((par_dessus(t), e.niveau, t, Emprise::de(t, PIVOT.offset(e.decalage), e.cap)))
+            Some((t.par_dessus(), e.niveau, t, Emprise::de(t, PIVOT.offset(e.decalage), e.cap)))
         })
         .collect();
     // Le sol d'abord, les voiles en dernier.

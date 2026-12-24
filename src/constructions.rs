@@ -30,8 +30,9 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
-use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction};
-use beta1_common::emprise::Emprise;
+use beta1_common::catalogue::{Catalogue, Categorie, TypeConstruction, TypeZombie};
+pub(crate) use beta1_common::emprise::EMPILE;
+use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{BATIE, ConstructionVue, RefusChantier};
 
@@ -49,6 +50,7 @@ mod largage;
 mod piles;
 pub(crate) mod plan;
 pub(crate) mod pose;
+pub(crate) mod sommets;
 
 pub use etat::Ouvrage;
 pub(crate) use etat::{EN_TRAVAUX, barre, cause_blocage, etat_ouvrage};
@@ -57,17 +59,12 @@ pub(crate) use piles::{CoursPosees, afficher_depots};
 
 /// Constructions dessinées à moins de cette distance du centre de la vue (m).
 const RAYON_DESSIN: f32 = 2500.0;
-/// Écart de centre sous lequel un élément est sur un autre (m), comme au serveur.
-pub(crate) const EMPILE: f32 = 0.1;
 /// Un quart de tour : le pas de R quand l'élément est accroché sur le côté d'un voisin.
 const QUART: u8 = 64;
 /// Remblai dessiné au-delà de cet écart entre la base et le sol (m).
 const REMBLAI_MIN: f32 = 0.05;
 /// Marge autour de l'emprise où un zombie la prend (m).
 const MARGE_ZOMBIE: f32 = 0.3;
-/// Hauteur de l'œil (m), comme au serveur : une construction franchissable plus haute passe
-/// par-dessus les autres ([`par_dessus`]).
-const HAUTEUR_OEIL: f32 = 1.8;
 /// Déplacement du curseur au-delà duquel un appui est un glisser, pas un clic (px).
 const GLISSER: f32 = 4.0;
 /// Pictogrammes de chantiers bloqués au plus, les plus proches du centre de la vue.
@@ -86,6 +83,7 @@ impl Plugin for ConstructionsPlugin {
             .init_resource::<CoursPosees>()
             .init_resource::<Pose>()
             .init_resource::<PosesConstructions>()
+            .init_resource::<sommets::Sommets>()
             .insert_non_send(Requetes::<ReqConstructions>::new());
     }
 }
@@ -370,16 +368,18 @@ pub(crate) fn volume_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> f32 {
     4.0 * e.demi[0] * e.demi[1] * ecart
 }
 
-/// Une construction qui se pose **par-dessus** les autres (filet de camouflage), comme au serveur :
-/// franchissable, ni emplacement d'avion ni hôpital, plus haute que l'œil.
-pub(crate) fn par_dessus(t: &TypeConstruction) -> bool {
-    t.franchissable && t.emplacement.is_none() && t.hopital.is_none() && t.hauteur >= HAUTEUR_OEIL
-}
-
-/// Deux constructions du même niveau se gênent, comme au serveur : leurs emprises se recouvrent, et
-/// aucune n'est par-dessus.
-pub(crate) fn genent(a: (&TypeConstruction, &Emprise), b: (&TypeConstruction, &Emprise)) -> bool {
-    !par_dessus(a.0) && !par_dessus(b.0) && a.1.recouvre(b.1)
+/// Ce qu'une construction bâtie fait aux zombies (A-05), en mots ; `None` : elle les laisse passer.
+pub(crate) fn face_aux_zombies(t: &TypeConstruction, z: &TypeZombie) -> Option<String> {
+    if t.franchissable || t.remise.is_some() {
+        return None;
+    }
+    if let Some(a) = t.obstacle.traversee {
+        return Some(format!("ralentis à {:.0} % de leur vitesse", a * 100.0));
+    }
+    let tas = |niveau: u8| z.tas_pour(t.hauteur * f32::from(niveau)).ceil();
+    let empilee =
+        if t.niveaux > 1 { format!(" ({} sur {} niveaux)", tas(t.niveaux), t.niveaux) } else { String::new() };
+    Some(format!("arrêtés à moins de {} entassés à son pied{empilee}", tas(1)))
 }
 
 /// Cases de 2 m sous des voisins bâtis au sol : un élément accolé y déborde, elles comptent comme
@@ -480,7 +480,7 @@ pub fn placer_avec(
             let seuil = t.longueur.max(t.largeur) * 0.8 + 0.6;
             let mut meilleur: Option<(f32, Pos, u8, u16)> = None;
             for v in voisins.iter().filter(|v| v.niveau == 0) {
-                let Some(tv) = type_de(v.genre).filter(|tv| par_dessus(tv) == par_dessus(t)) else { continue };
+                let Some(tv) = type_de(v.genre).filter(|tv| tv.par_dessus() == t.par_dessus()) else { continue };
                 let quarts = quarts_depuis(v.cap, cap_libre);
                 let cap_ici = v.cap.wrapping_add(QUART.wrapping_mul(quarts));
                 // Demi-dimensions de l'élément le long de l'axe du voisin, puis en travers.
@@ -1169,7 +1169,7 @@ pub fn chaine(premier: Pos, cap: u8, longueur: f32, largeur: f32, vers: Pos) -> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, IdUnite, Solidite, TypeUnite};
+    use beta1_common::catalogue::{ClasseItineraire, Contenu, IdItineraire, IdUnite, Obstacle, Solidite, TypeUnite};
     use beta1_common::geo::TileId;
 
     pub(crate) const ICI: Pos = Pos { tile: TileId { ix: 396, iy: 6931 }, local: [0.0, 0.0] };
@@ -1212,6 +1212,8 @@ pub(crate) mod tests {
             incinerateur: None,
             remise: None,
             solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },
+            obstacle: Obstacle { cout: 40, traversee: None },
+            depot: None,
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
