@@ -355,6 +355,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Transvaser { .. } => "Transvaser",
         Consigne::Depanner { .. } => "Dépanner",
         Consigne::Deteler => "Dételer",
+        Consigne::Eteindre { .. } => "Éteindre le feu",
     }
 }
 

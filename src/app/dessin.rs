@@ -529,9 +529,10 @@ pub(super) fn dessiner_unites(
 
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,
 /// en un trait lumineux de la longueur qu'il parcourt en [`TRAINEE`] s, comme un traceur vu à
-/// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet. Le tir
-/// indirect n'en a pas : ses obus en vol sont dessinés (`dessiner_munitions`). `pt` : un point
-/// au sol dans le repère du rendu ; `serveur` : l'heure du serveur (s).
+/// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet, la lance à
+/// incendie un jet d'eau. Le tir indirect n'en a pas : ses obus en vol sont dessinés
+/// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `serveur` : l'heure du
+/// serveur (s).
 fn dessiner_tirs(state: &ClientState, serveur: f32, pt: &impl Fn(Pos) -> Vec3, gizmos: &mut Gizmos) {
     let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
     for (t, recu) in &state.tirs {
@@ -567,6 +568,10 @@ fn dessiner_tirs(state: &ClientState, serveur: f32, pt: &impl Fn(Pos) -> Vec3, g
             continue;
         }
         let (queue, tete) = ((tete - trainee).clamp(0.0, longueur), tete.min(longueur));
+        if m.extinction.is_some() {
+            jets::jet(gizmos, depart, vers - Vec3::Z * HAUTEUR_CIBLE, tete / longueur);
+            continue;
+        }
         if m.incendiaire {
             // Un jet, de l'arme à sa tête qui avance.
             gizmos.line(depart, depart + dir * tete, Color::srgba(1.0, 0.45, 0.15, 0.85 * doux));
@@ -864,7 +869,7 @@ fn axe_munition(cap: f32, m: crate::extrapolation::Mouvement) -> Option<Vec3> {
 /// Munitions en vol (bombes, obus, roquettes, missiles) : corps pointé sur sa trajectoire
 /// ([`axe_munition`]), à défaut vers le point d'impact, ailettes, ombre au sol ; choisie ou
 /// tirée par un aéronef choisi : un cercle et la ligne jusqu'au point d'impact, où le souffle
-/// est tracé.
+/// est tracé. Un largage d'eau ou de retardant est un rideau, et trace ce qu'il mouille (A-06).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dessiner_munitions(
     v: &Vue,
@@ -906,8 +911,10 @@ pub(super) fn dessiner_munitions(
         let demi = demi.unwrap_or(DEMI_MUNITION);
         let r = demi.max(PIXELS_MUNITION * v.echelle);
         let k = r / demi;
-        match modele {
-            Some(modele) => modeles.poses.push(crate::vehicules::PoseVehicule {
+        let eau = bombe.and_then(|b| b.eau).map(|e| e.extinction);
+        match (eau, modele) {
+            (Some(e), _) => jets::rideau(gizmos, c, (avant, cote), e.rayon, e.retardant, v.echelle),
+            (None, Some(modele)) => modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: m.numero,
                 modele,
                 centre: c,
@@ -918,7 +925,7 @@ pub(super) fn dessiner_munitions(
                 site: None,
                 orientation: Some(Quat::from_mat3(&Mat3::from_cols(avant, cote, dessus))),
             }),
-            None => {
+            (None, None) => {
                 let (nez, queue) = (c + avant * 1.8 * k, c - avant * 1.5 * k);
                 gizmos.line(queue, nez, couleur);
                 for d in [cote, -cote, dessus, -dessus] {
@@ -934,11 +941,9 @@ pub(super) fn dessiner_munitions(
         if sel.selection.0.contains(&m.numero) || sel.selection.0.contains(&m.tireur) {
             gizmos.circle(Isometry3d::from_translation(c), 2.5 * r, jaune).resolution(16);
             gizmos.line(c, impact, Color::srgba(0.93, 0.89, 0.82, 0.3));
-            // Sa distance de sécurité : éclats, souffle qui blesse (G-05).
-            let souffle = state.catalogue.as_ref().map_or(20.0, |cat| {
-                let leger = cat.sante().map_or(1.5, |r| r.souffle_leger);
-                cat.bombes().get(usize::from(m.bombe)).map_or(20.0, |b| b.charge.securite(leger))
-            });
+            // Ce qu'elle mouille, ou sa distance de sécurité : éclats, souffle qui blesse (G-05).
+            let leger = state.catalogue.as_ref().and_then(|c| c.sante()).map_or(1.5, |r| r.souffle_leger);
+            let souffle = eau.map(|e| e.rayon).or(bombe.map(|b| b.charge.securite(leger))).unwrap_or(20.0);
             gizmos.circle(Isometry3d::from_translation(impact), souffle, couleur).resolution(32);
         }
     }

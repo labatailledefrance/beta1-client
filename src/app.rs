@@ -58,6 +58,7 @@ mod camera;
 mod couches;
 mod dessin;
 mod ecrans;
+mod jets;
 mod liaison;
 mod souris;
 

@@ -41,6 +41,7 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::marees::Marees;
 use beta1_common::paquets::Paquets;
 use beta1_common::piste::{self, Piste, RefPiste};
+use beta1_common::protocol::BATIMENT_EN_FEU;
 use beta1_common::tile::sections::{self, Bitmap};
 use bevy::prelude::*;
 
@@ -390,6 +391,17 @@ impl Terrain {
             }
         }
         None
+    }
+
+    /// Un bâtiment, occupable ou non, brûle-t-il sous `p` d'après l'état reçu (A-06) ?
+    pub fn batiment_en_feu_sous(&self, p: Pos, state: &ClientState) -> bool {
+        piste::tiles_autour(p.tile).any(|t| {
+            let Some(etats) = state.feux_bati.get(&t) else { return false };
+            let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { return false };
+            let q = Pos { tile: t, local: [0.0; 2] }.vector_to(p);
+            let mut en_feu = bati.bats.iter().zip(etats.iter()).filter(|(_, e)| **e == BATIMENT_EN_FEU);
+            en_feu.any(|(b, _)| b.polygons.iter().filter_map(|x| x.first()).any(|anneau| dedans(anneau, q)))
+        })
     }
 
     /// Contour au sol d'un bâtiment de la tile `t`, si elle est chargée.

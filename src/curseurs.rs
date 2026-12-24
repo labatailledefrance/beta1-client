@@ -26,6 +26,7 @@ enum Dessin {
     Livrer,
     Naviguer,
     Bruler,
+    Arroser,
     Enterrer,
     Viser,
     Interdit,
@@ -44,6 +45,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
         Geste::Approvisionner | Geste::Livrer | Geste::Ravitailler | Geste::Transvaser => Dessin::Livrer,
         Geste::Vider | Geste::Debarquer => Dessin::Naviguer,
         Geste::Incinerer => Dessin::Bruler,
+        Geste::Eteindre => Dessin::Arroser,
         Geste::Enterrer => Dessin::Enterrer,
         Geste::Decontaminer | Geste::Tracer => Dessin::Viser,
         Geste::Refus(_) | Geste::Bloque => Dessin::Interdit,
@@ -96,7 +98,7 @@ const VISEUR: &[&str] = &[
 ];
 
 impl Dessin {
-    const TOUS: [Dessin; 10] = [
+    const TOUS: [Dessin; 11] = [
         Dessin::Choisir,
         Dessin::Aller,
         Dessin::Entrer,
@@ -104,6 +106,7 @@ impl Dessin {
         Dessin::Livrer,
         Dessin::Naviguer,
         Dessin::Bruler,
+        Dessin::Arroser,
         Dessin::Enterrer,
         Dessin::Viser,
         Dessin::Interdit,
@@ -205,6 +208,20 @@ impl Dessin {
                 "###    ####",
                 " ###  #### ",
                 "  #######  ",
+            ],
+            // Une goutte.
+            Dessin::Arroser => &[
+                "     #     ",
+                "     #     ",
+                "    ###    ",
+                "   #####   ",
+                "  #######  ",
+                " ######### ",
+                " ######### ",
+                " ## ###### ",
+                " ##  ##### ",
+                "  ##  ###  ",
+                "   #####   ",
             ],
             // Une pelle.
             Dessin::Enterrer => &[

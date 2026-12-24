@@ -79,6 +79,7 @@ pub mod options;
 pub mod organigramme;
 pub mod ouverture;
 pub mod plages;
+pub mod pompiers;
 pub mod population;
 pub mod relief;
 pub mod repli;

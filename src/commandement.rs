@@ -965,6 +965,13 @@ pub(crate) fn arme_nucleaire(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
     c.is_some_and(|c| a.emport > 0 && chargement(c, a, a.chargement).is_some_and(|(b, _)| nucleaire(c, b)))
 }
 
+/// Un avion a-t-il de quoi traiter un axe : des bombes ou de l'eau à bord, ou de quoi écoper en vol
+/// (A-06) ?
+pub(crate) fn bombardier(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
+    let genre = c.and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+    a.emport > 0 || genre.is_some_and(|t| t.ecopage.is_some())
+}
+
 /// Bombe et nombre d'un chargement d'un avion.
 fn chargement(c: &Catalogue, a: &AeronefVue, k: u8) -> Option<(beta1_common::catalogue::IdBombe, u16)> {
     c.aeronefs().get(usize::from(a.genre))?.emport(k)
@@ -1113,9 +1120,9 @@ pub fn possible(
             }
         }
         Ordre::Frapper => {
-            let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && a.emport > 0);
+            let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && bombardier(c, a));
             if choisis().next().is_none() {
-                Err("Aucun aéronef choisi n'a de bombes à bord.")
+                Err("Aucun aéronef choisi n'a de bombes ni d'eau à bord.")
             } else if choisis().all(|a| arme_nucleaire(c, a)) {
                 Err("Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).")
             } else {
@@ -1417,6 +1424,7 @@ pub(crate) mod tests {
                 chargements: Vec::new(),
                 fret: None,
                 largage: None,
+                ecopage: None,
                 reconnaissance: 0.0,
                 armes: vec![],
                 vue_de_nuit: None,

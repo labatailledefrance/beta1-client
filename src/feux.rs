@@ -13,7 +13,8 @@
 //!   avec le vent ;
 //! - une **lueur** orange sur ce qui entoure le foyer, qui vacille (fixe et flammes moins
 //!   vives en mode épilepsie, C-08) ;
-//! - le **sol brûlé** : des bandes noircies, une par plage de cases d'une ligne ;
+//! - le **sol brûlé**, mouillé ou couvert de retardant ([`sols`]) ;
+//! - les vents des **tempêtes de feu** ([`vents`]), qui couchent flammes et fumée vers leur cœur ;
 //! - au-dessus d'un **incinérateur en marche** (A-16), une fumée plus mince : les zombies la voient
 //!   aussi.
 //!
@@ -25,6 +26,9 @@
 //!
 //! Comme le relief, chaque maillage est posé dans le repère de sa tile, et son
 //! entité suit l'origine du rendu.
+
+mod sols;
+mod vents;
 
 use std::collections::BTreeMap;
 
@@ -45,7 +49,7 @@ use crate::batiments::Bati;
 use crate::grain::{self, Tableau};
 use crate::relief::Sol;
 use crate::reseau::Requetes;
-use crate::state::DUREE_EXPLOSIONS;
+use crate::state::{DUREE_EXPLOSIONS, sans_feu};
 use crate::terrain::Terrain;
 
 /// Planches d'effets de la publication d'assets.
@@ -82,8 +86,6 @@ const BOUFFEES: u64 = 6;
 const DEPART_FUMEE: f32 = 25.0;
 /// Haut de la cheminée d'un incinérateur, au-dessus du sol (m).
 const CHEMINEE: f32 = 3.0;
-/// Longueur d'un pan de sol brûlé (cases de 2 m).
-const PAN: u32 = 5;
 
 /// Genres d'éléments (`feu.wesl`).
 const FLAMME: f32 = 0.0;
@@ -136,6 +138,7 @@ impl Material for MatFeu {
             Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
             Mesh::ATTRIBUTE_UV_1.at_shader_location(2),
             Mesh::ATTRIBUTE_COLOR.at_shader_location(3),
+            vents::ATTRIBUT_VENT.at_shader_location(4),
         ])?];
         d.primitive.cull_mode = None;
         if let Some(s) = d.depth_stencil.as_mut() {
@@ -224,9 +227,13 @@ struct Rendu {
     bati: (usize, usize),
     /// Incinérateurs en marche (repère de la tile).
     fours: Vec<[f32; 2]>,
+    /// Vent des tempêtes de feu qui couche ses flammes.
+    vent: vents::Champ,
     flammes: Option<(Entity, Handle<Mesh>)>,
     fumee: Option<(Entity, Handle<Mesh>)>,
     brule: Option<(Entity, Handle<Mesh>)>,
+    /// Eau et retardant au sol.
+    mouille: Option<(Entity, Handle<Mesh>)>,
     /// Lueur au sol (P-27) : l'étendue en feu, vue de loin.
     sol_feu: Option<(Entity, Handle<Mesh>)>,
     /// Lumières du foyer, une par quart de tile en feu : entité, position (repère de la
@@ -245,8 +252,40 @@ struct Communs {
     flammes: Handle<MatFeu>,
     fumee: Handle<MatFeu>,
     brule: Handle<StandardMaterial>,
+    mouille: Handle<StandardMaterial>,
     lueur: Handle<MatLueur>,
     sphere: Handle<Mesh>,
+}
+
+impl Communs {
+    fn new(
+        planches: Handle<Image>,
+        mats_feu: &mut Assets<MatFeu>,
+        mats_lueur: &mut Assets<MatLueur>,
+        materiaux: &mut Assets<StandardMaterial>,
+        meshes: &mut Assets<Mesh>,
+    ) -> Communs {
+        let mut feu = |additif| {
+            mats_feu.add(MatFeu {
+                reglage: Vec4::new(0.0, 0.0, 0.0, IMAGES as f32),
+                lumiere: Vec4::ONE,
+                planches: planches.clone(),
+                portee: Vec4::ZERO,
+                additif,
+            })
+        };
+        let (flammes, fumee) = (feu(true), feu(false));
+        // Au-dessus du sol : la couleur est celle des sommets (`sols`).
+        let sol = StandardMaterial { base_color: Color::WHITE, reflectance: 0.02, depth_bias: 8.0, ..default() };
+        Communs {
+            flammes,
+            fumee,
+            brule: materiaux.add(StandardMaterial { perceptual_roughness: 1.0, ..sol.clone() }),
+            mouille: materiaux.add(StandardMaterial { perceptual_roughness: 0.6, alpha_mode: AlphaMode::Blend, ..sol }),
+            lueur: mats_lueur.add(MatLueur { reglage: Vec4::ZERO, portee: Vec4::ZERO }),
+            sphere: meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap_or_else(|_| Sphere::new(1.0).mesh().into())),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -255,6 +294,8 @@ struct Feux {
     communs: Option<Communs>,
     /// Planches d'effets, une fois reçues et posées comme image.
     planches: Option<Handle<Image>>,
+    /// Vents des tempêtes de feu.
+    vents: vents::Vents,
     /// Explosions, par (position, tick de réception).
     explosions: BTreeMap<(i32, i32, i32, i32, u64), Boule>,
 }
@@ -287,15 +328,6 @@ pub(crate) fn case(p: [f32; 2]) -> u32 {
     j * 500 + i
 }
 
-fn maillage(positions: Vec<[f32; 3]>, couleurs: Vec<[f32; 4]>, indices: Vec<u32>) -> Mesh {
-    let n = positions.len();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; n])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, couleurs)
-        .with_inserted_indices(Indices::U32(indices))
-}
-
 /// Éléments du feu d'une tile (pied, taille, phase, genre, intensité, montée), en quads.
 #[derive(Default)]
 struct Elements {
@@ -317,13 +349,16 @@ impl Elements {
         }
         self.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    fn maillage(self) -> Option<Mesh> {
+    /// Le maillage, sous les vents `champ` des tempêtes de feu.
+    fn maillage(self, champ: &vents::Champ) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
+            let vent: Vec<[f32; 2]> = self.pied.iter().map(|p| vents::en(champ, [p[0], p[1]])).collect();
             Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.pied)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.coin)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.taille_phase)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.param)
+                .with_inserted_attribute(vents::ATTRIBUT_VENT, vent)
                 .with_inserted_indices(Indices::U32(self.indices))
         })
     }
@@ -499,34 +534,6 @@ fn elements(
         fumee.ajouter([c[0], c[1], z], taille, h(k, 11), FUMEE, 0.5 + 0.3 * h(k, 12), 250.0 + 250.0 * h(k, 13));
     }
     (feu, fumee)
-}
-
-/// Sol brûlé : par ligne, chaque plage de cases en pans de [`PAN`] cases posés sur le relief.
-fn sol_brule(etat: &FeuTile, sol: &Sol) -> Option<Mesh> {
-    if etat.brulees.is_empty() {
-        return None;
-    }
-    let (mut p, mut c, mut idx) = (Vec::new(), Vec::new(), Vec::new());
-    for &(a, b) in &etat.brulees.0 {
-        let mut k = a;
-        while k < b {
-            // Pan : jusqu'à PAN cases, sans changer de ligne.
-            let fin_ligne = (k / 500 + 1) * 500;
-            let f = (k + PAN).min(b).min(fin_ligne);
-            let (j, i0, i1) = (k / 500, k % 500, (f - 1) % 500 + 1);
-            let y = j as f32 * 2.0 - 500.0;
-            let (x0, x1) = (i0 as f32 * 2.0 - 500.0, i1 as f32 * 2.0 - 500.0);
-            let base = p.len() as u32;
-            for (x, yy) in [(x0, y), (x1, y), (x1, y + 2.0), (x0, y + 2.0)] {
-                p.push([x, yy, sol.altitude([x.clamp(-499.9, 499.9), yy.clamp(-499.9, 499.9)]) + 0.25]);
-            }
-            let g = 0.035 + 0.03 * tirage(u64::from(k));
-            c.extend([[g, g * 0.92, g * 0.85, 1.0]; 4]);
-            idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-            k = f;
-        }
-    }
-    Some(maillage(p, c, idx))
 }
 
 /// Mailles de la lueur au sol par côté de tile : 8 m, 4 × 4 cases.
@@ -705,7 +712,7 @@ fn charger(
 
 /// Rend tout ce qui est dessiné d'une tile.
 fn rendre(commands: &mut Commands, meshes: &mut Assets<Mesh>, r: Rendu) {
-    for (e, h) in [r.flammes, r.fumee, r.brule, r.sol_feu].into_iter().flatten() {
+    for (e, h) in [r.flammes, r.fumee, r.brule, r.mouille, r.sol_feu].into_iter().flatten() {
         commands.entity(e).despawn();
         meshes.remove(&h);
     }
@@ -768,41 +775,17 @@ fn mailler(
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,
     mut materiaux: ResMut<Assets<StandardMaterial>>,
-    (prevision, vue): (Res<crate::prevision::Prevision>, Res<VueRes>),
+    (prevision, vue, temps): (Res<crate::prevision::Prevision>, Res<VueRes>, Res<Time>),
 ) {
     let f = &mut *feux;
     // Sans planches (fichier absent), pas de flammes : le sol brûlé et la fumée des explosions restent.
     let Some(planches) = f.planches.clone() else { return };
-    let communs = f.communs.get_or_insert_with(|| {
-        let reglage = Vec4::new(0.0, 0.0, 0.0, IMAGES as f32);
-        Communs {
-            flammes: mats_feu.add(MatFeu {
-                reglage,
-                lumiere: Vec4::ONE,
-                planches: planches.clone(),
-                portee: Vec4::ZERO,
-                additif: true,
-            }),
-            fumee: mats_feu.add(MatFeu {
-                reglage,
-                lumiere: Vec4::ONE,
-                planches: planches.clone(),
-                portee: Vec4::ZERO,
-                additif: false,
-            }),
-            lueur: mats_lueur.add(MatLueur { reglage: Vec4::ZERO, portee: Vec4::ZERO }),
-            brule: materiaux.add(StandardMaterial {
-                base_color: Color::WHITE,
-                perceptual_roughness: 1.0,
-                reflectance: 0.02,
-                depth_bias: 8.0,
-                ..default()
-            }),
-            sphere: meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap_or_else(|_| Sphere::new(1.0).mesh().into())),
-        }
-    });
-    let (mat_flammes, mat_fumee, mat_brule) = (communs.flammes.clone(), communs.fumee.clone(), communs.brule.clone());
-    let mat_lueur = communs.lueur.clone();
+    let communs = f
+        .communs
+        .get_or_insert_with(|| Communs::new(planches, &mut mats_feu, &mut mats_lueur, &mut materiaux, &mut meshes));
+    let (mat_flammes, mat_fumee, mat_lueur) = (communs.flammes.clone(), communs.fumee.clone(), communs.lueur.clone());
+    let (mat_brule, mat_mouille) = (communs.brule.clone(), communs.mouille.clone());
+    f.vents.suivre(&state.0, temps.elapsed_secs());
     let mut fours = incinerateurs(&state.0.zones_actives);
     let recues = state.0.feux.keys().chain(state.0.feux_bati.keys()).chain(fours.keys()).copied();
     let toutes: std::collections::BTreeSet<TileId> = recues.chain(prevision.tiles()).collect();
@@ -822,7 +805,7 @@ fn mailler(
         if debut.elapsed() > BUDGET_MAILLAGE {
             break;
         }
-        let vide = FeuTile { tile: *t, en_feu: Default::default(), brulees: Default::default() };
+        let vide = sans_feu(*t);
         let etat = prevision.etat(*t).or_else(|| state.0.feux.get(t)).unwrap_or(&vide);
         let Some(sol) = terrain.sol(*t) else { continue };
         let foret = terrain.foret(*t);
@@ -832,8 +815,12 @@ fn mailler(
         let bati_tile = terrain.bati(*t);
         let bati = (feux_bati.map_or(0, |a| std::sync::Arc::as_ptr(a) as usize), bati_tile.map_or(0, |b| b.bats.len()));
         let fours = fours.remove(t).unwrap_or_default();
+        let vent = f.vents.champ(*t);
         let a_faire = f.tiles.get(t).is_none_or(|r| {
-            r.etat != *etat || r.arbres != arbres || r.souffle != souffle || r.bati != bati || r.fours != fours
+            (r.arbres, r.souffle, r.bati) != (arbres, souffle, bati)
+                || r.etat != *etat
+                || r.fours != fours
+                || r.vent != vent
         });
         if !a_faire {
             continue;
@@ -844,16 +831,16 @@ fn mailler(
             souffle,
             bati,
             fours: Vec::new(),
+            vent,
             flammes: None,
             fumee: None,
             brule: None,
+            mouille: None,
             sol_feu: None,
             lueurs: Vec::new(),
         });
         r.etat = etat.clone();
-        r.arbres = arbres;
-        r.souffle = souffle;
-        r.bati = bati;
+        (r.arbres, r.souffle, r.bati, r.vent) = (arbres, souffle, bati, vent);
         let degats = state.0.degats.get(t);
         let en_feu = match (feux_bati, bati_tile) {
             (Some(etats), Some(b)) => batiments_en_feu(etats, degats.map_or(&[][..], |d| &d[..]), b),
@@ -864,9 +851,10 @@ fn mailler(
         let (feu, mut fumee) = elements(*t, etat, sol, foret, &abattu, &en_feu);
         fumer(&fours, sol, &mut fumee);
         r.fours = fours;
-        placer(&mut commands, &mut meshes, &mut r.flammes, feu.maillage(), &mat_flammes, true);
-        placer(&mut commands, &mut meshes, &mut r.fumee, fumee.maillage(), &mat_fumee, true);
-        placer(&mut commands, &mut meshes, &mut r.brule, sol_brule(etat, sol), &mat_brule, false);
+        placer(&mut commands, &mut meshes, &mut r.flammes, feu.maillage(&vent), &mat_flammes, true);
+        placer(&mut commands, &mut meshes, &mut r.fumee, fumee.maillage(&vent), &mat_fumee, true);
+        placer(&mut commands, &mut meshes, &mut r.brule, sols::brule(etat, sol), &mat_brule, false);
+        placer(&mut commands, &mut meshes, &mut r.mouille, sols::mouille(etat, sol), &mat_mouille, false);
         placer(&mut commands, &mut meshes, &mut r.sol_feu, sol_en_feu(etat, sol, foret, &abattu), &mat_lueur, false);
         for (e, ..) in r.lueurs.drain(..) {
             commands.entity(e).despawn();
@@ -949,7 +937,7 @@ fn poser(
     let oeil = cameras.iter().next().map(|g| g.translation());
     for (id, r) in &mut f.tiles {
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
-        for (e, _) in [&r.flammes, &r.fumee, &r.brule, &r.sol_feu].into_iter().flatten() {
+        for (e, _) in [&r.flammes, &r.fumee, &r.brule, &r.mouille, &r.sol_feu].into_iter().flatten() {
             if let Ok((mut tr, mut vi)) = poses.get_mut(*e) {
                 tr.translation = Vec3::new(c[0], c[1], 0.0);
                 if *vi != vis {
@@ -1064,11 +1052,11 @@ fn poser(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use beta1_common::protocol::Plages;
 
-    fn plat() -> Sol {
+    pub(crate) fn plat() -> Sol {
         let n = crate::relief::COTE * crate::relief::COTE;
         Sol { alt: vec![0.0; n], couleurs: vec![[0; 3]; n] }
     }
@@ -1110,18 +1098,9 @@ mod tests {
     }
 
     #[test]
-    fn pans_sans_changer_de_ligne() {
-        // Une plage qui déborde sur la ligne suivante : deux lignes, pans de 5 cases au plus.
-        let e = FeuTile { tile: TileId { ix: 0, iy: 0 }, en_feu: Plages::default(), brulees: Plages(vec![(497, 503)]) };
-        let m = sol_brule(&e, &plat()).unwrap();
-        // 497..500 (3 cases) puis 500..503 (3 cases) : deux pans, 8 sommets.
-        assert_eq!(m.count_vertices(), 8);
-    }
-
-    #[test]
     fn elements_des_cases_en_feu() {
         let t = TileId { ix: 175, iy: 6825 };
-        let e = FeuTile { tile: t, en_feu: Plages::depuis(0..1000), brulees: Plages::default() };
+        let e = FeuTile { en_feu: Plages::depuis(0..1000), ..sans_feu(t) };
         let (feu, fumee) = elements(t, &e, &plat(), None, &|_, _| None, &[]);
         // 1 000 flammes au sol, des braises, au moins trois bouffées.
         let genres = |x: &Elements, g: f32| x.param.iter().step_by(4).filter(|p| p[0] == g).count();
@@ -1139,6 +1118,6 @@ mod tests {
         assert_eq!(colonne.pied[0], [-490.0, 0.0, CHEMINEE - DEPART_FUMEE]);
         // Rien sans case en feu.
         let vide = FeuTile { en_feu: Plages::default(), ..e };
-        assert!(elements(t, &vide, &plat(), None, &|_, _| None, &[]).0.maillage().is_none());
+        assert!(elements(t, &vide, &plat(), None, &|_, _| None, &[]).0.maillage(&vents::CALME).is_none());
     }
 }

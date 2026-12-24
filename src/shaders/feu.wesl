@@ -3,7 +3,8 @@
 // Chaque sommet porte le pied de son élément (repère de la tile), son coin
 // (x de −1 à 1, y de 0 à 1), sa taille et sa phase, et son genre :
 //   0 flamme : panneau vertical tourné vers la caméra, pied fixe, penché par le
-//     vent ; il joue la planche de flammes d'`effets.p24t` (couches 0 à N−1) ;
+//     vent (celui du ciel, et celui que crée une tempête de feu) ; il joue la planche
+//     de flammes d'`effets.p24t` (couches 0 à N−1) ;
 //   1 fumée : panneau face à la caméra, qui monte, grossit et dérive avec le
 //     vent pendant sa vie, puis disparaît ; planche de fumée (couches N à 2N−1) ;
 //   2 braise : petite étincelle qui monte en tourbillonnant et file au vent.
@@ -26,6 +27,8 @@ struct Sommet {
     @location(2) taille_phase: vec2<f32>,
     // Genre, intensité (0 à 1), hauteur de montée (m), inutilisé.
     @location(3) param: vec4<f32>,
+    // Vent d'une tempête de feu à son pied (m/s), ajouté à celui du ciel.
+    @location(4) tempete: vec2<f32>,
 };
 
 struct Sortie {
@@ -69,7 +72,7 @@ fn vertex(s: Sommet) -> Sortie {
     let pied = (m * vec4(s.pied, 1.0)).xyz;
     let cam = view.world_position;
     let t = reglage.z;
-    let vent = reglage.xy;
+    let vent = reglage.xy + s.tempete;
     let n = reglage.w;
     let taille = s.taille_phase.x;
     let phase = s.taille_phase.y;
