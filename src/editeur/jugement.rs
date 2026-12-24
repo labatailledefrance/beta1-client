@@ -257,6 +257,7 @@ mod tests {
             chargements: vec![],
             fret: None,
             largage: None,
+            ecopage: None,
             reconnaissance: 0.0,
             armes: vec![],
             vue_de_nuit: None,

@@ -14,7 +14,9 @@ use bevy::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, Consigne, Destination, NavireVue, PhaseVol, Sorte, U_EN_MARCHE, UniteVue};
+use beta1_common::protocol::{
+    AeronefVue, Consigne, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, Sorte, U_EN_MARCHE, UniteVue,
+};
 
 use crate::app::{Extrapolees, SelectionRes, sol};
 use crate::charte::{KO, PAPIER, alerte};
@@ -82,6 +84,8 @@ pub enum Geste {
     Transvaser,
     /// Remorquer ce véhicule jusqu'à l'atelier.
     Depanner,
+    /// Éteindre le feu autour de ce point (A-06).
+    Eteindre,
     /// Vider ce navire avec les engins de débarquement.
     Vider,
     /// Débarquer sur cette grève.
@@ -125,6 +129,7 @@ impl Geste {
             Geste::Ravitailler => "Ravitailler ce groupe",
             Geste::Transvaser => "Lui passer la cargaison",
             Geste::Depanner => "Dépanner",
+            Geste::Eteindre => "Éteindre le feu",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Decontaminer => "Décontaminer ici",
@@ -326,12 +331,19 @@ impl<'a> Contexte<'a> {
             selection::apponter(&mut o, &self.aeronefs, c, n, avions);
         }
         crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
+        crate::pompiers::diriger(&mut o, &self.unites, c, p, || self.feu_sous(p));
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin.
         o.push((self.navires_choisis(), Consigne::Rejoindre { but: p }));
         o.push((self.lointaines(), Consigne::Rejoindre { but: p }));
         o.retain(|(n, _)| !n.is_empty());
         o
+    }
+
+    /// Ça brûle sous un clic en `p` : la végétation, ou un bâtiment.
+    fn feu_sous(&self, p: Pos) -> bool {
+        crate::pompiers::vegetation_en_feu(&self.state.feux, p, self.rayon)
+            || self.terrain.batiment_en_feu_sous(p, self.state)
     }
 
     /// Unités qu'un lot peut ravitailler : toutes celles qu'on voit, sauf les porteurs `fret`.
@@ -384,6 +396,7 @@ impl<'a> Contexte<'a> {
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
             Consigne::Depanner { vehicule } => Some((Geste::Depanner, Objet::Numero(vehicule))),
+            Consigne::Eteindre { zone } => Some((Geste::Eteindre, Objet::Zone(zone, f32::from(RAYON_INCENDIE)))),
             Consigne::TraiterCorps { .. } => {
                 let (v, t) = crate::constructions::site_sous(self.state, p)?;
                 Some((if t.fosse() { Geste::Enterrer } else { Geste::Incinerer }, self.emprise(&v)))
@@ -851,6 +864,21 @@ mod tests {
 
     fn choisies(n: &[u32]) -> SelectionRes {
         SelectionRes { selection: crate::selection::Selection(n.iter().copied().collect()), ..default() }
+    }
+
+    #[test]
+    fn une_lance_va_eteindre_ce_qui_brule_sous_le_clic() {
+        use beta1_common::protocol::{FeuTile, Plages};
+        let mut s = ClientState { catalogue: Some(crate::pompiers::tests::catalogue()), ..monde() };
+        let feu = BREST.offset([30.0, 30.0]).normalized();
+        let en_feu = Plages::depuis([crate::feux::case(feu.local)]);
+        s.feux.insert(feu.tile, FeuTile { en_feu, ..crate::state::sans_feu(feu.tile) });
+        let rien = SaisieOrdre::default();
+        // Le camion a une lance, les soldats non.
+        assert_eq!(geste(&s, (&choisies(&[5]), &rien), 30.0, 30.0), (Geste::Eteindre, true));
+        assert_eq!(geste(&s, (&choisies(&[1, 5]), &rien), 30.0, 30.0), (Geste::Eteindre, true));
+        assert_eq!(geste(&s, (&choisies(&[1]), &rien), 30.0, 30.0), (Geste::Aller, true));
+        assert_eq!(geste(&s, (&choisies(&[5]), &rien), 30.0, 70.0), (Geste::Aller, true));
     }
 
     #[test]

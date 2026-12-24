@@ -11,7 +11,7 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
     ConstructionVue, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale,
-    MunitionVue, PositionVue, PrevisionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    MunitionVue, Plages, PositionVue, PrevisionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -627,6 +627,12 @@ pub fn rayon_tir(c: &Catalogue, t: &TirVue) -> f32 {
         .map_or(0.0, |m| m.rayon_effet)
 }
 
+/// Tile où rien ne brûle ni n'a brûlé.
+pub(crate) fn sans_feu(tile: TileId) -> FeuTile {
+    let rien = Plages::default;
+    FeuTile { tile, en_feu: rien(), brulees: rien(), mouillees: rien(), retardant: rien() }
+}
+
 /// Munition tirée par `t`.
 pub fn munition_tir<'a>(c: &'a Catalogue, t: &TirVue) -> Option<&'a beta1_common::catalogue::MunitionArme> {
     c.armes().get(usize::from(t.arme)).and_then(|a| a.munitions.get(usize::from(t.munition)))
@@ -811,6 +817,7 @@ pub(crate) mod tests {
             efficacite: 1.0,
             obus,
             incendiaire: false,
+            extinction: None,
             vitesse,
         };
         let arme = |id: &str, m, indirect| TypeArme {
@@ -856,6 +863,7 @@ pub(crate) mod tests {
                 ecart_sans_guidage: 50.0,
                 charge,
                 nucleaire: None,
+                eau: None,
             }],
             armes: vec![
                 arme("a-canon-25", munition(1, 5.0, 1000.0, None), None),

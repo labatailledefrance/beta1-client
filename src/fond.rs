@@ -127,7 +127,9 @@ pub fn feu(tick: u64, eteint: bool) -> ServerMessage {
     let (j0, j1) = (case(centre.local[1] - ETENDUE_FEU.1 / 2.0), case(centre.local[1] + ETENDUE_FEU.1 / 2.0));
     let cases = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| j * GRID as u32 + i));
     let en_feu = if eteint { Plages::default() } else { Plages::depuis(cases) };
-    ServerMessage::Feux { tick, tiles: vec![FeuTile { tile: centre.tile, en_feu, brulees: Plages::default() }] }
+    let rien = Plages::default;
+    let tile = FeuTile { tile: centre.tile, en_feu, brulees: rien(), mouillees: rien(), retardant: rien() };
+    ServerMessage::Feux { tick, tiles: vec![tile] }
 }
 
 /// Le catalogue et l'affichage d'une réponse de `GET /catalogue` : [`MAGIQUE`], puis chacun

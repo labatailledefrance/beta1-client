@@ -203,7 +203,7 @@ pub(crate) fn montrer(state: Res<StateRes>, vue: Res<VueRes>, nucleaire: Res<Nuc
             d.tick.map(|t| (t, if age < 0.0 { -1 } else { (age / PAS_MONTRE).floor() as i32 }))
         })
         .collect();
-    let vide = FeuTile { tile: TileId { ix: 0, iy: 0 }, en_feu: Plages::default(), brulees: Plages::default() };
+    let vide = crate::state::sans_feu(TileId { ix: 0, iy: 0 });
     let mut a_refaire: Vec<(u32, TileId, (u64, Vec<i32>))> = Vec::new();
     for (&t, prevues) in &p.prevues {
         if p.rendues.contains(&t) {
@@ -263,7 +263,8 @@ pub(crate) fn montrer(state: Res<StateRes>, vue: Res<VueRes>, nucleaire: Res<Nuc
                 cases.push(k);
             }
         }
-        let etat = FeuTile { tile: t, en_feu: Plages::depuis(cases), brulees: serveur.brulees.clone() };
+        // L'eau n'arrête pas l'éclair : une case prévue brûle à l'écran, mouillée ou non.
+        let etat = FeuTile { tile: t, en_feu: Plages::depuis(cases), ..serveur.clone() };
         p.montrees.insert(t, Montree { cle, etat });
     }
 }

@@ -701,6 +701,7 @@ mod tests {
                 chargements: Vec::new(),
                 fret: None,
                 largage: None,
+                ecopage: None,
                 reconnaissance: 0.0,
                 armes: vec![],
                 vue_de_nuit: None,

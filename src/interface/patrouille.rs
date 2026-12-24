@@ -98,7 +98,8 @@ impl Patrouillage {
     pub fn commencer_frappe(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Frappe);
         toast.montrer(
-            "Frappe : clic sur le premier point visé et glisser jusqu'au dernier · Échap : annuler".to_owned(),
+            "Frappe ou arrosage : clic sur le premier point visé et glisser jusqu'au dernier · Échap : annuler"
+                .to_owned(),
         );
     }
 
@@ -191,7 +192,7 @@ pub fn circuit(c: Pos, b: Pos, forme: Forme) -> Option<Patrouille> {
 struct Tracables {
     /// Ceux qui patrouillent : les aéronefs et les navires choisis.
     patrouilleurs: Vec<u32>,
-    /// Aéronefs choisis qui emportent des bombes.
+    /// Aéronefs choisis qui emportent des bombes, ou de l'eau à verser.
     bombardiers: Vec<u32>,
     /// Avions choisis qui larguent du fret.
     largueurs: Vec<u32>,
@@ -213,7 +214,7 @@ fn tracables(s: &crate::state::ClientState, sel: &SelectionRes) -> Tracables {
         .connues
         .aeronefs(&s.aeronefs)
         .iter()
-        .filter(|a| a.emport > 0 && sel.selection.0.contains(&a.numero))
+        .filter(|a| sel.selection.0.contains(&a.numero) && crate::commandement::bombardier(s.catalogue.as_ref(), a))
         .map(|a| a.numero)
         .collect();
     let pieces = pieces(s, sel).into_iter().map(|x| x.0).collect();

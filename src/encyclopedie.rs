@@ -9,8 +9,9 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Abri, Catalogue, Categorie, Depannage, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite,
-    Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
+    Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
+    IdRessource, IdUnite, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite,
+    UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -163,6 +164,38 @@ fn abri(a: &Abri) -> String {
 /// Durée courte : « 45 s », « 2,5 s », puis « ≈ 5 min ».
 fn temps(s: f32) -> String {
     if s < 90.0 { format!("{} s", nombre(s)) } else { duree(s) }
+}
+
+/// Ce que fait la charge d'une munition qui explose.
+fn charge(s: &mut Section, b: &TypeBombe) {
+    s.ligne("Rendement", rendement(b.charge.rendement));
+    if let Some(n) = &b.nucleaire {
+        s.ligne("Têtes", format!("{}, une cible chacune", n.tetes));
+        s.ligne("Emploi", "sur un vote des joueurs");
+    }
+    if b.charge.hauteur > 0.0 {
+        s.ligne("Explose à", distance(b.charge.hauteur));
+    }
+    if let Some(e) = &b.charge.eclats {
+        s.ligne("Éclats", metres(e.rayon));
+    }
+    if let Some(r) = b.charge.incendiaire {
+        s.ligne("Allume la végétation à", metres(r));
+    }
+    if let Some(r) = b.charge.cratere {
+        s.ligne("Cratère", format!("{} de rayon", metres(r)));
+    }
+    if b.nucleaire.as_ref().is_none_or(|n| n.balistique.is_none()) {
+        s.ligne("Écart avec un JTAC", format!("{} au plus", metres(b.precision)));
+        s.ligne("Écart sans JTAC", format!("{} au plus", metres(b.ecart_sans_guidage)));
+    }
+    s.ligne("Bruit entendu à", distance(b.charge.bruit));
+}
+
+/// Ce que mouille une lance ou un largage (A-06).
+fn extinction(s: &mut Section, e: &Extinction) {
+    s.ligne("Mouille", format!("{} autour du point visé", metres(e.rayon)));
+    s.ligne(if e.retardant { "Retardant actif" } else { "Mouillé pendant" }, duree(e.duree));
 }
 
 /// Un intervalle : « 2 à 4 s », ou une seule valeur.
@@ -484,6 +517,10 @@ impl Livre<'_> {
         if let Some(l) = &x.largage {
             s.ligne("Largage", format!("plateformes de {} kg à {}", arrondi(l.charge), distance(l.hauteur)));
         }
+        if let Some(e) = &x.ecopage {
+            s.ligne("Écope", format!("en vol, sur {} d'eau libre", metres(e.longueur)));
+            s.ligne("Plan d'eau", format!("à {} au plus de la ligne à arroser", distance(e.rayon)));
+        }
         let mut chargements = Section::new("Chargements");
         for ch in &x.chargements {
             let nom = self.textes.texte(&format!("chargement-{}", ch.id));
@@ -541,13 +578,17 @@ impl Livre<'_> {
     fn arme(&self, rang: u16, x: &TypeArme) -> Vec<Section> {
         let c = self.c;
         let mut s = Section::new("Caractéristiques");
+        // Un coup de lance à incendie est un litre d'eau.
+        let coups = if x.lance() { "L" } else { "coups" };
         match &x.indirect {
             None => {
                 s.ligne("Portée", distance(x.portee));
-                s.ligne("Sur un zombie qui erre", distance(x.portee_errants));
+                if !x.lance() {
+                    s.ligne("Sur un zombie qui erre", distance(x.portee_errants));
+                }
                 if x.rafale[1] > 1 {
-                    s.ligne("Rafale", entre(f32::from(x.rafale[0]), f32::from(x.rafale[1]), "coups"));
-                    s.ligne("Cadence", format!("{} coups par minute", arrondi(60.0 / x.intervalle.max(0.01))));
+                    s.ligne("Rafale", entre(f32::from(x.rafale[0]), f32::from(x.rafale[1]), coups));
+                    s.ligne("Cadence", format!("{} {coups} par minute", arrondi(60.0 / x.intervalle.max(0.01))));
                 }
             }
             Some(i) => {
@@ -557,9 +598,14 @@ impl Livre<'_> {
                 s.ligne("Entre deux coups", entre(x.pause[0], x.pause[1], "s"));
             }
         }
-        s.ligne("Chargeur", format!("{} coups", x.chargeur));
-        s.ligne("Rechargement", temps(x.rechargement));
+        s.ligne("Chargeur", format!("{} {coups}", x.chargeur));
+        if x.rechargement > 0.0 {
+            s.ligne("Rechargement", temps(x.rechargement));
+        }
         s.ligne("Bruit entendu à", distance(x.portee_bruit));
+        if let Some(e) = x.munitions.first().and_then(|m| m.extinction.as_ref()) {
+            extinction(&mut s, e);
+        }
         if x.groupe_min > 1 {
             s.ligne("Ne tire que sur", format!("{} zombies au moins", x.groupe_min));
         }
@@ -589,28 +635,14 @@ impl Livre<'_> {
     fn munition(&self, rang: u16, b: &TypeBombe) -> Vec<Section> {
         let c = self.c;
         let mut s = Section::new("Caractéristiques");
-        s.ligne("Rendement", rendement(b.charge.rendement));
-        if let Some(n) = &b.nucleaire {
-            s.ligne("Têtes", format!("{}, une cible chacune", n.tetes));
-            s.ligne("Emploi", "sur un vote des joueurs");
+        match &b.eau {
+            Some(e) => {
+                s.ligne("Verse", format!("{} L", arrondi(e.litres)));
+                s.ligne("Largué à", distance(e.hauteur));
+                extinction(&mut s, &e.extinction);
+            }
+            None => charge(&mut s, b),
         }
-        if b.charge.hauteur > 0.0 {
-            s.ligne("Explose à", distance(b.charge.hauteur));
-        }
-        if let Some(e) = &b.charge.eclats {
-            s.ligne("Éclats", metres(e.rayon));
-        }
-        if let Some(r) = b.charge.incendiaire {
-            s.ligne("Allume la végétation à", metres(r));
-        }
-        if let Some(r) = b.charge.cratere {
-            s.ligne("Cratère", format!("{} de rayon", metres(r)));
-        }
-        if b.nucleaire.as_ref().is_none_or(|n| n.balistique.is_none()) {
-            s.ligne("Écart avec un JTAC", format!("{} au plus", metres(b.precision)));
-            s.ligne("Écart sans JTAC", format!("{} au plus", metres(b.ecart_sans_guidage)));
-        }
-        s.ligne("Bruit entendu à", distance(b.charge.bruit));
         let mut stock = Section::new("En stock");
         let e = entree(Rubrique::Ressources, b.munition.0);
         stock.lien(self.nom(e), String::new(), e);
@@ -852,7 +884,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
         }
         Ordre::Frapper => {
-            "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre."
+            "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre. Un bombardier d'eau arrose l'axe ; un avion qui écope refait son plein et recommence jusqu'à ce que la ligne soit faite et que plus rien ne brûle à côté."
         }
         Ordre::MissionDeFeu => {
             "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
@@ -996,6 +1028,19 @@ mod tests {
         let image = |k| livre.fiche(entree(Rubrique::Armes, k)).unwrap().image;
         assert_eq!(image(0), Some(Image::Modele(Sujet::Vehicule("canon".into()))));
         assert_eq!(image(1), None, "ni modèle, ni porteur");
+    }
+
+    #[test]
+    fn une_lance_arrose_et_ne_tire_pas() {
+        let c = crate::pompiers::tests::catalogue();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let fiche = livre.fiche(entree(Rubrique::Armes, 0)).unwrap();
+        let l = lignes(&fiche, "Caractéristiques");
+        for attendue in [("Cadence", "500 L par minute"), ("Mouille", "2,5 m autour du point visé")] {
+            assert!(l.contains(&attendue), "{attendue:?} : {l:?}");
+        }
+        assert!(!l.iter().any(|(nom, _)| ["Sur un zombie qui erre", "Rechargement"].contains(nom)), "{l:?}");
     }
 
     #[test]

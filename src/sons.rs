@@ -498,6 +498,10 @@ fn ponctuels(
             let d = (crate::app::sol(v, Some(&terrain), t.de) + Vec3::Z * f32::from(t.hauteur)).distance(oeil);
             let h = (*recu ^ u64::from(t.de.local[0].to_bits())) as usize;
             let arme = etat.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme)));
+            // Un jet d'eau ne claque pas comme un coup de feu ; il n'a pas encore son bruit.
+            if arme.is_some_and(|a| a.lance()) {
+                continue;
+            }
             let (rang, portee) = match classe(arme) {
                 Classe::Fusil => (FUSILS[h % 3], TIR),
                 Classe::Mitrailleuse => (MITRAILLEUSES[h % 2], TIR),
@@ -906,6 +910,7 @@ mod tests {
                 efficacite: 1.0,
                 obus: None,
                 incendiaire: false,
+                extinction: None,
                 vitesse: 900.0,
             }],
             portee: 100.0,
