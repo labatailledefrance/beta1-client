@@ -43,6 +43,7 @@ pub mod accessibilite;
 pub mod actions;
 pub mod ambiance;
 pub mod annonces;
+pub mod annuaire;
 pub mod arbres;
 pub mod avancement;
 pub mod batiments;

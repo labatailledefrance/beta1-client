@@ -1,5 +1,5 @@
 //! Menus de la barre des affichages (D-04) : **Encyclopédie** ([`super::encyclopedie`]),
-//! **Territoires** (métropole et outre-mer : la caméra y vole) et **Filtres** (couches et
+//! **Prévisions** (météo, marées et lune, [`super::previsions`]), **Territoires** (métropole et outre-mer : la caméra y vole) et **Filtres** (couches et
 //! catégories de lieux, C-02). Un menu s'ouvre au-dessus de son bouton, un seul à la fois ; il se
 //! ferme par le même bouton, Échap ou un clic ailleurs.
 //!
@@ -18,6 +18,7 @@ use crate::options::Action;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuBarre {
     Encyclopedie,
+    Previsions,
     Territoires,
     Filtres,
 }
@@ -27,6 +28,7 @@ impl MenuBarre {
     fn cadre(self) -> (&'static str, f32) {
         match self {
             MenuBarre::Encyclopedie => ("Encyclopédie", super::encyclopedie::LARGEUR),
+            MenuBarre::Previsions => ("Prévisions", super::previsions::LARGEUR),
             MenuBarre::Territoires => ("Territoires", 280.0),
             MenuBarre::Filtres => ("Filtres", 440.0),
         }
@@ -50,9 +52,9 @@ pub(super) struct BoutonMenu(pub(super) MenuBarre);
 #[derive(Component)]
 pub(super) struct PanneauMenu(pub(super) MenuBarre);
 
-/// Panneaux des menus Territoires et Filtres (à la création de l'interface), fermés et vides.
+/// Panneaux des menus Prévisions, Territoires et Filtres (à la création de l'interface), fermés et vides.
 pub(super) fn poser(commands: &mut Commands) {
-    for m in [MenuBarre::Territoires, MenuBarre::Filtres] {
+    for m in [MenuBarre::Previsions, MenuBarre::Territoires, MenuBarre::Filtres] {
         let (nom, largeur) = m.cadre();
         let noeud = Node {
             position_type: PositionType::Absolute,
@@ -90,7 +92,7 @@ fn apres(ouvert: Option<MenuBarre>, geste: Geste) -> Option<MenuBarre> {
     }
 }
 
-/// Bouton, F6 (Filtres), F7 (Encyclopédie), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
+/// Bouton, F6 (Filtres), F7 (Encyclopédie), F8 (Prévisions), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
 pub(super) fn basculer(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
@@ -102,7 +104,11 @@ pub(super) fn basculer(
 ) {
     let clic = souris.just_pressed(MouseButton::Left);
     let bouton = boutons.iter().find(|(_, r)| clic && r.cursor_over).map(|(b, _)| b.0);
-    let raccourcis = [(Action::Filtres, MenuBarre::Filtres), (Action::Encyclopedie, MenuBarre::Encyclopedie)];
+    let raccourcis = [
+        (Action::Filtres, MenuBarre::Filtres),
+        (Action::Encyclopedie, MenuBarre::Encyclopedie),
+        (Action::Previsions, MenuBarre::Previsions),
+    ];
     let touche = raccourcis.iter().find(|x| touches.juste(x.0, &clavier)).map(|x| x.1);
     let geste = if let Some(m) = touche.or(bouton) {
         Geste::Bouton(m)

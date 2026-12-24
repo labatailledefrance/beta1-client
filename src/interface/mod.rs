@@ -24,6 +24,7 @@ pub mod options;
 pub(crate) mod parcours;
 pub mod patrouille;
 mod plans;
+mod previsions;
 pub(crate) mod saisie;
 mod selection;
 use selection::*;
@@ -275,6 +276,7 @@ impl Plugin for InterfacePlugin {
                     barre::montrer,
                     encyclopedie::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::montrer,
+                    previsions::montrer,
                     onglets,
                     bascules,
                 )
@@ -538,6 +540,8 @@ fn poser_barre(commands: &mut Commands) {
             b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
             let encyclopedie = bouton_barre("Encyclopédie", Action::Encyclopedie, "F7");
             b.spawn((barre::BoutonMenu(barre::MenuBarre::Encyclopedie), encyclopedie));
+            let previsions = bouton_barre("Prévisions", Action::Previsions, "F8");
+            b.spawn((barre::BoutonMenu(barre::MenuBarre::Previsions), previsions));
             let territoires = (cadre_barre(), children![titre("Territoires", 24.0)]);
             b.spawn((barre::BoutonMenu(barre::MenuBarre::Territoires), territoires));
             let filtres = bouton_barre("Filtres", Action::Filtres, "F6");

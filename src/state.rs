@@ -10,8 +10,8 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BatimentVue, CargaisonVue, ClientMessage, ConstructionVue, Depart, DepotVue,
-    ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, RejectReason,
-    ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, PrevisionVue,
+    RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -170,6 +170,8 @@ pub struct ClientState {
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
     pub meteo: MeteoLocale,
+    /// Prévision au centre de la vue, à partir de l'heure qu'il est (dernière reçue ; vide avant).
+    pub prevision: PrevisionVue,
     /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
     pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
     /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
@@ -252,6 +254,7 @@ impl Default for ClientState {
             positions: Vec::new(),
             horloge: None,
             meteo: MeteoLocale::CALME,
+            prevision: PrevisionVue::AUCUNE,
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
             feux_bati: BTreeMap::new(),
@@ -328,6 +331,16 @@ impl ClientState {
         }
     }
 
+    /// Contenu du jeu reçu au `Welcome`.
+    fn recevoir_contenu(&mut self, catalogue: &[u8], affichage: &[u8]) {
+        // Un catalogue illisible est un défaut du serveur : on le compte, la carte reste utilisable.
+        self.catalogue = Catalogue::decode(catalogue).ok();
+        // Affichage illisible : pas de bâtiments, le reste fonctionne.
+        self.affichage = Affichage::decode(affichage).ok();
+        let illisibles = [self.catalogue.is_none(), self.affichage.is_none()];
+        self.invalid += illisibles.into_iter().map(u64::from).sum::<u64>();
+    }
+
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
@@ -341,16 +354,7 @@ impl ClientState {
                 self.horloge = Some((tick, heure));
                 self.camera = Some(camera);
                 self.depart = Some(depart);
-                // Un catalogue illisible est un défaut du serveur : on le compte, la carte reste utilisable.
-                self.catalogue = Catalogue::decode(&catalogue).ok();
-                if self.catalogue.is_none() {
-                    self.invalid += 1;
-                }
-                // Affichage illisible : pas de bâtiments, le reste fonctionne.
-                self.affichage = Affichage::decode(&affichage).ok();
-                if self.affichage.is_none() {
-                    self.invalid += 1;
-                }
+                self.recevoir_contenu(&catalogue, &affichage);
             }
             (Ok(ServerMessage::Rejected { reason }), ConnectionStatus::Connecting) => {
                 self.status = ConnectionStatus::Rejected(reason)
@@ -512,6 +516,7 @@ impl ClientState {
             (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
+            (Ok(ServerMessage::Prevision(v)), ConnectionStatus::Connected) => self.prevision = v,
             (Ok(ServerMessage::Nucleaire { explosions }), ConnectionStatus::Connected) => self.nucleaires = explosions,
             (Ok(ServerMessage::Votes { tick, votes }), ConnectionStatus::Connected) => {
                 self.votes = votes;
@@ -1192,6 +1197,10 @@ mod tests_meteo {
         let pluie = MeteoLocale { pluie: 30, ..MeteoLocale::CALME };
         s.receive(&ServerMessage::Meteo { tick: 140, meteo: pluie }.encode());
         assert_eq!(s.meteo, pluie);
+        assert_eq!(s.prevision, PrevisionVue::AUCUNE);
+        let v = PrevisionVue { run: 0, debut: 3_600_000, pas: 3_600_000, echeances: vec![pluie; 3] };
+        s.receive(&ServerMessage::Prevision(v.clone()).encode());
+        assert_eq!(s.prevision, v);
     }
 
     #[test]

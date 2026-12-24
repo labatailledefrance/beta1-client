@@ -642,6 +642,7 @@ mod tests {
             experience: 0.0,
             inventaire: None,
             vue_de_nuit: None,
+            abri: beta1_common::catalogue::Abri { menace: 1.0, rayon_menace: 60.0, pertes: 0.5, portee: 150.0 },
         };
         let vehicule = |id: &str, places| TypeUnite {
             vehicule: Some(Motorisation {
@@ -657,6 +658,7 @@ mod tests {
                 vitesse_tourelle: 0.0,
                 seuil_alerte: 0.2,
                 souffle: [15.0, 40.0],
+                gue: 1.0,
                 fret: None,
             }),
             ..unite(id)

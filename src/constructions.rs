@@ -1249,6 +1249,7 @@ pub(crate) mod tests {
                 experience: 0.0,
                 inventaire: None,
                 vue_de_nuit: None,
+                abri: beta1_common::catalogue::Abri { menace: 1.0, rayon_menace: 60.0, pertes: 0.5, portee: 150.0 },
             }],
             constructions: vec![
                 c("conteneur", 6.0, 2.4, 2.9, 2),
