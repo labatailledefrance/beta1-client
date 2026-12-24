@@ -17,7 +17,8 @@
 //! portée ; plus loin, leurs maillages sont rendus. Les plus proches se montrent
 //! un par un, en détail ([`bati_detail`], E-01), dans un budget de triangles.
 //!
-//! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile et
+//! Les arbres (B-04, [`crate::arbres`]) sont semés au décodage d'une tile, selon
+//! les peuplements du catalogue comme au serveur, couchés par le souffle (G-05) et
 //! posés par morceaux de 125 m avec les modèles d'`arbres.p24a`
 //! ([`crate::modeles_arbres`], téléchargés au chargement) : de près, une
 //! instance du modèle complet par arbre, sous-étage compris ; jusqu'à 400 m,
@@ -37,6 +38,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use beta1_common::affichage::Style;
+use beta1_common::catalogue::Essence;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::marees::Marees;
 use beta1_common::paquets::Paquets;
@@ -45,7 +47,7 @@ use beta1_common::protocol::BATIMENT_EN_FEU;
 use beta1_common::tile::sections::{self, Bitmap};
 use bevy::prelude::*;
 
-use crate::arbres::{self, Foret, Palier};
+use crate::arbres::{self, Foret, Palier, Tenue, Vegetation};
 use crate::batiments::Bati;
 use crate::batiments::textures::Textures;
 use crate::grain;
@@ -86,10 +88,12 @@ enum Index {
 /// où les arbres sont des instances enfants de l'entité), palier.
 type MorceauArbres = (Entity, Option<Handle<Mesh>>, Palier);
 
-/// Modèles d'arbres prêts : données et maillages de leurs niveaux 0 et 1 (instances).
+/// Modèles d'arbres prêts : données, maillages de leurs niveaux 0 et 1 (instances), et tenue de chaque
+/// essence face au souffle.
 struct ModelesArbres {
     modeles: Modeles,
     meshes: Vec<[Handle<Mesh>; 2]>,
+    tenues: [Tenue; Essence::TOUTES.len()],
 }
 
 /// Une tile du relief.
@@ -251,9 +255,10 @@ pub struct Terrain {
     marees: Option<Option<Marees>>,
     /// Surcharges du catalogue appliquées aux marées.
     marees_surchargees: bool,
-    /// Menu principal : pas de catalogue, les tiles se décodent sans les surcharges de marée
-    /// (rade de Brest, loin du fond du menu) ; la partie les appliquera.
-    au_menu: bool,
+    /// Essences et peuplements du catalogue, une fois reçu, pour les tiles à décoder et leurs arbres.
+    vegetation: Option<Arc<Vegetation>>,
+    /// Temps passé au menu principal sans catalogue (s).
+    attente_au_menu: f32,
     /// Minute de jeu de la dernière marée affichée.
     minute_maree: Option<i64>,
     /// Réglages des routes (affichage du serveur ; ceux de P-28 avant de le connaître), pour les
@@ -314,9 +319,21 @@ impl Terrain {
     }
 
     /// On peut poser un élément au sol sur la case `k` (`j * 500 + i`) de la tile `t`,
-    /// comme le serveur en juge (terre où l'on marche, hors de l'eau) ; `None` : tile pas
-    /// encore chargée.
+    /// comme le serveur en juge (terre où l'on marche, hors de l'eau, des gravats et des arbres
+    /// abattus) ; `None` : tile pas encore chargée.
     pub fn constructible(&self, t: TileId, k: usize) -> Option<bool> {
+        // Les gravats débordent d'une tile sur l'autre (B-02) ; dégagée, la case est du sol nu.
+        let gravats = piste::tiles_autour(t).find_map(|v| match self.tiles.get(&v) {
+            Some(Tuile::Prete { pose, .. }) => pose.degagee((t, k as u32)),
+            _ => None,
+        });
+        if gravats.is_some() {
+            return gravats;
+        }
+        // Un arbre couché aussi (B-05).
+        if piste::tiles_autour(t).filter_map(|v| self.foret(v)).any(|f| f.barre((t, k as u32))) {
+            return Some(false);
+        }
         match self.tiles.get(&t) {
             Some(Tuile::Prete { constructibles: Some(c), .. }) => {
                 Some(c.words.get(k >> 6).is_some_and(|w| w >> (k & 63) & 1 == 1))
@@ -332,11 +349,14 @@ impl Terrain {
             if voies.words.get(k >> 6).is_some_and(|w| w >> (k & 63) & 1 == 1))
     }
 
-    /// Pieds des arbres de l'étage dominant à moins de `rayon` de `p` (moins d'une tile).
+    /// Pieds des grands arbres debout à moins de `rayon` de `p` (moins d'une tile).
     pub(crate) fn troncs(&self, p: Pos, rayon: f32) -> Vec<Pos> {
         piste::tiles_autour(p.tile)
             .filter_map(|t| Some((t, self.foret(t)?)))
-            .flat_map(|(t, f)| f.arbres.iter().filter(|a| !a.sous_etage).map(move |a| Pos { tile: t, local: a.pos }))
+            .flat_map(|(t, f)| {
+                let debout = f.grands().filter(|(_, couche)| couche.is_none());
+                debout.map(move |(a, _)| Pos { tile: t, local: a.pos })
+            })
             .filter(|a| a.distance(p) < rayon)
             .collect()
     }
@@ -430,12 +450,15 @@ impl Plugin for TerrainPlugin {
             (
                 // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
                 (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
+                decodage::apprendre,
                 bati::degats_bati,
+                boisement::abattre,
                 bati_detail::habiller,
                 bati_detail::choisir,
                 maillage::mailler,
                 maree::maree,
                 boisement::souffler,
+                boisement::tomber,
                 bati::animer_chutes,
             )
                 .chain()
@@ -514,6 +537,24 @@ mod tests {
         assert_eq!(t.occupations().map(|(id, ..)| id).collect::<Vec<_>>(), [prete]);
         assert!(t.bati(prete).is_some() && t.bati(inconnue).is_none());
         assert!(t.foret(prete).is_some_and(|f| f.morceaux.iter().any(|m| !m.is_empty())));
+    }
+
+    #[test]
+    fn un_arbre_abattu_empeche_de_batir() {
+        use beta1_common::nucleaire::Explosion;
+        use beta1_common::protocol::SouffleArbres;
+
+        let mut t = terrain();
+        let (tile, essences) = (tile_en(147), arbres::tests::vegetation().essences);
+        // Au milieu du bois du coin sud-est.
+        let ici = a(tile, 440.0, -440.0);
+        let debout = t.troncs(ici, 30.0).len();
+        let libres = |t: &Terrain| (0..250_000).filter(|&k| t.constructible(tile, k) == Some(true)).count();
+        let avant = libres(&t);
+        let Some(Tuile::Prete { foret: Some(f), .. }) = t.tiles.get_mut(&tile) else { panic!("pas d'arbres") };
+        f.coucher(&[SouffleArbres::new(ici, &Explosion::chimique(500.0, 0.0))], &essences);
+        assert!(debout > 0 && t.troncs(ici, 30.0).len() < debout, "un arbre couché n'est plus un tronc debout");
+        assert!(libres(&t) < avant, "on ne bâtit pas sur un tronc");
     }
 
     #[test]

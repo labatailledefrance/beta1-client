@@ -1,5 +1,5 @@
 //! Ruines (P-27, B-02) : un bâtiment éventré garde ses murs, noircis, sans toit ; effondré, il n'en
-//! reste que des pans déchiquetés autour d'un tas de gravats.
+//! reste que des pans déchiquetés autour d'un tas de gravats, qui déborde ([`super::gravats`]).
 
 use super::corps::{Corps, PARTI, Parti};
 use super::etude::Etude;
@@ -11,7 +11,7 @@ use crate::grain;
 use crate::relief::Maillage;
 
 /// Tirage dans [0, 1[ pour un bâtiment et un point : le même pour deux murs qui partagent un coin.
-fn alea_point(g: u64, p: P2) -> f32 {
+pub(super) fn alea_point(g: u64, p: P2) -> f32 {
     let k = (u64::from(p[0].to_bits()) << 32) | u64::from(p[1].to_bits());
     (hacher(g ^ hacher(k)) >> 40) as f32 / (1u64 << 24) as f32
 }
@@ -19,15 +19,29 @@ fn alea_point(g: u64, p: P2) -> f32 {
 /// Ajoute au maillage la ruine d'un bâtiment, dans l'état `etat` (éventré ou effondré, noirci ou
 /// non).
 pub fn ruine(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
-    let c = couleur(e.p.mur, false);
-    let brule = |c: Couleur| if etat & BRULE != 0 { suie(c, 0.45) } else { c };
     if etat & 3 == 2 {
-        eventrer(m, e, brule(suie(c, 0.62)), etat);
+        eventrer(m, e, brule(suie(couleur(e.p.mur, false), 0.62), etat), etat);
     } else {
-        // Gravats : la teinte du mur, ternie de poussière et de suie.
-        let gris = 0.18 * (c[0] + c[1] + c[2]) / 3.0;
-        effondrer(m, e, brule([c[0] * 0.38 + gris, c[1] * 0.36 + gris, c[2] * 0.33 + gris, c[3]]));
+        effondrer(m, e, pans(e, etat), gravats(e, etat));
     }
+}
+
+/// Noircie, si le bâtiment a brûlé.
+fn brule(c: Couleur, etat: u8) -> Couleur {
+    if etat & BRULE != 0 { suie(c, 0.45) } else { c }
+}
+
+/// Pans d'un bâtiment effondré : la teinte du mur, ternie de poussière et de suie.
+fn pans(e: &Etude<'_>, etat: u8) -> Couleur {
+    let c = couleur(e.p.mur, false);
+    let gris = 0.18 * (c[0] + c[1] + c[2]) / 3.0;
+    brule([c[0] * 0.38 + gris, c[1] * 0.36 + gris, c[2] * 0.33 + gris, c[3]], etat)
+}
+
+/// Gravats : la teinte des pans, et la couche du mur, lue en mètres comme celle d'un toit.
+pub(super) fn gravats(e: &Etude<'_>, etat: u8) -> Couleur {
+    let mur = pans(e, etat);
+    [mur[0], mur[1], mur[2], couleur(e.p.mur.en(debris(e.p.mur.mat)), true)[3]]
 }
 
 /// Toit arraché : pignons debout, l'intérieur noirci à nu, le dernier plancher sous le haut des murs.
@@ -43,12 +57,10 @@ fn eventrer(m: &mut Maillage, e: &Etude<'_>, mur: Couleur, etat: u8) {
 }
 
 /// Pans de murs de 0,5 à 2,5 m autour du tas de gravats.
-fn effondrer(m: &mut Maillage, e: &Etude<'_>, mur: Couleur) {
+fn effondrer(m: &mut Maillage, e: &Etude<'_>, mur: Couleur, gravats: Couleur) {
     let (b, g) = (&e.b, e.b.graine);
     let z = |p: P2| 0.5 + 2.0 * alea_point(g, p);
     murs(m, e, mur, 0, |p, q| vec![[0.0, z(p)], [dist(p, q), z(q)]], None);
-    // La couche du mur, lue en mètres comme celle d'un toit.
-    let gravats = [mur[0], mur[1], mur[2], couleur(e.p.mur.en(debris(e.p.mur.mat)), true)[3]];
     let (faces, sommet) = tas(b);
     // Bosselé : chaque sommet levé ou abaissé (le même pour les faces qui le partagent), et une
     // teinte par face, de la poussière claire aux débris noircis.

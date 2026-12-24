@@ -10,8 +10,9 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
-    ConstructionVue, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale,
-    MunitionVue, Plages, PositionVue, PrevisionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    ConstructionVue, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile,
+    MeteoLocale, MunitionVue, Plages, PositionVue, PrevisionVue, RejectReason, ServerMessage, SouffleArbres,
+    TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -176,6 +177,10 @@ pub struct ClientState {
     pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
     /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
     pub degats: BTreeMap<TileId, Arc<Vec<u8>>>,
+    /// Cases que le génie a dégagées des gravats d'un bâtiment effondré, par tile (B-02).
+    pub deblayees: Arc<BTreeMap<TileId, Plages>>,
+    /// Souffles qui ont abattu des arbres (G-05), par tile, dans leur ordre.
+    pub souffles: BTreeMap<TileId, Vec<SouffleArbres>>,
     /// Feu des bâtiments par tile (P-27), pour les tiles où l'un brûle ou a brûlé.
     pub feux_bati: BTreeMap<TileId, Arc<Vec<u8>>>,
     /// Votes en cours et récents (H-04), au dernier état reçu, et son tick.
@@ -257,6 +262,8 @@ impl Default for ClientState {
             prevision: PrevisionVue::AUCUNE,
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
+            deblayees: Arc::default(),
+            souffles: BTreeMap::new(),
             feux_bati: BTreeMap::new(),
             votes: Vec::new(),
             tick_votes: 0,
@@ -533,14 +540,7 @@ impl ClientState {
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
-                for t in tiles {
-                    if t.feux.iter().any(|&f| f > 0) {
-                        self.feux_bati.insert(t.tile, Arc::new(t.feux));
-                    } else {
-                        self.feux_bati.remove(&t.tile);
-                    }
-                    self.degats.insert(t.tile, Arc::new(t.etats));
-                }
+                tiles.into_iter().for_each(|t| self.recevoir_degats(t));
             }
             (Ok(ServerMessage::Comptes { tiles, .. }), ConnectionStatus::Connected) => {
                 // On garde tout ce que le serveur envoie, départ compris : il ne renvoie
@@ -550,6 +550,20 @@ impl ClientState {
             }
             // Message valide hors de propos, ou invalide : ignoré, compté.
             _ => self.invalid += 1,
+        }
+    }
+    /// Dégâts d'une tile : état et feu de ses bâtiments, arbres abattus, cases dégagées de leurs gravats.
+    fn recevoir_degats(&mut self, t: DegatsTile) {
+        if t.feux.iter().any(|&f| f > 0) {
+            self.feux_bati.insert(t.tile, Arc::new(t.feux));
+        } else {
+            self.feux_bati.remove(&t.tile);
+        }
+        self.degats.insert(t.tile, Arc::new(t.etats));
+        self.souffles.insert(t.tile, t.souffles);
+        // Changées seulement : ce qui les montre se refait à chaque nouvel `Arc`.
+        if self.deblayees.get(&t.tile).unwrap_or(&Plages::default()) != &t.deblayees {
+            Arc::make_mut(&mut self.deblayees).insert(t.tile, t.deblayees);
         }
     }
     /// Heure UTC (ms) du dernier tick reçu, plus `secondes` ; `None` avant le `Welcome`.
@@ -934,7 +948,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tiles_videes_puis_oubliees() {
-        use beta1_common::protocol::{ConstructionsTile, DegatsTile, EtatCommune, ManqueChantier};
+        use beta1_common::protocol::{ConstructionsTile, EtatCommune, ManqueChantier};
         let mut s = ClientState { status: ConnectionStatus::Connected, ..ClientState::default() };
         let t = BREST.tile;
         let constructions = |manques: Vec<_>, liste: Vec<_>| {
@@ -957,8 +971,12 @@ pub(crate) mod tests {
         s.receive(&constructions(vec![], vec![]));
         assert_eq!((s.manques.len(), s.constructions.len(), s.version_constructions), (0, 0, 2));
         // Bâtiments : en feu, puis éteints (l'état des dégâts reste).
+        let souffle =
+            SouffleArbres::new(Pos { tile: t, local: [3.0, 4.0] }, &beta1_common::nucleaire::Explosion::tna());
         let degats = |feux: Vec<u8>| {
-            ServerMessage::Degats { tick: 1, tiles: vec![DegatsTile { tile: t, etats: vec![1, 0], feux }] }.encode()
+            let (etats, deblayees, souffles) = (vec![1, 0], Plages(vec![(3, 5)]), vec![souffle]);
+            ServerMessage::Degats { tick: 1, tiles: vec![DegatsTile { tile: t, etats, feux, deblayees, souffles }] }
+                .encode()
         };
         use beta1_common::protocol::{BATIMENT_BRULE, BATIMENT_EN_FEU, BATIMENT_SANS_FEU};
         s.receive(&degats(vec![BATIMENT_SANS_FEU, BATIMENT_EN_FEU]));
@@ -969,6 +987,8 @@ pub(crate) mod tests {
         assert!(!s.habitable(t, 1));
         s.receive(&degats(vec![BATIMENT_SANS_FEU; 2]));
         assert!(!s.feux_bati.contains_key(&t) && s.degats.contains_key(&t));
+        assert!(s.deblayees[&t].contient(4));
+        assert_eq!(s.souffles[&t], [souffle]);
         // Contrôle : le bilan à chaque message, la carte des communes seulement quand elle change.
         let controle = |communes: Vec<EtatCommune>| {
             ServerMessage::Controle { tick: 1, bilan: Default::default(), communes }.encode()

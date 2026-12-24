@@ -14,16 +14,6 @@ use crate::sol;
 /// Une minute de jeu, en millisecondes.
 const MINUTE: i64 = 60_000;
 
-/// Les marées sont connues (prêtes ou absentes) ; prêtes, elles attendent les surcharges du
-/// catalogue (reçu au handshake) pour que l'estran suive la même plus haute mer qu'au serveur.
-pub(super) fn pretes(t: &Terrain) -> bool {
-    match &t.marees {
-        None => false,
-        Some(None) => true,
-        Some(Some(_)) => t.marees_surchargees || t.au_menu,
-    }
-}
-
 /// Classes du sol d'une tile côtière sous une marée : les `couvertes` premières cases de
 /// l'estran sont dans l'eau (classe « mer »), une case de mer découverte est de la grève
 /// (classe « sable ») ; les autres gardent leur classe.
@@ -40,27 +30,15 @@ fn classes_sous_maree(base: &[u8], estran: &[(u32, i32)], couvertes: usize) -> V
     cl
 }
 
-/// Marée sur les tiles côtières posées : surcharges du catalogue appliquées une fois, puis,
-/// chaque minute de jeu (et sur une tile qui vient d'être posée), l'estran couvert ou
-/// découvert redessiné là où il change.
+/// Marée sur les tiles côtières posées : chaque minute de jeu (et sur une tile qui vient d'être
+/// posée), l'estran couvert ou découvert redessiné là où il change.
 pub(super) fn maree(
     etat: Res<StateRes>,
-    serveur: Option<Res<crate::app::ServeurRes>>,
     mut terrain: ResMut<Terrain>,
     mut images: ResMut<Assets<Image>>,
     mut mats_sol: ResMut<Assets<MatSol>>,
 ) {
     let t = &mut *terrain;
-    t.au_menu = serveur.is_some_and(|s| s.au_menu());
-    if !t.marees_surchargees
-        && let Some(Some(m)) = &mut t.marees
-        && let Some(c) = &etat.0.catalogue
-    {
-        for s in c.surcharges_marees() {
-            m.surcharger(s.source, &s.tiles);
-        }
-        t.marees_surchargees = true;
-    }
     let (Some(Some(marees)), Some(ms)) = (&t.marees, etat.0.heure(0.0)) else { return };
     let minute = ms.div_euclid(MINUTE);
     let nouvelle = t.minute_maree != Some(minute);
@@ -95,7 +73,7 @@ pub(super) fn maree(
 impl Terrain {
     /// Marées de la publication, une fois lues et corrigées par le catalogue ; `None` avant, ou sans.
     pub fn marees(&self) -> Option<&Marees> {
-        self.marees.as_ref()?.as_ref().filter(|_| pretes(self))
+        self.marees.as_ref()?.as_ref().filter(|_| super::decodage::marees_pretes(self))
     }
 
     /// Prochaine pleine ou basse mer de la tile `t` après `ms` (heure UTC), dans les 13 h : (heure,
@@ -107,7 +85,7 @@ impl Terrain {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use beta1_common::marees::Constantes;
 
     use super::super::essais::tile_en;
@@ -125,24 +103,10 @@ mod tests {
     }
 
     /// Marées d'une tile : la seule onde M2, de 2 m, autour de 0,5 m.
-    fn marees(tile: TileId) -> Marees {
+    pub fn marees(tile: TileId) -> Marees {
         let m2 = beta1_common::marees::onde_par_nom("M2").unwrap() as u8;
         let c = Constantes { tile, niveau_moyen: 50, plus_haute: 210, plus_basse: -210, ondes: vec![(2000, 0)] };
         Marees::new(vec![m2], vec![c]).unwrap()
-    }
-
-    #[test]
-    fn tiles_en_attente_des_marees() {
-        let mut t = Terrain::default();
-        assert!(!pretes(&t), "marées pas encore lues");
-        t.marees = Some(None);
-        assert!(pretes(&t), "publication sans marées");
-        t.marees = Some(Some(marees(tile_en(146))));
-        assert!(!pretes(&t), "surcharges du catalogue attendues");
-        t.au_menu = true;
-        assert!(pretes(&t), "au menu, pas de catalogue");
-        (t.au_menu, t.marees_surchargees) = (false, true);
-        assert!(pretes(&t));
     }
 
     #[test]

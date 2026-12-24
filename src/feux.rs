@@ -221,8 +221,8 @@ struct Rendu {
     etat: FeuTile,
     /// Arbres brûlés vus au dernier maillage (le semis peut arriver après le feu).
     arbres: usize,
-    /// Clé du souffle d'une explosion (P-27) : les arbres abattus changent les flammes de cime.
-    souffle: u32,
+    /// Version de la forêt : les arbres abattus changent les flammes de cime.
+    foret: u32,
     /// Clé du feu des bâtiments (P-27) : état reçu et bâtiments chargés.
     bati: (usize, usize),
     /// Incinérateurs en marche (repère de la tile).
@@ -405,7 +405,6 @@ fn elements(
     etat: &FeuTile,
     sol: &Sol,
     foret: Option<&Foret>,
-    abattu: &dyn Fn([f32; 2], f32) -> Option<[f32; 2]>,
     batiments: &[BatimentEnFeu],
 ) -> (Elements, Elements) {
     let (mut feu, mut fumee) = (Elements::default(), Elements::default());
@@ -482,7 +481,7 @@ fn elements(
     // Aux cimes : chaque grand arbre d'une case en feu brûle (feu de cimes).
     if let Some(f) = foret {
         let mut cimes = 0;
-        for a in f.arbres.iter().filter(|a| !a.sous_etage) {
+        for (a, couche) in f.grands() {
             if cimes >= CIMES_MAX {
                 break;
             }
@@ -492,8 +491,8 @@ fn elements(
             }
             cimes += 1;
             let r = h(k, u64::from(a.graine));
-            // Abattu par un souffle (P-27) : le feu court le long du tronc couché.
-            if let Some(s) = abattu(a.pos, a.rotation) {
+            // Abattu par un souffle (G-05) : le feu court le long du tronc couché.
+            if let Some(s) = couche {
                 for (f, k2) in [(0.35, 11), (0.75, 12)] {
                     let p = [a.pos[0] + s[0] * a.hauteur * f, a.pos[1] + s[1] * a.hauteur * f];
                     feu.ajouter(
@@ -542,12 +541,7 @@ const MAILLES_LUEUR: usize = 125;
 /// Lueur au sol (P-27) : une grille de mailles de 8 m sur le relief, chaque sommet portant la
 /// part de cases en feu des quatre mailles qui le touchent (lisière douce, sans point ni bord
 /// de tile) ; dans une forêt, aux deux tiers des houppiers debout, d'où se voit un feu de cimes.
-fn sol_en_feu(
-    etat: &FeuTile,
-    sol: &Sol,
-    foret: Option<&Foret>,
-    abattu: &dyn Fn([f32; 2], f32) -> Option<[f32; 2]>,
-) -> Option<Mesh> {
+fn sol_en_feu(etat: &FeuTile, sol: &Sol, foret: Option<&Foret>) -> Option<Mesh> {
     if etat.en_feu.is_empty() {
         return None;
     }
@@ -561,10 +555,10 @@ fn sol_en_feu(
     let pleine = (500 / n).pow(2) as f32;
     let mut cimes = vec![0.0f32; n * n];
     if let Some(f) = foret {
-        for a in f.arbres.iter().filter(|a| !a.sous_etage) {
+        for (a, _) in f.grands().filter(|(_, couche)| couche.is_none()) {
             let i = (((a.pos[0] + 500.0) / cote) as usize).min(n - 1);
             let j = (((a.pos[1] + 500.0) / cote) as usize).min(n - 1);
-            if part[j * n + i] > 0 && abattu(a.pos, a.rotation).is_none() {
+            if part[j * n + i] > 0 {
                 cimes[j * n + i] = cimes[j * n + i].max(a.hauteur);
             }
         }
@@ -768,7 +762,6 @@ fn foyers(cases: impl Iterator<Item = u32>, batiments: &[BatimentEnFeu]) -> Vec<
 fn mailler(
     mut commands: Commands,
     state: Res<StateRes>,
-    nucleaire: Res<crate::nucleaire::Nucleaire>,
     terrain: Res<Terrain>,
     mut feux: ResMut<Feux>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -810,14 +803,14 @@ fn mailler(
         let Some(sol) = terrain.sol(*t) else { continue };
         let foret = terrain.foret(*t);
         let arbres = foret.map_or(0, |f| f.arbres.len());
-        let souffle = crate::nucleaire::cle_souffle(&nucleaire);
+        let version = foret.map_or(0, |f| f.version);
         let feux_bati = state.0.feux_bati.get(t);
         let bati_tile = terrain.bati(*t);
         let bati = (feux_bati.map_or(0, |a| std::sync::Arc::as_ptr(a) as usize), bati_tile.map_or(0, |b| b.bats.len()));
         let fours = fours.remove(t).unwrap_or_default();
         let vent = f.vents.champ(*t);
         let a_faire = f.tiles.get(t).is_none_or(|r| {
-            (r.arbres, r.souffle, r.bati) != (arbres, souffle, bati)
+            (r.arbres, r.foret, r.bati) != (arbres, version, bati)
                 || r.etat != *etat
                 || r.fours != fours
                 || r.vent != vent
@@ -828,7 +821,7 @@ fn mailler(
         let r = f.tiles.entry(*t).or_insert_with(|| Rendu {
             etat: etat.clone(),
             arbres,
-            souffle,
+            foret: version,
             bati,
             fours: Vec::new(),
             vent,
@@ -840,22 +833,20 @@ fn mailler(
             lueurs: Vec::new(),
         });
         r.etat = etat.clone();
-        (r.arbres, r.souffle, r.bati, r.vent) = (arbres, souffle, bati, vent);
+        (r.arbres, r.foret, r.bati, r.vent) = (arbres, version, bati, vent);
         let degats = state.0.degats.get(t);
         let en_feu = match (feux_bati, bati_tile) {
             (Some(etats), Some(b)) => batiments_en_feu(etats, degats.map_or(&[][..], |d| &d[..]), b),
             _ => Vec::new(),
         };
-        let abattu =
-            |p: [f32; 2], rotation: f32| crate::nucleaire::abattu(&nucleaire, Pos { tile: *t, local: p }, rotation);
-        let (feu, mut fumee) = elements(*t, etat, sol, foret, &abattu, &en_feu);
+        let (feu, mut fumee) = elements(*t, etat, sol, foret, &en_feu);
         fumer(&fours, sol, &mut fumee);
         r.fours = fours;
         placer(&mut commands, &mut meshes, &mut r.flammes, feu.maillage(&vent), &mat_flammes, true);
         placer(&mut commands, &mut meshes, &mut r.fumee, fumee.maillage(&vent), &mat_fumee, true);
         placer(&mut commands, &mut meshes, &mut r.brule, sols::brule(etat, sol), &mat_brule, false);
         placer(&mut commands, &mut meshes, &mut r.mouille, sols::mouille(etat, sol), &mat_mouille, false);
-        placer(&mut commands, &mut meshes, &mut r.sol_feu, sol_en_feu(etat, sol, foret, &abattu), &mat_lueur, false);
+        placer(&mut commands, &mut meshes, &mut r.sol_feu, sol_en_feu(etat, sol, foret), &mat_lueur, false);
         for (e, ..) in r.lueurs.drain(..) {
             commands.entity(e).despawn();
         }
@@ -1101,7 +1092,7 @@ pub(crate) mod tests {
     fn elements_des_cases_en_feu() {
         let t = TileId { ix: 175, iy: 6825 };
         let e = FeuTile { en_feu: Plages::depuis(0..1000), ..sans_feu(t) };
-        let (feu, fumee) = elements(t, &e, &plat(), None, &|_, _| None, &[]);
+        let (feu, fumee) = elements(t, &e, &plat(), None, &[]);
         // 1 000 flammes au sol, des braises, au moins trois bouffées.
         let genres = |x: &Elements, g: f32| x.param.iter().step_by(4).filter(|p| p[0] == g).count();
         assert_eq!(genres(&feu, FLAMME), 1000);
@@ -1118,6 +1109,6 @@ pub(crate) mod tests {
         assert_eq!(colonne.pied[0], [-490.0, 0.0, CHEMINEE - DEPART_FUMEE]);
         // Rien sans case en feu.
         let vide = FeuTile { en_feu: Plages::default(), ..e };
-        assert!(elements(t, &vide, &plat(), None, &|_, _| None, &[]).0.maillage(&vents::CALME).is_none());
+        assert!(elements(t, &vide, &plat(), None, &[]).0.maillage(&vents::CALME).is_none());
     }
 }
