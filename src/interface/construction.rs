@@ -20,7 +20,7 @@ use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
 use crate::constructions::{Accroche, Onglet, Outil, Placement, Pose, face_aux_zombies};
 use crate::nombres::nombre;
-use crate::textes::Textes;
+use crate::textes::{Textes, minuscule};
 
 #[derive(Component)]
 pub(super) struct BoutonOnglet(Onglet);
@@ -295,10 +295,7 @@ fn cartes_elements(
     let elements = || c.constructions().iter().enumerate().filter(|(_, t)| t.categorie == categorie);
     for (k, t) in elements() {
         let k = k as u16;
-        let cout = t.cout.first().map_or_else(
-            || "terre sur place".to_owned(),
-            |(r, q)| format!("{} {}", nombre(*q), textes.nom_ressource(c, *r).to_lowercase()),
-        );
+        let cout = t.cout.first().map_or_else(|| "terre sur place".to_owned(), |(r, q)| textes.compte(c, *r, *q));
         let apercu = |b: &mut ChildSpawnerCommands| {
             if let Some(m) = Sujet::construction(c, affichage, k) {
                 b.spawn(vignette(m, LARGEUR_IMAGE));
@@ -389,11 +386,11 @@ fn lignes_fiche(
         let (txt, couleur) = match dispo {
             Some(d) if d >= *q => (nombre(d), PAPIER),
             Some(d) => {
-                manque.push(format!("{} {}", nombre(q - d), nom.to_lowercase()));
+                manque.push(textes.compte(c, *r, q - d));
                 (nombre(d), KO)
             }
             None => {
-                manque.push(format!("{} {}", nombre(*q), nom.to_lowercase()));
+                manque.push(textes.compte(c, *r, *q));
                 ("aucun dépôt".to_owned(), KO)
             }
         };
@@ -405,7 +402,7 @@ fn lignes_fiche(
     if !manque.is_empty() {
         l.push((format!("Manque {} : le chantier attendra une livraison.", manque.join(", ")), String::new(), CUIVRE));
     }
-    let types: Vec<String> = t.batisseurs.iter().map(|b| textes.nom_unite(c, b.0).to_lowercase()).collect();
+    let types: Vec<String> = t.batisseurs.iter().map(|b| minuscule(&textes.nom_unite(c, b.0))).collect();
     l.push(("Bâtisseurs".to_owned(), format!("{} au moins · {}", t.batisseurs_min, types.join(", ")), PAPIER));
     let choisis = match batisseurs_choisis {
         0 => ("aucun : il attendra qu'on en envoie".to_owned(), CUIVRE),
@@ -605,8 +602,8 @@ fn textes_etiquette(pose: &Pose, nom: impl Fn(u16) -> String) -> Option<(String,
     let haut = match (p.refus, p.accroche) {
         (Some(r), _) => r.to_owned(),
         (None, Accroche::Libre) => "Pose libre".to_owned(),
-        (None, Accroche::Cote(g)) => format!("Accroché au {} voisin", nom(g).to_lowercase()),
-        (None, Accroche::Dessus) => format!("Empilé sur le {} (niveau {})", nom(p.genre).to_lowercase(), p.niveau + 1),
+        (None, Accroche::Cote(g)) => format!("Accroché au {} voisin", minuscule(&nom(g))),
+        (None, Accroche::Dessus) => format!("Empilé sur le {} (niveau {})", minuscule(&nom(p.genre)), p.niveau + 1),
     };
     let haut = if p.remblai > 0.05 { format!("{haut} · remblai {} m³", nombre(p.remblai)) } else { haut };
     let touches = "clic : poser · glisser : une ligne · Maj : dessus · R pivoter · Alt pose libre";

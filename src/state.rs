@@ -9,9 +9,9 @@ use beta1_common::catalogue::Catalogue;
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    ActivesVues, AeronefVue, AlerteVue, BatimentVue, CargaisonVue, ClientMessage, ConstructionVue, Depart, DepotVue,
-    ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale, MunitionVue, PositionVue, PrevisionVue,
-    RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
+    ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
+    ConstructionVue, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile, MeteoLocale,
+    MunitionVue, PositionVue, PrevisionVue, RejectReason, ServerMessage, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -339,6 +339,13 @@ impl ClientState {
         self.affichage = Affichage::decode(affichage).ok();
         let illisibles = [self.catalogue.is_none(), self.affichage.is_none()];
         self.invalid += illisibles.into_iter().map(u64::from).sum::<u64>();
+    }
+
+    /// Le bâtiment de rang `i` de la tile `t` n'est ni en feu, ni brûlé, ni effondré : on peut y entrer
+    /// (A-06, B-02).
+    pub fn habitable(&self, t: TileId, i: usize) -> bool {
+        let etat = |x: &BTreeMap<TileId, Arc<Vec<u8>>>| x.get(&t).and_then(|v| v.get(i)).copied().unwrap_or(0);
+        etat(&self.feux_bati) == BATIMENT_SANS_FEU && etat(&self.degats) != BATIMENT_EFFONDRE
     }
 
     /// Applique un message du serveur.
@@ -948,8 +955,10 @@ pub(crate) mod tests {
         use beta1_common::protocol::{BATIMENT_BRULE, BATIMENT_EN_FEU, BATIMENT_SANS_FEU};
         s.receive(&degats(vec![BATIMENT_SANS_FEU, BATIMENT_EN_FEU]));
         assert!(s.feux_bati.contains_key(&t) && s.degats.contains_key(&t));
+        assert!(s.habitable(t, 0) && !s.habitable(t, 1), "on n'entre pas dans un bâtiment en feu");
         s.receive(&degats(vec![BATIMENT_SANS_FEU, BATIMENT_BRULE]));
         assert!(s.feux_bati.contains_key(&t), "brûlé : sa façade noircie reste");
+        assert!(!s.habitable(t, 1));
         s.receive(&degats(vec![BATIMENT_SANS_FEU; 2]));
         assert!(!s.feux_bati.contains_key(&t) && s.degats.contains_key(&t));
         // Contrôle : le bilan à chaque message, la carte des communes seulement quand elle change.

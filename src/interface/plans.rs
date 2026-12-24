@@ -17,7 +17,7 @@ use super::construction::{Ligne, a_portee, duree};
 use crate::charte::*;
 use crate::constructions::plan::PlanPose;
 use crate::nombres::nombre;
-use crate::textes::Textes;
+use crate::textes::{Textes, minuscule};
 
 /// Bâtisseurs pour lesquels la fiche donne la durée d'un plan : une section du génie au travail.
 const EQUIPE: f32 = 10.0;
@@ -162,7 +162,7 @@ pub(super) fn lignes_plan(
         tout.retain(|g| m.contains(g));
         partie.extend(m);
     }
-    let noms: Vec<String> = tout.iter().map(|g| textes.nom_unite(c, *g).to_lowercase()).collect();
+    let noms: Vec<String> = tout.iter().map(|g| minuscule(&textes.nom_unite(c, *g))).collect();
     let noms = if noms.is_empty() { "plusieurs métiers".to_owned() } else { noms.join(", ") };
     l.push(("Bâtisseurs".to_owned(), noms, PAPIER));
     l.push(match choisies.iter().filter(|g| partie.contains(g)).count() {

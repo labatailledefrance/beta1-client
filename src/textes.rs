@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, IdRessource, UniteCompte};
+
+use crate::nombres::{nombre, precise};
 
 /// Textes du catalogue : `clé = valeur`, sur une ligne (le sous-ensemble de
 /// Fluent qu'emploie le mod `base`) ; un mod chargé plus tard remplace.
@@ -65,10 +67,25 @@ impl Textes {
         }
     }
     /// Nom d'une ressource (noms exacts de RESOURCES.md, texte `ressource-<id>`).
-    pub fn nom_ressource(&self, c: &Catalogue, r: beta1_common::catalogue::IdRessource) -> String {
+    pub fn nom_ressource(&self, c: &Catalogue, r: IdRessource) -> String {
         match c.ressource(r) {
             Some(x) => self.texte(&format!("ressource-{}", x.id)),
             None => format!("ressource {}", r.0),
+        }
+    }
+    /// Une quantité et sa ressource dans une phrase : « 30 sacs de sable », « 1 gabion HESCO »,
+    /// « 200 kg de bois ». Le singulier est le texte `ressource-<id>-un`, à défaut le nom.
+    pub fn compte(&self, c: &Catalogue, r: IdRessource, q: f32) -> String {
+        let nom = minuscule(&self.nom_ressource(c, r));
+        match c.ressource(r) {
+            Some(x) if x.unite != UniteCompte::Piece => {
+                let voyelle = nom.starts_with(['a', 'e', 'é', 'è', 'ê', 'i', 'o', 'u']);
+                format!("{} {}{nom}", precise(q, Some(x.unite)), if voyelle { "d'" } else { "de " })
+            }
+            x => {
+                let un = x.and_then(|x| self.get(&format!("ressource-{}-un", x.id))).filter(|_| q < 2.0);
+                format!("{} {}", nombre(q), un.unwrap_or(&nom))
+            }
         }
     }
     /// Nom d'un type d'aéronef.
@@ -84,5 +101,42 @@ impl Textes {
             Some(a) => self.texte(&format!("aeronef-{}", a.id)),
             None => format!("aéronef {genre}"),
         }
+    }
+}
+
+/// Un nom au milieu d'une phrase : sa première lettre en minuscule, ses sigles gardés.
+pub fn minuscule(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |p| p.to_lowercase().chain(c).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use beta1_common::catalogue::{self, Contenu, TypeRessource};
+
+    use super::*;
+
+    #[test]
+    fn quantites_dans_une_phrase() {
+        let r = |id: &str, unite| TypeRessource { id: id.into(), unite, masse: 1.0, volume: 1.0 };
+        let source = "ressource-gabions = Gabions HESCO\nressource-gabions-un = gabion HESCO\n\
+                      ressource-palettes = Palettes\nressource-bois = Bois\nressource-acier = Acier\n";
+        let contenu = Contenu {
+            ressources: vec![
+                r("acier", UniteCompte::Kilogramme),
+                r("bois", UniteCompte::Kilogramme),
+                r("gabions", UniteCompte::Piece),
+                r("palettes", UniteCompte::Piece),
+            ],
+            textes: vec![catalogue::Textes { module: "base".into(), chemin: "fr.ftl".into(), source: source.into() }],
+            ..crate::commandement::tests::contenu()
+        };
+        let c = Catalogue::new(contenu).unwrap();
+        let t = Textes::new(&c);
+        let compte = |r, q| t.compte(&c, IdRessource(r), q);
+        assert_eq!([compte(2, 1.0), compte(2, 12.0)], ["1 gabion HESCO", "12 gabions HESCO"]);
+        assert_eq!(compte(3, 1.0), "1 palettes", "sans singulier au catalogue : son nom");
+        assert_eq!([compte(1, 200.0), compte(0, 2.5)], ["200 kg de bois", "2,5 kg d'acier"]);
+        assert_eq!(minuscule("Éléments en béton"), "éléments en béton");
     }
 }

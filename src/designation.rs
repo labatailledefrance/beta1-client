@@ -24,6 +24,7 @@ use crate::interface::saisie::{SaisieOrdre, Transbordement};
 use crate::selection::{self, RAYON_AERONEF, RAYON_VEHICULE};
 use crate::state::ClientState;
 use crate::terrain::Terrain;
+use crate::textes::minuscule;
 use crate::vue::Vue;
 
 /// Clics qui ont choisi quelque chose dans le monde, sans donner d'ordre : chacun a son son.
@@ -307,7 +308,7 @@ impl<'a> Contexte<'a> {
             p,
             self.rayon,
             crate::constructions::chantier_sous(self.state, p).map(|v| v.pos),
-            self.terrain.batiment_sous(p),
+            self.terrain.batiment_habitable_sous(p, self.state),
             crate::constructions::site_sous(self.state, p)
                 .filter(|(v, _)| !crate::constructions::fosse_pleine(self.state, v))
                 .map(|(v, _)| v.numero),
@@ -454,6 +455,9 @@ impl<'a> Contexte<'a> {
             Some(Ordre::Embarquer) => {
                 return match special {
                     Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer), o)) => Prevision::gauche(g, o),
+                    _ if self.terrain.batiment_sous(p).is_some() => {
+                        Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
+                    }
                     _ => Prevision::refus("Choisir un véhicule à l'arrêt, un aéronef posé ou un bâtiment"),
                 };
             }
@@ -774,11 +778,6 @@ pub fn texte_bulle(p: &Prevision) -> Option<(String, bool)> {
     let nom = p.geste.nom()?;
     let refus = matches!(p.geste, Geste::Refus(_));
     Some((if p.droit { format!("Clic droit : {}", minuscule(nom)) } else { nom.to_owned() }, refus))
-}
-
-fn minuscule(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or(String::new(), |p| p.to_lowercase().chain(c).collect())
 }
 
 /// Suit le curseur et dit ce que fera le clic.
