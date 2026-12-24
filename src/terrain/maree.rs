@@ -2,7 +2,7 @@
 //! comme au serveur, sans rien au protocole.
 
 use beta1_common::geo::TileId;
-use beta1_common::marees::Arguments;
+use beta1_common::marees::{Arguments, Marees};
 use beta1_common::tile::passage;
 use bevy::prelude::*;
 
@@ -93,6 +93,11 @@ pub(super) fn maree(
 }
 
 impl Terrain {
+    /// Marées de la publication, une fois lues et corrigées par le catalogue ; `None` avant, ou sans.
+    pub fn marees(&self) -> Option<&Marees> {
+        self.marees.as_ref()?.as_ref().filter(|_| pretes(self))
+    }
+
     /// Prochaine pleine ou basse mer de la tile `t` après `ms` (heure UTC), dans les 13 h : (heure,
     /// hauteur dans le système du relief en m, pleine mer) ; `None` hors des tiles côtières.
     pub fn prochaine_maree(&self, t: TileId, ms: i64) -> Option<(i64, f64, bool)> {
@@ -103,7 +108,7 @@ impl Terrain {
 
 #[cfg(test)]
 mod tests {
-    use beta1_common::marees::{Constantes, Marees};
+    use beta1_common::marees::Constantes;
 
     use super::super::essais::tile_en;
     use super::*;

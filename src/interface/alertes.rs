@@ -166,6 +166,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ConstructionDetruite => "Construction détruite",
         GenreAlerte::FossePleine => "Fosse commune pleine",
         GenreAlerte::VehiculeImmobilise => "Véhicule immobilisé",
+        GenreAlerte::Maree => "Pris par la marée",
         GenreAlerte::PontDetruit => "Pont détruit",
         GenreAlerte::Vote => "Vote ouvert",
         GenreAlerte::ExplosionNucleaire => "Explosion nucléaire",

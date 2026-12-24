@@ -391,6 +391,7 @@ impl Livre<'_> {
                     s.ligne("Sur route, neige ou verglas", part(i.neige));
                 }
                 s.ligne("Longueur × largeur", format!("{} × {}", nombre(v.longueur), metres(v.largeur)));
+                s.ligne("Passe à gué", metres(v.gue));
                 if v.places > 0 {
                     s.ligne("Places", v.places.to_string());
                 }

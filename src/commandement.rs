@@ -1352,6 +1352,7 @@ pub(crate) mod tests {
                 vitesse_tourelle: 0.0,
                 seuil_alerte: 0.2,
                 souffle: [15.0, 40.0],
+                gue: 1.0,
                 fret: None,
             }),
             ..unite(id, iti)
