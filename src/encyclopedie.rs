@@ -9,7 +9,7 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Catalogue, Categorie, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite, Remise,
+    Abri, Catalogue, Categorie, Fret, Gabarit, IdBombe, IdConstruction, IdFormation, IdRessource, IdUnite, Remise,
     Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite, UniteCompte, VueDeNuit,
 };
 
@@ -147,6 +147,17 @@ fn vitesse(ms: f32) -> String {
 
 fn metres(m: f32) -> String {
     format!("{} m", nombre(m))
+}
+
+/// Quand un groupe à pied s'abrite de lui-même (D-02), selon les seuils de son chef.
+fn abri(a: &Abri) -> String {
+    let zombies = if a.menace < 2.0 { "zombie" } else { "zombies" };
+    let menace = format!("dès {} {zombies} en chasse par homme", nombre(a.menace));
+    if a.pertes < 1.0 {
+        format!("{menace}, ou un seul après {} % de pertes", arrondi(a.pertes * 100.0))
+    } else {
+        menace
+    }
 }
 
 /// Durée courte : « 45 s », « 2,5 s », puis « ≈ 5 min ».
@@ -368,6 +379,7 @@ impl Livre<'_> {
             None => {
                 s.ligne("Au pas", vitesse(u.vitesse_marche));
                 s.ligne("À la course", vitesse(u.vitesse_course));
+                s.ligne("Chef, abrite son groupe sans ordre", abri(&u.abri));
             }
             Some(v) => {
                 s.ligne("Vitesse sur route", vitesse(u.vitesse_course));
@@ -969,5 +981,12 @@ mod tests {
         assert_eq!((vitesse(22.2), temps(45.0)), ("80 km/h".to_owned(), "45 s".to_owned()));
         let yeux = VueDeNuit { noire: 50.0, pleine_lune: 150.0 };
         assert_eq!(de_nuit(yeux), "50 m, 150 m sous la pleine lune");
+    }
+
+    #[test]
+    fn reflexe_d_abri() {
+        let a = Abri { menace: 1.0, rayon_menace: 60.0, pertes: 0.5, portee: 150.0 };
+        assert_eq!(abri(&a), "dès 1 zombie en chasse par homme, ou un seul après 50 % de pertes");
+        assert_eq!(abri(&Abri { menace: 3.0, pertes: 1.0, ..a }), "dès 3 zombies en chasse par homme");
     }
 }
