@@ -336,23 +336,30 @@ pub(crate) fn vues(state: &crate::state::ClientState, centre: Pos, rayon: f32) -
     v
 }
 
+/// Première construction sous `p` (son emprise, à `marge` m près) dont `lire` tire quelque chose, et ce qu'il en tire.
+pub(crate) fn sous<T>(
+    state: &crate::state::ClientState,
+    p: Pos,
+    marge: f32,
+    lire: impl Fn(&Vue, &TypeConstruction) -> Option<T>,
+) -> Option<(Vue, T)> {
+    let c = state.catalogue.as_ref()?;
+    vues(state, p, 30.0).into_iter().find_map(|v| {
+        let t = c.constructions().get(usize::from(v.genre))?;
+        let x = lire(&v, t)?;
+        Emprise::de(t, v.pos, v.cap).contient(p, marge).then_some((v, x))
+    })
+}
+
 /// Construction sous `p` (son emprise, à un mètre près) où des bâtisseurs ont à faire : chantier,
 /// réparation ou démontage.
 pub(crate) fn chantier_sous(state: &crate::state::ClientState, p: Pos) -> Option<Vue> {
-    let c = state.catalogue.as_ref()?;
-    vues(state, p, 30.0).into_iter().filter(|v| v.ouvrage.is_some()).find(|v| {
-        c.constructions().get(usize::from(v.genre)).is_some_and(|t| Emprise::de(t, v.pos, v.cap).contient(p, 1.0))
-    })
+    sous(state, p, 1.0, |v, _| v.ouvrage).map(|x| x.0)
 }
 
 /// Incinérateur ou fosse commune, bâti sous `p` (son emprise, à deux mètres près), s'il y en a un (A-16).
 pub(crate) fn site_sous(state: &crate::state::ClientState, p: Pos) -> Option<(Vue, Traitement)> {
-    let c = state.catalogue.as_ref()?;
-    vues(state, p, 30.0).into_iter().filter(|v| v.batie()).find_map(|v| {
-        let t = c.constructions().get(usize::from(v.genre))?;
-        let traitement = t.traitement.filter(|_| Emprise::de(t, v.pos, v.cap).contient(p, 2.0))?;
-        Some((v, traitement))
-    })
+    sous(state, p, 2.0, |v, t| t.traitement.filter(|_| v.batie()))
 }
 
 /// `v` est une fosse commune pleine : son dépôt, à son centre, le dit.
@@ -1295,6 +1302,7 @@ pub(crate) mod tests {
             hopital: None,
             logement: None,
             atelier: None,
+            poste: None,
             traitement: None,
             remise: None,
             solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },

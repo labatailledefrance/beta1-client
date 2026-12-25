@@ -56,7 +56,8 @@ pub enum Couche {
     Minicarte,
     /// Vue contrôle (C-02) : la carte découpée par commune, à la couleur de son statut.
     Controle,
-    /// Cercles au sol sous les unités et sous les zombies qui chassent.
+    /// Cercles au sol sous les unités et sous les zombies qui chassent, et étiquettes des bâtiments que des unités
+    /// occupent ([`crate::occupes`]).
     Cercles,
     /// Barres de progression des actions en cours ([`crate::avancement`]).
     Avancement,

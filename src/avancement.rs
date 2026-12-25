@@ -148,10 +148,11 @@ fn actions(
         etat: None,
     }));
     v.extend(lieux.into_iter().flat_map(|l| productions(state, l)));
+    let tours = crate::postes::Tours::de(state);
     for a in &state.actions {
         let n = a.numero;
         let ici = if let Some(u) = state.unites.iter().find(|u| u.numero == n) {
-            Some((u.pos, if u.vehicule.is_some() { 4.5 } else { 2.6 }))
+            Some((u.pos, if u.vehicule.is_some() { 4.5 } else { tours.hauteur(u.pos) + 2.6 }))
         } else if let Some(x) = state.aeronefs.iter().find(|x| x.numero == n) {
             Some((x.pos, 7.0 + ex.hauteur(n).unwrap_or(f32::from(x.hauteur) / 10.0)))
         } else if let Some(x) = state.trains.iter().find(|x| x.numero == n) {

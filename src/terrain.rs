@@ -499,7 +499,7 @@ impl Terrain {
 
     /// Des bâtiments de la tile `t`, si elle est chargée, et une valeur de chacun (`ids`, identifiants
     /// croissants) : le centre de l'emprise, la hauteur (m), la valeur.
-    pub fn toits(&self, t: TileId, ids: &[(u64, u32)]) -> Vec<(Pos, f32, u32)> {
+    pub fn toits<T: Copy>(&self, t: TileId, ids: &[(u64, T)]) -> Vec<(Pos, f32, T)> {
         let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { return Vec::new() };
         let valeur = |id: u64| ids.binary_search_by_key(&id, |x| x.0).ok().map(|k| ids[k].1);
         let vus = bati.bats.iter().zip(&bati.portees);

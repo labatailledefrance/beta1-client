@@ -235,6 +235,7 @@ mod tests {
             hopital: None,
             logement: None,
             atelier: None,
+            poste: None,
             traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {

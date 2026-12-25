@@ -424,8 +424,9 @@ pub(super) fn dessiner_unites(
         .filter(|(_, recu)| state.tick_unites.saturating_sub(*recu) < u64::from(TICKS_PER_SECOND))
         .map(|(t, _)| t.de)
         .collect();
+    let tours = crate::postes::Tours::vues(relief, state);
     for u in &state.unites {
-        let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos));
+        let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * tours.hauteur(u.pos);
         // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
         // seul trait vers le but d'une unité choisie.
         if relief.is_none() {
@@ -527,16 +528,21 @@ pub(super) fn dessiner_unites(
             }
         }
     }
-    dessiner_tirs(state, serveur, &pt, gizmos);
+    dessiner_tirs(state, serveur, (&pt, &tours), gizmos);
 }
 
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,
 /// en un trait lumineux de la longueur qu'il parcourt en [`TRAINEE`] s, comme un traceur vu à
 /// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet, la lance à
 /// incendie un jet d'eau. Le tir indirect n'en a pas : ses obus en vol sont dessinés
-/// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `serveur` : l'heure du
-/// serveur (s).
-fn dessiner_tirs(state: &ClientState, serveur: f32, pt: &impl Fn(Pos) -> Vec3, gizmos: &mut Gizmos) {
+/// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
+/// `serveur` : l'heure du serveur (s).
+fn dessiner_tirs(
+    state: &ClientState,
+    serveur: f32,
+    (pt, tours): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours),
+    gizmos: &mut Gizmos,
+) {
     let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
     for (t, recu) in &state.tirs {
         let Some(c) = state.catalogue.as_ref() else { break };
@@ -554,9 +560,9 @@ fn dessiner_tirs(state: &ClientState, serveur: f32, pt: &impl Fn(Pos) -> Vec3, g
             let bord = (vers - de).truncate().normalize_or_zero() * PORTE.x;
             de + bord.extend(f32::from(t.hauteur) + PORTE.y)
         } else if obus || arme.tourelle {
-            de + Vec3::Z * 2.2
+            de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
         } else {
-            de + Vec3::Z * HAUTEUR_EPAULE
+            de + Vec3::Z * (tours.hauteur(t.de) + HAUTEUR_EPAULE)
         };
         let longueur = depart.distance(vers);
         if longueur < 0.5 {
