@@ -59,6 +59,8 @@ pub struct Calques {
     pub brouillard: bool,
     /// Ponts touchés et cratères qui coupent une route ([`crate::coupures`]).
     pub coupures: bool,
+    /// Nombre de colons au-dessus des logements habités ([`crate::colons`]).
+    pub colons: bool,
 }
 
 impl Default for Calques {
@@ -73,15 +75,26 @@ impl Default for Calques {
             avancement: true,
             brouillard: true,
             coupures: true,
+            colons: true,
         }
     }
 }
 
 /// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 9] =
-    ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle", "Cercles", "Avancement", "Brouillard", "Coupures"];
+const NOMS: [&str; 10] = [
+    "Densité",
+    "Dépôts",
+    "Alertes",
+    "Minicarte",
+    "Contrôle",
+    "Cercles",
+    "Avancement",
+    "Brouillard",
+    "Coupures",
+    "Colons",
+];
 /// Icône de chaque bouton (`icones/<categorie>/<id>.png` de la publication d'assets).
-const ICONES: [Option<(&str, &str)>; 9] = [
+const ICONES: [Option<(&str, &str)>; 10] = [
     Some(("couches", "densite-zombies")),
     Some(("couches", "constructions")),
     Some(("alertes", "unite-attaquee")),
@@ -91,6 +104,7 @@ const ICONES: [Option<(&str, &str)>; 9] = [
     None,
     None,
     Some(("couches", "route-coupee")),
+    None,
 ];
 
 impl Calques {
@@ -105,23 +119,33 @@ impl Calques {
             6 => Some(&mut self.avancement),
             7 => Some(&mut self.brouillard),
             8 => Some(&mut self.coupures),
+            9 => Some(&mut self.colons),
             _ => None,
         }
     }
 
     fn valeur(self, k: usize) -> bool {
         let c = self;
-        [c.zombies, c.depots, c.alertes, c.minicarte, c.controle, c.cercles, c.avancement, c.brouillard, c.coupures]
-            .get(k)
-            .copied()
-            .unwrap_or(false)
+        let etats = [
+            c.zombies,
+            c.depots,
+            c.alertes,
+            c.minicarte,
+            c.controle,
+            c.cercles,
+            c.avancement,
+            c.brouillard,
+            c.coupures,
+            c.colons,
+        ];
+        etats.get(k).copied().unwrap_or(false)
     }
 
     /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
     pub fn lire(s: &str) -> Calques {
         let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
         // Une préférence d'avant la vue contrôle (4 couches), les cercles (5), l'avancement (6), le
-        // brouillard (7) ou les coupures (8) reste lue : contrôle éteint, les autres allumés.
+        // brouillard (7), les coupures (8) ou les colons (9) reste lue : contrôle éteint, les autres allumés.
         if !(4..=NOMS.len()).contains(&b.len()) || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
             return Calques::default();
         }
@@ -135,6 +159,7 @@ impl Calques {
             avancement: b.get(6) != Some(&false),
             brouillard: b.get(7) != Some(&false),
             coupures: b.get(8) != Some(&false),
+            colons: b.get(9) != Some(&false),
         }
     }
 
@@ -457,13 +482,13 @@ mod tests {
             pleines[b.0] = enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
         }
         // Tout est allumé par défaut, sauf la vue contrôle.
-        assert_eq!(pleines, [true, true, true, true, false, true, true, true, true].map(Some));
+        assert_eq!(pleines, [true, true, true, true, false, true, true, true, true, true].map(Some));
     }
 
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "111101111");
+        assert_eq!(c.ecrire(), "1111011111");
         c.depots = false;
         assert_eq!(Calques::lire(&c.ecrire()), c);
         assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
@@ -478,6 +503,8 @@ mod tests {
         assert!(!Calques::lire("11110110").brouillard);
         assert!(Calques::lire("11110110").coupures, "préférence d'avant les coupures");
         assert!(!Calques::lire("111101110").coupures);
+        assert!(Calques::lire("111101110").colons, "préférence d'avant les colons");
+        assert!(!Calques::lire("1111011110").colons);
     }
 
     #[test]

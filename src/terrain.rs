@@ -436,6 +436,23 @@ impl Terrain {
         Some(anneau.iter().map(|&[x, y]| Pos { tile: t, local: [0.0; 2] }.offset([x, y])).collect())
     }
 
+    /// Les bâtiments de la tile `t` sont chargés.
+    pub fn bati_charge(&self, t: TileId) -> bool {
+        matches!(self.tiles.get(&t), Some(Tuile::Prete { bati: Some(_), .. }))
+    }
+
+    /// Des bâtiments de la tile `t`, si elle est chargée, et une valeur de chacun (`ids`, identifiants
+    /// croissants) : le centre de l'emprise, la hauteur (m), la valeur.
+    pub fn toits(&self, t: TileId, ids: &[(u64, u32)]) -> Vec<(Pos, f32, u32)> {
+        let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { return Vec::new() };
+        let valeur = |id: u64| ids.binary_search_by_key(&id, |x| x.0).ok().map(|k| ids[k].1);
+        let vus = bati.bats.iter().zip(&bati.portees);
+        vus.filter_map(|(b, p)| {
+            Some((Pos { tile: t, local: p.centre }, beta1_common::batiment::hauteur(b), valeur(b.id)?))
+        })
+        .collect()
+    }
+
     /// Altitude du sol (m) en `p`, cratères compris, si sa tile est chargée.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         let trous = match self.tiles.get(&p.tile) {

@@ -27,6 +27,7 @@ enum Dessin {
     Naviguer,
     Bruler,
     Arroser,
+    Loger,
     Enterrer,
     Viser,
     Interdit,
@@ -46,6 +47,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
         Geste::Vider | Geste::Debarquer => Dessin::Naviguer,
         Geste::Incinerer => Dessin::Bruler,
         Geste::Eteindre => Dessin::Arroser,
+        Geste::Installer => Dessin::Loger,
         Geste::Enterrer => Dessin::Enterrer,
         Geste::Decontaminer | Geste::Tracer => Dessin::Viser,
         Geste::Refus(_) | Geste::Bloque => Dessin::Interdit,
@@ -68,6 +70,21 @@ const FLECHE: &[&str] = &[
     "    ###",
     "    ###",
     "     ##",
+];
+
+/// Une maison : loger des colons.
+const MAISON: &[&str] = &[
+    "     #     ",
+    "    ###    ",
+    "   #####   ",
+    "  #######  ",
+    " ######### ",
+    "###########",
+    " #       # ",
+    " #   ##  # ",
+    " #   ##  # ",
+    " #   ##  # ",
+    " ######### ",
 ];
 
 /// Viseur, dessiné seul : le point visé est son centre.
@@ -98,7 +115,7 @@ const VISEUR: &[&str] = &[
 ];
 
 impl Dessin {
-    const TOUS: [Dessin; 11] = [
+    const TOUS: [Dessin; 12] = [
         Dessin::Choisir,
         Dessin::Aller,
         Dessin::Entrer,
@@ -107,6 +124,7 @@ impl Dessin {
         Dessin::Naviguer,
         Dessin::Bruler,
         Dessin::Arroser,
+        Dessin::Loger,
         Dessin::Enterrer,
         Dessin::Viser,
         Dessin::Interdit,
@@ -223,6 +241,7 @@ impl Dessin {
                 "  ##  ###  ",
                 "   #####   ",
             ],
+            Dessin::Loger => MAISON,
             // Une pelle.
             Dessin::Enterrer => &[
                 "   #####   ",

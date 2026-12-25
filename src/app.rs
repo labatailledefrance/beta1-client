@@ -423,6 +423,7 @@ fn connecter(app: &mut App, jeu: bool, partie: bool) {
             crate::positions::PositionsPlugin,
             crate::sillage::SillagePlugin,
             crate::controle::ControlePlugin,
+            crate::colons::ColonsPlugin,
             crate::apercus::ApercusPlugin,
         ));
         if app.world().resource::<ServeurRes>().lancement.menu() {

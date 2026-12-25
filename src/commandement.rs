@@ -1454,6 +1454,7 @@ pub(crate) mod tests {
             tonnes: 0,
             rang: numero as u16 - 1,
             navette: None,
+            colons: 0,
         };
         let t = Textes::default();
         let noms = ["Tonnerre".to_owned(), String::new(), String::new(), String::new()];
@@ -1513,6 +1514,7 @@ pub(crate) mod tests {
             tonnes: 0,
             rang: 0,
             navette: None,
+            colons: 0,
         }
     }
 
@@ -1581,6 +1583,7 @@ pub(crate) mod tests {
             tonnes: 0,
             rang: 0,
             navette: None,
+            colons: 0,
         };
         let but = BREST.offset([0.0, 6_000.0]);
         let mut navires = [n(1, 0.0, Some(but)), n(2, 500.0, Some(but.offset([500.0, 0.0]))), n(3, 0.0, None)];

@@ -6,7 +6,7 @@
 //! en vie, sinon **jaune** s'il reste des cadavres, **vert** sans zombie ni cadavre et la
 //! mairie reprise ; l'outre-mer, sans zombie, est vert d'office. Une **étiquette** par
 //! commune proche de la vue : son nom (`communes.bin` de la publication), ses zombies en vie
-//! et ses cadavres. Le bandeau du haut donne les totaux de la partie.
+//! et ses cadavres, et ses colons si elle en a (A-15). Le bandeau du haut donne les totaux de la partie.
 //!
 //! Une étiquette prend la taille de son texte, quelle que soit la police (VT323, ou
 //! OpenDyslexic, bien plus large) : centrée sur la mairie, sans largeur imposée. Pour écarter
@@ -227,13 +227,15 @@ pub fn pixels(t: &CommunesTuile, couleur: impl Fn(u32) -> Option<([u8; 3], bool)
     px
 }
 
-/// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie et ses cadavres.
+/// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie, ses cadavres, et ses colons si elle
+/// en a (A-15).
 pub fn etiquette(nom: &str, e: Option<&EtatCommune>) -> String {
     match e {
         Some(e) => {
             let pluriel =
                 |n: u32, mot: &str| format!("{} {mot}{}", milliers(u64::from(n)), if n > 1 { "s" } else { "" });
-            format!("{nom}\n{} · {}", pluriel(e.zombies, "zombie"), pluriel(e.corps, "cadavre"))
+            let colons = if e.colons > 0 { format!("\n{}", crate::colons::en_mots(e.colons)) } else { String::new() };
+            format!("{nom}\n{} · {}{colons}", pluriel(e.zombies, "zombie"), pluriel(e.corps, "cadavre"))
         }
         None => nom.to_owned(),
     }
@@ -254,12 +256,19 @@ struct Req;
 
 /// Communes de la publication et étiquettes posées.
 #[derive(Resource, Default)]
-struct ControleRes {
+pub(crate) struct ControleRes {
     communes: Option<Communes>,
     demandee: bool,
     /// Étiquettes : entité du texte, indice de la commune affichée.
     etiquettes: Vec<(Entity, Option<usize>)>,
     gabarit: Gabarit,
+}
+
+impl ControleRes {
+    /// Communes de la publication, une fois lues.
+    pub(crate) fn communes(&self) -> Option<&Communes> {
+        self.communes.as_ref()
+    }
 }
 
 /// Texte des totaux, dans le bandeau.
@@ -434,7 +443,7 @@ mod tests {
     use super::*;
 
     fn e(zombies: u32, corps: u32, mairie: bool) -> EtatCommune {
-        EtatCommune { code: 29_238, zombies, corps, mairie, incinerateur: false }
+        EtatCommune { code: 29_238, zombies, corps, mairie, incinerateur: false, colons: 0 }
     }
 
     #[test]
@@ -534,6 +543,8 @@ mod tests {
     #[test]
     fn textes() {
         assert_eq!(etiquette("Roscanvel", Some(&e(405, 1, false))), "Roscanvel\n405 zombies · 1 cadavre");
+        let habitee = EtatCommune { colons: 12, ..e(0, 0, true) };
+        assert_eq!(etiquette("Roscanvel", Some(&habitee)), "Roscanvel\n0 zombie · 0 cadavre\n12 colons");
         assert_eq!(etiquette("Roscanvel", None), "Roscanvel");
         let b = beta1_common::protocol::Bilan { elimines: 1_250, incineres: 0, restants: 41_000 };
         assert_eq!(bilan(&b), "Éliminés 1\u{202f}250 · Incinérés 0 · Restants 41\u{202f}000");

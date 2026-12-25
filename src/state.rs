@@ -137,6 +137,10 @@ pub struct ClientState {
     pub coupures: crate::crateres::Coupures,
     /// Incrémenté à chaque message de coupures.
     pub version_coupures: u64,
+    /// Colons des logements des tiles proches (A-15), dernier état reçu de chacune.
+    pub habitants: BTreeMap<TileId, crate::colons::Logements>,
+    /// Incrémenté à chaque message de logements.
+    pub version_habitants: u64,
     /// Ce qui manque aux chantiers de ces tiles, qu'aucun dépôt à leur portée n'a : à livrer.
     pub manques: BTreeMap<TileId, Vec<beta1_common::protocol::ManqueChantier>>,
     /// Derniers accusés des poses de ce client : (numéro d'arrivée, jeton, éléments, refus) ;
@@ -248,6 +252,8 @@ impl Default for ClientState {
             constructions: BTreeMap::new(),
             coupures: BTreeMap::new(),
             version_coupures: 0,
+            habitants: BTreeMap::new(),
+            version_habitants: 0,
             manques: BTreeMap::new(),
             accuses: Vec::new(),
             version_constructions: 0,
@@ -339,6 +345,38 @@ fn garder<T>(de: &mut BTreeMap<TileId, T>, tile: TileId, etat: T, vide: impl Fn(
 }
 
 impl ClientState {
+    /// Garde le dernier état des tiles proches : corps, constructions, coupures, logements habités.
+    fn garder_tiles(&mut self, m: ServerMessage) {
+        match m {
+            ServerMessage::Corps { tiles, .. } => {
+                for t in tiles {
+                    garder(&mut self.corps, t.tile, t.cases, Vec::is_empty);
+                }
+                self.version_corps += 1;
+            }
+            ServerMessage::Constructions { tiles, .. } => {
+                for t in tiles {
+                    garder(&mut self.manques, t.tile, t.manques, Vec::is_empty);
+                    garder(&mut self.constructions, t.tile, t.liste, Vec::is_empty);
+                }
+                self.version_constructions += 1;
+            }
+            ServerMessage::Coupures { tiles, .. } => {
+                for t in tiles {
+                    garder(&mut self.coupures, t.tile, t, |t| t.crateres.is_empty() && t.ponts.is_empty());
+                }
+                self.version_coupures += 1;
+            }
+            ServerMessage::Habitants { tiles, .. } => {
+                for t in tiles {
+                    garder(&mut self.habitants, t.tile, t.logements, Vec::is_empty);
+                }
+                self.version_habitants += 1;
+            }
+            _ => {}
+        }
+    }
+
     /// Secondes de jeu par seconde réelle : la vitesse de l'essai, à la cadence du serveur.
     pub fn vitesse_du_temps(&self) -> f32 {
         self.vitesse.max(1.0) * f32::from(self.cadence) / 100.0
@@ -485,29 +523,15 @@ impl ClientState {
                 }
                 self.version_feux += 1;
             }
-            (Ok(ServerMessage::Corps { tiles, .. }), ConnectionStatus::Connected) => {
-                for t in tiles {
-                    if t.cases.is_empty() {
-                        self.corps.remove(&t.tile);
-                    } else {
-                        self.corps.insert(t.tile, t.cases);
-                    }
-                }
-                self.version_corps += 1;
-            }
-            (Ok(ServerMessage::Constructions { tiles, .. }), ConnectionStatus::Connected) => {
-                for t in tiles {
-                    garder(&mut self.manques, t.tile, t.manques, Vec::is_empty);
-                    garder(&mut self.constructions, t.tile, t.liste, Vec::is_empty);
-                }
-                self.version_constructions += 1;
-            }
-            (Ok(ServerMessage::Coupures { tiles, .. }), ConnectionStatus::Connected) => {
-                for t in tiles {
-                    garder(&mut self.coupures, t.tile, t, |t| t.crateres.is_empty() && t.ponts.is_empty());
-                }
-                self.version_coupures += 1;
-            }
+            (
+                Ok(
+                    m @ (ServerMessage::Corps { .. }
+                    | ServerMessage::Constructions { .. }
+                    | ServerMessage::Coupures { .. }
+                    | ServerMessage::Habitants { .. }),
+                ),
+                ConnectionStatus::Connected,
+            ) => self.garder_tiles(m),
             (Ok(ServerMessage::AccusePose { jeton, elements, refus }), ConnectionStatus::Connected) => {
                 self.noter_accuse(jeton, elements, refus)
             }
@@ -1008,7 +1032,7 @@ pub(crate) mod tests {
         };
         s.receive(&controle(vec![]));
         assert_eq!((s.bilan.is_some(), s.version_communes), (true, 0));
-        let brest = EtatCommune { code: 29019, zombies: 3, corps: 0, mairie: false, incinerateur: false };
+        let brest = EtatCommune { code: 29019, zombies: 3, corps: 0, mairie: false, incinerateur: false, colons: 0 };
         s.receive(&controle(vec![brest]));
         assert_eq!((s.communes.len(), s.version_communes), (1, 1));
         assert_eq!(s.invalid, 0);
@@ -1093,7 +1117,7 @@ pub(crate) mod tests {
         assert_eq!(s.alertes, vec![a]);
         // Vue contrôle : les communes reçues s'ajoutent à celles déjà connues.
         use beta1_common::protocol::{Bilan, EtatCommune};
-        let c = |code, zombies| EtatCommune { code, zombies, corps: 0, mairie: false, incinerateur: false };
+        let c = |code, zombies| EtatCommune { code, zombies, corps: 0, mairie: false, incinerateur: false, colons: 0 };
         let bilan = Bilan { elimines: 3, incineres: 0, restants: 40 };
         s.receive(&ServerMessage::Controle { tick: 9, bilan, communes: vec![c(1, 10), c(2, 30)] }.encode());
         s.receive(&ServerMessage::Controle { tick: 10, bilan, communes: vec![c(2, 0)] }.encode());
@@ -1128,6 +1152,21 @@ pub(crate) mod tests {
         s.receive(&ServerMessage::Corps { tick: 80, tiles: vec![CorpsTile { tile: t, cases: vec![] }] }.encode());
         assert!(s.corps.is_empty(), "liste vide : plus de corps dans la tile");
         assert_eq!((s.version_corps, s.invalid), (2, 0));
+    }
+
+    #[test]
+    fn logements_recus_puis_vides() {
+        use beta1_common::protocol::HabitantsTile;
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let tile = TileId { ix: 146, iy: 6839 };
+        let habitants =
+            |logements| ServerMessage::Habitants { tick: 40, tiles: vec![HabitantsTile { tile, logements }] }.encode();
+        s.receive(&habitants(vec![(3, 5), (250, 1)]));
+        assert_eq!(crate::colons::presents(&s.habitants, (tile, 250)), 1);
+        s.receive(&habitants(vec![]));
+        assert!(s.habitants.is_empty(), "plus personne dans la tile");
+        assert_eq!((s.version_habitants, s.invalid), (2, 0));
     }
 
     #[test]

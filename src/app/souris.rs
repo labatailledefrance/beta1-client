@@ -203,6 +203,7 @@ pub(crate) fn souris_unites(
         if saisie.viser.is_some()
             || saisie.decontaminer
             || saisie.transvaser
+            || saisie.installer
             || saisie.transborder != Transbordement::Non
         {
             saisir.write(Saisir::QuitterCommandement);
@@ -496,6 +497,9 @@ fn ordres_du_clic(
             let mut fantassins: Vec<u32> = a_pied.filter(|n| sel.selection.0.contains(n)).collect();
             fantassins.sort_unstable();
             vec![(fantassins, Consigne::Decontaminer { zone: p })]
+        } else if r.saisie.installer {
+            let (navires, _) = crate::colons::a_bord(&ctx.navires, |n| sel.selection.0.contains(&n));
+            vec![(navires, Consigne::Installer { zone: p })]
         } else {
             // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
             ctx.droit(p)
