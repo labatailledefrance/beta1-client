@@ -16,7 +16,7 @@ use beta1_common::catalogue::Catalogue;
 use crate::textes::Textes;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, PositionVue, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue,
 };
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
@@ -503,13 +503,25 @@ impl Selection {
     }
 }
 
-/// Numéros choisis qui ne sont ni des unités, ni des aéronefs, ni des navires proches
-/// (`proches`) mais dont le serveur donne la position : choisis de loin, sur la carte ou le
-/// globe. Croissants.
-pub fn lointaines(sel: &Selection, proches: impl IntoIterator<Item = u32>, positions: &[PositionVue]) -> Vec<u32> {
+/// Numéros choisis qui ne sont ni des unités, ni des aéronefs, ni des navires proches (`proches`), mais que le
+/// serveur connaît (`de_loin`, [`crate::state::ClientState::de_loin`]) : choisis de loin, sur la carte ou le
+/// globe, ou en haute mer. Croissants.
+pub fn lointaines(sel: &Selection, proches: impl IntoIterator<Item = u32>, de_loin: &BTreeSet<u32>) -> Vec<u32> {
     let proches: BTreeSet<u32> = proches.into_iter().collect();
-    let connues: BTreeSet<u32> = positions.iter().map(|p| p.numero).collect();
-    sel.0.iter().copied().filter(|n| !proches.contains(n) && connues.contains(n)).collect()
+    sel.0.iter().copied().filter(|n| !proches.contains(n) && de_loin.contains(n)).collect()
+}
+
+/// Ce que montre le dernier état du serveur.
+#[derive(Debug, Clone, Default)]
+pub struct Recu<'a> {
+    pub unites: &'a [UniteVue],
+    pub aeronefs: &'a [AeronefVue],
+    pub munitions: &'a [MunitionVue],
+    pub navires: &'a [NavireVue],
+    /// Connus de loin ([`crate::state::ClientState::de_loin`]).
+    pub de_loin: BTreeSet<u32>,
+    /// Navires en haute mer (G-01) : ils ne sont plus où on les a vus.
+    pub au_large: BTreeSet<u32>,
 }
 
 /// Dernier état connu des unités et aéronefs choisis : la sélection survit au
@@ -528,30 +540,17 @@ pub struct Connues {
 const VUE_SURE: f32 = beta1_common::protocol::RAYON_UNITES * 0.9;
 
 impl Connues {
-    /// Après un état reçu : retient les choisies vues, oublie les disparues, et
-    /// retire de la sélection ce qui n'existe plus.
-    pub fn retenir(&mut self, sel: &mut Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], vue: Pos) {
-        self.retenir_avec(sel, unites, aeronefs, &[], &[], &[], vue);
-    }
-
-    /// Comme [`Connues::retenir`], munitions en vol comprises : une munition choisie le
-    /// reste tant qu'elle est vue, et quitte la sélection à l'impact.
-    #[allow(clippy::too_many_arguments)]
-    pub fn retenir_avec(
-        &mut self,
-        sel: &mut Selection,
-        unites: &[UniteVue],
-        aeronefs: &[AeronefVue],
-        munitions: &[MunitionVue],
-        navires: &[NavireVue],
-        positions: &[PositionVue],
-        vue: Pos,
-    ) {
+    /// Après un état reçu, vu de `vue` : retient les choisies vues, oublie les disparues, et retire de la
+    /// sélection ce qui n'existe plus. Une munition choisie le reste tant qu'elle est vue, et la quitte à
+    /// l'impact.
+    pub fn retenir(&mut self, sel: &mut Selection, recu: &Recu, vue: Pos) {
+        let &Recu { unites, aeronefs, munitions, navires, .. } = recu;
         for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
             self.navires.insert(n.numero, *n);
         }
         let vue_n: BTreeSet<u32> = navires.iter().map(|n| n.numero).collect();
-        self.navires.retain(|k, n| sel.0.contains(k) && (vue_n.contains(k) || n.pos.distance(vue) > VUE_SURE));
+        let ailleurs = |k: &u32, n: &NavireVue| n.pos.distance(vue) > VUE_SURE && !recu.au_large.contains(k);
+        self.navires.retain(|k, n| sel.0.contains(k) && (vue_n.contains(k) || ailleurs(k, n)));
         for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
             self.unites.insert(u.numero, *u);
         }
@@ -563,15 +562,13 @@ impl Connues {
         self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
         self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
         let en_vol: BTreeSet<u32> = munitions.iter().map(|m| m.numero).collect();
-        // Hors de vue, une unité choisie sur la carte ou le globe reste choisie tant que le
-        // serveur donne sa position.
-        let ailleurs: BTreeSet<u32> = positions.iter().map(|p| p.numero).collect();
+        // Hors de vue, une unité choisie sur la carte ou le globe reste choisie tant que le serveur la connaît.
         sel.0.retain(|n| {
             self.unites.contains_key(n)
                 || self.aeronefs.contains_key(n)
                 || self.navires.contains_key(n)
                 || en_vol.contains(n)
-                || ailleurs.contains(n)
+                || recu.de_loin.contains(n)
         });
     }
 
@@ -804,7 +801,6 @@ mod tests {
 
     #[test]
     fn choisir_une_icone_et_unites_lointaines() {
-        use beta1_common::protocol::Sorte;
         let mut s = Selection::default();
         s.choisir(&[3, 4], false);
         assert_eq!(s.numeros(), vec![3, 4]);
@@ -817,8 +813,7 @@ mod tests {
         assert_eq!(s.numeros(), vec![1]);
         // Choisies de loin : connues par leur position, pas proches.
         let s = Selection([1, 2, 5, 9].into_iter().collect());
-        let positions: Vec<PositionVue> = [1, 2, 9].map(|n| PositionVue::new(n, 0, Sorte::Unite, BREST)).to_vec();
-        assert_eq!(lointaines(&s, [2], &positions), vec![1, 9]);
+        assert_eq!(lointaines(&s, [2], &[1, 2, 9].into()), vec![1, 9]);
     }
 
     #[test]
@@ -929,15 +924,15 @@ mod tests {
         let h = nh90(8, [0.0, 0.0], PhaseVol::Pose);
         let soldat = u(1, 0, [3.0, 0.0]);
         s.0.extend([1, 8]);
-        k.retenir(&mut s, &[soldat], &[h], BREST);
+        k.retenir(&mut s, &Recu { unites: &[soldat], aeronefs: &[h], ..Recu::default() }, BREST);
         // Dézoom loin d'Ouessant : rien n'est vu, la sélection reste.
         let loin = BREST.offset([40_000.0, 0.0]);
-        k.retenir(&mut s, &[], &[], loin);
+        k.retenir(&mut s, &Recu::default(), loin);
         assert_eq!(s.numeros(), [1, 8]);
         assert_eq!(k.aeronefs(&[]), [h]);
         assert_eq!(k.unites(&[]), [soldat]);
         // Revenu près d'eux : le soldat n'est plus vu (à bord) et sort de la sélection.
-        k.retenir(&mut s, &[], &[h], BREST);
+        k.retenir(&mut s, &Recu { aeronefs: &[h], ..Recu::default() }, BREST);
         assert_eq!(s.numeros(), [8]);
         assert!(k.unites(&[]).is_empty());
     }
@@ -962,6 +957,9 @@ mod tests {
             chargement: 0.0,
             charge: 0.0,
             pont,
+            propulsion: None,
+            canon: None,
+            ravitailleur: None,
         };
         let pont = Some(PontEnvol { hauteur: 15.6, spots: vec![[0.0, 8.0]], avions: false });
         let navires = vec![navire("ferry", None), navire("pha", pont)];
@@ -1016,10 +1014,26 @@ mod tests {
         s.cliquer(&cibles_munitions(&[m], |_| Some(BREST.offset([10.0, 0.0]))), BREST.offset([30.0, 0.0]), 1.5, false);
         assert_eq!(s.numeros(), [50]);
         let mut k = Connues::default();
-        k.retenir_avec(&mut s, &[], &[], &[m], &[], &[], BREST);
+        k.retenir(&mut s, &Recu { munitions: &[m], ..Recu::default() }, BREST);
         assert_eq!(s.numeros(), [50]);
         // Impact : elle disparaît de l'état, et de la sélection.
-        k.retenir_avec(&mut s, &[], &[], &[], &[], &[], BREST);
+        k.retenir(&mut s, &Recu::default(), BREST);
         assert!(s.0.is_empty());
+    }
+
+    #[test]
+    fn un_navire_choisi_le_reste_en_haute_mer() {
+        let navire = crate::commandement::tests::n(4, 1, 0.0);
+        let (mut s, mut k) = (Selection([4].into()), Connues::default());
+        k.retenir(&mut s, &Recu { navires: &[navire], ..Recu::default() }, BREST);
+        assert_eq!(k.navires(&[]).len(), 1);
+        // La vue est partie ailleurs : il reste où on l'a vu, tant qu'il n'a pas pris le large.
+        let loin = BREST.offset([40_000.0, 0.0]);
+        k.retenir(&mut s, &Recu::default(), loin);
+        assert_eq!(k.navires(&[]).len(), 1);
+        k.retenir(&mut s, &Recu { de_loin: [4].into(), au_large: [4].into(), ..Recu::default() }, loin);
+        assert!(k.navires(&[]).is_empty(), "il n'est plus où on l'a vu");
+        assert_eq!(s.numeros(), [4], "il reste choisi");
+        assert_eq!(lointaines(&s, [], &[4].into()), [4]);
     }
 }

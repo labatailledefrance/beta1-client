@@ -13,7 +13,7 @@
 //!
 //! Mission de feu (D-02) : G (ou le bouton), puis clic au centre de la zone et glisser
 //! jusqu'à son rayon ; la portée des pièces choisies est tracée ; molette : coups par
-//! pièce. Seules les unités qui ont une arme à tir indirect reçoivent l'ordre.
+//! pièce. Seuls les unités qui ont une arme à tir indirect et les navires qui ont un canon reçoivent l'ordre.
 
 use bevy::prelude::*;
 
@@ -157,10 +157,11 @@ pub fn largueurs(state: &crate::state::ClientState, sel: &crate::app::SelectionR
         .collect()
 }
 
-/// Unités choisies qui ont une arme à tir indirect, avec leur portée : (numéro, position,
-/// portée minimale, portée maximale).
+/// Unités choisies qui ont une arme à tir indirect, et navires choisis qui ont un canon, avec leur portée : (numéro,
+/// position, portée minimale, portée maximale).
 pub fn pieces(state: &crate::state::ClientState, sel: &crate::app::SelectionRes) -> Vec<(u32, Pos, f32, f32)> {
     let Some(c) = state.catalogue.as_ref() else { return Vec::new() };
+    let canons = crate::soutes::canons(c, &sel.connues.navires(&state.navires), &sel.selection.0);
     sel.connues
         .unites(&state.unites)
         .iter()
@@ -170,6 +171,7 @@ pub fn pieces(state: &crate::state::ClientState, sel: &crate::app::SelectionRes)
             let i = t.armes.iter().find_map(|d| c.armes().get(usize::from(d.arme.0)).and_then(|a| a.indirect))?;
             Some((u.numero, u.pos, i.portee_min, i.portee_max))
         })
+        .chain(canons)
         .collect()
 }
 
@@ -196,7 +198,7 @@ struct Tracables {
     bombardiers: Vec<u32>,
     /// Avions choisis qui larguent du fret.
     largueurs: Vec<u32>,
-    /// Pièces à tir indirect choisies.
+    /// Pièces à tir indirect et navires à canon choisis.
     pieces: Vec<u32>,
 }
 

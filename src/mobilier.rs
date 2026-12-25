@@ -1,5 +1,6 @@
 //! Mobilier et panneaux des rues à l'écran (G-06, C-09) : ce que [`crate::routes::mobilier`] a semé en
-//! décodant chaque tile, posé près de la caméra seulement, par morceaux de 125 m comme les arbres.
+//! décodant chaque tile, posé près de la caméra seulement, par morceaux de 125 m comme les arbres ; ses lampes
+//! avec lui, que [`crate::lumieres`] allume la nuit (G-04).
 //! Décor pur : rien n'en dépend, et un cratère l'emporte avec la chaussée.
 
 use std::collections::HashMap;
@@ -32,6 +33,32 @@ struct Poses {
     version: u64,
 }
 
+/// Lampe d'un élément posé : sa tile, et le flux (lm) qu'elle donne à la nuit tombée.
+#[derive(Component)]
+pub(crate) struct Lampe {
+    pub(crate) tile: TileId,
+    pub(crate) flux: f32,
+}
+
+/// Éclairement au pied d'une lampe (lx), à l'échelle des lumières du monde ([`crate::ciel::LUX_LUNE`]).
+const LUX_AU_PIED: f32 = 3500.0;
+
+/// La lampe d'un élément posé, éteinte, s'il en a une.
+fn lampe(tile: TileId, p: &Pose, e: &Element) -> Option<(Lampe, PointLight, Transform)> {
+    let (place, l) = p.lampe(e)?;
+    let (hauteur, rayon) = (l.hauteur as f32 / 1000.0, l.rayon as f32 / 1000.0);
+    let [r, v, b] = l.couleur;
+    let lumiere = PointLight {
+        color: Color::srgb_u8(r, v, b),
+        intensity: 0.0,
+        range: hauteur.hypot(rayon),
+        radius: 0.1,
+        ..default()
+    };
+    let flux = LUX_AU_PIED * 4.0 * std::f32::consts::PI * hauteur * hauteur;
+    Some((Lampe { tile, flux }, lumiere, Transform::from_translation(place.into())))
+}
+
 struct Morceau {
     racine: Entity,
     /// Éléments qu'un cratère a emportés.
@@ -48,7 +75,7 @@ impl Plugin for MobilierPlugin {
 }
 
 /// Un cratère a emporté cet élément.
-fn emporte(p: &Pose, crateres: &[CratereVue]) -> bool {
+pub(crate) fn emporte(p: &Pose, crateres: &[CratereVue]) -> bool {
     let [x, y, _] = p.pied;
     crateres.iter().any(|c| (c.local[0] - x).hypot(c.local[1] - y) < c.rayon + BOURRELET)
 }
@@ -58,19 +85,22 @@ fn du_morceau(poses: &[Pose], k: usize) -> impl Iterator<Item = &Pose> {
     poses.iter().filter(move |p| morceau([p.pied[0], p.pied[1]]) == k)
 }
 
-/// Pose les éléments debout d'un morceau sous une racine à leur tile.
+/// Pose les éléments debout d'un morceau de la tile `tile`, et leurs lampes, sous une racine.
 fn poser_morceau<'a>(
     commands: &mut Commands,
     modeles: &ModelesConstructions,
     mobilier: &[Element],
     debout: impl Iterator<Item = &'a Pose>,
-    origine: Vec3,
+    (tile, origine): (TileId, Vec3),
 ) -> Entity {
     let racine = commands.spawn((Transform::from_translation(origine), Visibility::Inherited)).id();
     for p in debout {
         let Some(e) = mobilier.get(usize::from(p.element)) else { continue };
         let place = Transform::from_translation(p.pied.into()).with_rotation(Quat::from_rotation_z(p.cap));
         modeles.poser_modele(commands, racine, &e.modele, place);
+        if let Some(l) = lampe(tile, p, e) {
+            commands.spawn((l, ChildOf(racine)));
+        }
     }
     racine
 }
@@ -128,13 +158,36 @@ fn poser(
     let Some((_, (t, k))) = a_poser.filter(|x| x.0 < portee).min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
     let Some(liste) = terrain.mobilier(t) else { return };
     let (perdus, debout): (Vec<&Pose>, Vec<&Pose>) = du_morceau(liste, k).partition(|p| emporte(p, crateres(t)));
-    let racine = poser_morceau(&mut commands, &modeles, a.mobilier(), debout.into_iter(), origine(t));
+    let racine = poser_morceau(&mut commands, &modeles, a.mobilier(), debout.into_iter(), (t, origine(t)));
     poses.morceaux.insert((t, k), Morceau { racine, emportes: perdus.len() });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_lampe_est_au_bout_de_sa_crosse() {
+        use beta1_common::affichage::mobilier::{Lumiere, Place};
+        let lumiere = Lumiere { hauteur: 8_000, avance: 1_500, rayon: 6_000, couleur: [255, 219, 168] };
+        let place = Place::Rue { ecart: 30_000, largeur_min: 0, deux_cotes: 9_000, importance: 5 };
+        let e = |lumiere| Element {
+            id: "lampadaire".into(),
+            modele: "lampadaire".into(),
+            face: 90,
+            recul: 1_000,
+            part: 100,
+            place,
+            lumiere,
+        };
+        let tile = TileId { ix: 146, iy: 6837 };
+        // Le côté +Y du modèle vers la rue, elle-même au nord : son cap est nul.
+        let p = Pose { element: 0, pied: [10.0, 20.0, 30.0], cap: 0.0 };
+        let (l, lumiere, t) = lampe(tile, &p, &e(Some(lumiere))).unwrap();
+        assert!(t.translation.distance(Vec3::new(10.0, 21.5, 38.0)) < 1e-3, "{:?}", t.translation);
+        assert_eq!((l.tile, lumiere.intensity, lumiere.range), (tile, 0.0, 10.0), "éteinte jusqu'à la nuit");
+        assert!(lampe(tile, &p, &e(None)).is_none());
+    }
 
     #[test]
     fn un_cratere_emporte_son_mobilier() {

@@ -4,7 +4,7 @@
 //! à l'écran (le symbole du panneau de sélection), qu'on choisit d'un clic. Comme un
 //! tableau de supervision qui montre tous les nœuds du parc, pas seulement ceux du rack
 //! devant soi. Celles qui sont proches de la vue (`Unites`, 5 km) sont à leur position à
-//! l'estime, sans à-coups.
+//! l'estime, sans à-coups. Les navires en haute mer ([`crate::haute_mer`]) s'y ajoutent, sur leur route.
 //!
 //! Des icônes qui se chevauchent à l'écran sont **réunies** en une seule ([`Amas`]) :
 //! celle de l'unité la plus marquante (navire, puis avion, hélicoptère, blindé…), avec
@@ -17,13 +17,16 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use beta1_common::catalogue::Catalogue;
-use beta1_common::geodesie;
+use beta1_common::geo::Pos;
+use beta1_common::geodesie::{self, Geo};
 use beta1_common::protocol::{PositionVue, Sorte, U_MORDUE};
 
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes};
 use crate::charte::{CUIVRE, PAPIER, texte};
+use crate::globe::Globe;
 use crate::interface::Symboles;
 use crate::symboles::Symbole;
+use crate::vue::Vue;
 
 /// Taille d'une icône à l'écran (pixels logiques) : le symbole du panneau (40 × 28), réduit.
 pub const LARGEUR: f32 = 30.0;
@@ -128,6 +131,39 @@ pub fn sous(amas: &[Amas], p: Vec2) -> Option<&Amas> {
         .min_by(|a, b| a.centre.distance_squared(p).total_cmp(&b.centre.distance_squared(p)))
 }
 
+/// Où se dessine un point du monde : à plat sur la carte du territoire de la vue, ou sur la face visible du globe.
+pub struct Planche<'a> {
+    vue: &'a Vue,
+    globe: Option<&'a Globe>,
+    oeil: Vec3,
+}
+
+impl<'a> Planche<'a> {
+    pub fn new(vue: &'a Vue, globe: &'a GlobeRes, oeil: Vec3) -> Planche<'a> {
+        Planche { vue, globe: globe.globe.as_ref().filter(|g| g.actif), oeil }
+    }
+
+    /// Un point d'un territoire, à moins de `portee` mètres du centre de la carte.
+    pub fn pos(&self, p: Pos, portee: f32) -> Option<Vec3> {
+        match self.globe {
+            Some(_) => self.geo(geodesie::geo_de(p)?, portee),
+            None if p.tile.zone() == self.vue.zone() && p.distance(self.vue.centre) <= portee => {
+                let m = self.vue.monde(p);
+                Some(Vec3::new(m[0], m[1], 0.0))
+            }
+            None => None,
+        }
+    }
+
+    /// Un point du globe, en haute mer peut-être.
+    pub fn geo(&self, g: Geo, portee: f32) -> Option<Vec3> {
+        match self.globe {
+            Some(globe) => globe.face(g, self.oeil.as_dvec3()).then(|| globe.scene(geodesie::ecef(g)).as_vec3()),
+            None => self.pos(geodesie::dans_zone(self.vue.zone(), g)?, portee),
+        }
+    }
+}
+
 /// Icônes sur la carte et le globe.
 pub struct PositionsPlugin;
 
@@ -140,8 +176,8 @@ impl Plugin for PositionsPlugin {
     }
 }
 
-/// Amas de l'écran : chaque position à plat sur la carte (territoire de la caméra), ou sur
-/// la face visible du globe ; aucun sur le relief.
+/// Amas de l'écran : chaque position, chaque navire en haute mer, sur la carte ou le globe ([`Planche`]) ; aucun
+/// sur le relief.
 #[allow(clippy::too_many_arguments)]
 fn calculer(
     state: Res<StateRes>,
@@ -156,38 +192,32 @@ fn calculer(
         icones.actives = false;
         return;
     };
-    let actif = globe.globe.as_ref().filter(|g| g.actif);
-    icones.actives = actif.is_some() || v.distance(f.height()) > crate::relief::VISIBLE;
+    icones.actives = globe.actif() || v.distance(f.height()) > crate::relief::VISIBLE;
     icones.amas.clear();
     let s = &state.0;
-    if !icones.actives || s.positions.is_empty() {
+    if !icones.actives {
         return;
     }
-    let oeil = gt.translation();
+    let planche = Planche::new(v, &globe, gt.translation());
     // Sur la carte, seulement ce qui est près de l'écran.
     let portee = f.width().max(f.height()) * v.echelle * 2.0;
-    let mut points = Vec::with_capacity(s.positions.len());
-    for p in &s.positions {
+    let a_l_ecran = |point: Vec3| {
+        let e = cam.world_to_viewport(gt, point).ok()?;
+        let dedans =
+            (-LARGEUR..=f.width() + LARGEUR).contains(&e.x) && (-HAUTEUR..=f.height() + HAUTEUR).contains(&e.y);
+        dedans.then_some(e)
+    };
+    let tick = s.tick.unwrap_or_default();
+    let au_large = s.haute_mer.au_large().filter_map(|t| {
+        let ecran = a_l_ecran(planche.geo(s.haute_mer.avancee(t, tick).pos, portee)?)?;
+        Some((t.numero, ecran, Symbole::Navire, false))
+    });
+    let mut points: Vec<_> = au_large.collect();
+    let partis: Vec<u32> = s.haute_mer.au_large().map(|t| t.numero).collect();
+    for p in s.positions.iter().filter(|p| !partis.contains(&p.numero)) {
         // Proche de la vue : la position à l'estime, celle du dessin précis.
         let pos = ex.position(p.numero).unwrap_or(p.pos());
-        let point = match actif {
-            Some(g) => {
-                let Some(geo) = geodesie::geo_de(pos) else { continue };
-                if !g.face(geo, oeil.as_dvec3()) {
-                    continue;
-                }
-                g.scene(geodesie::ecef(geo)).as_vec3()
-            }
-            None if pos.tile.zone() == v.zone() && pos.distance(v.centre) <= portee => {
-                let m = v.monde(pos);
-                Vec3::new(m[0], m[1], 0.0)
-            }
-            None => continue,
-        };
-        let Ok(ecran) = cam.world_to_viewport(gt, point) else { continue };
-        if ecran.x < -LARGEUR || ecran.y < -HAUTEUR || ecran.x > f.width() + LARGEUR || ecran.y > f.height() + HAUTEUR {
-            continue;
-        }
+        let Some(ecran) = planche.pos(pos, portee).and_then(a_l_ecran) else { continue };
         let mordue = p.sorte == Sorte::Unite
             && s.unites
                 .binary_search_by_key(&p.numero, |u| u.numero)
@@ -302,7 +332,7 @@ fn afficher(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::geo::{Pos, TileId};
+    use beta1_common::geo::TileId;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 

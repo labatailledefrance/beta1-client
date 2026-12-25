@@ -398,6 +398,14 @@ impl Terrain {
         }
     }
 
+    /// Commune d'une tile chargée : celle de son centre, sinon l'une de celles qui s'y partagent la terre.
+    pub(crate) fn commune_de(&self, t: TileId) -> Option<u32> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { communes: Some(c), .. }) => c.code([0.0, 0.0]).or_else(|| c.codes.first().copied()),
+            _ => None,
+        }
+    }
+
     /// Pistes en dur rangées dans les 9 tiles autour de `p`, avec leur référence, comme le
     /// serveur les voit ; `None` tant que l'une de ces tiles n'est pas chargée.
     pub fn pistes_autour(&self, p: Pos) -> Option<Vec<(RefPiste, Piste)>> {

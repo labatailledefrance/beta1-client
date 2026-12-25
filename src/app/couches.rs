@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::calques::ParCommune;
 use crate::charte::{PAPIER, ligne, texte};
 use crate::interface::barre::{Contenu, FermeLeMenu, MenuBarre};
 use crate::interface::options::touche_action;
@@ -109,8 +110,11 @@ pub(crate) struct CarteRes {
 pub(super) struct TuileCarte {
     pub(super) base: Couche,
     pub(super) communes: Arc<crate::controle::CommunesTuile>,
-    pub(super) controle: Option<(Couche, u64)>,
+    pub(super) controle: Option<(Couche, Peinture)>,
 }
+
+/// Ce que montre une couche par commune : laquelle, et la version de ce dont elle est peinte.
+type Peinture = (ParCommune, u64);
 
 /// Tuiles de la vue contrôle repeintes par image au plus.
 pub(super) const CONTROLE_PAR_IMAGE: usize = 6;
@@ -196,27 +200,30 @@ pub(super) fn oublier(commands: &mut Commands, images: &mut Assets<Image>, meshe
     }
 }
 
-/// Vue contrôle (C-02) : peint, au-dessus de chaque tuile de la carte, ses communes à la
-/// couleur de leur statut ; repeint quand l'état des communes change, quelques tuiles par
-/// image. Interrupteur éteint : rien (les couches déjà peintes sont cachées au placement).
+/// Vue contrôle ou électricité (C-02) : peint, au-dessus de chaque tuile de la carte, ses
+/// communes à leur teinte ; repeint quand l'état des communes change, quelques tuiles par
+/// image. Interrupteurs éteints : rien (les couches déjà peintes sont cachées au placement).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn peindre_controle(
     mut commands: Commands,
     quad: Res<Quad>,
     state: Res<StateRes>,
-    calques: Res<crate::calques::Calques>,
+    (calques, communes): (Res<crate::calques::Calques>, Option<Res<crate::communes::CommunesRes>>),
     mut carte_res: ResMut<CarteRes>,
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<MatPlat>>,
 ) {
-    if !calques.controle {
+    let Some(par) = calques.par_commune() else { return };
+    let communes = communes.as_ref().and_then(|c| c.lues());
+    // L'électricité se peint avec les communes : pas avant de les avoir lues.
+    if par == ParCommune::Electricite && communes.is_none() {
         return;
     }
-    let version = state.0.version_communes;
-    let daltonisme = crate::accessibilite::daltonisme();
-    let couleur = |code: u32| {
-        crate::controle::statut(code, state.0.communes.get(&code)).map(|s| crate::controle::teinte(s, daltonisme))
+    let version = match par {
+        ParCommune::Controle => (par, state.0.version_communes),
+        ParCommune::Electricite => (par, state.0.energie.version),
     };
+    let teinte = |code: u32| crate::controle::teinte_de(par, &state.0, communes, code);
     let cote = beta1_common::carte::N as u32;
     let mut faites = 0;
     for (&k, t) in carte_res.tuiles.iter_mut() {
@@ -226,7 +233,7 @@ pub(super) fn peindre_controle(
         if t.controle.as_ref().is_some_and(|(_, v)| *v == version) {
             continue;
         }
-        let px = crate::controle::pixels(&t.communes, couleur);
+        let px = crate::controle::pixels(&t.communes, teinte);
         match &mut t.controle {
             Some((c, v)) => {
                 let _ = images.insert(c.image.id(), image(cote, cote, px, false));
@@ -790,7 +797,7 @@ pub(super) fn placer_couches(
     // et quand la couche « Densité » est éteinte (C-02).
     // La vue contrôle, opaque, remplace la densité tant qu'elle est allumée (on ne verrait que
     // ses carrés au bord de la mer, là où la carte n'a pas de commune).
-    let montrer = calques.zombies && !calques.controle && (actif || dist > crate::relief::VISIBLE);
+    let montrer = calques.zombies && calques.par_commune().is_none() && (actif || dist > crate::relief::VISIBLE);
     let cacher = |q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>, e: Entity| {
         if !montrer
             && let Ok((_, mut vis, _)) = q.get_mut(e)
@@ -827,7 +834,7 @@ pub(super) fn placer_couches(
         // Vue contrôle : au-dessus de sa tuile, quand l'interrupteur est allumé.
         if let Some((c, _)) = &mut t.controle {
             poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
-            if !calques.controle
+            if calques.par_commune().is_none()
                 && let Ok((_, mut vis, _)) = q.get_mut(c.entite)
                 && *vis != Visibility::Hidden
             {

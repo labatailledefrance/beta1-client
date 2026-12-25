@@ -14,7 +14,8 @@
 //! choisie reste : on voit toujours à qui l'on donne un ordre) ; et l'**avancement** des actions
 //! en cours, en barres au-dessus de ceux qui les font ([`crate::avancement`]) ; et le **brouillard de
 //! guerre**, qui ternit les tiles inactives ([`crate::brouillard`]) ; et les **coupures**, ponts touchés
-//! et cratères qui arrêtent les convois ([`crate::coupures`]).
+//! et cratères qui arrêtent les convois ([`crate::coupures`]). La vue contrôle et l'**électricité** des régions
+//! peignent toutes deux les communes ([`crate::controle`]) : allumer l'une éteint l'autre.
 
 use std::sync::Arc;
 
@@ -61,6 +62,17 @@ pub struct Calques {
     pub coupures: bool,
     /// Nombre de colons au-dessus des logements habités ([`crate::colons`]).
     pub colons: bool,
+    /// Communes dont la région a le courant (G-04), à la place de la vue contrôle.
+    pub electricite: bool,
+}
+
+/// Couche qui peint la carte commune par commune.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParCommune {
+    /// Qui tient la commune : la vue contrôle.
+    Controle,
+    /// Le courant de sa région.
+    Electricite,
 }
 
 impl Default for Calques {
@@ -76,12 +88,13 @@ impl Default for Calques {
             brouillard: true,
             coupures: true,
             colons: true,
+            electricite: false,
         }
     }
 }
 
 /// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 10] = [
+const NOMS: [&str; 11] = [
     "Densité",
     "Dépôts",
     "Alertes",
@@ -92,9 +105,13 @@ const NOMS: [&str; 10] = [
     "Brouillard",
     "Coupures",
     "Colons",
+    "Électricité",
 ];
+/// Rangs des deux couches qui peignent les communes.
+const CONTROLE: usize = 4;
+const ELECTRICITE: usize = 10;
 /// Icône de chaque bouton (`icones/<categorie>/<id>.png` de la publication d'assets).
-const ICONES: [Option<(&str, &str)>; 10] = [
+const ICONES: [Option<(&str, &str)>; 11] = [
     Some(("couches", "densite-zombies")),
     Some(("couches", "constructions")),
     Some(("alertes", "unite-attaquee")),
@@ -105,6 +122,7 @@ const ICONES: [Option<(&str, &str)>; 10] = [
     None,
     Some(("couches", "route-coupee")),
     None,
+    Some(("lieux", "cnpe")),
 ];
 
 impl Calques {
@@ -114,12 +132,13 @@ impl Calques {
             1 => Some(&mut self.depots),
             2 => Some(&mut self.alertes),
             3 => Some(&mut self.minicarte),
-            4 => Some(&mut self.controle),
+            CONTROLE => Some(&mut self.controle),
             5 => Some(&mut self.cercles),
             6 => Some(&mut self.avancement),
             7 => Some(&mut self.brouillard),
             8 => Some(&mut self.coupures),
             9 => Some(&mut self.colons),
+            ELECTRICITE => Some(&mut self.electricite),
             _ => None,
         }
     }
@@ -137,15 +156,38 @@ impl Calques {
             c.brouillard,
             c.coupures,
             c.colons,
+            c.electricite,
         ];
         etats.get(k).copied().unwrap_or(false)
+    }
+
+    /// Allume ou éteint une couche ; des deux qui peignent les communes, une seule reste allumée.
+    fn basculer(&mut self, k: usize) {
+        if let Some(v) = self.champ(k) {
+            *v = !*v;
+        }
+        match k {
+            CONTROLE => self.electricite &= !self.controle,
+            ELECTRICITE => self.controle &= !self.electricite,
+            _ => {}
+        }
+    }
+
+    /// Couche qui peint les communes, s'il y en a une d'allumée.
+    pub fn par_commune(self) -> Option<ParCommune> {
+        match (self.controle, self.electricite) {
+            (true, _) => Some(ParCommune::Controle),
+            (_, true) => Some(ParCommune::Electricite),
+            _ => None,
+        }
     }
 
     /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
     pub fn lire(s: &str) -> Calques {
         let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
         // Une préférence d'avant la vue contrôle (4 couches), les cercles (5), l'avancement (6), le
-        // brouillard (7), les coupures (8) ou les colons (9) reste lue : contrôle éteint, les autres allumés.
+        // brouillard (7), les coupures (8), les colons (9) ou l'électricité (10) reste lue : contrôle et
+        // électricité éteints, les autres allumés.
         if !(4..=NOMS.len()).contains(&b.len()) || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
             return Calques::default();
         }
@@ -160,6 +202,7 @@ impl Calques {
             brouillard: b.get(7) != Some(&false),
             coupures: b.get(8) != Some(&false),
             colons: b.get(9) != Some(&false),
+            electricite: b.get(ELECTRICITE) == Some(&true),
         }
     }
 
@@ -282,11 +325,8 @@ fn cliquer(
     let clic = souris.just_pressed(MouseButton::Left);
     let mut change = false;
     for (b, curseur, ligne, enfants) in &boutons {
-        if clic
-            && curseur.cursor_over()
-            && let Some(v) = c.champ(b.0)
-        {
-            *v = !*v;
+        if clic && curseur.cursor_over() {
+            c.basculer(b.0);
             change = true;
         }
         peindre_interrupteur(c.valeur(b.0), ligne, enfants, &mut fonds);
@@ -481,14 +521,15 @@ mod tests {
         for (b, enfants) in w.query::<(&BoutonCouche, &Children)>().iter(&w) {
             pleines[b.0] = enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
         }
-        // Tout est allumé par défaut, sauf la vue contrôle.
-        assert_eq!(pleines, [true, true, true, true, false, true, true, true, true, true].map(Some));
+        // Tout est allumé par défaut, sauf ce qui peint les communes.
+        let attendues: [bool; NOMS.len()] = std::array::from_fn(|k| ![CONTROLE, ELECTRICITE].contains(&k));
+        assert_eq!(pleines, attendues.map(Some));
     }
 
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "1111011111");
+        assert_eq!(c.ecrire(), "11110111110");
         c.depots = false;
         assert_eq!(Calques::lire(&c.ecrire()), c);
         assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
@@ -505,6 +546,22 @@ mod tests {
         assert!(!Calques::lire("111101110").coupures);
         assert!(Calques::lire("111101110").colons, "préférence d'avant les colons");
         assert!(!Calques::lire("1111011110").colons);
+        assert!(!Calques::lire("1111011111").electricite, "préférence d'avant l'électricité");
+        assert!(Calques::lire("11110111111").electricite);
+    }
+
+    #[test]
+    fn une_seule_couche_peint_les_communes() {
+        let mut c = Calques::default();
+        assert_eq!(c.par_commune(), None);
+        c.basculer(CONTROLE);
+        assert_eq!(c.par_commune(), Some(ParCommune::Controle));
+        c.basculer(ELECTRICITE);
+        assert_eq!((c.par_commune(), c.controle), (Some(ParCommune::Electricite), false));
+        c.basculer(CONTROLE);
+        assert_eq!((c.par_commune(), c.electricite), (Some(ParCommune::Controle), false));
+        c.basculer(CONTROLE);
+        assert_eq!(c.par_commune(), None, "éteinte, elle ne rallume pas l'autre");
     }
 
     #[test]

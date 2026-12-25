@@ -3,7 +3,7 @@
 //
 // Couleur du sommet : teinte linéaire, et en alpha la hauteur (m) au-dessus du rez-de-chaussée.
 // uv : répétitions de la texture, v vers le bas ; uv_b : couche (`batiments::matiere::Mat`) plus
-// 64 fois la part de salissure sur 15, et distance (m) sous l'égout.
+// 64 fois la part de salissure sur 15 (pour une vitre : sa pièce s'allume la nuit), et distance (m) sous l'égout.
 // La texture ne porte que le dessin (texel ≈ 0,4 × texel / moyenne). Le temps s'y ajoute, au
 // mètre près et sans texture : nuances larges, pied des murs verdi, coulures sous l'égout,
 // mousses des toits.
@@ -39,6 +39,11 @@ const VITRE: u32 = 30u;
 const AJOUREES: u32 = 32u;
 const LIERRE: u32 = 37u;
 const TOUFFE: u32 = 39u;
+
+// Lumière d'une pièce, la nuit (G-04) ; force pleine de l'étiquette du maillage (`rendu::FORCE_MAX`) : comme
+// `facade.wesl`.
+const LAMPE: vec3<f32> = vec3(0.95, 0.60, 0.26);
+const FORCE_MAX: f32 = 15.0;
 
 // Rugosité, métal, force du relief, part de mousses, par couche opaque.
 var<private> SURFACES: array<vec4<f32>, 31> = array<vec4<f32>, 31>(
@@ -205,6 +210,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             c = patine(c, couche, s.w, p, hauteur, in.uv_b.y, sale);
         } else {
             reflet = 0.6;
+        }
+        if couche == VITRE {
+            // Alpha nul : la lumière ne dépend pas de l'exposition.
+            let force = f32(mesh_functions::get_tag(in.instance_index)) / FORCE_MAX;
+            pbr_input.material.emissive = vec4(LAMPE * sale * force * 0.8, 0.0);
         }
         pbr_input.material.perceptual_roughness = s.x;
         pbr_input.material.metallic = s.y;

@@ -41,6 +41,9 @@ const POSSIBLES: usize = 200;
 /// Rayon d'une surbrillance à l'écran, au moins (pixels).
 const PIXELS: f32 = 11.0;
 
+/// Pourquoi un engin de débarquement ne va pas sur un autre territoire.
+const ENGIN_EN_HAUTE_MER: &str = "Un engin de débarquement ne traverse pas la haute mer : il voyage à bord d'un navire";
+
 /// Ce que fait un clic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Geste {
@@ -94,6 +97,8 @@ pub enum Geste {
     Vider,
     /// Débarquer sur cette grève.
     Debarquer,
+    /// Aller sur un autre territoire, par la haute mer (G-01).
+    Traverser,
     /// Centre d'une zone à décontaminer.
     Decontaminer,
     /// Poser un élément de construction.
@@ -138,6 +143,7 @@ impl Geste {
             Geste::Mobiliser => "Rassembler ici",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
+            Geste::Traverser => "Y aller par la haute mer",
             Geste::Decontaminer => "Décontaminer ici",
             Geste::Refus(pourquoi) => pourquoi,
         })
@@ -284,10 +290,27 @@ impl<'a> Contexte<'a> {
         self.navires.iter().map(|n| n.numero).filter(|n| self.choisi(*n)).collect()
     }
 
-    /// Choisies de loin, sur la carte ou le globe : connues par leur seule position.
+    /// Choisies de loin, sur la carte ou le globe : connues par leur seule position, ou en haute mer.
     pub fn lointaines(&self) -> Vec<u32> {
         let proches = self.unites.iter().map(|u| u.numero).chain(self.aeronefs.iter().map(|a| a.numero));
-        selection::lointaines(&self.sel.selection, proches.chain(self.navires_choisis()), &self.state.positions)
+        selection::lointaines(&self.sel.selection, proches.chain(self.navires_choisis()), &self.state.de_loin())
+    }
+
+    /// Navires choisis que la haute mer sépare de `p` (G-01), à flot ou déjà au large : leur numéro, et s'ils sont
+    /// des engins de débarquement, qui n'y vont pas.
+    fn separes(&self, p: Pos) -> Vec<(u32, bool)> {
+        let c = self.state.catalogue.as_ref();
+        let proches = self.navires.iter().map(|n| (n.numero, n.genre, n.pos));
+        let loin = self.state.positions.iter().filter(|x| x.sorte == Sorte::Navire);
+        let a_flot = proches.chain(loin.map(|x| (x.numero, x.genre, x.pos())));
+        let mut v: Vec<(u32, bool)> = a_flot
+            .filter(|x| self.choisi(x.0) && crate::haute_mer::separes(c, x.2, p))
+            .map(|x| (x.0, commandement::navires::embarcation(c, x.1)))
+            .chain(self.state.haute_mer.au_large().map(|t| (t.numero, false)).filter(|x| self.choisi(x.0)))
+            .collect();
+        v.sort_unstable();
+        v.dedup_by_key(|x| x.0);
+        v
     }
 
     /// Choisis qui suivent des points de passage (D-02) : unités au sol et navires, vus ou non.
@@ -301,12 +324,12 @@ impl<'a> Contexte<'a> {
 
     /// Navire sous `p` que des engins de débarquement peuvent vider.
     pub fn a_vider(&self, p: Pos) -> Option<u32> {
-        commandement::navire_a_vider(p, &self.state.navires, self.state.catalogue.as_ref(), self.rayon)
+        commandement::navires::navire_a_vider(p, &self.state.navires, self.state.catalogue.as_ref(), self.rayon)
     }
 
     /// Navire choisi que ses engins peuvent vider, s'il n'y en a qu'un et aucun engin choisi.
     pub fn porteur(&self) -> Option<u32> {
-        commandement::porteur(&self.sel.selection, &self.navires, self.state.catalogue.as_ref())
+        commandement::navires::porteur(&self.sel.selection, &self.navires, self.state.catalogue.as_ref())
     }
 
     /// Ordres d'un clic droit en `p`, hors navettes.
@@ -339,9 +362,12 @@ impl<'a> Contexte<'a> {
         crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
         crate::pompiers::diriger(&mut o, &self.unites, c, p, || self.feu_sous(p));
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
-        // les unités choisies de loin.
-        o.push((self.navires_choisis(), Consigne::Rejoindre { but: p }));
-        o.push((self.lointaines(), Consigne::Rejoindre { but: p }));
+        // les unités choisies de loin ; pas les engins de débarquement que la haute mer en sépare.
+        let retenus: Vec<u32> = self.separes(p).into_iter().filter(|x| x.1).map(|x| x.0).collect();
+        for mut n in [self.navires_choisis(), self.lointaines()] {
+            n.retain(|x| !retenus.contains(x));
+            o.push((n, Consigne::Rejoindre { but: p }));
+        }
         // Ceux qui ont des colons les y installent, à terre.
         crate::colons::diriger(&mut o, &self.navires, p, || self.terrain.commune(p).flatten().is_some());
         o.retain(|(n, _)| !n.is_empty());
@@ -512,7 +538,7 @@ impl<'a> Contexte<'a> {
             Some(_) => {
                 return match special {
                     Some((g, o)) => Prevision::gauche(g, o),
-                    None => Prevision::gauche(Geste::Aller, Objet::Sol(p)),
+                    None => Prevision { droit: false, ..self.aller(p) },
                 };
             }
             None => {}
@@ -539,17 +565,27 @@ impl<'a> Contexte<'a> {
         {
             return Prevision::gauche(Geste::Fiche, Objet::Contour(contour));
         }
-        if self.droit(p).is_empty() { Prevision::RIEN } else { Prevision::droit(Geste::Aller, Objet::Sol(p)) }
+        self.aller(p)
+    }
+
+    /// Y envoyer la sélection : par les tiles, ou par la haute mer.
+    fn aller(&self, p: Pos) -> Prevision {
+        let separes = self.separes(p);
+        if self.droit(p).is_empty() {
+            return if separes.is_empty() { Prevision::RIEN } else { Prevision::refus(ENGIN_EN_HAUTE_MER) };
+        }
+        let geste = if separes.iter().any(|x| !x.1) { Geste::Traverser } else { Geste::Aller };
+        Prevision::droit(geste, Objet::Sol(p))
     }
 
     /// Navette que commence un clic droit en `p` : (navire à vider, ce qu'on a désigné).
     pub fn navette_sous(&self, p: Pos) -> Option<(u32, u32)> {
         let c = self.state.catalogue.as_ref();
-        if !commandement::engins(&self.sel.selection, &self.navires, c).is_empty() {
+        if !commandement::navires::engins(&self.sel.selection, &self.navires, c).is_empty() {
             return self.a_vider(p).map(|n| (n, n));
         }
         let porteur = self.porteur()?;
-        let engin = |n: &&NavireVue| commandement::embarcation(c, n.genre);
+        let engin = |n: &&NavireVue| commandement::navires::embarcation(c, n.genre);
         let engins: Vec<NavireVue> = self.state.navires.iter().filter(engin).copied().collect();
         let cibles = selection::cibles_navires(&engins, c, |n| self.ex.position(n));
         selection::plus_proche(&cibles, p, self.rayon).map(|n| (porteur, n))
@@ -599,8 +635,10 @@ impl<'a> Contexte<'a> {
         } else if saisie.choisir_lot {
             depots(&mut v);
         } else if saisie.transborder == Transbordement::Navire {
-            let pleins =
-                s.navires.iter().filter(|n| !commandement::embarcation(c, n.genre) && commandement::a_debarquer(n));
+            let pleins = s
+                .navires
+                .iter()
+                .filter(|n| !commandement::navires::embarcation(c, n.genre) && commandement::navires::a_debarquer(n));
             v.extend(pleins.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
         } else if saisie.viser == Some(Ordre::Embarquer) {
             let soldats = self.unites.iter().any(|u| u.vehicule.is_none() && self.choisi(u.numero));
@@ -927,6 +965,37 @@ mod tests {
         // Un engin choisi, sur le ferry ; le ferry choisi, sur l'engin : la même navette.
         assert_eq!(geste(&s, (&choisies(&[10]), &rien), -700.0, 0.0), (Geste::Vider, true));
         assert_eq!(geste(&s, (&choisies(&[11]), &rien), -400.0, 0.0), (Geste::Vider, true));
+    }
+
+    #[test]
+    fn un_navire_va_sur_un_autre_territoire_par_la_haute_mer() {
+        use beta1_common::catalogue::{Catalogue, LienMer, Oceans, Passage, Porte};
+        use beta1_common::geodesie::Geo;
+        let passage = |id: &str, lat, lon, zone| Passage {
+            id: id.into(),
+            geo: Geo { lat, lon },
+            porte: Some(Porte { zone, bassin: 0 }),
+        };
+        let passages = vec![passage("antilles", 16.7, -60.4, 1), passage("iroise", 48.35, -5.9, 0)];
+        let mut c = avec_navires().contenu().clone();
+        c.oceans = Oceans::new(passages, vec![LienMer { entre: [0, 1], vitesse: None }]);
+        let mut s = ClientState { catalogue: Catalogue::new(c).ok(), ..monde() };
+        let antilles = beta1_common::geodesie::dans_zone(1, Geo { lat: 14.6, lon: -61.1 }).unwrap();
+        let (saisie, ex, terrain) = (SaisieOrdre::default(), Extrapolees::default(), Terrain::default());
+        let clic = |s: &ClientState, n: &[u32], p: Pos| {
+            let sel = choisies(n);
+            let ctx = Contexte::new(s, &sel, &saisie, &ex, &terrain, 1.5);
+            (ctx.prevoir(p).geste, ctx.droit(p).into_iter().map(|o| o.0).collect::<Vec<_>>())
+        };
+        // Le ferry traverse ; l'engin de débarquement n'y va pas, seul ou avec lui.
+        assert_eq!(clic(&s, &[11], antilles), (Geste::Traverser, vec![vec![11]]));
+        assert_eq!(clic(&s, &[10], antilles), (Geste::Refus(ENGIN_EN_HAUTE_MER), vec![]));
+        assert_eq!(clic(&s, &[10, 11], antilles), (Geste::Traverser, vec![vec![11]]));
+        assert_eq!(clic(&s, &[11], BREST.offset([0.0, 9_000.0])).0, Geste::Aller);
+        // Au large, le ferry n'est plus dans aucune tile : il reçoit encore ses ordres.
+        s.navires.clear();
+        s.haute_mer.recevoir(0, vec![crate::haute_mer::tests::traversee(11, true)]);
+        assert_eq!(clic(&s, &[11], antilles), (Geste::Traverser, vec![vec![11]]));
     }
 
     #[test]

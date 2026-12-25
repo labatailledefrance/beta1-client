@@ -228,27 +228,21 @@ fn lignes_dissuasion(
         v.push(ligne("Pas de SNLE dans ce scénario.", 17.0, DOUX));
         return v;
     }
-    let regles = c.bombes().iter().find_map(|b| b.nucleaire.as_ref()?.balistique.as_ref());
-    match (d.ctm, regles) {
-        (None, _) => v.push(ligne("CTM de Rosnay : hors des données de ce serveur", 17.0, DOUX)),
-        (Some(_), Some(r)) => {
-            let garnison = crate::garnisons::exigee(c, "ctm");
-            let tenu = d.garnison >= garnison && d.carburant >= r.ctm.consommation;
-            let carburant = t.nom_ressource(c, r.ctm.carburant);
-            v.push(ligne(
-                format!(
-                    "CTM de Rosnay : {} — garnison du génie {}/{}, {carburant} {:.0}/{:.0}",
-                    if tenu { "en état d'émettre" } else { "ne peut pas émettre" },
-                    d.garnison,
-                    garnison,
-                    d.carburant,
-                    r.ctm.consommation
-                ),
-                17.0,
-                if tenu { AMI } else { CUIVRE },
-            ));
-        }
-        (Some(_), None) => {}
+    if d.ctm.is_some() {
+        let garnison = crate::garnisons::exigee(c, "ctm");
+        let pret = d.garnison >= garnison && d.courant;
+        v.push(ligne(
+            format!(
+                "CTM de Rosnay : {} — garnison du génie {}/{garnison}, {}",
+                if pret { "en état d'émettre" } else { "ne peut pas émettre" },
+                d.garnison,
+                if d.courant { "alimenté" } else { "sans courant" },
+            ),
+            17.0,
+            if pret { AMI } else { CUIVRE },
+        ));
+    } else {
+        v.push(ligne("CTM de Rosnay : hors des données de ce serveur", 17.0, DOUX));
     }
     for (k, x) in snle.iter().enumerate() {
         let reste = d.missiles.get(k).copied().unwrap_or(0);
@@ -553,8 +547,8 @@ fn refus(r: RefusDemande) -> &'static str {
         RefusDemande::Cibles => "Refusé : il faut une cible par tête",
         RefusDemande::SansCtm => "Refusé : pas de CTM sur ce serveur",
         RefusDemande::CtmSansGarnison => "Refusé : le CTM de Rosnay n'a pas sa garnison du génie",
-        RefusDemande::CtmSansCarburant => {
-            "Refusé : le CTM de Rosnay n'a pas de carburant pour ses groupes électrogènes"
+        RefusDemande::CtmSansCourant => {
+            "Refusé : le CTM de Rosnay n'a pas de courant, ni du réseau ni de ses groupes électrogènes"
         }
     }
 }

@@ -490,8 +490,11 @@ pub(crate) fn passer_globe(
         return;
     }
     let (Some(v), Some(g), Some(pop)) = (&mut vue.0, &mut globe.globe, &population.population) else { return };
+    if g.territoires.is_empty() {
+        g.territoires.clone_from(&pop.etendues);
+    }
     let h = hauteur(&fenetres);
-    match g.passer(v.centre, v.distance(h), &pop.etendues) {
+    match g.passer(v.centre, v.distance(h)) {
         Passage::Descend(p) => {
             let e = v.echelle;
             v.aller(p, e);

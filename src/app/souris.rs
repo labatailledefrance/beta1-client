@@ -149,8 +149,7 @@ pub(super) fn designer_dessin(
     }
 }
 
-/// Point du monde sous le curseur ; sur le globe, dans le territoire de la vue, ou dans la
-/// première zone qui le porte.
+/// Point du monde sous le curseur ; sur le globe, dans le territoire le plus proche.
 pub(crate) fn point_sous(
     c: Vec2,
     v: &Vue,
@@ -160,8 +159,7 @@ pub(crate) fn point_sous(
 ) -> Option<Pos> {
     match sous(c, v, globe, terrain, cameras)? {
         Sous::Sol(p) => Some(p),
-        Sous::Globe(g) => geodesie::dans_zone(v.zone(), g)
-            .or_else(|| (0..beta1_common::geo::ZONES.len() as u8).find_map(|z| geodesie::dans_zone(z, g))),
+        Sous::Globe(g) => globe.globe.as_ref()?.lieu(g),
     }
 }
 
@@ -227,9 +225,7 @@ pub(crate) fn souris_unites(
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if state.is_changed() || sel.is_changed() {
-        let SelectionRes { selection, connues, .. } = &mut *sel;
-        let s = &state.0;
-        connues.retenir_avec(selection, &s.unites, &s.aeronefs, &s.munitions, &s.navires, &s.positions, v.centre);
+        retenir(&mut sel, &state.0, v.centre);
     }
     // Un clic sur un panneau ne va pas au monde.
     if boutons.just_pressed(MouseButton::Left)
@@ -307,6 +303,19 @@ pub(crate) fn souris_unites(
         let formation = crate::interface::formation_choisie(&state.0, &sel);
         crate::interface::envoyer(&connection, ordres, formation, &mut toast);
     }
+}
+
+/// Après un état reçu, vu de `vue` : ce qui reste choisi, et ce qu'on en sait.
+fn retenir(sel: &mut SelectionRes, s: &crate::state::ClientState, vue: Pos) {
+    let recu = crate::selection::Recu {
+        unites: &s.unites,
+        aeronefs: &s.aeronefs,
+        munitions: &s.munitions,
+        navires: &s.navires,
+        de_loin: s.de_loin(),
+        au_large: s.haute_mer.au_large().map(|t| t.numero).collect(),
+    };
+    sel.connues.retenir(&mut sel.selection, &recu, vue);
 }
 
 /// Ce que voit la souris : la vue et sa caméra, le monde reçu et dessiné.

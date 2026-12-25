@@ -10,8 +10,8 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
-    IdRessource, IdUnite, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation,
-    TypeUnite, UniteCompte, VueDeNuit,
+    IdRessource, IdUnite, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction,
+    TypeFormation, TypeLieu, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -350,7 +350,8 @@ impl Livre<'_> {
             }
             Rubrique::Lieux => {
                 let id = *beta1_common::lieux::CATEGORIES.get(k)?;
-                (Some(self.image_lieu(k)?), self.description("lieu", id), vec![self.garnisons(k)])
+                let sections = vec![self.garnisons(k), self.electricite(k), self.production(k), self.arrivages(k)];
+                (Some(self.image_lieu(k)?), self.description("lieu", id), sections)
             }
             Rubrique::Ordres => {
                 let o = *Ordre::TOUS.get(k)?;
@@ -562,8 +563,25 @@ impl Livre<'_> {
             let quoi = if p.avions { "hélicoptères et avions embarqués" } else { "hélicoptères" };
             s.ligne("Pont d'envol", format!("{} places, {quoi}", p.spots.len()));
         }
+        if let Some(p) = &n.propulsion {
+            self.lien_ressource(&mut s, p.carburant, p.reservoir);
+            s.ligne("Autonomie", distance(p.autonomie(p.reservoir) as f32));
+        } else {
+            s.ligne("Propulsion", "nucléaire, sans carburant");
+        }
+        if let Some(r) = &n.ravitailleur {
+            let debit = arrondi(r.debit * 3.6);
+            s.ligne("Ravitaille à la mer", format!("les navires à {}, {debit} t par heure", distance(r.portee)));
+        }
+        let mut armes = Section::new("Armes");
+        if let Some(x) = &n.canon {
+            let e = entree(Rubrique::Armes, x.arme.0);
+            armes.lien(self.nom(e), format!("{} obus", arrondi(f32::from(x.dotation))), e);
+        }
+        // Par la haute mer (G-01).
+        s.ligne("Vers un autre territoire", if n.embarcation { "à bord d'un navire" } else { "par la haute mer" });
         s.ligne("Bruit entendu à", distance(n.portee_bruit));
-        Some(vec![s])
+        Some(vec![s, armes])
     }
 
     /// Modèle à montrer pour l'arme `k` sans modèle à elle (canon, coaxiale) : ce qui la porte, le
@@ -573,9 +591,13 @@ impl Livre<'_> {
         let porte = |u: &TypeUnite| u.armes.iter().any(|d| usize::from(d.arme.0) == k);
         let unite = |pied: bool| c.unites().iter().position(|u| u.vehicule.is_none() == pied && porte(u));
         let aeronef = || c.aeronefs().iter().position(|a| a.armes.iter().any(|d| usize::from(d.dotation.arme.0) == k));
-        match unite(true).or_else(|| unite(false)) {
-            Some(u) => Sujet::unite(c, self.affichage, u as u16),
-            None => Sujet::aeronef(c, self.affichage, aeronef()? as u16),
+        let navire = || c.navires().iter().position(|n| n.canon.is_some_and(|x| usize::from(x.arme.0) == k));
+        if let Some(u) = unite(true).or_else(|| unite(false)) {
+            return Sujet::unite(c, self.affichage, u as u16);
+        }
+        match aeronef() {
+            Some(a) => Sujet::aeronef(c, self.affichage, a as u16),
+            None => Sujet::navire(c, self.affichage, navire()? as u16),
         }
     }
 
@@ -633,7 +655,11 @@ impl Livre<'_> {
             let n = c.aeronefs().get(usize::from(k))?.armes.iter().filter(|d| d.dotation.arme.0 == rang).count();
             (n > 0).then(|| format!("×{n}"))
         });
-        vec![s, m, unites, aeronefs]
+        let navires = self.renvois("Canon de", Rubrique::Navires, |k| {
+            let canon = c.navires().get(usize::from(k))?.canon.filter(|x| x.arme.0 == rang)?;
+            Some(format!("{} obus", arrondi(f32::from(canon.dotation))))
+        });
+        vec![s, m, unites, aeronefs, navires]
     }
 
     fn munition(&self, rang: u16, b: &TypeBombe) -> Vec<Section> {
@@ -765,7 +791,41 @@ impl Livre<'_> {
             x.cout.iter().find(|m| m.0 == r).map(|m| quantite(m.1))
         });
         moteurs.lignes.extend(aeronefs.lignes);
-        vec![s, armes, bombes, moteurs, chantiers]
+        vec![s, self.origine(r), armes, bombes, moteurs, chantiers, self.emplois(r)]
+    }
+
+    /// D'où vient une ressource que la France produit ou reçoit (A-09, G-03) : par lot, ce qu'il en sort et ce
+    /// qu'il y faut ; les arrivages.
+    fn origine(&self, r: IdRessource) -> Section {
+        let mut s = Section::new("Production");
+        let types = |garder: &dyn Fn(&TypeLieu) -> bool| {
+            let noms: Vec<String> = self.c.lieux().iter().filter(|t| garder(t)).map(|t| self.nom_du_type(t)).collect();
+            noms.join(", ")
+        };
+        for (k, x) in self.c.recettes().iter().enumerate() {
+            let Some(&(_, q)) = x.produits.iter().find(|p| p.0 == r) else { continue };
+            let sites = types(&|t| t.recettes.iter().any(|f| usize::from(f.0) == k));
+            s.ligne(&sites, format!("{} par lot, {}", self.textes.compte(self.c, r, q), temps(x.duree)));
+            for &(i, q) in &x.intrants {
+                self.lien_ressource(&mut s, i, q);
+            }
+        }
+        let recue = |t: &TypeLieu| t.arrivages.as_ref().is_some_and(|a| a.stocks.iter().any(|x| x.0 == r));
+        if self.c.lieux().iter().any(recue) {
+            s.ligne("Importée", types(&recue));
+        }
+        s
+    }
+
+    /// Ce qu'une ressource sert à produire, et combien il en faut par lot (A-09).
+    fn emplois(&self, r: IdRessource) -> Section {
+        let unite = self.c.ressource(r).map(|x| x.unite);
+        self.renvois("Sert à produire", Rubrique::Ressources, |k| {
+            let fait = |x: &&Recette| x.produits.iter().any(|p| p.0.0 == k);
+            let q = |x: &Recette| x.intrants.iter().find(|i| i.0 == r).map(|i| i.1);
+            let q = self.c.recettes().iter().filter(fait).find_map(q)?;
+            Some(format!("{} par lot", precise(q, unite)))
+        })
     }
 
     fn zombie(&self, k: usize) -> Option<Vec<Section>> {
@@ -854,7 +914,52 @@ impl Livre<'_> {
         let siens = self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie && t.garnison > 0);
         for t in siens {
             let qui = crate::garnisons::qui(t, self.c, self.textes);
-            s.ligne(&self.textes.texte(&format!("lieu-{}", t.id)), format!("{} ({qui})", t.garnison));
+            s.ligne(&self.nom_du_type(t), format!("{} ({qui})", t.garnison));
+        }
+        s
+    }
+
+    /// Ce qu'il faut aux lieux d'une catégorie pour avoir du courant, ou pour en donner (G-04).
+    fn electricite(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Électricité");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
+            let nom = self.nom_du_type(t);
+            if let Some(r) = &t.redemarrage {
+                let quantite = self.textes.compte(self.c, r.ressource, r.quantite);
+                s.ligne(&nom, format!("{quantite} pour redémarrer, {}", temps(r.duree)));
+            }
+            if let Some(g) = &t.groupes {
+                let quantite = self.textes.compte(self.c, g.ressource, g.par_heure);
+                s.ligne(&nom, format!("{quantite} par heure pour ses groupes, si sa région est éteinte"));
+            }
+        }
+        s
+    }
+
+    fn nom_du_type(&self, t: &TypeLieu) -> String {
+        self.textes.texte(&format!("lieu-{}", t.id))
+    }
+
+    /// Ce que savent faire les lieux d'une catégorie, une fois tenus et alimentés (A-09).
+    fn production(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Production");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
+            for r in &t.recettes {
+                s.ligne(&crate::production::nom(self.c, self.textes, r.0), self.nom_du_type(t));
+            }
+        }
+        s
+    }
+
+    /// Ce que reçoivent les ports d'outre-mer (G-03).
+    fn arrivages(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Arrivages, outre-mer");
+        let siens = self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie);
+        for a in siens.filter_map(|t| t.arrivages.as_ref()) {
+            s.ligne("Reviennent", format!("tous les {} jours", nombre(a.periode / 86_400.0)));
+            for &(r, q) in &a.stocks {
+                self.lien_ressource(&mut s, r, q);
+            }
         }
         s
     }
@@ -900,7 +1005,9 @@ fn tri(nom: &str) -> String {
 /// largage.
 pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
     match o {
-        Ordre::Rejoindre => "clic droit sur le sol, ou ce bouton puis un clic sur le sol.",
+        Ordre::Rejoindre => {
+            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe ; s'il n'a pas de quoi traverser, il attend un plein, dans un port tenu ou d'un ravitailleur à sa portée, et part seul."
+        }
         Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
         Ordre::Embarquer => {
             "clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
@@ -909,7 +1016,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "les passagers descendent à l'arrêt ; un navire met ses engins à l'eau, ou demande la grève où les faire débarquer."
         }
         Ordre::Charger => {
-            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule."
+            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette."
         }
         Ordre::Ravitailler => {
             "choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
@@ -921,7 +1028,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre. Un bombardier d'eau arrose l'axe ; un avion qui écope refait son plein et recommence jusqu'à ce que la ligne soit faite et que plus rien ne brûle à côté."
         }
         Ordre::MissionDeFeu => {
-            "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent."
+            "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent. Une frégate appuie de même la côte, au canon."
         }
         Ordre::Larguer => {
             "clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
@@ -944,13 +1051,14 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::catalogue::{Contenu, Instruction};
+    use crate::commandement::tests::contenu;
+    use beta1_common::catalogue::{Contenu, IdRessource, Instruction, Redemarrage, TypeLieu};
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
     /// groupe qui en a deux, et une section de trois groupes.
     fn catalogue() -> Catalogue {
-        let base = crate::commandement::tests::contenu();
+        let base = contenu();
         let fusilier = IdUnite(1);
         let mur = TypeConstruction {
             id: "mur".into(),
@@ -1001,7 +1109,7 @@ mod tests {
         let mut textes = base.textes.clone();
         textes[0].source.push_str("encyclopedie-unite-fusilier = Combat à pied.\nconstruction-mur = Mur\n");
         let camp = crate::garnisons::tests::genre("camp", "militaire", &["camp"], 10);
-        let lieux = vec![beta1_common::catalogue::TypeLieu { instruction: true, ..camp }];
+        let lieux = vec![TypeLieu { instruction: true, ..camp }];
         let formations = vec![groupe, section];
         Catalogue::new(Contenu { constructions: vec![mur], formations, lieux, textes, ..base }).unwrap()
     }
@@ -1098,6 +1206,35 @@ mod tests {
         let base = fiche("militaire");
         assert_eq!(lignes(&base, "Garnison, à pied, pour s'en servir"), [("lieu-camp", "10 (Fusilier)")]);
         assert_eq!(fiche("gares").sections, []);
+        let redemarrage = Redemarrage { ressource: IdRessource(0), quantite: 4000.0, duree: 7200.0 };
+        let centrale = crate::garnisons::tests::genre("cnpe", "cnpe", &[], 100);
+        let centrale = TypeLieu { redemarrage: Some(redemarrage), ..centrale };
+        let c = Catalogue::new(Contenu { lieux: vec![centrale], ..contenu() }).unwrap();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let f = livre.fiche(entree(Rubrique::Lieux, rang("cnpe"))).unwrap();
+        let quantite = textes.compte(&c, IdRessource(0), 4000.0);
+        let attendue = format!("{quantite} pour redémarrer, ≈ 2 h 00");
+        assert_eq!(lignes(&f, "Électricité"), [("lieu-cnpe", attendue.as_str())]);
+    }
+
+    #[test]
+    fn la_production_se_lit_dans_les_deux_sens() {
+        let c = crate::production::tests::catalogue();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let rang = |id| beta1_common::lieux::CATEGORIES.iter().position(|x| *x == id).unwrap() as u16;
+        let usine = livre.fiche(entree(Rubrique::Lieux, rang("armement"))).unwrap();
+        assert_eq!(lignes(&usine, "Production"), [("recette-aller", "lieu-usine"), ("recette-retour", "lieu-usine")]);
+        let port = livre.fiche(entree(Rubrique::Lieux, rang("ports"))).unwrap();
+        assert_eq!(lignes(&port, "Arrivages, outre-mer")[0], ("Reviennent", "tous les 14 jours"));
+        // La ressource 0 sert à faire la 1, qui sert à refaire la 0 ; elle arrive aussi par les ports.
+        let f = livre.fiche(entree(Rubrique::Ressources, 0)).unwrap();
+        let origine = lignes(&f, "Production");
+        let lot = format!("{} par lot, ≈ 1 h 00", textes.compte(&c, IdRessource(0), 30.0));
+        assert_eq!((origine[0], origine[2]), (("lieu-usine", lot.as_str()), ("Importée", "lieu-port")));
+        let sert = lignes(&f, "Sert à produire");
+        assert_eq!((sert.len(), sert[0].0), (1, textes.nom_ressource(&c, IdRessource(1)).as_str()));
     }
 
     #[test]

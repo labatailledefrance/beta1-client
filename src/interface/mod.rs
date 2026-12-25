@@ -17,6 +17,7 @@ mod construction;
 mod defilement;
 pub(crate) mod dissuasion;
 mod encyclopedie;
+mod fret;
 mod logistique;
 pub mod menu;
 mod monde;
@@ -25,8 +26,10 @@ pub(crate) mod parcours;
 pub mod patrouille;
 mod plans;
 mod previsions;
+mod production;
 pub(crate) mod saisie;
 mod selection;
+mod traversees;
 use selection::*;
 
 use std::collections::BTreeMap;
@@ -247,6 +250,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<alertes::Place>()
             .init_resource::<barre::MenuOuvert>()
             .init_resource::<encyclopedie::Page>()
+            .init_resource::<production::Deplie>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
@@ -293,8 +297,14 @@ impl Plugin for InterfacePlugin {
                 construction::fiche,
                 construction::etiquette,
                 construction::liste_chantiers,
-                (logistique::reconstruire, logistique::liste).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
-                chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (logistique::reconstruire, logistique::liste, production::cliquer, production::liste)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
+                (chargement::choisir, fret::cliquer, fret::montrer)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
                 (
                     sous_bandeau,
                     defilement::ranger.run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -307,7 +317,7 @@ impl Plugin for InterfacePlugin {
                 logistique::dessiner,
                 (annoncer, toast).chain(),
                 monde::dessiner.after(crate::app::EtapeImage::Barres),
-                (monde::apercu_patrouille, parcours::dessiner).chain(),
+                (monde::apercu_patrouille, parcours::dessiner, traversees::dessiner).chain(),
                 essai,
             )
                 .chain(),
@@ -339,6 +349,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Demonter { .. } => "Démonter",
         Consigne::Charger { navette: false, .. } => "Charger",
         Consigne::Charger { navette: true, .. } => "Navette",
+        Consigne::Fret(l) if l.navette => "Navette de fret",
+        Consigne::Fret(_) => "Fret",
         Consigne::Ravitailler { .. } => "Ravitailler",
         Consigne::Approvisionner { .. } => "Approvisionner",
         Consigne::Decontaminer { .. } => "Décontaminer",
@@ -358,6 +370,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Eteindre { .. } => "Éteindre le feu",
         Consigne::Installer { .. } => "Installer les colons",
         Consigne::Mobiliser { .. } => "Mobiliser des colons",
+        Consigne::Produire { recette: Some(_), .. } => "Produire",
+        Consigne::Produire { recette: None, .. } => "Arrêter la production",
         Consigne::Instruire { .. } => "S'instruire",
     }
 }
@@ -449,6 +463,7 @@ fn poser(mut commands: Commands) {
     construction::poser(&mut commands);
     logistique::poser(&mut commands);
     chargement::poser(&mut commands);
+    fret::poser(&mut commands);
     dissuasion::poser(&mut commands);
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
@@ -899,6 +914,15 @@ const LARGEUR_ORDRE: f32 = 148.0;
 /// Largeur du panneau des ordres (px) : quatre boutons, leurs écarts, ses marges et ses filets.
 const LARGEUR_ORDRES: f32 = 4.0 * LARGEUR_ORDRE + 3.0 * 8.0 + 32.0;
 
+/// Où sont les unités `numeros` sur la carte et le globe, dans le territoire de la première.
+fn positions_de(positions: &[beta1_common::protocol::PositionVue], numeros: &[u32]) -> Vec<beta1_common::geo::Pos> {
+    let mut v: Vec<_> = positions.iter().filter(|p| numeros.contains(&p.numero)).map(|p| p.pos()).collect();
+    if let Some(zone) = v.first().map(|p| p.tile.zone()) {
+        v.retain(|p| p.tile.zone() == zone);
+    }
+    v
+}
+
 /// La caméra suit les unités suivies : son point visé glisse vers leur centre.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn suivre(
@@ -958,8 +982,10 @@ pub(crate) fn suivre(
         .collect();
     let en_mer = commandement::milieu(&navires);
     let en_vol = commandement::milieu(&munitions.iter().map(|m| m.0).collect::<Vec<_>>());
+    // Suivies d'une alerte lointaine : la caméra va d'abord où elles sont, et les voit.
+    let de_loin = || commandement::milieu(&positions_de(&s.positions, numeros));
     // À l'impact, la munition disparaît : le suivi s'arrête, la caméra reste sur le point d'impact.
-    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_mer).or(en_vol) else {
+    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_mer).or(en_vol).or_else(de_loin) else {
         // Plus rien à suivre (perdues, à bord, hors de la sélection).
         suivi.0 = None;
         return;
@@ -995,9 +1021,9 @@ pub(crate) fn transborder(
     toast: &mut impl Annoncer,
 ) {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
-    let mut engins = commandement::engins(&sel.selection, &navires, c);
+    let mut engins = commandement::navires::engins(&sel.selection, &navires, c);
     if engins.is_empty() {
-        engins = commandement::engins_de(navire, &navires, c);
+        engins = commandement::navires::engins_de(navire, &navires, c);
     }
     saisie.abandonner();
     if engins.is_empty() {
@@ -1033,7 +1059,7 @@ pub(crate) fn debarquer_navire(
 /// d'engins ([`transborder`]).
 pub(crate) fn navire_a_debarquer(sel: &SelectionRes, s: &crate::state::ClientState) -> Option<u32> {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
-    let n = commandement::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
+    let n = commandement::navires::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
     (!navires.iter().any(|x| x.numero == n && x.embarcations > 0)).then_some(n)
 }
 
@@ -1059,23 +1085,27 @@ fn ordres(
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
     let flotte = sel.connues.navires(&s.navires);
-    let engins = !commandement::engins(&sel.selection, &flotte, c).is_empty();
-    let porteur = commandement::porteur(&sel.selection, &flotte, c);
+    let engins = !commandement::navires::engins(&sel.selection, &flotte, c).is_empty();
+    let porteur = commandement::navires::porteur(&sel.selection, &flotte, c);
     // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
     let largage = !engins
         && porteur.is_none()
         && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
-    // Choisies de loin, sur la carte ou le globe : elles rejoignent et tiennent.
+    // Choisies de loin, sur la carte ou le globe, ou en haute mer : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
-    let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
+    let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
     let mut survol = None;
     // La liste des lots couvre la barre : ni survol ni clic au travers.
-    let couverte = saisie.choisir_lot;
+    let couverte = saisie.choisir_lot || saisie.fret.is_some();
+    let cargo = !crate::fret::cargos(s, &sel.selection.0).is_empty();
+    let canon = c.is_some_and(|c| !crate::soutes::canons(c, &flotte, &sel.selection.0).is_empty());
     for (b, r, mut fond, mut bord) in &mut boutons {
         let dessus = r.cursor_over() && !couverte;
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
             Ordre::Transborder if engins || porteur.is_some() => Ok(()),
+            Ordre::Charger if cargo => Ok(()),
+            Ordre::MissionDeFeu if canon => Ok(()),
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
@@ -1145,6 +1175,7 @@ fn ordres(
             saisie.transborder = crate::interface::saisie::Transbordement::Navire;
             toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
         }
+        Ordre::Charger if cargo => fret::ouvrir(&mut saisie, s, &sel, &mut toast),
         Ordre::Charger => chargement::ouvrir(&mut saisie, &mut toast),
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut saisie, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),

@@ -133,18 +133,14 @@ impl Material for MatFeu {
         layout: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        d.vertex.buffers = vec![layout.0.get_layout(&[
+        let attributs = [
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
             Mesh::ATTRIBUTE_UV_1.at_shader_location(2),
             Mesh::ATTRIBUTE_COLOR.at_shader_location(3),
             vents::ATTRIBUT_VENT.at_shader_location(4),
-        ])?];
-        d.primitive.cull_mode = None;
-        if let Some(s) = d.depth_stencil.as_mut() {
-            s.depth_write_enabled = Some(false);
-        }
-        Ok(())
+        ];
+        crate::rendu::effet(d, layout, &attributs, 0)
     }
 }
 
@@ -181,16 +177,8 @@ impl Material for MatLueur {
         layout: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        d.vertex.buffers = vec![layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_COLOR.at_shader_location(1),
-        ])?];
-        d.primitive.cull_mode = None;
-        if let Some(s) = d.depth_stencil.as_mut() {
-            s.depth_write_enabled = Some(false);
-            s.bias.constant = 8;
-        }
-        Ok(())
+        let attributs = [Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_COLOR.at_shader_location(1)];
+        crate::rendu::effet(d, layout, &attributs, 8)
     }
 }
 
