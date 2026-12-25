@@ -22,7 +22,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::catalogue::TypeLieu;
 use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
+use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, Sorte, TICKS_PER_SECOND};
 
 use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
@@ -183,6 +183,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::LieuSansCourant => "Lieu sans courant",
         GenreAlerte::UsineArretee => "Usine arrêtée, matières à livrer",
         GenreAlerte::Arrivage => "Arrivage",
+        GenreAlerte::FinDeTraversee => "Traversée finie",
     }
 }
 
@@ -222,6 +223,24 @@ impl<'a> Noms<'a> {
     }
 }
 
+/// Nom d'une unité, d'un aéronef ou d'un navire, où qu'il soit : un navire de près a le sien, sinon son type.
+fn nom_unite(s: &ClientState, textes: Option<&Textes>, n: u32) -> Option<String> {
+    let (c, t) = s.catalogue.as_ref().zip(textes)?;
+    if let Some(navire) = s.navires.iter().find(|x| x.numero == n) {
+        let propre = s.nom_navire(navire.rang).filter(|nom| !nom.is_empty());
+        return Some(propre.unwrap_or_else(|| t.nom_navire(c, navire.genre)));
+    }
+    if let Some(u) = s.unites.iter().find(|x| x.numero == n) {
+        return Some(t.nom_unite(c, u.genre));
+    }
+    let p = s.positions.iter().find(|x| x.numero == n)?;
+    Some(match p.sorte {
+        Sorte::Unite => t.nom_unite(c, p.genre),
+        Sorte::Aeronef => t.nom_aeronef(c, p.genre),
+        Sorte::Navire => t.nom_navire(c, p.genre),
+    })
+}
+
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
 /// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie, le nom d'une poche,
 /// d'une centrale ou d'un lieu, celui-ci d'après sa place.
@@ -232,9 +251,7 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
         let nom = construction.zip(noms).map(|(x, (c, t))| t.nom_construction(c, x.genre));
         nom.unwrap_or_else(|| format!("n° {n}"))
     } else if g.d_unite() {
-        let unite = s.unites.iter().find(|u| u.numero == n);
-        let nom = unite.zip(noms).map(|(x, (c, t))| t.nom_unite(c, x.genre));
-        nom.unwrap_or_else(|| format!("unité {n}"))
+        nom_unite(s, textes, n).unwrap_or_else(|| format!("unité {n}"))
     } else if g == GenreAlerte::Vote {
         format!("n° {n}")
     } else if let (GenreAlerte::ColonieMenacee | GenreAlerte::ColonieAffamee, Some(c)) =

@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::apercus::{Sujet, vignette};
+use crate::commandement::navires::{Bord, cartes_navires};
 use beta1_common::protocol::Tache;
 
 #[derive(Component)]
@@ -256,7 +257,7 @@ fn modele(
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
         .or_else(|| {
             let navires = sel.connues.navires(&s.navires);
-            commandement::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
+            commandement::navires::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
         })
         .map(|o| {
             // Sans but, mais au travail (chargement, emballage…) : elles ne tiennent pas.
@@ -264,6 +265,8 @@ fn modele(
             let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
             travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o, tache)))
         });
+    // Par la haute mer (G-01) : le voyage entier, pas la seule route jusqu'au large.
+    let ordre = traversees::ordre(s, &sel.selection).or(ordre);
     // Un bâtiment, rien de choisi : sa fiche.
     let ouvert = sel.batiment.filter(|_| sel.selection.0.is_empty());
     let m = ModeleSelection {
@@ -274,9 +277,10 @@ fn modele(
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             let navires = sel.connues.navires(&s.navires);
-            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, |r| s.nom_navire(r));
+            let bords = navires.iter().map(Bord::from).chain(s.haute_mer.au_large().map(Bord::from));
+            let mut flotte = cartes_navires(&sel.selection, bords, c, &textes, |r| s.nom_navire(r));
             for carte in &mut flotte {
-                let soute = commandement::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
+                let soute = commandement::navires::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
                 if !soute.is_empty() {
                     carte.cargaison.get_or_insert_default().extend(soute);
                 }
@@ -287,8 +291,9 @@ fn modele(
                 .iter()
                 .map(|u| u.numero)
                 .chain(aeronefs.iter().map(|a| a.numero))
-                .chain(navires.iter().map(|n| n.numero));
-            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
+                .chain(navires.iter().map(|n| n.numero))
+                .chain(s.haute_mer.au_large().map(|t| t.numero));
+            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
             k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
@@ -299,7 +304,13 @@ fn modele(
         instruction: crate::instruction::etat(&sel.selection, &unites, camps, c, &textes),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
-        a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
+        a_bord: commandement::navires::formations_a_bord(
+            &sel.selection,
+            &s.organigramme,
+            c,
+            &textes,
+            FORMATIONS_A_BORD,
+        ),
         colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         levables: ouvert

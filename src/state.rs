@@ -1,7 +1,7 @@
 //! Ce que le client sait du serveur : statut de la connexion, dernier tick,
 //! caméra de départ, catalogue, zombies proches de sa vue.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beta1_common::affichage::Affichage;
@@ -126,6 +126,8 @@ pub struct ClientState {
     pub energie: crate::energie::Energie,
     /// Ce que fait chaque usine, chaque raffinerie (A-09).
     pub productions: crate::production::Productions,
+    /// Navires qui passent d'un territoire à un autre (G-01).
+    pub haute_mer: crate::haute_mer::HauteMer,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -270,6 +272,7 @@ impl Default for ClientState {
             garnisons: Default::default(),
             energie: Default::default(),
             productions: Default::default(),
+            haute_mer: Default::default(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -414,9 +417,34 @@ impl ClientState {
         }
     }
 
+    /// Garde le dernier état de ce qui ne dépend pas de la vue : unités et navires de tout le pays, ses lieux.
+    fn garder_pays(&mut self, m: ServerMessage) {
+        match m {
+            ServerMessage::Positions { positions, .. } => {
+                self.positions = positions;
+                self.haute_mer.positions_recues();
+            }
+            ServerMessage::Traversees { tick, navires } => self.haute_mer.recevoir(tick, navires),
+            ServerMessage::Poches { poches, .. } => self.poches = poches,
+            ServerMessage::Garnisons { lieux, .. } => {
+                self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
+            }
+            ServerMessage::Energie { centrales, secours, .. } => self.energie.recevoir(centrales, &secours),
+            ServerMessage::Production { sites, .. } => {
+                self.productions = sites.into_iter().map(|v| ((v.categorie, v.rang), v)).collect();
+            }
+            _ => {}
+        }
+    }
+
     /// Secondes de jeu par seconde réelle : la vitesse de l'essai, à la cadence du serveur.
     pub fn vitesse_du_temps(&self) -> f32 {
         self.vitesse.max(1.0) * f32::from(self.cadence) / 100.0
+    }
+
+    /// Ce qu'on ne connaît que de loin : par une position sur la carte ou le globe, ou en haute mer.
+    pub fn de_loin(&self) -> BTreeSet<u32> {
+        self.positions.iter().map(|p| p.numero).chain(self.haute_mer.numeros()).collect()
     }
 
     /// Le scénario que joue le serveur, une fois connus le catalogue et l'état du serveur.
@@ -565,7 +593,6 @@ impl ClientState {
                     self.communes.insert(c.code, c);
                 }
             }
-            (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Prevision(v)), ConnectionStatus::Connected) => self.prevision = v,
@@ -575,16 +602,17 @@ impl ClientState {
                 self.tick_votes = tick;
             }
             (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
-            (Ok(ServerMessage::Poches { poches, .. }), ConnectionStatus::Connected) => self.poches = poches,
-            (Ok(ServerMessage::Garnisons { lieux, .. }), ConnectionStatus::Connected) => {
-                self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
-            }
-            (Ok(ServerMessage::Energie { centrales, secours, .. }), ConnectionStatus::Connected) => {
-                self.energie.recevoir(centrales, &secours)
-            }
-            (Ok(ServerMessage::Production { sites, .. }), ConnectionStatus::Connected) => {
-                self.productions = sites.into_iter().map(|v| ((v.categorie, v.rang), v)).collect();
-            }
+            (
+                Ok(
+                    m @ (ServerMessage::Positions { .. }
+                    | ServerMessage::Traversees { .. }
+                    | ServerMessage::Poches { .. }
+                    | ServerMessage::Garnisons { .. }
+                    | ServerMessage::Energie { .. }
+                    | ServerMessage::Production { .. }),
+                ),
+                ConnectionStatus::Connected,
+            ) => self.garder_pays(m),
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
