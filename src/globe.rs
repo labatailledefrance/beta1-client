@@ -62,6 +62,16 @@ pub struct Globe {
     pub cible_ecef: DVec3,
     /// Voir `cible_ecef`.
     pub cible_scene: DVec3,
+    /// Emprise de chaque territoire, une fois l'index des tiles lu.
+    pub territoires: BTreeMap<u8, Etendue>,
+}
+
+/// De combien la tile `t` sort de l'emprise `e` (km) ; 0 dedans.
+fn ecart(t: TileId, e: &Etendue) -> i32 {
+    let (x0, y0) = (e.sud_ouest.zone_ix(), e.sud_ouest.iy);
+    let (nx, ny) = (e.taille[0] as i32, e.taille[1] as i32);
+    let (ix, iy) = (t.zone_ix(), t.iy);
+    (x0 - ix).max(ix - x0 - nx + 1).max(y0 - iy).max(iy - y0 - ny + 1).max(0)
 }
 
 /// Zone jouable sous un point du globe : position dans la première zone dont
@@ -69,14 +79,12 @@ pub struct Globe {
 pub fn jouable(g: Geo, etendues: &BTreeMap<u8, Etendue>, marge: i32) -> Option<Pos> {
     etendues.iter().find_map(|(&z, e)| {
         let p = geodesie::dans_zone(z, g)?;
-        let (x0, y0) = (e.sud_ouest.zone_ix(), e.sud_ouest.iy);
-        let (nx, ny) = (e.taille[0] as i32, e.taille[1] as i32);
-        let (ix, iy) = (p.tile.zone_ix(), p.tile.iy);
-        let (ex, ey) = ((x0 - ix).max(ix - x0 - nx + 1), (y0 - iy).max(iy - y0 - ny + 1));
-        if ex > marge || ey > marge {
+        if ecart(p.tile, e) > marge {
             return None;
         }
-        let t = TileId::from_zone(z, ix.clamp(x0, x0 + nx - 1), iy.clamp(y0, y0 + ny - 1))?;
+        let (x0, y0) = (e.sud_ouest.zone_ix(), e.sud_ouest.iy);
+        let (nx, ny) = (e.taille[0] as i32, e.taille[1] as i32);
+        let t = TileId::from_zone(z, p.tile.zone_ix().clamp(x0, x0 + nx - 1), p.tile.iy.clamp(y0, y0 + ny - 1))?;
         Some(Pos { tile: t, local: if t == p.tile { p.local } else { [0.0, 0.0] } })
     })
 }
@@ -92,7 +100,18 @@ impl Globe {
             m: DMat3::IDENTITY,
             cible_ecef: DVec3::ZERO,
             cible_scene: DVec3::ZERO,
+            territoires: BTreeMap::new(),
         }
+    }
+
+    /// Où est ce point du globe dans le territoire le plus proche : deux projections voisines (les Antilles et la
+    /// Guyane) portent toutes deux leur mer commune.
+    pub fn lieu(&self, g: Geo) -> Option<Pos> {
+        let zones = self.territoires.iter().filter_map(|(&z, e)| {
+            let p = geodesie::dans_zone(z, g)?;
+            Some((ecart(p.tile, e), p))
+        });
+        zones.min_by_key(|x| x.0).map(|x| x.1)
     }
 
     /// Point ECEF → scène.
@@ -131,7 +150,7 @@ impl Globe {
     }
 
     /// Entre et sort du mode globe selon la distance `dist` de la caméra.
-    pub fn passer(&mut self, centre: Pos, dist: f32, etendues: &BTreeMap<u8, Etendue>) -> Passage {
+    pub fn passer(&mut self, centre: Pos, dist: f32) -> Passage {
         if !self.actif {
             if let Some(g) = geodesie::geo_de(centre) {
                 self.g = g;
@@ -142,7 +161,7 @@ impl Globe {
             }
             return Passage::Reste;
         }
-        let p = jouable(self.g, etendues, MARGE_JOUABLE);
+        let p = jouable(self.g, &self.territoires, MARGE_JOUABLE);
         if dist <= G0 {
             let Some(p) = p else { return Passage::Bloque };
             self.actif = false;
@@ -263,19 +282,33 @@ mod tests {
 
     #[test]
     fn bascule_et_retour() {
-        let e = etendues();
-        let mut g = Globe::new(BREST);
-        assert_eq!(g.passer(BREST, G0 * 2.0, &e), Passage::Reste);
+        let mut g = Globe { territoires: etendues(), ..Globe::new(BREST) };
+        assert_eq!(g.passer(BREST, G0 * 2.0), Passage::Reste);
         assert!(g.actif);
         // Au-dessus de l'Atlantique : on reste sur le globe.
         g.g = Geo { lat: 40.0, lon: -30.0 };
-        assert_eq!(g.passer(BREST, G0 * 0.5, &e), Passage::Bloque);
+        assert_eq!(g.passer(BREST, G0 * 0.5), Passage::Bloque);
         assert!(g.actif);
         // Au-dessus de La Réunion : on y redescend.
         g.g = Geo { lat: -21.1, lon: 55.5 };
-        let Passage::Descend(p) = g.passer(BREST, G0 * 0.5, &e) else { panic!() };
+        let Passage::Descend(p) = g.passer(BREST, G0 * 0.5) else { panic!() };
         assert_eq!(p.tile.zone(), 3);
         assert!(!g.actif);
+    }
+
+    #[test]
+    fn un_clic_va_au_territoire_le_plus_proche() {
+        let mut g = Globe { territoires: etendues(), ..Globe::new(BREST) };
+        let ici = |z: u8, x: i32, y: i32| TileId::from_zone(z, x, y).unwrap_or(BREST.tile);
+        g.territoires.insert(1, Etendue { sud_ouest: ici(1, 470, 1_590), taille: [270, 420] });
+        g.territoires.insert(2, Etendue { sud_ouest: ici(2, 80, 230), taille: [350, 410] });
+        let zone = |lat, lon| g.lieu(Geo { lat, lon }).map(|p| p.tile.zone());
+        // Fort-de-France et Cayenne sont dans les deux projections, chacune dans un seul territoire.
+        assert_eq!(zone(14.60, -61.07), Some(1));
+        assert_eq!(zone(4.93, -52.33), Some(2));
+        assert_eq!(zone(5.50, -51.90), Some(2), "au large de la Guyane");
+        assert_eq!(zone(40.0, -30.0), None, "au milieu de l'Atlantique");
+        assert_eq!(Globe::new(BREST).lieu(Geo { lat: 48.4, lon: -4.5 }), None, "index pas encore lu");
     }
 
     #[test]

@@ -563,6 +563,8 @@ impl Livre<'_> {
             let quoi = if p.avions { "hélicoptères et avions embarqués" } else { "hélicoptères" };
             s.ligne("Pont d'envol", format!("{} places, {quoi}", p.spots.len()));
         }
+        // Par la haute mer (G-01).
+        s.ligne("Vers un autre territoire", if n.embarcation { "à bord d'un navire" } else { "par la haute mer" });
         s.ligne("Bruit entendu à", distance(n.portee_bruit));
         Some(vec![s])
     }
@@ -980,7 +982,9 @@ fn tri(nom: &str) -> String {
 /// largage.
 pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
     match o {
-        Ordre::Rejoindre => "clic droit sur le sol, ou ce bouton puis un clic sur le sol.",
+        Ordre::Rejoindre => {
+            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe."
+        }
         Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
         Ordre::Embarquer => {
             "clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."

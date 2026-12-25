@@ -20,9 +20,6 @@ pub type Cle = (u8, u32);
 /// Ce que fait chaque site, d'après le serveur.
 pub type Productions = BTreeMap<Cle, ProductionVue>;
 
-/// Durée d'un jour (s).
-const JOUR: f32 = 86_400.0;
-
 /// Nom de ce que fait une recette : « Obus explosifs de 155 mm ».
 pub fn nom(c: &Catalogue, t: &Textes, recette: u16) -> String {
     c.recettes().get(usize::from(recette)).map_or_else(String::new, |r| t.texte(&format!("recette-{}", r.id)))
@@ -77,13 +74,7 @@ pub fn phrase(v: &ProductionVue, c: &Catalogue, t: &Textes) -> String {
 pub fn prochain_arrivage(genre: &TypeLieu, tick: u64) -> Option<String> {
     let periode = f64::from(genre.arrivages.as_ref()?.periode);
     let reste = (periode - (tick as f64 / f64::from(TICKS_PER_SECOND)) % periode) as f32;
-    Some(format!("prochain arrivage dans {}", if reste < JOUR { duree(reste) } else { jours(reste) }))
-}
-
-/// Une durée d'un jour au moins : « 13 j 4 h ».
-fn jours(s: f32) -> String {
-    let heures = (s / 3_600.0).floor() as u32;
-    format!("{} j {} h", heures / 24, heures % 24)
+    Some(format!("prochain arrivage dans {}", duree(reste)))
 }
 
 /// Une recette qu'un site sait faire.
@@ -164,7 +155,7 @@ pub(crate) mod tests {
         };
         x.recettes = vec![recette("aller", 0, 1), recette("retour", 1, 0)];
         let usine = TypeLieu { recettes: vec![IdRecette(0), IdRecette(1)], ..genre("usine", "armement", &[], 10) };
-        let arrivages = Some(Arrivages { periode: 14.0 * JOUR, stocks: vec![(IdRessource(0), 500.0)] });
+        let arrivages = Some(Arrivages { periode: 14.0 * 86_400.0, stocks: vec![(IdRessource(0), 500.0)] });
         // Triés par identifiant, comme le catalogue les range.
         x.lieux = vec![TypeLieu { arrivages, ..genre("port", "ports", &[], 100) }, usine];
         Catalogue::new(x).unwrap()
@@ -210,9 +201,9 @@ pub(crate) mod tests {
         let c = catalogue();
         let port = c.lieux().iter().find(|x| x.id == "port").unwrap();
         let apres = |heures: u64| prochain_arrivage(port, heures * 3_600 * u64::from(TICKS_PER_SECOND)).unwrap();
-        assert_eq!(apres(20), "prochain arrivage dans 13 j 4 h");
+        assert_eq!(apres(20), "prochain arrivage dans ≈ 13 j 4 h");
         assert_eq!(apres(14 * 24 - 5), "prochain arrivage dans ≈ 5 h 00");
-        assert_eq!(apres(14 * 24 + 20), "prochain arrivage dans 13 j 4 h", "de nouveau");
+        assert_eq!(apres(14 * 24 + 20), "prochain arrivage dans ≈ 13 j 4 h", "de nouveau");
         assert_eq!(prochain_arrivage(&genre("port", "ports", &[], 100), 0), None);
     }
 

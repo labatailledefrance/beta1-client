@@ -72,6 +72,7 @@ pub mod garnisons;
 pub mod globe;
 pub mod grain;
 pub mod grands_ouvrages;
+pub mod haute_mer;
 pub mod instruction;
 pub mod introduction;
 pub mod inventaire;

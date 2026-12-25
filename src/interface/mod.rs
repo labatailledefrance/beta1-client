@@ -28,6 +28,7 @@ mod previsions;
 mod production;
 pub(crate) mod saisie;
 mod selection;
+mod traversees;
 use selection::*;
 
 use std::collections::BTreeMap;
@@ -312,7 +313,7 @@ impl Plugin for InterfacePlugin {
                 logistique::dessiner,
                 (annoncer, toast).chain(),
                 monde::dessiner.after(crate::app::EtapeImage::Barres),
-                (monde::apercu_patrouille, parcours::dessiner).chain(),
+                (monde::apercu_patrouille, parcours::dessiner, traversees::dessiner).chain(),
                 essai,
             )
                 .chain(),
@@ -906,6 +907,15 @@ const LARGEUR_ORDRE: f32 = 148.0;
 /// Largeur du panneau des ordres (px) : quatre boutons, leurs écarts, ses marges et ses filets.
 const LARGEUR_ORDRES: f32 = 4.0 * LARGEUR_ORDRE + 3.0 * 8.0 + 32.0;
 
+/// Où sont les unités `numeros` sur la carte et le globe, dans le territoire de la première.
+fn positions_de(positions: &[beta1_common::protocol::PositionVue], numeros: &[u32]) -> Vec<beta1_common::geo::Pos> {
+    let mut v: Vec<_> = positions.iter().filter(|p| numeros.contains(&p.numero)).map(|p| p.pos()).collect();
+    if let Some(zone) = v.first().map(|p| p.tile.zone()) {
+        v.retain(|p| p.tile.zone() == zone);
+    }
+    v
+}
+
 /// La caméra suit les unités suivies : son point visé glisse vers leur centre.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn suivre(
@@ -965,8 +975,10 @@ pub(crate) fn suivre(
         .collect();
     let en_mer = commandement::milieu(&navires);
     let en_vol = commandement::milieu(&munitions.iter().map(|m| m.0).collect::<Vec<_>>());
+    // Suivies d'une alerte lointaine : la caméra va d'abord où elles sont, et les voit.
+    let de_loin = || commandement::milieu(&positions_de(&s.positions, numeros));
     // À l'impact, la munition disparaît : le suivi s'arrête, la caméra reste sur le point d'impact.
-    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_mer).or(en_vol) else {
+    let Some(but) = commandement::centre(&choix, &unites, &aeronefs).or(en_mer).or(en_vol).or_else(de_loin) else {
         // Plus rien à suivre (perdues, à bord, hors de la sélection).
         suivi.0 = None;
         return;
@@ -1002,9 +1014,9 @@ pub(crate) fn transborder(
     toast: &mut impl Annoncer,
 ) {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
-    let mut engins = commandement::engins(&sel.selection, &navires, c);
+    let mut engins = commandement::navires::engins(&sel.selection, &navires, c);
     if engins.is_empty() {
-        engins = commandement::engins_de(navire, &navires, c);
+        engins = commandement::navires::engins_de(navire, &navires, c);
     }
     saisie.abandonner();
     if engins.is_empty() {
@@ -1040,7 +1052,7 @@ pub(crate) fn debarquer_navire(
 /// d'engins ([`transborder`]).
 pub(crate) fn navire_a_debarquer(sel: &SelectionRes, s: &crate::state::ClientState) -> Option<u32> {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
-    let n = commandement::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
+    let n = commandement::navires::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
     (!navires.iter().any(|x| x.numero == n && x.embarcations > 0)).then_some(n)
 }
 
@@ -1066,15 +1078,15 @@ fn ordres(
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
     let flotte = sel.connues.navires(&s.navires);
-    let engins = !commandement::engins(&sel.selection, &flotte, c).is_empty();
-    let porteur = commandement::porteur(&sel.selection, &flotte, c);
+    let engins = !commandement::navires::engins(&sel.selection, &flotte, c).is_empty();
+    let porteur = commandement::navires::porteur(&sel.selection, &flotte, c);
     // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
     let largage = !engins
         && porteur.is_none()
         && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
-    // Choisies de loin, sur la carte ou le globe : elles rejoignent et tiennent.
+    // Choisies de loin, sur la carte ou le globe, ou en haute mer : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
-    let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
+    let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
     let mut survol = None;
     // La liste des lots couvre la barre : ni survol ni clic au travers.
     let couverte = saisie.choisir_lot;

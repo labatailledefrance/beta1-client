@@ -8,18 +8,20 @@
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::{Catalogue, IdRessource};
+use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, CargaisonVue, DepotVue, Destination, EmballeVue, Forme, MunitionVue, NavireVue, PhaseVol,
-    TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
+    AeronefVue, CargaisonVue, DepotVue, Destination, EmballeVue, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND,
+    U_EN_MARCHE, U_MORDUE, UniteVue,
 };
 
 use crate::itineraires::{ItineraireRecu, Route};
-use crate::nombres::{milliers, quantite};
+use crate::nombres::milliers;
 use crate::selection::{Selection, phase};
 use crate::symboles::Symbole;
 use crate::textes::Textes;
+
+pub mod navires;
 
 /// Distance (m) au-delà de laquelle un véhicule n'est pas proposé pour embarquer.
 pub const PORTEE_EMBARQUER: f32 = 500.0;
@@ -91,184 +93,8 @@ impl Carte {
     }
 }
 
-/// Cartes des navires choisis, par type : état, unités à bord ; leurs embarcations et leurs
-/// stocks à bord en cargaison. `noms` : le nom de chaque navire du scénario, par rang ; un
-/// navire choisi seul de son type porte le sien (« Tonnerre (PHA) »).
-pub fn cartes_navires(
-    sel: &Selection,
-    navires: &[beta1_common::protocol::NavireVue],
-    c: Option<&Catalogue>,
-    textes: &Textes,
-    nom_propre: impl Fn(u16) -> Option<String>,
-) -> Vec<Carte> {
-    let mut par: BTreeMap<u16, (Carte, u32, u32, u16)> = BTreeMap::new();
-    for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
-        let (carte, embarcations, tonnes, _) = par.entry(n.genre).or_insert_with(|| {
-            let carte = Carte {
-                cle: (3, n.genre),
-                nom: c.map_or_else(|| format!("navire {}", n.genre), |c| textes.nom_navire(c, n.genre)),
-                symbole: Symbole::Navire,
-                nombre: 0,
-                mordues: 0,
-                etat: Etat::Arret,
-                membres: Vec::new(),
-                carburant: None,
-                passagers: None,
-                avaries: [0; 2],
-                numeros: Vec::new(),
-                armes: Vec::new(),
-                cargaison: None,
-                abri: None,
-            };
-            (carte, 0, 0, n.rang)
-        });
-        carte.nombre += 1;
-        carte.membres.push(false);
-        carte.numeros.push(n.numero);
-        let etat = crate::selection::marche_navire(n);
-        // Le plus remarquable l'emporte : en navette, puis échoué, puis en route, puis à flot.
-        let rang = |e: &Etat| match e {
-            Etat::Vol(x) if x.starts_with("navette") => 4,
-            Etat::Vol("échoué") => 3,
-            Etat::Vol("en route") => 2,
-            Etat::Vol(_) => 1,
-            _ => 0,
-        };
-        if rang(&Etat::Vol(etat)) > rang(&carte.etat) {
-            carte.etat = Etat::Vol(etat);
-        }
-        *carte.passagers.get_or_insert(0) += u32::from(n.unites);
-        *embarcations += u32::from(n.embarcations);
-        *tonnes = tonnes.saturating_add(n.tonnes);
-    }
-    par.into_values()
-        .map(|(mut carte, embarcations, tonnes, rang)| {
-            let mut a_bord = Vec::new();
-            if embarcations > 0 {
-                a_bord.push(("Embarcations".to_owned(), embarcations.to_string()));
-            }
-            if tonnes > 0 {
-                a_bord.push(("Stocks".to_owned(), format!("{} t", milliers(u64::from(tonnes)))));
-            }
-            carte.cargaison = (!a_bord.is_empty()).then_some(a_bord);
-            if let (1, Some(nom)) = (carte.nombre, nom_propre(rang).filter(|n| !n.is_empty())) {
-                carte.nom = format!("{nom} ({})", carte.nom);
-            }
-            carte
-        })
-        .collect()
-}
-
-/// Soute d'aviation d'un navire choisi seul, ressource par ressource, pour sa carte.
-pub fn soute_aviation(
-    numeros: &[u32],
-    soutes: &[DepotVue],
-    c: Option<&Catalogue>,
-    textes: &Textes,
-) -> Vec<(String, String)> {
-    let [numero] = numeros else { return Vec::new() };
-    let Some(d) = soutes.iter().find(|d| d.navire == Some(*numero)) else { return Vec::new() };
-    d.stocks
-        .iter()
-        .map(|&(r, q)| {
-            let id = IdRessource(r);
-            let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
-            (format!("Pont : {nom}"), quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
-        })
-        .collect()
-}
-
-/// Formations à bord des navires choisis (G-06), par leur nom, la plus haute de chacune, dans
-/// l'ordre de l'organigramme : au plus `max` noms, puis combien d'autres. Un engin de
-/// débarquement n'y compte que pour ce qu'il a pris au navire qu'il vide.
-pub fn formations_a_bord(
-    sel: &Selection,
-    organigramme: &crate::organigramme::Organigramme,
-    c: Option<&Catalogue>,
-    textes: &Textes,
-    max: usize,
-) -> Option<String> {
-    let o = &organigramme.formations;
-    let a_bord = |n: Option<u32>| n.is_some_and(|n| sel.0.contains(&n));
-    let hautes: Vec<u32> = o
-        .values()
-        .filter(|f| a_bord(f.navire) && !f.parent.and_then(|p| o.get(&p)).is_some_and(|p| a_bord(p.navire)))
-        .map(|f| f.numero)
-        .collect();
-    let noms: Vec<String> = hautes.iter().take(max).map(|&f| organigramme.nom(f, c, textes)).collect();
-    match hautes.len().saturating_sub(max) {
-        _ if noms.is_empty() => None,
-        0 => Some(noms.join(", ")),
-        reste => Some(format!("{}, et {reste} autre{}", noms.join(", "), if reste > 1 { "s" } else { "" })),
-    }
-}
-
 /// Rayon d'une zone à bâtir, à approvisionner ou à décontaminer (m) : celui du serveur.
 pub const RAYON_ZONE: f32 = 60.0;
-/// Un engin libre à moins de cela d'un navire peut le vider sans qu'on l'ait choisi (m).
-const PORTEE_ENGINS: f32 = 2000.0;
-
-/// Ce type de navire est un engin de débarquement.
-pub fn embarcation(c: Option<&Catalogue>, genre: u16) -> bool {
-    c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.embarcation)
-}
-
-/// Le navire a des unités ou des stocks à débarquer.
-pub fn a_debarquer(n: &NavireVue) -> bool {
-    n.unites > 0 || n.tonnes > 0
-}
-
-/// Engins de débarquement parmi les navires choisis : ceux qui font la navette.
-pub fn engins(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
-    navires.iter().filter(|n| sel.0.contains(&n.numero) && embarcation(c, n.genre)).map(|n| n.numero).collect()
-}
-
-/// Le seul navire choisi qu'on puisse vider, sans engin de débarquement choisi avec lui : la
-/// navette se commande aussi depuis lui.
-pub fn porteur(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Option<u32> {
-    let mut choisis = navires.iter().filter(|n| sel.0.contains(&n.numero));
-    let (n, autre) = (choisis.next()?, choisis.next());
-    (autre.is_none() && !embarcation(c, n.genre) && a_debarquer(n)).then_some(n.numero)
-}
-
-/// Qui vide le navire `navire` quand on n'a choisi aucun engin : lui-même, s'il en porte (il les
-/// met à l'eau et chacun fait la navette), les engins qui le vident déjà, et ceux qui attendent
-/// près de lui, plus près que de tout autre navire. Croissants.
-pub fn engins_de(navire: u32, navires: &[NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
-    let Some(porteur) = navires.iter().find(|n| n.numero == navire) else { return Vec::new() };
-    let grands = || navires.iter().filter(|n| !embarcation(c, n.genre));
-    let libre = |n: &NavireVue| {
-        let d = n.pos.distance(porteur.pos);
-        n.navette.is_none()
-            && n.but.is_none()
-            && n.patrouille.is_none()
-            && d <= PORTEE_ENGINS
-            && grands().all(|g| g.numero == navire || g.pos.distance(n.pos) > d)
-    };
-    let mut v: Vec<u32> = navires
-        .iter()
-        .filter(|n| embarcation(c, n.genre) && (n.navette.is_some_and(|x| x.navire == navire) || libre(n)))
-        .map(|n| n.numero)
-        .collect();
-    if porteur.embarcations > 0 {
-        v.push(navire);
-    }
-    v.sort_unstable();
-    v
-}
-
-/// Navire sous le point `p` qu'une navette peut vider : le plus proche parmi ceux qui ne sont
-/// pas des engins de débarquement, à moins de la moitié de sa longueur ou de `rayon`.
-pub fn navire_a_vider(p: Pos, navires: &[NavireVue], c: Option<&Catalogue>, rayon: f32) -> Option<u32> {
-    navires
-        .iter()
-        .filter(|n| !embarcation(c, n.genre))
-        .map(|n| (n.pos.distance(p), n))
-        .filter(|(d, n)| *d <= crate::selection::rayon_navire(c, n.genre).max(rayon))
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.numero.cmp(&b.1.numero)))
-        .map(|(_, n)| n.numero)
-}
-
 /// Cartes des unités choisies de loin (`lointaines`, sur la carte ou le globe), connues
 /// par leur seule position : par sorte et par type, « hors de vue ».
 pub fn cartes_lointaines(
@@ -793,50 +619,25 @@ pub fn ordre_en_cours(
     Some(OrdreEnCours::Rejoindre { but: premier, distance, secondes, route })
 }
 
-/// Ordre en cours de navires choisis : la route du plus long à arriver. Le point affiché est
-/// celui du premier ; une navette n'a pas d'autre ordre que son étape, sur sa carte.
-pub fn ordre_des_navires(
-    sel: &Selection,
-    navires: &[beta1_common::protocol::NavireVue],
-    c: Option<&Catalogue>,
-    itineraires: &BTreeMap<u32, ItineraireRecu>,
-) -> Option<OrdreEnCours> {
-    let choisis: Vec<&beta1_common::protocol::NavireVue> =
-        navires.iter().filter(|n| sel.0.contains(&n.numero)).collect();
-    if let Some(p) = choisis.first()?.patrouille
-        && choisis.iter().all(|n| n.patrouille.is_some_and(|q| q.forme == p.forme))
-    {
-        return Some(OrdreEnCours::Patrouiller { forme: p.forme, rayon: p.rayon });
-    }
-    let en_route: Vec<_> = choisis.iter().copied().filter(|n| n.but.is_some()).collect();
-    let Some((premier, but)) = en_route.first().and_then(|n| Some((*n, n.but?))) else {
-        return choisis.iter().all(|n| n.navette.is_none()).then_some(OrdreEnCours::Tenir);
-    };
-    let route = crate::itineraires::route_des_navires(&en_route, itineraires);
-    if let Route::Reelle(r) = &route {
-        return Some(OrdreEnCours::Rejoindre { but, distance: r.distance, secondes: r.secondes, route });
-    }
-    let distance = premier.pos.distance(but);
-    let vitesse = c.and_then(|c| c.navires().get(usize::from(premier.genre))).map(|t| t.vitesse);
-    let secondes = vitesse.filter(|v| *v > 0.0).map(|v| distance / v);
-    Some(OrdreEnCours::Rejoindre { but, distance, secondes, route })
-}
-
-/// « 412 m », « 1,2 km », « 38 km ».
+/// « 412 m », « 1,2 km », « 38 km », « 6 800 km ».
 pub fn distance(m: f32) -> String {
     if m < 1000.0 {
         format!("{} m", (m / 10.0).round() as u32 * 10)
     } else if m < 10_000.0 {
         format!("{} km", virgule(m / 1000.0))
     } else {
-        format!("{} km", (m / 1000.0).round() as u32)
+        format!("{} km", milliers((m / 1000.0).round() as u64))
     }
 }
 
-/// « ≈ 5 min », « ≈ 1 h 20 ».
+/// « ≈ 5 min », « ≈ 1 h 20 », « ≈ 13 j 4 h ».
 pub fn duree(s: f32) -> String {
     let mn = (s / 60.0).round().max(1.0) as u32;
-    if mn < 60 { format!("≈ {mn} min") } else { format!("≈ {} h {:02}", mn / 60, mn % 60) }
+    match (mn, mn / 60) {
+        (0..60, _) => format!("≈ {mn} min"),
+        (_, h @ 0..24) => format!("≈ {h} h {:02}", mn % 60),
+        (_, h) => format!("≈ {} j {} h", h / 24, h % 24),
+    }
 }
 
 /// Détail d'un trajet : « 1,2 km · ≈ 15 min » par la route réelle ; à vol d'oiseau
@@ -1305,7 +1106,7 @@ pub(crate) mod tests {
         ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
     };
     use beta1_common::geo::TileId;
-    use beta1_common::protocol::{Attelage, EtatItineraire, EtatVehicule, PointItineraire};
+    use beta1_common::protocol::{Attelage, EtatItineraire, EtatVehicule, NavireVue, PointItineraire};
 
     pub(crate) const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
 
@@ -1440,44 +1241,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn cartes_des_navires() {
-        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue};
-        let n = |numero, genre, echoue, unites, embarcations| NavireVue {
-            numero,
-            genre,
-            pos: Pos::new(141, 6829, 0.0, 0.0),
-            cap: 0,
-            echoue,
-            but: None,
-            patrouille: None,
-            unites,
-            embarcations,
-            tonnes: 0,
-            rang: numero as u16 - 1,
-            navette: None,
-            colons: 0,
-        };
-        let t = Textes::default();
-        let noms = |rang: u16| Some(if rang == 0 { "Tonnerre" } else { "" }.to_owned());
-        let mut navires = [n(1, 0, false, 0, 2), n(2, 1, false, 11, 0), n(3, 1, true, 2, 0), n(4, 1, false, 0, 0)];
-        navires[0].tonnes = 1254;
-        let k = cartes_navires(&sel(&[1, 2, 3]), &navires, None, &t, noms);
-        assert_eq!(k.len(), 2);
-        assert_eq!((k[0].nombre, k[0].etat.clone(), k[0].symbole), (1, Etat::Vol("à flot"), Symbole::Navire));
-        assert_eq!(k[0].nom, "Tonnerre (navire 0)");
-        let cargaison =
-            vec![("Embarcations".to_owned(), "2".to_owned()), ("Stocks".to_owned(), "1\u{202f}254 t".to_owned())];
-        assert_eq!(k[0].cargaison, Some(cargaison));
-        // Deux EDA-R choisies (la quatrième ne l'est pas) : l'échouée l'emporte, leurs unités s'ajoutent.
-        assert_eq!((k[1].nombre, k[1].etat.clone(), k[1].passagers), (2, Etat::Vol("échoué"), Some(13)));
-        assert_eq!((k[1].numeros.clone(), k[1].nom.as_str(), &k[1].cargaison), (vec![2, 3], "navire 1", &None));
-        // Une navette l'emporte sur l'échouage.
-        navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
-        let k = cartes_navires(&sel(&[2, 3]), &navires, None, &t, noms);
-        assert_eq!(k[0].etat, Etat::Vol("navette : charge"));
-    }
-
     /// Catalogue d'essai avec un engin de débarquement (0) et un ferry (1).
     pub(crate) fn avec_navires() -> Catalogue {
         let mut c = contenu();
@@ -1520,140 +1283,11 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn qui_vide_un_navire() {
-        use beta1_common::protocol::{EtapeNavette, NavetteVue};
-        let c = avec_navires();
-        let c = Some(&c);
-        let plein = |n: NavireVue| NavireVue { unites: 87, ..n };
-        // Deux PHA à un kilomètre l'un de l'autre, leurs engins à l'eau près d'eux.
-        let mut navires =
-            vec![plein(n(1, 1, 0.0)), plein(n(2, 1, 1000.0)), n(3, 0, 150.0), n(4, 0, 900.0), n(5, 0, -300.0)];
-        assert_eq!(engins_de(1, &navires, c), vec![3, 5], "chacun les siens");
-        assert_eq!(engins_de(2, &navires, c), vec![4]);
-        // Un engin qui vide déjà l'autre, ou qu'on a envoyé ailleurs, n'est pas pris.
-        navires[2].navette = Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage });
-        navires[4].but = Some(BREST);
-        assert_eq!(engins_de(1, &navires, c), Vec::<u32>::new());
-        assert_eq!(engins_de(2, &navires, c), vec![3, 4], "le sien continue");
-        // Il en porte à son radier : l'ordre lui est donné aussi.
-        navires[0].embarcations = 2;
-        assert_eq!(engins_de(1, &navires, c), vec![1]);
-        // Le navire à vider choisi seul ; avec un engin, c'est l'engin qu'on commande.
-        assert_eq!(porteur(&sel(&[1]), &navires, c), Some(1));
-        assert_eq!(porteur(&sel(&[1, 3]), &navires, c), None);
-        assert_eq!(porteur(&sel(&[3]), &navires, c), None);
-        navires[0].unites = 0;
-        assert_eq!(porteur(&sel(&[1]), &navires, c), None, "plus rien à débarquer");
-    }
-
-    #[test]
-    fn navire_a_vider_et_engins() {
-        let c = avec_navires();
-        let navires = [n(1, 0, 0.0), n(2, 1, 60.0), n(3, 1, 500.0)];
-        assert_eq!(engins(&sel(&[1, 2]), &navires, Some(&c)), vec![1]);
-        // Un clic choisit la coque sous la souris, même contre celle d'un navire plus grand.
-        let bord = [n(1, 0, 0.0), n(2, 1, 0.0)];
-        let bord = [bord[0], beta1_common::protocol::NavireVue { pos: BREST.offset([0.0, 14.0]), ..bord[1] }];
-        let mut s = Selection::default();
-        let cibles = crate::selection::cibles_navires(&bord, Some(&c), |_| None);
-        s.cliquer(&cibles, BREST, 1.5, false);
-        assert!(s.0.contains(&1) && s.0.len() == 1);
-        s.cliquer(&cibles, BREST.offset([80.0, 14.0]), 1.5, false);
-        assert!(s.0.contains(&2) && s.0.len() == 1);
-        s.cliquer(&cibles, BREST.offset([0.0, 60.0]), 1.5, false);
-        assert!(s.0.is_empty(), "au large de la coque : rien");
-        // Un clic sur l'engin rangé contre le ferry désigne le ferry ; au large, rien.
-        assert_eq!(navire_a_vider(BREST, &navires, Some(&c), 1.5), Some(2));
-        assert_eq!(navire_a_vider(BREST.offset([420.0, 0.0]), &navires, Some(&c), 1.5), Some(3));
-        assert_eq!(navire_a_vider(BREST.offset([280.0, 0.0]), &navires, Some(&c), 1.5), None);
-    }
-
-    #[test]
-    fn route_d_un_navire() {
-        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue};
-        let n = |numero, x, but| NavireVue {
-            numero,
-            genre: 0,
-            pos: BREST.offset([x, 0.0]),
-            cap: 0,
-            echoue: false,
-            but,
-            patrouille: None,
-            unites: 0,
-            embarcations: 0,
-            tonnes: 0,
-            rang: 0,
-            navette: None,
-            colons: 0,
-        };
-        let but = BREST.offset([0.0, 6_000.0]);
-        let mut navires = [n(1, 0.0, Some(but)), n(2, 500.0, Some(but.offset([500.0, 0.0]))), n(3, 0.0, None)];
-        let mut its = BTreeMap::new();
-        let ordre = |s: &[u32], navires: &[NavireVue], its: &BTreeMap<u32, ItineraireRecu>| {
-            ordre_des_navires(&sel(s), navires, None, its)
-        };
-        assert_eq!(ordre(&[3], &navires, &its), Some(OrdreEnCours::Tenir));
-        assert_eq!(ordre(&[9], &navires, &its), None);
-        // Sans route connue, à vol d'oiseau ; puis celle du plus long à arriver, par le détour.
-        assert!(
-            matches!(ordre(&[1], &navires, &its), Some(OrdreEnCours::Rejoindre { distance, route: Route::Droite, .. }) if (distance - 6_000.0).abs() < 1.0)
-        );
-        let pret = |depart: Pos, points: Vec<Pos>| ItineraireRecu {
-            etat: EtatItineraire::Pret,
-            depart,
-            points: points.into_iter().map(|p| PointItineraire::new(p, 10.0)).collect(),
-            suite: Default::default(),
-        };
-        its.insert(1, pret(navires[0].pos, vec![BREST.offset([8_000.0, 0.0]), but]));
-        its.insert(2, pret(navires[1].pos, vec![but]));
-        let Some(OrdreEnCours::Rejoindre { distance, secondes, .. }) = ordre(&[1, 2, 3], &navires, &its) else {
-            panic!()
-        };
-        assert!((distance - 18_000.0).abs() < 5.0 && secondes.is_some_and(|s| (s - 1_800.0).abs() < 5.0));
-        its.insert(
-            2,
-            ItineraireRecu { etat: EtatItineraire::Echec, depart: BREST, points: vec![], suite: Default::default() },
-        );
-        assert!(matches!(ordre(&[1, 2], &navires, &its), Some(OrdreEnCours::Rejoindre { route: Route::Aucune, .. })));
-        // Une navette à quai dit ce qu'elle fait sur sa carte, pas ici.
-        navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
-        assert_eq!(ordre(&[3], &navires, &its), None);
-    }
-
-    #[test]
-    fn formations_a_bord_d_un_navire() {
-        use beta1_common::protocol::{Echelon, FormationVue, Plages};
-        let f = |numero, parent: Option<u32>, navire| FormationVue {
-            numero,
-            modele: None,
-            echelon: if parent.is_some() { Echelon::Compagnie } else { Echelon::Regiment },
-            parent,
-            ordinal: numero as u8 + 1,
-            regiment: None,
-            membres: Plages::default(),
-            consigne: 0,
-            but: None,
-            propre: false,
-            dissoute: false,
-            navire,
-        };
-        let mut o = crate::organigramme::Organigramme::default();
-        // Deux régiments sur le navire 50 ; une compagnie du premier déjà sur l'engin 70.
-        o.recevoir(vec![f(0, None, Some(50)), f(1, Some(0), Some(70)), f(2, Some(0), Some(50)), f(3, None, Some(50))]);
-        let t = Textes::default();
-        let a_bord = |s: &[u32], max| formations_a_bord(&sel(s), &o, None, &t, max);
-        assert_eq!(a_bord(&[50], 8).as_deref(), Some("1er régiment, 4e régiment"));
-        assert_eq!(a_bord(&[50], 1).as_deref(), Some("1er régiment, et 1 autre"));
-        assert_eq!(a_bord(&[70], 8).as_deref(), Some("2e compagnie, 1er régiment"));
-        assert_eq!(a_bord(&[60], 8), None);
-    }
-
     fn catalogue() -> Catalogue {
         Catalogue::new(contenu()).unwrap()
     }
 
-    fn sel(n: &[u32]) -> Selection {
+    pub(crate) fn sel(n: &[u32]) -> Selection {
         Selection(n.iter().copied().collect())
     }
 
@@ -1835,7 +1469,9 @@ pub(crate) mod tests {
         assert_eq!(ordre_en_cours(&sel(&[0, 1]), &unites, &[], Some(&c), &BTreeMap::new()), Some(OrdreEnCours::Divers));
         assert_eq!(distance(1234.0), "1,2 km");
         assert_eq!(distance(38_400.0), "38 km");
+        assert_eq!(distance(6_812_000.0), "6\u{202f}812 km");
         assert_eq!(duree(4_800.0), "≈ 1 h 20");
+        assert_eq!(duree(28.5 * 3_600.0), "≈ 1 j 4 h");
     }
 
     #[test]
