@@ -240,6 +240,7 @@ mod tests {
             munitions: [None; 4],
             tourelle: None,
             sante: None,
+            tache: Default::default(),
         }
     }
 

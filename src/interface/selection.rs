@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::apercus::{Sujet, vignette};
+use beta1_common::protocol::Tache;
 
 #[derive(Component)]
 pub(super) struct CarteSel(pub(super) Vec<u32>);
@@ -28,8 +29,8 @@ pub(super) struct ModeleSelection {
     pub(super) colons: (Vec<u32>, u32),
     /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
     pub(super) fiche: Option<commandement::Fiche>,
-    /// Colons qui vivent dans le bâtiment ouvert.
-    pub(super) habitants: u32,
+    /// Qui vit dans le bâtiment ouvert, en mots : ses colons, ou les survivants qui s'y tiennent ; vide : personne.
+    pub(super) habitants: String,
 }
 
 /// Lignes au plus de la fiche d'un contenant.
@@ -53,9 +54,12 @@ pub(super) const FORMATIONS_A_BORD: usize = 8;
 #[derive(Component)]
 pub(super) struct OrdreDetail;
 
-/// Nom et détail de l'ordre en cours.
-pub(super) fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
+/// Nom et détail de l'ordre en cours ; la tâche commune des choisis (`tache`) dit pourquoi ils y vont, ou ce
+/// qu'ils font là où ils sont.
+pub(super) fn ordre_texte(o: &OrdreEnCours, tache: Option<Tache>) -> (&'static str, String) {
+    let travail = tache.filter(|t| !matches!(t, Tache::Tenir | Tache::Rejoindre)).map(crate::actions::nom_tache);
     match o {
+        OrdreEnCours::Tenir if travail.is_some() => (travail.unwrap_or_default(), "sur place".to_owned()),
         OrdreEnCours::Tenir => ("Tenir", "tient sa position et se défend".to_owned()),
         OrdreEnCours::Divers => ("Divers", "ordres différents".to_owned()),
         OrdreEnCours::Appareils(nom, quoi) => (nom, (*quoi).to_owned()),
@@ -71,7 +75,7 @@ pub(super) fn ordre_texte(o: &OrdreEnCours) -> (&'static str, String) {
             ),
         ),
         OrdreEnCours::Rejoindre { distance, secondes, route, .. } => {
-            ("Rejoindre", commandement::trajet(*distance, *secondes, route))
+            (travail.unwrap_or("Rejoindre"), commandement::trajet(*distance, *secondes, route))
         }
     }
 }
@@ -131,7 +135,7 @@ pub(super) fn selection(
         // Un bâtiment, rien de choisi : sa fiche seule.
         if m.cartes.is_empty() {
             if let Some(f) = &m.fiche {
-                fiche(p, f, &s.unites, m.habitants);
+                fiche(p, f, &s.unites, &m.habitants);
             }
             return;
         }
@@ -219,7 +223,7 @@ pub(super) fn selection(
         );
         // Le seul véhicule ou aéronef choisi : qui est à bord.
         if let Some(f) = &m.fiche {
-            fiche(p, f, &s.unites, m.habitants);
+            fiche(p, f, &s.unites, &m.habitants);
         }
     });
     *avant = m;
@@ -230,6 +234,7 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
+    let tache = crate::actions::tache(&sel.selection.0, &unites);
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
         .or_else(|| {
             let navires = sel.connues.navires(&s.navires);
@@ -239,7 +244,7 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
             // Sans but, mais au travail (chargement, emballage…) : elles ne tiennent pas.
             let sans_but = matches!(o, OrdreEnCours::Tenir);
             let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
-            travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o)))
+            travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o, tache)))
         });
     // Un bâtiment, rien de choisi : sa fiche.
     let ouvert = sel.batiment.filter(|_| sel.selection.0.is_empty());
@@ -251,7 +256,7 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             let navires = sel.connues.navires(&s.navires);
-            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, &s.noms_navires);
+            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, |r| s.nom_navire(r));
             for carte in &mut flotte {
                 let soute = commandement::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
                 if !soute.is_empty() {
@@ -277,13 +282,20 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
         a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
         colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
-        habitants: ouvert.map_or(0, |b| crate::colons::presents(&s.habitants, b)),
+        habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         fiche: match ouvert {
             Some(b) => Some(commandement::fiche_batiment(b, &s.batiments, &s.unites, c, &textes)),
             None => commandement::fiche_vehicule(&sel.selection, &unites, &aeronefs, &s.passagers, c, &textes),
         },
     };
     (m, ordre)
+}
+
+/// Qui vit dans le bâtiment `b` (sa tile, son identifiant), en mots.
+fn habitants(s: &crate::state::ClientState, b: (beta1_common::geo::TileId, u64)) -> Option<String> {
+    let poche = crate::poches::retranches(s.scenario(), &s.poches, b.1, s.tick.unwrap_or_default());
+    let colons = crate::colons::presents(&s.habitants, b);
+    poche.or_else(|| (colons > 0).then(|| format!("Logement : {}", crate::colons::en_mots(colons))))
 }
 
 /// Largeur d'une carte (px) : trois par rangée ; et celle de son modèle.
@@ -400,7 +412,7 @@ pub(super) fn fiche(
     p: &mut ChildSpawnerCommands,
     f: &commandement::Fiche,
     unites: &[beta1_common::protocol::UniteVue],
-    habitants: u32,
+    habitants: &str,
 ) {
     use commandement::Contenant;
     let batiment = f.contenant == Contenant::Batiment;
@@ -427,7 +439,7 @@ pub(super) fn fiche(
                 l.spawn(titre(&f.nom, 26.0));
             }
             let compte = match (f.nombre, batiment) {
-                (0, true) if habitants > 0 => format!("Logement : {}", crate::colons::en_mots(habitants)),
+                (0, true) if !habitants.is_empty() => habitants.to_owned(),
                 (0, true) => "Personne à l'intérieur".to_owned(),
                 (0, false) => "Personne à bord".to_owned(),
                 (n, _) => format!("{dedans} : {n}"),
@@ -442,8 +454,8 @@ pub(super) fn fiche(
                 bouton_fiche(l, tous, BoutonFiche::Ordres(o, tous));
             }
         });
-        if habitants > 0 && f.nombre > 0 {
-            b.spawn(texte(format!("Logement : {}", crate::colons::en_mots(habitants)), 17.0, DOUX));
+        if !habitants.is_empty() && f.nombre > 0 {
+            b.spawn(texte(habitants, 17.0, DOUX));
         }
         if f.zombies > 0 {
             let s = if f.zombies > 1 { "s" } else { "" };
@@ -583,5 +595,23 @@ pub(super) fn choisir_carte(
         } else {
             suivi.0 = Some(c.0.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_tache_dit_pourquoi_on_y_va() {
+        let but = beta1_common::geo::Pos::new(141, 6829, 0.0, 0.0);
+        let route =
+            OrdreEnCours::Rejoindre { but, distance: 400.0, secondes: None, route: crate::itineraires::Route::Aucune };
+        assert_eq!(ordre_texte(&route, None).0, "Rejoindre");
+        assert_eq!(ordre_texte(&route, Some(Tache::Tenir)).0, "Rejoindre", "un recul, sans ordre");
+        assert_eq!(ordre_texte(&route, Some(Tache::Charger)).0, "Charger");
+        assert_eq!(ordre_texte(&OrdreEnCours::Tenir, Some(Tache::Rejoindre)).0, "Tenir", "arrivée");
+        assert_eq!(ordre_texte(&OrdreEnCours::Tenir, Some(Tache::Livrer)), ("Livrer", "sur place".to_owned()));
+        assert_eq!(ordre_texte(&OrdreEnCours::Divers, Some(Tache::Livrer)).0, "Divers");
     }
 }

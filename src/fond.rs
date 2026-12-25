@@ -66,6 +66,7 @@ pub fn pieces(c: &Catalogue) -> Vec<UniteVue> {
             munitions: [Some(255), None, None, None],
             tourelle: None,
             sante: None,
+            tache: Default::default(),
         })
         .collect()
 }

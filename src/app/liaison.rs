@@ -362,21 +362,12 @@ fn recevoir_manifeste_tiles(texte: &str, requetes: &Requetes<Requete>, etat: &mu
     }
 }
 
-/// Noms des navires du scénario (« Tonnerre »), une fois connus le catalogue et le scénario
-/// que joue le serveur.
-pub(super) fn nommer_navires(serveur: Res<ServeurRes>, mut state: ResMut<StateRes>) {
-    if !state.0.noms_navires.is_empty() {
-        return;
-    }
-    let noms: Vec<String> = state
-        .0
-        .catalogue
-        .as_ref()
-        .and_then(|c| c.contenu().scenarios.iter().find(|s| s.id == serveur.scenario()))
-        .map(|s| s.navires.iter().map(|n| n.nom.clone()).collect())
-        .unwrap_or_default();
-    if !noms.is_empty() {
-        state.0.noms_navires = noms;
+/// Retrouve dans le catalogue le scénario que joue le serveur, une fois l'un et l'autre connus.
+pub(super) fn trouver_scenario(serveur: Res<ServeurRes>, mut state: ResMut<StateRes>) {
+    let scenarios = state.0.catalogue.as_ref().map(|c| &c.contenu().scenarios);
+    let rang = scenarios.and_then(|s| s.iter().position(|s| s.id == serveur.scenario()));
+    if state.0.rang_scenario != rang {
+        state.0.rang_scenario = rang;
     }
 }
 

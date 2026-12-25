@@ -5,14 +5,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use beta1_common::affichage::Affichage;
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, Scenario};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
-    ConstructionVue, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile,
-    MeteoLocale, MunitionVue, Plages, PositionVue, PrevisionVue, RejectReason, ServerMessage, SouffleArbres,
-    TICKS_PER_SECOND, TirVue, UniteVue,
+    ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile,
+    MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage,
+    SouffleArbres, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -42,6 +42,31 @@ pub struct ZombiesSuivis {
 }
 
 impl ZombiesSuivis {
+    /// Suit les zombies au tick `tick`, sur `total` dans le rayon : ceux qu'on ne suit plus, les nouveaux
+    /// (posés d'après la tile `ancre`), puis les estimes corrigées.
+    fn recevoir(
+        &mut self,
+        (tick, total): (u64, u32),
+        ancre: TileId,
+        retraits: &[u16],
+        poses: &[Pose],
+        corrections: &[Correction],
+    ) {
+        (self.tick, self.total) = (tick, total);
+        for n in retraits {
+            self.estimes.remove(n);
+        }
+        for p in poses {
+            self.estimes.insert(p.n, Estime { pos: p.pos(ancre), tick, cap: p.cap, ve: p.ve });
+        }
+        for c in corrections {
+            // Correction d'un numéro inconnu : message perdu en route ; ignorée.
+            if let Some(e) = self.estimes.get_mut(&c.n) {
+                *e = Estime { pos: c.pos(e.a(tick)), tick, cap: c.cap, ve: c.ve };
+            }
+        }
+    }
+
     /// Positions estimées `dt` ticks après le dernier message (fraction comprise).
     pub fn positions(&self, dt: f32) -> impl Iterator<Item = Pos> + '_ {
         self.positions_etats(dt).map(|(p, _)| p)
@@ -91,9 +116,10 @@ pub struct ClientState {
     pub aeronefs: Vec<AeronefVue>,
     /// Navires à flot proches de la vue (dernier message), numéros croissants.
     pub navires: Vec<beta1_common::protocol::NavireVue>,
-    /// Nom affiché de chaque navire du scénario, par rang (vide : sans nom), posé quand le
-    /// catalogue et l'état du serveur sont connus.
-    pub noms_navires: Vec<String>,
+    /// Rang, dans le catalogue, du scénario que joue le serveur ([`ClientState::scenario`]).
+    pub rang_scenario: Option<usize>,
+    /// Poches de survivants, au rang de celles du scénario (A-10).
+    pub poches: Vec<PocheVue>,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -233,7 +259,8 @@ impl Default for ClientState {
             unites: Vec::new(),
             aeronefs: Vec::new(),
             navires: Vec::new(),
-            noms_navires: Vec::new(),
+            rang_scenario: None,
+            poches: Vec::new(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -382,6 +409,16 @@ impl ClientState {
         self.vitesse.max(1.0) * f32::from(self.cadence) / 100.0
     }
 
+    /// Le scénario que joue le serveur, une fois connus le catalogue et l'état du serveur.
+    pub fn scenario(&self) -> Option<&Scenario> {
+        self.catalogue.as_ref()?.contenu().scenarios.get(self.rang_scenario?)
+    }
+
+    /// Nom propre du navire de rang `rang` dans le scénario (« Tonnerre ») ; vide : il n'en a pas.
+    pub fn nom_navire(&self, rang: u16) -> Option<String> {
+        self.scenario()?.navires.get(usize::from(rang)).map(|n| n.nom.clone())
+    }
+
     /// Garde l'accusé d'une pose, avec les seize derniers : l'interface montre ceux qu'elle n'a pas vus.
     fn noter_accuse(&mut self, jeton: u16, elements: u16, refus: Vec<(u16, beta1_common::protocol::RefusChantier)>) {
         let serie = self.accuses.last().map_or(1, |a| a.0 + 1);
@@ -434,22 +471,7 @@ impl ClientState {
             (
                 Ok(ServerMessage::Zombies { tick, ancre, total, retraits, poses, corrections }),
                 ConnectionStatus::Connected,
-            ) => {
-                let z = &mut self.zombies;
-                (z.tick, z.total) = (tick, total);
-                for n in retraits {
-                    z.estimes.remove(&n);
-                }
-                for p in poses {
-                    z.estimes.insert(p.n, Estime { pos: p.pos(ancre), tick, cap: p.cap, ve: p.ve });
-                }
-                for c in corrections {
-                    // Correction d'un numéro inconnu : message perdu en route ; ignorée.
-                    if let Some(e) = z.estimes.get_mut(&c.n) {
-                        *e = Estime { pos: c.pos(e.a(tick)), tick, cap: c.cap, ve: c.ve };
-                    }
-                }
-            }
+            ) => self.zombies.recevoir((tick, total), ancre, &retraits, &poses, &corrections),
             (Ok(ServerMessage::Densites { tiles, .. }), ConnectionStatus::Connected) => {
                 self.densites.extend(tiles.into_iter().map(|t| (t.tile, t.niveaux)));
                 self.version_densites += 1;
@@ -574,6 +596,7 @@ impl ClientState {
                 self.tick_votes = tick;
             }
             (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
+            (Ok(ServerMessage::Poches { poches, .. }), ConnectionStatus::Connected) => self.poches = poches,
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
@@ -786,6 +809,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn poches_recues() {
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let poches = vec![PocheVue { etat: beta1_common::protocol::EtatPoche::Tient, survivants: 80, jusqu_au: 900 }];
+        s.receive(&ServerMessage::Poches { tick: 10, poches: poches.clone() }.encode());
+        assert_eq!(s.poches, poches);
+    }
+
+    #[test]
     fn unites_et_tirs_recus() {
         use beta1_common::protocol::{TirVue, UniteVue};
         let mut s = ClientState::default();
@@ -801,6 +833,7 @@ pub(crate) mod tests {
             munitions: [None; 4],
             tourelle: None,
             sante: None,
+            tache: Default::default(),
         };
         let tir = TirVue::new(BREST, 0.0, BREST.offset([30.0, 0.0]), true, 0, 0).unwrap();
         s.receive(
@@ -941,6 +974,7 @@ pub(crate) mod tests {
             munitions: [None; 4],
             tourelle: None,
             sante: None,
+            tache: Default::default(),
         };
         let pieces = vec![unite(4, BREST), unite(5, BREST.offset([500.0, 0.0]))];
         let unites = |tick, tirs| {
