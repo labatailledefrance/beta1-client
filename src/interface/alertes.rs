@@ -16,13 +16,14 @@
 
 use std::cmp::Reverse;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::TypeLieu;
 use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, Sorte, TICKS_PER_SECOND};
+use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
 
 use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
@@ -70,13 +71,39 @@ pub(super) struct ListeAlertes;
 #[derive(Component)]
 pub(super) struct BoutonAlerte(Vers);
 
-/// Où mène le clic sur une alerte.
+/// Où mène le clic sur une alerte, ou sur un endroit où il reste d'une ressource ([`super::recherche`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Vers {
     /// À une unité : choisie, la caméra la suit.
     Unite(u32),
     /// À un lieu : la vue y va.
     Lieu(Pos),
+}
+
+/// Ce qui change quand un clic mène quelque part.
+#[derive(SystemParam)]
+pub(super) struct Aller<'w> {
+    vue: Res<'w, crate::app::VueRes>,
+    suivi: ResMut<'w, Suivi>,
+    choisir: MessageWriter<'w, crate::app::Choisir>,
+    viser: MessageWriter<'w, crate::app::Viser>,
+}
+
+impl Aller<'_> {
+    /// Y mène.
+    pub(super) fn vers(&mut self, v: Vers) {
+        match v {
+            Vers::Lieu(p) if self.vue.0.is_some() => {
+                self.suivi.0 = None;
+                self.viser.write(crate::app::Viser::centre(p));
+            }
+            Vers::Lieu(_) => {}
+            Vers::Unite(n) => {
+                self.choisir.write(crate::app::Choisir { unites: [n].into(), oublier_batiment: false });
+                self.suivi.0 = Some(vec![n]);
+            }
+        }
+    }
 }
 
 /// Une alerte vue : son début et, une fois réglée, sa fin.
@@ -227,30 +254,6 @@ impl<'a> Noms<'a> {
     }
 }
 
-/// Nom d'une unité, d'un aéronef, d'un train ou d'un navire, où qu'il soit : un navire de près ou en haute mer a le sien, sinon son
-/// type.
-fn nom_unite(s: &ClientState, textes: Option<&Textes>, n: u32) -> Option<String> {
-    let (c, t) = s.catalogue.as_ref().zip(textes)?;
-    let en_vue = s.navires.iter().find(|x| x.numero == n).map(|x| (x.rang, x.genre));
-    if let Some((rang, genre)) = en_vue.or_else(|| s.haute_mer.traversee(n).map(|x| (x.rang, x.genre))) {
-        let propre = s.nom_navire(rang).filter(|nom| !nom.is_empty());
-        return Some(propre.unwrap_or_else(|| t.nom_navire(c, genre)));
-    }
-    if let Some(u) = s.unites.iter().find(|x| x.numero == n) {
-        return Some(t.nom_unite(c, u.genre));
-    }
-    if let Some(genre) = s.genre_train(n) {
-        return Some(t.nom_train(c, genre));
-    }
-    let p = s.positions.iter().find(|x| x.numero == n)?;
-    Some(match p.sorte {
-        Sorte::Unite => t.nom_unite(c, p.genre),
-        Sorte::Aeronef => t.nom_aeronef(c, p.genre),
-        Sorte::Navire => t.nom_navire(c, p.genre),
-        Sorte::Train => t.nom_train(c, p.genre),
-    })
-}
-
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
 /// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie, le nom d'une poche,
 /// d'une centrale ou d'un lieu, celui-ci d'après sa place.
@@ -261,7 +264,7 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
         let nom = construction.zip(noms).map(|(x, (c, t))| t.nom_construction(c, x.genre));
         nom.unwrap_or_else(|| format!("n° {n}"))
     } else if g.d_unite() {
-        nom_unite(s, textes, n).unwrap_or_else(|| format!("unité {n}"))
+        textes.and_then(|t| s.nom_de(t, n)).unwrap_or_else(|| format!("unité {n}"))
     } else if g == GenreAlerte::Vote {
         format!("n° {n}")
     } else if let (GenreAlerte::ColonieMenacee | GenreAlerte::ColonieAffamee, Some(c)) =
@@ -592,9 +595,8 @@ pub(super) fn liste(
     mut commands: Commands,
     state: Res<StateRes>,
     souris: Res<ButtonInput<MouseButton>>,
-    (sel, mut choisir): (Res<SelectionRes>, MessageWriter<crate::app::Choisir>),
-    mut suivi: ResMut<Suivi>,
-    (vue, mut viser): (Res<crate::app::VueRes>, MessageWriter<crate::app::Viser>),
+    sel: Res<SelectionRes>,
+    mut aller: Aller,
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
@@ -605,17 +607,7 @@ pub(super) fn liste(
     if souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        match b.0 {
-            Vers::Lieu(p) if vue.0.is_some() => {
-                suivi.0 = None;
-                viser.write(crate::app::Viser::centre(p));
-            }
-            Vers::Lieu(_) => {}
-            Vers::Unite(n) => {
-                choisir.write(crate::app::Choisir { unites: [n].into(), oublier_batiment: false });
-                suivi.0 = Some(vec![n]);
-            }
-        }
+        aller.vers(b.0);
     }
     let noms = Noms::new(&sel, &carte);
     let mots = |a: &AlerteVue| en_mots(s, noms, (a.genre, a.unite, a.pos));

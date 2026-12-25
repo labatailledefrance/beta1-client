@@ -5,7 +5,8 @@
 //! sol (en Logistique et en Construction, où il dit ce qui est à portée).
 //! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où. Une mairie en ruine y est dite telle, avec
 //! un bouton qui met en main le chantier de sa reconstruction (B-02) ; un lieu sans sa garnison, fermé, avec ce
-//! qui lui manque (LOCATIONS). Au-dessus des dépôts, les usines et les raffineries tenues ([`super::production`]).
+//! qui lui manque (LOCATIONS). Au-dessus des dépôts, les usines et les raffineries tenues ([`super::production`]) ; en
+//! tête, la recherche d'une ressource dans le monde entier ([`super::recherche`]).
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -132,9 +133,14 @@ pub(super) fn poser(commands: &mut Commands) {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
             i.spawn(titre("Logistique", 26.0));
             let colonne = Node { flex_direction: FlexDirection::Column, row_gap: px(6), ..default() };
-            let listes = children![(super::production::ListeSites, colonne.clone()), (ListeDepots, colonne.clone())];
+            i.spawn(super::recherche::champ());
+            let listes = children![
+                (super::recherche::ListeRecherche, colonne.clone()),
+                (super::production::ListeSites, colonne.clone()),
+                (ListeDepots, colonne.clone())
+            ];
             defilement::poser(i, e, colonne, listes);
-            i.spawn(texte("Clic sur un dépôt : y aller", 17.0, DOUX));
+            i.spawn(texte("Clic sur un dépôt ou un endroit : y aller", 17.0, DOUX));
         });
     });
 }

@@ -5,7 +5,8 @@
 //! un clic sur un dépôt dans le monde fait de même ; un clic sur un lot le retient ; un clic dans le monde donne la
 //! destination (`app::souris_unites`) : une unité à ravitailler, un dépôt, ou le sol
 //! (un dépôt au sol y naît). Toujours le plein (quantité 0) ; « Navette » en fait un
-//! ordre permanent qui recommence sans fin. Échap annule.
+//! ordre permanent qui recommence sans fin ; « Garder à bord » le fait partir dès le clic sur le lot, sans
+//! destination : chargé, le porteur attend le prochain ordre. Échap annule.
 //!
 //! La même liste met un lot en caisses, sur palettes ou en conteneurs, ou le déballe (D-05) : on
 //! choisit le travail en tête, puis un clic sur le lot donne l'ordre, sans destination. « Passer
@@ -25,7 +26,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
-use beta1_common::protocol::{Consigne, DepotVue};
+use beta1_common::protocol::{Consigne, DepotVue, Destination};
 
 use super::defilement::{self, MARGE};
 use super::patrouille::Patrouillage;
@@ -75,8 +76,10 @@ const TOUT: u16 = u16::MAX - 2;
 const TRACER: u16 = u16::MAX - 3;
 /// Ligne « Passer la cargaison à un véhicule » (pseudo-ressource).
 const TRANSVASER: u16 = u16::MAX - 4;
+/// Ligne « Garder à bord » de la liste (pseudo-ressource).
+const A_BORD: u16 = u16::MAX - 5;
 /// Premier des travaux de [`Travail::TOUS`], un par pseudo-ressource.
-const TRAVAUX: u16 = TRANSVASER - Travail::TOUS.len() as u16;
+const TRAVAUX: u16 = A_BORD - Travail::TOUS.len() as u16;
 
 /// Travail d'une pseudo-ressource.
 fn travail_de(r: u16) -> Option<Travail> {
@@ -87,7 +90,7 @@ fn travail_de(r: u16) -> Option<Travail> {
 pub(super) fn ouvrir(saisie: &mut super::saisie::SaisieOrdre, toast: &mut impl Annoncer) {
     saisie.abandonner();
     saisie.choisir_lot = true;
-    saisie.navette = false;
+    (saisie.navette, saisie.a_bord) = (false, false);
     saisie.travail = Travail::Charger;
     saisie.a_larguer.clear();
     saisie.depot_ouvert = None;
@@ -169,6 +172,8 @@ pub(super) struct Contenu<'a> {
     /// Navette de largage : lots cochés ; sinon, Charger en navette ou non.
     pub(super) largage: Option<&'a std::collections::BTreeSet<u16>>,
     pub(super) navette: bool,
+    /// Charger sans destination.
+    pub(super) a_bord: bool,
     /// Travail choisi ; `None` : aucun véhicule à fret choisi, qui seul emballe.
     pub(super) travail: Option<Travail>,
     /// Un véhicule choisi porte des conteneurs : ce qu'ils contiennent se charge aussi.
@@ -201,8 +206,12 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
         if x.travail.is_some() {
             v.push(ligne(0, TRANSVASER, "Passer la cargaison à un autre véhicule".to_owned(), String::new(), false));
         }
-        let oui = if x.navette { "oui" } else { "non" };
-        v.push(ligne(0, NAVETTE, "Navette : recommencer sans fin".to_owned(), oui.to_owned(), x.navette));
+        for (k, nom, choisi) in [
+            (NAVETTE, "Navette : recommencer sans fin", x.navette),
+            (A_BORD, "Garder à bord, sans décharger", x.a_bord),
+        ] {
+            v.push(ligne(0, k, nom.to_owned(), if choisi { "oui" } else { "non" }.to_owned(), choisi));
+        }
     }
     let deplie = deplie(x).filter(|_| !x.depots_seuls);
     for (d, depot, nom) in &x.depots {
@@ -242,7 +251,7 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
 
 /// Une ligne qui n'est pas un lot prend toute la largeur.
 fn pleine_largeur(l: &Ligne) -> bool {
-    l.ressource >= TRANSVASER
+    l.ressource >= A_BORD
 }
 
 /// Largeur d'une ligne (%) : les travaux trois par rang, les lots sur deux colonnes s'il y en a
@@ -257,8 +266,8 @@ fn largeur(l: &Ligne, double: bool) -> f32 {
     }
 }
 
-/// Clic sur une ligne de la liste ; rend l'ordre qu'il donne tout de suite (emballer, déballer),
-/// les autres attendent leur cible.
+/// Clic sur une ligne de la liste ; rend l'ordre qu'il donne tout de suite (emballer, déballer, garder à bord), les
+/// autres attendent leur cible.
 fn cliquer(
     &BoutonLot(depot, ressource): &BoutonLot,
     saisie: &mut super::saisie::SaisieOrdre,
@@ -267,7 +276,8 @@ fn cliquer(
     toast: &mut impl Annoncer,
 ) -> Option<Consigne> {
     match ressource {
-        NAVETTE => saisie.navette = !saisie.navette,
+        NAVETTE => (saisie.navette, saisie.a_bord) = (!saisie.navette, false),
+        A_BORD => (saisie.a_bord, saisie.navette) = (!saisie.a_bord, false),
         DEPOT => designer(saisie, depot, toast),
         TOUT | TRACER => {
             saisie.choisir_lot = false;
@@ -291,6 +301,10 @@ fn cliquer(
             let consigne = saisie.travail.consigne(depot, r);
             if consigne.is_some() {
                 return consigne;
+            }
+            if saisie.a_bord {
+                let vers = Destination::ABord;
+                return Some(Consigne::Charger { depot, ressource: r, quantite: 0.0, vers, navette: false });
             }
             saisie.lot = Some((depot, r));
             let quoi = if saisie.navette { "Navette" } else { "Charger" };
@@ -361,7 +375,10 @@ pub(super) fn choisir(
         };
         let consigne = cliquer(b, &mut saisie, &mut patrouillage, nom, &mut *toast);
         if let (Some(consigne), Some(connection)) = (consigne, &connection) {
-            let fret = commandement::vehicules_fret(&sel.selection, &unites, c);
+            let fret = match consigne {
+                Consigne::Charger { .. } => commandement::porteurs_fret(&sel.selection, &unites, &aeronefs, c),
+                _ => commandement::vehicules_fret(&sel.selection, &unites, c),
+            };
             super::envoyer(connection, vec![(fret, consigne)], None, &mut *toast);
         }
     }
@@ -392,6 +409,7 @@ pub(super) fn choisir(
         travail: (!commandement::vehicules_fret(&sel.selection, &unites, Some(c)).is_empty()).then_some(saisie.travail),
         largage: saisie.largage.then_some(&saisie.a_larguer),
         navette: saisie.navette,
+        a_bord: saisie.a_bord,
         ouvert: saisie.depot_ouvert,
     };
     let voulues = lignes(&contenu, c, textes);
@@ -403,6 +421,9 @@ pub(super) fn choisir(
         }
         _ if saisie.travail != Travail::Charger => {
             ("Charger", "Clic sur un lot : le traiter en entier, sur place · sur un dépôt : l'ouvrir · Échap : annuler")
+        }
+        _ if saisie.a_bord => {
+            ("Charger", "Clic sur un lot : en faire le plein et le garder · sur un dépôt : l'ouvrir · Échap : annuler")
         }
         _ => ("Charger", "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler"),
     };
@@ -469,8 +490,9 @@ mod tests {
         let ligne =
             |ressource| Ligne { depot: 1, ressource, nom: String::new(), quantite: String::new(), choisie: false };
         // Les travaux et les lignes de toute la largeur ne sont pas des lots.
-        let liste =
-            |lots: u16| -> Vec<Ligne> { [TRAVAUX, NAVETTE, DEPOT].into_iter().chain(0..lots).map(ligne).collect() };
+        let liste = |lots: u16| -> Vec<Ligne> {
+            [TRAVAUX, NAVETTE, A_BORD, DEPOT].into_iter().chain(0..lots).map(ligne).collect()
+        };
         assert!(!deux_colonnes(&liste(12), 1920.0));
         assert!(deux_colonnes(&liste(13), 1920.0));
         assert!(!deux_colonnes(&liste(13), 1280.0));
@@ -504,6 +526,7 @@ mod tests {
                 depots_seuls: false,
                 largage: coches,
                 navette: false,
+                a_bord: false,
                 travail: None,
                 leve: false,
                 ouvert,
@@ -514,7 +537,15 @@ mod tests {
         };
         assert_eq!(
             vues(contenu(None, None)),
-            [(0, NAVETTE, false), (0, DEPOT, false), (1, DEPOT, true), (1, 0, false), (1, 1, false), (2, DEPOT, false)]
+            [
+                (0, NAVETTE, false),
+                (0, A_BORD, false),
+                (0, DEPOT, false),
+                (1, DEPOT, true),
+                (1, 0, false),
+                (1, 1, false),
+                (2, DEPOT, false)
+            ]
         );
         // Navette de largage : tout le dépôt (5 + 1 t), tant que rien n'est coché.
         let l = lignes(&contenu(None, Some(&rien)), &c, &t);
@@ -525,11 +556,11 @@ mod tests {
         // n'emballe rien : aucun lot.
         let v = vues(Contenu { travail: Some(Travail::Charger), ..contenu(None, None) });
         assert_eq!(v[..7].iter().map(|x| x.2).collect::<Vec<_>>(), [true, false, false, false, false, false, false]);
-        assert_eq!((v[5].1, v[6].1, v.len()), (TRANSVASER, NAVETTE, 12));
+        assert_eq!((v[5].1, v[6].1, v[7].1, v.len()), (TRANSVASER, NAVETTE, A_BORD, 13));
         let v = vues(Contenu { travail: Some(Travail::Deballer), ..contenu(None, None) });
         assert_eq!(v[4..], [(0, TRAVAUX + 4, true), (0, DEPOT, false), (1, DEPOT, true), (2, DEPOT, false)]);
         assert_eq!((0..5).filter_map(|k| travail_de(TRAVAUX + k)).collect::<Vec<_>>(), Travail::TOUS);
-        assert_eq!((travail_de(0), travail_de(TRANSVASER)), (None, None));
+        assert_eq!([0, A_BORD, TRANSVASER].map(travail_de), [None; 3]);
         // Un camion à bras compte aussi ce qui est en conteneurs.
         let conteneurs = vec![ConteneurVue { contenu: vec![(1, 40.0)] }];
         let plein = DepotVue { conteneurs, ..d(1, &[(0, 5000.0)]) };

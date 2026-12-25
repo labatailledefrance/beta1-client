@@ -9,7 +9,7 @@
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::lieux::{CATEGORIES, Lieu, Lieux};
-use beta1_common::protocol::DepotVue;
+use beta1_common::protocol::{DepotVue, Garde};
 
 /// Nom affiché de chaque catégorie (ordre de [`CATEGORIES`]).
 pub const NOMS: [&str; 14] = [
@@ -201,27 +201,39 @@ pub fn nom_en(lieux: &Lieux, mut categories: impl Iterator<Item = u8>, pos: Pos)
 
 /// Lieu dont un dépôt porte les stocks : sa mairie, ou le lieu sur lequel il est posé.
 pub fn lieu_du_depot(lieux: &Lieux, d: &DepotVue) -> Option<usize> {
-    if d.fosse.is_some() {
-        return None;
-    }
-    let portee = if d.mairie { PORTEE_NOM } else { PORTEE_STOCKS };
-    let mut siennes = (0..CATEGORIES.len() as u8).filter(|c| est(*c, &["mairies"]) == d.mairie);
-    siennes.find_map(|c| proche(lieux, c, d.pos, portee))
+    lieu_des_stocks(lieux, Garde::du_depot(d), d.pos)
+}
+
+/// Lieu dont la mairie ou le dépôt `g`, en `pos`, porte les stocks.
+fn lieu_des_stocks(lieux: &Lieux, g: Garde, pos: Pos) -> Option<usize> {
+    let (mairie, portee) = match g {
+        Garde::Mairie(_) => (true, PORTEE_NOM),
+        Garde::Depot(_) => (false, PORTEE_STOCKS),
+        _ => return None,
+    };
+    let mut siennes = (0..CATEGORIES.len() as u8).filter(|c| est(*c, &["mairies"]) == mairie);
+    siennes.find_map(|c| proche(lieux, c, pos, portee))
 }
 
 /// Nom d'un dépôt dans les listes : celui de son lieu (« Mairie de Roscanvel », « Hôpital de la
 /// Cavale Blanche »), sinon « Mairie 32 », « Fosse commune 32 » ou « Dépôt 32 ».
 pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
-    let lieu = lieux.and_then(|l| l.lieux().get(lieu_du_depot(l, d)?));
+    nom_des_stocks(Garde::du_depot(d), Some(d.pos), lieux)
+}
+
+/// Nom de ce qui garde des stocks en `pos` : comme [`nom_depot`] ; un véhicule ou un navire, son seul numéro.
+pub fn nom_des_stocks(g: Garde, pos: Option<Pos>, lieux: Option<&Lieux>) -> String {
+    let lieu = lieux.zip(pos).and_then(|(l, p)| l.lieux().get(lieu_des_stocks(l, g, p)?));
     if let Some(l) = lieu.filter(|l| !l.nom.is_empty()) {
         return l.nom.clone();
     }
-    let sorte = match (d.mairie, d.fosse) {
-        (true, _) => "Mairie",
-        (_, Some(_)) => "Fosse commune",
-        _ => "Dépôt",
-    };
-    format!("{sorte} {}", d.numero)
+    match g {
+        Garde::Mairie(n) => format!("Mairie {n}"),
+        Garde::Fosse(n) => format!("Fosse commune {n}"),
+        Garde::Depot(n) => format!("Dépôt {n}"),
+        Garde::Vehicule(n) => format!("Véhicule {n}"),
+        Garde::Cale(n) => format!("Navire {n}"),
+    }
 }
 
 /// Ce que dit la bulle d'un lieu : son nom (sinon son type), ce qu'il est, où en est sa garnison ; dessous, une

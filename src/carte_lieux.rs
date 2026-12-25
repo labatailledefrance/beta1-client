@@ -14,7 +14,7 @@ use beta1_common::catalogue::{Catalogue, TypeLieu};
 use beta1_common::communes::Commune;
 use beta1_common::geo::Pos;
 use beta1_common::lieux::{Lieu, Lieux};
-use beta1_common::protocol::{DepotVue, Port, ProductionVue};
+use beta1_common::protocol::{DepotVue, EndroitVu, Garde as GardeStocks, Port, ProductionVue};
 
 use crate::accostages::Escale;
 use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
@@ -86,6 +86,15 @@ impl CarteLieux {
     /// Nom d'un dépôt dans les listes ([`crate::lieux::nom_depot`]).
     pub(crate) fn nom_depot(&self, d: &DepotVue) -> String {
         crate::lieux::nom_depot(d, self.lieux.as_ref())
+    }
+
+    /// Nom de ce qui garde des stocks : un lieu ou un dépôt par sa place, un véhicule ou un navire par ce qu'il est.
+    pub(crate) fn nom_des_stocks(&self, s: &ClientState, textes: &Textes, e: &EndroitVu) -> String {
+        let mobile = match e.garde {
+            GardeStocks::Vehicule(n) | GardeStocks::Cale(n) => s.nom_de(textes, n),
+            _ => None,
+        };
+        mobile.unwrap_or_else(|| crate::lieux::nom_des_stocks(e.garde, e.pos, self.lieux.as_ref()))
     }
 
     /// Où en est la garde du lieu `k` ; `None` : il s'utilise sans garnison.

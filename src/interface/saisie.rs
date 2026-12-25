@@ -43,6 +43,8 @@ pub(crate) struct SaisieOrdre {
     pub(crate) choisir_depot: bool,
     /// Ordre Charger en navette : recommencer sans fin.
     pub(crate) navette: bool,
+    /// Ordre Charger sans destination : le lot reste à bord ; jamais avec `navette`.
+    pub(crate) a_bord: bool,
     /// Ordre Ravitailler : dépôt choisi, qui attend un clic sur l'unité à tenir ravitaillée.
     pub(crate) ravitailler: Option<u32>,
     /// Navette de débarquement en cours de saisie.

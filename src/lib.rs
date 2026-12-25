@@ -96,6 +96,7 @@ pub mod poches;
 pub mod pompiers;
 pub mod population;
 pub mod production;
+pub mod recherche;
 pub mod relief;
 pub mod repli;
 pub mod routes;

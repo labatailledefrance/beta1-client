@@ -495,7 +495,7 @@ fn appliquer(
 /// Échap : annule la touche attendue, ferme le menu, ou l'ouvre quand rien n'est en cours
 /// (ordre en saisie, élément à poser, patrouille, parcours, suivi, menu de la barre : Échap les annule d'abord).
 #[allow(clippy::too_many_arguments)]
-fn echap(
+pub(super) fn echap(
     clavier: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
     mut touches: ResMut<Touches>,
