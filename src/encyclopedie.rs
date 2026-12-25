@@ -702,6 +702,7 @@ impl Livre<'_> {
             Some(Remise::Cratere) => s.ligne("Une fois bâti", "les cratères de son emprise sont comblés"),
             Some(Remise::Pont) => s.ligne("Une fois bâti", "le pont est remis en état"),
             Some(Remise::Gravats) => s.ligne("Une fois bâti", "les gravats de son emprise sont dégagés"),
+            Some(Remise::Mairie) => s.ligne("Une fois bâti", "la mairie en ruine se dresse de nouveau"),
             None => {}
         }
         let mut chantier = Section::new("Chantier");

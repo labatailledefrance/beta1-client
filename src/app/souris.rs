@@ -204,6 +204,7 @@ pub(crate) fn souris_unites(
             || saisie.decontaminer
             || saisie.transvaser
             || saisie.installer
+            || saisie.mobiliser.is_some()
             || saisie.transborder != Transbordement::Non
         {
             saisir.write(Saisir::QuitterCommandement);
@@ -300,7 +301,7 @@ pub(crate) fn souris_unites(
     {
         toast.montrer(format!("Se poser : {raison}"));
     }
-    let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
+    let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();
     if !ordres.is_empty() {
         let formation = crate::interface::formation_choisie(&state.0, &sel);
         crate::interface::envoyer(&connection, ordres, formation, &mut toast);
@@ -500,6 +501,8 @@ fn ordres_du_clic(
         } else if r.saisie.installer {
             let (navires, _) = crate::colons::a_bord(&ctx.navires, |n| sel.selection.0.contains(&n));
             vec![(navires, Consigne::Installer { zone: p })]
+        } else if let Some(modele) = r.saisie.mobiliser {
+            vec![crate::mobilisation::ordre(modele, p)]
         } else {
             // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
             ctx.droit(p)

@@ -354,12 +354,13 @@ pub fn ordre_formation(formation: u32, consigne: beta1_common::protocol::Consign
     ClientMessage::OrdreFormation { formation, consigne }.encode()
 }
 
-/// Ordre à des unités (D-02) : numéros triés, sans doublon, 256 au plus ; `None` sans unité.
+/// Ordre à des unités (D-02) : numéros triés, sans doublon, 256 au plus ; `None` sans unité, si la consigne
+/// en demande.
 pub fn ordre(mut unites: Vec<u32>, consigne: beta1_common::protocol::Consigne) -> Option<Vec<u8>> {
     unites.sort_unstable();
     unites.dedup();
     unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
-    (!unites.is_empty()).then(|| ClientMessage::Ordre { unites, consigne }.encode())
+    (!unites.is_empty() || consigne.sans_unite()).then(|| ClientMessage::Ordre { unites, consigne }.encode())
 }
 
 /// Garde le dernier état reçu d'une tile ; vide, il n'y a plus rien à y garder.

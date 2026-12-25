@@ -641,6 +641,7 @@ mod tests {
             sanitaire: false,
             reaffectation: None,
             infirmier: false,
+            civil: false,
             guidage: 0.0,
             reconnaissance: 0.0,
             experience: 0.0,

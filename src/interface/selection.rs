@@ -31,6 +31,8 @@ pub(super) struct ModeleSelection {
     pub(super) fiche: Option<commandement::Fiche>,
     /// Qui vit dans le bâtiment ouvert, en mots : ses colons, ou les survivants qui s'y tiennent ; vide : personne.
     pub(super) habitants: String,
+    /// Formations qu'on peut lever parmi eux, si ce sont des colons (A-18).
+    pub(super) levables: Vec<crate::mobilisation::Levable>,
 }
 
 /// Lignes au plus de la fiche d'un contenant.
@@ -45,6 +47,8 @@ pub(super) enum BoutonFiche {
     Choisir(u32),
     /// Commence l'ordre d'installer les colons des navires choisis (A-15).
     Installer,
+    /// Commence l'ordre de lever cette formation parmi les colons des environs (A-18).
+    Mobiliser(u16),
 }
 
 /// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
@@ -137,6 +141,9 @@ pub(super) fn selection(
             if let Some(f) = &m.fiche {
                 fiche(p, f, &s.unites, &m.habitants);
             }
+            if !m.levables.is_empty() {
+                lever(p, &m.levables);
+            }
             return;
         }
         // En-tête.
@@ -173,19 +180,8 @@ pub(super) fn selection(
                 bouton_fiche(l, "Installer", BoutonFiche::Installer);
             });
         }
-        // Santé des personnes : jauges moyennes, états.
-        if let Some(sante) = &m.sante {
-            p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(
-                |g| {
-                    for &(nom, pourcent, haute_mauvaise) in &sante.jauges {
-                        jauge_sante(g, nom, pourcent, haute_mauvaise);
-                    }
-                },
-            );
-            if !sante.etats.is_empty() {
-                let t: Vec<String> = sante.etats.iter().map(|(nom, n)| format!("{n} {nom}")).collect();
-                p.spawn(texte(t.join(" · "), 17.0, CUIVRE));
-            }
+        if let Some(x) = &m.sante {
+            sante(p, x);
         }
         // Inventaire des soldats (D-05) : en cuivre si une provision est épuisée.
         if let Some(i) = &m.provisions {
@@ -227,6 +223,19 @@ pub(super) fn selection(
         }
     });
     *avant = m;
+}
+
+/// Santé des personnes choisies : jauges moyennes, états.
+fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(|g| {
+        for &(nom, pourcent, haute_mauvaise) in &x.jauges {
+            jauge_sante(g, nom, pourcent, haute_mauvaise);
+        }
+    });
+    if !x.etats.is_empty() {
+        let t: Vec<String> = x.etats.iter().map(|(nom, n)| format!("{n} {nom}")).collect();
+        p.spawn(texte(t.join(" · "), 17.0, CUIVRE));
+    }
 }
 
 /// Modèle du panneau pour la sélection `sel`, et le nom et le détail de son ordre en cours.
@@ -283,6 +292,11 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
         a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
         colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
+        levables: ouvert
+            .filter(|b| crate::colons::presents(&s.habitants, *b) > 0)
+            .and(c)
+            .map(|c| crate::mobilisation::levables(c, &textes))
+            .unwrap_or_default(),
         fiche: match ouvert {
             Some(b) => Some(commandement::fiche_batiment(b, &s.batiments, &s.unites, c, &textes)),
             None => commandement::fiche_vehicule(&sel.selection, &unites, &aeronefs, &s.passagers, c, &textes),
@@ -496,6 +510,16 @@ pub(super) fn fiche(
     });
 }
 
+/// Formations qu'on peut lever parmi les colons des environs, un bouton chacune.
+fn lever(p: &mut ChildSpawnerCommands, levables: &[crate::mobilisation::Levable]) {
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(4), ..default() }).with_children(|l| {
+        l.spawn(texte("Mobiliser les colons des environs :", 17.0, DOUX));
+        for x in levables {
+            bouton_fiche(l, &x.nom, BoutonFiche::Mobiliser(x.modele));
+        }
+    });
+}
+
 /// Petit bouton de la fiche d'un contenant.
 pub(super) fn bouton_fiche(p: &mut ChildSpawnerCommands, nom: &str, action: BoutonFiche) {
     p.spawn((
@@ -534,6 +558,9 @@ pub(super) fn fiche_cliquee(
         }
         Some(BoutonFiche::Installer) => {
             saisir.write(saisie::Saisir::Installer);
+        }
+        Some(BoutonFiche::Mobiliser(modele)) => {
+            saisir.write(saisie::Saisir::Mobiliser(modele));
         }
         Some(BoutonFiche::Ordres(ordres, nom)) => {
             let Some(c) = &connection else { return };
