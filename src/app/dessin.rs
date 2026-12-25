@@ -918,6 +918,16 @@ pub(super) fn dessiner_munitions(
         let h = if relief.is_some() { hauteurs(m.numero).unwrap_or(f32::from(m.hauteur) / 10.0) } else { 0.0 };
         let c = bas + Vec3::Z * h;
         let impact = sol(v, relief, m.but);
+        let bombe = state.catalogue.as_ref().and_then(|cat| cat.bombes().get(usize::from(m.bombe)));
+        let choisie = sel.selection.0.contains(&m.numero) || sel.selection.0.contains(&m.tireur);
+        // Ouverte, une fusée éclairante descend sous sa voile (A-11).
+        if let Some(f) = crate::fusees::ouverte(state.catalogue.as_ref(), m) {
+            crate::fusees::voile(gizmos, c, (PIXELS_MUNITION * v.echelle / DEMI_MUNITION).max(1.0));
+            if choisie {
+                gizmos.circle(Isometry3d::from_translation(impact), f.rayon, jaune).resolution(64);
+            }
+            continue;
+        }
         // Axe : sa trajectoire, à défaut vers le point d'impact ; à plat sur la carte.
         let cap = extrapolation.cap(m.numero).unwrap_or(f32::from(m.cap) / 256.0 * TAU);
         let vers = if relief.is_some() { impact - c } else { Vec3::new(impact.x - c.x, impact.y - c.y, 0.0) };
@@ -931,7 +941,6 @@ pub(super) fn dessiner_munitions(
         let dessus = avant.cross(cote).normalize_or_zero();
         // Sur le relief : le modèle de la munition (nommée comme elle au catalogue des
         // bombes), orienté sur sa trajectoire ; sinon, ou en attendant, en traits.
-        let bombe = state.catalogue.as_ref().and_then(|cat| cat.bombes().get(usize::from(m.bombe)));
         let modele = bombe.map(|b| b.id.clone()).filter(|id| relief.is_some() && modeles.vehicules.a_modele(id));
         // De loin, une taille minimale à l'écran : `r`, la moitié de sa longueur dessinée (m).
         let demi = modele.as_deref().and_then(|id| modeles.vehicules.demi_longueur(id)).filter(|&d| d > 0.0);
@@ -966,13 +975,14 @@ pub(super) fn dessiner_munitions(
             gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(12);
             gizmos.line(bas, c, ombre);
         }
-        if sel.selection.0.contains(&m.numero) || sel.selection.0.contains(&m.tireur) {
+        if choisie {
             gizmos.circle(Isometry3d::from_translation(c), 2.5 * r, jaune).resolution(16);
             gizmos.line(c, impact, Color::srgba(0.93, 0.89, 0.82, 0.3));
-            // Ce qu'elle mouille, ou sa distance de sécurité : éclats, souffle qui blesse (G-05).
+            // Ce qu'elle mouille ou éclaire, ou sa distance de sécurité : éclats, souffle qui blesse (G-05).
             let leger = state.catalogue.as_ref().and_then(|c| c.sante()).map_or(1.5, |r| r.souffle_leger);
-            let souffle = eau.map(|e| e.rayon).or(bombe.map(|b| b.charge.securite(leger))).unwrap_or(20.0);
-            gizmos.circle(Isometry3d::from_translation(impact), souffle, couleur).resolution(32);
+            let eclaire = bombe.and_then(|b| b.fusee).map(|f| f.rayon);
+            let effet = eau.map(|e| e.rayon).or(eclaire).or(bombe.map(|b| b.charge.securite(leger)));
+            gizmos.circle(Isometry3d::from_translation(impact), effet.unwrap_or(20.0), couleur).resolution(32);
         }
     }
 }

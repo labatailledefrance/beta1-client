@@ -40,6 +40,30 @@ pub enum Etat {
     Vol(&'static str),
     /// Munition en vol : secondes avant l'impact (la plus proche de la carte).
     Impact(u32),
+    /// Obus éclairant en vol : secondes avant que sa fusée ne s'ouvre (la plus proche de la carte).
+    Allumage(u32),
+    /// Fusée éclairante qui brûle.
+    Eclaire,
+}
+
+impl Etat {
+    /// État d'une munition en vol, `s` secondes avant d'arriver ; `fusee` : elle éclaire (A-11).
+    fn munition(fusee: bool, s: u32) -> Etat {
+        match (fusee, s) {
+            (false, s) => Etat::Impact(s),
+            (true, 0) => Etat::Eclaire,
+            (true, s) => Etat::Allumage(s),
+        }
+    }
+
+    /// De deux munitions, l'état que dit la carte : la prochaine à arriver, avant celles qui brûlent déjà.
+    fn prochaine(self, autre: Etat) -> Etat {
+        match (self, autre) {
+            (Etat::Impact(a), Etat::Impact(b)) => Etat::Impact(a.min(b)),
+            (Etat::Allumage(a), Etat::Allumage(b)) => Etat::Allumage(a.min(b)),
+            (Etat::Eclaire, x) | (x, _) => x,
+        }
+    }
 }
 
 /// Une carte du panneau de sélection : un type d'unité choisi.
@@ -251,15 +275,14 @@ pub fn cartes_munitions(
     let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
     for m in munitions.iter().filter(|m| sel.0.contains(&m.numero) || sel.0.contains(&m.tireur)) {
         let cle = (3, m.bombe);
-        let secondes = u32::from(m.reste).div_ceil(TICKS_PER_SECOND);
+        let fusee = c.and_then(|c| c.bombes().get(usize::from(m.bombe))).is_some_and(|b| b.fusee.is_some());
+        let etat = Etat::munition(fusee, u32::from(m.reste).div_ceil(TICKS_PER_SECOND));
         let carte = par.entry(cle).or_insert_with(|| {
             let nom = c.map_or_else(|| format!("bombe {}", m.bombe), |c| textes.nom_bombe(c, m.bombe));
-            Carte::new(cle, nom, Symbole::Munition, Etat::Impact(secondes))
+            Carte::new(cle, nom, Symbole::Munition, etat.clone())
         });
         carte.compter(m.numero, false);
-        if let Etat::Impact(s) = &mut carte.etat {
-            *s = (*s).min(secondes);
-        }
+        carte.etat = carte.etat.clone().prochaine(etat);
     }
     par.into_values().collect()
 }
@@ -1128,6 +1151,7 @@ pub(crate) mod tests {
             experience: 0.0,
             inventaire: None,
             vue_de_nuit: None,
+            optique: false,
             abri: beta1_common::catalogue::Abri { menace: 1.0, rayon_menace: 60.0, pertes: 0.5, portee: 150.0 },
         };
         let vehicule = |id: &str, places, iti| TypeUnite {
@@ -1309,6 +1333,12 @@ pub(crate) mod tests {
         let k = cartes_munitions(&sel(&[32]), &en_vol, None, &t);
         assert_eq!(k[0].numeros, [32]);
         assert!(cartes_munitions(&sel(&[1]), &en_vol, None, &t).is_empty());
+        // Des obus éclairants : ce qui reste avant que le prochain ne s'ouvre, puis ils éclairent.
+        let c = crate::state::tests::catalogue_artillerie();
+        let fusee = |numero, reste| MunitionVue { bombe: 1, ..m(numero, reste) };
+        let etat = |v: &[MunitionVue]| cartes_munitions(&sel(&[7]), v, Some(&c), &t)[0].etat.clone();
+        assert_eq!(etat(&[fusee(30, 0), fusee(31, 100), fusee(32, 300)]), Etat::Allumage(5));
+        assert_eq!(etat(&[fusee(30, 0), fusee(31, 0)]), Etat::Eclaire);
         for o in [Ordre::Tenir, Ordre::Rejoindre, Ordre::Frapper] {
             assert_eq!(possible(o, &sel(&[32]), &[], &[], None), Err("Une munition en vol ne reçoit pas d'ordre."));
         }

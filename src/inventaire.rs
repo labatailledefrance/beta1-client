@@ -1,4 +1,4 @@
-//! Inventaire des soldats choisis (D-05) : ce qui leur reste de rations, d'eau et de soins, sur
+//! Inventaire des soldats choisis (D-05) : ce qui leur reste de rations, d'eau, de soins et de piles, sur
 //! ce qu'ils emportent au complet. Leurs munitions sont les jauges de leurs armes.
 
 use beta1_common::catalogue::{Catalogue, IdRessource};
@@ -87,7 +87,7 @@ pub(crate) mod tests {
         let inventaire = Some(Inventaire {
             porte: Contenance { masse: 50.0, volume: 50.0 },
             sac: None,
-            provisions: Provisions { rations: 2.0, eau: 4.0, medicaments: 0.0, materiel: 0.2 },
+            provisions: Provisions { rations: 2.0, eau: 4.0, medicaments: 0.0, materiel: 0.2, piles: 0.0 },
         });
         contenu.unites[0].inventaire = inventaire;
         (contenu.unites[1].inventaire, contenu.unites[1].civil) = (inventaire, true);
@@ -99,7 +99,7 @@ pub(crate) mod tests {
         // Le premier est au complet ; le deuxième a mangé une ration et bu toute son eau ; le troisième, un
         // civil, a deux repas de vivres.
         let civil = UniteVue { genre: 1, ..soldat(3, PROVISIONS_PLEINES) };
-        let unites = [soldat(1, PROVISIONS_PLEINES), soldat(2, [128, 0, 255, 255]), civil];
+        let unites = [soldat(1, PROVISIONS_PLEINES), soldat(2, [128, 0, 255, 255, 255]), civil];
         let resume = |n: &[u32]| resume(&Selection(n.iter().copied().collect()), &unites, Some(&c), &Textes::default());
         let deux = resume(&[1, 2]).unwrap();
         assert!(!deux.epuise);

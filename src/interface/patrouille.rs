@@ -13,12 +13,12 @@
 //!
 //! Mission de feu (D-02) : G (ou le bouton), puis clic au centre de la zone et glisser
 //! jusqu'à son rayon ; la portée des pièces choisies est tracée ; molette : coups par
-//! pièce. Seuls les unités qui ont une arme à tir indirect et les navires qui ont un canon reçoivent l'ordre.
+//! pièce ; R : obus explosifs ou éclairants (A-11). Seuls les unités qui ont une arme à tir indirect et les navires qui ont un canon reçoivent l'ordre.
 
 use bevy::prelude::*;
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Consigne, Forme, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
+use beta1_common::protocol::{Consigne, Forme, Obus, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
 
 use super::{SourisSurInterface, Toast, envoyer};
 use crate::annonces::Annoncer;
@@ -49,6 +49,8 @@ pub struct Patrouillage {
     pub forme: Forme,
     /// Coups par pièce de la mission de feu.
     pub coups: u16,
+    /// Genre de ses obus.
+    pub obus: Obus,
     /// Navette de largage : dépôt et ressources à livrer (aucune : tout le dépôt).
     navette: (u32, Vec<u16>),
     centre: Option<Pos>,
@@ -62,6 +64,7 @@ impl Default for Patrouillage {
             pose: Pose::Circuit,
             forme: Forme::Cercle,
             coups: COUPS_DEFAUT,
+            obus: Obus::Explosif,
             navette: (0, Vec::new()),
             centre: None,
             bout: None,
@@ -121,10 +124,30 @@ impl Patrouillage {
     /// Commence la pose d'une mission de feu (bouton ou touche G).
     pub fn commencer_feu(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Feu);
+        // Toujours explosifs d'abord : on ne tire pas à blanc sur une horde par mégarde.
+        self.obus = Obus::Explosif;
         toast.montrer(format!(
-            "Mission de feu : clic au centre et glisser jusqu'au rayon · molette : coups par pièce ({}) · Échap : annuler",
+            "Mission de feu : clic au centre et glisser jusqu'au rayon · molette : coups par pièce ({}) · R : obus éclairants · Échap : annuler",
             self.coups
         ));
+    }
+
+    /// Règle la mission de feu en cours de pose : ses coups par pièce, de 1 à 60 (`cran` de molette), et le genre de ses
+    /// obus s'il faut en `changer` ; `eclairants` : une pièce choisie en tire.
+    fn regler_feu(&mut self, cran: f32, changer: bool, eclairants: bool, toast: &mut impl Annoncer) {
+        if changer && self.obus == Obus::Explosif && !eclairants {
+            toast.montrer("Aucune pièce choisie ne tire d'obus éclairants.".to_owned());
+            return;
+        }
+        if changer {
+            self.obus = if self.obus == Obus::Explosif { Obus::Eclairant } else { Obus::Explosif };
+        }
+        self.coups = (i32::from(self.coups) + cran as i32).clamp(1, 60) as u16;
+        if changer || cran != 0.0 {
+            let genre = if self.obus == Obus::Explosif { "explosif" } else { "éclairant" };
+            let s = if self.coups > 1 { "s" } else { "" };
+            toast.montrer(format!("Mission de feu : {} obus {genre}{s} par pièce", self.coups));
+        }
     }
 
     /// Commence la pose (bouton ou touche P).
@@ -157,21 +180,33 @@ pub fn largueurs(state: &crate::state::ClientState, sel: &crate::app::SelectionR
         .collect()
 }
 
-/// Unités choisies qui ont une arme à tir indirect, et navires choisis qui ont un canon, avec leur portée : (numéro,
-/// position, portée minimale, portée maximale).
-pub fn pieces(state: &crate::state::ClientState, sel: &crate::app::SelectionRes) -> Vec<(u32, Pos, f32, f32)> {
+/// Une pièce choisie, qui peut tirer une mission de feu.
+pub struct Piece {
+    pub numero: u32,
+    pub pos: Pos,
+    /// Portées minimale et maximale (m).
+    pub portee: [f32; 2],
+    /// Rayon qu'éclaire un de ses obus (m) ; 0 s'il explose.
+    pub lumiere: f32,
+}
+
+/// Unités choisies qui tirent ce genre d'obus en tir indirect, et navires choisis qui ont un canon : les leurs explosent.
+pub fn pieces(state: &crate::state::ClientState, sel: &crate::app::SelectionRes, genre: Obus) -> Vec<Piece> {
     let Some(c) = state.catalogue.as_ref() else { return Vec::new() };
     let canons = crate::soutes::canons(c, &sel.connues.navires(&state.navires), &sel.selection.0);
+    let canons = canons.into_iter().filter(|_| genre == Obus::Explosif);
     sel.connues
         .unites(&state.unites)
         .iter()
         .filter(|u| sel.selection.0.contains(&u.numero))
         .filter_map(|u| {
             let t = c.unites().get(usize::from(u.genre))?;
-            let i = t.armes.iter().find_map(|d| c.armes().get(usize::from(d.arme.0)).and_then(|a| a.indirect))?;
-            Some((u.numero, u.pos, i.portee_min, i.portee_max))
+            let armes = t.armes.iter().filter_map(|d| c.arme(d.arme));
+            let (i, obus) = armes.filter_map(|a| a.indirect.zip(crate::fusees::obus(c, a, genre))).next()?;
+            let lumiere = obus.fusee.map_or(0.0, |f| f.rayon);
+            Some(Piece { numero: u.numero, pos: u.pos, portee: [i.portee_min, i.portee_max], lumiere })
         })
-        .chain(canons)
+        .chain(canons.map(|(numero, pos, min, max)| Piece { numero, pos, portee: [min, max], lumiere: 0.0 }))
         .collect()
 }
 
@@ -198,11 +233,11 @@ struct Tracables {
     bombardiers: Vec<u32>,
     /// Avions choisis qui larguent du fret.
     largueurs: Vec<u32>,
-    /// Pièces à tir indirect et navires à canon choisis.
+    /// Pièces à tir indirect et navires à canon choisis, qui tirent ce genre d'obus.
     pieces: Vec<u32>,
 }
 
-fn tracables(s: &crate::state::ClientState, sel: &SelectionRes) -> Tracables {
+fn tracables(s: &crate::state::ClientState, sel: &SelectionRes, obus: Obus) -> Tracables {
     let mut patrouilleurs: Vec<u32> = sel
         .connues
         .aeronefs(&s.aeronefs)
@@ -219,7 +254,7 @@ fn tracables(s: &crate::state::ClientState, sel: &SelectionRes) -> Tracables {
         .filter(|a| sel.selection.0.contains(&a.numero) && crate::commandement::bombardier(s.catalogue.as_ref(), a))
         .map(|a| a.numero)
         .collect();
-    let pieces = pieces(s, sel).into_iter().map(|x| x.0).collect();
+    let pieces = pieces(s, sel, obus).into_iter().map(|x| x.numero).collect();
     Tracables { patrouilleurs, bombardiers, largueurs: largueurs(s, sel), pieces }
 }
 
@@ -248,7 +283,8 @@ pub fn poser(
     if *affichage != super::Affichage::Commandement && !p.actif {
         return;
     }
-    let Tracables { patrouilleurs: aeronefs, bombardiers, largueurs, pieces } = tracables(&state.0, &sel);
+    let obus = if p.actif { p.obus } else { Obus::Explosif };
+    let Tracables { patrouilleurs: aeronefs, bombardiers, largueurs, pieces } = tracables(&state.0, &sel, obus);
     if touches.juste(Action::Patrouiller, &clavier) && !aeronefs.is_empty() {
         p.commencer(&mut toast);
     }
@@ -275,17 +311,15 @@ pub fn poser(
         p.arreter();
         return;
     }
-    // Molette : coups par pièce d'une mission de feu, de 1 à 60.
+    let tourner = touches.juste(Action::Tourner, &clavier);
     if p.pose == Pose::Feu {
         let cran: f32 = molette.read().map(|m| m.y.signum()).sum();
-        if cran != 0.0 {
-            p.coups = (i32::from(p.coups) + cran as i32).clamp(1, 60) as u16;
-            toast.montrer(format!("Mission de feu : {} coups par pièce", p.coups));
-        }
+        let eclairants = tourner && !self::pieces(&state.0, &sel, Obus::Eclairant).is_empty();
+        p.regler_feu(cran, tourner, eclairants, &mut toast);
     } else {
         molette.clear();
     }
-    if touches.juste(Action::Tourner, &clavier) {
+    if tourner && p.pose == Pose::Circuit {
         p.forme = match p.forme {
             Forme::Cercle => Forme::Huit,
             Forme::Huit => Forme::Cercle,
@@ -333,11 +367,11 @@ pub fn poser(
         if let Some(connection) = connection
             && state.0.status == ConnectionStatus::Connected
         {
-            let coups = p.coups;
+            let (coups, obus) = (p.coups, p.obus);
             let formation = super::formation_choisie(&state.0, &sel);
             envoyer(
                 &connection,
-                vec![(pieces, Consigne::MissionDeFeu { centre, rayon, coups })],
+                vec![(pieces, Consigne::MissionDeFeu { centre, rayon, coups, obus })],
                 formation,
                 &mut toast,
             );
@@ -364,6 +398,38 @@ mod tests {
     use beta1_common::geo::TileId;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
+
+    struct Annonces(Vec<String>);
+
+    impl Annoncer for Annonces {
+        fn montrer(&mut self, texte: String) {
+            self.0.push(texte);
+        }
+    }
+
+    #[test]
+    fn mission_reglee_a_la_molette_et_au_clavier() {
+        let (mut p, mut a) = (Patrouillage::default(), Annonces(Vec::new()));
+        p.commencer_feu(&mut a);
+        // Rien ne bouge : rien à dire de plus.
+        p.regler_feu(0.0, false, false, &mut a);
+        assert_eq!((p.coups, a.0.len()), (COUPS_DEFAUT, 1));
+        // Aucune pièce n'en tire : le genre ne change pas, et on le dit.
+        p.regler_feu(0.0, true, false, &mut a);
+        assert_eq!(p.obus, Obus::Explosif);
+        assert!(a.0[1].contains("Aucune pièce"));
+        p.regler_feu(-5.0, true, true, &mut a);
+        assert_eq!((p.obus, a.0[2].as_str()), (Obus::Eclairant, "Mission de feu : 1 obus éclairant par pièce"));
+        p.regler_feu(100.0, true, false, &mut a);
+        assert_eq!(
+            (p.obus, p.coups, a.0[3].as_str()),
+            (Obus::Explosif, 60, "Mission de feu : 60 obus explosifs par pièce")
+        );
+        // Une nouvelle mission repart d'obus explosifs.
+        p.obus = Obus::Eclairant;
+        p.commencer_feu(&mut a);
+        assert_eq!(p.obus, Obus::Explosif);
+    }
 
     #[test]
     fn rayon_de_mission_borne() {

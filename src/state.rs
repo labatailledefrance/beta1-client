@@ -1050,11 +1050,11 @@ pub(crate) mod tests {
     }
 
     /// Un canon de 25 mm à obus explosif de 5 m tiré en direct (arme 0) et un canon de 155 à
-    /// tir indirect (arme 1), dont l'obus est une bombe du catalogue, suivie en vol.
+    /// tir indirect (arme 1), dont les obus, explosif et éclairant, sont des bombes du catalogue, suivies en vol.
     pub fn catalogue_artillerie() -> Catalogue {
         use beta1_common::catalogue::{
-            Charge, Contenu, IdBombe, IdRessource, MunitionArme, TirIndirect, TypeArme, TypeBombe, TypeRessource,
-            UniteCompte,
+            Charge, Contenu, Fusee, IdBombe, IdRessource, MunitionArme, TirIndirect, TypeArme, TypeBombe,
+            TypeRessource, UniteCompte,
         };
         let munition = |ressource, rayon_effet, vitesse, obus| MunitionArme {
             ressource: IdRessource(ressource),
@@ -1065,9 +1065,9 @@ pub(crate) mod tests {
             extinction: None,
             vitesse,
         };
-        let arme = |id: &str, m, indirect| TypeArme {
+        let arme = |id: &str, munitions, indirect| TypeArme {
             id: id.into(),
-            munitions: vec![m],
+            munitions,
             portee: 30_000.0,
             portee_errants: 50.0,
             intervalle: 10.0,
@@ -1096,23 +1096,32 @@ pub(crate) mod tests {
             nucleaire: false,
         };
         let indirect = TirIndirect { portee_min: 1000.0, portee_max: 30_000.0, mise_en_batterie: 60.0 };
+        let explosif = TypeBombe {
+            id: "obus-155".into(),
+            munition: IdRessource(0),
+            portee_largage: 40_000.0,
+            vitesse: 300.0,
+            precision: 10.0,
+            ecart_sans_guidage: 50.0,
+            charge,
+            nucleaire: None,
+            eau: None,
+            fusee: None,
+        };
+        let eclairant = TypeBombe {
+            id: "obus-155-eclairant".into(),
+            munition: IdRessource(1),
+            charge: Charge { rendement: 0.0, bruit: 0.0, ..charge },
+            fusee: Some(Fusee { rayon: 500.0, duree: 70.0, hauteur: 400.0, attirance: 2000.0 }),
+            ..explosif.clone()
+        };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0.1.0".into())],
-            ressources: vec![ressource("obus-155"), ressource("obus-25")],
-            bombes: vec![TypeBombe {
-                id: "obus-155".into(),
-                munition: IdRessource(0),
-                portee_largage: 40_000.0,
-                vitesse: 300.0,
-                precision: 10.0,
-                ecart_sans_guidage: 50.0,
-                charge,
-                nucleaire: None,
-                eau: None,
-            }],
+            ressources: vec![ressource("obus-155"), ressource("obus-155-eclairant"), ressource("obus-25")],
+            bombes: vec![explosif, eclairant],
             armes: vec![
-                arme("a-canon-25", munition(1, 5.0, 1000.0, None), None),
-                arme("b-canon-155", munition(0, 0.0, 0.0, Some(IdBombe(0))), Some(indirect)),
+                arme("a-canon-25", vec![munition(2, 5.0, 1000.0, None)], None),
+                arme("b-canon-155", [0, 1].map(|k| munition(k, 0.0, 0.0, Some(IdBombe(k)))).to_vec(), Some(indirect)),
             ],
             ..Default::default()
         })

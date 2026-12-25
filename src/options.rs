@@ -163,7 +163,7 @@ impl Action {
             Action::Charger => "Charger",
             Action::Ravitailler => "Ravitailler",
             Action::Decontaminer => "Décontaminer",
-            Action::Tourner => "Tourner (construction, patrouille)",
+            Action::Tourner => "Tourner (construction, patrouille), changer d'obus",
             Action::JournalAlertes => "Journal des alertes",
             Action::Filtres => "Filtres d'affichage (couches, lieux)",
             Action::Encyclopedie => "Encyclopédie",

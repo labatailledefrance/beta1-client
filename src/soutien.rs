@@ -1,34 +1,26 @@
 //! Installations électriques d'une base (G-04, A-11), en vue 3D : au-dessus de chacune, ce qu'elle fait ou ce qui lui
-//! manque ; la lumière et le halo des projecteurs allumés.
+//! manque ; les projecteurs allumés, que [`crate::lueurs`] éclaire.
 //!
 //! Le serveur dit ce que fait chaque installation dans les drapeaux de sa construction (`C_INSTALLATION`). Ce qui lui
 //! manque se dit toujours ; le reste s'éteint avec la couche « Cercles » ([`crate::calques`]).
 
-use std::collections::HashMap;
 use std::ops::AddAssign;
 
-use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{Eclairage, Electrique};
+use beta1_common::catalogue::Electrique;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{C_A_SEC, C_EN_SERVICE, C_INSTALLATION, C_SANS_COURANT};
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes, sol};
+use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::{AMI, KO};
 use crate::etiquettes::{Noeuds, Regard, Toit, poser, preparer};
-use crate::lumieres::{brume, carres};
-use crate::rendu::MatHalo;
+use crate::lueurs::{Lueur, Sorte};
 use crate::state::ClientState;
-use crate::terrain::Terrain;
 
 /// Tête du mât, d'après son modèle (m) : devant le pied, et au-dessus du sol.
 const TETE: Vec3 = Vec3::new(0.7, 0.0, 6.6);
-/// Rayon du halo d'un mât (m).
-const HALO: f32 = 2.6;
-/// Lumière d'un projecteur à diodes.
-const COULEUR: [u8; 3] = [255, 246, 226];
 
 /// Ce que fait une installation, en mots, et si quelque chose lui manque ; rien quand elle n'a rien à faire.
 fn dire(e: Electrique, drapeaux: u8) -> Option<(&'static str, bool)> {
@@ -99,7 +91,7 @@ fn faits(s: &ClientState, tout: bool) -> Vec<Toit<Fait>> {
     installations(s).filter_map(fait).collect()
 }
 
-/// Étiquettes et lumières des installations (jeu seulement).
+/// Étiquettes des installations (jeu seulement).
 pub struct SoutienPlugin;
 
 /// La sorte de ces étiquettes.
@@ -108,9 +100,8 @@ struct Installations;
 
 impl Plugin for SoutienPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Projecteurs>()
-            .add_systems(Startup, |mut c: Commands| preparer::<Installations>(&mut c, false))
-            .add_systems(Update, (etiqueter, eclairer).after(crate::app::placer_camera));
+        app.add_systems(Startup, |mut c: Commands| preparer::<Installations>(&mut c, false))
+            .add_systems(Update, etiqueter.after(crate::app::placer_camera));
     }
 }
 
@@ -122,93 +113,24 @@ fn etiqueter((state, calques, regard): (Res<StateRes>, Res<Calques>, Regard), mu
     }
 }
 
-/// Projecteurs allumés, par numéro de construction, et le halo qu'ils partagent.
-#[derive(Resource, Default)]
-struct Projecteurs {
-    poses: HashMap<u32, Entity>,
-    halo: Option<(Handle<Mesh>, Handle<MatHalo>)>,
-}
-
-/// La lumière d'un éclairage de rayon `e.rayon`, sans ombre portée : prise de haut, elle éclaire le sol d'un bord à
-/// l'autre, comme le jeu le compte.
-fn lumiere(e: Eclairage) -> (PointLight, Transform) {
-    let hauteur = e.rayon / 2.0;
-    let [r, v, b] = COULEUR;
-    let lumiere = PointLight {
-        color: Color::srgb_u8(r, v, b),
-        intensity: crate::mobilier::flux(hauteur),
-        range: hauteur.hypot(e.rayon),
-        radius: 0.1,
-        ..default()
-    };
-    (lumiere, Transform::from_translation(Vec3::Z * hauteur))
-}
-
-/// Allume les projecteurs que le serveur dit en service, les suit quand l'origine du rendu est recalée (C-01), éteint
-/// les autres.
-fn eclairer(
-    mut commands: Commands,
-    mut p: ResMut<Projecteurs>,
-    (etat, vue, globe, terrain): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
-    fenetres: Query<&Window>,
-    cameras: Query<Option<&DistanceFog>, With<CameraPrincipale>>,
-    mut places: Query<&mut Transform>,
-    (mut meshes, mut mats): (ResMut<Assets<Mesh>>, ResMut<Assets<MatHalo>>),
-) {
-    let (Some(v), Ok(brouillard)) = (&vue.0, cameras.single()) else { return };
-    let visible =
-        !globe.actif() && v.distance(fenetres.single().map_or(720.0, |f| f.height())) <= crate::relief::VISIBLE;
-    let allume = |i: Installation| match i.genre {
-        Electrique::Eclairage(e) if i.drapeaux & C_EN_SERVICE != 0 && i.pos.tile.zone() == v.zone() => {
-            Some((i.numero, (i.pos, i.cap, e)))
-        }
-        _ => None,
-    };
-    let allumes: HashMap<u32, (Pos, u8, Eclairage)> =
-        if visible { installations(&etat.0).filter_map(allume).collect() } else { HashMap::new() };
-    let Projecteurs { poses, halo } = &mut *p;
-    poses.retain(|n, e| {
-        let garde = allumes.contains_key(n);
-        if !garde {
-            commands.entity(*e).despawn();
-        }
-        garde
-    });
-    if allumes.is_empty() {
-        return;
-    }
-    let (debut, fin) = brume(brouillard);
-    let reglage = Vec4::new(1.0, HALO, debut, fin);
-    if halo.is_none() {
-        *halo = carres(&[(TETE.to_array(), COULEUR)]).map(|m| (meshes.add(m), mats.add(MatHalo { reglage })));
-    }
-    let Some((mesh, mat)) = halo.as_ref() else { return };
-    if mats.get(mat).is_some_and(|m| m.reglage != reglage)
-        && let Some(mut m) = mats.get_mut(mat)
-    {
-        m.reglage = reglage;
-    }
-    for (n, (pos, cap, e)) in allumes {
-        let au_sol = Transform::from_translation(sol(v, Some(&*terrain), pos))
-            .with_rotation(Quat::from_rotation_z(f32::from(cap) / 256.0 * std::f32::consts::TAU));
-        match poses.get(&n) {
-            Some(x) => {
-                if let Ok(mut place) = places.get_mut(*x) {
-                    place.set_if_neq(au_sol);
-                }
-            }
-            None => {
-                let halo = (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), NotShadowCaster, NotShadowReceiver);
-                let x = commands.spawn((au_sol, Visibility::Inherited, children![lumiere(e), halo])).id();
-                poses.insert(n, x);
-            }
-        }
-    }
+/// Projecteurs allumés : le serveur les dit en service.
+pub(crate) fn projecteurs(s: &ClientState) -> impl Iterator<Item = Lueur> + '_ {
+    installations(s).filter_map(|i| {
+        let Electrique::Eclairage(e) = i.genre else { return None };
+        let cap = Quat::from_rotation_z(f32::from(i.cap) / 256.0 * std::f32::consts::TAU);
+        (i.drapeaux & C_EN_SERVICE != 0).then(|| Lueur {
+            sorte: Sorte::Projecteur,
+            numero: i.numero,
+            pos: i.pos,
+            source: cap * TETE,
+            rayon: e.rayon,
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use beta1_common::catalogue::{GroupeElectrogene, IdRessource, TraitementEau, TypeConstruction};
+    use beta1_common::catalogue::{Eclairage, GroupeElectrogene, IdRessource, TraitementEau, TypeConstruction};
     use beta1_common::protocol::{BATIE, C_MATERIAUX, ConstructionVue, INTACTE};
 
     use super::*;
@@ -257,6 +179,9 @@ mod tests {
         let mots = |tout| faits(&s, tout).iter().map(|x| x.2.mots).collect::<Vec<_>>();
         assert_eq!(mots(true), ["Allumé", "Sans courant"]);
         assert_eq!(mots(false), ["Sans courant"]);
+        // Un seul a du courant : il éclaire.
+        let allumes: Vec<_> = projecteurs(&s).map(|l| (l.numero, l.source, l.rayon)).collect();
+        assert_eq!(allumes, [(1, TETE, 80.0)]);
         // Réunies à l'écran : le manque l'emporte.
         let mut f = Fait { mots: "Allumé", manque: false };
         f += Fait { mots: "Sans courant", manque: true };
