@@ -176,6 +176,7 @@ mod reseau;
 /// Sillage des navires en marche.
 mod sillage;
 mod sons;
+mod soutien;
 mod terrain;
 mod trains;
 mod vehicules;

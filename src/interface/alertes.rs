@@ -187,6 +187,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::TraverseeSansCarburant => "Pas de quoi traverser, plein à faire",
         GenreAlerte::Rapatriement => "Blessés de guerre rapatriés",
         GenreAlerte::TrainArrete => "Train arrêté",
+        GenreAlerte::GroupeASec => "À sec, carburant à livrer",
     }
 }
 
@@ -675,6 +676,7 @@ mod tests {
         let s = ClientState::default();
         let mots = |g| en_mots(&s, Noms::default(), (g, 5, alerte(5, 0).pos));
         assert_eq!(mots(GenreAlerte::ConstructionDetruite), "Construction détruite · n° 5");
+        assert_eq!(mots(GenreAlerte::GroupeASec), "À sec, carburant à livrer · n° 5");
         assert_eq!(mots(GenreAlerte::Attaquee), "Unité attaquée · unité 5");
         // Le numéro d'une traversée ou d'une explosion ne dit rien au joueur.
         assert_eq!(mots(GenreAlerte::PontDetruit), "Pont détruit");

@@ -9,7 +9,7 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
+    Abri, Catalogue, Categorie, Depannage, Electrique, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
     IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe,
     TypeConstruction, TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
 };
@@ -752,6 +752,39 @@ impl Livre<'_> {
         vec![s, stock, aeronefs, armes]
     }
 
+    /// Ce que fait une installation électrique, qui puise aux dépôts à moins de `portee` m.
+    fn electrique(&self, s: &mut Section, e: Electrique, portee: f32) {
+        let depot = format!("d'un dépôt à {} au plus", distance(portee));
+        let par_heure = |s: &mut Section, r: IdRessource, q: f32, suite: String| {
+            let q = precise(q, self.c.ressource(r).map(|t| t.unite));
+            let nom = self.textes.nom_ressource(self.c, r);
+            s.lien(nom, format!("{q} par heure, {suite}"), entree(Rubrique::Ressources, r.0));
+        };
+        match e {
+            Electrique::Groupe(g) => {
+                s.ligne("Alimente", format!("les installations à {} au plus", distance(g.rayon)));
+                par_heure(s, g.ressource, g.par_heure, depot);
+            }
+            Electrique::Eclairage(e) => {
+                s.ligne("Éclaire", format!("la nuit, à {} : on y voit comme de jour", distance(e.rayon)));
+                s.ligne("Attire les zombies", format!("à {}", distance(e.attirance)));
+            }
+            Electrique::Eau(e) => {
+                par_heure(
+                    s,
+                    e.potable,
+                    e.par_heure,
+                    format!("{} au plus dans ses cuves", precise(e.cuves, Some(UniteCompte::Litre))),
+                );
+                s.ligne("Pompe", format!("l'eau douce à {} au plus", distance(e.portee)));
+                par_heure(s, e.brute, e.par_heure, format!("loin de l'eau douce, {depot}"));
+            }
+        }
+        if e.consomme() {
+            s.ligne("Courant", "de sa région, ou d'un groupe électrogène");
+        }
+    }
+
     fn construction(&self, x: &TypeConstruction) -> Vec<Section> {
         let mut s = Section::new("Caractéristiques");
         s.ligne(
@@ -792,6 +825,9 @@ impl Livre<'_> {
         }
         if let Some(p) = &x.poste {
             s.ligne("On s'y poste", format!("à {} au plus, à {} du sol", p.places, metres(p.hauteur)));
+        }
+        if let Some(e) = x.electrique {
+            self.electrique(&mut s, e, x.portee_materiaux);
         }
         if let Some(t) = &x.traitement {
             self.traitement(&mut s, t);
@@ -1187,6 +1223,7 @@ mod tests {
             logement: None,
             atelier: None,
             poste: None,
+            electrique: None,
             traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {
