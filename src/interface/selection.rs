@@ -18,6 +18,8 @@ pub(super) struct ModeleSelection {
     pub(super) provisions: Option<crate::inventaire::Resume>,
     /// Attelages et avaries des véhicules choisis.
     pub(super) vehicules: Option<crate::depannage::Etat>,
+    /// Camp d'entraînement où sont les choisies, et ce qu'elles peuvent y apprendre (G-06).
+    pub(super) instruction: Option<crate::instruction::Etat>,
     /// Nom de l'ordre en cours ; son détail (distance, durée) change en marche
     /// et se met à jour en place, sans reconstruire le panneau.
     pub(super) ordre: Option<&'static str>,
@@ -89,7 +91,7 @@ pub(super) fn selection(
     mut commands: Commands,
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
-    symboles: Res<Symboles>,
+    (symboles, lieux): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>),
     mut avant: Local<ModeleSelection>,
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
@@ -100,7 +102,7 @@ pub(super) fn selection(
         return;
     }
     let s = &state.0;
-    let (m, ordre) = modele(s, &sel);
+    let (m, ordre) = modele(s, &sel, lieux.camps());
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -190,6 +192,9 @@ pub(super) fn selection(
         if let Some(e) = &m.vehicules {
             vehicules(p, e);
         }
+        if let Some(e) = &m.instruction {
+            instruire(p, e);
+        }
         // Ordre en cours.
         if let Some((nom, detail)) = ordre {
             p.spawn((
@@ -239,7 +244,11 @@ fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
 }
 
 /// Modèle du panneau pour la sélection `sel`, et le nom et le détail de son ordre en cours.
-fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection, Option<(&'static str, String)>) {
+fn modele(
+    s: &crate::state::ClientState,
+    sel: &SelectionRes,
+    camps: &[beta1_common::lieux::Lieu],
+) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
@@ -287,6 +296,7 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
         sante: commandement::sante(&sel.selection, &unites),
         provisions: crate::inventaire::resume(&sel.selection, &unites, c, &textes),
         vehicules: crate::depannage::etat(&sel.selection, &unites),
+        instruction: crate::instruction::etat(&sel.selection, &unites, camps, c, &textes),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
         a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
@@ -506,6 +516,19 @@ pub(super) fn fiche(
         }
         if f.occupants.len() > FICHE_LIGNES {
             b.spawn(texte(format!("… et {} autres", f.occupants.len() - FICHE_LIGNES), 17.0, DOUX));
+        }
+    });
+}
+
+/// Le camp d'entraînement où sont les choisies, et un bouton par formation qu'elles peuvent devenir.
+fn instruire(p: &mut ChildSpawnerCommands, e: &crate::instruction::Etat) {
+    let (tenue, tenu) = e.tenue();
+    p.spawn(texte(tenue, 17.0, if tenu { PAPIER } else { CUIVRE }));
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(4), ..default() }).with_children(|l| {
+        l.spawn(texte("Instruire, pour devenir :", 17.0, DOUX));
+        for x in &e.choix {
+            let nom = format!("{} {}", x.nom, super::construction::duree(x.duree));
+            bouton_fiche(l, &nom, BoutonFiche::Ordres(vec![x.ordre()], "Instruire"));
         }
     });
 }

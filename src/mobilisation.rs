@@ -113,6 +113,7 @@ mod tests {
             elements,
             ecart: 30.0,
             numerotee: true,
+            instruction: None,
         };
         // Triées par identifiant, comme le catalogue les range.
         x.formations = vec![
