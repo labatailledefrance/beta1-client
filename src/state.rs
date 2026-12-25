@@ -124,6 +124,8 @@ pub struct ClientState {
     pub garnisons: crate::garnisons::Presents,
     /// Centrales et groupes électrogènes (G-04).
     pub energie: crate::energie::Energie,
+    /// Ce que fait chaque usine, chaque raffinerie (A-09).
+    pub productions: crate::production::Productions,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -267,6 +269,7 @@ impl Default for ClientState {
             poches: Vec::new(),
             garnisons: Default::default(),
             energie: Default::default(),
+            productions: Default::default(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -579,6 +582,9 @@ impl ClientState {
             (Ok(ServerMessage::Energie { centrales, secours, .. }), ConnectionStatus::Connected) => {
                 self.energie.recevoir(centrales, &secours)
             }
+            (Ok(ServerMessage::Production { sites, .. }), ConnectionStatus::Connected) => {
+                self.productions = sites.into_iter().map(|v| ((v.categorie, v.rang), v)).collect();
+            }
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
@@ -858,6 +864,19 @@ pub(crate) mod tests {
         s.receive(&ServerMessage::Energie { tick: 10, centrales: vec![0, EN_MARCHE], secours }.encode());
         assert_eq!((s.energie.centrale(0), s.energie.centrale(1)), (Etape::Arret, Etape::EnMarche));
         assert_eq!(s.energie.courant((12, 3)), Courant::Groupes);
+    }
+
+    #[test]
+    fn production_recue() {
+        use beta1_common::protocol::{EtatProduction, ProductionVue};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let v =
+            ProductionVue { categorie: 11, rang: 3, recette: 0, etat: EtatProduction::Marche, avancement: 9, lots: 2 };
+        s.receive(&ServerMessage::Production { tick: 10, sites: vec![v] }.encode());
+        assert_eq!(s.productions, [((11, 3), v)].into());
+        s.receive(&ServerMessage::Production { tick: 20, sites: vec![] }.encode());
+        assert!(s.productions.is_empty(), "un site qu'on arrête n'y est plus");
     }
 
     #[test]

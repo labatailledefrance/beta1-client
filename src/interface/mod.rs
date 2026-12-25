@@ -25,6 +25,7 @@ pub(crate) mod parcours;
 pub mod patrouille;
 mod plans;
 mod previsions;
+mod production;
 pub(crate) mod saisie;
 mod selection;
 use selection::*;
@@ -247,6 +248,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<alertes::Place>()
             .init_resource::<barre::MenuOuvert>()
             .init_resource::<encyclopedie::Page>()
+            .init_resource::<production::Deplie>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
@@ -293,7 +295,10 @@ impl Plugin for InterfacePlugin {
                 construction::fiche,
                 construction::etiquette,
                 construction::liste_chantiers,
-                (logistique::reconstruire, logistique::liste).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (logistique::reconstruire, logistique::liste, production::cliquer, production::liste)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
                 chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
                     sous_bandeau,
@@ -358,6 +363,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Eteindre { .. } => "Éteindre le feu",
         Consigne::Installer { .. } => "Installer les colons",
         Consigne::Mobiliser { .. } => "Mobiliser des colons",
+        Consigne::Produire { recette: Some(_), .. } => "Produire",
+        Consigne::Produire { recette: None, .. } => "Arrêter la production",
         Consigne::Instruire { .. } => "S'instruire",
     }
 }

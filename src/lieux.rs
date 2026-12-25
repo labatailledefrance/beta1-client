@@ -224,14 +224,14 @@ pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
     format!("{sorte} {}", d.numero)
 }
 
-/// Ce que dit la bulle d'un lieu : son nom (sinon son type), ce qu'il est, où en est sa garnison ; dessous, où en
-/// est son courant, ou le redémarrage d'une centrale.
-pub fn bulle(nom: &str, genre: &str, garnison: Option<String>, courant: Option<String>) -> String {
+/// Ce que dit la bulle d'un lieu : son nom (sinon son type), ce qu'il est, où en est sa garnison ; dessous, une
+/// ligne chacun, son courant ou le redémarrage d'une centrale, et ce qu'il produit.
+pub fn bulle(nom: &str, genre: &str, garnison: Option<String>, dessous: &[String]) -> String {
     let nom = if nom.is_empty() { genre } else { nom };
     let suite: Vec<&str> = [Some(genre).filter(|g| *g != nom), garnison.as_deref()].into_iter().flatten().collect();
     let suite = Some(suite.join(" · ")).filter(|s| !s.is_empty());
-    let lignes: Vec<&str> = [Some(nom), suite.as_deref(), courant.as_deref()].into_iter().flatten().collect();
-    lignes.join("\n")
+    let lignes: Vec<&str> = [Some(nom), suite.as_deref()].into_iter().flatten().collect();
+    lignes.into_iter().chain(dessous.iter().map(String::as_str)).collect::<Vec<&str>>().join("\n")
 }
 
 /// Boutons : une catégorie visible ou non.
@@ -294,15 +294,15 @@ mod tests {
     #[test]
     fn bulle_d_un_lieu() {
         let garnison = || Some("à garder : 4/10".to_owned());
-        assert_eq!(bulle("Port du Stiff", "Port", garnison(), None), "Port du Stiff\nPort · à garder : 4/10");
-        assert_eq!(bulle("", "Port", garnison(), None), "Port\nà garder : 4/10");
-        let courant = Some("en marche".to_owned());
+        assert_eq!(bulle("Port du Stiff", "Port", garnison(), &[]), "Port du Stiff\nPort · à garder : 4/10");
+        assert_eq!(bulle("", "Port", garnison(), &[]), "Port\nà garder : 4/10");
+        let dessous = ["alimenté par sa région".to_owned(), "ne produit rien".to_owned()];
         assert_eq!(
-            bulle("Brennilis", "Centrale", garnison(), courant),
-            "Brennilis\nCentrale · à garder : 4/10\nen marche"
+            bulle("Tarbes", "Usine", garnison(), &dessous),
+            "Tarbes\nUsine · à garder : 4/10\nalimenté par sa région\nne produit rien"
         );
-        assert_eq!(bulle("Gare de Brest", "Gares", None, None), "Gare de Brest\nGares");
-        assert_eq!(bulle("", "Gares", None, None), "Gares");
+        assert_eq!(bulle("Gare de Brest", "Gares", None, &[]), "Gare de Brest\nGares");
+        assert_eq!(bulle("", "Gares", None, &[]), "Gares");
     }
 
     #[test]
