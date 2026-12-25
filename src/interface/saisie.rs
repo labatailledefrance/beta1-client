@@ -29,6 +29,8 @@ pub(crate) struct SaisieOrdre {
     pub(crate) decontaminer: bool,
     /// Ordre Installer (A-15) : un clic à terre dit où loger les colons des navires choisis.
     pub(crate) installer: bool,
+    /// Ordre Mobiliser (A-18) : formation à lever, qui attend un clic là où elle se rassemble.
+    pub(crate) mobiliser: Option<u16>,
     /// Ordre Charger : la liste des lots des dépôts est ouverte.
     pub(crate) choisir_lot: bool,
     /// Ordre Charger : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
@@ -64,6 +66,7 @@ impl SaisieOrdre {
             || self.transborder != Transbordement::Non
             || self.decontaminer
             || self.installer
+            || self.mobiliser.is_some()
             || self.transvaser
             || self.viser.is_some()
     }
@@ -71,7 +74,7 @@ impl SaisieOrdre {
     /// Abandonne l'ordre en cours de saisie : un seul à la fois attend sa cible.
     pub(crate) fn abandonner(&mut self) {
         (self.viser, self.decontaminer, self.transborder) = (None, false, Transbordement::Non);
-        self.installer = false;
+        (self.installer, self.mobiliser) = (false, None);
         (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
         (self.lot, self.ravitailler, self.transvaser) = (None, None, false);
     }
@@ -82,12 +85,15 @@ impl SaisieOrdre {
 pub(crate) enum Saisir {
     /// La cible est donnée, ou Échap : l'ordre en saisie est abandonné.
     Abandonner,
-    /// Hors de l'affichage Commandement : plus de visée, de décontamination, de navette ni de colons.
+    /// Hors de l'affichage Commandement : plus de visée, de décontamination, de navette, ni de colons à
+    /// installer ou à lever.
     QuitterCommandement,
     /// Touche Décontaminer : un clic au sol donnera le centre de la zone.
     Decontaminer,
     /// Bouton Installer de la fiche d'un navire : un clic à terre dira où loger ses colons.
     Installer,
+    /// Bouton d'une formation civile, dans la fiche d'un logement : un clic dira où elle se rassemble.
+    Mobiliser(u16),
     /// Clic sur un dépôt pendant le choix d'un lot : sa liste s'ouvre.
     Depot(u32),
     /// Navire à vider par une navette de débarquement : un clic désignera la grève.
@@ -109,13 +115,18 @@ pub(crate) fn appliquer(
             Saisir::Abandonner => saisie.abandonner(),
             Saisir::QuitterCommandement => {
                 (saisie.viser, saisie.decontaminer, saisie.transborder) = (None, false, Transbordement::Non);
-                (saisie.transvaser, saisie.installer) = (false, false);
+                (saisie.transvaser, saisie.installer, saisie.mobiliser) = (false, false, None);
             }
             Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
             Saisir::Installer => {
                 saisie.abandonner();
                 saisie.installer = true;
                 toast.montrer("Installer les colons : cliquez à terre, là où les loger (Échap : annuler)".to_owned());
+            }
+            Saisir::Mobiliser(modele) => {
+                saisie.abandonner();
+                saisie.mobiliser = Some(modele);
+                toast.montrer("Mobiliser : cliquez là où ils se rassemblent (Échap : annuler)".to_owned());
             }
             Saisir::Depot(d) => super::chargement::designer(&mut saisie, d, &mut toast),
             Saisir::Transborder(n) => super::transborder(&sel, &mut saisie, &state.0, n, &mut toast),

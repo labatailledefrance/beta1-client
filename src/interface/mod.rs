@@ -293,7 +293,7 @@ impl Plugin for InterfacePlugin {
                 construction::fiche,
                 construction::etiquette,
                 construction::liste_chantiers,
-                logistique::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (logistique::reconstruire, logistique::liste).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
                     sous_bandeau,
@@ -357,6 +357,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Deteler => "Dételer",
         Consigne::Eteindre { .. } => "Éteindre le feu",
         Consigne::Installer { .. } => "Installer les colons",
+        Consigne::Mobiliser { .. } => "Mobiliser des colons",
     }
 }
 
@@ -376,9 +377,9 @@ pub fn envoyer(
     formation: Option<(u32, String)>,
     toast: &mut impl Annoncer,
 ) {
-    let ordres: Vec<_> = ordres.into_iter().filter(|(n, _)| !n.is_empty()).collect();
+    let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();
     if let (Some((f, nom_f)), Some((_, c0))) = (formation, ordres.first())
-        && ordres.iter().all(|(_, c)| c == c0)
+        && ordres.iter().all(|(n, c)| c == c0 && !n.is_empty())
     {
         if connection.send(&crate::state::ordre_formation(f, c0.clone())) {
             crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -401,8 +402,11 @@ pub fn envoyer(
     }
     if let Some((nom, n)) = premier {
         crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let unites = if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() };
-        toast.montrer(format!("Ordre : {nom} — {unites}"));
+        toast.montrer(match n {
+            0 => format!("Ordre : {nom}"),
+            1 => format!("Ordre : {nom} — 1 unité"),
+            _ => format!("Ordre : {nom} — {n} unités"),
+        });
     }
 }
 

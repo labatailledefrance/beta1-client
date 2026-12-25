@@ -294,6 +294,7 @@ mod tests {
             emballes: vec![],
             conteneurs: vec![],
             mairie,
+            ruine: None,
             navire: None,
             fosse: None,
         };

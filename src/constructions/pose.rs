@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{Catalogue, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Remise, TypeConstruction};
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::ElementPose;
@@ -28,6 +28,8 @@ use crate::terrain::Terrain;
 const RAYON_VOISINS: f32 = 40.0;
 /// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
 const RAYON_INCINERATEURS: f32 = 3000.0;
+/// Le chantier d'une mairie en ruine se place seul devant sa porte, à moins de cette distance du curseur (m).
+const AIMANT_RUINE: f32 = 40.0;
 /// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
 const PAS_ROTATION: u8 = 16;
 /// Un plan est jugé à nouveau quand son pivot bouge de plus que cela (m)…
@@ -77,6 +79,9 @@ impl Monde<'_> {
                 Some("Aucune piste en dur à portée")
             } else if incinerateur(t) && self.commune_servie(x.pos) {
                 Some("Un incinérateur est déjà dans cette commune")
+            } else if t.remise == Some(Remise::Mairie) {
+                let e = Emprise::de(t, x.pos, x.cap);
+                (!self.ruines().any(|r| e.contient(r, 0.0))).then_some("Aucune mairie en ruine ici")
             } else if x.niveau == 0 {
                 crateres::refus(&self.state.coupures, t, &Emprise::de(t, x.pos, x.cap))
             } else {
@@ -105,8 +110,21 @@ impl Monde<'_> {
         vu || self.state.communes.get(&code).is_some_and(|e| e.incinerateur)
     }
 
+    /// Portes des mairies en ruine (B-02) : là où se posent les chantiers qui les rebâtissent.
+    fn ruines(&self) -> impl Iterator<Item = Pos> {
+        self.state.depots.iter().filter_map(|d| d.ruine)
+    }
+
+    /// Où la remise en état de type `t` se place d'elle-même quand la souris est en `p`.
+    fn aimant(&self, t: &TypeConstruction, p: Pos) -> Option<Pos> {
+        let proches = self.ruines().filter(|r| t.remise == Some(Remise::Mairie) && r.distance(p) < AIMANT_RUINE);
+        proches.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
+    }
+
     /// L'élément `genre` sous la souris en `p` (`libre` : sans accroche ; `dessus` : il s'empile).
     fn element(&self, genre: u16, p: Pos, cap: u8, (libre, dessus): (bool, bool)) -> Option<Placement> {
+        let aimant = self.catalogue.constructions().get(usize::from(genre)).and_then(|t| self.aimant(t, p));
+        let (p, libre) = (aimant.unwrap_or(p), libre || aimant.is_some());
         let voisins = vues(self.state, p, RAYON_VOISINS);
         let zombies = self.zombies(p, RAYON_VOISINS);
         let altitude = |q| self.terrain.altitude_d_avant(q);

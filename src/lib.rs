@@ -74,6 +74,7 @@ pub mod itineraires;
 pub mod lancement;
 pub mod lieux;
 pub mod maillage;
+pub mod mobilisation;
 pub mod modeles_arbres;
 pub mod modeles_vehicules;
 pub mod nombres;

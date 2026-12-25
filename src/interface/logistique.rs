@@ -3,12 +3,13 @@
 //! RESOURCES.md (textes `ressource-<id>`), leurs colis (D-05) et à l'unité de compte du catalogue.
 //! Un clic sur un dépôt y porte la caméra ; son rayon de service est tracé au
 //! sol (en Logistique et en Construction, où il dit ce qui est à portée).
-//! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où.
+//! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où. Une mairie en ruine y est dite telle, avec
+//! un bouton qui met en main le chantier de sa reconstruction (B-02).
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, IdRessource};
+use beta1_common::catalogue::{Catalogue, IdRessource, Remise};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{DepotVue, FosseVue};
 
@@ -17,7 +18,7 @@ use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
-use crate::constructions::Pose;
+use crate::constructions::{Onglet, Outil, Pose};
 use crate::emballage;
 use crate::nombres::arrondi;
 use crate::terrain::Terrain;
@@ -34,13 +35,19 @@ pub(super) struct ListeDepots;
 #[derive(Component)]
 pub(super) struct BoutonDepot(Pos);
 
+/// Bouton « Reconstruire » d'une mairie en ruine : là où se pose le chantier.
+#[derive(Component)]
+pub(super) struct BoutonReconstruire(Pos);
+
 /// Une ligne de la liste : un dépôt, sa distance, ce que contient une fosse commune, ses stocks
-/// (ressource, nom, quantité) puis ses conteneurs (nom, quantité).
+/// (ressource, nom, quantité) puis ses conteneurs (nom, quantité) ; `ruine` : là où se pose le chantier
+/// d'une mairie en ruine.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
     pub pos: Pos,
     pub titre: String,
     pub fosse: Option<String>,
+    pub ruine: Option<Pos>,
     pub stocks: Vec<(u16, String, String)>,
     pub conteneurs: Vec<(String, String)>,
 }
@@ -90,6 +97,7 @@ pub(super) fn lignes(
                 pos: depot.pos,
                 titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), arrondi(depot.rayon)),
                 fosse: depot.fosse.map(fosse),
+                ruine: depot.ruine,
                 stocks: stocks
                     .into_iter()
                     .map(|l| {
@@ -123,6 +131,52 @@ pub(super) fn poser(commands: &mut Commands) {
             defilement::poser(i, e, colonne, ListeDepots);
             i.spawn(texte("Clic sur un dépôt : y aller", 17.0, DOUX));
         });
+    });
+}
+
+/// Clic sur « Reconstruire » : l'affichage Construction s'ouvre devant la mairie en ruine, le chantier de sa
+/// reconstruction en main.
+pub(super) fn reconstruire(
+    state: Res<StateRes>,
+    souris: Res<ButtonInput<MouseButton>>,
+    mut a: ResMut<Affichage>,
+    mut pose: ResMut<Pose>,
+    (mut suivi, mut viser): (ResMut<Suivi>, MessageWriter<crate::app::Viser>),
+    mut boutons: Query<(&BoutonReconstruire, &RelativeCursorPosition, &mut BackgroundColor)>,
+) {
+    if *a != Affichage::Logistique {
+        return;
+    }
+    let mut ruine = None;
+    for (b, r, mut fond) in &mut boutons {
+        let dessus = r.cursor_over();
+        fond.set_if_neq(BackgroundColor(if dessus { ACTIF } else { CADRE }));
+        if dessus && souris.just_pressed(MouseButton::Left) {
+            ruine = Some(b.0);
+        }
+    }
+    let types = state.0.catalogue.iter().flat_map(|c| c.constructions());
+    let chantier = types.enumerate().find(|(_, t)| t.remise == Some(Remise::Mairie));
+    let (Some(p), Some((genre, t))) = (ruine, chantier) else { return };
+    suivi.0 = None;
+    viser.write(crate::app::Viser::centre(p));
+    pose.onglet = Onglet::Categorie(t.categorie);
+    pose.prendre(Outil::Element(genre as u16));
+    *a = Affichage::Construction;
+}
+
+/// Ligne d'une mairie en ruine, et le bouton qui la rebâtit.
+fn en_ruine(b: &mut ChildSpawnerCommands, porte: Pos) {
+    b.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(texte("En ruine : rien n'y entre, rien n'en sort", 17.0, CUIVRE));
+        l.spawn((
+            BoutonReconstruire(porte),
+            RelativeCursorPosition::default(),
+            Node { padding: UiRect::axes(px(8), px(2)), border: UiRect::all(px(1)), ..default() },
+            BackgroundColor(CADRE),
+            BorderColor::all(TRAIT),
+            children![texte("Reconstruire", 17.0, PAPIER)],
+        ));
     });
 }
 
@@ -164,8 +218,9 @@ pub(super) fn liste(
             l.spawn(texte("Aucun dépôt connu.", 18.0, DOUX));
         }
         for d in &voulues {
+            // Les deux boutons d'une mairie en ruine mènent au même endroit.
             l.spawn((
-                BoutonDepot(d.pos),
+                BoutonDepot(d.ruine.unwrap_or(d.pos)),
                 RelativeCursorPosition::default(),
                 Node {
                     width: percent(100),
@@ -180,6 +235,9 @@ pub(super) fn liste(
             ))
             .with_children(|b| {
                 b.spawn(texte(d.titre.clone(), 19.0, PAPIER));
+                if let Some(porte) = d.ruine {
+                    en_ruine(b, porte);
+                }
                 if let Some(f) = &d.fosse {
                     b.spawn(texte(f.clone(), 17.0, PAPIER));
                 } else if d.stocks.is_empty() && d.conteneurs.is_empty() {

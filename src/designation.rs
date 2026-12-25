@@ -88,6 +88,8 @@ pub enum Geste {
     Eteindre,
     /// Installer des colons autour de ce point (A-15).
     Installer,
+    /// Lever une formation parmi les colons, qui se rassemble en ce point (A-18).
+    Mobiliser,
     /// Vider ce navire avec les engins de débarquement.
     Vider,
     /// Débarquer sur cette grève.
@@ -133,6 +135,7 @@ impl Geste {
             Geste::Depanner => "Dépanner",
             Geste::Eteindre => "Éteindre le feu",
             Geste::Installer => "Installer les colons",
+            Geste::Mobiliser => "Rassembler ici",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Decontaminer => "Décontaminer ici",
@@ -351,10 +354,10 @@ impl<'a> Contexte<'a> {
             || self.terrain.batiment_en_feu_sous(p, self.state)
     }
 
-    /// Installer des colons autour de `p` : la distance où le serveur leur cherche un logement (A-15).
-    fn installer(&self, p: Pos) -> (Geste, Objet) {
-        let rayon = self.state.catalogue.as_ref().and_then(|c| c.colons()).map_or(0.0, |r| r.rayon);
-        (Geste::Installer, Objet::Zone(p, rayon))
+    /// Autour de `p`, là où le serveur cherche des logements pour y installer des colons (A-15), ou des colons
+    /// à mobiliser (A-18).
+    fn logements(&self, p: Pos) -> Objet {
+        Objet::Zone(p, self.state.catalogue.as_ref().and_then(|c| c.colons()).map_or(0.0, |r| r.rayon))
     }
 
     /// Unités qu'un lot peut ravitailler : toutes celles qu'on voit, sauf les porteurs `fret`.
@@ -407,7 +410,7 @@ impl<'a> Contexte<'a> {
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
             Consigne::Depanner { vehicule } => Some((Geste::Depanner, Objet::Numero(vehicule))),
-            Consigne::Installer { zone } => Some(self.installer(zone)),
+            Consigne::Installer { zone } => Some((Geste::Installer, self.logements(zone))),
             Consigne::Eteindre { zone } => Some((Geste::Eteindre, Objet::Zone(zone, f32::from(RAYON_INCENDIE)))),
             Consigne::TraiterCorps { .. } => {
                 let (v, t) = crate::constructions::site_sous(self.state, p)?;
@@ -480,8 +483,13 @@ impl<'a> Contexte<'a> {
             return if self.terrain.commune(p) == Some(None) {
                 Prevision::refus("Choisir un point à terre, dans une commune")
             } else {
-                let (geste, objet) = self.installer(p);
-                Prevision::gauche(geste, objet)
+                Prevision::gauche(Geste::Installer, self.logements(p))
+            };
+        }
+        if let Some(modele) = saisie.mobiliser {
+            return match crate::mobilisation::refus(self.state, self.terrain, modele, p) {
+                Some(pourquoi) => Prevision::refus(pourquoi),
+                None => Prevision::gauche(Geste::Mobiliser, self.logements(p)),
             };
         }
         let special = self.special(p);
@@ -871,6 +879,7 @@ mod tests {
                 mairie: false,
                 navire: None,
                 fosse: None,
+                ruine: None,
             }],
             ..ClientState::default()
         }
