@@ -10,8 +10,8 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
-    IdRessource, IdUnite, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction,
-    TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
+    IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe,
+    TypeConstruction, TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -232,6 +232,27 @@ fn gabarit(g: Gabarit) -> &'static str {
     }
 }
 
+/// Qui monte à bord d'un véhicule, qui le conduit, et ce qui leur arrive face aux zombies.
+fn occupants(s: &mut Section, v: &Motorisation) {
+    if v.places > 0 {
+        s.ligne("Places", v.places.to_string());
+    }
+    if v.conducteur {
+        s.ligne("Conduite", "un de ses passagers");
+    }
+    match v.ouvert {
+        None => s.ligne("Zombies au contact", "sans effet : il est fermé"),
+        Some(x) if x.equipage == 0 => s.ligne("Zombies au contact", "à l'arrêt, ils mordent ses passagers"),
+        Some(x) => {
+            s.ligne("Zombies au contact", "à l'arrêt, ils mordent ses passagers, puis son équipage");
+            s.ligne("Équipage", format!("{} ; mordu, il faut un passager pour conduire", x.equipage));
+        }
+    }
+    if v.tireurs > 0 {
+        s.ligne("Tirent sans descendre", format!("{} de ses passagers, à balles", v.tireurs));
+    }
+}
+
 fn fret(s: &mut Section, f: &Fret) {
     s.ligne("Fret", format!("{} kg, {} m³", arrondi(f.masse), nombre(f.volume / 1000.0)));
     if f.citerne > 0.0 {
@@ -383,6 +404,14 @@ impl Livre<'_> {
         s.lien(self.textes.nom_ressource(self.c, r), precise(q, unite), entree(Rubrique::Ressources, r.0));
     }
 
+    /// Ce qu'un moteur brûle : son carburant, `reservoir` litres au plus, et celui qui le remplace là où il manque.
+    fn carburants(&self, s: &mut Section, (carburant, secours): (IdRessource, Option<IdRessource>), reservoir: f32) {
+        self.lien_ressource(s, carburant, reservoir);
+        if let Some(r) = secours {
+            s.lien(self.textes.nom_ressource(self.c, r), "là où le sien manque", entree(Rubrique::Ressources, r.0));
+        }
+    }
+
     /// Ce qu'un dépanneur remorque, et comment.
     fn depannage(&self, s: &mut Section, d: &Depannage) {
         let classes = d.classes.iter().filter_map(|i| self.c.itineraires().get(usize::from(i.0)));
@@ -444,13 +473,8 @@ impl Livre<'_> {
                 }
                 s.ligne("Longueur × largeur", format!("{} × {}", nombre(v.longueur), metres(v.largeur)));
                 s.ligne("Profondeur d'eau au plus", metres(v.gue));
-                if v.places > 0 {
-                    s.ligne("Places", v.places.to_string());
-                }
-                if v.conducteur {
-                    s.ligne("Conduite", "un de ses passagers".to_owned());
-                }
-                self.lien_ressource(&mut s, v.carburant, v.reservoir);
+                occupants(&mut s, v);
+                self.carburants(&mut s, (v.carburant, v.secours), v.reservoir);
                 if v.consommation > 0.0 {
                     s.ligne("Autonomie", distance(v.reservoir / v.consommation));
                 }
@@ -531,7 +555,7 @@ impl Livre<'_> {
         if x.places > 0 {
             s.ligne("Places", x.places.to_string());
         }
-        self.lien_ressource(&mut s, x.carburant, x.reservoir);
+        self.carburants(&mut s, (x.carburant, x.secours), x.reservoir);
         if x.consommation > 0.0 {
             s.ligne("Autonomie", duree(x.reservoir / x.consommation));
         }
@@ -833,13 +857,17 @@ impl Livre<'_> {
         });
         let bombes =
             self.renvois("Munition", Rubrique::Munitions, |k| (c.bombe(IdBombe(k))?.munition == r).then(String::new));
+        let brule = |(carburant, secours): (IdRessource, Option<IdRessource>), reservoir: f32| {
+            let depannage = (secours == Some(r)).then(|| "en secours".to_owned());
+            if carburant == r { Some(quantite(reservoir)) } else { depannage }
+        };
         let mut moteurs = self.renvois("Carburant de", Rubrique::Unites, |k| {
             let v = c.unite(IdUnite(k))?.vehicule.as_ref()?;
-            (v.carburant == r).then(|| quantite(v.reservoir))
+            brule((v.carburant, v.secours), v.reservoir)
         });
         let aeronefs = self.renvois("", Rubrique::Aeronefs, |k| {
             let a = c.aeronefs().get(usize::from(k))?;
-            (a.carburant == r).then(|| quantite(a.reservoir))
+            brule((a.carburant, a.secours), a.reservoir)
         });
         let chantiers = self.renvois("Matériau de", Rubrique::Constructions, |k| {
             let x = c.construction(IdConstruction(k))?;

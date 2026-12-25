@@ -256,6 +256,7 @@ mod tests {
             envergure: 10.9,
             places: 0,
             carburant: IdRessource(0),
+            secours: None,
             reservoir: 1000.0,
             consommation: 1.0,
             debit_plein: 10.0,
