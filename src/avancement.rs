@@ -1,6 +1,7 @@
 //! Barres de progression des actions en cours (D-04), au-dessus de ceux qui les font, sans rien
 //! choisir : chargement, plein, munitions, mise en batterie, tir, soins, corps ramassés ou
-//! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), et constructions :
+//! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), centrales qui
+//! redémarrent (G-04), usines et raffineries qui produisent (A-09), et constructions :
 //! chantiers, réparations, démontages, barre de vie de celles qui sont endommagées. Le bouton
 //! « Avancement » ([`crate::calques`]) les éteint.
 //!
@@ -9,11 +10,13 @@
 
 use bevy::prelude::*;
 
+use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::BATIE;
+use beta1_common::protocol::{BATIE, EtatProduction};
 
 use crate::actions::{BarresPlacees, nom};
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
+use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
 use crate::constructions::{EN_TRAVAUX, barre};
 use crate::state::ClientState;
@@ -112,10 +115,39 @@ struct Action {
     etat: Option<&'static str>,
 }
 
+/// Hauteur au-dessus du sol de la barre d'un lieu (m).
+const SUR_UN_LIEU: f32 = 20.0;
+
+/// Lots en cours des usines et des raffineries ; rien où la garnison manque.
+fn productions<'a>(state: &'a ClientState, lieux: &'a CarteLieux) -> impl Iterator<Item = Action> + 'a {
+    let tenus = lieux.productions(state).filter(|(_, v)| v.etat != EtatProduction::SansGarnison);
+    tenus.map(|(pos, v)| Action {
+        pos,
+        hauteur: Some(SUR_UN_LIEU),
+        nom: "Production",
+        part: crate::production::part(v) * 100.0,
+        etat: crate::production::arret(v),
+    })
+}
+
 /// Actions en cours ; `pres` : les chantiers qui n'ont pas commencé et les constructions
 /// endommagées aussi.
-fn actions(state: &ClientState, ex: &Extrapolees, pres: bool) -> Vec<Action> {
+fn actions(
+    state: &ClientState,
+    (communes, lieux): (Option<&Communes>, Option<&CarteLieux>),
+    ex: &Extrapolees,
+    pres: bool,
+) -> Vec<Action> {
     let mut v = Vec::new();
+    let redemarrages = communes.into_iter().flat_map(|c| state.energie.redemarrages(c));
+    v.extend(redemarrages.map(|(pos, part)| Action {
+        pos,
+        hauteur: Some(SUR_UN_LIEU),
+        nom: "Redémarrage",
+        part: part * 100.0,
+        etat: None,
+    }));
+    v.extend(lieux.into_iter().flat_map(|l| productions(state, l)));
     for a in &state.actions {
         let n = a.numero;
         let ici = if let Some(u) = state.unites.iter().find(|u| u.numero == n) {
@@ -197,6 +229,7 @@ pub(crate) fn afficher(
     globe: Res<GlobeRes>,
     ex: Res<Extrapolees>,
     terrain: Res<crate::terrain::Terrain>,
+    (communes, lieux): (Option<Res<crate::communes::CommunesRes>>, Option<Res<CarteLieux>>),
     calques: Res<crate::calques::Calques>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
@@ -212,7 +245,8 @@ pub(crate) fn afficher(
     let taille = Vec2::new(f.width(), f.height()) / k;
     let mut barres = Vec::new();
     if calques.avancement && !globe.actif() {
-        for a in actions(&state.0, &ex, v.distance(f.height()) <= CHANTIERS_JUSQU_A) {
+        let carte = (communes.as_ref().and_then(|c| c.lues()), lieux.as_deref());
+        for a in actions(&state.0, carte, &ex, v.distance(f.height()) <= CHANTIERS_JUSQU_A) {
             // Sur la carte, sans relief, la hauteur n'a pas de sens : au-dessus de l'icône.
             let (h, marge) = match (a.hauteur, relief.is_some()) {
                 (Some(h), true) => (h, -4.0),

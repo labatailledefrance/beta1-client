@@ -521,6 +521,7 @@ fn echap(
     } else {
         let en_cours = saisie.en_saisie()
             || saisie.choisir_lot
+            || saisie.fret.is_some()
             || saisie.choisir_depot
             || pose.outil != crate::constructions::Outil::Aucun
             || patrouillage.actif

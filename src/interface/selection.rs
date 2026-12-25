@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::apercus::{Sujet, vignette};
+use crate::commandement::navires::{Bord, cartes_navires};
 use beta1_common::protocol::Tache;
 
 #[derive(Component)]
@@ -29,6 +30,10 @@ pub(super) struct ModeleSelection {
     pub(super) a_bord: Option<String>,
     /// Navires choisis qui ont des colons, et combien (A-15).
     pub(super) colons: (Vec<u32>, u32),
+    /// Cales des navires choisis, et leur liaison de fret (D-03).
+    pub(super) fret: Option<crate::fret::Etat>,
+    /// Carburant et obus des navires choisis (G-01).
+    pub(super) soutes: Option<crate::soutes::Etat>,
     /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
     pub(super) fiche: Option<commandement::Fiche>,
     /// Qui vit dans le bâtiment ouvert, en mots : ses colons, ou les survivants qui s'y tiennent ; vide : personne.
@@ -49,6 +54,8 @@ pub(super) enum BoutonFiche {
     Choisir(u32),
     /// Commence l'ordre d'installer les colons des navires choisis (A-15).
     Installer,
+    /// Ouvre le panneau de fret des navires choisis (D-03).
+    Fret,
     /// Commence l'ordre de lever cette formation parmi les colons des environs (A-18).
     Mobiliser(u16),
 }
@@ -102,7 +109,7 @@ pub(super) fn selection(
         return;
     }
     let s = &state.0;
-    let (m, ordre) = modele(s, &sel, &lieux.camps(s));
+    let (m, ordre) = modele(s, &sel, &lieux);
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -182,6 +189,7 @@ pub(super) fn selection(
                 bouton_fiche(l, "Installer", BoutonFiche::Installer);
             });
         }
+        navires(p, m.fret.as_ref(), m.soutes.as_ref());
         if let Some(x) = &m.sante {
             sante(p, x);
         }
@@ -230,6 +238,33 @@ pub(super) fn selection(
     *avant = m;
 }
 
+/// Ce que les navires choisis ont à bord : cales et ordre de fret, puis carburant et obus, en cuivre s'ils en manquent.
+fn navires(p: &mut ChildSpawnerCommands, fret: Option<&crate::fret::Etat>, soutes: Option<&crate::soutes::Etat>) {
+    if let Some(x) = fret {
+        cales(p, x);
+    }
+    let Some(x) = soutes else { return };
+    if let Some(t) = &x.carburant {
+        // Jamais par la seule couleur (C-08).
+        let t = if x.bas { format!("{t} · bas") } else { t.clone() };
+        p.spawn(texte(t, 17.0, if x.bas || x.attend { CUIVRE } else { PAPIER }));
+    }
+    if let Some(t) = &x.obus {
+        p.spawn(texte(t.clone(), 17.0, PAPIER));
+    }
+}
+
+/// Les cales des navires choisis, ce qu'il y a de plus lourd dedans, et le bouton de leur ordre de fret.
+fn cales(p: &mut ChildSpawnerCommands, x: &crate::fret::Etat) {
+    p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        l.spawn(texte(x.cales.clone(), 17.0, PAPIER));
+        bouton_fiche(l, "Fret", BoutonFiche::Fret);
+    });
+    if !x.contenu.is_empty() {
+        p.spawn(texte(x.contenu.clone(), 17.0, DOUX));
+    }
+}
+
 /// Santé des personnes choisies : jauges moyennes, états.
 fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(|g| {
@@ -247,7 +282,7 @@ fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
 fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
-    camps: &[(&beta1_common::lieux::Lieu, crate::garnisons::Garde)],
+    lieux: &crate::carte_lieux::CarteLieux,
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
@@ -256,7 +291,7 @@ fn modele(
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
         .or_else(|| {
             let navires = sel.connues.navires(&s.navires);
-            commandement::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
+            commandement::navires::ordre_des_navires(&sel.selection, &navires, c, &s.itineraires)
         })
         .map(|o| {
             // Sans but, mais au travail (chargement, emballage…) : elles ne tiennent pas.
@@ -264,6 +299,13 @@ fn modele(
             let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
             travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o, tache)))
         });
+    // Par la haute mer (G-01) : le voyage entier, pas la seule route jusqu'au large.
+    let soutes = crate::soutes::etat(s, &sel.selection.0);
+    let attente = || crate::soutes::attente(soutes.as_ref());
+    let ordre = traversees::ordre(s, &sel.selection).or_else(attente).or(ordre);
+    // Un navire en liaison (D-03) : ce qu'il va faire au port, pas la seule route.
+    let fret = crate::fret::etat(s, &sel.selection.0, &textes, |p| lieux.nom_port(p));
+    let ordre = fret.as_ref().and_then(|f| f.ordre(ordre.as_ref())).or(ordre);
     // Un bâtiment, rien de choisi : sa fiche.
     let ouvert = sel.batiment.filter(|_| sel.selection.0.is_empty());
     let m = ModeleSelection {
@@ -274,9 +316,10 @@ fn modele(
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             let navires = sel.connues.navires(&s.navires);
-            let mut flotte = commandement::cartes_navires(&sel.selection, &navires, c, &textes, |r| s.nom_navire(r));
+            let bords = navires.iter().map(Bord::from).chain(s.haute_mer.au_large().map(Bord::from));
+            let mut flotte = cartes_navires(&sel.selection, bords, c, &textes, |r| s.nom_navire(r));
             for carte in &mut flotte {
-                let soute = commandement::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
+                let soute = commandement::navires::soute_aviation(&carte.numeros, &s.soutes, c, &textes);
                 if !soute.is_empty() {
                     carte.cargaison.get_or_insert_default().extend(soute);
                 }
@@ -287,8 +330,9 @@ fn modele(
                 .iter()
                 .map(|u| u.numero)
                 .chain(aeronefs.iter().map(|a| a.numero))
-                .chain(navires.iter().map(|n| n.numero));
-            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.positions);
+                .chain(navires.iter().map(|n| n.numero))
+                .chain(s.haute_mer.au_large().map(|t| t.numero));
+            let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
             k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
@@ -296,11 +340,19 @@ fn modele(
         sante: commandement::sante(&sel.selection, &unites),
         provisions: crate::inventaire::resume(&sel.selection, &unites, c, &textes),
         vehicules: crate::depannage::etat(&sel.selection, &unites),
-        instruction: crate::instruction::etat(&sel.selection, &unites, camps, c, &textes),
+        instruction: crate::instruction::etat(&sel.selection, &unites, &lieux.camps(s), c, &textes),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
-        a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
+        a_bord: commandement::navires::formations_a_bord(
+            &sel.selection,
+            &s.organigramme,
+            c,
+            &textes,
+            FORMATIONS_A_BORD,
+        ),
         colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
+        fret,
+        soutes,
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         levables: ouvert
             .filter(|b| crate::colons::presents(&s.habitants, *b) > 0)
@@ -578,6 +630,9 @@ pub(super) fn fiche_cliquee(
     match clic {
         Some(BoutonFiche::Choisir(n)) => {
             choisir.write(crate::app::Choisir { unites: std::iter::once(n).collect(), oublier_batiment: true });
+        }
+        Some(BoutonFiche::Fret) => {
+            saisir.write(saisie::Saisir::Fret);
         }
         Some(BoutonFiche::Installer) => {
             saisir.write(saisie::Saisir::Installer);

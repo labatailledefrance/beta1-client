@@ -390,7 +390,7 @@ pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
     let base = arme.strip_suffix("-coaxiale").unwrap_or(arme);
     let depart = match base {
         "canon-25" | "canon-120" | "grenade-incendiaire" => return Vec::new(),
-        "canon-155" => "depart-155",
+        "canon-155" | "canon-76" => "depart-155",
         "lance-roquettes-227" => "depart-roquette-227",
         "at4-cs" => "depart-roquette",
         "akeron-mp" => "depart-missile",

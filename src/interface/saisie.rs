@@ -56,6 +56,8 @@ pub(crate) struct SaisieOrdre {
     pub(crate) a_larguer: std::collections::BTreeSet<u16>,
     /// Dépôt ouvert dans la liste des lots (`None` : le plus proche).
     pub(crate) depot_ouvert: Option<u32>,
+    /// Ordre de fret d'un navire en préparation (D-03) : son panneau est ouvert.
+    pub(crate) fret: Option<crate::fret::Projet>,
 }
 
 impl SaisieOrdre {
@@ -76,7 +78,7 @@ impl SaisieOrdre {
         (self.viser, self.decontaminer, self.transborder) = (None, false, Transbordement::Non);
         (self.installer, self.mobiliser) = (false, None);
         (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
-        (self.lot, self.ravitailler, self.transvaser) = (None, None, false);
+        (self.lot, self.ravitailler, self.transvaser, self.fret) = (None, None, false, None);
     }
 }
 
@@ -90,6 +92,8 @@ pub(crate) enum Saisir {
     QuitterCommandement,
     /// Touche Décontaminer : un clic au sol donnera le centre de la zone.
     Decontaminer,
+    /// Bouton Fret du panneau d'un navire : ses ports et ce qu'il porte sont à choisir.
+    Fret,
     /// Bouton Installer de la fiche d'un navire : un clic à terre dira où loger ses colons.
     Installer,
     /// Bouton d'une formation civile, dans la fiche d'un logement : un clic dira où elle se rassemble.
@@ -116,8 +120,10 @@ pub(crate) fn appliquer(
             Saisir::QuitterCommandement => {
                 (saisie.viser, saisie.decontaminer, saisie.transborder) = (None, false, Transbordement::Non);
                 (saisie.transvaser, saisie.installer, saisie.mobiliser) = (false, false, None);
+                saisie.fret = None;
             }
             Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
+            Saisir::Fret => super::fret::ouvrir(&mut saisie, &state.0, &sel, &mut *toast),
             Saisir::Installer => {
                 saisie.abandonner();
                 saisie.installer = true;

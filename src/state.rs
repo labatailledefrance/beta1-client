@@ -1,7 +1,7 @@
 //! Ce que le client sait du serveur : statut de la connexion, dernier tick,
 //! caméra de départ, catalogue, zombies proches de sa vue.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beta1_common::affichage::Affichage;
@@ -11,7 +11,7 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
     ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile,
-    MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage,
+    MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte,
     SouffleArbres, TICKS_PER_SECOND, TirVue, UniteVue,
 };
 
@@ -122,6 +122,14 @@ pub struct ClientState {
     pub poches: Vec<PocheVue>,
     /// Gardes des lieux qui en ont (LOCATIONS).
     pub garnisons: crate::garnisons::Presents,
+    /// Centrales et groupes électrogènes (G-04).
+    pub energie: crate::energie::Energie,
+    /// Ce que fait chaque usine, chaque raffinerie (A-09).
+    pub productions: crate::production::Productions,
+    /// Navires qui passent d'un territoire à un autre (G-01).
+    pub haute_mer: crate::haute_mer::HauteMer,
+    /// Ce que les navires ont dans leurs cales, et leurs liaisons (D-03).
+    pub cales: crate::fret::Cales,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -264,6 +272,10 @@ impl Default for ClientState {
             rang_scenario: None,
             poches: Vec::new(),
             garnisons: Default::default(),
+            energie: Default::default(),
+            productions: Default::default(),
+            haute_mer: Default::default(),
+            cales: Default::default(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -408,9 +420,37 @@ impl ClientState {
         }
     }
 
+    /// Garde le dernier état de ce qui ne dépend pas de la vue : unités et navires de tout le pays, ses lieux.
+    fn garder_pays(&mut self, m: ServerMessage) {
+        match m {
+            ServerMessage::Positions { positions, .. } => {
+                self.positions = positions;
+                self.haute_mer.positions_recues();
+            }
+            ServerMessage::Traversees { tick, navires } => self.haute_mer.recevoir(tick, navires),
+            ServerMessage::Cales { navires, .. } => {
+                self.cales = navires.into_iter().map(|x| (x.numero, x)).collect();
+            }
+            ServerMessage::Poches { poches, .. } => self.poches = poches,
+            ServerMessage::Garnisons { lieux, .. } => {
+                self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
+            }
+            ServerMessage::Energie { centrales, secours, .. } => self.energie.recevoir(centrales, &secours),
+            ServerMessage::Production { sites, .. } => {
+                self.productions = sites.into_iter().map(|v| ((v.categorie, v.rang), v)).collect();
+            }
+            _ => {}
+        }
+    }
+
     /// Secondes de jeu par seconde réelle : la vitesse de l'essai, à la cadence du serveur.
     pub fn vitesse_du_temps(&self) -> f32 {
         self.vitesse.max(1.0) * f32::from(self.cadence) / 100.0
+    }
+
+    /// Ce qu'on ne connaît que de loin : par une position sur la carte ou le globe, ou en haute mer.
+    pub fn de_loin(&self) -> BTreeSet<u32> {
+        self.positions.iter().map(|p| p.numero).chain(self.haute_mer.numeros()).collect()
     }
 
     /// Le scénario que joue le serveur, une fois connus le catalogue et l'état du serveur.
@@ -421,6 +461,14 @@ impl ClientState {
     /// Nom propre du navire de rang `rang` dans le scénario (« Tonnerre ») ; vide : il n'en a pas.
     pub fn nom_navire(&self, rang: u16) -> Option<String> {
         self.scenario()?.navires.get(usize::from(rang)).map(|n| n.nom.clone())
+    }
+
+    /// Type du navire `numero`, en vue, au loin sur la carte ou en haute mer.
+    pub fn genre_navire(&self, numero: u32) -> Option<u16> {
+        let en_vue = self.navires.iter().find(|n| n.numero == numero).map(|n| n.genre);
+        let est_lui = |p: &&PositionVue| p.numero == numero && p.sorte == Sorte::Navire;
+        let au_loin = || self.positions.iter().find(est_lui).map(|p| p.genre);
+        en_vue.or_else(au_loin).or_else(|| self.haute_mer.traversee(numero).map(|t| t.genre))
     }
 
     /// Garde l'accusé d'une pose, avec les seize derniers : l'interface montre ceux qu'elle n'a pas vus.
@@ -559,7 +607,6 @@ impl ClientState {
                     self.communes.insert(c.code, c);
                 }
             }
-            (Ok(ServerMessage::Positions { positions, .. }), ConnectionStatus::Connected) => self.positions = positions,
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Prevision(v)), ConnectionStatus::Connected) => self.prevision = v,
@@ -569,10 +616,18 @@ impl ClientState {
                 self.tick_votes = tick;
             }
             (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
-            (Ok(ServerMessage::Poches { poches, .. }), ConnectionStatus::Connected) => self.poches = poches,
-            (Ok(ServerMessage::Garnisons { lieux, .. }), ConnectionStatus::Connected) => {
-                self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
-            }
+            (
+                Ok(
+                    m @ (ServerMessage::Positions { .. }
+                    | ServerMessage::Traversees { .. }
+                    | ServerMessage::Cales { .. }
+                    | ServerMessage::Poches { .. }
+                    | ServerMessage::Garnisons { .. }
+                    | ServerMessage::Energie { .. }
+                    | ServerMessage::Production { .. }),
+                ),
+                ConnectionStatus::Connected,
+            ) => self.garder_pays(m),
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
@@ -840,6 +895,31 @@ pub(crate) mod tests {
             s.receive(&ServerMessage::Garnisons { tick: 10, lieux }.encode());
             assert_eq!(s.garnisons, [((6, 40), nombre)].into());
         }
+    }
+
+    #[test]
+    fn energie_recue() {
+        use crate::energie::{Courant, Etape};
+        use beta1_common::protocol::{EN_MARCHE, SecoursVue};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let secours = vec![SecoursVue { categorie: 12, rang: 3, groupes: true }];
+        s.receive(&ServerMessage::Energie { tick: 10, centrales: vec![0, EN_MARCHE], secours }.encode());
+        assert_eq!((s.energie.centrale(0), s.energie.centrale(1)), (Etape::Arret, Etape::EnMarche));
+        assert_eq!(s.energie.courant((12, 3)), Courant::Groupes);
+    }
+
+    #[test]
+    fn production_recue() {
+        use beta1_common::protocol::{EtatProduction, ProductionVue};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let v =
+            ProductionVue { categorie: 11, rang: 3, recette: 0, etat: EtatProduction::Marche, avancement: 9, lots: 2 };
+        s.receive(&ServerMessage::Production { tick: 10, sites: vec![v] }.encode());
+        assert_eq!(s.productions, [((11, 3), v)].into());
+        s.receive(&ServerMessage::Production { tick: 20, sites: vec![] }.encode());
+        assert!(s.productions.is_empty(), "un site qu'on arrête n'y est plus");
     }
 
     #[test]

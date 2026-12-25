@@ -1,4 +1,4 @@
-//! Vue contrôle (C-02, A-19) et compteurs du bandeau (D-04).
+//! Vue contrôle et couche « Électricité » (C-02, A-19, G-04), compteurs du bandeau (D-04).
 //!
 //! La carte, découpée par **commune** (le code de commune de chaque pixel des tuiles de la
 //! carte), prend une couleur opaque par commune selon son état, reçu du serveur
@@ -7,6 +7,10 @@
 //! mairie reprise ; l'outre-mer, sans zombie, est vert d'office. Une **étiquette** par
 //! commune proche de la vue : son nom (`communes.bin` de la publication), ses zombies en vie
 //! et ses cadavres, et ses colons si elle en a (A-15). Le bandeau du haut donne les totaux de la partie.
+//!
+//! La couche **« Électricité »** peint les mêmes communes selon le courant de leur région : claires s'il est
+//! revenu, sombres et hachurées sinon, à hachures claires tant que leur centrale redémarre. Une seule des deux
+//! à la fois : elles sont opaques.
 //!
 //! Une étiquette prend la taille de son texte, quelle que soit la police (VT323, ou
 //! OpenDyslexic, bien plus large) : centrée sur la mairie, sans largeur imposée. Pour écarter
@@ -25,13 +29,16 @@
 use bevy::prelude::*;
 
 use beta1_common::carte::{N, SANS_COMMUNE, Tuile};
-use beta1_common::communes::Communes;
+use beta1_common::communes::{Commune, Communes};
 use beta1_common::protocol::EtatCommune;
 
-use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Signaler, StateRes, VueRes};
-use crate::donnees;
+use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::calques::ParCommune;
+use crate::carte_lieux::CarteLieux;
+use crate::communes::CommunesRes;
+use crate::energie::{Etape, Region};
 use crate::nombres::milliers;
-use crate::reseau::Requetes;
+use crate::state::ClientState;
 use crate::terrain::Terrain;
 
 /// Couleurs des états (sRGB) : rouge, jaune, vert.
@@ -45,6 +52,12 @@ pub const VERT_DALTONIEN: [u8; 3] = [0, 107, 168];
 /// Hachures des communes aux zombies (pour daltoniens) : un trait sombre toutes les
 /// [`PAS_HACHURES`] pixels, en diagonale.
 const HACHURE: [u8; 3] = [110, 46, 0];
+/// Couche « Électricité » : commune alimentée, sans courant, et les hachures de celle-ci, à l'arrêt ou quand sa
+/// centrale redémarre.
+const ALLUMEE: [u8; 3] = [226, 196, 96];
+const ETEINTE: [u8; 3] = [54, 60, 80];
+const HACHURE_ETEINTE: [u8; 3] = [30, 33, 46];
+const HACHURE_REDEMARRE: [u8; 3] = [168, 146, 74];
 const PAS_HACHURES: usize = 6;
 /// Limite entre deux communes.
 const LIMITE: [u8; 3] = [32, 28, 30];
@@ -169,10 +182,35 @@ pub fn couleur(s: Statut, daltonisme: bool) -> [u8; 3] {
     }
 }
 
-/// Couleur d'une commune dans la vue contrôle : celle de son statut, et vrai si elle est
-/// hachurée (zombies, couleurs pour daltoniens).
-pub fn teinte(s: Statut, daltonisme: bool) -> ([u8; 3], bool) {
-    (couleur(s, daltonisme), daltonisme && s == Statut::Rouge)
+/// Couleur d'une commune, et celle de ses hachures si elle en a.
+pub type Teinte = ([u8; 3], Option<[u8; 3]>);
+
+/// Teinte d'une commune dans la vue contrôle : celle de son statut, hachurée s'il y a des zombies (couleurs pour
+/// daltoniens).
+pub fn teinte(s: Statut, daltonisme: bool) -> Teinte {
+    (couleur(s, daltonisme), (daltonisme && s == Statut::Rouge).then_some(HACHURE))
+}
+
+/// Teinte d'une commune sur la couche « Électricité » : les hachures disent l'absence de courant sans la couleur.
+pub fn teinte_electrique(r: Region) -> Teinte {
+    match r {
+        r if r.alimentee() => (ALLUMEE, None),
+        Region::Centrale { etape: Etape::Redemarre(_), .. } => (ETEINTE, Some(HACHURE_REDEMARRE)),
+        _ => (ETEINTE, Some(HACHURE_ETEINTE)),
+    }
+}
+
+/// Teinte de la commune `code` sur la couche `couche` ; `None` : son état n'est pas encore connu.
+pub(crate) fn teinte_de(couche: ParCommune, s: &ClientState, communes: Option<&Communes>, code: u32) -> Option<Teinte> {
+    match couche {
+        ParCommune::Controle => {
+            statut(code, s.communes.get(&code)).map(|x| teinte(x, crate::accessibilite::daltonisme()))
+        }
+        ParCommune::Electricite => {
+            let communes = communes?;
+            Some(teinte_electrique(s.energie.region(communes, communes.commune(code)?)))
+        }
+    }
 }
 
 /// Communes d'une tuile de la carte, en palette : ce qu'il en faut garder pour repeindre la
@@ -200,26 +238,20 @@ impl CommunesTuile {
     }
 }
 
-/// Pixels RGBA (sRGB) de la vue contrôle d'une tuile : chaque commune opaque de sa couleur
-/// (`couleur(code)` : couleur, hachures), ses limites plus sombres ; transparent hors des
-/// communes ou pour une commune dont l'état n'est pas encore connu.
-pub fn pixels(t: &CommunesTuile, couleur: impl Fn(u32) -> Option<([u8; 3], bool)>) -> Vec<u8> {
-    let couleurs: Vec<Option<([u8; 3], bool)>> = t.palette.iter().map(|&c| couleur(c)).collect();
+/// Pixels RGBA (sRGB) d'une tuile de la carte découpée par commune : chacune opaque de sa teinte
+/// (`teinte(code)`), ses limites plus sombres ; transparent hors des communes ou pour une
+/// commune dont l'état n'est pas encore connu.
+pub fn pixels(t: &CommunesTuile, teinte: impl Fn(u32) -> Option<Teinte>) -> Vec<u8> {
+    let teintes: Vec<Option<Teinte>> = t.palette.iter().map(|&c| teinte(c)).collect();
     let mut px = vec![0u8; N * N * 4];
     for j in 0..N {
         for i in 0..N {
             let k = j * N + i;
             let x = t.indices[k];
-            let Some(Some((rgb, hachures))) = couleurs.get(usize::from(x)) else { continue };
+            let Some(Some((rgb, hachures))) = teintes.get(usize::from(x)) else { continue };
             let limite = (i + 1 < N && t.indices[k + 1] != x && t.indices[k + 1] != u16::MAX)
                 || (j + 1 < N && t.indices[k + N] != x && t.indices[k + N] != u16::MAX);
-            let rgb = if limite {
-                LIMITE
-            } else if *hachures && (i + j) % PAS_HACHURES < 2 {
-                HACHURE
-            } else {
-                *rgb
-            };
+            let rgb = if limite { LIMITE } else { hachures.filter(|_| (i + j) % PAS_HACHURES < 2).unwrap_or(*rgb) };
             px[k * 4..k * 4 + 3].copy_from_slice(&rgb);
             px[k * 4 + 3] = 255;
         }
@@ -251,24 +283,12 @@ pub fn bilan(b: &beta1_common::protocol::Bilan) -> String {
     )
 }
 
-#[derive(Clone, Copy)]
-struct Req;
-
-/// Communes de la publication et étiquettes posées.
+/// Étiquettes posées.
 #[derive(Resource, Default)]
-pub(crate) struct ControleRes {
-    communes: Option<Communes>,
-    demandee: bool,
-    /// Étiquettes : entité du texte, indice de la commune affichée.
+struct ControleRes {
+    /// Entité du texte, indice de la commune affichée.
     etiquettes: Vec<(Entity, Option<usize>)>,
     gabarit: Gabarit,
-}
-
-impl ControleRes {
-    /// Communes de la publication, une fois lues.
-    pub(crate) fn communes(&self) -> Option<&Communes> {
-        self.communes.as_ref()
-    }
 }
 
 /// Texte des totaux, dans le bandeau.
@@ -280,40 +300,19 @@ pub struct ControlePlugin;
 
 impl Plugin for ControlePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ControleRes>()
-            .insert_non_send(Requetes::<Req>::new())
-            .add_systems(Update, (charger, etiqueter.after(crate::app::placer_camera), bandeau));
+        app.init_resource::<ControleRes>().add_systems(Update, (etiqueter.after(crate::app::placer_camera), bandeau));
     }
 }
 
-/// Demande `communes.bin` (ligne `communes` du MANIFESTE), puis le lit.
-fn charger(
-    requetes: NonSend<Requetes<Req>>,
-    donnees: Res<DonneesRes>,
-    mut c: ResMut<ControleRes>,
-    mut signaler: MessageWriter<Signaler>,
-) {
-    if !c.demandee
-        && let (Some(p), Some(_)) = (&donnees.0.publications, &donnees.0.empreinte_communes)
-    {
-        requetes.get_essentiel(Req, &p.url_tiles("communes.bin"));
-        c.demandee = true;
-    }
-    for (_, r) in requetes.drain() {
-        let e = donnees.0.empreinte_communes.as_deref().unwrap_or_default();
-        match donnees::lire("communes.bin", r.map(|rep| rep.octets), e, Communes::decode) {
-            Ok(x) => {
-                info!("communes : {}", x.communes().len());
-                c.communes = Some(x);
-            }
-            Err(e) => {
-                signaler.write(Signaler::Erreur(e));
-            }
-        }
+/// Texte de l'étiquette de la commune `c` sur la couche `couche`.
+fn texte(couche: ParCommune, s: &ClientState, communes: &Communes, lieux: &CarteLieux, c: &Commune) -> String {
+    match couche {
+        ParCommune::Controle => etiquette(&c.nom, s.communes.get(&c.code)),
+        ParCommune::Electricite => crate::energie::etiquette(&c.nom, s.energie.region(communes, c), lieux.eau(s, c)),
     }
 }
 
-/// Étiquettes des communes proches du centre de la vue, sur la carte, vue contrôle allumée.
+/// Étiquettes des communes proches du centre de la vue, sur la carte découpée par commune.
 #[allow(clippy::too_many_arguments)]
 fn etiqueter(
     mut commands: Commands,
@@ -322,6 +321,7 @@ fn etiqueter(
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     calques: Res<crate::calques::Calques>,
+    (communes, lieux): (Res<CommunesRes>, Res<CarteLieux>),
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
@@ -355,10 +355,13 @@ fn etiqueter(
         return;
     }
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
-    let montrer = calques.controle && !globe.actif() && v.echelle <= ECHELLE_ETIQUETTES;
+    let couche = calques.par_commune().filter(|_| !globe.actif() && v.echelle <= ECHELLE_ETIQUETTES);
+    let communes = communes.lues();
     // Les communes dont la mairie est à l'écran, les plus proches du centre d'abord.
     let mut voulues: Vec<(f32, usize, Vec2)> = Vec::new();
-    if montrer && let Some(x) = &c.communes {
+    if couche.is_some()
+        && let Some(x) = communes
+    {
         let portee = f.width().max(f.height()) * v.echelle;
         for (k, com) in x.communes().iter().enumerate() {
             let Some(p) = com.mairie.filter(|p| p.tile.zone() == v.zone()) else { continue };
@@ -380,8 +383,7 @@ fn etiqueter(
         voulues.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         voulues.truncate(ETIQUETTES * 3);
     }
-    let ControleRes { communes, etiquettes, gabarit, .. } = &mut *c;
-    let communes = communes.as_ref();
+    let ControleRes { etiquettes, gabarit } = &mut *c;
     // Tailles mesurées par la mise en page à l'image d'avant, en pixels de l'interface.
     for (e, affichee) in etiquettes.iter() {
         if let (Some(k), Ok((t, _, vis, calcule))) = (affichee, textes.get(*e))
@@ -398,7 +400,7 @@ fn etiqueter(
         .map(|&(d, k, s)| (d, k, s / echelle))
         .filter_map(|(_, k, s)| {
             let com = communes?.communes().get(k)?;
-            Some((k, s, etiquette(&com.nom, state.0.communes.get(&com.code))))
+            Some((k, s, texte(couche?, &state.0, communes?, &lieux, com)))
         })
         .collect();
     let rects: Vec<[f32; 4]> = avec_texte.iter().map(|(k, s, t)| rectangle(*s, gabarit.taille(*k, t))).collect();
@@ -471,7 +473,7 @@ mod tests {
         }
         let ct = CommunesTuile::de(&t);
         assert_eq!(ct.palette, vec![29_022, 29_238]);
-        let px = pixels(&ct, |c| (c == 29_238).then_some((ROUGE, false)));
+        let px = pixels(&ct, |c| (c == 29_238).then_some((ROUGE, None)));
         let a = |i: usize, j: usize| &px[(j * N + i) * 4..(j * N + i) * 4 + 4];
         assert_eq!(a(10, 10), [ROUGE[0], ROUGE[1], ROUGE[2], 255]);
         assert_eq!(a(N / 2 - 1, 10)[..3], LIMITE, "limite");
@@ -479,16 +481,15 @@ mod tests {
         assert_eq!(a(10, 0)[3], 0, "mer : transparente");
         // Pour daltoniens : la commune aux zombies est hachurée, les autres non.
         let (rouge, h) = teinte(Statut::Rouge, true);
-        assert!(h && !teinte(Statut::Jaune, true).1 && !teinte(Statut::Rouge, false).1);
+        assert_eq!((h, teinte(Statut::Jaune, true).1, teinte(Statut::Rouge, false).1), (Some(HACHURE), None, None));
         let px = pixels(&ct, |c| (c == 29_238).then_some((rouge, h)));
         let a = |i: usize, j: usize| px[(j * N + i) * 4..(j * N + i) * 4 + 3].to_vec();
         assert_eq!(a(6, 6), HACHURE.to_vec());
         assert_eq!(a(7, 9), rouge.to_vec());
     }
 
-    #[test]
-    fn couleurs_pour_daltoniens_distinctes() {
-        // Luminance relative (WCAG) : les trois états se distinguent sans la teinte.
+    /// Contraste de deux couleurs (WCAG), d'après leur luminance relative.
+    fn ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
         let l = |c: [u8; 3]| {
             let v = |x: u8| {
                 let x = f32::from(x) / 255.0;
@@ -496,10 +497,25 @@ mod tests {
             };
             0.2126 * v(c[0]) + 0.7152 * v(c[1]) + 0.0722 * v(c[2])
         };
-        let ratio = |a: [u8; 3], b: [u8; 3]| {
-            let (x, y) = (l(a).max(l(b)), l(a).min(l(b)));
-            (x + 0.05) / (y + 0.05)
-        };
+        let (x, y) = (l(a).max(l(b)), l(a).min(l(b)));
+        (x + 0.05) / (y + 0.05)
+    }
+
+    #[test]
+    fn le_courant_se_lit_sans_la_couleur() {
+        let teinte = |etape| teinte_electrique(Region::Centrale { nom: "Brennilis", etape });
+        let (claire, sombre) = (teinte(Etape::EnMarche), teinte(Etape::Arret));
+        assert_eq!(teinte_electrique(Region::Office), claire);
+        assert!(claire.1.is_none() && ratio(claire.0, sombre.0) > 3.0);
+        // Une centrale qui redémarre : les mêmes communes, à hachures claires.
+        let redemarre = teinte(Etape::Redemarre(0.4));
+        assert_eq!(redemarre.0, sombre.0);
+        assert!(ratio(redemarre.1.unwrap(), sombre.1.unwrap()) > 3.0);
+    }
+
+    #[test]
+    fn couleurs_pour_daltoniens_distinctes() {
+        // Les trois états se distinguent sans la teinte.
         assert!(ratio(JAUNE_DALTONIEN, ROUGE_DALTONIEN) > 2.5);
         assert!(ratio(JAUNE_DALTONIEN, VERT_DALTONIEN) > 3.0);
         assert!(ratio(ROUGE_DALTONIEN, VERT_DALTONIEN) > 1.2);

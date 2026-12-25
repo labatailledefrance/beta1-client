@@ -9,7 +9,8 @@ use std::f32::consts::TAU;
 
 use beta1_common::rng::{mix, uniform};
 
-use super::matiere::{Fini, Texte};
+use super::matiere::{Fini, Mat, Texte};
+use super::ouvertures::VITRE;
 use crate::relief::Maillage;
 
 /// Point du plan.
@@ -19,6 +20,13 @@ pub type P3 = [f32; 3];
 
 /// Altitude du haut d'un mur sans coulures.
 pub const SANS_EGOUT: f32 = 99.0;
+
+/// La pièce derrière la vitre posée en `p` s'allume la nuit (G-04) : la même à chaque maillage.
+fn allumee(p: P3) -> bool {
+    let decimetres = p.map(|x| (x * 10.0).round() as i64 as u64);
+    let graine = decimetres.into_iter().fold(0, |g, x| mix(g ^ x));
+    uniform(graine) < super::ALLUMEES
+}
 
 /// Tirages d'un bâtiment : une suite, toujours la même pour la même graine.
 #[derive(Debug, Clone)]
@@ -241,7 +249,12 @@ impl Trousse {
         let p: Vec<P3> = q.iter().map(|&k| pts[k]).collect();
         let Some(n) = normale(&p) else { return };
         let (e, h) = (fi.mat.echelle(), fi.mat.hauteur());
-        let sale = (self.sale.unwrap_or(fi.mat.sale()).clamp(0.0, 1.0) * 15.0).round();
+        // Une vitre n'a pas de salissure : elle dit à la place si sa pièce s'allume la nuit (G-04).
+        let sale = match fi.mat {
+            Mat::Vitre if fi.c == VITRE && allumee(self.repere.point(p[0])) => 15.0,
+            Mat::Vitre => 0.0,
+            m => (self.sale.unwrap_or(m.sale()).clamp(0.0, 1.0) * 15.0).round(),
+        };
         let couche = f32::from(fi.mat as u8) + 64.0 * sale;
         let (t, b) = base(n);
         let (r, egout) = (self.repere, self.egout);

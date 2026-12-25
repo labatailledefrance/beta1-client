@@ -44,6 +44,10 @@ pub struct LumiereCarte {
     pub brume: Vec4,
 }
 
+/// Part de nuit au point visé, de 0 en plein jour à 1 à la nuit tombée : ce qui allume les lumières ([`crate::lumieres`]).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Nuit(pub f32);
+
 impl Default for LumiereCarte {
     fn default() -> Self {
         LumiereCarte { teinte: Vec4::ONE, brume: Vec4::ZERO }
@@ -179,6 +183,7 @@ impl Plugin for CielPlugin {
             // Taille des cartes d'ombres (une par cascade) : celle des réglages, posée dès la première image.
             .insert_resource(DirectionalLightShadowMap { size: crate::options::Graphismes::default().carte_ombres })
             .init_resource::<LumiereCarte>()
+            .init_resource::<Nuit>()
             .init_resource::<Phases>()
             .init_resource::<HeureImposee>()
             .add_systems(Startup, creer)
@@ -241,6 +246,18 @@ fn v4(c: [f32; 3], w: f32) -> Vec4 {
     Vec4::new(c[0], c[1], c[2], w)
 }
 
+/// L'heure qu'on montre dans la zone `zone` : celle que l'éditeur impose ; sinon, pour les essais, `LBDF_HEURE=h`
+/// (heure UTC) ; sinon celle de la partie.
+fn heure_montree(imposee: &HeureImposee, zone: u8, heure: i64) -> i64 {
+    match imposee.0 {
+        Some(h) => ciel::a_l_heure(zone, heure, h),
+        None => std::env::var("LBDF_HEURE")
+            .ok()
+            .and_then(|h| h.parse::<f64>().ok())
+            .map_or(heure, |h| heure - heure.rem_euclid(86_400_000) + (h * 3_600_000.0) as i64),
+    }
+}
+
 /// Pose l'éclairage de l'heure, du lieu et de la météo.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn appliquer(
@@ -265,22 +282,16 @@ pub(crate) fn appliquer(
     >,
     mut mats_ciel: ResMut<Assets<MatCiel>>,
     mut mats_pluie: ResMut<Assets<MatPluie>>,
-    (imposee, graphismes): (Res<HeureImposee>, Option<Res<crate::options::Graphismes>>),
+    (imposee, graphismes, mut nuit): (Res<HeureImposee>, Option<Res<crate::options::Graphismes>>, ResMut<Nuit>),
 ) {
     let reglages = graphismes.as_deref().copied().unwrap_or_default();
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
-    // L'heure imposée par l'éditeur ; sinon, pour les essais, `LBDF_HEURE=h` (heure UTC).
-    let heure = match imposee.0 {
-        Some(h) => ciel::a_l_heure(v.centre.tile.zone(), heure, h),
-        None => std::env::var("LBDF_HEURE")
-            .ok()
-            .and_then(|h| h.parse::<f64>().ok())
-            .map_or(heure, |h| heure - heure.rem_euclid(86_400_000) + (h * 3_600_000.0) as i64),
-    };
-    let Some(g) = geo_de(v.centre) else { return };
     let zone = v.centre.tile.zone();
+    let heure = heure_montree(&imposee, zone, heure);
+    let Some(g) = geo_de(v.centre) else { return };
     let m = etat.0.meteo;
     let e: Eclairage = ciel::eclairage(heure, zone, g, &m);
+    nuit.set_if_neq(Nuit(1.0 - e.jour));
     let dist = v.distance(fenetres.single().map_or(720.0, |f| f.height()));
     let au_sol = !globe.actif() && dist <= crate::relief::VISIBLE;
     let dt = temps.delta_secs();

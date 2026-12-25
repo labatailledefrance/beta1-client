@@ -59,7 +59,6 @@ pub(crate) mod tests {
         surface: 35.0,
         rayon: 1500.0,
         debit: 30.0,
-        rayon_port: 2000.0,
         marche: 1.3,
         detour: 1.3,
         privation: 4.0,
