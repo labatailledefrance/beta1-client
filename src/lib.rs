@@ -28,6 +28,7 @@
 //! - [`vue`] : caméra en orbite, origine du rendu, vue envoyée au serveur (logique pure) ;
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
+//! - [`garnisons`] : qui doit tenir un lieu, et où il en est (logique pure) ;
 //! - [`designation`] : ce que fera le prochain clic : surbrillance, choix possibles, éclat ;
 //!   [`curseurs`] en fait un curseur ;
 //! - [`avancement`] : barres de progression des actions en cours ; [`actions`] : leur nom, ce
@@ -65,6 +66,7 @@ pub mod editeur;
 pub mod emballage;
 pub mod extrapolation;
 pub mod fond;
+pub mod garnisons;
 pub mod globe;
 pub mod grain;
 pub mod grands_ouvrages;

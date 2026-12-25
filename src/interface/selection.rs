@@ -102,7 +102,7 @@ pub(super) fn selection(
         return;
     }
     let s = &state.0;
-    let (m, ordre) = modele(s, &sel, lieux.camps());
+    let (m, ordre) = modele(s, &sel, &lieux.camps(s));
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -247,7 +247,7 @@ fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
 fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
-    camps: &[beta1_common::lieux::Lieu],
+    camps: &[(&beta1_common::lieux::Lieu, crate::garnisons::Garde)],
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();

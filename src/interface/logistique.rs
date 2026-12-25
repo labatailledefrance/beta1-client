@@ -4,7 +4,8 @@
 //! Un clic sur un dépôt y porte la caméra ; son rayon de service est tracé au
 //! sol (en Logistique et en Construction, où il dit ce qui est à portée).
 //! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où. Une mairie en ruine y est dite telle, avec
-//! un bouton qui met en main le chantier de sa reconstruction (B-02).
+//! un bouton qui met en main le chantier de sa reconstruction (B-02) ; un lieu sans sa garnison, fermé, avec ce
+//! qui lui manque (LOCATIONS).
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -41,11 +42,12 @@ pub(super) struct BoutonReconstruire(Pos);
 
 /// Une ligne de la liste : un dépôt, sa distance, ce que contient une fosse commune, ses stocks
 /// (ressource, nom, quantité) puis ses conteneurs (nom, quantité) ; `ruine` : là où se pose le chantier
-/// d'une mairie en ruine.
+/// d'une mairie en ruine ; `ferme` : pourquoi rien n'y entre ni n'en sort.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
     pub pos: Pos,
     pub titre: String,
+    pub ferme: Option<String>,
     pub fosse: Option<String>,
     pub ruine: Option<Pos>,
     pub stocks: Vec<(u16, String, String)>,
@@ -77,13 +79,13 @@ fn fosse(f: FosseVue) -> String {
 }
 
 /// Lignes de la liste : les dépôts les plus proches de `centre` d'abord, stocks
-/// dans l'ordre du catalogue, vides omis.
+/// dans l'ordre du catalogue, vides omis. `decrire` : le nom d'un dépôt, et pourquoi il est fermé.
 pub(super) fn lignes(
     depots: &[DepotVue],
     centre: Pos,
     c: &Catalogue,
     textes: &Textes,
-    nom: impl Fn(&DepotVue) -> String,
+    decrire: impl Fn(&DepotVue) -> (String, Option<String>),
 ) -> Vec<LigneDepot> {
     let mut proches: Vec<(f32, &DepotVue)> = depots.iter().map(|d| (d.pos.distance(centre), d)).collect();
     proches.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.numero.cmp(&b.1.numero)));
@@ -93,9 +95,11 @@ pub(super) fn lignes(
         .map(|(d, depot)| {
             let mut stocks: Vec<(u16, f32)> = depot.stocks.iter().copied().filter(|(_, q)| *q > 0.0).collect();
             stocks.sort_by_key(|(r, _)| *r);
+            let (nom, ferme) = decrire(depot);
             LigneDepot {
                 pos: depot.pos,
-                titre: format!("{} · {} · rayon {} m", nom(depot), distance(d), arrondi(depot.rayon)),
+                titre: format!("{nom} · {} · rayon {} m", distance(d), arrondi(depot.rayon)),
+                ferme,
                 fosse: depot.fosse.map(fosse),
                 ruine: depot.ruine,
                 stocks: stocks
@@ -208,7 +212,8 @@ pub(super) fn liste(
     let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &sel.textes, &vue.0, contenu.single()) else {
         return;
     };
-    let voulues = lignes(&state.0.depots, v.centre, c, textes, |d| lieux.nom_depot(d));
+    let voulues =
+        lignes(&state.0.depots, v.centre, c, textes, |d| (lieux.nom_depot(d), lieux.ferme(&state.0, textes, d)));
     if *faite == voulues {
         return;
     }
@@ -235,6 +240,9 @@ pub(super) fn liste(
             ))
             .with_children(|b| {
                 b.spawn(texte(d.titre.clone(), 19.0, PAPIER));
+                if let Some(f) = &d.ferme {
+                    b.spawn(texte(f.clone(), 17.0, CUIVRE));
+                }
                 if let Some(porte) = d.ruine {
                     en_ruine(b, porte);
                 }
@@ -310,8 +318,13 @@ pub(super) fn dessiner(
     let couleur = CUIVRE.with_alpha(0.8);
     for d in &state.0.depots {
         let c = sol(v, relief, d.pos);
-        gizmos.circle(Isometry3d::from_translation(c), d.rayon, couleur.with_alpha(0.45)).resolution(64);
         let x = (10.0 * v.echelle).max(3.0);
+        if d.ferme {
+            // Barré d'une croix, sans rayon : rien ne s'y prend.
+            gizmos.line(c + Vec3::new(-x, x, 0.0), c + Vec3::new(x, -x, 0.0), couleur);
+        } else {
+            gizmos.circle(Isometry3d::from_translation(c), d.rayon, couleur.with_alpha(0.45)).resolution(64);
+        }
         gizmos.rect(Isometry3d::from_translation(c), Vec2::splat(2.0 * x), couleur);
         gizmos.line(c + Vec3::new(-x, -x, 0.0), c + Vec3::new(x, x, 0.0), couleur);
     }

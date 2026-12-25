@@ -163,42 +163,60 @@ pub fn nommee(c: u8) -> bool {
 
 /// Écart au plus entre un dépôt de mairie et le lieu « mairie » qui lui donne son nom (m).
 const PORTEE_NOM: f32 = 100.0;
+/// Écart au plus entre un lieu et le dépôt de ses stocks, posé dessus (m) : l'arrondi.
+const PORTEE_STOCKS: f32 = 1.0;
 
-/// Nom du lieu « mairie » le plus proche de `pos`, à moins de [`PORTEE_NOM`]
-/// (« Mairie de Roscanvel ») ; les lieux sont triés par catégorie puis par tile.
-pub fn nom_mairie(lieux: &Lieux, pos: Pos) -> Option<&str> {
-    let mairies = CATEGORIES.iter().position(|c| *c == "mairies")? as u8;
+/// Lieu de la catégorie `categorie` le plus proche de `pos`, à moins de `portee` (un kilomètre au plus) ; les
+/// lieux sont triés par catégorie puis par tile.
+fn proche(lieux: &Lieux, categorie: u8, pos: Pos, portee: f32) -> Option<usize> {
     let l = lieux.lieux();
-    let mut proche: Option<(f32, &str)> = None;
+    let mut proche: Option<(f32, usize)> = None;
     for dx in -1..=1 {
         for dy in -1..=1 {
             let t = TileId { ix: pos.tile.ix + dx, iy: pos.tile.iy + dy };
-            let debut = l.partition_point(|x| (x.categorie, x.pos.tile) < (mairies, t));
-            for x in l[debut..].iter().take_while(|x| (x.categorie, x.pos.tile) == (mairies, t)) {
+            let debut = l.partition_point(|x| (x.categorie, x.pos.tile) < (categorie, t));
+            let ici = l.iter().enumerate().skip(debut);
+            for (k, x) in ici.take_while(|(_, x)| (x.categorie, x.pos.tile) == (categorie, t)) {
                 let d = x.pos.distance(pos);
-                if d <= PORTEE_NOM && !x.nom.is_empty() && proche.is_none_or(|(e, _)| d < e) {
-                    proche = Some((d, x.nom.as_str()));
+                if d <= portee && proche.is_none_or(|(e, _)| d < e) {
+                    proche = Some((d, k));
                 }
             }
         }
     }
-    proche.map(|(_, n)| n)
+    proche.map(|(_, k)| k)
 }
 
-/// Nom d'un dépôt dans les listes : celui de sa mairie (« Mairie de Roscanvel »), sinon
-/// « Mairie 32 », « Fosse commune 32 » ou « Dépôt 32 ».
-pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
-    match lieux.and_then(|l| if d.mairie { nom_mairie(l, d.pos) } else { None }) {
-        Some(nom) => nom.to_owned(),
-        None => {
-            let sorte = match (d.mairie, d.fosse) {
-                (true, _) => "Mairie",
-                (_, Some(_)) => "Fosse commune",
-                _ => "Dépôt",
-            };
-            format!("{sorte} {}", d.numero)
-        }
+/// Lieu dont un dépôt porte les stocks : sa mairie, ou le lieu sur lequel il est posé.
+pub fn lieu_du_depot(lieux: &Lieux, d: &DepotVue) -> Option<usize> {
+    if d.fosse.is_some() {
+        return None;
     }
+    let portee = if d.mairie { PORTEE_NOM } else { PORTEE_STOCKS };
+    let mut siennes = (0..CATEGORIES.len() as u8).filter(|c| est(*c, &["mairies"]) == d.mairie);
+    siennes.find_map(|c| proche(lieux, c, d.pos, portee))
+}
+
+/// Nom d'un dépôt dans les listes : celui de son lieu (« Mairie de Roscanvel », « Hôpital de la
+/// Cavale Blanche »), sinon « Mairie 32 », « Fosse commune 32 » ou « Dépôt 32 ».
+pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
+    let lieu = lieux.and_then(|l| l.lieux().get(lieu_du_depot(l, d)?));
+    if let Some(l) = lieu.filter(|l| !l.nom.is_empty()) {
+        return l.nom.clone();
+    }
+    let sorte = match (d.mairie, d.fosse) {
+        (true, _) => "Mairie",
+        (_, Some(_)) => "Fosse commune",
+        _ => "Dépôt",
+    };
+    format!("{sorte} {}", d.numero)
+}
+
+/// Ce que dit la bulle d'un lieu : son nom (sinon son type), ce qu'il est, où en est sa garnison.
+pub fn bulle(nom: &str, genre: &str, garnison: Option<String>) -> String {
+    let nom = if nom.is_empty() { genre } else { nom };
+    let suite: Vec<&str> = [Some(genre).filter(|g| *g != nom), garnison.as_deref()].into_iter().flatten().collect();
+    if suite.is_empty() { nom.to_owned() } else { format!("{nom}\n{}", suite.join(" · ")) }
 }
 
 /// Boutons : une catégorie visible ou non.
@@ -259,6 +277,15 @@ mod tests {
     }
 
     #[test]
+    fn bulle_d_un_lieu() {
+        let garnison = || Some("à garder : 4/10".to_owned());
+        assert_eq!(bulle("Port du Stiff", "Port", garnison()), "Port du Stiff\nPort · à garder : 4/10");
+        assert_eq!(bulle("", "Port", garnison()), "Port\nà garder : 4/10");
+        assert_eq!(bulle("Gare de Brest", "Gares", None), "Gare de Brest\nGares");
+        assert_eq!(bulle("", "Gares", None), "Gares");
+    }
+
+    #[test]
     fn paires_distinctes_pour_daltoniens() {
         for (k, a) in DALTONISME.iter().enumerate() {
             for b in &DALTONISME[k + 1..] {
@@ -284,6 +311,7 @@ mod tests {
             lieu(7, pos(t, -135.0), "Mairie de Roscanvel"),
             lieu(6, pos(t, -140.0), "Port du Bourg de Roscanvel"),
             lieu(7, pos(TileId { ix: 140, iy: 6828 }, 420.0), "Mairie voisine"),
+            lieu(12, pos(t, 200.0), "Hôpital"),
         ])
         .unwrap();
         let depot = |x: f32, mairie: bool| DepotVue {
@@ -294,6 +322,7 @@ mod tests {
             emballes: vec![],
             conteneurs: vec![],
             mairie,
+            ferme: false,
             ruine: None,
             navire: None,
             fosse: None,
@@ -305,7 +334,10 @@ mod tests {
         let fosse = DepotVue { fosse: Some(fosse), ..depot(-142.0, false) };
         assert_eq!(nom_depot(&fosse, Some(&lieux)), "Fosse commune 32");
         // Plus proche de la mairie de la tile voisine (de l'autre côté du bord) : la sienne.
-        assert_eq!(nom_mairie(&lieux, pos(t, -480.0)), Some("Mairie voisine"));
+        assert_eq!(nom_depot(&depot(-480.0, true), Some(&lieux)), "Mairie voisine");
+        // Les stocks d'un lieu portent son nom ; un dépôt posé à côté, non.
+        assert_eq!(nom_depot(&depot(200.0, false), Some(&lieux)), "Hôpital");
+        assert_eq!(nom_depot(&depot(210.0, false), Some(&lieux)), "Dépôt 32");
         // Loin de toute mairie, ou sans les lieux : son numéro.
         assert_eq!(nom_depot(&depot(300.0, true), Some(&lieux)), "Mairie 32");
         assert_eq!(nom_depot(&depot(-142.0, true), None), "Mairie 32");

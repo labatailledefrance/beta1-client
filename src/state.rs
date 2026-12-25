@@ -120,6 +120,8 @@ pub struct ClientState {
     pub rang_scenario: Option<usize>,
     /// Poches de survivants, au rang de celles du scénario (A-10).
     pub poches: Vec<PocheVue>,
+    /// Gardes des lieux qui en ont (LOCATIONS).
+    pub garnisons: crate::garnisons::Presents,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -261,6 +263,7 @@ impl Default for ClientState {
             navires: Vec::new(),
             rang_scenario: None,
             poches: Vec::new(),
+            garnisons: Default::default(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -498,38 +501,7 @@ impl ClientState {
                 self.aeronefs = aeronefs;
                 self.munitions = munitions;
                 self.tick_unites = tick;
-                let catalogue = self.catalogue.as_ref();
-                self.tirs.retain(|(x, t)| t + catalogue.map_or(0, |c| ticks_de_vol(c, x)) + DUREE_TIRS > tick);
-                // Départ d'un coup d'artillerie : la pièce qui l'a tiré reste pointée.
-                for t in &tirs {
-                    let indirect = self
-                        .catalogue
-                        .as_ref()
-                        .and_then(|c| c.armes().get(usize::from(t.arme)))
-                        .is_some_and(|a| a.indirect.is_some());
-                    if indirect && let Some((n, cap)) = pointage(&self.unites, t) {
-                        self.pointages.insert(n, (cap, tick));
-                    }
-                }
-                self.pointages.retain(|_, (_, t)| *t + DUREE_POINTAGE > tick);
-                // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet,
-                // quand l'obus y arrive (le serveur le fait éclater à ce tick).
-                if let Some(c) = self.catalogue.as_ref() {
-                    for t in &tirs {
-                        let r = rayon_tir(c, t);
-                        if r > 0.0 {
-                            let rayon = r.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-                            let x = ExplosionVue { pos: t.vers(), rayon, incendiaire: false };
-                            self.impacts.push((x, tick + ticks_de_vol(c, t)));
-                        }
-                    }
-                }
-                self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
-                self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);
-                let arrives = self.impacts.iter().filter(|(_, a)| *a <= tick).map(|(x, _)| (*x, tick));
-                self.explosions.extend(arrives.collect::<Vec<_>>());
-                self.impacts.retain(|(_, a)| *a > tick);
-                self.explosions.extend(explosions.into_iter().map(|x| (x, tick)));
+                self.recevoir_tirs(tick, tirs, explosions);
             }
             (Ok(ServerMessage::Itineraires { itineraires, .. }), ConnectionStatus::Connected) => {
                 for i in itineraires {
@@ -598,6 +570,9 @@ impl ClientState {
             }
             (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
             (Ok(ServerMessage::Poches { poches, .. }), ConnectionStatus::Connected) => self.poches = poches,
+            (Ok(ServerMessage::Garnisons { lieux, .. }), ConnectionStatus::Connected) => {
+                self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
+            }
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
@@ -613,6 +588,43 @@ impl ClientState {
             _ => self.invalid += 1,
         }
     }
+
+    /// Tirs et explosions d'un tick : pièces pointées, obus en vol jusqu'à leur éclatement, ce qui est fini oublié.
+    fn recevoir_tirs(&mut self, tick: u64, tirs: Vec<TirVue>, explosions: Vec<ExplosionVue>) {
+        let catalogue = self.catalogue.as_ref();
+        self.tirs.retain(|(x, t)| t + catalogue.map_or(0, |c| ticks_de_vol(c, x)) + DUREE_TIRS > tick);
+        // Départ d'un coup d'artillerie : la pièce qui l'a tiré reste pointée.
+        for t in &tirs {
+            let indirect = self
+                .catalogue
+                .as_ref()
+                .and_then(|c| c.armes().get(usize::from(t.arme)))
+                .is_some_and(|a| a.indirect.is_some());
+            if indirect && let Some((n, cap)) = pointage(&self.unites, t) {
+                self.pointages.insert(n, (cap, tick));
+            }
+        }
+        self.pointages.retain(|_, (_, t)| *t + DUREE_POINTAGE > tick);
+        // Obus explosif : un éclatement au point d'impact, à la taille de son rayon d'effet,
+        // quand l'obus y arrive (le serveur le fait éclater à ce tick).
+        if let Some(c) = self.catalogue.as_ref() {
+            for t in &tirs {
+                let r = rayon_tir(c, t);
+                if r > 0.0 {
+                    let rayon = r.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+                    let x = ExplosionVue { pos: t.vers(), rayon, incendiaire: false };
+                    self.impacts.push((x, tick + ticks_de_vol(c, t)));
+                }
+            }
+        }
+        self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
+        self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);
+        let arrives = self.impacts.iter().filter(|(_, a)| *a <= tick).map(|(x, _)| (*x, tick));
+        self.explosions.extend(arrives.collect::<Vec<_>>());
+        self.impacts.retain(|(_, a)| *a > tick);
+        self.explosions.extend(explosions.into_iter().map(|x| (x, tick)));
+    }
+
     /// Dégâts d'une tile : état et feu de ses bâtiments, arbres abattus, cases dégagées de leurs gravats.
     fn recevoir_degats(&mut self, t: DegatsTile) {
         if t.feux.iter().any(|&f| f > 0) {
@@ -816,6 +828,18 @@ pub(crate) mod tests {
         let poches = vec![PocheVue { etat: beta1_common::protocol::EtatPoche::Tient, survivants: 80, jusqu_au: 900 }];
         s.receive(&ServerMessage::Poches { tick: 10, poches: poches.clone() }.encode());
         assert_eq!(s.poches, poches);
+    }
+
+    #[test]
+    fn garnisons_recues() {
+        use beta1_common::protocol::GarnisonVue;
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        for nombre in [12, 9] {
+            let lieux = vec![GarnisonVue { categorie: 6, rang: 40, nombre }];
+            s.receive(&ServerMessage::Garnisons { tick: 10, lieux }.encode());
+            assert_eq!(s.garnisons, [((6, 40), nombre)].into());
+        }
     }
 
     #[test]
