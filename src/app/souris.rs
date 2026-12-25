@@ -292,6 +292,8 @@ pub(crate) fn souris_unites(
             let vues = crate::constructions::vues(&state.0, p, beta1_common::piste::RAYON_DESIGNATION + 2_000.0);
             let e = crate::emplacements::emplacements(c, &vues, |q| terrain.pistes_autour(q));
             let pris = crate::emplacements::pris(&state.0.aeronefs);
+            let bande = c.crateres().map_or(0.0, |r| r.bande);
+            let pistes = crate::emplacements::entamees(pistes, &state.0.coupures, bande);
             crate::emplacements::refus_poser(roulage, gabarit, p, &pistes, &e, &pris)
         })
     {

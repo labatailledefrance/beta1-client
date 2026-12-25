@@ -9,6 +9,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use super::bati::{batir, faire_bati};
+use super::crateres::{creuser, percer};
 use super::routes::{RoutesMaillees, poser_ponts};
 use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
@@ -97,6 +98,7 @@ pub(super) fn mailler(
     }
     oublier(&mut commands, t, v.centre, &mut meshes, &mut mats_sol, &mut images);
     habiller(t, &mut mats_sol, &mut images);
+    creuser(t, &etat.0);
     let mut travaux: Travaux = Vec::new();
     poser_relief(&mut commands, cadre, t, &mut meshes, &mut poses, &mut travaux);
     let affichage = etat.0.affichage.as_ref();
@@ -119,6 +121,7 @@ pub(super) fn mailler(
         budget = budget.saturating_sub(sommets);
     }
     poser_ponts(&mut commands, t);
+    percer(v, t, &etat.0, &mut mats_routes);
 }
 
 /// Réglages des routes : ceux de l'affichage reçu (mod `base`), pour le matériau et les tiles à
@@ -208,12 +211,13 @@ fn poser_relief(
 ) {
     let Cadre { v, visible, camera } = cadre;
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { sol, niveau, entite, mesh: m, mat_sol: Some(_), .. } = tuile else { continue };
+        let Tuile::Prete { sol, niveau, entite, mesh: m, mat_sol: Some(_), creuse, .. } = tuile else { continue };
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
         let centre = Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0]));
         let d = camera.distance(centre);
         let voulu = if visible { relief::niveau(d, *niveau) } else { *niveau };
-        if voulu != *niveau {
+        // Au niveau fin, des cratères nouveaux ou comblés.
+        if voulu != *niveau || (creuse.a_refaire && voulu == Some(0)) {
             match voulu {
                 // L'ancien maillage reste affiché jusqu'au nouveau.
                 Some(n) => travaux.push((0, d, Travail::Relief(*id, n))),
@@ -252,12 +256,21 @@ fn faire_relief(
 ) -> usize {
     let mat_routes = t.mat_routes.clone();
     let Some(Tuile::Prete {
-        sol, niveau, entite, mesh: m, mat_sol: Some((materiau, _)), routes, routes_maillees, ..
+        sol,
+        niveau,
+        entite,
+        mesh: m,
+        mat_sol: Some((materiau, _)),
+        routes,
+        routes_maillees,
+        creuse,
+        ..
     }) = t.tiles.get_mut(&id)
     else {
         return 0;
     };
-    let maillage = relief::mailler(sol, n, JUPE);
+    let maillage = crate::crateres::mailler(sol, n, JUPE, creuse.trous.as_deref());
+    creuse.a_refaire &= n != 0;
     let sommets = maillage.positions.len();
     let h = meshes.add(mesh(maillage));
     if let Some(old) = m.replace(h.clone()) {

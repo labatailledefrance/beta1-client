@@ -61,6 +61,7 @@ use crate::state::ClientState;
 mod bati;
 mod bati_detail;
 mod boisement;
+mod crateres;
 mod decodage;
 #[cfg(test)]
 mod essais;
@@ -71,6 +72,7 @@ mod routes;
 
 use bati::BatiPose;
 pub(crate) use bati_detail::modele;
+use crateres::Creuse;
 use decodage::{Decodage, Decodee};
 pub(crate) use maillage::mesh;
 
@@ -109,6 +111,8 @@ enum Tuile {
         niveau: Option<u8>,
         entite: Option<Entity>,
         mesh: Option<Handle<Mesh>>,
+        /// Cratères qui creusent le relief (B-05).
+        creuse: Creuse,
         /// Bâtiments de la tile (absents en mer ou à la campagne vide).
         bati: Option<Arc<Bati>>,
         /// Classes du sol (`sol::classes`), en attendant d'être une image du GPU.
@@ -155,6 +159,7 @@ impl Tuile {
             niveau: None,
             entite: None,
             mesh: None,
+            creuse: Creuse::default(),
             bati: d.bati.map(Arc::new),
             classes: Some(d.classes),
             mat_sol: None,
@@ -431,8 +436,18 @@ impl Terrain {
         Some(anneau.iter().map(|&[x, y]| Pos { tile: t, local: [0.0; 2] }.offset([x, y])).collect())
     }
 
-    /// Altitude du sol (m) en `p`, si sa tile est chargée.
+    /// Altitude du sol (m) en `p`, cratères compris, si sa tile est chargée.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
+        let trous = match self.tiles.get(&p.tile) {
+            Some(Tuile::Prete { creuse, .. }) => creuse.trous.as_ref(),
+            _ => None,
+        };
+        Some(self.altitude_d_avant(p)? + trous.map_or(0.0, |t| t.denivele(p.local)))
+    }
+
+    /// Altitude du sol (m) en `p` avant tout cratère : celle des constructions, qu'un cratère voisin ne
+    /// déplace pas, et de ce qui le comble.
+    pub fn altitude_d_avant(&self, p: Pos) -> Option<f32> {
         match self.tiles.get(&p.tile) {
             Some(Tuile::Prete { sol, .. }) => Some(sol.altitude(p.local)),
             Some(Tuile::Absente) => Some(0.0),

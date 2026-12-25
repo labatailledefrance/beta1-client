@@ -4,12 +4,15 @@
 //!
 //! Analogie : un pont est un bail partagé entre les tiles qui le voient ; une seule le tient, et
 //! quand elle part (oubliée, relief rendu au loin), la suivante le reprend.
+//!
+//! Un pont détruit perd une travée au milieu de son tablier ([`super::crateres`], B-05).
 
 use beta1_common::geo::TileId;
 use bevy::prelude::*;
 
 use super::maillage::mesh;
 use super::{Terrain, Tuile};
+use crate::relief::Maillage;
 use crate::rendu::MatRoute;
 use crate::routes::Routes;
 
@@ -20,19 +23,51 @@ pub(super) struct RoutesMaillees {
     rubans: Option<Handle<Mesh>>,
     /// Têtes de tunnel : avec ombre.
     ouvrages: Option<Handle<Mesh>>,
-    /// Ponts que la tile porte, par identifiant.
-    ponts: Vec<(u64, Handle<Mesh>)>,
+    /// Ponts que la tile porte, par identifiant, et la travée qu'ils perdent en tombant.
+    ponts: Vec<(u64, Handle<Mesh>, Travee)>,
+}
+
+/// Travée que perd un pont détruit : milieu de son tablier (local à la tile) et demi-longueur (m).
+type Travee = ([f32; 3], f32);
+
+/// Part de la longueur d'un pont que perd sa destruction, de part et d'autre de son milieu, et bornes
+/// (m) : un pont d'autoroute perd une travée, pas tout son tablier.
+const PART_TOMBEE: f32 = 0.3;
+const TRAVEE_TOMBEE: [f32; 2] = [4.0, 40.0];
+
+/// Travée que perd le pont `m` : le sommet le plus haut près de son centre en donne le milieu.
+fn travee(m: &Maillage) -> Travee {
+    let bornes = |k: usize| m.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+    let ((x0, x1), (y0, y1)) = (bornes(0), bornes(1));
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let ecart = |p: &[f32; 3]| (p[0] - cx).hypot(p[1] - cy);
+    let rayon = ((x1 - x0).hypot(y1 - y0) * PART_TOMBEE).clamp(TRAVEE_TOMBEE[0], TRAVEE_TOMBEE[1]);
+    let proche = m.positions.iter().map(ecart).fold(f32::MAX, f32::min) + rayon / 2.0;
+    let z = m.positions.iter().filter(|p| ecart(p) <= proche).map(|p| p[2]).fold(f32::MIN, f32::max);
+    ([cx, cy, z], rayon)
 }
 
 impl RoutesMaillees {
     /// Maillages Bevy des routes décodées.
     pub(super) fn new(r: Routes, meshes: &mut Assets<Mesh>) -> RoutesMaillees {
-        let mut ajouter = |m: crate::relief::Maillage| (!m.indices.is_empty()).then(|| meshes.add(mesh(m)));
+        let mut ajouter = |m: Maillage| (!m.indices.is_empty()).then(|| meshes.add(mesh(m)));
         RoutesMaillees {
             rubans: ajouter(r.rubans),
             ouvrages: ajouter(r.ouvrages),
-            ponts: r.ponts.into_iter().filter_map(|(id, m)| Some((id, ajouter(m)?))).collect(),
+            ponts: r
+                .ponts
+                .into_iter()
+                .filter_map(|(id, m)| {
+                    let travee = travee(&m);
+                    Some((id, ajouter(m)?, travee))
+                })
+                .collect(),
         }
+    }
+
+    /// Travée que perd le pont `id` en tombant.
+    pub(super) fn travee(&self, id: u64) -> Option<Travee> {
+        self.ponts.iter().find(|p| p.0 == id).map(|p| p.2)
     }
 
     /// Rend les maillages (tile oubliée).
@@ -69,7 +104,7 @@ pub(super) fn poser_ponts(commands: &mut Commands, t: &mut Terrain) {
     t.ponts_poses.retain(|_, (id, parent, _)| tient(id, *parent));
     for (id, tuile) in &t.tiles {
         let Tuile::Prete { entite: Some(parent), routes_maillees: Some(r), .. } = tuile else { continue };
-        for (pont, h) in &r.ponts {
+        for (pont, h, _) in &r.ponts {
             if t.ponts_poses.contains_key(pont) {
                 continue;
             }
@@ -84,7 +119,6 @@ pub(super) fn poser_ponts(commands: &mut Commands, t: &mut Terrain) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relief::Maillage;
 
     fn maillage() -> Maillage {
         Maillage {

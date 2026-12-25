@@ -10,6 +10,8 @@
 // Bord de l'eau d'une tile côtière : là où la mer touche la terre, l'eau va
 // jusqu'où le relief passe sous la marée (courbe de niveau), au lieu de suivre
 // l'escalier des cases de 2 m.
+//
+// Opacité du sommet : ce qu'il reste du sol d'avant ; 0, la terre nue d'un cratère (B-05).
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -81,7 +83,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     // Roche des fortes pentes : selon l'inclinaison (normale), continue.
     let roche = couleur(5u, p);
     let pente = 1.0 - smoothstep(0.55, 0.75, normalize(in.world_normal).z);
-    let c = mix(sol, roche, pente);
+    // Terre retournée, plus sombre que celle d'un chemin.
+    let retournee = couleur(8u, p) * 0.6;
+    let c = mix(mix(sol, roche, pente), retournee, 1.0 - in.color.a);
     pbr_input.material.base_color = vec4(c, 1.0);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,

@@ -53,6 +53,7 @@ pub mod chargement;
 pub mod ciel;
 pub mod cinema;
 pub mod commandement;
+pub mod crateres;
 pub mod credits;
 pub mod curseurs;
 pub mod densite;
@@ -108,6 +109,8 @@ mod ciel_rendu;
 mod constructions;
 /// Vue contrôle par commune et totaux du bandeau.
 mod controle;
+/// Couche des ponts touchés et des cratères qui coupent une route.
+mod coupures;
 mod daltonisme;
 /// Cache sur disque des fichiers immuables.
 mod disque;

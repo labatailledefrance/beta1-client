@@ -13,7 +13,8 @@
 //! sol, sur le relief, sous nos unités et sous les zombies qui chassent (celui d'une unité
 //! choisie reste : on voit toujours à qui l'on donne un ordre) ; et l'**avancement** des actions
 //! en cours, en barres au-dessus de ceux qui les font ([`crate::avancement`]) ; et le **brouillard de
-//! guerre**, qui ternit les tiles inactives ([`crate::brouillard`]).
+//! guerre**, qui ternit les tiles inactives ([`crate::brouillard`]) ; et les **coupures**, ponts touchés
+//! et cratères qui arrêtent les convois ([`crate::coupures`]).
 
 use std::sync::Arc;
 
@@ -56,6 +57,8 @@ pub struct Calques {
     pub avancement: bool,
     /// Brouillard de guerre sur les tiles inactives ([`crate::brouillard`]).
     pub brouillard: bool,
+    /// Ponts touchés et cratères qui coupent une route ([`crate::coupures`]).
+    pub coupures: bool,
 }
 
 impl Default for Calques {
@@ -69,15 +72,16 @@ impl Default for Calques {
             cercles: true,
             avancement: true,
             brouillard: true,
+            coupures: true,
         }
     }
 }
 
 /// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 8] =
-    ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle", "Cercles", "Avancement", "Brouillard"];
+const NOMS: [&str; 9] =
+    ["Densité", "Dépôts", "Alertes", "Minicarte", "Contrôle", "Cercles", "Avancement", "Brouillard", "Coupures"];
 /// Icône de chaque bouton (`icones/<categorie>/<id>.png` de la publication d'assets).
-const ICONES: [Option<(&str, &str)>; 8] = [
+const ICONES: [Option<(&str, &str)>; 9] = [
     Some(("couches", "densite-zombies")),
     Some(("couches", "constructions")),
     Some(("alertes", "unite-attaquee")),
@@ -86,6 +90,7 @@ const ICONES: [Option<(&str, &str)>; 8] = [
     None,
     None,
     None,
+    Some(("couches", "route-coupee")),
 ];
 
 impl Calques {
@@ -99,13 +104,14 @@ impl Calques {
             5 => Some(&mut self.cercles),
             6 => Some(&mut self.avancement),
             7 => Some(&mut self.brouillard),
+            8 => Some(&mut self.coupures),
             _ => None,
         }
     }
 
     fn valeur(self, k: usize) -> bool {
         let c = self;
-        [c.zombies, c.depots, c.alertes, c.minicarte, c.controle, c.cercles, c.avancement, c.brouillard]
+        [c.zombies, c.depots, c.alertes, c.minicarte, c.controle, c.cercles, c.avancement, c.brouillard, c.coupures]
             .get(k)
             .copied()
             .unwrap_or(false)
@@ -114,8 +120,8 @@ impl Calques {
     /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
     pub fn lire(s: &str) -> Calques {
         let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
-        // Une préférence d'avant la vue contrôle (4 couches), les cercles (5), l'avancement (6) ou le
-        // brouillard (7) reste lue : contrôle éteint, les autres allumés.
+        // Une préférence d'avant la vue contrôle (4 couches), les cercles (5), l'avancement (6), le
+        // brouillard (7) ou les coupures (8) reste lue : contrôle éteint, les autres allumés.
         if !(4..=NOMS.len()).contains(&b.len()) || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
             return Calques::default();
         }
@@ -128,6 +134,7 @@ impl Calques {
             cercles: b.get(5) != Some(&false),
             avancement: b.get(6) != Some(&false),
             brouillard: b.get(7) != Some(&false),
+            coupures: b.get(8) != Some(&false),
         }
     }
 
@@ -450,13 +457,13 @@ mod tests {
             pleines[b.0] = enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
         }
         // Tout est allumé par défaut, sauf la vue contrôle.
-        assert_eq!(pleines, [true, true, true, true, false, true, true, true].map(Some));
+        assert_eq!(pleines, [true, true, true, true, false, true, true, true, true].map(Some));
     }
 
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "11110111");
+        assert_eq!(c.ecrire(), "111101111");
         c.depots = false;
         assert_eq!(Calques::lire(&c.ecrire()), c);
         assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
@@ -469,6 +476,8 @@ mod tests {
         assert!(!Calques::lire("1111010").avancement);
         assert!(Calques::lire("1111010").brouillard, "préférence d'avant le brouillard");
         assert!(!Calques::lire("11110110").brouillard);
+        assert!(Calques::lire("11110110").coupures, "préférence d'avant les coupures");
+        assert!(!Calques::lire("111101110").coupures);
     }
 
     #[test]

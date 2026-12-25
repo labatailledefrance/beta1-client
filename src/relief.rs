@@ -6,7 +6,8 @@
 //! garde le relief de 2 m réduit à 4 m et l'occupation du sol, et en fait un
 //! maillage par tile : 4 m de près, 8 m plus loin, avec des jupes sur les
 //! bords pour cacher les écarts entre niveaux voisins. Comme un cache à deux
-//! niveaux : la donnée reste, le maillage se refait au besoin.
+//! niveaux : la donnée reste, le maillage se refait au besoin. Au niveau fin, les carreaux que touche un
+//! cratère en sont ôtés ([`crate::crateres`] les refait, B-05).
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
@@ -214,8 +215,26 @@ fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
     }
 }
 
-/// Maillage du niveau `niveau`, avec des jupes de `jupe` m sous les bords.
-pub fn mailler(sol: &Sol, niveau: u8, jupe: f32) -> Maillage {
+/// Jupe de `hauteur` m sous le bord `bord` de `m` (rangs de ses sommets), sauf sous les segments que
+/// `garde` écarte.
+pub fn jupe(m: &mut Maillage, bord: &[u32], hauteur: f32, garde: impl Fn(usize) -> bool) {
+    let base = m.positions.len() as u32;
+    for &k in bord {
+        let p = m.positions[k as usize];
+        m.positions.push([p[0], p[1], p[2] - hauteur]);
+        m.uv.push([p[0], p[1]]);
+        m.normales.push(m.normales[k as usize]);
+        m.couleurs.push(m.couleurs[k as usize]);
+    }
+    for (w, s) in bord.windows(2).enumerate().filter(|(w, _)| garde(*w)) {
+        let (c, d) = (base + w as u32, base + w as u32 + 1);
+        m.indices.extend_from_slice(&[s[0], c, d, s[0], d, s[1]]);
+    }
+}
+
+/// Maillage du niveau `niveau`, avec des jupes de `hauteur` m sous les bords, sans les carreaux
+/// (colonne, ligne) que `garde` écarte, ni leur jupe.
+pub fn mailler(sol: &Sol, niveau: u8, hauteur: f32, garde: impl Fn((usize, usize)) -> bool) -> Maillage {
     let s = SAUT[usize::from(niveau).min(SAUT.len() - 1)];
     let n = (COTE - 1) / s + 1;
     let pas = PAS * s as f32;
@@ -241,31 +260,26 @@ pub fn mailler(sol: &Sol, niveau: u8, jupe: f32) -> Maillage {
     let n32 = n as u32;
     for j in 0..n32 - 1 {
         for i in 0..n32 - 1 {
+            if !garde((i as usize, j as usize)) {
+                continue;
+            }
             let k = j * n32 + i;
             m.indices.extend_from_slice(&[k, k + 1, k + n32 + 1, k, k + n32 + 1, k + n32]);
         }
     }
-    // Jupes : chaque bord, parcouru dans le sens direct vu de l'extérieur de la tile, descend de `jupe` m.
+    // Jupes : chaque bord, parcouru dans le sens direct vu de l'extérieur de la tile, descend de
+    // `hauteur` m.
     let bords: [Vec<u32>; 4] = [
         (0..n32).collect(),                                    // sud, d'ouest en est
         (0..n32).map(|j| j * n32 + n32 - 1).collect(),         // est, du sud au nord
         (0..n32).rev().map(|i| (n32 - 1) * n32 + i).collect(), // nord, d'est en ouest
         (0..n32).rev().map(|j| j * n32).collect(),             // ouest, du nord au sud
     ];
-    for bord in bords {
-        let base = m.positions.len() as u32;
-        for &k in &bord {
-            let p = m.positions[k as usize];
-            m.positions.push([p[0], p[1], p[2] - jupe]);
-            m.uv.push([p[0], p[1]]);
-            m.normales.push(m.normales[k as usize]);
-            m.couleurs.push(m.couleurs[k as usize]);
-        }
-        for w in 0..bord.len() as u32 - 1 {
-            let (a, b) = (bord[w as usize], bord[w as usize + 1]);
-            let (c, d) = (base + w, base + w + 1);
-            m.indices.extend_from_slice(&[a, c, d, a, d, b]);
-        }
+    let fin = n - 2;
+    let carreaux: [&dyn Fn(usize) -> (usize, usize); 4] =
+        [&|w| (w, 0), &|w| (fin, w), &|w| (fin - w, fin), &|w| (0, fin - w)];
+    for (bord, carreau) in bords.iter().zip(carreaux) {
+        jupe(&mut m, bord, hauteur, |w| garde(carreau(w)));
     }
     m
 }
@@ -349,11 +363,11 @@ mod tests {
     #[test]
     fn maillages() {
         let s = pente();
-        let fin = mailler(&s, 0, 20.0);
+        let fin = mailler(&s, 0, 20.0, |_| true);
         let n = COTE;
         assert_eq!(fin.positions.len(), n * n + 4 * n);
         assert_eq!(fin.indices.len(), (n - 1) * (n - 1) * 6 + 4 * (n - 1) * 6);
-        let gros = mailler(&s, 1, 20.0);
+        let gros = mailler(&s, 1, 20.0, |_| true);
         assert_eq!(gros.positions.len(), 126 * 126 + 4 * 126);
         // Normale du plan incliné vers l'est : tournée vers l'ouest.
         assert!(fin.normales[n * 100 + 100][0] < 0.0 && fin.normales[n * 100 + 100][2] > 0.99);
