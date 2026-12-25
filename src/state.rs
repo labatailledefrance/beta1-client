@@ -122,6 +122,8 @@ pub struct ClientState {
     pub poches: Vec<PocheVue>,
     /// Gardes des lieux qui en ont (LOCATIONS).
     pub garnisons: crate::garnisons::Presents,
+    /// Centrales et groupes électrogènes (G-04).
+    pub energie: crate::energie::Energie,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -264,6 +266,7 @@ impl Default for ClientState {
             rang_scenario: None,
             poches: Vec::new(),
             garnisons: Default::default(),
+            energie: Default::default(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -573,6 +576,9 @@ impl ClientState {
             (Ok(ServerMessage::Garnisons { lieux, .. }), ConnectionStatus::Connected) => {
                 self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
             }
+            (Ok(ServerMessage::Energie { centrales, secours, .. }), ConnectionStatus::Connected) => {
+                self.energie.recevoir(centrales, &secours)
+            }
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
@@ -840,6 +846,18 @@ pub(crate) mod tests {
             s.receive(&ServerMessage::Garnisons { tick: 10, lieux }.encode());
             assert_eq!(s.garnisons, [((6, 40), nombre)].into());
         }
+    }
+
+    #[test]
+    fn energie_recue() {
+        use crate::energie::{Courant, Etape};
+        use beta1_common::protocol::{EN_MARCHE, SecoursVue};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let secours = vec![SecoursVue { categorie: 12, rang: 3, groupes: true }];
+        s.receive(&ServerMessage::Energie { tick: 10, centrales: vec![0, EN_MARCHE], secours }.encode());
+        assert_eq!((s.energie.centrale(0), s.energie.centrale(1)), (Etape::Arret, Etape::EnMarche));
+        assert_eq!(s.energie.courant((12, 3)), Courant::Groupes);
     }
 
     #[test]

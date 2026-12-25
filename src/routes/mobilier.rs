@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use beta1_common::affichage::mobilier::{self as codes, Element, Place};
+use beta1_common::affichage::mobilier::{self as codes, Element, Lumiere, Place};
 use beta1_common::rng::{hash3, uniform};
 use beta1_common::tile::codes::{MARK_CROSSING, MARK_GIVE_WAY, MARK_SIGNALS, MARK_STOP};
 use beta1_common::tile::sections::{Building, Road};
@@ -22,6 +22,16 @@ pub struct Pose {
     pub element: u8,
     pub pied: [f32; 3],
     pub cap: f32,
+}
+
+impl Pose {
+    /// Sa lampe, si l'élément `e` qu'il montre en a une (G-04) : où elle est (m, local à la tile), sa lumière.
+    pub fn lampe(&self, e: &Element) -> Option<([f32; 3], Lumiere)> {
+        let l = e.lumiere?;
+        let (vers, avance) = (self.cap + f32::from(e.face).to_radians(), metres(l.avance));
+        let [x, y, z] = self.pied;
+        Some(([x + vers.cos() * avance, y + vers.sin() * avance, z + metres(l.hauteur)], l))
+    }
 }
 
 /// Longueur libre de tout élément semé aux abords d'un carrefour (m).
@@ -300,7 +310,7 @@ mod tests {
     use bevy::math::Vec2;
 
     fn element(modele: &str, place: Place) -> Element {
-        Element { id: modele.into(), modele: modele.into(), face: 0, recul: 600, part: 100, place }
+        Element { id: modele.into(), modele: modele.into(), face: 0, recul: 600, part: 100, place, lumiere: None }
     }
 
     fn rue(ecart: u32, deux_cotes: u32) -> Place {

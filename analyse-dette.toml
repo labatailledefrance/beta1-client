@@ -28,7 +28,6 @@ doublons = [
 motifs = []
 
 [fonctions]
-"ciel_rendu::appliquer" = 155
 "editeur::app::interface" = 184
 "editeur::app::proprietes" = 210
 "editeur::app::souris" = 208

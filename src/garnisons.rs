@@ -34,9 +34,7 @@ impl Types {
     /// La base aérienne où est `p` : la plus proche dont l'emprise le couvre, comme le serveur la choisit.
     pub fn base<'a>(&self, c: &'a Catalogue, lieux: &Lieux, presents: &Presents, p: Pos) -> Option<Garde<'a>> {
         let aerien = CATEGORIES.iter().position(|c| *c == "aerien")? as u8;
-        let debut = lieux.indice(aerien, 0)?;
-        let bases = lieux.lieux().iter().enumerate().skip(debut).take_while(|(_, l)| l.categorie == aerien);
-        let ici = bases.filter_map(|(k, l)| {
+        let ici = crate::lieux::de(lieux, aerien).filter_map(|(k, l)| {
             let (g, d) = (self.garde(c, lieux, presents, k)?, l.pos.distance(p));
             (d <= g.genre.rayon).then_some((d, g))
         });
@@ -119,6 +117,8 @@ pub(crate) mod tests {
             unites: vec![IdUnite(1)],
             regiments: vec![],
             instruction: false,
+            redemarrage: None,
+            groupes: None,
         }
     }
 

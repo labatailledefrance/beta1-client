@@ -1,6 +1,7 @@
 //! Barres de progression des actions en cours (D-04), au-dessus de ceux qui les font, sans rien
 //! choisir : chargement, plein, munitions, mise en batterie, tir, soins, corps ramassés ou
-//! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), et constructions :
+//! brûlés, largage, navettes (le serveur en envoie la part faite, `Actions`), centrales qui
+//! redémarrent (G-04), et constructions :
 //! chantiers, réparations, démontages, barre de vie de celles qui sont endommagées. Le bouton
 //! « Avancement » ([`crate::calques`]) les éteint.
 //!
@@ -9,6 +10,7 @@
 
 use bevy::prelude::*;
 
+use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::BATIE;
 
@@ -114,8 +116,16 @@ struct Action {
 
 /// Actions en cours ; `pres` : les chantiers qui n'ont pas commencé et les constructions
 /// endommagées aussi.
-fn actions(state: &ClientState, ex: &Extrapolees, pres: bool) -> Vec<Action> {
+fn actions(state: &ClientState, communes: Option<&Communes>, ex: &Extrapolees, pres: bool) -> Vec<Action> {
     let mut v = Vec::new();
+    let redemarrages = communes.into_iter().flat_map(|c| state.energie.redemarrages(c));
+    v.extend(redemarrages.map(|(pos, part)| Action {
+        pos,
+        hauteur: Some(20.0),
+        nom: "Redémarrage",
+        part: part * 100.0,
+        etat: None,
+    }));
     for a in &state.actions {
         let n = a.numero;
         let ici = if let Some(u) = state.unites.iter().find(|u| u.numero == n) {
@@ -196,7 +206,7 @@ pub(crate) fn afficher(
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     ex: Res<Extrapolees>,
-    terrain: Res<crate::terrain::Terrain>,
+    (terrain, communes): (Res<crate::terrain::Terrain>, Option<Res<crate::communes::CommunesRes>>),
     calques: Res<crate::calques::Calques>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
@@ -212,7 +222,8 @@ pub(crate) fn afficher(
     let taille = Vec2::new(f.width(), f.height()) / k;
     let mut barres = Vec::new();
     if calques.avancement && !globe.actif() {
-        for a in actions(&state.0, &ex, v.distance(f.height()) <= CHANTIERS_JUSQU_A) {
+        let communes = communes.as_ref().and_then(|c| c.lues());
+        for a in actions(&state.0, communes, &ex, v.distance(f.height()) <= CHANTIERS_JUSQU_A) {
             // Sur la carte, sans relief, la hauteur n'a pas de sens : au-dessus de l'icône.
             let (h, marge) = match (a.hauteur, relief.is_some()) {
                 (Some(h), true) => (h, -4.0),
