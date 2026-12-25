@@ -96,11 +96,12 @@ pub(crate) struct ReqConstructions(usize);
 
 /// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : tiers, puis du
 /// projet (une construction sans modèle est un pavé) ; puis ce qu'on pose dans les dépôts
-/// ([`piles`]).
-const FICHIERS: [&str; 3] = [
+/// ([`piles`]), et les épaves des routes ([`crate::epaves`]), dont on fait des barricades.
+const FICHIERS: [&str; 4] = [
     modeles_vehicules::CHEMIN_CONSTRUCTIONS,
     modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
     modeles_vehicules::CHEMIN_OBJETS_PROJET,
+    modeles_vehicules::CHEMIN_EPAVES_PROJET,
 ];
 
 /// Distances de la caméra (m) où un modèle prend son niveau lointain, puis disparaît.
@@ -110,9 +111,22 @@ struct Distances {
     fin: f32,
 }
 
-/// Une construction se voit de partout ; une caisse ou une palette, de près.
+/// Où une épave cesse de se voir (m) : elle ne fait plus qu'un point.
+pub(crate) const FIN_EPAVES: f32 = 1500.0;
+
+/// Une construction se voit de partout ; une caisse ou une palette, de près ; une épave, entre les deux.
 const D_CONSTRUCTION: Distances = Distances { loin: 150.0, fin: f32::INFINITY };
 const D_OBJET: Distances = Distances { loin: 40.0, fin: 1200.0 };
+const D_EPAVE: Distances = Distances { loin: 60.0, fin: FIN_EPAVES };
+
+/// Distances des modèles d'un de ces fichiers.
+fn distances(fichier: &str) -> Distances {
+    match fichier {
+        modeles_vehicules::CHEMIN_OBJETS_PROJET => D_OBJET,
+        modeles_vehicules::CHEMIN_EPAVES_PROJET => D_EPAVE,
+        _ => D_CONSTRUCTION,
+    }
+}
 
 /// Suffixe du modèle d'une construction dont le dépôt est vidé.
 const VIDE: &str = "-vide";
@@ -154,6 +168,7 @@ const OCCUPEE: &str = "Emprise occupée par une construction";
 const ZOMBIES: &str = "Emprise occupée par des zombies";
 const RIEN_DESSOUS: &str = "Rien dessous";
 const TERRAIN: &str = "Sur l'eau, un bâtiment ou hors de la zone";
+const EPAVE: &str = "Épave à dégager d'abord";
 
 /// Où s'accroche le fantôme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -808,7 +823,7 @@ pub(crate) fn charger(
             if prets.contains_key(&x.nom) {
                 continue;
             }
-            let distances = if fichier == modeles_vehicules::CHEMIN_OBJETS_PROJET { D_OBJET } else { D_CONSTRUCTION };
+            let distances = distances(fichier);
             let (nom, taille) = (x.nom.clone(), taille(&x));
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
             // La toile d'une voile laisse passer le jour.
@@ -1553,7 +1568,7 @@ pub(crate) mod tests {
     /// Un seul niveau de détail se voit à la fois, et toujours un jusqu'à la distance de fin.
     #[test]
     fn un_niveau_a_chaque_distance() {
-        for x in [D_CONSTRUCTION, D_OBJET] {
+        for x in FICHIERS.map(distances) {
             for d in [0.0, 20.0, x.loin - 0.1, x.loin, x.loin + 0.1, 1100.0, 2500.0] {
                 let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true, x).is_visible_at_all(d)).collect();
                 let attendu = if d < x.fin { vec![usize::from(d >= x.loin)] } else { vec![] };

@@ -58,7 +58,7 @@ pub struct Calques {
     pub avancement: bool,
     /// Brouillard de guerre sur les tiles inactives ([`crate::brouillard`]).
     pub brouillard: bool,
-    /// Ponts touchés et cratères qui coupent une route ([`crate::coupures`]).
+    /// Ponts touchés, cratères et épaves qui coupent une route ([`crate::coupures`]).
     pub coupures: bool,
     /// Nombre de colons au-dessus des logements habités ([`crate::colons`]).
     pub colons: bool,

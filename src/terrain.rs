@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use beta1_common::affichage::Style;
-use beta1_common::catalogue::Essence;
+use beta1_common::catalogue::{Essence, ReglesEpaves};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::marees::Marees;
 use beta1_common::paquets::Paquets;
@@ -65,6 +65,7 @@ mod bati_detail;
 mod boisement;
 mod crateres;
 mod decodage;
+mod epaves;
 #[cfg(test)]
 mod essais;
 mod maillage;
@@ -152,6 +153,8 @@ enum Tuile {
         routes_maillees: Option<routes::RoutesMaillees>,
         /// Mobilier et panneaux au bord des rues ([`crate::mobilier`]).
         mobilier: Vec<crate::routes::mobilier::Pose>,
+        /// Épaves semées sur ses routes ([`epaves`]).
+        epaves: epaves::Semees,
     },
 }
 
@@ -182,6 +185,7 @@ impl Tuile {
             mobilier: d.routes.as_mut().map(|r| std::mem::take(&mut r.mobilier)).unwrap_or_default(),
             routes: d.routes.map(Box::new),
             routes_maillees: None,
+            epaves: d.epaves,
         }
     }
 }
@@ -268,6 +272,9 @@ pub struct Terrain {
     marees_surchargees: bool,
     /// Essences et peuplements du catalogue, une fois reçu, pour les tiles à décoder et leurs arbres.
     vegetation: Option<Arc<Vegetation>>,
+    /// Règles des épaves du catalogue, pour les tiles à décoder, et ce que le serveur en dit (B-05).
+    regles_epaves: Option<Arc<ReglesEpaves>>,
+    epaves: epaves::Connues,
     /// Temps passé au menu principal sans catalogue (s).
     attente_au_menu: f32,
     /// Minute de jeu de la dernière marée affichée.
@@ -362,9 +369,12 @@ impl Terrain {
     }
 
     /// On peut poser un élément au sol sur la case `k` (`j * 500 + i`) de la tile `t`,
-    /// comme le serveur en juge (terre où l'on marche, hors de l'eau, des gravats et des arbres
+    /// comme le serveur en juge (terre où l'on marche, hors de l'eau, des gravats, des épaves et des arbres
     /// abattus) ; `None` : tile pas encore chargée.
     pub fn constructible(&self, t: TileId, k: usize) -> Option<bool> {
+        if self.encombree(t, k) {
+            return Some(false);
+        }
         // Les gravats débordent d'une tile sur l'autre (B-02) ; dégagée, la case est du sol nu.
         let gravats = piste::tiles_autour(t).find_map(|v| match self.tiles.get(&v) {
             Some(Tuile::Prete { pose, .. }) => pose.degagee((t, k as u32)),
@@ -540,6 +550,7 @@ impl Plugin for TerrainPlugin {
                     // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
                     (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
                     decodage::apprendre,
+                    epaves::suivre,
                     tabliers::prendre,
                     bati::degats_bati,
                     boisement::abattre,

@@ -125,7 +125,7 @@ mod ciel_rendu;
 mod constructions;
 /// Vue contrôle par commune et totaux du bandeau.
 mod controle;
-/// Couche des ponts touchés et des cratères qui coupent une route.
+/// Couche des ponts touchés, des cratères et des épaves qui coupent une route.
 mod coupures;
 mod daltonisme;
 /// Cache sur disque des fichiers immuables.
@@ -135,6 +135,8 @@ mod dossiers;
 mod emplacements;
 /// Encyclopédie : une fiche par élément du jeu, tirée du catalogue.
 mod encyclopedie;
+/// Épaves des routes.
+mod epaves;
 /// Bâtiments types de l'encyclopédie.
 mod exemples;
 /// Explosions et départs de coup en planches animées.

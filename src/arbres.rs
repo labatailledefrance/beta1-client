@@ -481,7 +481,7 @@ pub fn couleur([a, b, reponse]: Tenue, couche: u8) -> [f32; 4] {
 }
 
 /// Case de 2 m d'un point de la tile (`j * 500 + i`).
-fn case(p: [f32; 2]) -> u32 {
+pub(crate) fn case(p: [f32; 2]) -> u32 {
     let c = |v: f32| (((v + 500.0) / CASE) as u32).min(GRID as u32 - 1);
     c(p[1]) * GRID as u32 + c(p[0])
 }
