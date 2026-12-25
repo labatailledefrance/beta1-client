@@ -134,7 +134,12 @@ mod tests {
     #[test]
     fn un_pont_pose_une_fois_puis_repris() {
         let mut meshes = Assets::<Mesh>::default();
-        let routes = || Routes { rubans: maillage(), ouvrages: Maillage::default(), ponts: vec![(7, maillage())] };
+        let routes = || Routes {
+            rubans: maillage(),
+            ouvrages: Maillage::default(),
+            ponts: vec![(7, maillage())],
+            ..Routes::default()
+        };
         let (a, b) = (TileId { ix: 146, iy: 6836 }, TileId { ix: 147, iy: 6836 });
         let mut w = World::new();
         let (pa, pb) = (w.spawn_empty().id(), w.spawn_empty().id());

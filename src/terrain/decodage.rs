@@ -51,7 +51,8 @@ pub(super) struct Decodee {
 }
 
 /// Prend dans le catalogue, une fois reçu, ce dont le décodage a besoin : les surcharges des marées, pour
-/// que l'estran suive la même plus haute mer qu'au serveur, et les arbres.
+/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, et les réglages des routes (mod `base`).
+/// Les tiles déjà décodées gardent les leurs.
 pub(super) fn apprendre(
     etat: Res<StateRes>,
     serveur: Option<Res<ServeurRes>>,
@@ -67,6 +68,12 @@ pub(super) fn apprendre(
         }
         return;
     };
+    if let Some(a) = &etat.0.affichage
+        && t.affichage_appris != Some(a.hash())
+    {
+        t.affichage_appris = Some(a.hash());
+        t.reglages_routes = Arc::new(Reglages::new(a));
+    }
     if t.vegetation.is_none() {
         t.vegetation = Some(Arc::new(Vegetation::de(c)));
     }
@@ -182,7 +189,10 @@ fn decoder(
     let carrefours = section(&t, SectionId::Junctions, sections::junctions).unwrap_or_default();
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
     // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
-    let routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, reglages, occ, &mut sol));
+    let mut routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, reglages, occ, &mut sol));
+    if let (Some(r), Some(b)) = (&mut routes, &bati) {
+        routes::mobilier::hors_des_murs(&mut r.mobilier, &b.bats);
+    }
     let voies = sol::voies(reseau.as_ref());
     // Arbres (B-04) : le même semis que le serveur.
     let semes = occ.map(|o| beta1_common::arbres::semer(id, o, reseau.as_ref(), &vegetation.peuplements));

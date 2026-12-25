@@ -13,15 +13,20 @@
 //! tabliers, piles, têtes de tunnel, voies ferrées) viennent de l'affichage ([`Marquage`], mod
 //! `base`) ; le shader `routes.wesl` trace les lignes. Ne restent ici que ceux du maillage.
 //!
+//! Le mobilier et les panneaux au bord des rues sont dans [`mobilier`].
+//!
 //! Analogie : la tile transmet la recette de la route (les values d'un chart), le client la rend.
 
 use std::collections::{BTreeSet, HashMap};
 
+use beta1_common::affichage::mobilier::Element;
 use beta1_common::affichage::{Affichage, Marquage, Ouvrages};
 use beta1_common::tile::codes::{DECK_RAILWAY, OCC_SALT, OCC_SEA, ZONE_SOLID, ZONE_WARNING};
 use beta1_common::tile::sections::{Bridge, Deck, Geometry, Junction, Network, Railway, Road};
 
 use crate::relief::{COTE, MER, Maillage, Sol};
+
+pub mod mobilier;
 
 /// Profils de marquage (`uv_b.x`), lus par le shader.
 pub mod profil {
@@ -58,6 +63,8 @@ pub struct Reglages {
     pub marquage: Marquage,
     /// Ponts d'un grand ouvrage, qui a ses propres piles ([`crate::grands_ouvrages`]).
     pub grands_ouvrages: BTreeSet<u64>,
+    /// Mobilier et signalisation.
+    pub mobilier: Vec<Element>,
 }
 
 impl Reglages {
@@ -66,6 +73,7 @@ impl Reglages {
         Reglages {
             marquage: a.marquage().clone(),
             grands_ouvrages: a.grands_ouvrages().iter().flat_map(|o| o.ponts.iter().copied()).collect(),
+            mobilier: a.mobilier().to_vec(),
         }
     }
 }
@@ -97,6 +105,8 @@ pub struct Routes {
     pub ouvrages: Maillage,
     /// Ponts entiers, par identifiant : chacun dessiné une fois, par une seule tile.
     pub ponts: Vec<(u64, Maillage)>,
+    /// Mobilier et panneaux au bord des rues.
+    pub mobilier: Vec<mobilier::Pose>,
 }
 
 /// Mètres d'un nombre de l'affichage (mm).
@@ -347,6 +357,7 @@ pub fn construire(
     }
     tetes_de_tunnel(&mut out.ouvrages, reseau, &rubans, m);
     out.ponts = ponts.iter().filter_map(|p| Some((p.id, pont(p, reglages, sol)?))).collect();
+    out.mobilier = mobilier::semer(&routes, &rubans, &reglages.mobilier, metres(m.passage[0]), sol);
     out
 }
 
@@ -793,7 +804,7 @@ mod tests {
 
     use super::*;
 
-    fn sol_plat(z: f32) -> Sol {
+    pub fn sol_plat(z: f32) -> Sol {
         Sol { alt: vec![z; COTE * COTE], couleurs: vec![[0; 3]; COTE * COTE] }
     }
 

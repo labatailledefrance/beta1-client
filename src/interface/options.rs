@@ -214,12 +214,13 @@ enum Reglage {
     Batiments,
     Detail,
     Arbres,
+    Mobilier,
     Vsync,
     PleinEcran,
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 10] = [
+    const TOUS: [Reglage; 11] = [
         Reglage::Pixel,
         Reglage::Ombres,
         Reglage::CarteOmbres,
@@ -228,6 +229,7 @@ impl Reglage {
         Reglage::Batiments,
         Reglage::Detail,
         Reglage::Arbres,
+        Reglage::Mobilier,
         Reglage::Vsync,
         Reglage::PleinEcran,
     ];
@@ -242,6 +244,7 @@ impl Reglage {
             Reglage::Batiments => "Bâtiments jusqu'à",
             Reglage::Detail => "Détail des bâtiments",
             Reglage::Arbres => "Distance des arbres",
+            Reglage::Mobilier => "Mobilier des rues",
             Reglage::Vsync => "Synchronisation verticale",
             Reglage::PleinEcran => "Plein écran",
         }
@@ -261,6 +264,8 @@ impl Reglage {
             Reglage::Detail if g.detail == 0 => oui(false),
             Reglage::Detail => format!("{} m", g.detail_m()),
             Reglage::Arbres => km(g.arbres),
+            Reglage::Mobilier if g.mobilier == 0 => oui(false),
+            Reglage::Mobilier => format!("{} m", g.mobilier_m()),
             Reglage::Vsync => oui(g.vsync),
             Reglage::PleinEcran => oui(g.plein_ecran),
         }
@@ -276,6 +281,7 @@ impl Reglage {
             Reglage::Relief => "au-delà : la carte",
             Reglage::Batiments => "au plus la distance du relief",
             Reglage::Detail => "au-delà : façades simplifiées",
+            Reglage::Mobilier => "lampadaires, bancs, feux, panneaux",
             Reglage::Vsync if crate::mesure::active() => "coupée par LBDF_MESURE",
             _ => "",
         }
@@ -297,6 +303,7 @@ impl Reglage {
             Reglage::Batiments => g.batiments = (i32::from(g.batiments) + sens).clamp(1, 3) as u8,
             Reglage::Detail => g.detail = (i32::from(g.detail) + sens).clamp(0, 3) as u8,
             Reglage::Arbres => g.arbres = pas(g.arbres, ARBRES),
+            Reglage::Mobilier => g.mobilier = (i32::from(g.mobilier) + sens).clamp(0, 3) as u8,
             Reglage::Vsync => g.vsync = !g.vsync,
             Reglage::PleinEcran => g.plein_ecran = !g.plein_ecran,
         }

@@ -147,13 +147,15 @@ enum Tuile {
         routes: Option<Box<Routes>>,
         /// Leurs maillages, gardés pour reposer les enfants du relief s'il revient.
         routes_maillees: Option<routes::RoutesMaillees>,
+        /// Mobilier et panneaux au bord des rues ([`crate::mobilier`]).
+        mobilier: Vec<crate::routes::mobilier::Pose>,
     },
 }
 
 impl Tuile {
     /// Tile qui vient d'être décodée, rien de posé encore ; `departement` : son rang dans
     /// `paquets.bin`.
-    fn prete(d: Decodee, departement: usize) -> Tuile {
+    fn prete(mut d: Decodee, departement: usize) -> Tuile {
         Tuile::Prete {
             sol: Arc::new(d.sol),
             niveau: None,
@@ -174,6 +176,7 @@ impl Tuile {
             maree: None,
             communes: d.communes.map(Box::new),
             occupation: d.occupation.map(std::sync::Arc::new),
+            mobilier: d.routes.as_mut().map(|r| std::mem::take(&mut r.mobilier)).unwrap_or_default(),
             routes: d.routes.map(Box::new),
             routes_maillees: None,
         }
@@ -269,6 +272,9 @@ pub struct Terrain {
     /// Réglages des routes (affichage du serveur ; ceux de P-28 avant de le connaître), pour les
     /// tiles à décoder.
     reglages_routes: Arc<crate::routes::Reglages>,
+    /// Affichage (hash) dont ils viennent, et celui que montre le matériau des routes.
+    affichage_appris: Option<[u8; 32]>,
+    affichage_montre: Option<[u8; 32]>,
     /// Matériau des routes et des ponts.
     mat_routes: Option<Handle<MatRoute>>,
     /// Ponts posés : par identifiant, la tile qui le tient, son relief (parent) et l'entité.
@@ -313,6 +319,22 @@ impl Terrain {
             Tuile::Prete { sol, occupation: Some(o), .. } => Some((*t, &**sol, o)),
             _ => None,
         })
+    }
+
+    /// Tiles chargées dont les rues ont du mobilier.
+    pub(crate) fn meublees(&self) -> impl Iterator<Item = TileId> + '_ {
+        self.tiles.iter().filter_map(|(t, x)| match x {
+            Tuile::Prete { mobilier, .. } if !mobilier.is_empty() => Some(*t),
+            _ => None,
+        })
+    }
+
+    /// Mobilier et panneaux au bord des rues d'une tile chargée.
+    pub(crate) fn mobilier(&self, t: TileId) -> Option<&[crate::routes::mobilier::Pose]> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { mobilier, .. }) => Some(mobilier),
+            _ => None,
+        }
     }
 
     /// Relief d'une tile chargée.

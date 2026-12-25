@@ -689,6 +689,18 @@ impl ModelesConstructions {
         self.prets.as_ref().is_some_and(|p| p.modeles.contains_key(nom))
     }
 
+    /// Tous les modèles sont lus : ce qui manque manquera.
+    pub(crate) fn prets(&self) -> bool {
+        self.prets.is_some()
+    }
+
+    /// Pose le modèle `nom` à sa `place` sous `racine` ; rien s'il est inconnu.
+    pub(crate) fn poser_modele(&self, commands: &mut Commands, racine: Entity, nom: &str, place: Transform) {
+        if let Some(m) = self.prets.as_ref().and_then(|p| p.modeles.get(nom)) {
+            m.poser(commands, racine, place, None);
+        }
+    }
+
     /// Modèle d'une pile de la famille de ressources `famille`, s'il est prêt.
     pub(crate) fn pile(&self, famille: &str) -> Option<String> {
         piles::SUR_PALETTES.iter().map(|p| format!("{p}{famille}")).find(|n| self.a_modele(n))

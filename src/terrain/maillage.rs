@@ -1,8 +1,6 @@
 //! Maillage de ce qui entoure la caméra : niveau de détail du relief, tiles oubliées, puis les
 //! maillages à refaire (relief, bâtiments, arbres) dans le budget de sommets de l'image.
 
-use std::sync::Arc;
-
 use beta1_common::geo::{Pos, TileId};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -15,7 +13,6 @@ use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::arbres::Palier;
 use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, RouteExt, SolExt};
-use crate::routes::Reglages;
 use crate::vue::Vue;
 use crate::{grain, relief, sol};
 
@@ -85,7 +82,7 @@ pub(super) fn mailler(
     etat: Res<StateRes>,
 ) {
     let Some(v) = &vue.0 else { return };
-    habiller_routes(&mut terrain, etat.0.affichage.as_ref(), &mut mats_routes);
+    habiller_routes(&mut terrain, &mut mats_routes);
     let Ok(cam) = cameras.single() else { return };
     let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
     let cadre = Cadre { v, visible, camera: cam.translation };
@@ -124,22 +121,19 @@ pub(super) fn mailler(
     percer(v, t, &etat.0, &mut mats_routes);
 }
 
-/// Réglages des routes : ceux de l'affichage reçu (mod `base`), pour le matériau et les tiles à
-/// décoder ; les tiles déjà décodées gardent leurs largeurs.
-fn habiller_routes(
-    t: &mut Terrain,
-    affichage: Option<&beta1_common::affichage::Affichage>,
-    mats_routes: &mut Assets<MatRoute>,
-) {
-    if let Some(r) = affichage.map(Reglages::new).filter(|r| *r != *t.reglages_routes) {
-        t.reglages_routes = Arc::new(r);
-        if let Some(mut m) = t.mat_routes.as_ref().and_then(|h| mats_routes.get_mut(h)) {
-            m.extension = RouteExt::new(&t.reglages_routes.marquage);
+/// Matériau des routes, aux réglages de l'affichage reçu.
+fn habiller_routes(t: &mut Terrain, mats_routes: &mut Assets<MatRoute>) {
+    let marquage = &t.reglages_routes.marquage;
+    match &t.mat_routes {
+        None => t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(marquage))),
+        Some(h) if t.affichage_montre != t.affichage_appris => {
+            if let Some(mut m) = mats_routes.get_mut(h) {
+                m.extension = RouteExt::new(marquage);
+            }
         }
+        Some(_) => return,
     }
-    if t.mat_routes.is_none() {
-        t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(&t.reglages_routes.marquage)));
-    }
+    t.affichage_montre = t.affichage_appris;
 }
 
 /// Oublie les tiles loin du point visé : données, entités et maillages.
