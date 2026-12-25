@@ -121,6 +121,7 @@ pub(crate) mod tests {
             groupes: None,
             recettes: vec![],
             arrivages: None,
+            escale: None,
         }
     }
 

@@ -56,6 +56,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | Panneau Dissuasion (en haut à gauche) · panneau des votes (en haut) | CTM, missiles des SNLE, tirs en cours ; Tirer : un clic par tête (dix pour un M51), Retour arrière ou clic droit ôte la dernière, Échap abandonne · Pour, Contre |
 | Bouton Navette (avions de transport) | Navette de largage : choisir un dépôt, tout son stock ou les lots cochés, puis tracer l'axe comme pour larguer ; l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre |
 | Bouton Navette (navires) | Un PHA, un ferry ou un roulier choisi : un clic sur la grève ; les engins qu'il porte se mettent à l'eau et y débarquent ses formations puis ses stocks, avec ceux qui attendent près de lui |
+| C, ou boutons Charger et Fret (navires à cales) | Le fret d'un navire : le port où charger, celui où décharger, tout ou des ressources choisies, une fois ou en navette ; son panneau dit ce qu'il a dans ses cales et ce qui le retient au port |
 | X (fantassins) | Décontaminer : clic au centre de la zone ; ils y ramassent les corps et les mettent en tas au centre |
 | F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
 | En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément ou le plan choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |

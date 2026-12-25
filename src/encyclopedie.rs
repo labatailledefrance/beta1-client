@@ -993,7 +993,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "les passagers descendent à l'arrêt ; un navire met ses engins à l'eau, ou demande la grève où les faire débarquer."
         }
         Ordre::Charger => {
-            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule."
+            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette."
         }
         Ordre::Ravitailler => {
             "choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."

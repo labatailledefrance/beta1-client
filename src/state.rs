@@ -128,6 +128,8 @@ pub struct ClientState {
     pub productions: crate::production::Productions,
     /// Navires qui passent d'un territoire à un autre (G-01).
     pub haute_mer: crate::haute_mer::HauteMer,
+    /// Ce que les navires ont dans leurs cales, et leurs liaisons (D-03).
+    pub cales: crate::fret::Cales,
     /// Munitions en vol proches de la vue (dernier message), numéros croissants.
     pub munitions: Vec<MunitionVue>,
     /// Plateformes de largage sous voile proches de la vue (dernier message), numéros croissants.
@@ -273,6 +275,7 @@ impl Default for ClientState {
             energie: Default::default(),
             productions: Default::default(),
             haute_mer: Default::default(),
+            cales: Default::default(),
             munitions: Vec::new(),
             batiments: Vec::new(),
             plateformes: Vec::new(),
@@ -425,6 +428,9 @@ impl ClientState {
                 self.haute_mer.positions_recues();
             }
             ServerMessage::Traversees { tick, navires } => self.haute_mer.recevoir(tick, navires),
+            ServerMessage::Cales { navires, .. } => {
+                self.cales = navires.into_iter().map(|x| (x.numero, x)).collect();
+            }
             ServerMessage::Poches { poches, .. } => self.poches = poches,
             ServerMessage::Garnisons { lieux, .. } => {
                 self.garnisons = lieux.iter().map(|g| ((g.categorie, g.rang), g.nombre)).collect();
@@ -606,6 +612,7 @@ impl ClientState {
                 Ok(
                     m @ (ServerMessage::Positions { .. }
                     | ServerMessage::Traversees { .. }
+                    | ServerMessage::Cales { .. }
                     | ServerMessage::Poches { .. }
                     | ServerMessage::Garnisons { .. }
                     | ServerMessage::Energie { .. }

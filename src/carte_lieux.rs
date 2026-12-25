@@ -14,7 +14,7 @@ use beta1_common::catalogue::{Catalogue, TypeLieu};
 use beta1_common::communes::Commune;
 use beta1_common::geo::Pos;
 use beta1_common::lieux::{Lieu, Lieux};
-use beta1_common::protocol::{DepotVue, ProductionVue};
+use beta1_common::protocol::{DepotVue, Port, ProductionVue};
 
 use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
 use crate::calques::SectionLieux;
@@ -22,6 +22,7 @@ use crate::chargement::Etape;
 use crate::communes::CommunesRes;
 use crate::donnees;
 use crate::energie::{Courant, Etape as EtapeCentrale, Reseaux};
+use crate::fret::Quai;
 use crate::garnisons::{Garde, Types};
 use crate::interface::SourisSurInterface;
 use crate::lieux::{Boutons, ECHELLE_NOMS, Forme, ICONES, NOMS, nommee};
@@ -58,6 +59,8 @@ pub(crate) struct CarteLieux {
     camps: Vec<usize>,
     /// Ceux qui produisent : usines, raffineries (A-09).
     sites: Vec<usize>,
+    /// Ceux où un navire fait escale (D-03).
+    ports: Vec<usize>,
     /// Les centrales et les usines d'eau (G-04), une fois les communes lues.
     reseaux: Option<Reseaux>,
     boutons: Boutons,
@@ -140,6 +143,25 @@ impl CarteLieux {
             Some(Site::new(cle, l.lieux().get(k)?, garde.genre, s.productions.get(&cle), c, t))
         };
         self.sites.iter().filter_map(site).collect()
+    }
+
+    /// Ports tenus, où un navire peut charger et décharger (D-03).
+    pub(crate) fn quais(&self, s: &ClientState) -> Vec<Quai> {
+        let (Some(l), Some(c)) = (&self.lieux, &s.catalogue) else { return Vec::new() };
+        let corps = c.sante().map(|x| x.corps.0);
+        let quai = |&k: &usize| {
+            let garde = self.garde(s, k).filter(Garde::tenu)?;
+            let (lieu, (categorie, rang)) = (l.lieux().get(k)?, l.rang(k)?);
+            let port = Port { categorie, rang };
+            Some(Quai::new((port, &lieu.nom, lieu.pos), garde.genre, garde.il_faut == 0, &s.depots, corps))
+        };
+        self.ports.iter().filter_map(quai).collect()
+    }
+
+    /// Nom d'un port.
+    pub(crate) fn nom_port(&self, p: Port) -> String {
+        let lieu = self.lieux.as_ref().and_then(|l| l.lieux().get(l.indice(p.categorie, p.rang)?));
+        lieu.map_or_else(|| "ce port".to_owned(), |x| x.nom.clone())
     }
 
     /// Ce que fait chaque site, et où (A-09).
@@ -277,8 +299,10 @@ fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
         Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
     }
     let types = c.lieux.as_ref().map(|l| Types::new(catalogue, l)).unwrap_or_default();
-    let (camps, sites) = (types.ceux(catalogue, |t| t.instruction), types.ceux(catalogue, |t| !t.recettes.is_empty()));
-    (c.camps, c.sites, c.types, c.du_scenario) = (camps, sites, types, true);
+    let ceux = |garder: fn(&TypeLieu) -> bool| types.ceux(catalogue, garder);
+    let (camps, sites) = (ceux(|t| t.instruction), ceux(|t| !t.recettes.is_empty()));
+    let ports = ceux(|t| t.escale.is_some());
+    (c.camps, c.sites, c.ports, c.types, c.du_scenario) = (camps, sites, ports, types, true);
 }
 
 /// Retrouve les centrales et les usines d'eau, une fois les lieux et les communes connus (G-04).

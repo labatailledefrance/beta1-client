@@ -68,6 +68,7 @@ pub mod emballage;
 pub mod energie;
 pub mod extrapolation;
 pub mod fond;
+pub mod fret;
 pub mod garnisons;
 pub mod globe;
 pub mod grain;

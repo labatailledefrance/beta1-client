@@ -17,6 +17,7 @@ mod construction;
 mod defilement;
 pub(crate) mod dissuasion;
 mod encyclopedie;
+mod fret;
 mod logistique;
 pub mod menu;
 mod monde;
@@ -300,7 +301,10 @@ impl Plugin for InterfacePlugin {
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
-                chargement::choisir.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (chargement::choisir, fret::cliquer, fret::montrer)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
                 (
                     sous_bandeau,
                     defilement::ranger.run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -345,6 +349,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Demonter { .. } => "Démonter",
         Consigne::Charger { navette: false, .. } => "Charger",
         Consigne::Charger { navette: true, .. } => "Navette",
+        Consigne::Fret(l) if l.navette => "Navette de fret",
+        Consigne::Fret(_) => "Fret",
         Consigne::Ravitailler { .. } => "Ravitailler",
         Consigne::Approvisionner { .. } => "Approvisionner",
         Consigne::Decontaminer { .. } => "Décontaminer",
@@ -457,6 +463,7 @@ fn poser(mut commands: Commands) {
     construction::poser(&mut commands);
     logistique::poser(&mut commands);
     chargement::poser(&mut commands);
+    fret::poser(&mut commands);
     dissuasion::poser(&mut commands);
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
@@ -1089,12 +1096,14 @@ fn ordres(
     let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
     let mut survol = None;
     // La liste des lots couvre la barre : ni survol ni clic au travers.
-    let couverte = saisie.choisir_lot;
+    let couverte = saisie.choisir_lot || saisie.fret.is_some();
+    let cargo = !crate::fret::cargos(s, &sel.selection.0).is_empty();
     for (b, r, mut fond, mut bord) in &mut boutons {
         let dessus = r.cursor_over() && !couverte;
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
             Ordre::Transborder if engins || porteur.is_some() => Ok(()),
+            Ordre::Charger if cargo => Ok(()),
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
@@ -1164,6 +1173,7 @@ fn ordres(
             saisie.transborder = crate::interface::saisie::Transbordement::Navire;
             toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
         }
+        Ordre::Charger if cargo => fret::ouvrir(&mut saisie, s, &sel, &mut toast),
         Ordre::Charger => chargement::ouvrir(&mut saisie, &mut toast),
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut saisie, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),

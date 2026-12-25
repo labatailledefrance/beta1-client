@@ -337,6 +337,8 @@ pub(super) fn choisir(
         ] {
             if touches.juste(action, &clavier) {
                 match (commandement::possible(o, &sel.selection, &unites, &aeronefs, c), o) {
+                    // Un navire a son propre panneau ([`super::fret`]).
+                    (_, Ordre::Charger) if !crate::fret::cargos(s, &sel.selection.0).is_empty() => {}
                     (Ok(()), Ordre::Charger) => ouvrir(&mut saisie, &mut toast),
                     (Ok(()), _) => ouvrir_ravitailler(&mut saisie, &mut toast),
                     (Err(pourquoi), _) => toast.montrer(pourquoi.to_owned()),
