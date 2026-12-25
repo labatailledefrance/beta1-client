@@ -69,6 +69,8 @@ pub enum Geste {
     Apponter,
     /// Entrer dans un bâtiment.
     Entrer,
+    /// Se poster en haut d'une tour de guet.
+    Poster,
     /// Bâtir les chantiers de la zone.
     Batir,
     /// Réparer les constructions de la zone.
@@ -135,6 +137,7 @@ impl Geste {
             Geste::Embarquer => "Embarquer",
             Geste::Apponter => "Se poser sur le pont",
             Geste::Entrer => "Entrer",
+            Geste::Poster => "Se poster en haut",
             Geste::Batir => "Bâtir",
             Geste::Reparer => "Réparer",
             Geste::Demonter => "Démonter",
@@ -406,6 +409,7 @@ impl<'a> Contexte<'a> {
         }
         crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
         crate::remises::diriger(&mut o, &self.unites, || self.epave_sous(p));
+        crate::postes::diriger(&mut o, &self.unites, || crate::postes::tour_sous(self.state, p));
         crate::pompiers::diriger(&mut o, &self.unites, c, p, || self.feu_sous(p));
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin ; pas les engins de débarquement que la haute mer en sépare.
@@ -513,6 +517,7 @@ impl<'a> Contexte<'a> {
             Consigne::Entrer { tile, batiment } => {
                 Some((Geste::Entrer, Objet::Contour(self.terrain.contour(tile, batiment)?)))
             }
+            Consigne::Poster { .. } => Some((Geste::Poster, self.emprise(&crate::postes::tour_sous(self.state, p)?))),
             Consigne::Batir { .. } => {
                 let v = chantier()?;
                 let geste = match v.ouvrage {
@@ -614,7 +619,9 @@ impl<'a> Contexte<'a> {
         match saisie.viser {
             Some(Ordre::Embarquer) => {
                 return match special {
-                    Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer), o)) => Prevision::gauche(g, o),
+                    Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer | Geste::Poster), o)) => {
+                        Prevision::gauche(g, o)
+                    }
                     _ if let Some(pourquoi) = self.refus_a_bord(p) => Prevision::refus(pourquoi),
                     _ if self.terrain.batiment_sous(p).is_some() => {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
@@ -699,13 +706,17 @@ impl<'a> Contexte<'a> {
     /// Tout ce qu'un clic peut choisir.
     pub fn cibles(&self) -> Vec<selection::Cible> {
         let mut v = selection::cibles(&self.state.unites, &self.state.aeronefs);
-        // Un aéronef sur un pont est au-dessus de la mer : on le vise là où le rayon de l'œil
-        // qui passe par lui touche la mer.
+        // Un aéronef sur un pont est au-dessus de la mer, un tireur sur sa tour au-dessus du sol : on les vise là où le
+        // rayon de l'œil qui passe par eux touche la mer, ou le sol.
         if let Some((oeil, z)) = self.oeil {
-            for c in v.iter_mut().filter(|c| c.priorite) {
-                let Some(a) = self.state.aeronefs.iter().find(|a| a.numero == c.numero) else { continue };
-                let h = f32::from(a.hauteur) / 10.0;
-                if z > h + 1.0 {
+            let tours = crate::postes::Tours::de(self.state);
+            for c in &mut v {
+                let sur_le_pont = || self.state.aeronefs.iter().find(|a| a.numero == c.numero);
+                let (h, z) = match sur_le_pont().filter(|_| c.priorite) {
+                    Some(a) => (f32::from(a.hauteur) / 10.0, z),
+                    None => (tours.hauteur(c.pos), z - self.terrain.altitude(c.pos).unwrap_or(0.0)),
+                };
+                if h > 0.0 && z > h + 1.0 {
                     let d = oeil.vector_to(c.pos);
                     let t = h / (z - h);
                     c.pos = c.pos.offset([d[0] * t, d[1] * t]);
@@ -754,6 +765,9 @@ impl<'a> Contexte<'a> {
             v.extend(vehicules.map(|u| (u.pos.distance(p), Objet::Numero(u.numero))));
             let poses = s.aeronefs.iter().filter(|a| soldats && a.phase == PhaseVol::Pose && !self.choisi(a.numero));
             v.extend(poses.map(|a| (a.pos.distance(p), Objet::Numero(a.numero))));
+            if soldats {
+                v.extend(crate::postes::en_vue(s, p).into_iter().map(|(d, contour)| (d, Objet::Contour(contour))));
+            }
             let helicos = self.aeronefs.iter().any(|a| self.choisi(a.numero) && !selection::avion(c, a.genre));
             let ponts = s.navires.iter().filter(|n| helicos && selection::pont(c, n.genre));
             v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
@@ -804,6 +818,8 @@ pub(crate) struct Scene<'a> {
     pub relief: Option<&'a Terrain>,
     pub state: &'a ClientState,
     pub ex: &'a Extrapolees,
+    /// Tours de guet, si l'on voit le relief.
+    pub tours: crate::postes::Tours,
 }
 
 /// Cerne `objet` ; `marge` : de combien on l'élargit (1 : au plus près).
@@ -819,7 +835,8 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
             let ici = |p: Pos| pt(s.ex.position(*n).unwrap_or(p));
             let h = Vec3::Z * if s.relief.is_some() { s.ex.hauteur(*n).unwrap_or(0.0) } else { 0.0 };
             if let Some(u) = state.unites.iter().find(|u| u.numero == *n) {
-                cercle(ici(u.pos), if u.vehicule.is_some() { RAYON_VEHICULE * 1.7 } else { 1.3 });
+                let en_haut = Vec3::Z * s.tours.hauteur(u.pos);
+                cercle(ici(u.pos) + en_haut, if u.vehicule.is_some() { RAYON_VEHICULE * 1.7 } else { 1.3 });
             } else if let Some(a) = state.aeronefs.iter().find(|a| a.numero == *n) {
                 cercle(ici(a.pos) + h, RAYON_AERONEF * 1.4);
             } else if let Some(x) = state.navires.iter().find(|x| x.numero == *n) {

@@ -147,7 +147,8 @@ pub(super) fn designer_dessin(
         return;
     }
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
-    let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex };
+    let tours = crate::postes::Tours::vues(relief, &state.0);
+    let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex, tours };
     designation::dessiner(&scene, &d, &mut eclats, temps.elapsed_secs(), &mut designes, &mut possibles);
     // Le bâtiment dont la fiche est ouverte, tant que rien n'est choisi.
     if let Some(contour) = sel.batiment.filter(|_| sel.selection.0.is_empty()).and_then(|(t, b)| terrain.contour(t, b))
@@ -447,11 +448,12 @@ fn relacher(
             // Rectangle de l'écran : chaque cible y est prise à l'endroit où elle est dessinée.
             let relief = (r.v.distance(r.hauteur) <= crate::relief::VISIBLE).then_some(r.terrain);
             let camera = r.cameras.iter().find(|(c, _)| c.order == 0);
+            let tours = crate::postes::Tours::vues(relief, r.state);
             let points = unites.iter().filter_map(|u| {
                 let (cam, gt) = camera.filter(|_| !r.globe.actif())?;
                 // Une coque, une voiture : la cible y est déjà.
                 let p = if u.axe == [0.0; 2] { r.ex.position(u.numero).unwrap_or(u.pos) } else { u.pos };
-                let h = relief.and(r.ex.hauteur(u.numero)).unwrap_or(0.0);
+                let h = relief.and(r.ex.hauteur(u.numero)).unwrap_or(0.0).max(tours.hauteur(p));
                 let e = cam.world_to_viewport(gt, sol(r.v, relief, p) + Vec3::Z * h).ok()?;
                 Some((u.numero, e.to_array()))
             });

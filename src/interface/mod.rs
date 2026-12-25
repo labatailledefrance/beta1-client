@@ -341,6 +341,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Embarquer { .. } => "Embarquer",
         Consigne::Debarquer => "Débarquer",
         Consigne::Entrer { .. } => "Entrer",
+        Consigne::Poster { .. } => "Se poster",
         Consigne::Patrouiller(_) => "Patrouiller",
         Consigne::Parcourir(p) if p.boucle => "Patrouiller",
         Consigne::Parcourir(_) => "Points de passage",

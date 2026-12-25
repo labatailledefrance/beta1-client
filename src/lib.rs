@@ -137,6 +137,8 @@ mod emplacements;
 mod encyclopedie;
 /// Épaves des routes.
 mod epaves;
+/// Étiquettes au-dessus des toits.
+mod etiquettes;
 /// Bâtiments types de l'encyclopédie.
 mod exemples;
 /// Explosions et départs de coup en planches animées.
@@ -159,9 +161,13 @@ mod mesure;
 /// Couche de la météo du territoire, sur la carte.
 mod meteo_carte;
 pub mod nucleaire;
+/// Étiquettes des bâtiments occupés.
+mod occupes;
 mod pixel;
 /// Toutes les unités sur la carte et le globe (C-02).
 mod positions;
+/// Tours de guet où des unités se postent.
+mod postes;
 pub mod prevision;
 mod remises;
 mod rendu;

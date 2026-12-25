@@ -790,6 +790,9 @@ impl Livre<'_> {
             s.ligne("Répare", format!("{} véhicules à la fois, à {} au plus", a.postes, metres(a.rayon)));
             s.ligne("Pièces", format!("d'un dépôt à {} au plus", distance(x.portee_materiaux)));
         }
+        if let Some(p) = &x.poste {
+            s.ligne("On s'y poste", format!("à {} au plus, à {} du sol", p.places, metres(p.hauteur)));
+        }
         if let Some(t) = &x.traitement {
             self.traitement(&mut s, t);
         }
@@ -1183,6 +1186,7 @@ mod tests {
             hopital: None,
             logement: None,
             atelier: None,
+            poste: None,
             traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {
