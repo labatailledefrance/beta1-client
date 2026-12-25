@@ -74,6 +74,8 @@ pub struct Etat {
     pub tracteurs: Vec<u32>,
     /// Véhicules choisis qu'un dépanneur remorque.
     pub remorques: usize,
+    /// Véhicules choisis que personne à bord ne peut conduire.
+    pub sans_conducteur: usize,
     /// Véhicules choisis à réparer, et la barre de vie du plus touché (%).
     pub a_reparer: Option<(usize, u8)>,
 }
@@ -87,6 +89,7 @@ pub fn etat(sel: &Selection, unites: &[UniteVue]) -> Option<Etat> {
             Attelage::Tracteur => e.tracteurs.push(u.numero),
             Attelage::Remorque => e.remorques += 1,
         }
+        e.sans_conducteur += usize::from(v.sans_conducteur);
         // Une épave ne se répare pas.
         if (1..u8::MAX).contains(&v.perte) {
             let reste = (f32::from(u8::MAX - v.perte) / 2.55).round() as u8;
@@ -115,6 +118,15 @@ impl Etat {
         (!v.is_empty()).then(|| format!("Attelage : {}", v.join(" · ")))
     }
 
+    /// Véhicules sans conducteur, en une ligne.
+    pub fn conduite(&self) -> Option<String> {
+        match self.sans_conducteur {
+            0 => None,
+            1 => Some("Sans conducteur : faire monter quelqu'un d'apte à bord".to_owned()),
+            n => Some(format!("{n} véhicules sans conducteur : faire monter quelqu'un d'apte à bord")),
+        }
+    }
+
     /// Véhicules à réparer, en une ligne.
     pub fn reparations(&self) -> Option<String> {
         let (n, reste) = self.a_reparer?;
@@ -138,7 +150,8 @@ mod tests {
     const CAMION: u16 = 5;
 
     fn vehicule(numero: u32, genre: u16, x: f32, perte: u8) -> UniteVue {
-        let etat = EtatVehicule { carburant: 255, passagers: 0, perte, attelage: Attelage::Libre };
+        let etat =
+            EtatVehicule { carburant: 255, passagers: 0, perte, attelage: Attelage::Libre, sans_conducteur: false };
         UniteVue { vehicule: Some(etat), ..u(numero, genre, [x, 0.0]) }
     }
 
@@ -198,5 +211,10 @@ mod tests {
         assert_eq!((e.tracteurs.as_slice(), e.remorques, e.reparations()), ([1].as_slice(), 1, None));
         let texte = "Attelage : remorque un véhicule · remorqué par un dépanneur";
         assert_eq!(e.attelages().as_deref(), Some(texte));
+        // Une voiture remise en route, vide.
+        assert_eq!(e.conduite(), None);
+        unites[1].vehicule.as_mut().unwrap().sans_conducteur = true;
+        let e = etat(&choisies(&[2]), &unites).unwrap();
+        assert!(e.conduite().unwrap().starts_with("Sans conducteur"));
     }
 }

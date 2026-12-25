@@ -1135,6 +1135,7 @@ pub(crate) mod tests {
             vitesse_course: 15.0,
             vehicule: Some(Motorisation {
                 places,
+                conducteur: false,
                 carburant: beta1_common::catalogue::IdRessource(0),
                 reservoir: 500.0,
                 consommation: 0.0007,
@@ -1329,7 +1330,13 @@ pub(crate) mod tests {
 
         // Un VBCI choisi : ses passagers, d'après la liste reçue.
         let vbci = UniteVue {
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 2, perte: 0, attelage: Attelage::Libre }),
+            vehicule: Some(EtatVehicule {
+                carburant: 255,
+                passagers: 2,
+                perte: 0,
+                attelage: Attelage::Libre,
+                sans_conducteur: false,
+            }),
             ..u(9, 4, [20.0, 0.0])
         };
         let mut passagers = BTreeMap::new();
@@ -1348,7 +1355,13 @@ pub(crate) mod tests {
         assert!(fiche_vehicule(&sel(&[0, 9]), &roule, &[], &passagers, Some(&c), &t).unwrap().en_marche);
         // Vidé : la dernière liste reçue ne compte plus.
         let vide = [UniteVue {
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre }),
+            vehicule: Some(EtatVehicule {
+                carburant: 255,
+                passagers: 0,
+                perte: 0,
+                attelage: Attelage::Libre,
+                sans_conducteur: false,
+            }),
             ..vbci
         }];
         assert!(fiche_vehicule(&sel(&[9]), &vide, &[], &passagers, Some(&c), &t).unwrap().occupants.is_empty());
@@ -1399,7 +1412,13 @@ pub(crate) mod tests {
         let mut unites = vec![u(0, 0, [0.0, 0.0]), u(1, 1, [1.0, 0.0]), u(2, 1, [2.0, 0.0]), u(3, 3, [3.0, 0.0])];
         unites[2].drapeaux = U_MORDUE | U_EN_MARCHE;
         unites.push(UniteVue {
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 3, perte: 0, attelage: Attelage::Libre }),
+            vehicule: Some(EtatVehicule {
+                carburant: 255,
+                passagers: 3,
+                perte: 0,
+                attelage: Attelage::Libre,
+                sans_conducteur: false,
+            }),
             ..u(9, 4, [20.0, 0.0])
         });
         let k = cartes(&sel(&[0, 1, 2, 3, 9]), &unites, &[], Some(&c), &t);
@@ -1515,7 +1534,13 @@ pub(crate) mod tests {
         assert!(possible(Ordre::Embarquer, &s, &unites, &[], Some(&c)).is_err());
         assert!(possible(Ordre::Debarquer, &s, &unites, &[], Some(&c)).is_err());
         let vbci = UniteVue {
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 2, perte: 0, attelage: Attelage::Libre }),
+            vehicule: Some(EtatVehicule {
+                carburant: 255,
+                passagers: 2,
+                perte: 0,
+                attelage: Attelage::Libre,
+                sans_conducteur: false,
+            }),
             ..u(9, 4, [100.0, 0.0])
         };
         unites.push(vbci);
@@ -1610,7 +1635,13 @@ pub(crate) mod tests {
         // Seuls des fantassins décontaminent.
         assert!(possible(Ordre::Decontaminer, &sel(&[0]), &unites, &[], Some(&c)).is_ok());
         let vehicule = vec![UniteVue {
-            vehicule: Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre }),
+            vehicule: Some(EtatVehicule {
+                carburant: 255,
+                passagers: 0,
+                perte: 0,
+                attelage: Attelage::Libre,
+                sans_conducteur: false,
+            }),
             ..u(9, 0, [0.0, 0.0])
         }];
         assert!(possible(Ordre::Decontaminer, &sel(&[9]), &vehicule, &[], Some(&c)).is_err());

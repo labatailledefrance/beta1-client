@@ -91,6 +91,8 @@ pub enum Geste {
     Transvaser,
     /// Remorquer ce véhicule jusqu'à l'atelier.
     Depanner,
+    /// Remettre en route ce véhicule abandonné, dans cet état.
+    RemettreEnRoute(crate::remises::Etat),
     /// Éteindre le feu autour de ce point (A-06).
     Eteindre,
     /// Installer des colons autour de ce point (A-15).
@@ -144,6 +146,7 @@ impl Geste {
             Geste::Ravitailler => "Ravitailler ce groupe",
             Geste::Transvaser => "Lui passer la cargaison",
             Geste::Depanner => "Dépanner",
+            Geste::RemettreEnRoute(_) => "Remettre en route",
             Geste::Eteindre => "Éteindre le feu",
             Geste::Installer => "Installer les colons",
             Geste::Mobiliser => "Rassembler ici",
@@ -402,6 +405,7 @@ impl<'a> Contexte<'a> {
             None => {}
         }
         crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
+        crate::remises::diriger(&mut o, &self.unites, || self.epave_sous(p));
         crate::pompiers::diriger(&mut o, &self.unites, c, p, || self.feu_sous(p));
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
         // les unités choisies de loin ; pas les engins de débarquement que la haute mer en sépare.
@@ -451,6 +455,11 @@ impl<'a> Contexte<'a> {
     /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est.
     pub fn refus_a_bord(&self, p: Pos) -> Option<&'static str> {
         self.bord_sous(p)?.1
+    }
+
+    /// L'épave sous un clic en `p`, si elle peut repartir.
+    fn epave_sous(&self, p: Pos) -> Option<crate::remises::ARemettre> {
+        crate::remises::sous(self.terrain, self.state.catalogue.as_ref(), p, self.rayon)
     }
 
     /// Ça brûle sous un clic en `p` : la végétation, ou un bâtiment.
@@ -515,6 +524,10 @@ impl<'a> Contexte<'a> {
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
             Consigne::Depanner { vehicule } => Some((Geste::Depanner, Objet::Numero(vehicule))),
+            Consigne::RemettreEnRoute { .. } => {
+                let x = self.epave_sous(p)?;
+                Some((Geste::RemettreEnRoute(x.etat), Objet::Contour(x.contour())))
+            }
             Consigne::Installer { zone } => Some((Geste::Installer, self.logements(zone))),
             Consigne::Eteindre { zone } => Some((Geste::Eteindre, Objet::Zone(zone, f32::from(RAYON_INCENDIE)))),
             Consigne::TraiterCorps { .. } => {
@@ -706,8 +719,8 @@ impl<'a> Contexte<'a> {
         v
     }
 
-    /// Choix possibles quand un ordre attend sa cible, les plus proches de `p` d'abord ; sinon, ce que
-    /// les dépanneurs choisis peuvent aller chercher.
+    /// Choix possibles quand un ordre attend sa cible, les plus proches de `p` d'abord ; sinon, ce que les dépanneurs
+    /// choisis peuvent aller chercher, et les épaves que des unités à pied peuvent remettre en route.
     pub fn possibles(&self, p: Pos) -> Vec<Objet> {
         let (s, sel, saisie) = (self.state, self.sel, self.saisie);
         let c = s.catalogue.as_ref();
@@ -758,6 +771,10 @@ impl<'a> Contexte<'a> {
         } else {
             let pannes = crate::depannage::a_depanner(&sel.selection, &self.unites, c);
             v.extend(pannes.into_iter().map(|(u, _)| (u.pos.distance(p), Objet::Numero(u.numero))));
+            if self.unites.iter().any(|u| u.vehicule.is_none() && self.choisi(u.numero)) {
+                let epaves = crate::remises::en_vue(self.terrain, c, p);
+                v.extend(epaves.map(|(d, contour)| (d, Objet::Contour(contour))));
+            }
         }
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.truncate(POSSIBLES);
@@ -955,11 +972,15 @@ pub fn cerner_icone(
     *bord = BorderColor::all(PAPIER.with_alpha(alpha));
 }
 
-/// Texte de la bulle : l'ordre, et le bouton quand c'est le droit.
+/// Texte de la bulle : l'ordre, le bouton quand c'est le droit, et l'état de ce qu'on remettrait en route.
 pub fn texte_bulle(p: &Prevision) -> Option<(String, bool)> {
     let nom = p.geste.nom()?;
     let refus = matches!(p.geste, Geste::Refus(_));
-    Some((if p.droit { format!("Clic droit : {}", minuscule(nom)) } else { nom.to_owned() }, refus))
+    let mut texte = if p.droit { format!("Clic droit : {}", minuscule(nom)) } else { nom.to_owned() };
+    if let Geste::RemettreEnRoute(etat) = p.geste {
+        texte = format!("{texte} · {}", etat.texte());
+    }
+    Some((texte, refus))
 }
 
 /// Suit le curseur et dit ce que fera le clic.
@@ -1000,7 +1021,13 @@ mod tests {
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
     /// 11 : ferry plein) et un dépôt (0).
     fn monde() -> ClientState {
-        let vehicule = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
+        let vehicule = Some(EtatVehicule {
+            carburant: 255,
+            passagers: 0,
+            perte: 0,
+            attelage: Attelage::Libre,
+            sans_conducteur: false,
+        });
         let mut vbci = u(4, 4, [50.0, 0.0]);
         vbci.vehicule = vehicule;
         let mut camion = u(5, 5, [80.0, 0.0]);

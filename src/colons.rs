@@ -52,7 +52,7 @@ pub fn a_bord(navires: &[NavireVue], choisi: impl Fn(u32) -> bool) -> (Vec<u32>,
 /// les navires qui allaient s'y rendre avec des colons les y installent.
 pub fn diriger(ordres: &mut Ordres, navires: &[NavireVue], p: Pos, a_terre: impl FnOnce() -> bool) {
     let porteur = |n: u32| navires.iter().any(|x| x.numero == n && x.colons > 0);
-    detourner(ordres, porteur, a_terre, Consigne::Installer { zone: p });
+    detourner(ordres, porteur, || a_terre().then_some(Consigne::Installer { zone: p }));
 }
 
 /// Une étiquette : sa place à l'écran (px d'interface), et ses colons.

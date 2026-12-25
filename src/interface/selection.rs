@@ -500,7 +500,7 @@ fn vehicules(p: &mut ChildSpawnerCommands, e: &crate::depannage::Etat) {
             }
         });
     }
-    if let Some(t) = e.reparations() {
+    for t in [e.conduite(), e.reparations()].into_iter().flatten() {
         p.spawn(texte(t, 17.0, CUIVRE));
     }
 }

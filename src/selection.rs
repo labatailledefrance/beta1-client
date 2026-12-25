@@ -664,6 +664,7 @@ mod tests {
         let vehicule = |id: &str, places| TypeUnite {
             vehicule: Some(Motorisation {
                 places,
+                conducteur: false,
                 carburant: beta1_common::catalogue::IdRessource(0),
                 reservoir: 500.0,
                 consommation: 0.0007,
@@ -767,7 +768,13 @@ mod tests {
     fn clic_droit_sur_un_chantier() {
         use beta1_common::catalogue::{IdUnite, Terrassement, TypeConstruction};
         use beta1_common::protocol::{Attelage, EtatVehicule};
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
+        let etat = Some(EtatVehicule {
+            carburant: 255,
+            passagers: 0,
+            perte: 0,
+            attelage: Attelage::Libre,
+            sans_conducteur: false,
+        });
         let base = catalogue_sanitaire();
         let mur = crate::constructions::tests::catalogue().constructions()[2].clone();
         let talus = TypeConstruction {
@@ -793,7 +800,13 @@ mod tests {
     #[test]
     fn clic_droit_sur_un_site_de_traitement() {
         use beta1_common::protocol::{Attelage, EtatVehicule};
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
+        let etat = Some(EtatVehicule {
+            carburant: 255,
+            passagers: 0,
+            perte: 0,
+            attelage: Attelage::Libre,
+            sans_conducteur: false,
+        });
         let unites = [
             u(0, 0, [0.0, 0.0]),
             u(1, 0, [2.0, 0.0]),
@@ -919,7 +932,13 @@ mod tests {
     #[test]
     fn vehicules_embarquer_rouler_debarquer() {
         use beta1_common::protocol::{Attelage, EtatVehicule, U_EN_MARCHE};
-        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
+        let etat = Some(EtatVehicule {
+            carburant: 255,
+            passagers: 0,
+            perte: 0,
+            attelage: Attelage::Libre,
+            sans_conducteur: false,
+        });
         let vbci = UniteVue { vehicule: etat, ..u(10, 3, [30.0, 0.0]) };
         let leclerc = UniteVue { vehicule: etat, ..u(11, 2, [60.0, 0.0]) };
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), vbci, leclerc];

@@ -148,6 +148,7 @@ mod tests {
             hauteur: 1.4,
             poids: 1,
             pieces: 1,
+            unite: None,
         };
         let r = ReglesEpaves {
             ecart: 40.0,
@@ -159,6 +160,7 @@ mod tests {
             cout: 10,
             ressource: IdRessource(0),
             modeles: vec![modele],
+            remise: None,
         };
         let pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [100.0, 50.0] };
         // Vers le nord ; le sol monte d'un mètre tous les dix vers l'est, donc sur sa droite.

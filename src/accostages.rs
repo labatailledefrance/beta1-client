@@ -154,7 +154,7 @@ impl Accostages {
 pub fn diriger(ordres: &mut Ordres, unites: &[UniteVue], bord: u32, places: (u16, u16)) {
     let a_sa_place = |u: &UniteVue| if u.vehicule.is_some() { places.1 > 0 } else { places.0 > 0 };
     let monte = |n: u32| unites.iter().any(|u| u.numero == n && a_sa_place(u));
-    detourner(ordres, monte, || true, Consigne::Embarquer { vehicule: bord });
+    detourner(ordres, monte, || Some(Consigne::Embarquer { vehicule: bord }));
 }
 
 /// Clic droit sur un navire ou un train où l'on ne monte pas : aucune unité au sol ne va se mettre dessous.
@@ -259,7 +259,13 @@ pub(crate) mod tests {
     #[test]
     fn soldats_et_vehicules_montent_s_ils_ont_leur_place() {
         let mut camion = u(5, 5, [80.0, 0.0]);
-        camion.vehicule = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
+        camion.vehicule = Some(EtatVehicule {
+            carburant: 255,
+            passagers: 0,
+            perte: 0,
+            attelage: Attelage::Libre,
+            sans_conducteur: false,
+        });
         let unites = [u(1, 1, [0.0, 0.0]), camion];
         let y_aller = |n: &[u32]| (n.to_vec(), Consigne::Rejoindre { but: BREST });
         let clic = |vehicules: u16| {

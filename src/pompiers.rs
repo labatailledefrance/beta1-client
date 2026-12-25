@@ -33,7 +33,7 @@ pub fn vegetation_en_feu(feux: &BTreeMap<TileId, FeuTile>, p: Pos, rayon: f32) -
 /// unités à lance qui allaient s'y rendre vont l'éteindre.
 pub fn diriger(ordres: &mut Ordres, unites: &[UniteVue], c: Option<&Catalogue>, p: Pos, feu: impl FnOnce() -> bool) {
     let lance = |n: u32| unites.iter().any(|u| u.numero == n && a_lance(c, u.genre));
-    detourner(ordres, lance, feu, Consigne::Eteindre { zone: p });
+    detourner(ordres, lance, || feu().then_some(Consigne::Eteindre { zone: p }));
 }
 
 #[cfg(test)]
