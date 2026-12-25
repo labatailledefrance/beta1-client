@@ -27,6 +27,7 @@ pub mod patrouille;
 mod plans;
 mod previsions;
 mod production;
+mod recherche;
 pub(crate) mod saisie;
 mod selection;
 mod traversees;
@@ -36,6 +37,7 @@ use std::collections::BTreeMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
+use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
@@ -252,12 +254,22 @@ impl Plugin for InterfacePlugin {
             .init_resource::<barre::MenuOuvert>()
             .init_resource::<encyclopedie::Page>()
             .init_resource::<production::Deplie>()
+            .init_resource::<recherche::Recherche>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
             app.add_systems(Update, souris_sur_interface);
             return;
         }
+        // Avant toute touche du jeu, Échap compris.
+        app.add_systems(PreUpdate, recherche::clavier.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
+            .add_systems(
+                Update,
+                (recherche::cliquer.run_if(options::menu_ferme), recherche::demander, recherche::montrer)
+                    .chain()
+                    .before(logistique::liste)
+                    .run_if(jeu_ouvert),
+            );
         app.init_resource::<dissuasion::Ciblage>().add_systems(
             Update,
             (

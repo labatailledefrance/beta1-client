@@ -568,7 +568,7 @@ impl<'a> Contexte<'a> {
             let objet = match vers {
                 Destination::Unite(n) => Objet::Numero(n),
                 Destination::Depot(n) => Objet::Depot(n),
-                Destination::Point(p) => Objet::Sol(p),
+                Destination::Point(_) | Destination::ABord => Objet::Sol(p),
             };
             return Prevision::gauche(Geste::Livrer, objet);
         }

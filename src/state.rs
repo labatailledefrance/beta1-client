@@ -12,8 +12,10 @@ use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
     ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
     FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue,
-    RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, UniteVue,
+    RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, Trouvailles, UniteVue,
 };
+
+use crate::textes::Textes;
 
 /// Statut de la connexion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +225,8 @@ pub struct ClientState {
     pub carte_meteo: Option<(u64, CarteMeteo)>,
     /// Constructions bâties qui ont un rôle, partout (C-02), numéros croissants.
     pub installations: Vec<InstallationVue>,
+    /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
+    pub trouvailles: Option<Trouvailles>,
     /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
     pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
     /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
@@ -323,6 +327,7 @@ impl Default for ClientState {
             prevision: PrevisionVue::AUCUNE,
             carte_meteo: None,
             installations: Vec::new(),
+            trouvailles: None,
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
             deblayees: Arc::default(),
@@ -430,7 +435,7 @@ impl ClientState {
     }
 
     /// Garde le dernier état de ce qui ne dépend pas de la vue : unités et navires de tout le pays, ses lieux, ses
-    /// constructions utiles, son temps, la dissuasion.
+    /// constructions utiles, son temps, la dissuasion, la ressource cherchée.
     fn garder_pays(&mut self, m: ServerMessage) {
         match m {
             ServerMessage::Positions { positions, .. } => {
@@ -454,6 +459,7 @@ impl ClientState {
             ServerMessage::Dissuasion(d) => self.dissuasion = d,
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
+            ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
             _ => {}
         }
     }
@@ -476,6 +482,30 @@ impl ClientState {
     /// Nom propre du navire de rang `rang` dans le scénario (« Tonnerre ») ; vide : il n'en a pas.
     pub fn nom_navire(&self, rang: u16) -> Option<String> {
         self.scenario()?.navires.get(usize::from(rang)).map(|n| n.nom.clone())
+    }
+
+    /// Nom d'une unité, d'un aéronef, d'un train ou d'un navire, où qu'il soit : un navire de près ou en haute mer a le
+    /// sien, sinon son type. `None` : on ne le connaît pas, ou plus.
+    pub fn nom_de(&self, textes: &Textes, n: u32) -> Option<String> {
+        let c = self.catalogue.as_ref()?;
+        let en_vue = self.navires.iter().find(|x| x.numero == n).map(|x| (x.rang, x.genre));
+        if let Some((rang, genre)) = en_vue.or_else(|| self.haute_mer.traversee(n).map(|x| (x.rang, x.genre))) {
+            let propre = self.nom_navire(rang).filter(|nom| !nom.is_empty());
+            return Some(propre.unwrap_or_else(|| textes.nom_navire(c, genre)));
+        }
+        if let Some(u) = self.unites.iter().find(|x| x.numero == n) {
+            return Some(textes.nom_unite(c, u.genre));
+        }
+        if let Some(genre) = self.genre_train(n) {
+            return Some(textes.nom_train(c, genre));
+        }
+        let p = self.positions.iter().find(|x| x.numero == n)?;
+        Some(match p.sorte {
+            Sorte::Unite => textes.nom_unite(c, p.genre),
+            Sorte::Aeronef => textes.nom_aeronef(c, p.genre),
+            Sorte::Navire => textes.nom_navire(c, p.genre),
+            Sorte::Train => textes.nom_train(c, p.genre),
+        })
     }
 
     /// Type du navire `numero`, en vue, au loin sur la carte ou en haute mer.
@@ -660,7 +690,8 @@ impl ClientState {
                     | ServerMessage::Votes { .. }
                     | ServerMessage::Dissuasion(_)
                     | ServerMessage::CarteMeteo { .. }
-                    | ServerMessage::Installations { .. }),
+                    | ServerMessage::Installations { .. }
+                    | ServerMessage::Trouvailles { .. }),
                 ),
                 ConnectionStatus::Connected,
             ) => self.garder_pays(m),
@@ -947,6 +978,7 @@ pub(crate) mod tests {
 
     #[test]
     fn couches_de_la_carte_recues() {
+        use beta1_common::protocol::{EndroitVu, Garde};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
         assert!(s.carte_meteo.is_none() && s.installations.is_empty());
@@ -959,6 +991,14 @@ pub(crate) mod tests {
         for liste in [vec![hopital], Vec::new()] {
             s.receive(&ServerMessage::Installations { tick: 8, installations: liste.clone() }.encode());
             assert_eq!(s.installations, liste);
+        }
+        // La ressource cherchée : les derniers reçus remplacent les autres.
+        assert_eq!(s.trouvailles, None);
+        let endroit = EndroitVu { garde: Garde::Depot(4), pos: Some(pos), quantite: 12.0, ferme: false };
+        for endroits in [vec![endroit], Vec::new()] {
+            let trouvailles = Trouvailles::nouvelles(3, endroits);
+            s.receive(&ServerMessage::Trouvailles { tick: 9, trouvailles: trouvailles.clone() }.encode());
+            assert_eq!(s.trouvailles, Some(trouvailles));
         }
     }
 
