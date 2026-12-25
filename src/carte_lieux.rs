@@ -1,7 +1,9 @@
 //! Lieux d'intérêt sur la carte et le globe : `lieux.bin` de la
 //! publication, où le scénario pose ses bases avancées et ses poches de survivants, un symbole par lieu (disque face à la caméra), le nom des lieux
 //! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à
-//! droite, gardé dans les préférences du joueur. Couleurs pour daltoniens : une paire
+//! droite, gardé dans les préférences du joueur. Un lieu à garder (LOCATIONS) est cerné d'un anneau, entier s'il
+//! est tenu, entamé tant que sa garnison n'est pas au complet ; sous le curseur, une bulle dit son nom, ce
+//! qu'il est et ce qui lui manque. Couleurs pour daltoniens : une paire
 //! (couleur, forme) par catégorie ; contraste élevé : symboles cernés de noir. Logique
 //! pure dans [`crate::lieux`].
 
@@ -10,19 +12,28 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::geodesie;
 use beta1_common::lieux::{Lieu, Lieux};
+use beta1_common::protocol::DepotVue;
 
-use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, Signaler, StateRes, VueRes};
+use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
+use crate::garnisons::{Garde, Types};
+use crate::interface::SourisSurInterface;
 use crate::lieux::{Boutons, ECHELLE_NOMS, Forme, ICONES, NOMS, nommee};
 use crate::reseau::Requetes;
+use crate::state::ClientState;
 use crate::terrain::Terrain;
+use crate::textes::Textes;
 
 /// Nom du fichier de préférence.
 const CLE: &str = "lieux.boutons";
 /// Rayon d'un symbole (pixels).
 const PIXELS: f32 = 5.0;
+/// Rayon de l'anneau d'un lieu à garder, pour un symbole de 1.
+const ANNEAU: f32 = 1.7;
+/// Un lieu est sous le curseur à cette distance (pixels).
+const SURVOL: f32 = 10.0;
 
 #[derive(Clone, Copy)]
 struct Req;
@@ -34,8 +45,10 @@ pub(crate) struct CarteLieux {
     demande: bool,
     /// Le scénario y a posé les siens.
     du_scenario: bool,
-    /// Ceux où l'on s'instruit (G-06), d'après le catalogue.
-    camps: Vec<Lieu>,
+    /// Le type de chacun, d'après le catalogue.
+    types: Types,
+    /// Ceux où l'on s'instruit (G-06).
+    camps: Vec<usize>,
     boutons: Boutons,
     /// Boutons et étiquettes à refaire : les lieux ont changé.
     a_refaire: bool,
@@ -56,15 +69,48 @@ struct Etiquette {
 
 impl CarteLieux {
     /// Nom d'un dépôt dans les listes ([`crate::lieux::nom_depot`]).
-    pub(crate) fn nom_depot(&self, d: &beta1_common::protocol::DepotVue) -> String {
+    pub(crate) fn nom_depot(&self, d: &DepotVue) -> String {
         crate::lieux::nom_depot(d, self.lieux.as_ref())
     }
 
-    /// Camps d'entraînement de la carte (G-06).
-    pub(crate) fn camps(&self) -> &[Lieu] {
-        &self.camps
+    /// Où en est la garde du lieu `k` ; `None` : il s'utilise sans garnison.
+    fn garde<'a>(&self, s: &'a ClientState, k: usize) -> Option<Garde<'a>> {
+        self.types.garde(s.catalogue.as_ref()?, self.lieux.as_ref()?, &s.garnisons, k)
+    }
+
+    /// Camps d'entraînement de la carte (G-06), et leur garde.
+    pub(crate) fn camps<'a>(&'a self, s: &'a ClientState) -> Vec<(&'a Lieu, Garde<'a>)> {
+        let Some(l) = &self.lieux else { return Vec::new() };
+        self.camps.iter().filter_map(|&k| Some((l.lieux().get(k)?, self.garde(s, k)?))).collect()
+    }
+
+    /// La base aérienne où est `p` a sa garnison ; vrai aussi hors de toute base.
+    pub(crate) fn base_tenue(&self, s: &ClientState, p: beta1_common::geo::Pos) -> bool {
+        let (Some(c), Some(l)) = (&s.catalogue, &self.lieux) else { return true };
+        self.types.base(c, l, &s.garnisons, p).is_none_or(|g| g.tenu())
+    }
+
+    /// Pourquoi un dépôt est fermé ; `None` : il est ouvert, ou en ruine, ce que sa ligne dit déjà.
+    pub(crate) fn ferme(&self, s: &ClientState, textes: &Textes, d: &DepotVue) -> Option<String> {
+        if !d.ferme || d.ruine.is_some() {
+            return None;
+        }
+        if d.mairie {
+            return Some("Fermée : à reprendre, une unité sur place et plus un zombie autour".to_owned());
+        }
+        let k = self.lieux.as_ref().and_then(|l| crate::lieux::lieu_du_depot(l, d));
+        let garde = k.and_then(|k| self.garde(s, k)).zip(s.catalogue.as_ref());
+        Some(garde.map_or_else(|| "Fermé".to_owned(), |(g, c)| format!("Fermé : {}", g.phrase(c, textes))))
     }
 }
+
+/// Lieu sous le curseur (son rang), et où il est à l'écran (pixels).
+#[derive(Resource, Default)]
+struct Survole(Option<(usize, Vec2)>);
+
+/// Bulle du lieu sous le curseur.
+#[derive(Component)]
+struct Bulle;
 
 #[derive(Component)]
 struct BoutonCategorie(u8);
@@ -79,8 +125,9 @@ pub struct CarteLieuxPlugin;
 impl Plugin for CarteLieuxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CarteLieux>()
+            .init_resource::<Survole>()
             .insert_non_send(Requetes::<Req>::new())
-            .add_systems(Startup, lire_boutons)
+            .add_systems(Startup, (lire_boutons, poser_bulle))
             .add_systems(
                 Update,
                 (
@@ -91,6 +138,7 @@ impl Plugin for CarteLieuxPlugin {
                     recolorer,
                     cliquer.run_if(crate::app::jeu_ouvert),
                     dessiner,
+                    dire_survole,
                 )
                     .chain()
                     .after(crate::app::placer_camera),
@@ -137,20 +185,19 @@ fn charger(
     }
 }
 
-/// Les bases avancées et les poches du scénario prennent la place de celles de la publication (C-02) ; les camps
-/// d'entraînement sont repérés parmi les lieux.
+/// Les bases avancées et les poches du scénario prennent la place de celles de la publication (C-02) ; le
+/// catalogue dit le type de chaque lieu.
 fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     if c.du_scenario {
         return;
     }
-    let (Some(l), Some(s)) = (&c.lieux, state.0.scenario()) else { return };
-    let regles = state.0.catalogue.as_ref().and_then(|x| x.camps());
-    let camps = regles.map(|x| x.camps(l).cloned().collect()).unwrap_or_default();
+    let (Some(l), Some(s), Some(catalogue)) = (&c.lieux, state.0.scenario(), &state.0.catalogue) else { return };
     match l.clone().avec_scenario(s.lieux()) {
         Ok(l) => (c.lieux, c.a_refaire) = (Some(l), true),
         Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
     }
-    (c.camps, c.du_scenario) = (camps, true);
+    let types = c.lieux.as_ref().map(|l| Types::new(catalogue, l)).unwrap_or_default();
+    (c.camps, c.types, c.du_scenario) = (types.camps(catalogue), types, true);
 }
 
 fn couleur(cat: u8) -> Color {
@@ -195,6 +242,61 @@ fn symbole(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, forme: Forme, c: Color
             }
         }
     }
+}
+
+/// Anneau de garnison autour d'un symbole : la part `part` d'un tour, depuis le haut, dans le sens horaire.
+fn anneau(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, part: f32, c: Color) {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let n = (24.0 * part).ceil();
+    let point = |k: f32| {
+        let a = FRAC_PI_2 - TAU * part * k / n;
+        p + q * Vec3::new(a.cos() * r, a.sin() * r, 0.0)
+    };
+    if part > 0.0 {
+        gizmos.linestrip((0..=n as u32).map(|k| point(k as f32)), c);
+    }
+}
+
+/// Bulle du lieu sous le curseur, cachée.
+fn poser_bulle(mut commands: Commands) {
+    commands.spawn((
+        Bulle,
+        Text::default(),
+        TextColor(crate::charte::PAPIER),
+        Node { position_type: PositionType::Absolute, padding: UiRect::axes(px(8), px(4)), ..default() },
+        BackgroundColor(crate::charte::PANNEAU),
+        Visibility::Hidden,
+        crate::interface::acces::EtiquetteCarte,
+    ));
+}
+
+/// Dit le lieu sous le curseur : son nom, ce qu'il est, où en est sa garnison.
+fn dire_survole(
+    c: Res<CarteLieux>,
+    state: Res<StateRes>,
+    sel: Res<SelectionRes>,
+    survole: Res<Survole>,
+    mut bulles: Query<(&mut Text, &mut Node, &mut Visibility), With<Bulle>>,
+) {
+    let Ok((mut texte, mut noeud, mut vis)) = bulles.single_mut() else { return };
+    let lieu = survole.0.and_then(|(k, ecran)| Some((k, c.lieux.as_ref()?.lieux().get(k)?, ecran)));
+    let Some((k, lieu, ecran)) = lieu else {
+        vis.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let categorie = NOMS.get(usize::from(lieu.categorie)).copied().unwrap_or_default();
+    let garde = c.garde(&state.0, k).zip(state.0.catalogue.as_ref()).zip(sel.textes.as_ref());
+    let voulu = crate::lieux::bulle(
+        &lieu.nom,
+        &garde.map_or(categorie.to_owned(), |((g, _), t)| t.texte(&format!("lieu-{}", g.genre.id))),
+        garde.map(|((g, catalogue), t)| g.phrase(catalogue, t)),
+    );
+    if texte.0 != voulu {
+        texte.0 = voulu;
+    }
+    let echelle = crate::accessibilite::echelle_ui();
+    (noeud.left, noeud.top) = (px(ecran.x / echelle + 14.0), px(ecran.y / echelle + 10.0));
+    vis.set_if_neq(Visibility::Inherited);
 }
 
 /// Boutons des catégories présentes, dans le menu Filtres, sous ceux des couches (`calques`) ;
@@ -282,10 +384,13 @@ fn cliquer(
     }
 }
 
-/// Symboles et étiquettes : à plat dans le territoire de la caméra, ou sur le globe (face visible).
+/// Symboles, anneaux de garnison et étiquettes : à plat dans le territoire de la caméra, ou sur le globe (face
+/// visible) ; note le lieu sous le curseur.
 #[allow(clippy::too_many_arguments)]
 fn dessiner(
     c: Res<CarteLieux>,
+    state: Res<StateRes>,
+    (interface, mut survole): (Res<SourisSurInterface>, ResMut<Survole>),
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
@@ -294,6 +399,7 @@ fn dessiner(
     mut textes: Query<(&mut Node, &mut Visibility), With<Text>>,
     mut gizmos: Gizmos,
 ) {
+    survole.0 = None;
     let (Some(l), Some(v), Ok((cam, gt))) = (&c.lieux, &vue.0, cameras.single()) else { return };
     let h = fenetres.single().map_or(720.0, |f| f.height());
     let oeil = gt.translation();
@@ -320,6 +426,8 @@ fn dessiner(
             None => None,
         }
     };
+    let curseur = fenetres.single().ok().and_then(Window::cursor_position).filter(|_| !interface.0);
+    let mut dessous: Option<(f32, usize, Vec2)> = None;
     let (daltonisme, contraste) = (crate::accessibilite::daltonisme(), crate::accessibilite::contraste());
     for (k, lieu) in l.lieux().iter().enumerate() {
         let Some(p) = ou(k) else { continue };
@@ -332,7 +440,20 @@ fn dessiner(
             gizmos.circle(Isometry3d::new(p, q), r * 0.8, Color::BLACK).resolution(10);
         }
         symbole(&mut gizmos, p, q, r, crate::lieux::forme(lieu.categorie, daltonisme), couleur(lieu.categorie));
+        if let Some(g) = c.garde(&state.0, k) {
+            if contraste {
+                anneau(&mut gizmos, p, q, r * ANNEAU * 1.1, g.part(), Color::BLACK);
+            }
+            anneau(&mut gizmos, p, q, r * ANNEAU, g.part(), couleur(lieu.categorie));
+        }
+        let ecran = curseur.and_then(|x| Some((x, cam.world_to_viewport(gt, p).ok()?)));
+        if let Some((d, e)) = ecran.map(|(x, e)| (e.distance(x), e)).filter(|x| x.0 <= SURVOL)
+            && dessous.is_none_or(|x| d < x.0)
+        {
+            dessous = Some((d, k, e));
+        }
     }
+    survole.0 = dessous.map(|(_, k, e)| (k, e));
     for &Etiquette { entite, lieu: k, .. } in &c.etiquettes {
         let Ok((mut n, mut vis)) = textes.get_mut(entite) else { continue };
         // Pas de nom sur le globe entier : ils s'y recouvrent tous.

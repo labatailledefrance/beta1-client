@@ -166,7 +166,7 @@ fn a_portee(s: &crate::state::ClientState, a: &AeronefVue, r: u16) -> f32 {
     let q = |d: &beta1_common::protocol::DepotVue| crate::emballage::disponible(d, r).unwrap_or(0.0);
     match a.pont {
         Some(n) => s.soutes.iter().filter(|d| d.navire == Some(n)).map(q).sum(),
-        None => s.depots.iter().filter(|d| !d.mairie && d.pos.distance(a.pos) <= d.rayon).map(q).sum(),
+        None => s.depots.iter().filter(|d| !d.mairie && !d.ferme && d.pos.distance(a.pos) <= d.rayon).map(q).sum(),
     }
 }
 
@@ -232,14 +232,15 @@ fn lignes_dissuasion(
     match (d.ctm, regles) {
         (None, _) => v.push(ligne("CTM de Rosnay : hors des données de ce serveur", 17.0, DOUX)),
         (Some(_), Some(r)) => {
-            let tenu = d.garnison >= r.ctm.garnison && d.carburant >= r.ctm.consommation;
+            let garnison = crate::garnisons::exigee(c, "ctm");
+            let tenu = d.garnison >= garnison && d.carburant >= r.ctm.consommation;
             let carburant = t.nom_ressource(c, r.ctm.carburant);
             v.push(ligne(
                 format!(
                     "CTM de Rosnay : {} — garnison du génie {}/{}, {carburant} {:.0}/{:.0}",
                     if tenu { "en état d'émettre" } else { "ne peut pas émettre" },
                     d.garnison,
-                    r.ctm.garnison,
+                    garnison,
                     d.carburant,
                     r.ctm.consommation
                 ),

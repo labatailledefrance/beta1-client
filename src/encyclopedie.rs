@@ -350,7 +350,7 @@ impl Livre<'_> {
             }
             Rubrique::Lieux => {
                 let id = *beta1_common::lieux::CATEGORIES.get(k)?;
-                (Some(self.image_lieu(k)?), self.description("lieu", id), Vec::new())
+                (Some(self.image_lieu(k)?), self.description("lieu", id), vec![self.garnisons(k)])
             }
             Rubrique::Ordres => {
                 let o = *Ordre::TOUS.get(k)?;
@@ -842,8 +842,19 @@ impl Livre<'_> {
         for u in &i.depuis {
             s.lien(self.textes.nom_unite(self.c, u.0), "peut la suivre", entree(Rubrique::Unites, u.0));
         }
-        for l in self.c.camps().into_iter().flat_map(|c| &c.lieux) {
-            s.ligne("Camp", l.as_str());
+        for l in self.c.lieux().iter().filter(|t| t.instruction).flat_map(|t| &t.noms) {
+            s.ligne("Camp", crate::organigramme::majuscule(l));
+        }
+        s
+    }
+
+    /// Qui doit tenir les lieux d'une catégorie pour qu'ils servent (LOCATIONS), un type de lieu par ligne.
+    fn garnisons(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Garnison, à pied, pour s'en servir");
+        let siens = self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie && t.garnison > 0);
+        for t in siens {
+            let qui = crate::garnisons::qui(t, self.c, self.textes);
+            s.ligne(&self.textes.texte(&format!("lieu-{}", t.id)), format!("{} ({qui})", t.garnison));
         }
         s
     }
@@ -933,7 +944,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::catalogue::{Contenu, Instruction, ReglesCamps};
+    use beta1_common::catalogue::{Contenu, Instruction};
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
@@ -989,9 +1000,10 @@ mod tests {
         };
         let mut textes = base.textes.clone();
         textes[0].source.push_str("encyclopedie-unite-fusilier = Combat à pied.\nconstruction-mur = Mur\n");
-        let camps = Some(ReglesCamps { lieux: vec!["Camp".into()], rayon: 1000.0, garnison: 0, unites: vec![] });
+        let camp = crate::garnisons::tests::genre("camp", "militaire", &["camp"], 10);
+        let lieux = vec![beta1_common::catalogue::TypeLieu { instruction: true, ..camp }];
         let formations = vec![groupe, section];
-        Catalogue::new(Contenu { constructions: vec![mur], formations, camps, textes, ..base }).unwrap()
+        Catalogue::new(Contenu { constructions: vec![mur], formations, lieux, textes, ..base }).unwrap()
     }
 
     fn lignes<'a>(f: &'a Fiche, titre: &str) -> Vec<(&'a str, &'a str)> {
@@ -1074,6 +1086,18 @@ mod tests {
             assert!(l.contains(&attendue), "{attendue:?} : {l:?}");
         }
         assert!(!l.iter().any(|(nom, _)| ["Sur un zombie qui erre", "Rechargement"].contains(nom)), "{l:?}");
+    }
+
+    #[test]
+    fn un_lieu_dit_sa_garnison() {
+        let c = catalogue();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let rang = |id| beta1_common::lieux::CATEGORIES.iter().position(|x| *x == id).unwrap() as u16;
+        let fiche = |id| livre.fiche(entree(Rubrique::Lieux, rang(id))).unwrap();
+        let base = fiche("militaire");
+        assert_eq!(lignes(&base, "Garnison, à pied, pour s'en servir"), [("lieu-camp", "10 (Fusilier)")]);
+        assert_eq!(fiche("gares").sections, []);
     }
 
     #[test]

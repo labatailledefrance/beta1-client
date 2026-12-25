@@ -373,7 +373,8 @@ pub(super) fn choisir(
     }
     let (Some(c), Some(textes), Ok(e)) = (c, sel.textes.as_ref(), liste.single()) else { return };
     let Some(centre) = commandement::centre(&sel.selection, &unites, &aeronefs) else { return };
-    let mut depots: Vec<_> = s.depots.iter().map(|d| (d.pos.distance(centre), d, lieux.nom_depot(d))).collect();
+    let ouverts = s.depots.iter().filter(|d| !d.ferme);
+    let mut depots: Vec<_> = ouverts.map(|d| (d.pos.distance(centre), d, lieux.nom_depot(d))).collect();
     depots.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.numero.cmp(&y.1.numero)));
     // Les plus proches, et celui qu'on a ouvert d'un clic dans le monde.
     let ouvert = depots.iter().skip(MAX_DEPOTS).position(|x| Some(x.1.numero) == saisie.depot_ouvert);
@@ -486,6 +487,7 @@ mod tests {
             emballes: vec![],
             conteneurs: vec![],
             mairie: false,
+            ferme: false,
             ruine: None,
             navire: None,
             fosse: None,

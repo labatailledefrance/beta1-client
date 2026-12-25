@@ -72,12 +72,12 @@ pub(super) fn duree(secondes: f32) -> String {
     }
 }
 
-/// Stock d'une ressource dans les dépôts à portée de `p` : dans leur rayon, ou à moins de
+/// Stock d'une ressource dans les dépôts ouverts à portée de `p` : dans leur rayon, ou à moins de
 /// `portee` (la portée des matériaux d'un chantier : les bâtisseurs portent) ; ce qui est sur
 /// palettes ne se distribue pas (D-05).
 pub(super) fn a_portee(depots: &[DepotVue], p: Pos, portee: f32, ressource: IdRessource) -> Option<f32> {
     let mut total = None;
-    for d in depots.iter().filter(|d| d.pos.distance(p) <= d.rayon.max(portee)) {
+    for d in depots.iter().filter(|d| !d.ferme && d.pos.distance(p) <= d.rayon.max(portee)) {
         if let Some(q) = crate::emballage::disponible(d, ressource.0) {
             *total.get_or_insert(0.0) += q;
         }
@@ -675,6 +675,7 @@ mod tests {
             emballes: vec![],
             conteneurs: vec![],
             mairie: false,
+            ferme: false,
             navire: None,
             fosse: None,
             ruine: None,
@@ -684,5 +685,8 @@ mod tests {
         assert_eq!(a_portee(&depots, ici, 0.0, IdRessource(0)), None);
         // La portée des matériaux d'un chantier : les bâtisseurs portent depuis plus loin.
         assert_eq!(a_portee(&depots, ici, 1000.0, IdRessource(3)), Some(148.0));
+        // Un lieu sans sa garnison ne donne rien.
+        let ferme = [DepotVue { ferme: true, ..d(0, 100.0, 40.0) }];
+        assert_eq!(a_portee(&ferme, ici, 0.0, IdRessource(3)), None);
     }
 }

@@ -61,11 +61,12 @@ pub fn pris(aeronefs: &[AeronefVue]) -> BTreeSet<u32> {
 }
 
 /// Pourquoi un avion qui roule `roulage` m, de ce gabarit, ne peut pas recevoir l'ordre de se
-/// poser en `p` ; `None` : le serveur l'acceptera. `pistes` : celles des tiles autour de `p`.
+/// poser en `p` ; `None` : le serveur l'acceptera. `pistes` : celles des tiles autour de `p` ; `tenue` : la
+/// base où est ce point a sa garnison (LOCATIONS).
 pub fn refus_poser(
-    roulage: f32,
-    gabarit: Gabarit,
+    (roulage, gabarit): (f32, Gabarit),
     p: Pos,
+    tenue: impl Fn(Pos) -> bool,
     pistes: &[(RefPiste, Piste)],
     emplacements: &[Emplacement],
     pris: &BTreeSet<u32>,
@@ -75,6 +76,9 @@ pub fn refus_poser(
     else {
         return Some("aucune piste en dur assez longue près de ce point");
     };
+    if pistes.iter().find(|x| x.0 == r).is_some_and(|(r, x)| !tenue(x.milieu(r.tile))) {
+        return Some("la base n'a pas sa garnison");
+    }
     if emplacements.iter().any(|e| e.piste == r && !pris.contains(&e.numero) && e.gabarit.accueille(gabarit)) {
         None
     } else {
@@ -134,18 +138,23 @@ mod tests {
         let pistes = [piste()];
         let p = Pos { tile: T, local: [100.0, 50.0] };
         let (c, g) = (Gabarit::Chasseur, Gabarit::GrosPorteur);
+        let tenue = |_| true;
         let e = [Emplacement { numero: 7, piste: pistes[0].0, gabarit: c }];
         let refus = "aucun emplacement libre à son gabarit sur cette piste";
-        assert_eq!(refus_poser(450.0, c, p, &pistes, &e, &BTreeSet::new()), None);
-        assert_eq!(refus_poser(450.0, c, p, &pistes, &e, &BTreeSet::from([7])), Some(refus));
-        assert_eq!(refus_poser(450.0, c, p, &pistes, &[], &BTreeSet::new()), Some(refus));
+        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &e, &BTreeSet::new()), None);
+        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &e, &BTreeSet::from([7])), Some(refus));
+        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &[], &BTreeSet::new()), Some(refus));
+        assert_eq!(
+            refus_poser((450.0, c), p, |_| false, &pistes, &e, &BTreeSet::new()),
+            Some("la base n'a pas sa garnison")
+        );
         // Un gros porteur ne prend pas un emplacement de chasseur ; un chasseur, celui d'un gros porteur.
-        assert_eq!(refus_poser(450.0, g, p, &pistes, &e, &BTreeSet::new()), Some(refus));
+        assert_eq!(refus_poser((450.0, g), p, tenue, &pistes, &e, &BTreeSet::new()), Some(refus));
         let grand = [Emplacement { gabarit: g, ..e[0] }];
-        assert_eq!(refus_poser(450.0, c, p, &pistes, &grand, &BTreeSet::new()), None);
+        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &grand, &BTreeSet::new()), None);
         // Roulage de 900 m : il faut 1 080 m de piste.
         assert_eq!(
-            refus_poser(900.0, c, p, &pistes, &e, &BTreeSet::new()),
+            refus_poser((900.0, c), p, tenue, &pistes, &e, &BTreeSet::new()),
             Some("aucune piste en dur assez longue près de ce point")
         );
     }
@@ -160,8 +169,9 @@ mod tests {
         // Au bout : il en reste de quoi faire ; au milieu : deux moitiés trop courtes pour un chasseur.
         let p = Pos { tile: T, local: [0.0, 0.0] };
         let e = [Emplacement { numero: 7, piste: piste().0, gabarit: Gabarit::Chasseur }];
-        let refus =
-            |pistes: &[(RefPiste, Piste)]| refus_poser(450.0, Gabarit::Chasseur, p, pistes, &e, &BTreeSet::new());
+        let refus = |pistes: &[(RefPiste, Piste)]| {
+            refus_poser((450.0, Gabarit::Chasseur), p, |_| true, pistes, &e, &BTreeSet::new())
+        };
         let au_bout = coupures(-400.0);
         assert!(au_bout[0].1.longueur > 850.0 && au_bout[0].1.longueur < 950.0);
         assert_eq!(refus(&au_bout), None);
