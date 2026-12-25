@@ -281,7 +281,8 @@ struct SonsRes {
     /// Prochain cri de zombie (s) et tirage pseudo-aléatoire (pas de déterminisme ici).
     prochain_cri: f32,
     alea: u64,
-    /// Obus qui ont déjà sifflé ; ordres envoyés, choix faits et alertes déjà annoncés.
+    /// Munitions en vol à l'image d'avant ; obus qui ont déjà sifflé ; ordres envoyés, choix faits et alertes déjà annoncés.
+    lancees: HashSet<u32>,
     siffles: HashSet<u32>,
     ordres: u64,
     choix: u64,
@@ -389,11 +390,11 @@ fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>
 /// Sons d'un tir de l'arme `arme` (identifiant du catalogue), du préféré au moins bon :
 /// `tir-<arme>-lointain` puis `tir-<arme>` de loin, `tir-<arme>` de près ; le départ du
 /// projectile d'une pièce, d'un lance-roquettes ou d'un missile. Vide : le son générique
-/// de sa classe (les canons de 25 et de 120 mm en ont un).
+/// de sa classe (les canons de 20, 25, 30 et 120 mm en ont un).
 pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
     let base = arme.strip_suffix("-coaxiale").unwrap_or(arme);
     let depart = match base {
-        "canon-25" | "canon-120" | "grenade-incendiaire" => return Vec::new(),
+        "canon-20" | "canon-25" | "canon-30" | "canon-120" | "grenade-incendiaire" => return Vec::new(),
         "canon-155" | "canon-76" => "depart-155",
         "lance-roquettes-227" => "depart-roquette-227",
         "at4-cs" => "depart-roquette",
@@ -406,6 +407,15 @@ pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
     }
     let proche = format!("tir-{base}");
     if loin { vec![format!("{proche}-lointain"), proche] } else { vec![proche] }
+}
+
+/// Départ d'une munition qu'un aéronef tire ; une bombe tombe sans bruit, et une arme au sol a son tir ([`son_tir`]).
+pub fn son_depart(bombe: &str) -> Option<&'static str> {
+    match bombe {
+        "roquette-68" => Some("depart-roquette"),
+        "hellfire" | "hot" => Some("depart-missile"),
+        _ => None,
+    }
 }
 
 /// Son d'une explosion, selon son souffle (m) : grenade, obus, roquette, bombe ; une bombe
@@ -435,7 +445,7 @@ pub fn son_moteur(itineraire: &str, chenille: bool) -> Option<&'static str> {
 
 /// Moteur d'un avion : turbopropulseur (identifiant connu), sinon réacteur.
 pub fn turbopropulseur(id: &str) -> bool {
-    ["a400m", "c-130", "kc-130", "dash8", "canadair", "patroller", "reaper"].iter().any(|t| id.contains(t))
+    ["a400m", "c-130", "dash8", "canadair"].iter().any(|t| id.contains(t))
 }
 
 /// Tirs, explosions, sifflements, cris et sons de l'interface : mis en attente selon leur
@@ -521,11 +531,19 @@ fn ponctuels(
             let noms = son_explosion(x.rayon, x.incendiaire, d > LOINTAIN_EXPLOSION);
             nouveaux.push((volume(BOUM, d), (noms, Some(rang), d)));
         }
+        for m in etat.munitions.iter().filter(|m| !s.lancees.contains(&m.numero)) {
+            let bombe = etat.catalogue.as_ref().and_then(|c| c.bombes().get(usize::from(m.bombe)));
+            if let Some(nom) = bombe.and_then(|b| son_depart(&b.id)) {
+                let d = distance(m.pos) + f32::from(m.hauteur) / 10.0;
+                nouveaux.push((volume(CANON, d), (vec![nom.to_owned()], None, d)));
+            }
+        }
     }
     s.vu = etat.tick_unites;
     // Obus qui arrivent : un sifflement, une fois, s'ils tombent près de l'oreille (un éclairant s'ouvre en l'air).
     let presents: HashSet<u32> = etat.munitions.iter().map(|m| m.numero).collect();
     s.siffles.retain(|n| presents.contains(n));
+    s.lancees.clone_from(&presents);
     for m in &etat.munitions {
         let obus = etat
             .catalogue
@@ -635,6 +653,62 @@ fn incendie_proche(
 /// Bruits candidats d'une sorte : volume, puis boucle, vitesse de lecture et son nommé.
 type Candidats = Vec<(f32, (Boucle, f32, Option<&'static str>))>;
 
+/// Aéronefs : rotors au `regime` de leur modèle, moteurs des avions en vol (réacteur, postcombustion à la montée, ou
+/// turbopropulseur), petits moteurs des drones en vol ; `distance` : celle d'une position et d'une hauteur à l'oreille (m).
+fn aeronefs(
+    etat: &crate::state::ClientState,
+    ex: &Extrapolees,
+    regime: impl Fn(u32) -> Option<f32>,
+    distance: impl Fn(Pos, f32) -> f32,
+) -> [Candidats; 3] {
+    let [mut rotors, mut reacteurs, mut moteurs] = [const { Vec::new() }; 3];
+    for a in &etat.aeronefs {
+        let Some(p) = ex.position(a.numero) else { continue };
+        let d = distance(p, ex.hauteur(a.numero).unwrap_or(0.0));
+        let ty = etat.catalogue.as_ref().and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+        let en_vol = a.phase != PhaseVol::Pose;
+        match ty {
+            Some(t) if crate::symboles::drone(&t.id) => {
+                if en_vol {
+                    moteurs.push((0.5 * volume(MOTEURS, d), (Boucle::Moteur(a.numero), 1.8, None)));
+                }
+            }
+            Some(t) if t.voilure_fixe.is_some() => {
+                let nom = match a.phase {
+                    _ if turbopropulseur(&t.id) => Some("turbopropulseur"),
+                    PhaseVol::Montee => Some("postcombustion"),
+                    _ => None,
+                };
+                if en_vol {
+                    reacteurs.push((volume(REACTEURS, d), (Boucle::Reacteur(a.numero), 1.0, nom)));
+                }
+            }
+            _ => {
+                let regime = regime(a.numero).unwrap_or(if en_vol { 1.0 } else { 0.0 });
+                if regime > 0.05 {
+                    rotors.push((volume(ROTORS, d) * regime, (Boucle::Rotor(a.numero), 0.55 + 0.45 * regime, None)));
+                }
+            }
+        }
+    }
+    [rotors, reacteurs, moteurs]
+}
+
+/// Moteurs des véhicules en marche : chenillés, camions, les autres ; `distance` : celle d'une position à l'oreille (m).
+fn vehicules_en_marche(etat: &crate::state::ClientState, ex: &Extrapolees, distance: impl Fn(Pos) -> f32) -> Candidats {
+    let en_marche = etat.unites.iter().filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE != 0);
+    let moteur = |u: &beta1_common::protocol::UniteVue| {
+        let d = distance(ex.position(u.numero).unwrap_or(u.pos));
+        let itineraire = etat.catalogue.as_ref().and_then(|c| {
+            c.unites().get(usize::from(u.genre)).and_then(|t| c.itineraires().get(t.itineraire.0 as usize))
+        });
+        let vitesse = if itineraire.is_some_and(|i| i.chenille) { 0.8 } else { 1.0 };
+        let nom = itineraire.and_then(|i| son_moteur(&i.id, i.chenille));
+        (volume(MOTEURS, d), (Boucle::Moteur(u.numero), vitesse, nom))
+    };
+    en_marche.map(moteur).collect()
+}
+
 /// Moteurs des navires et des trains qui font route ; `distance` : celle d'une position à l'oreille (m).
 fn navires_et_trains(
     etat: &crate::state::ClientState,
@@ -722,44 +796,9 @@ fn boucles(
         if chasseurs > 2 {
             voulues.push((Boucle::Course, 0.45 * (chasseurs as f32 / 20.0).min(1.0), 1.0, Some("zombies-course")));
         }
-        // Aéronefs : rotor au régime, réacteur des avions (postcombustion à la montée) ou
-        // turbopropulseur, petit moteur des drones.
-        let (mut rotors, mut reacteurs, mut moteurs) = (Vec::new(), Vec::new(), Vec::new());
-        for a in &etat.aeronefs {
-            let Some(p) = ex.position(a.numero) else { continue };
-            let d = oeil.distance(ici(p, ex.hauteur(a.numero).unwrap_or(0.0)));
-            let ty = etat.catalogue.as_ref().and_then(|c| c.aeronefs().get(usize::from(a.genre)));
-            if ty.is_some_and(|t| t.voilure_fixe.is_some()) {
-                if a.phase != PhaseVol::Pose {
-                    let nom = match ty {
-                        Some(t) if turbopropulseur(&t.id) => Some("turbopropulseur"),
-                        _ if a.phase == PhaseVol::Montee => Some("postcombustion"),
-                        _ => None,
-                    };
-                    reacteurs.push((volume(REACTEURS, d), (Boucle::Reacteur(a.numero), 1.0, nom)));
-                }
-            } else if ty.is_some_and(|t| t.id.contains("spyranger") || t.id.contains("drone")) {
-                if a.phase != PhaseVol::Pose {
-                    moteurs.push((0.5 * volume(MOTEURS, d), (Boucle::Moteur(a.numero), 1.8, None)));
-                }
-            } else {
-                let regime = vehicules.regime(a.numero).unwrap_or(if a.phase == PhaseVol::Pose { 0.0 } else { 1.0 });
-                if regime > 0.05 {
-                    rotors.push((volume(ROTORS, d) * regime, (Boucle::Rotor(a.numero), 0.55 + 0.45 * regime, None)));
-                }
-            }
-        }
-        // Véhicules en marche : chenillés, camions, les autres.
-        for u in etat.unites.iter().filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE != 0) {
-            let p = ex.position(u.numero).unwrap_or(u.pos);
-            let d = oeil.distance(ici(p, 0.0));
-            let itineraire = etat.catalogue.as_ref().and_then(|c| {
-                c.unites().get(usize::from(u.genre)).and_then(|t| c.itineraires().get(t.itineraire.0 as usize))
-            });
-            let chenille = itineraire.is_some_and(|i| i.chenille);
-            let nom = itineraire.and_then(|i| son_moteur(&i.id, i.chenille));
-            moteurs.push((volume(MOTEURS, d), (Boucle::Moteur(u.numero), if chenille { 0.8 } else { 1.0 }, nom)));
-        }
+        let [rotors, reacteurs, mut moteurs] =
+            aeronefs(etat, &ex, |n| vehicules.regime(n), |p, h| oeil.distance(ici(p, h)));
+        moteurs.extend(vehicules_en_marche(etat, &ex, |p| oeil.distance(ici(p, 0.0))));
         let (navires, trains) = navires_et_trains(etat, &ex, |p| oeil.distance(ici(p, 0.0)));
         for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6), (navires, 2), (trains, 2)] {
             voulues.extend(plus_forts(liste, n).into_iter().map(|(vol, (b, vit, nom))| (b, vol, vit, nom)));
@@ -861,6 +900,9 @@ mod tests {
         assert_eq!(son_explosion(60, false, false), ["explosion-roquette"]);
         assert_eq!(son_explosion(5, false, false), ["explosion-grenade"]);
         assert_eq!(son_moteur("chenille-lourd", true), Some("moteur-chenille"));
+        assert!(son_tir("canon-30", true).is_empty());
+        assert_eq!(son_depart("roquette-68"), Some("depart-roquette"));
+        assert!(son_depart("aasm-hammer").is_none() && son_depart("roquette-227").is_none());
         assert!(turbopropulseur("a400m") && !turbopropulseur("rafale-c-aasm"));
         assert!(nom_sur("tir-hk416f") && !nom_sur("../x") && !nom_sur(""));
     }
