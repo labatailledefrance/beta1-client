@@ -584,7 +584,7 @@ impl<'a> Contexte<'a> {
         let c = s.catalogue.as_ref();
         let mut v: Vec<(f32, Objet)> = Vec::new();
         let depots = |v: &mut Vec<(f32, Objet)>| {
-            v.extend(s.depots.iter().map(|d| (d.pos.distance(p), Objet::Depot(d.numero))));
+            v.extend(s.depots.iter().filter(|d| !d.ferme).map(|d| (d.pos.distance(p), Objet::Depot(d.numero))));
         };
         let unites = |v: &mut Vec<(f32, Objet)>, fret: &[u32]| {
             v.extend(self.ravitaillables(fret).into_iter().map(|(n, q)| (q.distance(p), Objet::Numero(n))));
@@ -877,6 +877,7 @@ mod tests {
                 emballes: vec![],
                 conteneurs: vec![],
                 mairie: false,
+                ferme: false,
                 navire: None,
                 fosse: None,
                 ruine: None,

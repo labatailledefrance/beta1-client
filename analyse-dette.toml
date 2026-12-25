@@ -36,6 +36,5 @@ motifs = []
 "foule::poser" = 161
 "nucleaire::animer" = 350
 "sons::boucles" = 194
-"state::ClientState::receive" = 167
 
 [fichiers]

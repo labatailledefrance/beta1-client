@@ -176,7 +176,7 @@ pub(crate) fn souris_unites(
     state: Res<StateRes>,
     fenetres: Query<&Window>,
     cameras: Query<(&'static Camera, &'static GlobalTransform)>,
-    terrain: Res<Terrain>,
+    (terrain, lieux): (Res<Terrain>, Res<crate::carte_lieux::CarteLieux>),
     (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
     boutons: Res<ButtonInput<MouseButton>>,
     (mut sel, saisie, mut saisir): (ResMut<SelectionRes>, Res<SaisieOrdre>, MessageWriter<Saisir>),
@@ -296,7 +296,8 @@ pub(crate) fn souris_unites(
             let pris = crate::emplacements::pris(&state.0.aeronefs);
             let bande = c.crateres().map_or(0.0, |r| r.bande);
             let pistes = crate::emplacements::entamees(pistes, &state.0.coupures, bande);
-            crate::emplacements::refus_poser(roulage, gabarit, p, &pistes, &e, &pris)
+            let tenue = |p| lieux.base_tenue(&state.0, p);
+            crate::emplacements::refus_poser((roulage, gabarit), p, tenue, &pistes, &e, &pris)
         })
     {
         toast.montrer(format!("Se poser : {raison}"));

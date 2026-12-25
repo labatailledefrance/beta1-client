@@ -209,6 +209,7 @@ mod tests {
             emballes: vec![EmballeVue { ressource: 2, caisses: 30.0, palettes: 1200.0 }],
             conteneurs,
             mairie: false,
+            ferme: false,
             ruine: None,
             navire: None,
             fosse: None,

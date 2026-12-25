@@ -1316,6 +1316,7 @@ pub(crate) mod tests {
             emballes: vec![],
             conteneurs: vec![],
             mairie: false,
+            ferme: false,
             ruine: None,
             navire: None,
             fosse: Some(FosseVue { corps, capacite: 100 }),
