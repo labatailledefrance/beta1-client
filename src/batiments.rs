@@ -460,8 +460,13 @@ pub(crate) mod tests {
             facade: Default::default(),
             habitat: Default::default(),
         };
-        let contenu =
-            Contenu { styles: vec![s], modeles: Vec::new(), marquage: Default::default(), grands_ouvrages: Vec::new() };
+        let contenu = Contenu {
+            styles: vec![s],
+            modeles: Vec::new(),
+            marquage: Default::default(),
+            grands_ouvrages: Vec::new(),
+            mobilier: Vec::new(),
+        };
         Affichage::new(contenu).unwrap_or_else(|_| panic!())
     }
 

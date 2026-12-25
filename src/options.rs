@@ -545,6 +545,8 @@ pub struct Graphismes {
     pub detail: u8,
     /// Distance des arbres (km).
     pub arbres: f32,
+    /// Mobilier et panneaux des rues : 0 (aucun) à 3 ([`Graphismes::mobilier_m`]).
+    pub mobilier: u8,
     /// Synchronisation verticale.
     pub vsync: bool,
     /// Plein écran (sinon fenêtré).
@@ -567,6 +569,7 @@ impl Default for Graphismes {
             batiments: 3,
             detail: 2,
             arbres: 6.0,
+            mobilier: 2,
             vsync: true,
             plein_ecran: false,
         }
@@ -587,6 +590,7 @@ impl Graphismes {
         self.cascades = self.cascades.clamp(1, 4);
         self.batiments = self.batiments.clamp(1, 3);
         self.detail = self.detail.min(3);
+        self.mobilier = self.mobilier.min(3);
         if !CARTES_OMBRES.contains(&self.carte_ombres) {
             self.carte_ombres = Graphismes::default().carte_ombres;
         }
@@ -596,7 +600,7 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
             oui(self.pixel),
             oui(self.ombres),
             self.carte_ombres,
@@ -605,6 +609,7 @@ impl Graphismes {
             self.batiments,
             self.detail,
             self.arbres,
+            self.mobilier,
             oui(self.vsync),
             oui(self.plein_ecran),
         )
@@ -631,6 +636,7 @@ impl Graphismes {
                 "batiments" => g.batiments = v.parse().unwrap_or(g.batiments),
                 "detail-batiments" => g.detail = v.parse().unwrap_or(g.detail),
                 "arbres" => g.arbres = f.unwrap_or(g.arbres),
+                "mobilier" => g.mobilier = v.parse().unwrap_or(g.mobilier),
                 "vsync" => g.vsync = b.unwrap_or(g.vsync),
                 "plein-ecran" => g.plein_ecran = b.unwrap_or(g.plein_ecran),
                 _ => {}
@@ -651,6 +657,11 @@ impl Graphismes {
     /// Distance où une maison se montre en détail (m), pour le menu ; 0 : jamais.
     pub fn detail_m(&self) -> u32 {
         (DETAILS[usize::from(self.detail.min(3))].0 * 300.0).round() as u32
+    }
+
+    /// Distance où le mobilier et les panneaux des rues se montrent (m) ; 0 : jamais.
+    pub fn mobilier_m(&self) -> u32 {
+        [0, 250, 400, 600][usize::from(self.mobilier.min(3))]
     }
 }
 
@@ -879,13 +890,14 @@ mod tests {
             batiments: 2,
             detail: 3,
             arbres: 3.0,
+            mobilier: 0,
             vsync: false,
             plein_ecran: true,
         };
         assert_eq!(Graphismes::lire(&g.ecrire()), g);
         assert_eq!(Graphismes::lire(""), Graphismes::default());
         let b = Graphismes::lire(
-            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\npixel = peut-etre",
+            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\npixel = peut-etre",
         );
         assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
         // Une taille qui n'est plus au choix revient à celle par défaut.
@@ -893,6 +905,7 @@ mod tests {
         assert!(b.pixel);
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
         assert_eq!((b.detail, b.detail_m(), Graphismes::default().detail_m()), (3, 500, 300));
+        assert_eq!((b.mobilier, b.mobilier_m(), g.mobilier_m()), (3, 600, 0));
         assert_eq!(g.batiments_km(), 7.0);
         assert_eq!(Graphismes { batiments: 3, ..g }.batiments_km(), 9.5);
     }
