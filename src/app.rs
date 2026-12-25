@@ -65,6 +65,7 @@ mod jets;
 mod liaison;
 mod souris;
 mod trains;
+mod voiles;
 
 pub(crate) use camera::*;
 pub(crate) use couches::*;

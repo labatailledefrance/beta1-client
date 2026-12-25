@@ -616,7 +616,7 @@ impl Connues {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use beta1_common::catalogue::{
         ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
@@ -677,6 +677,7 @@ mod tests {
                 ecart: 12.0,
                 longueur: 7.6,
                 largeur: 3.0,
+                masse: 25_000.0,
                 vitesse_tourelle: 0.0,
                 seuil_alerte: 0.2,
                 souffle: [15.0, 40.0],
@@ -726,6 +727,10 @@ mod tests {
                 chargements: Vec::new(),
                 fret: None,
                 largage: None,
+                soute: None,
+                saut: None,
+                ravitailleur: None,
+                perche: false,
                 ecopage: None,
                 guidage: 0.0,
                 reconnaissance: 0.0,
@@ -836,7 +841,7 @@ mod tests {
         );
     }
 
-    fn nh90(numero: u32, d: [f32; 2], phase: PhaseVol) -> AeronefVue {
+    pub(crate) fn nh90(numero: u32, d: [f32; 2], phase: PhaseVol) -> AeronefVue {
         AeronefVue {
             numero,
             genre: 0,

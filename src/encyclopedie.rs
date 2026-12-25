@@ -273,6 +273,28 @@ fn occupants(s: &mut Section, v: &Motorisation) {
     }
 }
 
+/// « 24,5 t ».
+fn tonnes(kg: f32) -> String {
+    format!("{} t", nombre(kg / 1000.0))
+}
+
+/// Ce qu'un aéronef transporte et largue de vivant ou de roulant, et son ravitaillement en vol (D-05).
+fn transport(s: &mut Section, x: &TypeAeronef) {
+    if let Some(v) = &x.soute {
+        let plancher = format!("{} × {}", nombre(v.longueur), metres(v.largeur));
+        s.ligne("Véhicules en soute", format!("{} au plus, sur {plancher}, sans fret", tonnes(v.masse)));
+    }
+    if let Some(p) = &x.saut {
+        s.ligne("Parachutistes", format!("sautent à {}, un tous les {}", distance(p.hauteur), metres(p.intervalle)));
+    }
+    if let Some(r) = &x.ravitailleur {
+        s.ligne("Ravitaille en vol", format!("{} à la fois, {} L/min chacun", r.tuyaux, arrondi(r.debit * 60.0)));
+    }
+    if x.perche {
+        s.ligne("Perche", "fait le plein en vol auprès d'un ravitailleur en patrouille");
+    }
+}
+
 fn fret(s: &mut Section, f: &Fret) {
     s.ligne("Fret", format!("{} kg, {} m³", arrondi(f.masse), nombre(f.volume / 1000.0)));
     if f.citerne > 0.0 {
@@ -492,6 +514,7 @@ impl Livre<'_> {
                     s.ligne("Sur route, neige ou verglas", part(i.neige));
                 }
                 s.ligne("Longueur × largeur", format!("{} × {}", nombre(v.longueur), metres(v.largeur)));
+                s.ligne("Masse", tonnes(v.masse));
                 s.ligne("Profondeur d'eau au plus", metres(v.gue));
                 occupants(&mut s, v);
                 self.carburants(&mut s, (v.carburant, v.secours), v.reservoir);
@@ -597,6 +620,7 @@ impl Livre<'_> {
         if let Some(l) = &x.largage {
             s.ligne("Largage", format!("plateformes de {} kg à {}", arrondi(l.charge), distance(l.hauteur)));
         }
+        transport(&mut s, x);
         if let Some(e) = &x.ecopage {
             s.ligne("Écope", format!("en vol, sur {} d'eau libre", metres(e.longueur)));
             s.ligne("Plan d'eau", format!("à {} au plus de la ligne à arroser", distance(e.rayon)));
@@ -1201,7 +1225,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
         }
         Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
         Ordre::Embarquer => {
-            "clic droit sur un véhicule ou un aéronef à l'arrêt, ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
+            "clic droit sur un véhicule ou un aéronef à l'arrêt (la soute d'un avion de transport prend aussi des véhicules, par la rampe), ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
         }
         Ordre::Debarquer => {
             "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent."
@@ -1222,7 +1246,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce ; R : obus explosifs ou éclairants. Les pièces à portée se mettent en batterie et tirent, puis tiennent. Une frégate appuie de même la côte, au canon."
         }
         Ordre::Larguer => {
-            "clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
+            "clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m, ou les passagers en parachute, un par un ; R passe de l'un à l'autre ; puis l'avion rentre. Un axe trop court pour tous se fait en plusieurs passages."
         }
         Ordre::Decontaminer => {
             "clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."

@@ -187,6 +187,22 @@ pub(super) enum Voie {
     Devant,
 }
 
+/// Bords des tiles entre `bas` et `haut` : l'origine est au centre de sa tile, les bords tombent sur ±500 + k × 1 000.
+fn grille(bas: Vec2, haut: Vec2, gizmos: &mut Gizmos) {
+    let teinte = Color::srgb(0.2, 0.24, 0.2);
+    let premier = |x: f32| ((x + 500.0) / 1000.0).floor() * 1000.0 - 500.0;
+    let mut x = premier(bas.x);
+    while x <= haut.x {
+        gizmos.line(Vec3::new(x, bas.y, 0.0), Vec3::new(x, haut.y, 0.0), teinte);
+        x += 1000.0;
+    }
+    let mut y = premier(bas.y);
+    while y <= haut.y {
+        gizmos.line(Vec3::new(bas.x, y, 0.0), Vec3::new(haut.x, y, 0.0), teinte);
+        y += 1000.0;
+    }
+}
+
 /// Grille des tiles, zombies et unités, en traits posés au sol.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dessiner(
@@ -240,20 +256,8 @@ pub(super) fn dessiner(
     let demi = Vec2::new(f.width(), f.height()).max_element() * v.echelle;
     let c = v.monde(v.centre);
     let (bas, haut) = (Vec2::new(c[0], c[1]) - demi, Vec2::new(c[0], c[1]) + demi);
-    // Bords des tiles : l'origine est au centre de sa tile, les bords tombent sur ±500 + k × 1 000.
     if v.echelle < 15.0 && relief.is_none() {
-        let grille = Color::srgb(0.2, 0.24, 0.2);
-        let premier = |x: f32| ((x + 500.0) / 1000.0).floor() * 1000.0 - 500.0;
-        let mut x = premier(bas.x);
-        while x <= haut.x {
-            gizmos.line(Vec3::new(x, bas.y, 0.0), Vec3::new(x, haut.y, 0.0), grille);
-            x += 1000.0;
-        }
-        let mut y = premier(bas.y);
-        while y <= haut.y {
-            gizmos.line(Vec3::new(bas.x, y, 0.0), Vec3::new(haut.x, y, 0.0), grille);
-            y += 1000.0;
-        }
+        grille(bas, haut, &mut gizmos);
     }
     // L'éditeur dessine ce qu'il édite, pas ce que simule le serveur.
     if *mode == Mode::Editeur {
@@ -293,8 +297,9 @@ pub(super) fn dessiner(
         &mut gizmos,
     );
 
-    let modeles_plateformes = relief.is_some() && plateformes.is_some_and(|p| p.modeles);
-    dessiner_plateformes(v, relief, &state.0, &ex, modeles_plateformes, &mut gizmos);
+    let poses = plateformes.filter(|_| relief.is_some());
+    let personnages = (&*fantassins, &mut poses_fantassins.0);
+    super::voiles::dessiner(v, relief, &state.0, &ex, poses.as_deref(), personnages, &mut gizmos);
     if v.echelle > ECHELLE_FOULE {
         return;
     }
@@ -983,59 +988,6 @@ pub(super) fn dessiner_munitions(
             let eclaire = bombe.and_then(|b| b.fusee).map(|f| f.rayon);
             let effet = eau.map(|e| e.rayon).or(eclaire).or(bombe.map(|b| b.charge.securite(leger)));
             gizmos.circle(Isometry3d::from_translation(impact), effet.unwrap_or(20.0), couleur).resolution(32);
-        }
-    }
-}
-
-/// Plateformes de largage sous voile : la plateforme (6 × 2,7 m), ses suspentes et trois
-/// voiles rondes au-dessus ; au sol, la voile affalée à côté (le temps de l'état suivant).
-/// Avec `modeles`, tout cela est en modèles (`constructions::afficher_plateformes`) : seule
-/// l'ombre reste en traits.
-pub(super) fn dessiner_plateformes(
-    v: &Vue,
-    relief: Option<&Terrain>,
-    state: &ClientState,
-    ex: &Extrapolees,
-    modeles: bool,
-    gizmos: &mut Gizmos,
-) {
-    let caisse = crate::charte::CUIVRE;
-    let voile = Color::srgb(0.55, 0.6, 0.45);
-    let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
-    // De loin, une taille minimale à l'écran.
-    let k = if modeles { 1.0 } else { (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0) };
-    for p in &state.plateformes {
-        let bas = sol(v, relief, p.pos);
-        let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 + ex.ecart(p.numero) } else { 0.0 };
-        let c = bas + Vec3::Z * h;
-        let cap = Quat::from_rotation_z(f32::from(p.cap) / 256.0 * std::f32::consts::TAU);
-        let coins = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-            .map(|(x, y)| c + cap * Vec3::new(3.05 * k * x, 1.35 * k * y, 0.0));
-        if !modeles {
-            for i in 0..4 {
-                gizmos.line(coins[i], coins[(i + 1) % 4], caisse);
-                gizmos.line(coins[i], coins[i] + Vec3::Z * 1.2 * k, caisse);
-            }
-        }
-        if h > 1.0 {
-            // Trois voiles de 15 m, à 25 m au-dessus, reliées aux coins.
-            if !modeles {
-                for place in crate::constructions::voiles_en_vol() {
-                    let centre = c + place.translation * k;
-                    gizmos.circle(Isometry3d::from_translation(centre), 7.5 * k, voile).resolution(16);
-                    for coin in &coins {
-                        gizmos.line(*coin, centre, voile.with_alpha(0.4));
-                    }
-                }
-            }
-            gizmos.circle(Isometry3d::from_translation(bas), 4.0 * k, ombre).resolution(12);
-        } else if !modeles {
-            // Au sol : la voile affalée, une tache allongée sous le vent.
-            gizmos.ellipse(
-                Isometry3d::from_translation(bas + Vec3::new(10.0 * k, 0.0, 0.0)),
-                Vec2::new(8.0 * k, 3.0 * k),
-                voile,
-            );
         }
     }
 }

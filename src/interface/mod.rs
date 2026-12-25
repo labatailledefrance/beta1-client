@@ -42,7 +42,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
-use beta1_common::protocol::{Consigne, NavireVue, TICKS_PER_SECOND};
+use beta1_common::protocol::{Consigne, Largage, NavireVue, TICKS_PER_SECOND};
 
 use crate::accostages::Accostages;
 use crate::annonces::{Annonce, Annoncer};
@@ -53,6 +53,7 @@ use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::{ConnectionStatus, ordre};
 use crate::symboles::Symbole;
+use crate::transport::ALarguer;
 
 /// Hauteur de la barre des affichages (px).
 pub const BARRE: f32 = 52.0;
@@ -370,7 +371,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Decontaminer { .. } => "Décontaminer",
         Consigne::TraiterCorps { .. } => "Traiter les corps",
         Consigne::MissionDeFeu { .. } => "Mission de feu",
-        Consigne::Larguer { .. } => "Larguer",
+        Consigne::Larguer { quoi: Largage::Fret, .. } => "Larguer",
+        Consigne::Larguer { quoi: Largage::Passagers, .. } => "Larguer les parachutistes",
         Consigne::Detacher => "Détacher",
         Consigne::Rattacher { .. } => "Rattacher",
         Consigne::Transborder { .. } => "Navette",
@@ -1125,6 +1127,7 @@ fn ordres(
     let couverte = saisie.choisir_lot || saisie.fret.is_some();
     let cargo = !crate::fret::cargos(s, &sel.selection.0).is_empty();
     let a_quai = accostages.ouverts().next().is_some() && unites.iter().any(|u| sel.selection.0.contains(&u.numero));
+    let en_soute = crate::transport::a_portee(s, &sel.selection, &unites);
     let canon = c.is_some_and(|c| !crate::soutes::canons(c, &flotte, &sel.selection.0).is_empty());
     for (b, r, mut fond, mut bord) in &mut boutons {
         let dessus = r.cursor_over() && !couverte;
@@ -1133,7 +1136,7 @@ fn ordres(
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer if !trains.is_empty() => Ok(()),
             Ordre::Transborder if engins || porteur.is_some() => Ok(()),
             Ordre::Charger if cargo => Ok(()),
-            Ordre::Embarquer if a_quai => Ok(()),
+            Ordre::Embarquer if a_quai || en_soute => Ok(()),
             Ordre::MissionDeFeu if canon => Ok(()),
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
@@ -1209,7 +1212,7 @@ fn ordres(
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut saisie, &mut toast),
         Ordre::Patrouiller => patrouillage.commencer(&mut toast),
         Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
-        Ordre::Larguer => patrouillage.commencer_largage(&mut toast),
+        Ordre::Larguer => patrouillage.commencer_largage(&ALarguer::de(s, &sel), &mut toast),
         Ordre::MissionDeFeu => patrouillage.commencer_feu(&mut toast),
         Ordre::Tenir | Ordre::Debarquer => {
             let Some(connection) = connection else { return };

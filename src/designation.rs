@@ -407,6 +407,9 @@ impl<'a> Contexte<'a> {
             Some((_, Some(_))) => crate::accostages::retenir(&mut o, &self.unites),
             None => {}
         }
+        if let Some(a) = self.avion_sous(p) {
+            crate::transport::monter(&mut o, self.state, a, &self.vehicules_choisis());
+        }
         crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
         crate::remises::diriger(&mut o, &self.unites, || self.epave_sous(p));
         crate::postes::diriger(&mut o, &self.unites, || crate::postes::tour_sous(self.state, p));
@@ -456,9 +459,25 @@ impl<'a> Contexte<'a> {
         Some((n, accostages.refus(n)))
     }
 
-    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est.
+    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est, ni les véhicules
+    /// choisis dans la soute de l'aéronef.
     pub fn refus_a_bord(&self, p: Pos) -> Option<&'static str> {
-        self.bord_sous(p)?.1
+        match self.bord_sous(p) {
+            Some((_, refus)) => refus,
+            None => crate::transport::refus(self.state, self.avion_sous(p)?, &self.vehicules_choisis()),
+        }
+    }
+
+    /// L'aéronef posé à terre sous un clic en `p`.
+    fn avion_sous(&self, p: Pos) -> Option<&AeronefVue> {
+        let poses = self.state.aeronefs.iter().filter(|a| a.phase == PhaseVol::Pose && a.pont.is_none());
+        let a_portee = |a: &&AeronefVue| a.pos.distance(p) - selection::RAYON_AERONEF <= self.rayon;
+        poses.filter(a_portee).min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)))
+    }
+
+    /// Véhicules terrestres choisis.
+    fn vehicules_choisis(&self) -> Vec<&UniteVue> {
+        self.unites.iter().filter(|u| u.vehicule.is_some() && self.choisi(u.numero)).collect()
     }
 
     /// L'épave sous un clic en `p`, si elle peut repartir.
@@ -763,7 +782,9 @@ impl<'a> Contexte<'a> {
                 soldats && u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && selection::a_des_places(c, u)
             });
             v.extend(vehicules.map(|u| (u.pos.distance(p), Objet::Numero(u.numero))));
-            let poses = s.aeronefs.iter().filter(|a| soldats && a.phase == PhaseVol::Pose && !self.choisi(a.numero));
+            let roulants = self.vehicules_choisis();
+            let monte = |a: &AeronefVue| soldats || roulants.iter().any(|u| crate::transport::monte(s, a, u).is_ok());
+            let poses = s.aeronefs.iter().filter(|a| a.phase == PhaseVol::Pose && !self.choisi(a.numero) && monte(a));
             v.extend(poses.map(|a| (a.pos.distance(p), Objet::Numero(a.numero))));
             if soldats {
                 v.extend(crate::postes::en_vue(s, p).into_iter().map(|(d, contour)| (d, Objet::Contour(contour))));
