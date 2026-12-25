@@ -413,11 +413,13 @@ impl Selection {
                             c.constructions().iter().any(|t| t.batisseurs.iter().any(|b| b.0 == u.genre))
                         })
                     };
-                    let (batisseurs, autres): (Vec<u32>, Vec<u32>) = au_sol.iter().partition(|n| batit(n));
+                    // Les engins du génie avec les sapeurs.
+                    let mut batisseurs: Vec<u32> = au_sol.extract_if(.., |n| batit(n)).collect();
+                    batisseurs.extend(vehicules.extract_if(.., |n| batit(n)));
+                    batisseurs.sort_unstable();
                     if !batisseurs.is_empty() {
                         ordres.push((batisseurs, Consigne::Batir { zone }));
                     }
-                    au_sol = autres;
                 }
                 au_sol.extend(vehicules);
                 au_sol.sort_unstable();
@@ -676,6 +678,7 @@ mod tests {
                 gue: 1.0,
                 fret: None,
                 depannage: None,
+                travaux: None,
                 reparation: beta1_common::catalogue::Reparation { cout: vec![], duree: 4800.0 },
             }),
             ..unite(id)
@@ -756,6 +759,34 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    /// Sur un chantier, un engin du génie bâtit avec ceux à pied, et le camion l'approvisionne.
+    #[test]
+    fn clic_droit_sur_un_chantier() {
+        use beta1_common::catalogue::{IdUnite, Terrassement, TypeConstruction};
+        use beta1_common::protocol::{Attelage, EtatVehicule};
+        let etat = Some(EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre });
+        let base = catalogue_sanitaire();
+        let mur = crate::constructions::tests::catalogue().constructions()[2].clone();
+        let talus = TypeConstruction {
+            batisseurs: vec![IdUnite(0), IdUnite(3)],
+            terrassement: Some(Terrassement { creuse: false, flanc: 0.2 }),
+            ..mur
+        };
+        let c = Catalogue::new(Contenu { constructions: vec![talus], ..base.contenu().clone() }).unwrap();
+        let unites = [
+            u(0, 0, [0.0, 0.0]),
+            UniteVue { vehicule: etat, ..u(1, 2, [30.0, 0.0]) },
+            UniteVue { vehicule: etat, ..u(2, 3, [60.0, 0.0]) },
+        ];
+        let mut s = Selection::default();
+        s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [61.0, 1.0], false);
+        let p = BREST.offset([200.0, 0.0]);
+        assert_eq!(
+            s.clic_droit(&unites, &[], Some(&c), p, 1.0, Some(p), None, None),
+            [(vec![1], Consigne::Approvisionner { zone: p }), (vec![0, 2], Consigne::Batir { zone: p })]
+        );
     }
 
     #[test]

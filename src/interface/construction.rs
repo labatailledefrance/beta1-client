@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, TypeConstruction, TypeUnite};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
@@ -370,7 +370,7 @@ fn lignes_fiche(
     placement: Option<&Placement>,
     depots: &[DepotVue],
     ici: Pos,
-    batisseurs_choisis: usize,
+    batisseurs_choisis: &[&TypeUnite],
     n: usize,
 ) -> Vec<Ligne> {
     let mut l = Vec::new();
@@ -407,9 +407,12 @@ fn lignes_fiche(
     if !t.regiments.is_empty() {
         l.push(("Réservé à".to_owned(), textes.noms_regiments(c, &t.regiments), PAPIER));
     }
-    let choisis = match batisseurs_choisis {
+    // Un engin du génie vaut plusieurs bâtisseurs.
+    let bras: u32 = batisseurs_choisis.iter().map(|u| u32::from(u.bras())).sum();
+    let choisis = match batisseurs_choisis.len() {
         0 => ("aucun : il attendra qu'on en envoie".to_owned(), CUIVRE),
-        n => (format!("{n} dans la sélection"), PAPIER),
+        n if bras as usize == n => (format!("{n} dans la sélection"), PAPIER),
+        n => (format!("{n} dans la sélection, qui en valent {bras}"), PAPIER),
     };
     l.push(("Choisis".to_owned(), choisis.0, choisis.1));
     l.push((
@@ -418,9 +421,10 @@ fn lignes_fiche(
         PAPIER,
     ));
     l.push(("Matériaux".to_owned(), format!("dépôts à {} m", nombre(t.portee_materiaux)), PAPIER));
+    let sens = if t.terrassement.is_some_and(|x| x.creuse) { "prof." } else { "haut." };
     l.push((
         "Emprise".to_owned(),
-        format!("{} × {} m, haut. {} m", nombre(t.longueur), nombre(t.largeur), nombre(t.hauteur)),
+        format!("{} × {} m, {sens} {} m", nombre(t.longueur), nombre(t.largeur), nombre(t.hauteur)),
         PAPIER,
     ));
     if t.niveaux > 1 {
@@ -456,10 +460,11 @@ pub(super) fn fiche(
         Outil::Element(g) => {
             let Some(t) = c.constructions().get(usize::from(g)) else { return };
             let ici = pose.placement.as_ref().map_or(v.centre, |p| p.pos);
-            let choisis = choisies().filter(|u| state.0.sait_batir(t, u)).count();
+            let sait = choisies().filter(|u| state.0.sait_batir(t, u));
+            let choisis: Vec<&TypeUnite> = sait.filter_map(|u| c.unites().get(usize::from(u.genre))).collect();
             let mut l = vec![(textes.nom_construction(c, g), String::new(), PAPIER)];
             let n = pose.ligne.as_ref().map_or(1, |x| x.elements.iter().filter(|e| e.refus.is_none()).count().max(1));
-            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), depots, ici, choisis, n));
+            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), depots, ici, &choisis, n));
             l
         }
         Outil::Plan(k) => {

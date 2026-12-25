@@ -106,6 +106,7 @@ pub mod soutes;
 pub mod state;
 pub mod symboles;
 pub mod tas;
+pub mod terrassements;
 pub mod territoires;
 pub mod textes;
 pub mod vol;

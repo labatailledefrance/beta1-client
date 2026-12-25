@@ -218,6 +218,7 @@ mod tests {
             duree: 60.0,
             portee_materiaux: 300.0,
             franchissable: emplacement.is_some(),
+            terrassement: None,
             emplacement,
             hopital: None,
             logement: None,

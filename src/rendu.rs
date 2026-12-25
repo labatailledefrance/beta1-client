@@ -340,8 +340,9 @@ pub struct RouteExt {
     /// Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y).
     #[uniform(103)]
     pub rails: Vec4,
-    /// Trous où rien n'est dessiné (B-05, [`percer`]), deux vecteurs chacun : centre et rayon (x, y, z),
-    /// dans le repère du rendu ; altitudes entre lesquelles il perce (x, y).
+    /// Trous où rien n'est dessiné (B-05, [`percer`]), deux vecteurs chacun : centre, rayon et demi-longueur
+    /// (x, y, z, w), dans le repère du rendu ; altitudes entre lesquelles il perce (x, y) et direction de sa
+    /// longueur (z, w). Rond, sa demi-longueur est nulle.
     #[uniform(104)]
     pub trous: [Vec4; 2 * TROUS],
 }

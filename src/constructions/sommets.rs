@@ -1,6 +1,7 @@
 //! Sommets des constructions que les zombies escaladent (A-05) : entassés au pied d'un mur, ils
 //! montent dessus. Le serveur n'envoie que leur place au sol ; ici, celui qui est sur une case que
-//! la construction ferme est dessiné à son sommet, et sur une pente au bord.
+//! la construction ferme est dessiné à son sommet, et sur une pente au bord ; au-dessus d'un fossé, au ras
+//! du sol.
 
 use std::collections::HashMap;
 
@@ -64,8 +65,14 @@ pub(crate) fn relever(state: Res<StateRes>, vue: Res<VueRes>, mut s: ResMut<Somm
     s.faits = Some((version, v.centre));
     let pile = |x: Vue| {
         let t = c.constructions().get(usize::from(x.genre))?;
-        let arrete = !t.franchissable && t.remise.is_none() && t.obstacle.traversee.is_none();
-        (x.batie() && arrete).then(|| (Emprise::de(t, x.pos, x.cap), t.hauteur * f32::from(x.niveau + 1)))
+        let arrete = t.ferme_le_passage() && t.obstacle.traversee.is_none();
+        let haut = match t.terrassement {
+            // Il passe sur ceux qui ont comblé le fossé, au ras du sol ; un talus est déjà dans le relief.
+            Some(f) if f.creuse => 0.0,
+            Some(_) => return None,
+            None => t.hauteur * f32::from(x.niveau + 1),
+        };
+        (x.batie() && arrete).then(|| (Emprise::de(t, x.pos, x.cap), haut))
     };
     s.relever(vues(&state.0, v.centre, RAYON).into_iter().filter_map(pile));
 }

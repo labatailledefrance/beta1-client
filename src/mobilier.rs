@@ -1,7 +1,7 @@
 //! Mobilier et panneaux des rues à l'écran (G-06, C-09) : ce que [`crate::routes::mobilier`] a semé en
 //! décodant chaque tile, posé près de la caméra seulement, par morceaux de 125 m comme les arbres ; ses lampes
 //! avec lui, que [`crate::lumieres`] allume la nuit (G-04).
-//! Décor pur : rien n'en dépend, et un cratère l'emporte avec la chaussée.
+//! Décor pur : rien n'en dépend, et un cratère, un fossé ou un talus l'emporte avec la chaussée.
 
 use std::collections::HashMap;
 
@@ -29,8 +29,8 @@ const BOURRELET: f32 = 1.0;
 #[derive(Resource, Default)]
 struct Poses {
     morceaux: HashMap<(TileId, usize), Morceau>,
-    /// Version des cratères qu'ils montrent.
-    version: u64,
+    /// Versions des cratères et des constructions qu'ils montrent.
+    version: (u64, u64),
 }
 
 /// Lampe d'un élément posé : sa tile, et le flux (lm) qu'elle donne à la nuit tombée.
@@ -61,7 +61,7 @@ fn lampe(tile: TileId, p: &Pose, e: &Element) -> Option<(Lampe, PointLight, Tran
 
 struct Morceau {
     racine: Entity,
-    /// Éléments qu'un cratère a emportés.
+    /// Éléments qu'un cratère ou un terrassement a emportés.
     emportes: usize,
 }
 
@@ -106,7 +106,8 @@ fn poser_morceau<'a>(
 }
 
 /// Pose le mobilier des morceaux proches de la caméra, un nouveau par image ; le suit quand l'origine du rendu est
-/// recalée (C-01) ; le cache sous la carte et le globe ; le retire au loin, ou là où un cratère l'a emporté.
+/// recalée (C-01) ; le cache sous la carte et le globe ; le retire au loin, ou là où un cratère ou un
+/// terrassement l'a emporté.
 fn poser(
     mut commands: Commands,
     mut poses: ResMut<Poses>,
@@ -128,12 +129,16 @@ fn poser(
         let z = terrain.sol(t).map_or(0.0, |s| s.altitude(centre));
         camera.translation.distance(origine(t) + Vec3::new(centre[0], centre[1], z))
     };
-    let crateres = |t: TileId| etat.0.coupures.get(&t).map_or(&[][..], |c| &c.crateres[..]);
+    let perdu = |t: TileId, p: &Pose| {
+        let crateres = etat.0.coupures.get(&t).map_or(&[][..], |c| &c.crateres[..]);
+        emporte(p, crateres) || terrain.remuee(Pos { tile: t, local: [p.pied[0], p.pied[1]] })
+    };
 
-    let change = std::mem::replace(&mut poses.version, etat.0.version_coupures) != etat.0.version_coupures;
+    let version = (etat.0.version_coupures, etat.0.version_constructions);
+    let change = std::mem::replace(&mut poses.version, version) != version;
     poses.morceaux.retain(|&(t, k), m| {
         let garde = terrain.mobilier(t).is_some_and(|liste| {
-            let emportes = |p: &&Pose| emporte(p, crateres(t));
+            let emportes = |p: &&Pose| perdu(t, p);
             (!change || du_morceau(liste, k).filter(emportes).count() == m.emportes)
                 && portee > 0.0
                 && (!visible || distance(t, k) < portee + RETOUR)
@@ -157,7 +162,7 @@ fn poser(
     let a_poser = absents.filter(|c| !poses.morceaux.contains_key(c)).map(|c| (distance(c.0, c.1), c));
     let Some((_, (t, k))) = a_poser.filter(|x| x.0 < portee).min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
     let Some(liste) = terrain.mobilier(t) else { return };
-    let (perdus, debout): (Vec<&Pose>, Vec<&Pose>) = du_morceau(liste, k).partition(|p| emporte(p, crateres(t)));
+    let (perdus, debout): (Vec<&Pose>, Vec<&Pose>) = du_morceau(liste, k).partition(|p| perdu(t, p));
     let racine = poser_morceau(&mut commands, &modeles, a.mobilier(), debout.into_iter(), (t, origine(t)));
     poses.morceaux.insert((t, k), Morceau { racine, emportes: perdus.len() });
 }

@@ -14,7 +14,7 @@ use crate::app::{StateRes, VueRes};
 pub(super) struct Fantome {
     racine: Entity,
     cle: Cle,
-    /// Il a un remblai, dont le maillage suit le sol sous l'emprise.
+    /// Un de ses maillages suit le sol sous l'emprise : son remblai, ou la forme d'un terrassement.
     remblai: bool,
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn montrer(
             base: p.base,
             vide: false,
         };
-        let remblai = remblaye(&cle, &p.sols);
+        let remblai = remblaye(&cle, &p.sols) || t.terrassement.is_some();
         let place = transform(v, cle.pos, cle.cap, cle.base);
         let racine = match ancien {
             Some(f) if f.convient(&cle, remblai) => {

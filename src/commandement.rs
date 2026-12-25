@@ -1149,6 +1149,7 @@ pub(crate) mod tests {
                 gue: 1.0,
                 fret: None,
                 depannage: None,
+                travaux: None,
                 reparation: beta1_common::catalogue::Reparation { cout: vec![], duree: 4800.0 },
             }),
             ..unite(id, iti)

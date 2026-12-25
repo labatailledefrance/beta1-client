@@ -5,7 +5,8 @@
 //! `<modèle>-vide` quand son dépôt est vidé ; un dépôt au sol montre ses stocks en piles ([`piles`]) ;
 //! un chantier est un fantôme couleur papier. Un élément posé sur une pente
 //! repose sur un remblai de terre : un prisme entre le sol, aux quatre coins, et
-//! sa base, à l'altitude du plus haut des coins (B-05).
+//! sa base, à l'altitude du plus haut des coins (B-05). Un fossé ou un talus bâti n'a pas
+//! de modèle : il est dans le relief ([`crate::terrassements`]).
 //!
 //! Et l'affichage Construction (F2) : l'élément choisi suit la souris en
 //! fantôme, accroché aux constructions voisines (sur le côté, ou dessus avec Maj
@@ -375,7 +376,7 @@ pub(crate) fn volume_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> f32 {
 
 /// Ce qu'une construction bâtie fait aux zombies (A-05), en mots ; `None` : elle les laisse passer.
 pub(crate) fn face_aux_zombies(t: &TypeConstruction, z: &TypeZombie) -> Option<String> {
-    if t.franchissable || t.remise.is_some() {
+    if !t.ferme_le_passage() {
         return None;
     }
     if let Some(a) = t.obstacle.traversee {
@@ -384,7 +385,8 @@ pub(crate) fn face_aux_zombies(t: &TypeConstruction, z: &TypeZombie) -> Option<S
     let tas = |niveau: u8| z.tas_pour(t.hauteur * f32::from(niveau)).ceil();
     let empilee =
         if t.niveaux > 1 { format!(" ({} sur {} niveaux)", tas(t.niveaux), t.niveaux) } else { String::new() };
-    Some(format!("arrêtés à moins de {} entassés à son pied{empilee}", tas(1)))
+    let ou = if t.terrassement.is_some_and(|x| x.creuse) { "au bord" } else { "à son pied" };
+    Some(format!("arrêtés à moins de {} entassés {ou}{empilee}", tas(1)))
 }
 
 /// Cases de 2 m sous des voisins bâtis au sol : un élément accolé y déborde, elles comptent comme
@@ -531,7 +533,8 @@ pub fn placer_avec(
         (h, [h; 4])
     });
     let base = base0 + t.hauteur * f32::from(niveau);
-    let remblai = if niveau == 0 { volume_remblai(&e, base, sols) } else { 0.0 };
+    // Un terrassement suit le sol.
+    let remblai = if niveau == 0 && t.terrassement.is_none() { volume_remblai(&e, base, sols) } else { 0.0 };
     let refus = if prise(&e, niveau) {
         Some(OCCUPEE)
     } else if niveau == 0 && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE)) {
@@ -877,6 +880,17 @@ fn maillage_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> Mesh {
     m
 }
 
+/// Forme d'un terrassement à faire ([`crate::terrassements::forme`]) ; `None` : ce n'en est pas un.
+fn maillage_terrassement(t: &TypeConstruction, base: f32, sols: [f32; 4]) -> Option<Mesh> {
+    let (sommets, triangles) = crate::terrassements::forme(t, base, sols)?;
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, sommets)
+        .with_inserted_indices(Indices::U32(triangles));
+    m.duplicate_vertices();
+    m.compute_flat_normals();
+    Some(m)
+}
+
 /// Un élément posé sur ces `sols` a-t-il un remblai à dessiner ?
 fn remblaye(cle: &Cle, sols: &[f32; 4]) -> bool {
     cle.niveau == 0 && sols.iter().any(|s| cle.base - s > REMBLAI_MIN)
@@ -907,7 +921,19 @@ fn poser_element(
             // Bâti : ses textures ; chantier et fantômes : la teinte, unie.
             m.poser(commands, racine, Transform::IDENTITY, unis.then_some(&materiau));
         }
-        // Sans modèle : un pavé à ses dimensions.
+        // Sans modèle : la forme d'un terrassement, qui suit le sol, sinon un pavé à ses dimensions.
+        None if t.terrassement.is_some() => {
+            if let Some(forme) = maillage_terrassement(t, cle.base, sols) {
+                let terre = if cle.teinte == BATI { prets.terre.clone() } else { materiau };
+                commands.spawn((
+                    Mesh3d(meshes.add(forme)),
+                    MeshMaterial3d(terre),
+                    Transform::IDENTITY,
+                    ChildOf(racine),
+                ));
+            }
+            return racine;
+        }
         None => {
             let pave = meshes.add(Cuboid::new(t.longueur, t.largeur, t.hauteur));
             commands.spawn((
@@ -996,8 +1022,14 @@ pub(crate) fn afficher(
             })
             .collect()
     } else {
+        // Bâti, un terrassement est dans le relief ([`crate::crateres`]).
+        let dans_le_sol = |c: &Vue| {
+            let t = catalogue.constructions().get(usize::from(c.genre));
+            c.batie() && t.is_some_and(|t| t.terrassement.is_some())
+        };
         vues(&state.0, v.centre, RAYON_DESSIN)
             .into_iter()
+            .filter(|c| !dans_le_sol(c))
             .map(|c| (c, if c.batie() { BATI } else { CHANTIER }))
             .collect()
     };
@@ -1216,6 +1248,10 @@ pub(crate) mod tests {
     /// Conteneurs (0) et HESCO (1) sur deux niveaux, murs (2), réparation de pont (3), fosse commune
     /// de cent places (4).
     pub(crate) fn catalogue() -> Catalogue {
+        catalogue_de(types())
+    }
+
+    fn types() -> Vec<TypeConstruction> {
         let c = |id: &str, l, w, h, niveaux| TypeConstruction {
             id: id.into(),
             categorie: Categorie::Defenses,
@@ -1230,6 +1266,7 @@ pub(crate) mod tests {
             duree: 60.0,
             portee_materiaux: 300.0,
             franchissable: false,
+            terrassement: None,
             emplacement: None,
             hopital: None,
             logement: None,
@@ -1240,6 +1277,27 @@ pub(crate) mod tests {
             obstacle: Obstacle { cout: 40, traversee: None },
             depot: None,
         };
+        vec![
+            c("conteneur", 6.0, 2.4, 2.9, 2),
+            c("hesco", 1.2, 1.2, 1.1, 2),
+            c("mur", 3.0, 0.5, 2.0, 1),
+            TypeConstruction { remise: Some(Remise::Pont), ..c("reparation-pont", 10.0, 10.0, 0.5, 1) },
+            TypeConstruction {
+                traitement: Some(Traitement {
+                    debit: 240.0,
+                    portee: 5000.0,
+                    combustible: None,
+                    capacite: Some(100),
+                    fumee: 0.0,
+                    moral: 1.5,
+                }),
+                ..c("tombes", 12.0, 5.0, 0.8, 1)
+            },
+        ]
+    }
+
+    /// Le même, avec ces constructions-là.
+    pub(crate) fn catalogue_de(constructions: Vec<TypeConstruction>) -> Catalogue {
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
             itineraires: vec![ClasseItineraire {
@@ -1271,23 +1329,7 @@ pub(crate) mod tests {
                 vue_de_nuit: None,
                 abri: beta1_common::catalogue::Abri { menace: 1.0, rayon_menace: 60.0, pertes: 0.5, portee: 150.0 },
             }],
-            constructions: vec![
-                c("conteneur", 6.0, 2.4, 2.9, 2),
-                c("hesco", 1.2, 1.2, 1.1, 2),
-                c("mur", 3.0, 0.5, 2.0, 1),
-                TypeConstruction { remise: Some(Remise::Pont), ..c("reparation-pont", 10.0, 10.0, 0.5, 1) },
-                TypeConstruction {
-                    traitement: Some(Traitement {
-                        debit: 240.0,
-                        portee: 5000.0,
-                        combustible: None,
-                        capacite: Some(100),
-                        fumee: 0.0,
-                        moral: 1.5,
-                    }),
-                    ..c("tombes", 12.0, 5.0, 0.8, 1)
-                },
-            ],
+            constructions,
             ..Default::default()
         })
         .unwrap()
