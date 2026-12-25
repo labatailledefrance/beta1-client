@@ -34,6 +34,6 @@ motifs = []
 "feux::poser" = 172
 "foule::poser" = 161
 "nucleaire::animer" = 350
-"sons::boucles" = 194
+"sons::boucles" = 183
 
 [fichiers]

@@ -923,6 +923,7 @@ impl Dessin<'_, '_, '_, '_> {
                     if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
                         self.poses.push(PoseVehicule {
                             numero: numero((cle, k, &modele)),
+                            voiture: 0,
                             modele,
                             centre: pied,
                             cap: radians,
@@ -962,6 +963,7 @@ impl Dessin<'_, '_, '_, '_> {
                 if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
                     self.poses.push(PoseVehicule {
                         numero: numero((cle, &modele)),
+                        voiture: 0,
                         modele,
                         centre: c,
                         cap: radians,
@@ -1002,6 +1004,7 @@ impl Dessin<'_, '_, '_, '_> {
                 if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
                     self.poses.push(PoseVehicule {
                         numero: numero((cle, &modele)),
+                        voiture: 0,
                         modele,
                         centre: c,
                         cap: radians,

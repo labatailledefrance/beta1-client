@@ -20,6 +20,7 @@ use beta1_common::protocol::{
 
 use crate::accostages::Accostages;
 use crate::app::{Extrapolees, SelectionRes, sol};
+use crate::carte_lieux::CarteLieux;
 use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
 use crate::constructions::Ouvrage;
@@ -42,6 +43,8 @@ const POSSIBLES: usize = 200;
 /// Rayon d'une surbrillance à l'écran, au moins (pixels).
 const PIXELS: f32 = 11.0;
 
+/// Pourquoi un train ne va pas là.
+const TRAIN_HORS_GARE: &str = "Un train va d'une gare à l'autre : choisir une gare";
 /// Pourquoi un engin de débarquement ne va pas sur un autre territoire.
 const ENGIN_EN_HAUTE_MER: &str = "Un engin de débarquement ne traverse pas la haute mer : il voyage à bord d'un navire";
 
@@ -100,6 +103,8 @@ pub enum Geste {
     Debarquer,
     /// Aller sur un autre territoire, par la haute mer (G-01).
     Traverser,
+    /// Mener un train à cette gare (D-03).
+    AllerEnGare,
     /// Centre d'une zone à décontaminer.
     Decontaminer,
     /// Poser un élément de construction.
@@ -145,6 +150,7 @@ impl Geste {
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Traverser => "Y aller par la haute mer",
+            Geste::AllerEnGare => "Aller à cette gare",
             Geste::Decontaminer => "Décontaminer ici",
             Geste::Refus(pourquoi) => pourquoi,
         })
@@ -154,7 +160,7 @@ impl Geste {
 /// Ce que vise un clic, et ce qu'on cerne.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Objet {
-    /// Une unité, un aéronef, un navire ou une munition en vol.
+    /// Une unité, un aéronef, un navire, un train ou une munition en vol.
     Numero(u32),
     /// Un dépôt.
     Depot(u32),
@@ -265,8 +271,10 @@ pub(crate) struct Contexte<'a> {
     /// Œil de la caméra : sa position au sol et son altitude (m), pour viser ce qui est haut
     /// (un avion sur un pont, au-dessus de la mer).
     pub oeil: Option<(Pos, f32)>,
-    /// Où sont les navires où des unités peuvent monter ; `None` : on n'en sait rien.
+    /// Où sont les navires et les trains où des unités peuvent monter ; `None` : on n'en sait rien.
     pub accostages: Option<&'a Accostages>,
+    /// Lieux de la carte, pour les gares ; `None` : on n'en sait rien.
+    pub lieux: Option<&'a CarteLieux>,
 }
 
 impl<'a> Contexte<'a> {
@@ -281,7 +289,20 @@ impl<'a> Contexte<'a> {
         let unites = sel.connues.unites(&state.unites);
         let aeronefs = sel.connues.aeronefs(&state.aeronefs);
         let navires = sel.connues.navires(&state.navires);
-        Contexte { state, sel, saisie, ex, terrain, unites, aeronefs, navires, rayon, oeil: None, accostages: None }
+        Contexte {
+            state,
+            sel,
+            saisie,
+            ex,
+            terrain,
+            unites,
+            aeronefs,
+            navires,
+            rayon,
+            oeil: None,
+            accostages: None,
+            lieux: None,
+        }
     }
 
     fn choisi(&self, numero: u32) -> bool {
@@ -293,10 +314,16 @@ impl<'a> Contexte<'a> {
         self.navires.iter().map(|n| n.numero).filter(|n| self.choisi(*n)).collect()
     }
 
-    /// Choisies de loin, sur la carte ou le globe : connues par leur seule position, ou en haute mer.
+    /// Trains choisis, en vue ou non : ils ne vont que d'une gare à l'autre.
+    pub fn trains_choisis(&self) -> Vec<u32> {
+        self.state.trains_parmi(&self.sel.selection.0)
+    }
+
+    /// Choisies de loin, sur la carte ou le globe : connues par leur seule position, ou en haute mer ; sans les trains.
     pub fn lointaines(&self) -> Vec<u32> {
         let proches = self.unites.iter().map(|u| u.numero).chain(self.aeronefs.iter().map(|a| a.numero));
-        selection::lointaines(&self.sel.selection, proches.chain(self.navires_choisis()), &self.state.de_loin())
+        let proches = proches.chain(self.navires_choisis()).chain(self.trains_choisis());
+        selection::lointaines(&self.sel.selection, proches, &self.state.de_loin())
     }
 
     /// Navires choisis que la haute mer sépare de `p` (G-01), à flot ou déjà au large : leur numéro, et s'ils sont
@@ -363,12 +390,12 @@ impl<'a> Contexte<'a> {
                 .is_some_and(|p| p.avions);
             selection::apponter(&mut o, &self.aeronefs, c, n, avions);
         }
-        // Sur un navire à quai, les unités au sol montent à bord ; sur un autre, elles restent où elles sont.
-        let genre = |n: u32| self.state.navires.iter().find(|x| x.numero == n).map(|x| usize::from(x.genre));
+        // Sur un navire ou un train à quai, les unités au sol montent à bord ; sur un autre, elles restent où elles
+        // sont.
         match bord {
             Some((n, None)) => {
-                if let Some(t) = genre(n).and_then(|g| c?.navires().get(g)) {
-                    crate::accostages::diriger(&mut o, &self.unites, n, t);
+                if let Some(places) = self.places(n) {
+                    crate::accostages::diriger(&mut o, &self.unites, n, places);
                 }
             }
             Some((_, Some(_))) => crate::accostages::retenir(&mut o, &self.unites),
@@ -383,22 +410,45 @@ impl<'a> Contexte<'a> {
             n.retain(|x| !retenus.contains(x));
             o.push((n, Consigne::Rejoindre { but: p }));
         }
+        // Les trains choisis vont à la gare d'ici ; ailleurs, ils restent sur leurs voies.
+        let trains = self.trains_choisis();
+        if !trains.is_empty()
+            && let Some(gare) = self.gare_sous(p)
+        {
+            o.push((trains, Consigne::Rejoindre { but: gare }));
+        }
         // Ceux qui ont des colons les y installent, à terre.
         crate::colons::diriger(&mut o, &self.navires, p, || self.terrain.commune(p).flatten().is_some());
         o.retain(|(n, _)| !n.is_empty());
         o
     }
 
-    /// Navire sous `p` où voudraient monter les unités au sol choisies, et pourquoi elles n'y montent pas (A-18).
+    /// Où est la gare qu'un clic en `p` désigne (D-03).
+    fn gare_sous(&self, p: Pos) -> Option<Pos> {
+        self.lieux?.gare_en(self.state, p).map(|e| e.pos)
+    }
+
+    /// Personnes et véhicules que prend au plus le navire ou le train `n`.
+    fn places(&self, n: u32) -> Option<(u16, u16)> {
+        let c = self.state.catalogue.as_ref()?;
+        if let Some(g) = self.state.genre_train(n) {
+            return c.trains().get(usize::from(g)).map(|t| (t.passagers, t.vehicules));
+        }
+        c.navires().get(usize::from(self.state.genre_navire(n)?)).map(|t| (t.passagers, t.vehicules))
+    }
+
+    /// Navire ou train sous `p` où voudraient monter les unités au sol choisies, et pourquoi elles n'y montent pas
+    /// (A-18).
     fn bord_sous(&self, p: Pos) -> Option<(u32, Option<&'static str>)> {
         let accostages = self.accostages.filter(|_| self.unites.iter().any(|u| self.choisi(u.numero)))?;
         let c = self.state.catalogue.as_ref();
-        let coques = selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n));
-        let n = selection::plus_proche(&coques, p, self.rayon)?;
+        let mut bords = selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n));
+        bords.extend(crate::trains::cibles(&self.state.trains, self.ex));
+        let n = selection::plus_proche(&bords, p, self.rayon)?;
         Some((n, accostages.refus(n)))
     }
 
-    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire qui y est.
+    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est.
     pub fn refus_a_bord(&self, p: Pos) -> Option<&'static str> {
         self.bord_sous(p)?.1
     }
@@ -557,7 +607,7 @@ impl<'a> Contexte<'a> {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
                     }
                     _ => Prevision::refus(
-                        "Choisir un véhicule à l'arrêt, un aéronef posé, un navire à quai ou un bâtiment",
+                        "Choisir un véhicule à l'arrêt, un aéronef posé, un navire à quai, un train en gare ou un bâtiment",
                     ),
                 };
             }
@@ -600,11 +650,21 @@ impl<'a> Contexte<'a> {
         self.aller(p)
     }
 
-    /// Y envoyer la sélection : par les tiles, ou par la haute mer.
+    /// Y envoyer la sélection : par les tiles, par la haute mer, ou par les voies ferrées.
     fn aller(&self, p: Pos) -> Prevision {
-        let separes = self.separes(p);
-        if self.droit(p).is_empty() {
-            return if separes.is_empty() { Prevision::RIEN } else { Prevision::refus(ENGIN_EN_HAUTE_MER) };
+        let (separes, trains) = (self.separes(p), self.trains_choisis());
+        let ordres = self.droit(p);
+        if ordres.is_empty() {
+            return match (separes.is_empty(), trains.is_empty()) {
+                (false, _) => Prevision::refus(ENGIN_EN_HAUTE_MER),
+                (true, false) => Prevision::refus(TRAIN_HORS_GARE),
+                (true, true) => Prevision::RIEN,
+            };
+        }
+        if ordres.iter().all(|(n, _)| *n == trains)
+            && let Some(gare) = self.gare_sous(p)
+        {
+            return Prevision::droit(Geste::AllerEnGare, Objet::Sol(gare));
         }
         let geste = if separes.iter().any(|x| !x.1) { Geste::Traverser } else { Geste::Aller };
         Prevision::droit(geste, Objet::Sol(p))
@@ -642,6 +702,7 @@ impl<'a> Contexte<'a> {
         v.extend(selection::cibles_munitions(&self.state.munitions, |n| self.ex.position(n)));
         let c = self.state.catalogue.as_ref();
         v.extend(selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n)));
+        v.extend(crate::trains::cibles(&self.state.trains, self.ex));
         v
     }
 
@@ -683,11 +744,12 @@ impl<'a> Contexte<'a> {
             let helicos = self.aeronefs.iter().any(|a| self.choisi(a.numero) && !selection::avion(c, a.genre));
             let ponts = s.navires.iter().filter(|n| helicos && selection::pont(c, n.genre));
             v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
-            // Navires à quai : soldats et véhicules y montent.
+            // Navires à quai, trains en gare : soldats et véhicules y montent.
             let au_sol = self.unites.iter().any(|u| self.choisi(u.numero));
-            let a_quai = |n: &&NavireVue| self.accostages.is_some_and(|a| a.refus(n.numero).is_none());
-            let bords = s.navires.iter().filter(|n| au_sol && a_quai(n));
-            v.extend(bords.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
+            let ouvert = |n: &u32| self.accostages.is_some_and(|a| a.refus(*n).is_none());
+            let bords = s.navires.iter().map(|n| (n.numero, n.pos)).chain(s.trains.iter().map(|t| (t.numero, t.pos())));
+            let bords = bords.filter(|(n, _)| au_sol && ouvert(n));
+            v.extend(bords.map(|(n, q)| (q.distance(p), Objet::Numero(n))));
         } else if saisie.viser == Some(Ordre::Approvisionner) {
             let vues = crate::constructions::vues(s, p, 3_000.0);
             let a_livrer =
@@ -755,6 +817,9 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
                     [c + a * 1.15, c + a * 0.6 + b, c - a + b, c - a - b, c + a * 0.6 - b, c + a * 1.15],
                     couleur,
                 );
+            } else if let Some(t) = state.trains.iter().find(|t| t.numero == *n) {
+                let bouts = crate::trains::bouts(v, s.relief, s.ex, t);
+                g.linestrip(crate::trains::contour(&bouts, au_moins.max(1.5) * marge), couleur);
             } else if let Some(m) = state.munitions.iter().find(|m| m.numero == *n) {
                 cercle(ici(m.pos) + h, selection::RAYON_MUNITION / 2.0);
             }
@@ -1033,6 +1098,29 @@ mod tests {
         s.navires.clear();
         s.haute_mer.recevoir(0, vec![crate::haute_mer::tests::traversee(11, true)]);
         assert_eq!(clic(&s, &[11], antilles), (Geste::Traverser, vec![vec![11]]));
+    }
+
+    #[test]
+    fn un_train_ne_va_que_de_gare_en_gare() {
+        let gare = BREST.offset([3_000.0, 0.0]);
+        let x = avec_navires().contenu().clone();
+        let (c, lieux) = crate::carte_lieux::tests::avec_gare(x, gare, BREST.offset([0.0, 5_000.0]));
+        let train = crate::trains::tests::train(20);
+        let s = ClientState { catalogue: Some(c), trains: vec![train], ..monde() };
+        let (saisie, ex, terrain) = (SaisieOrdre::default(), Extrapolees::default(), Terrain::default());
+        let clic = |n: &[u32], p: Pos| {
+            let sel = choisies(n);
+            let mut ctx = Contexte::new(&s, &sel, &saisie, &ex, &terrain, 1.5);
+            ctx.lieux = Some(&lieux);
+            (ctx.prevoir(p).geste, ctx.droit(p))
+        };
+        // Près de la gare, il y va, à elle ; ailleurs, le jeu dit pourquoi il n'y va pas.
+        let (geste, ordres) = clic(&[20], gare.offset([100.0, 0.0]));
+        assert_eq!((geste, ordres), (Geste::AllerEnGare, vec![(vec![20], Consigne::Rejoindre { but: gare })]));
+        assert_eq!(clic(&[20], BREST.offset([1_500.0, 0.0])), (Geste::Refus(TRAIN_HORS_GARE), vec![]));
+        // Un soldat choisi avec lui y va, lui, à pied.
+        let (geste, ordres) = clic(&[1, 20], BREST.offset([1_500.0, 0.0]));
+        assert_eq!((geste, ordres.into_iter().map(|o| o.0).collect::<Vec<_>>()), (Geste::Aller, vec![vec![1]]));
     }
 
     #[test]

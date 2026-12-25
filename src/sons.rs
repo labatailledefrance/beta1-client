@@ -121,6 +121,8 @@ const CRI: Portee = Portee { reference: 12.0, gain: 0.6 };
 const MOTEURS: Portee = Portee { reference: 30.0, gain: 0.5 };
 const ROTORS: Portee = Portee { reference: 150.0, gain: 0.8 };
 const REACTEURS: Portee = Portee { reference: 500.0, gain: 0.9 };
+const NAVIRES: Portee = Portee { reference: 120.0, gain: 0.3 };
+const TRAINS: Portee = Portee { reference: 100.0, gain: 0.35 };
 
 /// Volume d'un son de portée `p` à `d` m de l'oreille ; 0 sous [`SEUIL`].
 pub fn volume(p: Portee, d: f32) -> f32 {
@@ -197,6 +199,7 @@ enum Boucle {
     Reacteur(u32),
     Moteur(u32),
     Navire(u32),
+    Train(u32),
     Vent,
     Vagues,
     Pluie,
@@ -227,6 +230,7 @@ impl Boucle {
             | Boucle::Reacteur(_)
             | Boucle::Moteur(_)
             | Boucle::Navire(_)
+            | Boucle::Train(_)
             | Boucle::Foule
             | Boucle::Course => Canal::Effets,
         }
@@ -628,6 +632,25 @@ fn incendie_proche(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// Bruits candidats d'une sorte : volume, puis boucle, vitesse de lecture et son nommé.
+type Candidats = Vec<(f32, (Boucle, f32, Option<&'static str>))>;
+
+/// Moteurs des navires et des trains qui font route ; `distance` : celle d'une position à l'oreille (m).
+fn navires_et_trains(
+    etat: &crate::state::ClientState,
+    ex: &Extrapolees,
+    distance: impl Fn(Pos) -> f32,
+) -> (Candidats, Candidats) {
+    let ici = |n: u32, p: Pos| distance(ex.position(n).unwrap_or(p));
+    let navires = etat.navires.iter().filter(|n| !n.echoue && ex.mouvement(n.numero).is_some_and(|m| m.vitesse > 0.3));
+    let navires = navires
+        .map(|n| (volume(NAVIRES, ici(n.numero, n.pos)), (Boucle::Navire(n.numero), 1.0, Some("moteur-navire"))));
+    let trains = etat.trains.iter().filter(|t| t.vitesse > 0);
+    let trains =
+        trains.map(|t| (volume(TRAINS, ici(t.numero, t.pos())), (Boucle::Train(t.numero), 1.0, Some("moteur-train"))));
+    (navires.collect(), trains.collect())
+}
+
 /// Bruits en boucle : voulus à cette image (sorte → volume, vitesse), lancés,
 /// réglés ou arrêtés.
 #[allow(clippy::too_many_arguments)]
@@ -737,19 +760,8 @@ fn boucles(
             let nom = itineraire.and_then(|i| son_moteur(&i.id, i.chenille));
             moteurs.push((volume(MOTEURS, d), (Boucle::Moteur(u.numero), if chenille { 0.8 } else { 1.0 }, nom)));
         }
-        // Navires en route.
-        let mut navires = Vec::new();
-        for n in etat.navires.iter().filter(|n| !n.echoue) {
-            let en_route = ex.mouvement(n.numero).is_some_and(|m| m.vitesse > 0.3);
-            if en_route {
-                let d = oeil.distance(ici(ex.position(n.numero).unwrap_or(n.pos), 0.0));
-                navires.push((
-                    volume(Portee { reference: 120.0, gain: 0.3 }, d),
-                    (Boucle::Navire(n.numero), 1.0, Some("moteur-navire")),
-                ));
-            }
-        }
-        for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6), (navires, 2)] {
+        let (navires, trains) = navires_et_trains(etat, &ex, |p| oeil.distance(ici(p, 0.0)));
+        for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6), (navires, 2), (trains, 2)] {
             voulues.extend(plus_forts(liste, n).into_iter().map(|(vol, (b, vit, nom))| (b, vol, vit, nom)));
         }
     }

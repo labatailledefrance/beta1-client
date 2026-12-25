@@ -16,7 +16,7 @@ use beta1_common::catalogue::Catalogue;
 use crate::textes::Textes;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, TrainVue, U_EN_MARCHE, UniteVue,
 };
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
@@ -518,13 +518,14 @@ pub struct Recu<'a> {
     pub aeronefs: &'a [AeronefVue],
     pub munitions: &'a [MunitionVue],
     pub navires: &'a [NavireVue],
+    pub trains: &'a [TrainVue],
     /// Connus de loin ([`crate::state::ClientState::de_loin`]).
     pub de_loin: BTreeSet<u32>,
     /// Navires en haute mer (G-01) : ils ne sont plus où on les a vus.
     pub au_large: BTreeSet<u32>,
 }
 
-/// Dernier état connu des unités et aéronefs choisis : la sélection survit au
+/// Dernier état connu de ce qui est choisi : la sélection survit au
 /// dézoom (le serveur n'envoie que ce qui est à moins de [`RAYON_UNITES`] de la vue).
 /// Une unité choisie absente alors qu'elle devrait se voir (perdue, à bord) est oubliée.
 ///
@@ -534,6 +535,7 @@ pub struct Connues {
     unites: BTreeMap<u32, UniteVue>,
     aeronefs: BTreeMap<u32, AeronefVue>,
     navires: BTreeMap<u32, NavireVue>,
+    trains: BTreeMap<u32, TrainVue>,
 }
 
 /// En deçà de cette distance de la vue (m), une unité absente n'existe plus pour nous.
@@ -544,7 +546,7 @@ impl Connues {
     /// sélection ce qui n'existe plus. Une munition choisie le reste tant qu'elle est vue, et la quitte à
     /// l'impact.
     pub fn retenir(&mut self, sel: &mut Selection, recu: &Recu, vue: Pos) {
-        let &Recu { unites, aeronefs, munitions, navires, .. } = recu;
+        let &Recu { unites, aeronefs, munitions, navires, trains, .. } = recu;
         for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
             self.navires.insert(n.numero, *n);
         }
@@ -561,12 +563,17 @@ impl Connues {
         let vue_a: BTreeSet<u32> = aeronefs.iter().map(|a| a.numero).collect();
         self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
         self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
+        self.trains.retain(|n, t| {
+            sel.0.contains(n) && (trains.iter().any(|x| x.numero == *n) || t.pos().distance(vue) > VUE_SURE)
+        });
+        self.trains.extend(trains.iter().filter(|t| sel.0.contains(&t.numero)).map(|t| (t.numero, t.clone())));
         let en_vol: BTreeSet<u32> = munitions.iter().map(|m| m.numero).collect();
         // Hors de vue, une unité choisie sur la carte ou le globe reste choisie tant que le serveur la connaît.
         sel.0.retain(|n| {
             self.unites.contains_key(n)
                 || self.aeronefs.contains_key(n)
                 || self.navires.contains_key(n)
+                || self.trains.contains_key(n)
                 || en_vol.contains(n)
                 || recu.de_loin.contains(n)
         });
@@ -588,6 +595,12 @@ impl Connues {
         v.extend(self.navires.values().filter(|n| !deja.contains(&n.numero)).copied());
         v.sort_by_key(|n| n.numero);
         v
+    }
+
+    /// Trains choisis : ceux qu'on voit (`vus`), puis les autres, à leur dernier état connu ; numéros croissants.
+    pub fn trains(&self, vus: &[TrainVue]) -> Vec<TrainVue> {
+        let a_jour = |t: &TrainVue| vus.iter().find(|x| x.numero == t.numero).unwrap_or(t).clone();
+        self.trains.values().map(a_jour).collect()
     }
 
     /// Aéronefs vus, plus les choisis hors de vue.

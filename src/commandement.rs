@@ -22,6 +22,7 @@ use crate::symboles::Symbole;
 use crate::textes::Textes;
 
 pub mod navires;
+pub mod trains;
 
 /// Distance (m) au-delà de laquelle un véhicule n'est pas proposé pour embarquer.
 pub const PORTEE_EMBARQUER: f32 = 500.0;
@@ -74,6 +75,34 @@ pub struct Carte {
 }
 
 impl Carte {
+    /// Carte sans personne encore ([`Carte::compter`]).
+    pub fn new(cle: (u8, u16), nom: String, symbole: Symbole, etat: Etat) -> Carte {
+        Carte {
+            cle,
+            nom,
+            symbole,
+            nombre: 0,
+            mordues: 0,
+            etat,
+            membres: Vec::new(),
+            carburant: None,
+            passagers: None,
+            avaries: [0; 2],
+            numeros: Vec::new(),
+            armes: Vec::new(),
+            cargaison: None,
+            abri: None,
+        }
+    }
+
+    /// Compte l'unité `numero`, `mordue` ou non.
+    fn compter(&mut self, numero: u32, mordue: bool) {
+        self.nombre += 1;
+        self.mordues += usize::from(mordue);
+        self.membres.push(mordue);
+        self.numeros.push(numero);
+    }
+
     /// Sa ligne de détail : carburant, passagers, véhicules immobilisés et détruits par le souffle
     /// d'une explosion (G-05) ; `None` sans rien à dire.
     pub fn detail(&self) -> Option<String> {
@@ -111,27 +140,12 @@ pub fn cartes_lointaines(
             (Sorte::Unite, Some(c)) => textes.nom_unite(c, p.genre),
             (Sorte::Aeronef, Some(c)) => textes.nom_aeronef(c, p.genre),
             (Sorte::Navire, Some(c)) => textes.nom_navire(c, p.genre),
+            (Sorte::Train, Some(c)) => textes.nom_train(c, p.genre),
             (_, None) => format!("unité {}", p.genre),
         };
-        let carte = par.entry(cle).or_insert_with(|| Carte {
-            cle,
-            nom,
-            symbole: crate::positions::symbole(c, p),
-            nombre: 0,
-            mordues: 0,
-            etat: Etat::Vol("hors de vue"),
-            membres: Vec::new(),
-            carburant: None,
-            passagers: None,
-            avaries: [0; 2],
-            numeros: Vec::new(),
-            armes: Vec::new(),
-            cargaison: None,
-            abri: None,
-        });
-        carte.nombre += 1;
-        carte.membres.push(false);
-        carte.numeros.push(p.numero);
+        let etat = Etat::Vol("hors de vue");
+        let carte = par.entry(cle).or_insert_with(|| Carte::new(cle, nom, crate::positions::symbole(c, p), etat));
+        carte.compter(p.numero, false);
     }
     par.into_values()
         .map(|mut k| {
@@ -153,27 +167,12 @@ pub fn cartes(
     let mut munitions: BTreeMap<(u8, u16), Vec<(String, u8)>> = BTreeMap::new();
     for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
         let cle = (u8::from(u.vehicule.is_some()), u.genre);
-        let carte = par.entry(cle).or_insert_with(|| Carte {
-            cle,
-            nom: c.map_or_else(|| format!("unité {}", u.genre), |c| textes.nom_unite(c, u.genre)),
-            symbole: c.map_or(Symbole::Infanterie, |c| Symbole::unite(c, u.genre)),
-            nombre: 0,
-            mordues: 0,
-            etat: Etat::Arret,
-            membres: Vec::new(),
-            carburant: None,
-            passagers: None,
-            avaries: [0; 2],
-            numeros: Vec::new(),
-            armes: Vec::new(),
-            cargaison: None,
-            abri: None,
+        let carte = par.entry(cle).or_insert_with(|| {
+            let nom = c.map_or_else(|| format!("unité {}", u.genre), |c| textes.nom_unite(c, u.genre));
+            let symbole = c.map_or(Symbole::Infanterie, |c| Symbole::unite(c, u.genre));
+            Carte::new(cle, nom, symbole, Etat::Arret)
         });
-        let mordue = u.drapeaux & U_MORDUE != 0;
-        carte.nombre += 1;
-        carte.mordues += usize::from(mordue);
-        carte.membres.push(mordue);
-        carte.numeros.push(u.numero);
+        carte.compter(u.numero, u.drapeaux & U_MORDUE != 0);
         if u.drapeaux & U_EN_MARCHE != 0 {
             carte.etat = Etat::EnMarche;
         }
@@ -196,25 +195,11 @@ pub fn cartes(
     for a in aeronefs.iter().filter(|a| sel.0.contains(&a.numero)) {
         let cle = (2, a.genre);
         let etat = crate::selection::etat_aeronef(a, crate::selection::avion(c, a.genre));
-        let carte = par.entry(cle).or_insert_with(|| Carte {
-            cle,
-            nom: c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre)),
-            symbole: c.map_or(Symbole::Helicoptere, |c| Symbole::aeronef(c, a.genre)),
-            nombre: 0,
-            mordues: 0,
-            etat: Etat::Vol(etat),
-            membres: Vec::new(),
-            carburant: None,
-            passagers: None,
-            avaries: [0; 2],
-            numeros: Vec::new(),
-            armes: Vec::new(),
-            cargaison: None,
-            abri: None,
+        let carte = par.entry(cle).or_insert_with(|| {
+            let nom = c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre));
+            Carte::new(cle, nom, c.map_or(Symbole::Helicoptere, |c| Symbole::aeronef(c, a.genre)), Etat::Vol(etat))
         });
-        carte.nombre += 1;
-        carte.membres.push(false);
-        carte.numeros.push(a.numero);
+        carte.compter(a.numero, false);
         if a.patrouille.is_some() && a.phase != PhaseVol::Pose {
             carte.etat = Etat::Vol("en patrouille");
         } else if a.phase != PhaseVol::Pose || etat != phase(a.phase) {
@@ -267,25 +252,11 @@ pub fn cartes_munitions(
     for m in munitions.iter().filter(|m| sel.0.contains(&m.numero) || sel.0.contains(&m.tireur)) {
         let cle = (3, m.bombe);
         let secondes = u32::from(m.reste).div_ceil(TICKS_PER_SECOND);
-        let carte = par.entry(cle).or_insert_with(|| Carte {
-            cle,
-            nom: c.map_or_else(|| format!("bombe {}", m.bombe), |c| textes.nom_bombe(c, m.bombe)),
-            symbole: Symbole::Munition,
-            nombre: 0,
-            mordues: 0,
-            etat: Etat::Impact(secondes),
-            membres: Vec::new(),
-            carburant: None,
-            passagers: None,
-            avaries: [0; 2],
-            numeros: Vec::new(),
-            armes: Vec::new(),
-            cargaison: None,
-            abri: None,
+        let carte = par.entry(cle).or_insert_with(|| {
+            let nom = c.map_or_else(|| format!("bombe {}", m.bombe), |c| textes.nom_bombe(c, m.bombe));
+            Carte::new(cle, nom, Symbole::Munition, Etat::Impact(secondes))
         });
-        carte.nombre += 1;
-        carte.membres.push(false);
-        carte.numeros.push(m.numero);
+        carte.compter(m.numero, false);
         if let Etat::Impact(s) = &mut carte.etat {
             *s = (*s).min(secondes);
         }
@@ -1095,6 +1066,18 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
             ligne((cx - 3, cy), (cx - 3, cy - 5));
             ligne((cx - 3, cy - 5), (cx + 3, cy - 5));
             ligne((cx + 3, cy - 5), (cx + 3, cy));
+        }
+        Symbole::Train => {
+            // Deux voitures sur leur rail, un trait d'attelage entre elles.
+            let (g, d) = (l as i32 / 5, x1 - l as i32 / 5);
+            ligne((g - 3, cy + 6), (d + 3, cy + 6));
+            for (a, b) in [(g, cx - 2), (cx + 2, d)] {
+                ligne((a, cy - 4), (b, cy - 4));
+                ligne((a, cy + 3), (b, cy + 3));
+                ligne((a, cy - 4), (a, cy + 3));
+                ligne((b, cy - 4), (b, cy + 3));
+            }
+            ligne((cx - 2, cy + 1), (cx + 2, cy + 1));
         }
     }
     px

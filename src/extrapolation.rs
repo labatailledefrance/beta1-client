@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, TICKS_PER_SECOND, UniteVue};
+use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, TICKS_PER_SECOND, TrainVue, UniteVue};
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
 pub const RETARD: f32 = 0.15;
@@ -23,6 +23,9 @@ pub const VITESSE_MAX: f32 = 30.0;
 /// Vitesse au-delà de laquelle l'écart d'un aéronef n'est pas un vol (m/s) :
 /// au-dessus d'un avion de combat (Rafale : 250 m/s en croisière, Mach 1,8 au plus).
 pub const VITESSE_MAX_AERONEF: f32 = 700.0;
+/// Vitesse au-delà de laquelle l'écart d'un attelage n'est pas une marche sur la voie (m/s) : au-dessus d'un train
+/// à grande vitesse.
+pub const VITESSE_MAX_TRAIN: f32 = 100.0;
 /// États gardés par unité.
 const GARDES: usize = 4;
 
@@ -104,18 +107,21 @@ pub struct Bilan {
     pub figees: u32,
 }
 
-/// Unités suivies, par numéro.
+/// Un attelage d'un train : le numéro du train, son rang depuis la tête.
+pub type Attelage = (u32, u8);
+
+/// Unités suivies, par numéro ; ou les attelages des trains.
 #[derive(Debug)]
-pub struct Extrapolation {
-    etats: BTreeMap<u32, VecDeque<Etat>>,
-    affiches: BTreeMap<u32, Affiche>,
+pub struct Extrapolation<K = u32> {
+    etats: BTreeMap<K, VecDeque<Etat>>,
+    affiches: BTreeMap<K, Affiche>,
     tick: Option<u64>,
     vitesse_max: f32,
     bilan: Bilan,
 }
 
 /// Pour les unités au sol.
-impl Default for Extrapolation {
+impl<K> Default for Extrapolation<K> {
     fn default() -> Self {
         Extrapolation {
             etats: BTreeMap::new(),
@@ -168,8 +174,31 @@ impl Extrapolation {
         let m = munitions.iter().map(|m| (m.numero, m.pos, cap_rad(m.cap), f32::from(m.hauteur) / 10.0));
         self.recevoir_etats(tick, a.chain(m));
     }
+}
 
-    fn recevoir_etats(&mut self, tick: u64, liste: impl Iterator<Item = (u32, Pos, f32, f32)>) {
+impl Extrapolation<Attelage> {
+    /// Pour les trains : attelage par attelage, chacun suit la voie.
+    pub fn trains() -> Self {
+        Extrapolation { vitesse_max: VITESSE_MAX_TRAIN, ..Default::default() }
+    }
+
+    /// Nouvel état des trains au `tick`.
+    pub fn recevoir_trains(&mut self, tick: u64, trains: &[TrainVue]) {
+        let attelages = trains.iter().flat_map(|t| (0u8..).zip(&t.attaches).map(move |(k, a)| ((t.numero, k), a.pos)));
+        self.recevoir_etats(tick, attelages.map(|(n, p)| (n, p, 0.0, 0.0)));
+    }
+
+    /// Milieu affiché du train `numero`, comme [`TrainVue::pos`].
+    pub fn milieu(&self, numero: u32) -> Option<Pos> {
+        let n = self.affiches.range((numero, 0)..=(numero, u8::MAX)).count().checked_sub(1)? as u8;
+        let (a, b) = (self.position((numero, n / 2))?, self.position((numero, n.div_ceil(2)))?);
+        let v = a.vector_to(b);
+        Some(a.offset([v[0] / 2.0, v[1] / 2.0]))
+    }
+}
+
+impl<K: Ord + Copy> Extrapolation<K> {
+    fn recevoir_etats(&mut self, tick: u64, liste: impl Iterator<Item = (K, Pos, f32, f32)>) {
         if self.tick == Some(tick) {
             return;
         }
@@ -245,27 +274,27 @@ impl Extrapolation {
     }
 
     /// Unités suivies et leur position affichée.
-    pub fn affichees(&self) -> impl Iterator<Item = (u32, Pos)> + '_ {
+    pub fn affichees(&self) -> impl Iterator<Item = (K, Pos)> + '_ {
         self.affiches.iter().map(|(n, a)| (*n, a.pos))
     }
 
     /// Position affichée de l'unité `numero`.
-    pub fn position(&self, numero: u32) -> Option<Pos> {
+    pub fn position(&self, numero: K) -> Option<Pos> {
         self.affiches.get(&numero).map(|a| a.pos)
     }
 
     /// Cap affiché (rad, 0 vers l'est).
-    pub fn cap(&self, numero: u32) -> Option<f32> {
+    pub fn cap(&self, numero: K) -> Option<f32> {
         self.affiches.get(&numero).map(|a| a.cap)
     }
 
     /// Hauteur affichée au-dessus du sol (m), pour un aéronef.
-    pub fn hauteur(&self, numero: u32) -> Option<f32> {
+    pub fn hauteur(&self, numero: K) -> Option<f32> {
         self.affiches.get(&numero).map(|a| a.hauteur)
     }
 
     /// Mouvement récent de l'unité `numero` ; immobile avec un seul état.
-    pub fn mouvement(&self, numero: u32) -> Option<Mouvement> {
+    pub fn mouvement(&self, numero: K) -> Option<Mouvement> {
         let file = self.etats.get(&numero)?;
         let (Some(a), Some(b)) = (file.front(), file.back()) else { return None };
         let dt = b.t - a.t;
@@ -350,6 +379,27 @@ mod tests {
         assert_eq!(x(&e), 50.0);
         e.recevoir(16, &[]);
         assert_eq!(e.position(3), None);
+    }
+
+    #[test]
+    fn les_attelages_d_un_train_suivent_la_voie() {
+        use beta1_common::protocol::{Assise, Attache};
+        // Deux voitures de 20 m vers l'est, à 40 m/s : plus vite qu'une unité au sol.
+        let train = |x: f32| TrainVue {
+            attaches: [0.0, -20.0, -40.0]
+                .map(|d| Attache { pos: BREST.offset([x + d, 0.0]), assise: Assise::Sol })
+                .into(),
+            ..crate::trains::tests::train(8)
+        };
+        let mut e = Extrapolation::trains();
+        e.recevoir_trains(100, &[train(0.0)]);
+        e.recevoir_trains(102, &[train(4.0)]);
+        e.avancer(5.05 + RETARD);
+        let x = |k| BREST.vector_to(e.position((8, k)).unwrap())[0];
+        assert!((x(0) - 2.0).abs() < 1e-3 && (x(2) + 38.0).abs() < 1e-3, "{} {}", x(0), x(2));
+        assert_eq!(e.position((8, 3)), None);
+        assert!((BREST.vector_to(e.milieu(8).unwrap())[0] + 18.0).abs() < 1e-3);
+        assert_eq!(e.milieu(9), None);
     }
 
     #[test]

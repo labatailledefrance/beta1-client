@@ -404,6 +404,9 @@ fn lignes_fiche(
     }
     let types: Vec<String> = t.batisseurs.iter().map(|b| minuscule(&textes.nom_unite(c, b.0))).collect();
     l.push(("Bâtisseurs".to_owned(), format!("{} au moins · {}", t.batisseurs_min, types.join(", ")), PAPIER));
+    if !t.regiments.is_empty() {
+        l.push(("Réservé à".to_owned(), textes.noms_regiments(c, &t.regiments), PAPIER));
+    }
     let choisis = match batisseurs_choisis {
         0 => ("aucun : il attendra qu'on en envoie".to_owned(), CUIVRE),
         n => (format!("{n} dans la sélection"), PAPIER),
@@ -447,14 +450,13 @@ pub(super) fn fiche(
 ) {
     let (Some(c), Some(textes), Some(v)) = (&state.0.catalogue, &sel.textes, &vue.0) else { return };
     let Ok(f) = fiche.single() else { return };
-    // Types des unités choisies, un par unité.
-    let choisies = || state.0.unites.iter().filter(|u| sel.selection.0.contains(&u.numero)).map(|u| u.genre);
+    let choisies = || state.0.unites.iter().filter(|u| sel.selection.0.contains(&u.numero));
     let depots = &state.0.depots;
     let voulue = match pose.outil {
         Outil::Element(g) => {
             let Some(t) = c.constructions().get(usize::from(g)) else { return };
             let ici = pose.placement.as_ref().map_or(v.centre, |p| p.pos);
-            let choisis = choisies().filter(|u| t.batisseurs.iter().any(|b| b.0 == *u)).count();
+            let choisis = choisies().filter(|u| state.0.sait_batir(t, u)).count();
             let mut l = vec![(textes.nom_construction(c, g), String::new(), PAPIER)];
             let n = pose.ligne.as_ref().map_or(1, |x| x.elements.iter().filter(|e| e.refus.is_none()).count().max(1));
             l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), depots, ici, choisis, n));
@@ -462,7 +464,9 @@ pub(super) fn fiche(
         }
         Outil::Plan(k) => {
             let ici = pose.plan.as_ref().map_or(v.centre, |p| p.pivot);
-            plans::lignes_plan((c, textes), k, pose.plan.as_ref(), depots, ici, &choisies().collect::<Vec<_>>())
+            // Types des unités choisies, un par unité.
+            let genres: Vec<u16> = choisies().map(|u| u.genre).collect();
+            plans::lignes_plan((c, textes), k, pose.plan.as_ref(), depots, ici, &genres)
         }
         Outil::Demonter => lignes_demontage(),
         Outil::Aucun => vec![("Choisissez un élément ou un plan à construire.".to_owned(), String::new(), DOUX)],

@@ -402,7 +402,8 @@ fn sous_voisins(catalogue: &Catalogue, voisins: &[Vue]) -> HashSet<(TileId, usiz
 /// zone) ? `constructible` dit si l'on bâtit sur une case de 2 m (`None` : inconnu, tile
 /// pas chargée). Une case sous un voisin bâti compte comme libre ([`sous_voisins`]).
 /// Une réparation de pont se pose sur le tablier, au-dessus de l'eau, un déblaiement sur des
-/// gravats, la reconstruction d'une mairie contre ses murs : jamais refusés ici (B-05, B-02).
+/// gravats, la reconstruction d'une mairie contre ses murs, la réparation d'une voie ferrée sur son ballast : jamais
+/// refusés ici (B-05, B-02).
 pub fn terrain_refuse(
     catalogue: &Catalogue,
     p: &Placement,
@@ -420,7 +421,7 @@ fn emprise_refusee(
     constructible: impl Fn(TileId, usize) -> Option<bool>,
 ) -> bool {
     let t = catalogue.constructions().get(usize::from(p.genre));
-    let sur_place = |t: &TypeConstruction| matches!(t.remise, Some(Remise::Pont | Remise::Gravats | Remise::Mairie));
+    let sur_place = |t: &TypeConstruction| t.remise.is_some_and(|r| r != Remise::Cratere);
     t.filter(|t| p.niveau == 0 && !sur_place(t)).is_some_and(|t| {
         let cases = Emprise::de(t, p.pos, p.cap).cases();
         cases.iter().any(|c| constructible(c.0, c.1) == Some(false) && !sous.contains(c))
@@ -1224,6 +1225,7 @@ pub(crate) mod tests {
             niveaux,
             cout: vec![],
             batisseurs: vec![IdUnite(0)],
+            regiments: vec![],
             batisseurs_min: 1,
             duree: 60.0,
             portee_materiaux: 300.0,

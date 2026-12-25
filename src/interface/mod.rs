@@ -438,6 +438,7 @@ fn symboles(mut images: ResMut<Assets<Image>>, mut s: ResMut<Symboles>) {
         Symbole::Drone,
         Symbole::Munition,
         Symbole::Navire,
+        Symbole::Train,
     ] {
         let (l, h) = (40, 28);
         let mut img = Image::new(
@@ -973,13 +974,16 @@ pub(crate) fn suivre(
             (ex.position(m.numero).unwrap_or(m.pos), h)
         })
         .collect();
-    // Navires suivis : à leur position dessinée.
+    // Navires et trains suivis : à leur position dessinée.
     let navires: Vec<beta1_common::geo::Pos> = sel
         .connues
         .navires(&s.navires)
         .iter()
         .filter(|n| numeros.contains(&n.numero))
         .map(|n| ex.position(n.numero).unwrap_or(n.pos))
+        .chain(
+            s.trains.iter().filter(|t| numeros.contains(&t.numero)).map(|t| ex.position(t.numero).unwrap_or(t.pos())),
+        )
         .collect();
     let en_mer = commandement::milieu(&navires);
     let en_vol = commandement::milieu(&munitions.iter().map(|m| m.0).collect::<Vec<_>>());
@@ -1088,10 +1092,10 @@ fn ordres(
     let s = &state.0;
     let c = s.catalogue.as_ref();
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
-    // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent.
+    // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent ; les trains, sans patrouiller.
     let navires: Vec<u32> =
         sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
-    let flotte = sel.connues.navires(&s.navires);
+    let (flotte, trains) = (sel.connues.navires(&s.navires), s.trains_parmi(&sel.selection.0));
     let engins = !commandement::navires::engins(&sel.selection, &flotte, c).is_empty();
     let porteur = commandement::navires::porteur(&sel.selection, &flotte, c);
     // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
@@ -1100,6 +1104,7 @@ fn ordres(
         && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
     // Choisies de loin, sur la carte ou le globe, ou en haute mer : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
+    let proches = proches.chain(trains.iter().copied());
     let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
     let mut survol = None;
     // La liste des lots couvre la barre : ni survol ni clic au travers.
@@ -1111,6 +1116,7 @@ fn ordres(
         let dessus = r.cursor_over() && !couverte;
         let ok = match b.0 {
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
+            Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer if !trains.is_empty() => Ok(()),
             Ordre::Transborder if engins || porteur.is_some() => Ok(()),
             Ordre::Charger if cargo => Ok(()),
             Ordre::Embarquer if a_quai => Ok(()),
@@ -1203,7 +1209,7 @@ fn ordres(
                 vec![(sel.selection.numeros(), Consigne::Tenir)]
             } else {
                 let mut n = sel.selection.contenants(&unites, &aeronefs);
-                n.extend(navires.iter().copied());
+                n.extend(navires.iter().chain(&trains).copied());
                 n.sort_unstable();
                 vec![(n, Consigne::Debarquer)]
             };

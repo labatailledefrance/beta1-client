@@ -163,7 +163,7 @@ mod tests {
     fn un_cratere_raccourcit_la_piste_ou_la_coupe() {
         let vue = |x: f32| CratereVue { local: [x, 3.0], rayon: 3.7, coupe: false };
         let coupures = |x: f32| {
-            let c = CoupuresTile { tile: T, crateres: vec![vue(x)], ponts: Vec::new() };
+            let c = CoupuresTile { tile: T, crateres: vec![vue(x)], ponts: Vec::new(), voies: Vec::new() };
             entamees(vec![piste()], &[(T, c)].into(), 7.5)
         };
         // Au bout : il en reste de quoi faire ; au milieu : deux moitiés trop courtes pour un chasseur.

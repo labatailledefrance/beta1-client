@@ -61,6 +61,7 @@ mod ecrans;
 mod jets;
 mod liaison;
 mod souris;
+mod trains;
 
 pub(crate) use camera::*;
 pub(crate) use couches::*;
@@ -303,7 +304,7 @@ pub fn application(mode: Mode) -> App {
         RenduPlugin,
         (crate::terrain::TerrainPlugin, crate::grands_ouvrages::GrandsOuvragesPlugin, crate::mobilier::MobilierPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
-        crate::vehicules::VehiculesPlugin,
+        (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin),
         crate::constructions::ConstructionsPlugin,
         (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
         (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin),

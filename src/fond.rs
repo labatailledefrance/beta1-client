@@ -111,6 +111,7 @@ pub fn unites(tick: u64, pieces: &[UniteVue], tirs: Vec<TirVue>) -> ServerMessag
         unites: pieces.to_vec(),
         aeronefs: Vec::new(),
         navires: Vec::new(),
+        trains: Vec::new(),
         tirs,
         explosions: Vec::new(),
         munitions: Vec::new(),

@@ -103,6 +103,12 @@ impl Sujet {
         Some(Sujet::Vehicule(a?.modele(GenreModele::Navire, &t.id)?.to_owned()))
     }
 
+    /// Train : sa voiture de tête.
+    pub fn train(c: &Catalogue, genre: u16) -> Option<Sujet> {
+        let tete = c.trains().get(usize::from(genre))?.voitures.first()?;
+        Some(Sujet::Vehicule(tete.modele.clone()))
+    }
+
     /// Arme seule, si le mod lui donne un modèle.
     pub fn arme(c: &Catalogue, a: Option<&Affichage>, genre: u16) -> Option<Sujet> {
         let t = c.armes().get(usize::from(genre))?;

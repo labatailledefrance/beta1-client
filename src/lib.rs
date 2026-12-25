@@ -163,6 +163,7 @@ mod reseau;
 mod sillage;
 mod sons;
 mod terrain;
+mod trains;
 mod vehicules;
 mod volumes;
 

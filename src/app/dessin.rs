@@ -105,19 +105,21 @@ pub(crate) fn extrapoler(
     mut ex: ResMut<Extrapolees>,
 ) {
     let maintenant = jeu.0;
-    let Extrapolees { unites, aeronefs, horloge, ecarts, plafonds } = &mut *ex;
+    let Extrapolees { unites, aeronefs, trains, horloge, ecarts, plafonds } = &mut *ex;
     let tick = state.0.tick_unites;
     if tick != unites.tick {
         unites.tick = tick;
         unites.extrapolation.recevoir_avec_navires(tick, &state.0.unites, &state.0.navires);
         aeronefs.0.tick = tick;
         aeronefs.0.extrapolation.recevoir_vols(tick, &state.0.aeronefs, &state.0.munitions);
+        trains.0.recevoir_trains(tick, &state.0.trains);
         horloge.recevoir(maintenant, tick);
     }
     // Heure du serveur, sans la gigue du réseau ; avant tout état, celle du dernier tick.
     let serveur = horloge.maintenant(maintenant).unwrap_or(tick as f32 / TICKS_PER_SECOND as f32);
     unites.extrapolation.avancer(serveur);
     aeronefs.0.extrapolation.avancer(serveur);
+    trains.0.avancer(serveur);
     // Le serveur tient la hauteur au-dessus du sol : dessiné ainsi, un aéronef recopierait
     // chaque bosse du relief. Il vole au-dessus d'une altitude de référence (son plafond),
     // le relief le plus haut de sa route des secondes qui viennent, lissée : il monte avant
@@ -453,6 +455,7 @@ pub(super) fn dessiner_unites(
                     };
                     modeles.poses.push(crate::vehicules::PoseVehicule {
                         numero: u.numero,
+                        voiture: 0,
                         modele,
                         centre: c,
                         cap,
@@ -600,12 +603,13 @@ pub(super) const FUMEE_SOUS: f32 = 400.0;
 /// Horloge des aéronefs : comme celle des unités, avec l'extrapolation des aéronefs.
 pub(super) struct HorlogeAeronefs(pub(super) HorlogeUnites);
 
-/// Positions extrapolées des unités et des aéronefs, à chaque image : celles du
+/// Positions extrapolées des unités, des aéronefs et des trains, à chaque image : celles du
 /// dessin, que suit aussi la caméra (sans à-coups entre deux états).
 #[derive(Resource, Default)]
 pub(crate) struct Extrapolees {
     pub(super) unites: HorlogeUnites,
     pub(super) aeronefs: HorlogeAeronefs,
+    pub(super) trains: Attelages,
     /// Horloge du serveur : l'âge des états sans la gigue du réseau.
     pub(super) horloge: crate::extrapolation::HorlogeServeur,
     /// Écart dessiné des aéronefs, des munitions et des plateformes à leur hauteur au-dessus du
@@ -621,9 +625,15 @@ impl Extrapolees {
         self.horloge.maintenant(jeu)
     }
 
-    /// Position dessinée d'une unité ou d'un aéronef.
+    /// Position dessinée d'une unité, d'un navire ou d'un aéronef ; le milieu d'un train.
     pub(crate) fn position(&self, numero: u32) -> Option<Pos> {
-        self.unites.extrapolation.position(numero).or_else(|| self.aeronefs.0.extrapolation.position(numero))
+        let vole = || self.aeronefs.0.extrapolation.position(numero);
+        self.unites.extrapolation.position(numero).or_else(vole).or_else(|| self.trains.0.milieu(numero))
+    }
+
+    /// Position dessinée de l'attelage `k` du train `numero`, depuis la tête.
+    pub(crate) fn attelage(&self, numero: u32, k: u8) -> Option<Pos> {
+        self.trains.0.position((numero, k))
     }
 
     /// Cap dessiné d'une unité ou d'un navire (radians depuis l'est).
@@ -646,6 +656,15 @@ impl Extrapolees {
     /// plateforme de largage, qui n'est pas extrapolée.
     pub(crate) fn ecart(&self, numero: u32) -> f32 {
         self.ecarts.get(&numero).copied().unwrap_or(0.0)
+    }
+}
+
+/// Attelages des trains, extrapolés à la même heure que les unités.
+pub(super) struct Attelages(pub(super) crate::extrapolation::Extrapolation<crate::extrapolation::Attelage>);
+
+impl Default for Attelages {
+    fn default() -> Self {
+        Attelages(crate::extrapolation::Extrapolation::trains())
     }
 }
 
@@ -696,6 +715,7 @@ pub(super) fn dessiner_navires(
         if let Some(modele) = modele {
             modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: n.numero,
+                voiture: 0,
                 modele,
                 centre: c,
                 cap,
@@ -787,6 +807,7 @@ pub(super) fn dessiner_aeronefs(
         if let Some(modele) = modele {
             modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: a.numero,
+                voiture: 0,
                 modele,
                 centre: c,
                 cap,
@@ -916,6 +937,7 @@ pub(super) fn dessiner_munitions(
             (Some(e), _) => jets::rideau(gizmos, c, (avant, cote), e.rayon, e.retardant, v.echelle),
             (None, Some(modele)) => modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: m.numero,
+                voiture: 0,
                 modele,
                 centre: c,
                 cap,

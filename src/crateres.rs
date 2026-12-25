@@ -19,7 +19,7 @@ use beta1_common::protocol::CoupuresTile;
 
 use crate::relief::{self, COTE, Maillage, PAS, Sol, jupe, lineaire};
 
-/// Cratères et ponts touchés reçus, par tile.
+/// Cratères, ponts touchés et voies ferrées coupées reçus, par tile.
 pub type Coupures = BTreeMap<TileId, CoupuresTile>;
 
 /// Demi-côté d'une tile (m).
@@ -31,9 +31,19 @@ fn autour(coupures: &Coupures, t: TileId) -> impl Iterator<Item = (Pos, f32)> + 
     tiles_autour(t).flat_map(move |v| de(v).map(move |c| (Pos { tile: v, local: c.local }, c.rayon)))
 }
 
+/// Où des voies ferrées sont coupées dans la tile `t` (B-05).
+pub fn voies(coupures: &Coupures, t: TileId) -> impl Iterator<Item = Pos> + '_ {
+    coupures.get(&t).into_iter().flat_map(|c| &c.voies).map(move |&local| Pos { tile: t, local })
+}
+
 /// Pourquoi les cratères empêchent de poser au sol un élément du type `t` sur `e`, comme le serveur en
 /// juge ; `None` : rien ne l'empêche.
 pub fn refus(coupures: &Coupures, t: &TypeConstruction, e: &Emprise) -> Option<&'static str> {
+    if t.remise == Some(Remise::Voie) {
+        // Sur le ballast, où un cratère ne gêne pas : elle le comble.
+        let sous = tiles_autour(e.centre.tile).any(|v| voies(coupures, v).any(|p| e.contient(p, 0.0)));
+        return (!sous).then_some("Aucune voie ferrée coupée ici");
+    }
     let mut proches = autour(coupures, e.centre.tile);
     if t.remise == Some(Remise::Cratere) {
         let sous = proches.any(|(p, _)| e.contient(p, 0.0));
@@ -174,7 +184,16 @@ pub(crate) mod tests {
     /// Cratères de `t` : (x, y, rayon).
     pub(crate) fn coupures(t: TileId, crateres: &[(f32, f32, f32)]) -> Coupures {
         let vue = |&(x, y, rayon): &(f32, f32, f32)| CratereVue { local: [x, y], rayon, coupe: false };
-        [(t, CoupuresTile { tile: t, crateres: crateres.iter().map(vue).collect(), ponts: Vec::new() })].into()
+        [(
+            t,
+            CoupuresTile {
+                tile: t,
+                crateres: crateres.iter().map(vue).collect(),
+                ponts: Vec::new(),
+                voies: Vec::new(),
+            },
+        )]
+        .into()
     }
 
     fn plat(z: f32) -> Sol {
@@ -209,6 +228,22 @@ pub(crate) mod tests {
         assert_eq!((opacite(1.0, 2.0), opacite(8.0, 8.0), opacite(100.0, 100.0)), (0.0, 1.0, 1.0));
         // De loin, le relief reste celui de la tile.
         assert_eq!(mailler(&sol, 1, 30.0, Some(&trous)).positions, mailler(&sol, 1, 30.0, None).positions);
+    }
+
+    #[test]
+    fn une_voie_se_repare_sur_sa_coupure() {
+        let c = crate::constructions::tests::catalogue();
+        let type_ = |remise| TypeConstruction { remise, ..c.constructions()[1].clone() };
+        let mut coupures = coupures(T, &[(0.0, 0.0, 4.0)]);
+        coupures.get_mut(&T).unwrap().voies.push([0.2, 0.0]);
+        let refuse = |remise, x: f32| {
+            let t = type_(remise);
+            refus(&coupures, &t, &Emprise::de(&t, Pos { tile: T, local: [x, 0.0] }, 0))
+        };
+        assert_eq!(refuse(Some(Remise::Voie), 0.0), None, "le cratère ne la gêne pas");
+        assert_eq!(refuse(Some(Remise::Voie), 30.0), Some("Aucune voie ferrée coupée ici"));
+        assert_eq!(refuse(None, 0.0), Some("Cratère à combler d'abord"));
+        assert_eq!(refuse(None, 30.0), None);
     }
 
     #[test]
