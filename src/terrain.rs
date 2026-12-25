@@ -43,7 +43,9 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::marees::Marees;
 use beta1_common::paquets::Paquets;
 use beta1_common::piste::{self, Piste, RefPiste};
+use beta1_common::pont::Dessous;
 use beta1_common::protocol::BATIMENT_EN_FEU;
+use beta1_common::tile::passage;
 use beta1_common::tile::sections::{self, Bitmap};
 use bevy::prelude::*;
 
@@ -69,6 +71,7 @@ mod maillage;
 mod maree;
 mod reception;
 mod routes;
+pub(crate) mod tabliers;
 
 use bati::BatiPose;
 pub(crate) use bati_detail::modele;
@@ -281,6 +284,8 @@ pub struct Terrain {
     ponts_poses: BTreeMap<u64, (TileId, Entity, Entity)>,
     /// Tranchées des fossés bâtis, où les routes sont percées (B-05).
     tranchees: Tranchees,
+    /// Tabliers des ponts du génie bâtis (A-08).
+    tabliers: tabliers::Tabliers,
 }
 
 impl Terrain {
@@ -345,6 +350,15 @@ impl Terrain {
             Some(Tuile::Prete { sol, .. }) => Some(sol),
             _ => None,
         }
+    }
+
+    /// Ce qu'il y a sous un pont du génie en la case `k` de la tile `t` ; `None` : tile pas encore chargée.
+    pub fn dessous(&self, t: TileId, k: usize) -> Option<Dessous> {
+        if self.constructible(t, k)? {
+            return Some(Dessous::Terre);
+        }
+        let Some(Tuile::Prete { occupation: Some(o), .. }) = self.tiles.get(&t) else { return Some(Dessous::Rien) };
+        Some(if o.get(k).is_some_and(|&x| passage::eau_douce(x)) { Dessous::Eau } else { Dessous::Rien })
     }
 
     /// On peut poser un élément au sol sur la case `k` (`j * 500 + i`) de la tile `t`,
@@ -491,13 +505,15 @@ impl Terrain {
         creuse.trous.as_ref().is_some_and(|t| t.remuee(p.local))
     }
 
-    /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, si sa tile est chargée.
+    /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, si sa tile est chargée ; sur un pont du génie, celle
+    /// de son tablier.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         let trous = match self.tiles.get(&p.tile) {
             Some(Tuile::Prete { creuse, .. }) => creuse.trous.as_ref(),
             _ => None,
         };
-        Some(self.altitude_d_avant(p)? + trous.map_or(0.0, |t| t.denivele(p.local)))
+        let sol = self.altitude_d_avant(p)? + trous.map_or(0.0, |t| t.denivele(p.local));
+        Some(self.tabliers.altitude(p).map_or(sol, |t| t.max(sol)))
     }
 
     /// Altitude du sol (m) en `p` avant tout cratère ou terrassement : celle des constructions, qu'un cratère voisin ne
@@ -515,25 +531,29 @@ pub struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Terrain>().insert_non_send(Requetes::<reception::Req>::new()).add_systems(
-            Update,
-            (
-                // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
-                (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
-                decodage::apprendre,
-                bati::degats_bati,
-                boisement::abattre,
-                bati_detail::habiller,
-                bati_detail::choisir,
-                maillage::mailler,
-                maree::maree,
-                boisement::souffler,
-                boisement::tomber,
-                bati::animer_chutes,
-            )
-                .chain()
-                .after(crate::app::placer_camera),
-        );
+        app.init_resource::<Terrain>()
+            .add_message::<tabliers::TabliersReleves>()
+            .insert_non_send(Requetes::<reception::Req>::new())
+            .add_systems(
+                Update,
+                (
+                    // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
+                    (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
+                    decodage::apprendre,
+                    tabliers::prendre,
+                    bati::degats_bati,
+                    boisement::abattre,
+                    bati_detail::habiller,
+                    bati_detail::choisir,
+                    maillage::mailler,
+                    maree::maree,
+                    boisement::souffler,
+                    boisement::tomber,
+                    bati::animer_chutes,
+                )
+                    .chain()
+                    .after(crate::app::placer_camera),
+            );
     }
 }
 

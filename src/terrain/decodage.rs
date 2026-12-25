@@ -203,7 +203,7 @@ fn decoder(
     // Sous un pont, l'eau ne sert qu'à l'affichage (B-05) : le client ne sait pas lesquels sont
     // détruits, il les voit debout.
     let tabliers: Vec<u32> = ponts.iter().flat_map(|p| p.water.iter().copied()).collect();
-    let passages = occ.map(|o| passage::calculer(o, franchissable.as_ref(), exclues.as_ref(), &tabliers));
+    let passages = occ.map(|o| passage::calculer(o, franchissable.as_ref(), exclues.as_ref(), &tabliers, None));
     let constructibles = passages.as_deref().map(passage::constructibles);
     let estran = match (occ, &passages, plus_haute_mer) {
         (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),

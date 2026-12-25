@@ -386,7 +386,7 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::afficher,
                 crate::constructions::afficher_plateformes,
                 crate::constructions::afficher_depots,
-                crate::constructions::sommets::relever,
+                (crate::constructions::sommets::relever, crate::constructions::ponts::relever),
                 (pose::accuses, pose::poser, fantomes::montrer, demontage::demonter)
                     .chain()
                     .run_if(jeu_ouvert)

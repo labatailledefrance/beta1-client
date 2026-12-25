@@ -30,7 +30,7 @@ motifs = []
 [fonctions]
 "editeur::app::interface" = 184
 "editeur::app::proprietes" = 210
-"editeur::app::souris" = 208
+"editeur::app::souris" = 189
 "feux::poser" = 172
 "foule::poser" = 161
 "nucleaire::animer" = 350
