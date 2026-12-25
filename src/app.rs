@@ -306,7 +306,7 @@ pub fn application(mode: Mode) -> App {
         crate::vehicules::VehiculesPlugin,
         crate::constructions::ConstructionsPlugin,
         (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
-        crate::carte_lieux::CarteLieuxPlugin,
+        (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin),
         crate::calques::CalquesPlugin { jeu },
         (crate::mer::MerPlugin, crate::brouillard::BrouillardPlugin, crate::coupures::CoupuresPlugin),
         crate::ciel_rendu::CielPlugin,

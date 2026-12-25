@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::accostages::Accostages;
 use crate::annonces::Annoncer;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 
@@ -37,7 +38,7 @@ pub(super) fn designer(
         Res<crate::constructions::Pose>,
         Res<crate::interface::parcours::Trace>,
     ),
-    (ex, icones): (Res<Extrapolees>, Res<crate::positions::IconesCarte>),
+    (ex, icones, accostages): (Res<Extrapolees>, Res<crate::positions::IconesCarte>, Res<Accostages>),
     (temps, cinema, oeil): (Res<Time>, Res<crate::cinema::Cinema>, Res<Oeil>),
     mut appui: Local<Option<Vec2>>,
     mut d: ResMut<Designation>,
@@ -83,7 +84,7 @@ pub(super) fn designer(
         return;
     }
     let mut ctx = Contexte::new(&state.0, &sel, &saisie, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
-    ctx.oeil = oeil.0;
+    (ctx.oeil, ctx.accostages) = (oeil.0, Some(&*accostages));
     // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
     let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !saisie.en_saisie());
     d.prevision = match (amas, sol) {
@@ -174,7 +175,7 @@ pub(crate) fn souris_unites(
     state: Res<StateRes>,
     fenetres: Query<&Window>,
     cameras: Query<(&'static Camera, &'static GlobalTransform)>,
-    (terrain, lieux): (Res<Terrain>, Res<crate::carte_lieux::CarteLieux>),
+    (terrain, lieux, accostages): (Res<Terrain>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
     (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
     boutons: Res<ButtonInput<MouseButton>>,
     (mut sel, saisie, mut saisir): (ResMut<SelectionRes>, Res<SaisieOrdre>, MessageWriter<Saisir>),
@@ -221,6 +222,7 @@ pub(crate) fn souris_unites(
         ex: &ex,
         oeil: oeil.0,
         icones: &icones,
+        accostages: &accostages,
         saisie: &saisie,
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -275,9 +277,9 @@ pub(crate) fn souris_unites(
         designation::choix_fait();
         saisir.write(Saisir::Transborder(n));
     }
-    // Un navire choisi seul, sans embarcations : son ordre Débarquer est une navette d'engins.
+    // Un navire choisi seul, sans embarcations, hors d'un port : son ordre Débarquer est une navette d'engins.
     if ordres.iter().any(|(_, o)| *o == beta1_common::protocol::Consigne::Debarquer)
-        && let Some(n) = crate::interface::navire_a_debarquer(&sel, &state.0)
+        && let Some(n) = crate::interface::navire_a_debarquer(&sel, &state.0, &accostages)
     {
         saisir.write(Saisir::Transborder(n));
         return;
@@ -331,6 +333,7 @@ struct Regard<'a, 'w, 's> {
     ex: &'a Extrapolees,
     oeil: Option<(Pos, f32)>,
     icones: &'a crate::positions::IconesCarte,
+    accostages: &'a Accostages,
     /// Ordre en cours de saisie, qui attend sa cible.
     saisie: &'a SaisieOrdre,
 }
@@ -345,7 +348,7 @@ impl Regard<'_, '_, '_> {
     fn contexte<'a>(&'a self, sel: &'a SelectionRes) -> Contexte<'a> {
         let rayon = (PIXELS_CLIC * self.v.echelle).max(1.5);
         let mut ctx = Contexte::new(self.state, sel, self.saisie, self.ex, self.terrain, rayon);
-        ctx.oeil = self.oeil;
+        (ctx.oeil, ctx.accostages) = (self.oeil, Some(self.accostages));
         ctx
     }
 }
@@ -519,7 +522,10 @@ fn ordres_du_clic(
         }
     } else if let Some(p) = droit {
         navette = ctx.navette_sous(p).map(|(navire, _)| navire);
-        if navette.is_some() { Vec::new() } else { ctx.droit(p) }
+        let ordres = if navette.is_some() { Vec::new() } else { ctx.droit(p) };
+        // Un navire où l'on ne monte pas : dire pourquoi.
+        message = ctx.refus_a_bord(p).filter(|_| navette.is_none() && ordres.is_empty()).map(str::to_owned);
+        ordres
     } else if touches.juste(crate::options::Action::Tenir, clavier) {
         // Les munitions en vol choisies ne reçoivent pas d'ordre.
         let commandables = ctx.unites.iter().map(|u| u.numero).chain(ctx.aeronefs.iter().map(|a| a.numero));

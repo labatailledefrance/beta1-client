@@ -866,7 +866,7 @@ pub fn possible(
         Ordre::Embarquer => {
             let soldats = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none());
             if !soldats {
-                return Err("Seuls des soldats embarquent.");
+                return Err("Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu.");
             }
             let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
             let vehicule = unites.iter().any(|u| {
@@ -880,7 +880,7 @@ pub fn possible(
             if vehicule || aeronef {
                 Ok(())
             } else {
-                Err("Aucun véhicule ni aéronef ami à l'arrêt, avec des places, à portée de la sélection.")
+                Err("Aucun véhicule ni aéronef à l'arrêt, avec des places, à portée de la sélection, ni navire à quai.")
             }
         }
         Ordre::Patrouiller => {
@@ -1255,6 +1255,7 @@ pub(crate) mod tests {
             passagers: 100,
             vehicules: 2,
             embarcations: 0,
+            lits: 0,
             embarcation,
             portee_bruit: 0.0,
             chargement: 0.0,

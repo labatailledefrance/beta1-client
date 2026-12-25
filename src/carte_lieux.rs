@@ -16,6 +16,7 @@ use beta1_common::geo::Pos;
 use beta1_common::lieux::{Lieu, Lieux};
 use beta1_common::protocol::{DepotVue, Port, ProductionVue};
 
+use crate::accostages::Escale;
 use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
@@ -156,6 +157,18 @@ impl CarteLieux {
             Some(Quai::new((port, &lieu.nom, lieu.pos), garde.genre, garde.il_faut == 0, &s.depots, corps))
         };
         self.ports.iter().filter_map(quai).collect()
+    }
+
+    /// Ports où un navire fait escale, tenus ou non.
+    pub(crate) fn escales(&self, s: &ClientState) -> Vec<Escale<'_>> {
+        let Some(l) = &self.lieux else { return Vec::new() };
+        let escale = |&k: &usize| {
+            let garde = self.garde(s, k)?;
+            let (lieu, e) = (l.lieux().get(k)?, garde.genre.escale?);
+            let (portee, passages) = (e.portee, e.passages);
+            Some(Escale { pos: lieu.pos, nom: &lieu.nom, portee, passages, tenu: garde.tenu() })
+        };
+        self.ports.iter().filter_map(escale).collect()
     }
 
     /// Nom d'un port.

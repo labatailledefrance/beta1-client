@@ -18,6 +18,7 @@ use beta1_common::protocol::{
     AeronefVue, Consigne, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, Sorte, U_EN_MARCHE, UniteVue,
 };
 
+use crate::accostages::Accostages;
 use crate::app::{Extrapolees, SelectionRes, sol};
 use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
@@ -264,6 +265,8 @@ pub(crate) struct Contexte<'a> {
     /// Œil de la caméra : sa position au sol et son altitude (m), pour viser ce qui est haut
     /// (un avion sur un pont, au-dessus de la mer).
     pub oeil: Option<(Pos, f32)>,
+    /// Où sont les navires où des unités peuvent monter ; `None` : on n'en sait rien.
+    pub accostages: Option<&'a Accostages>,
 }
 
 impl<'a> Contexte<'a> {
@@ -278,7 +281,7 @@ impl<'a> Contexte<'a> {
         let unites = sel.connues.unites(&state.unites);
         let aeronefs = sel.connues.aeronefs(&state.aeronefs);
         let navires = sel.connues.navires(&state.navires);
-        Contexte { state, sel, saisie, ex, terrain, unites, aeronefs, navires, rayon, oeil: None }
+        Contexte { state, sel, saisie, ex, terrain, unites, aeronefs, navires, rayon, oeil: None, accostages: None }
     }
 
     fn choisi(&self, numero: u32) -> bool {
@@ -335,6 +338,7 @@ impl<'a> Contexte<'a> {
     /// Ordres d'un clic droit en `p`, hors navettes.
     pub fn droit(&self, p: Pos) -> Vec<(Vec<u32>, Consigne)> {
         let c = self.state.catalogue.as_ref();
+        let bord = self.bord_sous(p);
         let mut o = self.sel.selection.clic_droit(
             &self.unites,
             &self.aeronefs,
@@ -342,7 +346,7 @@ impl<'a> Contexte<'a> {
             p,
             self.rayon,
             crate::constructions::chantier_sous(self.state, p).map(|v| v.pos),
-            self.terrain.batiment_habitable_sous(p, self.state),
+            self.terrain.batiment_habitable_sous(p, self.state).filter(|_| bord.is_none()),
             crate::constructions::site_sous(self.state, p)
                 .filter(|(v, _)| !crate::constructions::fosse_pleine(self.state, v))
                 .map(|(v, _)| v.numero),
@@ -359,6 +363,17 @@ impl<'a> Contexte<'a> {
                 .is_some_and(|p| p.avions);
             selection::apponter(&mut o, &self.aeronefs, c, n, avions);
         }
+        // Sur un navire à quai, les unités au sol montent à bord ; sur un autre, elles restent où elles sont.
+        let genre = |n: u32| self.state.navires.iter().find(|x| x.numero == n).map(|x| usize::from(x.genre));
+        match bord {
+            Some((n, None)) => {
+                if let Some(t) = genre(n).and_then(|g| c?.navires().get(g)) {
+                    crate::accostages::diriger(&mut o, &self.unites, n, t);
+                }
+            }
+            Some((_, Some(_))) => crate::accostages::retenir(&mut o, &self.unites),
+            None => {}
+        }
         crate::depannage::diriger(&mut o, &self.sel.selection, &self.unites, c, p, self.rayon);
         crate::pompiers::diriger(&mut o, &self.unites, c, p, || self.feu_sous(p));
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
@@ -372,6 +387,20 @@ impl<'a> Contexte<'a> {
         crate::colons::diriger(&mut o, &self.navires, p, || self.terrain.commune(p).flatten().is_some());
         o.retain(|(n, _)| !n.is_empty());
         o
+    }
+
+    /// Navire sous `p` où voudraient monter les unités au sol choisies, et pourquoi elles n'y montent pas (A-18).
+    fn bord_sous(&self, p: Pos) -> Option<(u32, Option<&'static str>)> {
+        let accostages = self.accostages.filter(|_| self.unites.iter().any(|u| self.choisi(u.numero)))?;
+        let c = self.state.catalogue.as_ref();
+        let coques = selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n));
+        let n = selection::plus_proche(&coques, p, self.rayon)?;
+        Some((n, accostages.refus(n)))
+    }
+
+    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire qui y est.
+    pub fn refus_a_bord(&self, p: Pos) -> Option<&'static str> {
+        self.bord_sous(p)?.1
     }
 
     /// Ça brûle sous un clic en `p` : la végétation, ou un bâtiment.
@@ -417,10 +446,10 @@ impl<'a> Contexte<'a> {
     fn special(&self, p: Pos) -> Option<(Geste, Objet)> {
         let ordres = self.droit(p);
         let chantier = || crate::constructions::chantier_sous(self.state, p);
-        ordres.iter().find_map(|(_, o)| match *o {
+        ordres.iter().find_map(|(qui, o)| match *o {
             Consigne::Embarquer { vehicule } => {
-                let pont = self.state.navires.iter().any(|n| n.numero == vehicule);
-                Some((if pont { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
+                let vole = self.aeronefs.iter().any(|a| qui.contains(&a.numero));
+                Some((if vole { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
             }
             Consigne::Entrer { tile, batiment } => {
                 Some((Geste::Entrer, Objet::Contour(self.terrain.contour(tile, batiment)?)))
@@ -523,10 +552,13 @@ impl<'a> Contexte<'a> {
             Some(Ordre::Embarquer) => {
                 return match special {
                     Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer), o)) => Prevision::gauche(g, o),
+                    _ if let Some(pourquoi) = self.refus_a_bord(p) => Prevision::refus(pourquoi),
                     _ if self.terrain.batiment_sous(p).is_some() => {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
                     }
-                    _ => Prevision::refus("Choisir un véhicule à l'arrêt, un aéronef posé ou un bâtiment"),
+                    _ => Prevision::refus(
+                        "Choisir un véhicule à l'arrêt, un aéronef posé, un navire à quai ou un bâtiment",
+                    ),
                 };
             }
             Some(Ordre::Approvisionner) => {
@@ -651,6 +683,11 @@ impl<'a> Contexte<'a> {
             let helicos = self.aeronefs.iter().any(|a| self.choisi(a.numero) && !selection::avion(c, a.genre));
             let ponts = s.navires.iter().filter(|n| helicos && selection::pont(c, n.genre));
             v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
+            // Navires à quai : soldats et véhicules y montent.
+            let au_sol = self.unites.iter().any(|u| self.choisi(u.numero));
+            let a_quai = |n: &&NavireVue| self.accostages.is_some_and(|a| a.refus(n.numero).is_none());
+            let bords = s.navires.iter().filter(|n| au_sol && a_quai(n));
+            v.extend(bords.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
         } else if saisie.viser == Some(Ordre::Approvisionner) {
             let vues = crate::constructions::vues(s, p, 3_000.0);
             let a_livrer =
@@ -996,6 +1033,36 @@ mod tests {
         s.navires.clear();
         s.haute_mer.recevoir(0, vec![crate::haute_mer::tests::traversee(11, true)]);
         assert_eq!(clic(&s, &[11], antilles), (Geste::Traverser, vec![vec![11]]));
+    }
+
+    #[test]
+    fn on_monte_a_bord_d_un_navire_a_quai() {
+        let s = monde();
+        let (ex, terrain) = (Extrapolees::default(), Terrain::default());
+        let embarquer = SaisieOrdre { viser: Some(Ordre::Embarquer), ..default() };
+        let rien = SaisieOrdre::default();
+        let clic = |navires: &Accostages, n: &[u32], saisie: &SaisieOrdre| {
+            let sel = choisies(n);
+            let mut ctx = Contexte::new(&s, &sel, saisie, &ex, &terrain, 1.5);
+            ctx.accostages = Some(navires);
+            let ferry = BREST.offset([-700.0, 0.0]);
+            (ctx.prevoir(ferry).geste, ctx.droit(ferry), ctx.possibles(BREST))
+        };
+        // Le ferry à quai : soldats et camion y montent, d'un clic droit ou par le bouton.
+        let a_quai = crate::accostages::tests::a_quai(11);
+        let monter = |n: &[u32]| vec![(n.to_vec(), Consigne::Embarquer { vehicule: 11 })];
+        let (geste, ordres, _) = clic(&a_quai, &[1, 5], &rien);
+        assert_eq!((geste, ordres), (Geste::Embarquer, monter(&[1, 5])));
+        let (geste, ordres, possibles) = clic(&a_quai, &[5], &embarquer);
+        assert_eq!((geste, ordres, possibles), (Geste::Embarquer, monter(&[5]), vec![Objet::Numero(11)]));
+        // Ailleurs, personne n'y monte ni ne va dans l'eau, et le jeu dit pourquoi.
+        let en_mer = Accostages::default();
+        let (geste, ordres, possibles) = clic(&en_mer, &[5], &embarquer);
+        assert!(matches!(geste, Geste::Refus(_)) && ordres.is_empty() && possibles.is_empty());
+        assert!(clic(&en_mer, &[1, 5], &rien).1.is_empty());
+        // Un navire choisi avec eux garde son ordre.
+        let (_, ordres, _) = clic(&en_mer, &[5, 10], &rien);
+        assert_eq!(ordres.into_iter().map(|o| o.0).collect::<Vec<_>>(), [[10]]);
     }
 
     #[test]

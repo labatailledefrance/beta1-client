@@ -543,6 +543,21 @@ impl Livre<'_> {
         vec![s, chargements, armes]
     }
 
+    /// Ce que consomme chaque opération là où l'on opère (`lits` : combien de blessés à la fois) ; vide ailleurs (A-18).
+    fn operation(&self, lits: u16) -> Section {
+        let mut s = Section::new("Par opération");
+        let Some(r) = self.c.sante().filter(|_| lits > 0) else { return s };
+        for (ressource, q) in [
+            (r.materiel, r.materiel_chirurgie),
+            (r.medicaments, r.medicaments_chirurgie),
+            (r.sang, r.sang_chirurgie),
+            (r.eau, r.eau_chirurgie),
+        ] {
+            self.lien_ressource(&mut s, ressource, q);
+        }
+        s
+    }
+
     fn navire(&self, k: usize) -> Option<Vec<Section>> {
         let n = self.c.navires().get(k)?;
         let mut s = Section::new("Caractéristiques");
@@ -563,6 +578,9 @@ impl Livre<'_> {
             let quoi = if p.avions { "hélicoptères et avions embarqués" } else { "hélicoptères" };
             s.ligne("Pont d'envol", format!("{} places, {quoi}", p.spots.len()));
         }
+        if n.lits > 0 {
+            s.ligne("Hôpital de bord", format!("{} blessés opérés à la fois, avec ses fournitures", n.lits));
+        }
         if let Some(p) = &n.propulsion {
             self.lien_ressource(&mut s, p.carburant, p.reservoir);
             s.ligne("Autonomie", distance(p.autonomie(p.reservoir) as f32));
@@ -581,7 +599,7 @@ impl Livre<'_> {
         // Par la haute mer (G-01).
         s.ligne("Vers un autre territoire", if n.embarcation { "à bord d'un navire" } else { "par la haute mer" });
         s.ligne("Bruit entendu à", distance(n.portee_bruit));
-        Some(vec![s, armes])
+        Some(vec![s, armes, self.operation(n.lits)])
     }
 
     /// Modèle à montrer pour l'arme `k` sans modèle à elle (canon, coaxiale) : ce qui la porte, le
@@ -746,7 +764,7 @@ impl Livre<'_> {
         chantier.ligne("Durée", format!("{}, moitié moins avec le double", duree(x.duree)));
         let batisseurs =
             self.renvois("Bâtie par", Rubrique::Unites, |k| x.batisseurs.contains(&IdUnite(k)).then(String::new));
-        vec![s, chantier, batisseurs]
+        vec![s, self.operation(x.hopital.map_or(0, |h| h.lits)), chantier, batisseurs]
     }
 
     fn ressource(&self, r: IdRessource) -> Vec<Section> {
@@ -1010,10 +1028,10 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
         }
         Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
         Ordre::Embarquer => {
-            "clic droit sur un véhicule ou un aéronef à l'arrêt ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
+            "clic droit sur un véhicule ou un aéronef à l'arrêt, ou sur un navire arrêté dans un port tenu, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
         }
         Ordre::Debarquer => {
-            "les passagers descendent à l'arrêt ; un navire met ses engins à l'eau, ou demande la grève où les faire débarquer."
+            "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer."
         }
         Ordre::Charger => {
             "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette."
