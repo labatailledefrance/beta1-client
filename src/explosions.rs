@@ -111,12 +111,7 @@ impl Material for MatExplosion {
         layout: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        d.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_UV_0.at_shader_location(0)])?];
-        d.primitive.cull_mode = None;
-        if let Some(s) = d.depth_stencil.as_mut() {
-            s.depth_write_enabled = Some(false);
-        }
-        Ok(())
+        crate::rendu::effet(d, layout, &[Mesh::ATTRIBUTE_UV_0.at_shader_location(0)], 0)
     }
 }
 

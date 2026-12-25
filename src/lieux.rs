@@ -8,7 +8,7 @@
 //! d'importance dans les données ; les mairies sont masquées par défaut.
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::lieux::{CATEGORIES, Lieux};
+use beta1_common::lieux::{CATEGORIES, Lieu, Lieux};
 use beta1_common::protocol::DepotVue;
 
 /// Nom affiché de chaque catégorie (ordre de [`CATEGORIES`]).
@@ -166,6 +166,12 @@ const PORTEE_NOM: f32 = 100.0;
 /// Écart au plus entre un lieu et le dépôt de ses stocks, posé dessus (m) : l'arrondi.
 const PORTEE_STOCKS: f32 = 1.0;
 
+/// Lieux de la catégorie `categorie` : rang sur la carte, lieu.
+pub fn de(lieux: &Lieux, categorie: u8) -> impl Iterator<Item = (usize, &Lieu)> {
+    let debut = lieux.indice(categorie, 0).unwrap_or(lieux.lieux().len());
+    lieux.lieux().iter().enumerate().skip(debut).take_while(move |(_, l)| l.categorie == categorie)
+}
+
 /// Lieu de la catégorie `categorie` le plus proche de `pos`, à moins de `portee` (un kilomètre au plus) ; les
 /// lieux sont triés par catégorie puis par tile.
 fn proche(lieux: &Lieux, categorie: u8, pos: Pos, portee: f32) -> Option<usize> {
@@ -185,6 +191,12 @@ fn proche(lieux: &Lieux, categorie: u8, pos: Pos, portee: f32) -> Option<usize> 
         }
     }
     proche.map(|(_, k)| k)
+}
+
+/// Nom du lieu posé en `pos`, d'une de ces `categories` ; `None` : aucun, ou sans nom.
+pub fn nom_en(lieux: &Lieux, mut categories: impl Iterator<Item = u8>, pos: Pos) -> Option<&str> {
+    let k = categories.find_map(|c| proche(lieux, c, pos, PORTEE_STOCKS))?;
+    Some(lieux.lieux()[k].nom.as_str()).filter(|n| !n.is_empty())
 }
 
 /// Lieu dont un dépôt porte les stocks : sa mairie, ou le lieu sur lequel il est posé.
@@ -212,11 +224,14 @@ pub fn nom_depot(d: &DepotVue, lieux: Option<&Lieux>) -> String {
     format!("{sorte} {}", d.numero)
 }
 
-/// Ce que dit la bulle d'un lieu : son nom (sinon son type), ce qu'il est, où en est sa garnison.
-pub fn bulle(nom: &str, genre: &str, garnison: Option<String>) -> String {
+/// Ce que dit la bulle d'un lieu : son nom (sinon son type), ce qu'il est, où en est sa garnison ; dessous, où en
+/// est son courant, ou le redémarrage d'une centrale.
+pub fn bulle(nom: &str, genre: &str, garnison: Option<String>, courant: Option<String>) -> String {
     let nom = if nom.is_empty() { genre } else { nom };
     let suite: Vec<&str> = [Some(genre).filter(|g| *g != nom), garnison.as_deref()].into_iter().flatten().collect();
-    if suite.is_empty() { nom.to_owned() } else { format!("{nom}\n{}", suite.join(" · ")) }
+    let suite = Some(suite.join(" · ")).filter(|s| !s.is_empty());
+    let lignes: Vec<&str> = [Some(nom), suite.as_deref(), courant.as_deref()].into_iter().flatten().collect();
+    lignes.join("\n")
 }
 
 /// Boutons : une catégorie visible ou non.
@@ -279,10 +294,15 @@ mod tests {
     #[test]
     fn bulle_d_un_lieu() {
         let garnison = || Some("à garder : 4/10".to_owned());
-        assert_eq!(bulle("Port du Stiff", "Port", garnison()), "Port du Stiff\nPort · à garder : 4/10");
-        assert_eq!(bulle("", "Port", garnison()), "Port\nà garder : 4/10");
-        assert_eq!(bulle("Gare de Brest", "Gares", None), "Gare de Brest\nGares");
-        assert_eq!(bulle("", "Gares", None), "Gares");
+        assert_eq!(bulle("Port du Stiff", "Port", garnison(), None), "Port du Stiff\nPort · à garder : 4/10");
+        assert_eq!(bulle("", "Port", garnison(), None), "Port\nà garder : 4/10");
+        let courant = Some("en marche".to_owned());
+        assert_eq!(
+            bulle("Brennilis", "Centrale", garnison(), courant),
+            "Brennilis\nCentrale · à garder : 4/10\nen marche"
+        );
+        assert_eq!(bulle("Gare de Brest", "Gares", None, None), "Gare de Brest\nGares");
+        assert_eq!(bulle("", "Gares", None, None), "Gares");
     }
 
     #[test]

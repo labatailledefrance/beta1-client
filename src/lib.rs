@@ -55,6 +55,7 @@ pub mod ciel;
 pub mod cinema;
 pub mod colons;
 pub mod commandement;
+mod communes;
 pub mod crateres;
 pub mod credits;
 pub mod curseurs;
@@ -64,6 +65,7 @@ pub mod designation;
 pub mod donnees;
 pub mod editeur;
 pub mod emballage;
+pub mod energie;
 pub mod extrapolation;
 pub mod fond;
 pub mod garnisons;
@@ -139,6 +141,8 @@ pub mod grondement;
 /// Icônes de l'interface, depuis la publication d'assets.
 mod icones;
 mod interface;
+/// Lumières de la nuit, là où la région a le courant.
+mod lumieres;
 mod mer;
 /// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.
 mod mesure;

@@ -68,6 +68,9 @@ const ENFOUI: f32 = 1.5;
 /// Toit plat sous cette hauteur de toit connue (m).
 const TOIT_PLAT: f32 = 0.5;
 
+/// Part des pièces allumées la nuit, là où la région a le courant (G-04) : les lampes restées allumées.
+pub const ALLUMEES: f32 = 0.18;
+
 /// Code de façade d'un mur, lu par le shader (`facade.wesl`) dans `uv_b` :
 /// x = graine du bâtiment (11 bits), plus 2 048 fois les drapeaux ; y = case
 /// de la porte, plus 256 fois la gouttière en demi-niveaux (1,5 m, au plus

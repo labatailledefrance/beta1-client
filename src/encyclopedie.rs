@@ -350,7 +350,7 @@ impl Livre<'_> {
             }
             Rubrique::Lieux => {
                 let id = *beta1_common::lieux::CATEGORIES.get(k)?;
-                (Some(self.image_lieu(k)?), self.description("lieu", id), vec![self.garnisons(k)])
+                (Some(self.image_lieu(k)?), self.description("lieu", id), vec![self.garnisons(k), self.electricite(k)])
             }
             Rubrique::Ordres => {
                 let o = *Ordre::TOUS.get(k)?;
@@ -859,6 +859,23 @@ impl Livre<'_> {
         s
     }
 
+    /// Ce qu'il faut aux lieux d'une catégorie pour avoir du courant, ou pour en donner (G-04).
+    fn electricite(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Électricité");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
+            let nom = self.textes.texte(&format!("lieu-{}", t.id));
+            if let Some(r) = &t.redemarrage {
+                let quantite = self.textes.compte(self.c, r.ressource, r.quantite);
+                s.ligne(&nom, format!("{quantite} pour redémarrer, {}", temps(r.duree)));
+            }
+            if let Some(g) = &t.groupes {
+                let quantite = self.textes.compte(self.c, g.ressource, g.par_heure);
+                s.ligne(&nom, format!("{quantite} par heure pour ses groupes, si sa région est éteinte"));
+            }
+        }
+        s
+    }
+
     /// Image d'une catégorie de lieux : le bâtiment type qui lui ressemble, sinon son icône.
     fn image_lieu(&self, k: usize) -> Option<Image> {
         Some(match *beta1_common::lieux::CATEGORIES.get(k)? {
@@ -944,13 +961,14 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::catalogue::{Contenu, Instruction};
+    use crate::commandement::tests::contenu;
+    use beta1_common::catalogue::{Contenu, IdRessource, Instruction, Redemarrage, TypeLieu};
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
     /// groupe qui en a deux, et une section de trois groupes.
     fn catalogue() -> Catalogue {
-        let base = crate::commandement::tests::contenu();
+        let base = contenu();
         let fusilier = IdUnite(1);
         let mur = TypeConstruction {
             id: "mur".into(),
@@ -1001,7 +1019,7 @@ mod tests {
         let mut textes = base.textes.clone();
         textes[0].source.push_str("encyclopedie-unite-fusilier = Combat à pied.\nconstruction-mur = Mur\n");
         let camp = crate::garnisons::tests::genre("camp", "militaire", &["camp"], 10);
-        let lieux = vec![beta1_common::catalogue::TypeLieu { instruction: true, ..camp }];
+        let lieux = vec![TypeLieu { instruction: true, ..camp }];
         let formations = vec![groupe, section];
         Catalogue::new(Contenu { constructions: vec![mur], formations, lieux, textes, ..base }).unwrap()
     }
@@ -1098,6 +1116,16 @@ mod tests {
         let base = fiche("militaire");
         assert_eq!(lignes(&base, "Garnison, à pied, pour s'en servir"), [("lieu-camp", "10 (Fusilier)")]);
         assert_eq!(fiche("gares").sections, []);
+        let redemarrage = Redemarrage { ressource: IdRessource(0), quantite: 4000.0, duree: 7200.0 };
+        let centrale = crate::garnisons::tests::genre("cnpe", "cnpe", &[], 100);
+        let centrale = TypeLieu { redemarrage: Some(redemarrage), ..centrale };
+        let c = Catalogue::new(Contenu { lieux: vec![centrale], ..contenu() }).unwrap();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let f = livre.fiche(entree(Rubrique::Lieux, rang("cnpe"))).unwrap();
+        let quantite = textes.compte(&c, IdRessource(0), 4000.0);
+        let attendue = format!("{quantite} pour redémarrer, ≈ 2 h 00");
+        assert_eq!(lignes(&f, "Électricité"), [("lieu-cnpe", attendue.as_str())]);
     }
 
     #[test]

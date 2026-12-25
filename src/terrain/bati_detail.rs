@@ -23,7 +23,7 @@ use super::{Terrain, Tuile, distance};
 use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::batiments::{self, Bati, MORCEAUX, detail};
 use crate::relief::{self, Maillage, Sol};
-use crate::rendu::MatDetail;
+use crate::rendu::{Eclairable, MatDetail};
 
 /// Matériaux du détail : pièces pleines, pièces ajourées.
 pub(super) type Materiaux = [Handle<MatDetail>; 2];
@@ -291,14 +291,14 @@ impl Details {
         b.tache = Some((etat, AsyncComputeTaskPool::get().spawn(tache)));
     }
 
-    /// Pose les maillages finis en `place`, tant que `budget` n'est pas atteint ; rend les sommets
+    /// Pose les maillages finis en `place`, dans la tile `tile`, tant que `budget` n'est pas atteint ; rend les sommets
     /// comptés (compressés, ils comptent pour moitié). Un nouvel état remplace l'ancien sur place.
     pub fn poser(
         &mut self,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         materiaux: &Materiaux,
-        place: Vec3,
+        (tile, place): (TileId, Vec3),
         budget: usize,
     ) -> usize {
         let mut sommets = 0;
@@ -318,7 +318,8 @@ impl Details {
             let neuves = mailles.meshes.into_iter().zip(materiaux).filter_map(|(m, mat)| {
                 let h = meshes.add(m?);
                 let t = Transform::from_translation(place);
-                Some((commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(mat.clone()), t, vis)).id(), h))
+                let e = (Mesh3d(h.clone()), MeshMaterial3d(mat.clone()), t, vis, Eclairable(tile));
+                Some((commands.spawn(e).id(), h))
             });
             let neuves = neuves.collect();
             if let Some((_, anciennes)) = b.posee.replace((etat, neuves)) {

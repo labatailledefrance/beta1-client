@@ -25,8 +25,9 @@ use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICK
 
 use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
+use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
-use crate::controle::ControleRes;
+use crate::communes::CommunesRes;
 use crate::state::ClientState;
 use crate::textes::Textes;
 
@@ -177,6 +178,8 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ColonieAffamee => "Colonie affamée",
         GenreAlerte::PocheABout => "Survivants à bout de vivres",
         GenreAlerte::InstructionFinie => "Instruction finie",
+        GenreAlerte::CentraleEnMarche => "Centrale en marche",
+        GenreAlerte::LieuSansCourant => "Lieu sans courant",
     }
 }
 
@@ -185,14 +188,31 @@ fn vers(genre: GenreAlerte, n: u32, pos: Pos) -> Vers {
     if genre.d_unite() { Vers::Unite(n) } else { Vers::Lieu(pos) }
 }
 
+/// D'où viennent les noms de ce que vise une alerte.
+#[derive(Clone, Copy, Default)]
+struct Noms<'a> {
+    textes: Option<&'a Textes>,
+    communes: Option<&'a Communes>,
+    lieux: Option<&'a CarteLieux>,
+}
+
+/// Les communes et les lieux de la carte, au jeu.
+type Carte<'w> = (Option<Res<'w, CommunesRes>>, Option<Res<'w, CarteLieux>>);
+
+impl<'a> Noms<'a> {
+    fn new(sel: &'a SelectionRes, (communes, lieux): &'a Carte) -> Noms<'a> {
+        Noms {
+            textes: sel.textes.as_ref(),
+            communes: communes.as_ref().and_then(|c| c.lues()),
+            lieux: lieux.as_deref(),
+        }
+    }
+}
+
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
-/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie, le nom d'une poche.
-fn en_mots(
-    s: &ClientState,
-    (textes, communes): (Option<&Textes>, Option<&Communes>),
-    g: GenreAlerte,
-    n: u32,
-) -> String {
+/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie, le nom d'une poche,
+/// d'une centrale ou d'un lieu, celui-ci d'après sa place.
+fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos): (GenreAlerte, u32, Pos)) -> String {
     let noms = s.catalogue.as_ref().zip(textes);
     let vise = if g.de_construction() {
         let construction = s.constructions.values().flatten().find(|c| c.numero == n);
@@ -210,6 +230,10 @@ fn en_mots(
         c.nom.clone()
     } else if let (GenreAlerte::PocheABout, Some(p)) = (g, s.scenario().and_then(|x| x.poches.get(n as usize))) {
         p.site.nom.clone()
+    } else if let (GenreAlerte::CentraleEnMarche, Some(c)) = (g, communes.and_then(|c| c.centrales().get(n as usize))) {
+        c.nom.clone()
+    } else if let (GenreAlerte::LieuSansCourant, Some(nom)) = (g, lieux.and_then(|l| l.secouru(s, pos))) {
+        nom.to_owned()
     } else {
         return genre(g).to_owned();
     };
@@ -397,7 +421,7 @@ pub(super) fn journal(
     mut panneau: Query<&mut Node, With<PanneauJournal>>,
     contenu: Query<Entity, With<ListeJournal>>,
     menu: Res<super::options::Menu>,
-    (place, controle): (Res<Place>, Option<Res<ControleRes>>),
+    (place, carte): (Res<Place>, Carte),
     mut fait: Local<Option<PageFaite>>,
 ) {
     let s = &state.0;
@@ -442,7 +466,7 @@ pub(super) fn journal(
         return;
     }
     let zone = vue.0.as_ref().map_or(0, |v| v.zone());
-    let communes = controle.as_ref().and_then(|c| c.communes());
+    let noms = Noms::new(&sel, &carte);
     let (entrees, pages) = j.page(j.page, place.journal);
     let page = j.page.min(pages - 1);
     let total = j.entrees.len();
@@ -454,7 +478,7 @@ pub(super) fn journal(
                 Some(h) => format!("réglée à {h}"),
                 None => "en cours".to_owned(),
             };
-            (format!("{debut} · {}", en_mots(s, (sel.textes.as_ref(), communes), e.genre, e.unite)), fin)
+            (format!("{debut} · {}", en_mots(s, noms, (e.genre, e.unite, e.pos))), fin)
         })
         .collect();
     let voulu = (page, pages, lignes);
@@ -534,7 +558,7 @@ pub(super) fn liste(
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
-    (place, journal, controle): (Res<Place>, Res<Journal>, Option<Res<ControleRes>>),
+    (place, journal, carte): (Res<Place>, Res<Journal>, Carte),
     mut faite: Local<Lignes>,
 ) {
     let s = &state.0;
@@ -553,8 +577,8 @@ pub(super) fn liste(
             }
         }
     }
-    let communes = controle.as_ref().and_then(|c| c.communes());
-    let mots = |a: &AlerteVue| en_mots(s, (sel.textes.as_ref(), communes), a.genre, a.unite);
+    let noms = Noms::new(&sel, &carte);
+    let mots = |a: &AlerteVue| en_mots(s, noms, (a.genre, a.unite, a.pos));
     let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, mots);
     if let Ok(mut n) = panneau.single_mut() {
         // Le journal ouvert en tient lieu.
@@ -610,7 +634,7 @@ mod tests {
     #[test]
     fn une_construction_disparue_garde_son_numero() {
         let s = ClientState::default();
-        let mots = |g| en_mots(&s, (None, None), g, 5);
+        let mots = |g| en_mots(&s, Noms::default(), (g, 5, alerte(5, 0).pos));
         assert_eq!(mots(GenreAlerte::ConstructionDetruite), "Construction détruite · n° 5");
         assert_eq!(mots(GenreAlerte::Attaquee), "Unité attaquée · unité 5");
         // Le numéro d'une traversée ou d'une explosion ne dit rien au joueur.
@@ -618,6 +642,13 @@ mod tests {
         assert_eq!(mots(GenreAlerte::Vote), "Vote ouvert · n° 5");
         assert_eq!(mots(GenreAlerte::ColonieAffamee), "Colonie affamée", "communes pas encore reçues");
         assert_eq!(mots(GenreAlerte::PocheABout), "Survivants à bout de vivres", "scénario pas encore connu");
+        assert_eq!(mots(GenreAlerte::LieuSansCourant), "Lieu sans courant", "lieux pas encore reçus");
+        let communes = crate::energie::tests::communes();
+        let noms = Noms { communes: Some(&communes), ..Noms::default() };
+        assert_eq!(
+            en_mots(&s, noms, (GenreAlerte::CentraleEnMarche, 0, alerte(0, 0).pos)),
+            "Centrale en marche · Brennilis"
+        );
     }
 
     #[test]

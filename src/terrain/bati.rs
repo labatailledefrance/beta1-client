@@ -25,7 +25,7 @@ use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
 use crate::nucleaire::{Detonation, Nucleaire};
 use crate::relief::Sol;
-use crate::rendu::{Facade, MatBatiment};
+use crate::rendu::{Eclairable, Facade, MatBatiment};
 use crate::vue::Vue;
 
 /// Niveau de relief le moins fin qui porte tous les bâtiments (jusqu'à 7 km) ; le bâti
@@ -230,7 +230,7 @@ impl BatiPose {
             let h = meshes.add(corps);
             let mut e = match &ancienne {
                 Some((e, _)) => commands.entity(*e),
-                None => commands.spawn((MeshMaterial3d(materiau.clone()), place)),
+                None => commands.spawn((MeshMaterial3d(materiau.clone()), place, Eclairable(lieu.id))),
             };
             e.insert(Mesh3d(h.clone()));
             if contenu.loin {
@@ -400,7 +400,8 @@ pub(super) fn faire_bati(
     let Some(Tuile::Prete { sol, bati: Some(bati), pose, .. }) = tiles.get_mut(&id) else { return 0 };
     let c = v.monde(Pos { tile: id, local: [0.0, 0.0] });
     let lieu = Lieu { id, place: Vec3::new(c[0], c[1], 0.0), bati, sol };
-    let mut sommets = mats_detail.as_ref().map_or(0, |m| pose.details.poser(commands, meshes, m, lieu.place, budget));
+    let mut sommets =
+        mats_detail.as_ref().map_or(0, |m| pose.details.poser(commands, meshes, m, (id, lieu.place), budget));
     for k in 0..MORCEAUX {
         if sommets >= budget {
             break;

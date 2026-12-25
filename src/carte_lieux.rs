@@ -2,14 +2,17 @@
 //! publication, où le scénario pose ses bases avancées et ses poches de survivants, un symbole par lieu (disque face à la caméra), le nom des lieux
 //! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à
 //! droite, gardé dans les préférences du joueur. Un lieu à garder (LOCATIONS) est cerné d'un anneau, entier s'il
-//! est tenu, entamé tant que sa garnison n'est pas au complet ; sous le curseur, une bulle dit son nom, ce
-//! qu'il est et ce qui lui manque. Couleurs pour daltoniens : une paire
+//! est tenu, entamé tant que sa garnison n'est pas au complet ; une centrale en a un second, la part de son
+//! redémarrage (G-04) ; sous le curseur, une bulle dit son nom, ce qu'il est et ce qui lui manque. Couleurs pour daltoniens : une paire
 //! (couleur, forme) par catégorie ; contraste élevé : symboles cernés de noir. Logique
 //! pure dans [`crate::lieux`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use beta1_common::catalogue::Catalogue;
+use beta1_common::communes::Commune;
+use beta1_common::geo::Pos;
 use beta1_common::geodesie;
 use beta1_common::lieux::{Lieu, Lieux};
 use beta1_common::protocol::DepotVue;
@@ -17,7 +20,9 @@ use beta1_common::protocol::DepotVue;
 use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
+use crate::communes::CommunesRes;
 use crate::donnees;
+use crate::energie::{Courant, Etape as EtapeCentrale, Reseaux};
 use crate::garnisons::{Garde, Types};
 use crate::interface::SourisSurInterface;
 use crate::lieux::{Boutons, ECHELLE_NOMS, Forme, ICONES, NOMS, nommee};
@@ -32,6 +37,8 @@ const CLE: &str = "lieux.boutons";
 const PIXELS: f32 = 5.0;
 /// Rayon de l'anneau d'un lieu à garder, pour un symbole de 1.
 const ANNEAU: f32 = 1.7;
+/// Rayon de celui du redémarrage d'une centrale.
+const ANNEAU_CENTRALE: f32 = 2.3;
 /// Un lieu est sous le curseur à cette distance (pixels).
 const SURVOL: f32 = 10.0;
 
@@ -49,6 +56,8 @@ pub(crate) struct CarteLieux {
     types: Types,
     /// Ceux où l'on s'instruit (G-06).
     camps: Vec<usize>,
+    /// Les centrales et les usines d'eau (G-04), une fois les communes lues.
+    reseaux: Option<Reseaux>,
     boutons: Boutons,
     /// Boutons et étiquettes à refaire : les lieux ont changé.
     a_refaire: bool,
@@ -78,6 +87,39 @@ impl CarteLieux {
         self.types.garde(s.catalogue.as_ref()?, self.lieux.as_ref()?, &s.garnisons, k)
     }
 
+    /// Où en est la centrale qu'est le lieu `k`, s'il en est une.
+    fn centrale(&self, s: &ClientState, k: usize) -> Option<EtapeCentrale> {
+        Some(s.energie.centrale(self.reseaux.as_ref()?.centrale(k)?))
+    }
+
+    /// D'où le lieu `k`, tenu, a son courant.
+    fn courant(&self, s: &ClientState, k: usize) -> Option<Courant> {
+        Some(s.energie.courant(self.lieux.as_ref()?.rang(k)?))
+    }
+
+    /// Ce que dit la bulle du lieu `k`, gardé par `g`, de son courant ou de son redémarrage.
+    fn dire_courant(&self, s: &ClientState, k: usize, g: &Garde, c: &Catalogue, t: &Textes) -> Option<String> {
+        if let Some(e) = self.centrale(s, k) {
+            return Some(e.phrase(g.genre.redemarrage.as_ref(), g.tenu(), c, t));
+        }
+        let groupes = g.genre.groupes.filter(|_| g.tenu())?;
+        Some(self.courant(s, k)?.phrase(groupes.ressource, c, t))
+    }
+
+    /// La commune a l'eau du robinet : son usine est tenue et a du courant, ou elle n'en a pas besoin (G-04) ;
+    /// `None` : pas encore connu.
+    pub(crate) fn eau(&self, s: &ClientState, commune: &Commune) -> Option<bool> {
+        let Some(usine) = commune.usine else { return Some(true) };
+        let k = self.reseaux.as_ref()?.usine(usine)?;
+        Some(self.garde(s, k)?.tenu() && self.courant(s, k)? != Courant::Sans)
+    }
+
+    /// Nom du lieu qui a besoin de courant posé en `pos` (G-04).
+    pub(crate) fn secouru(&self, s: &ClientState, pos: Pos) -> Option<&str> {
+        let types = s.catalogue.as_ref()?.lieux().iter().filter(|t| t.groupes.is_some());
+        crate::lieux::nom_en(self.lieux.as_ref()?, types.map(|t| t.categorie), pos)
+    }
+
     /// Camps d'entraînement de la carte (G-06), et leur garde.
     pub(crate) fn camps<'a>(&'a self, s: &'a ClientState) -> Vec<(&'a Lieu, Garde<'a>)> {
         let Some(l) = &self.lieux else { return Vec::new() };
@@ -85,7 +127,7 @@ impl CarteLieux {
     }
 
     /// La base aérienne où est `p` a sa garnison ; vrai aussi hors de toute base.
-    pub(crate) fn base_tenue(&self, s: &ClientState, p: beta1_common::geo::Pos) -> bool {
+    pub(crate) fn base_tenue(&self, s: &ClientState, p: Pos) -> bool {
         let (Some(c), Some(l)) = (&s.catalogue, &self.lieux) else { return true };
         self.types.base(c, l, &s.garnisons, p).is_none_or(|g| g.tenu())
     }
@@ -133,6 +175,7 @@ impl Plugin for CarteLieuxPlugin {
                 (
                     charger.before(crate::app::noter_chargement),
                     poser_ceux_du_scenario,
+                    relier,
                     panneau,
                     dire_poches,
                     recolorer,
@@ -198,6 +241,17 @@ fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     }
     let types = c.lieux.as_ref().map(|l| Types::new(catalogue, l)).unwrap_or_default();
     (c.camps, c.types, c.du_scenario) = (types.camps(catalogue), types, true);
+}
+
+/// Retrouve les centrales et les usines d'eau, une fois les lieux et les communes connus (G-04).
+fn relier(mut c: ResMut<CarteLieux>, communes: Option<Res<CommunesRes>>) {
+    if !c.du_scenario || c.reseaux.is_some() {
+        return;
+    }
+    let reseaux = communes.as_ref().and_then(|x| Some(Reseaux::new(x.lues()?, c.lieux.as_ref()?)));
+    if reseaux.is_some() {
+        c.reseaux = reseaux;
+    }
 }
 
 fn couleur(cat: u8) -> Color {
@@ -270,7 +324,7 @@ fn poser_bulle(mut commands: Commands) {
     ));
 }
 
-/// Dit le lieu sous le curseur : son nom, ce qu'il est, où en est sa garnison.
+/// Dit le lieu sous le curseur : son nom, ce qu'il est, où en sont sa garnison et son courant.
 fn dire_survole(
     c: Res<CarteLieux>,
     state: Res<StateRes>,
@@ -290,6 +344,7 @@ fn dire_survole(
         &lieu.nom,
         &garde.map_or(categorie.to_owned(), |((g, _), t)| t.texte(&format!("lieu-{}", g.genre.id))),
         garde.map(|((g, catalogue), t)| g.phrase(catalogue, t)),
+        garde.and_then(|((g, catalogue), t)| c.dire_courant(&state.0, k, &g, catalogue, t)),
     );
     if texte.0 != voulu {
         texte.0 = voulu;
@@ -445,6 +500,9 @@ fn dessiner(
                 anneau(&mut gizmos, p, q, r * ANNEAU * 1.1, g.part(), Color::BLACK);
             }
             anneau(&mut gizmos, p, q, r * ANNEAU, g.part(), couleur(lieu.categorie));
+        }
+        if let Some(e) = c.centrale(&state.0, k) {
+            anneau(&mut gizmos, p, q, r * ANNEAU_CENTRALE, e.part(), couleur(lieu.categorie));
         }
         let ecran = curseur.and_then(|x| Some((x, cam.world_to_viewport(gt, p).ok()?)));
         if let Some((d, e)) = ecran.map(|(x, e)| (e.distance(x), e)).filter(|x| x.0 <= SURVOL)

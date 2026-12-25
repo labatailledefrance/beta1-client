@@ -13,6 +13,7 @@
 // teinte moyenne (sinon, moiré).
 
 import bevy_pbr::render::{
+    mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
     mesh_view_bindings::view,
@@ -34,7 +35,8 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reglage: vec4<f32>;
 // Parts : volets fermés, vitres brisées, fenêtres murées, bâtiments à balcons filants.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> parts: vec4<f32>;
-// x, y : largeur et hauteur moyennes d'une fenêtre (part de la cellule) ; z : couleurs de volets.
+// x, y : largeur et hauteur moyennes d'une fenêtre (part de la cellule) ; z : couleurs de volets ;
+// w : part des pièces allumées la nuit.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> fenetre: vec4<f32>;
 // Couleurs des volets (linéaires).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> volets: array<vec4<f32>, 4>;
@@ -52,6 +54,17 @@ const COMMERCE: u32 = 2u;
 const PORTE: u32 = 4u;
 // Vitres soufflées (P-27) : toutes les fenêtres et vitrines brisées.
 const BRISEES: u32 = 8u;
+
+// Lumière d'une pièce, la nuit (G-04) ; force pleine de l'étiquette du maillage (`rendu::FORCE_MAX`).
+const LAMPE: vec3<f32> = vec3(0.95, 0.60, 0.26);
+const FORCE_MAX: f32 = 15.0;
+
+// Ce que montre un point de façade : couleur, part de verre (rugosité), lumière des pièces.
+struct Point {
+    couleur: vec3<f32>,
+    verre: f32,
+    lampe: vec3<f32>,
+};
 
 // Hachage entier (PCG) : même tirage sur toutes les machines.
 fn hache(x: u32) -> u32 {
@@ -73,8 +86,8 @@ fn rect(f: vec2<f32>, a: vec2<f32>, b: vec2<f32>, aa: vec2<f32>) -> f32 {
 }
 
 // Couleur de la façade au point `uv` ; `d` : fwidth(uv), calculé hors des
-// branches (dérivées en contrôle uniforme) ; a : part de verre (rugosité).
-fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: vec3<f32>) -> vec4<f32> {
+// branches (dérivées en contrôle uniforme).
+fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: vec3<f32>) -> Point {
     let porte = i32(y & 255u);
     let niveaux = f32(y >> 8u) * 0.5;
     let cellule = vec2<i32>(floor(uv));
@@ -84,12 +97,16 @@ fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: 
     let cadre = mur * 1.22 + vec3(0.02);
     var c = mur;
     var part_verre = 0.0;
+    var lampe = vec3(0.0);
     // Soubassement plus sombre.
     c = mix(c, mur * 0.72, 1.0 - smoothstep(0.2 - aa.y, 0.2 + aa.y, uv.y));
     // Pas de fenêtre sous le sol, ni au-dessus de la gouttière (pignons).
     let haut = f32(cellule.y + 1) <= niveaux + 0.15;
     if cellule.y >= 0 && haut {
         let r = tirage(graine, cellule.x, cellule.y, 1u);
+        // Une pièce allumée luit derrière sa vitre, plus ou moins.
+        let allumee = step(tirage(graine, cellule.x, cellule.y, 7u), fenetre.w);
+        lampe = LAMPE * allumee * (0.55 + 0.45 * tirage(graine, cellule.x, cellule.y, 8u));
         if cellule.y == 0 && (drapeaux & PORTE) != 0u && cellule.x == porte {
             // Porte : bois sombre, encadrement.
             let p = rect(f, vec2(0.32, 0.0), vec2(0.68, 0.72), aa);
@@ -172,7 +189,9 @@ fn facade(uv: vec2<f32>, d: vec2<f32>, graine: u32, drapeaux: u32, y: u32, mur: 
     let pixels = 1.0 / max(max(d.x, d.y), 1e-5);
     let fondu = smoothstep(reglage.x, reglage.y, pixels);
     let moyenne = mur * 0.78;
-    return vec4(mix(moyenne, c, fondu), part_verre * fondu);
+    // De loin, la lumière des pièces allumées se répand sur tout le mur : un cinquième en est vitré.
+    let lointaine = LAMPE * fenetre.w * select(0.0, 0.2, cellule.y >= 0 && haut && (drapeaux & BRISEES) == 0u);
+    return Point(mix(moyenne, c, fondu), part_verre * fondu, mix(lointaine, lampe * part_verre, fondu));
 }
 
 @fragment
@@ -196,8 +215,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     if (drapeaux & FENETRES) != 0u {
         let graine = hache(x & 2047u);
         let f = facade(in.uv, d, graine, drapeaux, y, pbr_input.material.base_color.rgb);
-        pbr_input.material.base_color = vec4(f.rgb, pbr_input.material.base_color.a);
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.2, f.a);
+        pbr_input.material.base_color = vec4(f.couleur, pbr_input.material.base_color.a);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.2, f.verre);
+        // Alpha nul : la lumière ne dépend pas de l'exposition.
+        let force = f32(mesh_functions::get_tag(in.instance_index)) / FORCE_MAX;
+        pbr_input.material.emissive = vec4(f.lampe * force, 0.0);
     }
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,

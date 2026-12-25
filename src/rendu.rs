@@ -9,7 +9,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef, VertexAttributeDescriptor};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -18,6 +18,9 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
+use beta1_common::geo::TileId;
+
+use crate::batiments::ALLUMEES;
 use crate::batiments::textures::{self, Textures};
 
 /// Échantillonnage d'une texture répétée, anisotrope : le grain reste net en vue rasante.
@@ -109,6 +112,23 @@ fn couche(d: &mut RenderPipelineDescriptor, test: CompareFunction) {
     }
 }
 
+/// Dessin d'un effet (flammes, fumée, lueur, halo) : ces attributs des sommets, les deux faces, sans
+/// écrire la profondeur ; un `biais` positif le tire devant le sol qui le porte.
+pub(crate) fn effet(
+    d: &mut RenderPipelineDescriptor,
+    layout: &MeshVertexBufferLayoutRef,
+    attributs: &[VertexAttributeDescriptor],
+    biais: i32,
+) -> Result<(), SpecializedMeshPipelineError> {
+    d.vertex.buffers = vec![layout.0.get_layout(attributs)?];
+    d.primitive.cull_mode = None;
+    if let Some(s) = d.depth_stencil.as_mut() {
+        s.depth_write_enabled = Some(false);
+        s.bias.constant = biais;
+    }
+    Ok(())
+}
+
 impl Material for MatPlat {
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/plat.wesl".into()
@@ -186,7 +206,8 @@ pub struct Facade {
     /// Parts : volets fermés, vitres brisées, fenêtres murées, bâtiments à balcons.
     #[uniform(101)]
     pub parts: Vec4,
-    /// x, y : largeur et hauteur moyennes d'une fenêtre (part de la case) ; z : nombre de couleurs de volets.
+    /// x, y : largeur et hauteur moyennes d'une fenêtre (part de la case) ; z : nombre de couleurs de volets ;
+    /// w : part des pièces allumées la nuit.
     #[uniform(102)]
     pub fenetre: Vec4,
     /// Couleurs des volets (linéaires).
@@ -210,7 +231,7 @@ impl Facade {
         Facade {
             reglage: Vec4::new(4.0, 10.0, if grain.is_some() { 1.0 } else { 0.0 }, f32::from(f.travee_dm) / 10.0),
             parts: Vec4::new(pc(f.volets_fermes), pc(f.vitres_brisees), pc(f.fenetres_murees), pc(f.balcons)),
-            fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, 0.0),
+            fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, ALLUMEES),
             volets,
             grain,
         }
@@ -222,6 +243,15 @@ impl MaterialExtension for Facade {
         "embedded://beta1_client/shaders/facade.wesl".into()
     }
 }
+
+/// Bâtiments d'une tile, dont des fenêtres s'allument la nuit (G-04) : leur [`MeshTag`] dit aux shaders la force de
+/// leurs lumières, de 0 (éteintes) à [`FORCE_MAX`].
+#[derive(Component, Debug, Clone, Copy)]
+#[require(MeshTag)]
+pub struct Eclairable(pub TileId);
+
+/// Force des lumières à la nuit tombée ; `facade.wesl` et `detail.wesl` la connaissent.
+pub const FORCE_MAX: u32 = 15;
 
 /// Matériau des bâtiments.
 pub type MatBatiment = ExtendedMaterial<StandardMaterial, Facade>;
@@ -528,6 +558,45 @@ impl MaterialExtension for FouleExt {
 /// Matériau des zombies.
 pub type MatFoule = ExtendedMaterial<StandardMaterial, FouleExt>;
 
+/// Halos des lampadaires allumés (G-04, `halos.wesl`), ajoutés à l'image : un carré face à la caméra par lampe.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct MatHalo {
+    /// x : force, de 0 à 1 ; y : rayon d'un halo (m) ; z, w : distances où le brouillard commence et cache tout (m).
+    #[uniform(0)]
+    pub reglage: Vec4,
+}
+
+impl Material for MatHalo {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/halos.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/halos.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(
+        _: &MaterialPipeline,
+        d: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let attributs = [
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
+            Mesh::ATTRIBUTE_COLOR.at_shader_location(2),
+        ];
+        effet(d, layout, &attributs, 0)
+    }
+}
+
 /// Matériaux et shaders (intégrés au binaire).
 pub struct RenduPlugin;
 
@@ -547,6 +616,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/mer.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/halos.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),
@@ -557,6 +627,7 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatArbre>::default(),
             MaterialPlugin::<MatFoule>::default(),
             MaterialPlugin::<MatMer>::default(),
+            MaterialPlugin::<MatHalo>::default(),
         ));
     }
 }
