@@ -32,6 +32,8 @@ pub(super) struct ModeleSelection {
     pub(super) colons: (Vec<u32>, u32),
     /// Cales des navires choisis, et leur liaison de fret (D-03).
     pub(super) fret: Option<crate::fret::Etat>,
+    /// Port où est le seul navire choisi (A-18).
+    pub(super) quai: Option<String>,
     /// Carburant et obus des navires choisis (G-01).
     pub(super) soutes: Option<crate::soutes::Etat>,
     /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
@@ -98,18 +100,18 @@ pub(super) fn selection(
     mut commands: Commands,
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
-    (symboles, lieux): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>),
+    (symboles, lieux, accostages): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
     mut avant: Local<ModeleSelection>,
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
     mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
     mut detail: Query<&mut Text, With<OrdreDetail>>,
 ) {
-    if !state.is_changed() && !sel.is_changed() {
+    if !state.is_changed() && !sel.is_changed() && !accostages.is_changed() {
         return;
     }
     let s = &state.0;
-    let (m, ordre) = modele(s, &sel, &lieux);
+    let (m, ordre) = modele(s, &sel, (&lieux, &accostages));
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -189,7 +191,7 @@ pub(super) fn selection(
                 bouton_fiche(l, "Installer", BoutonFiche::Installer);
             });
         }
-        navires(p, m.fret.as_ref(), m.soutes.as_ref());
+        navires(p, m.quai.as_deref(), m.fret.as_ref(), m.soutes.as_ref());
         if let Some(x) = &m.sante {
             sante(p, x);
         }
@@ -238,8 +240,16 @@ pub(super) fn selection(
     *avant = m;
 }
 
-/// Ce que les navires choisis ont à bord : cales et ordre de fret, puis carburant et obus, en cuivre s'ils en manquent.
-fn navires(p: &mut ChildSpawnerCommands, fret: Option<&crate::fret::Etat>, soutes: Option<&crate::soutes::Etat>) {
+/// Où est le navire choisi (`quai`), et ce que les navires choisis ont à bord : cales et ordre de fret, puis carburant et obus, en cuivre s'ils en manquent.
+fn navires(
+    p: &mut ChildSpawnerCommands,
+    quai: Option<&str>,
+    fret: Option<&crate::fret::Etat>,
+    soutes: Option<&crate::soutes::Etat>,
+) {
+    if let Some(t) = quai {
+        p.spawn(texte(t.to_owned(), 17.0, PAPIER));
+    }
     if let Some(x) = fret {
         cales(p, x);
     }
@@ -282,7 +292,7 @@ fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
 fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
-    lieux: &crate::carte_lieux::CarteLieux,
+    (lieux, accostages): (&crate::carte_lieux::CarteLieux, &Accostages),
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
@@ -352,6 +362,7 @@ fn modele(
         ),
         colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
         fret,
+        quai: seule(&sel.selection.0).and_then(|n| accostages.0.get(&n)?.phrase()),
         soutes,
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         levables: ouvert
@@ -365,6 +376,11 @@ fn modele(
         },
     };
     (m, ordre)
+}
+
+/// La seule choisie, s'il n'y en a qu'une.
+fn seule(choisies: &std::collections::BTreeSet<u32>) -> Option<u32> {
+    choisies.first().copied().filter(|_| choisies.len() == 1)
 }
 
 /// Qui vit dans le bâtiment `b` (sa tile, son identifiant), en mots.

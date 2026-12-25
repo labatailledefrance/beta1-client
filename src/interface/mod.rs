@@ -40,8 +40,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
-use beta1_common::protocol::{Consigne, TICKS_PER_SECOND};
+use beta1_common::protocol::{Consigne, NavireVue, TICKS_PER_SECOND};
 
+use crate::accostages::Accostages;
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
 use crate::charte::*;
@@ -1042,32 +1043,38 @@ pub(crate) fn transborder(
     toast.montrer(format!("Navette de {n} engin{s} : cliquez sur la grève où débarquer (Échap : annuler)"));
 }
 
-/// Ordre Débarquer donné à un navire qu'on a choisi seul. Il met ses engins à l'eau ; s'il n'en a
-/// plus à bord, ses unités ne descendent que par une navette : elle commence (rend vrai).
+/// Ordre Débarquer donné à un navire qu'on a choisi seul. À quai, il met à terre ceux qu'il porte ; ailleurs, il met
+/// ses engins à l'eau ; s'il n'en a plus à bord, ses unités ne descendent que par une navette : elle commence (rend
+/// vrai).
 pub(crate) fn debarquer_navire(
     sel: &SelectionRes,
     saisie: &mut saisie::SaisieOrdre,
-    s: &crate::state::ClientState,
+    (s, accostages): (&crate::state::ClientState, &Accostages),
     toast: &mut impl Annoncer,
 ) -> bool {
-    let Some(n) = navire_a_debarquer(sel, s) else { return false };
+    let Some(n) = navire_a_debarquer(sel, s, accostages) else { return false };
     transborder(sel, saisie, s, n, toast);
     true
 }
 
-/// Navire choisi seul, sans embarcations à lui, dont l'ordre Débarquer se fait par une navette
+/// Navire choisi seul, sans embarcations à lui ni personne à mettre à quai, dont l'ordre Débarquer se fait par une navette
 /// d'engins ([`transborder`]).
-pub(crate) fn navire_a_debarquer(sel: &SelectionRes, s: &crate::state::ClientState) -> Option<u32> {
+pub(crate) fn navire_a_debarquer(
+    sel: &SelectionRes,
+    s: &crate::state::ClientState,
+    accostages: &Accostages,
+) -> Option<u32> {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
     let n = commandement::navires::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
-    (!navires.iter().any(|x| x.numero == n && x.embarcations > 0)).then_some(n)
+    let ailleurs = |x: &NavireVue| x.embarcations == 0 && !(x.unites > 0 && accostages.a_quai(n));
+    navires.iter().any(|x| x.numero == n && ailleurs(x)).then_some(n)
 }
 
 /// Barre d'ordres : état des boutons, info-bulle, clics.
 #[allow(clippy::too_many_arguments)]
 fn ordres(
     connection: Option<NonSend<Connection>>,
-    state: Res<StateRes>,
+    (state, accostages): (Res<StateRes>, Res<Accostages>),
     (sel, mut saisie): (Res<SelectionRes>, ResMut<saisie::SaisieOrdre>),
     souris: Res<ButtonInput<MouseButton>>,
     mut toast: ResMut<Toast>,
@@ -1098,6 +1105,7 @@ fn ordres(
     // La liste des lots couvre la barre : ni survol ni clic au travers.
     let couverte = saisie.choisir_lot || saisie.fret.is_some();
     let cargo = !crate::fret::cargos(s, &sel.selection.0).is_empty();
+    let a_quai = accostages.ouverts().next().is_some() && unites.iter().any(|u| sel.selection.0.contains(&u.numero));
     let canon = c.is_some_and(|c| !crate::soutes::canons(c, &flotte, &sel.selection.0).is_empty());
     for (b, r, mut fond, mut bord) in &mut boutons {
         let dessus = r.cursor_over() && !couverte;
@@ -1105,6 +1113,7 @@ fn ordres(
             Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
             Ordre::Transborder if engins || porteur.is_some() => Ok(()),
             Ordre::Charger if cargo => Ok(()),
+            Ordre::Embarquer if a_quai => Ok(()),
             Ordre::MissionDeFeu if canon => Ok(()),
             Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
@@ -1187,7 +1196,7 @@ fn ordres(
             if s.status != ConnectionStatus::Connected {
                 return;
             }
-            if o == Ordre::Debarquer && debarquer_navire(&sel, &mut saisie, s, &mut toast) {
+            if o == Ordre::Debarquer && debarquer_navire(&sel, &mut saisie, (s, &accostages), &mut toast) {
                 return;
             }
             let ordres = if o == Ordre::Tenir {

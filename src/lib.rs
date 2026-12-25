@@ -41,6 +41,7 @@
 //!   selon le système et application Bevy.
 
 pub mod accessibilite;
+pub mod accostages;
 pub mod actions;
 pub mod ambiance;
 pub mod annonces;

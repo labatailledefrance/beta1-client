@@ -952,6 +952,7 @@ mod tests {
             passagers: 0,
             vehicules: 0,
             embarcations: 0,
+            lits: 0,
             embarcation: false,
             portee_bruit: 0.0,
             chargement: 0.0,
