@@ -86,6 +86,8 @@ pub enum Geste {
     Depanner,
     /// Éteindre le feu autour de ce point (A-06).
     Eteindre,
+    /// Installer des colons autour de ce point (A-15).
+    Installer,
     /// Vider ce navire avec les engins de débarquement.
     Vider,
     /// Débarquer sur cette grève.
@@ -130,6 +132,7 @@ impl Geste {
             Geste::Transvaser => "Lui passer la cargaison",
             Geste::Depanner => "Dépanner",
             Geste::Eteindre => "Éteindre le feu",
+            Geste::Installer => "Installer les colons",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Decontaminer => "Décontaminer ici",
@@ -336,6 +339,8 @@ impl<'a> Contexte<'a> {
         // les unités choisies de loin.
         o.push((self.navires_choisis(), Consigne::Rejoindre { but: p }));
         o.push((self.lointaines(), Consigne::Rejoindre { but: p }));
+        // Ceux qui ont des colons les y installent, à terre.
+        crate::colons::diriger(&mut o, &self.navires, p, || self.terrain.commune(p).flatten().is_some());
         o.retain(|(n, _)| !n.is_empty());
         o
     }
@@ -344,6 +349,12 @@ impl<'a> Contexte<'a> {
     fn feu_sous(&self, p: Pos) -> bool {
         crate::pompiers::vegetation_en_feu(&self.state.feux, p, self.rayon)
             || self.terrain.batiment_en_feu_sous(p, self.state)
+    }
+
+    /// Installer des colons autour de `p` : la distance où le serveur leur cherche un logement (A-15).
+    fn installer(&self, p: Pos) -> (Geste, Objet) {
+        let rayon = self.state.catalogue.as_ref().and_then(|c| c.colons()).map_or(0.0, |r| r.rayon);
+        (Geste::Installer, Objet::Zone(p, rayon))
     }
 
     /// Unités qu'un lot peut ravitailler : toutes celles qu'on voit, sauf les porteurs `fret`.
@@ -396,6 +407,7 @@ impl<'a> Contexte<'a> {
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
             Consigne::Depanner { vehicule } => Some((Geste::Depanner, Objet::Numero(vehicule))),
+            Consigne::Installer { zone } => Some(self.installer(zone)),
             Consigne::Eteindre { zone } => Some((Geste::Eteindre, Objet::Zone(zone, f32::from(RAYON_INCENDIE)))),
             Consigne::TraiterCorps { .. } => {
                 let (v, t) = crate::constructions::site_sous(self.state, p)?;
@@ -462,6 +474,15 @@ impl<'a> Contexte<'a> {
         }
         if saisie.decontaminer {
             return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, crate::commandement::RAYON_ZONE));
+        }
+        if saisie.installer {
+            // Vu de trop loin, le client ne sait pas si c'est la terre : le serveur en jugera.
+            return if self.terrain.commune(p) == Some(None) {
+                Prevision::refus("Choisir un point à terre, dans une commune")
+            } else {
+                let (geste, objet) = self.installer(p);
+                Prevision::gauche(geste, objet)
+            };
         }
         let special = self.special(p);
         match saisie.viser {

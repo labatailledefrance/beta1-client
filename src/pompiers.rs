@@ -7,6 +7,8 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{Consigne, FeuTile, UniteVue};
 
+use crate::ordres::{Ordres, detourner};
+
 /// Rayon où un clic cherche une case en feu (m), quel que soit le zoom.
 const RAYON_CLIC: [f32; 2] = [4.0, 30.0];
 
@@ -29,25 +31,9 @@ pub fn vegetation_en_feu(feux: &BTreeMap<TileId, FeuTile>, p: Pos, rayon: f32) -
 
 /// Clic droit en `p` : si le feu y est (`feu`, demandé seulement quand une lance est choisie), les
 /// unités à lance qui allaient s'y rendre vont l'éteindre.
-pub fn diriger(
-    ordres: &mut Vec<(Vec<u32>, Consigne)>,
-    unites: &[UniteVue],
-    c: Option<&Catalogue>,
-    p: Pos,
-    feu: impl FnOnce() -> bool,
-) {
+pub fn diriger(ordres: &mut Ordres, unites: &[UniteVue], c: Option<&Catalogue>, p: Pos, feu: impl FnOnce() -> bool) {
     let lance = |n: u32| unites.iter().any(|u| u.numero == n && a_lance(c, u.genre));
-    let y_vont = |o: &Consigne| matches!(o, Consigne::Rejoindre { .. });
-    let pompiers: Vec<u32> =
-        ordres.iter().filter(|(_, o)| y_vont(o)).flat_map(|(n, _)| n.iter().copied()).filter(|n| lance(*n)).collect();
-    if pompiers.is_empty() || !feu() {
-        return;
-    }
-    for (numeros, _) in ordres.iter_mut().filter(|(_, o)| y_vont(o)) {
-        numeros.retain(|n| !pompiers.contains(n));
-    }
-    ordres.retain(|(numeros, _)| !numeros.is_empty());
-    ordres.push((pompiers, Consigne::Eteindre { zone: p }));
+    detourner(ordres, lance, feu, Consigne::Eteindre { zone: p });
 }
 
 #[cfg(test)]

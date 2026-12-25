@@ -182,11 +182,14 @@ pub fn marche_navire(n: &NavireVue) -> &'static str {
     }
 }
 
-/// État d'un navire en mots : « échoué, 9 à bord, 2 embarcations ».
+/// État d'un navire en mots : « échoué, 9 à bord, 2 embarcations », « à flot, 2 400 colons ».
 pub fn etat_navire(n: &NavireVue) -> String {
     let mut v = vec![marche_navire(n).to_owned()];
     if n.unites > 0 {
         v.push(format!("{} à bord", n.unites));
+    }
+    if n.colons > 0 {
+        v.push(crate::colons::en_mots(n.colons));
     }
     if n.embarcations > 0 {
         v.push(format!("{} embarcation{}", n.embarcations, if n.embarcations > 1 { "s" } else { "" }));
@@ -974,6 +977,7 @@ mod tests {
             tonnes: 0,
             rang: 0,
             navette: None,
+            colons: 0,
         };
         let vus = [n(1, 1, 0.0), n(2, 0, 300.0)];
         let sous = |x: f32, y: f32| pont_sous(BREST.offset([x, y]), &vus, Some(&c), 2.0, |_| None);

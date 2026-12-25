@@ -24,8 +24,12 @@ pub(super) struct ModeleSelection {
     pub(super) formation: Option<String>,
     /// Formations à bord des navires choisis (G-06).
     pub(super) a_bord: Option<String>,
+    /// Navires choisis qui ont des colons, et combien (A-15).
+    pub(super) colons: (Vec<u32>, u32),
     /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
     pub(super) fiche: Option<commandement::Fiche>,
+    /// Colons qui vivent dans le bâtiment ouvert.
+    pub(super) habitants: u32,
 }
 
 /// Lignes au plus de la fiche d'un contenant.
@@ -38,6 +42,8 @@ pub(super) enum BoutonFiche {
     Ordres(Vec<(Vec<u32>, Consigne)>, &'static str),
     /// Choisit cette unité (occupant d'un bâtiment : elle est dans le monde, à sa porte).
     Choisir(u32),
+    /// Commence l'ordre d'installer les colons des navires choisis (A-15).
+    Installer,
 }
 
 /// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
@@ -125,7 +131,7 @@ pub(super) fn selection(
         // Un bâtiment, rien de choisi : sa fiche seule.
         if m.cartes.is_empty() {
             if let Some(f) = &m.fiche {
-                fiche(p, f, &s.unites);
+                fiche(p, f, &s.unites, m.habitants);
             }
             return;
         }
@@ -156,6 +162,12 @@ pub(super) fn selection(
         // Formations à bord des navires choisis (G-06) : ce qu'une navette en débarquera.
         if let Some(noms) = &m.a_bord {
             p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
+        }
+        if m.colons.1 > 0 {
+            p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+                l.spawn(texte(format!("À bord : {}", crate::colons::en_mots(m.colons.1)), 17.0, PAPIER));
+                bouton_fiche(l, "Installer", BoutonFiche::Installer);
+            });
         }
         // Santé des personnes : jauges moyennes, états.
         if let Some(sante) = &m.sante {
@@ -207,7 +219,7 @@ pub(super) fn selection(
         );
         // Le seul véhicule ou aéronef choisi : qui est à bord.
         if let Some(f) = &m.fiche {
-            fiche(p, f, &s.unites);
+            fiche(p, f, &s.unites, m.habitants);
         }
     });
     *avant = m;
@@ -229,6 +241,8 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
             let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
             travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o)))
         });
+    // Un bâtiment, rien de choisi : sa fiche.
+    let ouvert = sel.batiment.filter(|_| sel.selection.0.is_empty());
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
@@ -262,7 +276,9 @@ fn modele(s: &crate::state::ClientState, sel: &SelectionRes) -> (ModeleSelection
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
         a_bord: commandement::formations_a_bord(&sel.selection, &s.organigramme, c, &textes, FORMATIONS_A_BORD),
-        fiche: match sel.batiment.filter(|_| sel.selection.0.is_empty()) {
+        colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
+        habitants: ouvert.map_or(0, |b| crate::colons::presents(&s.habitants, b)),
+        fiche: match ouvert {
             Some(b) => Some(commandement::fiche_batiment(b, &s.batiments, &s.unites, c, &textes)),
             None => commandement::fiche_vehicule(&sel.selection, &unites, &aeronefs, &s.passagers, c, &textes),
         },
@@ -378,11 +394,13 @@ fn vehicules(p: &mut ChildSpawnerCommands, e: &crate::depannage::Etat) {
     }
 }
 
-/// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous.
+/// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous ; `habitants` : les
+/// colons qui y vivent.
 pub(super) fn fiche(
     p: &mut ChildSpawnerCommands,
     f: &commandement::Fiche,
     unites: &[beta1_common::protocol::UniteVue],
+    habitants: u32,
 ) {
     use commandement::Contenant;
     let batiment = f.contenant == Contenant::Batiment;
@@ -409,6 +427,7 @@ pub(super) fn fiche(
                 l.spawn(titre(&f.nom, 26.0));
             }
             let compte = match (f.nombre, batiment) {
+                (0, true) if habitants > 0 => format!("Logement : {}", crate::colons::en_mots(habitants)),
                 (0, true) => "Personne à l'intérieur".to_owned(),
                 (0, false) => "Personne à bord".to_owned(),
                 (n, _) => format!("{dedans} : {n}"),
@@ -423,6 +442,9 @@ pub(super) fn fiche(
                 bouton_fiche(l, tous, BoutonFiche::Ordres(o, tous));
             }
         });
+        if habitants > 0 && f.nombre > 0 {
+            b.spawn(texte(format!("Logement : {}", crate::colons::en_mots(habitants)), 17.0, DOUX));
+        }
         if f.zombies > 0 {
             let s = if f.zombies > 1 { "s" } else { "" };
             b.spawn(texte(format!("{} zombie{s} entré{s}", f.zombies), 17.0, CUIVRE));
@@ -479,6 +501,7 @@ pub(super) fn fiche_cliquee(
     connection: Option<NonSend<Connection>>,
     souris: Res<ButtonInput<MouseButton>>,
     mut choisir: MessageWriter<crate::app::Choisir>,
+    mut saisir: MessageWriter<saisie::Saisir>,
     mut toast: ResMut<Toast>,
     mut boutons: Query<(&BoutonFiche, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
@@ -496,6 +519,9 @@ pub(super) fn fiche_cliquee(
     match clic {
         Some(BoutonFiche::Choisir(n)) => {
             choisir.write(crate::app::Choisir { unites: std::iter::once(n).collect(), oublier_batiment: true });
+        }
+        Some(BoutonFiche::Installer) => {
+            saisir.write(saisie::Saisir::Installer);
         }
         Some(BoutonFiche::Ordres(ordres, nom)) => {
             let Some(c) = &connection else { return };

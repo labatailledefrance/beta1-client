@@ -19,12 +19,14 @@ use std::cmp::Reverse;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
 
 use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
+use crate::controle::ControleRes;
 use crate::state::ClientState;
 use crate::textes::Textes;
 
@@ -171,6 +173,8 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::PontDetruit => "Pont détruit",
         GenreAlerte::Vote => "Vote ouvert",
         GenreAlerte::ExplosionNucleaire => "Explosion nucléaire",
+        GenreAlerte::ColonieMenacee => "Colonie menacée",
+        GenreAlerte::ColonieAffamee => "Colonie affamée",
     }
 }
 
@@ -180,8 +184,13 @@ fn vers(genre: GenreAlerte, n: u32, pos: Pos) -> Vers {
 }
 
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
-/// numéro si on ne la voit pas, ou plus), le numéro du vote.
-fn en_mots(s: &ClientState, textes: Option<&Textes>, g: GenreAlerte, n: u32) -> String {
+/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie.
+fn en_mots(
+    s: &ClientState,
+    (textes, communes): (Option<&Textes>, Option<&Communes>),
+    g: GenreAlerte,
+    n: u32,
+) -> String {
     let noms = s.catalogue.as_ref().zip(textes);
     let vise = if g.de_construction() {
         let construction = s.constructions.values().flatten().find(|c| c.numero == n);
@@ -193,6 +202,10 @@ fn en_mots(s: &ClientState, textes: Option<&Textes>, g: GenreAlerte, n: u32) -> 
         nom.unwrap_or_else(|| format!("unité {n}"))
     } else if g == GenreAlerte::Vote {
         format!("n° {n}")
+    } else if let (GenreAlerte::ColonieMenacee | GenreAlerte::ColonieAffamee, Some(c)) =
+        (g, communes.and_then(|c| c.commune(n)))
+    {
+        c.nom.clone()
     } else {
         return genre(g).to_owned();
     };
@@ -380,7 +393,7 @@ pub(super) fn journal(
     mut panneau: Query<&mut Node, With<PanneauJournal>>,
     contenu: Query<Entity, With<ListeJournal>>,
     menu: Res<super::options::Menu>,
-    place: Res<Place>,
+    (place, controle): (Res<Place>, Option<Res<ControleRes>>),
     mut fait: Local<Option<PageFaite>>,
 ) {
     let s = &state.0;
@@ -425,6 +438,7 @@ pub(super) fn journal(
         return;
     }
     let zone = vue.0.as_ref().map_or(0, |v| v.zone());
+    let communes = controle.as_ref().and_then(|c| c.communes());
     let (entrees, pages) = j.page(j.page, place.journal);
     let page = j.page.min(pages - 1);
     let total = j.entrees.len();
@@ -436,7 +450,7 @@ pub(super) fn journal(
                 Some(h) => format!("réglée à {h}"),
                 None => "en cours".to_owned(),
             };
-            (format!("{debut} · {}", en_mots(s, sel.textes.as_ref(), e.genre, e.unite)), fin)
+            (format!("{debut} · {}", en_mots(s, (sel.textes.as_ref(), communes), e.genre, e.unite)), fin)
         })
         .collect();
     let voulu = (page, pages, lignes);
@@ -516,7 +530,7 @@ pub(super) fn liste(
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
     contenu: Query<Entity, With<ListeAlertes>>,
-    (place, journal): (Res<Place>, Res<Journal>),
+    (place, journal, controle): (Res<Place>, Res<Journal>, Option<Res<ControleRes>>),
     mut faite: Local<Lignes>,
 ) {
     let s = &state.0;
@@ -535,7 +549,8 @@ pub(super) fn liste(
             }
         }
     }
-    let mots = |a: &AlerteVue| en_mots(s, sel.textes.as_ref(), a.genre, a.unite);
+    let communes = controle.as_ref().and_then(|c| c.communes());
+    let mots = |a: &AlerteVue| en_mots(s, (sel.textes.as_ref(), communes), a.genre, a.unite);
     let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, mots);
     if let Ok(mut n) = panneau.single_mut() {
         // Le journal ouvert en tient lieu.
@@ -591,12 +606,13 @@ mod tests {
     #[test]
     fn une_construction_disparue_garde_son_numero() {
         let s = ClientState::default();
-        let mots = |g| en_mots(&s, None, g, 5);
+        let mots = |g| en_mots(&s, (None, None), g, 5);
         assert_eq!(mots(GenreAlerte::ConstructionDetruite), "Construction détruite · n° 5");
         assert_eq!(mots(GenreAlerte::Attaquee), "Unité attaquée · unité 5");
         // Le numéro d'une traversée ou d'une explosion ne dit rien au joueur.
         assert_eq!(mots(GenreAlerte::PontDetruit), "Pont détruit");
         assert_eq!(mots(GenreAlerte::Vote), "Vote ouvert · n° 5");
+        assert_eq!(mots(GenreAlerte::ColonieAffamee), "Colonie affamée", "communes pas encore reçues");
     }
 
     #[test]
