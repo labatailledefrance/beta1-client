@@ -120,6 +120,7 @@ mod tests {
             hauteur: 1.3,
             poids: 1,
             pieces: 1,
+            unite: None,
         };
         ReglesEpaves {
             ecart: 40.0,
@@ -131,6 +132,7 @@ mod tests {
             cout: 10,
             ressource: IdRessource(0),
             modeles: vec![modele],
+            remise: None,
         }
     }
 

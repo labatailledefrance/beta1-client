@@ -29,6 +29,7 @@ pub fn nom(g: GenreAction) -> &'static str {
         GenreAction::Attelage => "Attelage",
         GenreAction::Reparation => "Réparation",
         GenreAction::Instruction => "Instruction",
+        GenreAction::RemiseEnRoute => "Remise en route",
     }
 }
 
@@ -50,6 +51,7 @@ pub fn nom_tache(t: Tache) -> &'static str {
         Tache::Emballer => "Emballer",
         Tache::Transvaser => "Transvaser",
         Tache::Depanner => "Dépanner",
+        Tache::RemettreEnRoute => "Remettre en route",
         Tache::Eteindre => "Éteindre le feu",
         Tache::Instruire => "S'instruire",
     }

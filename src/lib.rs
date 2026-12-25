@@ -159,6 +159,7 @@ mod pixel;
 /// Toutes les unités sur la carte et le globe (C-02).
 mod positions;
 pub mod prevision;
+mod remises;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;

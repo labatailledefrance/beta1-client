@@ -447,6 +447,9 @@ impl Livre<'_> {
                 if v.places > 0 {
                     s.ligne("Places", v.places.to_string());
                 }
+                if v.conducteur {
+                    s.ligne("Conduite", "un de ses passagers".to_owned());
+                }
                 self.lien_ressource(&mut s, v.carburant, v.reservoir);
                 if v.consommation > 0.0 {
                     s.ligne("Autonomie", distance(v.reservoir / v.consommation));
