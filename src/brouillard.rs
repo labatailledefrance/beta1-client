@@ -16,7 +16,7 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{ActivesVues, COTE_ACTIVES};
 
 use crate::app::{CouchesPopulation, GlobeRes, StateRes, VueRes};
-use crate::calques::Calques;
+use crate::calques::{Calques, Couche};
 use crate::relief::VISIBLE;
 use crate::vue::{Vue, lisse};
 
@@ -75,9 +75,14 @@ fn voiler(
     fenetres: Query<&Window>,
     mut b: ResMut<Brouillard>,
 ) {
-    let (true, false, Some(v), Some(vue), Some(pop), Ok(f)) =
-        (calques.brouillard, globe.actif(), &state.0.actives, &vue.0, &population.population, fenetres.single())
-    else {
+    let (true, false, Some(v), Some(vue), Some(pop), Ok(f)) = (
+        calques.montre(Couche::Brouillard),
+        globe.actif(),
+        &state.0.actives,
+        &vue.0,
+        &population.population,
+        fenetres.single(),
+    ) else {
         b.voile = Vec4::ZERO;
         return;
     };

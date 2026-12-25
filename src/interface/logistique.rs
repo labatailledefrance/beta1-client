@@ -310,7 +310,7 @@ pub(super) fn dessiner(
     pose: Res<Pose>,
     mut gizmos: Gizmos,
 ) {
-    let couche = calques.depots;
+    let couche = calques.montre(crate::calques::Couche::Depots);
     if !(couche || matches!(*a, Affichage::Logistique | Affichage::Construction)) || globe.actif() {
         return;
     }

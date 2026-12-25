@@ -797,7 +797,9 @@ pub(super) fn placer_couches(
     // et quand la couche « Densité » est éteinte (C-02).
     // La vue contrôle, opaque, remplace la densité tant qu'elle est allumée (on ne verrait que
     // ses carrés au bord de la mer, là où la carte n'a pas de commune).
-    let montrer = calques.zombies && calques.par_commune().is_none() && (actif || dist > crate::relief::VISIBLE);
+    let montrer = calques.montre(crate::calques::Couche::Densite)
+        && calques.par_commune().is_none()
+        && (actif || dist > crate::relief::VISIBLE);
     let cacher = |q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>, e: Entity| {
         if !montrer
             && let Ok((_, mut vis, _)) = q.get_mut(e)

@@ -246,7 +246,7 @@ pub(crate) fn afficher(
     let k = crate::accessibilite::echelle_ui();
     let taille = Vec2::new(f.width(), f.height()) / k;
     let mut barres = Vec::new();
-    if calques.avancement && !globe.actif() {
+    if calques.montre(crate::calques::Couche::Avancement) && !globe.actif() {
         let carte = (communes.as_ref().and_then(|c| c.lues()), lieux.as_deref());
         for a in actions(&state.0, carte, &ex, v.distance(f.height()) <= CHANTIERS_JUSQU_A) {
             // Sur la carte, sans relief, la hauteur n'a pas de sens : au-dessus de l'icône.

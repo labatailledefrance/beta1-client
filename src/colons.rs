@@ -135,7 +135,7 @@ fn etiqueter(
     let k = crate::accessibilite::echelle_ui();
     let taille = Vec2::new(f.width(), f.height()) / k;
     let mut places = Vec::new();
-    if calques.colons && !globe.actif() && v.distance(f.height()) <= PORTEE {
+    if calques.montre(crate::calques::Couche::Colons) && !globe.actif() && v.distance(f.height()) <= PORTEE {
         for &(p, hauteur, n) in toits.liste.iter().filter(|(p, ..)| p.tile.zone() == v.zone()) {
             let toit = sol(v, Some(&*terrain), p) + Vec3::Z * (hauteur + AU_DESSUS);
             let Ok(e) = cam.world_to_viewport(gt, toit) else { continue };

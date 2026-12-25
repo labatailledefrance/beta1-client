@@ -384,7 +384,11 @@ fn recolorer(
 /// Symbole d'un lieu : sa forme au centre d'un cercle `r`, face à la caméra (`q`), en `p`.
 fn symbole(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, forme: Forme, c: Color) {
     gizmos.circle(Isometry3d::new(p, q), r, c).resolution(10);
-    let r = r * 0.45;
+    figure(gizmos, p, q, r * 0.45, forme, c);
+}
+
+/// Une forme de rayon `r`, face à la caméra (`q`), en `p`.
+pub(crate) fn figure(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, forme: Forme, c: Color) {
     match crate::lieux::sommets(forme) {
         None => {
             gizmos.circle(Isometry3d::new(p, q), r, c).resolution(8);

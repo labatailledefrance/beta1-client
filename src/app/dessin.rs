@@ -274,7 +274,7 @@ pub(super) fn dessiner(
         serveur,
         &unites.extrapolation,
         &sel,
-        calques.cercles,
+        calques.montre(crate::calques::Couche::Cercles),
         &mut modeles,
         &mut gizmos,
     );
@@ -328,7 +328,7 @@ pub(super) fn dessiner(
                 chasse,
                 feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
             });
-            if chasse && calques.cercles {
+            if chasse && calques.montre(crate::calques::Couche::Cercles) {
                 gizmos.circle(Isometry3d::from_translation(pieds), ANNEAU_PIEDS, orange).resolution(12);
             }
             continue;

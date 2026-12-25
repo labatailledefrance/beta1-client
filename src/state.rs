@@ -9,10 +9,10 @@ use beta1_common::catalogue::{Catalogue, IdUnite, Scenario, TypeConstruction};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
-    ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
-    ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile,
-    MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte,
-    SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, UniteVue,
+    ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
+    ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
+    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue,
+    RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -219,6 +219,10 @@ pub struct ClientState {
     pub meteo: MeteoLocale,
     /// Prévision au centre de la vue, à partir de l'heure qu'il est (dernière reçue ; vide avant).
     pub prevision: PrevisionVue,
+    /// Météo du territoire de la vue (C-02), et le tick où elle a été envoyée ; `None` avant, ou sans prévision.
+    pub carte_meteo: Option<(u64, CarteMeteo)>,
+    /// Constructions bâties qui ont un rôle, partout (C-02), numéros croissants.
+    pub installations: Vec<InstallationVue>,
     /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
     pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
     /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
@@ -317,6 +321,8 @@ impl Default for ClientState {
             horloge: None,
             meteo: MeteoLocale::CALME,
             prevision: PrevisionVue::AUCUNE,
+            carte_meteo: None,
+            installations: Vec::new(),
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
             deblayees: Arc::default(),
@@ -423,7 +429,8 @@ impl ClientState {
         }
     }
 
-    /// Garde le dernier état de ce qui ne dépend pas de la vue : unités et navires de tout le pays, ses lieux.
+    /// Garde le dernier état de ce qui ne dépend pas de la vue : unités et navires de tout le pays, ses lieux, ses
+    /// constructions utiles, son temps, la dissuasion.
     fn garder_pays(&mut self, m: ServerMessage) {
         match m {
             ServerMessage::Positions { positions, .. } => {
@@ -442,6 +449,11 @@ impl ClientState {
             ServerMessage::Production { sites, .. } => {
                 self.productions = sites.into_iter().map(|v| ((v.categorie, v.rang), v)).collect();
             }
+            ServerMessage::Nucleaire { explosions } => self.nucleaires = explosions,
+            ServerMessage::Votes { tick, votes } => (self.tick_votes, self.votes) = (tick, votes),
+            ServerMessage::Dissuasion(d) => self.dissuasion = d,
+            ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
+            ServerMessage::Installations { installations, .. } => self.installations = installations,
             _ => {}
         }
     }
@@ -635,12 +647,6 @@ impl ClientState {
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Prevision(v)), ConnectionStatus::Connected) => self.prevision = v,
-            (Ok(ServerMessage::Nucleaire { explosions }), ConnectionStatus::Connected) => self.nucleaires = explosions,
-            (Ok(ServerMessage::Votes { tick, votes }), ConnectionStatus::Connected) => {
-                self.votes = votes;
-                self.tick_votes = tick;
-            }
-            (Ok(ServerMessage::Dissuasion(d)), ConnectionStatus::Connected) => self.dissuasion = d,
             (
                 Ok(
                     m @ (ServerMessage::Positions { .. }
@@ -649,7 +655,12 @@ impl ClientState {
                     | ServerMessage::Poches { .. }
                     | ServerMessage::Garnisons { .. }
                     | ServerMessage::Energie { .. }
-                    | ServerMessage::Production { .. }),
+                    | ServerMessage::Production { .. }
+                    | ServerMessage::Nucleaire { .. }
+                    | ServerMessage::Votes { .. }
+                    | ServerMessage::Dissuasion(_)
+                    | ServerMessage::CarteMeteo { .. }
+                    | ServerMessage::Installations { .. }),
                 ),
                 ConnectionStatus::Connected,
             ) => self.garder_pays(m),
@@ -932,6 +943,23 @@ pub(crate) mod tests {
         s.receive(&ServerMessage::Energie { tick: 10, centrales: vec![0, EN_MARCHE], secours }.encode());
         assert_eq!((s.energie.centrale(0), s.energie.centrale(1)), (Etape::Arret, Etape::EnMarche));
         assert_eq!(s.energie.courant((12, 3)), Courant::Groupes);
+    }
+
+    #[test]
+    fn couches_de_la_carte_recues() {
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        assert!(s.carte_meteo.is_none() && s.installations.is_empty());
+        let points = vec![MeteoLocale::CALME; 4];
+        let carte = CarteMeteo { sud: 48_000, ouest: -5_000, pas: 250, lignes: 2, colonnes: 2, points };
+        s.receive(&ServerMessage::CarteMeteo { tick: 7, carte: carte.clone() }.encode());
+        assert_eq!(s.carte_meteo, Some((7, carte)));
+        let pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [1.0, 2.0] };
+        let hopital = InstallationVue { numero: 4, genre: 1, pos };
+        for liste in [vec![hopital], Vec::new()] {
+            s.receive(&ServerMessage::Installations { tick: 8, installations: liste.clone() }.encode());
+            assert_eq!(s.installations, liste);
+        }
     }
 
     #[test]
