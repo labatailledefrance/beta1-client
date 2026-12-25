@@ -997,7 +997,7 @@ pub fn porteurs_fret(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVu
 }
 
 /// Où décharger, d'après le clic en `p` : sur une unité (à `rayon` m) auprès d'elle,
-/// sinon près du centre d'un dépôt (à `rayon` m, 15 m au moins) dans ce dépôt, sinon
+/// sinon près du centre d'un dépôt ouvert (à `rayon` m, 15 m au moins) dans ce dépôt, sinon
 /// au sol en ce point. `unites` : (numéro, position) des unités qu'on peut ravitailler.
 pub fn destination(p: Pos, depots: &[DepotVue], unites: &[(u32, Pos)], rayon: f32) -> Destination {
     let plus_proche = |l: &mut dyn Iterator<Item = (u32, Pos)>, r: f32| {
@@ -1006,7 +1006,7 @@ pub fn destination(p: Pos, depots: &[DepotVue], unites: &[(u32, Pos)], rayon: f3
     if let Some(n) = plus_proche(&mut unites.iter().copied(), rayon) {
         return Destination::Unite(n);
     }
-    if let Some(n) = plus_proche(&mut depots.iter().map(|d| (d.numero, d.pos)), rayon.max(15.0)) {
+    if let Some(n) = plus_proche(&mut depots.iter().filter(|d| !d.ferme).map(|d| (d.numero, d.pos)), rayon.max(15.0)) {
         return Destination::Depot(n);
     }
     Destination::Point(p)
@@ -1921,6 +1921,7 @@ pub(crate) mod tests {
             emballes: vec![],
             conteneurs: vec![],
             mairie: false,
+            ferme: false,
             ruine: None,
             navire: None,
             fosse: None,
