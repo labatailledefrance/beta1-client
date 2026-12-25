@@ -665,7 +665,10 @@ mod tests {
             vehicule: Some(Motorisation {
                 places,
                 conducteur: false,
+                ouvert: None,
+                tireurs: 0,
                 carburant: beta1_common::catalogue::IdRessource(0),
+                secours: None,
                 reservoir: 500.0,
                 consommation: 0.0007,
                 debit_plein: 1.7,
@@ -713,6 +716,7 @@ mod tests {
                 envergure: 16.3,
                 places: 20,
                 carburant: beta1_common::catalogue::IdRessource(0),
+                secours: None,
                 reservoir: 2500.0,
                 consommation: 0.18,
                 debit_plein: 6.7,
