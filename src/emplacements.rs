@@ -15,6 +15,7 @@ use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::protocol::{AeronefVue, Consigne, PhaseVol};
 
 use crate::constructions::Vue;
+use crate::crateres::Coupures;
 
 /// Un emplacement bâti, rattaché à sa piste.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +44,15 @@ pub fn emplacements(
             Some(Emplacement { numero: v.numero, piste, gabarit: e.gabarit })
         })
         .collect()
+}
+
+/// Ce que les cratères laissent de ces pistes, comme le serveur en juge (B-05) : le plus long tronçon
+/// intact de chacune, sans celles qui n'en sont plus. `bande` : celle des règles du catalogue.
+pub fn entamees(pistes: Vec<(RefPiste, Piste)>, coupures: &Coupures, bande: f32) -> Vec<(RefPiste, Piste)> {
+    let crateres = || {
+        coupures.iter().flat_map(|(t, c)| c.crateres.iter().map(move |x| (Pos { tile: *t, local: x.local }, x.rayon)))
+    };
+    pistes.into_iter().filter_map(|(r, p)| Some((r, p.utilisable(r.tile, crateres(), bande)?))).collect()
 }
 
 /// Emplacements pris : ceux où un avion stationne ou vers lesquels il roule.
@@ -111,6 +121,7 @@ pub fn bloque(a: &AeronefVue, avion: bool) -> bool {
 mod tests {
     use super::*;
     use beta1_common::geo::TileId;
+    use beta1_common::protocol::{CoupuresTile, CratereVue};
 
     const T: TileId = TileId { ix: 104, iy: 6848 };
 
@@ -137,5 +148,24 @@ mod tests {
             refus_poser(900.0, c, p, &pistes, &e, &BTreeSet::new()),
             Some("aucune piste en dur assez longue près de ce point")
         );
+    }
+
+    #[test]
+    fn un_cratere_raccourcit_la_piste_ou_la_coupe() {
+        let vue = |x: f32| CratereVue { local: [x, 3.0], rayon: 3.7, coupe: false };
+        let coupures = |x: f32| {
+            let c = CoupuresTile { tile: T, crateres: vec![vue(x)], ponts: Vec::new() };
+            entamees(vec![piste()], &[(T, c)].into(), 7.5)
+        };
+        // Au bout : il en reste de quoi faire ; au milieu : deux moitiés trop courtes pour un chasseur.
+        let p = Pos { tile: T, local: [0.0, 0.0] };
+        let e = [Emplacement { numero: 7, piste: piste().0, gabarit: Gabarit::Chasseur }];
+        let refus =
+            |pistes: &[(RefPiste, Piste)]| refus_poser(450.0, Gabarit::Chasseur, p, pistes, &e, &BTreeSet::new());
+        let au_bout = coupures(-400.0);
+        assert!(au_bout[0].1.longueur > 850.0 && au_bout[0].1.longueur < 950.0);
+        assert_eq!(refus(&au_bout), None);
+        assert_eq!(refus(&coupures(0.0)), Some("aucune piste en dur assez longue près de ce point"));
+        assert_eq!(entamees(vec![piste()], &Coupures::new(), 7.5), [piste()]);
     }
 }

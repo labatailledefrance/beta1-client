@@ -307,10 +307,17 @@ pub struct RouteExt {
     /// Ligne des feux ; passage piéton : longueur, largeur d'une bande, vide.
     #[uniform(102)]
     pub passage: Vec4,
-    /// Voies ferrées : entraxe de deux voies (x).
+    /// Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y).
     #[uniform(103)]
     pub rails: Vec4,
+    /// Trous où rien n'est dessiné (B-05, [`percer`]), deux vecteurs chacun : centre et rayon (x, y, z),
+    /// dans le repère du rendu ; altitudes entre lesquelles il perce (x, y).
+    #[uniform(104)]
+    pub trous: [Vec4; 2 * TROUS],
 }
+
+/// Trous des routes et des ponts, au plus : les plus proches du point visé.
+pub const TROUS: usize = 32;
 
 impl RouteExt {
     /// Uniformes du marquage de l'affichage.
@@ -328,13 +335,32 @@ impl RouteExt {
             lignes: Vec4::new(v(m.voie), v(m.amont), v(m.transversales[0]), v(m.transversales[1])),
             passage: Vec4::new(v(m.transversales[2]), v(m.passage[0]), v(m.passage[1]), v(m.passage[2])),
             rails: Vec4::new(v(m.ouvrages.rails[1]), 0.0, 0.0, 0.0),
+            trous: [Vec4::ZERO; 2 * TROUS],
         }
     }
+
+    /// Le matériau est percé de ces trous, et d'eux seuls.
+    pub fn est_perce(&self, trous: &[[Vec4; 2]]) -> bool {
+        self.rails.y == trous.len() as f32 && self.trous.iter().zip(trous.as_flattened()).all(|(a, b)| a == b)
+    }
+}
+
+/// Perce les routes et les ponts de `trous` ([`TROUS`] au plus). Percé, le matériau est découpé
+/// (`AlphaMode::Mask`) : la prépasse et les ombres suivent ; intact, il n'en paie pas le prix.
+pub fn percer(m: &mut MatRoute, trous: &[[Vec4; 2]]) {
+    let n = trous.len().min(TROUS);
+    m.extension.trous = [Vec4::ZERO; 2 * TROUS];
+    m.extension.trous[..2 * n].copy_from_slice(trous[..n].as_flattened());
+    m.extension.rails.y = n as f32;
+    m.base.alpha_mode = if n > 0 { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque };
 }
 
 impl MaterialExtension for RouteExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/routes.wesl".into()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/routes_prepasse.wesl".into()
     }
 }
 
@@ -514,6 +540,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/detail_prepasse.wesl");
         bevy::asset::embedded_asset!(app, "shaders/sol.wesl");
         bevy::asset::embedded_asset!(app, "shaders/routes.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/routes_prepasse.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_prepasse.wesl");

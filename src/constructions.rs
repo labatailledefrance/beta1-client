@@ -619,7 +619,7 @@ pub(crate) fn valider_ligne_sur(
     voisins: &[Vue],
     zombies: &[Pos],
 ) -> Vec<Placement> {
-    let (altitude, constructible) = (|q| terrain.altitude(q), |t, k| terrain.constructible(t, k));
+    let (altitude, constructible) = (|q| terrain.altitude_d_avant(q), |t, k| terrain.constructible(t, k));
     valider_ligne(catalogue, premier, centres, voisins, zombies, altitude, constructible)
 }
 
@@ -998,7 +998,7 @@ pub(crate) fn afficher(
     for (c, teinte) in &visibles {
         let Some(t) = catalogue.constructions().get(usize::from(c.genre)) else { continue };
         let e = Emprise::de(t, c.pos, c.cap);
-        let Some((base0, sols)) = base_au_sol(&e, |p| terrain.altitude(p)) else { continue };
+        let Some((base0, sols)) = base_au_sol(&e, |p| terrain.altitude_d_avant(p)) else { continue };
         let cle = Cle {
             genre: c.genre,
             teinte: *teinte,
@@ -1048,6 +1048,7 @@ pub(crate) fn nom_refus(r: RefusChantier) -> &'static str {
         RefusChantier::Piste => "aucune piste en dur à portée",
         RefusChantier::Incinerateur => "un incinérateur déjà dans la commune",
         RefusChantier::Rien => "rien à remettre en état dessous",
+        RefusChantier::Cratere => "cratère à combler d'abord",
     }
 }
 

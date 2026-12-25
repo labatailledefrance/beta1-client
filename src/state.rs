@@ -133,6 +133,10 @@ pub struct ClientState {
     pub version_corps: u64,
     /// Constructions et chantiers des tiles proches (dernier état reçu de chacune), numéros croissants.
     pub constructions: BTreeMap<TileId, Vec<ConstructionVue>>,
+    /// Cratères et ponts touchés des tiles proches (B-05), dernier état reçu de chacune.
+    pub coupures: crate::crateres::Coupures,
+    /// Incrémenté à chaque message de coupures.
+    pub version_coupures: u64,
     /// Ce qui manque aux chantiers de ces tiles, qu'aucun dépôt à leur portée n'a : à livrer.
     pub manques: BTreeMap<TileId, Vec<beta1_common::protocol::ManqueChantier>>,
     /// Derniers accusés des poses de ce client : (numéro d'arrivée, jeton, éléments, refus) ;
@@ -242,6 +246,8 @@ impl Default for ClientState {
             corps: BTreeMap::new(),
             version_corps: 0,
             constructions: BTreeMap::new(),
+            coupures: BTreeMap::new(),
+            version_coupures: 0,
             manques: BTreeMap::new(),
             accuses: Vec::new(),
             version_constructions: 0,
@@ -321,6 +327,15 @@ pub fn ordre(mut unites: Vec<u32>, consigne: beta1_common::protocol::Consigne) -
     unites.dedup();
     unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
     (!unites.is_empty()).then(|| ClientMessage::Ordre { unites, consigne }.encode())
+}
+
+/// Garde le dernier état reçu d'une tile ; vide, il n'y a plus rien à y garder.
+fn garder<T>(de: &mut BTreeMap<TileId, T>, tile: TileId, etat: T, vide: impl Fn(&T) -> bool) {
+    if vide(&etat) {
+        de.remove(&tile);
+    } else {
+        de.insert(tile, etat);
+    }
 }
 
 impl ClientState {
@@ -482,18 +497,16 @@ impl ClientState {
             }
             (Ok(ServerMessage::Constructions { tiles, .. }), ConnectionStatus::Connected) => {
                 for t in tiles {
-                    if t.manques.is_empty() {
-                        self.manques.remove(&t.tile);
-                    } else {
-                        self.manques.insert(t.tile, t.manques);
-                    }
-                    if t.liste.is_empty() {
-                        self.constructions.remove(&t.tile);
-                    } else {
-                        self.constructions.insert(t.tile, t.liste);
-                    }
+                    garder(&mut self.manques, t.tile, t.manques, Vec::is_empty);
+                    garder(&mut self.constructions, t.tile, t.liste, Vec::is_empty);
                 }
                 self.version_constructions += 1;
+            }
+            (Ok(ServerMessage::Coupures { tiles, .. }), ConnectionStatus::Connected) => {
+                for t in tiles {
+                    garder(&mut self.coupures, t.tile, t, |t| t.crateres.is_empty() && t.ponts.is_empty());
+                }
+                self.version_coupures += 1;
             }
             (Ok(ServerMessage::AccusePose { jeton, elements, refus }), ConnectionStatus::Connected) => {
                 self.noter_accuse(jeton, elements, refus)

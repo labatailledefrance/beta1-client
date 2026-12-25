@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use bevy::prelude::*;
 
 use beta1_common::catalogue::{Catalogue, TypeConstruction};
+use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::ElementPose;
 
@@ -17,6 +18,7 @@ use super::{
 };
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
+use crate::crateres;
 use crate::interface::{Affichage, SourisSurInterface};
 use crate::reseau::Connection;
 use crate::state::{ClientState, ConnectionStatus};
@@ -66,7 +68,8 @@ impl Monde<'_> {
         emprise_refusee(self.catalogue, x, sous, |t, k| self.terrain.constructible(t, k))
     }
 
-    /// Le placement, avec le refus que les pistes et les incinérateurs de la commune lui opposeraient.
+    /// Le placement, avec le refus que les cratères, les pistes et les incinérateurs de la commune lui
+    /// opposeraient.
     fn controler(&self, x: Placement) -> Placement {
         let lieu = || {
             let t = self.catalogue.constructions().get(usize::from(x.genre))?;
@@ -74,6 +77,8 @@ impl Monde<'_> {
                 Some("Aucune piste en dur à portée")
             } else if incinerateur(t) && self.commune_servie(x.pos) {
                 Some("Un incinérateur est déjà dans cette commune")
+            } else if x.niveau == 0 {
+                crateres::refus(&self.state.coupures, t, &Emprise::de(t, x.pos, x.cap))
             } else {
                 None
             }
@@ -104,7 +109,7 @@ impl Monde<'_> {
     fn element(&self, genre: u16, p: Pos, cap: u8, (libre, dessus): (bool, bool)) -> Option<Placement> {
         let voisins = vues(self.state, p, RAYON_VOISINS);
         let zombies = self.zombies(p, RAYON_VOISINS);
-        let altitude = |q| self.terrain.altitude(q);
+        let altitude = |q| self.terrain.altitude_d_avant(q);
         let mut x = placer_avec(self.catalogue, genre, p, cap, libre, dessus, &voisins, &zombies, altitude)?;
         if x.refus.is_none() && self.mauvais_terrain(&x, &sous_voisins(self.catalogue, &voisins)) {
             x.refus = Some(TERRAIN);
@@ -134,7 +139,7 @@ impl Monde<'_> {
         let rayon = plan::rayon(self.catalogue, x) + RAYON_VOISINS;
         let voisins = vues(self.state, pivot, rayon);
         let zombies = self.zombies(pivot, rayon);
-        let (altitude, constructible) = (|q| self.terrain.altitude(q), |t, k| self.terrain.constructible(t, k));
+        let (altitude, constructible) = (|q| self.terrain.altitude_d_avant(q), |t, k| self.terrain.constructible(t, k));
         let elements = plan::valider(self.catalogue, x, (pivot, tour), &voisins, &zombies, altitude, constructible);
         let elements = elements.into_iter().map(|x| self.controler(x)).collect();
         Some(PlanPose { plan, pivot, tour, elements })
