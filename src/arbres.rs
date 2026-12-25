@@ -183,7 +183,7 @@ pub struct Foret {
     pub brulees_vues: u32,
     /// Sens de la chute des arbres couchés, par rang.
     couches: Vec<Option<[f32; 2]>>,
-    /// Arbres couchés que le génie a dégagés, par rang.
+    /// Arbres couchés que le génie a dégagés, ou arrachés par ses terrassements, par rang.
     degages: Vec<bool>,
     /// Cases de la tile que barrent des arbres couchés (une par bit ; vide : aucune), et celles qu'ils
     /// barrent chez ses voisines ; le génie en a peut-être dégagé depuis.
@@ -300,6 +300,18 @@ impl Foret {
                 cases.push((self.tile, case(a.pos)));
             }
             if 2 * cases.iter().filter(|c| eboulis.degagee(**c)).count() >= cases.len() {
+                self.degages[i] = true;
+                self.sales[morceau(a.pos)] = true;
+                self.version += 1;
+            }
+        }
+    }
+
+    /// Arrache les arbres qu'un fossé ou un talus a sous lui (B-05) : `dessus` dit si un point (m) y est. Comblé
+    /// ou aplani, le terrain reste nu.
+    pub fn arracher(&mut self, dessus: impl Fn([f32; 2]) -> bool) {
+        for (i, a) in self.arbres.iter().enumerate() {
+            if !self.degages[i] && dessus(a.pos) {
                 self.degages[i] = true;
                 self.sales[morceau(a.pos)] = true;
                 self.version += 1;
@@ -670,6 +682,18 @@ pub(crate) mod tests {
         f.degager(&eboulis(&cases), &e);
         assert!(f.degages[i] && f.version > version && f.sales[morceau(f.arbres[i].pos)]);
         assert!(!f.presents(morceau(f.arbres[i].pos)).any(|k| k == i));
+    }
+
+    #[test]
+    fn un_fosse_arrache_les_arbres_au_dessus() {
+        let mut f = foret().0;
+        f.sales.fill(false);
+        let pied = f.arbres[0].pos;
+        f.arracher(|p| p == pied);
+        assert!(f.degages[0] && f.sales[morceau(pied)] && f.version == 1);
+        assert!(!f.presents(morceau(pied)).any(|k| k == 0));
+        f.arracher(|p| p == pied);
+        assert_eq!(f.version, 1, "une seule fois");
     }
 
     #[test]

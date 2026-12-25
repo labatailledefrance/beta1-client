@@ -1,11 +1,13 @@
-//! Cratères et ponts tombés, posés dans le monde (B-05) : le relief proche des tiles creusées se
-//! refait ([`crate::crateres`]), et le matériau des routes est **percé** où il n'y a plus de chaussée.
+//! Cratères, terrassements et ponts tombés, posés dans le monde (B-05) : le relief proche des tiles
+//! façonnées se refait ([`crate::crateres`]), et le matériau des routes est **percé** où il n'y a plus
+//! de chaussée.
 //!
 //! Percer dans le shader évite de garder en mémoire les maillages des routes pour les recouper : la
 //! liste des trous les plus proches suffit, revue quand elle change.
 
 use std::sync::Arc;
 
+use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::PONT_DETRUIT;
 use bevy::prelude::*;
@@ -14,6 +16,7 @@ use super::{Terrain, Tuile};
 use crate::crateres::Trous;
 use crate::rendu::{MatRoute, TROUS};
 use crate::state::ClientState;
+use crate::terrassements::tranchees;
 use crate::vue::Vue;
 
 /// Au-dessus et au-dessous du sol d'un cratère, ce qu'il perce (m) : sa chaussée, pas le pont qui
@@ -22,37 +25,57 @@ const EPAISSEUR: f32 = 1.5;
 /// Au-dessous et au-dessus du tablier, ce que perd une travée tombée (m) : le tablier et ses
 /// garde-corps, pas le pied des piles ni la route d'en bas.
 const TRAVEE: [f32; 2] = [3.0, 12.0];
+/// Ce qu'une tranchée perce de plus que sa demi-largeur (m) : la chaussée casse à son bord, pas dans son flanc.
+const BORD: f32 = 0.3;
+/// Pas du relevé du sol le long d'une tranchée (m).
+const PAS_TRANCHEE: f32 = 8.0;
 
-/// Cratères d'une tile, et ce qu'en montre son relief.
+/// Cratères et terrassements d'une tile, et ce qu'en montre son relief.
 #[derive(Debug, Default)]
 pub(super) struct Creuse {
-    /// Version des coupures dont ils viennent (`None` : pas encore lues).
-    version: Option<u64>,
-    /// Les cratères qui la touchent.
+    /// Versions des coupures et des constructions dont ils viennent (`None` : pas encore lues).
+    version: Option<(u64, u64)>,
+    /// Ceux qui la touchent.
     pub trous: Option<Arc<Trous>>,
     /// Le relief proche ne les montre pas encore.
     pub a_refaire: bool,
 }
 
-/// Chaque tile prête prend ses cratères quand le serveur en donne de nouveaux, ou quand elle arrive.
+/// Tranchées des fossés bâtis, et la version des constructions dont elles viennent.
+#[derive(Debug, Default)]
+pub(super) struct Tranchees {
+    version: Option<u64>,
+    liste: Vec<Emprise>,
+}
+
+/// Chaque tile prête prend ses cratères et ses terrassements quand le serveur en donne de nouveaux, ou quand elle
+/// arrive.
 pub(super) fn creuser(t: &mut Terrain, etat: &ClientState) {
     let regles = etat.catalogue.as_ref().and_then(|c| c.crateres());
+    let types = etat.catalogue.as_ref().map_or(&[][..], |c| c.constructions());
+    let version = (etat.version_coupures, etat.version_constructions);
+    if t.tranchees.version != Some(version.1) {
+        t.tranchees = Tranchees { version: Some(version.1), liste: tranchees(&etat.constructions, types) };
+    }
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { creuse, .. } = tuile else { continue };
-        if creuse.version == Some(etat.version_coupures) {
+        let Tuile::Prete { creuse, foret, .. } = tuile else { continue };
+        if creuse.version == Some(version) {
             continue;
         }
-        creuse.version = Some(etat.version_coupures);
-        let trous = Trous::new(*id, &etat.coupures, regles);
+        creuse.version = Some(version);
+        let trous = Trous::new(*id).crateres(&etat.coupures, regles).terrassements(&etat.constructions, types).utiles();
         if trous.as_ref() != creuse.trous.as_deref() {
+            if let (Some(x), Some(f)) = (&trous, foret) {
+                f.arracher(|p| x.remuee(p));
+            }
             creuse.trous = trous.map(Arc::new);
             creuse.a_refaire = true;
         }
     }
 }
 
-/// Perce les routes et les ponts sous les cratères et aux travées tombées, les plus proches du point
-/// visé d'abord ; ils sont donnés au shader dans le repère du rendu.
+/// Perce les routes et les ponts sous les cratères, dans les tranchées et aux travées tombées, les plus
+/// proches du point visé d'abord ; ils sont donnés au shader dans le repère du rendu.
 pub(super) fn percer(v: &Vue, t: &Terrain, etat: &ClientState, mats: &mut Assets<MatRoute>) {
     let Some(h) = &t.mat_routes else { return };
     let mut trous: Vec<(f32, [Vec4; 2])> = Vec::new();
@@ -60,6 +83,10 @@ pub(super) fn percer(v: &Vue, t: &Terrain, etat: &ClientState, mats: &mut Assets
         let m = v.monde(p);
         trous.push((v.centre.distance(p), [Vec4::new(m[0], m[1], rayon, 0.0), Vec4::new(bas, haut, 0.0, 0.0)]));
     };
+    let mut fosses: Vec<(f32, [Vec4; 2])> = Vec::new();
+    for x in &t.tranchees.liste {
+        fosses.extend(trou_de_tranchee(v, t, x));
+    }
     for (id, c) in &etat.coupures {
         if let Some(sol) = t.sol(*id) {
             for x in &c.crateres {
@@ -72,6 +99,7 @@ pub(super) fn percer(v: &Vue, t: &Terrain, etat: &ClientState, mats: &mut Assets
             trou(Pos { tile, local: [x, y] }.normalized(), rayon, [z - TRAVEE[0], z + TRAVEE[1]]);
         }
     }
+    trous.append(&mut fosses);
     trous.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     trous.truncate(TROUS);
     // Dans un ordre qui ne dépend pas du point visé : la liste ne change que si les trous changent.
@@ -82,6 +110,26 @@ pub(super) fn percer(v: &Vue, t: &Terrain, etat: &ClientState, mats: &mut Assets
     {
         crate::rendu::percer(&mut m, &trous);
     }
+}
+
+/// Trou allongé que fait la tranchée `x` dans une chaussée, et sa distance au point visé ; `None` tant que le sol n'est
+/// pas chargé sous elle.
+fn trou_de_tranchee(v: &Vue, t: &Terrain, x: &Emprise) -> Option<(f32, [Vec4; 2])> {
+    let ([ax, ay], [long, travers]) = (x.axe, x.demi);
+    let au_long = |s: f32| x.centre.offset([ax * s, ay * s]).normalized();
+    let n = (2.0 * long / PAS_TRANCHEE).ceil().max(1.0) as u32;
+    let sols = (0..=n).filter_map(|k| t.altitude_d_avant(au_long(2.0 * long * k as f32 / n as f32 - long)));
+    let (bas, haut) = sols.fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(z), b.max(z)));
+    if bas > haut {
+        return None;
+    }
+    let distance = v.centre.distance(au_long(x.repere(v.centre)[0].clamp(-long, long)));
+    let m = v.monde(x.centre);
+    let trou = [
+        Vec4::new(m[0], m[1], travers + BORD, (long - travers).max(0.0)),
+        Vec4::new(bas - EPAISSEUR, haut + EPAISSEUR, ax, ay),
+    ];
+    Some((distance, trou))
 }
 
 /// Travée que perd le pont `id` en tombant : la tile qui le dessine, le milieu de son tablier (local à
@@ -138,6 +186,33 @@ mod tests {
         (e.coupures, e.version_coupures) = (Default::default(), 2);
         creuser(&mut t, &e);
         assert_eq!(t.altitude(p), Some(avant));
+    }
+
+    #[test]
+    fn une_ligne_de_fosses_perce_la_route_d_un_seul_trou() {
+        use crate::terrassements::tests::{posees, types};
+        let id = tile_en(146);
+        let (mut t, mut e) = (terrain(id), etat());
+        e.catalogue = Some(crate::constructions::tests::catalogue_de(types()));
+        let mut mats = Assets::<MatRoute>::default();
+        t.mat_routes = Some(mats.add(crate::rendu::mat_route(&Default::default())));
+        let p = Pos { tile: id, local: [40.0, 44.0] };
+        let avant = t.altitude(p).unwrap();
+        e.constructions = posees(id, &[40.0, 44.0, 48.0].map(|y| (0, 40.0, y, 64, 255)));
+        e.version_constructions = 1;
+        creuser(&mut t, &e);
+        assert!(a_refaire(&t, id));
+        assert!((t.altitude(p).unwrap() - (avant - 2.0)).abs() < 1e-3, "le fond");
+        percer(&Vue::new(centre(id)), &t, &e, &mut mats);
+        let x = mats.iter().next().unwrap().1.extension.clone();
+        assert_eq!(x.rails.y, 1.0);
+        assert!((x.trous[0].z - 2.3).abs() < 1e-3 && (x.trous[0].w - 5.0).abs() < 1e-3, "{:?}", x.trous[0]);
+        assert!(x.trous[1].x < avant && x.trous[1].y > avant && x.trous[1].w.abs() > 0.99, "{:?}", x.trous[1]);
+        // Comblés : la route est rendue.
+        (e.constructions, e.version_constructions) = (Default::default(), 2);
+        creuser(&mut t, &e);
+        percer(&Vue::new(centre(id)), &t, &e, &mut mats);
+        assert_eq!(mats.iter().next().unwrap().1.extension.rails.y, 0.0);
     }
 
     #[test]

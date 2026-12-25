@@ -33,7 +33,8 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> passage: vec4<f32>;
 // Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> rails: vec4<f32>;
-// Trous (B-05), deux vecteurs chacun : centre et rayon (xyz) ; altitudes entre lesquelles il perce (xy).
+// Trous (B-05), deux vecteurs chacun : centre, rayon et demi-longueur (xyzw) ; altitudes entre lesquelles il
+// perce (xy) et direction de sa longueur (zw). Rond, sa demi-longueur est nulle.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> trous: array<vec4<f32>, 64>;
 
 // Profils (routes::profil).
@@ -88,13 +89,15 @@ fn bruit(p: vec2<f32>) -> f32 {
 // Le béton casse net, pas en rond : le bord d'un trou ondule de ± 60 cm.
 const CASSE: f32 = 1.2;
 
-// Vrai si le fragment tombe dans un trou : cratère sous une chaussée, travée tombée (B-05).
+// Vrai si le fragment tombe dans un trou : cratère sous une chaussée, tranchée, travée tombée (B-05).
 fn perce(p: vec3<f32>) -> bool {
     let bord = CASSE * (bruit(p.xy * 1.3) - 0.5);
     for (var k = 0; k < i32(rails.y); k += 1) {
         let c = trous[2 * k];
         let z = trous[2 * k + 1];
-        if p.z > z.x && p.z < z.y && distance(p.xy, c.xy) < c.z + bord {
+        let d = p.xy - c.xy;
+        let ecart = d - z.zw * clamp(dot(d, z.zw), -c.w, c.w);
+        if p.z > z.x && p.z < z.y && length(ecart) < c.z + bord {
             return true;
         }
     }

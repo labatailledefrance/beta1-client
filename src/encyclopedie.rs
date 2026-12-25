@@ -458,6 +458,10 @@ impl Livre<'_> {
                 if let Some(d) = &v.depannage {
                     self.depannage(&mut s, d);
                 }
+                if let Some(t) = &v.travaux {
+                    s.ligne("Sur un chantier", format!("vaut {} bâtisseurs", t.bras));
+                    s.ligne("À l'ouvrage", format!("{} L par heure", arrondi(t.consommation * 3600.0)));
+                }
             }
         }
         if u.guidage > 0.0 {
@@ -725,7 +729,7 @@ impl Livre<'_> {
             },
         );
         s.ligne("Longueur × largeur", format!("{} × {}", nombre(x.longueur), metres(x.largeur)));
-        s.ligne("Hauteur", metres(x.hauteur));
+        s.ligne(if x.terrassement.is_some_and(|t| t.creuse) { "Profondeur" } else { "Hauteur" }, metres(x.hauteur));
         if x.niveaux > 1 {
             s.ligne("Empilable", format!("{} niveaux", x.niveaux));
         }
@@ -771,6 +775,10 @@ impl Livre<'_> {
             chantier.ligne("Matériaux", "terre, prise sur place");
         }
         chantier.ligne("Bâtisseurs", format!("{} au moins, le double au plus", x.batisseurs_min));
+        let engin = |b: &IdUnite| self.c.unite(*b).is_some_and(|u| u.vehicule.is_some());
+        if x.batisseurs.iter().any(engin) {
+            chantier.ligne("Engins", "chacun vaut plusieurs bâtisseurs, sans limite de nombre");
+        }
         if !x.regiments.is_empty() {
             chantier.ligne("Réservé à", self.textes.noms_regiments(self.c, &x.regiments));
         }
@@ -1125,6 +1133,7 @@ mod tests {
             duree: 600.0,
             portee_materiaux: 300.0,
             franchissable: false,
+            terrassement: None,
             emplacement: None,
             hopital: None,
             logement: None,
