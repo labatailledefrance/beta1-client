@@ -10,8 +10,8 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
-    IdRessource, IdUnite, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeUnite,
-    UniteCompte, VueDeNuit,
+    IdRessource, IdUnite, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation,
+    TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -484,7 +484,11 @@ impl Livre<'_> {
             }
             reparation.ligne("Durée", format!("{}, d'une barre de vie vide", duree(v.reparation.duree)));
         }
-        vec![s, armes, reparation, batit, formations]
+        let instruction = self.renvois("Peut s'instruire pour devenir", Rubrique::Formations, |k| {
+            let i = c.formation(IdFormation(k))?.instruction.as_ref()?;
+            i.depuis.contains(&id).then(|| duree(i.duree))
+        });
+        vec![s, armes, reparation, batit, formations, instruction]
     }
 
     fn aeronef(&self, x: &TypeAeronef) -> Vec<Section> {
@@ -824,7 +828,24 @@ impl Livre<'_> {
             let e = c.formation(IdFormation(k))?.elements.iter().find(|e| e.modele == id)?;
             Some(format!("×{}", e.nombre))
         });
-        Some(vec![s, elements, membres, dans])
+        Some(vec![s, elements, membres, dans, self.instruction(f)])
+    }
+
+    /// Comment une formation s'instruit (G-06) : qui, avec quelle expérience, combien de temps, où.
+    fn instruction(&self, f: &TypeFormation) -> Section {
+        let mut s = Section::new("Instruction dans un camp tenu par le génie");
+        let Some(i) = &f.instruction else { return s };
+        s.ligne("Durée", duree(i.duree));
+        if i.experience > 0.0 {
+            s.ligne("Expérience", format!("au moins {} %", arrondi(i.experience * 100.0)));
+        }
+        for u in &i.depuis {
+            s.lien(self.textes.nom_unite(self.c, u.0), "peut la suivre", entree(Rubrique::Unites, u.0));
+        }
+        for l in self.c.camps().into_iter().flat_map(|c| &c.lieux) {
+            s.ligne("Camp", l.as_str());
+        }
+        s
     }
 
     /// Image d'une catégorie de lieux : le bâtiment type qui lui ressemble, sinon son icône.
@@ -912,7 +933,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::catalogue::{Contenu, TypeFormation};
+    use beta1_common::catalogue::{Contenu, Instruction, ReglesCamps};
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
@@ -955,6 +976,7 @@ mod tests {
             elements: vec![],
             ecart: 20.0,
             numerotee: true,
+            instruction: Some(Instruction { duree: 7200.0, experience: 0.25, depuis: vec![fusilier] }),
         };
         let element = beta1_common::catalogue::ElementFormation { modele: IdFormation(0), nombre: 3 };
         let section = TypeFormation {
@@ -962,11 +984,14 @@ mod tests {
             echelon: Echelon::Section,
             membres: vec![],
             elements: vec![element],
+            instruction: None,
             ..groupe.clone()
         };
         let mut textes = base.textes.clone();
         textes[0].source.push_str("encyclopedie-unite-fusilier = Combat à pied.\nconstruction-mur = Mur\n");
-        Catalogue::new(Contenu { constructions: vec![mur], formations: vec![groupe, section], textes, ..base }).unwrap()
+        let camps = Some(ReglesCamps { lieux: vec!["Camp".into()], rayon: 1000.0, garnison: 0, unites: vec![] });
+        let formations = vec![groupe, section];
+        Catalogue::new(Contenu { constructions: vec![mur], formations, camps, textes, ..base }).unwrap()
     }
 
     fn lignes<'a>(f: &'a Fiche, titre: &str) -> Vec<(&'a str, &'a str)> {
@@ -1004,6 +1029,12 @@ mod tests {
         assert_eq!(fusilier.description.as_deref(), Some("Combat à pied."));
         assert_eq!(lignes(&fusilier, "Peut bâtir"), [("Mur", "≈ 10 min")]);
         assert_eq!(lignes(&fusilier, "Dans les formations"), [("formation-groupe", "×2")]);
+        assert_eq!(lignes(&fusilier, "Peut s'instruire pour devenir"), [("formation-groupe", "≈ 2 h 00")]);
+        let groupe = fiche(Rubrique::Formations, 0);
+        let instruction = lignes(&groupe, "Instruction dans un camp tenu par le génie");
+        let attendues =
+            [("Durée", "≈ 2 h 00"), ("Expérience", "au moins 25 %"), ("Fusilier", "peut la suivre"), ("Camp", "Camp")];
+        assert_eq!(instruction, attendues);
         let mur = fiche(Rubrique::Constructions, 0);
         assert_eq!(lignes(&mur, "Bâtie par"), [("Fusilier", "")]);
         assert_eq!(lignes(&mur, "Chantier")[0], ("ressource-f-34", "40 L"));

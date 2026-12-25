@@ -176,6 +176,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ColonieMenacee => "Colonie menacée",
         GenreAlerte::ColonieAffamee => "Colonie affamée",
         GenreAlerte::PocheABout => "Survivants à bout de vivres",
+        GenreAlerte::InstructionFinie => "Instruction finie",
     }
 }
 

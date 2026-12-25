@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::geodesie;
-use beta1_common::lieux::Lieux;
+use beta1_common::lieux::{Lieu, Lieux};
 
 use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, Signaler, StateRes, VueRes};
 use crate::calques::SectionLieux;
@@ -34,6 +34,8 @@ pub(crate) struct CarteLieux {
     demande: bool,
     /// Le scénario y a posé les siens.
     du_scenario: bool,
+    /// Ceux où l'on s'instruit (G-06), d'après le catalogue.
+    camps: Vec<Lieu>,
     boutons: Boutons,
     /// Boutons et étiquettes à refaire : les lieux ont changé.
     a_refaire: bool,
@@ -56,6 +58,11 @@ impl CarteLieux {
     /// Nom d'un dépôt dans les listes ([`crate::lieux::nom_depot`]).
     pub(crate) fn nom_depot(&self, d: &beta1_common::protocol::DepotVue) -> String {
         crate::lieux::nom_depot(d, self.lieux.as_ref())
+    }
+
+    /// Camps d'entraînement de la carte (G-06).
+    pub(crate) fn camps(&self) -> &[Lieu] {
+        &self.camps
     }
 }
 
@@ -130,17 +137,20 @@ fn charger(
     }
 }
 
-/// Les bases avancées et les poches du scénario prennent la place de celles de la publication (C-02).
+/// Les bases avancées et les poches du scénario prennent la place de celles de la publication (C-02) ; les camps
+/// d'entraînement sont repérés parmi les lieux.
 fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     if c.du_scenario {
         return;
     }
     let (Some(l), Some(s)) = (&c.lieux, state.0.scenario()) else { return };
+    let regles = state.0.catalogue.as_ref().and_then(|x| x.camps());
+    let camps = regles.map(|x| x.camps(l).cloned().collect()).unwrap_or_default();
     match l.clone().avec_scenario(s.lieux()) {
         Ok(l) => (c.lieux, c.a_refaire) = (Some(l), true),
         Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
     }
-    c.du_scenario = true;
+    (c.camps, c.du_scenario) = (camps, true);
 }
 
 fn couleur(cat: u8) -> Color {

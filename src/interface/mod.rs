@@ -358,6 +358,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Eteindre { .. } => "Éteindre le feu",
         Consigne::Installer { .. } => "Installer les colons",
         Consigne::Mobiliser { .. } => "Mobiliser des colons",
+        Consigne::Instruire { .. } => "S'instruire",
     }
 }
 
