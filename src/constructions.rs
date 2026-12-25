@@ -30,7 +30,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
-use beta1_common::catalogue::{Catalogue, Categorie, Traitement, TypeConstruction, TypeZombie};
+use beta1_common::catalogue::{Catalogue, Categorie, Remise, Traitement, TypeConstruction, TypeZombie};
 pub(crate) use beta1_common::emprise::EMPILE;
 use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
@@ -401,7 +401,8 @@ fn sous_voisins(catalogue: &Catalogue, voisins: &[Vue]) -> HashSet<(TileId, usiz
 /// Le serveur refuserait-il l'élément au sol pour son terrain (eau, bâtiment, hors de la
 /// zone) ? `constructible` dit si l'on bâtit sur une case de 2 m (`None` : inconnu, tile
 /// pas chargée). Une case sous un voisin bâti compte comme libre ([`sous_voisins`]).
-/// Une réparation de pont se pose sur le tablier, au-dessus de l'eau : jamais refusée ici (B-05).
+/// Une réparation de pont se pose sur le tablier, au-dessus de l'eau, un déblaiement sur des
+/// gravats : jamais refusés ici (B-05, B-02).
 pub fn terrain_refuse(
     catalogue: &Catalogue,
     p: &Placement,
@@ -419,7 +420,7 @@ fn emprise_refusee(
     constructible: impl Fn(TileId, usize) -> Option<bool>,
 ) -> bool {
     let t = catalogue.constructions().get(usize::from(p.genre));
-    t.filter(|t| p.niveau == 0 && t.remise != Some(beta1_common::catalogue::Remise::Pont)).is_some_and(|t| {
+    t.filter(|t| p.niveau == 0 && !matches!(t.remise, Some(Remise::Pont | Remise::Gravats))).is_some_and(|t| {
         let cases = Emprise::de(t, p.pos, p.cap).cases();
         cases.iter().any(|c| constructible(c.0, c.1) == Some(false) && !sous.contains(c))
     })
@@ -1257,10 +1258,7 @@ pub(crate) mod tests {
                 c("conteneur", 6.0, 2.4, 2.9, 2),
                 c("hesco", 1.2, 1.2, 1.1, 2),
                 c("mur", 3.0, 0.5, 2.0, 1),
-                TypeConstruction {
-                    remise: Some(beta1_common::catalogue::Remise::Pont),
-                    ..c("reparation-pont", 10.0, 10.0, 0.5, 1)
-                },
+                TypeConstruction { remise: Some(Remise::Pont), ..c("reparation-pont", 10.0, 10.0, 0.5, 1) },
                 TypeConstruction {
                     traitement: Some(Traitement {
                         debit: 240.0,

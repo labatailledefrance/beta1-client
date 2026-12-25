@@ -1,9 +1,11 @@
 //! Arbres des tiles (B-04) : modèles et matériau communs, paliers selon la distance, morceaux
-//! posés ou refaits, arbres brûlés (A-06), vent (A-11). Le semis et les maillages sont dans
-//! [`crate::arbres`].
+//! posés ou refaits, arbres brûlés (A-06), abattus par le souffle (G-05) ou dégagés par le génie
+//! (B-05), vent (A-11). Les maillages sont dans [`crate::arbres`].
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
+use beta1_common::catalogue::Essence;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::FeuTile;
 use bevy::prelude::*;
@@ -11,7 +13,8 @@ use bevy::prelude::*;
 use super::maillage::{Cadre, Travail, Travaux, image_grain, mesh};
 use super::{ModelesArbres, Terrain, Tuile};
 use crate::app::{CameraPrincipale, StateRes, VueRes};
-use crate::arbres::{self, Palier};
+use crate::arbres::{self, Instance, Palier, Tenue};
+use crate::batiments::gravats::Eboulis;
 use crate::grain::Tableau;
 use crate::modeles_arbres::{self, Modeles};
 use crate::relief;
@@ -31,6 +34,10 @@ const RETOUR_HORIZON: f32 = 400.0;
 /// Coût d'une instance d'arbre dans le budget de sommets : son modèle est déjà
 /// sur le GPU, mais chaque instance est une entité à créer et à préparer.
 const COUT_INSTANCE: usize = 40;
+/// Temps passé par image à coucher des arbres, au plus : une tile entière à la fois, au moins une.
+const BUDGET_SOUFFLES: Duration = Duration::from_millis(4);
+/// Un arbre abattu met ce temps à tomber (s).
+const DUREE_CHUTE: f32 = 1.6;
 
 /// Matériau des arbres, créé au premier appel : un seul, que le vent plie.
 pub(super) fn materiau(t: &mut Terrain, mats: &mut Assets<MatArbre>) -> Handle<MatArbre> {
@@ -72,7 +79,8 @@ fn assortis(modeles: Option<Modeles>, textures: Option<Tableau>) -> Option<(Mode
     None
 }
 
-/// Prépare les modèles et les textures des arbres, ensemble, une fois les deux reçus.
+/// Prépare les modèles et les textures des arbres, ensemble, une fois les deux reçus : le catalogue l'est
+/// aussi, il a semé les arbres.
 pub(super) fn preparer(
     t: &mut Terrain,
     materiau: &Handle<MatArbre>,
@@ -83,13 +91,20 @@ pub(super) fn preparer(
     if t.arbres_recus.is_none() || t.textures_arbres_recues.is_none() {
         return;
     }
+    let Some(vegetation) = &t.vegetation else { return };
+    let tenues = vegetation.tenues();
     let (modeles, textures) = (t.arbres_recus.take().flatten(), t.textures_arbres_recues.take().flatten());
     t.modeles_arbres = Some(assortis(modeles, textures).map(|(modeles, tab)| {
         if let Some(mut mat) = mats.get_mut(materiau) {
             mat.extension.textures = Some(images.add(image_grain(tab)));
         }
-        let meshes = modeles.modeles.iter().map(|m| [0, 1].map(|n| meshes.add(mesh_modele(&m.niveaux[n])))).collect();
-        ModelesArbres { modeles, meshes }
+        let mut maille = |n: &modeles_arbres::Niveau, tenue: Tenue| meshes.add(mesh_modele(n, tenue));
+        let meshes = modeles.modeles.iter().map(|m| {
+            // Un arbre mort garde la tenue d'un feuillu : ses modèles servent à toutes les essences.
+            let tenue = tenues.get(usize::from(m.code)).copied().unwrap_or(tenues[Essence::Feuillu as usize]);
+            [0, 1].map(|n| maille(&m.niveaux[n], tenue))
+        });
+        ModelesArbres { meshes: meshes.collect(), tenues, modeles }
     }));
 }
 
@@ -106,15 +121,68 @@ pub(super) fn bruler(t: &mut Terrain, feux: &BTreeMap<TileId, FeuTile>) {
     }
 }
 
+/// Souffle (G-05) et déblaiement (B-05) : arbres couchés puis dégagés, d'après le dernier état reçu de
+/// chaque tile.
+pub(super) fn abattre(state: Res<StateRes>, mut terrain: ResMut<Terrain>) {
+    let t = &mut *terrain;
+    let Some(vegetation) = &t.vegetation else { return };
+    let eboulis = Eboulis { etalement: None, degagees: state.0.deblayees.clone() };
+    let debut = Instant::now();
+    for (id, tuile) in &mut t.tiles {
+        let Tuile::Prete { foret: Some(foret), .. } = tuile else { continue };
+        let souffles = state.0.souffles.get(id).map_or(&[][..], |s| &s[..]);
+        foret.coucher(souffles, &vegetation.essences);
+        foret.degager(&eboulis, &vegetation.essences);
+        if debut.elapsed() > BUDGET_SOUFFLES {
+            return;
+        }
+    }
+}
+
+/// Un arbre qu'on voit tomber : sa pose au sol, et depuis quand il tombe (s).
+#[derive(Component)]
+pub(super) struct Tombe {
+    instance: Instance,
+    age: f32,
+}
+
+/// Les arbres abattus tombent, de plus en plus vite.
+pub(super) fn tomber(
+    mut commands: Commands,
+    temps: Res<Time>,
+    mut arbres: Query<(Entity, &mut Transform, &mut Tombe)>,
+) {
+    for (e, mut tr, mut a) in &mut arbres {
+        a.age += temps.delta_secs();
+        let part = (a.age / DUREE_CHUTE).min(1.0);
+        *tr = pose(&a.instance, part * part);
+        if part >= 1.0 {
+            commands.entity(e).remove::<Tombe>();
+        }
+    }
+}
+
+/// Place d'une instance, à la part `part` de sa chute si elle est couchée.
+fn pose(i: &Instance, part: f32) -> Transform {
+    let bascule = i.chute.map_or(Quat::IDENTITY, |c| {
+        Quat::from_axis_angle(Vec3::new(-c.sens[1], c.sens[0], 0.0).normalize_or(Vec3::Y), c.angle * part)
+    });
+    Transform {
+        translation: Vec3::from(i.pied),
+        rotation: bascule * Quat::from_rotation_z(i.rotation),
+        scale: Vec3::from(i.echelle),
+    }
+}
+
 /// Maillage d'un niveau d'un modèle d'arbre (instances) : pied à l'origine,
-/// hauteur 1 ; couche de texture en alpha de la couleur ; poids de flexion
+/// hauteur 1 ; tenue de son essence dans sa couleur, couche de texture en alpha ; poids de flexion
 /// (uv_b.x) = hauteur du sommet, phase (uv_b.y) nulle (le shader la tire de la
 /// position de l'instance).
-fn mesh_modele(n: &modeles_arbres::Niveau) -> Mesh {
+fn mesh_modele(n: &modeles_arbres::Niveau, tenue: Tenue) -> Mesh {
     mesh(relief::Maillage {
         positions: n.positions.clone(),
         normales: n.normales.clone(),
-        couleurs: n.couches.iter().map(|&c| [1.0, 1.0, 1.0, f32::from(c)]).collect(),
+        couleurs: n.couches.iter().map(|&c| arbres::couleur(tenue, c)).collect(),
         uv: n.uv.clone(),
         uv_b: n.positions.iter().map(|p| [p[2].clamp(0.0, 1.0), 0.0]).collect(),
         indices: n.indices.clone(),
@@ -184,7 +252,7 @@ pub(super) fn boiser(
                     }
                 }
                 (p, Some(pv)) if p != Some(pv) => travaux.push((1, d, Travail::Arbres(*id, k, pv))),
-                // Des arbres y ont brûlé : refait au même palier.
+                // Des arbres y ont brûlé, y sont tombés ou en ont été dégagés : refait au même palier.
                 (Some(p), Some(_)) if foret.sales[k] => travaux.push((1, d, Travail::Arbres(*id, k, p))),
                 _ => {}
             }
@@ -235,20 +303,17 @@ pub(super) fn faire_arbres(
         commands.entity(e).remove::<Mesh3d>().with_children(|parent| {
             for i in inst {
                 let Some(h) = modeles.meshes.get(i.modele as usize) else { continue };
-                parent.spawn((
-                    Mesh3d(h[i.niveau as usize].clone()),
-                    MeshMaterial3d(materiau.clone()),
-                    Transform {
-                        translation: Vec3::from(i.pied),
-                        rotation: Quat::from_rotation_z(i.rotation),
-                        scale: Vec3::from(i.echelle),
-                    },
-                ));
+                let (mesh, mat) = (Mesh3d(h[i.niveau as usize].clone()), MeshMaterial3d(materiau.clone()));
+                if i.tombe {
+                    parent.spawn((mesh, mat, pose(&i, 0.0), Tombe { instance: i, age: 0.0 }));
+                } else {
+                    parent.spawn((mesh, mat, pose(&i, 1.0)));
+                }
             }
         });
         None
     } else {
-        let m = foret.mailler(k, sol, palier, &modeles.modeles);
+        let m = foret.mailler(k, sol, palier, &modeles.modeles, &modeles.tenues);
         if m.indices.is_empty() {
             // Rien à ce palier (au loin, un morceau de sous-étage seul) : pas de maillage vide.
             commands.entity(e).remove::<Mesh3d>();
@@ -271,7 +336,7 @@ pub(super) fn faire_arbres(
         meshes.remove(&h);
     }
     arbres_faits[k] = Some((e, nouveau, palier));
-    foret.sales[k] = false;
+    foret.dessine(k);
     cout
 }
 
@@ -317,6 +382,27 @@ mod tests {
         assert_eq!(palier(horizon + 100.0, None), None);
         assert_eq!(palier(horizon + 100.0, Some(Palier::Horizon)), Some(Palier::Horizon));
         assert_eq!(palier(horizon + RETOUR_HORIZON, Some(Palier::Horizon)), None);
+    }
+
+    #[test]
+    fn un_arbre_tombe_dans_le_sens_du_souffle() {
+        let chute = Some(arbres::Chute { sens: [0.6, 0.8], angle: 1.45 });
+        let i = Instance {
+            modele: 0,
+            niveau: 0,
+            pied: [10.0, 20.0, 5.0],
+            rotation: 1.0,
+            echelle: [8.0, 8.0, 10.0],
+            chute,
+            tombe: true,
+        };
+        let cime = |part| pose(&i, part).transform_point(Vec3::Z) - Vec3::from(i.pied);
+        assert!(cime(0.0).distance(Vec3::new(0.0, 0.0, 10.0)) < 1e-4, "debout au départ");
+        let fin = cime(1.0);
+        assert!((fin.x / fin.y - 0.75).abs() < 1e-3 && fin.x > 5.0 && fin.z < 1.3, "{fin}");
+        // Debout, sans chute : la place d'avant.
+        let debout = Instance { chute: None, ..i };
+        assert_eq!(pose(&debout, 1.0).rotation, Quat::from_rotation_z(1.0));
     }
 
     #[test]

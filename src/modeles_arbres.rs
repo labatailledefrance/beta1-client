@@ -14,7 +14,7 @@
 //! la région forestière du département ([`Region`] : pins des Landes, sapins et
 //! épicéas des montagnes, oliviers du Midi, arbres tropicaux de l'outre-mer…).
 
-use crate::arbres::Essence;
+use beta1_common::catalogue::Essence;
 
 /// Chemin du fichier des modèles dans la publication d'assets.
 pub const CHEMIN: &str = "modeles/arbres.p24a";

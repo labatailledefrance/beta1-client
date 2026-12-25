@@ -21,6 +21,7 @@ use super::bati_detail::{self, Details, Entites};
 use super::maillage::{Cadre, Travail, Travaux, mesh};
 use super::{Terrain, Tuile};
 use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
 use crate::nucleaire::{Detonation, Nucleaire};
 use crate::relief::Sol;
@@ -61,6 +62,8 @@ struct Mailles {
     corps: Option<Mesh>,
     /// Bâtiments qui s'effondrent, dans leur état d'avant, et leur pied (altitude moyenne).
     chute: Option<(Mesh, f32)>,
+    /// Cases sous les gravats de ses bâtiments effondrés, dégagées ou non ; triées.
+    gravats: Vec<CaseTile>,
     sommets: usize,
 }
 
@@ -76,6 +79,8 @@ struct Morceau {
     tache: Option<(Contenu, Task<Mailles>)>,
     /// Bâtiments à faire tomber (indice, état d'avant) avec le prochain maillage.
     chutes: Vec<(u32, u8)>,
+    /// Cases des gravats montrés ([`Mailles::gravats`]).
+    gravats: Vec<CaseTile>,
 }
 
 /// Bâtiments posés d'une tile.
@@ -88,6 +93,8 @@ pub(super) struct BatiPose {
     pub tenue: Option<(Arc<Style>, Handle<MatBatiment>)>,
     /// État montré de chaque bâtiment (vide : tous intacts).
     etats: Vec<u8>,
+    /// Gravats au sol (B-02) : règle du catalogue, cases dégagées.
+    eboulis: Eboulis,
     /// Sens du dernier souffle : les bâtiments tombent en s'éloignant du point zéro.
     souffle: [f32; 2],
     /// Heure d'arrivée du front sur chaque bâtiment (horloge de l'explosion), avec sa clé.
@@ -98,6 +105,28 @@ impl BatiPose {
     /// État montré du bâtiment `i`.
     pub fn etat(&self, i: u32) -> u8 {
         self.etats.get(i as usize).copied().unwrap_or(0)
+    }
+
+    /// La case est sous les gravats d'un bâtiment effondré, vrai si le génie l'a dégagée ; `None` :
+    /// aucun gravat n'y est tombé.
+    pub fn degagee(&self, case: CaseTile) -> Option<bool> {
+        let dessous = self.morceaux.iter().any(|m| m.gravats.binary_search(&case).is_ok());
+        dessous.then(|| self.eboulis.degagee(case))
+    }
+
+    /// Prend les gravats que donne le serveur : les morceaux de la tile `id` dont des cases sont
+    /// dégagées ou recouvertes sont à refaire.
+    fn degager(&mut self, id: TileId, eboulis: &Eboulis) {
+        let changees = self.eboulis.differences(eboulis, id);
+        self.eboulis = eboulis.clone();
+        if changees.is_empty() {
+            return;
+        }
+        // En préparation, un morceau n'a pas encore dit quelles sont ses cases.
+        let touche = |m: &Morceau| m.tache.is_some() || changees.iter().any(|c| m.gravats.binary_search(c).is_ok());
+        for m in self.morceaux.iter_mut().filter(|m| touche(m)) {
+            m.version = m.version.wrapping_add(1);
+        }
     }
 
     /// Rend tout ce qui est posé, et abandonne ce qui se prépare.
@@ -152,8 +181,15 @@ impl BatiPose {
         out
     }
 
-    /// Lance le maillage du morceau `k`.
-    fn preparer(&mut self, k: usize, contenu: Contenu, bati: &Arc<Bati>, sol: &Arc<Sol>, style: &Arc<Style>) {
+    /// Lance le maillage du morceau `k` de la tile `id`.
+    fn preparer(
+        &mut self,
+        id: TileId,
+        (k, contenu): (usize, Contenu),
+        bati: &Arc<Bati>,
+        sol: &Arc<Sol>,
+        style: &Arc<Style>,
+    ) {
         let m = &mut self.morceaux[k];
         let mut chutes = std::mem::take(&mut m.chutes);
         // Un bâtiment en détail tombe avec ses propres entités ; loin, les petits ne se voyaient pas.
@@ -162,11 +198,18 @@ impl BatiPose {
         chutes.retain(|(i, _)| !detaille(i) && visible(*i));
         let (bati, sol, style, etats, c) =
             (bati.clone(), sol.clone(), style.clone(), self.etats.clone(), contenu.clone());
+        let eboulis = self.eboulis.clone();
         let tache = async move {
-            let corps = bati.mailler(k, &sol, &style, &Montre { loin: c.loin, etats: &etats, sauf: &c.caches });
+            let gravats = (!c.loin).then(|| bati.gravats(k, id, &etats, &eboulis));
+            let montre = Montre { loin: c.loin, etats: &etats, sauf: &c.caches, gravats: gravats.as_ref() };
+            let corps = bati.mailler(k, &sol, &style, &montre);
             let chute = bati.mailler_ces(chutes.iter().copied(), &sol, &style);
             let pied = chutes.iter().map(|(i, _)| sol.altitude(bati.portees[*i as usize].centre)).sum::<f32>();
+            let mut gravats: Vec<CaseTile> =
+                gravats.iter().flat_map(|g| g.values()).flat_map(|g| g.cases.iter().copied()).collect();
+            gravats.sort_unstable();
             Mailles {
+                gravats,
                 sommets: corps.positions.len() + chute.positions.len(),
                 corps: (!corps.indices.is_empty()).then(|| mesh(corps)),
                 chute: (!chute.indices.is_empty()).then(|| (mesh(chute), pied / chutes.len().max(1) as f32)),
@@ -219,7 +262,8 @@ impl BatiPose {
                 rendre(commands, meshes, entites);
             }
         }
-        self.morceaux[k].montre = Some(contenu);
+        let m = &mut self.morceaux[k];
+        (m.montre, m.gravats) = (Some(contenu), mailles.gravats);
         mailles.sommets
     }
 
@@ -313,7 +357,7 @@ pub(super) fn batir(
     for (_, id, k, contenu) in file.into_iter().take(EN_VOL.saturating_sub(en_vol)) {
         let Some(Tuile::Prete { sol, bati: Some(bati), pose, .. }) = tiles.get_mut(&id) else { continue };
         if let Some((style, _)) = pose.tenue.clone() {
-            pose.preparer(k, contenu, bati, sol, &style);
+            pose.preparer(id, (k, contenu), bati, sol, &style);
         }
     }
     if visible {
@@ -409,6 +453,8 @@ pub(super) fn degats_bati(state: Res<StateRes>, nucleaire: Res<Nucleaire>, mut t
         return;
     }
     let h = nucleaire.horloge;
+    let regles = state.0.catalogue.as_ref().and_then(|c| c.gravats());
+    let eboulis = Eboulis { etalement: regles.map(|g| g.etalement), degagees: state.0.deblayees.clone() };
     for (id, tuile) in &mut terrain.tiles {
         let Tuile::Prete { bati: Some(bati), pose, .. } = tuile else { continue };
         let Some(etats) = state.0.degats.get(id) else { continue };
@@ -423,6 +469,7 @@ pub(super) fn degats_bati(state: Res<StateRes>, nucleaire: Res<Nucleaire>, mut t
             info!("P-27 : dégâts de la tile ({}, {}) : {n} bâtiments touchés, front dans {premier:.1} s", id.ix, id.iy);
             pose.arrivees = Some((cle, arr));
         }
+        pose.degager(*id, &eboulis);
         let Some((cle, arr)) = pose.arrivees.take() else { continue };
         let feux = state.0.feux_bati.get(id);
         let brule = |i: usize| feux.is_some_and(|f| f.get(i) == Some(&BATIMENT_BRULE));
@@ -521,6 +568,24 @@ mod tests {
         let brulee = [voulus[0], voulus[1] | batiments::BRULE, 0, voulus[3]];
         p.montrer(brulee.into_iter(), morceau);
         assert_eq!(vu(&p)[0], (2, vec![(1, 0)]));
+    }
+
+    #[test]
+    fn seuls_les_morceaux_dont_les_gravats_changent_se_refont() {
+        let id = tile_en(146);
+        let mut p = BatiPose::default();
+        let mut e = Eboulis { etalement: Some(0.3), ..Eboulis::default() };
+        p.degager(id, &e);
+        let versions = |p: &BatiPose| [0, 1, 2].map(|k| p.morceaux[k].version);
+        assert_eq!(versions(&p), [0; 3], "rien n'est effondré");
+        (p.morceaux[0].gravats, p.morceaux[1].gravats) = (vec![(id, 4), (id, 5)], vec![(id, 9)]);
+        assert_eq!((p.degagee((id, 4)), p.degagee((id, 7))), (Some(false), None));
+        e.degagees = Arc::new([(id, beta1_common::protocol::Plages(vec![(4, 5), (7, 8)]))].into());
+        p.degager(id, &e);
+        assert_eq!(versions(&p), [1, 0, 0]);
+        assert_eq!((p.degagee((id, 4)), p.degagee((id, 5)), p.degagee((id, 7))), (Some(true), Some(false), None));
+        p.degager(id, &e);
+        assert_eq!(versions(&p), [1, 0, 0], "rien de neuf");
     }
 
     #[test]

@@ -1,11 +1,6 @@
 //! Arbres (B-04, E-01) : semés au chargement d'une tile d'après l'occupation
-//! du sol à 2 m, jamais stockés ; logique pure, testée en natif.
-//!
-//! La BD TOPO ne décrit que des surfaces (forêts de feuillus, de conifères,
-//! mixtes, bois, haies, landes, vergers, peupleraies) : chaque case candidate
-//! tire, par hachage de sa position, s'il y pousse un arbre, son essence, sa
-//! taille et son orientation. Même tile → mêmes arbres, sur toutes les
-//! machines, comme une graine de génération procédurale.
+//! du sol à 2 m, jamais stockés ; logique pure, testée en natif. Le semis est
+//! celui du serveur ([`beta1_common::arbres`]), selon les peuplements du catalogue.
 //!
 //! Densité réaliste : l'IGN compte environ 650 arbres recensables par hectare
 //! de forêt en moyenne. Une forêt fermée en reçoit ici environ 750 : un étage
@@ -27,14 +22,25 @@
 //! version brûlée de son modèle (même squelette, sans feuillage, écorce
 //! calcinée) ; le sous-étage brûlé disparaît. Seuls les morceaux touchés sont
 //! refaits.
+//!
+//! Souffle (G-05) : le serveur envoie les souffles qui ont abattu des arbres de la tile ; le client en
+//! tire les mêmes arbres couchés que lui ([`Foret::coucher`]), et sait donc quelles cases ils barrent.
+//! Le génie les dégage avec les gravats ([`Foret::degager`]). En attendant cet état, au passage du front
+//! d'une explosion nucléaire, `arbres.wesl` les couche lui-même, selon la même loi.
 
+use std::collections::BTreeSet;
+
+use beta1_common::arbres::{Arbre, barrees};
+use beta1_common::catalogue::{Catalogue, Essence, TypeEssence, TypePeuplement};
+use beta1_common::emprise::CASE;
 use beta1_common::geo::TileId;
-use beta1_common::tile::codes::{OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
+use beta1_common::protocol::SouffleArbres;
+use beta1_common::tile::sections::{CELLS, GRID};
 
+use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::hacher;
 use crate::modeles_arbres::{Modeles, Region, Silhouette};
 use crate::relief::{Maillage, Sol};
-use crate::sol::{COTE, classe};
 
 /// Côté d'un morceau (m).
 pub const MORCEAU: f32 = 125.0;
@@ -42,149 +48,59 @@ pub const MORCEAU: f32 = 125.0;
 pub const COTE_MORCEAUX: usize = 8;
 pub const MORCEAUX: usize = COTE_MORCEAUX * COTE_MORCEAUX;
 
-/// Essence, d'après la classe de végétation ; l'ordre est celui des codes de
-/// `arbres.p24a`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Essence {
-    /// Chêne, hêtre, frêne, orme, sycomore, bouleau ; arbres tropicaux en outre-mer.
-    Feuillu = 0,
-    /// Sapin, épicéa, pin ; arbres tropicaux en outre-mer.
-    Conifere = 1,
-    /// Peuplier.
-    Peuplier = 2,
-    /// Poirier, pommier.
-    Fruitier = 3,
-    /// Arbuste de lande ou de haie.
-    Buisson = 4,
-}
-
-/// Un arbre : position (m depuis le centre de la tile), essence, hauteur (m), rotation (rad).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Arbre {
-    pub pos: [f32; 2],
-    pub essence: Essence,
-    pub hauteur: f32,
-    pub rotation: f32,
-    /// Graine : modèle, largeur et phase du vent.
-    pub graine: u32,
-    /// Sous-étage : dessiné de près seulement.
-    pub sous_etage: bool,
-}
-
-/// P-27 : tirage d'un arbre face au souffle (0 à 1), tiré de son orientation comme dans
-/// `arbres.wesl` : abattu si sous la part abattue à sa distance.
-pub fn alea_souffle(rotation: f32) -> f32 {
-    ((rotation / std::f32::consts::TAU).rem_euclid(1.0) * 7.31).fract()
-}
-
-/// Tirage dans [0, 1[.
+/// Tirage `k` d'une graine, dans [0, 1[.
 fn tirage(h: u64, k: u64) -> f32 {
     (hacher(h ^ k.wrapping_mul(0x9E37_79B9)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// Règle de semis de l'étage dominant d'une classe de végétation (quartet bas
-/// de l'occupation) : pas de la grille des candidats (cases de 2 m), probabilité.
-fn regle(vegetation: u8) -> Option<(usize, f32)> {
-    Some(match vegetation {
-        // Forêts fermées : un candidat tous les 6 m, environ 200 arbres à l'hectare.
-        1..=3 => (3, 0.72),
-        // Bois.
-        4 => (3, 0.55),
-        // Haie : chaque case de 2 m de la haie.
-        5 => (1, 0.2),
-        // Lande ligneuse : quelques arbustes.
-        6 => (3, 0.12),
-        // Verger : rangs de 8 m.
-        7 => (4, 0.9),
-        // Peupleraie : rangs de 6 m.
-        9 => (3, 0.92),
-        // Forêt ouverte.
-        10 => (3, 0.3),
-        // Vigne et le reste : rien.
-        _ => return None,
+/// Tenue d'une essence face au souffle, pour `arbres.wesl`, dans la couleur de ses sommets : part abattue
+/// à surpression nulle (négative) et par psi, d'un souffle qui dure ; temps de réponse (s). Nulle : elle
+/// ne tombe pas.
+pub type Tenue = [f32; 3];
+
+/// Celle d'une essence : la droite que suit [`beta1_common::catalogue::Chute::part`] entre 0 et 1.
+fn tenue(e: &TypeEssence) -> Tenue {
+    e.chute.map_or([0.0; 3], |c| {
+        let pente = c.part(c.seuils[0], f32::INFINITY) / (c.seuils[0] - c.debut());
+        [-pente * c.debut(), pente, c.reponse]
     })
 }
 
-/// Probabilité d'un arbre du sous-étage par case de 2 m (hors grille de l'étage
-/// dominant) : environ 550 à l'hectare en forêt fermée.
-fn sous_etage(vegetation: u8) -> f32 {
-    match vegetation {
-        1..=3 => 0.25,
-        4 => 0.16,
-        10 => 0.07,
-        _ => 0.0,
+/// Ce que le catalogue dit des arbres ; vide : rien ne pousse.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Vegetation {
+    pub essences: Vec<TypeEssence>,
+    pub peuplements: Vec<TypePeuplement>,
+}
+
+impl Vegetation {
+    pub fn de(c: &Catalogue) -> Vegetation {
+        Vegetation { essences: c.essences().to_vec(), peuplements: c.peuplements().to_vec() }
+    }
+
+    /// Tenue de chaque essence, dans l'ordre de leurs codes.
+    pub fn tenues(&self) -> [Tenue; Essence::TOUTES.len()] {
+        Essence::TOUTES.map(|e| self.essences.iter().find(|x| x.essence == e).map_or([0.0; 3], tenue))
     }
 }
 
-/// Essence et hauteur d'un arbre de la classe `vegetation`, tirées par `h`.
-fn essence(vegetation: u8, h: u64) -> (Essence, f32) {
-    let t = tirage(h, 11);
-    let taille = |a: f32, b: f32| a + (b - a) * tirage(h, 12);
-    match vegetation {
-        2 => (Essence::Conifere, taille(13.0, 24.0)),
-        3 | 10 if t < 0.45 => (Essence::Conifere, taille(11.0, 22.0)),
-        5 if t < 0.35 => (Essence::Buisson, taille(2.0, 4.0)),
-        5 => (Essence::Feuillu, taille(6.0, 13.0)),
-        6 => (Essence::Buisson, taille(1.2, 3.0)),
-        7 => (Essence::Fruitier, taille(3.5, 6.0)),
-        9 => (Essence::Peuplier, taille(18.0, 26.0)),
-        4 if t < 0.15 => (Essence::Conifere, taille(10.0, 18.0)),
-        _ => (Essence::Feuillu, taille(10.0, 20.0)),
-    }
+/// Un arbre couché : sens de sa chute (unitaire), angle depuis la verticale (rad).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Chute {
+    pub sens: [f32; 2],
+    pub angle: f32,
 }
 
-/// Sème les arbres d'une tile : `occupation` brute (500 × 500, ligne 0 au sud)
-/// et `classes` du sol (`sol::classes` : routes, pavés et bâti déjà posés
-/// dessus, aucun arbre n'y pousse).
-pub fn semer(tile: TileId, occupation: &[u8], classes: &[u8]) -> Vec<Arbre> {
-    let mut v = Vec::new();
-    if occupation.len() != COTE * COTE || classes.len() != COTE * COTE {
-        return v;
+/// Bascule les vecteurs du repère d'un arbre debout : l'axe vertical vers le sens de sa chute.
+fn basculer(chute: Option<Chute>) -> impl Fn([f32; 3]) -> [f32; 3] {
+    let Chute { sens: [x, y], angle } = chute.unwrap_or(Chute { sens: [1.0, 0.0], angle: 0.0 });
+    let (s, c) = angle.sin_cos();
+    move |v| {
+        // Le long de la chute, et l'écart que la bascule y met ; en travers, rien ne bouge.
+        let u = v[0] * x + v[1] * y;
+        let ecart = u * c + v[2] * s - u;
+        [v[0] + ecart * x, v[1] + ecart * y, v[2] * c - u * s]
     }
-    let graine_tile = hacher(u64::from(tile.ix as u32) << 32 | u64::from(tile.iy as u32));
-    for j in 0..COTE {
-        for i in 0..COTE {
-            let k = j * COTE + i;
-            let o = occupation[k];
-            if o & (OCC_WATER | OCC_FORESHORE | OCC_SEA | OCC_SALT) != 0
-                || !matches!(classes[k], classe::FORET | classe::LANDE | classe::VERGER)
-            {
-                continue;
-            }
-            let veg = o & 15;
-            let Some((pas, p)) = regle(veg) else { continue };
-            let h = hacher(graine_tile ^ (k as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
-            let dominant = i % pas == 0 && j % pas == 0;
-            let (jeu, sous) = if dominant {
-                if tirage(h, 1) >= p {
-                    continue;
-                }
-                // Vergers et peupleraies en rangs, le reste dispersé dans sa case.
-                (if matches!(veg, 7 | 9) { 0.3 } else { pas as f32 * 2.0 * 0.9 }, false)
-            } else {
-                if tirage(h, 5) >= sous_etage(veg) {
-                    continue;
-                }
-                (1.8, true)
-            };
-            let x = i as f32 * 2.0 - 500.0 + 1.0 + (tirage(h, 2) - 0.5) * jeu;
-            let y = j as f32 * 2.0 - 500.0 + 1.0 + (tirage(h, 3) - 0.5) * jeu;
-            let (essence, mut hauteur) = essence(veg, h);
-            if sous {
-                // Jeune arbre de la même essence.
-                hauteur = 3.0 + 6.0 * tirage(h, 6);
-            }
-            v.push(Arbre {
-                pos: [x.clamp(-499.9, 499.9), y.clamp(-499.9, 499.9)],
-                essence,
-                hauteur,
-                rotation: tirage(h, 4) * std::f32::consts::TAU,
-                graine: (h >> 7) as u32,
-                sous_etage: sous,
-            });
-        }
-    }
-    v
 }
 
 /// Morceau (0 à 63) d'un point de la tile.
@@ -228,7 +144,7 @@ pub const HORIZON_UN_SUR: f32 = 5.0;
 pub const HORIZON_ELARGI: f32 = 2.2;
 
 /// Une instance d'un modèle : rang du modèle, niveau, pied (m, repère de la
-/// tile, altitude comprise), rotation autour de la verticale, échelle (x, y, z).
+/// tile, altitude comprise), rotation autour de la verticale, échelle (x, y, z) ; couché : sa chute.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Instance {
     pub modele: u16,
@@ -236,32 +152,189 @@ pub struct Instance {
     pub pied: [f32; 3],
     pub rotation: f32,
     pub echelle: [f32; 3],
+    pub chute: Option<Chute>,
+    /// Il vient d'être abattu : on le voit tomber.
+    pub tombe: bool,
 }
 
+/// Rendement (kt) à partir duquel `arbres.wesl` a déjà couché les arbres au passage du front : une
+/// explosion nucléaire.
+const DEJA_VU: f32 = 0.1;
+/// Souffles appliqués d'un coup à une tile, au plus : chacun regarde tous ses arbres.
+const SOUFFLES_A_LA_FOIS: usize = 16;
+/// Hauteur où sa houppe tient la cime d'un arbre couché, en part de sa hauteur.
+const HOUPPE: f32 = 0.12;
+/// Pente au plus d'un arbre couché vers l'amont (rad) : `arbres.wesl` reconnaît un arbre couché à son axe.
+const PENTE_MAX: f32 = 0.7;
+
 /// Arbres d'une tile, rangés par morceau.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Foret {
+    tile: TileId,
     pub arbres: Vec<Arbre>,
     pub morceaux: Vec<Vec<u32>>,
     /// Région forestière du département de la tile : elle pondère les modèles.
     pub region: Region,
     /// Arbres brûlés, par rang.
     pub brules: Vec<bool>,
-    /// Morceaux à refaire (des arbres y ont brûlé).
+    /// Morceaux à refaire (des arbres y ont brûlé, y sont tombés ou en ont été dégagés).
     pub sales: Vec<bool>,
     /// Cases brûlées déjà appliquées (nombre) : un nouvel état du feu les change.
     pub brulees_vues: u32,
+    /// Sens de la chute des arbres couchés, par rang.
+    couches: Vec<Option<[f32; 2]>>,
+    /// Arbres couchés que le génie a dégagés, par rang.
+    degages: Vec<bool>,
+    /// Cases de la tile que barrent des arbres couchés (une par bit ; vide : aucune), et celles qu'ils
+    /// barrent chez ses voisines ; le génie en a peut-être dégagé depuis.
+    barrees: Vec<u64>,
+    barrees_dehors: BTreeSet<CaseTile>,
+    /// Souffles de la tile déjà appliqués, et s'ils le sont tous.
+    souffles_vus: usize,
+    a_jour: bool,
+    /// Cases dégagées déjà appliquées.
+    eboulis: Eboulis,
+    /// Arbres tombés depuis le dernier dessin de leur morceau, par rang.
+    tombent: BTreeSet<u32>,
+    /// Changements des arbres couchés ou dégagés : ce qui en dépend se refait quand il change.
+    pub version: u32,
 }
 
 impl Foret {
     /// Range des arbres par morceau.
-    pub fn new(arbres: Vec<Arbre>, region: Region) -> Foret {
+    pub fn new(tile: TileId, arbres: Vec<Arbre>, region: Region) -> Foret {
         let mut morceaux = vec![Vec::new(); MORCEAUX];
         for (k, a) in arbres.iter().enumerate() {
             morceaux[morceau(a.pos)].push(k as u32);
         }
         let n = arbres.len();
-        Foret { arbres, morceaux, region, brules: vec![false; n], sales: vec![false; MORCEAUX], brulees_vues: 0 }
+        Foret {
+            tile,
+            arbres,
+            morceaux,
+            region,
+            brules: vec![false; n],
+            sales: vec![false; MORCEAUX],
+            brulees_vues: 0,
+            couches: vec![None; n],
+            degages: vec![false; n],
+            barrees: Vec::new(),
+            barrees_dehors: BTreeSet::new(),
+            souffles_vus: 0,
+            a_jour: false,
+            eboulis: Eboulis::default(),
+            tombent: BTreeSet::new(),
+            version: 0,
+        }
+    }
+
+    /// Couche les arbres qu'abattent les `souffles` reçus pour la tile, dans leur ordre : ceux qu'elle n'a
+    /// pas encore vus, [`SOUFFLES_A_LA_FOIS`] au plus par appel. Leurs morceaux sont à refaire.
+    pub fn coucher(&mut self, souffles: &[SouffleArbres], essences: &[TypeEssence]) {
+        if souffles.len() < self.souffles_vus {
+            self.relever();
+        }
+        let jusque = souffles.len().min(self.souffles_vus + SOUFFLES_A_LA_FOIS);
+        // Les arbres abattus avant le chargement de la tile sont déjà au sol.
+        let suivie = std::mem::replace(&mut self.a_jour, jusque == souffles.len());
+        for s in &souffles[self.souffles_vus..jusque] {
+            for k in beta1_common::arbres::coucher(s, self.tile, &self.arbres, essences, &mut self.couches) {
+                self.barrer(k as usize, essences);
+                self.sales[morceau(self.arbres[k as usize].pos)] = true;
+                if suivie && s.kt < DEJA_VU {
+                    self.tombent.insert(k);
+                }
+                self.version += 1;
+            }
+        }
+        self.souffles_vus = jusque;
+    }
+
+    /// Une autre partie : la forêt est de nouveau debout.
+    fn relever(&mut self) {
+        self.couches.fill(None);
+        self.degages.fill(false);
+        self.sales.fill(true);
+        self.barrees.clear();
+        self.barrees_dehors.clear();
+        self.tombent.clear();
+        (self.souffles_vus, self.a_jour, self.version) = (0, false, self.version + 1);
+    }
+
+    /// L'arbre couché de rang `i` ferme les cases sous lui.
+    fn barrer(&mut self, i: usize, essences: &[TypeEssence]) {
+        let Some(sens) = self.couches[i] else { return };
+        for (t, k) in barrees(self.tile, &self.arbres[i], sens, essences) {
+            if t != self.tile {
+                self.barrees_dehors.insert((t, k));
+                continue;
+            }
+            if self.barrees.is_empty() {
+                self.barrees = vec![0; CELLS.div_ceil(64)];
+            }
+            self.barrees[k as usize >> 6] |= 1 << (k & 63);
+        }
+    }
+
+    /// Retire les arbres couchés que le génie a dégagés : la moitié au moins des cases qu'ils barrent, ou
+    /// celle du pied d'un jeune arbre, qui n'en barre aucune.
+    pub fn degager(&mut self, eboulis: &Eboulis, essences: &[TypeEssence]) {
+        let nouvelles = self.eboulis.differences(eboulis, self.tile);
+        self.eboulis = eboulis.clone();
+        // Rectangle des cases qui viennent d'être dégagées : seuls comptent les arbres qui l'atteignent.
+        let mut rect: Option<[[f32; 2]; 2]> = None;
+        for c in nouvelles.into_iter().filter(|c| eboulis.degagee(*c)) {
+            let p = self.centre(c);
+            let [bas, haut] = rect.unwrap_or([p, p]);
+            rect = Some([[bas[0].min(p[0]), bas[1].min(p[1])], [haut[0].max(p[0]), haut[1].max(p[1])]]);
+        }
+        let Some([bas, haut]) = rect else { return };
+        for (i, a) in self.arbres.iter().enumerate() {
+            let Some(sens) = self.couches[i].filter(|_| !self.degages[i]) else { continue };
+            let portee = a.hauteur + CASE;
+            if (0..2).any(|k| a.pos[k] < bas[k] - portee || a.pos[k] > haut[k] + portee) {
+                continue;
+            }
+            let mut cases = barrees(self.tile, a, sens, essences);
+            if cases.is_empty() {
+                cases.push((self.tile, case(a.pos)));
+            }
+            if 2 * cases.iter().filter(|c| eboulis.degagee(**c)).count() >= cases.len() {
+                self.degages[i] = true;
+                self.sales[morceau(a.pos)] = true;
+                self.version += 1;
+            }
+        }
+    }
+
+    /// Centre d'une case, de cette tile ou d'une voisine (m, repère de la tile).
+    fn centre(&self, (t, k): CaseTile) -> [f32; 2] {
+        let (i, j) = (k as usize % GRID, k as usize / GRID);
+        let de = |tuile: i32, k: usize| tuile as f32 * 1000.0 + (k as f32 + 0.5) * CASE - 500.0;
+        [de(t.ix - self.tile.ix, i), de(t.iy - self.tile.iy, j)]
+    }
+
+    /// Un arbre couché de cette tile barre-t-il la case `c`, d'ici ou d'une voisine ?
+    pub fn barre(&self, c: CaseTile) -> bool {
+        let dessous = if c.0 == self.tile {
+            self.barrees.get(c.1 as usize >> 6).is_some_and(|w| w >> (c.1 & 63) & 1 == 1)
+        } else {
+            self.barrees_dehors.contains(&c)
+        };
+        dessous && !self.eboulis.degagee(c)
+    }
+
+    /// Grands arbres encore là, et le sens de la chute de ceux qui sont couchés.
+    pub fn grands(&self) -> impl Iterator<Item = (&Arbre, Option<[f32; 2]>)> {
+        let vus = self.arbres.iter().zip(&self.couches).zip(&self.degages);
+        vus.filter(|((a, _), degage)| !a.sous_etage && !**degage).map(|((a, couche), _)| (a, *couche))
+    }
+
+    /// Le morceau `k` est dessiné : ses arbres abattus sont au sol.
+    pub fn dessine(&mut self, k: usize) {
+        self.sales[k] = false;
+        let arbres = &self.arbres;
+        self.tombent.retain(|&i| morceau(arbres[i as usize].pos) != k);
     }
 
     /// Marque brûlés les arbres dont la case l'est (`brulee(case)`, case = j × 500 + i) ;
@@ -272,8 +345,7 @@ impl Foret {
             if self.brules[k] {
                 continue;
             }
-            let (i, j) = (((a.pos[0] + 500.0) / 2.0) as u32, ((a.pos[1] + 500.0) / 2.0) as u32);
-            if brulee(j.min(499) * 500 + i.min(499)) {
+            if brulee(case(a.pos)) {
                 self.brules[k] = true;
                 self.sales[morceau(a.pos)] = true;
                 n += 1;
@@ -282,9 +354,20 @@ impl Foret {
         n
     }
 
-    /// Rangs des arbres du morceau `k` encore debout : le sous-étage brûlé a disparu.
-    fn debout(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
-        self.morceaux[k].iter().map(|&i| i as usize).filter(|&i| !(self.brules[i] && self.arbres[i].sous_etage))
+    /// Rangs des arbres du morceau `k` encore là, debout ou couchés : le sous-étage brûlé et ceux que le
+    /// génie a dégagés ont disparu.
+    fn presents(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
+        let disparu = |i: usize| self.degages[i] || self.brules[i] && self.arbres[i].sous_etage;
+        self.morceaux[k].iter().map(|&i| i as usize).filter(move |&i| !disparu(i))
+    }
+
+    /// Chute de l'arbre de rang `i`, s'il est couché : il suit la pente, tenu un peu au-dessus du sol par
+    /// sa houppe.
+    fn chute(&self, i: usize, sol: &Sol) -> Option<Chute> {
+        let (sens, a) = (self.couches[i]?, &self.arbres[i]);
+        let cime = [0, 1].map(|k| a.pos[k] + sens[k] * a.hauteur);
+        let monte = sol.altitude(cime) - sol.altitude(a.pos) + HOUPPE * a.hauteur;
+        Some(Chute { sens, angle: std::f32::consts::FRAC_PI_2 - monte.atan2(a.hauteur).min(PENTE_MAX) })
     }
 
     /// Modèle de l'arbre de rang `i` : celui de son essence, ou sa version brûlée.
@@ -306,18 +389,22 @@ impl Foret {
             pied: [a.pos[0], a.pos[1], sol.altitude(a.pos) - 0.2],
             rotation: a.rotation,
             echelle: [largeur, largeur, a.hauteur],
+            chute: self.chute(i, sol),
+            tombe: self.tombent.contains(&(i as u32)),
         }
     }
 
     /// Instances du morceau `k` (palier proche) : modèle complet pour l'étage
     /// dominant, niveau 1 pour le sous-étage, que la canopée cache en partie.
     pub fn instances(&self, k: usize, sol: &Sol, modeles: &Modeles) -> Vec<Instance> {
-        self.debout(k).map(|i| self.instance(i, sol, modeles, if self.arbres[i].sous_etage { 1 } else { 0 })).collect()
+        self.presents(k)
+            .map(|i| self.instance(i, sol, modeles, if self.arbres[i].sous_etage { 1 } else { 0 }))
+            .collect()
     }
 
     /// Arbres du morceau `k` à fusionner au palier `palier` (moyen, loin ou horizon), avec leur rendu.
     fn a_fusionner(&self, k: usize, palier: Palier) -> impl Iterator<Item = (usize, Rendu)> + '_ {
-        self.debout(k).filter_map(move |i| match (palier, self.arbres[i].sous_etage) {
+        self.presents(k).filter_map(move |i| match (palier, self.arbres[i].sous_etage) {
             (_, true) => None,
             (Palier::Horizon, false) => {
                 (tirage(u64::from(self.arbres[i].graine), 3) < 1.0 / HORIZON_UN_SUR).then_some((i, Rendu::Silhouette))
@@ -327,8 +414,9 @@ impl Foret {
         })
     }
 
-    /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen, loin ou horizon).
-    pub fn mailler(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles) -> Maillage {
+    /// Maillage fusionné du morceau `k` posé sur `sol`, au palier `palier` (moyen, loin ou horizon) ;
+    /// `tenues` : celles des essences ([`Vegetation::tenues`]).
+    pub fn mailler(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles, tenues: &[Tenue]) -> Maillage {
         let mut m = Maillage::default();
         for (i, rendu) in self.a_fusionner(k, palier) {
             let a = &self.arbres[i];
@@ -339,12 +427,17 @@ impl Foret {
             }
             let Some(modele) = modeles.modeles.get(inst.modele as usize) else { continue };
             // Phase tirée de l'orientation de l'arbre : le shader la retrouve aussi sur une instance
-            // (P-27 : l'arbre abattu ou debout est le même de près et de loin, [`alea_souffle`]).
+            // (l'arbre abattu ou debout est le même de près et de loin,
+            // [`beta1_common::arbres::alea_souffle`]).
             let phase = (a.rotation / std::f32::consts::TAU).rem_euclid(1.0);
+            let tenue = tenues.get(a.essence as usize).copied().unwrap_or_default();
             if let (Rendu::Silhouette, Some(sil)) = (rendu, &modele.silhouette) {
-                poser_silhouette(&mut m, &inst, sil, phase);
+                poser_silhouette(&mut m, &inst, sil, phase, tenue);
                 continue;
             }
+            let bascule = basculer(inst.chute);
+            // Couché, ni le vent ni le souffle ne le bougent plus.
+            let souple = if inst.chute.is_some() { 0.0 } else { 1.0 };
             let niv = &modele.niveaux[2];
             let (s, c) = inst.rotation.sin_cos();
             let base = m.positions.len() as u32;
@@ -352,20 +445,16 @@ impl Foret {
             let inv = inst.echelle.map(|e| 1.0 / e.max(1e-3));
             for (k, p) in niv.positions.iter().enumerate() {
                 let (x, y) = (p[0] * inst.echelle[0], p[1] * inst.echelle[1]);
-                m.positions.push([
-                    inst.pied[0] + x * c - y * s,
-                    inst.pied[1] + x * s + y * c,
-                    inst.pied[2] + p[2] * inst.echelle[2],
-                ]);
+                let d = bascule([x * c - y * s, x * s + y * c, p[2] * inst.echelle[2]]);
+                m.positions.push([inst.pied[0] + d[0], inst.pied[1] + d[1], inst.pied[2] + d[2]]);
                 let n = niv.normales.get(k).copied().unwrap_or([0.0, 0.0, 1.0]);
                 let (nx, ny, nz) = (n[0] * inv[0], n[1] * inv[1], n[2] * inv[2]);
                 let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
-                m.normales.push([(nx * c - ny * s) / l, (nx * s + ny * c) / l, nz / l]);
-                // Couche de texture en alpha (lue par `arbres_plat.wesl`).
-                m.couleurs.push([1.0, 1.0, 1.0, f32::from(niv.couches.get(k).copied().unwrap_or(0))]);
+                m.normales.push(bascule([(nx * c - ny * s) / l, (nx * s + ny * c) / l, nz / l]));
+                m.couleurs.push(couleur(tenue, niv.couches.get(k).copied().unwrap_or(0)));
                 m.uv.push(niv.uv.get(k).copied().unwrap_or_default());
                 // P-27 : hauteur de l'arbre (m) dans la partie entière de la phase.
-                m.uv_b.push([p[2].clamp(0.0, 1.0), phase + inst.echelle[2].floor()]);
+                m.uv_b.push([p[2].clamp(0.0, 1.0) * souple, phase + inst.echelle[2].floor()]);
             }
             m.indices.extend(niv.indices.iter().map(|i| base + i));
         }
@@ -373,26 +462,41 @@ impl Foret {
     }
 }
 
+/// Couleur d'un sommet : la tenue de son essence (lue par `arbres.wesl`), et sa couche de texture en alpha
+/// (lue par `arbres_plat.wesl`).
+pub fn couleur([a, b, reponse]: Tenue, couche: u8) -> [f32; 4] {
+    [a, b, reponse, f32::from(couche)]
+}
+
+/// Case de 2 m d'un point de la tile (`j * 500 + i`).
+fn case(p: [f32; 2]) -> u32 {
+    let c = |v: f32| (((v + 500.0) / CASE) as u32).min(GRID as u32 - 1);
+    c(p[1]) * GRID as u32 + c(p[0])
+}
+
 /// Pose la silhouette `sil` de l'instance `inst` dans `m` : trois cartes
 /// verticales croisées à 60° et une horizontale à mi-houppe, à la texture du
 /// feuillage, normales tournées vers l'extérieur de la houppe (elle s'éclaire
 /// comme un volume) ; deux cartes croisées d'écorce pour le tronc d'une houppe
 /// haute. Poids de flexion et phase comme les maillages des modèles.
-fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: f32) {
+fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: f32, tenue: Tenue) {
     let [ex, _, ez] = inst.echelle;
     let (r, bas, haut) = (sil.rayon * ex, sil.bas * ez, sil.haut * ez);
     let centre = (bas + haut) / 2.0;
     let pied = inst.pied;
+    let bascule = basculer(inst.chute);
+    let souple = if inst.chute.is_some() { 0.0 } else { 1.0 };
     // Un quadrilatère : quatre coins (repère de l'arbre, pied à l'origine), couche ;
     // uv (0, 0) en haut à gauche de la couche.
     let mut quad = |coins: [[f32; 3]; 4], couche: u8, normales: [[f32; 3]; 4]| {
         let base = m.positions.len() as u32;
         for (k, (p, n)) in coins.iter().zip(normales).enumerate() {
-            m.positions.push([pied[0] + p[0], pied[1] + p[1], pied[2] + p[2]]);
-            m.normales.push(n);
-            m.couleurs.push([1.0, 1.0, 1.0, f32::from(couche)]);
+            let d = bascule(*p);
+            m.positions.push([pied[0] + d[0], pied[1] + d[1], pied[2] + d[2]]);
+            m.normales.push(bascule(n));
+            m.couleurs.push(couleur(tenue, couche));
             m.uv.push([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]][k]);
-            m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0), phase + ez.floor()]);
+            m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0) * souple, phase + ez.floor()]);
         }
         m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
     };
@@ -425,60 +529,171 @@ fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::Arc;
+
+    use beta1_common::geo::Pos;
+    use beta1_common::nucleaire::Explosion;
+    use beta1_common::protocol::Plages;
+    use beta1_common::tile::relief::Nodes;
+
     use super::*;
     use crate::modeles_arbres::tests::fichier;
-    use beta1_common::tile::relief::Nodes;
 
     const TILE: TileId = TileId { ix: 102, iy: 6848 };
 
-    /// Occupation uniforme de la classe `veg`, classes forêt.
-    fn uniforme(veg: u8) -> (Vec<u8>, Vec<u8>) {
-        (vec![veg; COTE * COTE], vec![classe::FORET; COTE * COTE])
+    /// Une forêt mixte de feuillus et de conifères, et son sous-étage.
+    pub fn vegetation() -> Vegetation {
+        use beta1_common::catalogue::{Chute, PartEssence, SousEtage};
+        let essence = |id: &str, essence, seuils| {
+            let chute = Some(Chute { seuils, reponse: 0.2, encombrement: 0.7 });
+            TypeEssence { id: id.into(), essence, chute }
+        };
+        let part = |essence, part| PartEssence { essence, part, hauteurs: [10.0, 22.0] };
+        Vegetation {
+            essences: vec![
+                TypeEssence { id: "buisson".into(), essence: Essence::Buisson, chute: None },
+                essence("conifere", Essence::Conifere, [2.25, 3.3]),
+                essence("feuillu", Essence::Feuillu, [1.6, 2.0]),
+            ],
+            peuplements: [1, 3]
+                .map(|vegetation| TypePeuplement {
+                    id: format!("foret-{vegetation}"),
+                    vegetation,
+                    pas: 3,
+                    densite: 0.72,
+                    rangs: false,
+                    sous_etage: Some(SousEtage { densite: 0.25, hauteurs: [3.0, 9.0] }),
+                    essences: vec![part(Essence::Conifere, 0.45), part(Essence::Feuillu, 0.55)],
+                })
+                .to_vec(),
+        }
+    }
+
+    /// La forêt mixte sur toute la tile, à plat à 10 m.
+    fn foret() -> (Foret, Sol) {
+        let o = vec![3u8; CELLS];
+        let arbres = beta1_common::arbres::semer(TILE, &o, None, &vegetation().peuplements);
+        let nodes = Nodes { side: 501, step: 2, cm: vec![1000; 501 * 501] };
+        (Foret::new(TILE, arbres, Region::Atlantique), Sol::new(&nodes, Some(&o)).unwrap())
+    }
+
+    /// Souffle au sol d'une bombe de `kg` de TNT au centre de la tile.
+    fn bombe(kg: f32) -> SouffleArbres {
+        SouffleArbres::new(Pos { tile: TILE, local: [0.0, 0.0] }, &Explosion::chimique(kg, 0.0))
+    }
+
+    /// Rangs des arbres couchés.
+    fn couches(f: &Foret) -> Vec<usize> {
+        (0..f.arbres.len()).filter(|&i| f.couches[i].is_some()).collect()
     }
 
     #[test]
-    fn semis_deterministe_et_dense() {
-        let (o, c) = uniforme(1);
-        let a = semer(TILE, &o, &c);
-        assert_eq!(a, semer(TILE, &o, &c));
-        // Forêt fermée : environ 200 dominants et 550 jeunes arbres à l'hectare (100 ha par tile).
-        let dominants = a.iter().filter(|x| !x.sous_etage).count();
-        assert!((17_000..23_000).contains(&dominants), "{dominants}");
-        assert!((68_000..82_000).contains(&a.len()), "{}", a.len());
-        assert!(a.iter().all(|x| x.essence == Essence::Feuillu));
-        assert!(a.iter().filter(|x| !x.sous_etage).all(|x| (10.0..=20.0).contains(&x.hauteur)));
-        assert!(a.iter().filter(|x| x.sous_etage).all(|x| (3.0..=9.0).contains(&x.hauteur)));
-        assert!(a.iter().all(|x| x.pos[0].abs() < 500.0 && x.pos[1].abs() < 500.0));
-        // Autre tile, autres arbres.
-        assert_ne!(semer(TileId { ix: 103, iy: 6848 }, &o, &c)[..10], a[..10]);
-        // Peupleraie : pas de sous-étage.
-        let (o, c) = uniforme(9);
-        assert!(semer(TILE, &o, &c).iter().all(|x| !x.sous_etage && x.essence == Essence::Peuplier));
-    }
-
-    #[test]
-    fn rien_sur_les_routes_l_eau_et_la_prairie() {
-        let (mut o, mut c) = uniforme(2);
-        // Moitié sud : route ; quart nord-ouest : eau.
-        for j in 0..COTE {
-            for i in 0..COTE {
-                if j < 250 {
-                    c[j * COTE + i] = classe::ASPHALTE;
-                } else if i < 250 {
-                    o[j * COTE + i] |= OCC_WATER;
-                }
+    fn la_tenue_suit_la_loi_du_catalogue() {
+        let v = vegetation();
+        for e in &v.essences {
+            let [origine, pente, reponse] = v.tenues()[e.essence as usize];
+            for (psi, duree) in [(1.0, 1.0), (1.8, 2.0), (2.6, 0.9), (4.0, 0.1), (20.0, 0.01), (30.0, 3.0)] {
+                let part = (origine + pente * psi / (1.0 + reponse / duree)).clamp(0.0, 1.0);
+                let voulue = e.chute.map_or(0.0, |c| c.part(psi, duree));
+                assert!((part - voulue).abs() < 1e-3, "{} à {psi} psi : {part}, {voulue}", e.id);
             }
         }
-        let a = semer(TILE, &o, &c);
-        assert!(!a.is_empty());
-        assert!(a.iter().all(|x| x.pos[1] > -2.0 && x.pos[0] > -2.0), "{:?}", a.iter().find(|x| x.pos[1] <= -2.0));
-        assert!(a.iter().all(|x| x.essence == Essence::Conifere));
-        let (o, _) = uniforme(0);
-        assert!(semer(TILE, &o, &vec![classe::PRAIRIE; COTE * COTE]).is_empty());
-        let (o, c) = uniforme(8);
-        assert!(semer(TILE, &o, &c).is_empty(), "vigne");
-        assert!(semer(TILE, &[], &[]).is_empty());
+        // Une essence hors du catalogue ne tombe pas.
+        assert_eq!(v.tenues()[Essence::Peuplier as usize], [0.0; 3]);
+    }
+
+    #[test]
+    fn une_bombe_couche_les_arbres_une_fois() {
+        let (e, (mut f, sol)) = (vegetation().essences, foret());
+        f.coucher(&[], &e);
+        assert_eq!((f.version, f.sales.contains(&true)), (0, false));
+        f.coucher(&[bombe(200.0)], &e);
+        let au_sol = couches(&f);
+        assert!(!au_sol.is_empty() && f.tombent.len() == au_sol.len(), "on les voit tomber");
+        for &i in &au_sol {
+            let (a, sens) = (&f.arbres[i], f.couches[i].unwrap());
+            assert!(a.pos[0] * sens[0] + a.pos[1] * sens[1] > 0.0 && f.sales[morceau(a.pos)], "vers l'extérieur");
+            // À plat : presque à l'horizontale, la cime un peu relevée.
+            let angle = f.chute(i, &sol).unwrap().angle.to_degrees();
+            assert!((82.0..84.0).contains(&angle), "{angle}");
+        }
+        assert!(f.grands().any(|(_, c)| c.is_some()) && f.grands().any(|(_, c)| c.is_none()));
+        // Rien de neuf : rien à refaire.
+        let version = f.version;
+        (0..MORCEAUX).for_each(|k| f.dessine(k));
+        assert!(f.tombent.is_empty());
+        f.coucher(&[bombe(200.0)], &e);
+        assert_eq!((f.version, f.sales.contains(&true)), (version, false));
+        // Une autre partie : tous debout.
+        f.coucher(&[], &e);
+        assert!(couches(&f).is_empty() && f.sales.iter().all(|s| *s));
+        assert!(!(0..CELLS as u32).any(|k| f.barre((TILE, k))));
+    }
+
+    #[test]
+    fn les_arbres_abattus_avant_le_chargement_sont_au_sol() {
+        let (e, (mut f, _)) = (vegetation().essences, foret());
+        let souffles = vec![bombe(200.0); SOUFFLES_A_LA_FOIS + 1];
+        f.coucher(&souffles, &e);
+        assert!(!couches(&f).is_empty() && f.tombent.is_empty() && !f.a_jour);
+        f.coucher(&souffles, &e);
+        assert!(f.a_jour && f.souffles_vus == souffles.len());
+        // Une explosion nucléaire : le shader les a déjà couchés.
+        let mut f = foret().0;
+        f.coucher(&[], &e);
+        let loin = Pos { tile: TileId { ix: TILE.ix - 4, ..TILE }, local: [0.0, 0.0] };
+        f.coucher(&[SouffleArbres::new(loin, &Explosion::new(300.0, 1500.0))], &e);
+        assert!(couches(&f).len() > f.arbres.len() / 2 && f.tombent.is_empty());
+        // Ceux du bord barrent aussi des cases de la tile voisine.
+        let est = TileId { ix: TILE.ix + 1, ..TILE };
+        assert!((0..CELLS as u32).any(|k| f.barre((est, k))));
+    }
+
+    #[test]
+    fn le_genie_degage_les_troncs() {
+        let (e, (mut f, _)) = (vegetation().essences, foret());
+        f.coucher(&[bombe(500.0)], &e);
+        let i = couches(&f).into_iter().find(|&i| !f.arbres[i].sous_etage).unwrap();
+        let cases = barrees(TILE, &f.arbres[i], f.couches[i].unwrap(), &e);
+        assert!(cases.len() > 2 && cases.iter().all(|c| f.barre(*c)));
+        let eboulis = |cases: &[CaseTile]| {
+            let plages = Plages::depuis(cases.iter().map(|c| c.1));
+            Eboulis { etalement: None, degagees: Arc::new([(TILE, plages)].into()) }
+        };
+        // Une case ouverte : le passage s'y fait, l'arbre est encore là.
+        f.degager(&eboulis(&cases[..1]), &e);
+        assert!(!f.barre(cases[0]) && f.barre(cases[1]) && !f.degages[i]);
+        // Toutes : il disparaît, et son morceau est à refaire.
+        let version = f.version;
+        f.sales.fill(false);
+        f.degager(&eboulis(&cases), &e);
+        assert!(f.degages[i] && f.version > version && f.sales[morceau(f.arbres[i].pos)]);
+        assert!(!f.presents(morceau(f.arbres[i].pos)).any(|k| k == i));
+    }
+
+    #[test]
+    fn un_arbre_couche_est_dessine_au_sol() {
+        let modeles = Modeles::lire(&fichier(&[0, 1, 0])).unwrap();
+        let (e, (mut f, sol)) = (vegetation().essences, foret());
+        let i = (0..f.arbres.len()).find(|&i| !f.arbres[i].sous_etage).unwrap();
+        f.couches[i] = Some([0.6, 0.8]);
+        let (a, k) = (f.arbres[i], morceau(f.arbres[i].pos));
+        // Lui seul dans son morceau.
+        f.morceaux[k] = vec![i as u32];
+        let c = f.instances(k, &sol, &modeles)[0].chute.unwrap();
+        let cime = basculer(Some(c))([0.0, 0.0, a.hauteur]);
+        assert!(cime[2] < 0.2 * a.hauteur && cime[0] / cime[1] > 0.74 && cime[0] / cime[1] < 0.76, "{cime:?}");
+        for palier in [Palier::Moyen, Palier::Loin] {
+            let m = f.mailler(k, &sol, palier, &modeles, &vegetation().tenues());
+            let haut = m.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
+            assert!(haut < 10.0 + 0.8 * a.hauteur, "{palier:?} : {haut} m");
+            assert!(m.uv_b.iter().all(|u| u[0] == 0.0), "ni le vent ni le souffle ne le bougent");
+            assert!(m.normales.iter().all(|n| (n[0].hypot(n[1]).hypot(n[2]) - 1.0).abs() < 1e-3));
+            let tenue = vegetation().tenues()[a.essence as usize];
+            assert!(m.couleurs.iter().all(|c| c[..3] == tenue));
+        }
+        assert!(!barrees(TILE, &a, c.sens, &e).is_empty());
     }
 
     #[test]
@@ -489,11 +704,8 @@ mod tests {
         assert_eq!(centre_morceau(0), [-437.5, -437.5]);
         assert_eq!(morceau(centre_morceau(37)), 37);
         let modeles = Modeles::lire(&fichier(&[0, 1, 0])).unwrap();
-        let (o, c) = uniforme(3);
-        let f = Foret::new(semer(TILE, &o, &c), Region::Atlantique);
+        let ((f, sol), tenues) = (foret(), vegetation().tenues());
         assert_eq!(f.morceaux.iter().map(Vec::len).sum::<usize>(), f.arbres.len());
-        let nodes = Nodes { side: 501, step: 2, cm: vec![1000; 501 * 501] };
-        let sol = Sol::new(&nodes, Some(&o)).unwrap();
         let k = 20;
         let n = f.morceaux[k].len();
         let dominants = f.morceaux[k].iter().filter(|&&i| !f.arbres[i as usize].sous_etage).count();
@@ -505,12 +717,12 @@ mod tests {
         // Moyen : niveau 2 (4 triangles ici) des dominants seuls, sans le sous-étage
         // (dessiné de près seulement) ; loin : silhouettes (8) des dominants.
         assert!(n > dominants, "le morceau a un sous-étage");
-        let moyen = f.mailler(k, &sol, Palier::Moyen, &modeles);
-        let loin = f.mailler(k, &sol, Palier::Loin, &modeles);
+        let moyen = f.mailler(k, &sol, Palier::Moyen, &modeles, &tenues);
+        let loin = f.mailler(k, &sol, Palier::Loin, &modeles, &tenues);
         assert_eq!(moyen.indices.len() / 3, dominants * 4);
         assert_eq!(loin.indices.len() / 3, dominants * 8);
         // Horizon : un dominant sur cinq environ, plus large, aussi haut.
-        let horizon = f.mailler(k, &sol, Palier::Horizon, &modeles);
+        let horizon = f.mailler(k, &sol, Palier::Horizon, &modeles, &tenues);
         let gardes = horizon.indices.len() / 3 / 8;
         assert_eq!(horizon.indices.len() % 24, 0);
         let part = gardes as f32 / dominants as f32;

@@ -443,12 +443,13 @@ pub struct Vent {
 
 /// P-27 : souffle d'une explosion nucléaire pour le shader des arbres : point zéro (repère du
 /// rendu), âge, et une table par distance au sol (arrivée du choc, vent de crête, phase
-/// positive, sort de l'arbre : 1 abattu, 0,5 effeuillé, 0 debout).
+/// positive, puis vent de retour et surpression de crête).
 #[derive(Clone, Copy, Debug, ShaderType, Reflect)]
 pub struct Souffle {
     /// xy : point zéro ; z : âge (s) ; w : actif (1) ou non (0).
     pub pied: Vec4,
-    /// x : distance au sol de la dernière ligne (m) ; yzw : -.
+    /// x : distance au sol de la dernière ligne (m) ; y : phase négative (s) ; z : distance au sol sous
+    /// laquelle les arbres restent debout (m) ; w : surpression d'une partie décimale de 1 (psi).
     pub reglage: Vec4,
     /// Ligne k à la distance (k/63)² × reglage.x.
     pub table: [Vec4; 64],

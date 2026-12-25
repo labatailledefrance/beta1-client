@@ -34,8 +34,8 @@ motifs = []
 "editeur::app::souris" = 208
 "feux::poser" = 172
 "foule::poser" = 161
-"nucleaire::animer" = 362
+"nucleaire::animer" = 350
 "sons::boucles" = 194
-"state::ClientState::receive" = 204
+"state::ClientState::receive" = 197
 
 [fichiers]

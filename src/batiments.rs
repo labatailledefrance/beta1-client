@@ -12,7 +12,7 @@
 //!   ([`facade`]) ;
 //! - de près ([`detail`]), le modèle de sa famille ([`habitat`], [`usages`], [`natures`],
 //!   [`edifices`]) : baies percées, menuiseries, couverture, abandon ;
-//! - soufflé ou effondré ([`ruine`]).
+//! - soufflé ou effondré ([`ruine`]), avec ses gravats au sol ([`gravats`]).
 //!
 //! Teintes : style régional du département de la tile (B-02), reçu du serveur dans l'affichage
 //! (`beta1_common::affichage`), une teinte tirée par bâtiment et par matériau.
@@ -26,6 +26,7 @@ pub mod detail;
 mod edifices;
 mod etude;
 mod famille;
+pub mod gravats;
 mod habitat;
 mod masse;
 mod matiere;
@@ -42,6 +43,8 @@ use std::collections::BTreeMap;
 
 use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
 use beta1_common::batiment::emprise;
+use beta1_common::geo::TileId;
+use beta1_common::protocol::BATIMENT_EFFONDRE;
 use beta1_common::tile::codes::PLACE_KINDS;
 use beta1_common::tile::sections::{Building, Geometry, Place};
 
@@ -49,6 +52,7 @@ use crate::relief::{Maillage, Sol, lineaire};
 use detail::Detail;
 use etude::{Etude, Lieu};
 use famille::Famille;
+use gravats::{Eboulis, Gravats};
 use trousse::dedans;
 
 /// Côté d'un morceau (m) : la tile de 1 km en 4 × 4 (B-02, rendu en morceaux fusionnés).
@@ -341,6 +345,8 @@ pub struct Montre<'a> {
     pub etats: &'a [u8],
     /// Bâtiments montrés en détail, absents du morceau ; triés.
     pub sauf: &'a [u32],
+    /// Gravats des bâtiments effondrés du morceau ([`Bati::gravats`]) ; de loin, sans.
+    pub gravats: Option<&'a BTreeMap<u32, Gravats>>,
 }
 
 impl Bati {
@@ -393,7 +399,25 @@ impl Bati {
         let liste = self.morceaux.get(k).map_or(&[][..], |v| &v[..]);
         let visibles = liste.iter().filter(|i| montre.sauf.binary_search(i).is_err());
         let visibles = visibles.filter(|i| !montre.loin || lointain(&self.bats[**i as usize], &self.repli));
-        self.mailler_ces(visibles.map(|&i| (i, montre.etats.get(i as usize).copied().unwrap_or(0))), sol, style)
+        let etat = |i: u32| montre.etats.get(i as usize).copied().unwrap_or(0);
+        let au_sol = |i: &u32| montre.gravats.is_some_and(|g| g.contains_key(i));
+        let (ruines, debout): (Vec<u32>, Vec<u32>) = visibles.copied().partition(au_sol);
+        let mut m = self.mailler_ces(debout.into_iter().map(|i| (i, etat(i))), sol, style);
+        for (i, g) in ruines.iter().filter_map(|i| Some((*i, montre.gravats?.get(i)?))) {
+            m.joindre(g.degager(self.mailler_ces([(i, etat(i))].into_iter(), sol, style)));
+            if let Some(e) = self.etudier(i, sol, style).first() {
+                g.etaler(&mut m, &self.bats[i as usize], sol, ruine::gravats(e, etat(i)));
+            }
+        }
+        m
+    }
+
+    /// Gravats des bâtiments effondrés du morceau `k` de la tile `tile`, par rang ; `etats` : l'état
+    /// de chaque bâtiment (vide : tous intacts).
+    pub fn gravats(&self, k: usize, tile: TileId, etats: &[u8], eboulis: &Eboulis) -> BTreeMap<u32, Gravats> {
+        let effondre = |i: &&u32| etats.get(**i as usize).is_some_and(|e| e & 3 == BATIMENT_EFFONDRE);
+        let liste = self.morceaux.get(k).map_or(&[][..], |v| &v[..]);
+        liste.iter().filter(effondre).map(|&i| (i, eboulis.gravats(tile, &self.bats, i))).collect()
     }
 
     /// Maillage des bâtiments donnés (indice, état), vus de loin. L'état suit le souffle (P-27,
@@ -529,6 +553,29 @@ pub(crate) mod tests {
         assert!(zmax(&effondre) < 10.0 + 2.5 + 0.3 + 6.0 + 1e-3);
         assert!(zmax(&effondre) < zmax(&intact) - 5.0);
         assert!(!brisees(&effondre));
+    }
+
+    #[test]
+    fn gravats_au_sol_et_cases_degagees() {
+        let (sol, style, t) = (plat_a(1000), style(), TileId { ix: 146, iy: 6837 });
+        let bati = Bati::new(vec![bat(1, rect(0.0, 0.0, 20.0, 10.0)), bat(2, rect(40.0, 0.0, 20.0, 10.0))]);
+        let etats = [BATIMENT_EFFONDRE | BRULE, 2];
+        let maille = |eboulis: &Eboulis| {
+            let g = bati.gravats(10, t, &etats, eboulis);
+            (bati.mailler(10, &sol, &style, &Montre { etats: &etats, gravats: Some(&g), ..Montre::default() }), g)
+        };
+        let ouest = |m: &Maillage| m.positions.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+        // Le seul effondré, sur son emprise et une case autour (30 % de 9 m).
+        let mut eboulis = Eboulis { etalement: Some(0.3), ..Eboulis::default() };
+        let (m, g) = maille(&eboulis);
+        assert_eq!(g.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!((g[&0].cases.len(), ouest(&m)), (12 * 7, -2.0));
+        // Tout dégagé : il ne reste que l'autre bâtiment.
+        let cases = beta1_common::protocol::Plages::depuis(g[&0].cases.iter().map(|c| c.1));
+        eboulis.degagees = std::sync::Arc::new([(t, cases)].into());
+        assert!(ouest(&maille(&eboulis).0) > 39.0);
+        // Sans règle au catalogue : le tas de la ruine seul.
+        assert!(ouest(&maille(&Eboulis::default()).0) >= -1e-3);
     }
 
     #[test]

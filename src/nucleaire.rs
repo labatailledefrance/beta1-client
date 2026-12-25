@@ -12,7 +12,8 @@
 //! - **Volume** : boule de feu, tore, colonne, jupe de poussière, nuage de condensation
 //!   (`crate::volumes`), et la couche nuageuse de la météo.
 //! - **Arbres** : table du souffle par distance pour `arbres.wesl` (pliés, puis ramenés par la
-//!   phase négative ; abattus au-delà du seuil).
+//!   phase négative ; abattus selon la tenue de leur essence, en attendant ceux que donne le serveur,
+//!   [`crate::arbres`]).
 //! - **Son** (`crate::grondement`) : rien avant l'arrivée du choc à la caméra (le son voyage avec
 //!   lui), puis claquement, coup sourd, rugissement du vent et roulement des échos.
 //! - **Mode épilepsie** : ni chute d'exposition (un noir soudain puis le retour compte aussi
@@ -49,21 +50,18 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::nucleaire::Explosion;
+use beta1_common::nucleaire::{self, Explosion};
 
 use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::rendu::Souffle;
 use crate::terrain::Terrain;
 use crate::volumes::Volumes;
 
 /// Âge (s) au-delà duquel une explosion n'est plus dessinée (le nuage s'est dissipé).
 const VIE: f32 = 3600.0;
-/// Part des arbres abattus selon la surpression de crête (psi) : G&D table 5.149 et fig. 5.146
-/// (dégâts sévères, 90 % abattus, vers 3,3 psi pour les conifères et 2,0 psi pour les feuillus
-/// en feuilles ; modérés, 30 %, vers 2,25 et 1,6 psi). Sans l'essence dans le shader : une
-/// moyenne (à remplacer par le seuil de chaque essence, au catalogue).
-pub(crate) fn part_abattue(psi: f32) -> f32 {
-    0.9 * smoothstep(1.6, 3.6, psi)
-}
+/// Surpression de crête (psi) que porte la table du souffle, au plus : bien plus qu'il n'en faut pour
+/// abattre tous les arbres (`arbres.wesl`).
+const PSI_MAX: f32 = 32.0;
 /// Vent de crête (m/s) au-delà duquel le choc soulève la poussière du sol.
 const SEUIL_POUSSIERE: f32 = 25.0;
 /// Distance au sol de la table du souffle (m).
@@ -329,31 +327,6 @@ fn dessinee(detonations: &[Detonation], horloge: f64, centre: Option<Pos>) -> Op
     let loin = |d: &&Detonation| centre.map_or(0.0, |c| c.distance(d.pied));
     let jeunes = vivantes.clone().filter(|d| horloge - d.debut < 60.0);
     jeunes.min_by(|a, b| loin(a).total_cmp(&loin(b))).or_else(|| vivantes.min_by(|a, b| loin(a).total_cmp(&loin(b))))
-}
-
-/// L'explosion qui souffle maintenant ([`dessinee`]) et son âge (s).
-fn soufflante(n: &Nucleaire) -> Option<(&Detonation, f32)> {
-    let d = dessinee(&n.detonations, n.horloge, n.centre)?;
-    Some((d, (n.horloge - d.debut) as f32))
-}
-
-/// Un arbre en `p`, d'orientation `rotation`, est-il abattu à cette heure ? Sens de sa chute
-/// (unitaire, repère de la carte), comme `arbres.wesl` le dessine.
-pub(crate) fn abattu(n: &Nucleaire, p: Pos, rotation: f32) -> Option<[f32; 2]> {
-    let (d, age) = soufflante(n)?;
-    let v = d.pied.vector_to(p);
-    let r = v[0].hypot(v[1]);
-    if r < 0.6 * d.lois.hauteur || r >= TABLE || age < d.lois.arrivee(r) + 1.0 {
-        return None;
-    }
-    let psi = d.lois.surpression(r) / beta1_common::nucleaire::PSI;
-    (crate::arbres::alea_souffle(rotation) < part_abattue(psi)).then(|| [v[0] / r.max(1.0), v[1] / r.max(1.0)])
-}
-
-/// Clé du souffle pour les caches (flammes des arbres) : change toutes les 2 s pendant la
-/// première minute d'une explosion.
-pub(crate) fn cle_souffle(n: &Nucleaire) -> u32 {
-    soufflante(n).map_or(0, |(_, age)| n.detonations.len() as u32 * 1000 + (age.min(60.0) / 2.0) as u32 + 1)
 }
 
 /// Nuages volumétriques de la météo voulus (`LBDF_P27_NUAGES=0` les coupe) ?
@@ -623,7 +596,7 @@ fn animer(
 
     // L'explosion dessinée.
     let det = dessinee(&n.detonations, n.horloge, n.centre);
-    let mut souffle = crate::rendu::Souffle::default();
+    let mut souffle = Souffle::default();
     let mut lumiere = None;
     if let Some(d) = det {
         let mut age = (n.horloge - d.debut) as f32;
@@ -823,19 +796,7 @@ fn animer(
                 );
             }
 
-            // Table du souffle pour les arbres.
-            souffle.pied = Vec4::new(pied.x, pied.y, age, 1.0);
-            souffle.reglage = Vec4::new(TABLE, l.duree_negative(), 0.0, 0.0);
-            for (k, ligne) in souffle.table.iter_mut().enumerate() {
-                let r = (k as f32 / 63.0).powi(2) * TABLE;
-                // Sous l'explosion, le souffle vient d'en haut : les arbres restent debout.
-                let psi = l.surpression(r) / beta1_common::nucleaire::PSI;
-                let abattus = if r < 0.6 * l.hauteur { 0.0 } else { part_abattue(psi) };
-                // Vent de retour de la phase négative (acoustique linéaire), en partie entière.
-                let retour =
-                    (l.sous_pression(r) / (beta1_common::nucleaire::RHO0 * beta1_common::nucleaire::C0)).floor();
-                *ligne = Vec4::new(l.arrivee(r), l.vent_crete(r), l.duree_positive(r), retour + abattus.min(0.999));
-            }
+            souffle = souffle_sur_les_arbres(l, pied, age);
         }
     }
     // Adaptation : l'exposition tombe d'un coup, remonte en quelques secondes.
@@ -917,6 +878,26 @@ fn animer(
     }
 }
 
+/// Table du souffle pour `arbres.wesl` : explosion de lois `l`, d'`age` secondes, de point zéro `pied`
+/// (repère du rendu).
+fn souffle_sur_les_arbres(l: &Explosion, pied: Vec3, age: f32) -> Souffle {
+    // Sous l'explosion, le souffle vient d'en haut : les arbres restent debout.
+    let debout = beta1_common::arbres::PART_DEBOUT * l.hauteur;
+    let ligne = |k: usize| {
+        let r = (k as f32 / 63.0).powi(2) * TABLE;
+        // Vent de retour de la phase négative (acoustique linéaire), en partie entière ; surpression de
+        // crête en partie décimale.
+        let retour = (l.sous_pression(r) / (nucleaire::RHO0 * nucleaire::C0)).floor();
+        let crete = (l.surpression(r) / nucleaire::PSI / PSI_MAX).min(0.999);
+        Vec4::new(l.arrivee(r), l.vent_crete(r), l.duree_positive(r), retour + crete)
+    };
+    Souffle {
+        pied: Vec4::new(pied.x, pied.y, age, 1.0),
+        reglage: Vec4::new(TABLE, l.duree_negative(), debout, PSI_MAX),
+        table: std::array::from_fn(ligne),
+    }
+}
+
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -925,6 +906,21 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_du_souffle_des_arbres() {
+        let l = Explosion::new(300.0, 1500.0);
+        let s = souffle_sur_les_arbres(&l, Vec3::new(10.0, 20.0, 5.0), 3.0);
+        assert_eq!((s.pied, s.reglage.x), (Vec4::new(10.0, 20.0, 3.0, 1.0), TABLE));
+        assert!((s.reglage.z - 900.0).abs() < 0.01, "debout sous 0,6 fois la hauteur : {}", s.reglage.z);
+        // Chaque ligne rend la surpression et le vent de retour de sa distance, comme `arbres.wesl` les lit.
+        for (k, ligne) in s.table.iter().enumerate().skip(20) {
+            let r = (k as f32 / 63.0).powi(2) * TABLE;
+            let psi = ligne.w.fract() * s.reglage.w;
+            assert!((psi - l.surpression(r) / nucleaire::PSI).abs() < 0.01, "à {r} m : {psi}");
+            assert!(ligne.x > 0.0 && ligne.z > 0.0 && ligne.w >= 0.0);
+        }
+    }
 
     #[test]
     fn efficacite_et_couleur() {

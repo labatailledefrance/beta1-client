@@ -24,9 +24,10 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> vent: vec4<f32>;
 
 // P-27 : souffle d'une explosion nucléaire. pied : point zéro (xy), âge (z, s), actif (w) ;
-// reglage : distance de la dernière ligne (x), durée de la phase négative (y, s) ; ligne k à
+// reglage : distance de la dernière ligne (x), durée de la phase négative (y, s), distance sous
+// laquelle les arbres restent debout (z, m), échelle des surpressions (w, psi) ; ligne k à
 // (k/63)² × reglage.x : arrivée du choc (s), vent de crête (m/s), phase positive (s), et en w le
-// vent de retour (m/s, partie entière) plus la part des arbres abattus (partie décimale).
+// vent de retour (m/s, partie entière) plus la surpression de crête (partie décimale, × reglage.w).
 struct Souffle {
     pied: vec4<f32>,
     reglage: vec4<f32>,
@@ -36,9 +37,11 @@ struct Souffle {
 
 // Position d'un sommet de poids `poids` (0 au pied, 1 à la cime) d'un arbre de `hauteur` m et
 // de tirage `alea` (0 à 1), au passage du souffle : plié vers l'extérieur par le front, ramené
-// vers le point zéro par la phase négative ; abattu selon la part de sa distance, couché en
-// éventail depuis le point zéro.
-fn souffle_nucleaire(wp: vec3<f32>, poids: f32, hauteur: f32, alea: f32) -> vec3<f32> {
+// vers le point zéro par la phase négative ; abattu selon la tenue de son essence, couché en
+// éventail depuis le point zéro. `tenue` : part abattue à surpression nulle et par psi d'un souffle
+// qui dure, temps de réponse (s) ; la même loi que le serveur (`beta1_common::arbres`), qui donne
+// ensuite les arbres couchés pour de bon.
+fn souffle_nucleaire(wp: vec3<f32>, poids: f32, hauteur: f32, alea: f32, tenue: vec3<f32>) -> vec3<f32> {
     if souffle.pied.w < 0.5 || poids <= 0.0 {
         return wp;
     }
@@ -60,8 +63,9 @@ fn souffle_nucleaire(wp: vec3<f32>, poids: f32, hauteur: f32, alea: f32) -> vec3
     let zrel = poids * hauteur;
     let wa = souffle.table[k].w;
     let wb = souffle.table[k + 1u].w;
-    let abattus = mix(fract(wa), fract(wb), f);
-    if alea < abattus {
+    let psi = mix(fract(wa), fract(wb), f) * souffle.reglage.w;
+    let abattus = tenue.x + tenue.y * psi / (1.0 + tenue.z / max(s.z, 0.0001));
+    if r >= souffle.reglage.z && alea < abattus {
         // Abattu : bascule en une seconde et demie autour de son pied, cime vers l'extérieur.
         let a = (1.45 + 0.08 * alea) * smoothstep(0.0, 1.2 + alea, t);
         let pied = wp.z - zrel;
@@ -104,6 +108,11 @@ fn flexion(poids: f32, phase: f32) -> vec3<f32> {
     return vec3(d, -0.2 * length(d) * poids);
 }
 
+// Un arbre couché (son axe, `axe`, n'est plus vertical) ne plie plus : 0, sinon 1.
+fn debout(axe: vec3<f32>) -> f32 {
+    return smoothstep(0.8, 0.95, axe.z / max(length(axe), 0.000001));
+}
+
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -113,13 +122,14 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // `@if` ne garde que l'instruction qui suit : une seule, sinon la variante
     // sans uv_b (maillage vide) ne compile pas.
 @if(VERTEX_UVS_B)
-    wp = vec4(wp.xyz + flexion(v.uv_b.x, fract(v.uv_b.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
+    wp = vec4(wp.xyz + flexion(v.uv_b.x * debout(m[2].xyz), fract(v.uv_b.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
     // P-27 : hauteur de l'arbre dans la partie entière de la phase (arbres fusionnés), sinon
     // l'échelle verticale de l'instance (modèle de hauteur 1) ; tirage : l'orientation de l'arbre,
     // celle de l'instance ou, fusionné, la phase qui la porte (`arbres::alea_souffle`) : stable
-    // quand l'origine du rendu est recalée, le même de près et de loin.
-@if(VERTEX_UVS_B)
-    wp = vec4(souffle_nucleaire(wp.xyz, v.uv_b.x, max(floor(v.uv_b.y), length(m[2].xyz)), fract(select(fract(v.uv_b.y), fract(atan2(m[0].y, m[0].x) / 6.2831853 + 1.0), abs(atan2(m[0].y, m[0].x)) > 1e-5) * 7.31)), 1.0);
+    // quand l'origine du rendu est recalée, le même de près et de loin. La tenue de son essence est
+    // dans sa couleur (`arbres::couleur`).
+@if(VERTEX_UVS_B && VERTEX_COLORS)
+    wp = vec4(souffle_nucleaire(wp.xyz, v.uv_b.x * debout(m[2].xyz), max(floor(v.uv_b.y), length(m[2].xyz)), fract(select(fract(v.uv_b.y), fract(atan2(m[0].y, m[0].x) / 6.2831853 + 1.0), abs(atan2(m[0].y, m[0].x)) > 1e-5) * 7.31), v.color.rgb), 1.0);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
