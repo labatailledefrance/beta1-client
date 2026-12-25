@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use beta1_common::catalogue::ReglesEpaves;
 use beta1_common::geo::TileId;
 use beta1_common::piste::{self, Piste};
 use beta1_common::tile::sections::{self, Bitmap};
@@ -11,6 +12,7 @@ use beta1_common::tile::{self, SectionId, Tile, passage, relief as rel};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
+use super::epaves::Semees;
 use super::{Communes10m, Terrain, Tuile, attendue};
 use crate::app::{ServeurRes, StateRes};
 use crate::arbres::{Foret, Vegetation};
@@ -48,10 +50,13 @@ pub(super) struct Decodee {
     pub occupation: Option<Vec<u8>>,
     /// Routes en rubans, carrefours et ponts (C-09).
     pub routes: Option<Routes>,
+    /// Épaves de ces routes (B-05).
+    pub epaves: Semees,
 }
 
 /// Prend dans le catalogue, une fois reçu, ce dont le décodage a besoin : les surcharges des marées, pour
-/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, et les réglages des routes (mod `base`).
+/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, les épaves, et les réglages des routes (mod
+/// `base`).
 /// Les tiles déjà décodées gardent les leurs.
 pub(super) fn apprendre(
     etat: Res<StateRes>,
@@ -76,6 +81,7 @@ pub(super) fn apprendre(
     }
     if t.vegetation.is_none() {
         t.vegetation = Some(Arc::new(Vegetation::de(c)));
+        t.regles_epaves = c.epaves().cloned().map(Arc::new);
     }
     if !t.marees_surchargees
         && let Some(Some(m)) = &mut t.marees
@@ -115,8 +121,9 @@ pub(super) fn lancer(t: &mut Terrain) {
         let region =
             t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
         let (reglages, vegetation) = (t.reglages_routes.clone(), t.vegetation.clone().unwrap_or_default());
+        let epaves = t.regles_epaves.clone();
         let tache = AsyncComputeTaskPool::get()
-            .spawn(async move { decoder(id, &b, region, plus_haute_mer, &reglages, &vegetation) });
+            .spawn(async move { decoder(id, &b, region, plus_haute_mer, &reglages, &vegetation, epaves.as_deref()) });
         t.decodages.push((id, k, tache));
     }
 }
@@ -159,8 +166,8 @@ fn section<T, E>(t: &Tile, id: SectionId, lire: impl FnOnce(&[u8]) -> Result<T, 
 
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
 /// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière), routes (`reglages` de
-/// l'affichage), arbres (`vegetation` du catalogue) ; `Ok(None)` pour une tile sans relief (pleine mer : la carte
-/// suffit). Hors du relief, une section illisible manque, sans perdre la tile.
+/// l'affichage), arbres (`vegetation` du catalogue), épaves (règles du catalogue) ; `Ok(None)` pour une tile sans relief
+/// (pleine mer : la carte suffit). Hors du relief, une section illisible manque, sans perdre la tile.
 fn decoder(
     id: TileId,
     b: &[u8],
@@ -168,6 +175,7 @@ fn decoder(
     plus_haute_mer: Option<i32>,
     reglages: &Arc<Reglages>,
     vegetation: &Vegetation,
+    regles_epaves: Option<&ReglesEpaves>,
 ) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
@@ -200,6 +208,13 @@ fn decoder(
     // Cases constructibles et estran : le même calcul que le serveur.
     let franchissable = section(&t, SectionId::Passable, sections::passable);
     let exclues = section(&t, SectionId::Zone, sections::zone).and_then(|z| z.excluded);
+    // Épaves (B-05) : le même semis que le serveur, elles aussi.
+    let epaves = match (regles_epaves, occ, &reseau) {
+        (Some(r), Some(o), Some(n)) => {
+            Semees::new(r, beta1_common::epaves::semer(r, id, &n.roads, o, franchissable.as_ref()))
+        }
+        _ => Semees::default(),
+    };
     // Sous un pont, l'eau ne sert qu'à l'affichage (B-05) : le client ne sait pas lesquels sont
     // détruits, il les voit debout.
     let tabliers: Vec<u32> = ponts.iter().flat_map(|p| p.water.iter().copied()).collect();
@@ -211,7 +226,20 @@ fn decoder(
     };
     let pistes = piste::pistes(&lieux);
     let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
-    Ok(Some(Decodee { sol, bati, classes, foret, constructibles, voies, pistes, estran, communes, occupation, routes }))
+    Ok(Some(Decodee {
+        sol,
+        bati,
+        classes,
+        foret,
+        constructibles,
+        voies,
+        pistes,
+        estran,
+        communes,
+        occupation,
+        routes,
+        epaves,
+    }))
 }
 
 #[cfg(test)]
@@ -223,7 +251,7 @@ pub(super) mod tests {
     /// Décode `octets` avec la végétation d'essai, sous cette plus haute mer (cm).
     fn lire(id: TileId, octets: &[u8], plus_haute_mer: Option<i32>) -> Result<Option<Decodee>, ()> {
         let vegetation = arbres::tests::vegetation();
-        decoder(id, octets, Region::Atlantique, plus_haute_mer, &Arc::default(), &vegetation)
+        decoder(id, octets, Region::Atlantique, plus_haute_mer, &Arc::default(), &vegetation, None)
     }
 
     /// La tile d'essai décodée, sous une plus haute mer de 3 m.

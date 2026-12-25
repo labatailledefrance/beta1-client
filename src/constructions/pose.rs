@@ -14,7 +14,7 @@ use beta1_common::protocol::{ElementPose, UniteVue};
 
 use super::plan::{self, PlanPose};
 use super::{
-    Accroche, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, Vue, accuse, chaine, emprise_refusee,
+    Accroche, EPAVE, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, Vue, accuse, chaine, emprise_refusee,
     placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
 };
 use crate::annonces::{Annonce, Annoncer};
@@ -32,6 +32,8 @@ const RAYON_INCINERATEURS: f32 = 3000.0;
 /// Le chantier d'une mairie en ruine se place seul devant sa porte, la réparation d'une voie ferrée sur sa coupure, à
 /// moins de cette distance du curseur (m).
 const AIMANT: f32 = 40.0;
+/// Le déblaiement d'une épave, sur elle : elles sont nombreuses, il faut viser la bonne (m).
+const AIMANT_EPAVE: f32 = 8.0;
 /// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
 const PAS_ROTATION: u8 = 16;
 /// Un plan est jugé à nouveau quand son pivot bouge de plus que cela (m)…
@@ -72,25 +74,31 @@ impl Monde<'_> {
         emprise_refusee(self.catalogue, x, sous, |t, k| self.terrain.constructible(t, k))
     }
 
-    /// Le placement, avec le refus que les cratères, les pistes et les incinérateurs de la commune lui
+    /// Le placement, avec le refus que les cratères, les épaves, les pistes et les incinérateurs de la commune lui
     /// opposeraient.
     fn controler(&self, x: Placement) -> Placement {
         let lieu = || {
             let t = self.catalogue.constructions().get(usize::from(x.genre))?;
+            let e = Emprise::de(t, x.pos, x.cap);
             if t.emplacement.is_some_and(|e| self.sans_piste(x.pos, e.portee)) {
                 Some("Aucune piste en dur à portée")
             } else if incinerateur(t) && self.commune_servie(x.pos) {
                 Some("Un incinérateur est déjà dans cette commune")
-            } else if t.remise == Some(Remise::Mairie) {
-                let e = Emprise::de(t, x.pos, x.cap);
-                (!self.ruines().any(|r| e.contient(r, 0.0))).then_some("Aucune mairie en ruine ici")
-            } else if x.niveau == 0 {
-                crateres::refus(&self.state.coupures, t, &Emprise::de(t, x.pos, x.cap))
             } else {
-                None
+                match t.remise {
+                    Some(Remise::Mairie) => {
+                        (!self.ruines().any(|r| e.contient(r, 0.0))).then_some("Aucune mairie en ruine ici")
+                    }
+                    Some(Remise::Epaves) => (!self.terrain.epave_sous(&e)).then_some("Aucune épave ici"),
+                    _ if x.niveau == 0 => crateres::refus(&self.state.coupures, t, &e),
+                    _ => None,
+                }
             }
         };
-        let refus = x.refus.or_else(lieu);
+        let refus = match x.refus {
+            Some(TERRAIN) if self.sur_une_epave(&x) => Some(EPAVE),
+            r => r.or_else(lieu),
+        };
         Placement { refus, ..x }
     }
 
@@ -120,6 +128,12 @@ impl Monde<'_> {
         vu || self.state.communes.get(&code).is_some_and(|e| e.incinerateur)
     }
 
+    /// Une épave est sur une des cases de l'élément.
+    fn sur_une_epave(&self, x: &Placement) -> bool {
+        let t = self.catalogue.constructions().get(usize::from(x.genre));
+        t.is_some_and(|t| Emprise::de(t, x.pos, x.cap).cases().iter().any(|c| self.terrain.encombree(c.0, c.1)))
+    }
+
     /// Portes des mairies en ruine (B-02) : là où se posent les chantiers qui les rebâtissent.
     fn ruines(&self) -> impl Iterator<Item = Pos> {
         self.state.depots.iter().filter_map(|d| d.ruine)
@@ -127,12 +141,14 @@ impl Monde<'_> {
 
     /// Où la remise en état de type `t` se place d'elle-même quand la souris est en `p`.
     fn aimant(&self, t: &TypeConstruction, p: Pos) -> Option<Pos> {
-        let places: Vec<Pos> = match t.remise? {
-            Remise::Mairie => self.ruines().collect(),
-            Remise::Voie => tiles_autour(p.tile).flat_map(|v| crateres::voies(&self.state.coupures, v)).collect(),
+        let autour = tiles_autour(p.tile);
+        let (places, portee): (Vec<Pos>, f32) = match t.remise? {
+            Remise::Mairie => (self.ruines().collect(), AIMANT),
+            Remise::Voie => (autour.flat_map(|v| crateres::voies(&self.state.coupures, v)).collect(), AIMANT),
+            Remise::Epaves => (autour.flat_map(|v| self.terrain.epaves(v)).map(|x| x.1.pos).collect(), AIMANT_EPAVE),
             _ => return None,
         };
-        let proches = places.into_iter().filter(|r| r.distance(p) < AIMANT);
+        let proches = places.into_iter().filter(|r| r.distance(p) < portee);
         proches.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
     }
 

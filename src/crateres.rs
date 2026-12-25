@@ -262,6 +262,8 @@ pub(crate) mod tests {
                 crateres: crateres.iter().map(vue).collect(),
                 ponts: Vec::new(),
                 voies: Vec::new(),
+                epaves_degagees: Vec::new(),
+                barrages: Vec::new(),
             },
         )]
         .into()

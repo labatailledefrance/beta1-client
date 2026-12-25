@@ -31,6 +31,8 @@ pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
 pub const CHEMIN_CONSTRUCTIONS_PROJET: &str = "modeles/constructions-projet.p24v";
 /// Cargaison et piles des dépôts (beta1-assets, `blender/objets.py`), même format.
 pub const CHEMIN_OBJETS_PROJET: &str = "modeles/objets-projet.p24v";
+/// Épaves de véhicules civils (beta1-assets, `blender/civils.py`), même format.
+pub const CHEMIN_EPAVES_PROJET: &str = "modeles/epaves-projet.p24v";
 /// Niveaux de détail par pièce.
 pub const NIVEAUX: usize = 2;
 /// Version du format.

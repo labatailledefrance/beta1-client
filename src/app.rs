@@ -40,16 +40,19 @@ use crate::constructions::{demontage, fantomes, pose};
 use crate::densite;
 use crate::designation::{self, Contexte, Designation, Eclats, Geste, Objet, Prevision};
 use crate::donnees::{self, EtatDonnees, Publications};
+use crate::epaves::EpavesPlugin;
 use crate::globe::{Globe, Vol};
+use crate::grands_ouvrages::GrandsOuvragesPlugin;
 use crate::lancement::{Etat, Lancement, Relance};
 use crate::maillage;
+use crate::mobilier::MobilierPlugin;
 use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatPlat, RenduPlugin};
 use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
 use crate::selection::{self, Selection};
 use crate::state::{ClientState, ConnectionStatus, hello};
-use crate::terrain::Terrain;
+use crate::terrain::{Terrain, TerrainPlugin};
 use crate::territoires::{self, Territoire};
 use crate::textes::Textes;
 use crate::vue::Vue;
@@ -302,7 +305,7 @@ pub fn application(mode: Mode) -> App {
             // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
-        (crate::terrain::TerrainPlugin, crate::grands_ouvrages::GrandsOuvragesPlugin, crate::mobilier::MobilierPlugin),
+        (TerrainPlugin, GrandsOuvragesPlugin, MobilierPlugin, EpavesPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
         (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin),
         crate::constructions::ConstructionsPlugin,
