@@ -82,6 +82,7 @@ pub mod ordres;
 pub mod organigramme;
 pub mod ouverture;
 pub mod plages;
+pub mod poches;
 pub mod pompiers;
 pub mod population;
 pub mod relief;

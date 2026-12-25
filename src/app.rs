@@ -354,7 +354,7 @@ pub fn application(mode: Mode) -> App {
                 )
                     .chain(),
                 cadre_selection.run_if(en_jeu),
-                (textes_selection, nommer_navires).chain(),
+                (textes_selection, trouver_scenario).chain(),
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
                 envoyer_suivies.run_if(en_jeu),

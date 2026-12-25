@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 
-use beta1_common::protocol::{ActionVue, GenreAction};
+use beta1_common::protocol::{ActionVue, GenreAction, Tache, UniteVue};
 
 /// Écart laissé entre une barre et ce qui s'en écarte (px d'interface).
 const ECART: f32 = 2.0;
@@ -29,6 +29,36 @@ pub fn nom(g: GenreAction) -> &'static str {
         GenreAction::Attelage => "Attelage",
         GenreAction::Reparation => "Réparation",
     }
+}
+
+/// Nom d'une tâche, celui de l'ordre qui la donne.
+pub fn nom_tache(t: Tache) -> &'static str {
+    match t {
+        Tache::Tenir => "Tenir",
+        Tache::Rejoindre => "Rejoindre",
+        Tache::Embarquer => "Embarquer",
+        Tache::Entrer => "Entrer",
+        Tache::Batir => "Bâtir",
+        Tache::Charger => "Charger",
+        Tache::Livrer => "Livrer",
+        Tache::Decontaminer => "Décontaminer",
+        Tache::MissionDeFeu => "Mission de feu",
+        Tache::TraiterCorps => "Traiter les corps",
+        Tache::Approvisionner => "Approvisionner",
+        Tache::Ravitailler => "Ravitailler",
+        Tache::Emballer => "Emballer",
+        Tache::Transvaser => "Transvaser",
+        Tache::Depanner => "Dépanner",
+        Tache::Eteindre => "Éteindre le feu",
+    }
+}
+
+/// La tâche commune de tous les `choisies` ; `None` : des tâches différentes, ou il s'y trouve autre chose que
+/// des unités qu'on voit (`unites`).
+pub fn tache(choisies: &BTreeSet<u32>, unites: &[UniteVue]) -> Option<Tache> {
+    let taches: Vec<Tache> = unites.iter().filter(|u| choisies.contains(&u.numero)).map(|u| u.tache).collect();
+    let premiere = *taches.first()?;
+    (taches.len() == choisies.len() && taches.iter().all(|t| *t == premiere)).then_some(premiere)
 }
 
 /// Se fait sans ordre, l'unité tient sa position pendant ce temps : le plein, les munitions,
@@ -93,6 +123,20 @@ mod tests {
         assert_eq!(travail(&deux, &v), Some(("Déballage", "1 sur 2 · 41 %".to_owned())));
         let v = [action(1, Chargement, 90), action(2, Deballage, 41)];
         assert_eq!(travail(&deux, &v).map(|t| t.0), Some("Divers"));
+    }
+
+    #[test]
+    fn une_tache_se_dit_quand_tous_y_sont() {
+        let u = |numero, tache| UniteVue { tache, ..crate::commandement::tests::u(numero, 0, [0.0, 0.0]) };
+        let unites = [u(1, Tache::Charger), u(2, Tache::Charger), u(3, Tache::Livrer)];
+        let tache = |n: &[u32]| tache(&n.iter().copied().collect(), &unites);
+        assert_eq!(tache(&[1, 2]), Some(Tache::Charger));
+        assert_eq!(tache(&[1, 3]), None, "chacun la sienne");
+        assert_eq!(tache(&[1, 9]), None, "un aéronef, ou une unité qu'on ne voit pas");
+        assert_eq!(tache(&[]), None);
+        // Un nom à chacune.
+        let noms: BTreeSet<&str> = Tache::TOUTES.into_iter().map(nom_tache).collect();
+        assert_eq!(noms.len(), Tache::TOUTES.len());
     }
 
     #[test]

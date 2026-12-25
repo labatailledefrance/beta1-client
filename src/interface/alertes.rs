@@ -175,6 +175,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ExplosionNucleaire => "Explosion nucléaire",
         GenreAlerte::ColonieMenacee => "Colonie menacée",
         GenreAlerte::ColonieAffamee => "Colonie affamée",
+        GenreAlerte::PocheABout => "Survivants à bout de vivres",
     }
 }
 
@@ -184,7 +185,7 @@ fn vers(genre: GenreAlerte, n: u32, pos: Pos) -> Vers {
 }
 
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
-/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie.
+/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie, le nom d'une poche.
 fn en_mots(
     s: &ClientState,
     (textes, communes): (Option<&Textes>, Option<&Communes>),
@@ -206,6 +207,8 @@ fn en_mots(
         (g, communes.and_then(|c| c.commune(n)))
     {
         c.nom.clone()
+    } else if let (GenreAlerte::PocheABout, Some(p)) = (g, s.scenario().and_then(|x| x.poches.get(n as usize))) {
+        p.site.nom.clone()
     } else {
         return genre(g).to_owned();
     };
@@ -613,6 +616,7 @@ mod tests {
         assert_eq!(mots(GenreAlerte::PontDetruit), "Pont détruit");
         assert_eq!(mots(GenreAlerte::Vote), "Vote ouvert · n° 5");
         assert_eq!(mots(GenreAlerte::ColonieAffamee), "Colonie affamée", "communes pas encore reçues");
+        assert_eq!(mots(GenreAlerte::PocheABout), "Survivants à bout de vivres", "scénario pas encore connu");
     }
 
     #[test]

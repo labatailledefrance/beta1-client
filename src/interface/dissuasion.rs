@@ -379,7 +379,6 @@ pub(super) fn panneaux(
     a: Res<Affichage>,
     state: Res<StateRes>,
     (sel, saisie): (Res<SelectionRes>, Res<super::saisie::SaisieOrdre>),
-    serveur: Res<crate::app::ServeurRes>,
     mut noeuds: ParamSet<(
         Query<&mut Node, With<PanneauArmement>>,
         Query<&mut Node, With<PanneauDissuasion>>,
@@ -394,7 +393,7 @@ pub(super) fn panneaux(
     let s = &state.0;
     let Some(c) = s.catalogue.as_ref() else { return };
     let t = sel.textes.clone().unwrap_or_default();
-    let scenario = c.contenu().scenarios.iter().find(|x| x.id == serveur.scenario());
+    let scenario = s.scenario();
     // Armement : un seul avion choisi, qui a des chargements ; pas pendant la liste des lots.
     let aeronefs = sel.connues.aeronefs(&s.aeronefs);
     let seul =

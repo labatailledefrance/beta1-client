@@ -1,5 +1,5 @@
 //! Lieux d'intérêt sur la carte et le globe : `lieux.bin` de la
-//! publication, un symbole par lieu (disque face à la caméra), le nom des lieux
+//! publication, où le scénario pose ses bases avancées et ses poches de survivants, un symbole par lieu (disque face à la caméra), le nom des lieux
 //! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à
 //! droite, gardé dans les préférences du joueur. Couleurs pour daltoniens : une paire
 //! (couleur, forme) par catégorie ; contraste élevé : symboles cernés de noir. Logique
@@ -11,7 +11,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geodesie;
 use beta1_common::lieux::Lieux;
 
-use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, Signaler, VueRes};
+use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, Signaler, StateRes, VueRes};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::donnees;
@@ -32,10 +32,24 @@ struct Req;
 pub(crate) struct CarteLieux {
     lieux: Option<Lieux>,
     demande: bool,
+    /// Le scénario y a posé les siens.
+    du_scenario: bool,
     boutons: Boutons,
-    panneau: bool,
-    /// Étiquettes : entité du texte, rang du lieu.
-    etiquettes: Vec<(Entity, usize)>,
+    /// Boutons et étiquettes à refaire : les lieux ont changé.
+    a_refaire: bool,
+    /// Une ligne du menu par catégorie présente.
+    lignes: Vec<Entity>,
+    etiquettes: Vec<Etiquette>,
+}
+
+/// Le nom d'un lieu, écrit sur la carte.
+struct Etiquette {
+    /// Son texte.
+    entite: Entity,
+    /// Rang du lieu.
+    lieu: usize,
+    /// Rang de la poche dans le scénario, si c'en est une.
+    poche: Option<usize>,
 }
 
 impl CarteLieux {
@@ -64,7 +78,9 @@ impl Plugin for CarteLieuxPlugin {
                 Update,
                 (
                     charger.before(crate::app::noter_chargement),
+                    poser_ceux_du_scenario,
                     panneau,
+                    dire_poches,
                     recolorer,
                     cliquer.run_if(crate::app::jeu_ouvert),
                     dessiner,
@@ -105,13 +121,26 @@ fn charger(
         match donnees::lire("lieux.bin", r.map(|rep| rep.octets), e, Lieux::decode) {
             Ok(l) => {
                 info!("lieux : {}", l.lieux().len());
-                c.lieux = Some(l);
+                (c.lieux, c.a_refaire) = (Some(l), true);
             }
             Err(e) => {
                 signaler.write(Signaler::Erreur(e));
             }
         }
     }
+}
+
+/// Les bases avancées et les poches du scénario prennent la place de celles de la publication (C-02).
+fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
+    if c.du_scenario {
+        return;
+    }
+    let (Some(l), Some(s)) = (&c.lieux, state.0.scenario()) else { return };
+    match l.clone().avec_scenario(s.lieux()) {
+        Ok(l) => (c.lieux, c.a_refaire) = (Some(l), true),
+        Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
+    }
+    c.du_scenario = true;
 }
 
 fn couleur(cat: u8) -> Color {
@@ -160,46 +189,65 @@ fn symbole(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, forme: Forme, c: Color
 
 /// Boutons des catégories présentes, dans le menu Filtres, sous ceux des couches (`calques`) ;
 /// étiquettes des lieux nommés.
-fn panneau(mut commands: Commands, mut c: ResMut<CarteLieux>, section: Query<Entity, With<SectionLieux>>) {
+fn panneau(
+    mut commands: Commands,
+    mut c: ResMut<CarteLieux>,
+    state: Res<StateRes>,
+    section: Query<Entity, With<SectionLieux>>,
+) {
     let (Some(l), Ok(section)) = (&c.lieux, section.single()) else { return };
-    if c.panneau {
+    if !c.a_refaire {
         return;
+    }
+    for e in c.lignes.iter().chain(c.etiquettes.iter().map(|e| &e.entite)) {
+        commands.entity(*e).despawn();
     }
     let mut presentes: Vec<u8> = l.lieux().iter().map(|l| l.categorie).collect();
     presentes.sort_unstable();
     presentes.dedup();
-    let etiquettes: Vec<(usize, String, u8)> = l
-        .lieux()
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| nommee(l.categorie) && !l.nom.is_empty())
-        .map(|(k, l)| (k, l.nom.clone(), l.categorie))
-        .collect();
+    let mut lignes = Vec::with_capacity(presentes.len());
     commands.entity(section).with_children(|p| {
         for cat in presentes {
-            p.spawn((crate::charte::ligne(crate::calques::COLONNE), BoutonCategorie(cat))).with_children(|b| {
+            let mut ligne = p.spawn((crate::charte::ligne(crate::calques::COLONNE), BoutonCategorie(cat)));
+            ligne.with_children(|b| {
                 b.spawn(crate::charte::case());
                 b.spawn(crate::icones::noeud("lieux", ICONES[usize::from(cat).min(ICONES.len() - 1)], 16.0));
                 b.spawn((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat)), EtiquetteLieu(cat)));
             });
+            lignes.push(ligne.id());
         }
     });
-    for (k, nom, cat) in etiquettes {
-        let e = commands
+    let mut etiquettes = Vec::new();
+    for (k, lieu) in l.lieux().iter().enumerate().filter(|(_, l)| nommee(l.categorie) && !l.nom.is_empty()) {
+        let entite = commands
             .spawn((
-                Text::new(nom),
-                TextColor(couleur(cat)),
+                Text::new(lieu.nom.clone()),
+                TextColor(couleur(lieu.categorie)),
                 Node { position_type: PositionType::Absolute, ..default() },
                 Visibility::Hidden,
                 // Fond uni en contraste élevé (transparent sinon).
                 BackgroundColor(Color::NONE),
                 crate::interface::acces::EtiquetteCarte,
-                EtiquetteLieu(cat),
+                EtiquetteLieu(lieu.categorie),
             ))
             .id();
-        c.etiquettes.push((e, k));
+        let poche = state.0.scenario().and_then(|s| crate::poches::rang(s, lieu));
+        etiquettes.push(Etiquette { entite, lieu: k, poche });
     }
-    c.panneau = true;
+    (c.lignes, c.etiquettes, c.a_refaire) = (lignes, etiquettes, false);
+}
+
+/// Où en est chaque poche de survivants, sous son nom.
+fn dire_poches(c: Res<CarteLieux>, state: Res<StateRes>, mut textes: Query<&mut Text, With<EtiquetteLieu>>) {
+    let (Some(l), Some(tick)) = (&c.lieux, state.0.tick) else { return };
+    for e in &c.etiquettes {
+        let Some(p) = e.poche.and_then(|k| state.0.poches.get(k)) else { continue };
+        let Ok(mut texte) = textes.get_mut(e.entite) else { continue };
+        let voulu = crate::poches::etiquette(&l.lieux()[e.lieu].nom, p, tick);
+        if texte.0 != voulu {
+            texte.0 = voulu;
+        }
+    }
 }
 
 /// Clic sur un bouton : la catégorie est affichée ou masquée, et gardée.
@@ -275,8 +323,8 @@ fn dessiner(
         }
         symbole(&mut gizmos, p, q, r, crate::lieux::forme(lieu.categorie, daltonisme), couleur(lieu.categorie));
     }
-    for &(e, k) in &c.etiquettes {
-        let Ok((mut n, mut vis)) = textes.get_mut(e) else { continue };
+    for &Etiquette { entite, lieu: k, .. } in &c.etiquettes {
+        let Ok((mut n, mut vis)) = textes.get_mut(entite) else { continue };
         // Pas de nom sur le globe entier : ils s'y recouvrent tous.
         let ecran = ou(k).filter(|_| v.echelle <= ECHELLE_NOMS).and_then(|p| cam.world_to_viewport(gt, p).ok());
         match ecran {

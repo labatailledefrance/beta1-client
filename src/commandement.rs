@@ -99,7 +99,7 @@ pub fn cartes_navires(
     navires: &[beta1_common::protocol::NavireVue],
     c: Option<&Catalogue>,
     textes: &Textes,
-    noms: &[String],
+    nom_propre: impl Fn(u16) -> Option<String>,
 ) -> Vec<Carte> {
     let mut par: BTreeMap<u16, (Carte, u32, u32, u16)> = BTreeMap::new();
     for n in navires.iter().filter(|n| sel.0.contains(&n.numero)) {
@@ -151,7 +151,7 @@ pub fn cartes_navires(
                 a_bord.push(("Stocks".to_owned(), format!("{} t", milliers(u64::from(tonnes)))));
             }
             carte.cargaison = (!a_bord.is_empty()).then_some(a_bord);
-            if let (1, Some(nom)) = (carte.nombre, noms.get(usize::from(rang)).filter(|n| !n.is_empty())) {
+            if let (1, Some(nom)) = (carte.nombre, nom_propre(rang).filter(|n| !n.is_empty())) {
                 carte.nom = format!("{nom} ({})", carte.nom);
             }
             carte
@@ -1321,6 +1321,7 @@ pub(crate) mod tests {
             munitions: [None; 4],
             tourelle: None,
             sante: None,
+            tache: Default::default(),
         }
     }
 
@@ -1457,10 +1458,10 @@ pub(crate) mod tests {
             colons: 0,
         };
         let t = Textes::default();
-        let noms = ["Tonnerre".to_owned(), String::new(), String::new(), String::new()];
+        let noms = |rang: u16| Some(if rang == 0 { "Tonnerre" } else { "" }.to_owned());
         let mut navires = [n(1, 0, false, 0, 2), n(2, 1, false, 11, 0), n(3, 1, true, 2, 0), n(4, 1, false, 0, 0)];
         navires[0].tonnes = 1254;
-        let k = cartes_navires(&sel(&[1, 2, 3]), &navires, None, &t, &noms);
+        let k = cartes_navires(&sel(&[1, 2, 3]), &navires, None, &t, noms);
         assert_eq!(k.len(), 2);
         assert_eq!((k[0].nombre, k[0].etat.clone(), k[0].symbole), (1, Etat::Vol("à flot"), Symbole::Navire));
         assert_eq!(k[0].nom, "Tonnerre (navire 0)");
@@ -1472,7 +1473,7 @@ pub(crate) mod tests {
         assert_eq!((k[1].numeros.clone(), k[1].nom.as_str(), &k[1].cargaison), (vec![2, 3], "navire 1", &None));
         // Une navette l'emporte sur l'échouage.
         navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
-        let k = cartes_navires(&sel(&[2, 3]), &navires, None, &t, &noms);
+        let k = cartes_navires(&sel(&[2, 3]), &navires, None, &t, noms);
         assert_eq!(k[0].etat, Etat::Vol("navette : charge"));
     }
 
