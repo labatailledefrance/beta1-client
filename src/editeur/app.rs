@@ -22,7 +22,7 @@ use crate::charte;
 use crate::ciel::heure_du_jour;
 use crate::ciel_rendu::HeureImposee;
 use crate::constructions::{
-    Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, placer, ponts,
+    Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, pistes, placer, ponts,
     terrain_refuse,
 };
 use crate::interface::InterfaceExterne;
@@ -35,7 +35,6 @@ use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenari
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
-use beta1_common::piste;
 
 use super::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
@@ -541,11 +540,8 @@ fn construction_en_main(
     terrain: &Terrain,
 ) -> Option<Placement> {
     let t = types.constructions.get(genre)?;
-    let voisins: Vec<VueConstruction> = vues_constructions(&ed.doc, types)
-        .into_iter()
-        .map(|(_, v)| v)
-        .filter(|v| v.pos.distance(p) < RAYON_VOISINS)
-        .collect();
+    let toutes: Vec<VueConstruction> = vues_constructions(&ed.doc, types).into_iter().map(|(_, v)| v).collect();
+    let voisins: Vec<VueConstruction> = toutes.iter().filter(|v| v.pos.distance(p) < RAYON_VOISINS).copied().collect();
     let x = placer(c, t.indice, p, ed.cap_pose, libre, &voisins, &[], |q| terrain.altitude_d_avant(q))?;
     let mut x = ponts::juger(c, [x], ponts::modules(c, &voisins), |t, k| terrain.dessous(t, k)).pop()?;
     if x.refus.is_none() && terrain_refuse(c, &x, &voisins, |t, k| terrain.constructible(t, k)) {
@@ -553,10 +549,9 @@ fn construction_en_main(
     }
     if x.refus.is_none()
         && let Some(e) = c.constructions().get(usize::from(x.genre)).and_then(|t| t.emplacement)
-        && let Some(pistes) = terrain.pistes_autour(x.pos)
-        && piste::rattacher(pistes.iter().map(|(r, q)| (*r, q)), x.pos, e.portee).is_none()
     {
-        x.refus = Some("Aucune piste en dur à portée");
+        let autour = pistes::autour(terrain.pistes_autour(x.pos), &pistes::sommaires(c, &toutes), x.pos);
+        x.refus = pistes::sans_piste(autour, x.pos, &e);
     }
     Some(x)
 }

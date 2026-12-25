@@ -1,6 +1,7 @@
 //! Ponts du génie (A-08, CONSTRUCTIONS.md, franchissement), vus du client : où celui qu'on a en main tient, comment il
 //! repose, et le tablier où l'on marche une fois qu'il est bâti. Où un pont tient : [`beta1_common::pont`], le même code
-//! que le serveur.
+//! que le serveur. Un tronçon de piste sommaire (B-07) repose et porte de même : d'un bout à l'autre, sans marche au
+//! raccord du suivant.
 
 use bevy::prelude::*;
 
@@ -31,23 +32,31 @@ pub(super) struct Assise {
     pub base: f32,
     /// Ce qu'elle monte par mètre vers l'avant de son axe.
     pub pente: f32,
-    /// Sol aux quatre coins (m) : le remblai va de là à la base. Un pont n'en a pas.
+    /// Sol aux quatre coins (m), comme si l'élément était à plat : le remblai va de là à la base. Un pont n'en a pas.
     pub sols: [f32; 4],
 }
 
 /// Assise d'un élément au sol du type `t` sur `e` : au plus haut de ses coins ; un pont flottant, au niveau de l'eau ; un
-/// pont d'assaut, d'une rive à l'autre. `None` tant que le relief d'un coin n'est pas chargé.
+/// pont d'assaut, d'une rive à l'autre ; un tronçon de piste, au plus haut de chacun de ses bouts, qu'il partage avec ses
+/// voisins. `None` tant que le relief d'un coin n'est pas chargé.
 pub(super) fn assise(t: &TypeConstruction, e: &Emprise, altitude: impl Fn(Pos) -> Option<f32>) -> Option<Assise> {
     let (base, sols) = base_au_sol(e, &altitude)?;
     let pont = |base: f32, pente: f32| Assise { base, pente, sols: [base; 4] };
+    let entre = |avant: f32, arriere: f32| ((avant + arriere) / 2.0, (avant - arriere) / (2.0 * e.demi[0]));
     Some(match t.pont {
+        None if t.piste.is_some() => {
+            let (avant, arriere) = (sols[0].max(sols[1]), sols[2].max(sols[3]));
+            let (base, pente) = entre(avant, arriere);
+            let bouts = [avant, avant, arriere, arriere];
+            Assise { base, pente, sols: std::array::from_fn(|k| base - (bouts[k] - sols[k])) }
+        }
         None => Assise { base, pente: 0.0, sols },
         Some(PontDuGenie::Flottant) => {
             pont(sols.iter().copied().chain(altitude(e.centre)).fold(f32::MAX, f32::min), 0.0)
         }
         Some(PontDuGenie::Assaut) => {
-            let (avant, arriere) = ((sols[0] + sols[1]) / 2.0, (sols[2] + sols[3]) / 2.0);
-            pont((avant + arriere) / 2.0, (avant - arriere) / (2.0 * e.demi[0]))
+            let (base, pente) = entre((sols[0] + sols[1]) / 2.0, (sols[2] + sols[3]) / 2.0);
+            pont(base, pente)
         }
     })
 }
@@ -104,6 +113,11 @@ pub(crate) fn juger(
     elements.into_iter().map(juge).collect()
 }
 
+/// On marche et on roule dessus, pas sur le sol en dessous.
+fn porte(t: &TypeConstruction) -> bool {
+    t.pont.is_some() || t.piste.is_some()
+}
+
 /// Ce qui était vu au dernier relevé des tabliers.
 #[derive(Default)]
 pub(crate) struct Releve {
@@ -112,7 +126,8 @@ pub(crate) struct Releve {
     tabliers: Vec<Tablier>,
 }
 
-/// Relève les tabliers des ponts bâtis autour de la vue, quand les constructions changent ou que la vue se déplace.
+/// Relève les tabliers des ponts et des tronçons de piste bâtis autour de la vue, quand les constructions changent ou que
+/// la vue se déplace.
 pub(crate) fn relever(
     state: Res<StateRes>,
     vue: Res<VueRes>,
@@ -128,7 +143,7 @@ pub(crate) fn relever(
     let ponts: Vec<(Vue, &TypeConstruction)> = vues(&state.0, v.centre, RAYON_DESSIN)
         .into_iter()
         .filter(Vue::batie)
-        .filter_map(|x| Some((x, c.constructions().get(usize::from(x.genre)).filter(|t| t.pont.is_some())?)))
+        .filter_map(|x| Some((x, c.constructions().get(usize::from(x.genre)).filter(|t| porte(t))?)))
         .collect();
     let tabliers: Vec<Tablier> = ponts
         .iter()
@@ -233,5 +248,30 @@ mod tests {
         assert_eq!(de(FLOTTANT, 1.0), Assise { base: 3.0, pente: 0.0, sols: [3.0; 4] });
         let x = placer(&c, FLOTTANT, ICI, 0, true, &[], &[ICI], sol).unwrap();
         assert_eq!((x.base, x.remblai, x.accroche, x.refus), (3.0, 0.0, Accroche::Libre, None), "zombies au fond");
+    }
+
+    #[test]
+    fn deux_troncons_de_piste_se_raccordent_sans_marche() {
+        let t = TypeConstruction {
+            longueur: 60.0,
+            largeur: 30.0,
+            niveaux: 1,
+            franchissable: true,
+            piste: Some(beta1_common::catalogue::TronconDePiste { denivele: 1.5 }),
+            ..types().swap_remove(0)
+        };
+        // Le sol ondule vers l'est, et monte de 1 % vers le nord.
+        let sol = |p: Pos| Some(10.0 + (p.local[0] / 40.0).sin() + 0.01 * p.local[1]);
+        let de = |x: f32, cap: u8| assise(&t, &Emprise::de(&t, ICI.offset([x, 0.0]), cap), sol).unwrap();
+        // Hauteur du bout est de l'un, et du bout ouest de l'autre, posé dans l'autre sens.
+        let (a, b) = (de(0.0, 0), de(60.0, 128));
+        let bouts = [a.base + 30.0 * a.pente, b.base + 30.0 * b.pente];
+        let attendu = sol(ICI.offset([30.0, 15.0])).unwrap();
+        assert!(bouts.iter().all(|h| (h - attendu).abs() < 1e-3), "{bouts:?}, {attendu}");
+        // Au coin sud, 30 cm de terre sous le tronçon ; au nord, rien.
+        let mut terre = a.sols.map(|s| a.base - s);
+        terre.sort_by(f32::total_cmp);
+        assert!((terre[0].abs() < 1e-3 && terre[1].abs() < 1e-3), "{terre:?}");
+        assert!((terre[2] - 0.3).abs() < 1e-3 && (terre[3] - 0.3).abs() < 1e-3, "{terre:?}");
     }
 }

@@ -3,13 +3,14 @@
 //!
 //! Un avion ne reçoit l'ordre de se poser que vers une piste qui a un emplacement libre à
 //! son gabarit (un petit avion prend un grand emplacement, pas l'inverse) ;
-//! un emplacement se rattache, à la pose, à la piste en dur la plus proche, à la portée
-//! de son type. Le client refuse avant d'envoyer, le serveur reste juge : tant que les
+//! un emplacement se rattache à la piste en dur la plus proche, à la portée
+//! de son type, ou sans elle, pour un gros porteur, à une piste sommaire ([`crate::constructions::pistes`]). Le
+//! client refuse avant d'envoyer, le serveur reste juge : tant que les
 //! tiles autour du point ne sont pas chargées, le client laisse passer.
 
 use std::collections::BTreeSet;
 
-use beta1_common::catalogue::{Catalogue, Gabarit};
+use beta1_common::catalogue::{Catalogue, Gabarit, VoilureFixe};
 use beta1_common::geo::Pos;
 use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::protocol::{AeronefVue, Consigne, PhaseVol};
@@ -40,7 +41,7 @@ pub fn emplacements(
         .filter_map(|v| {
             let e = c.constructions().get(usize::from(v.genre))?.emplacement?;
             let autour = pistes(v.pos)?;
-            let piste = piste::rattacher(autour.iter().map(|(r, x)| (*r, x)), v.pos, e.portee)?;
+            let piste = piste::rattacher(autour.iter().map(|(r, x)| (*r, x)), v.pos, &e)?;
             Some(Emplacement { numero: v.numero, piste, gabarit: e.gabarit })
         })
         .collect()
@@ -60,26 +61,28 @@ pub fn pris(aeronefs: &[AeronefVue]) -> BTreeSet<u32> {
     aeronefs.iter().filter_map(|a| a.emplacement).collect()
 }
 
-/// Pourquoi un avion qui roule `roulage` m, de ce gabarit, ne peut pas recevoir l'ordre de se
-/// poser en `p` ; `None` : le serveur l'acceptera. `pistes` : celles des tiles autour de `p` ; `tenue` : la
-/// base où est ce point a sa garnison (LOCATIONS).
+/// Pourquoi un avion de voilure `f` ne peut pas recevoir l'ordre de se poser en `p` ; `None` : le serveur
+/// l'acceptera. `pistes` : celles d'autour de `p`, en dur et sommaires ; `tenue` : la base où est ce point a sa garnison
+/// (LOCATIONS), dont une piste sommaire se passe.
 pub fn refus_poser(
-    (roulage, gabarit): (f32, Gabarit),
+    f: &VoilureFixe,
     p: Pos,
     tenue: impl Fn(Pos) -> bool,
     pistes: &[(RefPiste, Piste)],
     emplacements: &[Emplacement],
     pris: &BTreeSet<u32>,
 ) -> Option<&'static str> {
-    let Some(r) =
-        piste::designee(pistes.iter().map(|(r, x)| (*r, x)), p, piste::RAYON_DESIGNATION, roulage * piste::MARGE)
-    else {
-        return Some("aucune piste en dur assez longue près de ce point");
+    let Some(r) = piste::designee(pistes.iter().map(|(r, x)| (*r, x)), p, f) else {
+        return Some(if f.sommaire {
+            "aucune piste assez longue près de ce point"
+        } else {
+            "aucune piste en dur assez longue près de ce point"
+        });
     };
-    if pistes.iter().find(|x| x.0 == r).is_some_and(|(r, x)| !tenue(x.milieu(r.tile))) {
+    if pistes.iter().find(|x| x.0 == r && !r.sommaire()).is_some_and(|(r, x)| !tenue(x.milieu(r.tile))) {
         return Some("la base n'a pas sa garnison");
     }
-    if emplacements.iter().any(|e| e.piste == r && !pris.contains(&e.numero) && e.gabarit.accueille(gabarit)) {
+    if emplacements.iter().any(|e| e.piste == r && !pris.contains(&e.numero) && e.gabarit.accueille(f.gabarit)) {
         None
     } else {
         Some("aucun emplacement libre à son gabarit sur cette piste")
@@ -87,13 +90,13 @@ pub fn refus_poser(
 }
 
 /// Retire des ordres de rejoindre (se poser, pour un aéronef) les avions que le serveur
-/// refusera ; rend la raison du premier refus. `refus(roulage, gabarit, but)` : celle d'un
-/// avion qui roule `roulage` m ([`refus_poser`]).
+/// refusera ; rend la raison du premier refus. `refus(voilure, but)` : celle d'un avion de cette voilure
+/// ([`refus_poser`]).
 pub fn filtrer(
     ordres: &mut [(Vec<u32>, Consigne)],
     c: &Catalogue,
     aeronefs: &[AeronefVue],
-    refus: impl Fn(f32, Gabarit, Pos) -> Option<&'static str>,
+    refus: impl Fn(&VoilureFixe, Pos) -> Option<&'static str>,
 ) -> Option<&'static str> {
     let mut premier = None;
     for (numeros, consigne) in ordres.iter_mut() {
@@ -104,7 +107,7 @@ pub fn filtrer(
                 .find(|a| a.numero == *n)
                 .and_then(|a| c.aeronefs().get(usize::from(a.genre)))
                 .and_then(|t| t.voilure_fixe.as_ref());
-            match voilure.and_then(|f| refus(f.roulage, f.gabarit, but)) {
+            match voilure.and_then(|f| refus(f, but)) {
                 Some(raison) => {
                     premier.get_or_insert(raison);
                     false
@@ -125,12 +128,25 @@ pub fn bloque(a: &AeronefVue, avion: bool) -> bool {
 mod tests {
     use super::*;
     use beta1_common::geo::TileId;
+    use beta1_common::piste::Rang;
     use beta1_common::protocol::{CoupuresTile, CratereVue};
 
     const T: TileId = TileId { ix: 104, iy: 6848 };
 
     fn piste() -> (RefPiste, Piste) {
-        (RefPiste { tile: T, rang: 0 }, Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 950.0 })
+        (RefPiste::dur(T, 0), Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 950.0 })
+    }
+
+    fn avion(roulage: f32, gabarit: Gabarit) -> VoilureFixe {
+        VoilureFixe {
+            vitesse_min: 60.0,
+            roulage,
+            virage: 0.1,
+            vitesse_roulage: 10.0,
+            gabarit,
+            embarque: false,
+            sommaire: gabarit == Gabarit::GrosPorteur,
+        }
     }
 
     #[test]
@@ -141,22 +157,39 @@ mod tests {
         let tenue = |_| true;
         let e = [Emplacement { numero: 7, piste: pistes[0].0, gabarit: c }];
         let refus = "aucun emplacement libre à son gabarit sur cette piste";
-        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &e, &BTreeSet::new()), None);
-        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &e, &BTreeSet::from([7])), Some(refus));
-        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &[], &BTreeSet::new()), Some(refus));
+        assert_eq!(refus_poser(&avion(450.0, c), p, tenue, &pistes, &e, &BTreeSet::new()), None);
+        assert_eq!(refus_poser(&avion(450.0, c), p, tenue, &pistes, &e, &BTreeSet::from([7])), Some(refus));
+        assert_eq!(refus_poser(&avion(450.0, c), p, tenue, &pistes, &[], &BTreeSet::new()), Some(refus));
         assert_eq!(
-            refus_poser((450.0, c), p, |_| false, &pistes, &e, &BTreeSet::new()),
+            refus_poser(&avion(450.0, c), p, |_| false, &pistes, &e, &BTreeSet::new()),
             Some("la base n'a pas sa garnison")
         );
         // Un gros porteur ne prend pas un emplacement de chasseur ; un chasseur, celui d'un gros porteur.
-        assert_eq!(refus_poser((450.0, g), p, tenue, &pistes, &e, &BTreeSet::new()), Some(refus));
+        assert_eq!(refus_poser(&avion(450.0, g), p, tenue, &pistes, &e, &BTreeSet::new()), Some(refus));
         let grand = [Emplacement { gabarit: g, ..e[0] }];
-        assert_eq!(refus_poser((450.0, c), p, tenue, &pistes, &grand, &BTreeSet::new()), None);
+        assert_eq!(refus_poser(&avion(450.0, c), p, tenue, &pistes, &grand, &BTreeSet::new()), None);
         // Roulage de 900 m : il faut 1 080 m de piste.
         assert_eq!(
-            refus_poser((900.0, c), p, tenue, &pistes, &e, &BTreeSet::new()),
+            refus_poser(&avion(900.0, c), p, tenue, &pistes, &e, &BTreeSet::new()),
             Some("aucune piste en dur assez longue près de ce point")
         );
+    }
+
+    #[test]
+    fn une_piste_sommaire_pour_les_seuls_gros_porteurs_et_sans_garnison() {
+        let terre = Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 900.0 };
+        let reference = RefPiste { tile: T, rang: Rang::Sommaire(5) };
+        let libre = [Emplacement { numero: 40, piste: reference, gabarit: Gabarit::GrosPorteur }];
+        let refus = |f: VoilureFixe, longueur: f32| {
+            let pistes = [(reference, Piste { longueur, ..terre })];
+            let p = Pos { tile: T, local: [0.0, 80.0] };
+            refus_poser(&f, p, |_| false, &pistes, &libre, &BTreeSet::new())
+        };
+        assert_eq!(refus(avion(750.0, Gabarit::GrosPorteur), 900.0), None);
+        let courte = refus(avion(750.0, Gabarit::GrosPorteur), 420.0);
+        assert_eq!(courte, Some("aucune piste assez longue près de ce point"));
+        let chasseur = refus(avion(450.0, Gabarit::Chasseur), 900.0);
+        assert_eq!(chasseur, Some("aucune piste en dur assez longue près de ce point"));
     }
 
     #[test]
@@ -177,7 +210,7 @@ mod tests {
         let p = Pos { tile: T, local: [0.0, 0.0] };
         let e = [Emplacement { numero: 7, piste: piste().0, gabarit: Gabarit::Chasseur }];
         let refus = |pistes: &[(RefPiste, Piste)]| {
-            refus_poser((450.0, Gabarit::Chasseur), p, |_| true, pistes, &e, &BTreeSet::new())
+            refus_poser(&avion(450.0, Gabarit::Chasseur), p, |_| true, pistes, &e, &BTreeSet::new())
         };
         let au_bout = coupures(-400.0);
         assert!(au_bout[0].1.longueur > 850.0 && au_bout[0].1.longueur < 950.0);

@@ -295,15 +295,17 @@ pub(crate) fn souris_unites(
     let mut ordres = ordres;
     // Avions : pas d'ordre de se poser vers une piste sans emplacement libre.
     if let Some(c) = &state.0.catalogue
-        && let Some(raison) = crate::emplacements::filtrer(&mut ordres, c, &state.0.aeronefs, |roulage, gabarit, p| {
-            let pistes = terrain.pistes_autour(p)?;
+        && let Some(raison) = crate::emplacements::filtrer(&mut ordres, c, &state.0.aeronefs, |voilure, p| {
             let vues = crate::constructions::vues(&state.0, p, beta1_common::piste::RAYON_DESIGNATION + 2_000.0);
-            let e = crate::emplacements::emplacements(c, &vues, |q| terrain.pistes_autour(q));
+            let sommaires = crate::constructions::pistes::sommaires(c, &vues);
+            let autour = |q| crate::constructions::pistes::autour(terrain.pistes_autour(q), &sommaires, q);
+            let pistes = autour(p)?;
+            let e = crate::emplacements::emplacements(c, &vues, autour);
             let pris = crate::emplacements::pris(&state.0.aeronefs);
             let bande = c.crateres().map_or(0.0, |r| r.bande);
             let pistes = crate::emplacements::entamees(pistes, &state.0.coupures, bande);
             let tenue = |p| lieux.base_tenue(&state.0, p);
-            crate::emplacements::refus_poser((roulage, gabarit), p, tenue, &pistes, &e, &pris)
+            crate::emplacements::refus_poser(voilure, p, tenue, &pistes, &e, &pris)
         })
     {
         toast.montrer(format!("Se poser : {raison}"));
