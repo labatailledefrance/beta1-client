@@ -345,7 +345,7 @@ pub(crate) fn afficher_depots(
         return;
     };
     // Le rendu est relatif à un point qui change : les racines suivent à chaque image.
-    let racine_t = |pos: Pos, cap: u8, base: f32| super::transform(v, pos, cap, base);
+    let racine_t = |pos: Pos, cap: u8, base: f32| super::transform(v, pos, cap, (base, 0.0));
     for c in posees.cours.values() {
         let t = racine_t(c.cle.pos, c.cle.cap, c.base);
         if let Ok(mut tr) = transforms.get_mut(c.racine)

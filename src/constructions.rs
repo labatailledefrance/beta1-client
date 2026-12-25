@@ -50,6 +50,7 @@ pub(crate) mod fantomes;
 mod largage;
 mod piles;
 pub(crate) mod plan;
+pub(crate) mod ponts;
 pub(crate) mod pose;
 pub(crate) mod sommets;
 
@@ -173,8 +174,9 @@ pub struct Placement {
     pub cap: u8,
     pub niveau: u8,
     pub accroche: Accroche,
-    /// Base de l'élément (m), sol aux quatre coins (m).
+    /// Base de l'élément (m), ce qu'elle monte par mètre vers l'avant de son axe, sol aux quatre coins (m).
     pub base: f32,
+    pub pente: f32,
     pub sols: [f32; 4],
     /// Terre de remblai (m³), prise sur place.
     pub remblai: f32,
@@ -405,7 +407,7 @@ fn sous_voisins(catalogue: &Catalogue, voisins: &[Vue]) -> HashSet<(TileId, usiz
 /// pas chargée). Une case sous un voisin bâti compte comme libre ([`sous_voisins`]).
 /// Une réparation de pont se pose sur le tablier, au-dessus de l'eau, un déblaiement sur des
 /// gravats, la reconstruction d'une mairie contre ses murs, la réparation d'une voie ferrée sur son ballast : jamais
-/// refusés ici (B-05, B-02).
+/// refusés ici (B-05, B-02). Un pont du génie a ses règles ([`ponts::refus`]).
 pub fn terrain_refuse(
     catalogue: &Catalogue,
     p: &Placement,
@@ -423,7 +425,7 @@ fn emprise_refusee(
     constructible: impl Fn(TileId, usize) -> Option<bool>,
 ) -> bool {
     let t = catalogue.constructions().get(usize::from(p.genre));
-    let sur_place = |t: &TypeConstruction| t.remise.is_some_and(|r| r != Remise::Cratere);
+    let sur_place = |t: &TypeConstruction| t.pont.is_some() || t.remise.is_some_and(|r| r != Remise::Cratere);
     t.filter(|t| p.niveau == 0 && !sur_place(t)).is_some_and(|t| {
         let cases = Emprise::de(t, p.pos, p.cap).cases();
         cases.iter().any(|c| constructible(c.0, c.1) == Some(false) && !sous.contains(c))
@@ -528,21 +530,21 @@ pub fn placer_avec(
     }
     let e = Emprise::de(t, pos, cap);
     // Base : celle de l'élément du bas de la pile, plus un étage par niveau.
-    let (base0, sols) = base_au_sol(&e, &altitude).unwrap_or_else(|| {
+    let ponts::Assise { base, pente, sols } = ponts::assise(t, &e, &altitude).unwrap_or_else(|| {
         let h = altitude(pos).unwrap_or(0.0);
-        (h, [h; 4])
+        ponts::Assise { base: h, pente: 0.0, sols: [h; 4] }
     });
-    let base = base0 + t.hauteur * f32::from(niveau);
+    let base = base + t.hauteur * f32::from(niveau);
     // Un terrassement suit le sol.
     let remblai = if niveau == 0 && t.terrassement.is_none() { volume_remblai(&e, base, sols) } else { 0.0 };
     let refus = if prise(&e, niveau) {
         Some(OCCUPEE)
-    } else if niveau == 0 && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE)) {
+    } else if niveau == 0 && t.pont.is_none() && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE)) {
         Some(ZOMBIES)
     } else {
         None
     };
-    Some(Placement { genre, pos, cap, niveau, accroche, base, sols, remblai, refus })
+    Some(Placement { genre, pos, cap, niveau, accroche, base, pente, sols, remblai, refus })
 }
 
 /// Éléments d'une ligne : le `premier`, puis un par centre (pose libre au même cap, ou, au-dessus
@@ -738,6 +740,7 @@ struct Cle {
     cap: u8,
     niveau: u8,
     base: f32,
+    pente: f32,
     /// Dépôt porté vidé : le modèle `<modèle>-vide`.
     vide: bool,
 }
@@ -970,11 +973,12 @@ fn montre_son_stock(
     nom_modele(affichage, t).is_some_and(|n| prets.modeles.contains_key(&format!("{n}{VIDE}")))
 }
 
-/// Transform de la racine d'un élément dans le rendu.
-fn transform(v: &crate::vue::Vue, pos: Pos, cap: u8, base: f32) -> Transform {
+/// Transform de la racine d'un élément dans le rendu ; `pente` : ce qu'il monte par mètre vers l'avant.
+fn transform(v: &crate::vue::Vue, pos: Pos, cap: u8, (base, pente): (f32, f32)) -> Transform {
     let m = v.monde(pos);
-    Transform::from_xyz(m[0], m[1], base)
-        .with_rotation(Quat::from_rotation_z(f32::from(cap) / 256.0 * std::f32::consts::TAU))
+    Transform::from_xyz(m[0], m[1], base).with_rotation(
+        Quat::from_rotation_z(f32::from(cap) / 256.0 * std::f32::consts::TAU) * Quat::from_rotation_y(-pente.atan()),
+    )
 }
 
 /// Pose les constructions reçues proches de la vue, sur le relief ; retire les autres.
@@ -1044,20 +1048,23 @@ pub(crate) fn afficher(
     for (c, teinte) in &visibles {
         let Some(t) = catalogue.constructions().get(usize::from(c.genre)) else { continue };
         let e = Emprise::de(t, c.pos, c.cap);
-        let Some((base0, sols)) = base_au_sol(&e, |p| terrain.altitude_d_avant(p)) else { continue };
+        let Some(ponts::Assise { base, pente, sols }) = ponts::assise(t, &e, |p| terrain.altitude_d_avant(p)) else {
+            continue;
+        };
         let cle = Cle {
             genre: c.genre,
             teinte: *teinte,
             pos: c.pos,
             cap: c.cap,
             niveau: c.niveau,
-            base: base0 + t.hauteur * f32::from(c.niveau),
+            base: base + t.hauteur * f32::from(c.niveau),
+            pente,
             vide: *mode != Mode::Editeur
                 && *teinte == BATI
                 && montre_son_stock(prets, affichage, t)
                 && !state.0.depots.iter().any(|d| !d.stocks.is_empty() && d.pos.distance(c.pos) <= DEPOT_PORTE),
         };
-        let racine_t = transform(v, c.pos, c.cap, cle.base);
+        let racine_t = transform(v, c.pos, c.cap, (cle.base, cle.pente));
         match m.posees.get(&c.numero) {
             Some((racine, ancienne)) if *ancienne == cle => {
                 if let Ok(mut tr) = transforms.get_mut(*racine)
@@ -1095,6 +1102,7 @@ pub(crate) fn nom_refus(r: RefusChantier) -> &'static str {
         RefusChantier::Incinerateur => "un incinérateur déjà dans la commune",
         RefusChantier::Rien => "rien à remettre en état dessous",
         RefusChantier::Cratere => "cratère à combler d'abord",
+        RefusChantier::Appui => "ni berge ni module avant lui",
     }
 }
 
@@ -1251,7 +1259,7 @@ pub(crate) mod tests {
         catalogue_de(types())
     }
 
-    fn types() -> Vec<TypeConstruction> {
+    pub(crate) fn types() -> Vec<TypeConstruction> {
         let c = |id: &str, l, w, h, niveaux| TypeConstruction {
             id: id.into(),
             categorie: Categorie::Defenses,
@@ -1267,6 +1275,7 @@ pub(crate) mod tests {
             portee_materiaux: 300.0,
             franchissable: false,
             terrassement: None,
+            pont: None,
             emplacement: None,
             hopital: None,
             logement: None,

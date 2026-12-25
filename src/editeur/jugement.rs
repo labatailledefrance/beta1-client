@@ -10,11 +10,12 @@ use beta1_common::catalogue::{Catalogue, Gabarit, cap_scenario};
 use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::piste::{self, Piste, RefPiste};
+use beta1_common::pont::Dessous;
 use beta1_common::protocol::BATIE;
 
 use super::document::{Detail, Document, Genre, Id, pos_de};
 use super::types::Types;
-use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, terrain_refuse};
+use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, ponts, terrain_refuse};
 
 /// Marge (m) au-delà de laquelle deux constructions ne partagent aucune case de 2 m : la
 /// diagonale d'une case, arrondie au-dessus.
@@ -123,19 +124,21 @@ pub(super) fn refus_flotte(
 }
 
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
-/// `constructions::deployer`) : case occupée (eau, bâtiment), rien dessous, emprise prise,
+/// `constructions::deployer`) : case occupée (eau, bâtiment), pont du génie sans appui, rien dessous, emprise prise,
 /// emplacement d'avion sans piste en dur à portée (`pistes_autour` : celles des 9 tiles
-/// autour d'un point, `None` tant qu'elles ne sont pas toutes chargées).
+/// autour d'un point, `None` tant qu'elles ne sont pas toutes chargées). `dessous` : ce qu'il y a sous une case de 2 m
+/// (`None` : tile pas chargée).
 /// Chaque construction n'est comparée qu'à ses voisines assez proches pour la recouvrir ou
 /// partager une case de 2 m avec elle : les autres ne changent rien au jugement.
 pub(super) fn refus(
     catalogue: &Catalogue,
     vues: &[(Id, VueConstruction)],
-    constructible: impl Fn(TileId, usize) -> Option<bool>,
+    dessous: impl Fn(TileId, usize) -> Option<Dessous>,
     pistes_autour: impl Fn(Pos) -> Option<Vec<(RefPiste, Piste)>>,
 ) -> BTreeMap<Id, &'static str> {
     let emprise =
         |v: &VueConstruction| catalogue.constructions().get(usize::from(v.genre)).map(|t| Emprise::de(t, v.pos, v.cap));
+    let constructible = |t: TileId, k: usize| dessous(t, k).map(|d| d == Dessous::Terre);
     // Demi-diagonale de chaque emprise : tout son contour est à moins de cette distance du centre.
     let rayons: Vec<f32> = vues.iter().map(|(_, v)| emprise(v).map_or(0.0, |e| e.demi[0].hypot(e.demi[1]))).collect();
     let mut r = BTreeMap::new();
@@ -153,24 +156,30 @@ pub(super) fn refus(
             niveau: v.niveau,
             accroche: Accroche::Libre,
             base: 0.0,
+            pente: 0.0,
             sols: [0.0; 4],
             remblai: 0.0,
             refus: None,
         };
         let raison = if v.niveau == 0 {
-            terrain_refuse(catalogue, &place, &autres, &constructible)
+            terrain_refuse(catalogue, &place, &autres, constructible)
                 .then_some("Sur l'eau, un bâtiment ou hors de la zone")
         } else {
-            let dessous = autres.iter().any(|w| {
+            let empilee = autres.iter().any(|w| {
                 w.genre == v.genre && w.cap == v.cap && w.niveau + 1 == v.niveau && w.pos.distance(v.pos) < EMPILE
             });
-            (!dessous).then_some("Rien dessous (même type, même cap, même centre, un niveau plus bas)")
+            (!empilee).then_some("Rien dessous (même type, même cap, même centre, un niveau plus bas)")
         };
         let type_de = |v: &VueConstruction| catalogue.constructions().get(usize::from(v.genre));
         let prise = type_de(v).zip(emprise(v)).is_some_and(|(t, e)| {
             let gene =
                 |w: &VueConstruction| type_de(w).zip(emprise(w)).is_some_and(|(tw, o)| genent((t, &e), (tw, &o)));
             autres.iter().filter(|w| w.niveau == v.niveau).any(gene)
+        });
+        // Un module de pont flottant suit ceux que le fichier pose avant lui.
+        let sans_appui = type_de(v).and_then(|t| t.pont).zip(emprise(v)).and_then(|(p, e)| {
+            let avant: Vec<VueConstruction> = autres.iter().filter(|w| w.numero < v.numero).copied().collect();
+            ponts::refus(p, &e, &ponts::modules(catalogue, &avant), &dessous)
         });
         // Emplacement d'avion : une piste en dur à portée (tiles pas chargées : on ne sait pas).
         let sans_piste =
@@ -179,6 +188,7 @@ pub(super) fn refus(
                     .is_some_and(|p| piste::rattacher(p.iter().map(|(r, x)| (*r, x)), v.pos, e.portee).is_none())
             });
         let raison = raison
+            .or(sans_appui)
             .or(prise.then_some("Emprise prise par une autre construction"))
             .or(sans_piste.then_some("Aucune piste en dur à portée"));
         if let Some(x) = raison {
@@ -193,8 +203,8 @@ mod tests {
     use super::*;
     use crate::editeur::types::{TypeConstruction as TypeEditeur, TypeNavire};
     use beta1_common::catalogue::{
-        Categorie, ClasseItineraire, Contenu, Emplacement, IdItineraire, IdRessource, IdUnite, TypeAeronef,
-        TypeConstruction, TypeRessource, TypeUnite, UniteCompte, VoilureFixe,
+        Categorie, ClasseItineraire, Contenu, Emplacement, IdItineraire, IdRessource, IdUnite, PontDuGenie,
+        TypeAeronef, TypeConstruction, TypeRessource, TypeUnite, UniteCompte, VoilureFixe,
     };
 
     const ICI: Pos = Pos { tile: TileId { ix: 104, iy: 6848 }, local: [0.0, 0.0] };
@@ -202,6 +212,7 @@ mod tests {
     const PLACE_CHASSEUR: u16 = 0;
     const PLACE_GROS: u16 = 1;
     const HESCO: u16 = 2;
+    const PONT: u16 = 3;
 
     fn catalogue() -> Catalogue {
         let c = |id: &str, l, w, niveaux, emplacement: Option<Emplacement>| TypeConstruction {
@@ -219,6 +230,7 @@ mod tests {
             portee_materiaux: 300.0,
             franchissable: emplacement.is_some(),
             terrassement: None,
+            pont: None,
             emplacement,
             hopital: None,
             logement: None,
@@ -300,6 +312,11 @@ mod tests {
                 c("emplacement-chasseur", 20.0, 20.0, 1, place(300.0, Gabarit::Chasseur)),
                 c("emplacement-gros-porteur", 50.0, 50.0, 1, place(300.0, Gabarit::GrosPorteur)),
                 c("hesco", 1.2, 1.2, 2, None),
+                TypeConstruction {
+                    pont: Some(PontDuGenie::Flottant),
+                    franchissable: true,
+                    ..c("pont-flottant", 10.0, 10.0, 1, None)
+                },
             ],
             aeronefs: vec![avion("a400m", Gabarit::GrosPorteur), avion("rafale", Gabarit::Chasseur)],
             ..Default::default()
@@ -312,8 +329,8 @@ mod tests {
         (id, VueConstruction { numero: rang as u32, pos, genre, cap: 0, niveau, avancement: BATIE, ouvrage: None })
     }
 
-    fn partout(_: TileId, _: usize) -> Option<bool> {
-        Some(true)
+    fn partout(_: TileId, _: usize) -> Option<Dessous> {
+        Some(Dessous::Terre)
     }
 
     fn sans_piste(_: Pos) -> Option<Vec<(RefPiste, Piste)>> {
@@ -335,7 +352,7 @@ mod tests {
             vue(4, ICI.offset([20.0, 0.0]), HESCO, 0),
         ];
         let eau = Emprise::de(&c.constructions()[usize::from(HESCO)], vues[4].1.pos, 0).cases();
-        let terre = |t: TileId, k: usize| Some(!eau.contains(&(t, k)));
+        let terre = |t: TileId, k: usize| Some(if eau.contains(&(t, k)) { Dessous::Eau } else { Dessous::Terre });
         let r = refus(&c, &vues, terre, sans_piste);
         let id = |rang| Id { genre: Genre::Construction, rang };
         assert_eq!(r.get(&id(0)), Some(&"Emprise prise par une autre construction"));
@@ -345,6 +362,17 @@ mod tests {
         assert_eq!(r.get(&id(4)), Some(&"Sur l'eau, un bâtiment ou hors de la zone"));
         // Tiles pas chargées : on ne sait pas, le serveur jugera.
         assert!(refus(&c, &vues[4..], |_, _| None, sans_piste).is_empty());
+    }
+
+    #[test]
+    fn un_pont_flottant_dans_l_ordre_du_fichier() {
+        let c = catalogue();
+        // De l'eau partout à l'est : le premier module touche la berge, chacun des autres celui d'avant.
+        let fleuve = |_: TileId, k: usize| Some(if k % 500 > 250 { Dessous::Eau } else { Dessous::Terre });
+        let module = |rang: usize, x: f32| vue(rang, ICI.offset([x, 0.0]), PONT, 0);
+        assert!(refus(&c, &[module(0, 3.0), module(1, 13.0), module(2, 23.0)], fleuve, sans_piste).is_empty());
+        let r = refus(&c, &[module(0, 13.0), module(1, 3.0)], fleuve, sans_piste);
+        assert_eq!(r.keys().map(|id| id.rang).collect::<Vec<_>>(), [0], "posé avant ce qui le porte");
     }
 
     #[test]

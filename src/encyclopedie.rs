@@ -10,7 +10,7 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
-    IdRessource, IdUnite, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction,
+    IdRessource, IdUnite, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction,
     TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
 };
 
@@ -443,7 +443,7 @@ impl Livre<'_> {
                     s.ligne("Sur route, neige ou verglas", part(i.neige));
                 }
                 s.ligne("Longueur × largeur", format!("{} × {}", nombre(v.longueur), metres(v.largeur)));
-                s.ligne("Passe à gué", metres(v.gue));
+                s.ligne("Profondeur d'eau au plus", metres(v.gue));
                 if v.places > 0 {
                     s.ligne("Places", v.places.to_string());
                 }
@@ -455,6 +455,9 @@ impl Livre<'_> {
                 if let Some(f) = &v.fret {
                     fret(&mut s, f);
                 }
+                for &(r, q) in &v.dotation {
+                    self.lien_ressource(&mut s, r, q);
+                }
                 if let Some(d) = &v.depannage {
                     self.depannage(&mut s, d);
                 }
@@ -463,6 +466,10 @@ impl Livre<'_> {
                     s.ligne("À l'ouvrage", format!("{} L par heure", arrondi(t.consommation * 3600.0)));
                 }
             }
+        }
+        if let Some(e) = c.eaux() {
+            let largeur = format!("à gué, s'il a {} de large au plus", metres(e.gue));
+            s.ligne("Cours d'eau", format!("{largeur} ; à {} % de sa vitesse", arrondi(e.allure * 100.0)));
         }
         if u.guidage > 0.0 {
             s.ligne("Guide les frappes à", distance(u.guidage));
@@ -758,6 +765,11 @@ impl Livre<'_> {
         }
         if let Some(t) = &x.traitement {
             self.traitement(&mut s, t);
+        }
+        match x.pont {
+            Some(PontDuGenie::Assaut) => s.ligne("Se pose", "ses deux bouts sur la terre ferme"),
+            Some(PontDuGenie::Flottant) => s.ligne("Se pose", "sur l'eau, module après module depuis la berge"),
+            None => {}
         }
         match x.remise {
             Some(Remise::Cratere) => s.ligne("Une fois bâti", "les cratères de son emprise sont comblés"),
@@ -1134,6 +1146,7 @@ mod tests {
             portee_materiaux: 300.0,
             franchissable: false,
             terrassement: None,
+            pont: None,
             emplacement: None,
             hopital: None,
             logement: None,

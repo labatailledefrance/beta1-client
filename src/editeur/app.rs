@@ -22,7 +22,8 @@ use crate::charte;
 use crate::ciel::heure_du_jour;
 use crate::ciel_rendu::HeureImposee;
 use crate::constructions::{
-    Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, placer, terrain_refuse,
+    Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, placer, ponts,
+    terrain_refuse,
 };
 use crate::interface::InterfaceExterne;
 use crate::state::ConnectionStatus;
@@ -30,7 +31,7 @@ use crate::terrain::Terrain;
 use crate::textes::Textes;
 use crate::vehicules::{PoseVehicule, PosesVehicules, SITE_ROUTE, VehiculesRes, Vol};
 use beta1_common::affichage::GenreModele;
-use beta1_common::catalogue::{Categorie, cap_scenario, degres_scenario, identifiant_valide};
+use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenario, identifiant_valide};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
@@ -413,7 +414,7 @@ fn juger(ed: Res<Edition>, types: Res<Types>, state: Res<StateRes>, terrain: Res
         .as_ref()
         .map(|c| {
             let constructible = |t, k| terrain.constructible(t, k);
-            let mut r = refus(c, &vues, constructible, |p| terrain.pistes_autour(p));
+            let mut r = refus(c, &vues, |t, k| terrain.dessous(t, k), |p| terrain.pistes_autour(p));
             let avions = avions_sans_emplacement(c, &ed.doc, &vues, &r);
             r.extend(avions);
             r.extend(refus_flotte(&ed.doc, &types, constructible));
@@ -528,6 +529,38 @@ fn membres_places(types: &Types, centre: Pos, membres: &[String], cap: u8) -> Ve
     places(centre, membres.len(), ecart, cap)
 }
 
+/// Construction du type `genre` en main au-dessus de `p` : accrochée à ses voisines, sauf en pose `libre` (Alt), et
+/// jugée comme le serveur la jugera.
+fn construction_en_main(
+    ed: &Edition,
+    genre: &str,
+    p: Pos,
+    libre: bool,
+    types: &Types,
+    c: &Catalogue,
+    terrain: &Terrain,
+) -> Option<Placement> {
+    let t = types.constructions.get(genre)?;
+    let voisins: Vec<VueConstruction> = vues_constructions(&ed.doc, types)
+        .into_iter()
+        .map(|(_, v)| v)
+        .filter(|v| v.pos.distance(p) < RAYON_VOISINS)
+        .collect();
+    let x = placer(c, t.indice, p, ed.cap_pose, libre, &voisins, &[], |q| terrain.altitude_d_avant(q))?;
+    let mut x = ponts::juger(c, [x], ponts::modules(c, &voisins), |t, k| terrain.dessous(t, k)).pop()?;
+    if x.refus.is_none() && terrain_refuse(c, &x, &voisins, |t, k| terrain.constructible(t, k)) {
+        x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
+    }
+    if x.refus.is_none()
+        && let Some(e) = c.constructions().get(usize::from(x.genre)).and_then(|t| t.emplacement)
+        && let Some(pistes) = terrain.pistes_autour(x.pos)
+        && piste::rattacher(pistes.iter().map(|(r, q)| (*r, q)), x.pos, e.portee).is_none()
+    {
+        x.refus = Some("Aucune piste en dur à portée");
+    }
+    Some(x)
+}
+
 /// Clic, glisser, pose : ce que fait la souris dans le monde.
 #[allow(clippy::too_many_arguments)]
 fn souris(
@@ -550,29 +583,10 @@ fn souris(
         _ => None,
     };
     ed.curseur = p;
-    // Construction à poser : accrochée à ses voisines sous le curseur (Alt : librement).
+    let libre = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let placement = match (&ed.outil, p, &state.0.catalogue) {
         (Outil::Poser(Detail::Construction { genre, .. }), Some(p), Some(c)) => {
-            types.constructions.get(genre).and_then(|t| {
-                let voisins: Vec<VueConstruction> = vues_constructions(&ed.doc, &types)
-                    .into_iter()
-                    .map(|(_, v)| v)
-                    .filter(|v| v.pos.distance(p) < RAYON_VOISINS)
-                    .collect();
-                let libre = clavier.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-                let mut x = placer(c, t.indice, p, ed.cap_pose, libre, &voisins, &[], |q| terrain.altitude(q))?;
-                if x.refus.is_none() && terrain_refuse(c, &x, &voisins, |t, k| terrain.constructible(t, k)) {
-                    x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
-                }
-                if x.refus.is_none()
-                    && let Some(e) = c.constructions().get(usize::from(x.genre)).and_then(|t| t.emplacement)
-                    && let Some(pistes) = terrain.pistes_autour(x.pos)
-                    && piste::rattacher(pistes.iter().map(|(r, q)| (*r, q)), x.pos, e.portee).is_none()
-                {
-                    x.refus = Some("Aucune piste en dur à portée");
-                }
-                Some(x)
-            })
+            construction_en_main(&ed, genre, p, libre, &types, c, &terrain)
         }
         _ => None,
     };

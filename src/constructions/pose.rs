@@ -14,8 +14,8 @@ use beta1_common::protocol::{ElementPose, UniteVue};
 
 use super::plan::{self, PlanPose};
 use super::{
-    Accroche, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, accuse, chaine, emprise_refusee, placer_avec,
-    sous_voisins, valider_ligne_sur, vues,
+    Accroche, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, Vue, accuse, chaine, emprise_refusee,
+    placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
 };
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
@@ -94,6 +94,14 @@ impl Monde<'_> {
         Placement { refus, ..x }
     }
 
+    /// Les éléments d'une même pose, avec ces refus-là et ceux des ponts du génie, dont chaque module s'appuie sur ceux
+    /// d'avant.
+    fn controler_pose(&self, elements: Vec<Placement>, voisins: &[Vue]) -> Vec<Placement> {
+        let elements = elements.into_iter().map(|x| self.controler(x));
+        let modules = ponts::modules(self.catalogue, voisins);
+        ponts::juger(self.catalogue, elements, modules, |t, k| self.terrain.dessous(t, k))
+    }
+
     /// Aucune piste en dur à moins de `portee` de `p`, comme le serveur la cherche ; faux tant que les
     /// tiles autour ne sont pas toutes chargées.
     fn sans_piste(&self, p: Pos, portee: f32) -> bool {
@@ -139,7 +147,7 @@ impl Monde<'_> {
         if x.refus.is_none() && self.mauvais_terrain(&x, &sous_voisins(self.catalogue, &voisins)) {
             x.refus = Some(TERRAIN);
         }
-        Some(self.controler(x))
+        self.controler_pose(vec![x], &voisins).pop()
     }
 
     /// La ligne `l` tirée jusqu'en `vers` ; `None` si elle ne change pas.
@@ -154,7 +162,7 @@ impl Monde<'_> {
         let voisins = vues(self.state, premier.pos, rayon);
         let zombies = self.zombies(premier.pos, rayon);
         let elements = valider_ligne_sur(self.terrain, self.catalogue, premier, &centres, &voisins, &zombies);
-        let elements = elements.into_iter().map(|x| self.controler(x)).collect();
+        let elements = self.controler_pose(elements, &voisins);
         Some(Ligne { premier: premier.clone(), centres, elements })
     }
 
@@ -166,7 +174,7 @@ impl Monde<'_> {
         let zombies = self.zombies(pivot, rayon);
         let (altitude, constructible) = (|q| self.terrain.altitude_d_avant(q), |t, k| self.terrain.constructible(t, k));
         let elements = plan::valider(self.catalogue, x, (pivot, tour), &voisins, &zombies, altitude, constructible);
-        let elements = elements.into_iter().map(|x| self.controler(x)).collect();
+        let elements = self.controler_pose(elements, &voisins);
         Some(PlanPose { plan, pivot, tour, elements })
     }
 }

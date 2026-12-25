@@ -60,10 +60,11 @@ pub(crate) fn montrer(
             cap: p.cap,
             niveau: p.niveau,
             base: p.base,
+            pente: p.pente,
             vide: false,
         };
         let remblai = remblaye(&cle, &p.sols) || t.terrassement.is_some();
-        let place = transform(v, cle.pos, cle.cap, cle.base);
+        let place = transform(v, cle.pos, cle.cap, (cle.base, cle.pente));
         let racine = match ancien {
             Some(f) if f.convient(&cle, remblai) => {
                 if let Ok(mut tr) = transforms.get_mut(f.racine)

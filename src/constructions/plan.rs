@@ -7,8 +7,8 @@ use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
 
 use super::{
-    Accroche, EMPILE, MARGE_ZOMBIE, OCCUPEE, Placement, RIEN_DESSOUS, TERRAIN, Vue, ZOMBIES, base_au_sol,
-    emprise_refusee, sous_voisins, volume_remblai,
+    Accroche, EMPILE, MARGE_ZOMBIE, OCCUPEE, Placement, RIEN_DESSOUS, TERRAIN, Vue, ZOMBIES, emprise_refusee,
+    ponts::Assise, ponts::assise, sous_voisins, volume_remblai,
 };
 
 /// Un plan sous la souris.
@@ -73,15 +73,15 @@ pub(crate) fn valider(
     for (genre, pos, cap, niveau) in plan.poser(pivot, tour) {
         let Some(t) = type_de(genre.0) else { continue };
         let e = Emprise::de(t, pos, cap);
-        let (sol, sols) = base_au_sol(&e, &altitude).unwrap_or_else(|| {
+        let Assise { base, pente, sols } = assise(t, &e, &altitude).unwrap_or_else(|| {
             let h = altitude(pos).unwrap_or(0.0);
-            (h, [h; 4])
+            Assise { base: h, pente: 0.0, sols: [h; 4] }
         });
-        let base = sol + t.hauteur * f32::from(niveau);
+        let base = base + t.hauteur * f32::from(niveau);
         let remblai = if niveau == 0 { volume_remblai(&e, base, sols) } else { 0.0 };
         let accroche = if niveau == 0 { Accroche::Libre } else { Accroche::Dessus };
         let sols = [base; 4];
-        let x = Placement { genre: genre.0, pos, cap, niveau, accroche, base, sols, remblai, refus: None };
+        let x = Placement { genre: genre.0, pos, cap, niveau, accroche, base, pente, sols, remblai, refus: None };
         // L'élément du dessous : même type, même cap, même centre, un niveau plus bas.
         let porte =
             |g: u16, c: u8, n: u8, p: Pos| g == x.genre && c == cap && n + 1 == niveau && p.distance(pos) < EMPILE;
@@ -94,7 +94,7 @@ pub(crate) fn valider(
                 .filter(|(v, ..)| v.niveau == niveau)
                 .any(|(v, tv, ev)| v.pos.distance(pos) <= demi(t) + demi(tv) && genent((t, &e), (tv, ev)))
         };
-        let zombie = || niveau == 0 && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE));
+        let zombie = || niveau == 0 && t.pont.is_none() && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE));
         let refus = if !dessous {
             Some(RIEN_DESSOUS)
         } else if pris() {
