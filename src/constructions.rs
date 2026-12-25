@@ -49,6 +49,7 @@ mod etat;
 pub(crate) mod fantomes;
 mod largage;
 mod piles;
+pub(crate) mod pistes;
 pub(crate) mod plan;
 pub(crate) mod ponts;
 pub(crate) mod pose;
@@ -1120,11 +1121,12 @@ pub(crate) fn nom_refus(r: RefusChantier) -> &'static str {
         RefusChantier::Terrain => "eau, bâtiment ou hors de la zone",
         RefusChantier::Occupee => "emprise prise",
         RefusChantier::Dessous => "rien dessous",
-        RefusChantier::Piste => "aucune piste en dur à portée",
+        RefusChantier::Piste => "aucune piste à portée",
         RefusChantier::Incinerateur => "un incinérateur déjà dans la commune",
         RefusChantier::Rien => "rien à remettre en état dessous",
         RefusChantier::Cratere => "cratère à combler d'abord",
         RefusChantier::Appui => "ni berge ni module avant lui",
+        RefusChantier::Pente => "terrain trop en pente",
     }
 }
 
@@ -1298,6 +1300,7 @@ pub(crate) mod tests {
             franchissable: false,
             terrassement: None,
             pont: None,
+            piste: None,
             emplacement: None,
             hopital: None,
             logement: None,
@@ -1307,7 +1310,7 @@ pub(crate) mod tests {
             traitement: None,
             remise: None,
             solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },
-            obstacle: Obstacle { cout: 40, traversee: None },
+            obstacle: Obstacle { cout: 40, traversee: None, porte: false },
             depot: None,
         };
         vec![
@@ -1637,9 +1640,6 @@ pub(crate) mod tests {
             accuse(20, &refus).unwrap(),
             "17 chantiers posés, 3 refusés : emprise prise (2), eau, bâtiment ou hors de la zone (1)"
         );
-        assert_eq!(
-            accuse(1, &[(0, RefusChantier::Piste)]).unwrap(),
-            "Chantier refusé : aucune piste en dur à portée (1)"
-        );
+        assert_eq!(accuse(1, &[(0, RefusChantier::Piste)]).unwrap(), "Chantier refusé : aucune piste à portée (1)");
     }
 }

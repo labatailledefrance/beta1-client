@@ -15,7 +15,7 @@ use beta1_common::protocol::BATIE;
 
 use super::document::{Detail, Document, Genre, Id, pos_de};
 use super::types::Types;
-use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, ponts, terrain_refuse};
+use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, pistes, ponts, terrain_refuse};
 
 /// Marge (m) au-delà de laquelle deux constructions ne partagent aucune case de 2 m : la
 /// diagonale d'une case, arrondie au-dessus.
@@ -125,9 +125,9 @@ pub(super) fn refus_flotte(
 
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
 /// `constructions::deployer`) : case occupée (eau, bâtiment), pont du génie sans appui, rien dessous, emprise prise,
-/// emplacement d'avion sans piste en dur à portée (`pistes_autour` : celles des 9 tiles
-/// autour d'un point, `None` tant qu'elles ne sont pas toutes chargées). `dessous` : ce qu'il y a sous une case de 2 m
-/// (`None` : tile pas chargée).
+/// emplacement d'avion sans piste à portée (`pistes_autour` : celles en dur des 9 tiles autour d'un point, `None` tant
+/// qu'elles ne sont pas toutes chargées ; les pistes sommaires sont dans les `vues`). `dessous` : ce qu'il y a sous une
+/// case de 2 m (`None` : tile pas chargée).
 /// Chaque construction n'est comparée qu'à ses voisines assez proches pour la recouvrir ou
 /// partager une case de 2 m avec elle : les autres ne changent rien au jugement.
 pub(super) fn refus(
@@ -141,6 +141,7 @@ pub(super) fn refus(
     let constructible = |t: TileId, k: usize| dessous(t, k).map(|d| d == Dessous::Terre);
     // Demi-diagonale de chaque emprise : tout son contour est à moins de cette distance du centre.
     let rayons: Vec<f32> = vues.iter().map(|(_, v)| emprise(v).map_or(0.0, |e| e.demi[0].hypot(e.demi[1]))).collect();
+    let sommaires = pistes::sommaires(catalogue, vues.iter().map(|x| &x.1));
     let mut r = BTreeMap::new();
     for (k, (id, v)) in vues.iter().enumerate() {
         let autres: Vec<VueConstruction> = vues
@@ -181,16 +182,12 @@ pub(super) fn refus(
             let avant: Vec<VueConstruction> = autres.iter().filter(|w| w.numero < v.numero).copied().collect();
             ponts::refus(p, &e, &ponts::modules(catalogue, &avant), &dessous)
         });
-        // Emplacement d'avion : une piste en dur à portée (tiles pas chargées : on ne sait pas).
-        let sans_piste =
-            catalogue.constructions().get(usize::from(v.genre)).and_then(|t| t.emplacement).is_some_and(|e| {
-                pistes_autour(v.pos)
-                    .is_some_and(|p| piste::rattacher(p.iter().map(|(r, x)| (*r, x)), v.pos, e.portee).is_none())
-            });
-        let raison = raison
-            .or(sans_appui)
-            .or(prise.then_some("Emprise prise par une autre construction"))
-            .or(sans_piste.then_some("Aucune piste en dur à portée"));
+        // Emplacement d'avion : une piste à portée (tiles pas chargées : on ne sait pas).
+        let sans_piste = type_de(v)
+            .and_then(|t| t.emplacement)
+            .and_then(|e| pistes::sans_piste(pistes::autour(pistes_autour(v.pos), &sommaires, v.pos), v.pos, &e));
+        let raison =
+            raison.or(sans_appui).or(prise.then_some("Emprise prise par une autre construction")).or(sans_piste);
         if let Some(x) = raison {
             r.insert(*id, x);
         }
@@ -231,6 +228,7 @@ mod tests {
             franchissable: emplacement.is_some(),
             terrassement: None,
             pont: None,
+            piste: None,
             emplacement,
             hopital: None,
             logement: None,
@@ -245,7 +243,7 @@ mod tests {
                 demontage: 0.5,
                 recuperation: 0.25,
             },
-            obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None },
+            obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None, porte: false },
             depot: None,
         };
         let place = |portee, gabarit| Some(Emplacement { portee, gabarit });
@@ -270,6 +268,7 @@ mod tests {
                 vitesse_roulage: 10.0,
                 gabarit,
                 embarque: false,
+                sommaire: false,
             }),
             chargements: vec![],
             fret: None,
@@ -385,10 +384,10 @@ mod tests {
         let vues = [vue(0, ICI, PLACE_CHASSEUR, 0)];
         // Une piste de 2 km, axe est-ouest, 250 m au nord de l'emplacement (portée 300 m).
         let piste = Piste { centre: [0.0, 250.0], axe: [1.0, 0.0], longueur: 2000.0 };
-        let proche = |_: Pos| Some(vec![(RefPiste { tile: ICI.tile, rang: 0 }, piste)]);
+        let proche = |_: Pos| Some(vec![(RefPiste::dur(ICI.tile, 0), piste)]);
         assert!(refus(&c, &vues, partout, proche).is_empty());
         let loin = Piste { centre: [0.0, 400.0], ..piste };
-        let loin = |_: Pos| Some(vec![(RefPiste { tile: ICI.tile, rang: 0 }, loin)]);
+        let loin = |_: Pos| Some(vec![(RefPiste::dur(ICI.tile, 0), loin)]);
         assert_eq!(refus(&c, &vues, partout, loin).values().collect::<Vec<_>>(), [&"Aucune piste en dur à portée"]);
         assert_eq!(refus(&c, &vues, partout, sans_piste).len(), 1);
         // Tiles autour pas toutes chargées : on ne sait pas.

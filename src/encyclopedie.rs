@@ -565,7 +565,8 @@ impl Livre<'_> {
         match &x.voilure_fixe {
             None => s.ligne("Décollage", "vertical, de partout"),
             Some(v) => {
-                s.ligne("Décollage", format!("piste de {}", metres(v.roulage)));
+                let sol = if v.sommaire { "en dur ou sommaire" } else { "en dur" };
+                s.ligne("Décollage", format!("piste {sol} de {}", metres(v.roulage)));
                 s.ligne("Emplacement", gabarit(v.gabarit));
                 if v.embarque {
                     s.ligne("Porte-avions", "catapulté, apponte");
@@ -824,7 +825,14 @@ impl Livre<'_> {
         if x.niveaux > 1 {
             s.ligne("Empilable", format!("{} niveaux", x.niveaux));
         }
-        s.ligne("Passage", if x.franchissable { "libre" } else { "fermé" });
+        s.ligne(
+            "Passage",
+            match (x.franchissable, x.obstacle.porte) {
+                (true, _) => "libre",
+                (_, true) => "libre, sauf aux zombies",
+                _ => "fermé",
+            },
+        );
         if let Some(f) = self.c.zombies().first().and_then(|z| face_aux_zombies(x, z)) {
             s.ligne("Zombies", f);
         }
@@ -833,7 +841,12 @@ impl Livre<'_> {
         }
         if let Some(e) = &x.emplacement {
             s.ligne("Accueille", format!("un avion, gabarit {}", gabarit(e.gabarit)));
-            s.ligne("Piste", format!("à {} au plus", distance(e.portee)));
+            let sol = if e.gabarit == Gabarit::GrosPorteur { "en dur ou sommaire" } else { "en dur" };
+            s.ligne("Piste", format!("{sol}, à {} au plus", distance(e.portee)));
+        }
+        if let Some(p) = &x.piste {
+            s.ligne("Bout à bout", "ses tronçons font une piste");
+            s.ligne("Se pose", format!("sur un sol presque plat : {} de dénivelé au plus", metres(p.denivele)));
         }
         if let Some(h) = &x.hopital {
             s.ligne("Blessés opérés à la fois", h.lits.to_string());
@@ -842,6 +855,11 @@ impl Livre<'_> {
         if let Some(l) = &x.logement {
             s.ligne("Abrite", format!("{} personnes, à {} au plus", l.places, metres(l.rayon)));
             s.ligne("Par temps froid", "chauffée au bois d'un dépôt à portée");
+            if let Some(repas) = self.c.repas_chaud() {
+                let nom = self.textes.nom_ressource(self.c, repas.ressource);
+                let r = entree(Rubrique::Ressources, repas.ressource.0);
+                s.lien(nom, "d'un dépôt à portée : on y mange chaud, et on garde ses rations", r);
+            }
         }
         if let Some(a) = &x.atelier {
             s.ligne("Répare", format!("{} véhicules à la fois, à {} au plus", a.postes, metres(a.rayon)));
@@ -1242,6 +1260,7 @@ mod tests {
             franchissable: false,
             terrassement: None,
             pont: None,
+            piste: None,
             emplacement: None,
             hopital: None,
             logement: None,
@@ -1256,7 +1275,7 @@ mod tests {
                 demontage: 0.5,
                 recuperation: 0.25,
             },
-            obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None },
+            obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None, porte: false },
             depot: None,
         };
         let groupe = TypeFormation {

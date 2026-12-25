@@ -6,16 +6,16 @@ use std::collections::{BTreeSet, HashSet};
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{Catalogue, Remise, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Emplacement, Remise, TypeConstruction};
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::piste::tiles_autour;
+use beta1_common::piste::{sommaire, tiles_autour};
 use beta1_common::protocol::{ElementPose, UniteVue};
 
 use super::plan::{self, PlanPose};
 use super::{
     Accroche, EPAVE, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, Vue, accuse, chaine, emprise_refusee,
-    placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
+    pistes, placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
 };
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
@@ -29,6 +29,8 @@ use crate::terrain::Terrain;
 const RAYON_VOISINS: f32 = 40.0;
 /// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
 const RAYON_INCINERATEURS: f32 = 3000.0;
+/// Rayon où l'on cherche les tronçons des pistes sommaires qui serviraient un emplacement d'avion (m).
+const RAYON_PISTES: f32 = 2000.0;
 /// Le chantier d'une mairie en ruine se place seul devant sa porte, la réparation d'une voie ferrée sur sa coupure, à
 /// moins de cette distance du curseur (m).
 const AIMANT: f32 = 40.0;
@@ -74,14 +76,16 @@ impl Monde<'_> {
         emprise_refusee(self.catalogue, x, sous, |t, k| self.terrain.constructible(t, k))
     }
 
-    /// Le placement, avec le refus que les cratères, les épaves, les pistes et les incinérateurs de la commune lui
-    /// opposeraient.
+    /// Le placement, avec le refus que les cratères, les épaves, les pistes, la pente et les incinérateurs de la
+    /// commune lui opposeraient.
     fn controler(&self, x: Placement) -> Placement {
         let lieu = || {
             let t = self.catalogue.constructions().get(usize::from(x.genre))?;
             let e = Emprise::de(t, x.pos, x.cap);
-            if t.emplacement.is_some_and(|e| self.sans_piste(x.pos, e.portee)) {
-                Some("Aucune piste en dur à portée")
+            if let Some(e) = &t.emplacement {
+                self.sans_piste(x.pos, e)
+            } else if t.piste.is_some_and(|q| self.en_pente(&e, q.denivele)) {
+                Some("Terrain trop en pente")
             } else if incinerateur(t) && self.commune_servie(x.pos) {
                 Some("Un incinérateur est déjà dans cette commune")
             } else {
@@ -110,11 +114,15 @@ impl Monde<'_> {
         ponts::juger(self.catalogue, elements, modules, |t, k| self.terrain.dessous(t, k))
     }
 
-    /// Aucune piste en dur à moins de `portee` de `p`, comme le serveur la cherche ; faux tant que les
-    /// tiles autour ne sont pas toutes chargées.
-    fn sans_piste(&self, p: Pos, portee: f32) -> bool {
-        let pistes = self.terrain.pistes_autour(p);
-        pistes.is_some_and(|l| beta1_common::piste::rattacher(l.iter().map(|(r, q)| (*r, q)), p, portee).is_none())
+    /// Refus de l'emplacement d'avion `e` posé en `p` sans piste à sa portée, en dur ou sommaire.
+    fn sans_piste(&self, p: Pos, e: &Emplacement) -> Option<&'static str> {
+        let sommaires = pistes::sommaires(self.catalogue, &vues(self.state, p, RAYON_PISTES));
+        pistes::sans_piste(pistes::autour(self.terrain.pistes_autour(p), &sommaires, p), p, e)
+    }
+
+    /// Le relief monte de plus de `max` m sous un tronçon de piste.
+    fn en_pente(&self, e: &Emprise, max: f32) -> bool {
+        sommaire::denivele(e, |q| self.terrain.altitude_d_avant(q.normalized())).is_some_and(|d| d > max)
     }
 
     /// Un incinérateur, en chantier ou bâti, est déjà dans la commune de `p` (A-16) ; le serveur le dit

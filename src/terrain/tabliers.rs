@@ -1,4 +1,5 @@
-//! Tabliers des ponts du génie bâtis (A-08) : ce qui passe dessus est porté au-dessus de l'eau. Le client les relève
+//! Tabliers des ponts du génie (A-08) et des pistes sommaires (B-07) bâtis : ce qui passe dessus est porté au-dessus de
+//! l'eau, ou de la terre. Le client les relève
 //! des constructions ([`crate::constructions::ponts`]) et les donne au terrain ([`TabliersReleves`]) ; tout ce qui
 //! demande l'altitude du sol les trouve là.
 
@@ -10,10 +11,10 @@ use bevy::prelude::*;
 
 use super::Terrain;
 
-/// Le dessus d'un pont : un plan le long de son axe, et une rampe à chaque bout.
+/// Le dessus d'un pont, ou d'un tronçon de piste : un plan le long de son axe, et une rampe à chaque bout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tablier {
-    /// Emprise du pont.
+    /// Son emprise.
     pub emprise: Emprise,
     /// Altitude de sa base au centre (m), et ce qu'elle monte par mètre vers l'avant.
     pub base: f32,

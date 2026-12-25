@@ -439,7 +439,7 @@ impl Terrain {
         for t in piste::tiles_autour(p.tile) {
             match self.tiles.get(&t) {
                 Some(Tuile::Prete { pistes, .. }) => {
-                    v.extend(pistes.iter().enumerate().map(|(k, x)| (RefPiste { tile: t, rang: k as u16 }, *x)));
+                    v.extend(pistes.iter().enumerate().map(|(k, x)| (RefPiste::dur(t, k), *x)));
                 }
                 Some(Tuile::Absente) => {}
                 _ => return None,
@@ -679,7 +679,7 @@ mod tests {
             }
         }
         let p = t.pistes_autour(c).unwrap();
-        assert_eq!(p.iter().map(|x| x.0).collect::<Vec<_>>(), [RefPiste { tile: c.tile, rang: 0 }]);
+        assert_eq!(p.iter().map(|x| x.0).collect::<Vec<_>>(), [RefPiste::dur(c.tile, 0)]);
     }
 
     #[test]
