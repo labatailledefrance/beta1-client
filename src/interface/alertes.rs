@@ -186,6 +186,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::FinDeTraversee => "Traversée finie",
         GenreAlerte::TraverseeSansCarburant => "Pas de quoi traverser, plein à faire",
         GenreAlerte::Rapatriement => "Blessés de guerre rapatriés",
+        GenreAlerte::TrainArrete => "Train arrêté",
     }
 }
 
@@ -225,7 +226,7 @@ impl<'a> Noms<'a> {
     }
 }
 
-/// Nom d'une unité, d'un aéronef ou d'un navire, où qu'il soit : un navire de près ou en haute mer a le sien, sinon son
+/// Nom d'une unité, d'un aéronef, d'un train ou d'un navire, où qu'il soit : un navire de près ou en haute mer a le sien, sinon son
 /// type.
 fn nom_unite(s: &ClientState, textes: Option<&Textes>, n: u32) -> Option<String> {
     let (c, t) = s.catalogue.as_ref().zip(textes)?;
@@ -237,11 +238,15 @@ fn nom_unite(s: &ClientState, textes: Option<&Textes>, n: u32) -> Option<String>
     if let Some(u) = s.unites.iter().find(|x| x.numero == n) {
         return Some(t.nom_unite(c, u.genre));
     }
+    if let Some(genre) = s.genre_train(n) {
+        return Some(t.nom_train(c, genre));
+    }
     let p = s.positions.iter().find(|x| x.numero == n)?;
     Some(match p.sorte {
         Sorte::Unite => t.nom_unite(c, p.genre),
         Sorte::Aeronef => t.nom_aeronef(c, p.genre),
         Sorte::Navire => t.nom_navire(c, p.genre),
+        Sorte::Train => t.nom_train(c, p.genre),
     })
 }
 

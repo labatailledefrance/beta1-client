@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beta1_common::catalogue::{Catalogue, Echelon};
+use beta1_common::catalogue::{Catalogue, Echelon, IdRegiment};
 use beta1_common::protocol::FormationVue;
 
 use crate::textes::Textes;
@@ -85,6 +85,12 @@ impl Organigramme {
             x = fx.parent;
         }
         v
+    }
+
+    /// Régiment d'une unité : celui de sa formation, sinon de la plus proche au-dessus qui en a un.
+    pub fn regiment_de(&self, unite: u32) -> Option<IdRegiment> {
+        let chaine = self.chaine(self.formation_de(unite)?);
+        chaine.iter().find_map(|f| self.formations.get(f)?.regiment).map(IdRegiment)
     }
 
     /// La plus petite formation qui contient toutes ces unités.
@@ -244,6 +250,15 @@ mod tests {
         assert_eq!(o.commune(&ens(&[10, 21])), Some(0));
         assert_eq!(o.commune(&ens(&[10, 12])), Some(2));
         assert_eq!(o.commune(&ens(&[10, 30])), None);
+    }
+
+    #[test]
+    fn le_regiment_d_une_unite_vient_de_ses_formations() {
+        let mut o = organigramme();
+        let compagnie = FormationVue { regiment: Some(3), ..f(0, Echelon::Compagnie, None, 2, &[(100, 102)]) };
+        o.recevoir(vec![compagnie]);
+        assert_eq!((o.regiment_de(11), o.regiment_de(100)), (Some(IdRegiment(3)), Some(IdRegiment(3))));
+        assert_eq!((o.regiment_de(30), o.regiment_de(99)), (None, None));
     }
 
     #[test]

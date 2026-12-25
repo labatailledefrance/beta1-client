@@ -82,10 +82,8 @@ impl Garde<'_> {
 
 /// Qui compte dans la garnison d'un type de lieu : ses régiments, sinon ses métiers.
 pub fn qui(genre: &TypeLieu, c: &Catalogue, t: &Textes) -> String {
-    let regiments = genre.regiments.iter().filter_map(|r| c.regiments().get(usize::from(r.0)));
-    let regiments: Vec<String> = regiments.map(|r| t.texte(&format!("regiment-{}", r.id))).collect();
-    if !regiments.is_empty() {
-        return regiments.join(", ");
+    if !genre.regiments.is_empty() {
+        return t.noms_regiments(c, &genre.regiments);
     }
     let metiers: Vec<String> = genre.unites.iter().map(|u| t.nom_unite(c, u.0)).collect();
     if metiers.is_empty() { "à pied".to_owned() } else { metiers.join(", ") }

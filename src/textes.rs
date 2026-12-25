@@ -1,10 +1,10 @@
 //! Textes du catalogue, en clés de traduction (E-05) : le sous-ensemble de Fluent qu'emploie
-//! le mod `base`, et les noms des types (unités, aéronefs, navires, bombes, constructions,
+//! le mod `base`, et les noms des types (unités, aéronefs, navires, trains, bombes, constructions,
 //! ressources) qu'en tirent l'interface, le commandement, l'organigramme et l'éditeur.
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::{Catalogue, IdRessource, UniteCompte};
+use beta1_common::catalogue::{Catalogue, IdRegiment, IdRessource, UniteCompte};
 
 use crate::nombres::{nombre, precise};
 
@@ -88,7 +88,7 @@ impl Textes {
             }
         }
     }
-    /// Nom d'un type d'aéronef.
+    /// Nom d'un type de navire.
     pub fn nom_navire(&self, c: &Catalogue, genre: u16) -> String {
         match c.navires().get(genre as usize) {
             Some(n) => self.texte(&format!("navire-{}", n.id)),
@@ -96,6 +96,21 @@ impl Textes {
         }
     }
 
+    /// Nom d'un type de train.
+    pub fn nom_train(&self, c: &Catalogue, genre: u16) -> String {
+        match c.trains().get(usize::from(genre)) {
+            Some(t) => self.texte(&format!("train-{}", t.id)),
+            None => format!("train {genre}"),
+        }
+    }
+
+    /// Noms de ces régiments, séparés par des virgules.
+    pub fn noms_regiments(&self, c: &Catalogue, regiments: &[IdRegiment]) -> String {
+        let types = regiments.iter().filter_map(|r| c.regiments().get(usize::from(r.0)));
+        types.map(|r| self.texte(&format!("regiment-{}", r.id))).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Nom d'un type d'aéronef.
     pub fn nom_aeronef(&self, c: &Catalogue, genre: u16) -> String {
         match c.aeronefs().get(genre as usize) {
             Some(a) => self.texte(&format!("aeronef-{}", a.id)),

@@ -63,7 +63,8 @@ pub struct IconesCarte {
 /// Rang d'un symbole : le plus marquant représente un amas.
 fn rang(s: Symbole) -> u8 {
     match s {
-        Symbole::Navire => 8,
+        Symbole::Navire => 9,
+        Symbole::Train => 8,
         Symbole::Avion => 7,
         Symbole::Helicoptere => 6,
         Symbole::Drone => 5,
@@ -79,6 +80,7 @@ fn rang(s: Symbole) -> u8 {
 pub fn symbole(catalogue: Option<&Catalogue>, p: &PositionVue) -> Symbole {
     match (p.sorte, catalogue) {
         (Sorte::Navire, _) => Symbole::Navire,
+        (Sorte::Train, _) => Symbole::Train,
         (Sorte::Aeronef, Some(c)) => Symbole::aeronef(c, p.genre),
         (Sorte::Aeronef, None) => Symbole::Helicoptere,
         (Sorte::Unite, Some(c)) => Symbole::unite(c, p.genre),
@@ -342,6 +344,7 @@ mod tests {
         assert_eq!(symbole(None, &p), Symbole::Infanterie);
         assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Aeronef, ..p }), Symbole::Helicoptere);
         assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Navire, ..p }), Symbole::Navire);
+        assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Train, ..p }), Symbole::Train);
     }
 
     #[test]

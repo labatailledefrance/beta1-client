@@ -60,7 +60,7 @@ pub(crate) struct CarteLieux {
     camps: Vec<usize>,
     /// Ceux qui produisent : usines, raffineries (A-09).
     sites: Vec<usize>,
-    /// Ceux où un navire fait escale (D-03).
+    /// Ceux où un navire ou un train s'arrête (D-03) : ports et gares.
     ports: Vec<usize>,
     /// Les centrales et les usines d'eau (G-04), une fois les communes lues.
     reseaux: Option<Reseaux>,
@@ -146,7 +146,7 @@ impl CarteLieux {
         self.sites.iter().filter_map(site).collect()
     }
 
-    /// Ports tenus, où un navire peut charger et décharger (D-03).
+    /// Ports et gares tenus, où un navire ou un train peut charger et décharger (D-03).
     pub(crate) fn quais(&self, s: &ClientState) -> Vec<Quai> {
         let (Some(l), Some(c)) = (&self.lieux, &s.catalogue) else { return Vec::new() };
         let corps = c.sante().map(|x| x.corps.0);
@@ -161,20 +161,51 @@ impl CarteLieux {
 
     /// Ports où un navire fait escale, tenus ou non.
     pub(crate) fn escales(&self, s: &ClientState) -> Vec<Escale<'_>> {
-        let Some(l) = &self.lieux else { return Vec::new() };
-        let escale = |&k: &usize| {
-            let garde = self.garde(s, k)?;
-            let (lieu, e) = (l.lieux().get(k)?, garde.genre.escale?);
-            let (portee, passages) = (e.portee, e.passages);
-            Some(Escale { pos: lieu.pos, nom: &lieu.nom, portee, passages, tenu: garde.tenu() })
-        };
-        self.ports.iter().filter_map(escale).collect()
+        self.ports.iter().filter_map(|&k| self.escale(s, k)).filter(|e| !e.rail).collect()
     }
 
-    /// Nom d'un port.
+    /// Donne son type à chaque lieu, d'après le catalogue.
+    fn typer(&mut self, catalogue: &Catalogue) {
+        let types = self.lieux.as_ref().map(|l| Types::new(catalogue, l)).unwrap_or_default();
+        let ceux = |garder: fn(&TypeLieu) -> bool| types.ceux(catalogue, garder);
+        let (camps, sites) = (ceux(|t| t.instruction), ceux(|t| !t.recettes.is_empty()));
+        let ports = ceux(|t| t.escale.is_some());
+        (self.camps, self.sites, self.ports, self.types) = (camps, sites, ports, types);
+    }
+
+    /// L'escale qu'est le lieu `k`, s'il en est une.
+    fn escale(&self, s: &ClientState, k: usize) -> Option<Escale<'_>> {
+        let garde = self.garde(s, k)?;
+        let (lieu, e) = (self.lieux.as_ref()?.lieux().get(k)?, garde.genre.escale?);
+        let (portee, passages, rail) = (e.portee, e.passages, e.rail);
+        Some(Escale { pos: lieu.pos, nom: &lieu.nom, portee, passages, tenu: garde.tenu(), rail })
+    }
+
+    /// La gare la plus proche de `p`, s'il est à sa portée : c'est là que le serveur envoie un train (D-03).
+    pub(crate) fn gare_en(&self, s: &ClientState, p: Pos) -> Option<Escale<'_>> {
+        let ici = |&k: &usize| {
+            let e = self.escale(s, k).filter(|e| e.rail)?;
+            let d = e.pos.distance(p);
+            (d <= e.portee).then_some((d, e))
+        };
+        self.ports.iter().filter_map(ici).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+    }
+
+    /// L'escale où est un navire ou un train.
+    pub(crate) fn escale_de(&self, s: &ClientState, p: Port) -> Option<Escale<'_>> {
+        self.escale(s, self.lieux.as_ref()?.indice(p.categorie, p.rang)?)
+    }
+
+    /// Où est un port ou une gare.
+    pub(crate) fn position(&self, p: Port) -> Option<Pos> {
+        let l = self.lieux.as_ref()?;
+        Some(l.lieux().get(l.indice(p.categorie, p.rang)?)?.pos)
+    }
+
+    /// Nom d'un port ou d'une gare.
     pub(crate) fn nom_port(&self, p: Port) -> String {
         let lieu = self.lieux.as_ref().and_then(|l| l.lieux().get(l.indice(p.categorie, p.rang)?));
-        lieu.map_or_else(|| "ce port".to_owned(), |x| x.nom.clone())
+        lieu.map_or_else(|| "ce lieu".to_owned(), |x| x.nom.clone())
     }
 
     /// Ce que fait chaque site, et où (A-09).
@@ -311,11 +342,8 @@ fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
         Ok(l) => (c.lieux, c.a_refaire) = (Some(l), true),
         Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
     }
-    let types = c.lieux.as_ref().map(|l| Types::new(catalogue, l)).unwrap_or_default();
-    let ceux = |garder: fn(&TypeLieu) -> bool| types.ceux(catalogue, garder);
-    let (camps, sites) = (ceux(|t| t.instruction), ceux(|t| !t.recettes.is_empty()));
-    let ports = ceux(|t| t.escale.is_some());
-    (c.camps, c.sites, c.ports, c.types, c.du_scenario) = (camps, sites, ports, types, true);
+    c.typer(catalogue);
+    c.du_scenario = true;
 }
 
 /// Retrouve les centrales et les usines d'eau, une fois les lieux et les communes connus (G-04).
@@ -601,5 +629,37 @@ fn dessiner(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::garnisons::tests::{genre, lieu};
+    use beta1_common::catalogue::{Contenu, Escale as TypeEscale};
+
+    /// Le contenu `x` où les gares prennent des trains à 300 m, et une carte qui a une gare en `gare` et un port en
+    /// `port`.
+    pub(crate) fn avec_gare(x: Contenu, gare: Pos, port: Pos) -> (Catalogue, CarteLieux) {
+        let escale = |rail| Some(TypeEscale { portee: 300.0, debit: 50.0, passages: 60.0, rail });
+        let gares = TypeLieu { escale: escale(true), ..genre("gare", "gares", &[], 2) };
+        let ports = TypeLieu { escale: escale(false), ..genre("port", "ports", &[], 2) };
+        let c = Catalogue::new(Contenu { lieux: vec![gares, ports], ..x }).unwrap();
+        let lieux = Lieux::new(vec![lieu("gares", gare, "Gare de Brest"), lieu("ports", port, "Brest")]).unwrap();
+        let mut carte = CarteLieux { lieux: Some(lieux), ..Default::default() };
+        carte.typer(&c);
+        (c, carte)
+    }
+
+    #[test]
+    fn les_trains_ont_les_gares_les_navires_les_ports() {
+        use crate::commandement::tests::{BREST, contenu};
+        let port = BREST.offset([200.0, 0.0]);
+        let (c, carte) = avec_gare(contenu(), BREST, port);
+        let s = ClientState { catalogue: Some(c), ..ClientState::default() };
+        assert_eq!(carte.escales(&s).iter().map(|e| (e.nom, e.tenu)).collect::<Vec<_>>(), [("Brest", false)]);
+        // Au port même, à portée de la gare : c'est encore elle qu'on désigne aux trains.
+        assert_eq!(carte.gare_en(&s, port).map(|e| (e.nom, e.rail)), Some(("Gare de Brest", true)));
+        assert!(carte.gare_en(&s, BREST.offset([400.0, 0.0])).is_none());
     }
 }

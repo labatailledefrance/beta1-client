@@ -9,7 +9,8 @@ use bevy::prelude::*;
 use beta1_common::catalogue::{Catalogue, Remise, TypeConstruction};
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::ElementPose;
+use beta1_common::piste::tiles_autour;
+use beta1_common::protocol::{ElementPose, UniteVue};
 
 use super::plan::{self, PlanPose};
 use super::{
@@ -28,8 +29,9 @@ use crate::terrain::Terrain;
 const RAYON_VOISINS: f32 = 40.0;
 /// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
 const RAYON_INCINERATEURS: f32 = 3000.0;
-/// Le chantier d'une mairie en ruine se place seul devant sa porte, à moins de cette distance du curseur (m).
-const AIMANT_RUINE: f32 = 40.0;
+/// Le chantier d'une mairie en ruine se place seul devant sa porte, la réparation d'une voie ferrée sur sa coupure, à
+/// moins de cette distance du curseur (m).
+const AIMANT: f32 = 40.0;
 /// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
 const PAS_ROTATION: u8 = 16;
 /// Un plan est jugé à nouveau quand son pivot bouge de plus que cela (m)…
@@ -117,7 +119,12 @@ impl Monde<'_> {
 
     /// Où la remise en état de type `t` se place d'elle-même quand la souris est en `p`.
     fn aimant(&self, t: &TypeConstruction, p: Pos) -> Option<Pos> {
-        let proches = self.ruines().filter(|r| t.remise == Some(Remise::Mairie) && r.distance(p) < AIMANT_RUINE);
+        let places: Vec<Pos> = match t.remise? {
+            Remise::Mairie => self.ruines().collect(),
+            Remise::Voie => tiles_autour(p.tile).flat_map(|v| crateres::voies(&self.state.coupures, v)).collect(),
+            _ => return None,
+        };
+        let proches = places.into_iter().filter(|r| r.distance(p) < AIMANT);
         proches.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
     }
 
@@ -278,10 +285,10 @@ fn envoyer(
     };
     let types = monde.catalogue.constructions();
     let genres: BTreeSet<u16> = bons.iter().map(|x| x.genre).collect();
-    let metiers: BTreeSet<u16> =
-        genres.iter().filter_map(|g| types.get(usize::from(*g))).flat_map(|t| &t.batisseurs).map(|b| b.0).collect();
-    let choisie = |n: u32| sel.selection.0.contains(&n);
-    let batisseurs = monde.state.unites.iter().filter(|u| choisie(u.numero) && metiers.contains(&u.genre)).count();
+    let bati =
+        |u: &UniteVue| genres.iter().filter_map(|g| types.get(usize::from(*g))).any(|t| monde.state.sait_batir(t, u));
+    let choisies = monde.state.unites.iter().filter(|u| sel.selection.0.contains(&u.numero));
+    let batisseurs = choisies.filter(|u| bati(u)).count();
     let a_poser: Vec<ElementPose> =
         bons.iter().map(|x| ElementPose { construction: x.genre, pos: x.pos, cap: x.cap, niveau: x.niveau }).collect();
     let messages = crate::state::construire(sel.selection.0.iter().copied().collect(), &a_poser, *jeton);

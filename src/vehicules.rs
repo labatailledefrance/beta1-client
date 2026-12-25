@@ -100,6 +100,8 @@ impl Vol {
 /// pour un aéronef, son vol.
 pub struct PoseVehicule {
     pub numero: u32,
+    /// Rang de la voiture dans un train ; 0 pour ce qui est d'un seul tenant.
+    pub voiture: u8,
     pub modele: String,
     pub centre: Vec3,
     pub cap: f32,
@@ -356,8 +358,8 @@ pub struct VehiculesRes {
     manquants: Mutex<HashSet<String>>,
     lectures: Vec<Lecture>,
     prets: HashMap<String, (ModelePret, Geometrie)>,
-    /// Entités posées : numéro → (racine, pièces et leurs sous-maillages, niveau affiché).
-    poses: HashMap<u32, Pose>,
+    /// Entités posées : numéro et voiture → (racine, pièces et leurs sous-maillages, niveau affiché).
+    poses: HashMap<(u32, u8), Pose>,
     /// Animation des aéronefs, et flammes de postcombustion posées.
     anims: HashMap<u32, Anim>,
     /// Angle dessiné de la tourelle par rapport à la caisse (rad), lissé.
@@ -563,8 +565,8 @@ pub(crate) fn poser(
     let Some(communs) = &v.communs else { return };
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
     // Disparus (ou passés sur la carte) : retirés.
-    v.poses.retain(|numero, (racine, _, _)| {
-        let garde = poses.0.iter().any(|p| p.numero == *numero);
+    v.poses.retain(|cle, (racine, _, _)| {
+        let garde = poses.0.iter().any(|p| (p.numero, p.voiture) == *cle);
         if !garde {
             commands.entity(*racine).despawn();
         }
@@ -575,7 +577,7 @@ pub(crate) fn poser(
     v.sites.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
     v.bouches.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
     // Les flammes sont filles de la racine : parties avec elle.
-    v.flammes.retain(|numero, _| v.poses.contains_key(numero));
+    v.flammes.retain(|numero, _| v.poses.contains_key(&(*numero, 0)));
     let (t, dt) = (temps.elapsed_secs(), temps.delta_secs());
     for p in &poses.0 {
         let Some((pret, geo)) = v.prets.get(&p.modele) else {
@@ -603,7 +605,7 @@ pub(crate) fn poser(
         let racine_t = Transform::from_translation(p.centre + Vec3::Z * releve)
             .with_rotation(rotation)
             .with_scale(Vec3::splat(p.echelle));
-        let (racine, pieces, affiche) = v.poses.entry(p.numero).or_insert_with(|| {
+        let (racine, pieces, affiche) = v.poses.entry((p.numero, p.voiture)).or_insert_with(|| {
             let racine = commands.spawn((racine_t, Visibility::Visible)).id();
             let mut pieces: Vec<PiecePosee> = Vec::with_capacity(modele.pieces.len());
             for (k, piece) in modele.pieces.iter().enumerate() {

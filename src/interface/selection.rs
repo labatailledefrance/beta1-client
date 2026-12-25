@@ -4,6 +4,7 @@
 use super::*;
 use crate::apercus::{Sujet, vignette};
 use crate::commandement::navires::{Bord, cartes_navires};
+use crate::commandement::trains::cartes_trains;
 use beta1_common::protocol::Tache;
 
 #[derive(Component)]
@@ -30,9 +31,9 @@ pub(super) struct ModeleSelection {
     pub(super) a_bord: Option<String>,
     /// Navires choisis qui ont des colons, et combien (A-15).
     pub(super) colons: (Vec<u32>, u32),
-    /// Cales des navires choisis, et leur liaison de fret (D-03).
+    /// Cales des navires choisis, wagons des trains, et leur liaison de fret (D-03).
     pub(super) fret: Option<crate::fret::Etat>,
-    /// Port où est le seul navire choisi (A-18).
+    /// Port où est le seul navire choisi, gare où est le seul train (A-18).
     pub(super) quai: Option<String>,
     /// Carburant et obus des navires choisis (G-01).
     pub(super) soutes: Option<crate::soutes::Etat>,
@@ -309,6 +310,9 @@ fn modele(
             let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
             travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o, tache)))
         });
+    // Des trains (D-03) : la gare où ils vont, et ce qui les retient.
+    let trains = sel.connues.trains(&s.trains);
+    let ordre = ordre.or_else(|| commandement::trains::ordre(&trains, |p| lieux.nom_port(p)));
     // Par la haute mer (G-01) : le voyage entier, pas la seule route jusqu'au large.
     let soutes = crate::soutes::etat(s, &sel.selection.0);
     let attente = || crate::soutes::attente(soutes.as_ref());
@@ -335,13 +339,15 @@ fn modele(
                 }
             }
             k.extend(flotte);
+            k.extend(cartes_trains(&trains, c, &textes));
             // Choisies de loin, sur la carte ou le globe.
             let proches = unites
                 .iter()
                 .map(|u| u.numero)
                 .chain(aeronefs.iter().map(|a| a.numero))
                 .chain(navires.iter().map(|n| n.numero))
-                .chain(s.haute_mer.au_large().map(|t| t.numero));
+                .chain(s.haute_mer.au_large().map(|t| t.numero))
+                .chain(trains.iter().map(|t| t.numero));
             let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
             k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
@@ -362,7 +368,7 @@ fn modele(
         ),
         colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
         fret,
-        quai: seule(&sel.selection.0).and_then(|n| accostages.0.get(&n)?.phrase()),
+        quai: seule(&sel.selection.0).and_then(|n| accostages.phrase(n)),
         soutes,
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         levables: ouvert
@@ -402,6 +408,7 @@ fn sujet(k: &Carte, s: &crate::state::ClientState) -> Option<Sujet> {
         // Au-delà de 3 : hors de vue, 4 + sorte.
         0 | 1 | 4 => Sujet::unite(c, a, genre),
         2 | 5 => Sujet::aeronef(c, a, genre),
+        7 | crate::commandement::trains::CLE => Sujet::train(c, genre),
         _ => Sujet::navire(c, a, genre),
     }
 }

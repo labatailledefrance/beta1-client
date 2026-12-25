@@ -59,27 +59,11 @@ pub fn cartes_navires(
     let mut par: BTreeMap<u16, (Carte, Bord)> = BTreeMap::new();
     for n in navires.into_iter().filter(|n| sel.0.contains(&n.numero)) {
         let (carte, total) = par.entry(n.genre).or_insert_with(|| {
-            let carte = Carte {
-                cle: (3, n.genre),
-                nom: c.map_or_else(|| format!("navire {}", n.genre), |c| textes.nom_navire(c, n.genre)),
-                symbole: Symbole::Navire,
-                nombre: 0,
-                mordues: 0,
-                etat: Etat::Arret,
-                membres: Vec::new(),
-                carburant: None,
-                passagers: None,
-                avaries: [0; 2],
-                numeros: Vec::new(),
-                armes: Vec::new(),
-                cargaison: None,
-                abri: None,
-            };
+            let nom = c.map_or_else(|| format!("navire {}", n.genre), |c| textes.nom_navire(c, n.genre));
+            let carte = Carte::new((3, n.genre), nom, Symbole::Navire, Etat::Arret);
             (carte, Bord { embarcations: 0, tonnes: 0, colons: 0, ..n })
         });
-        carte.nombre += 1;
-        carte.membres.push(false);
-        carte.numeros.push(n.numero);
+        carte.compter(n.numero, false);
         // Le plus remarquable l'emporte : en navette, puis échoué, puis en route, puis à flot.
         let rang = |e: &Etat| match e {
             Etat::Vol(x) if x.starts_with("navette") => 4,

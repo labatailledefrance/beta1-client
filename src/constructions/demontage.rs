@@ -119,7 +119,7 @@ pub(crate) fn demonter(
     // Numéros croissants, sans doublon : la sélection est un ensemble trié.
     let sait = |n: &u32| {
         let u = state.0.unites.iter().find(|u| u.numero == *n);
-        u.is_some_and(|u| t.batisseurs.iter().any(|b| b.0 == u.genre))
+        u.is_some_and(|u| state.0.sait_batir(t, u))
     };
     let mut unites: Vec<u32> = sel.selection.0.iter().copied().filter(|n| !annuler && sait(n)).collect();
     unites.sort_unstable();

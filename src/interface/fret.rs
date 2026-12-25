@@ -1,5 +1,5 @@
-//! Panneau de fret d'un navire (D-03, G-03) : le port où charger, celui où décharger, ce qu'il prend, une fois ou en
-//! navette. Il s'ouvre par le bouton « Fret » de la carte du navire, ou par l'ordre Charger ; il montre l'ordre en
+//! Panneau de fret d'un navire ou d'un train (D-03, G-03) : le port ou la gare où charger, celui où décharger, ce qu'il
+//! prend, une fois ou en navette. Il s'ouvre par le bouton « Fret » de sa carte, ou par l'ordre Charger ; il montre l'ordre en
 //! cours, qu'on change. La logique pure est dans [`crate::fret`].
 
 use bevy::prelude::*;
@@ -12,7 +12,7 @@ use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
-use crate::fret::{Choix, Ligne, Projet, cargos, listes};
+use crate::fret::{Choix, Ligne, Projet, cargos, listes, sur_rail};
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::ClientState;
@@ -41,12 +41,21 @@ pub(super) enum BoutonFret {
 }
 
 /// Ce que montre le panneau.
-type Contenu = ([(&'static str, Vec<Ligne>); 3], Projet, bool);
+type Contenu = ([(&'static str, Vec<Ligne>); 3], Projet, Mise);
 
-/// Ouvre le panneau pour les navires choisis, sur l'ordre en cours du premier.
+/// Comment le panneau est mis en page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Mise {
+    /// Les deux listes côte à côte.
+    large: bool,
+    /// Des gares, pour des trains.
+    rail: bool,
+}
+
+/// Ouvre le panneau pour les navires ou les trains choisis, sur l'ordre en cours du premier.
 pub(super) fn ouvrir(saisie: &mut SaisieOrdre, s: &ClientState, sel: &SelectionRes, toast: &mut impl Annoncer) {
-    let navires = cargos(s, &sel.selection.0);
-    let Some(premier) = navires.first() else { return };
+    let cargos = cargos(s, &sel.selection.0);
+    let Some(premier) = cargos.first() else { return };
     let liaison = s.cales.get(premier).and_then(|x| x.liaison.as_ref());
     saisie.abandonner();
     saisie.fret = Some(liaison.map_or_else(Projet::default, |v| Projet::de_la_liaison(&v.liaison)));
@@ -73,7 +82,7 @@ pub(super) fn poser(commands: &mut Commands) {
     });
 }
 
-/// Touche Charger, clics ; le panneau se ferme quand plus aucun navire de fret n'est choisi.
+/// Touche Charger, clics ; le panneau se ferme quand plus rien de choisi ne porte du fret.
 pub(super) fn cliquer(
     a: Res<Affichage>,
     (state, sel, connection): (Res<StateRes>, Res<SelectionRes>, Option<NonSend<Connection>>),
@@ -81,8 +90,8 @@ pub(super) fn cliquer(
     (mut saisie, mut toast): (ResMut<SaisieOrdre>, ResMut<Toast>),
     mut boutons: Query<(&BoutonFret, &RelativeCursorPosition, &mut BorderColor)>,
 ) {
-    let navires = cargos(&state.0, &sel.selection.0);
-    if *a == Affichage::Commandement && touches.juste(Action::Charger, &clavier) && !navires.is_empty() {
+    let cargos = cargos(&state.0, &sel.selection.0);
+    if *a == Affichage::Commandement && touches.juste(Action::Charger, &clavier) && !cargos.is_empty() {
         ouvrir(&mut saisie, &state.0, &sel, &mut *toast);
     }
     if saisie.fret.is_none() {
@@ -98,7 +107,7 @@ pub(super) fn cliquer(
     }
     let ordre = saisie.fret.as_ref().and_then(Projet::consigne);
     match clic {
-        _ if navires.is_empty() || *a != Affichage::Commandement => saisie.fret = None,
+        _ if cargos.is_empty() || *a != Affichage::Commandement => saisie.fret = None,
         Some(BoutonFret::Choisir(x)) => {
             if let Some(p) = &mut saisie.fret {
                 p.choisir(x);
@@ -106,7 +115,7 @@ pub(super) fn cliquer(
         }
         Some(BoutonFret::Ordonner) => {
             if let (Some(c), Some(consigne)) = (&connection, ordre) {
-                super::envoyer(c, vec![(navires, consigne)], None, &mut *toast);
+                super::envoyer(c, vec![(cargos, consigne)], None, &mut *toast);
                 saisie.fret = None;
             }
         }
@@ -134,7 +143,10 @@ pub(super) fn montrer(
     let (Some(p), Some(c), Some(t), Ok(e)) = (&saisie.fret, &s.catalogue, &sel.textes, liste.single()) else { return };
     let ecran = fenetres.single().map_or(0.0, |f| f.width() / crate::accessibilite::echelle_ui());
     let large = GAUCHE + LARGEUR + MARGE <= ecran;
-    let voulues = (listes(p, &lieux.quais(s), c, t), p.clone(), large);
+    let rail = cargos(s, &sel.selection.0).first().is_some_and(|n| sur_rail(s, *n));
+    let mut quais = lieux.quais(s);
+    quais.retain(|q| q.rail == rail);
+    let voulues = (listes(p, &quais, c, t), p.clone(), Mise { large, rail });
     if faite.as_ref() == Some(&voulues) {
         return;
     }
@@ -144,9 +156,9 @@ pub(super) fn montrer(
     *faite = Some(voulues);
 }
 
-/// Les deux listes de ports côte à côte si la place y est, les ressources, puis de quoi donner l'ordre.
-fn remplir(l: &mut ChildSpawnerCommands, (listes, p, large): &Contenu) {
-    let moitie = if *large { 49.5 } else { 100.0 };
+/// Les deux listes de ports ou de gares côte à côte si la place y est, les ressources, puis de quoi donner l'ordre.
+fn remplir(l: &mut ChildSpawnerCommands, (listes, p, mise): &Contenu) {
+    let moitie = if mise.large { 49.5 } else { 100.0 };
     let colonne =
         |largeur| Node { width: percent(largeur), flex_direction: FlexDirection::Column, row_gap: px(4), ..default() };
     let [departs, arrivees, ressources] = listes;
@@ -154,7 +166,7 @@ fn remplir(l: &mut ChildSpawnerCommands, (listes, p, large): &Contenu) {
         l.spawn(colonne(moitie)).with_children(|b| {
             b.spawn(titre(nom, 20.0));
             if lignes.is_empty() {
-                b.spawn(texte("Aucun port tenu.", 17.0, DOUX));
+                b.spawn(texte(if mise.rail { "Aucune gare tenue." } else { "Aucun port tenu." }, 17.0, DOUX));
             }
             lignes.iter().for_each(|x| ligne(b, x, 100.0));
         });

@@ -154,6 +154,8 @@ fn actions(
             Some((u.pos, if u.vehicule.is_some() { 4.5 } else { 2.6 }))
         } else if let Some(x) = state.aeronefs.iter().find(|x| x.numero == n) {
             Some((x.pos, 7.0 + ex.hauteur(n).unwrap_or(f32::from(x.hauteur) / 10.0)))
+        } else if let Some(x) = state.trains.iter().find(|x| x.numero == n) {
+            Some((x.pos(), 6.0))
         } else {
             state.navires.iter().find(|x| x.numero == n).map(|x| (x.pos, 9.0))
         };

@@ -213,6 +213,7 @@ mod tests {
             niveaux,
             cout: vec![],
             batisseurs: vec![IdUnite(0)],
+            regiments: vec![],
             batisseurs_min: 1,
             duree: 60.0,
             portee_materiaux: 300.0,

@@ -1,6 +1,6 @@
 //! Couche « Coupures » (B-05, C-02) : ce qui arrête les convois, marqué sur la carte et sur le relief.
 //! Un pont détruit est barré d'un sautoir, un pont endommagé d'un trait, un cratère qui coupe une route
-//! cerné deux fois : la forme le dit, sans la couleur.
+//! cerné deux fois, une voie ferrée coupée d'un signe égal : la forme le dit, sans la couleur.
 
 use bevy::prelude::*;
 
@@ -33,6 +33,8 @@ enum Marque {
     PontEndommage,
     /// Pont détruit : fermé à tous.
     PontDetruit,
+    /// Voie ferrée coupée : aucun train n'y passe.
+    Voie,
 }
 
 /// Marques des coupures reçues ; un cratère qui n'arrête personne n'en a pas.
@@ -43,7 +45,8 @@ fn marques(coupures: &Coupures) -> impl Iterator<Item = (Pos, Marque)> + '_ {
         let ponts = c.ponts.iter().map(move |p| {
             (en(p.local), if p.etat == PONT_DETRUIT { Marque::PontDetruit } else { Marque::PontEndommage })
         });
-        routes.chain(ponts)
+        let voies = crate::crateres::voies(coupures, *t).map(|p| (p, Marque::Voie));
+        routes.chain(ponts).chain(voies)
     })
 }
 
@@ -79,6 +82,11 @@ fn dessiner(
             Marque::Route => {
                 gizmos.circle(Isometry3d::from_translation(m), r * 0.5, couleur).resolution(12);
             }
+            Marque::Voie => {
+                for y in [-r / 3.0, r / 3.0] {
+                    gizmos.line(m + Vec3::new(-bras, y, 0.0), m + Vec3::new(bras, y, 0.0), couleur);
+                }
+            }
         }
     }
 }
@@ -99,8 +107,10 @@ mod tests {
             tile,
             crateres: vec![cratere(1.0, true), cratere(2.0, false)],
             ponts: vec![pont(3.0, PONT_DETRUIT), pont(4.0, PONT_ENDOMMAGE)],
+            voies: vec![[5.0, 0.0]],
         };
         let v: Vec<_> = marques(&[(tile, c)].into()).map(|(p, m)| (p.local[0], m)).collect();
-        assert_eq!(v, [(1.0, Marque::Route), (3.0, Marque::PontDetruit), (4.0, Marque::PontEndommage)]);
+        let ponts = [(3.0, Marque::PontDetruit), (4.0, Marque::PontEndommage)];
+        assert_eq!(v, [(1.0, Marque::Route), ponts[0], ponts[1], (5.0, Marque::Voie)]);
     }
 }

@@ -1,7 +1,7 @@
-//! Fret maritime (D-03, G-03), en logique pure : ce que les navires ont dans leurs cales, où en est leur liaison d'un
-//! port à l'autre, et l'ordre qu'on leur prépare.
+//! Fret des navires et des trains (D-03, G-03), en logique pure : ce qu'ils ont dans leurs cales ou sur leurs wagons,
+//! où en est leur liaison d'un port ou d'une gare à l'autre, et l'ordre qu'on leur prépare.
 //!
-//! Le serveur dit ce que porte chaque navire, où qu'il soit, haute mer comprise. Il ne dit les stocks d'un dépôt
+//! Le serveur dit ce que porte chacun, où qu'il soit, haute mer comprise. Il ne dit les stocks d'un dépôt
 //! qu'à qui le regarde : d'un port lointain, on ne connaît que ce que ses arrivages lui apportent.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,17 +15,20 @@ use crate::state::ClientState;
 use crate::territoires::NOMS;
 use crate::textes::Textes;
 
-/// Cales et liaisons des navires, par numéro, d'après le serveur ; un absent a les cales vides, et pas de liaison.
+/// Cales et liaisons des navires, wagons et liaisons des trains, par numéro, d'après le serveur ; un absent n'a ni fret
+/// à bord, ni liaison.
 pub type Cales = BTreeMap<u32, CaleVue>;
 
-/// Ressources nommées dans le panneau d'un navire ; les autres sont comptées.
+/// Ressources nommées dans le panneau ; les autres sont comptées.
 const NOMMEES: usize = 4;
 
-/// Un port tenu, où un navire peut faire escale.
+/// Un port tenu, où un navire peut faire escale ; ou une gare tenue, où un train s'arrête.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quai {
     pub port: Port,
     pub nom: String,
+    /// Une gare.
+    pub rail: bool,
     /// Zone de projection : son territoire.
     pub zone: u8,
     /// Tenu d'office par ses habitants : un port d'outre-mer.
@@ -55,7 +58,8 @@ impl Quai {
                 }
             }
         }
-        Quai { port, nom: nom.to_owned(), zone: pos.tile.zone(), d_office, stocks }
+        let rail = genre.escale.is_some_and(|e| e.rail);
+        Quai { port, nom: nom.to_owned(), rail, zone: pos.tile.zone(), d_office, stocks }
     }
 
     /// Son territoire.
@@ -64,27 +68,38 @@ impl Quai {
     }
 }
 
-/// Navires choisis qui ont des cales à eux : ni un engin de débarquement, ni un navire sans fret.
+/// Navires choisis qui ont des cales à eux : ni un engin de débarquement, ni un navire sans fret ; s'il n'y en a aucun,
+/// les trains de fret choisis. Un même ordre ne va pas des uns aux autres : ils n'ont pas les mêmes quais.
 pub fn cargos(s: &ClientState, choisis: &BTreeSet<u32>) -> Vec<u32> {
     let Some(c) = &s.catalogue else { return Vec::new() };
-    choisis.iter().copied().filter(|n| charge(s, c, *n).is_some()).collect()
+    let portent = choisis.iter().copied().filter(|n| charge(s, c, *n).is_some());
+    let (trains, navires): (Vec<u32>, Vec<u32>) = portent.partition(|n| sur_rail(s, *n));
+    if navires.is_empty() { trains } else { navires }
 }
 
-/// Ce que portent au plus les cales du navire `numero` (kg), en vue, au loin sur la carte ou en haute mer ; `None` :
-/// il n'en a pas.
+/// `numero` est un train.
+pub fn sur_rail(s: &ClientState, numero: u32) -> bool {
+    s.genre_train(numero).is_some()
+}
+
+/// Ce que portent au plus les cales du navire `numero` ou les wagons du train `numero` (kg), en vue, au loin sur la
+/// carte ou en haute mer ; `None` : il n'en a pas.
 fn charge(s: &ClientState, c: &Catalogue, numero: u32) -> Option<f32> {
+    if let Some(g) = s.genre_train(numero) {
+        return c.trains().get(usize::from(g)).map(|t| t.charge).filter(|x| *x > 0.0);
+    }
     let t = c.navires().get(usize::from(s.genre_navire(numero)?)).filter(|t| !t.embarcation && t.charge > 0.0)?;
     Some(t.charge)
 }
 
-/// Les cales des navires choisis, pour leur panneau.
+/// Les cales des navires choisis, ou les wagons des trains choisis, pour leur panneau.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Etat {
-    /// « Cales : 1 254 t sur 7 000 t ».
+    /// « Cales : 1 254 t sur 7 000 t » ; « Wagons : … ».
     pub cales: String,
     /// Ce qu'il y a de plus lourd à bord, en mots ; vide : rien.
     pub contenu: String,
-    /// La liaison d'un navire choisi seul.
+    /// La liaison d'un navire ou d'un train choisi seul.
     liaison: Option<Suivi>,
 }
 
@@ -96,7 +111,7 @@ struct Suivi {
     en_route: bool,
 }
 
-/// Les cales des navires choisis ; `None` : aucun n'en a. `nom` : celui d'un port.
+/// Le fret des navires ou des trains choisis ; `None` : aucun n'en porte. `nom` : celui d'un port ou d'une gare.
 pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>, t: &Textes, nom: impl Fn(Port) -> String) -> Option<Etat> {
     let (numeros, c) = (cargos(s, choisis), s.catalogue.as_ref()?);
     let place: f32 = numeros.iter().filter_map(|n| charge(s, c, *n)).sum();
@@ -117,7 +132,8 @@ pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>, t: &Textes, nom: impl Fn(P
     let liaison = cales.filter(|_| choisis.len() == 1).find_map(|x| x.liaison.as_ref()).map(|v| suivi(v, nom));
     let tonnes = |kg: f32| milliers((kg / 1000.0).ceil() as u64);
     let bord: f32 = lots.iter().map(|x| x.0).sum();
-    let cales = format!("Cales : {} t sur {} t", tonnes(bord), tonnes(place));
+    let ou = if numeros.first().is_some_and(|n| sur_rail(s, *n)) { "Wagons" } else { "Cales" };
+    let cales = format!("{ou} : {} t sur {} t", tonnes(bord), tonnes(place));
     (!numeros.is_empty()).then(|| Etat { cales, contenu: mots.join(", "), liaison })
 }
 
@@ -139,7 +155,7 @@ fn suivi(v: &LiaisonVue, nom: impl Fn(Port) -> String) -> Suivi {
 }
 
 impl Etat {
-    /// Nom et détail de l'ordre en cours d'un navire en liaison ; `route` : ceux de sa route.
+    /// Nom et détail de l'ordre en cours d'un navire ou d'un train en liaison ; `route` : ceux de sa route.
     pub fn ordre(&self, route: Option<&(&'static str, String)>) -> Option<(&'static str, String)> {
         let x = self.liaison.as_ref()?;
         let detail = match route.filter(|_| x.en_route) {
@@ -153,10 +169,10 @@ impl Etat {
 /// Ordre de fret en préparation.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Projet {
-    /// Port où charger, port où décharger.
+    /// Port ou gare où charger, port ou gare où décharger.
     pub de: Option<Port>,
     pub vers: Option<Port>,
-    /// Ressources cochées ; aucune : tout ce que le port a.
+    /// Ressources cochées ; aucune : tout ce qu'il y a.
     pub ressources: BTreeSet<u16>,
     /// Recommencer sans fin.
     pub navette: bool,
@@ -165,7 +181,7 @@ pub struct Projet {
 /// Ce que choisit un clic dans le panneau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choix {
-    /// Port où charger, port où décharger ; celui qui l'est déjà ne l'est plus.
+    /// Port ou gare où charger, port ou gare où décharger ; celui qui l'est déjà ne l'est plus.
     De(Port),
     Vers(Port),
     /// Toutes les ressources, ou celle-ci en plus ou en moins.
@@ -215,10 +231,10 @@ impl Projet {
     /// Ce que fera l'ordre, ou ce qui lui manque.
     pub fn resume(&self) -> &'static str {
         match (self.de.is_some(), self.vers.is_some(), self.navette) {
-            (false, false, _) => "Choisissez au moins un port",
-            (true, false, _) => "Il charge, et reste au port",
+            (false, false, _) => "Choisissez où charger, où décharger, ou les deux",
+            (true, false, _) => "Il charge, et y reste",
             (false, true, _) => "Il décharge ce qu'il a à bord",
-            (true, true, false) => "Il charge, décharge, et reste au port",
+            (true, true, false) => "Il charge, décharge, et y reste",
             (true, true, true) => "Il va et vient, tant qu'on ne lui dit rien d'autre",
         }
     }
@@ -251,7 +267,7 @@ pub fn listes(p: &Projet, quais: &[Quai], c: &Catalogue, t: &Textes) -> [(&'stat
     if let Some(q) = quai {
         let tout = Ligne {
             choix: Choix::Tout,
-            nom: "Tout ce que le port a".to_owned(),
+            nom: "Tout ce qu'il y a".to_owned(),
             detail: String::new(),
             choisie: p.ressources.is_empty(),
         };
@@ -289,7 +305,7 @@ mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_navires, n};
     use beta1_common::catalogue::{Arrivages, Contenu, TypeRessource, UniteCompte};
-    use beta1_common::protocol::{EmballeVue, PositionVue, Sorte};
+    use beta1_common::protocol::{EmballeVue, PositionVue, Sorte, TrainVue};
 
     const A: Port = Port { categorie: 6, rang: 0 };
     const B: Port = Port { categorie: 6, rang: 3 };
@@ -299,7 +315,9 @@ mod tests {
         let mut navires = avec_navires().navires().to_vec();
         navires[1].charge = 2_000_000.0;
         let ressources = vec![r("acier", 1000.0), r("bois", 10.0), r("cuivre", 1.0)];
-        Catalogue::new(Contenu { ressources, navires, ..Default::default() }).unwrap()
+        let trains =
+            vec![crate::trains::tests::genre("fret", 900_000.0), crate::trains::tests::genre("passagers", 0.0)];
+        Catalogue::new(Contenu { ressources, navires, trains, ..Default::default() }).unwrap()
     }
 
     fn liaison(de: Option<Port>, vers: Option<Port>, navette: bool) -> Liaison {
@@ -322,6 +340,11 @@ mod tests {
         // Un autre, choisi au loin sur la carte ; l'unité qui a son type n'est pas un navire.
         s.positions = vec![PositionVue::new(4, 1, Sorte::Navire, BREST), PositionVue::new(5, 1, Sorte::Unite, BREST)];
         assert_eq!(cargos(&s, &choix(&[4, 5])), [4]);
+        // Des trains : celui de fret seul, et jamais dans le même ordre que des navires.
+        s.trains = vec![crate::trains::tests::train(6), TrainVue { genre: 1, ..crate::trains::tests::train(7) }];
+        assert_eq!((cargos(&s, &choix(&[6, 7])), cargos(&s, &choix(&[4, 6, 7]))), (vec![6], vec![4]));
+        let wagons = etat(&s, &choix(&[6]), &Textes::default(), nom).unwrap();
+        assert_eq!(wagons.cales, "Wagons : 0 t sur 900 t");
         assert_eq!(etat(&s, &choix(&[1]), &Textes::default(), nom), None);
         let vue = LiaisonVue { liaison: liaison(Some(A), Some(B), false), decharge: true, etat: EtatFret::EnRoute };
         let lots = vec![(0, 1200.0), (1, 5.0)];

@@ -11,7 +11,7 @@ use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, Catalogue, Categorie, Depannage, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
     IdRessource, IdUnite, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction,
-    TypeFormation, TypeLieu, TypeUnite, UniteCompte, VueDeNuit,
+    TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -27,6 +27,7 @@ pub enum Rubrique {
     Unites,
     Aeronefs,
     Navires,
+    Trains,
     Armes,
     Munitions,
     Constructions,
@@ -40,10 +41,11 @@ pub enum Rubrique {
 
 impl Rubrique {
     /// Toutes, dans l'ordre des onglets.
-    pub const TOUTES: [Rubrique; 12] = [
+    pub const TOUTES: [Rubrique; 13] = [
         Rubrique::Unites,
         Rubrique::Aeronefs,
         Rubrique::Navires,
+        Rubrique::Trains,
         Rubrique::Armes,
         Rubrique::Munitions,
         Rubrique::Constructions,
@@ -61,6 +63,7 @@ impl Rubrique {
             Rubrique::Unites => "Unités",
             Rubrique::Aeronefs => "Aéronefs",
             Rubrique::Navires => "Navires",
+            Rubrique::Trains => "Trains",
             Rubrique::Armes => "Armes",
             Rubrique::Munitions => "Munitions",
             Rubrique::Constructions => "Constructions",
@@ -246,6 +249,7 @@ impl Livre<'_> {
             Rubrique::Unites => self.c.unites().len(),
             Rubrique::Aeronefs => self.c.aeronefs().len(),
             Rubrique::Navires => self.c.navires().len(),
+            Rubrique::Trains => self.c.trains().len(),
             Rubrique::Armes => self.c.armes().len(),
             Rubrique::Munitions => self.c.bombes().len(),
             Rubrique::Constructions => self.c.constructions().len(),
@@ -281,6 +285,7 @@ impl Livre<'_> {
             Rubrique::Unites => t.nom_unite(c, e.rang),
             Rubrique::Aeronefs => t.nom_aeronef(c, e.rang),
             Rubrique::Navires => t.nom_navire(c, e.rang),
+            Rubrique::Trains => t.nom_train(c, e.rang),
             Rubrique::Armes => texte("arme", c.armes().get(k).map(|a| &a.id)),
             Rubrique::Munitions => t.nom_bombe(c, e.rang),
             Rubrique::Constructions => t.nom_construction(c, e.rang),
@@ -314,6 +319,10 @@ impl Livre<'_> {
             Rubrique::Navires => {
                 let n = c.navires().get(k)?;
                 (modele(Sujet::navire(c, a, e.rang)), self.description("navire", &n.id), self.navire(k)?)
+            }
+            Rubrique::Trains => {
+                let x = c.trains().get(k)?;
+                (modele(Sujet::train(c, e.rang)), self.description("train", &x.id), vec![train(x)])
             }
             Rubrique::Armes => {
                 let x = c.armes().get(k)?;
@@ -751,6 +760,7 @@ impl Livre<'_> {
             Some(Remise::Pont) => s.ligne("Une fois bâti", "le pont est remis en état"),
             Some(Remise::Gravats) => s.ligne("Une fois bâti", "les gravats de son emprise sont dégagés"),
             Some(Remise::Mairie) => s.ligne("Une fois bâti", "la mairie en ruine se dresse de nouveau"),
+            Some(Remise::Voie) => s.ligne("Une fois bâti", "la voie ferrée se rouvre, son cratère comblé"),
             None => {}
         }
         let mut chantier = Section::new("Chantier");
@@ -761,6 +771,9 @@ impl Livre<'_> {
             chantier.ligne("Matériaux", "terre, prise sur place");
         }
         chantier.ligne("Bâtisseurs", format!("{} au moins, le double au plus", x.batisseurs_min));
+        if !x.regiments.is_empty() {
+            chantier.ligne("Réservé à", self.textes.noms_regiments(self.c, &x.regiments));
+        }
         chantier.ligne("Durée", format!("{}, moitié moins avec le double", duree(x.duree)));
         let batisseurs =
             self.renvois("Bâtie par", Rubrique::Unites, |k| x.batisseurs.contains(&IdUnite(k)).then(String::new));
@@ -1019,22 +1032,42 @@ fn tri(nom: &str) -> String {
         .collect()
 }
 
+/// Fiche d'un train (D-03).
+fn train(x: &TypeTrain) -> Section {
+    let mut s = Section::new("Caractéristiques");
+    s.ligne("Vitesse", format!("{} km/h", arrondi(x.vitesse * 3.6)));
+    s.ligne("Longueur", format!("{}, {} voitures", metres(x.longueur()), x.voitures.len()));
+    for (nom, n) in [("Unités à pied", x.passagers), ("Véhicules", x.vehicules)] {
+        if n > 0 {
+            s.ligne(nom, format!("{n} au plus"));
+        }
+    }
+    if x.charge > 0.0 {
+        s.ligne("Fret", format!("{} t", arrondi(x.charge / 1000.0)));
+    }
+    s.ligne("Conduit par", "une personne à bord, quelle qu'elle soit");
+    s.ligne("Propulsion", "électrique : il faut du courant dans chaque région traversée");
+    s.ligne("Va", "d'une gare tenue à l'autre, par les seules voies ferrées");
+    s.ligne("Bruit entendu à", distance(x.portee_bruit));
+    s
+}
+
 /// Comment donner un ordre. `largage` : un avion de transport choisi, dont la navette est celle du
 /// largage.
 pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
     match o {
         Ordre::Rejoindre => {
-            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe ; s'il n'a pas de quoi traverser, il attend un plein, dans un port tenu ou d'un ravitailleur à sa portée, et part seul."
+            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe ; s'il n'a pas de quoi traverser, il attend un plein, dans un port tenu ou d'un ravitailleur à sa portée, et part seul. Un train va d'une gare à l'autre : clic droit sur la gare ; il lui faut quelqu'un à bord, du courant et une voie sans coupure, sinon il attend et part seul."
         }
         Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
         Ordre::Embarquer => {
-            "clic droit sur un véhicule ou un aéronef à l'arrêt, ou sur un navire arrêté dans un port tenu, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
+            "clic droit sur un véhicule ou un aéronef à l'arrêt, ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
         }
         Ordre::Debarquer => {
-            "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer."
+            "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent."
         }
         Ordre::Charger => {
-            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette."
+            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette ; un train qui a des wagons, de même, de gare en gare."
         }
         Ordre::Ravitailler => {
             "choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
@@ -1087,6 +1120,7 @@ mod tests {
             niveaux: 2,
             cout: vec![(IdRessource(0), 40.0)],
             batisseurs: vec![fusilier],
+            regiments: vec![],
             batisseurs_min: 2,
             duree: 600.0,
             portee_materiaux: 300.0,

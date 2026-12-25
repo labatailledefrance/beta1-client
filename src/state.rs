@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beta1_common::affichage::Affichage;
-use beta1_common::catalogue::{Catalogue, Scenario};
+use beta1_common::catalogue::{Catalogue, IdUnite, Scenario, TypeConstruction};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, ClientMessage,
     ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue, FINGERPRINT, FeuTile,
     MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte,
-    SouffleArbres, TICKS_PER_SECOND, TirVue, UniteVue,
+    SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, UniteVue,
 };
 
 /// Statut de la connexion.
@@ -116,6 +116,8 @@ pub struct ClientState {
     pub aeronefs: Vec<AeronefVue>,
     /// Navires à flot proches de la vue (dernier message), numéros croissants.
     pub navires: Vec<beta1_common::protocol::NavireVue>,
+    /// Trains proches de la vue (dernier message), numéros croissants.
+    pub trains: Vec<TrainVue>,
     /// Rang, dans le catalogue, du scénario que joue le serveur ([`ClientState::scenario`]).
     pub rang_scenario: Option<usize>,
     /// Poches de survivants, au rang de celles du scénario (A-10).
@@ -269,6 +271,7 @@ impl Default for ClientState {
             unites: Vec::new(),
             aeronefs: Vec::new(),
             navires: Vec::new(),
+            trains: Vec::new(),
             rang_scenario: None,
             poches: Vec::new(),
             garnisons: Default::default(),
@@ -466,9 +469,29 @@ impl ClientState {
     /// Type du navire `numero`, en vue, au loin sur la carte ou en haute mer.
     pub fn genre_navire(&self, numero: u32) -> Option<u16> {
         let en_vue = self.navires.iter().find(|n| n.numero == numero).map(|n| n.genre);
-        let est_lui = |p: &&PositionVue| p.numero == numero && p.sorte == Sorte::Navire;
-        let au_loin = || self.positions.iter().find(est_lui).map(|p| p.genre);
+        let au_loin = || self.genre_au_loin(Sorte::Navire, numero);
         en_vue.or_else(au_loin).or_else(|| self.haute_mer.traversee(numero).map(|t| t.genre))
+    }
+
+    /// Trains parmi ces numéros, en vue ou non : ils ne vont que d'une gare à l'autre (D-03).
+    pub fn trains_parmi(&self, numeros: &BTreeSet<u32>) -> Vec<u32> {
+        numeros.iter().copied().filter(|n| self.genre_train(*n).is_some()).collect()
+    }
+
+    /// L'unité `u` sait-elle bâtir le type `t` ? Son métier, et son régiment si le chantier en veut un.
+    pub fn sait_batir(&self, t: &TypeConstruction, u: &UniteVue) -> bool {
+        t.batie_par(IdUnite(u.genre), self.organigramme.regiment_de(u.numero))
+    }
+
+    /// Type du train `numero`, en vue ou au loin sur la carte.
+    pub fn genre_train(&self, numero: u32) -> Option<u16> {
+        let en_vue = self.trains.iter().find(|t| t.numero == numero).map(|t| t.genre);
+        en_vue.or_else(|| self.genre_au_loin(Sorte::Train, numero))
+    }
+
+    /// Type de ce qui est au loin sur la carte sous le numéro `numero`, si c'est de la sorte `sorte`.
+    fn genre_au_loin(&self, sorte: Sorte, numero: u32) -> Option<u16> {
+        self.positions.iter().find(|p| p.numero == numero && p.sorte == sorte).map(|p| p.genre)
     }
 
     /// Garde l'accusé d'une pose, avec les seize derniers : l'interface montre ceux qu'elle n'a pas vus.
@@ -534,6 +557,7 @@ impl ClientState {
                     unites,
                     aeronefs,
                     navires,
+                    trains,
                     tirs,
                     explosions,
                     munitions,
@@ -544,6 +568,7 @@ impl ClientState {
             ) => {
                 self.unites = unites;
                 self.navires = navires;
+                self.trains = trains;
                 self.plateformes = plateformes;
                 self.batiments = batiments;
                 self.aeronefs = aeronefs;
@@ -947,6 +972,7 @@ pub(crate) mod tests {
                 unites: vec![u],
                 aeronefs: vec![],
                 navires: vec![],
+                trains: vec![],
                 tirs: vec![tir],
                 explosions: vec![],
                 munitions: vec![],
@@ -966,6 +992,7 @@ pub(crate) mod tests {
                 unites: vec![],
                 aeronefs: vec![],
                 navires: vec![],
+                trains: vec![],
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
@@ -981,6 +1008,7 @@ pub(crate) mod tests {
                 unites: vec![],
                 aeronefs: vec![],
                 navires: vec![],
+                trains: vec![],
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
@@ -1088,6 +1116,7 @@ pub(crate) mod tests {
                 unites: pieces.clone(),
                 aeronefs: vec![],
                 navires: vec![],
+                trains: vec![],
                 tirs,
                 explosions: vec![],
                 munitions: vec![],

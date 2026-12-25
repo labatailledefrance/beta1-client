@@ -4,6 +4,7 @@
 use super::*;
 use crate::accostages::Accostages;
 use crate::annonces::Annoncer;
+use crate::carte_lieux::CarteLieux;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 
 /// Rayon de clic sur une unité (pixels).
@@ -38,7 +39,12 @@ pub(super) fn designer(
         Res<crate::constructions::Pose>,
         Res<crate::interface::parcours::Trace>,
     ),
-    (ex, icones, accostages): (Res<Extrapolees>, Res<crate::positions::IconesCarte>, Res<Accostages>),
+    (ex, icones, accostages, lieux): (
+        Res<Extrapolees>,
+        Res<crate::positions::IconesCarte>,
+        Res<Accostages>,
+        Res<CarteLieux>,
+    ),
     (temps, cinema, oeil): (Res<Time>, Res<crate::cinema::Cinema>, Res<Oeil>),
     mut appui: Local<Option<Vec2>>,
     mut d: ResMut<Designation>,
@@ -84,7 +90,7 @@ pub(super) fn designer(
         return;
     }
     let mut ctx = Contexte::new(&state.0, &sel, &saisie, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
-    (ctx.oeil, ctx.accostages) = (oeil.0, Some(&*accostages));
+    (ctx.oeil, ctx.accostages, ctx.lieux) = (oeil.0, Some(&*accostages), Some(&*lieux));
     // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
     let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !saisie.en_saisie());
     d.prevision = match (amas, sol) {
@@ -175,7 +181,7 @@ pub(crate) fn souris_unites(
     state: Res<StateRes>,
     fenetres: Query<&Window>,
     cameras: Query<(&'static Camera, &'static GlobalTransform)>,
-    (terrain, lieux, accostages): (Res<Terrain>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
+    (terrain, lieux, accostages): (Res<Terrain>, Res<CarteLieux>, Res<Accostages>),
     (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
     boutons: Res<ButtonInput<MouseButton>>,
     (mut sel, saisie, mut saisir): (ResMut<SelectionRes>, Res<SaisieOrdre>, MessageWriter<Saisir>),
@@ -223,6 +229,7 @@ pub(crate) fn souris_unites(
         oeil: oeil.0,
         icones: &icones,
         accostages: &accostages,
+        lieux: &lieux,
         saisie: &saisie,
     };
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -314,6 +321,7 @@ fn retenir(sel: &mut SelectionRes, s: &crate::state::ClientState, vue: Pos) {
         aeronefs: &s.aeronefs,
         munitions: &s.munitions,
         navires: &s.navires,
+        trains: &s.trains,
         de_loin: s.de_loin(),
         au_large: s.haute_mer.au_large().map(|t| t.numero).collect(),
     };
@@ -334,6 +342,7 @@ struct Regard<'a, 'w, 's> {
     oeil: Option<(Pos, f32)>,
     icones: &'a crate::positions::IconesCarte,
     accostages: &'a Accostages,
+    lieux: &'a CarteLieux,
     /// Ordre en cours de saisie, qui attend sa cible.
     saisie: &'a SaisieOrdre,
 }
@@ -348,7 +357,7 @@ impl Regard<'_, '_, '_> {
     fn contexte<'a>(&'a self, sel: &'a SelectionRes) -> Contexte<'a> {
         let rayon = (PIXELS_CLIC * self.v.echelle).max(1.5);
         let mut ctx = Contexte::new(self.state, sel, self.saisie, self.ex, self.terrain, rayon);
-        (ctx.oeil, ctx.accostages) = (self.oeil, Some(self.accostages));
+        (ctx.oeil, ctx.accostages, ctx.lieux) = (self.oeil, Some(self.accostages), Some(self.lieux));
         ctx
     }
 }
@@ -440,7 +449,8 @@ fn relacher(
             let camera = r.cameras.iter().find(|(c, _)| c.order == 0);
             let points = unites.iter().filter_map(|u| {
                 let (cam, gt) = camera.filter(|_| !r.globe.actif())?;
-                let p = r.ex.position(u.numero).unwrap_or(u.pos);
+                // Une coque, une voiture : la cible y est déjà.
+                let p = if u.axe == [0.0; 2] { r.ex.position(u.numero).unwrap_or(u.pos) } else { u.pos };
                 let h = relief.and(r.ex.hauteur(u.numero)).unwrap_or(0.0);
                 let e = cam.world_to_viewport(gt, sol(r.v, relief, p) + Vec3::Z * h).ok()?;
                 Some((u.numero, e.to_array()))
@@ -532,6 +542,7 @@ fn ordres_du_clic(
         let mut n: Vec<u32> = commandables
             .filter(|n| sel.selection.0.contains(n))
             .chain(ctx.navires_choisis())
+            .chain(ctx.trains_choisis())
             .chain(ctx.lointaines())
             .collect();
         n.sort_unstable();
@@ -539,6 +550,7 @@ fn ordres_du_clic(
     } else if touches.juste(crate::options::Action::Debarquer, clavier) {
         let mut n = sel.selection.contenants(&ctx.unites, &ctx.aeronefs);
         n.extend(ctx.navires_choisis());
+        n.extend(ctx.trains_choisis());
         n.sort_unstable();
         vec![(n, Consigne::Debarquer)]
     } else {

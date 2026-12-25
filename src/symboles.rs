@@ -1,4 +1,4 @@
-//! Symboles APP-6 simplifiés des unités, des aéronefs, des munitions et des navires : le
+//! Symboles APP-6 simplifiés des unités, des aéronefs, des munitions, des navires et des trains : le
 //! signe de chacun d'après son type du catalogue, sur les cartes du panneau de sélection et
 //! sur la carte (positions).
 
@@ -28,6 +28,8 @@ pub enum Symbole {
     Munition,
     /// Navire : coque et superstructure, de profil.
     Navire,
+    /// Train : deux voitures attelées, sur leur rail.
+    Train,
 }
 
 impl Symbole {
