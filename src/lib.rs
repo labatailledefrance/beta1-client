@@ -148,12 +148,16 @@ mod foule;
 pub mod grondement;
 /// Icônes de l'interface, depuis la publication d'assets.
 mod icones;
+/// Couche des constructions utiles, partout, sur la carte.
+mod installations;
 mod interface;
 /// Lumières de la nuit, là où la région a le courant.
 mod lumieres;
 mod mer;
 /// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.
 mod mesure;
+/// Couche de la météo du territoire, sur la carte.
+mod meteo_carte;
 pub mod nucleaire;
 mod pixel;
 /// Toutes les unités sur la carte et le globe (C-02).

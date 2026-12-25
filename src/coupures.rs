@@ -9,7 +9,7 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::PONT_DETRUIT;
 
 use crate::app::{GlobeRes, StateRes, VueRes, sol};
-use crate::calques::Calques;
+use crate::calques::{Calques, Couche};
 use crate::crateres::Coupures;
 use crate::terrain::Terrain;
 
@@ -61,7 +61,9 @@ fn dessiner(
     fenetres: Query<&Window>,
     mut gizmos: Gizmos,
 ) {
-    let (true, Some(v), Ok(f), false) = (c.coupures, &vue.0, fenetres.single(), globe.actif()) else { return };
+    let (true, Some(v), Ok(f), false) = (c.montre(Couche::Coupures), &vue.0, fenetres.single(), globe.actif()) else {
+        return;
+    };
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     let r = (PIXELS * v.echelle).max(3.0);
     let portee = f.width().max(f.height()) * v.echelle * 2.0;

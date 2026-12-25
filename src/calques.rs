@@ -14,7 +14,8 @@
 //! choisie reste : on voit toujours à qui l'on donne un ordre) ; et l'**avancement** des actions
 //! en cours, en barres au-dessus de ceux qui les font ([`crate::avancement`]) ; et le **brouillard de
 //! guerre**, qui ternit les tiles inactives ([`crate::brouillard`]) ; et les **coupures**, ponts touchés
-//! et cratères qui arrêtent les convois ([`crate::coupures`]). La vue contrôle et l'**électricité** des régions
+//! et cratères qui arrêtent les convois ([`crate::coupures`]) ; et la **météo** du territoire
+//! ([`crate::meteo_carte`]) et les **constructions** utiles ([`crate::installations`]), sur la carte. La vue contrôle et l'**électricité** des régions
 //! peignent toutes deux les communes ([`crate::controle`]) : allumer l'une éteint l'autre.
 
 use std::sync::Arc;
@@ -36,6 +37,8 @@ use crate::terrain::Terrain;
 
 /// Nom du fichier de préférence.
 const CLE: &str = "couches.boutons";
+/// Couches de la plus ancienne préférence gardée.
+const ANCIENNES: usize = 4;
 /// Côté le plus long de la minicarte (pixels).
 const MINI: f32 = 240.0;
 /// Repeinte de la minicarte au plus toutes les … (s) : les comptes changent souvent.
@@ -43,28 +46,58 @@ const REPEINTE: f32 = 4.0;
 /// Rayon de l'anneau d'une unité en alerte (pixels).
 const PIXELS_ALERTE: f32 = 9.0;
 
-/// Couches dynamiques affichées.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Calques {
-    pub zombies: bool,
-    pub depots: bool,
-    pub alertes: bool,
-    pub minicarte: bool,
+/// Couches dynamiques, dans l'ordre des boutons et de la préférence gardée : une nouvelle s'ajoute à la fin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Couche {
+    Densite,
+    /// Dépôts proches : rayon et centre au sol.
+    Depots,
+    Alertes,
+    Minicarte,
     /// Vue contrôle (C-02) : la carte découpée par commune, à la couleur de son statut.
-    pub controle: bool,
+    Controle,
     /// Cercles au sol sous les unités et sous les zombies qui chassent.
-    pub cercles: bool,
+    Cercles,
     /// Barres de progression des actions en cours ([`crate::avancement`]).
-    pub avancement: bool,
+    Avancement,
     /// Brouillard de guerre sur les tiles inactives ([`crate::brouillard`]).
-    pub brouillard: bool,
+    Brouillard,
     /// Ponts touchés, cratères et épaves qui coupent une route ([`crate::coupures`]).
-    pub coupures: bool,
+    Coupures,
     /// Nombre de colons au-dessus des logements habités ([`crate::colons`]).
-    pub colons: bool,
+    Colons,
     /// Communes dont la région a le courant (G-04), à la place de la vue contrôle.
-    pub electricite: bool,
+    Electricite,
+    /// Vent, pluie, neige et brume de tout le territoire ([`crate::meteo_carte`]).
+    Meteo,
+    /// Constructions bâties qui ont un rôle, partout ([`crate::installations`]).
+    Installations,
 }
+
+/// Une couche : elle, son nom, l'icône de son bouton (`icones/<categorie>/<id>.png` de la publication d'assets), et si
+/// elle est allumée par défaut.
+type Bouton = (Couche, &'static str, Option<(&'static str, &'static str)>, bool);
+
+/// Boutons, un par couche, dans l'ordre de [`Couche`].
+const BOUTONS: [Bouton; 13] = [
+    (Couche::Densite, "Densité", Some(("couches", "densite-zombies")), true),
+    (Couche::Depots, "Dépôts", Some(("ordres", "ravitailler-groupe")), true),
+    (Couche::Alertes, "Alertes", Some(("alertes", "unite-attaquee")), true),
+    (Couche::Minicarte, "Minicarte", None, true),
+    (Couche::Controle, "Contrôle", Some(("couches", "vue-controle")), false),
+    (Couche::Cercles, "Cercles", None, true),
+    (Couche::Avancement, "Avancement", None, true),
+    (Couche::Brouillard, "Brouillard", None, true),
+    (Couche::Coupures, "Coupures", Some(("couches", "route-coupee")), true),
+    (Couche::Colons, "Colons", None, true),
+    (Couche::Electricite, "Électricité", Some(("lieux", "cnpe")), false),
+    (Couche::Meteo, "Météo", Some(("couches", "meteo-vent")), false),
+    (Couche::Installations, "Constructions", Some(("couches", "constructions")), true),
+];
+
+/// Couches allumées, dans l'ordre de [`Couche`].
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Calques([bool; BOUTONS.len()]);
 
 /// Couche qui peint la carte commune par commune.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,138 +110,53 @@ pub enum ParCommune {
 
 impl Default for Calques {
     fn default() -> Calques {
-        Calques {
-            zombies: true,
-            depots: true,
-            alertes: true,
-            minicarte: true,
-            controle: false,
-            cercles: true,
-            avancement: true,
-            brouillard: true,
-            coupures: true,
-            colons: true,
-            electricite: false,
-        }
+        Calques(BOUTONS.map(|(.., allumee)| allumee))
     }
 }
 
-/// Couches, dans l'ordre des boutons : nom.
-const NOMS: [&str; 11] = [
-    "Densité",
-    "Dépôts",
-    "Alertes",
-    "Minicarte",
-    "Contrôle",
-    "Cercles",
-    "Avancement",
-    "Brouillard",
-    "Coupures",
-    "Colons",
-    "Électricité",
-];
-/// Rangs des deux couches qui peignent les communes.
-const CONTROLE: usize = 4;
-const ELECTRICITE: usize = 10;
-/// Icône de chaque bouton (`icones/<categorie>/<id>.png` de la publication d'assets).
-const ICONES: [Option<(&str, &str)>; 11] = [
-    Some(("couches", "densite-zombies")),
-    Some(("couches", "constructions")),
-    Some(("alertes", "unite-attaquee")),
-    None,
-    Some(("couches", "vue-controle")),
-    None,
-    None,
-    None,
-    Some(("couches", "route-coupee")),
-    None,
-    Some(("lieux", "cnpe")),
-];
-
 impl Calques {
-    fn champ(&mut self, k: usize) -> Option<&mut bool> {
-        match k {
-            0 => Some(&mut self.zombies),
-            1 => Some(&mut self.depots),
-            2 => Some(&mut self.alertes),
-            3 => Some(&mut self.minicarte),
-            CONTROLE => Some(&mut self.controle),
-            5 => Some(&mut self.cercles),
-            6 => Some(&mut self.avancement),
-            7 => Some(&mut self.brouillard),
-            8 => Some(&mut self.coupures),
-            9 => Some(&mut self.colons),
-            ELECTRICITE => Some(&mut self.electricite),
-            _ => None,
-        }
-    }
-
-    fn valeur(self, k: usize) -> bool {
-        let c = self;
-        let etats = [
-            c.zombies,
-            c.depots,
-            c.alertes,
-            c.minicarte,
-            c.controle,
-            c.cercles,
-            c.avancement,
-            c.brouillard,
-            c.coupures,
-            c.colons,
-            c.electricite,
-        ];
-        etats.get(k).copied().unwrap_or(false)
+    /// La couche est allumée.
+    pub fn montre(self, c: Couche) -> bool {
+        self.0[c as usize]
     }
 
     /// Allume ou éteint une couche ; des deux qui peignent les communes, une seule reste allumée.
-    fn basculer(&mut self, k: usize) {
-        if let Some(v) = self.champ(k) {
-            *v = !*v;
-        }
-        match k {
-            CONTROLE => self.electricite &= !self.controle,
-            ELECTRICITE => self.controle &= !self.electricite,
-            _ => {}
-        }
+    fn basculer(&mut self, c: Couche) {
+        self.0[c as usize] = !self.montre(c);
+        let autre = match c {
+            Couche::Controle => Couche::Electricite,
+            Couche::Electricite => Couche::Controle,
+            _ => return,
+        };
+        self.0[autre as usize] &= !self.montre(c);
     }
 
     /// Couche qui peint les communes, s'il y en a une d'allumée.
     pub fn par_commune(self) -> Option<ParCommune> {
-        match (self.controle, self.electricite) {
+        match (self.montre(Couche::Controle), self.montre(Couche::Electricite)) {
             (true, _) => Some(ParCommune::Controle),
             (_, true) => Some(ParCommune::Electricite),
             _ => None,
         }
     }
 
-    /// Depuis le texte gardé (`1` ou `0` par couche) ; défaut si illisible.
+    /// Depuis le texte gardé (`1` ou `0` par couche) ; une préférence plus ancienne, plus courte, laisse les couches
+    /// venues depuis à leur défaut. Tout au défaut si illisible.
     pub fn lire(s: &str) -> Calques {
-        let b: Vec<bool> = s.trim().bytes().map(|o| o == b'1').collect();
-        // Une préférence d'avant la vue contrôle (4 couches), les cercles (5), l'avancement (6), le
-        // brouillard (7), les coupures (8), les colons (9) ou l'électricité (10) reste lue : contrôle et
-        // électricité éteints, les autres allumés.
-        if !(4..=NOMS.len()).contains(&b.len()) || !s.trim().bytes().all(|o| o == b'0' || o == b'1') {
+        let b = s.trim().as_bytes();
+        if !(ANCIENNES..=BOUTONS.len()).contains(&b.len()) || !b.iter().all(|o| matches!(o, b'0' | b'1')) {
             return Calques::default();
         }
-        Calques {
-            zombies: b[0],
-            depots: b[1],
-            alertes: b[2],
-            minicarte: b[3],
-            controle: b.get(4) == Some(&true),
-            cercles: b.get(5) != Some(&false),
-            avancement: b.get(6) != Some(&false),
-            brouillard: b.get(7) != Some(&false),
-            coupures: b.get(8) != Some(&false),
-            colons: b.get(9) != Some(&false),
-            electricite: b.get(ELECTRICITE) == Some(&true),
+        let mut c = Calques::default();
+        for (allumee, o) in c.0.iter_mut().zip(b) {
+            *allumee = *o == b'1';
         }
+        c
     }
 
     /// Texte à garder.
     pub fn ecrire(self) -> String {
-        (0..NOMS.len()).map(|k| if self.valeur(k) { '1' } else { '0' }).collect()
+        self.0.map(|x| if x { '1' } else { '0' }).iter().collect()
     }
 }
 
@@ -216,7 +164,7 @@ impl Calques {
 #[derive(Component)]
 pub struct SectionLieux;
 #[derive(Component)]
-struct BoutonCouche(usize);
+struct BoutonCouche(Couche);
 #[derive(Component)]
 struct MiniCarte;
 #[derive(Component)]
@@ -284,13 +232,13 @@ fn poser(mut commands: Commands, menus: Query<(Entity, &Contenu)>) {
     commands.entity(menu).with_children(|m| {
         m.spawn(texte("Couches", 18.0, DOUX));
         m.spawn(rangee()).with_children(|r| {
-            for (k, nom) in NOMS.iter().enumerate() {
-                r.spawn((ligne(COLONNE), BoutonCouche(k))).with_children(|b| {
+            for (couche, nom, icone, _) in BOUTONS {
+                r.spawn((ligne(COLONNE), BoutonCouche(couche))).with_children(|b| {
                     b.spawn(case());
-                    if let Some((c, i)) = ICONES[k] {
+                    if let Some((c, i)) = icone {
                         b.spawn(crate::icones::noeud(c, i, 16.0));
                     }
-                    b.spawn(texte(*nom, 20.0, PAPIER));
+                    b.spawn(texte(nom, 20.0, PAPIER));
                 });
             }
         });
@@ -329,7 +277,7 @@ fn cliquer(
             c.basculer(b.0);
             change = true;
         }
-        peindre_interrupteur(c.valeur(b.0), ligne, enfants, &mut fonds);
+        peindre_interrupteur(c.montre(b.0), ligne, enfants, &mut fonds);
     }
     if change {
         crate::dossiers::ecrire_pref(CLE, &c.ecrire());
@@ -350,7 +298,9 @@ fn alertes(
     fenetres: Query<&Window>,
     mut gizmos: Gizmos,
 ) {
-    let (true, Some(v), Ok(f), false) = (c.alertes, &vue.0, fenetres.single(), globe.actif()) else { return };
+    let (true, Some(v), Ok(f), false) = (c.montre(Couche::Alertes), &vue.0, fenetres.single(), globe.actif()) else {
+        return;
+    };
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     let r = (PIXELS_ALERTE * v.echelle).max(3.0);
     let (couleur, daltonisme, contraste) =
@@ -402,7 +352,7 @@ fn peindre(
     mut mini: ResMut<Mini>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (true, Some(v), Some(pop)) = (c.minicarte, &vue.0, &population.population) else { return };
+    let (true, Some(v), Some(pop)) = (c.montre(Couche::Minicarte), &vue.0, &population.population) else { return };
     // Peinture finie : posée.
     if let Some((zone, tache)) = mini.tache.as_mut()
         && let Some(px) = block_on(future::poll_once(tache))
@@ -459,7 +409,7 @@ fn minicarte(
     let Ok((mut n, mut image, curseur)) = carte.single_mut() else { return };
     let zone = vue.0.as_ref().map(|v| v.centre.tile.zone());
     let e = population.population.as_ref().zip(zone).and_then(|(p, z)| p.etendues.get(&z).copied());
-    let (true, Some(e), Some(h), false) = (c.minicarte, e, mini.image.clone(), globe.actif()) else {
+    let (true, Some(e), Some(h), false) = (c.montre(Couche::Minicarte), e, mini.image.clone(), globe.actif()) else {
         if n.display != Display::None {
             n.display = Display::None;
         }
@@ -517,50 +467,52 @@ mod tests {
         // Deux titres, la rangée des couches et celle des lieux, remplie plus tard.
         assert_eq!(w.get::<Children>(menu).map(|c| c.len()), Some(4));
         assert_eq!(w.query::<&SectionLieux>().iter(&w).count(), 1);
-        let mut pleines = [None; NOMS.len()];
+        let mut pleines = [None; BOUTONS.len()];
         for (b, enfants) in w.query::<(&BoutonCouche, &Children)>().iter(&w) {
-            pleines[b.0] = enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
+            pleines[b.0 as usize] =
+                enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
         }
-        // Tout est allumé par défaut, sauf ce qui peint les communes.
-        let attendues: [bool; NOMS.len()] = std::array::from_fn(|k| ![CONTROLE, ELECTRICITE].contains(&k));
-        assert_eq!(pleines, attendues.map(Some));
+        // Tout est allumé par défaut, sauf ce qui peint les communes et la météo.
+        let eteintes = [Couche::Controle, Couche::Electricite, Couche::Meteo];
+        assert_eq!(pleines, BOUTONS.map(|(c, ..)| Some(!eteintes.contains(&c))));
+    }
+
+    #[test]
+    fn un_bouton_par_couche_dans_l_ordre() {
+        assert!(BOUTONS.iter().enumerate().all(|(k, (c, ..))| *c as usize == k));
     }
 
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "11110111110");
-        c.depots = false;
+        assert_eq!(c.ecrire(), "1111011111001");
+        c.basculer(Couche::Depots);
+        c.basculer(Couche::Meteo);
+        assert_eq!(c.ecrire(), "1011011111011");
         assert_eq!(Calques::lire(&c.ecrire()), c);
-        assert_eq!(Calques::lire("10x1"), Calques::default(), "illisible : défaut");
-        assert!(!Calques::lire("0000\n").zombies);
-        assert!(!Calques::lire("1111").controle, "préférence d'avant la vue contrôle");
-        assert!(Calques::lire("11111").controle);
-        assert!(Calques::lire("11110").cercles, "préférence d'avant les cercles");
-        assert!(!Calques::lire("111100").cercles);
-        assert!(Calques::lire("111100").avancement, "préférence d'avant l'avancement");
-        assert!(!Calques::lire("1111010").avancement);
-        assert!(Calques::lire("1111010").brouillard, "préférence d'avant le brouillard");
-        assert!(!Calques::lire("11110110").brouillard);
-        assert!(Calques::lire("11110110").coupures, "préférence d'avant les coupures");
-        assert!(!Calques::lire("111101110").coupures);
-        assert!(Calques::lire("111101110").colons, "préférence d'avant les colons");
-        assert!(!Calques::lire("1111011110").colons);
-        assert!(!Calques::lire("1111011111").electricite, "préférence d'avant l'électricité");
-        assert!(Calques::lire("11110111111").electricite);
+        for illisible in ["10x1", "111", "11111111111111"] {
+            assert_eq!(Calques::lire(illisible), Calques::default());
+        }
+        assert!(!Calques::lire("0000\n").montre(Couche::Densite));
+        // Une préférence d'avant une couche la laisse à son défaut.
+        let ancienne = Calques::lire("11110");
+        assert!(ancienne.montre(Couche::Cercles) && ancienne.montre(Couche::Installations));
+        assert!(!ancienne.montre(Couche::Electricite) && !ancienne.montre(Couche::Meteo));
+        assert!(Calques::lire("11111").montre(Couche::Controle));
+        assert!(!Calques::lire("111100").montre(Couche::Cercles));
     }
 
     #[test]
     fn une_seule_couche_peint_les_communes() {
         let mut c = Calques::default();
         assert_eq!(c.par_commune(), None);
-        c.basculer(CONTROLE);
+        c.basculer(Couche::Controle);
         assert_eq!(c.par_commune(), Some(ParCommune::Controle));
-        c.basculer(ELECTRICITE);
-        assert_eq!((c.par_commune(), c.controle), (Some(ParCommune::Electricite), false));
-        c.basculer(CONTROLE);
-        assert_eq!((c.par_commune(), c.electricite), (Some(ParCommune::Controle), false));
-        c.basculer(CONTROLE);
+        c.basculer(Couche::Electricite);
+        assert_eq!((c.par_commune(), c.montre(Couche::Controle)), (Some(ParCommune::Electricite), false));
+        c.basculer(Couche::Controle);
+        assert_eq!((c.par_commune(), c.montre(Couche::Electricite)), (Some(ParCommune::Controle), false));
+        c.basculer(Couche::Controle);
         assert_eq!(c.par_commune(), None, "éteinte, elle ne rallume pas l'autre");
     }
 
