@@ -19,6 +19,7 @@ use std::cmp::Reverse;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use beta1_common::catalogue::TypeLieu;
 use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
@@ -180,6 +181,18 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::InstructionFinie => "Instruction finie",
         GenreAlerte::CentraleEnMarche => "Centrale en marche",
         GenreAlerte::LieuSansCourant => "Lieu sans courant",
+        GenreAlerte::UsineArretee => "Usine arrêtée, matières à livrer",
+        GenreAlerte::Arrivage => "Arrivage",
+    }
+}
+
+/// Types des lieux que vise un genre d'alerte qui n'en dit que la place.
+fn type_vise(g: GenreAlerte) -> Option<fn(&TypeLieu) -> bool> {
+    match g {
+        GenreAlerte::LieuSansCourant => Some(|t| t.groupes.is_some()),
+        GenreAlerte::UsineArretee => Some(|t| !t.recettes.is_empty()),
+        GenreAlerte::Arrivage => Some(|t| t.arrivages.is_some()),
+        _ => None,
     }
 }
 
@@ -232,7 +245,7 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
         p.site.nom.clone()
     } else if let (GenreAlerte::CentraleEnMarche, Some(c)) = (g, communes.and_then(|c| c.centrales().get(n as usize))) {
         c.nom.clone()
-    } else if let (GenreAlerte::LieuSansCourant, Some(nom)) = (g, lieux.and_then(|l| l.secouru(s, pos))) {
+    } else if let Some(nom) = type_vise(g).and_then(|t| lieux?.nom_en(s, pos, t)) {
         nom.to_owned()
     } else {
         return genre(g).to_owned();

@@ -41,10 +41,10 @@ impl Types {
         ici.min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
 
-    /// Lieux où l'on s'instruit (G-06).
-    pub fn camps(&self, c: &Catalogue) -> Vec<usize> {
-        let camp = |t: &Option<u16>| t.is_some_and(|t| c.lieux()[usize::from(t)].instruction);
-        self.0.iter().enumerate().filter(|(_, t)| camp(t)).map(|(k, _)| k).collect()
+    /// Lieux dont `garder` retient le type.
+    pub fn ceux(&self, c: &Catalogue, garder: impl Fn(&TypeLieu) -> bool) -> Vec<usize> {
+        let sien = |t: &Option<u16>| t.is_some_and(|t| garder(&c.lieux()[usize::from(t)]));
+        self.0.iter().enumerate().filter(|(_, t)| sien(t)).map(|(k, _)| k).collect()
     }
 }
 
@@ -119,6 +119,8 @@ pub(crate) mod tests {
             instruction: false,
             redemarrage: None,
             groupes: None,
+            recettes: vec![],
+            arrivages: None,
         }
     }
 
