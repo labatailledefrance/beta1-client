@@ -1303,6 +1303,7 @@ pub(crate) mod tests {
             logement: None,
             atelier: None,
             poste: None,
+            electrique: None,
             traitement: None,
             remise: None,
             solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },

@@ -106,10 +106,15 @@ fn allumer(
 
 /// Un carré par lampe debout, à la teinte de sa lumière ; `None` : aucune.
 fn maillage(poses: &[Pose], mobilier: &[Element], crateres: &[CratereVue]) -> Option<Mesh> {
+    let debout = poses.iter().filter(|p| !emporte(p, crateres));
+    let lampe = |p: &Pose| mobilier.get(usize::from(p.element)).and_then(|e| p.lampe(e)).map(|(o, l)| (o, l.couleur));
+    carres(&debout.filter_map(lampe).collect::<Vec<_>>())
+}
+
+/// Un carré de halo par lampe : sa place, et la teinte de sa lumière ; `None` : aucune.
+pub(crate) fn carres(lampes: &[([f32; 3], [u8; 3])]) -> Option<Mesh> {
     let (mut positions, mut coins, mut couleurs) = (Vec::new(), Vec::new(), Vec::new());
-    for p in poses.iter().filter(|p| !emporte(p, crateres)) {
-        let Some((lampe, l)) = mobilier.get(usize::from(p.element)).and_then(|e| p.lampe(e)) else { continue };
-        let [r, v, b] = l.couleur;
+    for &(lampe, [r, v, b]) in lampes {
         positions.extend([lampe; 4]);
         coins.extend([[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]);
         couleurs.extend([Color::srgb_u8(r, v, b).to_linear().to_f32_array(); 4]);
@@ -122,6 +127,14 @@ fn maillage(poses: &[Pose], mobilier: &[Element], crateres: &[CratereVue]) -> Op
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, couleurs)
             .with_inserted_indices(Indices::U32(indices))
     })
+}
+
+/// Distances (m) où le brouillard de la caméra commence et cache tout ; sans brouillard, au bout du monde.
+pub(crate) fn brume(brouillard: Option<&DistanceFog>) -> (f32, f32) {
+    match brouillard.map(|b| &b.falloff) {
+        Some(FogFalloff::Linear { start, end }) => (*start, *end),
+        _ => (f32::MAX / 4.0, f32::MAX / 2.0),
+    }
 }
 
 /// Pose les halos des tiles éclairées, la plus proche d'abord, une par image ; les suit quand l'origine du rendu est
@@ -166,10 +179,7 @@ fn poser_halos(
     if !visible || communes.is_none() {
         return;
     }
-    let (debut, fin) = match brouillard.map(|b| &b.falloff) {
-        Some(FogFalloff::Linear { start, end }) => (*start, *end),
-        _ => (f32::MAX / 4.0, f32::MAX / 2.0),
-    };
+    let (debut, fin) = brume(brouillard);
     let reglage = Vec4::new(force as f32 / FORCE_MAX as f32, RAYON, debut, fin);
     let materiau = materiau.get_or_insert_with(|| mats.add(MatHalo { reglage })).clone();
     if mats.get(&materiau).is_some_and(|m| m.reglage != reglage)

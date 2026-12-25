@@ -43,6 +43,11 @@ pub(crate) struct Lampe {
 /// Éclairement au pied d'une lampe (lx), à l'échelle des lumières du monde ([`crate::ciel::LUX_LUNE`]).
 const LUX_AU_PIED: f32 = 3500.0;
 
+/// Flux (lm) d'une lampe à `hauteur` m du sol, qui donne [`LUX_AU_PIED`] à son pied.
+pub(crate) fn flux(hauteur: f32) -> f32 {
+    LUX_AU_PIED * 4.0 * std::f32::consts::PI * hauteur * hauteur
+}
+
 /// La lampe d'un élément posé, éteinte, s'il en a une.
 fn lampe(tile: TileId, p: &Pose, e: &Element) -> Option<(Lampe, PointLight, Transform)> {
     let (place, l) = p.lampe(e)?;
@@ -55,8 +60,7 @@ fn lampe(tile: TileId, p: &Pose, e: &Element) -> Option<(Lampe, PointLight, Tran
         radius: 0.1,
         ..default()
     };
-    let flux = LUX_AU_PIED * 4.0 * std::f32::consts::PI * hauteur * hauteur;
-    Some((Lampe { tile, flux }, lumiere, Transform::from_translation(place.into())))
+    Some((Lampe { tile, flux: flux(hauteur) }, lumiere, Transform::from_translation(place.into())))
 }
 
 struct Morceau {

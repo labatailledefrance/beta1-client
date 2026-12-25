@@ -35,6 +35,8 @@ fn forme(r: RoleConstruction) -> Forme {
         RoleConstruction::Fosse => Forme::Sautoir,
         RoleConstruction::Atelier => Forme::Hexagone,
         RoleConstruction::Depot => Forme::Carre,
+        RoleConstruction::Groupe => Forme::Losange,
+        RoleConstruction::Eau => Forme::Rond,
     }
 }
 
@@ -119,7 +121,7 @@ mod tests {
     #[test]
     fn chaque_role_a_sa_forme() {
         use RoleConstruction::*;
-        let formes = [Hopital, Incinerateur, Fosse, Atelier, Depot].map(forme);
+        let formes = [Hopital, Incinerateur, Fosse, Atelier, Depot, Groupe, Eau].map(forme);
         for (k, f) in formes.iter().enumerate() {
             assert!(!formes[..k].contains(f), "{f:?} deux fois");
         }

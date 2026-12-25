@@ -236,6 +236,7 @@ mod tests {
             logement: None,
             atelier: None,
             poste: None,
+            electrique: None,
             traitement: None,
             remise: None,
             solidite: beta1_common::catalogue::Solidite {
