@@ -274,6 +274,7 @@ mod tests {
             fret: None,
             largage: None,
             ecopage: None,
+            guidage: 0.0,
             reconnaissance: 0.0,
             armes: vec![],
             vue_de_nuit: None,

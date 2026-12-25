@@ -199,11 +199,15 @@ fn fusee(s: &mut Section, f: &Fusee) {
     s.ligne("Attire les zombies", format!("à {}", distance(f.attirance)));
 }
 
-/// Justesse d'une munition qu'un JTAC guide : ni un missile balistique, ni un largage d'eau.
+/// Justesse d'une munition : ni un missile balistique, ni un largage d'eau. Guidée, elle l'est par un JTAC ou un aéronef qui
+/// désigne au laser (D-02) ; une roquette tombe pareil dans les deux cas.
 fn ecarts(s: &mut Section, b: &TypeBombe) {
     if b.eau.is_none() && b.nucleaire.as_ref().is_none_or(|n| n.balistique.is_none()) {
-        s.ligne("Écart avec un JTAC", format!("{} au plus", metres(b.precision)));
-        s.ligne("Écart sans JTAC", format!("{} au plus", metres(b.ecart_sans_guidage)));
+        let guidee = b.ecart_sans_guidage > b.precision;
+        s.ligne(if guidee { "Écart avec guidage" } else { "Écart" }, format!("{} au plus", metres(b.precision)));
+        if guidee {
+            s.ligne("Écart sans guidage", format!("{} au plus", metres(b.ecart_sans_guidage)));
+        }
     }
 }
 
@@ -581,6 +585,9 @@ impl Livre<'_> {
             s.ligne("Autonomie", duree(x.reservoir / x.consommation));
         }
         s.ligne("Bruit entendu à", distance(x.portee_bruit));
+        if x.guidage > 0.0 {
+            s.ligne("Guide les frappes à", format!("{}, en vol", distance(x.guidage)));
+        }
         if x.reconnaissance > 0.0 {
             s.ligne("Reconnaissance", distance(x.reconnaissance));
         }
@@ -1209,7 +1216,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
         }
         Ordre::Frapper => {
-            "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre. Un bombardier d'eau arrose l'axe ; un avion qui écope refait son plein et recommence jusqu'à ce que la ligne soit faite et que plus rien ne brûle à côté."
+            "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre. Un hélicoptère tire ses roquettes ou ses missiles de loin, sans survoler l'axe, puis rentre se réarmer. Un bombardier d'eau arrose l'axe ; un avion qui écope refait son plein et recommence jusqu'à ce que la ligne soit faite et que plus rien ne brûle à côté."
         }
         Ordre::MissionDeFeu => {
             "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce ; R : obus explosifs ou éclairants. Les pièces à portée se mettent en batterie et tirent, puis tiennent. Une frégate appuie de même la côte, au canon."
@@ -1380,7 +1387,7 @@ mod tests {
         let livre = Livre { c: &c, affichage: None, textes: &textes };
         let [explosif, eclairant] = [0, 1].map(|k| livre.fiche(entree(Rubrique::Munitions, k)).unwrap());
         let noms = |f: &Fiche| lignes(f, "Caractéristiques").iter().map(|l| l.0.to_owned()).collect::<Vec<_>>();
-        let ecarts = ["Écart avec un JTAC", "Écart sans JTAC"];
+        let ecarts = ["Écart avec guidage", "Écart sans guidage"];
         assert_eq!(noms(&explosif), [&["Rendement", "Bruit entendu à"][..], &ecarts].concat());
         let fusee = ["S'ouvre à", "Éclaire", "Brûle", "Attire les zombies"];
         assert_eq!(noms(&eclairant), [&fusee[..], &ecarts].concat());

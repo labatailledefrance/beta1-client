@@ -917,7 +917,7 @@ pub fn possible(
         Ordre::Frapper => {
             let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && bombardier(c, a));
             if choisis().next().is_none() {
-                Err("Aucun aéronef choisi n'a de bombes ni d'eau à bord.")
+                Err("Aucun aéronef choisi n'a de bombes, de roquettes, de missiles ni d'eau à bord.")
             } else if choisis().all(|a| arme_nucleaire(c, a)) {
                 Err("Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).")
             } else {
@@ -1243,6 +1243,7 @@ pub(crate) mod tests {
                 fret: None,
                 largage: None,
                 ecopage: None,
+                guidage: 0.0,
                 reconnaissance: 0.0,
                 armes: vec![],
                 vue_de_nuit: None,

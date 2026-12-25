@@ -4,7 +4,7 @@
 //!
 //! Ordre Frapper (axe de frappe, D-02) : F (ou le bouton), puis clic sur le
 //! premier point visé et glisser jusqu'au dernier ; seuls les aéronefs choisis
-//! qui ont des bombes à bord reçoivent l'ordre.
+//! qui ont des bombes, des roquettes ou des missiles à bord reçoivent l'ordre.
 //!
 //! Ordre Larguer (largage de fret, D-05) : L (ou le bouton), puis clic sur le début
 //! de l'axe et glisser dans son sens ; seuls les avions choisis capables de larguer

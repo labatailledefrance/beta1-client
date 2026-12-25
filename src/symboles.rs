@@ -32,6 +32,11 @@ pub enum Symbole {
     Train,
 }
 
+/// Aéronef sans personne à bord, d'après son identifiant au catalogue.
+pub fn drone(id: &str) -> bool {
+    id.contains("spyranger") || id.contains("drone")
+}
+
 impl Symbole {
     /// Symbole d'un type d'unité du catalogue.
     pub fn unite(c: &Catalogue, genre: u16) -> Symbole {
@@ -52,7 +57,7 @@ impl Symbole {
     /// Symbole d'un type d'aéronef.
     pub fn aeronef(c: &Catalogue, genre: u16) -> Symbole {
         match c.aeronefs().get(usize::from(genre)) {
-            Some(a) if a.id.contains("spyranger") || a.id.contains("drone") => Symbole::Drone,
+            Some(a) if drone(&a.id) => Symbole::Drone,
             Some(a) if a.voilure_fixe.is_some() => Symbole::Avion,
             _ => Symbole::Helicoptere,
         }
