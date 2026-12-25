@@ -456,6 +456,8 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: O
             (Etat::Arret, _) => ("À l'arrêt".to_owned(), DOUX),
             (Etat::Vol(p), _) => ((*p).to_owned(), AMI),
             (Etat::Impact(t), _) => (format!("En vol · impact dans {t} s"), CUIVRE),
+            (Etat::Allumage(t), _) => (format!("En vol · s'ouvre dans {t} s"), CUIVRE),
+            (Etat::Eclaire, _) => ("Éclaire en descendant".to_owned(), AMI),
         };
         c.spawn(texte(etat, 18.0, couleur));
         for (nom, p) in &k.armes {

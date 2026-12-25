@@ -659,6 +659,7 @@ mod tests {
             experience: 0.0,
             inventaire: None,
             vue_de_nuit: None,
+            optique: false,
             abri: beta1_common::catalogue::Abri { menace: 1.0, rayon_menace: 60.0, pertes: 0.5, portee: 150.0 },
         };
         let vehicule = |id: &str, places| TypeUnite {

@@ -147,12 +147,16 @@ mod explosions;
 mod fantassins;
 mod feux;
 mod foule;
+/// Obus éclairants et leurs fusées ouvertes.
+mod fusees;
 pub mod grondement;
 /// Icônes de l'interface, depuis la publication d'assets.
 mod icones;
 /// Couche des constructions utiles, partout, sur la carte.
 mod installations;
 mod interface;
+/// Projecteurs des bases et fusées éclairantes : ce qui éclaire de loin.
+mod lueurs;
 /// Lumières de la nuit, là où la région a le courant.
 mod lumieres;
 mod mer;

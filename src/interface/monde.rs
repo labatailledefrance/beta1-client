@@ -330,7 +330,7 @@ pub(super) fn cercle_au_sol(
 }
 
 /// Circuit, axe ou zone de feu en cours de pose : aperçu plein, et son centre ; pour une
-/// mission de feu, la portée des pièces choisies (minimale et maximale).
+/// mission de feu, la portée des pièces choisies (minimale et maximale), et ce qu'éclairent leurs obus éclairants.
 #[allow(clippy::too_many_arguments)]
 pub fn apercu_patrouille(
     p: Res<super::patrouille::Patrouillage>,
@@ -347,16 +347,22 @@ pub fn apercu_patrouille(
     }
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     if p.pose == super::patrouille::Pose::Feu {
-        let pieces = super::patrouille::pieces(&state.0, &sel);
-        for &(_, pos, min, max) in &pieces {
-            cercle_au_sol(&mut gizmos, v, relief, pos, max, CUIVRE);
-            cercle_au_sol(&mut gizmos, v, relief, pos, min, CUIVRE.with_alpha(0.5));
+        let pieces = super::patrouille::pieces(&state.0, &sel, p.obus);
+        for x in &pieces {
+            let [min, max] = x.portee;
+            cercle_au_sol(&mut gizmos, v, relief, x.pos, max, CUIVRE);
+            cercle_au_sol(&mut gizmos, v, relief, x.pos, min, CUIVRE.with_alpha(0.5));
         }
         if let Some((c, r)) = p.zone() {
             // À portée d'au moins une pièce : la zone en clair ; hors de portée : en cuivre.
-            let a_portee = pieces.iter().any(|&(_, pos, min, max)| (min..=max).contains(&pos.distance(c)));
+            let a_portee = pieces.iter().any(|x| (x.portee[0]..=x.portee[1]).contains(&x.pos.distance(c)));
             let couleur = if a_portee { PAPIER } else { CUIVRE };
             cercle_au_sol(&mut gizmos, v, relief, c, f32::from(r), couleur);
+            // Et ce qu'éclaireront des obus éclairants tombés au centre.
+            let lumiere = pieces.iter().map(|x| x.lumiere).fold(0.0, f32::max);
+            if lumiere > 0.0 {
+                cercle_au_sol(&mut gizmos, v, relief, c, lumiere, couleur.with_alpha(0.5));
+            }
             let centre = sol(v, relief, c);
             let k = 8.0 * v.echelle;
             gizmos.line(centre - Vec3::X * k, centre + Vec3::X * k, couleur);

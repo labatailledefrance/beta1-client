@@ -9,9 +9,9 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Abri, Catalogue, Categorie, Depannage, Electrique, Extinction, Fret, Gabarit, IdBombe, IdConstruction, IdFormation,
-    IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme, TypeBombe,
-    TypeConstruction, TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
+    Abri, Catalogue, Categorie, Depannage, Electrique, Extinction, Fret, Fusee, Gabarit, IdBombe, IdConstruction,
+    IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme,
+    TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -188,11 +188,23 @@ fn charge(s: &mut Section, b: &TypeBombe) {
     if let Some(r) = b.charge.cratere {
         s.ligne("Cratère", format!("{} de rayon", metres(r)));
     }
-    if b.nucleaire.as_ref().is_none_or(|n| n.balistique.is_none()) {
+    s.ligne("Bruit entendu à", distance(b.charge.bruit));
+}
+
+/// Ce qu'éclaire la fusée d'un obus (A-11).
+fn fusee(s: &mut Section, f: &Fusee) {
+    s.ligne("S'ouvre à", format!("{} de haut", distance(f.hauteur)));
+    s.ligne("Éclaire", format!("la nuit, à {} : on y voit comme de jour", distance(f.rayon)));
+    s.ligne("Brûle", temps(f.duree));
+    s.ligne("Attire les zombies", format!("à {}", distance(f.attirance)));
+}
+
+/// Justesse d'une munition qu'un JTAC guide : ni un missile balistique, ni un largage d'eau.
+fn ecarts(s: &mut Section, b: &TypeBombe) {
+    if b.eau.is_none() && b.nucleaire.as_ref().is_none_or(|n| n.balistique.is_none()) {
         s.ligne("Écart avec un JTAC", format!("{} au plus", metres(b.precision)));
         s.ligne("Écart sans JTAC", format!("{} au plus", metres(b.ecart_sans_guidage)));
     }
-    s.ligne("Bruit entendu à", distance(b.charge.bruit));
 }
 
 /// Ce que mouille une lance ou un largage (A-06).
@@ -211,9 +223,13 @@ fn de_nuit(v: VueDeNuit) -> String {
     format!("{}, {} sous la pleine lune", metres(v.noire), metres(v.pleine_lune))
 }
 
-/// La vue la nuit de qui porte une arme.
-fn tir_de_nuit(s: &mut Section, v: Option<VueDeNuit>) {
-    s.ligne("Vise la nuit à", v.map_or_else(|| "comme le jour".to_owned(), de_nuit));
+/// La vue la nuit de qui porte une arme ; avec une `optique` à piles, ce qu'il lui en reste sans elles.
+fn tir_de_nuit(s: &mut Section, v: Option<VueDeNuit>, optique: bool) {
+    let sans = v.map(de_nuit);
+    s.ligne("Vise la nuit à", sans.clone().filter(|_| !optique).unwrap_or_else(|| "comme le jour".to_owned()));
+    if let Some(x) = sans.filter(|_| optique) {
+        s.ligne("Sans piles", x);
+    }
 }
 
 /// Rendement : « 87 kg de TNT », « 100 kt de TNT ».
@@ -507,6 +523,10 @@ impl Livre<'_> {
         if let Some(i) = &u.inventaire {
             let sac = i.sac.map_or(0.0, |x| x.masse);
             s.ligne("Charge portée", format!("{} kg", arrondi(i.porte.masse + sac)));
+            if let Some(r) = c.sante().filter(|r| u.optique && r.piles_par_heure > 0.0) {
+                let tiennent = duree(i.provisions.piles / r.piles_par_heure * 3600.0);
+                s.ligne("Piles de son optique", format!("{tiennent} de nuit ; rechargées là où il y a du courant"));
+            }
         }
         let mut armes = Section::new("Armement");
         for d in &u.armes {
@@ -515,7 +535,7 @@ impl Livre<'_> {
             armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
         }
         if !u.armes.is_empty() {
-            tir_de_nuit(&mut armes, u.vue_de_nuit);
+            tir_de_nuit(&mut armes, u.vue_de_nuit, u.optique);
         }
         let id = IdUnite(rang);
         let batit = self.renvois("Peut bâtir", Rubrique::Constructions, |k| {
@@ -585,7 +605,7 @@ impl Livre<'_> {
             armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
         }
         if !x.armes.is_empty() {
-            tir_de_nuit(&mut armes, x.vue_de_nuit);
+            tir_de_nuit(&mut armes, x.vue_de_nuit, false);
         }
         vec![s, chargements, armes]
     }
@@ -736,8 +756,12 @@ impl Livre<'_> {
                 s.ligne("Largué à", distance(e.hauteur));
                 extinction(&mut s, &e.extinction);
             }
-            None => charge(&mut s, b),
+            None => match &b.fusee {
+                Some(f) => fusee(&mut s, f),
+                None => charge(&mut s, b),
+            },
         }
+        ecarts(&mut s, b);
         let mut stock = Section::new("En stock");
         let e = entree(Rubrique::Ressources, b.munition.0);
         stock.lien(self.nom(e), String::new(), e);
@@ -1170,7 +1194,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre. Un bombardier d'eau arrose l'axe ; un avion qui écope refait son plein et recommence jusqu'à ce que la ligne soit faite et que plus rien ne brûle à côté."
         }
         Ordre::MissionDeFeu => {
-            "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce. Les pièces à portée se mettent en batterie et tirent, puis tiennent. Une frégate appuie de même la côte, au canon."
+            "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce ; R : obus explosifs ou éclairants. Les pièces à portée se mettent en batterie et tirent, puis tiennent. Une frégate appuie de même la côte, au canon."
         }
         Ordre::Larguer => {
             "clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m ; puis l'avion rentre."
@@ -1331,6 +1355,19 @@ mod tests {
     }
 
     #[test]
+    fn un_obus_eclairant_ne_dit_ni_rendement_ni_eclats() {
+        let c = crate::state::tests::catalogue_artillerie();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let [explosif, eclairant] = [0, 1].map(|k| livre.fiche(entree(Rubrique::Munitions, k)).unwrap());
+        let noms = |f: &Fiche| lignes(f, "Caractéristiques").iter().map(|l| l.0.to_owned()).collect::<Vec<_>>();
+        let ecarts = ["Écart avec un JTAC", "Écart sans JTAC"];
+        assert_eq!(noms(&explosif), [&["Rendement", "Bruit entendu à"][..], &ecarts].concat());
+        let fusee = ["S'ouvre à", "Éclaire", "Brûle", "Attire les zombies"];
+        assert_eq!(noms(&eclairant), [&fusee[..], &ecarts].concat());
+    }
+
+    #[test]
     fn une_lance_arrose_et_ne_tire_pas() {
         let c = crate::pompiers::tests::catalogue();
         let textes = Textes::new(&c);
@@ -1397,6 +1434,21 @@ mod tests {
         assert_eq!((vitesse(22.2), temps(45.0)), ("80 km/h".to_owned(), "45 s".to_owned()));
         let yeux = VueDeNuit { noire: 50.0, pleine_lune: 150.0 };
         assert_eq!(de_nuit(yeux), "50 m, 150 m sous la pleine lune");
+    }
+
+    #[test]
+    fn la_nuit_avec_et_sans_piles() {
+        let yeux = VueDeNuit { noire: 50.0, pleine_lune: 150.0 };
+        let lignes = |v, optique| {
+            let mut s = Section::new("Armement");
+            tir_de_nuit(&mut s, v, optique);
+            s.lignes.into_iter().map(|l| (l.nom, l.valeur)).collect::<Vec<_>>()
+        };
+        let ligne = |nom: &str, valeur: &str| (nom.to_owned(), valeur.to_owned());
+        let jour = ligne("Vise la nuit à", "comme le jour");
+        assert_eq!(lignes(Some(yeux), false), [ligne("Vise la nuit à", &de_nuit(yeux))]);
+        assert_eq!(lignes(Some(yeux), true), [jour.clone(), ligne("Sans piles", &de_nuit(yeux))]);
+        assert_eq!(lignes(None, false), [jour]);
     }
 
     #[test]

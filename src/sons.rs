@@ -523,7 +523,7 @@ fn ponctuels(
         }
     }
     s.vu = etat.tick_unites;
-    // Obus qui arrivent : un sifflement, une fois, s'ils tombent près de l'oreille.
+    // Obus qui arrivent : un sifflement, une fois, s'ils tombent près de l'oreille (un éclairant s'ouvre en l'air).
     let presents: HashSet<u32> = etat.munitions.iter().map(|m| m.numero).collect();
     s.siffles.retain(|n| presents.contains(n));
     for m in &etat.munitions {
@@ -531,7 +531,7 @@ fn ponctuels(
             .catalogue
             .as_ref()
             .and_then(|c| c.bombes().get(usize::from(m.bombe)))
-            .is_some_and(|b| b.id.starts_with("obus"));
+            .is_some_and(|b| b.id.starts_with("obus") && !b.inerte());
         let reste = f32::from(m.reste) / beta1_common::protocol::TICKS_PER_SECOND as f32;
         if obus && reste <= SIFFLEMENT.0 && !s.siffles.contains(&m.numero) {
             let d = distance(m.but);
