@@ -488,6 +488,22 @@ impl ClientState {
         self.positions.iter().map(|p| p.numero).chain(self.haute_mer.numeros()).collect()
     }
 
+    /// Unités parmi `choisies` encore à bord d'un navire (G-06), par navire : rien ne les montre, l'organigramme seul
+    /// les connaît.
+    pub fn embarquees(&self, choisies: &BTreeSet<u32>) -> BTreeMap<u32, Vec<u32>> {
+        let mut par: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let a_bord = self.organigramme.embarquees(choisies);
+        if a_bord.is_empty() {
+            return par;
+        }
+        // Déjà à terre, celles de sa formation qu'on voit.
+        let vues: BTreeSet<u32> = self.unites.iter().map(|u| u.numero).chain(self.de_loin()).collect();
+        for (unite, navire) in a_bord.into_iter().filter(|(u, _)| !vues.contains(u)) {
+            par.entry(navire).or_default().push(unite);
+        }
+        par
+    }
+
     /// Le scénario que joue le serveur, une fois connus le catalogue et l'état du serveur.
     pub fn scenario(&self) -> Option<&Scenario> {
         self.catalogue.as_ref()?.contenu().scenarios.get(self.rang_scenario?)

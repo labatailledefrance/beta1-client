@@ -363,6 +363,8 @@ fn modele(
                 .chain(trains.iter().map(|t| t.numero));
             let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
             k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
+            let a_bord = s.embarquees(&sel.selection.0);
+            k.extend(commandement::navires::cartes_embarquees(&a_bord, |n| s.nom_de(&textes, n)));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
         },
@@ -422,6 +424,7 @@ fn sujet(k: &Carte, s: &crate::state::ClientState) -> Option<Sujet> {
         0 | 1 | 4 => Sujet::unite(c, a, genre),
         2 | 5 => Sujet::aeronef(c, a, genre),
         7 | crate::commandement::trains::CLE => Sujet::train(c, genre),
+        commandement::navires::CLE_A_BORD => None,
         _ => Sujet::navire(c, a, genre),
     }
 }

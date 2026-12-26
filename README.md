@@ -67,6 +67,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F5 · F6 | Affichage Dissuasion · menu Filtres : couches et catégories de lieux de la carte |
 | F7 | Encyclopédie : une fiche par unité, arme, munition, construction, ressource, formation, bâtiment, lieu et ordre, avec son modèle qui tourne ; un nom précédé de « › » mène à sa fiche |
 | F8 | Prévisions : la météo des deux prochains jours au centre de la vue, les marées de la côte la plus proche et la lune sur deux semaines |
+| F9 | Organigramme : les formations, à terre et à bord de chaque navire ; un clic sur un nom choisit la formation entière (encore à bord, elle fera son ordre à terre), « Voir » y porte la caméra ; la sélection s'y détache ou s'y rattache |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
 

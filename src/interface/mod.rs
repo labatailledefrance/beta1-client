@@ -22,6 +22,7 @@ mod logistique;
 pub mod menu;
 mod monde;
 pub mod options;
+mod organigramme;
 pub(crate) mod parcours;
 pub mod patrouille;
 mod plans;
@@ -255,6 +256,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<barre::MenuOuvert>()
             .init_resource::<encyclopedie::Page>()
             .init_resource::<production::Deplie>()
+            .init_resource::<organigramme::Arbre>()
             .init_resource::<recherche::Recherche>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
@@ -295,6 +297,8 @@ impl Plugin for InterfacePlugin {
                     encyclopedie::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::montrer,
                     previsions::montrer,
+                    organigramme::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    organigramme::montrer,
                     onglets,
                     bascules,
                 )
@@ -592,6 +596,8 @@ fn poser_barre(commands: &mut Commands) {
             // À droite : le journal des alertes et les menus, qui s'ouvrent par-dessus. Chaque
             // territoire a sa touche, montrée dans le menu.
             b.spawn(Node { flex_grow: 1.0, ..default() });
+            let organigramme = bouton_barre("Organigramme", Action::Organigramme, "F9");
+            b.spawn((barre::BoutonMenu(barre::MenuBarre::Organigramme), organigramme));
             b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
             let encyclopedie = bouton_barre("Encyclopédie", Action::Encyclopedie, "F7");
             b.spawn((barre::BoutonMenu(barre::MenuBarre::Encyclopedie), encyclopedie));
