@@ -276,6 +276,7 @@ mod tests {
             soute: None,
             treuil: None,
             elingue: None,
+            heliportage: None,
             saut: None,
             ravitailleur: None,
             perche: false,

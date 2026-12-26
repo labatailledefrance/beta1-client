@@ -361,9 +361,19 @@ impl<'a> Contexte<'a> {
         au_sol.chain(self.navires_choisis()).chain(loin).collect()
     }
 
-    /// Navire sous `p` que des engins de débarquement peuvent vider.
+    /// Navire sous `p` que des engins de débarquement, ou les hélicoptères choisis, peuvent vider.
     pub fn a_vider(&self, p: Pos) -> Option<u32> {
-        commandement::navires::navire_a_vider(p, &self.state.navires, self.state.catalogue.as_ref(), self.rayon)
+        let c = self.state.catalogue.as_ref();
+        let n = commandement::navires::navire_a_vider(p, &self.state.navires, c, self.rayon)?;
+        let genre = self.state.navires.iter().find(|x| x.numero == n)?.genre;
+        (!self.par_les_airs() || commandement::navires::a_un_pont(c, genre)).then_some(n)
+    }
+
+    /// Des hélicoptères choisis feront la navette, sans engin de débarquement : il leur faut un pont.
+    fn par_les_airs(&self) -> bool {
+        let (sel, c) = (&self.sel.selection, self.state.catalogue.as_ref());
+        !commandement::navires::heliporteurs(sel, &self.aeronefs, c).is_empty()
+            && commandement::navires::engins(sel, &self.navires, c).is_empty()
     }
 
     /// Navire choisi que ses engins peuvent vider, s'il n'y en a qu'un et aucun engin choisi.
@@ -617,7 +627,7 @@ impl<'a> Contexte<'a> {
                 };
             }
             Transbordement::Plage(_) if self.au_large(p) => {
-                return Prevision::refus("Choisir une grève : pas de terre à un kilomètre");
+                return Prevision::refus("Choisir un point à terre : pas de terre à un kilomètre");
             }
             Transbordement::Plage(_) => return Prevision::gauche(Geste::Debarquer, Objet::Sol(p)),
         }
@@ -776,10 +786,12 @@ impl<'a> Contexte<'a> {
         } else if saisie.choisir_lot {
             depots(&mut v);
         } else if saisie.transborder == Transbordement::Navire {
-            let pleins = s
-                .navires
-                .iter()
-                .filter(|n| !commandement::navires::embarcation(c, n.genre) && commandement::navires::a_debarquer(n));
+            let par_les_airs = self.par_les_airs();
+            let pleins = s.navires.iter().filter(|n| {
+                !commandement::navires::embarcation(c, n.genre)
+                    && commandement::navires::a_debarquer(n)
+                    && (!par_les_airs || commandement::navires::a_un_pont(c, n.genre))
+            });
             v.extend(pleins.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
         } else if saisie.viser == Some(Ordre::Embarquer) {
             let soldats = self.unites.iter().any(|u| u.vehicule.is_none() && self.choisi(u.numero));
@@ -1061,7 +1073,7 @@ pub fn suivre_curseur(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commandement::tests::{BREST, avec_navires, n, u};
+    use crate::commandement::tests::{BREST, avec_heliportage, avec_navires, n, u};
     use beta1_common::protocol::{Attelage, DepotVue, EtatVehicule};
 
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
@@ -1248,6 +1260,15 @@ mod tests {
         assert!(matches!(geste(&s, navette, 0.0, 0.0), (Geste::Refus(_), false)));
         let greve = (&engin, &SaisieOrdre { transborder: Transbordement::Plage(11), ..default() });
         assert_eq!(geste(&s, greve, 0.0, 0.0), (Geste::Debarquer, false));
+        // Des hélicoptères : un navire à pont d'envol seulement.
+        let mut s = monde();
+        s.aeronefs = vec![crate::selection::tests::nh90(20, [100.0, 0.0], PhaseVol::Pose)];
+        s.catalogue = Some(avec_heliportage(true));
+        let helico = choisies(&[20]);
+        let vider = SaisieOrdre { transborder: Transbordement::Navire, ..default() };
+        assert_eq!(geste(&s, (&helico, &vider), -700.0, 0.0), (Geste::Vider, false));
+        s.catalogue = Some(avec_heliportage(false));
+        assert!(matches!(geste(&s, (&helico, &vider), -700.0, 0.0), (Geste::Refus(_), false)));
         // Charger : liste ouverte, les dépôts ; lot choisi, dépôts et unités sauf le camion lui-même.
         let camion = choisies(&[5]);
         let liste = (&camion, &SaisieOrdre { choisir_lot: true, ..default() });

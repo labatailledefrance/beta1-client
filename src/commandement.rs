@@ -516,10 +516,19 @@ pub enum OrdreEnCours {
     Appareils(&'static str, &'static str),
 }
 
-/// Le travail d'un aéronef qui n'est ni un but ni un circuit : treuil, fret, navette, appontage.
+/// Le travail d'un aéronef qui n'est ni un but ni un circuit : treuil, fret, navette, héliportage, appontage.
 fn travail(a: &AeronefVue) -> Option<(&'static str, &'static str)> {
-    use beta1_common::protocol::EtapeFret;
+    use beta1_common::protocol::{EtapeFret, Tournee};
     let au_sol = a.phase == PhaseVol::Pose;
+    if let Some(f) = a.fret.filter(|f| f.tournee == Tournee::Heliportage) {
+        let quoi = match f.etape {
+            EtapeFret::VersDepot => "va se poser sur le pont du navire à vider",
+            EtapeFret::Chargement => "sur le pont : une formation à pied embarque",
+            EtapeFret::VersDestination => "va déposer ses passagers à terre",
+            EtapeFret::Dechargement => "dépose ses passagers, puis retourne au navire",
+        };
+        return Some(("Héliportage", quoi));
+    }
     if a.pont.is_some() && !au_sol {
         return Some(("Embarquer", "va se poser sur le pont du navire"));
     }
@@ -529,8 +538,9 @@ fn travail(a: &AeronefVue) -> Option<(&'static str, &'static str)> {
         _ => {}
     }
     let f = a.fret?;
-    let nom = if f.navette { "Navette de largage" } else { "Charger" };
-    let quoi = match (f.etape, f.navette) {
+    let navette = f.tournee == Tournee::Largage;
+    let nom = if navette { "Navette de largage" } else { "Charger" };
+    let quoi = match (f.etape, navette) {
         (EtapeFret::VersDepot, _) => "va au dépôt",
         (EtapeFret::Chargement, _) => "charge au dépôt",
         (EtapeFret::VersDestination, true) if au_sol => "chargé, va décoller",
@@ -963,12 +973,15 @@ pub fn possible(
         }
         // Les navires ne sont pas dans ces listes : l'interface l'accorde aux engins ([`engins`]), et la mission de
         // feu à ceux qui ont un canon ([`crate::soutes::canons`]).
-        // Un avion qui largue du fret, lui, en fait une navette de largage.
+        // Un avion qui largue du fret, lui, en fait une navette de largage ; un hélicoptère de transport vide un navire.
         Ordre::Transborder => {
-            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre)) {
+            let largue = aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre));
+            if largue || !navires::heliporteurs(sel, aeronefs, c).is_empty() {
                 Ok(())
             } else {
-                Err("Ni engin de débarquement ni avion de transport choisi : seuls eux font la navette.")
+                Err(
+                    "Ni engin de débarquement, ni avion ou hélicoptère de transport choisi : seuls eux font la navette.",
+                )
             }
         }
     }
@@ -1253,6 +1266,7 @@ pub(crate) mod tests {
                 soute: None,
                 treuil: None,
                 elingue: None,
+                heliportage: None,
                 saut: None,
                 ravitailleur: None,
                 perche: false,
@@ -1274,6 +1288,19 @@ pub(crate) mod tests {
 
     /// Catalogue d'essai avec un engin de débarquement (0) et un ferry (1).
     pub(crate) fn avec_navires() -> Catalogue {
+        Catalogue::new(contenu_naval()).unwrap()
+    }
+
+    /// Le même, dont le NH90 fait l'héliportage ; le ferry a un pont d'envol, ou non.
+    pub(crate) fn avec_heliportage(pont: bool) -> Catalogue {
+        let mut c = contenu_naval();
+        c.aeronefs[0].heliportage = Some(beta1_common::catalogue::Heliportage { chargement: 90.0 });
+        let envol = beta1_common::catalogue::PontEnvol { hauteur: 15.0, spots: vec![[0.0, 0.0]], avions: false };
+        c.navires[1].pont = pont.then_some(envol);
+        Catalogue::new(c).unwrap()
+    }
+
+    fn contenu_naval() -> Contenu {
         let mut c = contenu();
         let navire = |id: &str, embarcation, longueur| beta1_common::catalogue::TypeNavire {
             id: id.into(),
@@ -1297,7 +1324,7 @@ pub(crate) mod tests {
             ravitailleur: None,
         };
         c.navires = vec![navire("eda-r", true, 30.0), navire("ferry", false, 185.0)];
-        Catalogue::new(c).unwrap()
+        c
     }
 
     /// Navire à `x` m à l'est de Brest, à flot et vide.
@@ -1578,6 +1605,23 @@ pub(crate) mod tests {
         assert_eq!(possible(Ordre::Charger, &sel(&[8]), &[], &aeronefs, Some(&c)), Ok(()));
         assert!(possible(Ordre::Charger, &sel(&[7]), &[], &aeronefs, Some(&c)).is_err());
         assert!(possible(Ordre::Ravitailler, &sel(&[8]), &[], &aeronefs, Some(&c)).is_err());
+    }
+
+    #[test]
+    fn heliportage_dit_son_etape() {
+        use crate::selection::tests::nh90;
+        use beta1_common::protocol::{EtapeFret, FretVue, Tournee};
+        let etape = |etape, phase, pont| {
+            let fret = Some(FretVue { etape, tournee: Tournee::Heliportage });
+            travail(&AeronefVue { fret, pont, ..nh90(20, [0.0, 0.0], phase) }).unwrap()
+        };
+        // En route vers le pont ou posé dessus, c'est un héliportage, pas un simple appontage.
+        let route = etape(EtapeFret::VersDepot, PhaseVol::Croisiere, Some(11));
+        assert_eq!(route, ("Héliportage", "va se poser sur le pont du navire à vider"));
+        let bord = etape(EtapeFret::Chargement, PhaseVol::Pose, Some(11));
+        assert_eq!(bord, ("Héliportage", "sur le pont : une formation à pied embarque"));
+        // Sans place où se poser, il dépose au treuil : toujours le même ordre.
+        assert_eq!(etape(EtapeFret::Dechargement, PhaseVol::Treuil, None).0, "Héliportage");
     }
 
     #[test]
