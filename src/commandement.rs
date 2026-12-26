@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{Catalogue, TypeArme};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
@@ -167,7 +168,7 @@ pub const RAYON_ZONE: f32 = 60.0;
 pub fn cartes_lointaines(
     lointaines: &[u32],
     positions: &[beta1_common::protocol::PositionVue],
-    c: Option<&Catalogue>,
+    (c, a): (Option<&Catalogue>, Option<&Affichage>),
     textes: &Textes,
 ) -> Vec<Carte> {
     use beta1_common::protocol::Sorte;
@@ -182,7 +183,7 @@ pub fn cartes_lointaines(
             (_, None) => format!("unité {}", p.genre),
         };
         let etat = Etat::Vol("hors de vue");
-        let carte = par.entry(cle).or_insert_with(|| Carte::new(cle, nom, crate::positions::symbole(c, p), etat));
+        let carte = par.entry(cle).or_insert_with(|| Carte::new(cle, nom, crate::positions::symbole(c, a, p), etat));
         carte.compter(p.numero, false);
     }
     par.into_values()
@@ -198,7 +199,7 @@ pub fn cartes(
     sel: &Selection,
     unites: &[UniteVue],
     aeronefs: &[AeronefVue],
-    c: Option<&Catalogue>,
+    (c, affichage): (Option<&Catalogue>, Option<&Affichage>),
     textes: &Textes,
 ) -> Vec<Carte> {
     let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
@@ -207,8 +208,7 @@ pub fn cartes(
         let cle = (u8::from(u.vehicule.is_some()), u.genre);
         let carte = par.entry(cle).or_insert_with(|| {
             let nom = c.map_or_else(|| format!("unité {}", u.genre), |c| textes.nom_unite(c, u.genre));
-            let symbole = c.map_or(Symbole::Infanterie, |c| Symbole::unite(c, u.genre));
-            Carte::new(cle, nom, symbole, Etat::Arret)
+            Carte::new(cle, nom, Symbole::unite(c, affichage, u.genre), Etat::Arret)
         });
         carte.compter(u.numero, u.drapeaux & U_MORDUE != 0);
         carte.seuls += usize::from(sans_second(c, u));
@@ -236,7 +236,7 @@ pub fn cartes(
         let etat = crate::selection::etat_aeronef(a, crate::selection::avion(c, a.genre));
         let carte = par.entry(cle).or_insert_with(|| {
             let nom = c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre));
-            Carte::new(cle, nom, c.map_or(Symbole::Helicoptere, |c| Symbole::aeronef(c, a.genre)), Etat::Vol(etat))
+            Carte::new(cle, nom, Symbole::aeronef(c, affichage, a.genre), Etat::Vol(etat))
         });
         carte.compter(a.numero, false);
         if a.patrouille.is_some() && a.phase != PhaseVol::Pose {
@@ -1154,6 +1154,8 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use beta1_common::affichage::GenreModele;
+    use beta1_common::affichage::signes::{Signe, SigneDeType};
     use beta1_common::catalogue::{
         ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
     };
@@ -1540,7 +1542,11 @@ pub(crate) mod tests {
             }),
             ..u(9, 4, [20.0, 0.0])
         });
-        let k = cartes(&sel(&[0, 1, 2, 3, 9]), &unites, &[], Some(&c), &t);
+        let signe = |id: &str, signe| SigneDeType { genre: GenreModele::Unite, id: id.into(), signe };
+        let signes = vec![signe("chef-de-groupe", Signe::Chef), signe("mitrailleur", Signe::Mitrailleur)];
+        let a = crate::batiments::tests::affichage().contenu().clone();
+        let a = Affichage::new(beta1_common::affichage::Contenu { signes, ..a }).unwrap_or_else(|_| panic!());
+        let k = cartes(&sel(&[0, 1, 2, 3, 9]), &unites, &[], (Some(&c), Some(&a)), &t);
         let noms: Vec<(&str, usize)> = k.iter().map(|k| (k.nom.as_str(), k.nombre)).collect();
         assert_eq!(noms, [("Chef de groupe", 1), ("Fusilier", 2), ("Mitrailleur", 1), ("VBCI", 1)]);
         assert_eq!(k[1].mordues, 1);
@@ -1550,7 +1556,8 @@ pub(crate) mod tests {
         assert_eq!(k[2].symbole, Symbole::Mitrailleur);
         assert_eq!(k[3].symbole, Symbole::Roues);
         assert_eq!((k[3].carburant, k[3].passagers), (Some(100), Some(3)));
-        assert_eq!(Symbole::unite(&c, 2), Symbole::Chenilles);
+        assert_eq!(Symbole::unite(Some(&c), None, 2), Symbole::Chenilles);
+        assert_eq!(Symbole::unite(Some(&c), None, 0), Symbole::Infanterie, "sans signe dans les données");
     }
 
     #[test]
@@ -1786,7 +1793,7 @@ pub(crate) mod tests {
             x.unites[0].armes = vec![beta1_common::catalogue::Dotation { arme, coups: [20, 0, 0, 0], a_passer }];
             let c = Catalogue::new(x).unwrap();
             let unites = [0, 1].map(|k| UniteVue { secondee: seconds[k as usize], ..u(k, 0, [k as f32, 0.0]) });
-            cartes(&sel(&[0, 1]), &unites, &[], Some(&c), &Textes::default())[0].detail()
+            cartes(&sel(&[0, 1]), &unites, &[], (Some(&c), None), &Textes::default())[0].detail()
         };
         assert_eq!(cartes_de(false, [true, false]).as_deref(), Some("1 sans second"));
         assert_eq!(cartes_de(false, [false, false]).as_deref(), Some("2 sans second"));

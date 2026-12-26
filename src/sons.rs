@@ -18,8 +18,9 @@
 //!   pluie, oiseaux, vagues près de la mer ; musique au menu principal. Les bruits de fond
 //!   n'ont pas de raccord audible ([`crate::ambiance`]).
 //!
-//! Sons nommés ([`son_tir`], [`son_explosion`]…) : demandés à leur premier usage
-//! (`sons/<nom>.wav`, provisoires de `beta1-assets` en attendant les vrais). Pas
+//! Sons nommés : ceux d'une arme, d'une munition ou d'un moteur sont dans les données du jeu
+//! ([`beta1_common::affichage::bruits`]), les autres ici ([`son_explosion`]…). Demandés à leur premier
+//! usage (`sons/<nom>.wav`, provisoires de `beta1-assets` en attendant les vrais). Aucun, pas
 //! encore reçu ou absent de la publication : le son générique de [`FICHIERS`], ou rien.
 //!
 //! Volumes par catégorie (onglet « Son » des options, [`crate::options::Volumes`]) : le
@@ -35,6 +36,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use beta1_common::affichage::bruits::Occasion;
+use beta1_common::affichage::signes::Signe;
+use beta1_common::affichage::{Affichage, GenreModele};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{ETAT_CHASSE, PhaseVol, U_EN_MARCHE};
 use bevy::audio::{
@@ -246,20 +250,20 @@ impl Boucle {
 
 /// Un bruit en boucle voulu à cette image.
 #[derive(Debug, Clone, Copy)]
-struct Voulue {
+struct Voulue<'a> {
     boucle: Boucle,
     volume: f32,
     /// Vitesse de lecture.
     vitesse: f32,
     /// Son nommé ; à défaut, le son générique de la sorte.
-    nom: Option<&'static str>,
+    nom: Option<&'a str>,
     /// De quel côté il vient ([`Ecoute::cote`]) ; `None` : de partout.
     cote: Option<f32>,
 }
 
-impl Voulue {
+impl<'a> Voulue<'a> {
     /// Un bruit de fond, qui vient de partout.
-    fn fond(boucle: Boucle, volume: f32, nom: &'static str) -> Voulue {
+    fn fond(boucle: Boucle, volume: f32, nom: &'a str) -> Voulue<'a> {
         Voulue { boucle, volume, vitesse: 1.0, nom: Some(nom), cote: None }
     }
 }
@@ -403,7 +407,6 @@ fn nom_sur(nom: &str) -> bool {
     !nom.is_empty() && nom.len() <= 64 && nom.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-')
 }
 
-/// Oreille : la caméra du rendu, si on est au sol (ni carte lointaine ni globe).
 /// La caméra du jeu, qui entend.
 type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform), (With<Camera3d>, With<CameraPrincipale>)>;
 
@@ -412,41 +415,12 @@ fn oreille(cameras: &Cameras, globe: &GlobeRes) -> Option<(Entity, Transform)> {
     cameras.single().ok().filter(|_| !globe.actif()).map(|(e, t)| (e, *t))
 }
 
-/// Ce qu'un montage ajoute à l'identifiant d'une arme, sans changer le bruit qu'elle fait.
-const MONTAGES: [&str; 4] = ["-coaxiale", "-teleopere", "-affut", "-tourelleau"];
-
-/// Sons d'un tir de l'arme `arme` (identifiant du catalogue), du préféré au moins bon :
-/// `tir-<arme>-lointain` puis `tir-<arme>` de loin, `tir-<arme>` de près ; le départ du
-/// projectile d'une pièce, d'un lance-roquettes ou d'un missile. Vide : le son générique
-/// de sa classe (les canons de 20, 25, 30 et 120 mm en ont un).
-pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
-    let base = MONTAGES.iter().find_map(|m| arme.strip_suffix(m)).unwrap_or(arme);
-    let depart = match base {
-        "canon-20" | "canon-25" | "canon-30" | "canon-120" | "grenade-incendiaire" => {
-            return Vec::new();
-        }
-        "canon-155" | "canon-76" => "depart-155",
-        "mortier-120" => "tir-mortier",
-        "lance-roquettes-227" => "depart-roquette-227",
-        "at4-cs" => "depart-roquette",
-        "akeron-mp" => "depart-missile",
-        "lance-flammes" => "lance-flammes",
-        _ => "",
-    };
-    if !depart.is_empty() {
-        return vec![depart.to_owned()];
-    }
-    let proche = format!("tir-{base}");
-    if loin { vec![format!("{proche}-lointain"), proche] } else { vec![proche] }
-}
-
-/// Départ d'une munition qu'un aéronef tire ; une bombe tombe sans bruit, et une arme au sol a son tir ([`son_tir`]).
-pub fn son_depart(bombe: &str) -> Option<&'static str> {
-    match bombe {
-        "roquette-68" => Some("depart-roquette"),
-        "hellfire" | "hot" => Some("depart-missile"),
-        _ => None,
-    }
+/// Sons d'un tir de l'arme `arme` (identifiant du catalogue), du préféré au moins bon : de loin, son tir lointain, puis
+/// son tir. Vide : le son générique de sa classe.
+fn sons_du_tir(affichage: Option<&Affichage>, arme: &str, loin: bool) -> Vec<String> {
+    let bruit = |o| affichage.and_then(|a| a.bruit(o, arme));
+    let lointain = loin.then(|| bruit(Occasion::TirLointain)).flatten();
+    lointain.into_iter().chain(bruit(Occasion::Tir)).map(str::to_owned).collect()
 }
 
 /// Son d'une explosion, selon son souffle (m) : grenade, obus, roquette, bombe ; une bombe
@@ -461,22 +435,6 @@ pub fn son_explosion(rayon: u16, incendiaire: bool, loin: bool) -> Vec<String> {
     };
     let proche = format!("explosion-{genre}");
     if loin { vec![format!("{proche}-lointaine"), proche] } else { vec![proche] }
-}
-
-/// Moteur d'un véhicule terrestre selon sa classe d'itinéraire.
-pub fn son_moteur(itineraire: &str, chenille: bool) -> Option<&'static str> {
-    if chenille {
-        Some("moteur-chenille")
-    } else if itineraire.contains("camion") || itineraire.contains("porte-char") {
-        Some("moteur-camion")
-    } else {
-        None
-    }
-}
-
-/// Moteur d'un avion : turbopropulseur (identifiant connu), sinon réacteur.
-pub fn turbopropulseur(id: &str) -> bool {
-    ["a400m", "c-130", "dash8", "canadair"].iter().any(|t| id.contains(t))
 }
 
 /// Tirs, explosions, sifflements, cris et sons de l'interface : mis en attente selon leur
@@ -499,6 +457,7 @@ fn ponctuels(
     let maintenant = temps.elapsed_secs();
     s.voix.retain(|e| commands.get_entity(*e).is_ok());
     let etat = &state.0;
+    let affichage = etat.affichage.as_ref();
     // Interface : clic sur un panneau ou un bouton, ordre donné, nouvelle alerte.
     let mut interface: Vec<&str> = Vec::new();
     if souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over()) {
@@ -561,7 +520,7 @@ fn ponctuels(
                 Classe::Canon => (CANON_25, CANON),
                 Classe::CanonLourd => (CANON_120, CANON),
             };
-            let noms = arme.map(|a| son_tir(&a.id, e.distance > LOINTAIN_TIR)).unwrap_or_default();
+            let noms = arme.map(|a| sons_du_tir(affichage, &a.id, e.distance > LOINTAIN_TIR)).unwrap_or_default();
             nouveaux.push((volume(portee, e.distance), (noms, Some(rang), e)));
         }
         for (x, _) in etat.explosions.iter().filter(|(_, r)| *r > s.vu) {
@@ -571,32 +530,28 @@ fn ponctuels(
             nouveaux.push((volume(BOUM, e.distance), (noms, Some(rang), e)));
         }
         for m in etat.munitions.iter().filter(|m| !s.lancees.contains(&m.numero)) {
-            let bombe = etat.catalogue.as_ref().and_then(|c| c.bombes().get(usize::from(m.bombe)));
-            if let Some(nom) = bombe.and_then(|b| son_depart(&b.id)) {
+            // Une bombe tombe sans bruit ; une munition tirée du sol a le tir de son arme.
+            if let Some(nom) = bruit_de_munition(etat, m.bombe, Occasion::Depart) {
                 let e = ici(m.pos, f32::from(m.hauteur) / 10.0);
                 nouveaux.push((volume(CANON, e.distance), (vec![nom.to_owned()], None, e)));
             }
         }
     }
     s.vu = etat.tick_unites;
-    // Obus qui arrivent : un sifflement, une fois, s'ils tombent près de l'oreille (un éclairant s'ouvre en l'air).
+    // Obus qui arrivent : un sifflement, une fois, s'ils tombent près de l'oreille.
     let presents: HashSet<u32> = etat.munitions.iter().map(|m| m.numero).collect();
     s.siffles.retain(|n| presents.contains(n));
     s.lancees.clone_from(&presents);
     for m in &etat.munitions {
-        let obus = etat
-            .catalogue
-            .as_ref()
-            .and_then(|c| c.bombes().get(usize::from(m.bombe)))
-            .is_some_and(|b| b.id.starts_with("obus") && !b.inerte());
+        let Some(nom) = bruit_de_munition(etat, m.bombe, Occasion::Arrivee) else { continue };
         let reste = f32::from(m.reste) / beta1_common::protocol::TICKS_PER_SECOND as f32;
-        if obus && reste <= SIFFLEMENT.0 && !s.siffles.contains(&m.numero) {
+        if reste <= SIFFLEMENT.0 && !s.siffles.contains(&m.numero) {
             let e = ici(m.but, 0.0);
             if e.distance < SIFFLEMENT.1 {
                 s.siffles.insert(m.numero);
                 let vol = volume(Portee { reference: 150.0, gain: 0.6 }, e.distance);
                 // Tout de suite : il précède l'obus.
-                nouveaux.push((vol, (vec!["sifflement-obus".to_owned()], None, Ecoute { distance: 0.0, ..e })));
+                nouveaux.push((vol, (vec![nom.to_owned()], None, Ecoute { distance: 0.0, ..e })));
             }
         }
     }
@@ -625,6 +580,12 @@ fn ponctuels(
         s.attente.push(Attente { t, noms, rang, volume, vitesse, canal: Canal::Effets, cote });
     }
     jouer(&mut commands, s, maintenant, &volumes, Some(camera));
+}
+
+/// Le bruit d'une munition en vol, de rang `bombe` au catalogue, à cette occasion.
+fn bruit_de_munition(etat: &crate::state::ClientState, bombe: u16, occasion: Occasion) -> Option<&str> {
+    let b = etat.catalogue.as_ref()?.bombes().get(usize::from(bombe))?;
+    etat.affichage.as_ref()?.bruit(occasion, &b.id)
 }
 
 /// Joue les sons ponctuels arrivés, s'il reste des voix, au volume de leur catégorie, du côté de `camera` d'où ils viennent.
@@ -688,39 +649,41 @@ fn incendie_proche(
 }
 
 /// Bruits candidats d'une sorte.
-type Candidats = Vec<Voulue>;
+type Candidats<'a> = Vec<Voulue<'a>>;
 
 /// Un bruit entendu en `e`, d'autant plus fort que `part` est grande.
-fn situe(boucle: Boucle, (portee, e, part): (Portee, Ecoute, f32), vitesse: f32, nom: Option<&'static str>) -> Voulue {
+fn situe(boucle: Boucle, (portee, e, part): (Portee, Ecoute, f32), vitesse: f32, nom: Option<&str>) -> Voulue<'_> {
     Voulue { boucle, volume: volume(portee, e.distance) * part, vitesse, nom, cote: Some(e.cote) }
 }
 
-/// Aéronefs : rotors au `regime` de leur modèle, moteurs des avions en vol (réacteur, postcombustion à la montée, ou
-/// turbopropulseur), petits moteurs des drones en vol ; `ecoute` : ce qu'on entend d'une position et d'une hauteur (m).
-fn aeronefs(
-    etat: &crate::state::ClientState,
+/// Aéronefs : rotors au `regime` de leur modèle, moteurs des avions en vol, petits moteurs des drones en vol ; chacun
+/// a le bruit que lui donnent les données du jeu, à la montée aussi, sinon celui de sa famille ; `ecoute` : ce qu'on
+/// entend d'une position et d'une hauteur (m).
+fn aeronefs<'a>(
+    etat: &'a crate::state::ClientState,
     ex: &Extrapolees,
     regime: impl Fn(u32) -> Option<f32>,
     ecoute: impl Fn(Pos, f32) -> Ecoute,
-) -> [Candidats; 3] {
+) -> [Candidats<'a>; 3] {
     let [mut rotors, mut reacteurs, mut moteurs] = [const { Vec::new() }; 3];
     for a in &etat.aeronefs {
         let Some(p) = ex.position(a.numero) else { continue };
         let e = ecoute(p, ex.hauteur(a.numero).unwrap_or(0.0));
         let ty = etat.catalogue.as_ref().and_then(|c| c.aeronefs().get(usize::from(a.genre)));
         let en_vol = a.phase != PhaseVol::Pose;
+        let connu = etat.affichage.as_ref().zip(ty);
+        let bruit = |o| connu.and_then(|(x, t)| x.bruit(o, &t.id));
+        let nom = (a.phase == PhaseVol::Montee).then_some(Occasion::Montee).and_then(bruit);
+        let nom = nom.or_else(|| bruit(Occasion::Vol));
         match ty {
-            Some(t) if crate::symboles::drone(&t.id) => {
+            _ if connu.is_some_and(|(x, t)| x.signe(GenreModele::Aeronef, &t.id) == Some(Signe::Drone)) => {
                 if en_vol {
-                    moteurs.push(situe(Boucle::Moteur(a.numero), (MOTEURS, e, 0.5), 1.8, None));
+                    // À défaut du sien, un moteur de voiture lu plus vite.
+                    let vitesse = if nom.is_some() { 1.0 } else { 1.8 };
+                    moteurs.push(situe(Boucle::Moteur(a.numero), (MOTEURS, e, 0.5), vitesse, nom));
                 }
             }
             Some(t) if t.voilure_fixe.is_some() => {
-                let nom = match a.phase {
-                    _ if turbopropulseur(&t.id) => Some("turbopropulseur"),
-                    PhaseVol::Montee => Some("postcombustion"),
-                    _ => None,
-                };
                 if en_vol {
                     reacteurs.push(situe(Boucle::Reacteur(a.numero), (REACTEURS, e, 1.0), 1.0, nom));
                 }
@@ -728,7 +691,7 @@ fn aeronefs(
             _ => {
                 let regime = regime(a.numero).unwrap_or(if en_vol { 1.0 } else { 0.0 });
                 if regime > 0.05 {
-                    rotors.push(situe(Boucle::Rotor(a.numero), (ROTORS, e, regime), 0.55 + 0.45 * regime, None));
+                    rotors.push(situe(Boucle::Rotor(a.numero), (ROTORS, e, regime), 0.55 + 0.45 * regime, nom));
                 }
             }
         }
@@ -736,12 +699,12 @@ fn aeronefs(
     [rotors, reacteurs, moteurs]
 }
 
-/// Moteurs des véhicules en marche : chenillés, camions, les autres ; `ecoute` : ce qu'on entend d'une position.
-fn vehicules_en_marche(
-    etat: &crate::state::ClientState,
+/// Moteurs des véhicules en marche, au bruit de leur classe d'itinéraire ; `ecoute` : ce qu'on entend d'une position.
+fn vehicules_en_marche<'a>(
+    etat: &'a crate::state::ClientState,
     ex: &Extrapolees,
     ecoute: impl Fn(Pos) -> Ecoute,
-) -> Candidats {
+) -> Candidats<'a> {
     let en_marche = etat.unites.iter().filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE != 0);
     let moteur = |u: &beta1_common::protocol::UniteVue| {
         let e = ecoute(ex.position(u.numero).unwrap_or(u.pos));
@@ -749,7 +712,7 @@ fn vehicules_en_marche(
             c.unites().get(usize::from(u.genre)).and_then(|t| c.itineraires().get(t.itineraire.0 as usize))
         });
         let vitesse = if itineraire.is_some_and(|i| i.chenille) { 0.8 } else { 1.0 };
-        let nom = itineraire.and_then(|i| son_moteur(&i.id, i.chenille));
+        let nom = itineraire.and_then(|i| etat.affichage.as_ref()?.bruit(Occasion::Route, &i.id));
         situe(Boucle::Moteur(u.numero), (MOTEURS, e, 1.0), vitesse, nom)
     };
     en_marche.map(moteur).collect()
@@ -760,7 +723,7 @@ fn navires_et_trains(
     etat: &crate::state::ClientState,
     ex: &Extrapolees,
     ecoute: impl Fn(Pos) -> Ecoute,
-) -> (Candidats, Candidats) {
+) -> (Candidats<'static>, Candidats<'static>) {
     let ici = |n: u32, p: Pos| ecoute(ex.position(n).unwrap_or(p));
     let navires = etat.navires.iter().filter(|n| !n.echoue && ex.mouvement(n.numero).is_some_and(|m| m.vitesse > 0.3));
     let navires = navires.map(|n| {
@@ -776,13 +739,13 @@ fn navires_et_trains(
 }
 
 /// Bruits en boucle voulus à cette image, vus de la caméra posée en `oeil` ; `regime` : celui des rotors d'un aéronef.
-fn voulues(
-    (etat, ex): (&crate::state::ClientState, &Extrapolees),
+fn voulues<'a>(
+    (etat, ex): (&'a crate::state::ClientState, &Extrapolees),
     vue: Option<&crate::vue::Vue>,
     terrain: &Terrain,
     (hauteur, oeil): (f32, Option<Transform>),
     regime: impl Fn(u32) -> Option<f32>,
-) -> Vec<Voulue> {
+) -> Vec<Voulue<'a>> {
     // Vent : selon sa force, plus fort en altitude ; partout, même sur le globe.
     let vent = etat.meteo.vent_ms();
     let force = (vent[0].hypot(vent[1]) / 15.0).clamp(0.0, 1.0);
@@ -954,26 +917,25 @@ mod tests {
     }
 
     #[test]
-    fn sons_des_armes() {
-        assert_eq!(son_tir("hk416f", false), ["tir-hk416f"]);
-        assert_eq!(son_tir("minimi", true), ["tir-minimi-lointain", "tir-minimi"]);
-        assert_eq!(son_tir("mitrailleuse-7-62-coaxiale", false), ["tir-mitrailleuse-7-62"]);
-        assert_eq!(son_tir("canon-155", true), ["depart-155"]);
-        // La même arme sous un autre montage fait le même bruit.
-        assert_eq!(son_tir("akeron-mp-tourelleau", false), son_tir("akeron-mp", false));
-        assert_eq!(son_tir("akeron-mp-affut", true), ["depart-missile"]);
-        assert!(son_tir("canon-20-teleopere", false).is_empty() && son_tir("canon-30-teleopere", true).is_empty());
-        assert_eq!(son_tir("mortier-120", false), ["tir-mortier"]);
-        assert!(son_tir("canon-25", false).is_empty());
+    fn sons_des_objets() {
+        use beta1_common::affichage::bruits::Bruit;
+        let bruit = |occasion, id: &str, son: &str| Bruit { occasion, id: id.into(), son: son.into() };
+        let bruits = vec![
+            bruit(Occasion::Tir, "canon-155", "depart-155"),
+            bruit(Occasion::Tir, "minimi", "tir-minimi"),
+            bruit(Occasion::TirLointain, "minimi", "tir-minimi-lointain"),
+        ];
+        let contenu = crate::batiments::tests::affichage().contenu().clone();
+        let a = Affichage::new(beta1_common::affichage::Contenu { bruits, ..contenu }).unwrap_or_else(|_| panic!());
+        assert_eq!(sons_du_tir(Some(&a), "minimi", false), ["tir-minimi"]);
+        assert_eq!(sons_du_tir(Some(&a), "minimi", true), ["tir-minimi-lointain", "tir-minimi"]);
+        assert_eq!(sons_du_tir(Some(&a), "canon-155", true), ["depart-155"], "le même de loin");
+        // Rien pour elle, ou affichage pas encore reçu : le son générique de sa classe.
+        assert!(sons_du_tir(Some(&a), "canon-25", true).is_empty() && sons_du_tir(None, "minimi", true).is_empty());
         assert_eq!(son_explosion(50, false, false), ["explosion-obus"]);
         assert_eq!(son_explosion(30, true, true), ["explosion-bombe-lointaine", "explosion-bombe"]);
         assert_eq!(son_explosion(60, false, false), ["explosion-roquette"]);
         assert_eq!(son_explosion(5, false, false), ["explosion-grenade"]);
-        assert_eq!(son_moteur("chenille-lourd", true), Some("moteur-chenille"));
-        assert!(son_tir("canon-30", true).is_empty());
-        assert_eq!(son_depart("roquette-68"), Some("depart-roquette"));
-        assert!(son_depart("aasm-hammer").is_none() && son_depart("roquette-227").is_none());
-        assert!(turbopropulseur("a400m") && !turbopropulseur("rafale-c-aasm"));
         assert!(nom_sur("tir-hk416f") && !nom_sur("../x") && !nom_sur(""));
     }
 

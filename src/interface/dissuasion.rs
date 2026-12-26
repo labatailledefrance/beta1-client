@@ -27,6 +27,7 @@ use super::defilement::{self, Borne, MARGE};
 use super::{Affichage, BARRE, PanneauDe, SousBandeau, Toast, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::reseau::Connection;
 use crate::terrain::Terrain;
@@ -214,9 +215,10 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
     v
 }
 
-/// Lignes du panneau de la dissuasion.
+/// Lignes du panneau de la dissuasion ; `ctm` : le nom du centre de transmissions, s'il est connu.
 fn lignes_dissuasion(
     s: &crate::state::ClientState,
+    ctm: Option<&str>,
     c: &Catalogue,
     scenario: Option<&beta1_common::catalogue::Scenario>,
     t: &Textes,
@@ -228,12 +230,13 @@ fn lignes_dissuasion(
         v.push(ligne("Pas de SNLE dans ce scénario.", 17.0, DOUX));
         return v;
     }
+    let ctm = ctm.unwrap_or("CTM");
     if d.ctm.is_some() {
         let garnison = crate::garnisons::exigee(c, "ctm");
         let pret = d.garnison >= garnison && d.courant;
         v.push(ligne(
             format!(
-                "CTM de Rosnay : {} — garnison du génie {}/{garnison}, {}",
+                "{ctm} : {} — garnison du génie {}/{garnison}, {}",
                 if pret { "en état d'émettre" } else { "ne peut pas émettre" },
                 d.garnison,
                 if d.courant { "alimenté" } else { "sans courant" },
@@ -242,7 +245,7 @@ fn lignes_dissuasion(
             if pret { AMI } else { CUIVRE },
         ));
     } else {
-        v.push(ligne("CTM de Rosnay : hors des données de ce serveur", 17.0, DOUX));
+        v.push(ligne(format!("{ctm} : hors des données de ce serveur"), 17.0, DOUX));
     }
     for (k, x) in snle.iter().enumerate() {
         let reste = d.missiles.get(k).copied().unwrap_or(0);
@@ -373,7 +376,7 @@ pub(super) fn panneaux(
     mut commands: Commands,
     a: Res<Affichage>,
     state: Res<StateRes>,
-    (sel, saisie): (Res<SelectionRes>, Res<super::saisie::SaisieOrdre>),
+    (sel, saisie, lieux): (Res<SelectionRes>, Res<super::saisie::SaisieOrdre>, Res<CarteLieux>),
     mut noeuds: ParamSet<(
         Query<&mut Node, With<PanneauArmement>>,
         Query<&mut Node, With<PanneauDissuasion>>,
@@ -398,7 +401,8 @@ pub(super) fn panneaux(
         .filter(|_| !saisie.choisir_lot && *a == Affichage::Commandement)
         .map(|x| lignes_armement(s, x, c, &t))
         .unwrap_or_default();
-    let dissuasion = lignes_dissuasion(s, c, scenario, &t);
+    let ctm = s.dissuasion.ctm.and_then(|p| lieux.nom_en(s, p, |t| t.id == "ctm"));
+    let dissuasion = lignes_dissuasion(s, ctm, c, scenario, &t);
     let votes = lignes_votes(s, c, scenario, &t);
     let montrer = |n: &mut Node, oui: bool| {
         let d = if oui { Display::Flex } else { Display::None };
@@ -546,9 +550,9 @@ fn refus(r: RefusDemande) -> &'static str {
         RefusDemande::SansMissile => "Refusé : plus de missile à bord",
         RefusDemande::Cibles => "Refusé : il faut une cible par tête",
         RefusDemande::SansCtm => "Refusé : pas de CTM sur ce serveur",
-        RefusDemande::CtmSansGarnison => "Refusé : le CTM de Rosnay n'a pas sa garnison du génie",
+        RefusDemande::CtmSansGarnison => "Refusé : le CTM n'a pas sa garnison du génie",
         RefusDemande::CtmSansCourant => {
-            "Refusé : le CTM de Rosnay n'a pas de courant, ni du réseau ni de ses groupes électrogènes"
+            "Refusé : le CTM n'a pas de courant, ni du réseau ni de ses groupes électrogènes"
         }
     }
 }
