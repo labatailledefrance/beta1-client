@@ -10,12 +10,14 @@ use super::saisie::SaisieOrdre;
 use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
+use crate::bassins::{self, Mer};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
-use crate::fret::{Choix, Ligne, Projet, cargos, listes, sur_rail};
+use crate::fret::{Choix, Ligne, Projet, Quai, cargos, listes, sur_rail, types};
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::ClientState;
+use crate::terrain::Terrain;
 
 /// Bord gauche du panneau (px), celui de la liste des lots.
 const GAUCHE: f32 = 628.0;
@@ -128,7 +130,7 @@ pub(super) fn cliquer(
 pub(super) fn montrer(
     mut commands: Commands,
     (saisie, state, sel): (Res<SaisieOrdre>, Res<StateRes>, Res<SelectionRes>),
-    lieux: Res<CarteLieux>,
+    (lieux, terrain): (Res<CarteLieux>, Res<Terrain>),
     fenetres: Query<&Window>,
     mut panneau: Query<&mut Node, With<PanneauFret>>,
     liste: Query<Entity, With<ListeFret>>,
@@ -143,10 +145,13 @@ pub(super) fn montrer(
     let (Some(p), Some(c), Some(t), Ok(e)) = (&saisie.fret, &s.catalogue, &sel.textes, liste.single()) else { return };
     let ecran = fenetres.single().map_or(0.0, |f| f.width() / crate::accessibilite::echelle_ui());
     let large = GAUCHE + LARGEUR + MARGE <= ecran;
-    let rail = cargos(s, &sel.selection.0).first().is_some_and(|n| sur_rail(s, *n));
+    let cargos = cargos(s, &sel.selection.0);
+    let rail = cargos.first().is_some_and(|n| sur_rail(s, *n));
     let mut quais = lieux.quais(s);
-    quais.retain(|q| q.rail == rail);
-    let voulues = (listes(p, &quais, c, t), p.clone(), Mise { large, rail });
+    quais.retain(|q| q.rail() == rail);
+    let (navires, mer) = (types(s, c, &cargos), Mer { marees: terrain.marees(), heure: s.heure(0.0) });
+    let reserve = |q: &Quai| bassins::reserve(&q.escale?, &navires, q.pos, mer);
+    let voulues = (listes(p, &quais, reserve, (c, t)), p.clone(), Mise { large, rail });
     if faite.as_ref() == Some(&voulues) {
         return;
     }

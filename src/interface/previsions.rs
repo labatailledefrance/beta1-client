@@ -4,11 +4,12 @@
 //! météo à deux jours.
 
 use beta1_common::geo::TileId;
+use beta1_common::marees::PORTEE_COTE;
 use beta1_common::protocol::{MeteoLocale, PrevisionVue};
 use bevy::prelude::*;
 
 use super::barre::{Contenu, MenuBarre, MenuOuvert};
-use crate::annuaire::{Annuaire, Jour, PORTEE, phase};
+use crate::annuaire::{Annuaire, Jour, phase};
 use crate::app::{StateRes, VueRes};
 use crate::charte::*;
 use crate::ciel::{self, date_locale};
@@ -128,7 +129,7 @@ fn ecrire_marees(p: &mut ChildSpawnerCommands, a: Option<&Option<Annuaire>>) {
     let a = match a {
         Some(Some(a)) => a,
         Some(None) => {
-            let portee = crate::commandement::distance(PORTEE);
+            let portee = crate::commandement::distance(PORTEE_COTE);
             p.spawn(texte(format!("Aucune côte à moins de {portee} de la vue."), 17.0, DOUX));
             return;
         }
