@@ -20,10 +20,10 @@ use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 
+use beta1_common::asset::{IdAsset, Place, modele_valide};
+
 use crate::relief::lineaire;
 
-/// Dossier des véhicules dans la publication d'assets : un fichier par modèle.
-pub const DOSSIER: &str = "modeles/vehicules";
 /// Fichier des constructions (HESCO, mur Bremer, conteneurs), même format : grand côté sur X,
 /// origine au centre de l'emprise, au sol.
 pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
@@ -49,12 +49,9 @@ const ETENDUE_MAX: f32 = 200.0;
 /// Coordonnées de texture au plus (répétées : au-delà de 1).
 const UV_MAX: f32 = 1000.0;
 
-/// Chemin du fichier d'un véhicule, si son nom est sûr dans une URL (`[a-z0-9-]`).
+/// Chemin du fichier d'un véhicule dans la publication d'assets, si c'est un nom de modèle.
 pub fn chemin(nom: &str) -> Option<String> {
-    let sur = !nom.is_empty()
-        && nom.len() <= 64
-        && nom.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-');
-    sur.then(|| format!("{DOSSIER}/{nom}.p24v"))
+    IdAsset::lire(nom).filter(|_| modele_valide(nom)).map(|id| id.chemin(Place::Vehicule))
 }
 
 /// Genre du modèle.
@@ -486,7 +483,9 @@ pub mod tests {
     #[test]
     fn chemins() {
         assert_eq!(chemin("nh90-caiman").as_deref(), Some("modeles/vehicules/nh90-caiman.p24v"));
+        assert_eq!(chemin("m:leclerc").as_deref(), Some("modeles/vehicules/m/leclerc.p24v"));
         assert!(chemin("../secret").is_none());
+        assert!(chemin("m/leclerc").is_none());
         assert!(chemin("").is_none());
         assert!(chemin("A").is_none());
     }

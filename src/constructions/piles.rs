@@ -12,6 +12,7 @@ use std::f32::consts::{PI, TAU};
 use bevy::prelude::*;
 
 use beta1_common::affichage::GenreModele;
+use beta1_common::asset::variante;
 use beta1_common::catalogue::Catalogue;
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
@@ -134,7 +135,7 @@ fn lots<'a>(
     let mut ajouter = |ressource: u16, quantite: f32, prefixes: [&str; 3]| {
         let Some(t) = c.ressources().get(usize::from(ressource)).filter(|_| quantite > 0.0) else { return };
         let Some(f) = famille(&t.id) else { return };
-        let Some(modele) = prefixes.iter().map(|p| format!("{p}{f}")).find(|m| existe(m)) else { return };
+        let Some(modele) = prefixes.iter().map(|p| variante(p, f, "")).find(|m| existe(m)) else { return };
         let par = emballages.palette.par_colis(t);
         *piles.entry(modele).or_default() += if par > 0.0 { quantite / par } else { quantite };
     };

@@ -6,6 +6,7 @@
 //! Logique pure (lecture, validation, ligne d'état), testée en natif ; les
 //! requêtes HTTP sont dans `reseau`.
 
+use beta1_common::asset::{Place, modele_du_chemin};
 use beta1_common::index::NationalIndex;
 use serde::Deserialize;
 
@@ -152,6 +153,13 @@ pub fn fichiers(manifeste: &str) -> usize {
     entrees(manifeste).count()
 }
 
+/// Modèles de constructions qui ont leur propre fichier dans une publication d'assets : ceux des mods, et ceux qui
+/// prennent la place d'un modèle du jeu (F-03).
+pub fn constructions(manifeste: &str) -> Vec<String> {
+    let chemins = entrees(manifeste).filter_map(|l| l.split_once("  ")).map(|(_, chemin)| chemin);
+    chemins.filter(|c| modele_du_chemin(c, Place::Construction).is_some()).map(str::to_owned).collect()
+}
+
 /// Ce que le client sait des données.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EtatDonnees {
@@ -175,6 +183,8 @@ pub struct EtatDonnees {
     /// La publication a une carte de fond (ligne `carte` du MANIFESTE).
     pub carte: bool,
     pub fichiers: Option<usize>,
+    /// Fichiers de la publication d'assets qui portent un seul modèle de construction.
+    pub constructions: Option<Vec<String>>,
     pub erreur: Option<String>,
 }
 
@@ -250,6 +260,13 @@ mod tests {
         assert!(a_une_carte("publication a\ncarte 1b192b38371751e7\n"));
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
         assert_eq!(fichiers(a), 2);
+        assert!(constructions(a).is_empty());
+        let mods = "aa  modeles/constructions.p24v\nbb  modeles/constructions/hesco.p24v\n\
+                    cc  modeles/constructions/m/bunker.p24v\ndd  modeles/vehicules/m/leclerc.p24v\n";
+        assert_eq!(
+            constructions(&format!("{a}{mods}")),
+            ["modeles/constructions/hesco.p24v", "modeles/constructions/m/bunker.p24v"]
+        );
     }
 
     #[test]
