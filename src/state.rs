@@ -1278,7 +1278,16 @@ pub(crate) mod tests {
         };
         s.receive(&controle(vec![]));
         assert_eq!((s.bilan.is_some(), s.version_communes), (true, 0));
-        let brest = EtatCommune { code: 29019, zombies: 3, corps: 0, mairie: false, incinerateur: false, colons: 0 };
+        let brest = EtatCommune {
+            code: 29019,
+            zombies: 3,
+            corps: 0,
+            mairie: false,
+            incinerateur: false,
+            colons: 0,
+            malades: 0,
+            hygiene: Default::default(),
+        };
         s.receive(&controle(vec![brest]));
         assert_eq!((s.communes.len(), s.version_communes), (1, 1));
         assert_eq!(s.invalid, 0);
@@ -1363,7 +1372,16 @@ pub(crate) mod tests {
         assert_eq!(s.alertes, vec![a]);
         // Vue contrôle : les communes reçues s'ajoutent à celles déjà connues.
         use beta1_common::protocol::{Bilan, EtatCommune};
-        let c = |code, zombies| EtatCommune { code, zombies, corps: 0, mairie: false, incinerateur: false, colons: 0 };
+        let c = |code, zombies| EtatCommune {
+            code,
+            zombies,
+            corps: 0,
+            mairie: false,
+            incinerateur: false,
+            colons: 0,
+            malades: 0,
+            hygiene: Default::default(),
+        };
         let bilan = Bilan { elimines: 3, incineres: 0, restants: 40 };
         s.receive(&ServerMessage::Controle { tick: 9, bilan, communes: vec![c(1, 10), c(2, 30)] }.encode());
         s.receive(&ServerMessage::Controle { tick: 10, bilan, communes: vec![c(2, 0)] }.encode());

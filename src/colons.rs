@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{Consigne, NavireVue};
+use beta1_common::protocol::{Consigne, Hygiene, NavireVue};
 
 use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
@@ -25,6 +25,13 @@ pub type Logements = Vec<(u64, u32)>;
 /// Un nombre de colons, en mots.
 pub fn en_mots(n: u32) -> String {
     format!("{} colon{}", crate::nombres::milliers(u64::from(n)), if n > 1 { "s" } else { "" })
+}
+
+/// Ce qui rend malade dans une colonie, corps et froid à part (A-17), en mots, du pire au moindre ; vide : rien.
+pub fn causes(h: Hygiene) -> String {
+    let toutes =
+        [(h.eau_douteuse, "eau non potable"), (h.entasses, "logements trop pleins"), (h.eaux_usees, "eaux usées")];
+    toutes.into_iter().filter(|x| x.0).map(|x| x.1).collect::<Vec<_>>().join(", ")
 }
 
 /// Colons présents dans le bâtiment `b` (sa tile, son identifiant).
