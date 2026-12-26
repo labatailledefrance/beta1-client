@@ -7,10 +7,11 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
+use beta1_common::assise::au_plus_haut;
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 
-use super::{Vue, base_au_sol, vues};
+use super::{Vue, vues};
 use crate::app::{StateRes, VueRes};
 
 /// Constructions retenues autour du centre de la vue (m) : les zombies sont montrés à moins de 1 km.
@@ -48,7 +49,7 @@ impl Sommets {
         l.iter()
             .filter_map(|&k| {
                 let (e, haut) = &self.piles[k];
-                let (base, _) = base_au_sol(e, &altitude)?;
+                let (base, _) = au_plus_haut(e, &altitude)?;
                 Some((base + haut - sol) * (1.0 - e.distance(p) / PENTE).max(0.0))
             })
             .fold(0.0, f32::max)

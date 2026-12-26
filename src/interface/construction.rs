@@ -1,6 +1,6 @@
 //! Panneaux de l'affichage Construction (F2) : catégories, éléments du
 //! catalogue, plans ([`super::plans`]), fiche de l'élément choisi (coût détaillé, d'une ligne entière pendant
-//! un glisser, et stock des dépôts à sa portée des matériaux, remblai, bâtisseurs,
+//! un glisser, et stock des dépôts à sa portée des matériaux, remblai et sa coupe ([`coupe`]), bâtisseurs,
 //! durée selon leur nombre, emprise, effet sur les zombies, ce que rend son démontage), l'outil Démonter, la
 //! liste des chantiers, réparations et démontages proches avec le total de ce qui leur
 //! manque, et l'étiquette qui suit le fantôme (accroche, remblai,
@@ -14,11 +14,11 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
 use super::defilement::{self, Borne, MARGE};
-use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, panneau, plans};
+use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, coupe, panneau, plans};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
-use crate::constructions::{Accroche, Onglet, Outil, Placement, Pose, face_aux_zombies};
+use crate::constructions::{Accroche, Onglet, Outil, Pose, face_aux_zombies};
 use crate::nombres::nombre;
 use crate::textes::{Textes, minuscule};
 
@@ -48,6 +48,9 @@ const HAUTEUR_IMAGE: f32 = 74.0;
 const RAYON_LISTE: f32 = 2000.0;
 /// Chantiers listés au plus, les bloqués d'abord, puis les plus proches.
 const LIGNES_CHANTIERS: usize = 8;
+
+/// Remblai (m³) à partir duquel on en parle.
+pub(super) const REMBLAI_DIT: f32 = 0.05;
 
 /// Une ligne de fiche ou de liste : texte de gauche, texte de droite, couleur.
 pub(super) type Ligne = (String, String, Color);
@@ -361,13 +364,13 @@ fn lignes_demontage() -> Vec<Ligne> {
     ]
 }
 
-/// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne).
+/// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne), sur `terre` m³ de remblai en tout.
 #[allow(clippy::too_many_arguments)]
 fn lignes_fiche(
     t: &TypeConstruction,
     c: &Catalogue,
     textes: &Textes,
-    placement: Option<&Placement>,
+    terre: f32,
     depots: &[DepotVue],
     ici: Pos,
     batisseurs_choisis: &[&TypeUnite],
@@ -396,8 +399,11 @@ fn lignes_fiche(
         };
         l.push((nom, format!("{} · {txt}", nombre(*q)), couleur));
     }
-    if let Some(p) = placement.filter(|p| p.remblai > 0.05) {
-        l.push(("Terre de remblai".to_owned(), format!("{} m³ · sur place", nombre(p.remblai)), PAPIER));
+    // Une ligne : la durée d'un élément moyen.
+    let travail = t.duree_sur(terre / n as f32);
+    if terre > REMBLAI_DIT {
+        let plus = duree(travail - t.duree);
+        l.push(("Terre de remblai".to_owned(), format!("{} m³ · {plus} de plus", nombre(terre)), PAPIER));
     }
     if !manque.is_empty() {
         l.push((format!("Manque {} : le chantier attendra une livraison.", manque.join(", ")), String::new(), CUIVRE));
@@ -417,7 +423,7 @@ fn lignes_fiche(
     l.push(("Choisis".to_owned(), choisis.0, choisis.1));
     l.push((
         "Durée".to_owned(),
-        format!("{} à {} · {} à {}", duree(t.duree), t.batisseurs_min, duree(t.duree / 2.0), 2 * t.batisseurs_min),
+        format!("{} à {} · {} à {}", duree(travail), t.batisseurs_min, duree(travail / 2.0), 2 * t.batisseurs_min),
         PAPIER,
     ));
     l.push(("Matériaux".to_owned(), format!("dépôts à {} m", nombre(t.portee_materiaux)), PAPIER));
@@ -437,7 +443,7 @@ fn lignes_fiche(
         l.push(("Dépôt".to_owned(), format!("sert les unités à {} m", nombre(rayon)), PAPIER));
     }
     let rendu = nombre((t.solidite.recuperation * 100.0).round());
-    let demontage = format!("{} · rend {rendu} % des matériaux", duree(t.duree * t.solidite.demontage));
+    let demontage = format!("{} · rend {rendu} % des matériaux", duree(travail * t.solidite.demontage));
     l.push(("Démontage".to_owned(), demontage, PAPIER));
     l
 }
@@ -450,10 +456,11 @@ pub(super) fn fiche(
     vue: Res<VueRes>,
     pose: Res<Pose>,
     fiche: Query<Entity, With<Fiche>>,
-    mut faite: Local<Vec<Ligne>>,
+    mut faite: Local<(Vec<Ligne>, Option<coupe::Coupe>)>,
 ) {
     let (Some(c), Some(textes), Some(v)) = (&state.0.catalogue, &sel.textes, &vue.0) else { return };
     let Ok(f) = fiche.single() else { return };
+    let mut en_coupe = None;
     let choisies = || state.0.unites.iter().filter(|u| sel.selection.0.contains(&u.numero));
     let depots = &state.0.depots;
     let voulue = match pose.outil {
@@ -463,8 +470,13 @@ pub(super) fn fiche(
             let sait = choisies().filter(|u| state.0.sait_batir(t, u));
             let choisis: Vec<&TypeUnite> = sait.filter_map(|u| c.unites().get(usize::from(u.genre))).collect();
             let mut l = vec![(textes.nom_construction(c, g), String::new(), PAPIER)];
-            let n = pose.ligne.as_ref().map_or(1, |x| x.elements.iter().filter(|e| e.refus.is_none()).count().max(1));
-            l.extend(lignes_fiche(t, c, textes, pose.placement.as_ref(), depots, ici, &choisis, n));
+            let retenus = || pose.ligne.iter().flat_map(|x| &x.elements).filter(|e| e.refus.is_none());
+            let (n, terre) = match &pose.placement {
+                Some(p) if retenus().next().is_none() => (1, p.remblai),
+                _ => (retenus().count().max(1), retenus().map(|e| e.remblai).sum()),
+            };
+            l.extend(lignes_fiche(t, c, textes, terre, depots, ici, &choisis, n));
+            en_coupe = pose.placement.as_ref().and_then(|p| coupe::Coupe::de(t, p));
             l
         }
         Outil::Plan(k) => {
@@ -476,12 +488,13 @@ pub(super) fn fiche(
         Outil::Demonter => lignes_demontage(),
         Outil::Aucun => vec![("Choisissez un élément ou un plan à construire.".to_owned(), String::new(), DOUX)],
     };
+    let voulue = (voulue, en_coupe);
     if *faite == voulue {
         return;
     }
     commands.entity(f).despawn_children();
     commands.entity(f).with_children(|i| {
-        for (k, (gauche, droite, couleur)) in voulue.iter().enumerate() {
+        for (k, (gauche, droite, couleur)) in voulue.0.iter().enumerate() {
             if k == 0 && pose.outil != Outil::Aucun {
                 i.spawn(titre(gauche, 24.0));
                 continue;
@@ -493,6 +506,9 @@ pub(super) fn fiche(
                         r.spawn(texte(droite.clone(), 18.0, *couleur));
                     }
                 });
+        }
+        if let Some(x) = &voulue.1 {
+            coupe::poser(i, x);
         }
     });
     *faite = voulue;
@@ -614,7 +630,7 @@ fn textes_etiquette(pose: &Pose, nom: impl Fn(u16) -> String) -> Option<(String,
         (None, Accroche::Cote(g)) => format!("Accroché au {} voisin", minuscule(&nom(g))),
         (None, Accroche::Dessus) => format!("Empilé sur le {} (niveau {})", minuscule(&nom(p.genre)), p.niveau + 1),
     };
-    let haut = if p.remblai > 0.05 { format!("{haut} · remblai {} m³", nombre(p.remblai)) } else { haut };
+    let haut = if p.remblai > REMBLAI_DIT { format!("{haut} · remblai {} m³", nombre(p.remblai)) } else { haut };
     let touches = "clic : poser · glisser : une ligne · Maj : dessus · R pivoter · Alt pose libre";
     Some((haut, touches, p.refus.is_some()))
 }
