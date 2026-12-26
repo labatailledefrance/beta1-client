@@ -14,7 +14,7 @@ use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{BATIE, EtatProduction};
 
-use crate::actions::{BarresPlacees, nom};
+use crate::actions::{BarresPlacees, nom, nom_aeronef};
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
@@ -151,9 +151,11 @@ fn actions(
     let tours = crate::postes::Tours::de(state);
     for a in &state.actions {
         let n = a.numero;
+        let mut libelle = nom(a.genre);
         let ici = if let Some(u) = state.unites.iter().find(|u| u.numero == n) {
             Some((u.pos, if u.vehicule.is_some() { 4.5 } else { tours.hauteur(u.pos) + 2.6 }))
         } else if let Some(x) = state.aeronefs.iter().find(|x| x.numero == n) {
+            libelle = nom_aeronef(a.genre);
             Some((x.pos, 7.0 + ex.hauteur(n).unwrap_or(f32::from(x.hauteur) / 10.0)))
         } else if let Some(x) = state.trains.iter().find(|x| x.numero == n) {
             Some((x.pos(), 6.0))
@@ -162,7 +164,7 @@ fn actions(
         };
         if let Some((p, h)) = ici {
             let pos = ex.position(n).unwrap_or(p);
-            v.push(Action { pos, hauteur: Some(h), nom: nom(a.genre), part: f32::from(a.part), etat: None });
+            v.push(Action { pos, hauteur: Some(h), nom: libelle, part: f32::from(a.part), etat: None });
         }
     }
     v.extend(state.zones_actives.iter().map(|z| Action {

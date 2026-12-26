@@ -41,6 +41,14 @@ impl Types {
         ici.min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
 
+    /// On entretient les aéronefs en `p` : dans l'emprise d'une base tenue qui le fait, comme le serveur en juge.
+    pub fn entretient(&self, c: &Catalogue, lieux: &Lieux, presents: &Presents, p: Pos) -> bool {
+        self.ceux(c, |t| t.entretien).into_iter().any(|k| {
+            let ici = |g: &Garde| lieux.lieux()[k].pos.distance(p) <= g.genre.rayon;
+            self.garde(c, lieux, presents, k).is_some_and(|g| g.tenu() && ici(&g))
+        })
+    }
+
     /// Lieux dont `garder` retient le type.
     pub fn ceux(&self, c: &Catalogue, garder: impl Fn(&TypeLieu) -> bool) -> Vec<usize> {
         let sien = |t: &Option<u16>| t.is_some_and(|t| garder(&c.lieux()[usize::from(t)]));
@@ -115,6 +123,8 @@ pub(crate) mod tests {
             unites: vec![IdUnite(1)],
             regiments: vec![],
             instruction: false,
+            atelier: None,
+            entretien: id == "aerodrome",
             redemarrage: None,
             groupes: None,
             recettes: vec![],
@@ -162,6 +172,9 @@ pub(crate) mod tests {
         // La base d'un point : la plus proche dont l'emprise le couvre.
         let base = |x: f32| types.base(&c, &lieux, &presents, BREST.offset([x, 0.0])).map(|g| g.il_faut);
         assert_eq!((base(100.0), base(400.0), base(1200.0)), (Some(10), Some(100), None));
+        // On n'entretient les aéronefs qu'à l'aérodrome, dont la garnison est là ; pas à l'aéroport, sans la sienne.
+        let entretient = |x: f32| types.entretient(&c, &lieux, &presents, BREST.offset([x, 0.0]));
+        assert_eq!((entretient(100.0), entretient(1000.0)), (true, false));
         assert_eq!((exigee(&c, "aerien"), exigee(&c, "gares")), (10, 0));
     }
 }

@@ -11,7 +11,7 @@ use beta1_common::geo::Pos;
 use beta1_common::lieux::Lieu;
 use beta1_common::protocol::{Consigne, EtatProduction, ProductionVue, TICKS_PER_SECOND};
 
-use crate::commandement::duree;
+use crate::nombres::duree;
 use crate::textes::Textes;
 
 /// Un site : sa catégorie de lieux, son rang dans celle-ci.

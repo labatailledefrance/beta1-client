@@ -51,12 +51,24 @@ pub fn precise(q: f32, unite: Option<UniteCompte>) -> String {
     format!("{},{} {symbole}", dixiemes / 10, dixiemes % 10)
 }
 
+/// Durée en secondes, arrondie à la minute : « ≈ 5 min », « ≈ 1 h 20 », « ≈ 13 j 4 h ».
+pub fn duree(s: f32) -> String {
+    let mn = (s / 60.0).round().max(1.0) as u32;
+    match (mn, mn / 60) {
+        (0..60, _) => format!("≈ {mn} min"),
+        (_, h @ 0..24) => format!("≈ {h} h {:02}", mn % 60),
+        (_, h) => format!("≈ {} j {} h", h / 24, h % 24),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_la_francaise() {
+        assert_eq!(duree(4_800.0), "≈ 1 h 20");
+        assert_eq!(duree(28.5 * 3_600.0), "≈ 1 j 4 h");
         assert_eq!(milliers(693_905), "693\u{202f}905");
         assert_eq!(milliers(12), "12");
         assert_eq!(arrondi(-3.0), "0");

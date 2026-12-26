@@ -756,6 +756,7 @@ pub(crate) mod tests {
                 heliportage: Some(beta1_common::catalogue::Heliportage { chargement: 90.0 }),
                 saut: None,
                 ejection: None,
+                entretien: None,
                 ravitailleur: None,
                 perche: false,
                 ecopage: None,
@@ -887,6 +888,7 @@ pub(crate) mod tests {
             emplacement: None,
             pont: None,
             munitions: 0,
+            potentiel: 255,
             fret: None,
             charge: None,
         }

@@ -244,6 +244,12 @@ impl CarteLieux {
         self.types.base(c, l, &s.garnisons, p).is_none_or(|g| g.tenu())
     }
 
+    /// On entretient les aéronefs en `p` ; vrai aussi tant qu'on ne connaît pas les lieux.
+    pub(crate) fn entretient(&self, s: &ClientState, p: Pos) -> bool {
+        let (Some(c), Some(l)) = (&s.catalogue, &self.lieux) else { return true };
+        self.types.entretient(c, l, &s.garnisons, p)
+    }
+
     /// Pourquoi un dépôt est fermé ; `None` : il est ouvert, ou en ruine, ce que sa ligne dit déjà.
     pub(crate) fn ferme(&self, s: &ClientState, textes: &Textes, d: &DepotVue) -> Option<String> {
         if !d.ferme || d.ruine.is_some() {

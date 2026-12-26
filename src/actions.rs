@@ -33,6 +33,11 @@ pub fn nom(g: GenreAction) -> &'static str {
     }
 }
 
+/// Nom d'une action d'un aéronef : ce qui répare un véhicule l'entretient.
+pub fn nom_aeronef(g: GenreAction) -> &'static str {
+    if g == GenreAction::Reparation { "Entretien" } else { nom(g) }
+}
+
 /// Nom d'une tâche, celui de l'ordre qui la donne.
 pub fn nom_tache(t: Tache) -> &'static str {
     match t {
@@ -67,7 +72,7 @@ pub fn tache(choisies: &BTreeSet<u32>, unites: &[UniteVue]) -> Option<Tache> {
 }
 
 /// Se fait sans ordre, l'unité tient sa position pendant ce temps : le plein, les munitions,
-/// les soins, la réparation en atelier.
+/// les soins, la réparation en atelier, l'entretien d'un aéronef.
 fn sans_ordre(g: GenreAction) -> bool {
     matches!(g, GenreAction::Carburant | GenreAction::Munitions | GenreAction::Soins | GenreAction::Reparation)
 }

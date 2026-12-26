@@ -279,6 +279,7 @@ mod tests {
             heliportage: None,
             saut: None,
             ejection: None,
+            entretien: None,
             ravitailleur: None,
             perche: false,
             ecopage: None,

@@ -422,6 +422,7 @@ mod tests {
             emplacement: None,
             pont: None,
             munitions: 0,
+            potentiel: 255,
             fret: None,
             charge: None,
         };
@@ -453,6 +454,7 @@ mod tests {
             emplacement: None,
             pont: None,
             munitions: 0,
+            potentiel: 255,
             fret: None,
             charge: None,
         };
