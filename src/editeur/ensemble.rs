@@ -69,7 +69,8 @@ pub fn coller(copies: &[Copie], centre: Lieu) -> Vec<(Lieu, f64, Detail)> {
             let mut d = k.detail.clone();
             match &mut d {
                 Detail::Navire { nom, a_bord, .. } => (*nom, *a_bord) = (None, None),
-                Detail::Groupe { a_bord, .. } => *a_bord = None,
+                Detail::Aeronef { emport, .. } => emport.pont = None,
+                Detail::Groupe { a_bord, .. } | Detail::Formation { a_bord, .. } => *a_bord = None,
                 _ => {}
             }
             (lieu, k.cap, d)
@@ -118,5 +119,19 @@ mod tests {
         // Centre (100,67 ; 200) : les écarts sont gardés autour du point visé.
         assert!(proche(xs[1] - xs[0], 2.0) && proche(xs[2], xs[0]), "{xs:?}");
         assert!(collees.iter().all(|(l, cap, _)| proche(l.y, 2000.0) && *cap == 45.0));
+    }
+
+    #[test]
+    fn rien_ne_se_colle_a_bord() {
+        let detail = Detail::Formation {
+            modele: "section".into(),
+            regiment: Some("ri-126".into()),
+            rayon_degage: None,
+            a_bord: Some("pha".into()),
+        };
+        let o = Objet { detail, id: Id { genre: Genre::Formation, rang: 0 }, ..objet(0, 1.0, 2.0, 90.0, 0) };
+        let collees = coller(&copier(&[&o]), Lieu { zone: 0, x: 10.0, y: 20.0 });
+        let Detail::Formation { regiment, a_bord, .. } = &collees[0].2 else { panic!("{collees:?}") };
+        assert_eq!((regiment.as_deref(), a_bord.as_deref(), collees[0].1), (Some("ri-126"), None, 90.0));
     }
 }

@@ -1,6 +1,6 @@
-//! Éditeur de scénario (F-03, G-06) : on pose des soldats, des véhicules, des aéronefs, des
-//! navires, des constructions déjà bâties et des dépôts sur le relief, et l'éditeur écrit le
-//! fichier TOML du scénario d'un mod. Le client en [`Mode::Editeur`] lui donne le monde, la
+//! Éditeur de scénario (F-03, G-06) : on pose des soldats, des véhicules, des formations
+//! entières (D-01), des aéronefs, des navires, des constructions déjà bâties et des dépôts sur
+//! le relief, et l'éditeur écrit le fichier TOML du scénario d'un mod. Le client en [`Mode::Editeur`] lui donne le monde, la
 //! caméra et la connexion au serveur du contenu (catalogue et modèles).
 //!
 //! On l'ouvre par « Éditeur de scénario » au menu principal (on y choisit le serveur du
@@ -12,20 +12,29 @@
 //!
 //! - [`document`] : le fichier du scénario, lu et réécrit sans perte (logique pure) ;
 //! - [`historique`] : annuler et rétablir (logique pure) ;
-//! - [`placement`] : places des membres d'un groupe, objet sous le curseur (logique pure) ;
+//! - [`placement`] : places des membres d'un groupe et d'une formation, ce que devient une
+//!   formation décomposée, objet sous le curseur (logique pure) ;
 //! - [`ensemble`] : plusieurs objets à la fois, copier-coller, pose à la chaîne (logique pure) ;
 //! - `plan` : les constructions choisies, écrites en plan de pose du mod (logique pure) ;
-//! - `types` : ce que l'éditeur sait du catalogue reçu (logique pure) ;
+//! - `types` : ce que l'éditeur sait du catalogue reçu ;
 //! - `jugement` : ce que le serveur refuserait du scénario au démarrage (logique pure) ;
-//! - [`app`] : l'éditeur dans Bevy (interface egui, souris, dessin, enregistrement).
+//! - `flotte` : ce que portent les navires, et ce que le serveur en refuserait (logique pure) ;
+//! - `action` : ce que l'interface demande ;
+//! - `proprietes` : les propriétés de l'objet choisi (egui) ;
+//! - `dessin` : les objets dans le monde (modèles, traits) ;
+//! - [`app`] : l'éditeur dans Bevy (interface egui, souris, enregistrement).
 
+mod action;
 pub mod app;
+mod dessin;
 pub mod document;
 pub mod ensemble;
+mod flotte;
 pub mod historique;
 mod jugement;
 pub mod placement;
 mod plan;
+mod proprietes;
 mod types;
 
 use std::path::PathBuf;
