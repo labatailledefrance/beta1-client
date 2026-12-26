@@ -204,6 +204,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ExplosionNucleaire => "Explosion nucléaire",
         GenreAlerte::ColonieMenacee => "Colonie menacée",
         GenreAlerte::ColonieAffamee => "Colonie affamée",
+        GenreAlerte::ColonieMalade => "Maladies dans une colonie",
         GenreAlerte::PocheABout => "Survivants à bout de vivres",
         GenreAlerte::InstructionFinie => "Instruction finie",
         GenreAlerte::CentraleEnMarche => "Centrale en marche",
@@ -280,6 +281,7 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
     } else if let (
         GenreAlerte::ColonieMenacee
         | GenreAlerte::ColonieAffamee
+        | GenreAlerte::ColonieMalade
         | GenreAlerte::CommuneSure
         | GenreAlerte::HordeTropForte,
         Some(c),
@@ -689,6 +691,7 @@ mod tests {
         assert_eq!(mots(GenreAlerte::PontDetruit), "Pont détruit");
         assert_eq!(mots(GenreAlerte::Vote), "Vote ouvert · n° 5");
         assert_eq!(mots(GenreAlerte::ColonieAffamee), "Colonie affamée", "communes pas encore reçues");
+        assert_eq!(mots(GenreAlerte::ColonieMalade), "Maladies dans une colonie");
         assert_eq!(mots(GenreAlerte::PocheABout), "Survivants à bout de vivres", "scénario pas encore connu");
         assert_eq!(mots(GenreAlerte::LieuSansCourant), "Lieu sans courant", "lieux pas encore reçus");
         let communes = crate::energie::tests::communes();
