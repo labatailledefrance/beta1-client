@@ -401,13 +401,11 @@ impl<'a> Contexte<'a> {
         v
     }
 
-    /// Choisis qui suivent des points de passage (D-02) : unités au sol et navires, vus ou non.
-    pub fn marcheurs(&self) -> Vec<u32> {
-        let volent = self.state.positions.iter().filter(|p| p.sorte == Sorte::Aeronef);
-        let volent: BTreeSet<u32> = volent.map(|p| p.numero).collect();
-        let au_sol = self.unites.iter().map(|u| u.numero).filter(|n| self.choisi(*n));
-        let loin = self.lointaines().into_iter().filter(|n| !volent.contains(n));
-        au_sol.chain(self.navires_choisis()).chain(loin).collect()
+    /// Choisis qui suivent des points de passage (D-02) : unités au sol, navires et aéronefs, vus ou non.
+    pub fn itinerants(&self) -> Vec<u32> {
+        let unites = self.unites.iter().map(|u| u.numero);
+        let proches = unites.chain(self.aeronefs.iter().map(|a| a.numero)).filter(|n| self.choisi(*n));
+        proches.chain(self.navires_choisis()).chain(self.lointaines()).collect()
     }
 
     /// Navire sous `p` que des engins de débarquement, ou les hélicoptères choisis, peuvent vider.

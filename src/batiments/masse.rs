@@ -2,14 +2,16 @@
 //! épaisseur ni relief ; le shader des façades ([`super::facade`]) y dessine fenêtres et portes.
 
 use super::corps::Corps;
+use super::edifices::{FRUIT_DU_PHARE, tour_de_phare};
 use super::etude::Etude;
-use super::famille::{Famille, etages};
+use super::famille::{Famille, bois, etages, taille};
 use super::matiere::{Fini, Mat, fini};
-use super::natures::Clocher;
+use super::natures::{Clocher, POSE_DES_AILES, ailes, fut_de_moulin};
 use super::trousse::{P2, P3, aretes, dist};
 use super::{BRULE, ENFOUI, ETAGE, facade};
 use crate::grain;
 use crate::relief::Maillage;
+use std::f32::consts::TAU;
 
 /// Teinte d'un sommet : couleur linéaire, couche du grain en alpha (`grain::alpha`).
 pub type Couleur = [f32; 4];
@@ -77,6 +79,42 @@ impl Maillage {
         self.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
     }
 
+    /// Quadrilatère, dans le sens direct vu de dehors : points, normales et `uv` (m) de ses coins.
+    fn quadrilatere(&mut self, points: [P3; 4], normales: [P3; 4], uv: [P2; 4], c: Couleur) {
+        let i = self.positions.len() as u32;
+        self.positions.extend(points);
+        self.normales.extend(normales);
+        self.couleurs.extend([c; 4]);
+        self.uv.extend(uv);
+        self.uv_b.extend([[0.0; 2]; 4]);
+        self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+
+    /// Surface de révolution autour de la verticale de `o`, lisse : son profil (rayon, altitude), du
+    /// bas vers le haut ; `teinte` : couleur d'une facette, selon son angle depuis `cap`.
+    fn tourner(&mut self, o: P3, cap: f32, profil: &[P2], teinte: impl Fn(f32) -> Couleur) {
+        let pas = TAU / FACETTES as f32;
+        for w in profil.windows(2) {
+            let ([r0, z0], [r1, z1]) = (w[0], w[1]);
+            let l = (r1 - r0).hypot(z1 - z0).max(1e-4);
+            let (nr, nz) = ((z1 - z0) / l, (r0 - r1) / l);
+            for k in 0..FACETTES {
+                let coins = [(k, r0, z0, 0.0), (k + 1, r0, z0, 0.0), (k + 1, r1, z1, l), (k, r1, z1, l)];
+                let dir = |k: usize| (cap + k as f32 * pas).sin_cos();
+                let points = coins.map(|(k, r, z, _)| {
+                    let (s, c) = dir(k);
+                    [o[0] + r * c, o[1] + r * s, o[2] + z]
+                });
+                let normales = coins.map(|(k, ..)| {
+                    let (s, c) = dir(k);
+                    [nr * c, nr * s, nz]
+                });
+                let uv = coins.map(|(k, r, _, v)| [k as f32 * pas * r, z0 + v]);
+                self.quadrilatere(points, normales, uv, teinte((k as f32 + 0.5) * pas));
+            }
+        }
+    }
+
     /// Ajoute les pièces d'un autre maillage.
     pub fn joindre(&mut self, autre: Maillage) {
         let i0 = self.positions.len() as u32;
@@ -88,6 +126,9 @@ impl Maillage {
         self.indices.extend(autre.indices.into_iter().map(|i| i + i0));
     }
 }
+
+/// Facettes d'une surface de révolution vue de loin.
+const FACETTES: usize = 20;
 
 fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -217,11 +258,14 @@ pub fn emprise(b: &Corps<'_>) -> Vec<[P2; 3]> {
 /// Ajoute au maillage un bâtiment debout (états 0 et 1, noirci ou non), posé dans la tile.
 pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
     let noir = |c: Couleur| if etat & BRULE != 0 { suie(c, 0.45) } else { c };
+    if e.f == Famille::Phare {
+        return phare(m, e, noir);
+    }
     let (b, mur, toit) = (&e.b, noir(couleur(e.p.mur, false)), noir(couleur(e.p.toit, true)));
     murs(m, e, mur, drapeaux(e, etat), |p, q| e.t.profil(p, q), None);
     if e.t.est_plate() {
         let c = match e.f {
-            Famille::Fort | Famille::Arc | Famille::Arene | Famille::Monument | Famille::Tour | Famille::Phare => {
+            Famille::Fort | Famille::Arc | Famille::Arene | Famille::Monument | Famille::Tour => {
                 [mur[0], mur[1], mur[2], grain::alpha(8, true)]
             }
             Famille::Annexe => toit,
@@ -253,6 +297,63 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
     }
     if let Some(c) = &e.clocher {
         clocher(m, e, c, mur, toit);
+    }
+    if e.f == Famille::Moulin {
+        ailes_de_moulin(m, b, noir(couleur(bois(0x6f5f4c), true)));
+    }
+}
+
+/// Phare : soubassement, tour blanche du côté de la façade, galerie, lanterne et coupole.
+fn phare(m: &mut Maillage, e: &Etude<'_>, noir: impl Fn(Couleur) -> Couleur) {
+    let b = &e.b;
+    let [r, zs, zt] = tour_de_phare(b);
+    let teinte = |f: Fini| noir(couleur(f, true));
+    let (pierre, blanc, rouge) = (teinte(taille(0xaaa497)), teinte(e.p.mur), teinte(e.p.toit));
+    murs(m, e, noir(couleur(taille(0xaaa497), false)), 0, |p, q| vec![[0.0, zs], [dist(p, q), zs]], None);
+    for t in emprise(b) {
+        m.face(&t.map(|p| poser(b, p, zs)), &t, pierre);
+    }
+    let rt = r * (1.0 - FRUIT_DU_PHARE);
+    // La façade est au sud du repère, comme de près.
+    let tour = |a: f32| if a.sin() < -0.45 { blanc } else { pierre };
+    m.tourner(b.origine, b.ang, &[[r, zs], [rt, zt]], tour);
+    let (rg, rl, za) = (rt + 0.8, (rt * 0.58).clamp(0.8, 1.7), zt + 0.2);
+    let (zv, zc) = (za + 1.27, za + 3.02);
+    let galerie = [[rt, zt - 0.75], [rg, zt], [rg, za], [rl, za]];
+    let veille = [[rl + 0.12, za], [rl + 0.12, zv], [rl, zv]];
+    let coupole = [
+        [rl, zc],
+        [rl + 0.22, zc],
+        [rl + 0.22, zc + 0.14],
+        [rl * 0.82, zc + 0.62],
+        [rl * 0.5, zc + 0.98],
+        [0.25, zc + 1.16],
+        [0.3, zc + 1.63],
+        [0.0, zc + 1.81],
+    ];
+    let vitre = teinte(fini(Mat::Verre, 0x5c6a6c));
+    let vitrage = [[rl, zv], [rl, zc]];
+    for (profil, c) in [(&galerie[..], pierre), (&veille[..], blanc), (&vitrage[..], vitre), (&coupole[..], rouge)] {
+        m.tourner(b.origine, b.ang, profil, |_| c);
+    }
+}
+
+/// Ailes d'un moulin : un pan par aile, vu des deux côtés, à la place de son treillis.
+fn ailes_de_moulin(m: &mut Maillage, b: &Corps<'_>, c: Couleur) {
+    let [y, axe, l] = ailes(fut_de_moulin(b));
+    let [cap, incline] = POSE_DES_AILES;
+    let (sc, cc) = cap.sin_cos();
+    let (sn, cn) = (cap + b.ang).sin_cos();
+    for k in 0..4 {
+        let (s, c1) = (incline + 90.0 * k as f32).to_radians().sin_cos();
+        let q = |l: f32, t: f32| {
+            let x = c1 * l - s * t;
+            poser(b, [x * cc - y * sc, x * sc + y * cc], axe + s * l + c1 * t)
+        };
+        let (l0, uv) = (0.4, [[0.0, 0.0], [l, 0.0], [l, 1.0], [0.0, 1.0]]);
+        let [p0, p1, p2, p3] = [q(l0, -0.2), q(l, -0.2), q(l, 0.8), q(l0, 0.8)];
+        m.quadrilatere([p0, p1, p2, p3], [[sn, -cn, 0.0]; 4], uv, c);
+        m.quadrilatere([p3, p2, p1, p0], [[-sn, cn, 0.0]; 4], uv, c);
     }
 }
 

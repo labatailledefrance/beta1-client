@@ -95,11 +95,11 @@ pub fn restant(depart: Pos, points: &[PointItineraire], pos: Pos) -> Option<Rest
 }
 
 /// Unités à suivre pour la sélection : les unités au sol et les navires choisis, et les
-/// aéronefs choisis qui ont des passagers (leur liste ; ils volent droit vers leur but), par
-/// numéro croissant, [`MAX_SUIVIES`] au plus.
+/// aéronefs choisis qui ont des passagers (leur liste) ou vont quelque part (la suite de leur
+/// parcours ; ils volent droit vers leur but), par numéro croissant, [`MAX_SUIVIES`] au plus.
 pub fn a_suivre(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], navires: &[NavireVue]) -> Vec<u32> {
-    let portent = aeronefs.iter().filter(|a| a.passagers > 0).map(|a| a.numero);
-    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero)).chain(portent);
+    let volent = aeronefs.iter().filter(|a| a.passagers > 0 || a.but.is_some()).map(|a| a.numero);
+    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero)).chain(volent);
     let mut n: Vec<u32> = numeros.filter(|n| sel.0.contains(n)).collect();
     n.sort_unstable();
     n.dedup();
@@ -251,6 +251,15 @@ mod tests {
         let unites: Vec<UniteVue> = (0..40).map(|n| unite(n, BREST)).collect();
         // 40 n'est pas une unité au sol vue (aéronef, chantier) : pas suivie.
         assert_eq!(a_suivre(&sel, &unites, &[], &[]), vec![1, 2, 3]);
+        // Un aéronef : seulement s'il a des passagers, ou s'il va quelque part.
+        let vol = |numero, passagers, but| AeronefVue {
+            passagers,
+            but,
+            ..crate::selection::tests::nh90(numero, [0.0, 0.0], beta1_common::protocol::PhaseVol::Croisiere)
+        };
+        let volent = [vol(3, 0, None), vol(40, 0, Some(BREST)), vol(41, 0, Some(BREST))];
+        assert_eq!(a_suivre(&sel, &[], &volent, &[]), vec![40]);
+        assert_eq!(a_suivre(&sel, &[], &[vol(3, 2, None)], &[]), vec![3]);
         let tout = Selection((0..100).collect());
         assert_eq!(a_suivre(&tout, &unites, &[], &[]).len(), MAX_SUIVIES);
         let mut a = Abonnement::default();
