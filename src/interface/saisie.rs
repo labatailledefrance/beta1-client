@@ -19,7 +19,8 @@ pub(crate) enum Transbordement {
     Navire,
     /// Navire choisi (son numéro) : un clic désigne la grève, ou la zone de dépose.
     Plage(u32),
-    /// Navire où rembarquent les unités choisies (son numéro) : un clic désigne la grève où ses engins les prennent.
+    /// Navire où rembarquent les unités choisies (son numéro) : un clic désigne la grève où ses engins les prennent, ou
+    /// le point à terre où ce sont des hélicoptères.
     Greve(u32),
 }
 

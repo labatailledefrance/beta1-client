@@ -321,8 +321,8 @@ pub(crate) fn souris_unites(
     transmettre(&connection, (&state.0, &sel), ordres, &mut toast);
 }
 
-/// Envoie les ordres d'un clic : à la formation choisie, s'il y en a une ; les engins qui viennent la chercher (G-06) n'en
-/// sont pas, et reçoivent le leur.
+/// Envoie les ordres d'un clic : à la formation choisie, s'il y en a une ; les engins qui viennent la chercher, ou que le
+/// navire choisi envoie prendre des stocks (G-06), n'en sont pas, et reçoivent le leur.
 fn transmettre(
     connection: &Connection,
     (state, sel): (&crate::state::ClientState, &SelectionRes),
@@ -331,8 +331,10 @@ fn transmettre(
 ) {
     use beta1_common::protocol::Consigne;
     let appeles = |n: &[u32]| !n.iter().any(|n| sel.selection.0.contains(n));
-    let (engins, ordres): (Vec<_>, Vec<_>) =
-        ordres.into_iter().partition(|(n, c)| matches!(c, Consigne::Rembarquer { .. }) && appeles(n));
+    let (engins, ordres): (Vec<_>, Vec<_>) = ordres.into_iter().partition(|(n, c)| match c {
+        Consigne::Rembarquer { .. } | Consigne::Reprendre { .. } => appeles(n),
+        _ => false,
+    });
     if !engins.is_empty() {
         crate::interface::envoyer(connection, engins, None, toast);
     }
@@ -575,7 +577,11 @@ fn ordres_du_clic(
     } else if let Some(p) = droit {
         let vider = || ctx.navette_sous(p).map(|(navire, _)| Saisir::Transborder(navire));
         navette = ctx.rembarque_sous(p).map(Saisir::Rembarquer).or_else(vider);
-        let ordres = if navette.is_some() { Vec::new() } else { ctx.droit(p) };
+        let ordres = match ctx.reprise_sous(p) {
+            _ if navette.is_some() => Vec::new(),
+            Some(reprise) => vec![reprise],
+            None => ctx.droit(p),
+        };
         // Un navire où l'on ne monte pas : dire pourquoi.
         message = ctx.refus_a_bord(p).filter(|_| navette.is_none() && ordres.is_empty()).map(str::to_owned);
         ordres

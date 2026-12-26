@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, Sorte, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, DepotVue, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, Sorte, U_EN_MARCHE, UniteVue,
 };
 
 use crate::accostages::Accostages;
@@ -116,8 +116,10 @@ pub enum Geste {
     Debarquer,
     /// Rembarquer sur ce navire, depuis une grève (G-06).
     Rembarquer,
-    /// Attendre sur cette grève les engins qui y prennent les unités.
+    /// Attendre là les engins ou les hélicoptères qui y prennent les unités.
     Attendre,
+    /// Reprendre les stocks de ce dépôt laissé sur une grève (G-06).
+    Reprendre,
     /// Aller sur un autre territoire, par la haute mer (G-01).
     Traverser,
     /// Mener un train à cette gare (D-03).
@@ -175,7 +177,8 @@ impl Geste {
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
             Geste::Rembarquer => "Rembarquer sur ce navire",
-            Geste::Attendre => "Attendre les engins ici",
+            Geste::Attendre => "Attendre ici pour rembarquer",
+            Geste::Reprendre => "Reprendre ces stocks",
             Geste::Traverser => "Y aller par la haute mer",
             Geste::AllerEnGare => "Aller à cette gare",
             Geste::Decontaminer => "Décontaminer ici",
@@ -629,11 +632,30 @@ impl<'a> Contexte<'a> {
         })
     }
 
+    /// En `p` et à ces distances autour (m) : la mer, la terre, ou un relief qu'on ne connaît pas encore (`None`).
+    fn mer_autour<const N: usize>(&self, p: Pos, distances: [f32; N]) -> impl Iterator<Item = Option<bool>> {
+        let directions = (0..16).map(|k| (k as f32 * std::f32::consts::TAU / 16.0).sin_cos());
+        let autour = directions.flat_map(move |(y, x)| distances.map(|r| [x * r, y * r]));
+        autour.chain([[0.0; 2]]).map(move |d| self.terrain.altitude(p.offset(d)).map(|h| h <= 0.5))
+    }
+
     /// Que de la mer à un kilomètre à la ronde ; faux tant que le relief n'est pas connu.
     fn au_large(&self, p: Pos) -> bool {
-        let directions = (0..16).map(|k| (k as f32 * std::f32::consts::TAU / 16.0).sin_cos());
-        let autour = directions.flat_map(|(y, x)| [300.0, 600.0, 1000.0].map(|r| [x * r, y * r]));
-        autour.chain([[0.0; 2]]).all(|d| self.terrain.altitude(p.offset(d)).is_some_and(|h| h <= 0.5))
+        self.mer_autour(p, [300.0, 600.0, 1000.0]).all(|mer| mer == Some(true))
+    }
+
+    /// Un dépôt laissé sur une grève (G-06) : ni celui d'un lieu, ni une fosse, ni la soute d'un navire ; de quoi
+    /// charger hors des palettes ; et la mer à portée d'un engin échoué, ou un relief qu'on ne connaît pas encore : le
+    /// serveur en jugera.
+    fn sur_une_greve(&self, d: &DepotVue) -> bool {
+        let palettes = |r| d.emballes.iter().find(|e| e.ressource == r).map_or(0.0, |e| e.palettes);
+        !d.ferme
+            && !d.mairie
+            && d.navire.is_none()
+            && d.fosse.is_none()
+            && !self.lieux.is_some_and(|l| l.a_un_lieu(d))
+            && d.stocks.iter().any(|&(r, q)| q > palettes(r))
+            && self.mer_autour(d.pos, [150.0, 300.0, 450.0, 600.0]).any(|mer| mer != Some(false))
     }
 
     /// Dépôt sous `p`, au plus près de son centre.
@@ -711,11 +733,11 @@ impl<'a> Contexte<'a> {
         match saisie.viser {
             Some(Ordre::Embarquer) => {
                 return match special {
+                    _ if let Some(n) = self.rembarque_sous(p) => Prevision::gauche(Geste::Rembarquer, Objet::Numero(n)),
                     Some((
                         g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer | Geste::Treuiller | Geste::Poster),
                         o,
                     )) => Prevision::gauche(g, o),
-                    _ if let Some(n) = self.rembarque_sous(p) => Prevision::gauche(Geste::Rembarquer, Objet::Numero(n)),
                     _ if let Some(pourquoi) = self.refus_a_bord(p) => Prevision::refus(pourquoi),
                     _ if self.terrain.batiment_sous(p).is_some() => {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
@@ -747,6 +769,10 @@ impl<'a> Contexte<'a> {
         // Des unités à terre vers un navire au mouillage : elles rembarquent depuis une grève.
         if let Some(n) = self.rembarque_sous(p) {
             return Prevision::droit(Geste::Rembarquer, Objet::Numero(n));
+        }
+        // Un navire ou des engins vers un dépôt laissé sur une grève : ils en reprennent les stocks.
+        if let Some((_, Consigne::Reprendre { depot, .. })) = self.reprise_sous(p) {
+            return Prevision::droit(Geste::Reprendre, Objet::Depot(depot));
         }
         // Une navette commence d'un clic droit : des engins choisis vers un navire, ou d'un
         // navire choisi vers un engin.
@@ -805,10 +831,20 @@ impl<'a> Contexte<'a> {
         selection::plus_proche(&cibles, p, self.rayon).map(|n| (porteur, n))
     }
 
-    /// Des engins de débarquement viendront prendre à terre les unités choisies, pour le navire `n` (G-06).
+    /// L'ordre d'un clic droit en `p` sur un dépôt laissé sur une grève : des engins de débarquement le portent aux cales
+    /// d'un navire (G-06).
+    pub fn reprise_sous(&self, p: Pos) -> Option<(Vec<u32>, Consigne)> {
+        let (sel, c) = (&self.sel.selection, self.state.catalogue.as_ref());
+        let depot = self.depot_sous(p)?;
+        self.state.depots.iter().find(|d| d.numero == depot).filter(|d| self.sur_une_greve(d))?;
+        let (navire, engins) = commandement::navires::reprise(sel, &self.navires, c)?;
+        Some((engins, Consigne::Reprendre { navire, depot }))
+    }
+
+    /// Des engins ou des hélicoptères viendront prendre à terre les unités choisies, pour le navire `n` (G-06).
     fn vient_les_chercher(&self, n: u32) -> bool {
         let (sel, c) = (&self.sel.selection, self.state.catalogue.as_ref());
-        self.accostages.is_some_and(|a| a.envoie_ses_engins(n, sel, &self.navires, c))
+        self.accostages.is_some_and(|a| a.envoie_les_prendre(n, sel, (&self.navires, &self.aeronefs), c))
     }
 
     /// Navire au mouillage sous `p` où rembarquent les unités à terre choisies, depuis une grève qui reste à désigner.
@@ -1153,8 +1189,8 @@ pub fn suivre_curseur(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commandement::tests::{BREST, avec_heliportage, avec_navires, n, u};
-    use beta1_common::protocol::{Attelage, DepotVue, EtatVehicule, PositionVue};
+    use crate::commandement::tests::{BREST, avec_cales, avec_heliportage, avec_navires, n, u};
+    use beta1_common::protocol::{Attelage, EmballeVue, EtatVehicule, PositionVue};
 
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
     /// 11 : ferry plein) et un dépôt (0).
@@ -1334,6 +1370,30 @@ mod tests {
         assert_eq!((geste, ordres.into_iter().map(|o| o.0).collect::<Vec<_>>()), (Geste::Aller, vec![vec![1]]));
     }
 
+    /// Clic droit d'un navire, ou d'un engin, sur un dépôt laissé sur une grève (G-06).
+    #[test]
+    fn on_reprend_les_stocks_d_une_greve() {
+        let mut s = monde();
+        s.catalogue = Some(avec_cales());
+        let (ex, terrain, rien) = (Extrapolees::default(), Terrain::default(), SaisieOrdre::default());
+        let depot = BREST.offset([0.0, 200.0]);
+        let clic = |s: &ClientState, n: &[u32]| {
+            let sel = choisies(n);
+            let ctx = Contexte::new(s, &sel, &rien, &ex, &terrain, 1.5);
+            (ctx.prevoir(depot).geste, ctx.reprise_sous(depot))
+        };
+        let reprise = Some((vec![10], Consigne::Reprendre { navire: 11, depot: 0 }));
+        assert_eq!(clic(&s, &[11]), (Geste::Reprendre, reprise.clone()), "le ferry envoie son engin");
+        assert_eq!(clic(&s, &[10]), (Geste::Reprendre, reprise), "l'engin sert le ferry");
+        // Avec des soldats, on y va ; le dépôt d'une mairie, ou qui n'a que des palettes, reste où il est.
+        assert_eq!(clic(&s, &[1, 11]).1, None);
+        s.depots[0].mairie = true;
+        assert_eq!(clic(&s, &[11]).1, None);
+        s.depots[0].mairie = false;
+        s.depots[0].emballes = vec![EmballeVue { ressource: 0, caisses: 0.0, palettes: 500.0 }];
+        assert_eq!(clic(&s, &[11]).1, None);
+    }
+
     #[test]
     fn on_monte_a_bord_d_un_navire_a_quai() {
         let s = monde();
@@ -1370,6 +1430,20 @@ mod tests {
         // La grève : n'importe où à terre.
         let greve = SaisieOrdre { transborder: Transbordement::Greve(11), ..default() };
         assert_eq!(super::tests::geste(&s, (&choisies(&[1, 5]), &greve), 0.0, 0.0), (Geste::Attendre, false));
+        // Un hélicoptère choisi avec eux va les prendre, vers un pont d'envol.
+        let mut airs = monde();
+        airs.navires.retain(|x| x.numero != 10);
+        airs.aeronefs = vec![crate::selection::tests::nh90(20, [30.0, 0.0], PhaseVol::Pose)];
+        let rembarque = |s: &ClientState, viser| {
+            let (sel, saisie) = (choisies(&[1, 20]), SaisieOrdre { viser, ..default() });
+            let mut ctx = Contexte::new(s, &sel, &saisie, &ex, &terrain, 1.5);
+            ctx.accostages = Some(&au_large);
+            ctx.prevoir(BREST.offset([-700.0, 0.0])).geste == Geste::Rembarquer
+        };
+        for (pont, viser) in [(true, None), (true, Some(Ordre::Embarquer)), (false, None)] {
+            airs.catalogue = Some(avec_heliportage(pont));
+            assert_eq!(rembarque(&airs, viser), pont, "{viser:?}");
+        }
         // Sans engin, personne ne vient : le jeu dit d'aller au port.
         let mut seul = monde();
         seul.navires.retain(|x| x.numero != 10);

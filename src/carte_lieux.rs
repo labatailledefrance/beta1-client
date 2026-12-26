@@ -95,6 +95,11 @@ impl CarteLieux {
         crate::lieux::nom_depot(d, self.lieux.as_ref())
     }
 
+    /// Ce dépôt porte les stocks d'un lieu de la carte.
+    pub(crate) fn a_un_lieu(&self, d: &DepotVue) -> bool {
+        self.lieux.as_ref().is_some_and(|l| crate::lieux::lieu_du_depot(l, d).is_some())
+    }
+
     /// Nom de ce qui garde des stocks : un lieu ou un dépôt par sa place, un véhicule ou un navire par ce qu'il est.
     pub(crate) fn nom_des_stocks(&self, s: &ClientState, textes: &Textes, e: &EndroitVu) -> String {
         let mobile = match e.garde {
