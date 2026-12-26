@@ -368,7 +368,7 @@ impl Regard<'_, '_, '_> {
     }
 }
 
-/// Raccourcis de la sélection : décontaminer la zone, choisir l'échelon supérieur (D-01).
+/// Raccourcis de la sélection : décontaminer une zone, sécuriser une commune, choisir l'échelon supérieur (D-01).
 fn raccourcis(
     sel: &mut SelectionRes,
     saisir: &mut MessageWriter<Saisir>,
@@ -376,13 +376,17 @@ fn raccourcis(
     (clavier, touches): (&ButtonInput<KeyCode>, &crate::options::Touches),
     toast: &mut impl Annoncer,
 ) {
-    if touches.juste(crate::options::Action::Decontaminer, clavier) {
+    use crate::{commandement::Ordre, options::Action};
+    let vises = [
+        (Action::Decontaminer, Ordre::Decontaminer, Saisir::Decontaminer),
+        (Action::Securiser, Ordre::Securiser, Saisir::Securiser),
+    ];
+    for (_, ordre, saisie) in vises.into_iter().filter(|x| touches.juste(x.0, clavier)) {
         // Choisies vues ou non (la sélection survit au dézoom).
         let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
-        let ordre = crate::commandement::Ordre::Decontaminer;
         match crate::commandement::possible(ordre, &sel.selection, &unites, &aeronefs, s.catalogue.as_ref()) {
             Ok(()) => {
-                saisir.write(Saisir::Decontaminer);
+                saisir.write(saisie);
             }
             Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
         }
@@ -533,6 +537,8 @@ fn ordres_du_clic(
             vec![(navires, Consigne::Installer { zone: p })]
         } else if let Some(modele) = r.saisie.mobiliser {
             vec![crate::mobilisation::ordre(modele, p)]
+        } else if r.saisie.viser == Some(crate::commandement::Ordre::Securiser) {
+            vec![(ctx.au_sol(), Consigne::Securiser { zone: p })]
         } else {
             // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
             ctx.droit(p)

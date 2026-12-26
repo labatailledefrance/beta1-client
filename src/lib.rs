@@ -183,6 +183,7 @@ mod remises;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;
+mod securite;
 /// Sillage des navires en marche.
 mod sillage;
 mod sons;

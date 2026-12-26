@@ -1354,6 +1354,9 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
         Ordre::Decontaminer => {
             "clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
         }
+        Ordre::Securiser => {
+            "clic dans une commune : la formation choisie y cherche les zombies jusqu'au dernier et la garde ensuite. Chaque groupe choisit seul les siens, laisse les hordes trop nombreuses pour lui (une alerte le dit) et attend près de la mairie quand il n'a plus personne à chercher, ou plus de munitions. Des unités isolées forment d'abord un groupe."
+        }
         Ordre::Transborder if largage => {
             "choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
         }

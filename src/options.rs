@@ -39,6 +39,7 @@ pub enum Action {
     Charger,
     Ravitailler,
     Decontaminer,
+    Securiser,
     Tourner,
     JournalAlertes,
     Filtres,
@@ -58,7 +59,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 35] = [
+    pub const TOUTES: [Action; 36] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -82,6 +83,7 @@ impl Action {
         Action::Charger,
         Action::Ravitailler,
         Action::Decontaminer,
+        Action::Securiser,
         Action::EchelonSuperieur,
         Action::Tourner,
         Action::JournalAlertes,
@@ -122,6 +124,7 @@ impl Action {
             Action::Charger => "charger",
             Action::Ravitailler => "ravitailler",
             Action::Decontaminer => "decontaminer",
+            Action::Securiser => "securiser",
             Action::Tourner => "tourner",
             Action::JournalAlertes => "journal-alertes",
             Action::Filtres => "filtres-affichage",
@@ -163,6 +166,7 @@ impl Action {
             Action::Charger => "Charger",
             Action::Ravitailler => "Ravitailler",
             Action::Decontaminer => "Décontaminer",
+            Action::Securiser => "Sécuriser une commune",
             Action::Tourner => "Tourner (construction, patrouille), changer d'obus",
             Action::JournalAlertes => "Journal des alertes",
             Action::Filtres => "Filtres d'affichage (couches, lieux)",
@@ -205,6 +209,7 @@ impl Action {
             Action::Charger => (KeyC, None),
             Action::Ravitailler => (KeyV, None),
             Action::Decontaminer => (KeyX, None),
+            Action::Securiser => (KeyU, None),
             Action::Tourner => (KeyR, None),
             Action::JournalAlertes => (F4, None),
             Action::Filtres => (F6, None),
