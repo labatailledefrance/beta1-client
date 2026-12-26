@@ -24,9 +24,9 @@ use crate::textes::{Textes, minuscule};
 
 #[derive(Component)]
 pub(super) struct BoutonOnglet(Onglet);
-/// Outil Démonter, au bout des catégories.
+/// Outil Déplacer ou Démonter, au bout des catégories.
 #[derive(Component)]
-pub(super) struct BoutonDemonter;
+pub(super) struct BoutonOutil(Outil);
 #[derive(Component)]
 pub(super) struct RangeeElements;
 /// Carte d'un élément ou d'un plan : ce qu'elle met en main.
@@ -116,19 +116,21 @@ pub(super) fn poser(commands: &mut Commands) {
                         children![texte(nom_onglet(o), 19.0, PAPIER)],
                     ));
                 }
-                r.spawn((
-                    BoutonDemonter,
-                    RelativeCursorPosition::default(),
-                    Node {
-                        padding: UiRect::axes(px(10), px(2)),
-                        border: UiRect::all(px(1)),
-                        margin: UiRect::left(auto()),
-                        ..default()
-                    },
-                    BackgroundColor(CADRE),
-                    BorderColor::all(TRAIT),
-                    children![texte("Démonter", 19.0, PAPIER)],
-                ));
+                for (outil, nom, marge) in [(Outil::Deplacer, "Déplacer", auto()), (Outil::Demonter, "Démonter", px(0))] {
+                    r.spawn((
+                        BoutonOutil(outil),
+                        RelativeCursorPosition::default(),
+                        Node {
+                            padding: UiRect::axes(px(10), px(2)),
+                            border: UiRect::all(px(1)),
+                            margin: UiRect::left(marge),
+                            ..default()
+                        },
+                        BackgroundColor(CADRE),
+                        BorderColor::all(TRAIT),
+                        children![texte(nom, 19.0, PAPIER)],
+                    ));
+                }
             });
             let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() };
             defilement::poser(i, gauche, rangee, RangeeElements);
@@ -329,26 +331,42 @@ fn cartes_plans(g: &mut ChildSpawnerCommands, c: &Catalogue, textes: &Textes, im
     }
 }
 
-/// Clic sur l'outil Démonter : pris en main, ou rangé.
-pub(super) fn outil_demonter(
+/// Clic sur l'outil Déplacer ou Démonter : pris en main, ou rangé.
+pub(super) fn outils(
     souris: Res<ButtonInput<MouseButton>>,
     a: Res<Affichage>,
     mut pose: ResMut<Pose>,
-    mut bouton: Query<(&RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor), With<BoutonDemonter>>,
+    mut boutons: Query<(&BoutonOutil, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
 ) {
-    let Ok((r, mut fond, mut bord)) = bouton.single_mut() else { return };
-    if *a == Affichage::Construction && r.cursor_over() && souris.just_pressed(MouseButton::Left) {
-        pose.basculer_demontage();
+    let clic = *a == Affichage::Construction && souris.just_pressed(MouseButton::Left);
+    if let Some((b, ..)) = boutons.iter().find(|x| clic && x.1.cursor_over()) {
+        pose.basculer(b.0);
     }
-    let (f, t) = match (pose.outil == Outil::Demonter, r.cursor_over()) {
-        (true, _) => (AMI_FOND, AMI),
-        (false, true) => (ACTIF, PAPIER),
-        (false, false) => (CADRE, TRAIT),
-    };
-    if fond.0 != f {
-        fond.0 = f;
-        *bord = BorderColor::all(t);
+    for (b, r, mut fond, mut bord) in &mut boutons {
+        let (f, t) = match (pose.outil == b.0, r.cursor_over()) {
+            (true, _) => (AMI_FOND, AMI),
+            (false, true) => (ACTIF, PAPIER),
+            (false, false) => (CADRE, TRAIT),
+        };
+        if fond.0 != f {
+            fond.0 = f;
+            *bord = BorderColor::all(t);
+        }
     }
+}
+
+/// Fiche de l'outil Déplacer.
+fn lignes_deplacement() -> Vec<Ligne> {
+    let l = |a: &str, b: &str| (a.to_owned(), b.to_owned(), PAPIER);
+    vec![
+        l("Déplacer", ""),
+        l("Se déplace", "ce qui se relève sans perte"),
+        l("Clic", "prendre tout ce qui se touche"),
+        l("Maj + clic", "cet élément seulement"),
+        l("R", "le pivoter"),
+        l("Second clic", "le poser ici, relevé là-bas"),
+        l("Échap", "ranger l'outil"),
+    ]
 }
 
 /// Fiche de l'outil Démonter.
@@ -486,6 +504,7 @@ pub(super) fn fiche(
             plans::lignes_plan((c, textes), k, pose.plan.as_ref(), depots, ici, &genres)
         }
         Outil::Demonter => lignes_demontage(),
+        Outil::Deplacer => lignes_deplacement(),
         Outil::Aucun => vec![("Choisissez un élément ou un plan à construire.".to_owned(), String::new(), DOUX)],
     };
     let voulue = (voulue, en_coupe);
@@ -617,9 +636,10 @@ pub(super) fn liste_chantiers(
 fn textes_etiquette(pose: &Pose, nom: impl Fn(u16) -> String) -> Option<(String, &'static str, bool)> {
     if let Some(p) = &pose.plan {
         let total = p.elements.len();
+        let quoi = if p.plan.is_some() { "chantiers" } else { "à déplacer" };
         let t = match p.impossibles() {
-            (0, _) => format!("{total} chantiers"),
-            (n, raison) => format!("{} chantiers · {n} impossibles : {}", total - n, raison.unwrap_or_default()),
+            (0, _) => format!("{total} {quoi}"),
+            (n, raison) => format!("{} {quoi} · {n} impossibles : {}", total - n, raison.unwrap_or_default()),
         };
         return Some((t, "clic : tout poser · R pivoter · Échap lâcher", p.impossibles().0 == total));
     }

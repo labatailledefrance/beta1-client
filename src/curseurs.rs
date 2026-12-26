@@ -42,7 +42,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
         Geste::Embarquer | Geste::Apponter | Geste::Entrer | Geste::Treuiller | Geste::Poster => Dessin::Entrer,
         Geste::ChercherColons => Dessin::Entrer,
         Geste::Batir | Geste::Construire | Geste::Reparer | Geste::Depanner | Geste::Porter => Dessin::Batir,
-        Geste::Demonter | Geste::Garder | Geste::RemettreEnRoute(_) => Dessin::Batir,
+        Geste::Demonter | Geste::Garder | Geste::Prendre | Geste::RemettreEnRoute(_) => Dessin::Batir,
         Geste::Approvisionner | Geste::Livrer | Geste::Ravitailler | Geste::Transvaser => Dessin::Livrer,
         Geste::Vider | Geste::Debarquer | Geste::Traverser => Dessin::Naviguer,
         Geste::Incinerer => Dessin::Bruler,

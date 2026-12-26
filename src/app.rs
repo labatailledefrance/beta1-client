@@ -36,7 +36,7 @@ use bevy::window::WindowPlugin;
 
 use crate::carte;
 use crate::chargement::{Chargement, Etape};
-use crate::constructions::{demontage, fantomes, pose};
+use crate::constructions::{demontage, deplacement, fantomes, pose};
 use crate::densite;
 use crate::designation::{self, Contexte, Designation, Eclats, Geste, Objet, Prevision};
 use crate::donnees::{self, EtatDonnees, Publications};
@@ -393,7 +393,7 @@ pub fn application(mode: Mode) -> App {
                 crate::constructions::afficher_plateformes,
                 crate::constructions::afficher_depots,
                 (crate::constructions::sommets::relever, crate::constructions::ponts::relever),
-                (pose::accuses, pose::poser, fantomes::montrer, demontage::demonter)
+                (pose::accuses, pose::poser, fantomes::montrer, demontage::demonter, deplacement::prendre)
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(en_jeu),

@@ -46,6 +46,7 @@ use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
 pub(crate) mod demontage;
+pub(crate) mod deplacement;
 mod etat;
 pub(crate) mod fantomes;
 mod largage;
@@ -212,6 +213,8 @@ pub(crate) enum Outil {
     Plan(u16),
     /// Démonter ([`demontage`]).
     Demonter,
+    /// Changer de place ce qui se relève sans perte ([`deplacement`]).
+    Deplacer,
 }
 
 /// Onglet du catalogue de l'affichage Construction.
@@ -231,8 +234,10 @@ pub(crate) struct Pose {
     pub placement: Option<Placement>,
     /// Ligne tracée d'un glisser, tant que le bouton est tenu.
     pub ligne: Option<Ligne>,
-    /// Plan en main, au point du sol sous la souris.
+    /// Plan en main, ou bloc qu'on déplace, au point du sol sous la souris.
     pub plan: Option<plan::PlanPose>,
+    /// Constructions prises par l'outil Déplacer, pas encore posées.
+    pub bloc: Vec<Vue>,
 }
 
 impl Default for Pose {
@@ -244,6 +249,7 @@ impl Default for Pose {
             placement: None,
             ligne: None,
             plan: None,
+            bloc: Vec::new(),
         }
     }
 }
@@ -257,7 +263,7 @@ impl Pose {
 
     /// Un clic poserait-il quelque chose de ce qui est en main ? `None` sans rien à poser en main.
     pub fn posable(&self, affichage: Affichage) -> Option<bool> {
-        let a_poser = matches!(self.outil, Outil::Element(_) | Outil::Plan(_));
+        let a_poser = matches!(self.outil, Outil::Element(_) | Outil::Plan(_)) || !self.bloc.is_empty();
         (affichage == Affichage::Construction && a_poser).then(|| self.montres().iter().any(|x| x.refus.is_none()))
     }
 
@@ -265,14 +271,15 @@ impl Pose {
     pub fn prendre(&mut self, outil: Outil) {
         self.outil = outil;
         (self.placement, self.ligne, self.plan) = (None, None, None);
+        self.bloc.clear();
     }
 
-    /// Prend l'outil Démonter, ou le range.
-    pub fn basculer_demontage(&mut self) {
-        self.prendre(if self.outil == Outil::Demonter { Outil::Aucun } else { Outil::Demonter });
+    /// Prend cet outil, ou le range s'il est en main.
+    pub fn basculer(&mut self, outil: Outil) {
+        self.prendre(if self.outil == outil { Outil::Aucun } else { outil });
     }
 
-    /// Ce qui se montre en fantômes : le plan, la ligne en cours, ou l'élément sous la souris.
+    /// Ce qui se montre en fantômes : le plan ou le bloc, la ligne en cours, ou l'élément sous la souris.
     pub fn montres(&self) -> &[Placement] {
         match (&self.plan, &self.ligne, &self.placement) {
             (Some(p), ..) => &p.elements,
@@ -1341,6 +1348,7 @@ pub(crate) mod tests {
                 sanitaire: false,
                 reaffectation: None,
                 infirmier: false,
+                respirateur: false,
                 civil: false,
                 guidage: 0.0,
                 reconnaissance: 0.0,

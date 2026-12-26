@@ -82,6 +82,8 @@ pub enum Geste {
     Demonter,
     /// Renoncer à démonter une construction.
     Garder,
+    /// Prendre en main ce qu'on déplace.
+    Prendre,
     /// Porter ce qui manque aux chantiers de la zone.
     Approvisionner,
     /// S'affecter à un incinérateur.
@@ -152,6 +154,7 @@ impl Geste {
             Geste::Reparer => "Réparer",
             Geste::Demonter => "Démonter",
             Geste::Garder => "Ne plus démonter",
+            Geste::Prendre => "Déplacer",
             Geste::Approvisionner => "Approvisionner les chantiers",
             Geste::Incinerer => "S'affecter à l'incinérateur",
             Geste::Enterrer => "S'affecter à la fosse commune",
@@ -231,6 +234,19 @@ pub(crate) fn demontage(state: &ClientState, p: Option<Pos>, haut: bool) -> Prev
             Prevision::gauche(geste, Objet::Contour(crate::constructions::contour(state.catalogue.as_ref(), &v)))
         }
         None => Prevision::refus("Choisir une construction à démonter"),
+    }
+}
+
+/// Ce que prendra un clic de l'outil Déplacer au point `p` du sol : l'élément visé et le reste du bloc, à cerner lui
+/// aussi ; `seul` : lui seul ([`crate::constructions::deplacement`]).
+pub(crate) fn deplacement(state: &ClientState, p: Option<Pos>, seul: bool) -> (Prevision, Vec<Objet>) {
+    let bloc = p.map(|p| crate::constructions::deplacement::bloc(state, p, seul)).unwrap_or_default();
+    let contour = |v| Objet::Contour(crate::constructions::contour(state.catalogue.as_ref(), v));
+    match bloc.split_first() {
+        Some((v, reste)) => {
+            (Prevision::gauche(Geste::Prendre, contour(v)), reste.iter().take(POSSIBLES).map(contour).collect())
+        }
+        None => (Prevision::refus("Choisir ce qui se relève sans perte : des chevaux de frise"), Vec::new()),
     }
 }
 

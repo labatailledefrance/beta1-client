@@ -65,9 +65,10 @@ pub(super) fn designer(
         d.prevision = Prevision::seul(if libre { Geste::Construire } else { Geste::Bloque });
         return;
     }
-    let demonter =
-        pose.outil == crate::constructions::Outil::Demonter && *affichage == crate::interface::Affichage::Construction;
-    if !demonter && *affichage != crate::interface::Affichage::Commandement {
+    use crate::constructions::Outil;
+    let outil = (*affichage == crate::interface::Affichage::Construction).then_some(pose.outil);
+    let ouvrage = matches!(outil, Some(Outil::Demonter | Outil::Deplacer));
+    if !ouvrage && *affichage != crate::interface::Affichage::Commandement {
         return;
     }
     let maintenant = temps.elapsed_secs();
@@ -82,8 +83,11 @@ pub(super) fn designer(
     }
     let sol = point_sous(curseur, v, &globe, &terrain, &cameras);
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if demonter {
-        d.prevision = designation::demontage(&state.0, sol, maj);
+    if ouvrage {
+        (d.prevision, d.possibles) = match outil {
+            Some(Outil::Deplacer) => designation::deplacement(&state.0, sol, maj),
+            _ => (designation::demontage(&state.0, sol, maj), Vec::new()),
+        };
         if let Some(o) = d.prevision.objet.clone().filter(|_| clic) {
             eclats.eclairer(o, maintenant);
         }
