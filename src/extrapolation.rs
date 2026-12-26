@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, TICKS_PER_SECOND, TrainVue, UniteVue};
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
@@ -136,10 +136,6 @@ impl<K> Default for Extrapolation<K> {
     }
 }
 
-fn cap_rad(c: u8) -> f32 {
-    f32::from(c) / 256.0 * std::f32::consts::TAU
-}
-
 /// Interpolation d'angle par le plus court chemin.
 fn entre_angles(a: f32, b: f32, k: f32) -> f32 {
     let tau = std::f32::consts::TAU;
@@ -155,13 +151,13 @@ impl Extrapolation {
 
     /// Nouvel état des unités au `tick` ; les absentes sont oubliées.
     pub fn recevoir(&mut self, tick: u64, unites: &[UniteVue]) {
-        self.recevoir_etats(tick, unites.iter().map(|u| (u.numero, u.pos, cap_rad(u.cap), 0.0)));
+        self.recevoir_etats(tick, unites.iter().map(|u| (u.numero, u.pos, cap_radians(u.cap), 0.0)));
     }
 
     /// Nouvel état des unités et des navires au `tick` (numéros d'une même suite).
     pub fn recevoir_avec_navires(&mut self, tick: u64, unites: &[UniteVue], navires: &[NavireVue]) {
-        let u = unites.iter().map(|u| (u.numero, u.pos, cap_rad(u.cap), 0.0));
-        let n = navires.iter().map(|n| (n.numero, n.pos, cap_rad(n.cap), 0.0));
+        let u = unites.iter().map(|u| (u.numero, u.pos, cap_radians(u.cap), 0.0));
+        let n = navires.iter().map(|n| (n.numero, n.pos, cap_radians(n.cap), 0.0));
         self.recevoir_etats(tick, u.chain(n));
     }
 
@@ -173,8 +169,8 @@ impl Extrapolation {
     /// Nouvel état des aéronefs et des munitions en vol au `tick` (numéros d'une même
     /// suite), hauteur comprise : une bombe se dessine et se suit comme un aéronef.
     pub fn recevoir_vols(&mut self, tick: u64, aeronefs: &[AeronefVue], munitions: &[MunitionVue]) {
-        let a = aeronefs.iter().map(|a| (a.numero, a.pos, cap_rad(a.cap), f32::from(a.hauteur) / 10.0));
-        let m = munitions.iter().map(|m| (m.numero, m.pos, cap_rad(m.cap), f32::from(m.hauteur) / 10.0));
+        let a = aeronefs.iter().map(|a| (a.numero, a.pos, cap_radians(a.cap), f32::from(a.hauteur) / 10.0));
+        let m = munitions.iter().map(|m| (m.numero, m.pos, cap_radians(m.cap), f32::from(m.hauteur) / 10.0));
         self.recevoir_etats(tick, a.chain(m));
     }
 }

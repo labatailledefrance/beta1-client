@@ -17,6 +17,8 @@ use beta1_common::protocol::{
 };
 
 use crate::extrapolation::secondes;
+use crate::organigramme::arbre::Choix;
+use crate::organigramme::majuscule;
 use crate::textes::Textes;
 
 /// Statut de la connexion.
@@ -541,6 +543,32 @@ impl ClientState {
             Sorte::Navire => textes.nom_navire(c, p.genre),
             Sorte::Train => textes.nom_train(c, p.genre),
         })
+    }
+
+    /// Nom de la formation `f` (D-01), avec celles au-dessus d'elle si `complet`. Un groupe naval ou une patrouille n'a
+    /// qu'un numéro : le nom de son premier membre dit duquel il s'agit (« 1er groupe naval (Charles de Gaulle) »).
+    pub fn nom_de_formation(&self, textes: &Textes, f: u32, complet: bool) -> String {
+        let (o, c) = (&self.organigramme, self.catalogue.as_ref());
+        let nom = if complet { o.nom(f, c, textes) } else { majuscule(&o.nom_court(f, c, textes)) };
+        let constitue = o.formations.get(&f).filter(|x| !x.echelon.a_terre());
+        match constitue.and_then(|x| self.nom_de(textes, x.membres.cases().next()?)) {
+            Some(premier) => format!("{nom} ({premier})"),
+            None => nom,
+        }
+    }
+
+    /// La sélection `tous`, telle que l'organigramme la lit : ses navires et ses aéronefs peuvent n'être d'aucune
+    /// formation, et n'entrent pas dans n'importe laquelle.
+    pub fn choix<'a>(&self, tous: &'a BTreeSet<u32>) -> Choix<'a> {
+        let au_loin = |sorte: Sorte| self.positions.iter().filter(move |p| p.sorte == sorte).map(|p| p.numero);
+        let parmi = |numeros: &mut dyn Iterator<Item = u32>| numeros.filter(|n| tous.contains(n)).collect();
+        let traversees = tous.iter().copied().filter(|n| self.haute_mer.traversee(*n).is_some());
+        let en_vue = self.navires.iter().map(|x| x.numero);
+        Choix {
+            tous,
+            navires: parmi(&mut en_vue.chain(au_loin(Sorte::Navire)).chain(traversees)),
+            aeronefs: parmi(&mut self.aeronefs.iter().map(|x| x.numero).chain(au_loin(Sorte::Aeronef))),
+        }
     }
 
     /// Type du navire `numero`, en vue, au loin sur la carte ou en haute mer.

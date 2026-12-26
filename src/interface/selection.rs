@@ -349,7 +349,7 @@ fn modele(
     let ouvert = sel.batiment.filter(|_| sel.selection.0.is_empty());
     let m = ModeleSelection {
         cartes: {
-            let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, c, &textes);
+            let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, (c, s.affichage.as_ref()), &textes);
             for carte in &mut k {
                 carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
@@ -374,7 +374,7 @@ fn modele(
                 .chain(s.haute_mer.au_large().map(|t| t.numero))
                 .chain(trains.iter().map(|t| t.numero));
             let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
-            k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, c, &textes));
+            k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, (c, s.affichage.as_ref()), &textes));
             let a_bord = s.embarquees(&sel.selection.0);
             k.extend(commandement::navires::cartes_embarquees(&a_bord, |n| s.nom_de(&textes, n)));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));

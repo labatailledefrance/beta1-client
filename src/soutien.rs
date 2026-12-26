@@ -9,7 +9,7 @@ use std::ops::AddAssign;
 use bevy::prelude::*;
 
 use beta1_common::catalogue::Electrique;
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{C_A_SEC, C_EN_SERVICE, C_INSTALLATION, C_SANS_COURANT};
 
 use crate::app::StateRes;
@@ -117,7 +117,7 @@ fn etiqueter((state, calques, regard): (Res<StateRes>, Res<Calques>, Regard), mu
 pub(crate) fn projecteurs(s: &ClientState) -> impl Iterator<Item = Lueur> + '_ {
     installations(s).filter_map(|i| {
         let Electrique::Eclairage(e) = i.genre else { return None };
-        let cap = Quat::from_rotation_z(f32::from(i.cap) / 256.0 * std::f32::consts::TAU);
+        let cap = Quat::from_rotation_z(cap_radians(i.cap));
         (i.drapeaux & C_EN_SERVICE != 0).then(|| Lueur {
             sorte: Sorte::Projecteur,
             numero: i.numero,

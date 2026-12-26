@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use beta1_common::catalogue::{Catalogue, degres_scenario};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::deploiement;
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TileId, cap_radians};
 
 use super::batiments::{self, Batiment};
 use super::document::{Detail, Lieu, Rectangle, lieu_de, pos_de};
@@ -74,7 +74,7 @@ impl Dessin<'_, '_, '_, '_> {
         let c = self.sol(p);
         // Taille minimale à l'écran : quelques pixels.
         let px = self.v.echelle;
-        let radians = f32::from(cap) / 256.0 * std::f32::consts::TAU;
+        let radians = cap_radians(cap);
         let tourne = |x: f32, y: f32| tourne(radians, x, y);
         match detail {
             Detail::Groupe { rayon_degage, .. } | Detail::Formation { rayon_degage, .. } => {
@@ -235,7 +235,7 @@ impl Dessin<'_, '_, '_, '_> {
     /// Un aéronef sur le pont de son navire.
     pub(super) fn au_pont(&mut self, cle: &impl Hash, genre: &str, spot: Spot, couleur: Color, choisi: bool) {
         let pied = self.sol(spot.pos) + Vec3::Z * spot.hauteur;
-        self.aeronef(cle, genre, pied, f32::from(spot.cap) / 256.0 * std::f32::consts::TAU, couleur, choisi);
+        self.aeronef(cle, genre, pied, cap_radians(spot.cap), couleur, choisi);
     }
 
     /// Un membre d'un groupe ou d'une formation : son modèle, sinon son gabarit (véhicule) ou un cercle.

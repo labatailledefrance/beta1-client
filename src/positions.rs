@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
+use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
 use beta1_common::geodesie::{self, Geo};
@@ -76,15 +77,13 @@ fn rang(s: Symbole) -> u8 {
     }
 }
 
-/// Symbole d'une position, d'après le catalogue (infanterie si le type est inconnu).
-pub fn symbole(catalogue: Option<&Catalogue>, p: &PositionVue) -> Symbole {
-    match (p.sorte, catalogue) {
-        (Sorte::Navire, _) => Symbole::Navire,
-        (Sorte::Train, _) => Symbole::Train,
-        (Sorte::Aeronef, Some(c)) => Symbole::aeronef(c, p.genre),
-        (Sorte::Aeronef, None) => Symbole::Helicoptere,
-        (Sorte::Unite, Some(c)) => Symbole::unite(c, p.genre),
-        (Sorte::Unite, None) => Symbole::Infanterie,
+/// Symbole d'une position, d'après le catalogue et l'affichage du serveur.
+pub fn symbole(catalogue: Option<&Catalogue>, affichage: Option<&Affichage>, p: &PositionVue) -> Symbole {
+    match p.sorte {
+        Sorte::Navire => Symbole::Navire,
+        Sorte::Train => Symbole::Train,
+        Sorte::Aeronef => Symbole::aeronef(catalogue, affichage, p.genre),
+        Sorte::Unite => Symbole::unite(catalogue, affichage, p.genre),
     }
 }
 
@@ -224,7 +223,7 @@ fn calculer(
             && s.unites
                 .binary_search_by_key(&p.numero, |u| u.numero)
                 .is_ok_and(|i| s.unites[i].drapeaux & U_MORDUE != 0);
-        points.push((p.numero, ecran, symbole(s.catalogue.as_ref(), p), mordue));
+        points.push((p.numero, ecran, symbole(s.catalogue.as_ref(), s.affichage.as_ref(), p), mordue));
     }
     icones.amas = regrouper(&mut points, REUNION * crate::accessibilite::echelle_ui());
 }
@@ -341,10 +340,10 @@ mod tests {
     #[test]
     fn symboles_par_sorte() {
         let p = PositionVue::new(1, 0, Sorte::Unite, BREST);
-        assert_eq!(symbole(None, &p), Symbole::Infanterie);
-        assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Aeronef, ..p }), Symbole::Helicoptere);
-        assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Navire, ..p }), Symbole::Navire);
-        assert_eq!(symbole(None, &PositionVue { sorte: Sorte::Train, ..p }), Symbole::Train);
+        assert_eq!(symbole(None, None, &p), Symbole::Infanterie);
+        assert_eq!(symbole(None, None, &PositionVue { sorte: Sorte::Aeronef, ..p }), Symbole::Helicoptere);
+        assert_eq!(symbole(None, None, &PositionVue { sorte: Sorte::Navire, ..p }), Symbole::Navire);
+        assert_eq!(symbole(None, None, &PositionVue { sorte: Sorte::Train, ..p }), Symbole::Train);
     }
 
     #[test]

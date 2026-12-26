@@ -7,7 +7,7 @@
 //! dessinée.
 
 use std::collections::{BTreeMap, HashMap};
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use bevy::prelude::*;
 
@@ -15,7 +15,7 @@ use beta1_common::affichage::GenreModele;
 use beta1_common::asset::variante;
 use beta1_common::catalogue::Catalogue;
 use beta1_common::emprise::Emprise;
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::DepotVue;
 
 use super::{DEPOT_PORTE, ModelesConstructions, Prets, Vue, montre_son_stock, vues};
@@ -280,7 +280,7 @@ fn poser_cour(
     racine_t: Transform,
 ) -> Entity {
     let base = racine_t.translation.z;
-    let tour = f32::from(cle.cap) / 256.0 * TAU;
+    let tour = cap_radians(cle.cap);
     let monde = |p: Vec2| cle.pos.offset(Vec2::from_angle(tour).rotate(p).to_array());
     let sol = |p: Vec2| terrain.altitude(monde(p)).map_or(0.0, |z| z - base);
     let emprises: Vec<Emprise> = voisines

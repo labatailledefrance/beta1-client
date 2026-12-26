@@ -545,7 +545,7 @@ impl Mobiles {
             Role::Rotor if self.anim.regime <= 0.0 => 0.3 * k as f32,
             // Celui d'axe Z est le principal ; les autres tournent plus vite.
             Role::Rotor if piece.axe == 2 => self.anim.rotor,
-            Role::Rotor => self.anim.rotor * VITESSE_QUEUE / VITESSE_ROTOR,
+            Role::Rotor => piece.sens * self.anim.rotor * VITESSE_QUEUE / VITESSE_ROTOR,
             Role::Train => return Some(jambe(piece.pivot, piece.axe, self.anim.repli)),
         };
         Some(autour(piece.pivot, piece.axe, angle))
@@ -665,8 +665,9 @@ pub(crate) fn poser(
             let monde = racine_t.to_matrix() * m;
             v.bouches.insert(p.numero, monde.transform_point3(Vec3::from(bout)));
         }
-        // Postcombustion : deux flammes qui vacillent, à l'arrière d'un avion qui décolle.
-        let allumee = modele.genre == Genre::Avion && anim.is_some_and(|(a, phase)| a.postcombustion(phase));
+        // Postcombustion : deux flammes qui vacillent, à l'arrière d'un avion à réaction qui décolle.
+        let reacteurs = modele.genre == Genre::Avion && !modele.a_helices();
+        let allumee = reacteurs && anim.is_some_and(|(a, phase)| a.postcombustion(phase));
         match (allumee, v.flammes.get(&p.numero), geo) {
             (true, None, Some(g)) => {
                 let racine = *racine;
@@ -787,8 +788,8 @@ mod tests {
 
     #[test]
     fn pieces_mobiles_selon_leur_role() {
-        let piece =
-            |role, axe| Piece { role, axe, parent: Some(0), pivot: [1.0, 0.0, 2.0], niveaux: Default::default() };
+        let pivot = [1.0, 0.0, 2.0];
+        let piece = |role, axe| Piece { role, axe, parent: Some(0), pivot, sens: 1.0, niveaux: Default::default() };
         let tourne = |m: &Mobiles, k, role, axe, v: Vec3| m.pose(k, &piece(role, axe)).map(|t| t.rotation * v);
         let proche = |a: Option<Vec3>, b: Vec3| a.is_some_and(|a| a.distance(b) < 1e-4);
         let quart = std::f32::consts::FRAC_PI_2;
@@ -806,6 +807,10 @@ mod tests {
         assert!(proche(tourne(&m, 1, Role::Tourelle, 2, Vec3::X), Vec3::Y));
         assert!(proche(tourne(&m, 2, Role::Canon, 1, Vec3::X), Vec3::Z));
         assert!(proche(tourne(&m, 1, Role::Rotor, 2, Vec3::X), Vec3::Y));
+        // Deux hélices en miroir : en sens contraires.
+        let helice = |sens| m.pose(1, &Piece { sens, ..piece(Role::Rotor, 0) }).map(|t| t.rotation * Vec3::Y);
+        let (a, b) = (helice(1.0).unwrap(), helice(-1.0).unwrap());
+        assert!((a.y - b.y).abs() < 1e-4 && (a.z + b.z).abs() < 1e-4 && a.z.abs() > 0.1, "{a} {b}");
     }
 
     #[test]

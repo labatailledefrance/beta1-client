@@ -1228,7 +1228,7 @@ fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut
             // Fermées au départ, ouvertes par le filtre : il y en a près de cent.
             let ouvertes = (!filtre.is_empty()).then_some(true);
             egui::CollapsingHeader::new("Formations").open(ouvertes).show(ui, |ui| {
-                for e in Echelon::TOUS.into_iter().rev() {
+                for e in Echelon::TOUS.into_iter().filter(|e| e.a_terre()).rev() {
                     egui::CollapsingHeader::new(titre_echelon(e)).open(ouvertes).show(ui, |ui| {
                         for (id, t) in types.formations.iter().filter(|(id, t)| t.echelon == e && garde(id, &t.nom)) {
                             let modele = id.clone();
