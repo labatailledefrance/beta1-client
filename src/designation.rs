@@ -707,7 +707,11 @@ impl<'a> Contexte<'a> {
     /// Y envoyer la sélection : par les tiles, par la haute mer, ou par les voies ferrées.
     fn aller(&self, p: Pos) -> Prevision {
         let (separes, trains) = (self.separes(p), self.trains_choisis());
-        let ordres = self.droit(p);
+        let mut ordres = self.droit(p);
+        let base = |p| self.lieux.is_none_or(|l| l.entretient(self.state, p));
+        if crate::entretien::filtrer(&mut ordres, &self.aeronefs, base) && ordres.iter().all(|(n, _)| n.is_empty()) {
+            return Prevision::refus(crate::entretien::DU);
+        }
         if ordres.is_empty() {
             return match (separes.is_empty(), trains.is_empty()) {
                 (false, _) => Prevision::refus(ENGIN_EN_HAUTE_MER),

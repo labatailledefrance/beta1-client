@@ -16,10 +16,10 @@ use beta1_common::catalogue::{
 };
 
 use crate::apercus::Sujet;
-use crate::commandement::{Ordre, distance, duree};
+use crate::commandement::{Ordre, distance};
 use crate::constructions::face_aux_zombies;
 use crate::exemples::BATIMENTS;
-use crate::nombres::{arrondi, nombre, precise, quantite};
+use crate::nombres::{arrondi, duree, nombre, precise, quantite};
 use crate::textes::Textes;
 
 /// Une rubrique de l'encyclopédie.
@@ -448,7 +448,13 @@ impl Livre<'_> {
             }
             Rubrique::Lieux => {
                 let id = *beta1_common::lieux::CATEGORIES.get(k)?;
-                let sections = vec![self.garnisons(k), self.electricite(k), self.production(k), self.arrivages(k)];
+                let sections = vec![
+                    self.garnisons(k),
+                    self.services(k),
+                    self.electricite(k),
+                    self.production(k),
+                    self.arrivages(k),
+                ];
                 (Some(self.image_lieu(k)?), self.description("lieu", id), sections)
             }
             Rubrique::Ordres => {
@@ -664,7 +670,15 @@ impl Livre<'_> {
         if !x.armes.is_empty() {
             tir_de_nuit(&mut armes, x.vue_de_nuit, false);
         }
-        vec![s, chargements, armes]
+        let mut entretien = Section::new("Entretien, dans une base aérienne tenue ou sur un navire");
+        if let Some(e) = &x.entretien {
+            entretien.ligne("Dû après", format!("{} de vol", duree(e.intervalle)));
+            for (r, q) in &e.travail.cout {
+                self.lien_ressource(&mut entretien, *r, *q);
+            }
+            entretien.ligne("Durée", format!("{} au plus, selon ce qu'il a volé", duree(e.travail.duree)));
+        }
+        vec![s, chargements, armes, entretien]
     }
 
     /// Les armes de bord d'un aéronef ou d'un navire, une ligne chacune, avec leur dotation.
@@ -1161,6 +1175,21 @@ impl Livre<'_> {
         for t in siens {
             let qui = crate::garnisons::qui(t, self.c, self.textes);
             s.ligne(&self.nom_du_type(t), format!("{} ({qui})", t.garnison));
+        }
+        s
+    }
+
+    /// Ce qu'on répare et ce qu'on entretient dans les lieux d'une catégorie, une fois tenus (SYSTEMES, véhicules).
+    fn services(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Réparation et entretien, avec les pièces d'un dépôt sur place");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
+            let nom = self.nom_du_type(t);
+            if let Some(a) = &t.atelier {
+                s.ligne(&nom, format!("répare {} véhicules à la fois, à {} au plus", a.postes, metres(a.rayon)));
+            }
+            if t.entretien {
+                s.ligne(&nom, "entretient les aéronefs posés");
+            }
         }
         s
     }

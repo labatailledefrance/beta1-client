@@ -68,6 +68,7 @@ pub mod donnees;
 pub mod editeur;
 pub mod emballage;
 pub mod energie;
+pub mod entretien;
 pub mod extrapolation;
 pub mod fond;
 pub mod fret;

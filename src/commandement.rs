@@ -16,7 +16,7 @@ use beta1_common::protocol::{
 };
 
 use crate::itineraires::{ItineraireRecu, Route};
-use crate::nombres::milliers;
+use crate::nombres::{duree, milliers};
 use crate::selection::{Selection, phase};
 use crate::symboles::Symbole;
 use crate::textes::Textes;
@@ -96,6 +96,8 @@ pub struct Carte {
     pub cargaison: Option<Vec<(String, String)>>,
     /// Membres entrés dans un bâtiment et zombies entrés avec eux (B-02) ; `None` : aucun dedans.
     pub abri: Option<(usize, u32)>,
+    /// Temps de vol (s) avant l'entretien de celui qui en est le plus près ; `None` : aucun n'en demande.
+    pub entretien: Option<f32>,
 }
 
 impl Carte {
@@ -116,6 +118,7 @@ impl Carte {
             armes: Vec::new(),
             cargaison: None,
             abri: None,
+            entretien: None,
         }
     }
 
@@ -127,7 +130,7 @@ impl Carte {
         self.numeros.push(numero);
     }
 
-    /// Sa ligne de détail : carburant, passagers, véhicules immobilisés et détruits par le souffle
+    /// Sa ligne de détail : carburant, passagers, entretien d'un aéronef, véhicules immobilisés et détruits par le souffle
     /// d'une explosion (G-05) ; `None` sans rien à dire.
     pub fn detail(&self) -> Option<String> {
         let mut d = Vec::new();
@@ -136,6 +139,9 @@ impl Carte {
         }
         if let Some(pa) = self.passagers {
             d.push(format!("{pa} à bord"));
+        }
+        if let Some(s) = self.entretien {
+            d.push(crate::entretien::phrase(s));
         }
         match self.avaries {
             [0, 0] => {}
@@ -231,6 +237,9 @@ pub fn cartes(
         }
         carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(a.carburant)));
         *carte.passagers.get_or_insert(0) += u32::from(a.passagers);
+        if let Some(s) = crate::entretien::reste(c, a) {
+            carte.entretien = Some(carte.entretien.map_or(s, |x| x.min(s)));
+        }
         // Ses armes de bord, toutes ensemble : le serveur n'en dit qu'une part de la dotation.
         let arme = c.and_then(|c| {
             let id = c.aeronefs().get(usize::from(a.genre))?.armes.first()?.dotation.arme;
@@ -636,16 +645,6 @@ pub fn distance(m: f32) -> String {
         format!("{} km", virgule(m / 1000.0))
     } else {
         format!("{} km", milliers((m / 1000.0).round() as u64))
-    }
-}
-
-/// « ≈ 5 min », « ≈ 1 h 20 », « ≈ 13 j 4 h ».
-pub fn duree(s: f32) -> String {
-    let mn = (s / 60.0).round().max(1.0) as u32;
-    match (mn, mn / 60) {
-        (0..60, _) => format!("≈ {mn} min"),
-        (_, h @ 0..24) => format!("≈ {h} h {:02}", mn % 60),
-        (_, h) => format!("≈ {} j {} h", h / 24, h % 24),
     }
 }
 
@@ -1269,6 +1268,7 @@ pub(crate) mod tests {
                 heliportage: None,
                 saut: None,
                 ejection: None,
+                entretien: None,
                 ravitailleur: None,
                 perche: false,
                 ecopage: None,
@@ -1469,6 +1469,7 @@ pub(crate) mod tests {
             emplacement: None,
             pont: None,
             munitions: 0,
+            potentiel: 255,
             fret: None,
             charge: None,
         };
@@ -1563,8 +1564,6 @@ pub(crate) mod tests {
         assert_eq!(distance(1234.0), "1,2 km");
         assert_eq!(distance(38_400.0), "38 km");
         assert_eq!(distance(6_812_000.0), "6\u{202f}812 km");
-        assert_eq!(duree(4_800.0), "≈ 1 h 20");
-        assert_eq!(duree(28.5 * 3_600.0), "≈ 1 j 4 h");
     }
 
     #[test]
@@ -1599,6 +1598,7 @@ pub(crate) mod tests {
             emplacement: None,
             pont: None,
             munitions: 0,
+            potentiel: 255,
             fret: None,
             charge: None,
         };

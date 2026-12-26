@@ -310,6 +310,9 @@ pub(crate) fn souris_unites(
     {
         toast.montrer(format!("Se poser : {raison}"));
     }
+    if crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p)) {
+        toast.montrer(crate::entretien::DU.to_owned());
+    }
     let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();
     if !ordres.is_empty() {
         let formation = crate::interface::formation_choisie(&state.0, &sel);
