@@ -27,7 +27,7 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 # Triangulation des toits (emprises à trous), comme P-26 ; licence ISC.
 earcutr = "=0.5.0"
 # Textures des véhicules et des constructions (JPEG), en Rust pur, comme beta1-assets.
-zune-jpeg = "=0.5.15"
+zune-jpeg = "=0.5.17"
 zune-core = "=0.5.4"
 # publications.json du serveur de données (H-06).
 serde = { version = "=1.0.230", features = ["derive"] }
