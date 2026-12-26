@@ -199,6 +199,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::DepotEnFeu => "Dépôt en feu",
         GenreAlerte::FossePleine => "Fosse commune pleine",
         GenreAlerte::VehiculeImmobilise => "Véhicule immobilisé",
+        GenreAlerte::NavireAvarie => "Navire avarié ou hors de combat",
         GenreAlerte::Maree => "Pris par la marée",
         GenreAlerte::Incendie => "Pris par le feu",
         GenreAlerte::Fumee => "Dans une fumée irrespirable",

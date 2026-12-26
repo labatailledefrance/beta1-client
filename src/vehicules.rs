@@ -112,7 +112,7 @@ pub struct PoseVehicule {
     /// Hausse du canon (rad, au-dessus de l'horizontale de la caisse) ; `None` : la pose du
     /// modèle. Une pièce d'artillerie : [`SITE_ROUTE`] en route, [`SITE_TIR`] en batterie.
     pub site: Option<f32>,
-    /// Orientation imposée (munition en vol, sur sa trajectoire), au lieu du cap ; le modèle
+    /// Orientation imposée (munition en vol, sur sa trajectoire ; navire qui gîte), au lieu du cap ; le modèle
     /// est alors posé par son centre, sans être relevé sur des roues.
     pub orientation: Option<Quat>,
 }

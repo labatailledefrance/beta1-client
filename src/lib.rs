@@ -61,6 +61,7 @@ pub mod cinema;
 pub mod colons;
 pub mod commandement;
 mod communes;
+pub mod coques;
 pub mod crateres;
 pub mod credits;
 pub mod curseurs;

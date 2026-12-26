@@ -740,6 +740,7 @@ pub(super) fn dessiner_navires(
         let modele = modele_de(state, beta1_common::affichage::GenreModele::Navire, type_.map(|t| t.id.as_str()))
             .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
+            let gite = type_.and_then(|t| crate::coques::gite(t, n.perte));
             modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: n.numero,
                 voiture: 0,
@@ -750,14 +751,14 @@ pub(super) fn dessiner_navires(
                 vol: None,
                 tourelle: None,
                 site: None,
-                orientation: None,
+                orientation: gite.map(|x| Quat::from_rotation_z(cap) * Quat::from_rotation_x(x)),
             });
         } else {
             // Coque : étrave en pointe, poupe carrée.
             let (l, b) = (longueur / 2.0, largeur / 2.0);
             let q = |x: f32, y: f32| c + avant * x + cote * y;
             let coque = [q(l, 0.0), q(l * 0.7, b), q(-l, b), q(-l, -b), q(l * 0.7, -b), q(l, 0.0)];
-            let trait_ = if n.echoue { crate::charte::CUIVRE } else { crate::charte::AMI };
+            let trait_ = if n.echoue || crate::coques::avarie(n) { crate::charte::CUIVRE } else { crate::charte::AMI };
             gizmos.linestrip(coque, trait_);
         }
         if sel.selection.0.contains(&n.numero) {

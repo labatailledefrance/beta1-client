@@ -1,5 +1,5 @@
 //! Soutes des navires (G-01, D-02), en logique pure : ce que ceux qu'on a choisis ont pour eux, carburant, obus et
-//! munitions de leurs armes de bord, et ce que leur canon atteint.
+//! munitions de leurs armes de bord, l'état de leur coque, et ce que leur canon atteint.
 //!
 //! En haute mer, le serveur compte la traversée d'avance : le carburant qu'il donne est celui de l'arrivée.
 
@@ -30,9 +30,14 @@ pub struct Etat {
     pub attend: bool,
     /// Et ses réservoirs sont pleins : aucun plein n'y suffira.
     pub trop_loin: bool,
+    /// Il attend d'être réparé, pas un plein ([`crate::coques`]).
+    pub avarie: bool,
+    /// La coque la plus touchée ([`crate::coques::en_mots`]), et si elle est avariée.
+    pub coque: Option<(String, bool)>,
 }
 
-/// Les soutes des navires choisis ; `None` : aucun n'a de carburant ni d'arme, ou on n'en sait rien.
+/// Les soutes et la coque des navires choisis ; `None` : aucun n'a de carburant ni d'arme, ou on n'en sait rien, et leurs
+/// coques sont intactes.
 pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>) -> Option<Etat> {
     let c = s.catalogue.as_ref()?;
     let genre = |n: u32| c.navires().get(usize::from(s.genre_navire(n)?));
@@ -50,6 +55,8 @@ pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>) -> Option<Etat> {
     let canons = liste.iter().filter_map(|(x, t)| Some((u64::from(x.obus?), u64::from(t.canon?.dotation))));
     let (obus, dotation) = canons.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     let munitions = liste.iter().filter_map(|(x, _)| x.munitions).min();
+    let attend = |n: &NavireVue| s.cales.get(&n.numero).is_some_and(|x| x.attend);
+    let a_flot = || s.navires.iter().filter(|n| choisis.contains(&n.numero));
     let e = Etat {
         carburant,
         bas: court.is_some_and(|(x, p)| part(x) < p.seuil_bas),
@@ -60,15 +67,20 @@ pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>) -> Option<Etat> {
         }),
         attend: liste.iter().any(|(x, _)| x.attend),
         trop_loin: liste.iter().any(|(x, _)| x.attend && x.carburant == Some(u8::MAX)),
+        avarie: a_flot().any(|n| attend(n) && crate::coques::avarie(n)),
+        coque: crate::coques::en_mots(Some(c), a_flot()),
     };
-    (e.carburant.is_some() || e.obus.is_some() || e.armes.is_some()).then_some(e)
+    (e.carburant.is_some() || e.obus.is_some() || e.armes.is_some() || e.coque.is_some()).then_some(e)
 }
 
-/// Ce que fait un navire choisi qui n'a pas de quoi traverser, quand il n'est pas déjà en haute mer.
+/// Ce que fait un navire choisi qui n'est pas en état de traverser, quand il n'est pas déjà en haute mer.
 pub fn attente(e: Option<&Etat>) -> Option<(&'static str, String)> {
     let e = e.filter(|e| e.attend)?;
-    let quoi =
-        if e.trop_loin { "trop loin pour ses réservoirs, même pleins" } else { "attend un plein pour traverser" };
+    let quoi = match (e.avarie, e.trop_loin) {
+        (true, _) => "avarié, attend d'être réparé pour traverser",
+        (_, true) => "trop loin pour ses réservoirs, même pleins",
+        _ => "attend un plein pour traverser",
+    };
     Some(("Haute mer", quoi.to_owned()))
 }
 
@@ -133,6 +145,11 @@ mod tests {
         assert!(deux.bas && attente(Some(&deux)).is_some_and(|x| x.1.starts_with("attend un plein")));
         s.cales.insert(3, soute(3, u8::MAX, 60, true).1);
         assert!(attente(etat(&s, &choix(&[3])).as_ref()).is_some_and(|x| x.1.starts_with("trop loin")));
+        // Plein, mais avarié : c'est sa coque qui le retient.
+        s.navires[2].perte = 200;
+        let e = etat(&s, &choix(&[3])).unwrap();
+        assert!(e.coque.as_ref().is_some_and(|x| x.1) && attente(Some(&e)).is_some_and(|x| x.1.starts_with("avarié")));
+        s.navires[2].perte = 0;
         // Ses armes de bord : du plus à court.
         for (n, munitions, attendu) in [(1, 128, "50 % de leurs munitions"), (3, 0, "sans munitions")] {
             s.cales.insert(n, CaleVue { numero: n, munitions: Some(munitions), ..CaleVue::default() });

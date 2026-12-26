@@ -54,6 +54,7 @@ pub fn nom_tache(t: Tache) -> &'static str {
         Tache::TraiterCorps => "Traiter les corps",
         Tache::Approvisionner => "Approvisionner",
         Tache::Ravitailler => "Ravitailler",
+        Tache::SeRavitailler => "Se refaire au dépôt",
         Tache::Emballer => "Emballer",
         Tache::Transvaser => "Transvaser",
         Tache::Depanner => "Dépanner",

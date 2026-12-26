@@ -282,6 +282,7 @@ pub(in crate::editeur) mod tests {
                 infirmier: false,
                 respirateur: false,
                 commandement: 0.0,
+                ravitaillement: 0.0,
                 civil: false,
                 guidage: 0.0,
                 reconnaissance: 0.0,

@@ -275,10 +275,13 @@ fn navires(
         cales(p, x);
     }
     let Some(x) = soutes else { return };
+    if let Some((t, avarie)) = &x.coque {
+        p.spawn(texte(t.clone(), 17.0, if *avarie { CUIVRE } else { PAPIER }));
+    }
     if let Some(t) = &x.carburant {
         // Jamais par la seule couleur (C-08).
         let t = if x.bas { format!("{t} · bas") } else { t.clone() };
-        p.spawn(texte(t, 17.0, if x.bas || x.attend { CUIVRE } else { PAPIER }));
+        p.spawn(texte(t, 17.0, if x.bas || x.attend && !x.avarie { CUIVRE } else { PAPIER }));
     }
     for t in x.obus.iter().chain(&x.armes) {
         p.spawn(texte(t.clone(), 17.0, PAPIER));
