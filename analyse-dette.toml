@@ -33,6 +33,6 @@ motifs = []
 "editeur::app::souris" = 189
 "feux::poser" = 172
 "foule::poser" = 161
-"nucleaire::animer" = 350
+"nucleaire::animer" = 268
 
 [fichiers]

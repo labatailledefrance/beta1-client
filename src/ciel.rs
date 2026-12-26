@@ -266,7 +266,12 @@ pub fn provenance(vent: [f32; 2]) -> &'static str {
     NOMS[((az + 22.5) / 45.0) as usize % 8]
 }
 
-/// Résumé lisible : « 12 °C, couvert, pluie, vent 9 m/s de l'ouest ».
+/// Plafond sous lequel on le donne (m) : au-dessus, il ne gêne plus aucun aéronef.
+const PLAFOND_DIT: f32 = 1500.0;
+/// Vagues à partir desquelles on les donne (m).
+const VAGUES_DITES: f32 = 0.5;
+
+/// Résumé lisible : « 12 °C, couvert, plafond 300 m, pluie, vent 9 m/s de l'ouest, vagues 2,5 m ».
 pub fn resume(m: &MeteoLocale) -> String {
     let ciel = match m.nuages {
         0..=15 => "dégagé",
@@ -275,6 +280,9 @@ pub fn resume(m: &MeteoLocale) -> String {
         _ => "couvert",
     };
     let mut s = format!("{} °C, {ciel}", m.temperature);
+    if let Some(p) = m.plafond_m().filter(|p| *p < PLAFOND_DIT) {
+        s.push_str(&format!(", plafond {p:.0} m"));
+    }
     if m.neige_mmh() >= 0.1 {
         s.push_str(", neige");
     } else if m.pluie_mmh() >= 4.0 {
@@ -297,6 +305,9 @@ pub fn resume(m: &MeteoLocale) -> String {
         if m.rafales_ms() >= f + 5.0 {
             s.push_str(&format!(" (rafales {:.0})", m.rafales_ms()));
         }
+    }
+    if m.vagues_m() >= VAGUES_DITES {
+        s.push_str(&format!(", vagues {} m", crate::nombres::nombre(m.vagues_m())));
     }
     s
 }
@@ -405,6 +416,11 @@ mod tests {
         assert_eq!(resume(&MeteoLocale::CALME), "14 °C, peu nuageux, vent 1 m/s du sud-ouest");
         let m = MeteoLocale { vent: [-18, 0], rafales: 40, nuages: 100, pluie: 12, humidite: 95, ..MeteoLocale::CALME };
         assert_eq!(resume(&m), "14 °C, couvert, pluie, brume, vent 9 m/s de l'est (rafales 20)");
+        // Ce qui retient les aéronefs et les engins de débarquement.
+        let m = MeteoLocale { plafond: 15, vagues: 25, ..MeteoLocale::CALME };
+        assert_eq!(resume(&m), "14 °C, peu nuageux, plafond 300 m, vent 1 m/s du sud-ouest, vagues 2,5 m");
+        let m = MeteoLocale { plafond: 100, vagues: 3, ..MeteoLocale::CALME };
+        assert_eq!(resume(&m), resume(&MeteoLocale::CALME), "ni l'un ni l'autre ne gênent");
     }
 
     #[test]

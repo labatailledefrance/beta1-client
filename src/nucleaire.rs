@@ -59,6 +59,8 @@ use crate::volumes::Volumes;
 
 /// Âge (s) au-delà duquel une explosion n'est plus dessinée (le nuage s'est dissipé).
 const VIE: f32 = 3600.0;
+/// Âge où le nuage a fini de monter (s) : le vent de cette hauteur le déporte.
+const STABILISE: f32 = 900.0;
 /// Surpression de crête (psi) que porte la table du souffle, au plus : bien plus qu'il n'en faut pour
 /// abattre tous les arbres (`arbres.wesl`).
 const PSI_MAX: f32 = 32.0;
@@ -584,8 +586,8 @@ fn animer(
     }
     // Couche nuageuse de la météo (provisoire, avant le format v2 : base et sommet supposés).
     let (est, nord) = crate::ciel::repere(zone, g);
-    let [ve, vn] = m.vent_ms();
-    let vent = Vec2::new(ve * est[0] + vn * nord[0], ve * est[1] + vn * nord[1]);
+    let au_repere = |[e, n]: [f32; 2]| Vec2::new(e * est[0] + n * nord[0], e * est[1] + n * nord[1]);
+    let vent = au_repere(m.vent_ms());
     n.defile += vent * 2.0 * temps.delta_secs();
     n.defile = n.defile.map(|x| x.rem_euclid(9000.0 * 128.0));
     if nuages_volumetriques() {
@@ -663,49 +665,7 @@ fn animer(
                 None => true,
             };
             if refaire && let Some(mut img) = relief.as_ref().and_then(|r| images.get_mut(&r.0)) {
-                let cote = crate::volumes::RELIEF as usize;
-                let mut octets = Vec::with_capacity(cote * cote * 8);
-                // Feux floutés (≈ 500 m) : les panaches voisins se fondent en une masse.
-                let flou = d.feux.as_ref().map(|c| {
-                    let part = |i: i64, j: i64| -> f32 {
-                        let (i, j) = (i.clamp(0, c.n as i64 - 1) as usize, j.clamp(0, c.n as i64 - 1) as usize);
-                        c.mailles[j * c.n + i][0]
-                    };
-                    let r = (500.0 / (2.0 * c.demi / c.n as f32)).ceil() as i64;
-                    let mut f = vec![0.0f32; c.n * c.n];
-                    for j in 0..c.n as i64 {
-                        for i in 0..c.n as i64 {
-                            let mut s = 0.0;
-                            for dj in -r..=r {
-                                for di in -r..=r {
-                                    s += part(i + di, j + dj);
-                                }
-                            }
-                            f[j as usize * c.n + i as usize] = s / ((2 * r + 1) * (2 * r + 1)) as f32;
-                        }
-                    }
-                    f
-                });
-                for j in 0..cote {
-                    for i in 0..cote {
-                        let dx = ((i as f32 + 0.5) / cote as f32 * 2.0 - 1.0) * demi;
-                        let dy = ((j as f32 + 0.5) / cote as f32 * 2.0 - 1.0) * demi;
-                        let (feu, alt, floue) = match (&d.feux, &flou) {
-                            (Some(c), Some(f)) => {
-                                let ci = (((dx + c.demi) / (2.0 * c.demi)) * c.n as f32) as usize;
-                                let cj = (((dy + c.demi) / (2.0 * c.demi)) * c.n as f32) as usize;
-                                let k = cj.min(c.n - 1) * c.n + ci.min(c.n - 1);
-                                let alt = terrain.altitude(d.pied.offset([dx, dy])).unwrap_or(c.mailles[k][1]);
-                                (c.mailles[k][0], alt, f[k])
-                            }
-                            _ => (0.0, terrain.altitude(d.pied.offset([dx, dy])).unwrap_or(sol), 0.0),
-                        };
-                        for x in [alt, feu, floue, 0.0] {
-                            octets.extend_from_slice(&demi_flottant(x).to_le_bytes());
-                        }
-                    }
-                }
-                img.data = Some(octets);
+                img.data = Some(carte_du_relief(d, demi, sol, &terrain));
                 n.carte = Some((d.debut, n.horloge));
             }
             let visibilite = e.map_or(20_000.0, |e| e.visibilite);
@@ -717,8 +677,8 @@ fn animer(
                 r_eclair += 100.0;
             }
             u.relief = Vec4::new(demi, if d.feux.is_some() { 1.0 } else { 0.0 }, r_eclair, 0.0);
-            // Vent en altitude, avant le format v2 : celui du sol × 5 (profil du vent et courant d'altitude).
-            u.vent_haut = (vent * 5.0).extend(0.0).extend(0.0);
+            // Le vent là où le nuage se stabilise.
+            u.vent_haut = au_repere(m.vent_a(l.nuage(STABILISE).centre)).extend(0.0).extend(0.0);
             u.boule = Vec4::new(nuage.centre.min(l.hauteur + 0.3 * age * age), rb, kelvins, eclat);
             u.tore = Vec4::new(nuage.centre, nuage.rayon, nuage.epaisseur, nuage.etalement);
             u.colonne = Vec4::new(nuage.colonne, nuage.rayon_colonne, jupe, 80.0 + 0.06 * jupe);
@@ -835,47 +795,89 @@ fn animer(
         mat.extension.souffle = souffle;
     }
 
-    // Lumière de la boule de feu.
-    match (lumiere, n.lumiere) {
-        (Some((p, lm, couleur, rayon, ombres)), Some(ent)) => {
-            if let Ok((mut pl, mut t)) = lumieres.get_mut(ent) {
-                let ombres = ombres && std::env::var("LBDF_P27_OMBRES").map_or(true, |v| v != "0");
-                if pl.shadow_maps_enabled != ombres {
-                    pl.shadow_maps_enabled = ombres;
+    eclairer(&mut commands, &mut lumieres, &mut n.lumiere, lumiere);
+}
+
+/// Lumière de la boule de feu : où elle est, sa puissance (lm), sa couleur, son rayon (m), et si elle porte des ombres.
+type LumiereBoule = (Vec3, f32, [f32; 3], f32, bool);
+
+/// Pose, suit ou retire la lumière de la boule de feu.
+fn eclairer(
+    commands: &mut Commands,
+    lumieres: &mut Query<(&mut PointLight, &mut Transform), Without<CameraPrincipale>>,
+    posee: &mut Option<Entity>,
+    voulue: Option<LumiereBoule>,
+) {
+    let Some((p, lm, [r, g, b], rayon, ombres)) = voulue else {
+        if let Some(e) = posee.take() {
+            commands.entity(e).despawn();
+        }
+        return;
+    };
+    let permises = std::env::var("LBDF_P27_OMBRES").map_or(true, |v| v != "0");
+    let couleur = Color::linear_rgb(r, g, b);
+    let Some(e) = *posee else {
+        let lumiere = PointLight {
+            color: couleur,
+            intensity: lm,
+            range: 80_000.0,
+            radius: rayon,
+            shadow_maps_enabled: permises,
+            shadow_map_near_z: 50.0,
+            shadow_depth_bias: 2.0,
+            shadow_normal_bias: 4.0,
+            ..default()
+        };
+        *posee = Some(commands.spawn((lumiere, Transform::from_translation(p), NotShadowCaster)).id());
+        return;
+    };
+    if let Ok((mut pl, mut t)) = lumieres.get_mut(e) {
+        if pl.shadow_maps_enabled != (ombres && permises) {
+            pl.shadow_maps_enabled = ombres && permises;
+        }
+        (pl.intensity, pl.color, pl.radius) = (lm, couleur, rayon);
+        t.translation = p;
+    }
+}
+
+/// Image du relief et des feux à moins de `demi` m du point zéro, pour les volumes : altitude (`sol` où elle est
+/// inconnue), part allumée, part allumée floutée, en demi-flottants.
+fn carte_du_relief(d: &Detonation, demi: f32, sol: f32, terrain: &Terrain) -> Vec<u8> {
+    let cote = crate::volumes::RELIEF as usize;
+    let feux = d.feux.as_deref().map(|c| (c, floutee(c)));
+    let mut octets = Vec::with_capacity(cote * cote * 8);
+    for j in 0..cote {
+        for i in 0..cote {
+            let dx = ((i as f32 + 0.5) / cote as f32 * 2.0 - 1.0) * demi;
+            let dy = ((j as f32 + 0.5) / cote as f32 * 2.0 - 1.0) * demi;
+            let altitude = terrain.altitude(d.pied.offset([dx, dy]));
+            let (feu, alt, floue) = match &feux {
+                Some((c, f)) => {
+                    let ci = (((dx + c.demi) / (2.0 * c.demi)) * c.n as f32) as usize;
+                    let cj = (((dy + c.demi) / (2.0 * c.demi)) * c.n as f32) as usize;
+                    let k = cj.min(c.n - 1) * c.n + ci.min(c.n - 1);
+                    (c.mailles[k][0], altitude.unwrap_or(c.mailles[k][1]), f[k])
                 }
-                pl.intensity = lm;
-                pl.color = Color::linear_rgb(couleur[0], couleur[1], couleur[2]);
-                pl.radius = rayon;
-                t.translation = p;
+                None => (0.0, altitude.unwrap_or(sol), 0.0),
+            };
+            for x in [alt, feu, floue, 0.0] {
+                octets.extend_from_slice(&demi_flottant(x).to_le_bytes());
             }
         }
-        (Some((p, lm, couleur, rayon, _)), None) => {
-            let ombres = std::env::var("LBDF_P27_OMBRES").map_or(true, |v| v != "0");
-            let e = commands
-                .spawn((
-                    PointLight {
-                        color: Color::linear_rgb(couleur[0], couleur[1], couleur[2]),
-                        intensity: lm,
-                        range: 80_000.0,
-                        radius: rayon,
-                        shadow_maps_enabled: ombres,
-                        shadow_map_near_z: 50.0,
-                        shadow_depth_bias: 2.0,
-                        shadow_normal_bias: 4.0,
-                        ..default()
-                    },
-                    Transform::from_translation(p),
-                    NotShadowCaster,
-                ))
-                .id();
-            n.lumiere = Some(e);
-        }
-        (None, Some(ent)) => {
-            commands.entity(ent).despawn();
-            n.lumiere = None;
-        }
-        (None, None) => {}
     }
+    octets
+}
+
+/// Part allumée de chaque maille, floutée sur 500 m environ : les panaches voisins se fondent en une masse.
+fn floutee(c: &CarteFeux) -> Vec<f32> {
+    let cote = c.n as i64;
+    let part = |i: i64, j: i64| c.mailles[(j.clamp(0, cote - 1) * cote + i.clamp(0, cote - 1)) as usize][0];
+    let r = (500.0 / (2.0 * c.demi / c.n as f32)).ceil() as i64;
+    let autour = |i: i64, j: i64| -> f32 {
+        (-r..=r).flat_map(|dj| (-r..=r).map(move |di| (di, dj))).map(|(di, dj)| part(i + di, j + dj)).sum()
+    };
+    let total = ((2 * r + 1) * (2 * r + 1)) as f32;
+    (0..cote * cote).map(|k| autour(k % cote, k / cote) / total).collect()
 }
 
 /// Table du souffle pour `arbres.wesl` : explosion de lois `l`, d'`age` secondes, de point zéro `pied`

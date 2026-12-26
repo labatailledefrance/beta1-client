@@ -279,6 +279,7 @@ mod tests {
             perche: false,
             ecopage: None,
             guidage: 0.0,
+            plafond: 0.0,
             reconnaissance: 0.0,
             armes: vec![],
             vue_de_nuit: None,

@@ -78,10 +78,12 @@ fn heure(zone: u8, ms: i64) -> String {
     ciel::heure_locale(zone, ms).replace(" h ", ":")
 }
 
-/// Le temps d'une tranche : celui de sa première heure, avec ses plus fortes pluie, neige et rafales.
+/// Le temps d'une tranche : celui de sa première heure, avec ses plus fortes pluie, neige et rafales, ses plus hautes
+/// vagues et son plafond le plus bas.
 fn resumer(heures: &[MeteoLocale]) -> Option<MeteoLocale> {
     let pire = |mut a: MeteoLocale, b: &MeteoLocale| {
         (a.pluie, a.neige, a.rafales) = (a.pluie.max(b.pluie), a.neige.max(b.neige), a.rafales.max(b.rafales));
+        (a.vagues, a.plafond) = (a.vagues.max(b.vagues), a.plafond.min(b.plafond));
         a
     };
     let (premiere, suite) = heures.split_first()?;
@@ -178,12 +180,14 @@ mod tests {
         // Une averse à 16 h, une rafale à 17 h : dans la tranche de 15 h.
         echeances[3].pluie = 50;
         echeances[4].rafales = 40;
+        (echeances[3].vagues, echeances[4].plafond) = (30, 10);
         let v = PrevisionVue { run: MIDI, debut: MIDI, pas: UNE_HEURE as u32, echeances };
         let t = tranches(0, &v);
         let heures: Vec<String> = t.iter().map(|x| heure(0, x.0)).collect();
         assert_eq!(heures, ["13:00", "15:00", "18:00"]);
         assert_eq!(t[0].1, MeteoLocale::CALME);
         assert_eq!((t[1].1.pluie, t[1].1.rafales), (50, 40));
+        assert_eq!((t[1].1.vagues, t[1].1.plafond_m()), (30, Some(200.0)));
         assert_eq!(t[2].1, MeteoLocale::CALME);
         assert!(tranches(0, &PrevisionVue::AUCUNE).is_empty());
     }
