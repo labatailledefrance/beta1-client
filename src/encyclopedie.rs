@@ -297,6 +297,9 @@ fn occupants(s: &mut Section, v: &Motorisation) {
     if v.conducteur {
         s.ligne("Conduite", "un de ses passagers");
     }
+    if v.soins {
+        s.ligne("Soins à bord", "son équipage panse et stabilise ses passagers blessés");
+    }
     match v.ouvert {
         None => s.ligne("Zombies au contact", "sans effet : il est fermé"),
         Some(x) if x.equipage == 0 => s.ligne("Zombies au contact", "à l'arrêt, ils mordent ses passagers"),
