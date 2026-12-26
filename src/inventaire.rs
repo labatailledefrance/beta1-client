@@ -64,6 +64,9 @@ pub(crate) mod tests {
         privation: 4.0,
         secours: 40.0,
         preavis: 86_400.0,
+        entassement: 3.0,
+        risque_entassement: 0.2,
+        alerte_malades: 0.1,
     };
 
     #[test]

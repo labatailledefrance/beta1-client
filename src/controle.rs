@@ -259,15 +259,21 @@ pub fn pixels(t: &CommunesTuile, teinte: impl Fn(u32) -> Option<Teinte>) -> Vec<
     px
 }
 
-/// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie, ses cadavres, et ses colons si elle
-/// en a (A-15).
+/// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie, ses cadavres, et si elle en a, ses colons
+/// (A-15), ses malades et ce qui les rend malades (A-17).
 pub fn etiquette(nom: &str, e: Option<&EtatCommune>) -> String {
     match e {
         Some(e) => {
             let pluriel =
                 |n: u32, mot: &str| format!("{} {mot}{}", milliers(u64::from(n)), if n > 1 { "s" } else { "" });
             let colons = if e.colons > 0 { format!("\n{}", crate::colons::en_mots(e.colons)) } else { String::new() };
-            format!("{nom}\n{} · {}{colons}", pluriel(e.zombies, "zombie"), pluriel(e.corps, "cadavre"))
+            let malades = match crate::colons::causes(e.hygiene) {
+                _ if e.malades == 0 => String::new(),
+                causes if causes.is_empty() => format!("\n{}", pluriel(e.malades, "malade")),
+                causes => format!("\n{} : {causes}", pluriel(e.malades, "malade")),
+            };
+            let (zombies, corps) = (pluriel(e.zombies, "zombie"), pluriel(e.corps, "cadavre"));
+            format!("{nom}\n{zombies} · {corps}{colons}{malades}")
         }
         None => nom.to_owned(),
     }
@@ -445,7 +451,8 @@ mod tests {
     use super::*;
 
     fn e(zombies: u32, corps: u32, mairie: bool) -> EtatCommune {
-        EtatCommune { code: 29_238, zombies, corps, mairie, incinerateur: false, colons: 0 }
+        let hygiene = beta1_common::protocol::Hygiene::default();
+        EtatCommune { code: 29_238, zombies, corps, mairie, incinerateur: false, colons: 0, malades: 0, hygiene }
     }
 
     #[test]
@@ -562,6 +569,12 @@ mod tests {
         let habitee = EtatCommune { colons: 12, ..e(0, 0, true) };
         assert_eq!(etiquette("Roscanvel", Some(&habitee)), "Roscanvel\n0 zombie · 0 cadavre\n12 colons");
         assert_eq!(etiquette("Roscanvel", None), "Roscanvel");
+        let malades = EtatCommune { malades: 2, ..habitee };
+        assert!(etiquette("Roscanvel", Some(&malades)).ends_with("\n12 colons\n2 malades"));
+        let mut serree = EtatCommune { malades: 1, ..habitee };
+        (serree.hygiene.eaux_usees, serree.hygiene.entasses) = (true, true);
+        let texte = etiquette("Roscanvel", Some(&serree));
+        assert!(texte.ends_with("\n1 malade : logements trop pleins, eaux usées"), "{texte}");
         let b = beta1_common::protocol::Bilan { elimines: 1_250, incineres: 0, restants: 41_000 };
         assert_eq!(bilan(&b), "Éliminés 1\u{202f}250 · Incinérés 0 · Restants 41\u{202f}000");
     }

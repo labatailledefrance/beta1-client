@@ -1065,7 +1065,43 @@ impl Livre<'_> {
             x.cout.iter().find(|m| m.0 == r).map(|m| quantite(m.1))
         });
         moteurs.lignes.extend(aeronefs.lignes);
-        vec![s, self.origine(r), armes, bombes, moteurs, chantiers, self.emplois(r)]
+        vec![s, self.vivre(r), self.origine(r), armes, bombes, moteurs, chantiers, self.emplois(r)]
+    }
+
+    /// Ce qu'on en boit, mange ou brûle pour vivre, et ce qu'elle soigne (A-17, A-18).
+    fn vivre(&self, r: IdRessource) -> Section {
+        let mut s = Section::new("Vivre et se soigner");
+        let q = |q: f32| precise(q, self.c.ressource(r).map(|x| x.unite));
+        let part = |x: f32| format!("{} %", arrondi(x * 100.0));
+        if let Some(c) = self.c.colons().filter(|c| c.vivres == r) {
+            s.ligne("Un repas de colon", q(c.repas));
+        }
+        let Some(x) = self.c.sante() else { return s };
+        if r == x.eau {
+            s.ligne("Bue par prise", q(x.eau_par_prise));
+        }
+        if r == x.eau_douteuse && r != x.eau {
+            s.ligne("Bue par grande soif", "sans eau potable à portée");
+            s.ligne("Rend malade", format!("{} de ceux qui en boivent", part(x.maladie_eau)));
+        }
+        let soins = [
+            (x.medicaments, "Soigne un malade", x.medicaments_maladie),
+            (x.materiel, "Panse un blessé léger", x.materiel_legere),
+            (x.medicaments, "Opère un blessé grave", x.medicaments_chirurgie),
+            (x.materiel, "Opère un blessé grave", x.materiel_chirurgie),
+            (x.sang, "Opère un blessé grave", x.sang_chirurgie),
+            (x.bois, "Chauffe quelqu'un à l'abri", x.bois_par_heure),
+        ];
+        for (_, quoi, combien) in soins.into_iter().filter(|x| x.0 == r) {
+            s.ligne(quoi, if r == x.bois { format!("{} par heure", q(combien)) } else { q(combien) });
+        }
+        for (_, protection) in [(x.vetements, x.protection_vetements), (x.couvertures, x.protection_couvertures)]
+            .iter()
+            .filter(|x| x.0 == r)
+        {
+            s.ligne("Protège du froid", part(*protection));
+        }
+        s
     }
 
     /// Noms des types de lieux que retient `garder`.
@@ -1409,7 +1445,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 mod tests {
     use super::*;
     use crate::commandement::tests::contenu;
-    use beta1_common::catalogue::{Contenu, IdRessource, Instruction, Redemarrage, TypeLieu};
+    use beta1_common::catalogue::{Contenu, IdRessource, Instruction, Redemarrage, ReglesSante, TypeLieu};
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
@@ -1629,6 +1665,28 @@ mod tests {
         let usine = livre.fiche(entree(Rubrique::Lieux, rang)).unwrap();
         let ligne = usine.sections.iter().find(|s| s.titre == "Production").unwrap().lignes[0].lien;
         assert_eq!(ligne, Some(entree_engin(quoi)));
+    }
+
+    #[test]
+    fn une_ressource_dit_ce_qu_elle_soigne() {
+        let regles = ReglesSante {
+            eau_douteuse: IdRessource(0),
+            eau_par_prise: 2.0,
+            maladie_eau: 0.1,
+            ..ReglesSante::uniformes(IdRessource(1), 0.5)
+        };
+        let mut contenu = crate::commandement::tests::contenu();
+        let autre = contenu.ressources[0].clone();
+        contenu.ressources.push(beta1_common::catalogue::TypeRessource { id: "remede".into(), ..autre });
+        contenu.sante = Some(regles);
+        let c = Catalogue::new(contenu).unwrap();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let vivre = |k| livre.vivre(IdRessource(k)).lignes.into_iter().map(|l| (l.nom, l.valeur)).collect::<Vec<_>>();
+        let attendues =
+            [("Bue par grande soif", "sans eau potable à portée"), ("Rend malade", "10 % de ceux qui en boivent")];
+        assert_eq!(vivre(0), attendues.map(|(nom, valeur)| (nom.to_owned(), valeur.to_owned())));
+        assert!(vivre(1).iter().any(|(nom, valeur)| nom == "Protège du froid" && valeur == "50 %"));
     }
 
     #[test]
