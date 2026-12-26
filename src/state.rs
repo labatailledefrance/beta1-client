@@ -876,7 +876,7 @@ pub fn rayon_tir(c: &Catalogue, t: &TirVue) -> f32 {
 /// Tile où rien ne brûle ni n'a brûlé.
 pub(crate) fn sans_feu(tile: TileId) -> FeuTile {
     let rien = Plages::default;
-    FeuTile { tile, en_feu: rien(), brulees: rien(), mouillees: rien(), retardant: rien() }
+    FeuTile { tile, en_feu: rien(), brulees: rien(), mouillees: rien(), retardant: rien(), objets: Vec::new() }
 }
 
 /// Munition tirée par `t`.
@@ -1179,7 +1179,8 @@ pub(crate) mod tests {
             servie: None,
             tuyaux: 0.0,
         };
-        let ressource = |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse: 1.0, volume: 1.0 };
+        let ressource =
+            |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse: 1.0, volume: 1.0, feu: 0.0 };
         let charge = Charge {
             rendement: 6.0,
             hauteur: 0.0,

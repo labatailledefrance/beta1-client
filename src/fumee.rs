@@ -10,8 +10,9 @@ use bevy::prelude::*;
 
 use beta1_common::fumee::{Voile, maille, voile};
 use beta1_common::geo::{Pos, TILE_SIZE, TileId};
-use beta1_common::protocol::BATIMENT_EN_FEU;
+use beta1_common::protocol::{BATIMENT_EN_FEU, FeuTile};
 use beta1_common::tempete::{Comptes, MAILLES, Tempete, compter};
+use beta1_common::tile::sections::GRID;
 
 use crate::app::StateRes;
 use crate::state::ClientState;
@@ -70,13 +71,23 @@ impl Foyers {
     }
 }
 
-/// Cases en feu de chaque maille de la tile `t`, bâtiments compris.
+/// Centre (repère de la tile) de chaque objet en feu d'une tile, et cases que couvrent ses flammes, comme au serveur.
+pub(crate) fn objets(etat: &FeuTile) -> impl Iterator<Item = ([f32; 2], u32)> + '_ {
+    let centre = |k: u32| [k % GRID as u32, k / GRID as u32].map(|x| (x as f32 + 0.5) * 2.0 - TILE_SIZE / 2.0);
+    let aire = |r: f32| std::f32::consts::PI * r * r;
+    etat.objets.iter().map(move |o| (centre(o.case), (aire(f32::from(o.rayon)) / 4.0).round() as u32))
+}
+
+/// Cases en feu de chaque maille de la tile `t`, objets et bâtiments compris.
 fn comptes(t: TileId, s: &ClientState, terrain: &Terrain) -> Comptes {
     let mut n = s.feux.get(&t).map_or([0; MAILLES * MAILLES], |f| compter(&f.en_feu));
+    let maille = |x: f32| (((x + TILE_SIZE / 2.0) / MAILLE) as usize).min(MAILLES - 1);
+    for ([x, y], cases) in s.feux.get(&t).into_iter().flat_map(objets) {
+        n[maille(y) * MAILLES + maille(x)] += cases;
+    }
     if let (Some(etats), Some(bati)) = (s.feux_bati.get(&t), terrain.bati(t))
         && etats.len() == bati.bats.len()
     {
-        let maille = |x: f32| (((x + TILE_SIZE / 2.0) / MAILLE) as usize).min(MAILLES - 1);
         for ([x, y], _) in bati.centres().into_iter().zip(etats.iter()).filter(|(_, e)| **e == BATIMENT_EN_FEU) {
             n[maille(y) * MAILLES + maille(x)] += CASES_BATIMENT;
         }
@@ -127,6 +138,8 @@ pub(crate) mod tests {
         vent_max: 25.0,
         pente: 3.9,
         fumee: 0.025,
+        prise: 0.1,
+        vehicule: 6.0,
     };
 
     #[test]
