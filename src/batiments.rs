@@ -469,6 +469,7 @@ pub(crate) mod tests {
             marquage: Default::default(),
             grands_ouvrages: Vec::new(),
             mobilier: Vec::new(),
+            civils: None,
         };
         Affichage::new(contenu).unwrap_or_else(|_| panic!())
     }

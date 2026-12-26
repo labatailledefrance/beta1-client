@@ -12,6 +12,7 @@ use beta1_common::geo::{Pos, TileId};
 use crate::app::{CameraPrincipale, GlobeRes, VueRes, sol};
 use crate::charte::{PANNEAU, PAPIER, Style};
 use crate::terrain::Terrain;
+use crate::vue::Vue;
 
 /// Étiquettes d'une sorte à l'écran, au plus.
 pub const ETIQUETTES: usize = 32;
@@ -89,20 +90,34 @@ pub struct Regard<'w, 's> {
 }
 
 impl Regard<'_, '_> {
+    /// La vue, si l'œil est à moins de `portee` m du point visé ; `None` : on est plus loin, ou sur le globe.
+    pub fn de_pres(&self, portee: f32) -> Option<&Vue> {
+        let (v, f) = (self.vue.0.as_ref()?, self.fenetres.single().ok()?);
+        (!self.globe.actif() && v.distance(f.height()) <= portee).then_some(v)
+    }
+
+    /// Où ce point du rendu se voit à l'écran (px d'interface).
+    pub fn place(&self, p: Vec3) -> Option<Vec2> {
+        let (cam, gt) = self.cameras.single().ok()?;
+        Some(cam.world_to_viewport(gt, p).ok()? / crate::accessibilite::echelle_ui())
+    }
+
+    /// Le curseur (px d'interface).
+    pub fn curseur(&self) -> Option<Vec2> {
+        Some(self.fenetres.single().ok()?.cursor_position()? / crate::accessibilite::echelle_ui())
+    }
+
     /// Étiquettes de ces toits ; aucune sur le globe, ni de trop loin ; `None` : rien n'est encore dessiné.
     pub fn etiquettes<T: Copy + AddAssign>(&self, toits: &[Toit<T>]) -> Option<Vec<Etiquette<T>>> {
-        let (Some(v), Ok((cam, gt)), Ok(f)) = (&self.vue.0, self.cameras.single(), self.fenetres.single()) else {
+        let (Some(_), Ok(_), Ok(f)) = (&self.vue.0, self.cameras.single(), self.fenetres.single()) else {
             return None;
         };
-        if self.globe.actif() || v.distance(f.height()) > PORTEE {
-            return Some(Vec::new());
-        }
-        let k = crate::accessibilite::echelle_ui();
-        let taille = Vec2::new(f.width(), f.height()) / k;
+        let Some(v) = self.de_pres(PORTEE) else { return Some(Vec::new()) };
+        let taille = Vec2::new(f.width(), f.height()) / crate::accessibilite::echelle_ui();
         let ici = toits.iter().filter(|(p, ..)| p.tile.zone() == v.zone());
         let places = ici.filter_map(|&(p, hauteur, x)| {
             let toit = sol(v, Some(&*self.terrain), p) + Vec3::Z * (hauteur + AU_DESSUS);
-            let place = cam.world_to_viewport(gt, toit).ok()? / k;
+            let place = self.place(toit)?;
             (place.cmpge(Vec2::ZERO).all() && place.cmple(taille).all()).then_some((place, x))
         });
         Some(reunir(places.collect(), taille / 2.0))

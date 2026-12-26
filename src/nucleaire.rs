@@ -399,7 +399,7 @@ fn declencher(
         let mut cale = false;
         for d in &mut n.detonations {
             let Some(tick) = d.tick else { continue };
-            let voulu = h - (f64::from(serveur) - tick as f64 / f64::from(beta1_common::protocol::TICKS_PER_SECOND));
+            let voulu = h - (serveur - crate::extrapolation::secondes(tick));
             if (d.debut - voulu).abs() > 0.25 {
                 info!("P-27 : explosion du tick {tick} recalée de {:.1} s sur l'heure du serveur", voulu - d.debut);
                 d.debut = voulu;

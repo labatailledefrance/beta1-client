@@ -33,18 +33,20 @@ const GARDES: usize = 4;
 /// ticks. Comme NTP, on retient le plus petit décalage observé (le paquet le moins
 /// retardé) et on le laisse remonter lentement (dérive des horloges, route plus
 /// longue) : la gigue du réseau ne fait pas bouger l'instant affiché.
+///
+/// En `f64` : la partie dure des mois, et en `f32` une date n'est plus juste qu'au dixième de seconde en deux semaines.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HorlogeServeur {
-    decalage: Option<f32>,
+    decalage: Option<f64>,
 }
 
 /// Remontée du décalage vers une réception plus tardive, par état reçu.
-const REMONTEE: f32 = 0.02;
+const REMONTEE: f64 = 0.02;
 
 impl HorlogeServeur {
     /// Un état du `tick` reçu à l'heure locale `local` (s).
     pub fn recevoir(&mut self, local: f32, tick: u64) {
-        let d = local - secondes(tick);
+        let d = f64::from(local) - secondes(tick);
         self.decalage = Some(match self.decalage {
             Some(x) if d >= x => x + (d - x) * REMONTEE,
             _ => d,
@@ -52,24 +54,25 @@ impl HorlogeServeur {
     }
 
     /// Heure du serveur (s, celle des ticks) à l'heure locale `local`.
-    pub fn maintenant(&self, local: f32) -> Option<f32> {
-        self.decalage.map(|x| local - x)
+    pub fn maintenant(&self, local: f32) -> Option<f64> {
+        self.decalage.map(|x| f64::from(local) - x)
     }
 
     /// Âge (s) de l'état du `tick` à l'heure locale `local`.
     pub fn age(&self, local: f32, tick: u64) -> f32 {
-        self.maintenant(local).map_or(0.0, |m| m - secondes(tick))
+        self.maintenant(local).map_or(0.0, |m| (m - secondes(tick)) as f32)
     }
 }
 
-fn secondes(tick: u64) -> f32 {
-    tick as f32 / TICKS_PER_SECOND as f32
+/// Heure du serveur (s) à ce tick.
+pub fn secondes(tick: u64) -> f64 {
+    tick as f64 / TICKS_PER_SECOND as f64
 }
 
 /// Un état reçu : instant (s du serveur), position, cap (rad), hauteur (m).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Etat {
-    t: f32,
+    t: f64,
     pos: Pos,
     cap: f32,
     hauteur: f32,
@@ -209,7 +212,7 @@ impl<K: Ord + Copy> Extrapolation<K> {
             let mut file = self.etats.remove(&numero).unwrap_or_default();
             // Un écart impossible à parcourir : saut, l'histoire repart de là.
             if let Some(d) = file.back()
-                && (d.pos.distance(pos) > self.vitesse_max * (t - d.t).max(0.05) || t <= d.t)
+                && (d.pos.distance(pos) > self.vitesse_max * ((t - d.t) as f32).max(0.05) || t <= d.t)
             {
                 file.clear();
                 self.affiches.remove(&numero);
@@ -225,15 +228,15 @@ impl<K: Ord + Copy> Extrapolation<K> {
     }
 
     /// Calcule l'affichage à l'heure du serveur `maintenant` (s) : `RETARD` plus tôt.
-    pub fn avancer(&mut self, maintenant: f32) {
-        let tr = maintenant - RETARD;
+    pub fn avancer(&mut self, maintenant: f64) {
+        let tr = maintenant - f64::from(RETARD);
         let mut bilan = Bilan::default();
         for (n, file) in &self.etats {
             let (Some(premier), Some(dernier)) = (file.front(), file.back()) else { continue };
             let a = if tr <= premier.t {
                 Affiche { pos: premier.pos, cap: premier.cap, hauteur: premier.hauteur }
             } else if tr >= dernier.t {
-                if tr - dernier.t > ESTIME_MAX {
+                if (tr - dernier.t) as f32 > ESTIME_MAX {
                     bilan.figees += 1;
                 } else {
                     bilan.prolongees += 1;
@@ -241,7 +244,7 @@ impl<K: Ord + Copy> Extrapolation<K> {
                 // Un état tarde : le dernier mouvement est prolongé, un peu.
                 match file.iter().rev().nth(1) {
                     Some(avant) if dernier.t > avant.t => {
-                        let k = (tr - dernier.t).min(ESTIME_MAX) / (dernier.t - avant.t);
+                        let k = ((tr - dernier.t) as f32).min(ESTIME_MAX) / (dernier.t - avant.t) as f32;
                         let v = avant.pos.vector_to(dernier.pos);
                         Affiche {
                             pos: dernier.pos.offset([v[0] * k, v[1] * k]),
@@ -255,7 +258,7 @@ impl<K: Ord + Copy> Extrapolation<K> {
                 bilan.interpolees += 1;
                 let i = file.iter().position(|e| e.t > tr).unwrap_or(file.len() - 1);
                 let (x, y) = (file[i - 1], file[i]);
-                let k = (tr - x.t) / (y.t - x.t);
+                let k = ((tr - x.t) / (y.t - x.t)) as f32;
                 let v = x.pos.vector_to(y.pos);
                 Affiche {
                     pos: x.pos.offset([v[0] * k, v[1] * k]),
@@ -297,7 +300,7 @@ impl<K: Ord + Copy> Extrapolation<K> {
     pub fn mouvement(&self, numero: K) -> Option<Mouvement> {
         let file = self.etats.get(&numero)?;
         let (Some(a), Some(b)) = (file.front(), file.back()) else { return None };
-        let dt = b.t - a.t;
+        let dt = (b.t - a.t) as f32;
         if dt <= 0.0 {
             return Some(Mouvement::default());
         }
@@ -350,7 +353,7 @@ mod tests {
         // Le pas d'une image à l'autre est régulier : 1,5 m/s × 1/60 s.
         let mut avant = x(&e);
         for k in 1..=6 {
-            e.avancer(5.2 + k as f32 / 60.0);
+            e.avancer(5.2 + k as f64 / 60.0);
             let d = x(&e) - avant;
             assert!((d - 0.025).abs() < 1e-3, "pas de {d}");
             avant = x(&e);
@@ -370,12 +373,12 @@ mod tests {
         e.recevoir(10, &[unite(0.0, 250)]);
         e.recevoir(12, &[unite(0.1, 6)]);
         // Au milieu de 250 et 6 (1/256 de tour) : 0, pas 128.
-        e.avancer(0.55 + RETARD);
+        e.avancer(0.55 + f64::from(RETARD));
         let c = e.cap(3).unwrap().rem_euclid(std::f32::consts::TAU);
         assert!(c < 0.01 || c > std::f32::consts::TAU - 0.01, "{c}");
         // Trop loin pour un déplacement : l'affichage saute.
         e.recevoir(14, &[unite(50.0, 0)]);
-        e.avancer(0.7 + RETARD);
+        e.avancer(0.7 + f64::from(RETARD));
         assert_eq!(x(&e), 50.0);
         e.recevoir(16, &[]);
         assert_eq!(e.position(3), None);
@@ -394,7 +397,7 @@ mod tests {
         let mut e = Extrapolation::trains();
         e.recevoir_trains(100, &[train(0.0)]);
         e.recevoir_trains(102, &[train(4.0)]);
-        e.avancer(5.05 + RETARD);
+        e.avancer(5.05 + f64::from(RETARD));
         let x = |k| BREST.vector_to(e.position((8, k)).unwrap())[0];
         assert!((x(0) - 2.0).abs() < 1e-3 && (x(2) + 38.0).abs() < 1e-3, "{} {}", x(0), x(2));
         assert_eq!(e.position((8, 3)), None);
@@ -430,7 +433,7 @@ mod tests {
         e.recevoir_aeronefs(20, &[a(100)]);
         e.recevoir_aeronefs(22, &[a(160)]);
         // Montée de 10 m à 16 m en 0,1 s : au quart, 11,5 m.
-        e.avancer(1.025 + RETARD);
+        e.avancer(1.025 + f64::from(RETARD));
         assert!((e.hauteur(8).unwrap() - 11.5).abs() < 1e-3);
     }
 
@@ -463,7 +466,7 @@ mod tests {
         for k in 0..4u16 {
             e.recevoir_aeronefs(40 + 2 * u64::from(k), &[a(25.0 * f32::from(k), 4 * k as u8, 1000 + 20 * k)]);
         }
-        e.avancer(2.05 + RETARD);
+        e.avancer(2.05 + f64::from(RETARD));
         let x = BREST.vector_to(e.position(9).unwrap())[0];
         assert!((x - 12.5).abs() < 1e-2, "{x}");
         // 12/256 de tour en 0,3 s, 6 m de montée en 0,3 s.
@@ -472,6 +475,23 @@ mod tests {
         assert!((m.vz - 20.0).abs() < 1e-2, "{m:?}");
         let attendu = 12.0 / 256.0 * std::f32::consts::TAU / 0.3;
         assert!((m.virage - attendu).abs() < 1e-3, "{m:?}");
+    }
+
+    #[test]
+    fn aussi_fluide_apres_des_mois() {
+        // Un an de partie : l'image d'après avance toujours d'un soixantième de seconde.
+        let tick = 365 * 86_400 * 20;
+        let mut e = Extrapolation::default();
+        for k in 0..4u64 {
+            e.recevoir(tick + 2 * k, &[unite(0.15 * k as f32, 0)]);
+        }
+        let (mut avant, t) = (None, secondes(tick) + f64::from(RETARD));
+        for k in 0..12 {
+            e.avancer(t + f64::from(k) / 60.0);
+            let ici = x(&e);
+            assert!(avant.is_none_or(|a: f32| (ici - a - 0.025).abs() < 1e-3), "{avant:?} puis {ici}");
+            avant = Some(ici);
+        }
     }
 
     #[test]

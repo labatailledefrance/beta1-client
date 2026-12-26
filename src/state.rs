@@ -11,10 +11,12 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
     ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
-    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue,
-    RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, Trouvailles, UniteVue,
+    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, Passant, Plages, PocheVue, Pose, PositionVue,
+    PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, Trouvailles,
+    UniteVue,
 };
 
+use crate::extrapolation::secondes;
 use crate::textes::Textes;
 
 /// Statut de la connexion.
@@ -181,6 +183,8 @@ pub struct ClientState {
     pub habitants: BTreeMap<TileId, crate::colons::Logements>,
     /// Incrémenté à chaque message de logements.
     pub version_habitants: u64,
+    /// Colons dehors, dans les rues des tiles proches (A-15), par tile de leur logement.
+    pub dehors: BTreeMap<TileId, Vec<Passant>>,
     /// Ce qui manque aux chantiers de ces tiles, qu'aucun dépôt à leur portée n'a : à livrer.
     pub manques: BTreeMap<TileId, Vec<beta1_common::protocol::ManqueChantier>>,
     /// Derniers accusés des poses de ce client : (numéro d'arrivée, jeton, éléments, refus) ;
@@ -307,6 +311,7 @@ impl Default for ClientState {
             version_coupures: 0,
             habitants: BTreeMap::new(),
             version_habitants: 0,
+            dehors: BTreeMap::new(),
             manques: BTreeMap::new(),
             accuses: Vec::new(),
             version_constructions: 0,
@@ -402,7 +407,7 @@ fn garder<T>(de: &mut BTreeMap<TileId, T>, tile: TileId, etat: T, vide: impl Fn(
 }
 
 impl ClientState {
-    /// Garde le dernier état des tiles proches : corps, constructions, coupures, logements habités.
+    /// Garde le dernier état des tiles proches : corps, constructions, coupures, logements habités, colons dehors.
     fn garder_tiles(&mut self, m: ServerMessage) {
         match m {
             ServerMessage::Corps { tiles, .. } => {
@@ -429,6 +434,15 @@ impl ClientState {
                     garder(&mut self.habitants, t.tile, t.logements, Vec::is_empty);
                 }
                 self.version_habitants += 1;
+            }
+            ServerMessage::Passants { tick, tiles } => {
+                let marche = self.catalogue.as_ref().and_then(|c| c.colons()).map_or(1.0, |r| r.marche);
+                self.dehors.extend(tiles.into_iter().map(|t| (t.tile, t.passants)));
+                // Aucun message ne dit qu'ils sont arrivés, ni qu'on ne les suit plus.
+                self.dehors.retain(|_, l| {
+                    l.retain(|p| secondes(p.depart) + f64::from(p.trajet.longueur() / marche) > secondes(tick));
+                    !l.is_empty()
+                });
             }
             _ => {}
         }
@@ -638,7 +652,8 @@ impl ClientState {
                     m @ (ServerMessage::Corps { .. }
                     | ServerMessage::Constructions { .. }
                     | ServerMessage::Coupures { .. }
-                    | ServerMessage::Habitants { .. }),
+                    | ServerMessage::Habitants { .. }
+                    | ServerMessage::Passants { .. }),
                 ),
                 ConnectionStatus::Connected,
             ) => self.garder_tiles(m),
@@ -1441,6 +1456,28 @@ pub(crate) mod tests {
         s.receive(&habitants(vec![]));
         assert!(s.habitants.is_empty(), "plus personne dans la tile");
         assert_eq!((s.version_habitants, s.invalid), (2, 0));
+    }
+
+    #[test]
+    fn colons_dehors_jusqu_a_leur_arrivee() {
+        use beta1_common::protocol::{PassantsTile, Sortie, Trajet};
+        let mut s = ClientState::default();
+        s.receive(&welcome(1));
+        let [t, u] = [146, 147].map(|ix| TileId { ix, iy: 6839 });
+        // 100 m : 100 s à 1 m/s, faute de catalogue ; 2 000 ticks.
+        let trajet = Trajet::new([0.0, 100.0].map(|x| Pos { tile: t, local: [x, 0.0] })).unwrap();
+        let p = |numero, depart| {
+            let trajet = trajet.clone();
+            Passant { numero, sortie: Sortie::Voisin, retour: false, metier: None, depart, trajet }
+        };
+        let mut recevoir = |tick, tile, passants| {
+            s.receive(&ServerMessage::Passants { tick, tiles: vec![PassantsTile { tile, passants }] }.encode());
+            s.dehors.iter().flat_map(|(t, l)| l.iter().map(|p| (*t, p.numero))).collect::<Vec<_>>()
+        };
+        assert_eq!(recevoir(100, t, vec![p(1, 0), p(2, 900)]), [(t, 1), (t, 2)]);
+        assert_eq!(recevoir(2_001, u, vec![p(3, 2_100)]), [(t, 2), (u, 3)], "le premier est arrivé");
+        assert!(recevoir(3_000, u, vec![]).is_empty(), "plus personne dans l'une, tous arrivés dans l'autre");
+        assert_eq!(s.invalid, 0);
     }
 
     #[test]

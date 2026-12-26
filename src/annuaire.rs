@@ -5,9 +5,8 @@
 use beta1_common::astres::{self, Lune};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie;
+use beta1_common::heure::a_l_heure;
 use beta1_common::marees::Marees;
-
-use crate::ciel;
 
 /// Jours de l'annuaire : d'une vive-eau à la suivante.
 pub const JOURS: usize = 15;
@@ -65,9 +64,9 @@ impl Annuaire {
         let c = marees.cote(p)?;
         let (zone, centre) = (c.tile.zone(), Pos { tile: c.tile, local: [0.0; 2] });
         let g = geodesie::geo_de(centre)?;
-        let mut minuits = vec![ciel::a_l_heure(zone, ms, 0.0)];
+        let mut minuits = vec![a_l_heure(zone, ms, 0.0)];
         for k in 0..JOURS {
-            minuits.push(ciel::a_l_heure(zone, minuits[k] + JOUR_ET_DEMI, 0.0));
+            minuits.push(a_l_heure(zone, minuits[k] + JOUR_ET_DEMI, 0.0));
         }
         let zero = f64::from(c.plus_basse_mer()) / 100.0;
         let etales: Vec<Etale> = marees
