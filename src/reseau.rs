@@ -230,10 +230,15 @@ pub fn menager(oui: bool) {
     MENAGER.store(oui, Ordering::Relaxed);
 }
 
+/// Faut-il ménager le lien ? Rien d'autre que ce que l'on regarde ne doit alors y passer.
+pub fn a_menager() -> bool {
+    MENAGER.load(Ordering::Relaxed)
+}
+
 /// Requêtes de tiles permises en vol, sur `au_plus` : une seule quand il faut ménager le lien, jamais aucune, le
 /// terrain continue d'arriver.
 pub fn permises(au_plus: usize) -> usize {
-    if MENAGER.load(Ordering::Relaxed) { au_plus.min(1) } else { au_plus }
+    if a_menager() { au_plus.min(1) } else { au_plus }
 }
 
 /// Secondes avant la reprise des requêtes (0 hors pause).
@@ -386,6 +391,52 @@ fn asset_dans(dossier: &std::path::Path, url: &str) -> Option<Result<Reponse, Ec
     )
 }
 
+/// Les octets `[a, b[` de `url`, du cache ou du serveur (requête bloquante, dans un thread) ; gardés en
+/// cache tels quels (index d'un paquet).
+pub fn lire_plage(url: &str, a: u64, b: u64) -> Result<Reponse, Echec> {
+    let entree = cache::morceau(url, a, b);
+    if let Some(octets) = entree.as_ref().and_then(disque::lire) {
+        return Ok(Reponse { debut: a, octets });
+    }
+    let r = chercher(url, Some((a, b)));
+    if let (Some(e), Ok(rep)) = (entree, &r)
+        && let Some(o) = rep.plage(a, (rep.debut + rep.octets.len() as u64).min(b))
+    {
+        disque::ecrire(e, o);
+    }
+    r
+}
+
+/// La plage `[a, b[` de `url` qui couvre les morceaux `(décalage, taille)` (requête bloquante, dans un
+/// thread) : si tous sont en cache, pas de requête ; sinon la plage entière, et chaque morceau est gardé.
+pub fn lire_morceaux(url: &str, (a, b): (u64, u64), morceaux: &[(u64, u64)]) -> Result<Reponse, Echec> {
+    let entrees: Option<Vec<_>> = morceaux.iter().map(|&(o, l)| cache::morceau(url, o, o + l)).collect();
+    if let Some(entrees) = &entrees {
+        let mut octets = vec![0; (b - a) as usize];
+        let tous = entrees.iter().zip(morceaux).all(|(e, &(o, l))| {
+            match (disque::lire(e), octets.get_mut((o - a) as usize..(o + l - a) as usize)) {
+                (Some(v), Some(dest)) if v.len() == dest.len() => {
+                    dest.copy_from_slice(&v);
+                    true
+                }
+                _ => false,
+            }
+        });
+        if tous {
+            return Ok(Reponse { debut: a, octets });
+        }
+    }
+    let r = chercher(url, Some((a, b)));
+    if let (Some(entrees), Ok(rep)) = (entrees, &r) {
+        for (e, &(o, l)) in entrees.into_iter().zip(morceaux) {
+            if let Some(v) = rep.plage(o, o + l) {
+                disque::ecrire(e, v);
+            }
+        }
+    }
+    r
+}
+
 /// Requêtes HTTP GET vers le serveur de données, réponses en octets, entières
 /// ou par plage ; une queue vidée à chaque frame.
 pub struct Requetes<K> {
@@ -435,56 +486,16 @@ impl<K: Copy + Send + 'static> Requetes<K> {
         });
     }
 
-    /// `GET url` pour les octets `[a, b[`, gardés en cache tels quels (index d'un paquet).
+    /// `GET url` pour les octets `[a, b[` ([`lire_plage`]), dans un thread.
     pub fn get_plage(&self, cle: K, url: &str, a: u64, b: u64) {
         let url = url.to_owned();
-        lancer(&self.reponses, move || {
-            let entree = cache::morceau(&url, a, b);
-            if let Some(octets) = entree.as_ref().and_then(disque::lire) {
-                return (cle, Ok(Reponse { debut: a, octets }));
-            }
-            let r = chercher(&url, Some((a, b)));
-            if let (Some(e), Ok(rep)) = (entree, &r)
-                && let Some(o) = rep.plage(a, (rep.debut + rep.octets.len() as u64).min(b))
-            {
-                disque::ecrire(e, o);
-            }
-            (cle, r)
-        });
+        lancer(&self.reponses, move || (cle, lire_plage(&url, a, b)));
     }
 
-    /// `GET url` pour la plage `[a, b[` qui couvre les morceaux `(décalage,
-    /// taille)` : si tous sont en cache, pas de requête ; sinon la plage
-    /// entière, et chaque morceau est gardé.
+    /// `GET url` pour une plage de morceaux ([`lire_morceaux`]), dans un thread.
     pub fn get_morceaux(&self, cle: K, url: &str, a: u64, b: u64, morceaux: Vec<(u64, u64)>) {
         let url = url.to_owned();
-        lancer(&self.reponses, move || {
-            let entrees: Option<Vec<_>> = morceaux.iter().map(|&(o, l)| cache::morceau(&url, o, o + l)).collect();
-            if let Some(entrees) = &entrees {
-                let mut octets = vec![0; (b - a) as usize];
-                let tous = entrees.iter().zip(&morceaux).all(|(e, &(o, l))| {
-                    match (disque::lire(e), octets.get_mut((o - a) as usize..(o + l - a) as usize)) {
-                        (Some(v), Some(dest)) if v.len() == dest.len() => {
-                            dest.copy_from_slice(&v);
-                            true
-                        }
-                        _ => false,
-                    }
-                });
-                if tous {
-                    return (cle, Ok(Reponse { debut: a, octets }));
-                }
-            }
-            let r = chercher(&url, Some((a, b)));
-            if let (Some(entrees), Ok(rep)) = (entrees, &r) {
-                for (e, (o, l)) in entrees.into_iter().zip(morceaux) {
-                    if let Some(v) = rep.plage(o, o + l) {
-                        disque::ecrire(e, v);
-                    }
-                }
-            }
-            (cle, r)
-        });
+        lancer(&self.reponses, move || (cle, lire_morceaux(&url, (a, b), &morceaux)));
     }
 
     /// Réponses reçues depuis le dernier appel.

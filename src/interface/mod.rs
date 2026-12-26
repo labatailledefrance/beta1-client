@@ -33,6 +33,7 @@ mod production;
 mod recherche;
 pub(crate) mod saisie;
 mod selection;
+mod telechargement;
 mod transports;
 mod traversees;
 use selection::*;

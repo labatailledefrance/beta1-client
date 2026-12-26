@@ -328,6 +328,14 @@ impl Terrain {
         self.grain_sol.clone()
     }
 
+    /// Chemins des paquets de tiles du département `d` (`D029`) dans la publication ; vide s'il n'en a pas,
+    /// ou tant que leur liste n'est pas lue.
+    pub fn paquets_de(&self, d: &str) -> Vec<String> {
+        let departements = self.paquets.as_ref().map_or(&[][..], Paquets::departements);
+        let blocs = departements.iter().find(|(nom, _)| nom == d).map_or(&[][..], |(_, b)| &b[..]);
+        blocs.iter().map(|&b| crate::relief::chemin_paquet(d, b)).collect()
+    }
+
     /// Arbres d'une tile chargée, s'il y en a.
     pub fn foret(&self, t: TileId) -> Option<&Foret> {
         match self.tiles.get(&t) {
@@ -365,6 +373,19 @@ impl Terrain {
         match self.tiles.get(&t) {
             Some(Tuile::Prete { mobilier, .. }) => Some(mobilier),
             _ => None,
+        }
+    }
+
+    /// Tiles chargées qui ont un estran.
+    pub(crate) fn greves(&self) -> impl Iterator<Item = TileId> + '_ {
+        self.tiles.keys().copied().filter(|t| !self.estran(*t).is_empty())
+    }
+
+    /// Estran d'une tile chargée : (case, altitude en cm), de bas en haut.
+    pub(crate) fn estran(&self, t: TileId) -> &[(u32, i32)] {
+        match self.tiles.get(&t) {
+            Some(Tuile::Prete { estran, .. }) => estran,
+            _ => &[],
         }
     }
 

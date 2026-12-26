@@ -3,6 +3,17 @@
 // comprimée au-delà de 0,8 (la boule de feu va au blanc) ; puis le halo de la boule de feu.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
+const NUEES: u32 = 10u;
+
+struct Nuee {
+    pied: vec4<f32>,
+    boule: vec4<f32>,
+    tore: vec4<f32>,
+    colonne: vec4<f32>,
+    condensation: vec4<f32>,
+    roule: vec4<f32>,
+}
+
 struct Volumes {
     monde_de_clip: mat4x4<f32>,
     camera: vec4<f32>,
@@ -10,12 +21,7 @@ struct Volumes {
     lumiere: vec4<f32>,
     ciel: vec4<f32>,
     horizon: vec4<f32>,
-    pied: vec4<f32>,
-    boule: vec4<f32>,
-    tore: vec4<f32>,
-    colonne: vec4<f32>,
-    condensation: vec4<f32>,
-    roule: vec4<f32>,
+    nuees: array<Nuee, NUEES>,
     eclair: vec4<f32>,
     couche: vec4<f32>,
     defile: vec4<f32>,

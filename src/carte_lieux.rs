@@ -12,7 +12,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, TypeLieu};
 use beta1_common::communes::Commune;
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, TileId};
 use beta1_common::lieux::{Lieu, Lieux};
 use beta1_common::protocol::{DepotVue, EndroitVu, Garde as GardeStocks, Port, ProductionVue};
 
@@ -44,6 +44,8 @@ const ANNEAU: f32 = 1.7;
 const ANNEAU_CENTRALE: f32 = 2.3;
 /// Un lieu est sous le curseur à cette distance (pixels).
 const SURVOL: f32 = 10.0;
+/// Un port est autour d'une tile à moins de cela de son centre (m) : de quoi couvrir la tile et ses voisines.
+const AUTOUR: f32 = 2000.0;
 
 #[derive(Clone, Copy)]
 struct Req;
@@ -176,6 +178,18 @@ impl CarteLieux {
     /// Ports où un navire fait escale, tenus ou non.
     pub(crate) fn escales(&self, s: &ClientState) -> Vec<Escale<'_>> {
         self.ports.iter().filter_map(|&k| self.escale(s, k)).filter(|e| !e.genre.rail).collect()
+    }
+
+    /// On sait où sont les ports.
+    pub(crate) fn places(&self) -> bool {
+        !self.ports.is_empty()
+    }
+
+    /// Les ports les plus proches de la tile `t`, tenus ou non : leur position dans son repère.
+    pub(crate) fn ports_autour(&self, s: &ClientState, t: TileId) -> Vec<[f32; 2]> {
+        let centre = Pos { tile: t, local: [0.0; 2] };
+        let places = self.escales(s).into_iter().map(|e| centre.vector_to(e.pos));
+        places.filter(|[x, y]| x.hypot(*y) < AUTOUR).collect()
     }
 
     /// Donne son type à chaque lieu, d'après le catalogue.
