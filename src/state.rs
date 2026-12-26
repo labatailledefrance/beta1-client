@@ -1052,6 +1052,7 @@ pub(crate) mod tests {
             but: None,
             vehicule: None,
             munitions: [None; 4],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),
@@ -1147,6 +1148,7 @@ pub(crate) mod tests {
             tourelle: false,
             indirect,
             groupe_min: 1,
+            servie: None,
         };
         let ressource = |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse: 1.0, volume: 1.0 };
         let charge = Charge {
@@ -1206,6 +1208,7 @@ pub(crate) mod tests {
             but: None,
             vehicule: None,
             munitions: [None; 4],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),

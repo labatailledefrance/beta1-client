@@ -330,6 +330,7 @@ mod tests {
             but: None,
             vehicule: None,
             munitions: [None; 4],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),

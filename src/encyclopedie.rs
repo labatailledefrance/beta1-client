@@ -236,6 +236,18 @@ fn ecarts(s: &mut Section, b: &TypeBombe) {
     }
 }
 
+/// Arme servie à deux (D-02) : où se tient le second, et ce que perd un tireur seul.
+fn servie(s: &mut Section, x: &TypeArme) {
+    let Some(v) = &x.servie else { return };
+    s.ligne("Servie à deux", format!("le second à {} au plus", distance(v.portee)));
+    if v.rechargement_seul > 1.0 {
+        s.ligne("Rechargement, seul", temps(x.rechargement * v.rechargement_seul));
+    }
+    if v.precision_seul < 1.0 {
+        s.ligne("Coups au but, seul", format!("{} % de ceux d'un binôme", arrondi(v.precision_seul * 100.0)));
+    }
+}
+
 /// Ce que mouille une lance ou un largage (A-06).
 fn extinction(s: &mut Section, e: &Extinction) {
     s.ligne("Mouille", format!("{} autour du point visé", metres(e.rayon)));
@@ -626,7 +638,8 @@ impl Livre<'_> {
         for d in &u.armes {
             let e = entree(Rubrique::Armes, d.arme.0);
             let coups: u32 = d.coups.iter().sum();
-            armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
+            let pour = if d.a_passer { ", pour le tireur qu'il seconde" } else { "" };
+            armes.lien(self.nom(e), format!("{} coups{pour}", arrondi(coups as f32)), e);
         }
         if !u.armes.is_empty() {
             tir_de_nuit(&mut armes, u.vue_de_nuit, u.optique);
@@ -800,7 +813,7 @@ impl Livre<'_> {
     /// premier du catalogue, un soldat d'abord.
     fn porteur(&self, k: usize) -> Option<Sujet> {
         let c = self.c;
-        let porte = |u: &TypeUnite| u.armes.iter().any(|d| usize::from(d.arme.0) == k);
+        let porte = |u: &TypeUnite| u.armes.iter().any(|d| !d.a_passer && usize::from(d.arme.0) == k);
         let unite = |pied: bool| c.unites().iter().position(|u| u.vehicule.is_none() == pied && porte(u));
         let a_bord = |armes: &[ArmeDeBord]| armes.iter().any(|d| usize::from(d.dotation.arme.0) == k);
         let aeronef = || c.aeronefs().iter().position(|a| a_bord(&a.armes));
@@ -842,6 +855,7 @@ impl Livre<'_> {
         if x.rechargement > 0.0 {
             s.ligne("Rechargement", temps(x.rechargement));
         }
+        servie(&mut s, x);
         s.ligne("Bruit entendu à", distance(x.portee_bruit));
         if let Some(e) = x.munitions.first().and_then(|m| m.extinction.as_ref()) {
             extinction(&mut s, e);
@@ -863,7 +877,9 @@ impl Livre<'_> {
             m.lien(self.textes.nom_ressource(c, y.ressource), effet, lien);
         }
         let unites = self.renvois("Portée par", Rubrique::Unites, |k| {
-            c.unite(IdUnite(k)).filter(|u| u.armes.iter().any(|d| d.arme.0 == rang)).map(|_| String::new())
+            c.unite(IdUnite(k))
+                .filter(|u| u.armes.iter().any(|d| !d.a_passer && d.arme.0 == rang))
+                .map(|_| String::new())
         });
         let a_bord = |armes: &[ArmeDeBord]| {
             let n = armes.iter().filter(|d| d.dotation.arme.0 == rang).count();

@@ -70,6 +70,7 @@ pub fn pieces(c: &Catalogue) -> Vec<UniteVue> {
                 sans_conducteur: false,
             }),
             munitions: [Some(255), None, None, None],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),

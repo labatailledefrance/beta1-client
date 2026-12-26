@@ -238,6 +238,7 @@ mod tests {
             but: Some(BREST.offset([100.0, 100.0])),
             vehicule: None,
             munitions: [None; 4],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),
