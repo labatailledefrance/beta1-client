@@ -18,6 +18,8 @@ use std::sync::Mutex;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
+use beta1_common::asset::{IdAsset, Place};
+
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::foule::Vat;
 use crate::rendu::{FouleExt, MatFoule};
@@ -167,13 +169,6 @@ impl Plugin for FantassinsPlugin {
     }
 }
 
-/// Nom de personnage sûr dans une URL : `[a-z0-9_-]`.
-fn nom_sur(nom: &str) -> bool {
-    !nom.is_empty()
-        && nom.len() <= 64
-        && nom.bytes().all(|o| o.is_ascii_lowercase() || o.is_ascii_digit() || o == b'-' || o == b'_')
-}
-
 fn charger(
     donnees: Res<DonneesRes>,
     requetes: NonSend<Requetes<ReqFantassin>>,
@@ -189,8 +184,8 @@ fn charger(
             if !f.demandes.insert(nom.clone()) {
                 continue;
             }
-            if nom_sur(&nom) {
-                requetes.get_essentiel(ReqFantassin(f.noms.len()), &p.url_assets(&format!("modeles/{nom}.vat")));
+            if let Some(id) = IdAsset::lire(&nom) {
+                requetes.get_essentiel(ReqFantassin(f.noms.len()), &p.url_assets(&id.chemin(Place::Personnage)));
                 f.noms.push(nom);
             } else {
                 warn!("personnage « {nom} » : nom refusé, en cercle");
@@ -216,7 +211,7 @@ fn charger(
                 Some(Pret { mesh: meshes.add(vat.maillage()), mat, vat })
             }
             Err(e) => {
-                warn!("modeles/{nom}.vat absent ou illisible ({e}) : en cercle");
+                warn!("personnage « {nom} » absent ou illisible ({e}) : en cercle");
                 None
             }
         };
@@ -303,11 +298,5 @@ mod tests {
         assert_eq!(Geste::Marche.rang(4), (1, 0.55));
         assert_eq!(Geste::Tir.rang(4), (2, 1.0));
         assert_eq!(Geste::ABord(2).rang(9), (7, 1.0));
-    }
-
-    #[test]
-    fn noms_surs() {
-        assert!(nom_sur("soldat-radio") && nom_sur("zombie_en_feu"));
-        assert!(!nom_sur("../soldat") && !nom_sur("Soldat"));
     }
 }
