@@ -1,8 +1,8 @@
 //! Accostages : où un navire ou un train arrêté laisse monter à bord des unités au sol, et d'où elles en descendent
 //! (A-18, D-03).
 //!
-//! Le serveur seul en décide ; le client refait son calcul pour dire d'avance ce que fera un clic : un navire est à
-//! quai quand il est arrêté à portée d'un port qui a sa garnison ; un train, dans la gare où le serveur le dit arrêté,
+//! Le serveur seul en décide ; le client refait son calcul pour dire d'avance ce que fera un clic : un navire est au
+//! port quand il est arrêté à portée d'un port qui a sa garnison, à quai ou au mouillage ([`crate::bassins`]) ; un train, dans la gare où le serveur le dit arrêté,
 //! si elle a la sienne. Des unités y montent d'un clic droit sur lui, véhicules compris, et en descendent par l'ordre
 //! Débarquer.
 
@@ -10,28 +10,26 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{TypeNavire, TypeTrain};
+use beta1_common::catalogue::{Escale as TypeEscale, TypeNavire, TypeTrain};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Consigne, EtatTrain, NavireVue, TrainVue, UniteVue};
+use beta1_common::protocol::{Consigne, EtatFret, EtatTrain, NavireVue, TrainVue, UniteVue};
 
 use crate::app::StateRes;
+use crate::bassins::{Mer, Place, Places};
 use crate::carte_lieux::CarteLieux;
 use crate::nombres::arrondi;
 use crate::ordres::{Ordres, detourner};
+use crate::terrain::Terrain;
 
 /// Un port où un navire fait escale, une gare où un train s'arrête.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Escale<'a> {
     pub pos: Pos,
     pub nom: &'a str,
-    /// Distance du port où un navire est à quai (m).
-    pub portee: f32,
-    /// Unités qui montent ou descendent par minute.
-    pub passages: f32,
+    /// Sa portée, son débit, ses quais.
+    pub genre: TypeEscale,
     /// Il a sa garnison.
     pub tenu: bool,
-    /// Une gare.
-    pub rail: bool,
 }
 
 /// Ce qui prend du monde à bord, et où : les mots changent, pas la règle.
@@ -46,14 +44,18 @@ pub enum Mode {
 /// Où est un navire ou un train qui prend des passagers ou des véhicules.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Accostage {
-    /// À quai dans un port tenu, arrêté dans une gare tenue.
-    AQuai {
+    /// Arrêté dans un port tenu, dans une gare tenue.
+    AuPort {
         port: String,
+        /// À quai, ou au mouillage.
+        place: Place,
         /// Unités qui montent ou descendent par minute.
         passages: f32,
         /// Il n'a plus de place.
         plein: bool,
     },
+    /// Navire en liaison, qui charge ou décharge son fret dans ce port.
+    Fret { port: String, place: Place },
     /// Dans un port ou une gare sans sa garnison.
     SansGarnison(String),
     /// En route ; un navire, en navette ou en liaison aussi.
@@ -63,8 +65,15 @@ pub enum Accostage {
 }
 
 impl Accostage {
-    /// Celui du navire `n`, de type `t` ; `en_liaison` : il porte du fret d'un port à l'autre.
-    pub fn new(n: &NavireVue, t: &TypeNavire, en_liaison: bool, ports: &[Escale]) -> Accostage {
+    /// Celui du navire `n`, de type `t` ; `en_liaison` : il porte du fret d'un port à l'autre ; `place` : la sienne à une
+    /// escale.
+    pub fn new(
+        n: &NavireVue,
+        t: &TypeNavire,
+        en_liaison: bool,
+        ports: &[Escale],
+        place: impl FnOnce(&Escale) -> Place,
+    ) -> Accostage {
         if en_liaison || n.but.is_some() || n.patrouille.is_some() || n.navette.is_some() {
             return Accostage::EnRoute;
         }
@@ -72,35 +81,38 @@ impl Accostage {
         // Un port tenu d'abord, puis le plus proche.
         let proche = ports
             .iter()
-            .filter(|e| distance(e) <= e.portee)
+            .filter(|e| distance(e) <= e.genre.portee)
             .min_by(|a, b| b.tenu.cmp(&a.tenu).then(distance(a).total_cmp(&distance(b))));
-        proche.map_or(Accostage::HorsPort, |e| Accostage::a_l_escale(e, n.unites, (t.passagers, t.vehicules)))
+        let places = (t.passagers, t.vehicules);
+        proche.map_or(Accostage::HorsPort, |e| Accostage::a_l_escale(e, n.unites, places, || place(e)))
     }
 
     /// Celui du train `n`, de type `t` ; `gare` : celle où il est arrêté.
     pub fn du_train(n: &TrainVue, t: &TypeTrain, gare: Option<&Escale>) -> Accostage {
         match gare {
-            Some(e) => Accostage::a_l_escale(e, n.unites, (t.passagers, t.vehicules)),
+            Some(e) => Accostage::a_l_escale(e, n.unites, (t.passagers, t.vehicules), || Place::AQuai),
             None if n.etat == EtatTrain::EnRoute || n.vitesse > 0 => Accostage::EnRoute,
             None => Accostage::HorsPort,
         }
     }
 
     /// Arrêté à l'escale `e`, avec `unites` à bord pour ces `places` (personnes, véhicules).
-    fn a_l_escale(e: &Escale, unites: u16, places: (u16, u16)) -> Accostage {
+    fn a_l_escale(e: &Escale, unites: u16, places: (u16, u16), place: impl FnOnce() -> Place) -> Accostage {
         if !e.tenu {
             return Accostage::SansGarnison(e.nom.to_owned());
         }
         let plein = u32::from(unites) >= u32::from(places.0) + u32::from(places.1);
-        Accostage::AQuai { port: e.nom.to_owned(), passages: e.passages, plein }
+        let place = place();
+        Accostage::AuPort { port: e.nom.to_owned(), passages: e.genre.passages * place.part(&e.genre), place, plein }
     }
 
     /// Pourquoi personne n'y monte ; `None` : on y monte.
     fn refus(&self, mode: Mode) -> Option<&'static str> {
         Some(match (self, mode) {
-            (Accostage::AQuai { plein: false, .. }, _) => return None,
-            (Accostage::AQuai { .. }, Mode::Mer) => "Ce navire n'a plus de place",
-            (Accostage::AQuai { .. }, Mode::Rail) => "Ce train n'a plus de place",
+            (Accostage::AuPort { plein: false, .. }, _) => return None,
+            (Accostage::AuPort { .. }, Mode::Mer) => "Ce navire n'a plus de place",
+            (Accostage::AuPort { .. }, Mode::Rail) => "Ce train n'a plus de place",
+            (Accostage::Fret { .. }, _) => "Ce navire porte du fret : lui donner l'ordre de tenir d'abord",
             (Accostage::SansGarnison(_), Mode::Mer) => "Ce port n'a pas sa garnison : personne n'y embarque",
             (Accostage::SansGarnison(_), Mode::Rail) => "Cette gare n'a pas sa garnison : personne n'y embarque",
             (Accostage::EnRoute, Mode::Mer) => "Ce navire fait route : l'arrêter d'abord dans un port tenu",
@@ -114,9 +126,11 @@ impl Accostage {
     fn phrase(&self, mode: Mode) -> Option<String> {
         let ou = |quai, train| if mode == Mode::Mer { quai } else { train };
         match self {
-            Accostage::AQuai { port, passages, .. } => {
-                Some(format!("{} : {port} · {} unités par minute", ou("À quai", "En gare"), arrondi(*passages)))
+            Accostage::AuPort { port, place, passages, .. } => {
+                let ici = if mode == Mode::Mer { place.dire(port) } else { format!("En gare : {port}") };
+                Some(format!("{ici} · {} unités par minute", arrondi(*passages)))
             }
+            Accostage::Fret { port, place } => Some(place.dire(port)),
             Accostage::SansGarnison(port) => Some(format!("{} : {port}, sans sa garnison", ou("Au port", "En gare"))),
             Accostage::EnRoute | Accostage::HorsPort => None,
         }
@@ -133,9 +147,9 @@ impl Accostages {
         self.0.get(&n).map_or(Some("Ce navire ne prend ni passagers ni véhicules"), |(mode, a)| a.refus(*mode))
     }
 
-    /// Le navire ou le train `n` est à quai : ceux qu'il porte y descendent.
+    /// Le navire ou le train `n` est au port ou en gare : ceux qu'il porte y descendent.
     pub fn a_quai(&self, n: u32) -> bool {
-        matches!(self.0.get(&n), Some((_, Accostage::AQuai { .. })))
+        matches!(self.0.get(&n), Some((_, Accostage::AuPort { .. })))
     }
 
     /// Ce que dit le panneau du navire ou du train `n`.
@@ -175,17 +189,29 @@ impl Plugin for AccostagesPlugin {
 }
 
 /// Relève où sont les navires et les trains, quand l'état ou les lieux de la carte ont changé.
-fn relever(state: Res<StateRes>, lieux: Res<CarteLieux>, mut accostages: ResMut<Accostages>) {
+fn relever(
+    (state, lieux, terrain): (Res<StateRes>, Res<CarteLieux>, Res<Terrain>),
+    mut places: Local<Places>,
+    mut accostages: ResMut<Accostages>,
+) {
     if !state.is_changed() && !lieux.is_changed() {
         return;
     }
     let s = &state.0;
     let ports = if s.navires.is_empty() { Vec::new() } else { lieux.escales(s) };
+    let mer = Mer { marees: terrain.marees(), heure: s.heure(0.0) };
     let releve = s.navires.iter().filter_map(|n| {
         let t = s.catalogue.as_ref()?.navires().get(usize::from(n.genre))?;
-        let en_liaison = s.cales.get(&n.numero).is_some_and(|c| c.liaison.is_some());
-        let a = || (Mode::Mer, Accostage::new(n, t, en_liaison, &ports));
-        (t.passagers > 0 || t.vehicules > 0).then(|| (n.numero, a()))
+        let liaison = s.cales.get(&n.numero).and_then(|c| c.liaison.as_ref());
+        let mut place = |e: &Escale| places.de(n.numero, (&e.genre, e.pos), t, mer);
+        let au_travail = liaison.filter(|v| v.etat == EtatFret::AuPort);
+        let port = au_travail.and_then(|v| lieux.escale_de(s, v.liaison.port(v.decharge)?));
+        let a = match port {
+            Some(e) => Accostage::Fret { port: e.nom.to_owned(), place: place(&e) },
+            None if t.passagers == 0 && t.vehicules == 0 => return None,
+            None => Accostage::new(n, t, liaison.is_some(), &ports, place),
+        };
+        Some((n.numero, (Mode::Mer, a)))
     });
     let trains = s.trains.iter().filter_map(|n| {
         let t = s.catalogue.as_ref()?.trains().get(usize::from(n.genre))?;
@@ -198,26 +224,27 @@ fn relever(state: Res<StateRes>, lieux: Res<CarteLieux>, mut accostages: ResMut<
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::bassins::tests::{COURTS, escale};
     use crate::commandement::tests::{BREST, avec_navires, n, u};
     use beta1_common::protocol::{Attelage, EtatVehicule};
 
     /// Le navire `navire` est à quai, avec de la place.
     pub(crate) fn a_quai(navire: u32) -> Accostages {
-        let a = Accostage::AQuai { port: "Brest".into(), passages: 60.0, plein: false };
+        let a = Accostage::AuPort { port: "Brest".into(), place: Place::AQuai, passages: 60.0, plein: false };
         Accostages(BTreeMap::from([(navire, (Mode::Mer, a))]))
     }
 
     fn port(nom: &str, x: f32, tenu: bool) -> Escale<'_> {
-        Escale { pos: BREST.offset([x, 0.0]), nom, portee: 1_500.0, passages: 60.0, tenu, rail: false }
+        Escale { pos: BREST.offset([x, 0.0]), nom, genre: escale(None), tenu }
     }
 
     #[test]
     fn un_navire_est_a_quai_arrete_dans_un_port_tenu() {
         let c = avec_navires();
         let ferry = &c.navires()[1];
-        let ou = |n: &NavireVue, ports: &[Escale]| Accostage::new(n, ferry, false, ports);
+        let ou = |n: &NavireVue, ports: &[Escale]| Accostage::new(n, ferry, false, ports, |_| Place::AQuai);
         let arrete = n(11, 1, 0.0);
-        let brest = |plein| Accostage::AQuai { port: "Brest".into(), passages: 60.0, plein };
+        let brest = |plein| Accostage::AuPort { port: "Brest".into(), place: Place::AQuai, passages: 60.0, plein };
         assert_eq!(ou(&arrete, &[port("Brest", 1_000.0, true)]), brest(false));
         assert_eq!(ou(&arrete, &[port("Brest", 2_000.0, true)]), Accostage::HorsPort);
         // Un port sans garnison, plus proche, ne cache pas le port tenu.
@@ -227,7 +254,7 @@ pub(crate) mod tests {
         // En route, en liaison, plein : personne n'y monte ; plein, on en descend encore.
         let en_route = NavireVue { but: Some(BREST), ..arrete };
         assert_eq!(ou(&en_route, &deux), Accostage::EnRoute);
-        assert_eq!(Accostage::new(&arrete, ferry, true, &deux), Accostage::EnRoute);
+        assert_eq!(Accostage::new(&arrete, ferry, true, &deux, |_| Place::AQuai), Accostage::EnRoute);
         let plein = ou(&NavireVue { unites: 102, ..arrete }, &deux);
         assert_eq!(plein, brest(true));
         assert!(plein.refus(Mode::Mer).is_some());
@@ -242,7 +269,8 @@ pub(crate) mod tests {
     fn un_train_prend_du_monde_dans_une_gare_tenue() {
         let t = crate::trains::tests::genre("passagers", 0.0);
         let arrete = crate::trains::tests::train(7);
-        let gare = |tenu| Escale { rail: true, ..port("Gare de Brest", 0.0, tenu) };
+        let genre = TypeEscale { rail: true, ..escale(None) };
+        let gare = |tenu| Escale { genre, ..port("Gare de Brest", 0.0, tenu) };
         let en_gare = |t: &TypeTrain, tenu| Accostage::du_train(&arrete, t, Some(&gare(tenu)));
         let dit = |a: Accostage| Accostages(BTreeMap::from([(7, (Mode::Rail, a))]));
         let ouvert = dit(en_gare(&t, true));
@@ -289,5 +317,14 @@ pub(crate) mod tests {
         let sans = Accostage::SansGarnison("Le Conquet".into());
         assert_eq!(sans.phrase(Mode::Mer).as_deref(), Some("Au port : Le Conquet, sans sa garnison"));
         assert_eq!(Accostage::HorsPort.phrase(Mode::Mer), None);
+        // Des quais trop courts pour lui : au mouillage, la moitié des passages.
+        let (c, port) = (avec_navires(), Escale { genre: escale(Some(COURTS)), ..port("Le Conquet", 0.0, true) });
+        let mouille = Accostage::new(&n(11, 1, 0.0), &c.navires()[1], false, &[port], |_| Place::TropLong);
+        assert_eq!(mouille.refus(Mode::Mer), None);
+        let phrase = "Au mouillage : Le Conquet, quais trop courts pour lui · 30 unités par minute";
+        assert_eq!(mouille.phrase(Mode::Mer).as_deref(), Some(phrase));
+        let fret = Accostage::Fret { port: "Jarry".into(), place: Place::AQuai };
+        assert_eq!(fret.phrase(Mode::Mer).as_deref(), Some("À quai : Jarry"));
+        assert!(fret.refus(Mode::Mer).is_some());
     }
 }

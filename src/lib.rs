@@ -49,6 +49,7 @@ pub mod annonces;
 pub mod annuaire;
 pub mod arbres;
 pub mod avancement;
+pub mod bassins;
 pub mod batiments;
 pub mod cache;
 pub mod carte;

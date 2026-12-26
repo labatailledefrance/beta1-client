@@ -170,7 +170,7 @@ impl CarteLieux {
 
     /// Ports où un navire fait escale, tenus ou non.
     pub(crate) fn escales(&self, s: &ClientState) -> Vec<Escale<'_>> {
-        self.ports.iter().filter_map(|&k| self.escale(s, k)).filter(|e| !e.rail).collect()
+        self.ports.iter().filter_map(|&k| self.escale(s, k)).filter(|e| !e.genre.rail).collect()
     }
 
     /// Donne son type à chaque lieu, d'après le catalogue.
@@ -185,17 +185,16 @@ impl CarteLieux {
     /// L'escale qu'est le lieu `k`, s'il en est une.
     fn escale(&self, s: &ClientState, k: usize) -> Option<Escale<'_>> {
         let garde = self.garde(s, k)?;
-        let (lieu, e) = (self.lieux.as_ref()?.lieux().get(k)?, garde.genre.escale?);
-        let (portee, passages, rail) = (e.portee, e.passages, e.rail);
-        Some(Escale { pos: lieu.pos, nom: &lieu.nom, portee, passages, tenu: garde.tenu(), rail })
+        let (lieu, genre) = (self.lieux.as_ref()?.lieux().get(k)?, garde.genre.escale?);
+        Some(Escale { pos: lieu.pos, nom: &lieu.nom, genre, tenu: garde.tenu() })
     }
 
     /// La gare la plus proche de `p`, s'il est à sa portée : c'est là que le serveur envoie un train (D-03).
     pub(crate) fn gare_en(&self, s: &ClientState, p: Pos) -> Option<Escale<'_>> {
         let ici = |&k: &usize| {
-            let e = self.escale(s, k).filter(|e| e.rail)?;
+            let e = self.escale(s, k).filter(|e| e.genre.rail)?;
             let d = e.pos.distance(p);
-            (d <= e.portee).then_some((d, e))
+            (d <= e.genre.portee).then_some((d, e))
         };
         self.ports.iter().filter_map(ici).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
@@ -660,7 +659,7 @@ pub(crate) mod tests {
     /// Le contenu `x` où les gares prennent des trains à 300 m, et une carte qui a une gare en `gare` et un port en
     /// `port`.
     pub(crate) fn avec_gare(x: Contenu, gare: Pos, port: Pos) -> (Catalogue, CarteLieux) {
-        let escale = |rail| Some(TypeEscale { portee: 300.0, debit: 50.0, passages: 60.0, rail });
+        let escale = |rail| Some(TypeEscale { portee: 300.0, debit: 50.0, passages: 60.0, rail, bassin: None });
         let gares = TypeLieu { escale: escale(true), ..genre("gare", "gares", &[], 2) };
         let ports = TypeLieu { escale: escale(false), ..genre("port", "ports", &[], 2) };
         let c = Catalogue::new(Contenu { lieux: vec![gares, ports], ..x }).unwrap();
@@ -678,7 +677,7 @@ pub(crate) mod tests {
         let s = ClientState { catalogue: Some(c), ..ClientState::default() };
         assert_eq!(carte.escales(&s).iter().map(|e| (e.nom, e.tenu)).collect::<Vec<_>>(), [("Brest", false)]);
         // Au port même, à portée de la gare : c'est encore elle qu'on désigne aux trains.
-        assert_eq!(carte.gare_en(&s, port).map(|e| (e.nom, e.rail)), Some(("Gare de Brest", true)));
+        assert_eq!(carte.gare_en(&s, port).map(|e| (e.nom, e.genre.rail)), Some(("Gare de Brest", true)));
         assert!(carte.gare_en(&s, BREST.offset([400.0, 0.0])).is_none());
     }
 }

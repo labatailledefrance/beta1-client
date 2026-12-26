@@ -450,6 +450,7 @@ impl Livre<'_> {
                 let id = *beta1_common::lieux::CATEGORIES.get(k)?;
                 let sections = vec![
                     self.garnisons(k),
+                    self.escales(k),
                     self.services(k),
                     self.electricite(k),
                     self.production(k),
@@ -1194,6 +1195,22 @@ impl Livre<'_> {
         s
     }
 
+    /// Ce que font les navires et les trains dans les lieux d'une catégorie, et ceux qui n'y viennent pas à quai.
+    fn escales(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Escale, à quai ou en gare");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
+            let (nom, Some(e)) = (self.nom_du_type(t), &t.escale) else { continue };
+            let (fret, passages) = (nombre(e.debit * 3.6), nombre(e.passages));
+            s.ligne(&nom, format!("{fret} t de fret par heure, {passages} unités par minute"));
+            if let Some(b) = &e.bassin {
+                let (longueur, tirant) = (metres(b.longueur), nombre(b.tirant));
+                s.ligne("Ses quais", format!("{longueur} au plus, {tirant} m de tirant d'eau, plus la marée"));
+                s.ligne("Au mouillage", format!("{} % du débit", nombre(b.chalands * 100.0)));
+            }
+        }
+        s
+    }
+
     /// Ce qu'il faut aux lieux d'une catégorie pour avoir du courant, ou pour en donner (G-04).
     fn electricite(&self, categorie: usize) -> Section {
         let mut s = Section::new("Électricité");
@@ -1230,7 +1247,13 @@ impl Livre<'_> {
     fn arrivages(&self, categorie: usize) -> Section {
         let mut s = Section::new("Arrivages, outre-mer");
         let siens = self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie);
+        // Deux types de ports qui reçoivent la même chose ne le disent qu'une fois.
+        let mut dits = Vec::new();
         for a in siens.filter_map(|t| t.arrivages.as_ref()) {
+            if dits.contains(&a) {
+                continue;
+            }
+            dits.push(a);
             s.ligne("Reviennent", format!("tous les {} jours", nombre(a.periode / 86_400.0)));
             for &(r, q) in &a.stocks {
                 self.lien_ressource(&mut s, r, q);

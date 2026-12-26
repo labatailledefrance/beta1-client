@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beta1_common::catalogue::{Catalogue, IdRessource, TypeLieu};
+use beta1_common::catalogue::{Catalogue, Escale, IdRessource, TypeLieu, TypeNavire};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{CaleVue, Consigne, DepotVue, EtatFret, Liaison, LiaisonVue, MAX_LOTS, Port};
 
@@ -27,10 +27,10 @@ const NOMMEES: usize = 4;
 pub struct Quai {
     pub port: Port,
     pub nom: String,
-    /// Une gare.
-    pub rail: bool,
-    /// Zone de projection : son territoire.
-    pub zone: u8,
+    /// Son débit et ses quais, ou ceux d'une gare.
+    pub escale: Option<Escale>,
+    /// Où il est.
+    pub pos: Pos,
     /// Tenu d'office par ses habitants : un port d'outre-mer.
     pub d_office: bool,
     /// Ce qu'on peut y charger, par ressource ; `None` : il en reçoit, on n'en voit pas le stock d'ici.
@@ -58,13 +58,22 @@ impl Quai {
                 }
             }
         }
-        let rail = genre.escale.is_some_and(|e| e.rail);
-        Quai { port, nom: nom.to_owned(), rail, zone: pos.tile.zone(), d_office, stocks }
+        Quai { port, nom: nom.to_owned(), escale: genre.escale, pos, d_office, stocks }
+    }
+
+    /// Une gare.
+    pub fn rail(&self) -> bool {
+        self.escale.is_some_and(|e| e.rail)
+    }
+
+    /// Zone de projection : son territoire.
+    fn zone(&self) -> u8 {
+        self.pos.tile.zone()
     }
 
     /// Son territoire.
     fn territoire(&self) -> &'static str {
-        NOMS.get(usize::from(self.zone)).copied().unwrap_or_default()
+        NOMS.get(usize::from(self.zone())).copied().unwrap_or_default()
     }
 }
 
@@ -75,6 +84,11 @@ pub fn cargos(s: &ClientState, choisis: &BTreeSet<u32>) -> Vec<u32> {
     let portent = choisis.iter().copied().filter(|n| charge(s, c, *n).is_some());
     let (trains, navires): (Vec<u32>, Vec<u32>) = portent.partition(|n| sur_rail(s, *n));
     if navires.is_empty() { trains } else { navires }
+}
+
+/// Types des navires parmi `numeros`.
+pub fn types<'a>(s: &ClientState, c: &'a Catalogue, numeros: &[u32]) -> Vec<&'a TypeNavire> {
+    numeros.iter().filter_map(|n| c.navires().get(usize::from(s.genre_navire(*n)?))).collect()
 }
 
 /// `numero` est un train.
@@ -249,17 +263,23 @@ pub struct Ligne {
     pub choisie: bool,
 }
 
-/// Listes du panneau, avec leurs titres : où charger, où décharger, quoi.
-pub fn listes(p: &Projet, quais: &[Quai], c: &Catalogue, t: &Textes) -> [(&'static str, Vec<Ligne>); 3] {
+/// Listes du panneau, avec leurs titres : où charger, où décharger, quoi ; `reserve` : ce qui y retiendrait au
+/// mouillage les navires choisis.
+pub fn listes(
+    p: &Projet,
+    quais: &[Quai],
+    reserve: impl Fn(&Quai) -> Option<&'static str>,
+    (c, t): (&Catalogue, &Textes),
+) -> [(&'static str, Vec<Ligne>); 3] {
     // On charge surtout là où arrivent les importations, on décharge surtout dans les ports repris.
     let mut departs: Vec<&Quai> = quais.iter().collect();
-    departs.sort_by(|a, b| (a.stocks.is_empty(), a.zone, &a.nom).cmp(&(b.stocks.is_empty(), b.zone, &b.nom)));
+    departs.sort_by(|a, b| (a.stocks.is_empty(), a.zone(), &a.nom).cmp(&(b.stocks.is_empty(), b.zone(), &b.nom)));
     let mut arrivees: Vec<&Quai> = quais.iter().collect();
-    arrivees.sort_by(|a, b| (a.d_office, a.zone, &a.nom).cmp(&(b.d_office, b.zone, &b.nom)));
+    arrivees.sort_by(|a, b| (a.d_office, a.zone(), &a.nom).cmp(&(b.d_office, b.zone(), &b.nom)));
     let ligne = |q: &Quai, choix, choisi: Option<Port>| Ligne {
         choix,
         nom: q.nom.clone(),
-        detail: q.territoire().to_owned(),
+        detail: [Some(q.territoire()), reserve(q)].into_iter().flatten().collect::<Vec<_>>().join(" · "),
         choisie: choisi == Some(q.port),
     };
     let quai = p.de.and_then(|d| quais.iter().find(|q| q.port == d));
@@ -432,11 +452,13 @@ mod tests {
 
         let mut p = Projet::default();
         let quais = [outre_mer, repris];
-        let noms = |p: &Projet| listes(p, &quais, &c, &Textes::default()).map(|(_, l)| l.len());
+        let noms = |p: &Projet| listes(p, &quais, |_| None, (&c, &Textes::default())).map(|(_, l)| l.len());
         assert_eq!(noms(&p), [2, 2, 0], "sans port de chargement, rien à choisir");
         p.choisir(Choix::De(A));
         p.choisir(Choix::Ressource(1));
-        let [_, arrivees, ressources] = listes(&p, &quais, &c, &Textes::default());
+        let reserve = |q: &Quai| (q.port == B).then_some("quais trop courts");
+        let [_, arrivees, ressources] = listes(&p, &quais, reserve, (&c, &Textes::default()));
+        assert!(arrivees.1.iter().any(|l| l.nom == "Brest" && l.detail.ends_with(" · quais trop courts")));
         assert_eq!(arrivees.1[0].nom, "Brest", "les ports repris d'abord");
         let vues: Vec<(Choix, &str, bool)> =
             ressources.1.iter().map(|l| (l.choix, l.detail.as_str(), l.choisie)).collect();

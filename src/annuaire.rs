@@ -5,14 +5,12 @@
 use beta1_common::astres::{self, Lune};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie;
-use beta1_common::marees::{Constantes, Marees};
+use beta1_common::marees::Marees;
 
 use crate::ciel;
 
 /// Jours de l'annuaire : d'une vive-eau à la suivante.
 pub const JOURS: usize = 15;
-/// Distance (m) au-delà de laquelle un point n'a plus de côte à lui.
-pub const PORTEE: f32 = 50_000.0;
 /// Un jour et demi (ms) : de minuit au milieu du lendemain, même quand l'heure change.
 const JOUR_ET_DEMI: i64 = 36 * 3_600_000;
 
@@ -60,30 +58,18 @@ pub struct Annuaire {
     pub jours: Vec<Jour>,
 }
 
-/// Tile côtière la plus proche de `p`, dans son territoire et à moins de [`PORTEE`] : (constantes,
-/// distance à son centre en m).
-fn cote(marees: &Marees, p: Pos) -> Option<(&Constantes, f32)> {
-    marees
-        .tiles()
-        .iter()
-        .filter(|c| c.tile.zone() == p.tile.zone())
-        .map(|c| (c, Pos { tile: c.tile, local: [0.0; 2] }.distance(p)))
-        .filter(|x| x.1 <= PORTEE)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-}
-
 impl Annuaire {
     /// Annuaire de la côte la plus proche de `p`, à partir du jour légal de `ms` (ms UTC) ; `None`
     /// loin de toute côte.
     pub fn de(marees: &Marees, p: Pos, ms: i64) -> Option<Annuaire> {
-        let (c, distance) = cote(marees, p)?;
-        let zone = c.tile.zone();
-        let g = geodesie::geo_de(Pos { tile: c.tile, local: [0.0; 2] })?;
+        let c = marees.cote(p)?;
+        let (zone, centre) = (c.tile.zone(), Pos { tile: c.tile, local: [0.0; 2] });
+        let g = geodesie::geo_de(centre)?;
         let mut minuits = vec![ciel::a_l_heure(zone, ms, 0.0)];
         for k in 0..JOURS {
             minuits.push(ciel::a_l_heure(zone, minuits[k] + JOUR_ET_DEMI, 0.0));
         }
-        let zero = f64::from(i32::from(c.niveau_moyen) + i32::from(c.plus_basse)) / 100.0;
+        let zero = f64::from(c.plus_basse_mer()) / 100.0;
         let etales: Vec<Etale> = marees
             .extremes(c.tile, minuits[0], minuits[JOURS])
             .into_iter()
@@ -97,7 +83,7 @@ impl Annuaire {
                 lune: astres::lune(w[0] + (w[1] - w[0]) / 2, g),
             })
             .collect();
-        Some(Annuaire { tile: c.tile, distance, jours })
+        Some(Annuaire { tile: c.tile, distance: centre.distance(p), jours })
     }
 
     /// Rang du jour de plus grand marnage : la vive-eau.
@@ -120,7 +106,7 @@ pub fn phase(l: &Lune) -> String {
 #[cfg(test)]
 mod tests {
     use beta1_common::astres::Astre;
-    use beta1_common::marees::onde_par_nom;
+    use beta1_common::marees::{Constantes, onde_par_nom};
 
     use super::*;
 
