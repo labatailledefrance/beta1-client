@@ -6,6 +6,7 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::protocol::{EtatTrain, Port, TrainVue};
 
 use super::{Carte, Etat};
+use crate::cargaison::Ligne;
 use crate::nombres::milliers;
 use crate::symboles::Symbole;
 use crate::textes::Textes;
@@ -60,7 +61,7 @@ pub fn cartes_trains(trains: &[TrainVue], c: Option<&Catalogue>, textes: &Textes
         }
     }
     let finie = |(mut k, _, tonnes): (Carte, u8, u32)| {
-        k.cargaison = (tonnes > 0).then(|| vec![("Fret".to_owned(), format!("{} t", milliers(u64::from(tonnes))))]);
+        k.cargaison = (tonnes > 0).then(|| vec![Ligne::stocks("Fret", format!("{} t", milliers(u64::from(tonnes))))]);
         k
     };
     par.into_values().map(finie).collect()
@@ -79,7 +80,7 @@ mod tests {
         assert_eq!(k.len(), 2);
         assert_eq!((k[0].nombre, k[0].passagers, k[0].numeros.clone()), (2, Some(42), vec![7, 8]));
         assert_eq!((&k[0].etat, k[0].cle), (&Etat::Vol("voie coupée"), (CLE, 0)));
-        let fret = k[0].cargaison.as_deref().and_then(|l| l.first()).map(|l| l.0.as_str());
+        let fret = k[0].cargaison.as_deref().and_then(|l| l.first()).map(|l| l.nom.as_str());
         assert_eq!((fret, &k[1].cargaison), (Some("Fret"), &None));
     }
 

@@ -12,6 +12,7 @@
 pub mod acces;
 pub mod alertes;
 pub mod barre;
+mod cargaison;
 pub(crate) mod chargement;
 mod construction;
 mod coupe;
@@ -32,6 +33,7 @@ mod production;
 mod recherche;
 pub(crate) mod saisie;
 mod selection;
+mod transports;
 mod traversees;
 use selection::*;
 
@@ -259,6 +261,8 @@ impl Plugin for InterfacePlugin {
             .init_resource::<production::Deplie>()
             .init_resource::<organigramme::Arbre>()
             .init_resource::<recherche::Recherche>()
+            .init_resource::<transports::Volet>()
+            .init_resource::<cargaison::Deplies>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
@@ -269,7 +273,11 @@ impl Plugin for InterfacePlugin {
         app.add_systems(PreUpdate, recherche::clavier.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
             .add_systems(
                 Update,
-                (recherche::cliquer.run_if(options::menu_ferme), recherche::demander, recherche::montrer)
+                (
+                    (recherche::cliquer.run_if(options::menu_ferme), recherche::demander, recherche::montrer).chain(),
+                    (transports::cliquer.run_if(options::menu_ferme), transports::demander, transports::montrer)
+                        .chain(),
+                )
                     .chain()
                     .before(logistique::liste)
                     .run_if(jeu_ouvert),
@@ -306,7 +314,10 @@ impl Plugin for InterfacePlugin {
                     .chain(),
                 bandeau,
                 selection,
-                (choisir_carte, fiche_cliquee).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (cargaison::deplier, choisir_carte, fiche_cliquee)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
                 ordres.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 patrouille::poser.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (construction::choisir, construction::outils).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),

@@ -52,6 +52,7 @@ pub mod avancement;
 pub mod bassins;
 pub mod batiments;
 pub mod cache;
+pub mod cargaison;
 pub mod carte;
 pub mod chargement;
 pub mod ciel;
@@ -119,6 +120,7 @@ pub mod tas;
 pub mod terrassements;
 pub mod territoires;
 pub mod textes;
+pub mod transports;
 pub mod vol;
 pub mod vue;
 

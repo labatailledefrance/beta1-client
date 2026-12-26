@@ -13,7 +13,7 @@ use beta1_common::protocol::{
     ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
     FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison, Passant, Plages, PocheVue, Pose,
     PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue,
-    Trouvailles, UniteVue,
+    TransportsVus, Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -233,6 +233,8 @@ pub struct ClientState {
     pub installations: Vec<InstallationVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
     pub trouvailles: Option<Trouvailles>,
+    /// Transports du monde (D-03), derniers reçus : le serveur ne les dit qu'à qui les regarde ([`crate::transports`]).
+    pub transports: Option<TransportsVus>,
     /// Ce que le lien supporte, d'après le serveur (H-05).
     pub liaison: NiveauLiaison,
     /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
@@ -337,6 +339,7 @@ impl Default for ClientState {
             carte_meteo: None,
             installations: Vec::new(),
             trouvailles: None,
+            transports: None,
             liaison: NiveauLiaison::Libre,
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
@@ -477,9 +480,15 @@ impl ClientState {
             ServerMessage::Nucleaire { explosions } => self.nucleaires = explosions,
             ServerMessage::Votes { tick, votes } => (self.tick_votes, self.votes) = (tick, votes),
             ServerMessage::Dissuasion(d) => self.dissuasion = d,
+            ServerMessage::Controle { bilan, communes, .. } => {
+                self.bilan = Some(bilan);
+                self.version_communes += u64::from(!communes.is_empty());
+                self.communes.extend(communes.into_iter().map(|c| (c.code, c)));
+            }
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
             ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
+            ServerMessage::Transports { transports, .. } => self.transports = Some(transports),
             ServerMessage::Liaison { niveau } => self.liaison = niveau,
             _ => {}
         }
@@ -729,21 +738,13 @@ impl ClientState {
             (Ok(ServerMessage::Organigramme { formations, .. }), ConnectionStatus::Connected) => {
                 self.organigramme.recevoir(formations)
             }
-            (Ok(ServerMessage::Controle { bilan, communes, .. }), ConnectionStatus::Connected) => {
-                self.bilan = Some(bilan);
-                if !communes.is_empty() {
-                    self.version_communes += 1;
-                }
-                for c in communes {
-                    self.communes.insert(c.code, c);
-                }
-            }
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
             (Ok(ServerMessage::Prevision(v)), ConnectionStatus::Connected) => self.prevision = v,
             (
                 Ok(
-                    m @ (ServerMessage::Positions { .. }
+                    m @ (ServerMessage::Controle { .. }
+                    | ServerMessage::Positions { .. }
                     | ServerMessage::Traversees { .. }
                     | ServerMessage::Cales { .. }
                     | ServerMessage::Poches { .. }
@@ -756,6 +757,7 @@ impl ClientState {
                     | ServerMessage::CarteMeteo { .. }
                     | ServerMessage::Installations { .. }
                     | ServerMessage::Trouvailles { .. }
+                    | ServerMessage::Transports { .. }
                     | ServerMessage::Liaison { .. }),
                 ),
                 ConnectionStatus::Connected,
@@ -1065,6 +1067,10 @@ pub(crate) mod tests {
             s.receive(&ServerMessage::Trouvailles { tick: 9, trouvailles: trouvailles.clone() }.encode());
             assert_eq!(s.trouvailles, Some(trouvailles));
         }
+        // Les transports, pour qui les regarde.
+        assert_eq!(s.transports, None);
+        s.receive(&ServerMessage::Transports { tick: 9, transports: TransportsVus::default() }.encode());
+        assert_eq!(s.transports, Some(TransportsVus::default()));
         // Le lien : libre tant que le serveur ne dit rien.
         assert_eq!(s.liaison, NiveauLiaison::Libre);
         for niveau in [NiveauLiaison::Engorgee, NiveauLiaison::Libre] {

@@ -12,10 +12,10 @@ use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{Catalogue, TypeArme};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, CargaisonVue, DepotVue, Destination, EmballeVue, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND,
-    U_EN_MARCHE, U_MORDUE, UniteVue,
+    AeronefVue, DepotVue, Destination, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
 };
 
+use crate::cargaison::Ligne;
 use crate::itineraires::{ItineraireRecu, Route};
 use crate::nombres::{duree, milliers};
 use crate::selection::{Selection, phase};
@@ -94,9 +94,9 @@ pub struct Carte {
     pub numeros: Vec<u32>,
     /// Munitions moyennes (%) par arme : (nom de l'arme, pourcentage).
     pub armes: Vec<(String, u8)>,
-    /// Cargaison des véhicules à fret de la carte, totale par ressource : (nom, quantité) ;
-    /// `None` : pas de véhicule à fret (ou cargaison pas encore reçue) ; vide : rien à bord.
-    pub cargaison: Option<Vec<(String, String)>>,
+    /// Cargaison des véhicules à fret de la carte, en arbre (D-05) ; `None` : pas de véhicule à fret (ou
+    /// cargaison pas encore reçue) ; vide : rien à bord.
+    pub cargaison: Option<Vec<Ligne>>,
     /// Membres entrés dans un bâtiment et zombies entrés avec eux (B-02) ; `None` : aucun dedans.
     pub abri: Option<(usize, u32)>,
     /// Temps de vol (s) avant l'entretien de celui qui en est le plus près ; `None` : aucun n'en demande.
@@ -846,39 +846,6 @@ pub fn destination(p: Pos, depots: &[DepotVue], unites: &[(u32, Pos)], rayon: f3
         return Destination::Depot(n);
     }
     Destination::Point(p)
-}
-
-/// Cargaison totale par ressource des véhicules `numeros` dont on a reçu la cargaison :
-/// (nom et colis, quantité), dans l'ordre du catalogue, puis leurs conteneurs ; `None` si aucun
-/// n'en a.
-pub fn cargaison(
-    numeros: &[u32],
-    cargaisons: &BTreeMap<u32, CargaisonVue>,
-    c: Option<&Catalogue>,
-    textes: &Textes,
-) -> Option<Vec<(String, String)>> {
-    let mut total: BTreeMap<u16, f32> = BTreeMap::new();
-    let mut emballes: Vec<EmballeVue> = Vec::new();
-    let mut conteneurs = Vec::new();
-    let mut vue = false;
-    for x in numeros.iter().filter_map(|n| cargaisons.get(n)) {
-        vue = true;
-        for &(r, q) in &x.lots {
-            *total.entry(r).or_default() += q;
-        }
-        conteneurs.extend_from_slice(&x.conteneurs);
-        for e in &x.emballes {
-            match emballes.iter_mut().find(|t| t.ressource == e.ressource) {
-                Some(t) => (t.caisses, t.palettes) = (t.caisses + e.caisses, t.palettes + e.palettes),
-                None => emballes.push(*e),
-            }
-        }
-    }
-    vue.then(|| {
-        let lots = total.into_iter().filter(|(_, q)| *q > 0.0);
-        let lots = lots.map(|l| crate::emballage::lot(c, textes, &emballes, l));
-        lots.chain(crate::emballage::conteneurs(c, textes, &conteneurs)).collect()
-    })
 }
 
 /// Un ordre est possible, ou pourquoi il ne l'est pas.
@@ -1699,9 +1666,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn charger_destination_et_cargaison() {
+    fn charger_et_destination() {
         let c = catalogue();
-        let t = Textes::new(&c);
         // 5 : un véhicule à fret (vtl) ; 4 : un VBCI.
         let unites = [u(1, 4, [0.0, 0.0]), u(2, 5, [10.0, 0.0])];
         assert!(possible(Ordre::Charger, &sel(&[1]), &unites, &[], Some(&c)).is_err());
@@ -1726,18 +1692,6 @@ pub(crate) mod tests {
         assert_eq!(destination(o.offset([190.0, 0.0]), &depots, &cibles, 4.0), Destination::Depot(3));
         let p = o.offset([100.0, 0.0]);
         assert_eq!(destination(p, &depots, &cibles, 4.0), Destination::Point(p));
-        let mut cargaisons = BTreeMap::new();
-        let porte = |numero, lots| CargaisonVue { numero, lots, emballes: vec![], conteneurs: vec![] };
-        assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), None, "pas encore reçue");
-        cargaisons.insert(2, porte(2, vec![]));
-        assert_eq!(cargaison(&[2], &cargaisons, Some(&c), &t), Some(vec![]), "vide");
-        cargaisons.insert(2, porte(2, vec![(0, 4_000.0)]));
-        cargaisons.insert(6, porte(6, vec![(0, 500.5)]));
-        assert_eq!(
-            cargaison(&[2, 6], &cargaisons, Some(&c), &t),
-            Some(vec![("ressource-f-34".to_owned(), "4\u{202f}501 L".to_owned())]),
-            "total par ressource, nom par le texte (absent ici : sa clé)"
-        );
     }
 
     #[test]

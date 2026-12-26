@@ -7,6 +7,7 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{AeronefVue, DepotVue, EtapeConvoi, NavireVue, PhaseVol, TraverseeVue};
 
 use super::{Carte, Etat, OrdreEnCours};
+use crate::cargaison::Ligne;
 use crate::itineraires::{ItineraireRecu, Route};
 use crate::nombres::{milliers, quantite};
 use crate::selection::Selection;
@@ -89,13 +90,13 @@ pub fn cartes_navires(
         .map(|(mut carte, total)| {
             let mut a_bord = Vec::new();
             if total.embarcations > 0 {
-                a_bord.push(("Embarcations".to_owned(), total.embarcations.to_string()));
+                a_bord.push(Ligne::simple("Embarcations", total.embarcations.to_string()));
             }
             if total.tonnes > 0 {
-                a_bord.push(("Stocks".to_owned(), format!("{} t", milliers(u64::from(total.tonnes)))));
+                a_bord.push(Ligne::stocks("Stocks", format!("{} t", milliers(u64::from(total.tonnes)))));
             }
             if total.colons > 0 {
-                a_bord.push(("Colons".to_owned(), milliers(u64::from(total.colons))));
+                a_bord.push(Ligne::simple("Colons", milliers(u64::from(total.colons))));
             }
             carte.cargaison = (!a_bord.is_empty()).then_some(a_bord);
             if let (1, Some(nom)) = (carte.nombre, nom_propre(total.rang).filter(|n| !n.is_empty())) {
@@ -122,12 +123,7 @@ pub fn cartes_embarquees(par_navire: &BTreeMap<u32, Vec<u32>>, nom: impl Fn(u32)
 }
 
 /// Soute d'aviation d'un navire choisi seul, ressource par ressource, pour sa carte.
-pub fn soute_aviation(
-    numeros: &[u32],
-    soutes: &[DepotVue],
-    c: Option<&Catalogue>,
-    textes: &Textes,
-) -> Vec<(String, String)> {
+pub fn soute_aviation(numeros: &[u32], soutes: &[DepotVue], c: Option<&Catalogue>, textes: &Textes) -> Vec<Ligne> {
     let [numero] = numeros else { return Vec::new() };
     let Some(d) = soutes.iter().find(|d| d.navire == Some(*numero)) else { return Vec::new() };
     d.stocks
@@ -135,7 +131,7 @@ pub fn soute_aviation(
         .map(|&(r, q)| {
             let id = IdRessource(r);
             let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
-            (format!("Pont : {nom}"), quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
+            Ligne::simple(format!("Pont : {nom}"), quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
         })
         .collect()
 }
@@ -341,8 +337,7 @@ mod tests {
         assert_eq!(k.len(), 2);
         assert_eq!((k[0].nombre, k[0].etat.clone(), k[0].symbole), (1, Etat::Vol("à flot"), Symbole::Navire));
         assert_eq!(k[0].nom, "Tonnerre (navire 0)");
-        let cargaison =
-            vec![("Embarcations".to_owned(), "2".to_owned()), ("Stocks".to_owned(), "1\u{202f}254 t".to_owned())];
+        let cargaison = vec![Ligne::simple("Embarcations", "2"), Ligne::stocks("Stocks", "1\u{202f}254 t")];
         assert_eq!(k[0].cargaison, Some(cargaison));
         // Deux EDA-R choisies (la quatrième ne l'est pas) : l'échouée l'emporte, leurs unités s'ajoutent.
         assert_eq!((k[1].nombre, k[1].etat.clone(), k[1].passagers), (2, Etat::Vol("échoué"), Some(13)));
@@ -355,7 +350,7 @@ mod tests {
         let traversee = TraverseeVue { colons: 2_400, ..crate::haute_mer::tests::traversee(1, true) };
         let k = cartes_navires(&sel(&[1]), [Bord::from(&traversee)], None, &t, noms);
         assert_eq!((k[0].nom.as_str(), k[0].etat.clone()), ("Tonnerre (navire 0)", Etat::Vol("en haute mer")));
-        let a_bord = k[0].cargaison.iter().flatten().map(|x| x.1.clone()).collect::<Vec<_>>();
+        let a_bord = k[0].cargaison.iter().flatten().map(|x| x.quantite.clone()).collect::<Vec<_>>();
         assert_eq!(a_bord, ["2", "1\u{202f}254 t", "2\u{202f}400"]);
         // Ce qu'il va y faire des colons (A-15).
         let retour = Bord::from(&TraverseeVue { convoi: Some(EtapeConvoi::VersPort), ..traversee });

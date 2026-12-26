@@ -65,7 +65,7 @@ pub(super) type Montre = (Option<Tete>, Vec<Rangee>);
 
 /// Où est la formation `f` : sa première unité à terre, sinon le navire qui la porte. `None` : en haute mer, ou à bord
 /// d'un véhicule.
-fn ou_est(s: &ClientState, f: u32) -> Option<Pos> {
+pub(super) fn ou_est(s: &ClientState, f: u32) -> Option<Pos> {
     let unites = s.organigramme.unites(f);
     let navire = s.organigramme.formations.get(&f)?.navire;
     let a_terre = s.positions.iter().find(|p| unites.contains(&p.numero));
