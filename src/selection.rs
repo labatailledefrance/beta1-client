@@ -1081,6 +1081,8 @@ pub(crate) mod tests {
             pont,
             propulsion: None,
             canon: None,
+            armes: Vec::new(),
+            hauteur_tir: 0.0,
             ravitailleur: None,
         };
         let pont = Some(PontEnvol { hauteur: 15.6, spots: vec![[0.0, 8.0]], avions: false });

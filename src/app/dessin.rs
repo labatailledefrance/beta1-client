@@ -561,9 +561,10 @@ fn dessiner_tirs(
         let vers = pt(t.vers()) + Vec3::Z * if obus { 0.3 } else { HAUTEUR_CIBLE };
         let de = pt(t.de);
         let depart = if t.hauteur > 0 {
-            // Arme de bord d'un aéronef : de la porte, du bord où il tire.
-            let bord = (vers - de).truncate().normalize_or_zero() * PORTE.x;
-            de + bord.extend(f32::from(t.hauteur) + PORTE.y)
+            // Arme de bord d'un navire ou d'un aéronef (de sa porte), du bord où elle tire.
+            let affut = crate::soutes::affut(state, t).unwrap_or(PORTE);
+            let bord = (vers - de).truncate().normalize_or_zero() * affut.x;
+            de + bord.extend(f32::from(t.hauteur) + affut.y)
         } else if obus || arme.tourelle {
             de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
         } else {
