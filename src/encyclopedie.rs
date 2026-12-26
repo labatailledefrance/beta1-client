@@ -208,6 +208,9 @@ fn ecarts(s: &mut Section, b: &TypeBombe) {
         if guidee {
             s.ligne("Écart sans guidage", format!("{} au plus", metres(b.ecart_sans_guidage)));
         }
+        if b.tous_temps {
+            s.ligne("Nuages", "larguée au travers");
+        }
     }
 }
 
@@ -614,6 +617,9 @@ impl Livre<'_> {
         if x.reconnaissance > 0.0 {
             s.ligne("Reconnaissance", distance(x.reconnaissance));
         }
+        if x.plafond > 0.0 {
+            s.ligne("Voit le sol", format!("sous un plafond d'au moins {}", distance(x.plafond)));
+        }
         if let Some(f) = &x.fret {
             fret(&mut s, f);
         }
@@ -672,6 +678,10 @@ impl Livre<'_> {
         if n.embarcation {
             s.ligne("Débarquement", "s'échoue sur la grève");
             s.ligne("Stocks par rotation", format!("{} kg", arrondi(n.charge)));
+        }
+        if n.mer > 0.0 {
+            let quoi = if n.embarcation { "rien n'y débarque" } else { "rien n'y apponte" };
+            s.ligne("Mer forte", format!("{quoi} au-delà de {} de vagues", metres(n.mer)));
         }
         if let Some(p) = &n.pont {
             let quoi = if p.avions { "hélicoptères et avions embarqués" } else { "hélicoptères" };

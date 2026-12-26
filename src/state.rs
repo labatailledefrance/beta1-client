@@ -1143,6 +1143,7 @@ pub(crate) mod tests {
             vitesse: 300.0,
             precision: 10.0,
             ecart_sans_guidage: 50.0,
+            tous_temps: false,
             charge,
             nucleaire: None,
             eau: None,
