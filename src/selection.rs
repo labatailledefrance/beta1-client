@@ -224,7 +224,19 @@ pub fn phase(p: PhaseVol) -> &'static str {
         PhaseVol::Panne => "panne sèche",
         PhaseVol::Roulage => "roule sur la piste",
         PhaseVol::Taxi => "roule au sol",
+        PhaseVol::Treuil => "au treuil",
     }
+}
+
+/// On y monte à pied : posé, ou au treuil, sauf avec une charge suspendue à déposer.
+pub fn on_y_monte(a: &AeronefVue) -> bool {
+    a.phase == PhaseVol::Pose || a.phase == PhaseVol::Treuil && a.charge.is_none()
+}
+
+/// Il peut se tenir au treuil au-dessus d'un bâtiment (D-03) : pas avec une charge suspendue.
+fn treuille(a: &AeronefVue, c: Option<&Catalogue>) -> bool {
+    let t = c.and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+    a.charge.is_none() && t.is_some_and(|t| t.treuil.is_some())
 }
 
 /// État d'un aéronef en mots, avec sa piste : un avion posé sans emplacement la bloque, un
@@ -235,6 +247,11 @@ pub fn etat_aeronef(a: &AeronefVue, avion: bool) -> &'static str {
     let pose = a.phase == PhaseVol::Pose;
     if a.pont.is_some() {
         return if pose { "posé sur le pont" } else { "va se poser sur le pont" };
+    }
+    match (a.phase, a.charge) {
+        (PhaseVol::Croisiere, Some(_)) => return "en vol, un véhicule sous élingue",
+        (PhaseVol::Treuil, Some(_)) => return "dépose sa charge",
+        _ => {}
     }
     match a.fret.map(|f| f.etape).filter(|_| pose) {
         Some(EtapeFret::Chargement) => return "charge",
@@ -325,7 +342,7 @@ impl Selection {
         self.0.iter().copied().collect()
     }
 
-    /// Ordres d'un clic droit en `p` (`rayon` : celui du clic) : sur un aéronef posé ou un
+    /// Ordres d'un clic droit en `p` (`rayon` : celui du clic) : sur un aéronef posé ou au treuil, ou un
     /// véhicule arrêté qui a des places, les soldats choisis y embarquent, les véhicules
     /// choisis restent ; sur un chantier (`chantier` : son centre), ceux qui savent bâtir
     /// vont bâtir sa zone, les autres y vont ; sur un bâtiment où l'on peut entrer
@@ -333,7 +350,7 @@ impl Selection {
     /// véhicules y vont ; sur un incinérateur ou une fosse commune (`site` : son numéro), les
     /// personnes sanitaires et les véhicules qui ont un plateau s'y affectent (A-16), les autres
     /// y vont ; ailleurs, soldats et véhicules y vont (une formation). Les aéronefs choisis y
-    /// vont et s'y posent.
+    /// vont et s'y posent ; sur un bâtiment où l'on peut entrer, ceux qui ont un treuil se tiennent au-dessus.
     #[allow(clippy::too_many_arguments)]
     pub fn clic_droit(
         &self,
@@ -349,8 +366,11 @@ impl Selection {
         let choisies = || unites.iter().filter(|u| self.0.contains(&u.numero));
         let soldats: Vec<u32> = choisies().filter(|u| u.vehicule.is_none()).map(|u| u.numero).collect();
         let vehicules: Vec<u32> = choisies().filter(|u| u.vehicule.is_some()).map(|u| u.numero).collect();
-        let appareils: Vec<u32> = aeronefs.iter().map(|a| a.numero).filter(|n| self.0.contains(n)).collect();
-        let poses = aeronefs.iter().filter(|a| a.phase == PhaseVol::Pose).map(|a| (a.pos, RAYON_AERONEF, a.numero));
+        let choisis = aeronefs.iter().filter(|a| self.0.contains(&a.numero));
+        let (treuils, appareils): (Vec<&AeronefVue>, Vec<&AeronefVue>) =
+            choisis.partition(|a| batiment.is_some() && chantier.is_none() && treuille(a, c));
+        let numeros = |v: Vec<&AeronefVue>| -> Vec<u32> { v.into_iter().map(|a| a.numero).collect() };
+        let poses = aeronefs.iter().filter(|a| on_y_monte(a)).map(|a| (a.pos, RAYON_AERONEF, a.numero));
         let arretes = unites
             .iter()
             .filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && a_des_places(c, u))
@@ -428,8 +448,11 @@ impl Selection {
                 }
             }
         }
+        if let Some((tile, batiment)) = batiment.filter(|_| !treuils.is_empty()) {
+            ordres.push((numeros(treuils), Consigne::Entrer { tile, batiment }));
+        }
         if !appareils.is_empty() {
-            ordres.push((appareils, Consigne::Rejoindre { but: p }));
+            ordres.push((numeros(appareils), Consigne::Rejoindre { but: p }));
         }
         ordres
     }
@@ -728,6 +751,8 @@ pub(crate) mod tests {
                 fret: None,
                 largage: None,
                 soute: None,
+                treuil: Some(beta1_common::catalogue::Treuil { hauteur: 30.0, montee: 30.0, descente: 5.0 }),
+                elingue: None,
                 saut: None,
                 ravitailleur: None,
                 perche: false,
@@ -861,6 +886,7 @@ pub(crate) mod tests {
             pont: None,
             munitions: 0,
             fret: None,
+            charge: None,
         }
     }
 
@@ -935,10 +961,27 @@ pub(crate) mod tests {
             s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None, None),
             [(vec![0, 1, 2], Consigne::Rejoindre { but: p })]
         );
+        // Au treuil, on y monte aussi ; pas tant qu'il a une charge à déposer.
+        let au_treuil = nh90(9, [200.0, 0.0], PhaseVol::Treuil);
+        let embarquer = Consigne::Embarquer { vehicule: 9 };
+        let o = s.clic_droit(&unites, &[au_treuil], Some(&c), p, 1.5, None, None, None);
+        assert_eq!(o, [(vec![0, 1, 2], embarquer)]);
+        let charge = AeronefVue { charge: Some(2), ..au_treuil };
+        let o = s.clic_droit(&unites, &[charge], Some(&c), p, 1.5, None, None, None);
+        assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p })]);
+        assert_eq!((etat_aeronef(&au_treuil, false), etat_aeronef(&charge, false)), ("au treuil", "dépose sa charge"));
         // Avec l'aéronef choisi aussi : il y va et s'y pose.
         s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([40.0, 0.0]), 1.5, true);
         let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p }), (vec![8], Consigne::Rejoindre { but: p })]);
+        // Sur un bâtiment : ils y entrent, lui se tient au-dessus ; avec une charge suspendue, il se pose à côté.
+        let entrer = Consigne::Entrer { tile: BREST.tile, batiment: 42 };
+        let b = Some((BREST.tile, 42));
+        let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, b, None);
+        assert_eq!(o, [(vec![0, 1, 2], entrer.clone()), (vec![8], entrer.clone())]);
+        let charge = [AeronefVue { charge: Some(2), ..aeronefs[0] }];
+        let o = s.clic_droit(&unites, &charge, Some(&c), p, 1.5, None, b, None);
+        assert_eq!(o, [(vec![0, 1, 2], entrer), (vec![8], Consigne::Rejoindre { but: p })]);
     }
 
     #[test]

@@ -64,6 +64,7 @@ mod ecrans;
 mod jets;
 mod liaison;
 mod souris;
+mod suspendu;
 mod trains;
 mod voiles;
 

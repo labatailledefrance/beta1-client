@@ -781,7 +781,7 @@ pub(super) fn dessiner_aeronefs(
     hauteurs: &dyn Fn(u32) -> Option<f32>,
     sel: &SelectionRes,
     temps: f32,
-    modeles: Modeles,
+    mut modeles: Modeles,
     gizmos: &mut Gizmos,
 ) {
     use beta1_common::protocol::PhaseVol;
@@ -862,6 +862,9 @@ pub(super) fn dessiner_aeronefs(
                 let d = Vec3::new(t.cos(), t.sin(), 0.0) * r;
                 gizmos.line(rotor - d, rotor + d, pales);
             }
+        }
+        if let Some(t) = type_ {
+            suspendu::dessiner(state, (a, t), (c, h, cap), &mut modeles, gizmos);
         }
         // Son ombre, sauf posé sur le pont d'un navire : elle serait sur la mer, sous la coque.
         if h > 0.5 && !(a.pont.is_some() && a.phase == PhaseVol::Pose) {

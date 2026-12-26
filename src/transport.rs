@@ -1,5 +1,5 @@
-//! Transport aérien (D-05) : quels véhicules la soute d'un avion posé prend, et ce que les avions choisis ont à larguer,
-//! du fret ou des parachutistes. Le serveur en juge ; ici, on dit d'avance pourquoi ce serait non.
+//! Transport aérien (D-05) : quels véhicules prend un aéronef posé, dans sa soute ou à l'élingue, et ce que les avions
+//! choisis ont à larguer, du fret ou des parachutistes. Le serveur en juge ; ici, on dit d'avance pourquoi ce serait non.
 
 use beta1_common::protocol::{AeronefVue, Attelage, Consigne, PhaseVol, UniteVue};
 
@@ -8,8 +8,10 @@ use crate::commandement::PORTEE_EMBARQUER;
 use crate::selection::Selection;
 use crate::state::ClientState;
 
-const SANS_SOUTE: &str = "Cet aéronef ne prend pas de véhicule : il faut un avion de transport";
+const SANS_SOUTE: &str = "Cet aéronef ne prend pas de véhicule : il faut une soute ou une élingue";
 const TROP_GRAND: &str = "Trop lourd ou trop grand pour la soute de cet avion";
+const TROP_LOURD: &str = "Trop lourd pour l'élingue de cet hélicoptère";
+const DEJA_CHARGE: &str = "Cet hélicoptère a déjà un véhicule sous élingue";
 const PLEINE: &str = "Plus de place dans la soute avec les véhicules qui y sont";
 const CHARGE: &str = "Cet avion porte du fret, ou va en charger : c'est du fret ou des véhicules";
 const ATTELE: &str = "Il faut d'abord dételer ce véhicule";
@@ -18,10 +20,15 @@ const ATTELE: &str = "Il faut d'abord dételer ce véhicule";
 pub fn monte(s: &ClientState, a: &AeronefVue, u: &UniteVue) -> Result<(), &'static str> {
     let c = s.catalogue.as_ref().ok_or(SANS_SOUTE)?;
     let motorisation = |genre: u16| c.unites().get(usize::from(genre)).and_then(|t| t.vehicule.as_ref());
-    let soute = c.aeronefs().get(usize::from(a.genre)).and_then(|t| t.soute).ok_or(SANS_SOUTE)?;
+    let t = c.aeronefs().get(usize::from(a.genre)).ok_or(SANS_SOUTE)?;
     let v = motorisation(u.genre).ok_or(SANS_SOUTE)?;
-    if !soute.accueille([], v) {
-        return Err(TROP_GRAND);
+    match (&t.soute, &t.elingue) {
+        (Some(soute), _) if !soute.accueille([], v) => return Err(TROP_GRAND),
+        (Some(_), _) => {}
+        (None, Some(e)) if v.masse > e.masse => return Err(TROP_LOURD),
+        (None, Some(_)) if a.charge.is_some() => return Err(DEJA_CHARGE),
+        (None, Some(_)) => {}
+        (None, None) => return Err(SANS_SOUTE),
     }
     if u.vehicule.is_some_and(|e| e.attelage != Attelage::Libre) {
         return Err(ATTELE);
@@ -29,13 +36,14 @@ pub fn monte(s: &ClientState, a: &AeronefVue, u: &UniteVue) -> Result<(), &'stat
     if a.fret.is_some() || a_du_fret(s, a) {
         return Err(CHARGE);
     }
+    let Some(soute) = &t.soute else { return Ok(()) };
     // Ceux qui y sont, si le serveur nous les a dits.
     let a_bord = s.passagers.get(&a.numero).filter(|_| a.passagers > 0);
     let dedans = a_bord.into_iter().flatten().filter_map(|p| motorisation(p.genre));
     if soute.accueille(dedans, v) { Ok(()) } else { Err(PLEINE) }
 }
 
-/// Clic droit sur l'aéronef posé `a` : ceux de ces véhicules que sa soute prend y montent, avec les soldats choisis.
+/// Clic droit sur l'aéronef posé `a` : ceux de ces véhicules qu'il prend y montent, avec les soldats choisis.
 pub fn monter(ordres: &mut Vec<(Vec<u32>, Consigne)>, s: &ClientState, a: &AeronefVue, vehicules: &[&UniteVue]) {
     let montent: Vec<u32> = vehicules.iter().filter(|u| monte(s, a, u).is_ok()).map(|u| u.numero).collect();
     if montent.is_empty() {
@@ -93,7 +101,7 @@ impl ALarguer {
 
 #[cfg(test)]
 mod tests {
-    use beta1_common::catalogue::{Catalogue, Saut, SouteVehicules};
+    use beta1_common::catalogue::{Catalogue, Elingue, Saut, SouteVehicules};
     use beta1_common::protocol::{CargaisonVue, EtatVehicule, PassagerVue};
 
     use super::*;
@@ -140,6 +148,20 @@ mod tests {
         s.cargaisons
             .insert(20, CargaisonVue { numero: 20, lots: vec![(0, 10.0)], emballes: vec![], conteneurs: vec![] });
         assert_eq!(monte(&s, &a, &v), Err(CHARGE));
+    }
+
+    #[test]
+    fn l_elingue_prend_un_vehicule_leger() {
+        let sous_elingue = |masse| {
+            let mut x = contenu();
+            x.aeronefs[0].elingue = Some(Elingue { masse, longueur: 12.0, vitesse: 36.0 });
+            ClientState { catalogue: Catalogue::new(x).ok(), ..ClientState::default() }
+        };
+        let (a, v) = (avion(), vbci(9));
+        assert_eq!(monte(&sous_elingue(30_000.0), &a, &v), Ok(()));
+        assert_eq!(monte(&sous_elingue(4_000.0), &a, &v), Err(TROP_LOURD));
+        let pris = AeronefVue { charge: Some(4), ..a };
+        assert_eq!(monte(&sous_elingue(30_000.0), &pris, &v), Err(DEJA_CHARGE));
     }
 
     #[test]

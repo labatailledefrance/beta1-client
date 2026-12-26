@@ -155,7 +155,7 @@ impl Anim {
                 self.montee = 0.0;
             }
             PhaseVol::Montee => self.montee += dt,
-            PhaseVol::Croisiere | PhaseVol::Descente | PhaseVol::Panne => self.decollage = false,
+            PhaseVol::Croisiere | PhaseVol::Descente | PhaseVol::Treuil | PhaseVol::Panne => self.decollage = false,
             // Au sol, il garde ce qu'il était : décollage depuis l'emplacement, ou atterrissage.
             PhaseVol::Roulage | PhaseVol::Taxi => {}
         }
