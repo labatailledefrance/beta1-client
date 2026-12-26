@@ -798,14 +798,27 @@ pub(super) fn girouette(m: &mut Trousse, [x, y, z]: P3) {
     });
 }
 
+/// Fût d'un moulin : rayon du haut, altitude du haut, rayon au pied ; le même de près et de loin.
+pub fn fut_de_moulin(b: &Corps<'_>) -> P3 {
+    let r = (b.largeur().min(b.profondeur()) / 2.0).clamp(1.8, 5.0);
+    [0.91 * r, b.h.max(5.5) * 0.72, r]
+}
+
+/// Ailes d'un moulin, d'après son fût : ordonnée de leur plan, altitude de l'axe, longueur.
+pub fn ailes([rt, z1, r]: P3) -> P3 {
+    [-rt - 0.95, z1 + 0.81, (z1 * 0.78).min(r * 1.95)]
+}
+
+/// Cap des ailes d'un moulin, depuis sa façade (rad), et inclinaison de la première (°).
+pub const POSE_DES_AILES: P2 = [0.3, 38.0];
+
 /// Moulin-tour : fût conique enduit, calotte de bardeaux, ailes à treillis, queue de manœuvre.
 pub fn moulin(m: &mut Trousse, q: &Projet<'_>) {
     let b = q.b;
-    let r = (b.largeur().min(b.profondeur()) / 2.0).clamp(1.8, 5.0);
+    let [rt, z1, r] = fut_de_moulin(b);
     let h = b.h.max(5.5);
     let (c, bo, pi) = (fini(Mat::Enduit, 0xdcd6c8), bois(0x6f5f4c), taille(0xa8a090));
     let n = 40;
-    let z1 = h * 0.72;
     let rayon = |z: f32| r - 0.09 * r * z / z1;
     let p = |z: f32, k: usize| {
         let (s, x) = (-FRAC_PI_2 + (k as f32 - 20.0) * TAU / n as f32).sin_cos();
@@ -855,7 +868,6 @@ pub fn moulin(m: &mut Trousse, q: &Projet<'_>) {
             m.boite([-0.15, l + 0.15], [if i == 0 { -0.5 } else { -0.12 }, 0.3], [za - 0.14, za + 0.01], pi, "");
         });
     }
-    let rt = rayon(z1);
     let bardeau = fini(Mat::Ardoise, 0x77695a);
     let calotte = [
         [rt - 0.3, z1 - 0.02],
@@ -866,7 +878,7 @@ pub fn moulin(m: &mut Trousse, q: &Projet<'_>) {
     ];
     m.tour(&calotte, [0.0; 2], bardeau, n);
     m.cyl([0.0; 2], [0.12, 0.03], [h - 0.05, h + 0.8], fini(Mat::Zinc, 0x7d8488), 9, true);
-    m.en([0.0; 3], 0.3, |m| ailes_de_moulin(m, [rt, z1, r], bo));
+    m.en([0.0; 3], POSE_DES_AILES[0], |m| ailes_de_moulin(m, [rt, z1, r], bo));
     // Meules posées contre le mur.
     m.en([r + 0.5, -r * 0.9, b.sol([r + 0.5, -r * 0.9])], 0.4, |m| {
         let q = [[0.12, 0.0], [0.62, 0.0], [0.62, 0.24], [0.12, 0.24], [0.12, 0.0]];
@@ -879,12 +891,11 @@ pub fn moulin(m: &mut Trousse, q: &Projet<'_>) {
 fn ailes_de_moulin(m: &mut Trousse, [rt, z1, r]: P3, bo: Fini) {
     let za = z1 + 0.75;
     m.boite([-0.55, 0.55], [-rt - 0.15, -0.6], [za - 0.55, za + 0.55], bo, "");
-    let ay = -rt - 0.95;
+    let [ay, zc, la] = ailes([rt, z1, r]);
     m.fut([0.0, -0.5, za - 0.1], [0.0, ay - 0.12, za + 0.08], [0.2; 2], bo.fonce(0.8), 10, true);
-    let (zc, la) = (za + 0.06, (z1 * 0.78).min(r * 1.95));
     let avant = [0.0, 1.0, 0.0];
     for k in 0..4 {
-        let (s, c) = (38.0 + 90.0 * k as f32).to_radians().sin_cos();
+        let (s, c) = (POSE_DES_AILES[1] + 90.0 * k as f32).to_radians().sin_cos();
         let q = |l: f32, t: f32, y: f32| [c * l - s * t, ay + y, zc + s * l + c * t];
         m.poutre(q(0.0, 0.0, 0.0), q(la, 0.0, 0.0), [0.15, 0.13], bo, avant);
         for t in [-0.32, 0.55, 1.0] {

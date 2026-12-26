@@ -3,6 +3,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use super::corps::Corps;
 use super::couverture::terrasse;
 use super::famille::{Projet, taille, uni};
 use super::matiere::{Fini, Mat, fini};
@@ -403,16 +404,24 @@ fn cavea(m: &mut Trousse, [dehors, creux]: [&[P2]; 2], [fond_, hg]: P2, c: Fini)
     }
 }
 
+/// Tour d'un phare : rayon au pied, puis altitudes du soubassement et de la galerie ; la même de près
+/// et de loin.
+pub fn tour_de_phare(b: &Corps<'_>) -> P3 {
+    let h = b.h.max(7.0);
+    let r = (b.largeur().min(b.profondeur()) / 2.0 * 0.82).clamp(1.6, 5.5);
+    [r, 1.4, h - 4.6f32.min(h * 0.35)]
+}
+
+/// Part du rayon que la tour d'un phare perd du pied à la galerie.
+pub const FRUIT_DU_PHARE: f32 = 0.27;
+
 /// Phare : soubassement, tour tronconique, encorbellement, galerie, lanterne et coupole.
 pub fn phare(m: &mut Trousse, q: &Projet<'_>) {
     let b = q.b;
-    let h = b.h.max(7.0);
-    let r = (b.largeur().min(b.profondeur()) / 2.0 * 0.82).clamp(1.6, 5.5);
+    let [r, zs, zt] = tour_de_phare(b);
     let (c, pi) = (taille(0xaaa497), taille(0xbcb6a8));
     let (blanc, rouge) = (taille(0xdedcd4), uni(0xa83c34));
-    let zs = 1.4;
-    let zt = h - 4.6f32.min(h * 0.35);
-    let rayon = |z: f32| r * (1.0 - 0.27 * (z - zs) / (zt - zs));
+    let rayon = |z: f32| r * (1.0 - FRUIT_DU_PHARE * (z - zs) / (zt - zs));
     let n = 40;
     m.prisme(&b.p, [b.fond, zs - 0.22], fini(Mat::Granite, 0xaaa497), None);
     m.moulure(&b.p, &[[0.0, zs - 0.22], [0.14, zs - 0.16], [0.14, zs], [-0.3, zs]], pi, true);

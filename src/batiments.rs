@@ -798,4 +798,28 @@ pub(crate) mod tests {
             assert!((-0.05..2.5).contains(&ecart), "{l} × {w} : {ecart}");
         }
     }
+
+    /// Le phare garde sa tour et sa lanterne, le moulin ses ailes.
+    #[test]
+    fn phare_et_moulin_de_loin() {
+        let sol = plat_a(0);
+        let large = |m: &Maillage, z: std::ops::Range<f32>| {
+            let c = |k: usize| m.positions.iter().map(|p| p[k]).sum::<f32>() / m.positions.len() as f32;
+            let (x, y) = (c(0), c(1));
+            let points = m.positions.iter().filter(|p| z.contains(&p[2]));
+            points.map(|p| (p[0] - x).hypot(p[1] - y)).fold(0.0f32, f32::max)
+        };
+        let mut vus = Vec::new();
+        for id in ["phare", "moulin"] {
+            let (b, ..) = crate::exemples::batiment(id).unwrap_or_else(|| panic!("{id}"));
+            let (loin, pres) = (seul(&b, &sol, 0), Bati::new(vec![b]).detailler(0, &sol, &style(), 0));
+            let ecart = zmax(&pres.plein) - zmax(&loin);
+            assert!((-0.2..2.5).contains(&ecart), "{id} : {ecart}");
+            vus.push(loin);
+        }
+        let (pied, lanterne) = (large(&vus[0], -9.0..2.0), large(&vus[0], 21.0..30.0));
+        assert!(lanterne > 0.8 && lanterne < 0.8 * pied, "phare : {pied} m au pied, {lanterne} m en haut");
+        let (fut, ailes) = (large(&vus[1], -9.0..1.0), large(&vus[1], 9.0..20.0));
+        assert!(ailes > 1.2 * fut, "moulin : {fut} m au pied, {ailes} m d'ailes");
+    }
 }

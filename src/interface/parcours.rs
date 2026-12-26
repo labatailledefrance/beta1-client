@@ -1,8 +1,9 @@
 //! Points de passage (D-02) : Maj tenue, chaque clic droit pose un point ; Maj relâchée, les
-//! unités au sol et les navires choisis les rejoignent l'un après l'autre. Un clic sur le premier
-//! point referme le parcours : ils y tournent sans fin. Échap l'abandonne.
+//! choisis les rejoignent l'un après l'autre. Un clic sur le premier point referme le parcours :
+//! ils y tournent sans fin. Échap l'abandonne.
 //!
-//! Les aéronefs n'en suivent pas : leur ordre est Patrouiller ([`super::patrouille`]).
+//! Les aéronefs survolent les points et se posent au dernier ; en boucle, ils tournent jusqu'à leur
+//! réserve de carburant, chacun parti d'un point. Un cercle ou un huit : [`super::patrouille`].
 //!
 //! La suite d'un parcours en cours vient du serveur avec l'itinéraire des unités suivies
 //! ([`crate::itineraires`]) : elle est tracée au-delà du point où elles vont.
@@ -17,6 +18,7 @@ use super::saisie::SaisieOrdre;
 use super::{Affichage, SourisSurInterface, envoyer, formation_choisie};
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{Extrapolees, GlobeRes, PIXELS_CLIC, SelectionRes, StateRes, VueRes, point_sous, sol};
+use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, PAPIER};
 use crate::commandement::OrdreEnCours;
 use crate::designation::{Contexte, Designation, Geste, Objet, Prevision};
@@ -69,7 +71,7 @@ impl Trace {
 
 /// Ce que fera le clic droit en `p`, Maj tenue ; `None` : personne ne suivrait ce parcours.
 pub(crate) fn prevoir(trace: &Trace, ctx: &Contexte, p: Pos) -> Option<Prevision> {
-    if ctx.marcheurs().is_empty() {
+    if ctx.itinerants().is_empty() {
         return None;
     }
     Some(match trace.point(p, ctx.rayon) {
@@ -90,10 +92,11 @@ pub(crate) fn poser(
     cameras: Query<(&'static Camera, &'static GlobalTransform)>,
     (boutons, clavier): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     (interface, affichage): (Res<SourisSurInterface>, Res<Affichage>),
-    (saisie, patrouillage, ciblage): (
+    (saisie, patrouillage, ciblage, lieux): (
         Res<SaisieOrdre>,
         Res<super::patrouille::Patrouillage>,
         Res<super::dissuasion::Ciblage>,
+        Res<CarteLieux>,
     ),
     mut trace: ResMut<Trace>,
     mut toast: MessageWriter<Annonce>,
@@ -107,10 +110,10 @@ pub(crate) fn poser(
         return;
     }
     let ctx = Contexte::new(&state.0, &sel, &saisie, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
-    let marcheurs = ctx.marcheurs();
-    if marcheurs.is_empty() {
+    let itinerants = ctx.itinerants();
+    if itinerants.is_empty() {
         trace.0.clear();
-        toast.montrer("Points de passage : pour les unités au sol et les navires.".to_owned());
+        toast.montrer("Points de passage : personne à y envoyer.".to_owned());
         return;
     }
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position()).filter(|_| clic);
@@ -131,18 +134,38 @@ pub(crate) fn poser(
     if let Some(connection) = connection
         && state.0.status == ConnectionStatus::Connected
     {
-        envoyer(&connection, vec![(marcheurs, consigne)], formation_choisie(&state.0, &sel), &mut toast);
+        let mut ordres = vec![(itinerants, consigne)];
+        if crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p)) {
+            toast.montrer(crate::entretien::DU.to_owned());
+        }
+        envoyer(&connection, ordres, formation_choisie(&state.0, &sel), &mut toast);
     }
+}
+
+/// Le même parcours, `(point où l'on va, suite)` : les mêmes points dans le même ordre ; en boucle, où qu'on en soit, les
+/// aéronefs d'un même ordre partant de points différents.
+fn meme((but_a, a): (Pos, &Parcours), (but_b, b): (Pos, &Parcours)) -> bool {
+    let tour = |but, p: &Parcours| -> Vec<Pos> { std::iter::once(but).chain(p.points.iter().copied()).collect() };
+    let (x, mut y) = (tour(but_a, a), tour(but_b, b));
+    let egaux = |y: &[Pos]| x.iter().zip(y).all(|(p, q)| p.distance(*q) < 1.0);
+    let boucles = a.boucle && b.boucle && x.len() == y.len();
+    a == b
+        || boucles
+            && (0..y.len()).any(|_| {
+                y.rotate_left(1);
+                egaux(&y)
+            })
 }
 
 /// Suites des parcours que suivent les choisis, chacune une fois : (point où ils vont, suite).
 fn suites<'a>(s: &'a ClientState, sel: &SelectionRes) -> Vec<(Pos, &'a Parcours)> {
     let unites = s.unites.iter().map(|u| (u.numero, u.but.unwrap_or(u.pos)));
     let navires = s.navires.iter().map(|n| (n.numero, n.but.unwrap_or(n.pos)));
+    let aeronefs = s.aeronefs.iter().map(|a| (a.numero, a.but.unwrap_or(a.pos)));
     let mut vues: Vec<(Pos, &Parcours)> = Vec::new();
-    for (n, but) in unites.chain(navires).filter(|(n, _)| sel.selection.0.contains(n)) {
+    for (n, but) in unites.chain(navires).chain(aeronefs).filter(|(n, _)| sel.selection.0.contains(n)) {
         let Some(suite) = s.itineraires.get(&n).map(|i| &i.suite) else { continue };
-        if !suite.points.is_empty() && !vues.iter().any(|(_, p)| *p == suite) {
+        if !suite.points.is_empty() && !vues.iter().any(|x| meme(*x, (but, suite))) {
             vues.push((but, suite));
         }
     }
@@ -162,6 +185,7 @@ pub(super) fn annoter(
         OrdreEnCours::Rejoindre { .. } => detail,
         // Arrivés, ils attendent les autres pour repartir.
         OrdreEnCours::Tenir => "attend les autres".to_owned(),
+        OrdreEnCours::Divers if suite.boucle => "chacun vers son point".to_owned(),
         _ => return (nom, detail),
     };
     let n = suite.points.len();
@@ -301,6 +325,19 @@ mod tests {
         // En boucle, le point où elle va compte aussi.
         suivre(&mut s, 2, vec![a(200.0)], true);
         assert_eq!(dit(&s, &[2], &OrdreEnCours::Tenir), ("Patrouiller", attend("en boucle, 2 points")));
+        // Des aéronefs partis chacun de son point : la même boucle, dite une fois.
+        let vol = |numero, x| beta1_common::protocol::AeronefVue {
+            but: Some(a(x)),
+            ..crate::selection::tests::nh90(numero, [0.0, 0.0], beta1_common::protocol::PhaseVol::Croisiere)
+        };
+        s.aeronefs = vec![vol(4, 0.0), vol(5, 200.0), vol(6, 200.0)];
+        suivre(&mut s, 4, vec![a(100.0), a(200.0)], true);
+        suivre(&mut s, 5, vec![a(0.0), a(100.0)], true);
+        let chacun = "chacun vers son point · en boucle, 3 points".to_owned();
+        assert_eq!(dit(&s, &[4, 5], &OrdreEnCours::Divers), ("Patrouiller", chacun));
+        // Dans l'autre sens, c'est un autre tour.
+        suivre(&mut s, 6, vec![a(100.0), a(0.0)], true);
+        assert_eq!(suites(&s, &choisies(&[4, 5, 6])).len(), 2);
         // Deux parcours différents : on ne dit que l'ordre.
         assert_eq!(dit(&s, &[1, 2], &OrdreEnCours::Tenir), ("Tenir", "tient".to_owned()));
         assert_eq!(suites(&s, &choisies(&[1, 2])).len(), 2);
