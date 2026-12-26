@@ -16,6 +16,8 @@ pub(super) enum Action {
     Choisir(Id),
     Centrer(Lieu),
     Outil(Outil),
+    /// Poser cet objet là : un bâtiment qu'on retire ou qu'on endommage, une poche de survivants.
+    Placer(Lieu, Detail),
     Modifier(Id, Detail, String),
     Deplacer(Id, Lieu, String),
     /// Donner un cap (degrés) à un objet.

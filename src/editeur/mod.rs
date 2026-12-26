@@ -1,7 +1,8 @@
 //! Éditeur de scénario (F-03, G-06) : on pose des soldats, des véhicules, des formations
 //! entières (D-01), des aéronefs, des navires, des constructions déjà bâties et des dépôts sur
-//! le relief, et l'éditeur écrit le fichier TOML du scénario d'un mod. Le client en [`Mode::Editeur`] lui donne le monde, la
-//! caméra et la connexion au serveur du contenu (catalogue et modèles).
+//! le relief, on ajoute, retire ou endommage des bâtiments (B-02), et l'éditeur écrit le fichier
+//! TOML du scénario d'un mod. Le client en [`Mode::Editeur`] lui donne le monde, la caméra et la
+//! connexion au serveur du contenu (catalogue et modèles).
 //!
 //! On l'ouvre par « Éditeur de scénario » au menu principal (on y choisit le serveur du
 //! contenu, puis le client se relance en éditeur), ou en ligne de commande :
@@ -18,6 +19,8 @@
 //! - `plan` : les constructions choisies, écrites en plan de pose du mod (logique pure) ;
 //! - `types` : ce que l'éditeur sait du catalogue reçu ;
 //! - `jugement` : ce que le serveur refuserait du scénario au démarrage (logique pure) ;
+//! - [`batiments`] : les bâtiments que le scénario ajoute, retire ou endommage (logique pure) ;
+//! - `apercu` : ces bâtiments montrés dans le monde ;
 //! - `flotte` : ce que portent les navires, et ce que le serveur en refuserait (logique pure) ;
 //! - `action` : ce que l'interface demande ;
 //! - `proprietes` : les propriétés de l'objet choisi (egui) ;
@@ -25,7 +28,9 @@
 //! - [`app`] : l'éditeur dans Bevy (interface egui, souris, enregistrement).
 
 mod action;
+mod apercu;
 pub mod app;
+pub mod batiments;
 mod dessin;
 pub mod document;
 pub mod ensemble;

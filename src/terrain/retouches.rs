@@ -7,8 +7,20 @@ use std::sync::Arc;
 
 use beta1_common::geo::TileId;
 use beta1_common::surcharges::Retouches;
+use bevy::prelude::*;
 
-use super::Tuile;
+use super::{Terrain, Tuile};
+
+/// D'autres retouches à montrer : celles du scénario que l'éditeur a ouvert (G-06).
+#[derive(Message, Debug, Clone)]
+pub(crate) struct Retoucher(pub(crate) Retouches);
+
+/// Retouche le terrain comme l'éditeur le demande.
+pub(super) fn retoucher(mut lus: MessageReader<Retoucher>, mut terrain: ResMut<Terrain>) {
+    if let Some(Retoucher(r)) = lus.read().last() {
+        terrain.retouches.remplacer(r.clone());
+    }
+}
 
 /// Ce qu'on en sait, et les tiles à relire quand il change. Une tile relue reste posée jusqu'à ce que sa nouvelle
 /// version soit prête : le sol ne disparaît pas sous la caméra.
@@ -37,11 +49,17 @@ impl Apprises {
         self.remplacer(lire());
     }
 
-    /// Change les retouches : les tiles où elles diffèrent sont à relire.
+    /// Change les retouches : les tiles où elles diffèrent sont à relire, sauf si seuls les dégâts de départ changent
+    /// (ceux qu'on montre viennent du serveur).
     pub fn remplacer(&mut self, nouvelles: Retouches) {
         let anciennes = self.connues.take().unwrap_or_default();
         let touchees = anciennes.iter().chain(nouvelles.iter()).map(|(t, _)| t);
-        self.perimees.extend(touchees.filter(|t| anciennes.de(*t) != nouvelles.de(*t)));
+        let utile = |r: &Retouches, t| {
+            let mut r = r.de(t).cloned().unwrap_or_default();
+            r.endommages.clear();
+            r
+        };
+        self.perimees.extend(touchees.filter(|t| utile(&anciennes, *t) != utile(&nouvelles, *t)));
         self.connues = Some(Arc::new(nouvelles));
     }
 
@@ -137,5 +155,11 @@ pub(super) mod tests {
         // Le serveur demande d'attendre : elle se redemandera.
         assert!(k.redemander(a, true) && k.manquer(a, true) && k.a_relire(a));
         assert!(!k.manquer(b, true), "on ne la relisait pas");
+        // Des dégâts de plus : rien à relire.
+        k.perimees.clear();
+        let endommages = vec![(BatimentDesigne { tile: b, batiment: 7 }, 255)];
+        let ajoutes = vec![BatimentAjoute { perte: 128, ..ajout(a, [0, 10], [0, 10]) }];
+        k.remplacer(Retouches::new([&Batiments { ajoutes, endommages, ..Batiments::default() }]));
+        assert!(k.perimees.is_empty());
     }
 }

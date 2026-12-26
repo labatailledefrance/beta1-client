@@ -6,7 +6,7 @@ use beta1_common::protocol::NiveauLiaison;
 use super::*;
 
 /// Ce qu'une autre source que la connexion change à l'état reçu : la scène du fond du menu
-/// (connexion simulée, comme une partie), les réglages qui demandent de repeindre les couches.
+/// (connexion simulée, comme une partie), les réglages qui demandent de repeindre les couches, l'éditeur.
 /// L'état reçu n'est écrit qu'ici.
 #[derive(Message, Debug, Clone)]
 pub(crate) enum ModifierEtat {
@@ -18,6 +18,8 @@ pub(crate) enum ModifierEtat {
     Recevoir(u64, Vec<Vec<u8>>),
     /// Couleurs changées (daltonisme) : les couches de la carte se repeignent.
     Repeindre,
+    /// Dégâts des bâtiments d'une tile dans le scénario édité : l'état de chacun ; `None` : tous intacts.
+    Degats(beta1_common::geo::TileId, Option<Vec<u8>>),
 }
 
 /// Réponse du serveur à une demande du joueur (vote) : au panneau qui l'a faite.
@@ -52,6 +54,12 @@ pub(super) fn modifier_etat(mut lus: MessageReader<ModifierEtat>, mut state: Res
                 s.version_communes += 1;
                 s.version_densites += 1;
                 s.version_comptes += 1;
+            }
+            ModifierEtat::Degats(t, etats) => {
+                match etats {
+                    Some(e) => s.degats.insert(*t, std::sync::Arc::new(e.clone())),
+                    None => s.degats.remove(t),
+                };
             }
         }
     }

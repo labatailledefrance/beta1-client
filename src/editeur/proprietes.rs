@@ -5,8 +5,10 @@ use bevy_egui::egui;
 use beta1_common::catalogue::MAX_SNLE;
 use beta1_common::geo::ZONES;
 use beta1_common::protocol::Echelon;
+use beta1_common::tile::codes::{BUILDING_NATURES, USAGES};
 
 use super::action::Action;
+use super::batiments::{Batiment, DEGATS, Forme, Touche, degats};
 use super::dessin::RAYON_DEGAGE;
 use super::document::{Cale, Detail, Document, Emport, Objet, Snle, Stocks};
 use super::flotte::{a_bord, masse_en_cale};
@@ -17,6 +19,8 @@ const ALERTE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x9a, 0x85);
 
 /// Les quatre SNLE de la Marine nationale : le nom d'un nouveau, tant qu'il en reste un.
 const NOMS_SNLE: [&str; 4] = ["Le Triomphant", "Le Téméraire", "Le Vigilant", "Le Terrible"];
+/// Survivants d'une nouvelle poche.
+const SURVIVANTS: u16 = 50;
 /// Missiles à bord d'un nouveau SNLE.
 const MISSILES_SNLE: u16 = 16;
 
@@ -71,6 +75,14 @@ pub(super) fn proprietes(
             navire | en_cale(ui, doc, o, types, cale)
         }
         Detail::Depot { rayon, stocks } => depot(ui, types, rayon, stocks),
+        Detail::Batiment(b) => batiment(ui, b),
+        Detail::Retrait { .. } => {
+            ui.label("Retiré de la partie : supprimer cette ligne le rend.");
+            false
+        }
+        Detail::Degats { part, .. } => choisir_degats(ui, part, 0.01),
+        Detail::Poche { nom, survivants, stocks, .. } => poche(ui, types, nom, survivants, stocks),
+        Detail::Fob { nom } => nommer(ui, nom),
     };
     if change {
         actions.push(Action::Modifier(id, d, format!("détail {id:?}")));
@@ -80,7 +92,7 @@ pub(super) fn proprietes(
         if ui.button("Centrer la vue").clicked() {
             actions.push(Action::Centrer(o.lieu));
         }
-        if ui.button("Dupliquer").on_hover_text("Ctrl+D").clicked() {
+        if id.genre.mobile() && ui.button("Dupliquer").on_hover_text("Ctrl+D").clicked() {
             actions.push(Action::Dupliquer);
         }
         if ui.button("Supprimer").on_hover_text("Suppr").clicked() {
@@ -98,10 +110,11 @@ fn position(ui: &mut egui::Ui, o: &Objet, actions: &mut Vec<Action>) {
         ui.end_row();
         let mut l = o.lieu;
         ui.label("x (m, vers l'est)");
-        let rx = ui.add(egui::DragValue::new(&mut l.x).speed(0.5).fixed_decimals(1));
+        let place = |x| egui::DragValue::new(x).speed(0.5).fixed_decimals(1);
+        let rx = ui.add_enabled(id.genre.mobile(), place(&mut l.x));
         ui.end_row();
         ui.label("y (m, vers le nord)");
-        let ry = ui.add(egui::DragValue::new(&mut l.y).speed(0.5).fixed_decimals(1));
+        let ry = ui.add_enabled(id.genre.mobile(), place(&mut l.y));
         ui.end_row();
         if rx.changed() || ry.changed() {
             actions.push(Action::Deplacer(id, l, format!("position {id:?}")));
@@ -419,6 +432,126 @@ fn depot(ui: &mut egui::Ui, types: &Types, rayon: &mut f64, stock: &mut Stocks) 
     });
     ui.label("Stocks");
     change | stocks(ui, types, "stocks", stock)
+}
+
+/// Un bâtiment du monde qu'aucun objet du scénario ne change encore : ce qu'en dit la BD TOPO, et ce qu'on peut en
+/// faire.
+pub(super) fn designe(ui: &mut egui::Ui, b: &Touche, actions: &mut Vec<Action>) {
+    ui.heading("Bâtiment de la BD TOPO");
+    egui::Grid::new("batiment-designe").num_columns(2).show(ui, |ui| {
+        for (champ, valeur) in &b.fiche {
+            ui.label(*champ);
+            ui.label(valeur);
+            ui.end_row();
+        }
+    });
+    ui.separator();
+    let batiment = b.batiment;
+    let mut placer = |d: Detail| actions.push(Action::Placer(b.lieu, d));
+    if ui.button("Le retirer").on_hover_text("Il n'existe pas dans la partie").clicked() {
+        placer(Detail::Retrait { batiment });
+    }
+    ui.label("L'endommager au départ");
+    ui.horizontal(|ui| {
+        for (nom, part) in DEGATS {
+            if ui.button(nom).clicked() {
+                placer(Detail::Degats { batiment, part });
+            }
+        }
+    });
+    if ui.button("Y mettre une poche de survivants").clicked() {
+        let nom = "Poche de survivants".to_owned();
+        placer(Detail::Poche { nom, batiment, survivants: SURVIVANTS, stocks: Vec::new() });
+    }
+}
+
+/// Un bâtiment ajouté ; rend vrai s'il a changé.
+fn batiment(ui: &mut egui::Ui, b: &mut Batiment) -> bool {
+    let mut change = false;
+    egui::Grid::new("batiment").num_columns(2).show(ui, |ui| {
+        let mut metres = |ui: &mut egui::Ui, nom: &str, x: &mut f64, bornes: std::ops::RangeInclusive<f64>| {
+            ui.label(format!("{nom} (m)"));
+            change |= ui.add(egui::DragValue::new(x).range(bornes).speed(0.1).fixed_decimals(1)).changed();
+            ui.end_row();
+        };
+        if let Forme::Rectangle([longueur, largeur]) = &mut b.forme {
+            metres(ui, "Longueur, dans le sens du cap", longueur, 1.0..=400.0);
+            metres(ui, "Largeur", largeur, 1.0..=400.0);
+        }
+        metres(ui, "Hauteur des murs", &mut b.hauteur, 1.0..=300.0);
+        metres(ui, "Hauteur du toit", &mut b.toit, 0.0..=100.0);
+        ui.label("Étages");
+        change |= ui.add(egui::DragValue::new(&mut b.etages).range(1..=100).speed(0.1)).changed();
+        ui.end_row();
+        ui.label("Logements");
+        change |= ui.add(egui::DragValue::new(&mut b.logements).speed(0.2)).changed();
+        ui.end_row();
+    });
+    let cotes: Vec<String> = match &b.forme {
+        Forme::Rectangle(_) => ["Façade", "Gauche", "Arrière", "Droite"].map(str::to_owned).to_vec(),
+        Forme::Contour(v) => {
+            ui.weak(format!("Contour de {} sommets, écrit dans le fichier", v.len()));
+            (1..=v.len()).map(|k| format!("Côté {k}")).collect()
+        }
+    };
+    let porte = cotes.get(usize::from(b.porte)).map_or("?", String::as_str);
+    egui::ComboBox::from_label("Porte").selected_text(porte).show_ui(ui, |ui| {
+        for (k, nom) in (0u8..).zip(&cotes) {
+            change |= ui.selectable_value(&mut b.porte, k, nom).changed();
+        }
+    });
+    for (titre, valeur, connus) in [("Nature", &mut b.nature, BUILDING_NATURES), ("Usage", &mut b.usage, USAGES)] {
+        egui::ComboBox::from_label(titre).selected_text(valeur.clone()).show_ui(ui, |ui| {
+            for x in connus {
+                change |= ui.selectable_value(valeur, (*x).to_owned(), *x).changed();
+            }
+        });
+    }
+    change |= ui.checkbox(&mut b.leger, "Construction légère : on n'y entre pas").changed();
+    change | choisir_degats(ui, &mut b.degats, 0.0)
+}
+
+/// Dégâts de départ, en part de la barre de vie, `min` au moins ; rend vrai s'ils ont changé.
+fn choisir_degats(ui: &mut egui::Ui, part: &mut f64, min: f64) -> bool {
+    let avant = *part;
+    let mut pour_cent = *part * 100.0;
+    ui.label("Dégâts au départ");
+    if ui.add(egui::Slider::new(&mut pour_cent, min * 100.0..=100.0).fixed_decimals(0).suffix(" %")).changed() {
+        *part = (pour_cent.round() / 100.0).max(min);
+    }
+    ui.horizontal(|ui| {
+        for (nom, seuil) in DEGATS {
+            if ui.small_button(nom).clicked() {
+                *part = seuil;
+            }
+        }
+    });
+    if *part > 0.0 {
+        ui.weak(degats(*part));
+    }
+    *part != avant
+}
+
+/// Une poche de survivants ; rend vrai si elle a changé.
+fn poche(ui: &mut egui::Ui, types: &Types, nom: &mut String, survivants: &mut u16, stock: &mut Stocks) -> bool {
+    let mut change = nommer(ui, nom);
+    ui.horizontal(|ui| {
+        ui.label("Survivants");
+        change |= ui.add(egui::DragValue::new(survivants).range(1..=999).speed(1.0)).changed();
+    });
+    ui.label("Stocks : sans vivres ou sans eau, ils sortent aussitôt");
+    change | stocks(ui, types, "stocks-poche", stock)
+}
+
+/// Nom propre affiché sur la carte ; un nom vide est refusé par le serveur, il n'est pas pris. Rend vrai s'il a changé.
+fn nommer(ui: &mut egui::Ui, nom: &mut String) -> bool {
+    let mut saisi = nom.clone();
+    ui.label("Nom");
+    let change = ui.text_edit_singleline(&mut saisi).changed() && !saisi.trim().is_empty();
+    if change {
+        *nom = saisi;
+    }
+    change
 }
 
 /// Quantités par ressource, à retirer, changer ou ajouter ; `cle` les distingue des autres du même panneau. Rend vrai

@@ -43,10 +43,11 @@ fn niveau(d: &Detail) -> u8 {
     }
 }
 
-/// Copie des objets autour de leur centre (ceux d'une autre zone que le premier sont
-/// laissés) ; les éléments du bas d'abord, pour qu'au collage chaque élément empilé
+/// Copie des objets autour de leur centre (ceux d'une autre zone que le premier, et ceux qui tiennent à un bâtiment
+/// de la BD TOPO, sont laissés) ; les éléments du bas d'abord, pour qu'au collage chaque élément empilé
 /// vienne après celui du dessous, comme le serveur le demande.
 pub fn copier(objets: &[&Objet]) -> Vec<Copie> {
+    let objets: Vec<&&Objet> = objets.iter().filter(|o| o.id.genre.mobile()).collect();
     let lieux: Vec<Lieu> = objets.iter().map(|o| o.lieu).collect();
     let Some(c) = centre(&lieux) else { return Vec::new() };
     let mut copies: Vec<Copie> = objets

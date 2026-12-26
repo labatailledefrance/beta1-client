@@ -1,7 +1,7 @@
 //! Le fichier du scénario : un document TOML lu et réécrit par `toml_edit`, qui garde les
 //! commentaires, l'ordre et la mise en forme. L'éditeur ne touche que les entrées qu'il
 //! sait poser (`[[scenario.groupes]]`, `[[scenario.aeronefs]]`, `[[scenario.navires]]`,
-//! `[[scenario.constructions]]`, `[[scenario.depots]]`) ;
+//! `[[scenario.constructions]]`, `[[scenario.batiments.ajoutes]]`… : [`Genre::cle`]) ;
 //! tout le reste (graine, zombies, zones, stocks des lieux, commentaires) passe tel quel.
 //!
 //! **À bord** : un groupe, ou une embarcation, peut être à bord d'un navire nommé (`a_bord`,
@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 use beta1_common::geo::ZONES;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+
+use super::batiments::{self, Batiment};
 
 /// Genre d'objet posé par le scénario : un tableau de `[scenario]`. Rangés comme dans [`Genre::TOUS`] : les objets du
 /// document le sont par `Id`.
@@ -34,19 +36,45 @@ pub enum Genre {
     Construction,
     /// Dépôt de ressources, sans modèle.
     Depot,
+    /// Bâtiment que la BD TOPO n'a pas (B-02).
+    Batiment,
+    /// Bâtiment de la BD TOPO retiré.
+    Retrait,
+    /// Bâtiment de la BD TOPO endommagé au départ.
+    Degats,
+    /// Poche de survivants, dans un bâtiment de la BD TOPO (A-10).
+    Poche,
+    /// Base avancée montrée sur la carte (C-02).
+    Fob,
 }
 
 impl Genre {
     /// Tous, dans l'ordre des listes.
-    pub const TOUS: [Genre; 6] =
-        [Genre::Groupe, Genre::Formation, Genre::Aeronef, Genre::Navire, Genre::Construction, Genre::Depot];
+    pub const TOUS: [Genre; 11] = [
+        Genre::Groupe,
+        Genre::Formation,
+        Genre::Aeronef,
+        Genre::Navire,
+        Genre::Construction,
+        Genre::Depot,
+        Genre::Batiment,
+        Genre::Retrait,
+        Genre::Degats,
+        Genre::Poche,
+        Genre::Fob,
+    ];
 
     /// Le genre a un cap (degrés, 0 = nord, sens horaire).
     pub fn a_un_cap(self) -> bool {
-        self != Genre::Depot
+        self.mobile() && !matches!(self, Genre::Depot | Genre::Fob)
     }
 
-    /// Clé du tableau dans `[scenario]`.
+    /// Il se déplace et se copie : ni une poche, ni ce qui arrive à un bâtiment de la BD TOPO, qui restent où il est.
+    pub fn mobile(self) -> bool {
+        !matches!(self, Genre::Retrait | Genre::Degats | Genre::Poche)
+    }
+
+    /// Clé du tableau dans `[scenario]` ; celles des bâtiments sont sous une même table.
     pub fn cle(self) -> &'static str {
         match self {
             Genre::Groupe => "groupes",
@@ -55,6 +83,11 @@ impl Genre {
             Genre::Depot => "depots",
             Genre::Construction => "constructions",
             Genre::Navire => "navires",
+            Genre::Batiment => "batiments.ajoutes",
+            Genre::Retrait => "batiments.supprimes",
+            Genre::Degats => "batiments.endommages",
+            Genre::Poche => "poches",
+            Genre::Fob => "fob",
         }
     }
 
@@ -67,6 +100,11 @@ impl Genre {
             Genre::Depot => "Dépôts",
             Genre::Construction => "Constructions",
             Genre::Navire => "Navires",
+            Genre::Batiment => "Bâtiments ajoutés",
+            Genre::Retrait => "Bâtiments retirés",
+            Genre::Degats => "Bâtiments endommagés",
+            Genre::Poche => "Poches de survivants",
+            Genre::Fob => "Bases avancées",
         }
     }
 }
@@ -179,6 +217,27 @@ pub enum Detail {
         a_bord: Option<String>,
         cale: Cale,
     },
+    Batiment(Box<Batiment>),
+    Retrait {
+        /// Identifiant du bâtiment dans la BD TOPO.
+        batiment: u64,
+    },
+    Degats {
+        /// Identifiant du bâtiment dans la BD TOPO.
+        batiment: u64,
+        /// Part de sa barre de vie perdue, jusqu'à 1 (effondré).
+        part: f64,
+    },
+    Poche {
+        nom: String,
+        /// Identifiant du bâtiment dans la BD TOPO.
+        batiment: u64,
+        survivants: u16,
+        stocks: Stocks,
+    },
+    Fob {
+        nom: String,
+    },
 }
 
 impl Detail {
@@ -191,6 +250,21 @@ impl Detail {
             Detail::Depot { .. } => Genre::Depot,
             Detail::Construction { .. } => Genre::Construction,
             Detail::Navire { .. } => Genre::Navire,
+            Detail::Batiment(_) => Genre::Batiment,
+            Detail::Retrait { .. } => Genre::Retrait,
+            Detail::Degats { .. } => Genre::Degats,
+            Detail::Poche { .. } => Genre::Poche,
+            Detail::Fob { .. } => Genre::Fob,
+        }
+    }
+
+    /// Bâtiment de la BD TOPO auquel il tient.
+    pub fn batiment(&self) -> Option<u64> {
+        match self {
+            Detail::Retrait { batiment } | Detail::Degats { batiment, .. } | Detail::Poche { batiment, .. } => {
+                Some(*batiment)
+            }
+            _ => None,
         }
     }
 
@@ -219,7 +293,8 @@ impl Detail {
 pub struct Objet {
     pub id: Id,
     pub lieu: Lieu,
-    /// Cap (degrés, 0 = nord, sens horaire) ; 0 sans `cap` dans le fichier (et pour un dépôt).
+    /// Cap (degrés, 0 = nord, sens horaire) ; 0 sans `cap` dans le fichier (et pour un dépôt). Le nord est celui de la
+    /// grille, sauf pour un bâtiment : le nord géographique.
     pub cap: f64,
     pub detail: Detail,
 }
@@ -357,13 +432,12 @@ impl Document {
         let genre = detail.genre();
         let scenario = self.scenario_mut()?;
         // Rang d'affichage : après la dernière table du même genre, sinon à la fin du document.
-        let position = scenario
-            .get(genre.cle())
+        let position = tableau(scenario, genre.cle())
             .and_then(Item::as_array_of_tables)
             .and_then(|a| a.iter().filter_map(Table::position).max());
         let mut t = Table::new();
         t.decor_mut().set_prefix("\n");
-        ecrire_lieu(&mut t, lieu);
+        ecrire_place(genre, &mut t, lieu)?;
         ecrire_detail(&mut t, detail);
         if let Some(p) = position {
             t.set_position(Some(p));
@@ -378,7 +452,10 @@ impl Document {
 
     /// Déplace un objet.
     pub fn deplacer(&mut self, id: Id, lieu: Lieu) -> Result<(), String> {
-        ecrire_lieu(self.table_mut(id)?, lieu);
+        if !id.genre.mobile() {
+            return Err("il tient à un bâtiment de la BD TOPO".to_owned());
+        }
+        ecrire_place(id.genre, self.table_mut(id)?, lieu)?;
         self.relire()?;
         self.aligner_a_bord()
     }
@@ -386,8 +463,8 @@ impl Document {
     /// Déplace plusieurs objets d'un coup (glisser une sélection) : le document n'est relu
     /// qu'une fois.
     pub fn deplacer_plusieurs(&mut self, lieux: &[(Id, Lieu)]) -> Result<(), String> {
-        for (id, lieu) in lieux {
-            ecrire_lieu(self.table_mut(*id)?, *lieu);
+        for (id, lieu) in lieux.iter().filter(|(id, _)| id.genre.mobile()) {
+            ecrire_place(id.genre, self.table_mut(*id)?, *lieu)?;
         }
         self.relire()?;
         self.aligner_a_bord()
@@ -397,7 +474,7 @@ impl Document {
     /// n'est pas écrit (c'est celui par défaut).
     pub fn tourner(&mut self, id: Id, cap: f64) -> Result<(), String> {
         if !id.genre.a_un_cap() {
-            return Err("un dépôt n'a pas de cap".to_owned());
+            return Err("cet objet n'a pas de cap".to_owned());
         }
         let cap = (cap.rem_euclid(360.0) * 1e6).round() / 1e6;
         let cap = if cap >= 360.0 { 0.0 } else { cap };
@@ -491,17 +568,23 @@ impl Document {
     /// Supprime un objet, avec le commentaire qui le précède. Les objets suivants du même
     /// genre changent de rang.
     pub fn supprimer(&mut self, id: Id) -> Result<(), String> {
-        let a = self
-            .scenario_mut()?
-            .get_mut(id.genre.cle())
-            .and_then(Item::as_array_of_tables_mut)
-            .ok_or("objet introuvable")?;
+        let cle = id.genre.cle();
+        let a = self.tables_mut(cle)?;
         if id.rang >= a.len() {
             return Err("objet introuvable".to_owned());
         }
         a.remove(id.rang);
         if a.is_empty() {
-            self.scenario_mut()?.remove(id.genre.cle());
+            let scenario = self.scenario_mut()?;
+            match cle.split_once('.') {
+                None => drop(scenario.remove(cle)),
+                Some((dessus, cle)) => {
+                    let reste = scenario.get_mut(dessus).and_then(Item::as_table_mut);
+                    if reste.is_some_and(|t| t.remove(cle).is_some() && t.is_empty()) {
+                        scenario.remove(dessus);
+                    }
+                }
+            }
         }
         self.relire()
     }
@@ -510,21 +593,27 @@ impl Document {
         self.doc.get_mut("scenario").and_then(Item::as_table_mut).ok_or_else(|| "pas de table [scenario]".to_owned())
     }
 
-    /// Tableau `cle` de `[scenario]`, créé s'il n'existe pas encore.
+    /// Tableau `cle` de `[scenario]` (`table.cle` : dans une de ses tables), créé s'il n'existe pas encore.
     fn tables_mut(&mut self, cle: &str) -> Result<&mut ArrayOfTables, String> {
-        self.scenario_mut()?
-            .entry(cle)
+        let mut table = self.scenario_mut()?;
+        let mut nom = cle;
+        if let Some((dessus, dedans)) = cle.split_once('.') {
+            let mut vide = Table::new();
+            // Sans `[scenario.batiments]` dans le fichier : l'en-tête de ses entrées suffit.
+            vide.set_implicit(true);
+            let t = table.entry(dessus).or_insert(Item::Table(vide)).as_table_mut();
+            table = t.ok_or_else(|| format!("scenario.{dessus} n'est pas une table"))?;
+            nom = dedans;
+        }
+        table
+            .entry(nom)
             .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
             .as_array_of_tables_mut()
             .ok_or_else(|| format!("scenario.{cle} n'est pas un tableau de tables"))
     }
 
     fn table_mut(&mut self, id: Id) -> Result<&mut Table, String> {
-        self.scenario_mut()?
-            .get_mut(id.genre.cle())
-            .and_then(Item::as_array_of_tables_mut)
-            .and_then(|a| a.get_mut(id.rang))
-            .ok_or_else(|| "objet introuvable".to_owned())
+        self.tables_mut(id.genre.cle())?.get_mut(id.rang).ok_or_else(|| "objet introuvable".to_owned())
     }
 
     /// Relit les objets et les zones après une modification.
@@ -533,7 +622,8 @@ impl Document {
         let mut objets = Vec::new();
         for genre in Genre::TOUS {
             for (rang, t, ou) in entrees(scenario, genre.cle())? {
-                let lieu = lire_lieu(t).map_err(|e| format!("{ou} : {e}"))?;
+                let place = if genre == Genre::Batiment { batiments::lire_lieu(t) } else { lire_lieu(t) };
+                let lieu = place.map_err(|e| format!("{ou} : {e}"))?;
                 let detail = lire_detail(genre, t).map_err(|e| format!("{ou} : {e}"))?;
                 let cap = match t.get("cap") {
                     None => 0.0,
@@ -580,9 +670,17 @@ fn porteurs(objets: &[Objet]) -> Vec<Option<usize>> {
     objets.iter().map(porteur).collect()
 }
 
+/// Le tableau `cle` de `[scenario]` (`table.cle` : dans une de ses tables).
+fn tableau<'a>(scenario: &'a Table, cle: &str) -> Option<&'a Item> {
+    match cle.split_once('.') {
+        None => scenario.get(cle),
+        Some((dessus, cle)) => scenario.get(dessus)?.get(cle),
+    }
+}
+
 /// Entrées du tableau `cle` : rang, table, et de quoi la désigner dans une erreur.
 fn entrees<'a>(scenario: &'a Table, cle: &str) -> Result<Vec<(usize, &'a Table, String)>, String> {
-    match scenario.get(cle) {
+    match tableau(scenario, cle) {
         None => Ok(Vec::new()),
         Some(Item::ArrayOfTables(a)) => {
             Ok(a.iter().enumerate().map(|(k, t)| (k, t, format!("[[scenario.{cle}]] n° {}", k + 1))).collect())
@@ -592,7 +690,7 @@ fn entrees<'a>(scenario: &'a Table, cle: &str) -> Result<Vec<(usize, &'a Table, 
 }
 
 /// Nombre TOML, entier ou réel.
-fn nombre(v: Option<&Item>) -> Option<f64> {
+pub(super) fn nombre(v: Option<&Item>) -> Option<f64> {
     let v = v?.as_value()?;
     v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
 }
@@ -661,7 +759,25 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
                 colons: entier(t, "colons")?.unwrap_or_default(),
             },
         },
+        Genre::Batiment => Detail::Batiment(Box::new(Batiment::lire(t)?)),
+        Genre::Retrait => Detail::Retrait { batiment: lire_batiment(t)? },
+        Genre::Degats => {
+            Detail::Degats { batiment: lire_batiment(t)?, part: nombre(t.get("degats")).ok_or("degats manquants")? }
+        }
+        Genre::Poche => Detail::Poche {
+            nom: texte(t, "nom")?.ok_or("nom manquant")?,
+            batiment: lire_batiment(t)?,
+            survivants: entier(t, "survivants")?.ok_or("survivants manquants")?,
+            stocks: lire_stocks(t, "stocks")?.ok_or("stocks manquants")?,
+        },
+        Genre::Fob => Detail::Fob { nom: texte(t, "nom")?.ok_or("nom manquant")? },
     })
+}
+
+/// Identifiant d'un bâtiment de la BD TOPO.
+fn lire_batiment(t: &Table) -> Result<u64, String> {
+    let n = t.get("batiment").and_then(Item::as_integer).and_then(|n| u64::try_from(n).ok());
+    n.ok_or_else(|| "batiment : son numéro dans la BD TOPO attendu".to_owned())
 }
 
 fn lire_snle(t: &Table) -> Result<Snle, String> {
@@ -684,14 +800,14 @@ fn lire_stocks(t: &Table, cle: &str) -> Result<Option<Stocks>, String> {
 }
 
 /// Entier positif facultatif d'une table.
-fn entier(t: &Table, cle: &str) -> Result<Option<u16>, String> {
+pub(super) fn entier(t: &Table, cle: &str) -> Result<Option<u16>, String> {
     let Some(v) = t.get(cle) else { return Ok(None) };
     let n = v.as_integer().and_then(|n| u16::try_from(n).ok());
     n.map(Some).ok_or_else(|| format!("{cle} : un entier de 0 à 65 535 attendu"))
 }
 
 /// Texte facultatif d'une table.
-fn texte(t: &Table, cle: &str) -> Result<Option<String>, String> {
+pub(super) fn texte(t: &Table, cle: &str) -> Result<Option<String>, String> {
     match t.get(cle) {
         None => Ok(None),
         Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or_else(|| format!("{cle} : un texte attendu")),
@@ -713,7 +829,7 @@ fn lire_rectangle(v: &Value) -> Result<Rectangle, String> {
 }
 
 /// Remplace une valeur en gardant sa mise en forme (espaces, commentaire de fin de ligne).
-fn remplacer(t: &mut dyn TableLike, cle: &str, mut v: Value) {
+pub(super) fn remplacer(t: &mut dyn TableLike, cle: &str, mut v: Value) {
     match t.get_mut(cle) {
         // En place : la clé garde son écriture (guillemets), la valeur ses espaces et son commentaire.
         Some(Item::Value(ancienne)) => {
@@ -731,6 +847,15 @@ fn arrondi(x: f64) -> f64 {
     (x * ARRONDI).round() / ARRONDI
 }
 
+/// Écrit la place d'un objet : un bâtiment ajouté l'est en WGS84, le reste dans la projection de sa zone.
+fn ecrire_place(genre: Genre, t: &mut Table, lieu: Lieu) -> Result<(), String> {
+    if genre == Genre::Batiment {
+        return batiments::ecrire_lieu(t, lieu).ok_or_else(|| "hors des territoires".to_owned());
+    }
+    ecrire_lieu(t, lieu);
+    Ok(())
+}
+
 fn ecrire_lieu(t: &mut Table, lieu: Lieu) {
     let nom = ZONES.get(usize::from(lieu.zone)).copied().unwrap_or(ZONES[0]);
     if t.get("zone").and_then(Item::as_str) != Some(nom) {
@@ -740,7 +865,7 @@ fn ecrire_lieu(t: &mut Table, lieu: Lieu) {
     remplacer(t, "y", Value::from(arrondi(lieu.y)));
 }
 
-fn ecrire_optionnel(t: &mut Table, cle: &str, v: Option<f64>) {
+pub(super) fn ecrire_optionnel(t: &mut Table, cle: &str, v: Option<f64>) {
     match v {
         Some(v) => remplacer(t, cle, Value::from(v)),
         None => {
@@ -750,7 +875,7 @@ fn ecrire_optionnel(t: &mut Table, cle: &str, v: Option<f64>) {
 }
 
 /// Entier dont 0 est la valeur par défaut : écrit s'il change, retiré quand il est nul.
-fn ecrire_entier(t: &mut Table, cle: &str, v: u16) {
+pub(super) fn ecrire_entier(t: &mut Table, cle: &str, v: u16) {
     if v == 0 {
         t.remove(cle);
     } else if t.get(cle).and_then(Item::as_integer) != Some(i64::from(v)) {
@@ -759,7 +884,7 @@ fn ecrire_entier(t: &mut Table, cle: &str, v: u16) {
 }
 
 /// Texte facultatif : écrit s'il change, retiré quand il est vide.
-fn ecrire_texte(t: &mut Table, cle: &str, v: Option<&str>) {
+pub(super) fn ecrire_texte(t: &mut Table, cle: &str, v: Option<&str>) {
     match v.filter(|v| !v.is_empty()) {
         Some(v) if t.get(cle).and_then(Item::as_str) == Some(v) => {}
         Some(v) => remplacer(t, cle, Value::from(v)),
@@ -844,6 +969,28 @@ fn ecrire_detail(t: &mut Table, detail: &Detail) {
             remplacer(t, "rayon", Value::from(*rayon));
             ecrire_stocks(t, "stocks", stocks);
         }
+        Detail::Batiment(b) => b.ecrire(t),
+        Detail::Retrait { batiment } => ecrire_batiment(t, *batiment),
+        Detail::Degats { batiment, part } => {
+            ecrire_batiment(t, *batiment);
+            remplacer(t, "degats", Value::from(*part));
+        }
+        Detail::Poche { nom, batiment, survivants, stocks } => {
+            ecrire_type(t, "nom", nom);
+            ecrire_batiment(t, *batiment);
+            if t.get("survivants").and_then(Item::as_integer) != Some(i64::from(*survivants)) {
+                remplacer(t, "survivants", Value::from(i64::from(*survivants)));
+            }
+            ecrire_stocks(t, "stocks", stocks);
+        }
+        Detail::Fob { nom } => ecrire_type(t, "nom", nom),
+    }
+}
+
+/// Identifiant d'un bâtiment de la BD TOPO : écrit s'il change.
+fn ecrire_batiment(t: &mut Table, batiment: u64) {
+    if t.get("batiment").and_then(Item::as_integer) != Some(batiment as i64) {
+        remplacer(t, "batiment", Value::from(batiment as i64));
     }
 }
 

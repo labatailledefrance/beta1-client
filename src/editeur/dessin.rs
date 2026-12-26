@@ -4,12 +4,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, degres_scenario};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::deploiement;
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, TileId};
 
-use super::document::{Detail, Lieu, Rectangle, pos_de};
+use super::batiments::{self, Batiment};
+use super::document::{Detail, Lieu, Rectangle, lieu_de, pos_de};
 use super::flotte::Spot;
 use super::placement::troupes;
 use super::types::Types;
@@ -109,9 +110,7 @@ impl Dessin<'_, '_, '_, '_> {
                         self.gizmos.line(c + Vec3::Z * 0.2, c + Vec3::Z * 0.2 + tourne(l + 1.0, 0.0), couleur);
                     }
                 } else {
-                    let r = (4.0 * px).max(1.0);
-                    self.gizmos.line(c - tourne(r, r), c + tourne(r, r), couleur);
-                    self.gizmos.line(c - tourne(r, -r), c + tourne(r, -r), couleur);
+                    self.croix(c, radians, couleur);
                 }
             }
             Detail::Navire { genre, .. } => {
@@ -148,6 +147,61 @@ impl Dessin<'_, '_, '_, '_> {
                     .circle(Isometry3d::from_translation(c), *rayon as f32, couleur.with_alpha(alpha))
                     .resolution(64);
             }
+            Detail::Batiment(b) => self.batiment(lieu_de(p), degres_scenario(cap), b, couleur),
+            // Retiré : une croix à sa place. Endommagé : la croix et son contour.
+            Detail::Retrait { .. } => self.croix(c, 0.0, couleur),
+            Detail::Degats { batiment, .. } => {
+                self.croix(c, 0.0, couleur);
+                self.contour(p.tile, *batiment, couleur);
+            }
+            Detail::Poche { batiment, .. } => {
+                self.contour(p.tile, *batiment, couleur);
+                self.gizmos.circle(Isometry3d::from_translation(c), (6.0 * px).max(4.0), couleur).resolution(24);
+            }
+            Detail::Fob { .. } => {
+                let r = (6.0 * px).max(5.0);
+                self.gizmos.circle(Isometry3d::from_translation(c), r, couleur).resolution(24);
+                // Un mât et son fanion.
+                let haut = c + Vec3::Z * 3.0 * r;
+                self.gizmos.linestrip([c, haut, haut + Vec3::new(r, 0.0, -0.4 * r), haut - Vec3::Z * 0.8 * r], couleur);
+            }
+        }
+    }
+
+    /// Une croix sur le sol.
+    fn croix(&mut self, c: Vec3, radians: f32, couleur: Color) {
+        let r = (4.0 * self.v.echelle).max(1.0);
+        for y in [r, -r] {
+            let bras = tourne(radians, r, y);
+            self.gizmos.line(c - bras, c + bras, couleur);
+        }
+    }
+
+    /// Contour au sol d'un bâtiment du monde, si sa tile est chargée.
+    pub(super) fn contour(&mut self, tile: TileId, batiment: u64, couleur: Color) {
+        let Some(contour) = self.relief.and_then(|r| r.contour(tile, batiment)) else { return };
+        let coins: Vec<Vec3> = contour.into_iter().map(|p| self.sol(p) + Vec3::Z * 0.3).collect();
+        self.gizmos.linestrip(coins.iter().chain(coins.first()).copied(), couleur);
+    }
+
+    /// Volume d'un bâtiment ajouté, au cap `cap` (degrés depuis le nord géographique), et un trait devant sa porte.
+    pub(super) fn batiment(&mut self, lieu: Lieu, cap: f64, b: &Batiment, couleur: Color) {
+        let Some(contour) = batiments::emprise(lieu, cap, b) else { return };
+        let bas: Vec<Vec3> = contour.into_iter().map(|p| self.sol(p) + Vec3::Z * 0.2).collect();
+        let toit = bas.iter().map(|p| p.z).fold(f32::MIN, f32::max) + b.hauteur as f32;
+        let haut: Vec<Vec3> = bas.iter().map(|p| p.with_z(toit)).collect();
+        for anneau in [&bas, &haut] {
+            self.gizmos.linestrip(anneau.iter().chain(anneau.first()).copied(), couleur);
+        }
+        for (a, b) in bas.iter().zip(&haut) {
+            self.gizmos.line(*a, *b, couleur);
+        }
+        let k = usize::from(b.porte);
+        if let (Some(a), Some(z)) = (bas.get(k), bas.get((k + 1) % bas.len().max(1))) {
+            let (milieu, centre) = ((*a + *z) / 2.0, bas.iter().sum::<Vec3>() / bas.len() as f32);
+            let dehors = (*z - *a).cross(Vec3::Z).normalize_or_zero();
+            let dehors = if dehors.dot(milieu - centre) < 0.0 { -dehors } else { dehors };
+            self.gizmos.line(milieu, milieu + 3.0 * dehors, couleur);
         }
     }
 

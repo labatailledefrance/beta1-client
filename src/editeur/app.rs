@@ -12,8 +12,10 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use bevy::prelude::*;
+use bevy::time::common_conditions::on_timer;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 
 use crate::app::{EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
@@ -35,6 +37,8 @@ use beta1_common::heure::heure_du_jour;
 use beta1_common::protocol::Echelon;
 
 use super::action::{Action, Outil};
+use super::apercu::{Montres, montrer};
+use super::batiments::{self, Batiment, Touche};
 use super::dessin::{Dessin, numero, rectangle};
 use super::document::{Cale, Detail, Document, Emport, Genre, Id, Lieu, Objet, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
@@ -43,7 +47,7 @@ use super::historique::Historique;
 use super::jugement::{avions_sans_emplacement, refus, vues_constructions};
 use super::placement::{morceaux, plus_proche, prises};
 use super::plan;
-use super::proprietes::{proprietes, snle, titre_echelon};
+use super::proprietes::{designe, proprietes, snle, titre_echelon};
 use super::types::{TypeConstruction, Types, connaitre_types};
 use crate::constructions::chaine;
 
@@ -63,6 +67,8 @@ const ECHELLE_NOMS: f32 = 3.0;
 const PAS_ROTATION: u8 = 16;
 /// Pas de R pour un élément accroché sur le côté d'une voisine : un quart de tour.
 const QUART: u8 = 64;
+/// Entre deux passages de l'aperçu des bâtiments : il les montre au second sans changement.
+const APERCU: Duration = Duration::from_millis(250);
 /// Voisines examinées pour l'accroche, à moins de cette distance du curseur (m).
 const RAYON_VOISINS: f32 = 40.0;
 
@@ -76,7 +82,8 @@ impl Plugin for EditeurPlugin {
             .insert_resource(EguiGlobalSettings { auto_create_primary_context: false, ..default() })
             .init_resource::<Types>()
             .init_resource::<Jugement>()
-            .add_systems(Update, (attacher_egui, connaitre_types))
+            .init_resource::<Montres>()
+            .add_systems(Update, (attacher_egui, connaitre_types, montrer.run_if(on_timer(APERCU))))
             .add_systems(
                 Update,
                 (souris.run_if(jeu_ouvert), juger, dessiner)
@@ -166,6 +173,9 @@ pub struct Edition {
     /// Objets choisis, dans l'ordre du choix.
     selection: Vec<Id>,
     survol: Option<Id>,
+    /// Bâtiment du monde sous le curseur, puis celui qu'on a choisi d'un clic : ni l'un ni l'autre n'est un objet.
+    vise: Option<Touche>,
+    batiment: Option<Touche>,
     outil: Outil,
     /// Point du sol sous le curseur.
     curseur: Option<Pos>,
@@ -204,6 +214,8 @@ impl Edition {
             historique: Historique::default(),
             selection: Vec::new(),
             survol: None,
+            vise: None,
+            batiment: None,
             outil: Outil::Choisir,
             curseur: None,
             sur_egui: false,
@@ -219,6 +231,10 @@ impl Edition {
             chaine: None,
             quitter: false,
         }
+    }
+
+    pub(super) fn document(&self) -> &Document {
+        &self.doc
     }
 
     fn choisi(&self, id: Id) -> bool {
@@ -286,7 +302,7 @@ impl Edition {
                 };
             }
             (Outil::Choisir, [o]) if o.id.genre.a_un_cap() => {
-                let cap = degres_scenario(tourner(cap_scenario(o.cap), PAS_ROTATION));
+                let cap = tourne(o, sens);
                 self.appliquer(None, t, |doc| doc.tourner(o.id, cap));
             }
             (Outil::Choisir, [_, _, ..]) => {
@@ -294,10 +310,10 @@ impl Edition {
                 let Some(c) = centre(&lieux) else { return };
                 let degres = -f64::from(sens) * f64::from(PAS_ROTATION) * 360.0 / 256.0;
                 self.appliquer(None, t, |doc| {
-                    for o in objets.iter().filter(|o| o.lieu.zone == c.zone) {
+                    for o in objets.iter().filter(|o| o.lieu.zone == c.zone && o.id.genre.mobile()) {
                         doc.deplacer(o.id, tourner_autour(o.lieu, c, degres))?;
                         if o.id.genre.a_un_cap() {
-                            doc.tourner(o.id, degres_scenario(tourner(cap_scenario(o.cap), PAS_ROTATION)))?;
+                            doc.tourner(o.id, tourne(o, sens))?;
                         }
                     }
                     Ok(())
@@ -422,8 +438,14 @@ impl Edition {
                     }
                     None => self.selection.push(id),
                 },
-                Some(id) => self.selection = vec![id],
-                None if !maj => self.selection.clear(),
+                Some(id) => {
+                    self.selection = vec![id];
+                    self.batiment = None;
+                }
+                None if !maj => {
+                    self.selection.clear();
+                    self.batiment = self.vise.clone();
+                }
                 None => {}
             },
             _ => {}
@@ -548,6 +570,16 @@ fn ecrire(chemin: &std::path::Path, texte: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, chemin)
 }
 
+/// Cap de l'objet `o` après un pas de R (1) ou Maj+R (-1). Un bâtiment garde ses degrés : il s'aligne sur une rue, pas
+/// sur les 256 caps du jeu.
+fn tourne(o: &Objet, sens: i8) -> f64 {
+    if o.id.genre == Genre::Batiment {
+        return o.cap - f64::from(sens) * f64::from(PAS_ROTATION) * 360.0 / 256.0;
+    }
+    let (cap, pas) = (cap_scenario(o.cap), PAS_ROTATION);
+    degres_scenario(if sens > 0 { cap.wrapping_add(pas) } else { cap.wrapping_sub(pas) })
+}
+
 /// Constructions du document et celles que le serveur refuserait, jugées une fois par image
 /// ([`juger`]) pour le dessin et les panneaux.
 #[derive(Resource, Default)]
@@ -568,6 +600,7 @@ fn juger(ed: Res<Edition>, types: Res<Types>, state: Res<StateRes>, terrain: Res
             let avions = avions_sans_emplacement(c, &ed.doc, &vues, &r);
             r.extend(avions);
             r.extend(refus_flotte(&ed.doc, &types, constructible));
+            r.extend(batiments::refus(&ed.doc));
             r
         })
         .unwrap_or_default();
@@ -623,6 +656,7 @@ fn souris(
     mut ed: ResMut<Edition>,
     types: Res<Types>,
     (vue, globe, terrain, state): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<StateRes>),
+    montres: Res<Montres>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     boutons: Res<ButtonInput<MouseButton>>,
@@ -650,13 +684,20 @@ fn souris(
         ed.placement = placement;
     }
     let rayon = (PIXELS_CLIC * v.echelle).max(RAYON_CLIC_MIN);
+    let mut vise = None;
     ed.survol = match (&ed.outil, &ed.glisse, p) {
         (Outil::Choisir, None, Some(p)) if ed.boite.is_none() => {
-            plus_proche(prises(&ed.doc, state.0.catalogue.as_ref(), &types), p, rayon)
+            let objet = plus_proche(prises(&ed.doc, state.0.catalogue.as_ref(), &types), p, rayon);
+            // Sinon, un bâtiment du monde : celui qu'un objet a posé ou change, ou un autre, à désigner.
+            let bati = terrain.batiment_vise(p).filter(|_| objet.is_none());
+            let objet = objet.or_else(|| bati.and_then(|(t, b)| montres.objet(&ed.doc, t, b)));
+            vise = bati.filter(|_| objet.is_none()).and_then(|(t, b)| Touche::new(t, b));
+            objet
         }
         (_, Some(g), _) => Some(g.id),
         _ => None,
     };
+    ed.vise = vise;
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let t = temps.elapsed_secs_f64();
     if boutons.just_pressed(MouseButton::Right) && !ed.sur_egui {
@@ -851,9 +892,17 @@ fn dessiner(
             }
             continue;
         }
+        if let Detail::Batiment(b) = &o.detail {
+            d.batiment(o.lieu, o.cap, b, couleur);
+            continue;
+        }
         let Some(p) = pos_de(o.lieu) else { continue };
         let x = vues.iter().find(|(id, _)| *id == o.id).and_then(|(_, x)| emprise(x.genre, x.pos, x.cap));
         d.objet(&cle, p, cap_scenario(o.cap), &o.detail, x, couleur, choisi);
+    }
+    let choisi = ed.batiment.iter().filter(|_| ed.selection.is_empty()).map(|b| (b, c.choisi));
+    for (b, couleur) in ed.vise.iter().map(|b| (b, c.survol)).chain(choisi) {
+        d.contour(b.tile, b.batiment, couleur);
     }
     match (&ed.outil, ed.curseur) {
         (Outil::Poser(Detail::Construction { .. }), _) => {
@@ -964,6 +1013,9 @@ fn interface(
             Action::Outil(o) => {
                 ed.outil = o;
                 ed.selection.clear();
+            }
+            Action::Placer(l, d) => {
+                ed.poser_objets(t, &[(l, 0.0, d)]);
             }
             Action::Modifier(id, d, cle) => {
                 ed.appliquer(Some(&cle), t, |doc| doc.modifier(id, &d));
@@ -1227,6 +1279,13 @@ fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut
             }
             egui::CollapsingHeader::new("Logistique").default_open(true).show(ui, |ui| {
                 item(ui, Detail::Depot { rayon: RAYON_DEPOT, stocks: Vec::new() }, "Dépôt sans modèle", "depot");
+                item(ui, Detail::Fob { nom: "Base avancée".to_owned() }, "Base avancée (nom sur la carte)", "fob");
+            });
+            egui::CollapsingHeader::new("Bâtiments").default_open(true).show(ui, |ui| {
+                for (nom, b) in Batiment::modeles() {
+                    item(ui, Detail::Batiment(Box::new(b)), nom, "à retoucher une fois posé");
+                }
+                ui.weak("Pour en retirer un, l'endommager ou y mettre des survivants : cliquer dessus, sans outil.");
             });
         });
     });
@@ -1273,9 +1332,12 @@ fn objets(
         ui.separator();
         match (ed.seul().and_then(|id| ed.doc.objet(id)), ed.selection.len()) {
             (Some(o), _) => proprietes(ui, &ed.doc, o, types, refusees.get(&o.id).copied(), actions),
-            (None, 0) => {
-                ui.weak("Aucun objet choisi.");
-            }
+            (None, 0) => match &ed.batiment {
+                Some(b) => designe(ui, b, actions),
+                None => {
+                    ui.weak("Aucun objet choisi.");
+                }
+            },
             (None, n) => plusieurs(ui, ed, n, refusees, actions),
         }
     });
@@ -1373,7 +1435,7 @@ fn aide(racine: &mut egui::Ui, ed: &Edition) -> egui::Rect {
                     "Clic : poser · R, Maj+R : tourner · Glisser : la carte · Échap ou clic droit : arrêter de poser"
                 }
                 Outil::Choisir => {
-                    "Clic : choisir · Maj+clic : ajouter, retirer · Maj+glisser : rectangle · Glisser un objet : déplacer la sélection · R, Maj+R : tourner · Glisser ailleurs : la carte · Suppr · Ctrl+C, X, V : copier, couper, coller · Ctrl+D : dupliquer · Ctrl+A : tout · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
+                    "Clic : choisir · Maj+clic : ajouter, retirer · Maj+glisser : rectangle · Glisser un objet : déplacer la sélection · Clic sur un bâtiment : le retirer, l'endommager · R, Maj+R : tourner · Glisser ailleurs : la carte · Suppr · Ctrl+C, X, V : copier, couper, coller · Ctrl+D : dupliquer · Ctrl+A : tout · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
                 }
             };
             ui.weak(texte);

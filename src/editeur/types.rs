@@ -8,6 +8,7 @@ use beta1_common::catalogue::{Catalogue, Categorie, IdFormation, IdUnite, PontEn
 use beta1_common::protocol::Echelon;
 use bevy::prelude::{Res, ResMut, Resource, info};
 
+use super::batiments::degats;
 use super::document::{Detail, Objet, Stocks};
 use super::placement::ECART_FORMATION;
 use crate::app::{StateRes, modele_de};
@@ -268,6 +269,15 @@ impl Types {
                     None => t.to_owned(),
                 }
             }
+            Detail::Batiment(b) => match b.genre() {
+                "" => "Bâtiment".to_owned(),
+                genre => format!("Bâtiment ({})", genre.to_lowercase()),
+            },
+            Detail::Retrait { batiment } => format!("Bâtiment {batiment} retiré"),
+            Detail::Degats { batiment, part } => {
+                format!("Bâtiment {batiment} ({})", degats(*part).to_lowercase())
+            }
+            Detail::Poche { nom, .. } | Detail::Fob { nom } => nom.clone(),
         }
     }
 
@@ -315,6 +325,9 @@ impl Types {
                 v.extend((!self.navires.contains_key(genre)).then(|| format!("navire « {genre} »")));
                 v
             }
+            Detail::Batiment(b) => b.inconnus(),
+            Detail::Poche { stocks, .. } => ressources(stocks),
+            Detail::Retrait { .. } | Detail::Degats { .. } | Detail::Fob { .. } => Vec::new(),
         }
     }
 }
