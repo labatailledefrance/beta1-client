@@ -187,7 +187,7 @@ impl Plugin for CielPlugin {
             .init_resource::<Phases>()
             .init_resource::<HeureImposee>()
             .add_systems(Startup, creer)
-            .add_systems(Update, appliquer.after(crate::app::placer_camera));
+            .add_systems(Update, appliquer.after(crate::app::placer_camera).after(crate::nuages::suivre));
     }
 }
 
@@ -248,7 +248,7 @@ fn v4(c: [f32; 3], w: f32) -> Vec4 {
 
 /// L'heure qu'on montre dans la zone `zone` : celle que l'éditeur impose ; sinon, pour les essais, `LBDF_HEURE=h`
 /// (heure UTC) ; sinon celle de la partie.
-fn heure_montree(imposee: &HeureImposee, zone: u8, heure: i64) -> i64 {
+pub(crate) fn heure_montree(imposee: &HeureImposee, zone: u8, heure: i64) -> i64 {
     match imposee.0 {
         Some(h) => ciel::a_l_heure(zone, heure, h),
         None => std::env::var("LBDF_HEURE")
@@ -282,7 +282,12 @@ pub(crate) fn appliquer(
     >,
     mut mats_ciel: ResMut<Assets<MatCiel>>,
     mut mats_pluie: ResMut<Assets<MatPluie>>,
-    (imposee, graphismes, mut nuit): (Res<HeureImposee>, Option<Res<crate::options::Graphismes>>, ResMut<Nuit>),
+    (imposee, graphismes, volume, mut nuit): (
+        Res<HeureImposee>,
+        Option<Res<crate::options::Graphismes>>,
+        Res<crate::nuages::Nuages>,
+        ResMut<Nuit>,
+    ),
 ) {
     let reglages = graphismes.as_deref().copied().unwrap_or_default();
     let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
@@ -373,9 +378,7 @@ pub(crate) fn appliquer(
                 mc.lune = v4(e.lune, e.lune_eclairee);
                 mc.zenith = v4(e.zenith, (1.0 - e.jour) * (1.0 - e.nuages));
                 mc.horizon = v4(e.horizon, 1.0);
-                // P-27 : la couche volumétrique remplace les nuages du dôme.
-                let dome = if crate::nucleaire::nuages_volumetriques() { 0.0 } else { e.nuages };
-                mc.nuages = v4(e.nuages_couleur, dome);
+                mc.nuages = v4(e.nuages_couleur, volume.sur_le_dome(&m));
                 mc.defile = Vec4::new(phases.nuages.x, phases.nuages.y, 0.0, 0.0);
             }
         }
@@ -393,17 +396,22 @@ pub(crate) fn appliquer(
             continue;
         }
         if let Some(mut mp) = mats_pluie.get_mut(&mat.0) {
-            let est_neige = neige > pluie;
-            let chute = if est_neige { 1.2 } else { 8.0 };
-            let d = if est_neige { 0.8 } else { 1.0 };
-            mp.reglage = Vec4::new(0.08 + 0.92 * intensite, if est_neige { 1.0 } else { 0.0 }, phases.pluie, BOITE);
-            mp.chute = Vec4::new(vent.x * d, vent.y * d, -chute, if est_neige { 0.0 } else { 0.9 });
-            let clair = 0.35 + 0.65 * e.jour;
-            mp.teinte = if est_neige {
-                Vec4::new(0.95 * clair, 0.95 * clair, clair, 0.85)
-            } else {
-                Vec4::new(0.6 * clair, 0.65 * clair, 0.72 * clair, 0.32)
-            };
+            precipiter(&mut mp, neige > pluie, intensite, vent, phases.pluie, e.jour);
         }
     }
+}
+
+/// Règle ce qui tombe : pluie ou neige, son intensité (0 à 1), le vent (m/s) qui la pousse, le temps de sa chute (s) et la
+/// part du jour qui l'éclaire.
+fn precipiter(mp: &mut MatPluie, neige: bool, intensite: f32, vent: Vec2, temps: f32, jour: f32) {
+    let chute = if neige { 1.2 } else { 8.0 };
+    let d = if neige { 0.8 } else { 1.0 };
+    mp.reglage = Vec4::new(0.08 + 0.92 * intensite, if neige { 1.0 } else { 0.0 }, temps, BOITE);
+    mp.chute = Vec4::new(vent.x * d, vent.y * d, -chute, if neige { 0.0 } else { 0.9 });
+    let clair = 0.35 + 0.65 * jour;
+    mp.teinte = if neige {
+        Vec4::new(0.95 * clair, 0.95 * clair, clair, 0.85)
+    } else {
+        Vec4::new(0.6 * clair, 0.65 * clair, 0.72 * clair, 0.32)
+    };
 }

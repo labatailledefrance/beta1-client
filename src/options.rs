@@ -531,6 +531,8 @@ pub const CARTES_OMBRES: [usize; 3] = [1024, 2048, 4096];
 pub struct Graphismes {
     /// Passe pixel art plein écran.
     pub pixel: bool,
+    /// Nuages bas en volume, avec leur ombre au sol (sinon, peints sur le ciel).
+    pub nuages: bool,
     /// Ombres du soleil et de la lune.
     pub ombres: bool,
     /// Taille d'une carte d'ombres (px, une des [`CARTES_OMBRES`]).
@@ -562,6 +564,7 @@ impl Default for Graphismes {
     fn default() -> Self {
         Graphismes {
             pixel: true,
+            nuages: true,
             ombres: true,
             carte_ombres: 2048,
             cascades: 4,
@@ -600,8 +603,9 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\nnuages = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
             oui(self.pixel),
+            oui(self.nuages),
             oui(self.ombres),
             self.carte_ombres,
             self.cascades,
@@ -629,6 +633,7 @@ impl Graphismes {
             let f = v.parse::<f32>().ok().filter(|x| x.is_finite());
             match cle {
                 "pixel" => g.pixel = b.unwrap_or(g.pixel),
+                "nuages" => g.nuages = b.unwrap_or(g.nuages),
                 "ombres" => g.ombres = b.unwrap_or(g.ombres),
                 "carte-ombres" => g.carte_ombres = v.parse().unwrap_or(g.carte_ombres),
                 "cascades" => g.cascades = v.parse().unwrap_or(g.cascades),
@@ -883,6 +888,7 @@ mod tests {
     fn graphismes_aller_retour_et_bornes() {
         let g = Graphismes {
             pixel: false,
+            nuages: false,
             ombres: true,
             carte_ombres: 2048,
             cascades: 2,
