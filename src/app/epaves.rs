@@ -1,0 +1,56 @@
+//! Épaves d'aéronefs (G-05) : leur modèle, noirci et affaissé sur le flanc, là où ils se sont écrasés ou ont été détruits.
+//! Un décor : on ne les choisit pas, et la carte ne les montre pas.
+
+use beta1_common::affichage::GenreModele;
+use beta1_common::geo::cap_radians;
+use beta1_common::protocol::EpaveVue;
+
+use super::dessin::{Modeles, modele_de};
+use super::*;
+use crate::vehicules::EPAVE;
+
+/// Au-delà de cette distance (m) du point visé, une épave ne se dessine pas.
+const LOIN: f32 = 6_000.0;
+
+/// Celles qu'on voit depuis `centre`.
+fn en_vue(epaves: &[EpaveVue], centre: Pos) -> impl Iterator<Item = &EpaveVue> {
+    epaves.iter().filter(move |e| e.pos.distance(centre) < LOIN)
+}
+
+/// Les épaves autour du point visé, sur le relief ; sans son modèle, une épave ne se voit pas.
+pub(super) fn dessiner(v: &Vue, relief: Option<&Terrain>, state: &ClientState, modeles: &mut Modeles) {
+    if relief.is_none() {
+        return;
+    }
+    let types = state.catalogue.as_ref().map_or(&[][..], |c| c.aeronefs());
+    for e in en_vue(&state.epaves, v.centre) {
+        let id = types.get(usize::from(e.genre)).map(|t| t.id.as_str());
+        let modele = modele_de(state, GenreModele::Aeronef, id).filter(|m| modeles.vehicules.a_modele(m));
+        let Some(modele) = modele else { continue };
+        modeles.poses.push(crate::vehicules::PoseVehicule {
+            numero: e.numero,
+            voiture: EPAVE,
+            modele,
+            centre: sol(v, relief, e.pos),
+            cap: cap_radians(e.cap),
+            echelle: 1.0,
+            vol: None,
+            tourelle: None,
+            site: None,
+            orientation: None,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commandement::tests::BREST;
+
+    #[test]
+    fn seules_les_epaves_proches_se_dessinent() {
+        let e = |numero, x| EpaveVue { numero, genre: 0, pos: BREST.offset([x, 0.0]), cap: 0 };
+        let toutes = [e(1, 0.0), e(4, 5_900.0), e(9, 6_100.0)];
+        assert_eq!(en_vue(&toutes, BREST).map(|e| e.numero).collect::<Vec<_>>(), [1, 4]);
+    }
+}

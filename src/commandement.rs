@@ -88,6 +88,8 @@ pub struct Carte {
     pub passagers: Option<u32>,
     /// Véhicules immobilisés, détruits par le souffle d'une explosion (G-05) ; navires avariés, hors de combat.
     pub avaries: [usize; 2],
+    /// Ce qu'a perdu de sa barre de vie (sur 255) l'aéronef le plus touché (G-05).
+    pub cellule: u8,
     /// Tireurs d'une arme servie à deux sans second à côté d'eux ([`sans_second`]).
     pub seuls: usize,
     /// Numéros des unités de la carte (clic : ne garder qu'elles).
@@ -117,6 +119,7 @@ impl Carte {
             carburant: None,
             passagers: None,
             avaries: [0; 2],
+            cellule: 0,
             seuls: 0,
             numeros: Vec::new(),
             armes: Vec::new(),
@@ -140,7 +143,7 @@ impl Carte {
         self.avaries[0] += usize::from((beta1_common::catalogue::IMMOBILISE..u8::MAX).contains(&perte));
     }
 
-    /// Sa ligne de détail : carburant, passagers, entretien d'un aéronef, véhicules et navires touchés par le souffle
+    /// Sa ligne de détail : carburant, passagers, cellule et entretien d'un aéronef, véhicules et navires touchés par le souffle
     /// d'une explosion (G-05), tireurs sans second (D-02) ; `None` sans rien à dire.
     pub fn detail(&self) -> Option<String> {
         let mut d = Vec::new();
@@ -150,6 +153,7 @@ impl Carte {
         if let Some(pa) = self.passagers {
             d.push(format!("{pa} à bord"));
         }
+        d.extend(crate::cellules::phrase(self.cellule));
         if let Some(s) = self.entretien {
             d.push(crate::entretien::phrase(s));
         }
@@ -252,6 +256,7 @@ pub fn cartes(
         if let Some(s) = crate::entretien::reste(c, a) {
             carte.entretien = Some(carte.entretien.map_or(s, |x| x.min(s)));
         }
+        carte.cellule = carte.cellule.max(a.perte);
         // Ses armes de bord, toutes ensemble : le serveur n'en dit qu'une part de la dotation.
         let arme = c.and_then(|c| {
             let id = c.aeronefs().get(usize::from(a.genre))?.armes.first()?.dotation.arme;
@@ -1291,6 +1296,8 @@ pub(crate) mod tests {
                 reconnaissance: 0.0,
                 armes: vec![],
                 vue_de_nuit: None,
+                souffle: [1.5, 3.0],
+                reparation: beta1_common::catalogue::Reparation { cout: vec![], duree: 14_400.0 },
             }],
             textes: vec![Source {
                 module: "base".into(),
@@ -1498,6 +1505,7 @@ pub(crate) mod tests {
             pont: None,
             munitions: 0,
             potentiel: 255,
+            perte: 0,
             fret: None,
             charge: None,
         };
@@ -1632,6 +1640,7 @@ pub(crate) mod tests {
             pont: None,
             munitions: 0,
             potentiel: 255,
+            perte: 0,
             fret: None,
             charge: None,
         };

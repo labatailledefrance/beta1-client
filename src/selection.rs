@@ -792,6 +792,8 @@ pub(crate) mod tests {
                 reconnaissance: 0.0,
                 armes: vec![],
                 vue_de_nuit: None,
+                souffle: [1.5, 3.0],
+                reparation: beta1_common::catalogue::Reparation { cout: vec![], duree: 14_400.0 },
             }],
             textes: vec![Source {
                 module: "base".into(),
@@ -916,6 +918,7 @@ pub(crate) mod tests {
             pont: None,
             munitions: 0,
             potentiel: 255,
+            perte: 0,
             fret: None,
             charge: None,
         }

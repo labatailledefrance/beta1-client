@@ -61,6 +61,7 @@ mod camera;
 mod couches;
 mod dessin;
 mod ecrans;
+mod epaves;
 mod jets;
 mod liaison;
 mod occupants;

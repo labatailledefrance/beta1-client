@@ -10,10 +10,10 @@ use beta1_common::catalogue::{Catalogue, IdUnite, Scenario, TypeConstruction};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
-    ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
-    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison, Passant, Plages, PocheVue, Pose,
-    PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue,
-    TransportsVus, Trouvailles, UniteVue,
+    ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, EpaveVue, Estime,
+    ExplosionVue, FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison, Passant, Plages,
+    PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND,
+    TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -231,6 +231,8 @@ pub struct ClientState {
     pub carte_meteo: Option<(u64, CarteMeteo)>,
     /// Constructions bâties qui ont un rôle, partout (C-02), numéros croissants.
     pub installations: Vec<InstallationVue>,
+    /// Épaves d'aéronefs (G-05), partout.
+    pub epaves: Vec<EpaveVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
     pub trouvailles: Option<Trouvailles>,
     /// Transports du monde (D-03), derniers reçus : le serveur ne les dit qu'à qui les regarde ([`crate::transports`]).
@@ -338,6 +340,7 @@ impl Default for ClientState {
             prevision: PrevisionVue::AUCUNE,
             carte_meteo: None,
             installations: Vec::new(),
+            epaves: Vec::new(),
             trouvailles: None,
             transports: None,
             liaison: NiveauLiaison::Libre,
@@ -487,6 +490,7 @@ impl ClientState {
             }
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
+            ServerMessage::Epaves { epaves } => self.epaves = epaves,
             ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
             ServerMessage::Transports { transports, .. } => self.transports = Some(transports),
             ServerMessage::Liaison { niveau } => self.liaison = niveau,
@@ -756,6 +760,7 @@ impl ClientState {
                     | ServerMessage::Dissuasion(_)
                     | ServerMessage::CarteMeteo { .. }
                     | ServerMessage::Installations { .. }
+                    | ServerMessage::Epaves { .. }
                     | ServerMessage::Trouvailles { .. }
                     | ServerMessage::Transports { .. }
                     | ServerMessage::Liaison { .. }),

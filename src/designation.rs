@@ -799,8 +799,10 @@ impl<'a> Contexte<'a> {
         let (separes, trains) = (self.separes(p), self.trains_choisis());
         let mut ordres = self.droit(p);
         let base = |p| self.lieux.is_none_or(|l| l.entretient(self.state, p));
-        if crate::entretien::filtrer(&mut ordres, &self.aeronefs, base) && ordres.iter().all(|(n, _)| n.is_empty()) {
-            return Prevision::refus(crate::entretien::DU);
+        if let Some(pourquoi) = crate::entretien::filtrer(&mut ordres, &self.aeronefs, base)
+            && ordres.iter().all(|(n, _)| n.is_empty())
+        {
+            return Prevision::refus(pourquoi);
         }
         if ordres.is_empty() {
             return match (separes.is_empty(), trains.is_empty()) {
