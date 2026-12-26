@@ -241,7 +241,8 @@ pub(super) fn selection(
     *avant = m;
 }
 
-/// Où est le navire choisi (`quai`), et ce que les navires choisis ont à bord : cales et ordre de fret, puis carburant et obus, en cuivre s'ils en manquent.
+/// Où est le navire choisi (`quai`), et ce que les navires choisis ont à bord : cales et ordre de fret, puis carburant,
+/// obus et munitions de bord, en cuivre s'ils manquent de carburant.
 fn navires(
     p: &mut ChildSpawnerCommands,
     quai: Option<&str>,
@@ -260,7 +261,7 @@ fn navires(
         let t = if x.bas { format!("{t} · bas") } else { t.clone() };
         p.spawn(texte(t, 17.0, if x.bas || x.attend { CUIVRE } else { PAPIER }));
     }
-    if let Some(t) = &x.obus {
+    for t in x.obus.iter().chain(&x.armes) {
         p.spawn(texte(t.clone(), 17.0, PAPIER));
     }
 }

@@ -9,9 +9,10 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Abri, Catalogue, Categorie, Depannage, Electrique, Extinction, Fret, Fusee, Gabarit, IdBombe, IdConstruction,
-    IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement, TypeAeronef, TypeArme,
-    TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
+    Abri, ArmeDeBord, Catalogue, Categorie, Depannage, Electrique, Extinction, Fret, Fusee, Gabarit, IdBombe,
+    IdConstruction, IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement,
+    TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeNavire, TypeTrain, TypeUnite,
+    UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -652,15 +653,20 @@ impl Livre<'_> {
             chargements.lien(nom, format!("×{}", ch.nombre), entree(Rubrique::Munitions, ch.bombe.0));
         }
         let mut armes = Section::new("Armes de bord");
-        for x in &x.armes {
-            let e = entree(Rubrique::Armes, x.dotation.arme.0);
-            let coups: u32 = x.dotation.coups.iter().sum();
-            armes.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
-        }
+        self.armes_de_bord(&mut armes, &x.armes);
         if !x.armes.is_empty() {
             tir_de_nuit(&mut armes, x.vue_de_nuit, false);
         }
         vec![s, chargements, armes]
+    }
+
+    /// Les armes de bord d'un aéronef ou d'un navire, une ligne chacune, avec leur dotation.
+    fn armes_de_bord(&self, s: &mut Section, armes: &[ArmeDeBord]) {
+        for x in armes {
+            let e = entree(Rubrique::Armes, x.dotation.arme.0);
+            let coups: u32 = x.dotation.coups.iter().sum();
+            s.lien(self.nom(e), format!("{} coups", arrondi(coups as f32)), e);
+        }
     }
 
     /// Ce que consomme chaque opération là où l'on opère (`lits` : combien de blessés à la fois) ; vide ailleurs (A-18).
@@ -692,7 +698,9 @@ impl Livre<'_> {
         }
         if n.embarcation {
             s.ligne("Débarquement", "s'échoue sur la grève");
-            s.ligne("Stocks par rotation", format!("{} kg", arrondi(n.charge)));
+            if n.charge > 0.0 {
+                s.ligne("Stocks par rotation", format!("{} kg", arrondi(n.charge)));
+            }
         }
         if n.mer > 0.0 {
             let quoi = if n.embarcation { "rien n'y débarque" } else { "rien n'y apponte" };
@@ -720,6 +728,11 @@ impl Livre<'_> {
             let e = entree(Rubrique::Armes, x.arme.0);
             armes.lien(self.nom(e), format!("{} obus", arrondi(f32::from(x.dotation))), e);
         }
+        self.armes_de_bord(&mut armes, &n.armes);
+        if !n.armes.is_empty() {
+            armes.ligne("Tir des armes de bord", "sans ordre, chacune de son côté");
+            tir_de_nuit(&mut armes, None, false);
+        }
         // Par la haute mer (G-01).
         s.ligne("Vers un autre territoire", if n.embarcation { "à bord d'un navire" } else { "par la haute mer" });
         s.ligne("Bruit entendu à", distance(n.portee_bruit));
@@ -732,8 +745,10 @@ impl Livre<'_> {
         let c = self.c;
         let porte = |u: &TypeUnite| u.armes.iter().any(|d| usize::from(d.arme.0) == k);
         let unite = |pied: bool| c.unites().iter().position(|u| u.vehicule.is_none() == pied && porte(u));
-        let aeronef = || c.aeronefs().iter().position(|a| a.armes.iter().any(|d| usize::from(d.dotation.arme.0) == k));
-        let navire = || c.navires().iter().position(|n| n.canon.is_some_and(|x| usize::from(x.arme.0) == k));
+        let a_bord = |armes: &[ArmeDeBord]| armes.iter().any(|d| usize::from(d.dotation.arme.0) == k);
+        let aeronef = || c.aeronefs().iter().position(|a| a_bord(&a.armes));
+        let canon = |n: &TypeNavire| n.canon.is_some_and(|x| usize::from(x.arme.0) == k);
+        let navire = || c.navires().iter().position(|n| canon(n) || a_bord(&n.armes));
         if let Some(u) = unite(true).or_else(|| unite(false)) {
             return Sujet::unite(c, self.affichage, u as u16);
         }
@@ -793,15 +808,19 @@ impl Livre<'_> {
         let unites = self.renvois("Portée par", Rubrique::Unites, |k| {
             c.unite(IdUnite(k)).filter(|u| u.armes.iter().any(|d| d.arme.0 == rang)).map(|_| String::new())
         });
-        let aeronefs = self.renvois("À bord de", Rubrique::Aeronefs, |k| {
-            let n = c.aeronefs().get(usize::from(k))?.armes.iter().filter(|d| d.dotation.arme.0 == rang).count();
+        let a_bord = |armes: &[ArmeDeBord]| {
+            let n = armes.iter().filter(|d| d.dotation.arme.0 == rang).count();
             (n > 0).then(|| format!("×{n}"))
-        });
+        };
+        let aeronefs =
+            self.renvois("À bord de", Rubrique::Aeronefs, |k| a_bord(&c.aeronefs().get(usize::from(k))?.armes));
+        let marine =
+            self.renvois("À bord des navires", Rubrique::Navires, |k| a_bord(&c.navires().get(usize::from(k))?.armes));
         let navires = self.renvois("Canon de", Rubrique::Navires, |k| {
             let canon = c.navires().get(usize::from(k))?.canon.filter(|x| x.arme.0 == rang)?;
             Some(format!("{} obus", arrondi(f32::from(canon.dotation))))
         });
-        vec![s, m, unites, aeronefs, navires]
+        vec![s, m, unites, aeronefs, marine, navires]
     }
 
     fn munition(&self, rang: u16, b: &TypeBombe) -> Vec<Section> {

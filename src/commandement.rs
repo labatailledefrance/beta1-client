@@ -1321,6 +1321,8 @@ pub(crate) mod tests {
             pont: None,
             propulsion: None,
             canon: None,
+            armes: Vec::new(),
+            hauteur_tir: 0.0,
             ravitailleur: None,
         };
         c.navires = vec![navire("eda-r", true, 30.0), navire("ferry", false, 185.0)];

@@ -394,7 +394,9 @@ fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>
 pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
     let base = arme.strip_suffix("-coaxiale").unwrap_or(arme);
     let depart = match base {
-        "canon-20" | "canon-25" | "canon-30" | "canon-120" | "grenade-incendiaire" => return Vec::new(),
+        "canon-20" | "canon-20-teleopere" | "canon-25" | "canon-30" | "canon-120" | "grenade-incendiaire" => {
+            return Vec::new();
+        }
         "canon-155" | "canon-76" => "depart-155",
         "lance-roquettes-227" => "depart-roquette-227",
         "at4-cs" => "depart-roquette",
