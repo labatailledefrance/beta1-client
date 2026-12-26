@@ -1,14 +1,16 @@
 //! Largages (SYSTEMES.md) : la plateforme de fret sous ses trois voiles, puis au sol, où elle
-//! devient une construction, ses voiles affalées autour d'elle ; vidée, elle les garde. Le parachute d'une personne, posé
-//! au-dessus d'elle ([`crate::app`] la dessine).
+//! devient une construction, ses voiles affalées autour d'elle ; vidée, elle les garde. Le parachute d'une personne, ou
+//! d'un drone qu'on récupère, posé au-dessus d'elle ou de lui ([`crate::app`] les dessine).
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 
+use beta1_common::catalogue::{Catalogue, IdAeronef};
 use beta1_common::emprise::Emprise;
-use beta1_common::protocol::SousVoile;
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{AeronefVue, PhaseVol, SousVoile};
 
 use super::{ModelesConstructions, Prets};
 use crate::app::{GlobeRes, Mode, StateRes, VueRes};
@@ -34,7 +36,30 @@ const DEMI_LARGEUR_AFFALEE: f32 = 2.5;
 /// Part de la lumière qui traverse la toile d'une voile.
 pub(super) const TOILE_TRAVERSEE: f32 = 0.35;
 
-/// Plateformes et parachutes dessinés avec leurs modèles : numéro → (racine, en vol) ; vide
+/// Hauteur des épaules sur le modèle du parachute : un drone pend de là (m).
+const EPAULES: f32 = 1.5;
+
+/// Ce qui pend sous une voile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Pendu {
+    Plateforme,
+    Personne,
+    Drone,
+}
+
+/// Ce qui descend sous voile.
+struct Descente {
+    /// Ce que c'est, et son numéro.
+    cle: (Pendu, u32),
+    pos: Pos,
+    /// Hauteur dessinée au-dessus du sol (m).
+    hauteur: f32,
+    cap: u8,
+    /// Pas encore au sol.
+    en_vol: bool,
+}
+
+/// Plateformes et parachutes dessinés avec leurs modèles : (racine, en vol) ; vide
 /// tant que les modèles manquent (ils restent alors en traits, `app::voiles`).
 #[derive(Resource, Default)]
 pub(crate) struct PlateformesPosees {
@@ -42,7 +67,7 @@ pub(crate) struct PlateformesPosees {
     pub(crate) modeles: bool,
     /// Le modèle du parachute est là.
     pub(crate) parachute: bool,
-    posees: HashMap<u32, (Entity, bool)>,
+    posees: HashMap<(Pendu, u32), (Entity, bool)>,
 }
 
 /// Places des trois voiles d'une plateforme en vol, depuis la plateforme : tournées d'un tiers
@@ -97,8 +122,32 @@ pub(super) fn poser_voiles_au_sol(
     }
 }
 
+/// Un drone lancé par catapulte redescend sous un parachute.
+fn sous_parachute(a: &AeronefVue, c: &Catalogue) -> bool {
+    matches!(a.phase, PhaseVol::Descente | PhaseVol::Panne)
+        && c.aeronef(IdAeronef(a.genre)).is_some_and(|t| t.catapulte)
+}
+
+/// Tout ce qui descend sous voile, là où on le dessine.
+fn descentes(state: &StateRes, ex: &crate::app::Extrapolees) -> Vec<Descente> {
+    let plateformes = state.0.plateformes.iter().map(|x| {
+        let pendu = if matches!(x.charge, SousVoile::Fret(_)) { Pendu::Plateforme } else { Pendu::Personne };
+        let au_sol = f32::from(x.hauteur) / 10.0;
+        let hauteur = au_sol + ex.ecart(x.numero);
+        Descente { cle: (pendu, x.numero), pos: x.pos, hauteur, cap: x.cap, en_vol: au_sol > 1.0 }
+    });
+    let drones = state.0.catalogue.iter().flat_map(|c| state.0.aeronefs.iter().filter(move |a| sous_parachute(a, c)));
+    let drones = drones.map(|a| {
+        let hauteur = ex.hauteur(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0);
+        let pos = ex.position(a.numero).unwrap_or(a.pos);
+        Descente { cle: (Pendu::Drone, a.numero), pos, hauteur: hauteur - EPAULES, cap: a.cap, en_vol: true }
+    });
+    plateformes.chain(drones).collect()
+}
+
 /// Pose ce qui descend sous voile avec ses modèles : la plateforme chargée, et en vol ses
-/// élingues et ses trois voiles ; au sol, la construction (et son dépôt) prend le relais. D'un parachutiste, sa voile.
+/// élingues et ses trois voiles ; au sol, la construction (et son dépôt) prend le relais. D'un parachutiste ou d'un drone,
+/// sa voile.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn afficher_plateformes(
     mut commands: Commands,
@@ -127,22 +176,20 @@ pub(crate) fn afficher_plateformes(
         }
         return;
     };
-    let plateformes = &state.0.plateformes;
-    p.posees.retain(|numero, (racine, _)| {
-        let garde = plateformes.iter().any(|x| x.numero == *numero);
+    let descentes = descentes(&state, &ex);
+    p.posees.retain(|cle, (racine, _)| {
+        let garde = descentes.iter().any(|x| x.cle == *cle);
         if !garde {
             commands.entity(*racine).despawn();
         }
         garde
     });
-    for x in plateformes {
-        let hauteur = f32::from(x.hauteur) / 10.0;
-        let en_vol = hauteur > 1.0;
-        let dessinee = hauteur + ex.ecart(x.numero);
+    for x in &descentes {
+        let en_vol = x.en_vol;
         // Au cap qu'elle garde au sol, une fois construction.
-        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * dessinee)
+        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * x.hauteur)
             .with_rotation(Quat::from_rotation_z(f32::from(x.cap) / 256.0 * TAU));
-        match p.posees.get(&x.numero) {
+        match p.posees.get(&x.cle) {
             Some((racine, vol)) if *vol == en_vol => {
                 if let Ok(mut tr) = transforms.get_mut(*racine) {
                     *tr = t;
@@ -153,15 +200,12 @@ pub(crate) fn afficher_plateformes(
                     commands.entity(*racine).despawn();
                 }
                 let racine = commands.spawn((t, Visibility::Visible)).id();
-                match x.charge {
-                    SousVoile::Fret(_) => plateforme.poser(&mut commands, racine, Transform::IDENTITY, None),
-                    SousVoile::Parachutiste(_) | SousVoile::Ejecte(_) => {
-                        if let Some(parachute) = parachute {
-                            parachute.poser(&mut commands, racine, Transform::IDENTITY, None);
-                        }
-                    }
+                let fret = x.cle.0 == Pendu::Plateforme;
+                let modele_pendu = if fret { Some(plateforme) } else { parachute };
+                if let Some(m) = modele_pendu {
+                    m.poser(&mut commands, racine, Transform::IDENTITY, None);
                 }
-                if en_vol && matches!(x.charge, SousVoile::Fret(_)) {
+                if en_vol && fret {
                     if let Some(elingues) = modele(ELINGUES) {
                         elingues.poser(&mut commands, racine, Transform::IDENTITY, None);
                     }
@@ -169,7 +213,7 @@ pub(crate) fn afficher_plateformes(
                         voile.poser(&mut commands, racine, place, None);
                     }
                 }
-                p.posees.insert(x.numero, (racine, en_vol));
+                p.posees.insert(x.cle, (racine, en_vol));
             }
         }
     }
