@@ -368,7 +368,7 @@ fn modele(
         },
         sante: commandement::sante(&sel.selection, &unites),
         provisions: crate::inventaire::resume(&sel.selection, &unites, c, &textes),
-        vehicules: crate::depannage::etat(&sel.selection, &unites),
+        vehicules: crate::depannage::etat(&sel.selection, &unites, c),
         instruction: crate::instruction::etat(&sel.selection, &unites, &lieux.camps(s), c, &textes),
         ordre: ordre.as_ref().map(|o| o.0),
         formation: formation_choisie(s, sel).map(|(_, nom)| nom),
@@ -504,14 +504,14 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: O
     });
 }
 
-/// Attelages des véhicules choisis, un bouton pour dételer, et ce qui est à réparer.
+/// Attelages des véhicules choisis, un bouton pour dételer ou décharger, et ce qui est à réparer.
 fn vehicules(p: &mut ChildSpawnerCommands, e: &crate::depannage::Etat) {
     if let Some(t) = e.attelages() {
         p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
             l.spawn(texte(t, 17.0, PAPIER));
             if !e.tracteurs.is_empty() {
                 let ordres = vec![(e.tracteurs.clone(), Consigne::Deteler)];
-                bouton_fiche(l, "Dételer", BoutonFiche::Ordres(ordres, "Dételer"));
+                bouton_fiche(l, e.lacher(), BoutonFiche::Ordres(ordres, e.lacher()));
             }
         });
     }
