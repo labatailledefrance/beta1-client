@@ -1,6 +1,7 @@
 //! Épaves des routes à l'écran (B-05, SYSTEMES.md, véhicules) : les véhicules civils abandonnés que
 //! [`crate::terrain`] sème comme le serveur, posés tile par tile autour de la caméra, sur le relief qu'ils ont sous
-//! eux. Celles qu'on dégage disparaissent. Elles arrêtent les unités : aucun réglage ne les retire.
+//! eux. Celles qu'on dégage disparaissent. Elles arrêtent les unités : aucun réglage ne les retire. Avec elles, les
+//! bateaux échoués près des ports ([`crate::naufrages`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -12,7 +13,9 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::carte_lieux::CarteLieux;
 use crate::constructions::ModelesConstructions;
+use crate::naufrages::{self, Echoue};
 use crate::relief;
 use crate::terrain::Terrain;
 
@@ -24,12 +27,22 @@ const RETOUR: f32 = 200.0;
 /// Écart entre deux vérifications de ce qui est posé.
 const PERIODE: Duration = Duration::from_millis(500);
 
-/// Ce qui est posé dans une tile : le rang de chaque épave, et l'altitude (dm) de son centre.
-type Empreinte = Vec<(u32, i32)>;
+/// Ce qui est posé dans une tile : le rang de chaque épave et l'altitude (dm) de son centre, puis celle de la grève sous
+/// chaque bateau échoué.
+type Empreinte = (Vec<(u32, i32)>, Vec<i32>);
 
-/// Tiles dont les épaves sont posées : leur racine, et ce qu'elle montre.
+/// Les épaves posées d'une tile.
+struct Posee {
+    racine: Entity,
+    echoues: Vec<Echoue>,
+    empreinte: Empreinte,
+    /// Les ports étaient connus : ses bateaux échoués le sont.
+    ports: bool,
+}
+
+/// Tiles dont les épaves sont posées.
 #[derive(Resource, Default)]
-struct Posees(HashMap<TileId, (Entity, Empreinte)>);
+struct Posees(HashMap<TileId, Posee>);
 
 /// Épaves des routes à l'écran.
 pub struct EpavesPlugin;
@@ -43,9 +56,10 @@ impl Plugin for EpavesPlugin {
     }
 }
 
-fn empreinte(terrain: &Terrain, t: TileId) -> Empreinte {
-    let altitude = |x: &Epave| terrain.altitude(x.pos).map_or(0, |z| (z * 10.0).round() as i32);
-    terrain.epaves(t).map(|(rang, x)| (rang, altitude(x))).collect()
+fn empreinte(terrain: &Terrain, t: TileId, echoues: &[Echoue]) -> Empreinte {
+    let altitude = |p: Pos| terrain.altitude(p).map_or(0, |z| (z * 10.0).round() as i32);
+    let greve = echoues.iter().map(|e| altitude(Pos { tile: t, local: e.pos })).collect();
+    (terrain.epaves(t).map(|(rang, x)| (rang, altitude(x.pos))).collect(), greve)
 }
 
 /// Origine d'une tile dans le rendu.
@@ -57,15 +71,15 @@ fn origine(v: &crate::vue::Vue, t: TileId) -> Vec3 {
 fn reprendre(
     mut commands: Commands,
     mut posees: ResMut<Posees>,
-    (vue, terrain): (Res<VueRes>, Res<Terrain>),
+    (vue, terrain, lieux): (Res<VueRes>, Res<Terrain>, Res<CarteLieux>),
     cameras: Query<&Transform, With<CameraPrincipale>>,
 ) {
     let (Some(v), Ok(camera)) = (&vue.0, cameras.single()) else { return };
-    posees.0.retain(|&t, (racine, montre)| {
+    posees.0.retain(|&t, x| {
         let pres = origine(v, t).xy().distance(camera.translation.xy()) < PORTEE + RETOUR;
-        let garde = pres && *montre == empreinte(&terrain, t);
+        let garde = pres && x.ports == lieux.places() && x.empreinte == empreinte(&terrain, t, &x.echoues);
         if !garde {
-            commands.entity(*racine).despawn();
+            commands.entity(x.racine).despawn();
         }
         garde
     });
@@ -80,8 +94,8 @@ fn placer(
 ) {
     let Some(v) = &vue.0 else { return };
     let visible = visible(v, &globe, &fenetres);
-    for (&t, (racine, _)) in &posees.0 {
-        let Ok((mut place, mut vis)) = places.get_mut(*racine) else { continue };
+    for (&t, x) in &posees.0 {
+        let Ok((mut place, mut vis)) = places.get_mut(x.racine) else { continue };
         place.set_if_neq(Transform::from_translation(origine(v, t)));
         vis.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
     }
@@ -96,24 +110,32 @@ fn visible(v: &crate::vue::Vue, globe: &GlobeRes, fenetres: &Query<&Window>) -> 
 fn poser(
     mut commands: Commands,
     mut posees: ResMut<Posees>,
-    (etat, vue, globe, terrain): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
-    modeles: Res<ModelesConstructions>,
+    (etat, vue, globe): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>),
+    (terrain, lieux, modeles): (Res<Terrain>, Res<CarteLieux>, Res<ModelesConstructions>),
     fenetres: Query<&Window>,
     cameras: Query<&Transform, With<CameraPrincipale>>,
 ) {
     let (Some(c), Some(v), Ok(camera)) = (&etat.0.catalogue, &vue.0, cameras.single()) else { return };
     let Some(regles) = c.epaves().filter(|_| modeles.prets() && visible(v, &globe, &fenetres)) else { return };
-    let absentes = terrain.tiles_a_epaves().filter(|t| !posees.0.contains_key(t));
+    let absentes = terrain.tiles_a_epaves().chain(terrain.greves()).filter(|t| !posees.0.contains_key(t));
     let distances = absentes.map(|t| (origine(v, t).xy().distance(camera.translation.xy()), t));
     let Some((_, t)) = distances.filter(|x| x.0 < PORTEE).min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
     let racine = commands.spawn((Transform::from_translation(origine(v, t)), Visibility::Inherited)).id();
-    let sol = |local| terrain.altitude(Pos { tile: t, local }).unwrap_or(0.0);
+    let greve = |local| terrain.altitude(Pos { tile: t, local });
+    let sol = |local| greve(local).unwrap_or(0.0);
     for (_, x) in terrain.epaves(t) {
         if let Some((modele, place)) = assise(regles, x, sol) {
             modeles.poser_modele(&mut commands, racine, modele, place);
         }
     }
-    posees.0.insert(t, (racine, empreinte(&terrain, t)));
+    let echoues = naufrages::semer(t, terrain.estran(t), &lieux.ports_autour(&etat.0, t), greve);
+    for e in &echoues {
+        if let Some(place) = e.place(greve) {
+            modeles.poser_modele(&mut commands, racine, e.modele, place);
+        }
+    }
+    let empreinte = empreinte(&terrain, t, &echoues);
+    posees.0.insert(t, Posee { racine, echoues, empreinte, ports: lieux.places() });
 }
 
 /// Le modèle d'une épave et sa place dans le repère de sa tile : au sol, dans la pente qu'elle a sous elle.

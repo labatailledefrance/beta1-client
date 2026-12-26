@@ -169,6 +169,16 @@ fn lire_dans(dossier: &Path, e: &Entree) -> Option<Vec<u8>> {
     v
 }
 
+/// L'entrée est là, sans la lire (abîmée, elle se retéléchargera à la lecture).
+pub fn presente(e: &Entree) -> bool {
+    courant().is_some_and(|d| chemin(d, e).is_file())
+}
+
+/// Le cache n'accepte plus d'écriture : disque plein, dossier protégé, ou aucun dossier.
+pub fn hors_service() -> bool {
+    HORS_SERVICE.load(Ordering::Relaxed) || courant().is_none()
+}
+
 /// Écrit une entrée (fichier temporaire puis renommage : une entrée visible est entière).
 pub fn ecrire(e: Entree, octets: &[u8]) {
     if HORS_SERVICE.load(Ordering::Relaxed) {

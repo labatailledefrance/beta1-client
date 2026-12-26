@@ -3,11 +3,12 @@
 //! réattribuables (clic sur une case, puis la touche voulue). Ouvert par le bouton
 //! « Options » du bandeau ou par Échap quand rien n'est en cours (sinon Échap annule
 //! d'abord ce qui l'est), et par le menu principal. En partie, il propose « Quitter vers le
-//! menu » ; au menu, « Vider le cache ». Le même panneau montre les crédits, ouverts par le
-//! menu principal seulement (F-04, 2026-12-12) : le projet, ses données, les œuvres tierces
-//! de `ATTRIBUTIONS.md`, page par page, sur un seul écran. Les réglages s'appliquent tout de
-//! suite et sont gardés dans les préférences (fichiers `graphismes`, `sons`, `accessibilite`
-//! et `touches`), au jeu comme dans l'éditeur. La logique pure est dans [`crate::options`]
+//! menu » et le téléchargement d'un département ([`super::telechargement`]) ; au menu,
+//! « Vider le cache ». Le même panneau montre les crédits, ouverts par le menu principal
+//! seulement (F-04) : le projet, ses données, les œuvres tierces de `ATTRIBUTIONS.md`, page
+//! par page, sur un seul écran. Les réglages s'appliquent tout de suite et sont gardés dans
+//! les préférences (fichiers `graphismes`, `sons`, `accessibilite` et `touches`), au jeu
+//! comme dans l'éditeur. La logique pure est dans [`crate::options`]
 //! et [`crate::accessibilite`].
 
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -29,6 +30,7 @@ use crate::dossiers::{ecrire_pref, lire_pref};
 use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
 };
+use crate::prechargement::{Prechargement, PrechargementPlugin};
 use crate::reseau::Requetes;
 
 /// Fichiers de préférences.
@@ -71,6 +73,8 @@ enum Onglet {
     Son,
     Accessibilite,
     Touches,
+    /// En partie seulement ([`super::telechargement`]).
+    Donnees,
     Credits,
 }
 
@@ -391,14 +395,17 @@ impl Plugin for OptionsPlugin {
         if self.jeu {
             // Les clics du menu après ceux du jeu (qui ne tournent pas menu ouvert) : un clic
             // qui ferme le menu ne retombe pas sur un bouton du jeu dessous. Avant les polices.
-            app.init_resource::<Credits>()
+            app.add_plugins(PrechargementPlugin)
+                .init_resource::<Credits>()
                 .insert_non_send(Requetes::<ReqCredits>::new())
                 .add_systems(Startup, (poser, essai))
                 .add_systems(PreUpdate, echap.after(InputSystems).run_if(jeu_ouvert.or_eager(crate::app::au_menu)))
                 .add_systems(Update, charger_credits)
                 .add_systems(
                     PostUpdate,
-                    (cliquer, capturer, dessiner, etiquettes).chain().before(crate::app::apply_font),
+                    (cliquer, super::telechargement::cliquer, capturer, dessiner, etiquettes)
+                        .chain()
+                        .before(crate::app::apply_font),
                 );
         }
     }
@@ -652,7 +659,7 @@ fn cliquer(
                 }
             }
         }
-        Clic::ParDefaut if menu.onglet == Onglet::Credits => {}
+        Clic::ParDefaut if matches!(menu.onglet, Onglet::Donnees | Onglet::Credits) => {}
         Clic::ParDefaut => {
             match menu.onglet {
                 Onglet::Graphismes => {
@@ -672,7 +679,7 @@ fn cliquer(
                     touches.bloque = true;
                     ecrire_pref(TOUCHES, &touches.ecrire());
                 }
-                Onglet::Credits => {}
+                Onglet::Donnees | Onglet::Credits => {}
             }
             menu.capture = None;
             menu.message = "Réglages par défaut remis.".to_owned();
@@ -717,7 +724,7 @@ fn capturer(mut lues: MessageReader<KeyboardInput>, mut menu: ResMut<Menu>, mut 
 }
 
 /// Bouton du menu.
-fn bouton(clic: Clic, libelle: String, largeur: f32, actif: bool) -> impl Bundle {
+pub(super) fn bouton(clic: impl Component, libelle: String, largeur: f32, actif: bool) -> impl Bundle {
     (
         clic,
         RelativeCursorPosition::default(),
@@ -736,7 +743,7 @@ fn bouton(clic: Clic, libelle: String, largeur: f32, actif: bool) -> impl Bundle
     )
 }
 
-/// Essai (`LBDF_OPTIONS=graphismes`, `son`, `accessibilite`, `touches` ou `credits`) : le menu
+/// Essai (`LBDF_OPTIONS=graphismes`, `son`, `accessibilite`, `touches`, `donnees` ou `credits`) : le menu
 /// ouvert dès le lancement, sur cet onglet.
 fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
@@ -744,6 +751,7 @@ fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
         Ok("son") => Onglet::Son,
         Ok("accessibilite") => Onglet::Accessibilite,
         Ok("touches") => Onglet::Touches,
+        Ok("donnees") => Onglet::Donnees,
         Ok("credits") => {
             ouvrir_credits(&mut menu, &mut touches);
             return;
@@ -821,6 +829,7 @@ fn dessiner(
     (contenu, boutons): (Query<Entity, With<ContenuMenu>>, Query<Entity, With<BoutonsMenu>>),
     mut textes: Query<(&mut Text, Has<TitreMenu>), TexteMenu>,
     serveur: Res<ServeurRes>,
+    (prechargement, ici): (Res<Prechargement>, super::telechargement::Ici),
 ) {
     let polices_changees = polices.as_ref().is_some_and(|p| p.is_changed());
     if !(menu.is_changed()
@@ -829,6 +838,7 @@ fn dessiner(
         || credits.is_changed()
         || volumes.is_changed()
         || acces.is_changed()
+        || (menu.onglet == Onglet::Donnees && prechargement.is_changed())
         || polices_changees)
     {
         return;
@@ -857,7 +867,7 @@ fn dessiner(
     if let Ok(b) = boutons.single() {
         commands.entity(b).despawn_children();
         commands.entity(b).with_children(|b| {
-            if !credits_seuls {
+            if !matches!(menu.onglet, Onglet::Donnees | Onglet::Credits) {
                 b.spawn(bouton(Clic::ParDefaut, "Par défaut".to_owned(), 0.0, false));
             }
             b.spawn(bouton(Clic::Fermer, "Fermer (Échap)".to_owned(), 0.0, false));
@@ -883,7 +893,11 @@ fn dessiner(
                     (Onglet::Son, "Son"),
                     (Onglet::Accessibilite, "Accessibilité"),
                     (Onglet::Touches, "Touches"),
+                    (Onglet::Donnees, "Données"),
                 ] {
+                    if onglet == Onglet::Donnees && serveur.au_menu() {
+                        continue;
+                    }
                     o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 180.0, menu.onglet == onglet));
                 }
             });
@@ -895,6 +909,7 @@ fn dessiner(
                 acces_(c, &acces, polices.as_ref().is_some_and(|p| p.dyslexie_absente));
             }
             Onglet::Touches => touches_(c, &touches, menu.capture),
+            Onglet::Donnees => super::telechargement::onglet(c, &prechargement, &ici),
             Onglet::Credits => credits_(c, &credits, menu.page),
         }
     });

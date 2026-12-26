@@ -1,4 +1,4 @@
-//! Moteur volumétrique (E-01, P-27) : nuages et champignon nucléaire dessinés par lancer de
+//! Moteur volumétrique (E-01, P-27) : nuages et champignons nucléaires dessinés par lancer de
 //! rayons dans un volume (raymarching) : pour chaque pixel, on avance par pas le long du rayon
 //! de vue en cumulant densité et lumière. Deux passes, après le tonemapping et avant la passe
 //! pixel art (qui s'applique donc par-dessus) :
@@ -12,7 +12,7 @@
 //! 3. **Composition**, en pleine résolution : scène × ombre des nuages au sol × transmission + lumière, puis
 //!    le halo de la boule de feu.
 //!
-//! Sources de densité : la boule de feu et le champignon (`crate::nucleaire`), la couche
+//! Sources de densité : les boules de feu et leurs champignons (`crate::nucleaire`), la couche
 //! nuageuse de la météo (`crate::nuages`), la fumée des grands incendies (`crate::panaches`). Une texture de bruit 3D tuilable (Perlin-Worley, 128³) est calculée
 //! une fois au démarrage.
 
@@ -36,6 +36,43 @@ use crate::ciel::Eclairage;
 /// Côté de la texture de bruit (voxels).
 const BRUIT: u32 = 128;
 
+/// Explosions nucléaires dessinées à la fois, au plus : une salve de M51 entière, une par tête.
+pub const NUEES: usize = 10;
+
+/// Une explosion nucléaire, de la boule de feu au nuage stabilisé.
+#[derive(Clone, Copy, ShaderType, Default, Debug, PartialEq)]
+pub struct Nuee {
+    /// Point zéro au sol (repère du rendu) ; w : son âge (s), négatif sans explosion.
+    pub pied: Vec4,
+    /// Boule de feu : hauteur du centre au-dessus du sol, rayon, température (K), éclat (0 à 1).
+    pub boule: Vec4,
+    /// Tore : hauteur du centre, grand rayon, petit rayon, étalement en enclume (0 à 1).
+    pub tore: Vec4,
+    /// Colonne : sommet, rayon ; jupe de poussière : rayon (front au sol), hauteur.
+    pub colonne: Vec4,
+    /// Nuage de condensation : rayon, épaisseur, opacité ; w : hauteur de l'explosion.
+    pub condensation: Vec4,
+    /// Roulement du tore (angle, rad), passage au tore (0 à 1), poussière (0 à 1), émission du cœur.
+    pub roule: Vec4,
+}
+
+impl Nuee {
+    /// Rien à dessiner.
+    pub const AUCUNE: Nuee = Nuee {
+        pied: Vec4::new(0.0, 0.0, 0.0, -1.0),
+        boule: Vec4::ZERO,
+        tore: Vec4::ZERO,
+        colonne: Vec4::ZERO,
+        condensation: Vec4::ZERO,
+        roule: Vec4::ZERO,
+    };
+
+    /// Son âge (s), s'il y a une explosion.
+    pub fn age(&self) -> Option<f32> {
+        (self.pied.w >= 0.0).then_some(self.pied.w)
+    }
+}
+
 /// Réglages de l'image, en uniformes (posés par `crate::nucleaire` sur la caméra principale).
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType, Default, Debug)]
 #[extract_app(RenderApp)]
@@ -52,18 +89,9 @@ pub struct Volumes {
     pub ciel: Vec4,
     /// Couleur de la brume (horizon) ; w : facteur de résolution.
     pub horizon: Vec4,
-    /// Point zéro au sol (repère du rendu) ; w : âge de l'explosion (s), négatif sans explosion.
-    pub pied: Vec4,
-    /// Boule de feu : hauteur du centre au-dessus du sol, rayon, température (K), éclat (0 à 1).
-    pub boule: Vec4,
-    /// Tore : hauteur du centre, grand rayon, petit rayon, étalement en enclume (0 à 1).
-    pub tore: Vec4,
-    /// Colonne : sommet, rayon ; jupe de poussière : rayon (front au sol), hauteur.
-    pub colonne: Vec4,
-    /// Nuage de condensation : rayon, épaisseur, opacité ; w : hauteur de l'explosion.
-    pub condensation: Vec4,
-    /// Roulement du tore (angle, rad), passage au tore (0 à 1), poussière (0 à 1), émission du cœur.
-    pub roule: Vec4,
+    /// Explosions nucléaires à dessiner, les premières de la liste ; celles qui restent n'ont pas d'âge
+    /// ([`Nuee::AUCUNE`]). La première a en plus les effets au sol (carte du relief, feux).
+    pub nuees: [Nuee; NUEES],
     /// Exposition de la scène (1 normale ; l'œil adapté à la boule de feu : bien moins), halo (0 à 1),
     /// position de la boule à l'écran (uv).
     pub eclair: Vec4,
@@ -136,7 +164,7 @@ impl Volumes {
             monde_de_clip: monde_de_vue * clip_de_vue.inverse(),
             camera: ct.translation.extend(temps.rem_euclid(1000.0)),
             horizon: Vec4::new(0.6, 0.65, 0.7, facteur() as f32),
-            pied: Vec4::new(0.0, 0.0, 0.0, -1.0),
+            nuees: [Nuee::AUCUNE; NUEES],
             eclair: Vec4::new(1.0, 0.0, 0.0, 0.0),
             ..default()
         };
@@ -151,7 +179,8 @@ impl Volumes {
 
     /// Met la passe en marche s'il y a quelque chose à dessiner : une explosion, des nuages, une fumée.
     pub fn allumer(&mut self) {
-        self.lumiere.w = if self.pied.w >= 0.0 || self.couche.w > 0.0 || self.feux.w > 0.0 { 1.0 } else { 0.0 };
+        let explosion = self.nuees[0].age().is_some();
+        self.lumiere.w = if explosion || self.couche.w > 0.0 || self.feux.w > 0.0 { 1.0 } else { 0.0 };
     }
 
     /// Quelque chose à dessiner ?
@@ -740,6 +769,8 @@ mod tests {
         let temps = include_str!("shaders/volumes_temps.wesl");
         assert_eq!(bloc(volumes, "struct Volumes {"), bloc(compose, "struct Volumes {"));
         assert_eq!(bloc(volumes, "struct Volumes {"), bloc(temps, "struct Volumes {"));
+        assert_eq!(bloc(volumes, "struct Nuee {"), bloc(compose, "struct Nuee {"));
+        assert_eq!(bloc(volumes, "struct Nuee {"), bloc(temps, "struct Nuee {"));
         // Les nuages et leur ombre sont au même endroit.
         assert_eq!(bloc(volumes, "fn forme("), bloc(compose, "fn forme("));
     }
@@ -763,6 +794,9 @@ mod tests {
             if let Err(e) = v.validate(&module) {
                 panic!("{}", e.emit_to_string(&source));
             }
+            let u = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Volumes")).unwrap().1;
+            let naga::TypeInner::Struct { span, .. } = u.inner else { panic!("{u:?}") };
+            assert_eq!(u64::from(span), Volumes::min_size().get());
         }
     }
 
