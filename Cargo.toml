@@ -52,7 +52,7 @@ rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"]
 
 [dev-dependencies]
 # Validation des shaders dans les essais : le compilateur de wgpu, à la version qu'en prend Bevy.
-naga = { version = "=30.0.2", features = ["wgsl-in"] }
+naga = { version = "=31.0.1", features = ["wgsl-in"] }
 
 # libwayland chargée à l'exécution : pas besoin de ses en-têtes pour compiler (P-06).
 [target.'cfg(target_os = "linux")'.dependencies]
