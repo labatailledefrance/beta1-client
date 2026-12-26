@@ -173,12 +173,17 @@ pub fn marche_navire(n: &NavireVue) -> &'static str {
     if let Some(e) = n.convoi {
         return crate::colons::etape(e);
     }
-    match n.navette.map(|x| x.etape) {
-        Some(EtapeNavette::VersNavire) => "navette : va au navire",
-        Some(EtapeNavette::Chargement) => "navette : charge",
-        Some(EtapeNavette::VersPlage) => "navette : va à la grève",
-        Some(EtapeNavette::Dechargement) if n.echoue => "navette : débarque",
-        Some(EtapeNavette::Dechargement) => "navette : s'échoue",
+    match n.navette.map(|x| (x.etape, x.retour)) {
+        Some((EtapeNavette::VersNavire, false)) => "navette : va au navire",
+        Some((EtapeNavette::AuNavire, false)) => "navette : charge",
+        Some((EtapeNavette::VersPlage, false)) => "navette : va à la grève",
+        Some((EtapeNavette::ATerre, false)) if n.echoue => "navette : débarque",
+        Some((EtapeNavette::ATerre, false)) => "navette : s'échoue",
+        Some((EtapeNavette::VersPlage, true)) => "rembarquement : va à la grève",
+        Some((EtapeNavette::ATerre, true)) if n.echoue => "rembarquement : embarque",
+        Some((EtapeNavette::ATerre, true)) => "rembarquement : s'échoue",
+        Some((EtapeNavette::VersNavire, true)) => "rembarquement : va au navire",
+        Some((EtapeNavette::AuNavire, true)) => "rembarquement : au navire",
         None if n.echoue => "échoué",
         None if n.but.is_some() || n.patrouille.is_some() => "en route",
         None => "à flot",

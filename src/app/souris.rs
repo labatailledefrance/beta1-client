@@ -285,9 +285,9 @@ pub(crate) fn souris_unites(
     if let Some(m) = message {
         toast.montrer(m);
     }
-    if let Some(n) = navette {
+    if let Some(suite) = navette {
         designation::choix_fait();
-        saisir.write(Saisir::Transborder(n));
+        saisir.write(suite);
     }
     // Un navire choisi seul, sans embarcations, hors d'un port : son ordre Débarquer est une navette d'engins.
     if ordres.iter().any(|(_, o)| *o == beta1_common::protocol::Consigne::Debarquer)
@@ -318,9 +318,26 @@ pub(crate) fn souris_unites(
         toast.montrer(crate::entretien::DU.to_owned());
     }
     let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();
+    transmettre(&connection, (&state.0, &sel), ordres, &mut toast);
+}
+
+/// Envoie les ordres d'un clic : à la formation choisie, s'il y en a une ; les engins qui viennent la chercher (G-06) n'en
+/// sont pas, et reçoivent le leur.
+fn transmettre(
+    connection: &Connection,
+    (state, sel): (&crate::state::ClientState, &SelectionRes),
+    ordres: Vec<(Vec<u32>, beta1_common::protocol::Consigne)>,
+    toast: &mut impl Annoncer,
+) {
+    use beta1_common::protocol::Consigne;
+    let appeles = |n: &[u32]| !n.iter().any(|n| sel.selection.0.contains(n));
+    let (engins, ordres): (Vec<_>, Vec<_>) =
+        ordres.into_iter().partition(|(n, c)| matches!(c, Consigne::Rembarquer { .. }) && appeles(n));
+    if !engins.is_empty() {
+        crate::interface::envoyer(connection, engins, None, toast);
+    }
     if !ordres.is_empty() {
-        let formation = crate::interface::formation_choisie(&state.0, &sel);
-        crate::interface::envoyer(&connection, ordres, formation, &mut toast);
+        crate::interface::envoyer(connection, ordres, crate::interface::formation_choisie(state, sel), toast);
     }
 }
 
@@ -485,12 +502,12 @@ fn relacher(
     None
 }
 
-/// Ordres d'un clic (unités, consigne), navire à vider d'une navette, refus à montrer.
-type OrdresDuClic = (Vec<(Vec<u32>, beta1_common::protocol::Consigne)>, Option<u32>, Option<String>);
+/// Ordres d'un clic (unités, consigne), navette dont il désigne le navire, refus à montrer.
+type OrdresDuClic = (Vec<(Vec<u32>, beta1_common::protocol::Consigne)>, Option<Saisir>, Option<String>);
 
 /// Ordres que vaut ce clic, comme la prévision les annonce ([`crate::designation`]) : la
 /// `cible` d'un ordre en attente, le point du clic `droit`, ou un raccourci (Tenir,
-/// Débarquer) ; et le navire à vider d'une navette, le refus à montrer.
+/// Débarquer) ; et le navire d'une navette ou d'un rembarquement, le refus à montrer.
 fn ordres_du_clic(
     r: &Regard,
     sel: &SelectionRes,
@@ -529,8 +546,11 @@ fn ordres_du_clic(
             ctx.receveur(p).map(|vers| (fret, Consigne::Transvaser { vers })).into_iter().collect()
         } else if let Transbordement::Plage(navire) = r.saisie.transborder {
             vec![(r.saisie.engins.clone(), Consigne::Transborder { navire, plage: p })]
+        } else if let Transbordement::Greve(navire) = r.saisie.transborder {
+            let consigne = Consigne::Rembarquer { navire, plage: p };
+            vec![(r.saisie.engins.clone(), consigne.clone()), (ctx.au_sol(), consigne)]
         } else if r.saisie.transborder == Transbordement::Navire {
-            navette = ctx.a_vider(p);
+            navette = ctx.a_vider(p).map(Saisir::Transborder);
             Vec::new()
         } else if r.saisie.decontaminer {
             let a_pied = ctx.unites.iter().filter(|u| u.vehicule.is_none()).map(|u| u.numero);
@@ -543,12 +563,18 @@ fn ordres_du_clic(
             vec![crate::mobilisation::ordre(modele, p)]
         } else if r.saisie.viser == Some(crate::commandement::Ordre::Securiser) {
             vec![(ctx.au_sol(), Consigne::Securiser { zone: p })]
+        } else if r.saisie.viser == Some(crate::commandement::Ordre::Embarquer)
+            && let Some(n) = ctx.rembarque_sous(p)
+        {
+            navette = Some(Saisir::Rembarquer(n));
+            Vec::new()
         } else {
             // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
             ctx.droit(p)
         }
     } else if let Some(p) = droit {
-        navette = ctx.navette_sous(p).map(|(navire, _)| navire);
+        let vider = || ctx.navette_sous(p).map(|(navire, _)| Saisir::Transborder(navire));
+        navette = ctx.rembarque_sous(p).map(Saisir::Rembarquer).or_else(vider);
         let ordres = if navette.is_some() { Vec::new() } else { ctx.droit(p) };
         // Un navire où l'on ne monte pas : dire pourquoi.
         message = ctx.refus_a_bord(p).filter(|_| navette.is_none() && ordres.is_empty()).map(str::to_owned);

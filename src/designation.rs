@@ -114,6 +114,10 @@ pub enum Geste {
     Vider,
     /// Débarquer sur cette grève.
     Debarquer,
+    /// Rembarquer sur ce navire, depuis une grève (G-06).
+    Rembarquer,
+    /// Attendre sur cette grève les engins qui y prennent les unités.
+    Attendre,
     /// Aller sur un autre territoire, par la haute mer (G-01).
     Traverser,
     /// Mener un train à cette gare (D-03).
@@ -170,6 +174,8 @@ impl Geste {
             Geste::Mobiliser => "Rassembler ici",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
+            Geste::Rembarquer => "Rembarquer sur ce navire",
+            Geste::Attendre => "Attendre les engins ici",
             Geste::Traverser => "Y aller par la haute mer",
             Geste::AllerEnGare => "Aller à cette gare",
             Geste::Decontaminer => "Décontaminer ici",
@@ -675,10 +681,11 @@ impl<'a> Contexte<'a> {
                     None => Prevision::refus("Choisir un navire à vider"),
                 };
             }
-            Transbordement::Plage(_) if self.au_large(p) => {
+            Transbordement::Plage(_) | Transbordement::Greve(_) if self.au_large(p) => {
                 return Prevision::refus("Choisir un point à terre : pas de terre à un kilomètre");
             }
             Transbordement::Plage(_) => return Prevision::gauche(Geste::Debarquer, Objet::Sol(p)),
+            Transbordement::Greve(_) => return Prevision::gauche(Geste::Attendre, Objet::Sol(p)),
         }
         if saisie.decontaminer {
             return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, crate::commandement::RAYON_ZONE));
@@ -710,6 +717,7 @@ impl<'a> Contexte<'a> {
                         g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer | Geste::Treuiller | Geste::Poster),
                         o,
                     )) => Prevision::gauche(g, o),
+                    _ if let Some(n) = self.rembarque_sous(p) => Prevision::gauche(Geste::Rembarquer, Objet::Numero(n)),
                     _ if let Some(pourquoi) = self.refus_a_bord(p) => Prevision::refus(pourquoi),
                     _ if self.terrain.batiment_sous(p).is_some() => {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
@@ -737,6 +745,10 @@ impl<'a> Contexte<'a> {
             && let Some(n) = self.depot_sous(p)
         {
             return Prevision::gauche(Geste::Puiser, Objet::Depot(n));
+        }
+        // Des unités à terre vers un navire au mouillage : elles rembarquent depuis une grève.
+        if let Some(n) = self.rembarque_sous(p) {
+            return Prevision::droit(Geste::Rembarquer, Objet::Numero(n));
         }
         // Une navette commence d'un clic droit : des engins choisis vers un navire, ou d'un
         // navire choisi vers un engin.
@@ -793,6 +805,17 @@ impl<'a> Contexte<'a> {
         let engins: Vec<NavireVue> = self.state.navires.iter().filter(engin).copied().collect();
         let cibles = selection::cibles_navires(&engins, c, |n| self.ex.position(n));
         selection::plus_proche(&cibles, p, self.rayon).map(|n| (porteur, n))
+    }
+
+    /// Des engins de débarquement viendront prendre à terre les unités choisies, pour le navire `n` (G-06).
+    fn vient_les_chercher(&self, n: u32) -> bool {
+        let (sel, c) = (&self.sel.selection, self.state.catalogue.as_ref());
+        self.accostages.is_some_and(|a| a.envoie_ses_engins(n, sel, &self.navires, c))
+    }
+
+    /// Navire au mouillage sous `p` où rembarquent les unités à terre choisies, depuis une grève qui reste à désigner.
+    pub fn rembarque_sous(&self, p: Pos) -> Option<u32> {
+        self.bord_sous(p).map(|b| b.0).filter(|n| self.vient_les_chercher(*n))
     }
 
     /// Tout ce qu'un clic peut choisir.
@@ -870,9 +893,10 @@ impl<'a> Contexte<'a> {
             let helicos = self.aeronefs.iter().any(|a| self.choisi(a.numero) && !selection::avion(c, a.genre));
             let ponts = s.navires.iter().filter(|n| helicos && selection::pont(c, n.genre));
             v.extend(ponts.map(|n| (n.pos.distance(p), Objet::Numero(n.numero))));
-            // Navires à quai, trains en gare : soldats et véhicules y montent.
+            // Navires à quai ou au mouillage avec des engins, trains en gare : soldats et véhicules y montent.
             let au_sol = self.unites.iter().any(|u| self.choisi(u.numero));
-            let ouvert = |n: &u32| self.accostages.is_some_and(|a| a.refus(*n).is_none());
+            let ouvert =
+                |n: &u32| self.accostages.is_some_and(|a| a.refus(*n).is_none()) || self.vient_les_chercher(*n);
             let bords = s.navires.iter().map(|n| (n.numero, n.pos)).chain(s.trains.iter().map(|t| (t.numero, t.pos())));
             let bords = bords.filter(|(n, _)| au_sol && ouvert(n));
             v.extend(bords.map(|(n, q)| (q.distance(p), Objet::Numero(n))));
@@ -1340,6 +1364,21 @@ mod tests {
         // Un navire choisi avec eux garde son ordre.
         let (_, ordres, _) = clic(&en_mer, &[5, 10], &rien);
         assert_eq!(ordres.into_iter().map(|o| o.0).collect::<Vec<_>>(), [[10]]);
+        // Au mouillage, un engin libre près de lui : ils rembarquent depuis une grève, d'un clic droit ou par le bouton.
+        let au_large = crate::accostages::tests::au_large(11);
+        assert_eq!(clic(&au_large, &[1, 5], &rien).0, Geste::Rembarquer);
+        let (geste, _, possibles) = clic(&au_large, &[5], &embarquer);
+        assert_eq!((geste, possibles), (Geste::Rembarquer, vec![Objet::Numero(11)]));
+        // La grève : n'importe où à terre.
+        let greve = SaisieOrdre { transborder: Transbordement::Greve(11), ..default() };
+        assert_eq!(super::tests::geste(&s, (&choisies(&[1, 5]), &greve), 0.0, 0.0), (Geste::Attendre, false));
+        // Sans engin, personne ne vient : le jeu dit d'aller au port.
+        let mut seul = monde();
+        seul.navires.retain(|x| x.numero != 10);
+        let sel = choisies(&[1]);
+        let mut ctx = Contexte::new(&seul, &sel, &rien, &ex, &terrain, 1.5);
+        ctx.accostages = Some(&au_large);
+        assert!(matches!(ctx.prevoir(BREST.offset([-700.0, 0.0])).geste, Geste::Refus(_) | Geste::Choisir));
     }
 
     #[test]

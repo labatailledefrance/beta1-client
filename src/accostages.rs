@@ -10,15 +10,17 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{Escale as TypeEscale, TypeNavire, TypeTrain};
+use beta1_common::catalogue::{Catalogue, Escale as TypeEscale, TypeNavire, TypeTrain};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Consigne, EtatFret, EtatTrain, NavireVue, TrainVue, UniteVue};
 
 use crate::app::StateRes;
 use crate::bassins::{Mer, Place, Places};
 use crate::carte_lieux::CarteLieux;
+use crate::commandement;
 use crate::nombres::arrondi;
 use crate::ordres::{Ordres, detourner};
+use crate::selection::Selection;
 use crate::terrain::Terrain;
 
 /// Un port où un navire fait escale, une gare où un train s'arrête.
@@ -152,6 +154,15 @@ impl Accostages {
         matches!(self.0.get(&n), Some((_, Accostage::AuPort { .. })))
     }
 
+    /// Le navire `n`, arrêté hors de tout port tenu, fait prendre à terre ceux qui veulent monter à bord (G-06) : des
+    /// engins de débarquement, choisis ou les siens, iront les chercher sur une grève.
+    pub fn envoie_ses_engins(&self, n: u32, sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> bool {
+        let engin = navires.iter().any(|x| x.numero == n && commandement::navires::embarcation(c, x.genre));
+        !engin
+            && matches!(self.0.get(&n), Some((Mode::Mer, Accostage::HorsPort | Accostage::SansGarnison(_))))
+            && !commandement::navires::engins_pour(n, sel, navires, c).is_empty()
+    }
+
     /// Ce que dit le panneau du navire ou du train `n`.
     pub fn phrase(&self, n: u32) -> Option<String> {
         self.0.get(&n).and_then(|(mode, a)| a.phrase(*mode))
@@ -232,6 +243,11 @@ pub(crate) mod tests {
     pub(crate) fn a_quai(navire: u32) -> Accostages {
         let a = Accostage::AuPort { port: "Brest".into(), place: Place::AQuai, passages: 60.0, plein: false };
         Accostages(BTreeMap::from([(navire, (Mode::Mer, a))]))
+    }
+
+    /// Le navire `navire` est arrêté au large, hors de tout port.
+    pub(crate) fn au_large(navire: u32) -> Accostages {
+        Accostages(BTreeMap::from([(navire, (Mode::Mer, Accostage::HorsPort))]))
     }
 
     fn port(nom: &str, x: f32, tenu: bool) -> Escale<'_> {
