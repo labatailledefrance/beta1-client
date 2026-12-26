@@ -10,9 +10,9 @@
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, ArmeDeBord, Catalogue, Categorie, Depannage, Electrique, Engin, Extinction, Fret, Fusee, Gabarit, IdBombe,
-    IdConstruction, IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement,
-    TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeNavire, TypeTrain, TypeUnite,
-    UniteCompte, VueDeNuit,
+    IdConstruction, IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, ReglesSante, Remise,
+    Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeNavire, TypeTrain,
+    TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -161,6 +161,18 @@ fn vitesse(ms: f32) -> String {
 
 fn metres(m: f32) -> String {
     format!("{} m", nombre(m))
+}
+
+/// Combien de temps les `piles` d'un soldat font marcher ce qu'il a d'électrique : son optique (A-11), ses drones.
+fn piles(s: &mut Section, u: &TypeUnite, piles: f32, r: &ReglesSante) {
+    let usages = [
+        (u.optique, r.piles_par_heure, "Piles de son optique", "de nuit"),
+        (u.reconnaissance > 0.0, r.piles_drone_par_heure, "Piles de ses drones", "de vol"),
+    ];
+    for (_, usure, quoi, quand) in usages.into_iter().filter(|x| x.0 && x.1 > 0.0) {
+        let tiennent = duree(piles / usure * 3600.0);
+        s.ligne(quoi, format!("{tiennent} {quand} ; rechargées là où il y a du courant"));
+    }
 }
 
 /// Quand un groupe à pied s'abrite de lui-même (D-02), selon les seuils de son chef.
@@ -589,7 +601,7 @@ impl Livre<'_> {
             s.ligne("Cours d'eau", format!("{largeur} ; à {} % de sa vitesse", arrondi(e.allure * 100.0)));
         }
         if u.guidage > 0.0 {
-            s.ligne("Guide les frappes à", distance(u.guidage));
+            s.ligne("Guide les frappes à", format!("{}, s'il voit le point visé", distance(u.guidage)));
         }
         if u.reconnaissance > 0.0 {
             s.ligne("Reconnaissance", distance(u.reconnaissance));
@@ -597,9 +609,8 @@ impl Livre<'_> {
         if let Some(i) = &u.inventaire {
             let sac = i.sac.map_or(0.0, |x| x.masse);
             s.ligne("Charge portée", format!("{} kg", arrondi(i.porte.masse + sac)));
-            if let Some(r) = c.sante().filter(|r| u.optique && r.piles_par_heure > 0.0) {
-                let tiennent = duree(i.provisions.piles / r.piles_par_heure * 3600.0);
-                s.ligne("Piles de son optique", format!("{tiennent} de nuit ; rechargées là où il y a du courant"));
+            if let Some(r) = c.sante() {
+                piles(&mut s, u, i.provisions.piles, r);
             }
         }
         let mut armes = Section::new("Armement");
@@ -637,6 +648,7 @@ impl Livre<'_> {
         let mut s = Section::new("Caractéristiques");
         s.ligne("Croisière", format!("{} à {}", vitesse(x.vitesse), distance(x.hauteur_croisiere)));
         match &x.voilure_fixe {
+            None if x.catapulte => s.ligne("Décollage", "par catapulte, de partout ; redescend sous parachute"),
             None => s.ligne("Décollage", "vertical, de partout"),
             Some(v) => {
                 let sol = if v.sommaire { "en dur ou sommaire" } else { "en dur" };
@@ -1461,9 +1473,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 mod tests {
     use super::*;
     use crate::commandement::tests::contenu;
-    use beta1_common::catalogue::{
-        Contenu, Emploi, IdMetier, IdRessource, Instruction, Metier, Redemarrage, ReglesSante, TypeLieu,
-    };
+    use beta1_common::catalogue::{Contenu, Emploi, IdMetier, IdRessource, Instruction, Metier, Redemarrage, TypeLieu};
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
