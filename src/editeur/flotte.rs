@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use beta1_common::catalogue::cap_scenario;
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TileId, cap_radians};
 
 use super::document::{Detail, Document, Genre, Id, Objet, pos_de};
 use super::types::{TypeNavire, Types};
@@ -40,7 +40,7 @@ fn spot(types: &Types, aeronef: &str, navire: &Objet, rang: &mut usize) -> Optio
     let &[avant, gauche] = pont.spots.get(*rang)?;
     *rang += 1;
     let cap = cap_scenario(navire.cap);
-    let (s, c) = (f32::from(cap) / 256.0 * std::f32::consts::TAU).sin_cos();
+    let (s, c) = cap_radians(cap).sin_cos();
     let pos = pos_de(navire.lieu)?.offset([c * avant - s * gauche, s * avant + c * gauche]);
     Some(Spot { pos, cap, hauteur: pont.hauteur })
 }

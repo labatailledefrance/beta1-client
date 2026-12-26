@@ -1,5 +1,6 @@
 //! Organigramme (D-01) côté client (logique pure, testée en natif) : les formations reçues
-//! du serveur (groupe, section, compagnie, régiment), leurs unités et leur nom.
+//! du serveur (groupe, section, compagnie, régiment, groupe naval,
+//! patrouille d'aéronefs), leurs unités et leur nom.
 //!
 //! Le serveur envoie chaque formation quand elle change ([`ServerMessage::Organigramme`]) :
 //! sa formation supérieure et ses membres directs, en plages de numéros. Ses unités sont
@@ -176,15 +177,17 @@ pub fn echelon(e: Echelon) -> &'static str {
     match e {
         Echelon::Equipe => "équipe",
         Echelon::Groupe => "groupe",
+        Echelon::Patrouille => "patrouille",
         Echelon::Section => "section",
         Echelon::Compagnie => "compagnie",
         Echelon::Regiment => "régiment",
+        Echelon::GroupeNaval => "groupe naval",
     }
 }
 
 /// « 1er groupe », « 1re section », « 3e compagnie ».
 pub fn ordinal(e: Echelon, n: u8) -> String {
-    let feminin = matches!(e, Echelon::Equipe | Echelon::Section | Echelon::Compagnie);
+    let feminin = matches!(e, Echelon::Equipe | Echelon::Patrouille | Echelon::Section | Echelon::Compagnie);
     let suffixe = match (n, feminin) {
         (1, false) => "er",
         (1, true) => "re",
@@ -303,5 +306,7 @@ mod tests {
         assert_eq!(ordinal(Echelon::Regiment, 1), "1er régiment");
         assert_eq!(ordinal(Echelon::Equipe, 1), "1re équipe");
         assert_eq!(ordinal(Echelon::Compagnie, 11), "11e compagnie");
+        assert_eq!(ordinal(Echelon::Patrouille, 1), "1re patrouille");
+        assert_eq!(ordinal(Echelon::GroupeNaval, 1), "1er groupe naval");
     }
 }

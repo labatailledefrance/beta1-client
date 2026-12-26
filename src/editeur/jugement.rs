@@ -281,6 +281,7 @@ pub(in crate::editeur) mod tests {
                 reaffectation: None,
                 infirmier: false,
                 respirateur: false,
+                commandement: 0.0,
                 civil: false,
                 guidage: 0.0,
                 reconnaissance: 0.0,

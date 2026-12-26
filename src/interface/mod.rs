@@ -413,7 +413,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
 pub(crate) fn formation_choisie(s: &crate::state::ClientState, sel: &SelectionRes) -> Option<(u32, String)> {
     let f = s.organigramme.choisie(&sel.selection.0)?;
     let textes = sel.textes.clone().unwrap_or_default();
-    Some((f, s.organigramme.nom(f, s.catalogue.as_ref(), &textes)))
+    Some((f, s.nom_de_formation(&textes, f, true)))
 }
 
 /// Envoie des ordres et confirme le premier en haut de l'écran. Si la sélection est toute

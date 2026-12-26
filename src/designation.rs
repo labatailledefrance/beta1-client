@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{
     AeronefVue, Consigne, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, Sorte, U_EN_MARCHE, UniteVue,
 };
@@ -942,7 +942,7 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
                 // La coque, un peu élargie.
                 let t = state.catalogue.as_ref().and_then(|c| c.navires().get(usize::from(x.genre)));
                 let (l, w) = t.map_or((10.0, 10.0), |t| (t.longueur / 2.0, t.largeur / 2.0));
-                let cap = f32::from(x.cap) / 256.0 * std::f32::consts::TAU;
+                let cap = cap_radians(x.cap);
                 let (l, w) = ((l + 4.0).max(au_moins) * marge, (w + 4.0).max(au_moins) * marge);
                 let (a, b) = (Vec3::new(cap.cos(), cap.sin(), 0.0) * l, Vec3::new(-cap.sin(), cap.cos(), 0.0) * w);
                 let c = ici(x.pos) + Vec3::Z;

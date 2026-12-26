@@ -16,6 +16,7 @@
 //! elles, une texture vue de loin scintille) : la lecture est faite en tâche
 //! de fond, hors de l'image en cours.
 
+use bevy::math::Vec3;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
@@ -124,7 +125,27 @@ pub struct Piece {
     pub axe: u8,
     pub parent: Option<usize>,
     pub pivot: [f32; 3],
+    /// Sens dans lequel tourne une hélice d'avion, d'après le pas de ses pales ([`sens_d_helice`]) : 1 ou -1 autour de
+    /// son axe ; 1 pour toute autre pièce.
+    pub sens: f32,
     pub niveaux: [Vec<SousMaillage>; NIVEAUX],
+}
+
+/// Sens dans lequel tourne une hélice d'axe X (l'avant) et de pivot `pivot` pour tirer vers l'avant : 1 si l'aile
+/// gauche monte (+Y vers +Z), -1 sinon. Le pas des pales le dit : une pale se visse dans l'air, son bord d'attaque est
+/// à la fois devant et du côté où elle va ; la normale de ses deux faces penche donc vers l'arrière quand elle regarde
+/// ce côté. Les pales en miroir de deux moteurs tournent ainsi en sens contraires.
+fn sens_d_helice(pivot: [f32; 3], niveau: &[SousMaillage]) -> f32 {
+    let mut pas = 0.0f32;
+    for s in niveau {
+        for t in s.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| Vec3::from(s.positions[usize::from(i)]) - Vec3::from(pivot));
+            // Normale, de longueur double de l'aire ; direction où va ce triangle quand l'hélice tourne à 1.
+            let (n, va) = ((b - a).cross(c - a), Vec3::X.cross(a + b + c).normalize_or_zero());
+            pas += n.x * n.dot(va) / n.length().max(1e-9);
+        }
+    }
+    if pas > 0.0 { -1.0 } else { 1.0 }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +158,11 @@ pub struct Modele {
 }
 
 impl Modele {
+    /// Un avion à hélices : il n'a pas de postcombustion.
+    pub fn a_helices(&self) -> bool {
+        self.genre == Genre::Avion && self.pieces.iter().any(|p| p.role == Role::Rotor)
+    }
+
     /// Sommets du niveau `n`, toutes pièces confondues.
     pub fn points(&self, n: usize) -> impl Iterator<Item = &[f32; 3]> {
         self.pieces.iter().flat_map(move |p| p.niveaux[n].iter().flat_map(|s| s.positions.iter()))
@@ -353,7 +379,9 @@ impl Modeles {
                 }
                 let pivot = l.point()?;
                 let niveaux = [niveau(&mut l, materiaux.len())?, niveau(&mut l, materiaux.len())?];
-                pieces.push(Piece { role, axe, parent, pivot, niveaux });
+                let helice = role == Role::Rotor && axe == 0;
+                let sens = if helice { sens_d_helice(pivot, &niveaux[0]) } else { 1.0 };
+                pieces.push(Piece { role, axe, parent, pivot, sens, niveaux });
             }
             m.modeles.push(Modele { nom, genre, materiaux, pieces });
         }
@@ -469,6 +497,20 @@ pub mod tests {
         assert_eq!((s.materiau, s.triangles(), s.positions.len()), (1, 4, 4));
         assert_eq!(s.uv[0], [0.5, 2.5]);
         assert_eq!(h.points(0).count(), 8);
+    }
+
+    /// Une pale vers le haut dont le bord d'attaque, à l'avant, est du côté -Y : c'est là qu'elle va, et +Y vers +Z.
+    #[test]
+    fn helice_tourne_selon_le_pas_de_ses_pales() {
+        let pale = |cote: f32| SousMaillage {
+            // Bord d'attaque (devant), bord de fuite (derrière, de l'autre côté), sur 1 m de haut.
+            positions: vec![[2.1, cote, 1.5], [1.9, -cote, 1.5], [1.9, -cote, 2.5], [2.1, cote, 2.5]],
+            indices: vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0],
+            ..SousMaillage::default()
+        };
+        let pivot = [2.0, 0.0, 1.0];
+        assert_eq!(sens_d_helice(pivot, &[pale(-0.1)]), 1.0);
+        assert_eq!(sens_d_helice(pivot, &[pale(0.1)]), -1.0);
     }
 
     #[test]

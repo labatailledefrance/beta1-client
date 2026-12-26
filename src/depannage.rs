@@ -2,10 +2,8 @@
 //! dépanneur, ou charger sur un porte-char, comme le serveur en jugera, la hauteur de celui qu'on porte, et ce que le
 //! panneau de sélection dit des attelages et des véhicules à réparer.
 
-use std::f32::consts::TAU;
-
 use beta1_common::catalogue::{Catalogue, Depannage, Plateau};
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{Attelage, Consigne, U_EN_MARCHE, UniteVue};
 
 use crate::selection::{RAYON_VEHICULE, Selection};
@@ -34,7 +32,7 @@ pub fn hauteur(u: &UniteVue, unites: &[UniteVue], c: Option<&Catalogue>) -> f32 
     let demi = |genre: u16| Some(c?.unites().get(usize::from(genre))?.vehicule.as_ref()?.longueur / 2.0);
     let sur = |t: &UniteVue| {
         let p = plateau(c, t.genre).filter(|_| t.vehicule.is_some_and(|v| v.attelage == Attelage::Tracteur))?;
-        let (v, (sin, cos)) = (t.pos.vector_to(u.pos), (f32::from(t.cap) / 256.0 * TAU).sin_cos());
+        let (v, (sin, cos)) = (t.pos.vector_to(u.pos), cap_radians(t.cap).sin_cos());
         let (avant, cote) = (v[0] * cos + v[1] * sin, v[1] * cos - v[0] * sin);
         let (arriere, demi_porte) = (avant + demi(t.genre)?, demi(u.genre)?);
         let dessus = cote.abs() < 1.0 && avant < demi(t.genre)?;

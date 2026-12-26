@@ -625,6 +625,9 @@ impl Livre<'_> {
             let largeur = format!("à gué, s'il a {} de large au plus", metres(e.gue));
             s.ligne("Cours d'eau", format!("{largeur} ; à {} % de sa vitesse", arrondi(e.allure * 100.0)));
         }
+        if u.commandement > 0.0 {
+            s.ligne("Soutient le tir et le moral à", distance(u.commandement));
+        }
         if u.guidage > 0.0 {
             s.ligne("Guide les frappes à", format!("{}, s'il voit le point visé", distance(u.guidage)));
         }

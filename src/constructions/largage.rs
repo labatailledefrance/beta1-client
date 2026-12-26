@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use beta1_common::catalogue::{Catalogue, IdAeronef};
 use beta1_common::emprise::Emprise;
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{AeronefVue, PhaseVol, SousVoile};
 
 use super::{ModelesConstructions, Prets};
@@ -188,7 +188,7 @@ pub(crate) fn afficher_plateformes(
         let en_vol = x.en_vol;
         // Au cap qu'elle garde au sol, une fois construction.
         let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * x.hauteur)
-            .with_rotation(Quat::from_rotation_z(f32::from(x.cap) / 256.0 * TAU));
+            .with_rotation(Quat::from_rotation_z(cap_radians(x.cap)));
         match p.posees.get(&x.cle) {
             Some((racine, vol)) if *vol == en_vol => {
                 if let Ok(mut tr) = transforms.get_mut(*racine) {

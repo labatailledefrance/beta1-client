@@ -3,12 +3,11 @@
 //! eux. Celles qu'on dégage disparaissent. Elles arrêtent les unités : aucun réglage ne les retire.
 
 use std::collections::HashMap;
-use std::f32::consts::TAU;
 use std::time::Duration;
 
 use beta1_common::catalogue::ReglesEpaves;
 use beta1_common::epaves::Epave;
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TileId, cap_radians};
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 
@@ -120,7 +119,7 @@ fn poser(
 /// Le modèle d'une épave et sa place dans le repère de sa tile : au sol, dans la pente qu'elle a sous elle.
 fn assise<'a>(r: &'a ReglesEpaves, x: &Epave, sol: impl Fn([f32; 2]) -> f32) -> Option<(&'a str, Transform)> {
     let m = x.modele(r)?;
-    let (sin, cos) = (f32::from(x.cap) / 256.0 * TAU).sin_cos();
+    let (sin, cos) = cap_radians(x.cap).sin_cos();
     let en = |long: f32, travers: f32| {
         let p = [x.pos.local[0] + long * cos - travers * sin, x.pos.local[1] + long * sin + travers * cos];
         Vec3::new(p[0], p[1], sol(p))

@@ -17,7 +17,7 @@
 
 use bevy::prelude::*;
 
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, cap_octet};
 use beta1_common::protocol::{Consigne, Forme, Largage, Obus, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
 
 use super::{SourisSurInterface, Toast, envoyer};
@@ -245,9 +245,7 @@ pub fn circuit(c: Pos, b: Pos, forme: Forme) -> Option<Patrouille> {
         (d.round() as u32).clamp(u32::from(*RAYON_PATROUILLE.start()), u32::from(*RAYON_PATROUILLE.end())) as u16;
     let axe = match forme {
         Forme::Cercle => 0,
-        Forme::Huit => {
-            (v[1].atan2(v[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 256.0).round() as u32 as u8
-        }
+        Forme::Huit => cap_octet(v[1].atan2(v[0])),
     };
     Some(Patrouille { centre: c, rayon, axe, forme })
 }
