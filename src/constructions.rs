@@ -31,6 +31,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
+use beta1_common::asset::variante;
 use beta1_common::assise::{Assise, au_plus_haut};
 use beta1_common::catalogue::{Catalogue, Categorie, Remise, Traitement, TypeConstruction, TypeZombie};
 pub(crate) use beta1_common::emprise::EMPILE;
@@ -45,10 +46,14 @@ use crate::modeles_vehicules::{self, Modeles};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
+use fichiers::Distances;
+pub(crate) use fichiers::FIN_EPAVES;
+
 pub(crate) mod demontage;
 pub(crate) mod deplacement;
 mod etat;
 pub(crate) mod fantomes;
+mod fichiers;
 mod largage;
 mod piles;
 pub(crate) mod pistes;
@@ -93,43 +98,9 @@ impl Plugin for ConstructionsPlugin {
     }
 }
 
-/// Requête d'un fichier de modèles : indice dans [`FICHIERS`].
+/// Requête d'un fichier de modèles : indice dans ceux de [`ModelesConstructions`].
 #[derive(Clone, Copy)]
 pub(crate) struct ReqConstructions(usize);
-
-/// Fichiers des modèles de constructions, le premier prioritaire sur un même nom : tiers, puis du
-/// projet (une construction sans modèle est un pavé) ; puis ce qu'on pose dans les dépôts
-/// ([`piles`]), et les épaves des routes ([`crate::epaves`]), dont on fait des barricades.
-const FICHIERS: [&str; 4] = [
-    modeles_vehicules::CHEMIN_CONSTRUCTIONS,
-    modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
-    modeles_vehicules::CHEMIN_OBJETS_PROJET,
-    modeles_vehicules::CHEMIN_EPAVES_PROJET,
-];
-
-/// Distances de la caméra (m) où un modèle prend son niveau lointain, puis disparaît.
-#[derive(Clone, Copy)]
-struct Distances {
-    loin: f32,
-    fin: f32,
-}
-
-/// Où une épave cesse de se voir (m) : elle ne fait plus qu'un point.
-pub(crate) const FIN_EPAVES: f32 = 1500.0;
-
-/// Une construction se voit de partout ; une caisse ou une palette, de près ; une épave, entre les deux.
-const D_CONSTRUCTION: Distances = Distances { loin: 150.0, fin: f32::INFINITY };
-const D_OBJET: Distances = Distances { loin: 40.0, fin: 1200.0 };
-const D_EPAVE: Distances = Distances { loin: 60.0, fin: FIN_EPAVES };
-
-/// Distances des modèles d'un de ces fichiers.
-fn distances(fichier: &str) -> Distances {
-    match fichier {
-        modeles_vehicules::CHEMIN_OBJETS_PROJET => D_OBJET,
-        modeles_vehicules::CHEMIN_EPAVES_PROJET => D_EPAVE,
-        _ => D_CONSTRUCTION,
-    }
-}
 
 /// Suffixe du modèle d'une construction dont le dépôt est vidé.
 const VIDE: &str = "-vide";
@@ -689,11 +660,12 @@ fn taille(x: &modeles_vehicules::Modele) -> Vec3 {
 /// Modèles et matériaux des constructions ; entités posées.
 #[derive(Resource, Default)]
 pub(crate) struct ModelesConstructions {
-    demande: bool,
+    /// Fichiers demandés à la publication ([`fichiers`]) ; vide : pas encore.
+    demandes: Vec<String>,
     /// Lectures des fichiers, en tâche de fond.
     lectures: Vec<(usize, Task<Result<Modeles, String>>)>,
-    /// Fichiers lus (ou absents : vides), par indice dans [`FICHIERS`].
-    lus: [Option<Vec<modeles_vehicules::Modele>>; FICHIERS.len()],
+    /// Ce qu'on a lu de chacun (rien d'un fichier absent), dans leur ordre.
+    lus: Vec<Option<Vec<modeles_vehicules::Modele>>>,
     prets: Option<Prets>,
     /// Constructions posées : numéro → (racine, ce qui les a fait poser).
     posees: HashMap<u32, (Entity, Cle)>,
@@ -721,7 +693,7 @@ impl ModelesConstructions {
 
     /// Modèle d'une pile de la famille de ressources `famille`, s'il est prêt.
     pub(crate) fn pile(&self, famille: &str) -> Option<String> {
-        piles::SUR_PALETTES.iter().map(|p| format!("{p}{famille}")).find(|n| self.a_modele(n))
+        piles::SUR_PALETTES.iter().map(|p| variante(p, famille, "")).find(|n| self.a_modele(n))
     }
 
     /// Le modèle `nom` vu de près, s'il est prêt.
@@ -763,7 +735,7 @@ const CHANTIER: u8 = 1;
 const FANTOME_BLEU: u8 = 2;
 const FANTOME_ROUGE: u8 = 3;
 
-/// Demande les fichiers de modèles ([`FICHIERS`]), les lit en tâche de fond, puis prépare
+/// Demande les fichiers de modèles ([`fichiers`]), les lit en tâche de fond, puis prépare
 /// leurs maillages et les matériaux.
 pub(crate) fn charger(
     donnees: Res<DonneesRes>,
@@ -773,13 +745,15 @@ pub(crate) fn charger(
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
-    if !m.demande
-        && let Some(p) = &donnees.0.publications
+    // Le manifeste de la publication dit quels modèles ont leur propre fichier.
+    if m.demandes.is_empty()
+        && let (Some(p), Some(seuls)) = (&donnees.0.publications, &donnees.0.constructions)
     {
-        for (k, chemin) in FICHIERS.iter().enumerate() {
+        m.demandes = fichiers::a_demander(seuls);
+        m.lus = vec![None; m.demandes.len()];
+        for (k, chemin) in m.demandes.iter().enumerate() {
             requetes.get_essentiel(ReqConstructions(k), &p.url_assets(chemin));
         }
-        m.demande = true;
     }
     for (ReqConstructions(k), r) in requetes.drain() {
         match r {
@@ -788,7 +762,7 @@ pub(crate) fn charger(
                 m.lectures.push((k, t));
             }
             Err(e) => {
-                warn!("{} absent ({e:?}) : ses constructions sans modèle", FICHIERS[k]);
+                warn!("{} absent ({e:?}) : ses constructions sans modèle", m.demandes[k]);
                 m.lus[k] = Some(Vec::new());
             }
         }
@@ -802,27 +776,23 @@ pub(crate) fn charger(
         None => true,
     });
     for (k, lu) in finies {
-        m.lus[k] = Some(
-            lu.unwrap_or_else(|e| {
-                warn!("{} illisible ({e}) : ses constructions sans modèle", FICHIERS[k]);
-                Modeles::default()
-            })
-            .modeles,
-        );
+        let lu = lu.unwrap_or_else(|e| {
+            warn!("{} illisible ({e}) : ses constructions sans modèle", m.demandes[k]);
+            Modeles::default()
+        });
+        m.lus[k] = Some(lu.modeles);
     }
-    if m.prets.is_some() || m.lus.iter().any(Option::is_none) {
+    if m.prets.is_some() || m.demandes.is_empty() || m.lus.iter().any(Option::is_none) {
         return;
     }
     {
         let mut prets = HashMap::new();
-        let lus = m.lus.iter_mut().zip(FICHIERS);
-        for (fichier, x) in lus.flat_map(|(l, f)| l.take().unwrap_or_default().into_iter().map(move |x| (f, x))) {
-            if prets.contains_key(&x.nom) {
-                continue;
-            }
+        let lus = std::mem::take(&mut m.lus).into_iter().map(Option::unwrap_or_default);
+        let tous = fichiers::rassembler(m.demandes.iter().cloned().zip(lus));
+        for (nom, (x, distances)) in tous {
             // Le parachute d'une personne se voit de loin, comme les voiles d'une plateforme.
-            let distances = if x.nom == largage::PARACHUTE { D_CONSTRUCTION } else { distances(fichier) };
-            let (nom, taille) = (x.nom.clone(), taille(&x));
+            let distances = if nom == largage::PARACHUTE { fichiers::D_CONSTRUCTION } else { distances };
+            let taille = taille(&x);
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
             // La toile d'une voile laisse passer le jour.
             if [largage::VOILE, largage::PARACHUTE].contains(&nom.as_str()) {
@@ -983,7 +953,7 @@ fn montre_son_stock(
     affichage: Option<&beta1_common::affichage::Affichage>,
     t: &TypeConstruction,
 ) -> bool {
-    nom_modele(affichage, t).is_some_and(|n| prets.modeles.contains_key(&format!("{n}{VIDE}")))
+    nom_modele(affichage, t).is_some_and(|n| prets.modeles.contains_key(&variante("", n, VIDE)))
 }
 
 /// Transform de la racine d'un élément dans le rendu ; `pente` : ce qu'il monte par mètre vers l'avant.
@@ -1091,7 +1061,7 @@ pub(crate) fn afficher(
                     commands.entity(*racine).despawn();
                 }
                 let modele = nom_modele(affichage, t).and_then(|n| {
-                    let vide = cle.vide.then(|| prets.modeles.get(&format!("{n}{VIDE}"))).flatten();
+                    let vide = cle.vide.then(|| prets.modeles.get(&variante("", n, VIDE))).flatten();
                     vide.or_else(|| prets.modeles.get(n))
                 });
                 let racine = poser_element(&mut commands, &mut meshes, prets, modele, t, cle, sols, racine_t);
@@ -1568,19 +1538,6 @@ pub(crate) mod tests {
         );
         assert_eq!((v[1].pos, v[1].accroche), (x(4.0), Accroche::Dessus));
         assert!((v[1].base - 11.1).abs() < 1e-4, "un étage au-dessus du sol : {}", v[1].base);
-    }
-
-    /// Un seul niveau de détail se voit à la fois, et toujours un jusqu'à la distance de fin.
-    #[test]
-    fn un_niveau_a_chaque_distance() {
-        for x in FICHIERS.map(distances) {
-            for d in [0.0, 20.0, x.loin - 0.1, x.loin, x.loin + 0.1, 1100.0, 2500.0] {
-                let vus: Vec<usize> = (0..2).filter(|&n| portee(n, true, x).is_visible_at_all(d)).collect();
-                let attendu = if d < x.fin { vec![usize::from(d >= x.loin)] } else { vec![] };
-                assert_eq!(vus, attendu, "{d} m");
-                assert_eq!(portee(0, false, x).is_visible_at_all(d), d < x.fin, "{d} m, sans niveau lointain");
-            }
-        }
     }
 
     #[test]

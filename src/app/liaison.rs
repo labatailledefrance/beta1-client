@@ -246,7 +246,11 @@ pub(super) fn poll_requetes(
             Requete::ManifesteTiles => {
                 recevoir_manifeste_tiles(&String::from_utf8_lossy(&octets), &requetes, &mut etat.0)
             }
-            Requete::ManifesteAssets => etat.0.fichiers = Some(donnees::fichiers(&String::from_utf8_lossy(&octets))),
+            Requete::ManifesteAssets => {
+                let texte = String::from_utf8_lossy(&octets);
+                etat.0.fichiers = Some(donnees::fichiers(&texte));
+                etat.0.constructions = Some(donnees::constructions(&texte));
+            }
             Requete::PaquetCarte(..)
             | Requete::TuileCarte(..)
             | Requete::PaquetComplet(..)
