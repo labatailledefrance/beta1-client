@@ -69,6 +69,8 @@ pub enum Geste {
     Apponter,
     /// Entrer dans un bâtiment.
     Entrer,
+    /// Se tenir au treuil au-dessus d'un bâtiment (D-03).
+    Treuiller,
     /// Se poster en haut d'une tour de guet.
     Poster,
     /// Bâtir les chantiers de la zone.
@@ -137,6 +139,7 @@ impl Geste {
             Geste::Embarquer => "Embarquer",
             Geste::Apponter => "Se poser sur le pont",
             Geste::Entrer => "Entrer",
+            Geste::Treuiller => "Se tenir au-dessus du toit",
             Geste::Poster => "Se poster en haut",
             Geste::Batir => "Bâtir",
             Geste::Reparer => "Réparer",
@@ -460,7 +463,7 @@ impl<'a> Contexte<'a> {
     }
 
     /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est, ni les véhicules
-    /// choisis dans la soute de l'aéronef.
+    /// choisis dans la soute de l'aéronef, ou sous lui.
     pub fn refus_a_bord(&self, p: Pos) -> Option<&'static str> {
         match self.bord_sous(p) {
             Some((_, refus)) => refus,
@@ -528,13 +531,14 @@ impl<'a> Contexte<'a> {
     fn special(&self, p: Pos) -> Option<(Geste, Objet)> {
         let ordres = self.droit(p);
         let chantier = || crate::constructions::chantier_sous(self.state, p);
+        let volent = |qui: &[u32]| self.aeronefs.iter().any(|a| qui.contains(&a.numero));
         ordres.iter().find_map(|(qui, o)| match *o {
             Consigne::Embarquer { vehicule } => {
-                let vole = self.aeronefs.iter().any(|a| qui.contains(&a.numero));
-                Some((if vole { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
+                Some((if volent(qui) { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
             }
             Consigne::Entrer { tile, batiment } => {
-                Some((Geste::Entrer, Objet::Contour(self.terrain.contour(tile, batiment)?)))
+                let geste = if volent(qui) { Geste::Treuiller } else { Geste::Entrer };
+                Some((geste, Objet::Contour(self.terrain.contour(tile, batiment)?)))
             }
             Consigne::Poster { .. } => Some((Geste::Poster, self.emprise(&crate::postes::tour_sous(self.state, p)?))),
             Consigne::Batir { .. } => {
@@ -638,15 +642,16 @@ impl<'a> Contexte<'a> {
         match saisie.viser {
             Some(Ordre::Embarquer) => {
                 return match special {
-                    Some((g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer | Geste::Poster), o)) => {
-                        Prevision::gauche(g, o)
-                    }
+                    Some((
+                        g @ (Geste::Embarquer | Geste::Apponter | Geste::Entrer | Geste::Treuiller | Geste::Poster),
+                        o,
+                    )) => Prevision::gauche(g, o),
                     _ if let Some(pourquoi) = self.refus_a_bord(p) => Prevision::refus(pourquoi),
                     _ if self.terrain.batiment_sous(p).is_some() => {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
                     }
                     _ => Prevision::refus(
-                        "Choisir un véhicule à l'arrêt, un aéronef posé, un navire à quai, un train en gare ou un bâtiment",
+                        "Choisir un véhicule à l'arrêt, un aéronef posé ou au treuil, un navire à quai, un train en gare ou un bâtiment",
                     ),
                 };
             }
@@ -783,8 +788,11 @@ impl<'a> Contexte<'a> {
             });
             v.extend(vehicules.map(|u| (u.pos.distance(p), Objet::Numero(u.numero))));
             let roulants = self.vehicules_choisis();
-            let monte = |a: &AeronefVue| soldats || roulants.iter().any(|u| crate::transport::monte(s, a, u).is_ok());
-            let poses = s.aeronefs.iter().filter(|a| a.phase == PhaseVol::Pose && !self.choisi(a.numero) && monte(a));
+            let monte = |a: &AeronefVue| {
+                let prend = || roulants.iter().any(|u| crate::transport::monte(s, a, u).is_ok());
+                soldats && selection::on_y_monte(a) || a.phase == PhaseVol::Pose && prend()
+            };
+            let poses = s.aeronefs.iter().filter(|a| !self.choisi(a.numero) && monte(a));
             v.extend(poses.map(|a| (a.pos.distance(p), Objet::Numero(a.numero))));
             if soldats {
                 v.extend(crate::postes::en_vue(s, p).into_iter().map(|(d, contour)| (d, Objet::Contour(contour))));

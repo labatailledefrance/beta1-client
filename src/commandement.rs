@@ -475,7 +475,7 @@ pub fn fiche_vehicule(
     });
     let appareils = aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && a.passagers > 0).map(|a| {
         let (bloque, tous) = match (a.phase, a.pont) {
-            (PhaseVol::Pose, None) => (None, true),
+            (PhaseVol::Pose, None) | (PhaseVol::Treuil, _) => (None, true),
             (PhaseVol::Pose, Some(_)) => (Some("Sur un pont d'envol : tous passent à bord du navire"), true),
             _ => (Some("En vol : ils descendront une fois posé"), false),
         };
@@ -516,12 +516,17 @@ pub enum OrdreEnCours {
     Appareils(&'static str, &'static str),
 }
 
-/// Le travail d'un aéronef qui n'est ni un but ni un circuit : fret, navette, appontage.
+/// Le travail d'un aéronef qui n'est ni un but ni un circuit : treuil, fret, navette, appontage.
 fn travail(a: &AeronefVue) -> Option<(&'static str, &'static str)> {
     use beta1_common::protocol::EtapeFret;
     let au_sol = a.phase == PhaseVol::Pose;
     if a.pont.is_some() && !au_sol {
         return Some(("Embarquer", "va se poser sur le pont du navire"));
+    }
+    match (a.phase, a.charge) {
+        (PhaseVol::Treuil, Some(_)) => return Some(("Élingue", "dépose sa charge, puis se pose à l'écart")),
+        (PhaseVol::Treuil, None) => return Some(("Treuil", "on y monte et on en descend, un par un")),
+        _ => {}
     }
     let f = a.fret?;
     let nom = if f.navette { "Navette de largage" } else { "Charger" };
@@ -861,7 +866,7 @@ pub fn possible(
             let soldats = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none());
             if !soldats {
                 return Err(
-                    "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, d'un train en gare ou d'un avion posé dont la soute le prend.",
+                    "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, d'un train en gare ou d'un aéronef posé dont la soute ou l'élingue le prend.",
                 );
             }
             let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
@@ -871,8 +876,8 @@ pub fn possible(
                     && crate::selection::a_des_places(c, u)
                     && u.pos.distance(centre) <= PORTEE_EMBARQUER
             });
-            let aeronef =
-                aeronefs.iter().any(|a| a.phase == PhaseVol::Pose && a.pos.distance(centre) <= PORTEE_EMBARQUER);
+            let monte = |a: &AeronefVue| crate::selection::on_y_monte(a) && a.pos.distance(centre) <= PORTEE_EMBARQUER;
+            let aeronef = aeronefs.iter().any(monte);
             if vehicule || aeronef {
                 Ok(())
             } else {
@@ -1246,6 +1251,8 @@ pub(crate) mod tests {
                 fret: None,
                 largage: None,
                 soute: None,
+                treuil: None,
+                elingue: None,
                 saut: None,
                 ravitailleur: None,
                 perche: false,
@@ -1433,6 +1440,7 @@ pub(crate) mod tests {
             pont: None,
             munitions: 0,
             fret: None,
+            charge: None,
         };
         passagers.insert(20, vec![p(6, 1, 0)]);
         let fiche = |a: AeronefVue| fiche_vehicule(&sel(&[20]), &[], &[a], &passagers, Some(&c), &t).unwrap();
@@ -1440,6 +1448,8 @@ pub(crate) mod tests {
         assert_eq!((f.occupants.len(), f.bloque, f.tous), (1, None, true));
         let f = fiche(AeronefVue { pont: Some(3), ..nh90 });
         assert!(f.bloque.is_some() && f.tous);
+        let f = fiche(AeronefVue { phase: PhaseVol::Treuil, ..nh90 });
+        assert_eq!((f.bloque, f.tous), (None, true));
         let f = fiche(AeronefVue { phase: PhaseVol::Croisiere, ..nh90 });
         assert!(f.bloque.is_some() && !f.tous);
         // Sans passager, un aéronef n'a pas de fiche.
@@ -1560,6 +1570,7 @@ pub(crate) mod tests {
             pont: None,
             munitions: 0,
             fret: None,
+            charge: None,
         };
         let aeronefs = [avion(7, 1), avion(8, 0)];
         // Le NH90 (sans fret) n'en est pas ; l'A400M, si.

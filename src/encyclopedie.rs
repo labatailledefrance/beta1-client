@@ -287,6 +287,17 @@ fn transport(s: &mut Section, x: &TypeAeronef) {
         let plancher = format!("{} × {}", nombre(v.longueur), metres(v.largeur));
         s.ligne("Véhicules en soute", format!("{} au plus, sur {plancher}, sans fret", tonnes(v.masse)));
     }
+    if let Some(t) = &x.treuil {
+        let (descente, montee) = (temps(t.descente), temps(t.montee));
+        s.ligne(
+            "Treuil",
+            format!("à {}, sans se poser : {descente} pour descendre, {montee} pour monter", metres(t.hauteur)),
+        );
+    }
+    if let Some(e) = &x.elingue {
+        let allure = format!("{} km/h", arrondi(e.vitesse * 3.6));
+        s.ligne("Sous élingue", format!("un véhicule de {} au plus, à {allure}", tonnes(e.masse)));
+    }
     if let Some(p) = &x.saut {
         s.ligne("Parachutistes", format!("sautent à {}, un tous les {}", distance(p.hauteur), metres(p.intervalle)));
     }
@@ -1235,10 +1246,10 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
         }
         Ordre::Tenir => "les unités s'arrêtent où elles sont, tiennent leur position et se défendent.",
         Ordre::Embarquer => {
-            "clic droit sur un véhicule ou un aéronef à l'arrêt (la soute d'un avion de transport prend aussi des véhicules, par la rampe), ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui."
+            "clic droit sur un véhicule ou un aéronef à l'arrêt (la soute d'un avion de transport prend aussi des véhicules, par la rampe, et certains hélicoptères en accrochent un léger sous eux), ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui. Au-dessus d'un toit ou sans place où se poser, un hélicoptère fait monter au treuil, un par un : clic droit sur un bâtiment pour l'y envoyer."
         }
         Ordre::Debarquer => {
-            "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent."
+            "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent. D'un hélicoptère au treuil, ils descendent à la corde, un par un, dans le bâtiment s'il est au-dessus d'un toit."
         }
         Ordre::Charger => {
             "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette ; un train qui a des wagons, de même, de gare en gare."

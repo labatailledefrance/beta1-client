@@ -274,6 +274,8 @@ mod tests {
             fret: None,
             largage: None,
             soute: None,
+            treuil: None,
+            elingue: None,
             saut: None,
             ravitailleur: None,
             perche: false,
