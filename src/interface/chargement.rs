@@ -500,7 +500,8 @@ mod tests {
 
     #[test]
     fn un_seul_depot_deplie_et_lots_coches() {
-        let r = |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0 };
+        let r =
+            |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0, feu: 0.0 };
         let c = Catalogue::new(Brut { ressources: vec![r("eau", 1.0), r("rations", 2.0)], ..Default::default() });
         let (c, t) = (c.unwrap(), Textes::default());
         let d = |numero, stocks: &[(u16, f32)]| DepotVue {

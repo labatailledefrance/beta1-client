@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn quantites_dans_une_phrase() {
-        let r = |id: &str, unite| TypeRessource { id: id.into(), unite, masse: 1.0, volume: 1.0 };
+        let r = |id: &str, unite| TypeRessource { id: id.into(), unite, masse: 1.0, volume: 1.0, feu: 0.0 };
         let source = "ressource-gabions = Gabions HESCO\nressource-gabions-un = gabion HESCO\n\
                       ressource-palettes = Palettes\nressource-bois = Bois\nressource-acier = Acier\n";
         let contenu = Contenu {

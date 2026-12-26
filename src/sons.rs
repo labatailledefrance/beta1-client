@@ -678,10 +678,11 @@ fn incendie_proche(
     state
         .feux
         .iter()
-        .filter(|(_, f)| !f.en_feu.is_empty())
-        .map(|(t, f)| {
+        .map(|(t, f)| (t, f.en_feu.len() + crate::fumee::objets(f).map(|x| x.1).sum::<u32>()))
+        .filter(|(_, n)| *n > 0)
+        .map(|(t, n)| {
             let centre = crate::app::sol(v, Some(terrain), Pos { tile: *t, local: [0.0, 0.0] });
-            ((centre.distance(oeil) - 500.0).max(0.0), f.en_feu.len())
+            ((centre.distance(oeil) - 500.0).max(0.0), n)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }

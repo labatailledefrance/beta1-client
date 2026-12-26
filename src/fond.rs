@@ -137,7 +137,14 @@ pub fn feu(tick: u64, eteint: bool) -> ServerMessage {
     let cases = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| j * GRID as u32 + i));
     let en_feu = if eteint { Plages::default() } else { Plages::depuis(cases) };
     let rien = Plages::default;
-    let tile = FeuTile { tile: centre.tile, en_feu, brulees: rien(), mouillees: rien(), retardant: rien() };
+    let tile = FeuTile {
+        tile: centre.tile,
+        en_feu,
+        brulees: rien(),
+        mouillees: rien(),
+        retardant: rien(),
+        objets: Vec::new(),
+    };
     ServerMessage::Feux { tick, tiles: vec![tile] }
 }
 

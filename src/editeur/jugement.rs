@@ -201,6 +201,7 @@ pub(in crate::editeur) mod tests {
                 seuils: [5.0, 15.0],
                 demontage: 0.5,
                 recuperation: 0.25,
+                feu: 0.0,
             },
             obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None, porte: false },
             depot: None,
@@ -251,7 +252,13 @@ pub(in crate::editeur) mod tests {
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],
-            ressources: vec![TypeRessource { id: "f-34".into(), unite: UniteCompte::Litre, masse: 0.8, volume: 1.0 }],
+            ressources: vec![TypeRessource {
+                id: "f-34".into(),
+                unite: UniteCompte::Litre,
+                masse: 0.8,
+                volume: 1.0,
+                feu: 0.0,
+            }],
             itineraires: vec![ClasseItineraire {
                 id: "pieton".into(),
                 masse_t: 0,

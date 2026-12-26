@@ -75,7 +75,7 @@ pub(crate) mod tests {
 
     #[test]
     fn provisions_additionnees() {
-        let r = |id: &str, unite| TypeRessource { id: id.into(), unite, masse: 1.0, volume: 1.0 };
+        let r = |id: &str, unite| TypeRessource { id: id.into(), unite, masse: 1.0, volume: 1.0, feu: 0.0 };
         let mut contenu = beta1_common::catalogue::Contenu {
             ressources: vec![
                 r("eau", UniteCompte::Litre),

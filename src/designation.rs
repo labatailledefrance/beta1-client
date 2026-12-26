@@ -542,9 +542,10 @@ impl<'a> Contexte<'a> {
         crate::remises::sous(self.terrain, self.state.catalogue.as_ref(), p, self.rayon)
     }
 
-    /// Ça brûle sous un clic en `p` : la végétation, ou un bâtiment.
+    /// Ça brûle sous un clic en `p` : la végétation, une construction, un dépôt ou un bâtiment.
     fn feu_sous(&self, p: Pos) -> bool {
         crate::pompiers::vegetation_en_feu(&self.state.feux, p, self.rayon)
+            || crate::feux::objets::sous(&self.state.feux, p, self.rayon)
             || self.terrain.batiment_en_feu_sous(p, self.state)
     }
 

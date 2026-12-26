@@ -1004,6 +1004,8 @@ impl Livre<'_> {
         if let Some(f) = self.c.zombies().first().and_then(|z| face_aux_zombies(x, z)) {
             s.ligne("Zombies", f);
         }
+        let au_feu = Some(x.solidite.feu).filter(|m| *m > 0.0).map(|m| format!("brûle en {}", duree(m * 60.0)));
+        s.ligne("Au feu", au_feu.unwrap_or_else(|| "ne brûle pas".to_owned()));
         if let Some(rayon) = x.depot {
             s.ligne("Dépôt", format!("sert les unités à {}", distance(rayon)));
         }
@@ -1099,6 +1101,9 @@ impl Livre<'_> {
                 "Volume",
                 if x.volume < 0.1 { "moins de 0,1 L".to_owned() } else { precise(x.volume, Some(UniteCompte::Litre)) },
             );
+        }
+        if x.feu > 0.0 {
+            s.ligne("Dans un dépôt en feu", format!("{} % brûlent chaque minute", arrondi(100.0 * x.feu)));
         }
         let quantite = |q: f32| quantite(q, Some(x.unite));
         let armes = self.renvois("Tirée par", Rubrique::Armes, |k| {
@@ -1569,6 +1574,7 @@ mod tests {
                 seuils: [5.0, 15.0],
                 demontage: 0.5,
                 recuperation: 0.25,
+                feu: 0.0,
             },
             obstacle: beta1_common::catalogue::Obstacle { cout: 40, traversee: None, porte: false },
             depot: None,
