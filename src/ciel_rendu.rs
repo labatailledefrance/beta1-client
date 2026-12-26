@@ -24,6 +24,7 @@ use bevy::shader::ShaderRef;
 
 use beta1_common::geo::Pos;
 use beta1_common::geodesie::geo_de;
+use beta1_common::heure::a_l_heure;
 
 use crate::app::{CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
 use crate::ciel::{self, Eclairage};
@@ -255,7 +256,7 @@ fn v4(c: [f32; 3], w: f32) -> Vec4 {
 /// (heure UTC) ; sinon celle de la partie.
 pub(crate) fn heure_montree(imposee: &HeureImposee, zone: u8, heure: i64) -> i64 {
     match imposee.0 {
-        Some(h) => ciel::a_l_heure(zone, heure, h),
+        Some(h) => a_l_heure(zone, heure, h),
         None => std::env::var("LBDF_HEURE")
             .ok()
             .and_then(|h| h.parse::<f64>().ok())

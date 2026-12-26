@@ -4,6 +4,7 @@
 //! météo à deux jours.
 
 use beta1_common::geo::TileId;
+use beta1_common::heure::a_l_heure;
 use beta1_common::marees::PORTEE_COTE;
 use beta1_common::protocol::{MeteoLocale, PrevisionVue};
 use bevy::prelude::*;
@@ -96,7 +97,7 @@ fn resumer(heures: &[MeteoLocale]) -> Option<MeteoLocale> {
 fn tranches(zone: u8, v: &PrevisionVue) -> Vec<(i64, MeteoLocale)> {
     let n = v.echeances.len();
     let ronde = |k: usize| {
-        let minuit = ciel::a_l_heure(zone, v.heure(k), 0.0);
+        let minuit = a_l_heure(zone, v.heure(k), 0.0);
         ((v.heure(k) - minuit) / UNE_HEURE) % TRANCHE == 0
     };
     let debuts: Vec<usize> = (0..n).filter(|&k| k == 0 || ronde(k)).collect();

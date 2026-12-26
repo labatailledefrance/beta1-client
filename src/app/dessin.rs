@@ -116,7 +116,7 @@ pub(crate) fn extrapoler(
         horloge.recevoir(maintenant, tick);
     }
     // Heure du serveur, sans la gigue du réseau ; avant tout état, celle du dernier tick.
-    let serveur = horloge.maintenant(maintenant).unwrap_or(tick as f32 / TICKS_PER_SECOND as f32);
+    let serveur = horloge.maintenant(maintenant).unwrap_or(crate::extrapolation::secondes(tick));
     unites.extrapolation.avancer(serveur);
     aeronefs.0.extrapolation.avancer(serveur);
     trains.0.avancer(serveur);
@@ -270,7 +270,7 @@ pub(super) fn dessiner(
         poses_fantassins: &mut poses_fantassins.0,
     };
     // Heure du serveur (s), sans la gigue du réseau : les projectiles avancent image par image.
-    let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(state.0.tick_unites as f32 / TICKS_PER_SECOND as f32);
+    let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(crate::extrapolation::secondes(state.0.tick_unites));
     dessiner_unites(
         v,
         relief,
@@ -398,7 +398,7 @@ pub(super) fn dessiner_unites(
     v: &Vue,
     relief: Option<&Terrain>,
     state: &ClientState,
-    serveur: f32,
+    serveur: f64,
     extrapolation: &crate::extrapolation::Extrapolation,
     sel: &SelectionRes,
     cercles: bool,
@@ -542,7 +542,7 @@ pub(super) fn dessiner_unites(
 /// `serveur` : l'heure du serveur (s).
 fn dessiner_tirs(
     state: &ClientState,
-    serveur: f32,
+    serveur: f64,
     (pt, tours): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours),
     gizmos: &mut Gizmos,
 ) {
@@ -574,7 +574,7 @@ fn dessiner_tirs(
         }
         let dir = (vers - depart) / longueur;
         // Chemin parcouru depuis le départ du coup, à l'heure du serveur.
-        let age = (serveur - *recu as f32 / TICKS_PER_SECOND as f32).max(0.0);
+        let age = ((serveur - crate::extrapolation::secondes(*recu)) as f32).max(0.0);
         let tete = age * m.vitesse;
         let trainee = (m.vitesse * TRAINEE).clamp(1.5, 40.0);
         if tete - trainee > longueur {
@@ -631,7 +631,7 @@ pub(crate) struct Extrapolees {
 
 impl Extrapolees {
     /// Heure du serveur (s depuis le tick 0), sans la gigue du réseau, au temps du jeu `jeu`.
-    pub(crate) fn heure_serveur(&self, jeu: f32) -> Option<f32> {
+    pub(crate) fn heure_serveur(&self, jeu: f32) -> Option<f64> {
         self.horloge.maintenant(jeu)
     }
 

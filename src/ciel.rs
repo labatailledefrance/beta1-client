@@ -13,6 +13,7 @@
 use beta1_common::astres;
 use beta1_common::catalogue::TypeZombie;
 use beta1_common::geodesie::{self, Geo};
+use beta1_common::heure::{civil, decalage, jours};
 use beta1_common::protocol::MeteoLocale;
 use beta1_common::vue::Conditions;
 
@@ -200,73 +201,11 @@ pub fn eclairage(heure_ms: i64, zone: u8, g: Geo, m: &MeteoLocale) -> Eclairage 
     }
 }
 
-/// Décalage de l'heure légale (minutes) dans la zone `zone` à l'heure `heure_ms` (UTC).
-pub fn decalage(zone: u8, heure_ms: i64) -> i64 {
-    let ete_europe = || {
-        // Heure d'été européenne : du dernier dimanche de mars au dernier dimanche d'octobre, à 1 h UTC.
-        let (an, _, _) = civil(heure_ms.div_euclid(86_400_000));
-        let dernier_dimanche = |mois: i64| {
-            let fin = jours(an, mois + 1, 1) - 1;
-            fin - (fin + 4).rem_euclid(7)
-        };
-        let debut = dernier_dimanche(3) * 86_400_000 + 3_600_000;
-        let fin = dernier_dimanche(10) * 86_400_000 + 3_600_000;
-        (debut..fin).contains(&heure_ms)
-    };
-    match zone {
-        0 => 60 + if ete_europe() { 60 } else { 0 },
-        1 => -240,
-        2 => -180,
-        3 => 240,
-        4 => 180,
-        // Saint-Pierre-et-Miquelon : −3 h, −2 h en été (règle nord-américaine, approchée par l'européenne).
-        5 => -180 + if ete_europe() { 60 } else { 0 },
-        _ => 0,
-    }
-}
-
-/// Jours depuis 1970 d'une date civile (algorithme de H. Hinnant).
-fn jours(an: i64, mois: i64, jour: i64) -> i64 {
-    let (an, mois) = if mois > 12 { (an + 1, mois - 12) } else { (an, mois) };
-    let y = if mois <= 2 { an - 1 } else { an };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (mois + if mois > 2 { -3 } else { 9 }) + 2) / 5 + jour - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
-}
-
-/// Date civile (an, mois, jour) de `j` jours depuis 1970.
-fn civil(j: i64) -> (i64, i64, i64) {
-    let z = j + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 /// Jour de l'année (0 : le 1er janvier) à l'heure `heure_ms` (UTC), fraction comprise.
 pub fn jour_de_l_annee(heure_ms: i64) -> f32 {
     let j = heure_ms.div_euclid(86_400_000);
     let (an, _, _) = civil(j);
     (j - jours(an, 1, 1)) as f32 + heure_ms.rem_euclid(86_400_000) as f32 / 86_400_000.0
-}
-
-/// Heure légale du jour (h, de 0 à 24) dans la zone `zone` à l'heure `heure_ms` (UTC).
-pub fn heure_du_jour(zone: u8, heure_ms: i64) -> f32 {
-    ((heure_ms + decalage(zone, heure_ms) * 60_000).rem_euclid(86_400_000) as f64 / 3_600_000.0) as f32
-}
-
-/// Instant (ms UTC) du même jour légal que `heure_ms`, dans la zone `zone`, où il est `h`
-/// heures (heure légale, de 0 à 24) : l'heure imposée au ciel par l'éditeur.
-pub fn a_l_heure(zone: u8, heure_ms: i64, h: f32) -> i64 {
-    let ms = heure_ms + decalage(zone, heure_ms) * 60_000;
-    let debut = ms - ms.rem_euclid(86_400_000);
-    let voulu = debut + (f64::from(h.clamp(0.0, 24.0)) * 3_600_000.0) as i64;
-    voulu - decalage(zone, heure_ms) * 60_000
 }
 
 /// Heure légale « 14 h 05 » dans la zone `zone`.
@@ -374,14 +313,6 @@ mod tests {
 
     fn ms(an: i64, mois: i64, jour: i64, h: i64, mn: i64) -> i64 {
         (jours(an, mois, jour) * 1440 + h * 60 + mn) * 60_000
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(ms(1970, 1, 1, 0, 0), 0);
-        assert_eq!(ms(2026, 11, 30, 12, 0), 1_796_040_000_000);
-        assert_eq!(civil(jours(2024, 2, 29)), (2024, 2, 29));
-        assert_eq!(civil(jours(2026, 13, 1)), (2027, 1, 1));
     }
 
     #[test]
@@ -542,20 +473,5 @@ mod tests {
         // Minuit passé à Paris, pas encore en UTC.
         let soir = (jours(2026, 12, 1) * 86_400 + 23 * 3600 + 30 * 60) * 1000;
         assert_eq!(date_locale(0, soir), "mer. 2 déc.");
-    }
-
-    #[test]
-    fn heure_imposee() {
-        // Brest en hiver (UTC+1) et en été (UTC+2) : midi légal, le même jour.
-        for t in [ms(2030, 12, 3, 22, 40), ms(2030, 7, 14, 3, 5)] {
-            let midi = a_l_heure(0, t, 12.0);
-            assert_eq!(heure_locale(0, midi), "12 h 00");
-            assert_eq!(date_locale(0, midi), date_locale(0, t));
-            assert!((heure_du_jour(0, midi) - 12.0).abs() < 1e-4);
-        }
-        // La Réunion (UTC+4) : 18 h 30 légales.
-        let t = ms(2030, 12, 3, 22, 40);
-        assert_eq!(heure_locale(3, a_l_heure(3, t, 18.5)), "18 h 30");
-        assert!((heure_du_jour(0, ms(2030, 12, 3, 13, 15)) - 14.25).abs() < 1e-4);
     }
 }
