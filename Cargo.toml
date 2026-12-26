@@ -47,7 +47,7 @@ rustls-platform-verifier = "=0.7.1"
 # l'ordre et la mise en forme, sélecteur de fichier du système (Finder, Explorateur ; sous
 # Linux, par le portail du bureau, libdbus chargée à l'exécution).
 bevy_egui = { version = "=0.43.2", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
-toml_edit = "=0.25.21"
+toml_edit = "=0.25.22"
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 
 [dev-dependencies]
