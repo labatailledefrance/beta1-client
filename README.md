@@ -151,6 +151,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
+| `LBDF_ORAGE` | Force de l'orage au point visé, de 0 à 1, côté client seulement | celle de la météo |
 | `LBDF_DEPART` | Caméra de départ : `x,y[,m/px[,inclinaison °[,cap °]]]`, x et y en km dans la projection du territoire ; sous 11,5°, le regard se lève (jusqu'à −51,6°) | celle du serveur |
 | `LBDF_VOL` | Secondes : passé ce délai depuis le lancement, la caméra avance comme la touche Z tenue (chargement en mouvement, avec `LBDF_DEPART` et `LBDF_MESURE`) | absente |
 | `LBDF_CAPTURE` | `fichier.png[,secondes[,nombre[,intervalle]]]` : capture d'écran après le chargement, puis sortie (`,@secondes` : depuis le lancement) ; avec `nombre`, une rafale `fichier-01.png`… espacée de `intervalle` secondes | 20 s |

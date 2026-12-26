@@ -207,6 +207,7 @@ enum Ligne {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reglage {
     Pixel,
+    TaillePixel,
     Nuages,
     Ombres,
     CarteOmbres,
@@ -221,8 +222,9 @@ enum Reglage {
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 12] = [
+    const TOUS: [Reglage; 13] = [
         Reglage::Pixel,
+        Reglage::TaillePixel,
         Reglage::Nuages,
         Reglage::Ombres,
         Reglage::CarteOmbres,
@@ -239,6 +241,7 @@ impl Reglage {
     fn nom(self) -> &'static str {
         match self {
             Reglage::Pixel => "Passe pixel art",
+            Reglage::TaillePixel => "Taille du pixel",
             Reglage::Nuages => "Nuages en volume",
             Reglage::Ombres => "Ombres",
             Reglage::CarteOmbres => "Carte d'ombres",
@@ -259,6 +262,7 @@ impl Reglage {
         let km = |x: f32| format!("{} km", x.to_string().replace('.', ","));
         match self {
             Reglage::Pixel => oui(g.pixel),
+            Reglage::TaillePixel => format!("{} px", g.taille_pixel),
             Reglage::Nuages => oui(g.nuages),
             Reglage::Ombres => oui(g.ombres),
             Reglage::CarteOmbres => format!("{} px", g.carte_ombres),
@@ -279,6 +283,8 @@ impl Reglage {
     fn note(self, g: &Graphismes) -> &'static str {
         match self {
             Reglage::Pixel if !crate::pixel::active() => "coupée par LBDF_PIXEL",
+            Reglage::TaillePixel if !g.pixel => "sans effet : passe coupée",
+            Reglage::TaillePixel => "plus gros : plus rétro, moins lisible",
             Reglage::Nuages if !g.nuages => "peints sur le ciel, sans ombre au sol",
             Reglage::CarteOmbres | Reglage::Cascades if !g.ombres => "sans effet : ombres coupées",
             Reglage::CarteOmbres => "plus grande : plus nettes, plus coûteuses",
@@ -297,6 +303,7 @@ impl Reglage {
         let pas = |v: f32, (_, _, p): (f32, f32, f32)| v + p * sens as f32;
         match self {
             Reglage::Pixel => g.pixel = !g.pixel,
+            Reglage::TaillePixel => g.taille_pixel = (i32::from(g.taille_pixel) + sens).max(1) as u8,
             Reglage::Nuages => g.nuages = !g.nuages,
             Reglage::Ombres => g.ombres = !g.ombres,
             Reglage::CarteOmbres => {
