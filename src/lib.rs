@@ -88,6 +88,7 @@ pub mod inventaire;
 pub mod itineraires;
 pub mod lancement;
 pub mod lieux;
+mod liseres;
 pub mod maillage;
 pub mod mobilier;
 pub mod mobilisation;

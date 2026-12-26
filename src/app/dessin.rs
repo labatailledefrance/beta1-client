@@ -4,6 +4,7 @@ use beta1_common::geo::cap_radians;
 
 #[allow(unused_imports)]
 use super::*;
+use crate::liseres;
 
 /// Rayon de l'anneau aux pieds d'un zombie qui chasse, et d'un soldat qui n'est pas choisi (m).
 pub(super) const ANNEAU_PIEDS: f32 = 0.6;
@@ -408,15 +409,6 @@ pub(super) fn dessiner_unites(
     gizmos: &mut Gizmos,
 ) {
     let pt = |p: Pos| sol(v, relief, p);
-    // Trait léger d'une unité choisie (dessinée en `c`) vers son but : son itinéraire réel
-    // s'il est connu, sinon tout droit.
-    let trait_vers = |gizmos: &mut Gizmos, c: Vec3, u: &beta1_common::protocol::UniteVue, but: Pos| {
-        let couleur = Color::srgba(0.93, 0.89, 0.82, 0.3);
-        match state.itineraires.get(&u.numero).and_then(|i| i.restant(u.pos)) {
-            Some(r) => gizmos.linestrip(std::iter::once(c).chain(r.trace.iter().skip(1).map(|p| pt(*p))), couleur),
-            None => gizmos.line(c, pt(but), couleur),
-        }
-    };
     let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
     // Charte : amis en bleu horizon, mordus en cuivre, sélection en papier.
     let vert = crate::charte::AMI;
@@ -438,10 +430,8 @@ pub(super) fn dessiner_unites(
         // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
         // seul trait vers le but d'une unité choisie.
         if relief.is_none() {
-            if sel.selection.0.contains(&u.numero)
-                && let Some(b) = u.but
-            {
-                trait_vers(gizmos, c, u, b);
+            if sel.selection.0.contains(&u.numero) {
+                vers_le_but(gizmos, (v, relief), state, u, c);
             }
             continue;
         }
@@ -488,9 +478,7 @@ pub(super) fn dessiner_unites(
             }
             if sel.selection.0.contains(&u.numero) {
                 gizmos.circle(Isometry3d::from_translation(c), r * 1.3, jaune).resolution(20);
-                if let Some(b) = u.but {
-                    trait_vers(gizmos, c, u, b);
-                    let b = pt(b);
+                if let Some(b) = vers_le_but(gizmos, (v, relief), state, u, c) {
                     gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), jaune);
                 }
             }
@@ -526,9 +514,7 @@ pub(super) fn dessiner_unites(
         }
         if sel.selection.0.contains(&u.numero) {
             gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
-            if let Some(b) = u.but {
-                trait_vers(gizmos, c, u, b);
-                let b = pt(b);
+            if let Some(b) = vers_le_but(gizmos, (v, relief), state, u, c) {
                 let x = rayon;
                 gizmos.line(b - Vec3::new(x, x, 0.0), b + Vec3::new(x, x, 0.0), jaune);
                 gizmos.line(b - Vec3::new(x, -x, 0.0), b + Vec3::new(x, -x, 0.0), jaune);
@@ -536,6 +522,26 @@ pub(super) fn dessiner_unites(
         }
     }
     dessiner_tirs(state, serveur, (&pt, &tours), gizmos);
+}
+
+/// Trait de l'unité choisie `u`, dessinée en `c`, vers son but : son itinéraire réel s'il est connu, sinon tout droit.
+/// Rend le but, au sol ; `None` : elle n'en a pas.
+fn vers_le_but(
+    gizmos: &mut Gizmos,
+    (v, relief): (&Vue, Option<&Terrain>),
+    state: &ClientState,
+    u: &beta1_common::protocol::UniteVue,
+    c: Vec3,
+) -> Option<Vec3> {
+    let but = sol(v, relief, u.but?);
+    match state.itineraires.get(&u.numero).and_then(|i| i.restant(u.pos)) {
+        Some(r) => {
+            let suite = r.trace.iter().skip(1).map(|p| sol(v, relief, *p));
+            liseres::suite(gizmos, v, std::iter::once(c).chain(suite), liseres::vers_but());
+        }
+        None => liseres::trait_(gizmos, v, c, but, liseres::vers_but()),
+    }
+    Some(but)
 }
 
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,
@@ -765,8 +771,7 @@ pub(super) fn dessiner_navires(
                 (None, None) => Vec::new(),
             };
             if let Some(&b) = trace.last() {
-                let trait_ = Color::srgba(0.93, 0.89, 0.82, 0.5);
-                gizmos.linestrip(std::iter::once(c).chain(trace.iter().copied()), trait_);
+                liseres::suite(gizmos, v, std::iter::once(c).chain(trace.iter().copied()), liseres::vers_but());
                 gizmos.circle(Isometry3d::from_translation(b), 6.0_f32.max(5.0 * v.echelle), jaune).resolution(16);
             }
         }
@@ -819,7 +824,7 @@ pub(super) fn dessiner_aeronefs(
             if sel.selection.0.contains(&a.numero)
                 && let Some(b) = a.but
             {
-                gizmos.line(c, sol(v, relief, b), Color::srgba(0.93, 0.89, 0.82, 0.3));
+                liseres::trait_(gizmos, v, c, sol(v, relief, b), liseres::vers_but());
             }
             continue;
         }
@@ -887,11 +892,11 @@ pub(super) fn dessiner_aeronefs(
             let navire = a.pont.filter(|_| a.phase != PhaseVol::Pose);
             if let Some(n) = navire.and_then(|n| state.navires.iter().find(|x| x.numero == n)) {
                 let q = sol(v, relief, extrapolation.position(n.numero).unwrap_or(n.pos));
-                gizmos.line(c, q, Color::srgba(0.93, 0.89, 0.82, 0.3));
+                liseres::trait_(gizmos, v, c, q, liseres::vers_but());
             }
             if let Some(b) = a.but {
                 let b = sol(v, relief, b);
-                gizmos.line(c, b, Color::srgba(0.93, 0.89, 0.82, 0.3));
+                liseres::trait_(gizmos, v, c, b, liseres::vers_but());
                 gizmos.circle(Isometry3d::from_translation(b), r, jaune).resolution(16);
                 gizmos.line(b - cote * r * 0.5, b + cote * r * 0.5, jaune);
             }
@@ -994,7 +999,7 @@ pub(super) fn dessiner_munitions(
         }
         if choisie {
             gizmos.circle(Isometry3d::from_translation(c), 2.5 * r, jaune).resolution(16);
-            gizmos.line(c, impact, Color::srgba(0.93, 0.89, 0.82, 0.3));
+            liseres::trait_(gizmos, v, c, impact, liseres::vers_but());
             // Ce qu'elle mouille ou éclaire, ou sa distance de sécurité : éclats, souffle qui blesse (G-05).
             let leger = state.catalogue.as_ref().and_then(|c| c.sante()).map_or(1.5, |r| r.souffle_leger);
             let eclaire = bombe.and_then(|b| b.fusee).map(|f| f.rayon);

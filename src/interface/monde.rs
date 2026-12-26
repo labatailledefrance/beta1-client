@@ -9,6 +9,7 @@ use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol
 use crate::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style};
 use crate::commandement::{self, OrdreEnCours};
 use crate::itineraires::Route;
+use crate::liseres;
 use crate::symboles::Symbole;
 use crate::terrain::Terrain;
 
@@ -268,7 +269,7 @@ pub(super) fn pointilles(
             // Toujours en avant, même quand l'arrondi ramène le bord sur t.
             let fin = ((rang + 1.0) * pas - s0).max(t + 1e-3).min(l);
             if rang as i64 % 2 == 0 {
-                gizmos.line(a(t), a(fin), couleur);
+                liseres::trait_(gizmos, v, a(t), a(fin), couleur);
             }
             t = fin;
         }
@@ -288,7 +289,7 @@ pub fn circuit(
     for k in (0..N).step_by(2) {
         let a = sol(v, relief, c.point(k as f32 / N as f32));
         let b = sol(v, relief, c.point((k + 1) as f32 / N as f32));
-        gizmos.line(a, b, couleur);
+        liseres::trait_(gizmos, v, a, b, couleur);
     }
 }
 
@@ -303,10 +304,11 @@ pub fn axe_de_frappe(
     r: f32,
 ) {
     let (p, q) = (sol(v, relief, de), sol(v, relief, a));
-    gizmos.line(p, q, couleur);
+    liseres::trait_(gizmos, v, p, q, couleur);
     for c in [p, q] {
-        gizmos.line(c - (Vec3::X + Vec3::Y) * r, c + (Vec3::X + Vec3::Y) * r, couleur);
-        gizmos.line(c - (Vec3::X - Vec3::Y) * r, c + (Vec3::X - Vec3::Y) * r, couleur);
+        for d in [Vec3::X + Vec3::Y, Vec3::X - Vec3::Y] {
+            liseres::trait_(gizmos, v, c - d * r, c + d * r, couleur);
+        }
     }
 }
 
@@ -326,7 +328,7 @@ pub(super) fn cercle_au_sol(
             sol(v, relief, c.offset([r * a.cos(), r * a.sin()]))
         })
         .collect();
-    gizmos.linestrip(points, couleur);
+    liseres::suite(gizmos, v, points, couleur);
 }
 
 /// Circuit, axe ou zone de feu en cours de pose : aperçu plein, et son centre ; pour une
@@ -377,7 +379,7 @@ pub fn apercu_patrouille(
     let Some(c) = p.circuit() else { return };
     const N: usize = 160;
     let points: Vec<Vec3> = (0..=N).map(|k| sol(v, relief, c.point(k as f32 / N as f32))).collect();
-    gizmos.linestrip(points, PAPIER);
+    liseres::suite(&mut gizmos, v, points, PAPIER);
     let centre = sol(v, relief, c.centre);
     let r = 8.0 * v.echelle;
     gizmos.line(centre - Vec3::X * r, centre + Vec3::X * r, PAPIER);
