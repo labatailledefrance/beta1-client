@@ -2,11 +2,12 @@
 //! que fait chaque site d'après le serveur, ce qu'il pourrait faire d'après le catalogue, et ce qu'on en dit.
 //!
 //! Un site tenu travaille lot après lot : il prend ses matières aux dépôts de son emprise et y laisse ses
-//! produits. Le serveur en juge ; l'ordre de produire ne s'adresse à aucune unité.
+//! produits. Un engin neuf en sort avec un équipage pris dans la garnison, là où il y a une place pour lui.
+//! Le serveur en juge ; l'ordre de produire ne s'adresse à aucune unité.
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::{Catalogue, IdRessource, Recette, TypeLieu};
+use beta1_common::catalogue::{Catalogue, Engin, EnginNeuf, IdRecette, IdRessource, Recette, TypeLieu};
 use beta1_common::geo::Pos;
 use beta1_common::lieux::Lieu;
 use beta1_common::protocol::{Consigne, EtatProduction, ProductionVue, TICKS_PER_SECOND};
@@ -31,9 +32,38 @@ pub fn lots(l: &[(IdRessource, f32)], c: &Catalogue, t: &Textes) -> String {
     mots.join(", ")
 }
 
+/// Un engin que monte une recette, et son équipage : « 1 Griffon, avec un équipage de 2 ».
+fn engin(e: &EnginNeuf, c: &Catalogue, t: &Textes) -> String {
+    let nom = match e.quoi {
+        Engin::Unite(x) => t.nom_unite(c, x.0),
+        Engin::Aeronef(x) => t.nom_aeronef(c, x.0),
+        Engin::Navire(x) => t.nom_navire(c, x.0),
+    };
+    format!("1 {nom}, avec un équipage de {}", e.equipage)
+}
+
 /// Ce que prend un lot, ce qu'il donne, et en combien de temps.
 fn detail(r: &Recette, c: &Catalogue, t: &Textes) -> String {
-    format!("{} donnent {} · {}", lots(&r.intrants, c, t), lots(&r.produits, c, t), duree(r.duree))
+    let produits = (!r.produits.is_empty()).then(|| lots(&r.produits, c, t));
+    let rendu: Vec<String> = r.engin.map(|e| engin(&e, c, t)).into_iter().chain(produits).collect();
+    format!("{} donnent {} · {}", lots(&r.intrants, c, t), rendu.join(", "), duree(r.duree))
+}
+
+/// Ce qu'attend l'engin fini de ce site : un équipage, ou une place à sa taille.
+fn attente(v: &ProductionVue, c: &Catalogue) -> String {
+    let Some(e) = c.recette(IdRecette(v.recette)).and_then(|r| r.engin) else { return "fini".to_owned() };
+    if v.etat == EtatProduction::SansEquipage {
+        return format!("fini, attend un équipage : {} personnes de plus que la garnison exigée", e.equipage);
+    }
+    let place = match e.quoi {
+        Engin::Unite(_) => "de la place pour sortir",
+        Engin::Aeronef(x) if c.aeronef(x).is_some_and(|a| a.voilure_fixe.is_some()) => {
+            "un emplacement libre à sa taille"
+        }
+        Engin::Aeronef(_) => "une case dégagée devant l'usine",
+        Engin::Navire(_) => "un mouillage libre",
+    };
+    format!("fini, attend {place}")
 }
 
 /// Part faite du lot en cours, dans [0, 1].
@@ -46,6 +76,8 @@ pub fn arret(v: &ProductionVue) -> Option<&'static str> {
     match v.etat {
         EtatProduction::Manque(_) => Some("attend ses matières"),
         EtatProduction::SansCourant => Some("sans courant"),
+        EtatProduction::SansEquipage => Some("fini, attend un équipage"),
+        EtatProduction::SansPlace => Some("fini, attend une place"),
         EtatProduction::Marche | EtatProduction::SansGarnison => None,
     }
 }
@@ -61,6 +93,7 @@ pub fn phrase(v: &ProductionVue, c: &Catalogue, t: &Textes) -> String {
         EtatProduction::Manque(r) => {
             format!("arrêté à {pourcent} %, à livrer sur place : {}", t.nom_ressource(c, IdRessource(r)))
         }
+        EtatProduction::SansEquipage | EtatProduction::SansPlace => attente(v, c),
     };
     let faits = match v.lots {
         0 => String::new(),
@@ -151,6 +184,7 @@ pub(crate) mod tests {
             id: id.into(),
             intrants: vec![(IdRessource(de), 60.0)],
             produits: vec![(IdRessource(a), 30.0)],
+            engin: None,
             duree: 3_600.0,
         };
         x.recettes = vec![recette("aller", 0, 1), recette("retour", 1, 0)];
@@ -194,6 +228,40 @@ pub(crate) mod tests {
         let seule = TypeLieu { recettes: vec![IdRecette(0)], ..genre.clone() };
         let v = vue(EtatProduction::Marche, 0, 0);
         assert!(!Site::new((11, 0), &l, &seule, Some(&v), &c, &t).a_choisir());
+    }
+
+    /// Le même catalogue, dont la première recette monte un char.
+    pub(crate) fn catalogue_d_engins() -> (Catalogue, Engin) {
+        let mut x = contenu();
+        let char = x.unites.iter().position(|u| u.vehicule.is_some()).unwrap() as u16;
+        let quoi = Engin::Unite(beta1_common::catalogue::IdUnite(char));
+        x.recettes = vec![Recette {
+            id: "char".into(),
+            intrants: vec![(IdRessource(0), 60.0)],
+            produits: Vec::new(),
+            engin: Some(EnginNeuf { quoi, equipage: 3, portee: 500.0 }),
+            duree: 3_600.0,
+        }];
+        x.lieux = vec![TypeLieu { recettes: vec![IdRecette(0)], ..genre("usine", "armement", &[], 10) }];
+        (Catalogue::new(x).unwrap(), quoi)
+    }
+
+    #[test]
+    fn un_engin_neuf_attend_un_equipage_ou_une_place() {
+        let ((c, quoi), t) = (catalogue_d_engins(), Textes::default());
+        let Engin::Unite(char) = quoi else { panic!("un véhicule") };
+        let matiere = t.compte(&c, IdRessource(0), 60.0);
+        let attendu = format!("{matiere} donnent 1 {}, avec un équipage de 3 · ≈ 1 h 00", t.nom_unite(&c, char.0));
+        assert_eq!(detail(&c.recettes()[0], &c, &t), attendu);
+        assert_eq!(
+            phrase(&vue(EtatProduction::SansEquipage, 255, 1), &c, &t),
+            "recette-char : fini, attend un équipage : 3 personnes de plus que la garnison exigée · 1 lot fait"
+        );
+        assert_eq!(
+            phrase(&vue(EtatProduction::SansPlace, 255, 0), &c, &t),
+            "recette-char : fini, attend de la place pour sortir"
+        );
+        assert_eq!(arret(&vue(EtatProduction::SansPlace, 255, 0)), Some("fini, attend une place"));
     }
 
     #[test]
