@@ -9,11 +9,11 @@
 //! 2. **Reprojection** : chaque pixel non recalculé reprend l'historique là où ce point du volume
 //!    était à l'image précédente (borné par ses voisins frais : pas de traînée), sinon son voisin
 //!    frais ; tout est recalculé quand l'image change d'un coup (éclair, saut de caméra) ;
-//! 3. **Composition**, en pleine résolution : scène × transmission + lumière, puis le halo de la
-//!    boule de feu.
+//! 3. **Composition**, en pleine résolution : scène × ombre des nuages au sol × transmission + lumière, puis
+//!    le halo de la boule de feu.
 //!
 //! Sources de densité : la boule de feu et le champignon (`crate::nucleaire`), la couche
-//! nuageuse de la météo. Une texture de bruit 3D tuilable (Perlin-Worley, 128³) est calculée
+//! nuageuse de la météo (`crate::nuages`). Une texture de bruit 3D tuilable (Perlin-Worley, 128³) est calculée
 //! une fois au démarrage.
 
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -30,6 +30,8 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+
+use crate::ciel::Eclairage;
 
 /// Côté de la texture de bruit (voxels).
 const BRUIT: u32 = 128;
@@ -65,9 +67,9 @@ pub struct Volumes {
     /// Exposition de la scène (1 normale ; l'œil adapté à la boule de feu : bien moins), halo (0 à 1),
     /// position de la boule à l'écran (uv).
     pub eclair: Vec4,
-    /// Couche nuageuse : couverture (0 à 1), base, sommet (m), densité.
+    /// Couche nuageuse : seuil du bruit (0 à 1), base, sommet (m), 1 s'il y en a une.
     pub couche: Vec4,
-    /// Défilement du bruit des nuages au vent (m) ; zw : -.
+    /// Du repère du rendu à celui du bruit des nuages (m) ; zw : -.
     pub defile: Vec4,
     /// Carte du relief et des feux autour du point zéro : demi-côté (m), feux (1 si la carte en
     /// porte), rayon de la fumée de l'éclair (m), âge de la carte (s).
@@ -78,6 +80,9 @@ pub struct Volumes {
     pub clip_avant: Mat4,
     /// Image : parité (x), pixel recalculé du bloc 2 × 2 (y, 0 à 3), tout recalculer (z), -.
     pub image: Vec4,
+    /// Point visé (xy, repère du rendu) et sa distance à la caméra (m) : la couche s'ouvre autour de lui, vue de
+    /// dessus ; w : part de la lumière du sol que retire l'ombre d'un nuage.
+    pub foyer: Vec4,
 }
 
 /// Carte du relief et des feux autour du point zéro (`crate::nucleaire`) : r altitude (m),
@@ -90,6 +95,27 @@ pub struct ReliefVolumes(pub Handle<Image>);
 pub const RELIEF: u32 = 256;
 
 impl Volumes {
+    /// Réglages d'une image sans rien à dessiner : la caméra (posée en `ct`, de projection `proj`), le temps (s) et la
+    /// lumière du ciel. Rend aussi la matrice monde → clip.
+    pub fn du_ciel(ct: &Transform, proj: &Projection, temps: f32, e: Option<&Eclairage>) -> (Volumes, Mat4) {
+        let (clip_de_vue, monde_de_vue) = (proj.get_clip_from_view(), ct.to_matrix());
+        let mut u = Volumes {
+            monde_de_clip: monde_de_vue * clip_de_vue.inverse(),
+            camera: ct.translation.extend(temps.rem_euclid(1000.0)),
+            horizon: Vec4::new(0.6, 0.65, 0.7, facteur() as f32),
+            pied: Vec4::new(0.0, 0.0, 0.0, -1.0),
+            eclair: Vec4::new(1.0, 0.0, 0.0, 0.0),
+            ..default()
+        };
+        if let Some(e) = e {
+            u.soleil = Vec3::from(e.soleil).extend(e.jour.max(0.02));
+            u.lumiere = Vec3::from(e.nuages_couleur).extend(0.0);
+            u.ciel = Vec3::from(e.zenith).lerp(Vec3::from(e.horizon), 0.5).extend(3.0 / e.visibilite.max(500.0));
+            u.horizon = Vec3::from(e.horizon).extend(u.horizon.w);
+        }
+        (u, clip_de_vue * monde_de_vue.inverse())
+    }
+
     /// Quelque chose à dessiner ?
     pub fn actif(&self) -> bool {
         self.lumiere.w > 0.5
@@ -224,6 +250,9 @@ fn pipeline(
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<Volumes>(true),
+                texture_depth_2d(),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -484,7 +513,15 @@ pub(crate) fn passe(
     let bg = dev.create_bind_group(
         "volumes_compose",
         &cache.get_bind_group_layout(&p.layout_compose),
-        &BindGroupEntries::sequential((post.source, &tex.courant.0.default_view, &p.proche, u)),
+        &BindGroupEntries::sequential((
+            post.source,
+            &tex.courant.0.default_view,
+            &p.proche,
+            u,
+            prof,
+            &p.bruit,
+            &p.lineaire,
+        )),
     );
     let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("volumes_compose"),
@@ -633,7 +670,83 @@ fn bruit_3d(n: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+
     use super::*;
+
+    /// La déclaration ou la fonction qui commence par `debut` dans ce shader.
+    fn bloc<'a>(shader: &'a str, debut: &str) -> &'a str {
+        let i = shader.find(debut).unwrap();
+        &shader[i..i + shader[i..].find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn les_shaders_ont_le_meme_code_commun() {
+        let volumes = include_str!("shaders/volumes.wesl");
+        let compose = include_str!("shaders/volumes_compose.wesl");
+        let temps = include_str!("shaders/volumes_temps.wesl");
+        assert_eq!(bloc(volumes, "struct Volumes {"), bloc(compose, "struct Volumes {"));
+        assert_eq!(bloc(volumes, "struct Volumes {"), bloc(temps, "struct Volumes {"));
+        // Les nuages et leur ombre sont au même endroit.
+        assert_eq!(bloc(volumes, "fn forme("), bloc(compose, "fn forme("));
+    }
+
+    /// Un shader refusé ne se verrait qu'à l'écran : la passe disparaît, sans erreur du jeu.
+    #[test]
+    fn les_shaders_sont_valides() {
+        for corps in [
+            include_str!("shaders/volumes.wesl"),
+            include_str!("shaders/volumes_compose.wesl"),
+            include_str!("shaders/volumes_temps.wesl"),
+        ] {
+            let (_, corps) = corps.split_once("::FullscreenVertexOutput;\n").unwrap();
+            // Ce qu'ils importent de Bevy.
+            let source = format!(
+                "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }}\n{corps}"
+            );
+            let module =
+                naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            let mut v = Validator::new(ValidationFlags::all(), Capabilities::empty());
+            if let Err(e) = v.validate(&module) {
+                panic!("{}", e.emit_to_string(&source));
+            }
+        }
+    }
+
+    /// Part du ciel que bouche la couche en volume, vue du sol, pour cette couverture demandée (même calcul que
+    /// `forme` et `couche` dans `volumes.wesl`, sans le détail).
+    fn part_bouchee(bruit: &[u8], n: usize, couverture: f32) -> f32 {
+        let (seuil, epaisseur) = (crate::nuages::seuil(couverture), crate::nuages::epaisseur(couverture));
+        let lisse = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        const PAS: usize = 32;
+        let bouche = |x: usize, y: usize| {
+            let opacite: f32 = (0..PAS)
+                .map(|k| {
+                    let h = (k as f32 + 0.5) / PAS as f32;
+                    let z = ((1000.0 + h * epaisseur) / 3000.0 * n as f32) as usize % n;
+                    let r = f32::from(bruit[(z * n * n + y * n + x) * 4]) / 255.0;
+                    let profil = lisse(0.0, 0.12, h) * (1.0 - lisse(0.55, 1.0, h));
+                    ((r * profil - seuil) / 0.15).clamp(0.0, 1.0)
+                })
+                .sum();
+            opacite * epaisseur / PAS as f32 * 0.015 > 0.7
+        };
+        (0..n * n).filter(|i| bouche(i % n, i / n)).count() as f32 / (n * n) as f32
+    }
+
+    #[test]
+    fn la_couverture_est_celle_de_la_meteo() {
+        let n = 64;
+        let bruit = bruit_3d(n as u32);
+        for voulue in [0.2, 0.5, 0.8] {
+            let part = part_bouchee(&bruit, n, voulue);
+            assert!((part - voulue).abs() < 0.12, "{voulue} : {part}");
+        }
+        assert!(part_bouchee(&bruit, n, 1.0) > 0.95);
+    }
 
     #[test]
     fn bruit_tuilable_et_varie() {

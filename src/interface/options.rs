@@ -207,6 +207,7 @@ enum Ligne {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reglage {
     Pixel,
+    Nuages,
     Ombres,
     CarteOmbres,
     Cascades,
@@ -220,8 +221,9 @@ enum Reglage {
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 11] = [
+    const TOUS: [Reglage; 12] = [
         Reglage::Pixel,
+        Reglage::Nuages,
         Reglage::Ombres,
         Reglage::CarteOmbres,
         Reglage::Cascades,
@@ -237,6 +239,7 @@ impl Reglage {
     fn nom(self) -> &'static str {
         match self {
             Reglage::Pixel => "Passe pixel art",
+            Reglage::Nuages => "Nuages en volume",
             Reglage::Ombres => "Ombres",
             Reglage::CarteOmbres => "Carte d'ombres",
             Reglage::Cascades => "Cascades d'ombres",
@@ -256,6 +259,7 @@ impl Reglage {
         let km = |x: f32| format!("{} km", x.to_string().replace('.', ","));
         match self {
             Reglage::Pixel => oui(g.pixel),
+            Reglage::Nuages => oui(g.nuages),
             Reglage::Ombres => oui(g.ombres),
             Reglage::CarteOmbres => format!("{} px", g.carte_ombres),
             Reglage::Cascades => g.cascades.to_string(),
@@ -275,6 +279,7 @@ impl Reglage {
     fn note(self, g: &Graphismes) -> &'static str {
         match self {
             Reglage::Pixel if !crate::pixel::active() => "coupée par LBDF_PIXEL",
+            Reglage::Nuages if !g.nuages => "peints sur le ciel, sans ombre au sol",
             Reglage::CarteOmbres | Reglage::Cascades if !g.ombres => "sans effet : ombres coupées",
             Reglage::CarteOmbres => "plus grande : plus nettes, plus coûteuses",
             Reglage::Cascades => "plus : plus nettes de loin",
@@ -292,6 +297,7 @@ impl Reglage {
         let pas = |v: f32, (_, _, p): (f32, f32, f32)| v + p * sens as f32;
         match self {
             Reglage::Pixel => g.pixel = !g.pixel,
+            Reglage::Nuages => g.nuages = !g.nuages,
             Reglage::Ombres => g.ombres = !g.ombres,
             Reglage::CarteOmbres => {
                 let rang = |t: usize| CARTES_OMBRES.iter().position(|&c| c == t);

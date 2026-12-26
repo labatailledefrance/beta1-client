@@ -87,6 +87,7 @@ pub mod mobilisation;
 pub mod modeles_arbres;
 pub mod modeles_vehicules;
 pub mod nombres;
+pub mod nuages;
 pub mod options;
 pub mod ordres;
 pub mod organigramme;

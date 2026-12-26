@@ -30,6 +30,7 @@ struct Volumes {
     vent_haut: vec4<f32>,
     clip_avant: mat4x4<f32>,
     image: vec4<f32>,
+    foyer: vec4<f32>,
 }
 
 @group(0) @binding(0) var prof: texture_depth_2d;
@@ -47,7 +48,7 @@ const SIGMA_JUPE: f32 = 0.003;
 const SIGMA_CONDENSATION: f32 = 0.004;
 const SIGMA_FUMEE: f32 = 0.0035;
 const SIGMA_ECLAIR: f32 = 0.004;
-const SIGMA_COUCHE: f32 = 0.006;
+const SIGMA_COUCHE: f32 = 0.015;
 
 fn hache(p: vec2<u32>) -> f32 {
     var v = p.x * 747796405u + p.y * 2891336453u + 12345u;
@@ -261,21 +262,36 @@ fn condensation(q: vec3<f32>) -> f32 {
     return sat(1.0 - d) * op * (0.4 + 0.8 * n.g);
 }
 
+// Densité de la couche nuageuse, sans détail ; `p` absolu (repère du rendu). Même code dans `volumes.wesl` et
+// `volumes_compose.wesl` : l'ombre au sol est celle du nuage qu'on voit.
+fn forme(p: vec3<f32>) -> f32 {
+    let h = (p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0);
+    let profil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, h));
+    let q = (p + vec3(u.defile.xy, 0.0)) / vec3(9000.0, 9000.0, 3000.0);
+    let n = textureSampleLevel(bruit, echant, q, 0.0).r;
+    return clamp((n * profil - u.couche.x) / 0.15, 0.0, 1.0);
+}
+
+// Part de la couche que voit ce rayon : vue de dessus, elle s'ouvre autour du point visé.
+var<private> ouverte: f32 = 1.0;
+
+fn ouverture(d: vec3<f32>, cible: vec3<f32>) -> f32 {
+    if d.z >= 0.0 {
+        return 1.0;
+    }
+    return smoothstep(0.8, 2.2, length(cible.xy - u.foyer.xy) / max(u.foyer.z, 1.0));
+}
+
 // Couche nuageuse de la météo ; `p` absolu (repère du rendu).
 fn couche(p: vec3<f32>, detail: bool) -> f32 {
-    let cv = u.couche.x;
-    if cv < 0.01 || p.z < u.couche.y || p.z > u.couche.z {
+    if u.couche.w <= 0.0 || p.z < u.couche.y || p.z > u.couche.z {
         return 0.0;
     }
-    let h = (p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0);
-    let profil = smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.55, h);
-    let pa = p + vec3(u.defile.xy, 0.0);
-    let n = b(pa / vec3(9000.0, 9000.0, 3000.0));
     // Estompée au loin : pas de bord à la fin de la marche (80 km).
-    let loin = smoothstep(80000.0, 40000.0, length(p.xy - u.camera.xy));
-    var dens = sat((n.r * profil - (1.0 - cv)) / max(cv, 0.05)) * loin;
+    let loin = 1.0 - smoothstep(40000.0, 80000.0, length(p.xy - u.camera.xy));
+    var dens = forme(p) * loin * ouverte;
     if detail && dens > 0.0 {
-        let h2 = b(pa / 1100.0);
+        let h2 = b((p + vec3(u.defile.xy, 0.0)) / 1100.0);
         dens = sat(dens - (1.0 - h2.g) * 0.4 * (1.0 - dens));
     }
     // Le champignon a percé la couche : trou autour de la colonne et de la tête.
@@ -284,7 +300,7 @@ fn couche(p: vec3<f32>, detail: bool) -> f32 {
         let trou = (u.tore.y + u.tore.z) * (1.0 + u.tore.w);
         dens *= smoothstep(0.7 * trou, 1.3 * trou, rh) + select(1.0, 0.0, u.tore.x + u.tore.z > p.z - u.pied.z);
     }
-    return dens * u.couche.w;
+    return dens;
 }
 
 // Un échantillon du volume.
@@ -477,7 +493,8 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         s = cylindre(o, d, u.pied.xy, rs + 100.0, u.pied.z - 400.0, u.pied.z + hs);
     }
     var l = vec2(1.0, -1.0);
-    if u.couche.x > 0.01 {
+    ouverte = ouverture(d, cible);
+    if u.couche.w > 0.0 && ouverte > 0.01 {
         l = dalle(o, d, u.couche.y, u.couche.z, 80000.0);
     }
     e.y = min(e.y, scene);

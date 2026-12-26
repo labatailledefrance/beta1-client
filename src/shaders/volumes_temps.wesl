@@ -26,6 +26,7 @@ struct Volumes {
     vent_haut: vec4<f32>,
     clip_avant: mat4x4<f32>,
     image: vec4<f32>,
+    foyer: vec4<f32>,
 }
 
 @group(0) @binding(0) var nouveau: texture_2d<f32>;
@@ -58,15 +59,22 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     var decalages = array<vec2<i32>, 4>(vec2(0, 0), vec2(1, 1), vec2(1, 0), vec2(0, 1));
     let o = decalages[u32(u.image.y) & 3u];
     let bloc = px & vec2(~1);
-    let frais = all((px & vec2(1)) == o);
-    // Les pixels frais de ce bloc et des trois voisins (vers le bas et la droite) : bornes.
+    let calcule = (px & vec2(1)) == o;
+    let frais = all(calcule);
+    // Les pixels frais qui entourent celui-ci, de tous les côtés : bornes.
     var mini = vec4(1.0e9);
     var maxi = vec4(-1.0e9);
-    for (var k = 0; k < 4; k++) {
-        let q = clamp(bloc + o + vec2(k & 1, k >> 1) * 2, vec2(0), m);
-        let c = textureLoad(nouveau, q, 0);
-        mini = min(mini, c);
-        maxi = max(maxi, c);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            // Sur une ligne ou une colonne recalculée, les frais sont à deux pixels ; sinon, de part et d'autre.
+            if (i == 0 && !calcule.x) || (j == 0 && !calcule.y) {
+                continue;
+            }
+            let ecart = vec2(i, j) * select(vec2(1), vec2(2), calcule);
+            let c = textureLoad(nouveau, clamp(px + ecart, vec2(0), m), 0);
+            mini = min(mini, c);
+            maxi = max(maxi, c);
+        }
     }
     let q0 = clamp(bloc + o, vec2(0), m);
     let c_frais = textureLoad(nouveau, q0, 0);
@@ -91,8 +99,9 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
             ok = true;
         }
     }
-    // Bornée par les voisins frais (avec un peu de marge) : rien de ce qui a disparu ne reste.
-    let marge = (maxi - mini) * 0.1 + vec4(0.02);
+    // Bornée par les voisins frais : rien de ce qui a disparu ne reste. La marge suit leur lumière : fixe, elle
+    // cernerait les nuages de tirets la nuit.
+    let marge = (maxi - mini) * 0.1 + maxi * 0.02;
     hist = clamp(hist, mini - marge, maxi + marge);
     if frais {
         return sortie(select(c_ici, mix(hist, c_ici, 0.5), ok), d_ici);

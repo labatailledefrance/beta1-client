@@ -33,8 +33,7 @@
 //! - `LBDF_P27_TEMPS=facteur` : temps de l'explosion accéléré ou ralenti ;
 //! - `LBDF_P27_AGES=a,b,c…` et `LBDF_P27_INTERVALLE=s` : l'âge fixé à `a`, puis `b`… toutes
 //!   les `s` secondes (captures) ;
-//! - `LBDF_P27_OMBRES=0` : lumière de la boule sans ombres ; `LBDF_P27_NUAGES=1` : couche
-//!   nuageuse volumétrique (pas encore en jeu : météo v2, A-11) ;
+//! - `LBDF_P27_OMBRES=0` : lumière de la boule sans ombres ;
 //! - `LBDF_P27_FEUX=fichier.bin` : carte des feux allumés et du relief autour du point zéro,
 //!   écrite par `p27_allumage --raster` (en attendant que le serveur l'envoie) ;
 //! - `LBDF_P27_CAMERA=sol` : caméra au sol pilotée par les commandes du jeu : l'œil au point
@@ -237,8 +236,6 @@ pub struct Nucleaire {
     age_avant: f32,
     /// Lumière de la boule de feu.
     lumiere: Option<Entity>,
-    /// Défilement des nuages (m).
-    defile: Vec2,
     /// Explosion dont le grondement est joué (son début).
     entendue: Option<f64>,
     /// Exposition de la scène (1 : normale ; l'œil adapté à la boule de feu : bien moins).
@@ -286,7 +283,6 @@ impl Default for Nucleaire {
             intervalle: env("LBDF_P27_INTERVALLE").and_then(|v| v.parse().ok()).unwrap_or(8.0),
             age_avant: -1.0,
             lumiere: None,
-            defile: Vec2::ZERO,
             entendue: None,
             exposition: 1.0,
             carte: None,
@@ -329,12 +325,6 @@ fn dessinee(detonations: &[Detonation], horloge: f64, centre: Option<Pos>) -> Op
     let loin = |d: &&Detonation| centre.map_or(0.0, |c| c.distance(d.pied));
     let jeunes = vivantes.clone().filter(|d| horloge - d.debut < 60.0);
     jeunes.min_by(|a, b| loin(a).total_cmp(&loin(b))).or_else(|| vivantes.min_by(|a, b| loin(a).total_cmp(&loin(b))))
-}
-
-/// Nuages volumétriques de la météo voulus (`LBDF_P27_NUAGES=0` les coupe) ?
-pub fn nuages_volumetriques() -> bool {
-    static N: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("LBDF_P27_NUAGES").is_ok_and(|v| v == "1"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -542,6 +532,7 @@ fn animer(
     mut mats: ResMut<Assets<crate::rendu::MatArbre>>,
     relief: Option<Res<crate::volumes::ReliefVolumes>>,
     mut images: ResMut<Assets<Image>>,
+    (nuages, imposee): (Res<crate::nuages::Nuages>, Res<crate::ciel_rendu::HeureImposee>),
     (mut grondements, volumes_son): (
         ResMut<Assets<crate::grondement::Grondement>>,
         Option<Res<crate::options::Volumes>>,
@@ -554,47 +545,15 @@ fn animer(
     let m = s.meteo;
     let epilepsie = crate::accessibilite::epilepsie();
     // Éclairage du ciel de l'heure (mêmes couleurs que le ciel et les nuages du dôme).
-    let heure = s.heure(0.0).map(|h| {
-        std::env::var("LBDF_HEURE")
-            .ok()
-            .and_then(|x| x.parse::<f64>().ok())
-            .map_or(h, |x| h - h.rem_euclid(86_400_000) + (x * 3_600_000.0) as i64)
-    });
     let Some(g) = beta1_common::geodesie::geo_de(v.centre) else { return };
     let zone = v.centre.tile.zone();
+    let heure = s.heure(0.0).map(|h| crate::ciel_rendu::heure_montree(&imposee, zone, h));
     let e = heure.map(|h| crate::ciel::eclairage(h, zone, g, &m));
 
-    // Matrice clip → monde.
-    let clip_de_vue = proj.get_clip_from_view();
-    let monde_de_clip = ct.to_matrix() * clip_de_vue.inverse();
-    let clip_de_monde = clip_de_vue * ct.to_matrix().inverse();
-    let mut u = Volumes {
-        monde_de_clip,
-        camera: ct.translation.extend((temps.elapsed_secs_wrapped()).rem_euclid(1000.0)),
-        horizon: Vec4::new(0.6, 0.65, 0.7, crate::volumes::facteur() as f32),
-        pied: Vec4::new(0.0, 0.0, 0.0, -1.0),
-        eclair: Vec4::new(1.0, 0.0, 0.0, 0.0),
-        ..default()
-    };
+    let (mut u, clip_de_monde) = Volumes::du_ciel(ct, proj, temps.elapsed_secs_wrapped(), e.as_ref());
     let mut exposition_voulue = 1.0f32;
     let lux_soleil = e.map_or(10_000.0, |e| e.lux);
-    if let Some(e) = &e {
-        u.soleil = Vec3::from(e.soleil).extend(e.jour.max(0.02));
-        u.lumiere = Vec3::from(e.nuages_couleur).extend(0.0);
-        u.ciel = Vec3::from(e.zenith).lerp(Vec3::from(e.horizon), 0.5).extend(3.0 / e.visibilite.max(500.0));
-        u.horizon = Vec3::from(e.horizon).extend(u.horizon.w);
-    }
-    // Couche nuageuse de la météo (provisoire, avant le format v2 : base et sommet supposés).
-    let (est, nord) = crate::ciel::repere(zone, g);
-    let au_repere = |[e, n]: [f32; 2]| Vec2::new(e * est[0] + n * nord[0], e * est[1] + n * nord[1]);
-    let vent = au_repere(m.vent_ms());
-    n.defile += vent * 2.0 * temps.delta_secs();
-    n.defile = n.defile.map(|x| x.rem_euclid(9000.0 * 128.0));
-    if nuages_volumetriques() {
-        let couverture = f32::from(m.nuages) / 100.0;
-        u.couche = Vec4::new(couverture, 900.0, 2300.0, 1.0);
-        u.defile = (-n.defile).extend(0.0).extend(0.0);
-    }
+    nuages.poser(&mut u, v, e.as_ref().map_or(0.0, |e| e.jour));
 
     // L'explosion dessinée.
     let det = dessinee(&n.detonations, n.horloge, n.centre);
@@ -678,7 +637,9 @@ fn animer(
             }
             u.relief = Vec4::new(demi, if d.feux.is_some() { 1.0 } else { 0.0 }, r_eclair, 0.0);
             // Le vent là où le nuage se stabilise.
-            u.vent_haut = au_repere(m.vent_a(l.nuage(STABILISE).centre)).extend(0.0).extend(0.0);
+            let (est, nord) = crate::ciel::repere(zone, g);
+            let [ve, vn] = m.vent_a(l.nuage(STABILISE).centre);
+            u.vent_haut = (Vec2::from(est) * ve + Vec2::from(nord) * vn).extend(0.0).extend(0.0);
             u.boule = Vec4::new(nuage.centre.min(l.hauteur + 0.3 * age * age), rb, kelvins, eclat);
             u.tore = Vec4::new(nuage.centre, nuage.rayon, nuage.epaisseur, nuage.etalement);
             u.colonne = Vec4::new(nuage.colonne, nuage.rayon_colonne, jupe, 80.0 + 0.06 * jupe);
@@ -781,7 +742,7 @@ fn animer(
     );
     n.images += 1;
     n.clip_avant = Some((clip_de_monde, ct.translation));
-    u.lumiere.w = if u.pied.w >= 0.0 || (nuages_volumetriques() && u.couche.x > 0.01) { 1.0 } else { 0.0 };
+    u.lumiere.w = if u.pied.w >= 0.0 || u.couche.w > 0.0 { 1.0 } else { 0.0 };
     match vol {
         Some(mut vv) => *vv = u,
         None => {
