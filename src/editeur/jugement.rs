@@ -282,6 +282,7 @@ mod tests {
             entretien: None,
             ravitailleur: None,
             perche: false,
+            catapulte: false,
             ecopage: None,
             guidage: 0.0,
             plafond: 0.0,
