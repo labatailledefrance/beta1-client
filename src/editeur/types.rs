@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use beta1_common::affichage::GenreModele;
-use beta1_common::catalogue::{Catalogue, Categorie, IdFormation, IdUnite, PontEnvol, TypeBombe};
+use beta1_common::catalogue::{
+    Cargaison, Catalogue, Categorie, IdFormation, IdUnite, PontEnvol, TypeBombe, UniteCompte,
+};
 use beta1_common::lieux::DU_SCENARIO;
 use beta1_common::protocol::Echelon;
 use bevy::prelude::{Res, ResMut, Resource, info};
@@ -69,6 +71,8 @@ pub(super) struct TypeNavire {
     pub(super) colons: u16,
     /// Masse qu'il porte en cale (kg).
     pub(super) charge: f32,
+    /// Ce que ses cales prennent.
+    pub(super) cargaison: Cargaison,
     pub(super) pont: Option<PontEnvol>,
 }
 
@@ -124,6 +128,8 @@ pub(super) struct Types {
     pub(super) ressources: Vec<(String, String)>,
     /// Masse d'une unité de chaque ressource (kg).
     pub(super) masses: BTreeMap<String, f32>,
+    /// En quoi chacune se compte.
+    pub(super) unites_compte: BTreeMap<String, UniteCompte>,
     /// Catégories des lieux qu'un scénario ajoute : (identifiant, nom), dans l'ordre du catalogue.
     pub(super) categories: Vec<(String, String)>,
     /// Missiles balistiques d'un SNLE : (identifiant, nom).
@@ -182,6 +188,7 @@ impl Types {
                     places: [n.passagers, n.vehicules, n.embarcations],
                     colons: n.colons,
                     charge: n.charge,
+                    cargaison: n.cargaison,
                     pont: n.pont.clone(),
                 },
             );
@@ -217,6 +224,7 @@ impl Types {
         let ajoutees = c.categories_lieux().filter(|id| !DU_SCENARIO.contains(id));
         types.categories = ajoutees.map(|id| (id.to_owned(), textes.nom_categorie(id))).collect();
         types.masses = c.ressources().iter().map(|r| (r.id.clone(), r.masse)).collect();
+        types.unites_compte = c.ressources().iter().map(|r| (r.id.clone(), r.unite)).collect();
         let balistique = |b: &&TypeBombe| b.nucleaire.as_ref().is_some_and(|n| n.balistique.is_some());
         types.missiles = c
             .bombes()
