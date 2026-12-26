@@ -209,6 +209,7 @@ enum Reglage {
     Pixel,
     TaillePixel,
     Nuages,
+    Fumees,
     Ombres,
     CarteOmbres,
     Cascades,
@@ -222,10 +223,11 @@ enum Reglage {
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 13] = [
+    const TOUS: [Reglage; 14] = [
         Reglage::Pixel,
         Reglage::TaillePixel,
         Reglage::Nuages,
+        Reglage::Fumees,
         Reglage::Ombres,
         Reglage::CarteOmbres,
         Reglage::Cascades,
@@ -243,6 +245,7 @@ impl Reglage {
             Reglage::Pixel => "Passe pixel art",
             Reglage::TaillePixel => "Taille du pixel",
             Reglage::Nuages => "Nuages en volume",
+            Reglage::Fumees => "Fumée des incendies en volume",
             Reglage::Ombres => "Ombres",
             Reglage::CarteOmbres => "Carte d'ombres",
             Reglage::Cascades => "Cascades d'ombres",
@@ -264,6 +267,7 @@ impl Reglage {
             Reglage::Pixel => oui(g.pixel),
             Reglage::TaillePixel => format!("{} px", g.taille_pixel),
             Reglage::Nuages => oui(g.nuages),
+            Reglage::Fumees => oui(g.fumees),
             Reglage::Ombres => oui(g.ombres),
             Reglage::CarteOmbres => format!("{} px", g.carte_ombres),
             Reglage::Cascades => g.cascades.to_string(),
@@ -286,6 +290,7 @@ impl Reglage {
             Reglage::TaillePixel if !g.pixel => "sans effet : passe coupée",
             Reglage::TaillePixel => "plus gros : plus rétro, moins lisible",
             Reglage::Nuages if !g.nuages => "peints sur le ciel, sans ombre au sol",
+            Reglage::Fumees if !g.fumees => "de près seulement",
             Reglage::CarteOmbres | Reglage::Cascades if !g.ombres => "sans effet : ombres coupées",
             Reglage::CarteOmbres => "plus grande : plus nettes, plus coûteuses",
             Reglage::Cascades => "plus : plus nettes de loin",
@@ -305,6 +310,7 @@ impl Reglage {
             Reglage::Pixel => g.pixel = !g.pixel,
             Reglage::TaillePixel => g.taille_pixel = (i32::from(g.taille_pixel) + sens).max(1) as u8,
             Reglage::Nuages => g.nuages = !g.nuages,
+            Reglage::Fumees => g.fumees = !g.fumees,
             Reglage::Ombres => g.ombres = !g.ombres,
             Reglage::CarteOmbres => {
                 let rang = |t: usize| CARTES_OMBRES.iter().position(|&c| c == t);

@@ -31,7 +31,7 @@ use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMa
 use crate::reseau::Requetes;
 
 /// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle).
-const LOIN: f32 = 350.0;
+pub(crate) const LOIN: f32 = 350.0;
 /// Vitesse du rotor principal (rad/s) ; rotor de queue et hélices, plus vite.
 const VITESSE_ROTOR: f32 = 9.0;
 const VITESSE_QUEUE: f32 = 27.0;

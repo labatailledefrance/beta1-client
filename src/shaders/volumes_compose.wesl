@@ -24,6 +24,10 @@ struct Volumes {
     clip_avant: mat4x4<f32>,
     image: vec4<f32>,
     foyer: vec4<f32>,
+    feux: vec4<f32>,
+    panache: vec4<f32>,
+    volutes: vec4<f32>,
+    vent_feux: vec4<f32>,
 }
 
 @group(0) @binding(0) var ecran: texture_2d<f32>;

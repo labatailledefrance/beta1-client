@@ -476,6 +476,7 @@ pub(crate) mod tests {
             mobilier: Vec::new(),
             civils: None,
             lieux,
+            sieges: Vec::new(),
         };
         Affichage::new(contenu).unwrap_or_else(|_| panic!())
     }

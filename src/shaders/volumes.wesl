@@ -1,8 +1,8 @@
 // Moteur volumétrique (E-01, P-27), passe en basse résolution : lancer de rayons dans la boule
 // de feu, le champignon (tore qui roule, chapeau, enclume, lobes irréguliers, penché par le vent
 // en altitude), la colonne, la jupe de poussière, la fumée de l'éclair et les panaches des feux
-// (au-dessus du sol local : carte du relief), le nuage de condensation et la couche nuageuse de la
-// météo. Sortie : lumière (rgb, au-delà de 1 pour la boule de feu) et transmission (a), arrêtées
+// (au-dessus du sol local : carte du relief), le nuage de condensation, la couche nuageuse de la
+// météo et la fumée des grands incendies (carte des feux, `crate::panaches`). Sortie : lumière (rgb, au-delà de 1 pour la boule de feu) et transmission (a), arrêtées
 // à la profondeur de la scène.
 //
 // Intégration : à chaque pas, opacité a = 1 − exp(−σρ ds), lumière += T·a·S, T *= 1 − a, où S
@@ -31,6 +31,10 @@ struct Volumes {
     clip_avant: mat4x4<f32>,
     image: vec4<f32>,
     foyer: vec4<f32>,
+    feux: vec4<f32>,
+    panache: vec4<f32>,
+    volutes: vec4<f32>,
+    vent_feux: vec4<f32>,
 }
 
 @group(0) @binding(0) var prof: texture_depth_2d;
@@ -38,6 +42,7 @@ struct Volumes {
 @group(0) @binding(2) var echant: sampler;
 @group(0) @binding(3) var<uniform> u: Volumes;
 @group(0) @binding(4) var carte: texture_2d<f32>;
+@group(0) @binding(5) var carte_feux: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 // Extinction (1/m) pour une densité de 1.
@@ -49,6 +54,8 @@ const SIGMA_CONDENSATION: f32 = 0.004;
 const SIGMA_FUMEE: f32 = 0.0035;
 const SIGMA_ECLAIR: f32 = 0.004;
 const SIGMA_COUCHE: f32 = 0.015;
+const SIGMA_PANACHE: f32 = 0.006;
+const SIGMA_PYROCUMULUS: f32 = 0.012;
 
 fn hache(p: vec2<u32>) -> f32 {
     var v = p.x * 747796405u + p.y * 2891336453u + 12345u;
@@ -303,6 +310,85 @@ fn couche(p: vec3<f32>, detail: bool) -> f32 {
     return dens;
 }
 
+// Carte des feux en `xy` (repère du rendu) : part en feu, part alentour, hauteur que la fumée a atteinte (m),
+// altitude du sol (m).
+fn feux_en(xy: vec2<f32>) -> vec4<f32> {
+    let uv = (xy - u.feux.xy) / (2.0 * u.feux.z) + 0.5;
+    let bord = 0.5 / f32(textureDimensions(carte_feux).x);
+    return textureSampleLevel(carte_feux, echant, clamp(uv, vec2(bord), vec2(1.0 - bord)), 0.0);
+}
+
+// Fumée des grands incendies, sans bruit : celle qui est à la hauteur `h` vient d'un feu en amont du vent, et n'est pas
+// plus haut que la carte ne le dit ; `trouble` (0 à 1, signé) déforme la colonne, de plus en plus en montant.
+struct Panache {
+    // Forme (0 à 1), ce qu'il en reste une fois diluée dans la traîne, hauteur au-dessus du sol (m), part en feu dessous.
+    forme: f32,
+    reste: f32,
+    h: f32,
+    feu: f32,
+}
+
+fn panache(p: vec3<f32>, trouble: vec2<f32>) -> Panache {
+    var s: Panache;
+    s.h = p.z - feux_en(p.xy).a;
+    s.reste = 1.0;
+    if s.h < 0.0 {
+        return s;
+    }
+    let source = p.xy - u.vent_feux.xy * (s.h / u.vent_feux.z) + trouble * (60.0 + 0.22 * s.h);
+    let ici = feux_en(source);
+    s.feu = ici.r;
+    // Près du sol, la fumée de chaque foyer ; plus haut, une seule masse, qui s'évase.
+    let r = s.h / max(ici.b, 1.0);
+    let f = mix(ici.r, ici.g, smoothstep(0.0, 900.0, s.h));
+    s.forme = sat(f * (5.0 + 22.0 * sat(r))) * (1.0 - smoothstep(0.8, 1.12, r));
+    // Traîne : ce qui a fini de monter plus tôt, en amont, glisse à la hauteur atteinte.
+    let pas = u.vent_feux.xy / max(length(u.vent_feux.xy), 0.1) * u.feux.w / 5.0;
+    for (var k = 1; k <= 5; k++) {
+        let a = feux_en(source - pas * f32(k));
+        let e = (s.h / max(a.b, 1.0) - 0.86) / (0.18 + 0.04 * f32(k));
+        let q = sat(a.g * 20.0) * sat(1.3 - 1.3 * e * e);
+        if q > s.forme {
+            s.forme = q;
+            s.reste = 1.0 - 0.16 * f32(k);
+        }
+    }
+    return s;
+}
+
+// Part de cette fumée qui s'est condensée : la tête blanche du pyrocumulus.
+fn condensee(h: f32) -> f32 {
+    return smoothstep(u.volutes.w, u.volutes.w + 500.0, h);
+}
+
+fn dans_les_fumees(p: vec3<f32>) -> bool {
+    return u.feux.w > 0.0 && p.z > u.vent_feux.w && p.z < u.panache.w && distance(p.xy, u.panache.xy) < u.panache.z;
+}
+
+// Fumée des grands incendies : densité, part condensée, lueur des flammes à la base. Elle s'efface à l'approche : de
+// près, les planches animées prennent le relais, et rien ne cache ce que l'on commande.
+fn incendie(p: vec3<f32>, detail: bool) -> vec3<f32> {
+    let loin = smoothstep(600.0, 1800.0, distance(p, u.camera.xyz));
+    if loin <= 0.0 || !dans_les_fumees(p) {
+        return vec3(0.0);
+    }
+    let q = p + u.volutes.xyz;
+    let trouble = vec2(b(q / 2000.0 + vec3(0.13, 0.71, 0.29)).r, b(q / 2000.0 + vec3(0.61, 0.07, 0.83)).r) - 0.4;
+    let s = panache(p, 2.0 * trouble);
+    // Lueur des flammes sous la fumée : la nuit surtout.
+    let lueur = sat(s.feu * 4.0) * exp(-max(s.h, 0.0) / 120.0) * (1.0 - 0.85 * u.soleil.w) * loin;
+    if s.forme <= 0.0 {
+        return vec3(0.0, 0.0, lueur);
+    }
+    let n = b(q / vec3(1000.0, 1000.0, 1500.0) + vec3(0.3, 0.6, 0.1));
+    let bosses = 0.6 * n.g + 0.4 * n.b;
+    var dens = sat((s.forme - (1.0 - n.r) * 0.35 - (1.0 - bosses) * 0.3) / 0.45);
+    if detail && dens > 0.0 {
+        dens = sat(dens - (1.0 - b(q / 250.0 + vec3(0.1, 0.4, 0.2)).g) * 0.45 * (1.0 - dens));
+    }
+    return vec3(dens * s.reste * smoothstep(20.0, 150.0, s.h) * loin, condensee(s.h), lueur);
+}
+
 // Un échantillon du volume.
 struct Ech {
     ext: f32,
@@ -374,6 +460,16 @@ fn echantillon(p: vec3<f32>, detail: bool) -> Ech {
             e.lueur = fu.y;
         }
     }
+    let i = incendie(p, detail);
+    e.lueur = max(e.lueur, i.z);
+    if i.x > 0.0 {
+        let x = i.x * mix(SIGMA_PANACHE, SIGMA_PYROCUMULUS, i.y);
+        // Brun sombre à la base, plus claire à mesure qu'elle se dilue, blanche où elle se condense.
+        let brune = vec3(0.17, 0.145, 0.125) * (1.0 + 1.1 * smoothstep(0.0, 2500.0, p.z - u.vent_feux.w));
+        e.ext += x;
+        e.albedo += mix(brune, vec3(0.9, 0.9, 0.92), i.y) * x;
+        poids += x;
+    }
     let n = couche(p, detail);
     if n > 0.0 {
         let x = n * SIGMA_COUCHE;
@@ -387,12 +483,16 @@ fn echantillon(p: vec3<f32>, detail: bool) -> Ech {
     return e;
 }
 
-// Extinction pour la lumière du soleil : la tête et la couche nuageuse seulement (les effets au
+// Extinction pour la lumière du soleil : la tête, la couche nuageuse et la fumée des incendies seulement (les effets au
 // ras du sol s'ombrent peu eux-mêmes, et coûtent la carte du relief).
 fn ext_ombre(p: vec3<f32>) -> f32 {
     var x = 0.0;
     if u.pied.w >= 0.0 {
         x += tete(p - u.pied.xyz, false).x * mix(SIGMA_BOULE, SIGMA_TETE, u.roule.y);
+    }
+    if dans_les_fumees(p) {
+        let s = panache(p, vec2(0.0));
+        x += s.forme * s.reste * 0.6 * mix(SIGMA_PANACHE, SIGMA_PYROCUMULUS, condensee(s.h));
     }
     return x + couche(p, false) * SIGMA_COUCHE;
 }
@@ -477,7 +577,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     let d = normalize(cible - o);
     let scene = select(length(cible - o), 1.0e7, profondeur <= 1e-7);
 
-    // Intervalles : tête (et colonne, condensation), effets au sol, couche nuageuse.
+    // Intervalles : tête (et colonne, condensation), effets au sol, couche nuageuse, fumée des incendies.
     var e = vec2(1.0, -1.0);
     var s = vec2(1.0, -1.0);
     if u.pied.w >= 0.0 {
@@ -497,17 +597,24 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     if u.couche.w > 0.0 && ouverte > 0.01 {
         l = dalle(o, d, u.couche.y, u.couche.z, 80000.0);
     }
+    var i = vec2(1.0, -1.0);
+    if u.feux.w > 0.0 {
+        i = cylindre(o, d, u.panache.xy, u.panache.z, u.vent_feux.w, u.panache.w);
+    }
     e.y = min(e.y, scene);
     s.y = min(s.y, scene);
     l.y = min(l.y, scene);
+    i.y = min(i.y, scene);
     let e_ok = e.y > e.x;
     let s_ok = s.y > s.x;
     let l_ok = l.y > l.x;
-    if !e_ok && !s_ok && !l_ok {
+    let i_ok = i.y > i.x;
+    if !e_ok && !s_ok && !l_ok && !i_ok {
         return vide;
     }
-    let debut = min(min(select(1e9, e.x, e_ok), select(1e9, s.x, s_ok)), select(1e9, l.x, l_ok));
-    let fin = max(max(select(-1e9, e.y, e_ok), select(-1e9, s.y, s_ok)), select(-1e9, l.y, l_ok));
+    let debut = min(min(select(1e9, e.x, e_ok), select(1e9, s.x, s_ok)), min(select(1e9, l.x, l_ok), select(1e9, i.x, i_ok)));
+    let fin = max(max(select(-1e9, e.y, e_ok), select(-1e9, s.y, s_ok)), max(select(-1e9, l.y, l_ok), select(-1e9, i.y, i_ok)));
+    let pas_i = max((i.y - i.x) / 48.0, 20.0);
     let pas_e = max((e.y - e.x) / 80.0, 4.0);
     let pas_s = max((s.y - s.x) / 48.0, 20.0);
     let pas_l = max((l.y - l.x) / 40.0, 40.0);
@@ -531,12 +638,14 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         let de = e_ok && dedans(e, t);
         let ds = s_ok && dedans(s, t);
         let dl = l_ok && dedans(l, t);
-        if !de && !ds && !dl {
+        let di = i_ok && dedans(i, t);
+        if !de && !ds && !dl && !di {
             // Saut vers le prochain intervalle.
             var suivant = fin;
             if e_ok && e.x > t { suivant = min(suivant, e.x); }
             if s_ok && s.x > t { suivant = min(suivant, s.x); }
             if l_ok && l.x > t { suivant = min(suivant, l.x); }
+            if i_ok && i.x > t { suivant = min(suivant, i.x); }
             t = suivant + 0.01;
             continue;
         }
@@ -544,6 +653,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         if de { pas = min(pas, pas_e); }
         if ds { pas = min(pas, pas_s); }
         if dl { pas = min(pas, pas_l); }
+        if di { pas = min(pas, pas_i); }
         let p = o + d * (t + pas * jitter);
         let ech = echantillon(p, true);
         if ech.ext > 1e-6 {

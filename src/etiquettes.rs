@@ -1,5 +1,5 @@
 //! Étiquettes au-dessus des toits : ce que la vue 3D dit d'un bâtiment sans qu'on y clique. Des bâtiments proches à
-//! l'écran n'en ont qu'une, à leur total. Chaque domaine a les siennes ([`crate::colons`], [`crate::occupes`]).
+//! l'écran n'en ont qu'une, à leur total. Chaque domaine a les siennes ([`crate::colons`], [`crate::occupes`]), les ports aussi ([`crate::ports`]).
 
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
@@ -107,13 +107,18 @@ impl Regard<'_, '_> {
         Some(self.fenetres.single().ok()?.cursor_position()? / crate::accessibilite::echelle_ui())
     }
 
+    /// Taille de l'écran (px d'interface).
+    pub fn taille(&self) -> Option<Vec2> {
+        let f = self.fenetres.single().ok()?;
+        Some(Vec2::new(f.width(), f.height()) / crate::accessibilite::echelle_ui())
+    }
+
     /// Étiquettes de ces toits ; aucune sur le globe, ni de trop loin ; `None` : rien n'est encore dessiné.
     pub fn etiquettes<T: Copy + AddAssign>(&self, toits: &[Toit<T>]) -> Option<Vec<Etiquette<T>>> {
-        let (Some(_), Ok(_), Ok(f)) = (&self.vue.0, self.cameras.single(), self.fenetres.single()) else {
+        let (Some(_), Ok(_), Some(taille)) = (&self.vue.0, self.cameras.single(), self.taille()) else {
             return None;
         };
         let Some(v) = self.de_pres(PORTEE) else { return Some(Vec::new()) };
-        let taille = Vec2::new(f.width(), f.height()) / crate::accessibilite::echelle_ui();
         let ici = toits.iter().filter(|(p, ..)| p.tile.zone() == v.zone());
         let places = ici.filter_map(|&(p, hauteur, x)| {
             let toit = sol(v, Some(&*self.terrain), p) + Vec3::Z * (hauteur + AU_DESSUS);

@@ -54,7 +54,8 @@ use beta1_common::nucleaire::{self, Explosion};
 use crate::app::{CameraPrincipale, StateRes, VueRes};
 use crate::rendu::Souffle;
 use crate::terrain::Terrain;
-use crate::volumes::Volumes;
+use crate::volumes::{Volumes, demi_flottant};
+use crate::vue::lisse;
 
 /// Âge (s) au-delà duquel une explosion n'est plus dessinée (le nuage s'est dissipé).
 const VIE: f32 = 3600.0;
@@ -295,6 +296,27 @@ impl Default for Nucleaire {
     }
 }
 
+impl Nucleaire {
+    /// Règle la passe d'une image : ce qu'elle recalcule, ce qu'elle reprend de l'image d'avant. `clip` : matrice monde
+    /// → clip ; `camera` : où est l'œil (repère du rendu).
+    fn reprojeter(&mut self, u: &mut Volumes, clip: Mat4, camera: Vec3) {
+        // Reprojection : un pixel sur quatre recalculé par image, tout quand l'image change d'un coup
+        // (premières images, éclair et boule qui grandit, saut de caméra ou recalage de l'origine).
+        let saut = self.clip_avant.is_none_or(|(_, avant)| avant.distance(camera) > 300.0);
+        let rapide = u.pied.w >= 0.0 && u.pied.w < 3.0;
+        let tout = self.images < 4 || saut || rapide || std::env::var_os("LBDF_P27_PLEIN").is_some();
+        u.clip_avant = self.clip_avant.map_or(clip, |(m, _)| m);
+        u.image = Vec4::new(
+            (self.images % 2) as f32,
+            [0.0, 1.0, 2.0, 3.0][(self.images % 4) as usize],
+            if tout { 1.0 } else { 0.0 },
+            (self.images % 997) as f32,
+        );
+        self.images += 1;
+        self.clip_avant = Some((clip, camera));
+    }
+}
+
 pub struct NucleairePlugin;
 
 impl Plugin for NucleairePlugin {
@@ -477,19 +499,94 @@ fn ligne_de_vue(v: &crate::vue::Vue, terrain: &Terrain, de: Vec3, vers: Vec3) ->
     })
 }
 
-/// Demi-flottant (f16) d'un `f32` : arrondi par troncature, petits nombres ramenés à zéro
-/// (altitudes de quelques centaines de mètres, parts de 0 à 1).
-fn demi_flottant(x: f32) -> u16 {
-    let b = x.to_bits();
-    let signe = ((b >> 16) & 0x8000) as u16;
-    let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
-    if e <= 0 {
-        return signe;
+/// Part de la boule qui est dans le cadre (marge comprise), d'après son centre en coordonnées de clip.
+fn cadrage(clip: Vec4) -> f32 {
+    if clip.w <= 0.0 {
+        return 0.0;
     }
-    if e >= 31 {
-        return signe | 0x7c00;
+    let ndc = clip.xy() / clip.w;
+    1.0 - lisse(0.95, 1.35, ndc.x.abs().max(ndc.y.abs()))
+}
+
+/// Exposition de l'œil, qui s'adapte à ce qu'il regarde : la boule (1 % de la scène à 850 fois le soleil), ou, dos à
+/// elle, le paysage qu'elle éclaire (faces éclairées claires, ombres noires). `rapport` : éclairement de la boule sur
+/// celui du soleil ; `sinus` de sa hauteur vue d'ici ; `vu` : part de la boule que l'on voit.
+fn exposition(rapport: f32, sinus: f32, vu: f32) -> f32 {
+    let face = 1.0 / (1.0 + rapport / 10.0);
+    // Dos à la boule : l'œil se cale sur le sol qu'elle éclaire, en rasant : sol éclairé à pleine luminosité, faces
+    // tournées vers elle blanches, ombres noires.
+    let dos = (1.0 / (1.0 + (1.0 + 3.0 * (1.0 + rapport).log10()) * sinus.max(0.15))).min(1.0);
+    dos + (face - dos) * vu
+}
+
+/// Part de la boule que le relief ne cache pas à la caméra : son centre, son haut et son bas.
+fn degagement(v: &crate::vue::Vue, terrain: &Terrain, camera: Vec3, centre: Vec3, rayon: f32) -> f32 {
+    let vus = [0.0f32, 0.8, -0.8].iter().filter(|&&k| ligne_de_vue(v, terrain, camera, centre + Vec3::Z * k * rayon));
+    vus.count() as f32 / 3.0
+}
+
+/// Forme de l'explosion à l'âge `age` (s) : boule, tore, colonne, jupe de poussière, nuage de condensation ;
+/// `humidite` de 0 à 1.
+fn former(u: &mut Volumes, d: &Detonation, age: f32, humidite: f32) {
+    let l = &d.lois;
+    let nuage = l.nuage(age);
+    // Passage de la boule au tore, roulement (intégré seconde par seconde).
+    let tore = lisse(4.0, 30.0, age);
+    let mut roule = 0.0f32;
+    let mut t = 0.0f32;
+    while t < age {
+        let pas = (age - t).min(1.0);
+        let (a, b) = (l.nuage(t), l.nuage(t + pas));
+        roule += (b.centre - a.centre).max(0.0) / a.epaisseur.max(1.0) * 1.2;
+        t += pas;
     }
-    signe | ((e as u16) << 10) | ((b & 0x7f_ffff) >> 13) as u16
+    // Jupe de poussière : avec le front tant qu'il soulève le sol, puis elle retombe.
+    let front = l.front_au_sol(age);
+    let jupe = front.min(d.poussiere);
+    let passage = l.arrivee(d.poussiere);
+    let retombee = if age < passage { 1.0 } else { (-(age - passage) / 120.0).exp() };
+    let poussiere = retombee * lisse(0.0, 0.5, front / 200.0);
+    // Nuage de condensation : par air humide, derrière le front, une ou deux secondes.
+    let front_libre = l.front_libre(age);
+    let tc = l.t_max() * 1.5;
+    let condensation =
+        ((humidite - 0.5) / 0.4).clamp(0.0, 1.0) * lisse(tc, tc * 2.0, age) * (1.0 - lisse(tc * 4.0, tc * 9.0, age));
+    u.boule = Vec4::new(nuage.centre, l.rayon_boule(age), l.temperature(age), 1.0);
+    u.tore = Vec4::new(nuage.centre, nuage.rayon, nuage.epaisseur, nuage.etalement);
+    u.colonne = Vec4::new(nuage.colonne, nuage.rayon_colonne, jupe, 80.0 + 0.06 * jupe);
+    u.condensation = Vec4::new(front_libre, 0.12 * front_libre, condensation * 0.9, l.hauteur);
+    u.roule = Vec4::new(roule, tore, poussiere, 1.0);
+}
+
+/// Rayon (m) où l'éclair fait fumer le sol : là où la fluence dépasse environ 4 cal/cm².
+fn rayon_fumant(l: &Explosion, visibilite: f32) -> f32 {
+    let mut r = 0.0f32;
+    while r < 30_000.0 && l.fluence(l.oblique(r), visibilite) / beta1_common::nucleaire::CAL_CM2 > 4.0 {
+        r += 100.0;
+    }
+    r
+}
+
+/// Fait entendre le grondement d'une explosion à `distance` (m) d'elle, au sol.
+fn gronder(
+    commands: &mut Commands,
+    grondements: &mut Assets<crate::grondement::Grondement>,
+    d: &Detonation,
+    distance: f32,
+    volume: f32,
+) {
+    let son = grondements.add(crate::grondement::Grondement {
+        kt: d.lois.kt,
+        hauteur: d.lois.hauteur,
+        distance,
+        graine: d.debut.to_bits(),
+    });
+    let gain = crate::grondement::gain(distance) * volume;
+    commands.spawn((
+        AudioPlayer(son),
+        PlaybackSettings { volume: bevy::audio::Volume::Linear(gain), ..PlaybackSettings::DESPAWN },
+    ));
+    info!("P-27 : grondement à {:.1} km", distance / 1000.0);
 }
 
 /// Efficacité lumineuse d'un corps noir à `k` kelvins (lm/W), approchée.
@@ -519,9 +616,13 @@ fn corps_noir(k: f32) -> [f32; 3] {
     [r.powf(2.2), g.powf(2.2), b.powf(2.2)]
 }
 
-/// Ce qui fait la lumière du ciel, avec l'heure et la météo.
-type DuCiel<'w> =
-    (Res<'w, crate::nuages::Nuages>, Res<'w, crate::ciel_rendu::HeureImposee>, Res<'w, crate::orages::Foudre>);
+/// Ce qui fait la lumière du ciel, avec l'heure et la météo, et ce qui y monte.
+type DuCiel<'w> = (
+    Res<'w, crate::nuages::Nuages>,
+    Res<'w, crate::ciel_rendu::HeureImposee>,
+    Res<'w, crate::orages::Foudre>,
+    Res<'w, crate::panaches::Panaches>,
+);
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animer(
@@ -536,7 +637,7 @@ fn animer(
     mut mats: ResMut<Assets<crate::rendu::MatArbre>>,
     relief: Option<Res<crate::volumes::ReliefVolumes>>,
     mut images: ResMut<Assets<Image>>,
-    (nuages, imposee, foudre): DuCiel,
+    (nuages, imposee, foudre, panaches): DuCiel,
     (mut grondements, volumes_son): (
         ResMut<Assets<crate::grondement::Grondement>>,
         Option<Res<crate::options::Volumes>>,
@@ -573,82 +674,31 @@ fn animer(
             let xy = v.monde(d.pied);
             let sol = terrain.altitude(d.pied).unwrap_or(0.0);
             let pied = Vec3::new(xy[0], xy[1], sol);
-            let nuage = l.nuage(age);
-            let rb = l.rayon_boule(age);
-            let kelvins = l.temperature(age);
+            former(&mut u, d, age, f32::from(m.humidite) / 100.0);
+            let (rb, kelvins) = (u.boule.y, u.boule.z);
             let eclat = crate::accessibilite::eclat(age, epilepsie);
-            // Passage de la boule au tore, roulement (intégré seconde par seconde).
-            let tore = smoothstep(4.0, 30.0, age);
-            let mut roule = 0.0f32;
-            let mut tt = 0.0f32;
-            while tt < age {
-                let pas = (age - tt).min(1.0);
-                let a = l.nuage(tt);
-                let b = l.nuage(tt + pas);
-                roule += (b.centre - a.centre).max(0.0) / a.epaisseur.max(1.0) * 1.2;
-                tt += pas;
-            }
-            // Jupe de poussière : avec le front tant qu'il soulève le sol, puis elle retombe.
-            let front = l.front_au_sol(age);
-            let jupe = front.min(d.poussiere);
-            let passage = l.arrivee(d.poussiere);
-            let poussiere = if age < passage { 1.0 } else { (-(age - passage) / 120.0).exp() }
-                * smoothstep(0.0, 0.5, front / 200.0);
-            // Nuage de condensation : par air humide, derrière le front, une ou deux secondes.
-            let humidite = f32::from(m.humidite) / 100.0;
-            let front_libre = l.front_libre(age);
-            let tc = l.t_max() * 1.5;
-            let condensation = ((humidite - 0.5) / 0.4).clamp(0.0, 1.0)
-                * smoothstep(tc, tc * 2.0, age)
-                * (1.0 - smoothstep(tc * 4.0, tc * 9.0, age));
+            u.boule.w = eclat;
             u.pied = pied.extend(age);
             // Grondement : à l'arrivée du choc à la caméra (distance au sol), une fois par explosion.
             let d_cam = Vec2::new(ct.translation.x - pied.x, ct.translation.y - pied.y).length();
             if n.entendue != Some(d.debut) && age >= l.arrivee(d_cam) && age < l.arrivee(d_cam) + 5.0 {
                 n.entendue = Some(d.debut);
-                let gain = crate::grondement::gain(d_cam)
-                    * volumes_son.as_deref().copied().unwrap_or_default().gain(crate::options::Canal::Effets);
-                let h = grondements.add(crate::grondement::Grondement {
-                    kt: l.kt,
-                    hauteur: l.hauteur,
-                    distance: d_cam,
-                    graine: d.debut.to_bits(),
-                });
-                commands.spawn((
-                    AudioPlayer(h),
-                    PlaybackSettings { volume: bevy::audio::Volume::Linear(gain), ..PlaybackSettings::DESPAWN },
-                ));
-                info!("P-27 : grondement à {:.1} km, {:.0} s après l'éclair", d_cam / 1000.0, age);
+                let volume = volumes_son.as_deref().copied().unwrap_or_default().gain(crate::options::Canal::Effets);
+                gronder(&mut commands, &mut grondements, d, d_cam, volume);
             }
             // Carte du relief et des feux : posée au début, refaite toutes les 2 s (tiles arrivées).
             let demi = d.feux.as_ref().map_or(16_000.0, |c| c.demi);
-            let refaire = match n.carte {
-                Some((debut, quand)) => debut != d.debut || n.horloge - quand > 2.0,
-                None => true,
-            };
+            let refaire = n.carte.is_none_or(|(debut, quand)| debut != d.debut || n.horloge - quand > 2.0);
             if refaire && let Some(mut img) = relief.as_ref().and_then(|r| images.get_mut(&r.0)) {
                 img.data = Some(carte_du_relief(d, demi, sol, &terrain));
                 n.carte = Some((d.debut, n.horloge));
             }
             let visibilite = e.map_or(20_000.0, |e| e.visibilite);
-            // Fumée de l'éclair : là où la fluence dépasse environ 4 cal/cm².
-            let mut r_eclair = 0.0f32;
-            while r_eclair < 30_000.0
-                && l.fluence(l.oblique(r_eclair), visibilite) / beta1_common::nucleaire::CAL_CM2 > 4.0
-            {
-                r_eclair += 100.0;
-            }
-            u.relief = Vec4::new(demi, if d.feux.is_some() { 1.0 } else { 0.0 }, r_eclair, 0.0);
+            u.relief = Vec4::new(demi, if d.feux.is_some() { 1.0 } else { 0.0 }, rayon_fumant(l, visibilite), 0.0);
             // Le vent là où le nuage se stabilise.
             let (est, nord) = crate::ciel::repere(zone, g);
             let [ve, vn] = m.vent_a(l.nuage(STABILISE).centre);
             u.vent_haut = (Vec2::from(est) * ve + Vec2::from(nord) * vn).extend(0.0).extend(0.0);
-            u.boule = Vec4::new(nuage.centre.min(l.hauteur + 0.3 * age * age), rb, kelvins, eclat);
-            u.tore = Vec4::new(nuage.centre, nuage.rayon, nuage.epaisseur, nuage.etalement);
-            u.colonne = Vec4::new(nuage.colonne, nuage.rayon_colonne, jupe, 80.0 + 0.06 * jupe);
-            u.condensation = Vec4::new(front_libre, 0.12 * front_libre, condensation * 0.9, l.hauteur);
-            u.roule = Vec4::new(roule, tore, poussiere, 1.0);
-            u.boule.x = if age < 30.0 { l.hauteur + (nuage.centre - l.hauteur) } else { nuage.centre };
 
             // Éclairement à la caméra (lux) : puissance rayonnée × efficacité lumineuse.
             let centre = pied + Vec3::Z * u.boule.x;
@@ -663,44 +713,19 @@ fn animer(
             // par le relief (centre, haut et bas de la boule). Tout est refait à chaque image :
             // la caméra peut bouger pendant l'explosion.
             let c = clip_de_monde * centre.extend(1.0);
-            let dans_cadre = if c.w > 0.0 {
-                let ndc = c.xy() / c.w;
-                1.0 - smoothstep(0.95, 1.35, ndc.x.abs().max(ndc.y.abs()))
-            } else {
-                0.0
-            };
-            let degagee = if dans_cadre > 0.0 {
-                [0.0f32, 0.8, -0.8]
-                    .iter()
-                    .filter(|&&k| ligne_de_vue(v, &terrain, ct.translation, centre + Vec3::Z * k * rb))
-                    .count() as f32
-                    / 3.0
-            } else {
-                0.0
-            };
+            let dans_cadre = cadrage(c);
+            let degagee = if dans_cadre > 0.0 { degagement(v, &terrain, ct.translation, centre, rb) } else { 0.0 };
             let vu = dans_cadre * degagee;
-            // L'œil s'adapte à ce qu'il regarde : la boule (1 % de la scène à 850 fois le soleil),
-            // ou, dos à elle, le paysage qu'elle éclaire (faces éclairées claires, ombres noires).
-            let adapte_dos = 1.0 + 3.0 * (1.0 + rapport).log10();
             if !epilepsie {
-                let face = 1.0 / (1.0 + rapport / 10.0);
-                // Dos à la boule : l'œil se cale sur le sol qu'elle éclaire, en rasant (sinus de sa
-                // hauteur vue d'ici) : sol éclairé à pleine luminosité, faces tournées vers elle
-                // blanches, ombres noires.
-                let sinus = ((centre.z - ct.translation.z) / dist).max(0.15);
-                let dos = (1.0 / (1.0 + adapte_dos * sinus)).min(1.0);
-                exposition_voulue = dos + (face - dos) * vu;
+                exposition_voulue = exposition(rapport, (centre.z - ct.translation.z) / dist, vu);
             }
             // Halo autour de la boule à l'écran, si elle est devant la caméra et dégagée.
-            let halo = if c.w > 0.0 && !epilepsie {
+            if c.w > 0.0 && !epilepsie {
                 let ndc = c.xy() / c.w;
+                u.eclair.y = 0.9 * relatif * degagee;
                 u.eclair.z = ndc.x * 0.5 + 0.5;
                 u.eclair.w = 0.5 - ndc.y * 0.5;
-                0.9 * relatif * degagee
-            } else {
-                0.0
-            };
-            u.eclair.y = halo;
+            }
             n.age_avant = age;
 
             // Lumière ponctuelle, avec l'adaptation de l'œil : l'éclairement à la caméra est
@@ -731,21 +756,9 @@ fn animer(
         n.exposition + (exposition_voulue - n.exposition) * (1.0 - (-dt / 1.5).exp())
     };
     u.eclair.x = n.exposition;
-    // Reprojection : un pixel sur quatre recalculé par image, tout quand l'image change d'un coup
-    // (premières images, éclair et boule qui grandit, saut de caméra ou recalage de l'origine).
-    let saut = n.clip_avant.is_none_or(|(_, avant)| avant.distance(ct.translation) > 300.0);
-    let rapide = u.pied.w >= 0.0 && u.pied.w < 3.0;
-    let tout = n.images < 4 || saut || rapide || std::env::var_os("LBDF_P27_PLEIN").is_some();
-    u.clip_avant = n.clip_avant.map_or(clip_de_monde, |(m, _)| m);
-    u.image = Vec4::new(
-        (n.images % 2) as f32,
-        [0.0, 1.0, 2.0, 3.0][(n.images % 4) as usize],
-        if tout { 1.0 } else { 0.0 },
-        (n.images % 997) as f32,
-    );
-    n.images += 1;
-    n.clip_avant = Some((clip_de_monde, ct.translation));
-    u.lumiere.w = if u.pied.w >= 0.0 || u.couche.w > 0.0 { 1.0 } else { 0.0 };
+    n.reprojeter(&mut u, clip_de_monde, ct.translation);
+    panaches.poser(&mut u, v);
+    u.allumer();
     match vol {
         Some(mut vv) => *vv = u,
         None => {
@@ -862,11 +875,6 @@ fn souffle_sur_les_arbres(l: &Explosion, pied: Vec3, age: f32) -> Souffle {
         reglage: Vec4::new(TABLE, l.duree_negative(), debout, PSI_MAX),
         table: std::array::from_fn(ligne),
     }
-}
-
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

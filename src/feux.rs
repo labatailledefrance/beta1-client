@@ -10,7 +10,8 @@
 //!   sous le vent réel (A-11) ;
 //! - des **braises** qui montent en tourbillonnant et filent au vent ;
 //! - un **panache de fumée** : des bouffées qui montent, grossissent et dérivent
-//!   avec le vent ;
+//!   avec le vent ; au loin, celles d'un grand incendie laissent la place à sa fumée en volume
+//!   ([`crate::panaches`]) ;
 //! - une **lueur** orange sur ce qui entoure le foyer, qui vacille (fixe et flammes moins
 //!   vives en mode épilepsie, C-08) ;
 //! - le **sol brûlé**, mouillé ou couvert de retardant ([`sols`]) ;
@@ -51,6 +52,7 @@ use crate::relief::Sol;
 use crate::reseau::Requetes;
 use crate::state::{DUREE_EXPLOSIONS, sans_feu};
 use crate::terrain::Terrain;
+use crate::vue::{Vue, lisse};
 
 /// Planches d'effets de la publication d'assets.
 pub const CHEMIN: &str = "modeles/effets.p24t";
@@ -104,7 +106,8 @@ pub struct MatFeu {
     #[texture(2, dimension = "2d_array")]
     #[sampler(3)]
     pub planches: Handle<Image>,
-    /// xy : centre de la vue (repère du rendu) ; w : rayon des feux reçus (m).
+    /// xy : centre de la vue (repère du rendu) ; z : 1 si les grands incendies ont leur fumée en
+    /// volume ; w : rayon des feux reçus (m).
     #[uniform(4)]
     pub portee: Vec4,
     /// Ajouté à l'image (flammes, braises) ; sinon mélangé (fumée).
@@ -190,13 +193,14 @@ impl Plugin for FeuxPlugin {
         bevy::asset::embedded_asset!(app, "shaders/feu.wesl");
         bevy::asset::embedded_asset!(app, "shaders/lueur.wesl");
         app.add_plugins((MaterialPlugin::<MatFeu>::default(), MaterialPlugin::<MatLueur>::default()))
+            .add_plugins(crate::panaches::PanachesPlugin)
             .init_resource::<Feux>()
             .init_resource::<PlanchesEffets>()
             .init_resource::<crate::prevision::Prevision>()
             .insert_non_send(Requetes::<Req>::new())
             .add_systems(
                 Update,
-                (charger, crate::prevision::lancer, crate::prevision::montrer, mailler, poser)
+                (charger, crate::prevision::lancer, crate::prevision::montrer, mailler, poser, boules)
                     .chain()
                     .after(crate::app::placer_camera),
             );
@@ -288,11 +292,6 @@ struct Feux {
     explosions: BTreeMap<(i32, i32, i32, i32, u64), Boule>,
 }
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 fn hacher(x: u64) -> u64 {
     let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -324,6 +323,8 @@ struct Elements {
     taille_phase: Vec<[f32; 2]>,
     param: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    /// D'un grand incendie : de loin, sa fumée est en volume ([`crate::panaches`]).
+    grand: bool,
 }
 
 impl Elements {
@@ -333,7 +334,7 @@ impl Elements {
             self.pied.push(pied);
             self.coin.push(c);
             self.taille_phase.push([taille, phase]);
-            self.param.push([genre, intensite, montee, 0.0]);
+            self.param.push([genre, intensite, montee, if self.grand { 1.0 } else { 0.0 }]);
         }
         self.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -385,6 +386,10 @@ fn fumer(fours: &[[f32; 2]], sol: &Sol, fumee: &mut Elements) {
     }
 }
 
+/// Cases en feu d'une tile qui font un grand incendie, dont la fumée se voit de loin en volume : deux hectares. Un
+/// bâtiment en feu compte pour cent.
+const GRAND: usize = 5000;
+const CASES_BATIMENT: usize = 100;
 /// Flammes au plus des bâtiments d'une tile.
 const FLAMMES_BATIMENTS_MAX: usize = 4000;
 
@@ -395,7 +400,8 @@ fn elements(
     foret: Option<&Foret>,
     batiments: &[BatimentEnFeu],
 ) -> (Elements, Elements) {
-    let (mut feu, mut fumee) = (Elements::default(), Elements::default());
+    let grand = etat.en_feu.len() as usize + CASES_BATIMENT * batiments.len() >= GRAND;
+    let (mut feu, mut fumee) = (Elements::default(), Elements { grand, ..Elements::default() });
     // Bâtiments en feu (P-27) : par les fenêtres et au toit ; au ras des gravats s'il est effondré.
     let mut flammes = 0;
     for b in batiments {
@@ -857,28 +863,30 @@ fn mailler(
     }
 }
 
-/// Pose les maillages sur l'origine du rendu ; temps et vent du feu ; explosions.
+/// Le feu se voit-il d'ici ? Ni sur le globe, ni de plus haut que le relief.
+fn visible(v: &Vue, globe: &GlobeRes, fenetres: &Query<&Window>) -> bool {
+    let hauteur = fenetres.single().map_or(1080.0, |f| f.height());
+    !globe.actif() && v.distance(hauteur) <= crate::relief::VISIBLE
+}
+
+/// Pose les maillages sur l'origine du rendu ; temps et vent du feu.
 #[allow(clippy::too_many_arguments)]
 fn poser(
-    mut commands: Commands,
     state: Res<StateRes>,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
-    terrain: Res<Terrain>,
     temps: Res<Time>,
     fenetres: Query<&Window>,
     soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
     mut feux: ResMut<Feux>,
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,
-    mut materiaux: ResMut<Assets<StandardMaterial>>,
-    images: Res<Assets<Image>>,
     mut poses: Query<(&mut Transform, &mut Visibility)>,
     (cameras, mut lumieres): (Query<&GlobalTransform, With<crate::app::CameraPrincipale>>, Query<&mut PointLight>),
+    panaches: Res<crate::panaches::Panaches>,
 ) {
     let Some(v) = &vue.0 else { return };
-    let hauteur = fenetres.single().map_or(1080.0, |f| f.height());
-    let visible = !globe.actif() && v.distance(hauteur) <= crate::relief::VISIBLE;
+    let visible = visible(v, &globe, &fenetres);
     let vis = if visible { Visibility::Inherited } else { Visibility::Hidden };
     let f = &mut *feux;
     // Temps borné (C-01) : les cycles du shader tiennent dans l'heure.
@@ -890,7 +898,7 @@ fn poser(
     // Au bord des feux reçus du serveur (autour du centre de la vue), tout s'estompe.
     let centre = v.monde(v.centre);
     let rayon = beta1_common::protocol::RAYON_FEUX;
-    let portee = Vec4::new(centre[0], centre[1], 0.0, rayon);
+    let portee = Vec4::new(centre[0], centre[1], if panaches.actifs() { 1.0 } else { 0.0 }, rayon);
     let epilepsie = crate::accessibilite::epilepsie();
     if let Some(c) = &f.communs {
         if let Some(mut m) = mats_lueur.get_mut(&c.lueur) {
@@ -929,7 +937,7 @@ fn poser(
             let vacille = if epilepsie { 1.0 } else { 1.0 + 0.15 * (t * 7.0).sin() * (t * 2.3 + p[0]).sin() };
             let ici = Vec3::new(c[0] + p[0], c[1] + p[1], p[2] * vacille);
             // Allumée près de l'œil seulement : de loin, la lueur au sol fait le feu.
-            let pres = oeil.map_or(1.0, |o| 1.0 - smoothstep(1000.0, 3000.0, o.distance(ici)));
+            let pres = oeil.map_or(1.0, |o| 1.0 - lisse(1000.0, 3000.0, o.distance(ici)));
             let allumee = visible && pres > 0.0;
             if let Ok((mut tr, mut vi)) = poses.get_mut(e) {
                 tr.translation = ici;
@@ -943,14 +951,31 @@ fn poser(
             }
         }
     }
-    // Avec la planche d'explosion, les explosions sont au module `explosions`.
+}
+
+/// Boules de feu et fumée des explosions, sans la planche d'explosion : avec elle, elles sont au module
+/// [`crate::explosions`].
+#[allow(clippy::too_many_arguments)]
+fn boules(
+    mut commands: Commands,
+    (state, vue, globe, terrain): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
+    fenetres: Query<&Window>,
+    mut feux: ResMut<Feux>,
+    mut materiaux: ResMut<Assets<StandardMaterial>>,
+    images: Res<Assets<Image>>,
+    mut poses: Query<(&mut Transform, &mut Visibility)>,
+) {
+    let Some(v) = &vue.0 else { return };
+    let f = &mut *feux;
     let planche = f
         .planches
         .as_ref()
         .and_then(|h| images.get(h))
         .is_some_and(|i| i.texture_descriptor.size.depth_or_array_layers > COUCHES);
     let Some(sphere) = f.communs.as_ref().map(|c| c.sphere.clone()).filter(|_| !planche) else { return };
-    // Explosions : boule de feu, puis fumée qui monte et s'étale.
+    let vis = if visible(v, &globe, &fenetres) { Visibility::Inherited } else { Visibility::Hidden };
+    let vent = state.0.meteo.vent_ms();
+    // Boule de feu, puis fumée qui monte et s'étale.
     let maintenant = state.0.tick.unwrap_or(0);
     let cle = |x: &beta1_common::protocol::ExplosionVue, recu: u64| {
         (x.pos.tile.ix, x.pos.tile.iy, x.pos.local[0].to_bits() as i32, x.pos.local[1].to_bits() as i32, recu)

@@ -14,7 +14,7 @@
 //! il déborde. Repère du rendu : x vers l'est, y vers le nord de la grille,
 //! z vers le haut.
 
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TILE_SIZE, TileId};
 use beta1_common::protocol::{ClientMessage, RAYON_MAX};
 
 /// Échelle de départ (m par pixel).
@@ -85,6 +85,12 @@ impl Vue {
     /// Coordonnées de rendu (m depuis le centre de la tile d'origine).
     pub fn monde(&self, p: Pos) -> [f32; 2] {
         Pos { tile: self.origine, local: [0.0, 0.0] }.vector_to(p)
+    }
+
+    /// Où est l'origine du rendu dans un motif accroché au sol qui se répète tous les `periode` m (multiple du côté
+    /// d'une tile) : ajouté à un point du rendu, il ne change pas quand elle se recale.
+    pub fn origine_modulo(&self, periode: i64) -> [f32; 2] {
+        [self.origine.ix, self.origine.iy].map(|i| (i64::from(i) * TILE_SIZE as i64).rem_euclid(periode) as f32)
     }
 
     /// Position d'un point du rendu (inverse de [`monde`](Self::monde)).

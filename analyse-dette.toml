@@ -28,8 +28,6 @@ doublons = [
 motifs = []
 
 [fonctions]
-"feux::poser" = 172
 "foule::poser" = 161
-"nucleaire::animer" = 238
 
 [fichiers]

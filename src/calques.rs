@@ -73,6 +73,8 @@ pub enum Couche {
     Meteo,
     /// Constructions bâties qui ont un rôle, partout ([`crate::installations`]).
     Installations,
+    /// Ce que chaque port peut recevoir à cette heure ([`crate::ports`]).
+    Ports,
 }
 
 /// Une couche : elle, son nom, l'icône de son bouton (`icones/<categorie>/<id>.png` de la publication d'assets), et si
@@ -80,7 +82,7 @@ pub enum Couche {
 type Bouton = (Couche, &'static str, Option<(&'static str, &'static str)>, bool);
 
 /// Boutons, un par couche, dans l'ordre de [`Couche`].
-const BOUTONS: [Bouton; 13] = [
+const BOUTONS: [Bouton; 14] = [
     (Couche::Densite, "Densité", Some(("couches", "densite-zombies")), true),
     (Couche::Depots, "Dépôts", Some(("ordres", "ravitailler-groupe")), true),
     (Couche::Alertes, "Alertes", Some(("alertes", "unite-attaquee")), true),
@@ -94,6 +96,7 @@ const BOUTONS: [Bouton; 13] = [
     (Couche::Electricite, "Électricité", Some(("lieux", "cnpe")), false),
     (Couche::Meteo, "Météo", Some(("couches", "meteo-vent")), false),
     (Couche::Installations, "Constructions", Some(("couches", "constructions")), true),
+    (Couche::Ports, "Ports", Some(("lieux", "port")), false),
 ];
 
 /// Couches allumées, dans l'ordre de [`Couche`].
@@ -473,8 +476,8 @@ mod tests {
             pleines[b.0 as usize] =
                 enfants.first().and_then(|c| w.get::<BackgroundColor>(*c)).map(|f| f.0 != Color::NONE);
         }
-        // Tout est allumé par défaut, sauf ce qui peint les communes et la météo.
-        let eteintes = [Couche::Controle, Couche::Electricite, Couche::Meteo];
+        // Tout est allumé par défaut, sauf ce qui peint les communes, la météo et les ports.
+        let eteintes = [Couche::Controle, Couche::Electricite, Couche::Meteo, Couche::Ports];
         assert_eq!(pleines, BOUTONS.map(|(c, ..)| Some(!eteintes.contains(&c))));
     }
 
@@ -486,12 +489,12 @@ mod tests {
     #[test]
     fn preferences() {
         let mut c = Calques::default();
-        assert_eq!(c.ecrire(), "1111011111001");
+        assert_eq!(c.ecrire(), "11110111110010");
         c.basculer(Couche::Depots);
         c.basculer(Couche::Meteo);
-        assert_eq!(c.ecrire(), "1011011111011");
+        assert_eq!(c.ecrire(), "10110111110110");
         assert_eq!(Calques::lire(&c.ecrire()), c);
-        for illisible in ["10x1", "111", "11111111111111"] {
+        for illisible in ["10x1", "111", "111111111111111"] {
             assert_eq!(Calques::lire(illisible), Calques::default());
         }
         assert!(!Calques::lire("0000\n").montre(Couche::Densite));

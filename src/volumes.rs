@@ -13,7 +13,7 @@
 //!    le halo de la boule de feu.
 //!
 //! Sources de densité : la boule de feu et le champignon (`crate::nucleaire`), la couche
-//! nuageuse de la météo (`crate::nuages`). Une texture de bruit 3D tuilable (Perlin-Worley, 128³) est calculée
+//! nuageuse de la météo (`crate::nuages`), la fumée des grands incendies (`crate::panaches`). Une texture de bruit 3D tuilable (Perlin-Worley, 128³) est calculée
 //! une fois au démarrage.
 
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -83,6 +83,15 @@ pub struct Volumes {
     /// Point visé (xy, repère du rendu) et sa distance à la caméra (m) : la couche s'ouvre autour de lui, vue de
     /// dessus ; w : part de la lumière du sol que retire l'ombre d'un nuage.
     pub foyer: Vec4,
+    /// Fumée des grands incendies (`crate::panaches`) : centre de la carte des feux (xy, repère du rendu), son
+    /// demi-côté, longueur de la traîne (m) ; 0 : aucune.
+    pub feux: Vec4,
+    /// Cylindre où elle tient : centre (xy), rayon (m), altitude de son sommet (m).
+    pub panache: Vec4,
+    /// Du repère du rendu à celui de son bruit (m) ; w : hauteur où l'air se condense (m).
+    pub volutes: Vec4,
+    /// Vent qui la penche (xy, m/s), vitesse à laquelle elle monte (m/s), altitude du sol le plus bas (m).
+    pub vent_feux: Vec4,
 }
 
 /// Carte du relief et des feux autour du point zéro (`crate::nucleaire`) : r altitude (m),
@@ -93,6 +102,30 @@ pub struct ReliefVolumes(pub Handle<Image>);
 
 /// Côté de la carte du relief et des feux (mailles).
 pub const RELIEF: u32 = 256;
+
+/// Carte des feux autour de la vue (`crate::panaches`) : r part en feu, g part alentour, b hauteur que la fumée a
+/// atteinte (m), a altitude du sol (m) ; `Rgba16Float`, filtrée par le matériel.
+#[derive(Resource, Clone, bevy::render::extract_resource::ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct FeuxVolumes(pub Handle<Image>);
+
+/// Côté de la carte des feux (mailles de 250 m).
+pub const FEUX: u32 = 64;
+
+/// Demi-flottant (f16) d'un `f32` : arrondi par troncature, petits nombres ramenés à zéro
+/// (altitudes de quelques centaines de mètres, parts de 0 à 1).
+pub fn demi_flottant(x: f32) -> u16 {
+    let b = x.to_bits();
+    let signe = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    if e <= 0 {
+        return signe;
+    }
+    if e >= 31 {
+        return signe | 0x7c00;
+    }
+    signe | ((e as u16) << 10) | ((b & 0x7f_ffff) >> 13) as u16
+}
 
 impl Volumes {
     /// Réglages d'une image sans rien à dessiner : la caméra (posée en `ct`, de projection `proj`), le temps (s) et la
@@ -114,6 +147,11 @@ impl Volumes {
             u.horizon = Vec3::from(e.horizon).extend(u.horizon.w);
         }
         (u, clip_de_vue * monde_de_vue.inverse())
+    }
+
+    /// Met la passe en marche s'il y a quelque chose à dessiner : une explosion, des nuages, une fumée.
+    pub fn allumer(&mut self) {
+        self.lumiere.w = if self.pied.w >= 0.0 || self.couche.w > 0.0 || self.feux.w > 0.0 { 1.0 } else { 0.0 };
     }
 
     /// Quelque chose à dessiner ?
@@ -139,8 +177,9 @@ impl Plugin for VolumesPlugin {
             ExtractComponentPlugin::<Volumes>::default(),
             UniformComponentPlugin::<Volumes>::default(),
             bevy::render::extract_resource::ExtractResourcePlugin::<ReliefVolumes>::default(),
+            bevy::render::extract_resource::ExtractResourcePlugin::<FeuxVolumes>::default(),
         ))
-        .add_systems(Startup, creer_relief);
+        .add_systems(Startup, creer_cartes);
         let Some(r) = app.get_sub_app_mut(RenderApp) else { return };
         r.add_systems(RenderStartup, pipeline)
             .add_systems(Render, preparer.in_set(RenderSystems::Prepare))
@@ -152,16 +191,21 @@ impl Plugin for VolumesPlugin {
     }
 }
 
-fn creer_relief(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let mut image = Image::new_fill(
-        Extent3d { width: RELIEF, height: RELIEF, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        &[0u8; 8],
-        TextureFormat::Rgba16Float,
-        bevy::asset::RenderAssetUsages::all(),
-    );
-    image.sampler = bevy::image::ImageSampler::linear();
-    commands.insert_resource(ReliefVolumes(images.add(image)));
+/// Les cartes que lit la passe de volume, vides.
+fn creer_cartes(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let mut carte = |cote: u32| {
+        let mut image = Image::new_fill(
+            Extent3d { width: cote, height: cote, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            &[0u8; 8],
+            TextureFormat::Rgba16Float,
+            bevy::asset::RenderAssetUsages::all(),
+        );
+        image.sampler = bevy::image::ImageSampler::linear();
+        images.add(image)
+    };
+    commands.insert_resource(ReliefVolumes(carte(RELIEF)));
+    commands.insert_resource(FeuxVolumes(carte(FEUX)));
 }
 
 #[derive(Resource)]
@@ -208,6 +252,7 @@ fn pipeline(
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<Volumes>(true),
+                texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
@@ -436,12 +481,13 @@ pub(crate) fn passe(
     cache: Res<PipelineCache>,
     uni: Res<ComponentUniforms<Volumes>>,
     dev: Res<RenderDevice>,
-    relief: Option<Res<ReliefVolumes>>,
+    (relief, feux): (Option<Res<ReliefVolumes>>, Option<Res<FeuxVolumes>>),
     images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
     mut ctx: RenderContext,
 ) {
     let (cible, ev, reglages, idx, pre, tex) = vue.into_inner();
     let Some(carte) = relief.as_ref().and_then(|r| images.get(&r.0)) else { return };
+    let Some(carte_feux) = feux.as_ref().and_then(|f| images.get(&f.0)) else { return };
     if !reglages.actif() {
         return;
     }
@@ -462,7 +508,14 @@ pub(crate) fn passe(
     let bg = dev.create_bind_group(
         "volumes",
         &cache.get_bind_group_layout(&p.layout),
-        &BindGroupEntries::sequential((prof, &p.bruit, &p.lineaire, u.clone(), &carte.texture_view)),
+        &BindGroupEntries::sequential((
+            prof,
+            &p.bruit,
+            &p.lineaire,
+            u.clone(),
+            &carte.texture_view,
+            &carte_feux.texture_view,
+        )),
     );
     {
         let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
