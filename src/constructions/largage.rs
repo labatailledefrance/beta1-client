@@ -1,5 +1,6 @@
-//! Largage de fret (SYSTEMES.md) : la plateforme sous ses trois voiles, puis au sol, où elle
-//! devient une construction, ses voiles affalées autour d'elle ; vidée, elle les garde.
+//! Largages (SYSTEMES.md) : la plateforme de fret sous ses trois voiles, puis au sol, où elle
+//! devient une construction, ses voiles affalées autour d'elle ; vidée, elle les garde. Le parachute d'une personne, posé
+//! au-dessus d'elle ([`crate::app`] la dessine).
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -7,6 +8,7 @@ use std::f32::consts::TAU;
 use bevy::prelude::*;
 
 use beta1_common::emprise::Emprise;
+use beta1_common::protocol::SousVoile;
 
 use super::{ModelesConstructions, Prets};
 use crate::app::{GlobeRes, Mode, StateRes, VueRes};
@@ -17,6 +19,8 @@ pub(super) const PLATEFORME: &str = "plateforme-largage-lourd";
 const ELINGUES: &str = "elingues-largage";
 pub(super) const VOILE: &str = "voile-largage";
 const VOILE_AFFALEE: &str = "voile-largage-affalee";
+/// Parachute d'une personne, ouvert : son origine est à ses pieds.
+pub(super) const PARACHUTE: &str = "parachute";
 
 /// Place d'une voile en vol : écart à l'axe et hauteur du centre de sa jupe (m), ceux que le
 /// modèle suppose pour que ses suspentes rejoignent les élingues.
@@ -30,12 +34,14 @@ const DEMI_LARGEUR_AFFALEE: f32 = 2.5;
 /// Part de la lumière qui traverse la toile d'une voile.
 pub(super) const TOILE_TRAVERSEE: f32 = 0.35;
 
-/// Plateformes de largage dessinées avec leurs modèles : numéro → (racine, en vol) ; vide
-/// tant que les modèles manquent (elles restent alors en traits, `app::dessiner_plateformes`).
+/// Plateformes et parachutes dessinés avec leurs modèles : numéro → (racine, en vol) ; vide
+/// tant que les modèles manquent (ils restent alors en traits, `app::voiles`).
 #[derive(Resource, Default)]
 pub(crate) struct PlateformesPosees {
     /// Les modèles sont là : les traits ne dessinent plus que l'ombre.
     pub(crate) modeles: bool,
+    /// Le modèle du parachute est là.
+    pub(crate) parachute: bool,
     posees: HashMap<u32, (Entity, bool)>,
 }
 
@@ -91,8 +97,8 @@ pub(super) fn poser_voiles_au_sol(
     }
 }
 
-/// Pose les plateformes de largage avec leurs modèles : la plateforme chargée, et en vol ses
-/// élingues et ses trois voiles ; au sol, la construction (et son dépôt) prend le relais.
+/// Pose ce qui descend sous voile avec ses modèles : la plateforme chargée, et en vol ses
+/// élingues et ses trois voiles ; au sol, la construction (et son dépôt) prend le relais. D'un parachutiste, sa voile.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn afficher_plateformes(
     mut commands: Commands,
@@ -109,7 +115,8 @@ pub(crate) fn afficher_plateformes(
 ) {
     let modele = |nom: &str| m.prets.as_ref().and_then(|x| x.modeles.get(nom));
     let modeles = modele(PLATEFORME).zip(modele(VOILE));
-    p.modeles = modeles.is_some();
+    let parachute = modele(PARACHUTE);
+    (p.modeles, p.parachute) = (modeles.is_some(), modeles.is_some() && parachute.is_some());
     let h = fenetres.single().map_or(720.0, |f| f.height());
     let visible = |v: &crate::vue::Vue| !globe.actif() && v.distance(h) <= crate::relief::VISIBLE;
     let (Some((plateforme, voile)), Some(v)) =
@@ -146,8 +153,15 @@ pub(crate) fn afficher_plateformes(
                     commands.entity(*racine).despawn();
                 }
                 let racine = commands.spawn((t, Visibility::Visible)).id();
-                plateforme.poser(&mut commands, racine, Transform::IDENTITY, None);
-                if en_vol {
+                match x.charge {
+                    SousVoile::Fret(_) => plateforme.poser(&mut commands, racine, Transform::IDENTITY, None),
+                    SousVoile::Parachutiste(_) => {
+                        if let Some(parachute) = parachute {
+                            parachute.poser(&mut commands, racine, Transform::IDENTITY, None);
+                        }
+                    }
+                }
+                if en_vol && matches!(x.charge, SousVoile::Fret(_)) {
                     if let Some(elingues) = modele(ELINGUES) {
                         elingues.poser(&mut commands, racine, Transform::IDENTITY, None);
                     }

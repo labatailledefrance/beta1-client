@@ -860,7 +860,9 @@ pub fn possible(
         Ordre::Embarquer => {
             let soldats = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none());
             if !soldats {
-                return Err("Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu.");
+                return Err(
+                    "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, d'un train en gare ou d'un avion posé dont la soute le prend.",
+                );
             }
             let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
             let vehicule = unites.iter().any(|u| {
@@ -946,7 +948,7 @@ pub fn possible(
             if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre)) {
                 Ok(())
             } else {
-                Err("Aucun avion choisi ne largue de fret.")
+                Err("Aucun avion choisi ne largue de fret ni de parachutistes.")
             }
         }
         Ordre::Debarquer => {
@@ -1171,6 +1173,7 @@ pub(crate) mod tests {
                 ecart: 12.0,
                 longueur: 7.6,
                 largeur: 3.0,
+                masse: 25_000.0,
                 vitesse_tourelle: 0.0,
                 seuil_alerte: 0.2,
                 souffle: [15.0, 40.0],
@@ -1242,6 +1245,10 @@ pub(crate) mod tests {
                 chargements: Vec::new(),
                 fret: None,
                 largage: None,
+                soute: None,
+                saut: None,
+                ravitailleur: None,
+                perche: false,
                 ecopage: None,
                 guidage: 0.0,
                 reconnaissance: 0.0,

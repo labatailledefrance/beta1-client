@@ -831,11 +831,12 @@ pub(crate) fn charger(
             if prets.contains_key(&x.nom) {
                 continue;
             }
-            let distances = distances(fichier);
+            // Le parachute d'une personne se voit de loin, comme les voiles d'une plateforme.
+            let distances = if x.nom == largage::PARACHUTE { D_CONSTRUCTION } else { distances(fichier) };
             let (nom, taille) = (x.nom.clone(), taille(&x));
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
             // La toile d'une voile laisse passer le jour.
-            if nom == largage::VOILE {
+            if [largage::VOILE, largage::PARACHUTE].contains(&nom.as_str()) {
                 for h in &p.materiaux {
                     if let Some(mut mat) = mats.get_mut(h) {
                         mat.diffuse_transmission = largage::TOILE_TRAVERSEE;

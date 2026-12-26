@@ -6,8 +6,8 @@
 //! premier point visé et glisser jusqu'au dernier ; seuls les aéronefs choisis
 //! qui ont des bombes, des roquettes ou des missiles à bord reçoivent l'ordre.
 //!
-//! Ordre Larguer (largage de fret, D-05) : L (ou le bouton), puis clic sur le début
-//! de l'axe et glisser dans son sens ; seuls les avions choisis capables de larguer
+//! Ordre Larguer (D-05) : L (ou le bouton), puis clic sur le début de l'axe et glisser dans son sens ; du fret, ou les
+//! passagers en parachute ; R passe de l'un à l'autre. Seuls les avions choisis capables de larguer
 //! reçoivent l'ordre. Le même axe, tracé après le choix d'un dépôt et de ressources
 //! ([`super::chargement`]), donne une navette de largage.
 //!
@@ -18,7 +18,7 @@
 use bevy::prelude::*;
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Consigne, Forme, Obus, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
+use beta1_common::protocol::{Consigne, Forme, Largage, Obus, Patrouille, RAYON_MISSION_MAX, RAYON_PATROUILLE};
 
 use super::{SourisSurInterface, Toast, envoyer};
 use crate::annonces::Annoncer;
@@ -26,6 +26,7 @@ use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
 use crate::reseau::Connection;
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
+use crate::transport::ALarguer;
 
 /// Ce qui se pose : un circuit, un axe (frappe, largage) ou une zone de feu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub struct Patrouillage {
     pub coups: u16,
     /// Genre de ses obus.
     pub obus: Obus,
+    /// Ce que largue l'axe de largage.
+    pub largage: Largage,
     /// Navette de largage : dépôt et ressources à livrer (aucune : tout le dépôt).
     navette: (u32, Vec<u16>),
     centre: Option<Pos>,
@@ -65,6 +68,7 @@ impl Default for Patrouillage {
             forme: Forme::Cercle,
             coups: COUPS_DEFAUT,
             obus: Obus::Explosif,
+            largage: Largage::Fret,
             navette: (0, Vec::new()),
             centre: None,
             bout: None,
@@ -106,10 +110,33 @@ impl Patrouillage {
         );
     }
 
-    /// Commence la pose d'un axe de largage (bouton ou touche L).
-    pub fn commencer_largage(&mut self, toast: &mut impl Annoncer) {
+    /// Commence la pose d'un axe de largage (bouton ou touche L) : des passagers s'il n'y a qu'eux à bord, sinon du
+    /// fret.
+    pub fn commencer_largage(&mut self, a_bord: &ALarguer, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Largage);
-        toast.montrer("Largage : clic sur le début de l'axe et glisser dans son sens · Échap : annuler".to_owned());
+        self.largage = if a_bord.fret || a_bord.sauteurs.is_empty() { Largage::Fret } else { Largage::Passagers };
+        self.annoncer_largage(a_bord, toast);
+    }
+
+    /// Passe du fret aux passagers, et retour ; reste au fret s'il n'y a personne à larguer.
+    fn changer_largage(&mut self, a_bord: &ALarguer, toast: &mut impl Annoncer) {
+        if self.largage == Largage::Fret && a_bord.sauteurs.is_empty() {
+            toast.montrer("Aucun avion choisi n'a de passagers à larguer.".to_owned());
+            return;
+        }
+        self.largage = if self.largage == Largage::Fret { Largage::Passagers } else { Largage::Fret };
+        self.annoncer_largage(a_bord, toast);
+    }
+
+    fn annoncer_largage(&self, a_bord: &ALarguer, toast: &mut impl Annoncer) {
+        let (quoi, autre) = match self.largage {
+            Largage::Fret => ("du fret", "parachutistes"),
+            Largage::Passagers => ("des parachutistes", "fret"),
+        };
+        let autre = if a_bord.sauteurs.is_empty() { String::new() } else { format!(" · R : {autre}") };
+        toast.montrer(format!(
+            "Largage {quoi} : clic sur le début de l'axe et glisser dans son sens{autre} · Échap : annuler"
+        ));
     }
 
     /// Commence la pose de l'axe d'une navette de largage, depuis le dépôt `depot`.
@@ -169,7 +196,7 @@ pub fn rayon_mission(d: f32) -> u16 {
     (d.round() as u32).clamp(50, u32::from(RAYON_MISSION_MAX)) as u16
 }
 
-/// Aéronefs choisis capables de larguer du fret (largage au catalogue).
+/// Avions choisis capables de larguer (largage au catalogue).
 pub fn largueurs(state: &crate::state::ClientState, sel: &crate::app::SelectionRes) -> Vec<u32> {
     let c = state.catalogue.as_ref();
     sel.connues
@@ -231,7 +258,7 @@ struct Tracables {
     patrouilleurs: Vec<u32>,
     /// Aéronefs choisis qui emportent des bombes, ou de l'eau à verser.
     bombardiers: Vec<u32>,
-    /// Avions choisis qui larguent du fret.
+    /// Avions choisis qui larguent.
     largueurs: Vec<u32>,
     /// Pièces à tir indirect et navires à canon choisis, qui tirent ce genre d'obus.
     pieces: Vec<u32>,
@@ -292,7 +319,7 @@ pub fn poser(
         p.commencer_frappe(&mut toast);
     }
     if touches.juste(Action::Larguer, &clavier) && !largueurs.is_empty() {
-        p.commencer_largage(&mut toast);
+        p.commencer_largage(&ALarguer::de(&state.0, &sel), &mut toast);
     }
     if touches.juste(Action::MissionDeFeu, &clavier) && !pieces.is_empty() {
         p.commencer_feu(&mut toast);
@@ -319,11 +346,15 @@ pub fn poser(
     } else {
         molette.clear();
     }
-    if tourner && p.pose == Pose::Circuit {
-        p.forme = match p.forme {
-            Forme::Cercle => Forme::Huit,
-            Forme::Huit => Forme::Cercle,
-        };
+    match p.pose {
+        Pose::Circuit if tourner => {
+            p.forme = match p.forme {
+                Forme::Cercle => Forme::Huit,
+                Forme::Huit => Forme::Cercle,
+            };
+        }
+        Pose::Largage if tourner => p.changer_largage(&ALarguer::de(&state.0, &sel), &mut toast),
+        _ => {}
     }
     let Some(v) = &vue.0 else { return };
     let au_sol = fenetres
@@ -349,7 +380,13 @@ pub fn poser(
             && state.0.status == ConnectionStatus::Connected
         {
             let ordre = match p.pose {
-                Pose::Largage => (largueurs, Consigne::Larguer { de, a }),
+                Pose::Largage => {
+                    let qui = match p.largage {
+                        Largage::Fret => largueurs,
+                        Largage::Passagers => ALarguer::de(&state.0, &sel).sauteurs,
+                    };
+                    (qui, Consigne::Larguer { de, a, quoi: p.largage })
+                }
                 Pose::Navette => {
                     let (depot, ressources) = p.navette.clone();
                     (largueurs, Consigne::NavetteLargage { depot, ressources, de, a })
@@ -429,6 +466,28 @@ mod tests {
         p.obus = Obus::Eclairant;
         p.commencer_feu(&mut a);
         assert_eq!(p.obus, Obus::Explosif);
+    }
+
+    #[test]
+    fn largage_de_fret_ou_de_parachutistes() {
+        let (mut p, mut a) = (Patrouillage::default(), Annonces(Vec::new()));
+        let a_bord = |fret, sauteurs: &[u32]| ALarguer { fret, sauteurs: sauteurs.to_vec() };
+        // Des passagers seuls : ce sont eux. Avec du fret, le fret d'abord, et R passe à eux.
+        p.commencer_largage(&a_bord(false, &[20]), &mut a);
+        assert_eq!(p.largage, Largage::Passagers);
+        p.commencer_largage(&a_bord(true, &[20]), &mut a);
+        assert_eq!(p.largage, Largage::Fret);
+        assert!(a.0[1].contains("du fret") && a.0[1].contains("R : parachutistes"));
+        p.changer_largage(&a_bord(true, &[20]), &mut a);
+        assert_eq!(p.largage, Largage::Passagers);
+        p.changer_largage(&a_bord(true, &[20]), &mut a);
+        assert_eq!(p.largage, Largage::Fret);
+        // Personne à bord : il reste au fret, et on dit pourquoi.
+        p.commencer_largage(&a_bord(false, &[]), &mut a);
+        assert!(!a.0[4].contains("R :"));
+        p.changer_largage(&a_bord(false, &[]), &mut a);
+        assert_eq!(p.largage, Largage::Fret);
+        assert!(a.0[5].contains("Aucun avion choisi"));
     }
 
     #[test]
