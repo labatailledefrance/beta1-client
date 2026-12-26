@@ -550,6 +550,15 @@ fn travail(a: &AeronefVue) -> Option<(&'static str, &'static str)> {
         };
         return Some(("Héliportage", quoi));
     }
+    if let Some(f) = a.fret.filter(|f| f.tournee == Tournee::Rembarquement) {
+        let quoi = match f.etape {
+            EtapeFret::VersDepot => "va prendre ceux qui attendent à terre",
+            EtapeFret::Chargement => "à terre : une formation à pied embarque",
+            EtapeFret::VersDestination => "va déposer ses passagers sur le pont du navire",
+            EtapeFret::Dechargement => "sur le pont : ses passagers descendent",
+        };
+        return Some(("Rembarquement", quoi));
+    }
     if a.pont.is_some() && !au_sol {
         return Some(("Embarquer", "va se poser sur le pont du navire"));
     }
@@ -1306,6 +1315,13 @@ pub(crate) mod tests {
         Catalogue::new(c).unwrap()
     }
 
+    /// Le même, dont le ferry a des cales.
+    pub(crate) fn avec_cales() -> Catalogue {
+        let mut c = contenu_naval();
+        c.navires[1].charge = 2_000_000.0;
+        Catalogue::new(c).unwrap()
+    }
+
     fn contenu_naval() -> Contenu {
         let mut c = contenu();
         let navire = |id: &str, embarcation, longueur| beta1_common::catalogue::TypeNavire {
@@ -1640,6 +1656,10 @@ pub(crate) mod tests {
         assert_eq!(route, ("Héliportage", "va se poser sur le pont du navire à vider"));
         let bord = etape(EtapeFret::Chargement, PhaseVol::Pose, Some(11));
         assert_eq!(bord, ("Héliportage", "sur le pont : une formation à pied embarque"));
+        // Dans l'autre sens, il charge à terre et sa destination est le pont.
+        let fret = Some(FretVue { etape: EtapeFret::VersDestination, tournee: Tournee::Rembarquement });
+        let retour = travail(&AeronefVue { fret, pont: Some(11), ..nh90(20, [0.0, 0.0], PhaseVol::Croisiere) });
+        assert_eq!(retour, Some(("Rembarquement", "va déposer ses passagers sur le pont du navire")));
         // Sans place où se poser, il dépose au treuil : toujours le même ordre.
         assert_eq!(etape(EtapeFret::Dechargement, PhaseVol::Treuil, None).0, "Héliportage");
     }

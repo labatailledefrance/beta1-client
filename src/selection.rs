@@ -169,11 +169,20 @@ pub fn rayon_navire(c: Option<&Catalogue>, genre: u16) -> f32 {
 
 /// Ce que fait un navire : l'étape de sa navette ou de son convoi de colons, ou échoué, en route, à flot.
 pub fn marche_navire(n: &NavireVue) -> &'static str {
-    use beta1_common::protocol::EtapeNavette;
+    use beta1_common::protocol::{EtapeNavette, SensNavette};
     if let Some(e) = n.convoi {
         return crate::colons::etape(e);
     }
-    match n.navette.map(|x| (x.etape, x.retour)) {
+    if let Some(x) = n.navette.filter(|x| x.sens == SensNavette::Reprend) {
+        return match x.etape {
+            EtapeNavette::VersPlage => "reprise de stocks : va à la grève",
+            EtapeNavette::ATerre if n.echoue => "reprise de stocks : charge",
+            EtapeNavette::ATerre => "reprise de stocks : s'échoue",
+            EtapeNavette::VersNavire => "reprise de stocks : va au navire",
+            EtapeNavette::AuNavire => "reprise de stocks : au navire",
+        };
+    }
+    match n.navette.map(|x| (x.etape, x.sens.retour())) {
         Some((EtapeNavette::VersNavire, false)) => "navette : va au navire",
         Some((EtapeNavette::AuNavire, false)) => "navette : charge",
         Some((EtapeNavette::VersPlage, false)) => "navette : va à la grève",

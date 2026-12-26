@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use beta1_common::catalogue::{Catalogue, Escale as TypeEscale, TypeNavire, TypeTrain};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Consigne, EtatFret, EtatTrain, NavireVue, TrainVue, UniteVue};
+use beta1_common::protocol::{AeronefVue, Consigne, EtatFret, EtatTrain, NavireVue, TrainVue, UniteVue};
 
 use crate::app::StateRes;
 use crate::bassins::{Mer, Place, Places};
@@ -155,12 +155,18 @@ impl Accostages {
     }
 
     /// Le navire `n`, arrêté hors de tout port tenu, fait prendre à terre ceux qui veulent monter à bord (G-06) : des
-    /// engins de débarquement, choisis ou les siens, iront les chercher sur une grève.
-    pub fn envoie_ses_engins(&self, n: u32, sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> bool {
+    /// engins de débarquement, choisis ou les siens, ou des hélicoptères choisis iront les chercher.
+    pub fn envoie_les_prendre(
+        &self,
+        n: u32,
+        sel: &Selection,
+        (navires, aeronefs): (&[NavireVue], &[AeronefVue]),
+        c: Option<&Catalogue>,
+    ) -> bool {
         let engin = navires.iter().any(|x| x.numero == n && commandement::navires::embarcation(c, x.genre));
         !engin
             && matches!(self.0.get(&n), Some((Mode::Mer, Accostage::HorsPort | Accostage::SansGarnison(_))))
-            && !commandement::navires::engins_pour(n, sel, navires, c).is_empty()
+            && commandement::navires::passeurs(n, sel, (navires, aeronefs), c) != (vec![], vec![])
     }
 
     /// Ce que dit le panneau du navire ou du train `n`.

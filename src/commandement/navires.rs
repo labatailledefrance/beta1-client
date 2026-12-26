@@ -77,7 +77,7 @@ pub fn cartes_navires(
         carte.avarier(n.perte);
         // Le plus remarquable l'emporte : en navette ou en convoi de colons, puis échoué, puis en route, puis à flot.
         let rang = |e: &Etat| match e {
-            Etat::Vol(x) if x.starts_with("navette") || x.contains("colons") => 4,
+            Etat::Vol(x) if x.contains(" : ") || x.contains("colons") => 4,
             Etat::Vol("échoué") => 3,
             Etat::Vol("en route" | "en haute mer") => 2,
             Etat::Vol(_) => 1,
@@ -243,10 +243,49 @@ pub fn engins_de(navire: u32, navires: &[NavireVue], c: Option<&Catalogue>) -> V
     v
 }
 
-/// Qui fait la navette du navire `navire` : les engins choisis, sinon les siens ([`engins_de`]).
-pub fn engins_pour(navire: u32, sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
+/// Qui passe entre le navire `navire` et la terre : les engins choisis, et les hélicoptères choisis s'il a un pont
+/// d'envol ; à défaut des uns et des autres, ses engins ([`engins_de`]).
+pub fn passeurs(
+    navire: u32,
+    sel: &Selection,
+    (navires, aeronefs): (&[NavireVue], &[AeronefVue]),
+    c: Option<&Catalogue>,
+) -> (Vec<u32>, Vec<u32>) {
+    let pont = navires.iter().any(|n| n.numero == navire && a_un_pont(c, n.genre));
+    let helicos = if pont { heliporteurs(sel, aeronefs, c) } else { Vec::new() };
     let choisis = engins(sel, navires, c);
-    if choisis.is_empty() { engins_de(navire, navires, c) } else { choisis }
+    if choisis.is_empty() && helicos.is_empty() {
+        return (engins_de(navire, navires, c), helicos);
+    }
+    (choisis, helicos)
+}
+
+/// Qui reprend des stocks à terre (G-06), et le navire dont il remplit les cales : un navire choisi envoie ses engins
+/// ([`engins_de`]) ; des engins choisis vont à celui qu'ils servent déjà, sinon au plus proche du premier. `None` : la
+/// sélection n'est pas faite que d'eux, ou personne ne peut y aller.
+pub fn reprise(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Option<(u32, Vec<u32>)> {
+    let cales = |n: &&NavireVue| {
+        let t = c.and_then(|c| c.navires().get(usize::from(n.genre)));
+        t.is_some_and(|t| !t.embarcation && t.charge > 0.0)
+    };
+    let choisis: Vec<&NavireVue> = navires.iter().filter(|n| sel.0.contains(&n.numero)).collect();
+    let engins = engins(sel, navires, c);
+    if choisis.len() != sel.0.len() || choisis.len() > engins.len() + 1 {
+        return None;
+    }
+    let navire = match choisis.iter().find(|n| !engins.contains(&n.numero)) {
+        Some(n) => Some(*n).filter(cales)?,
+        None => {
+            let premier = choisis.first()?;
+            let sien = premier.navette.and_then(|x| navires.iter().find(|n| n.numero == x.navire)).filter(cales);
+            let distance = |n: &NavireVue| n.pos.distance(premier.pos);
+            let ordre =
+                |a: &&NavireVue, b: &&NavireVue| distance(a).total_cmp(&distance(b)).then(a.numero.cmp(&b.numero));
+            sien.or_else(|| navires.iter().filter(cales).min_by(ordre))?
+        }
+    };
+    let engins = if engins.is_empty() { engins_de(navire.numero, navires, c) } else { engins };
+    (!engins.is_empty()).then_some((navire.numero, engins))
 }
 
 /// Navire sous le point `p` qu'une navette peut vider : le plus proche parmi ceux qui ne sont
@@ -323,7 +362,7 @@ mod tests {
 
     #[test]
     fn cartes_des_navires() {
-        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue};
+        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue, SensNavette};
         let n = |numero, genre, echoue, unites, embarcations| NavireVue {
             numero,
             genre,
@@ -355,7 +394,7 @@ mod tests {
         assert_eq!((k[1].nombre, k[1].etat.clone(), k[1].passagers), (2, Etat::Vol("échoué"), Some(13)));
         assert_eq!((k[1].numeros.clone(), k[1].nom.as_str(), &k[1].cargaison), (vec![2, 3], "navire 1", &None));
         // Une navette l'emporte sur l'échouage.
-        navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::AuNavire, retour: false });
+        navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::AuNavire, sens: SensNavette::Debarque });
         let k = cartes_navires(&sel(&[2, 3]), navires.iter().map(Bord::from), None, &t, noms);
         assert_eq!(k[0].etat, Etat::Vol("navette : charge"));
         // En haute mer (G-01) : son nom, et tout ce qu'il a à bord.
@@ -371,7 +410,7 @@ mod tests {
 
     #[test]
     fn qui_vide_un_navire() {
-        use beta1_common::protocol::{EtapeNavette, NavetteVue};
+        use beta1_common::protocol::{EtapeNavette, NavetteVue, SensNavette};
         let c = avec_navires();
         let c = Some(&c);
         let plein = |n: NavireVue| NavireVue { unites: 87, ..n };
@@ -381,7 +420,8 @@ mod tests {
         assert_eq!(engins_de(1, &navires, c), vec![3, 5], "chacun les siens");
         assert_eq!(engins_de(2, &navires, c), vec![4]);
         // Un engin qui vide déjà l'autre, ou qu'on a envoyé ailleurs, n'est pas pris.
-        navires[2].navette = Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage, retour: false });
+        navires[2].navette =
+            Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage, sens: SensNavette::Debarque });
         navires[4].but = Some(BREST);
         assert_eq!(engins_de(1, &navires, c), Vec::<u32>::new());
         assert_eq!(engins_de(2, &navires, c), vec![3, 4], "le sien continue");
@@ -419,8 +459,30 @@ mod tests {
     }
 
     #[test]
+    fn qui_reprend_des_stocks() {
+        use beta1_common::protocol::{EtapeNavette, NavetteVue, SensNavette};
+        let c = super::super::tests::avec_cales();
+        let c = Some(&c);
+        // Deux navires qui ont des cales, chacun un engin à l'eau près de lui.
+        let mut navires = vec![n(1, 1, 0.0), n(2, 1, 1000.0), n(3, 0, 150.0), n(4, 0, 900.0)];
+        // Un navire choisi envoie ses engins ; un engin choisi va au plus proche.
+        assert_eq!(reprise(&sel(&[1]), &navires, c), Some((1, vec![3])));
+        assert_eq!(reprise(&sel(&[4]), &navires, c), Some((2, vec![4])));
+        assert_eq!(reprise(&sel(&[1, 3, 4]), &navires, c), Some((1, vec![3, 4])), "ceux qu'on a choisis");
+        // Un engin en navette garde son navire.
+        navires[2].navette =
+            Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage, sens: SensNavette::Debarque });
+        assert_eq!(reprise(&sel(&[3]), &navires, c), Some((2, vec![3])));
+        assert_eq!(reprise(&sel(&[1]), &navires, c), None, "plus d'engin libre près de lui");
+        // Deux navires, d'autres qu'eux dans la sélection, ou un navire sans cales : rien.
+        assert_eq!(reprise(&sel(&[1, 2]), &navires, c), None);
+        assert_eq!(reprise(&sel(&[4, 50]), &navires, c), None);
+        assert_eq!(reprise(&sel(&[2]), &navires, Some(&avec_navires())), None);
+    }
+
+    #[test]
     fn route_d_un_navire() {
-        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue};
+        use beta1_common::protocol::{EtapeNavette, NavetteVue, NavireVue, SensNavette};
         let n = |numero, x, but| NavireVue {
             numero,
             genre: 0,
@@ -468,7 +530,7 @@ mod tests {
         );
         assert!(matches!(ordre(&[1, 2], &navires, &its), Some(OrdreEnCours::Rejoindre { route: Route::Aucune, .. })));
         // Une navette à quai dit ce qu'elle fait sur sa carte, pas ici.
-        navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::AuNavire, retour: false });
+        navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::AuNavire, sens: SensNavette::Debarque });
         assert_eq!(ordre(&[3], &navires, &its), None);
     }
 
