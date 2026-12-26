@@ -9,7 +9,7 @@
 
 use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
-    Abri, ArmeDeBord, Catalogue, Categorie, Depannage, Electrique, Extinction, Fret, Fusee, Gabarit, IdBombe,
+    Abri, ArmeDeBord, Catalogue, Categorie, Depannage, Electrique, Engin, Extinction, Fret, Fusee, Gabarit, IdBombe,
     IdConstruction, IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, Remise, Traitement,
     TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeNavire, TypeTrain, TypeUnite,
     UniteCompte, VueDeNuit,
@@ -87,6 +87,15 @@ pub struct Entree {
 
 fn entree(rubrique: Rubrique, rang: u16) -> Entree {
     Entree { rubrique, rang }
+}
+
+/// L'entrée d'un engin que montent les usines.
+fn entree_engin(e: Engin) -> Entree {
+    match e {
+        Engin::Unite(x) => entree(Rubrique::Unites, x.0),
+        Engin::Aeronef(x) => entree(Rubrique::Aeronefs, x.0),
+        Engin::Navire(x) => entree(Rubrique::Navires, x.0),
+    }
 }
 
 /// Image d'une fiche.
@@ -469,7 +478,11 @@ impl Livre<'_> {
                 )
             }
         };
-        let sections = sections.into_iter().filter(|s| !s.lignes.is_empty()).collect();
+        let neuf = self.fabrication(|x| {
+            let n = x.engin.filter(|n| entree_engin(n.quoi) == e)?;
+            Some(format!("un par lot, avec un équipage de {}", n.equipage))
+        });
+        let sections = sections.into_iter().chain([neuf]).filter(|s| !s.lignes.is_empty()).collect();
         Some(Fiche { nom: self.nom(e), image, description, sections })
     }
 
@@ -1055,38 +1068,57 @@ impl Livre<'_> {
         vec![s, self.origine(r), armes, bombes, moteurs, chantiers, self.emplois(r)]
     }
 
-    /// D'où vient une ressource que la France produit ou reçoit (A-09, G-03) : par lot, ce qu'il en sort et ce
-    /// qu'il y faut ; les arrivages.
-    fn origine(&self, r: IdRessource) -> Section {
+    /// Noms des types de lieux que retient `garder`.
+    fn noms_des_types(&self, garder: impl Fn(&TypeLieu) -> bool) -> String {
+        let noms: Vec<String> = self.c.lieux().iter().filter(|t| garder(t)).map(|t| self.nom_du_type(t)).collect();
+        noms.join(", ")
+    }
+
+    /// Les recettes que retient `rendu`, qui dit ce qu'un lot en donne : où, en combien de temps, et ce qu'il y faut (A-09).
+    fn fabrication(&self, rendu: impl Fn(&Recette) -> Option<String>) -> Section {
         let mut s = Section::new("Production");
-        let types = |garder: &dyn Fn(&TypeLieu) -> bool| {
-            let noms: Vec<String> = self.c.lieux().iter().filter(|t| garder(t)).map(|t| self.nom_du_type(t)).collect();
-            noms.join(", ")
-        };
         for (k, x) in self.c.recettes().iter().enumerate() {
-            let Some(&(_, q)) = x.produits.iter().find(|p| p.0 == r) else { continue };
-            let sites = types(&|t| t.recettes.iter().any(|f| usize::from(f.0) == k));
-            s.ligne(&sites, format!("{} par lot, {}", self.textes.compte(self.c, r, q), temps(x.duree)));
+            let Some(lot) = rendu(x) else { continue };
+            let sites = self.noms_des_types(|t| t.recettes.iter().any(|f| usize::from(f.0) == k));
+            s.ligne(&sites, format!("{lot}, {}", temps(x.duree)));
             for &(i, q) in &x.intrants {
                 self.lien_ressource(&mut s, i, q);
             }
         }
+        s
+    }
+
+    /// D'où vient une ressource que la France produit ou reçoit (A-09, G-03) : par lot, ce qu'il en sort et ce
+    /// qu'il y faut ; les arrivages.
+    fn origine(&self, r: IdRessource) -> Section {
+        let mut s = self.fabrication(|x| {
+            let &(_, q) = x.produits.iter().find(|p| p.0 == r)?;
+            Some(format!("{} par lot", self.textes.compte(self.c, r, q)))
+        });
         let recue = |t: &TypeLieu| t.arrivages.as_ref().is_some_and(|a| a.stocks.iter().any(|x| x.0 == r));
         if self.c.lieux().iter().any(recue) {
-            s.ligne("Importée", types(&recue));
+            s.ligne("Importée", self.noms_des_types(recue));
         }
         s
     }
 
-    /// Ce qu'une ressource sert à produire, et combien il en faut par lot (A-09).
+    /// Ce qu'une ressource sert à produire, ressources puis engins neufs, et combien il en faut par lot (A-09).
     fn emplois(&self, r: IdRessource) -> Section {
         let unite = self.c.ressource(r).map(|x| x.unite);
-        self.renvois("Sert à produire", Rubrique::Ressources, |k| {
-            let fait = |x: &&Recette| x.produits.iter().any(|p| p.0.0 == k);
+        let par_lot = |e: Entree| {
+            let fait = |x: &&Recette| {
+                x.produits.iter().any(|p| entree(Rubrique::Ressources, p.0.0) == e)
+                    || x.engin.is_some_and(|n| entree_engin(n.quoi) == e)
+            };
             let q = |x: &Recette| x.intrants.iter().find(|i| i.0 == r).map(|i| i.1);
             let q = self.c.recettes().iter().filter(fait).find_map(q)?;
             Some(format!("{} par lot", precise(q, unite)))
-        })
+        };
+        let mut s = Section::new("Sert à produire");
+        for rubrique in [Rubrique::Ressources, Rubrique::Unites, Rubrique::Aeronefs, Rubrique::Navires] {
+            s.lignes.extend(self.renvois("", rubrique, |k| par_lot(entree(rubrique, k))).lignes);
+        }
+        s
     }
 
     fn zombie(&self, k: usize) -> Option<Vec<Section>> {
@@ -1237,7 +1269,11 @@ impl Livre<'_> {
         let mut s = Section::new("Production");
         for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
             for r in &t.recettes {
-                s.ligne(&crate::production::nom(self.c, self.textes, r.0), self.nom_du_type(t));
+                let (nom, site) = (crate::production::nom(self.c, self.textes, r.0), self.nom_du_type(t));
+                match self.c.recette(*r).and_then(|x| x.engin) {
+                    Some(n) => s.lien(nom, site, entree_engin(n.quoi)),
+                    None => s.ligne(&nom, site),
+                }
             }
         }
         s
@@ -1575,6 +1611,24 @@ mod tests {
         assert_eq!((origine[0], origine[2]), (("lieu-usine", lot.as_str()), ("Importée", "lieu-port")));
         let sert = lignes(&f, "Sert à produire");
         assert_eq!((sert.len(), sert[0].0), (1, textes.nom_ressource(&c, IdRessource(1)).as_str()));
+    }
+
+    #[test]
+    fn un_engin_dit_ou_il_se_monte() {
+        let (c, quoi) = crate::production::tests::catalogue_d_engins();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let f = livre.fiche(entree_engin(quoi)).unwrap();
+        let production = lignes(&f, "Production");
+        assert_eq!(production[0], ("lieu-usine", "un par lot, avec un équipage de 3, ≈ 1 h 00"));
+        assert_eq!(production[1].0, textes.nom_ressource(&c, IdRessource(0)));
+        let matiere = livre.fiche(entree(Rubrique::Ressources, 0)).unwrap();
+        assert_eq!(lignes(&matiere, "Sert à produire")[0].0, livre.nom(entree_engin(quoi)));
+        // De la fiche de l'usine, on va à celle de l'engin.
+        let rang = beta1_common::lieux::CATEGORIES.iter().position(|x| *x == "armement").unwrap() as u16;
+        let usine = livre.fiche(entree(Rubrique::Lieux, rang)).unwrap();
+        let ligne = usine.sections.iter().find(|s| s.titre == "Production").unwrap().lignes[0].lien;
+        assert_eq!(ligne, Some(entree_engin(quoi)));
     }
 
     #[test]

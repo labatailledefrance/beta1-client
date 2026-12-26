@@ -209,6 +209,8 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::CentraleEnMarche => "Centrale en marche",
         GenreAlerte::LieuSansCourant => "Lieu sans courant",
         GenreAlerte::UsineArretee => "Usine arrêtée, matières à livrer",
+        GenreAlerte::EnginNeuf => "Engin neuf sorti d'usine",
+        GenreAlerte::EnginEnAttente => "Engin neuf en attente, d'équipage ou de place",
         GenreAlerte::Arrivage => "Arrivage",
         GenreAlerte::FinDeTraversee => "Traversée finie",
         GenreAlerte::TraverseeSansCarburant => "Pas de quoi traverser, plein à faire",
@@ -228,7 +230,9 @@ pub fn genre(g: GenreAlerte) -> &'static str {
 fn type_vise(g: GenreAlerte) -> Option<fn(&TypeLieu) -> bool> {
     match g {
         GenreAlerte::LieuSansCourant => Some(|t| t.groupes.is_some()),
-        GenreAlerte::UsineArretee => Some(|t| !t.recettes.is_empty()),
+        GenreAlerte::UsineArretee | GenreAlerte::EnginNeuf | GenreAlerte::EnginEnAttente => {
+            Some(|t| !t.recettes.is_empty())
+        }
         GenreAlerte::Arrivage => Some(|t| t.arrivages.is_some()),
         _ => None,
     }
