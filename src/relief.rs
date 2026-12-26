@@ -13,6 +13,8 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
 use beta1_common::tile::relief::{NONE, Nodes};
 
+use crate::vue::lisse;
+
 /// Pas de la grille gardée (m) et nœuds par côté.
 pub const PAS: f32 = 4.0;
 /// Nœuds par côté de la grille gardée (1 000 m / 4 m + 1).
@@ -32,6 +34,15 @@ pub const MER: f32 = -3.0;
 /// Au-delà de cette distance de la caméra au point visé (m), pas de relief :
 /// la carte. Au-delà des tiles maillées, la carte à plat sert de fond.
 pub const VISIBLE: f32 = 8000.0;
+/// Distance (m) de la caméra au point visé où la carte commence à paraître sur le relief (C-02, P-25) : la
+/// caméra est d'aplomb, l'une et l'autre se superposent.
+const FONDU: f32 = 6000.0;
+
+/// Part de la carte dans ce qu'on voit du sol, la caméra à `distance` m du point visé : 0, le relief seul ;
+/// 1, la carte seule, à partir de [`VISIBLE`].
+pub fn part_de_carte(distance: f32) -> f32 {
+    lisse(FONDU, VISIBLE, distance)
+}
 
 /// Zone de projection d'un département : métropole, ou l'outre-mer d'après son code.
 pub fn zone_departement(d: &str) -> u8 {
@@ -375,6 +386,17 @@ mod tests {
         let [a, b, c] = [0, 1, n + 1].map(|k| fin.positions[k]);
         let z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         assert!(z > 0.0);
+    }
+
+    #[test]
+    fn la_carte_parait_avant_de_remplacer_le_relief() {
+        assert_eq!([0.0, 500.0, FONDU].map(part_de_carte), [0.0; 3]);
+        assert_eq!([VISIBLE, 50_000.0].map(part_de_carte), [1.0; 2]);
+        let parts: Vec<f32> = (0..=20).map(|k| part_de_carte(FONDU + (VISIBLE - FONDU) * k as f32 / 20.0)).collect();
+        assert!(parts.windows(2).all(|p| p[0] <= p[1] && p[1] - p[0] < 0.1), "sans à-coup : {parts:?}");
+        // La caméra est alors d'aplomb : la carte et le relief se superposent.
+        let vue = crate::vue::Vue::new(Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0; 2] });
+        assert_eq!(vue.angles(FONDU).1, crate::vue::APLOMB);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use beta1_common::protocol::MeteoLocale;
 
 use crate::app::{GlobeRes, StateRes, VueRes};
 use crate::options::Graphismes;
-use crate::relief::VISIBLE;
+use crate::relief::{VISIBLE, part_de_carte};
 use crate::terrain::Terrain;
 use crate::volumes::Volumes;
 use crate::vue::Vue;
@@ -113,7 +113,8 @@ impl Nuages {
         let ombre = OMBRE * jour * (1.0 - c.couverture * c.couverture);
         let sol = self.lieu.map_or(0.0, |(_, sol)| sol);
         let distance = u.camera.xyz().distance(Vec3::new(x, y, sol));
-        u.foyer = Vec4::new(x, y, distance.max(1.0), ombre);
+        // La carte, elle, est toujours au clair (C-02).
+        u.foyer = Vec4::new(x, y, distance.max(1.0), ombre * (1.0 - part_de_carte(distance)));
     }
 
     /// Ce qui passe du repère du rendu à celui du bruit (m, dans [0, [`REPETITION`][) : le bruit tient au sol.

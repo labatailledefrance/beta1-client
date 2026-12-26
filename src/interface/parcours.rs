@@ -135,7 +135,8 @@ pub(crate) fn poser(
         && state.0.status == ConnectionStatus::Connected
     {
         let mut ordres = vec![(itinerants, consigne)];
-        if let Some(x) = crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p)) {
+        let au_sol = crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p));
+        if let Some(x) = au_sol.or(crate::coques::filtrer(&mut ordres, &state.0.navires)) {
             toast.montrer(x.to_owned());
         }
         envoyer(&connection, ordres, formation_choisie(&state.0, &sel), &mut toast);

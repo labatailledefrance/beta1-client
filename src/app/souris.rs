@@ -314,7 +314,8 @@ pub(crate) fn souris_unites(
     {
         toast.montrer(format!("Se poser : {raison}"));
     }
-    if let Some(x) = crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p)) {
+    let au_sol = crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p));
+    if let Some(x) = au_sol.or(crate::coques::filtrer(&mut ordres, &state.0.navires)) {
         toast.montrer(x.to_owned());
     }
     let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();

@@ -525,10 +525,12 @@ pub(crate) fn placer_camera(
     let Some(v) = &vue.0 else { return };
     let dist = v.distance(hauteur(&fenetres));
     // Point visé à l'altitude du sol, plus la hauteur des modèles suivis (lissée : pas de
-    // saut quand une tile arrive ou qu'un aéronef décolle).
+    // saut quand une tile arrive ou qu'un aéronef décolle). À la bascule vers la carte, posée à
+    // z = 0, d'un coup : elle vient là où le fondu la montrait ([`super::fondu`]).
     let voulu = if dist <= crate::relief::VISIBLE {
         terrain.altitude(v.centre).map(|h| h + visee.0).unwrap_or(*z)
     } else {
+        *z = 0.0;
         0.0
     };
     *z += (voulu - *z) * (1.0 - (-temps.delta_secs() * 8.0).exp());

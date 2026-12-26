@@ -111,10 +111,15 @@ pub(super) struct TuileCarte {
     pub(super) base: Couche,
     pub(super) communes: Arc<crate::controle::CommunesTuile>,
     pub(super) controle: Option<(Couche, Peinture)>,
+    /// La même, qui paraît sur le relief quand on s'éloigne ([`super::fondu`]) ; faite la première fois.
+    pub(super) fondu: Option<Couche>,
 }
 
 /// Ce que montre une couche par commune : laquelle, et la version de ce dont elle est peinte.
 type Peinture = (ParCommune, u64);
+
+/// Distance (m) de la caméra au point visé où la densité et les couches par commune ont toute leur force.
+const PLEINES: f32 = 10_000.0;
 
 /// Tuiles de la vue contrôle repeintes par image au plus.
 pub(super) const CONTROLE_PAR_IMAGE: usize = 6;
@@ -634,9 +639,10 @@ pub(super) fn carte_recevoir(
                 let h = images.add(image(cote, cote, carte::pixels(&tuile, n), false));
                 let base = couche(&mut commands, &quad, &mut mats, h, rendu::ordre_carte(n));
                 let communes = Arc::new(crate::controle::CommunesTuile::de(&tuile));
-                for t in carte_res.tuiles.garder(k, TuileCarte { base, communes, controle: None }, TUILES_MAX) {
-                    oublier(&mut commands, &mut images, &mut meshes, t.base);
-                    if let Some((c, _)) = t.controle {
+                let tuile = TuileCarte { base, communes, controle: None, fondu: None };
+                for t in carte_res.tuiles.garder(k, tuile, TUILES_MAX) {
+                    let couches = [Some(t.base), t.controle.map(|c| c.0), t.fondu];
+                    for c in couches.into_iter().flatten() {
                         oublier(&mut commands, &mut images, &mut meshes, c);
                     }
                 }
@@ -800,6 +806,8 @@ pub(super) fn placer_couches(
     let montrer = calques.montre(crate::calques::Couche::Densite)
         && calques.par_commune().is_none()
         && (actif || dist > crate::relief::VISIBLE);
+    // Elles paraissent peu à peu sur la carte, comme la carte sur le relief ([`super::fondu`]).
+    let paraitre = if actif { 1.0 } else { crate::vue::lisse(crate::relief::VISIBLE, PLEINES, dist) };
     let cacher = |q: &mut Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>, e: Entity| {
         if !montrer
             && let Ok((_, mut vis, _)) = q.get_mut(e)
@@ -828,6 +836,7 @@ pub(super) fn placer_couches(
         let rect = (t.zone(), f64::from(t.zone_ix()) * 1000.0, f64::from(t.iy) * 1000.0, 1000.0, 1000.0);
         poser_couche(c, rect, 0, v, g, &quad, &mut meshes, &mut q);
         cacher(&mut q, c.entite);
+        opacite(&mut mats, c, paraitre);
     }
     // Carte de fond : les niveaux fins sur le territoire, à partir de 32 km sur le globe.
     for (&k, t) in carte_res.tuiles.iter_mut() {
@@ -836,6 +845,7 @@ pub(super) fn placer_couches(
         // Vue contrôle : au-dessus de sa tuile, quand l'interrupteur est allumé.
         if let Some((c, _)) = &mut t.controle {
             poser_couche(c, (zone, x0, y0, l, l), subdiv, v, g, &quad, &mut meshes, &mut q);
+            opacite(&mut mats, c, paraitre);
             if calques.par_commune().is_none()
                 && let Ok((_, mut vis, _)) = q.get_mut(c.entite)
                 && *vis != Visibility::Hidden
@@ -873,5 +883,15 @@ pub(super) fn placer_couches(
         );
         poser_couche(c, rect, 48, v, g, &quad, &mut meshes, &mut q);
         cacher(&mut q, c.entite);
+        opacite(&mut mats, c, paraitre);
+    }
+}
+
+/// Donne à une couche cette opacité (0 à 1), si elle ne l'a pas.
+pub(super) fn opacite(mats: &mut Assets<MatPlat>, c: &Couche, x: f32) {
+    if mats.get(&c.materiau).is_some_and(|m| m.reglage.x != x)
+        && let Some(mut m) = mats.get_mut(&c.materiau)
+    {
+        m.reglage.x = x;
     }
 }
