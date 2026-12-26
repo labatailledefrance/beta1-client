@@ -87,6 +87,8 @@ pub struct Carte {
     pub passagers: Option<u32>,
     /// Véhicules immobilisés, détruits par le souffle d'une explosion (G-05).
     pub avaries: [usize; 2],
+    /// Tireurs d'une arme servie à deux sans second à côté d'eux ([`sans_second`]).
+    pub seuls: usize,
     /// Numéros des unités de la carte (clic : ne garder qu'elles).
     pub numeros: Vec<u32>,
     /// Munitions moyennes (%) par arme : (nom de l'arme, pourcentage).
@@ -114,6 +116,7 @@ impl Carte {
             carburant: None,
             passagers: None,
             avaries: [0; 2],
+            seuls: 0,
             numeros: Vec::new(),
             armes: Vec::new(),
             cargaison: None,
@@ -131,7 +134,7 @@ impl Carte {
     }
 
     /// Sa ligne de détail : carburant, passagers, entretien d'un aéronef, véhicules immobilisés et détruits par le souffle
-    /// d'une explosion (G-05) ; `None` sans rien à dire.
+    /// d'une explosion (G-05), tireurs sans second (D-02) ; `None` sans rien à dire.
     pub fn detail(&self) -> Option<String> {
         let mut d = Vec::new();
         if let Some(cb) = self.carburant {
@@ -147,6 +150,11 @@ impl Carte {
             [0, 0] => {}
             [i, 0] => d.push(format!("{i} immobilisé{}", if i > 1 { "s" } else { "" })),
             [i, n] => d.push(format!("{i} immobilisé(s), {n} détruit(s)")),
+        }
+        match self.seuls {
+            0 => {}
+            _ if self.nombre == 1 => d.push("sans second".to_owned()),
+            n => d.push(format!("{n} sans second")),
         }
         (!d.is_empty()).then(|| d.join(" · "))
     }
@@ -203,6 +211,7 @@ pub fn cartes(
             Carte::new(cle, nom, symbole, Etat::Arret)
         });
         carte.compter(u.numero, u.drapeaux & U_MORDUE != 0);
+        carte.seuls += usize::from(sans_second(c, u));
         if u.drapeaux & U_EN_MARCHE != 0 {
             carte.etat = Etat::EnMarche;
         }
@@ -769,6 +778,13 @@ fn a_une_arme(c: Option<&Catalogue>, genre: u16, est: impl Fn(&TypeArme) -> bool
     t.armes.iter().filter_map(|d| c.armes().get(usize::from(d.arme.0))).any(est)
 }
 
+/// Tireur à pied d'une arme servie à deux (D-02), sans second à côté de lui : il recharge plus lentement, ou touche moins.
+fn sans_second(c: Option<&Catalogue>, u: &UniteVue) -> bool {
+    let Some((c, t)) = c.and_then(|c| Some((c, c.unites().get(usize::from(u.genre))?))) else { return false };
+    let servie = |a: beta1_common::catalogue::IdArme| c.arme(a).is_some_and(|a| a.servie.is_some());
+    !u.secondee && t.vehicule.is_none() && t.armes.iter().any(|d| !d.a_passer && servie(d.arme))
+}
+
 /// Véhicules à fret de la sélection : ceux qui exécutent `Ravitailler`.
 pub fn vehicules_fret(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>) -> Vec<u32> {
     unites.iter().filter(|u| sel.0.contains(&u.numero) && a_fret(c, u.genre)).map(|u| u.numero).collect()
@@ -1156,6 +1172,7 @@ pub(crate) mod tests {
             but: None,
             vehicule: None,
             munitions: [None; 4],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),
@@ -1741,6 +1758,7 @@ pub(crate) mod tests {
             x.unites[1].armes = vec![beta1_common::catalogue::Dotation {
                 arme: beta1_common::catalogue::IdArme(arme),
                 coups: [20, 0, 0, 0],
+                a_passer: false,
             }];
             let c = Catalogue::new(x).unwrap();
             let unites = [u(0, 1, [0.0, 0.0]), u(1, 0, [2.0, 0.0])];
@@ -1748,6 +1766,26 @@ pub(crate) mod tests {
         };
         assert_eq!(armee_de(1), [true, false, true]);
         assert_eq!(armee_de(0), [false; 3]);
+    }
+
+    /// Le panneau dit combien de tireurs d'une arme servie à deux sont seuls ; ni le pourvoyeur, ni un fusilier n'y compte.
+    #[test]
+    fn tireurs_sans_second() {
+        let servie = beta1_common::catalogue::ArmeServie { portee: 6.0, rechargement_seul: 3.0, precision_seul: 0.7 };
+        let mag = TypeArme { id: "mag-58".into(), servie: Some(servie), ..crate::pompiers::tests::lance_incendie() };
+        let cartes_de = |a_passer: bool, seconds: [bool; 2]| {
+            let mut x = contenu();
+            x.armes = vec![mag.clone()];
+            let arme = beta1_common::catalogue::IdArme(0);
+            x.unites[0].armes = vec![beta1_common::catalogue::Dotation { arme, coups: [20, 0, 0, 0], a_passer }];
+            let c = Catalogue::new(x).unwrap();
+            let unites = [0, 1].map(|k| UniteVue { secondee: seconds[k as usize], ..u(k, 0, [k as f32, 0.0]) });
+            cartes(&sel(&[0, 1]), &unites, &[], Some(&c), &Textes::default())[0].detail()
+        };
+        assert_eq!(cartes_de(false, [true, false]).as_deref(), Some("1 sans second"));
+        assert_eq!(cartes_de(false, [false, false]).as_deref(), Some("2 sans second"));
+        assert_eq!(cartes_de(false, [true, true]), None);
+        assert_eq!(cartes_de(true, [false, false]), None, "il porte les bandes d'un autre");
     }
 
     #[test]
