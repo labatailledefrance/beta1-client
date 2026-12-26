@@ -6,7 +6,7 @@
 //!
 //! Animations des personnages humains (beta1-assets, `blender/personnages.py`) :
 //! 0 attente, 1 course, 2 tir, 3 mort, 4 marche (absente de `soldat.vat` : la course,
-//! ralentie). Le soldat tire quand un tir part d'où il est ; il marche ou court selon
+//! ralentie) ; à bord d'un véhicule ouvert, une par posture. Le soldat tire quand un tir part d'où il est ; il marche ou court selon
 //! sa vitesse.
 //!
 //! Analogie : comme un cache de contenu derrière un proxy, chaque personnage est
@@ -36,7 +36,12 @@ pub enum Geste {
     Marche,
     Course,
     Tir,
+    /// À bord d'un véhicule ouvert, dans une [posture](beta1_common::affichage::sieges::POSTURES) (son rang).
+    ABord(u8),
 }
+
+/// Rang de l'animation de la première posture à bord.
+const A_BORD: usize = 5;
 
 impl Geste {
     /// Geste d'après la vitesse (m/s) et un tir récent.
@@ -60,15 +65,20 @@ impl Geste {
             Geste::Tir => (2, 1.0),
             Geste::Marche if n > 4 => (4, 1.0),
             Geste::Marche => (1, 0.55),
+            Geste::ABord(posture) => (A_BORD + usize::from(posture), 1.0),
         }
     }
 }
 
-/// Un soldat à poser à cette image (rempli par `app::dessiner_unites`).
+/// Un soldat à poser à cette image (rempli par `app::dessiner_unites`, et `app::occupants` à bord).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PoseFantassin {
+    /// Numéro de l'unité, ou du véhicule où il est.
     pub numero: u32,
+    /// Sa place à bord, de 1 ; 0 : à pied.
+    pub place: u8,
     pub modele: String,
+    /// Ses pieds, ou l'assise de son siège.
     pub pieds: Vec3,
     pub cap: f32,
     pub geste: Geste,
@@ -91,8 +101,8 @@ pub(crate) struct FantassinsRes {
     demandes: HashSet<String>,
     noms: Vec<String>,
     manquants: Mutex<HashSet<String>>,
-    /// Entités posées, par numéro d'unité ; entités cachées, prêtes à resservir.
-    vus: HashMap<u32, Entity>,
+    /// Entités posées, par numéro et place à bord ; entités cachées, prêtes à resservir.
+    vus: HashMap<(u32, u8), Entity>,
     libres: Vec<Entity>,
 }
 
@@ -110,6 +120,13 @@ impl FantassinsRes {
                 false
             }
         }
+    }
+
+    /// Le personnage `nom` est-il prêt, avec ses postures à bord ? Demandé comme par [`FantassinsRes::a_modele`].
+    pub fn monte(&self, nom: &str) -> bool {
+        let postures = beta1_common::affichage::sieges::POSTURES.len();
+        let animations = |p: &Pret| p.vat.animations.len() >= A_BORD + postures;
+        self.a_modele(nom) && self.prets.get(nom).and_then(Option::as_ref).is_some_and(animations)
     }
 
     /// Modèles à demander au prochain passage de [`charger`].
@@ -222,7 +239,7 @@ pub(crate) fn poser(
 ) {
     let FantassinsRes { prets, vus, libres, .. } = &mut *f;
     let t = temps.elapsed_secs();
-    let presents: HashSet<u32> = poses.0.iter().map(|p| p.numero).collect();
+    let presents: HashSet<(u32, u8)> = poses.0.iter().map(|p| (p.numero, p.place)).collect();
     vus.retain(|n, e| {
         let garde = presents.contains(n);
         if !garde {
@@ -242,7 +259,7 @@ pub(crate) fn poser(
         // Pas de teinte (bit 24 nul) : la tenue est celle du personnage.
         let tag = image & 0xffff;
         let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
-        let e = *vus.entry(p.numero).or_insert_with(|| match libres.pop() {
+        let e = *vus.entry((p.numero, p.place)).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => commands
                 .spawn((
@@ -285,6 +302,7 @@ mod tests {
         assert_eq!(Geste::Marche.rang(9), (4, 1.0));
         assert_eq!(Geste::Marche.rang(4), (1, 0.55));
         assert_eq!(Geste::Tir.rang(4), (2, 1.0));
+        assert_eq!(Geste::ABord(2).rang(9), (7, 1.0));
     }
 
     #[test]

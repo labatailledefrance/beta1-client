@@ -545,6 +545,8 @@ pub struct Graphismes {
     pub taille_pixel: u8,
     /// Nuages bas en volume, avec leur ombre au sol (sinon, peints sur le ciel).
     pub nuages: bool,
+    /// Fumée des grands incendies en volume (sinon, seulement celle des planches animées).
+    pub fumees: bool,
     /// Ombres du soleil et de la lune.
     pub ombres: bool,
     /// Taille d'une carte d'ombres (px, une des [`CARTES_OMBRES`]).
@@ -580,6 +582,7 @@ impl Default for Graphismes {
             pixel: true,
             taille_pixel: 1,
             nuages: true,
+            fumees: true,
             ombres: true,
             carte_ombres: 2048,
             cascades: 4,
@@ -619,10 +622,11 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
             oui(self.pixel),
             self.taille_pixel,
             oui(self.nuages),
+            oui(self.fumees),
             oui(self.ombres),
             self.carte_ombres,
             self.cascades,
@@ -652,6 +656,7 @@ impl Graphismes {
                 "pixel" => g.pixel = b.unwrap_or(g.pixel),
                 "taille-pixel" => g.taille_pixel = v.parse().unwrap_or(g.taille_pixel),
                 "nuages" => g.nuages = b.unwrap_or(g.nuages),
+                "fumees" => g.fumees = b.unwrap_or(g.fumees),
                 "ombres" => g.ombres = b.unwrap_or(g.ombres),
                 "carte-ombres" => g.carte_ombres = v.parse().unwrap_or(g.carte_ombres),
                 "cascades" => g.cascades = v.parse().unwrap_or(g.cascades),
@@ -908,6 +913,7 @@ mod tests {
             pixel: false,
             taille_pixel: 3,
             nuages: false,
+            fumees: false,
             ombres: true,
             carte_ombres: 2048,
             cascades: 2,

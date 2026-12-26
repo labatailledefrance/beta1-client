@@ -52,7 +52,7 @@ pub(super) fn dessiner(
                 if relief.is_some() && fantassins.a_modele(modele) {
                     let cap = f32::from(p.cap) / 256.0 * std::f32::consts::TAU;
                     let geste = Geste::Attente;
-                    poses.push(PoseFantassin { numero, modele: modele.to_owned(), pieds, cap, geste });
+                    poses.push(PoseFantassin { numero, place: 0, modele: modele.to_owned(), pieds, cap, geste });
                 }
                 let k = if posees.is_some_and(|x| x.parachute) { None } else { Some(loin) };
                 parachutiste(bas, pieds, k, gizmos);

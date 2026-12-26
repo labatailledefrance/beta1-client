@@ -63,6 +63,7 @@ mod dessin;
 mod ecrans;
 mod jets;
 mod liaison;
+mod occupants;
 mod souris;
 mod suspendu;
 mod trains;
@@ -312,7 +313,7 @@ pub fn application(mode: Mode) -> App {
         (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin),
         crate::constructions::ConstructionsPlugin,
         (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
-        (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin),
+        (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin, crate::ports::PortsPlugin),
         crate::calques::CalquesPlugin { jeu },
         (crate::mer::MerPlugin, crate::brouillard::BrouillardPlugin, crate::coupures::CoupuresPlugin),
         (crate::ciel_rendu::CielPlugin, crate::nuages::NuagesPlugin, crate::orages::OragesPlugin),
@@ -410,7 +411,7 @@ pub fn application(mode: Mode) -> App {
                 .after(designer_dessin)
                 .run_if(en_jeu),
             crate::foule::poser.after(dessiner),
-            crate::fantassins::poser.after(dessiner),
+            (occupants::asseoir, crate::fantassins::poser).chain().after(dessiner),
             capture_essai,
             mesurer_unites.after(extrapoler),
         ),

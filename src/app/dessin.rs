@@ -504,6 +504,7 @@ pub(super) fn dessiner_unites(
             let tire = tirs_recents.iter().any(|p| p.distance(u.pos) < 2.0);
             modeles.poses_fantassins.push(crate::fantassins::PoseFantassin {
                 numero: u.numero,
+                place: 0,
                 modele: personnage.to_owned(),
                 pieds: c,
                 cap: a,

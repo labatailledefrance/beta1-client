@@ -25,7 +25,7 @@ struct Sommet {
     @location(1) coin: vec2<f32>,
     // Taille (m), phase (0 à 1).
     @location(2) taille_phase: vec2<f32>,
-    // Genre, intensité (0 à 1), hauteur de montée (m), inutilisé.
+    // Genre, intensité (0 à 1), hauteur de montée (m), 1 si sa fumée est en volume au loin (grand incendie).
     @location(3) param: vec4<f32>,
     // Vent d'une tempête de feu à son pied (m/s), ajouté à celui du ciel.
     @location(4) tempete: vec2<f32>,
@@ -48,7 +48,8 @@ struct Sortie {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> lumiere: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var planches: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var echantillon: sampler;
-// xy : centre de la vue (repère du rendu) ; w : rayon des feux reçus (m), au bord duquel
+// xy : centre de la vue (repère du rendu) ; z : 1 si les grands incendies ont leur fumée en volume
+// (`crate::panaches`), qui remplace celle-ci au loin ; w : rayon des feux reçus (m), au bord duquel
 // flammes et fumée s'estompent au lieu de s'arrêter au bord d'une tile.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> portee: vec4<f32>;
 
@@ -101,7 +102,8 @@ fn vertex(s: Sommet) -> Sortie {
         let centre = pied + vec3(0.0, 0.0, 25.0 + sqrt(a) * s.param.z) + vec3(vent * a * VIE_FUMEE * 0.85, 0.0);
         let tl = taille * (0.8 + 2.4 * a);
         pos = centre + (droite_cam * s.coin.x * 0.5 + haut_cam * (s.coin.y - 0.5)) * tl;
-        let alpha = s.param.y * smoothstep(0.0, 0.1, a) * (1.0 - a) * (1.0 - a);
+        let au_loin = s.param.w * portee.z * smoothstep(1200.0, 2600.0, distance(cam, pied));
+        let alpha = s.param.y * smoothstep(0.0, 0.1, a) * (1.0 - a) * (1.0 - a) * (1.0 - au_loin);
         out.couche_alpha = vec3(image(fract(phase * 3.0), n), alpha, n);
     } else {
         // Braise : monte en tourbillonnant, file avec le vent, s'éteint.

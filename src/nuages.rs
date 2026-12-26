@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 
-use beta1_common::geo::{Pos, TILE_SIZE};
+use beta1_common::geo::Pos;
 use beta1_common::geodesie::geo_de;
 use beta1_common::protocol::MeteoLocale;
 
@@ -118,9 +118,7 @@ impl Nuages {
 
     /// Ce qui passe du repère du rendu à celui du bruit (m, dans [0, [`REPETITION`][) : le bruit tient au sol.
     fn decalage(&self, v: &Vue) -> Vec2 {
-        let origine = |i: i32| (i64::from(i) * TILE_SIZE as i64).rem_euclid(REPETITION) as f32;
-        let o = Vec2::new(origine(v.origine.ix), origine(v.origine.iy));
-        (o - self.derive).map(|x| x.rem_euclid(REPETITION as f32))
+        (Vec2::from(v.origine_modulo(REPETITION)) - self.derive).map(|x| x.rem_euclid(REPETITION as f32))
     }
 }
 
@@ -166,7 +164,7 @@ impl Plugin for NuagesPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beta1_common::geo::TileId;
+    use beta1_common::geo::{TILE_SIZE, TileId};
 
     fn meteo(etages: [u8; 3], plafond: u8) -> MeteoLocale {
         MeteoLocale { etages, plafond, ..MeteoLocale::CALME }

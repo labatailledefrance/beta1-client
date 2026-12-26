@@ -17,6 +17,8 @@ use beta1_common::heure::{civil, decalage, jours};
 use beta1_common::protocol::MeteoLocale;
 use beta1_common::vue::Conditions;
 
+use crate::vue::lisse;
+
 /// Éclairement du soleil haut, sans nuage (lux, réglage de P-24).
 pub const LUX_SOLEIL: f32 = 11_000.0;
 /// Lumière de la nuit, artistique (lux) : une « nuit américaine » de cinéma,
@@ -41,11 +43,6 @@ pub fn repere(zone: u8, g: Geo) -> ([f32; 2], [f32; 2]) {
 pub fn vers_monde(d: [f64; 3], est: [f32; 2], nord: [f32; 2]) -> [f32; 3] {
     let (e, n) = (d[0] as f32, d[1] as f32);
     [e * est[0] + n * nord[0], e * est[1] + n * nord[1], d[2] as f32]
-}
-
-fn lisse(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn melange(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {

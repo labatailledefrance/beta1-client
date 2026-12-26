@@ -13,6 +13,8 @@ use crate::ciel::{date_locale, heure_locale};
 
 /// Au-delà de ce délai (ms), on n'annonce plus l'heure où l'eau suffira : deux jours.
 const HORIZON: i64 = 48 * 3_600_000;
+/// Marnage (m) en dessous duquel on ne parle pas de la marée.
+const MARNAGE_SENSIBLE: f32 = 0.5;
 
 /// La mer, à cette heure ; sans marées, ou sans heure, elle est à son plus bas.
 #[derive(Clone, Copy, Default)]
@@ -90,6 +92,26 @@ fn marnage(c: &Constantes) -> f32 {
     f32::from(c.plus_haute.saturating_sub(c.plus_basse)) / 100.0
 }
 
+/// L'eau qu'il y a aux quais d'un port.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Eau {
+    /// Tirant d'eau qu'il admet à cette heure (m).
+    pub profondeur: f32,
+    /// Elle monte, ou elle descend ; `None` : une mer presque sans marée.
+    pub monte: Option<bool>,
+}
+
+/// L'eau aux quais de l'escale `e`, dans un port en `p`, à cette heure ; `None` : il n'a pas de limite.
+pub fn eau(e: &Escale, p: Pos, mer: Mer) -> Option<Eau> {
+    let tirant = e.bassin?.tirant;
+    let Some(((m, c), ms)) = mer.a(p).zip(mer.heure).filter(|((_, c), _)| marnage(c) >= MARNAGE_SENSIBLE) else {
+        return Some(Eau { profondeur: tirant, monte: None });
+    };
+    let a = |ms| m.eau(c, &Arguments::new(ms)) as f32;
+    let ici = a(ms);
+    Some(Eau { profondeur: tirant + ici, monte: Some(a(ms + 600_000) > ici) })
+}
+
 /// Ce qui retiendra au mouillage, à l'escale `e` d'un port en `p`, l'un de ces navires ; `None` : ils y viennent tous à
 /// quai, à toute heure.
 pub fn reserve(e: &Escale, navires: &[&TypeNavire], p: Pos, mer: Mer) -> Option<&'static str> {
@@ -153,6 +175,21 @@ pub(crate) mod tests {
 
     /// Quais de 120 m et de 4 m d'eau ; la moitié du débit au mouillage.
     pub(crate) const COURTS: Bassin = Bassin { longueur: 120.0, tirant: 4.0, chalands: 0.5 };
+
+    #[test]
+    fn l_eau_des_quais_suit_la_maree() {
+        let (e, marees) = (escale(Some(COURTS)), marees());
+        let depart = 1_800_000_000_000;
+        let basse = marees.extremes(BREST.tile, depart, depart + 86_400_000).iter().find(|x| !x.2).unwrap().0;
+        let a = |heure| eau(&e, BREST, Mer { marees: Some(&marees), heure: Some(heure) }).unwrap();
+        let (creux, plein) = (a(basse), a(basse + 6 * 3_600_000));
+        assert!(creux.profondeur >= COURTS.tirant && creux.profondeur < COURTS.tirant + 0.5, "{creux:?}");
+        assert!(plein.profondeur > creux.profondeur + 3.0, "{plein:?}");
+        assert_eq!((a(basse + 3_600_000).monte, a(basse - 3_600_000).monte), (Some(true), Some(false)));
+        // Sans marées, l'eau de la plus basse mer ; sans bassin, aucune limite.
+        assert_eq!(eau(&e, BREST, Mer::default()), Some(Eau { profondeur: COURTS.tirant, monte: None }));
+        assert_eq!(eau(&escale(None), BREST, Mer::default()), None);
+    }
 
     #[test]
     fn au_mouillage_jusqu_a_la_maree() {

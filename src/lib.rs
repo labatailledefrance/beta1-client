@@ -95,6 +95,7 @@ pub mod options;
 pub mod ordres;
 pub mod organigramme;
 pub mod ouverture;
+pub mod panaches;
 pub mod passants;
 pub mod plages;
 pub mod poches;
@@ -179,6 +180,8 @@ mod occupes;
 /// Foudre et tonnerre.
 mod orages;
 mod pixel;
+/// Ce que chaque port peut recevoir, sur la carte.
+mod ports;
 /// Toutes les unités sur la carte et le globe (C-02).
 mod positions;
 /// Tours de guet où des unités se postent.
