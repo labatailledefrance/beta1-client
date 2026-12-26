@@ -155,7 +155,7 @@ pub(crate) fn afficher_plateformes(
                 let racine = commands.spawn((t, Visibility::Visible)).id();
                 match x.charge {
                     SousVoile::Fret(_) => plateforme.poser(&mut commands, racine, Transform::IDENTITY, None),
-                    SousVoile::Parachutiste(_) => {
+                    SousVoile::Parachutiste(_) | SousVoile::Ejecte(_) => {
                         if let Some(parachute) = parachute {
                             parachute.poser(&mut commands, racine, Transform::IDENTITY, None);
                         }

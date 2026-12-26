@@ -755,6 +755,7 @@ pub(crate) mod tests {
                 elingue: None,
                 heliportage: Some(beta1_common::catalogue::Heliportage { chargement: 90.0 }),
                 saut: None,
+                ejection: None,
                 ravitailleur: None,
                 perche: false,
                 ecopage: None,

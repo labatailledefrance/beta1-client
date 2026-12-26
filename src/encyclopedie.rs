@@ -306,6 +306,13 @@ fn transport(s: &mut Section, x: &TypeAeronef) {
     if let Some(p) = &x.saut {
         s.ligne("Parachutistes", format!("sautent à {}, un tous les {}", distance(p.hauteur), metres(p.intervalle)));
     }
+    if let Some(e) = &x.ejection {
+        let combien = match e.equipage.len() {
+            1 => "son pilote s'éjecte".to_owned(),
+            n => format!("ses {n} membres d'équipage s'éjectent"),
+        };
+        s.ligne("Panne sèche", format!("{combien}, à récupérer au sol"));
+    }
     if let Some(r) = &x.ravitailleur {
         s.ligne("Ravitaille en vol", format!("{} à la fois, {} L/min chacun", r.tuyaux, arrondi(r.debit * 60.0)));
     }

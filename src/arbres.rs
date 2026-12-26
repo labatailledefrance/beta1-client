@@ -480,6 +480,10 @@ pub fn couleur([a, b, reponse]: Tenue, couche: u8) -> [f32; 4] {
     [a, b, reponse, f32::from(couche)]
 }
 
+/// S'ajoute à la couche du feuillage d'une silhouette : l'hiver, le shader y met une houppe nue entière et non les
+/// rameaux d'une carte de feuillage.
+const SILHOUETTE: f32 = 0.25;
+
 /// Case de 2 m d'un point de la tile (`j * 500 + i`).
 pub(crate) fn case(p: [f32; 2]) -> u32 {
     let c = |v: f32| (((v + 500.0) / CASE) as u32).min(GRID as u32 - 1);
@@ -502,11 +506,15 @@ fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: 
     // uv (0, 0) en haut à gauche de la couche.
     let mut quad = |coins: [[f32; 3]; 4], couche: u8, normales: [[f32; 3]; 4]| {
         let base = m.positions.len() as u32;
+        let mut teinte = couleur(tenue, couche);
+        if couche == sil.couche {
+            teinte[3] += SILHOUETTE;
+        }
         for (k, (p, n)) in coins.iter().zip(normales).enumerate() {
             let d = bascule(*p);
             m.positions.push([pied[0] + d[0], pied[1] + d[1], pied[2] + d[2]]);
             m.normales.push(bascule(n));
-            m.couleurs.push(couleur(tenue, couche));
+            m.couleurs.push(teinte);
             m.uv.push([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]][k]);
             m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0) * souple, phase + ez.floor()]);
         }
@@ -763,6 +771,8 @@ pub(crate) mod tests {
         // Couche de texture en alpha : écorce (0) au tronc, feuillage (1) à la cime.
         assert!(moyen.couleurs.iter().all(|c| c[3] == 0.0 || c[3] == 1.0));
         assert!(moyen.couleurs.iter().any(|c| c[3] == 1.0));
+        // Un quart de plus au feuillage d'une silhouette : sa houppe nue l'hiver ; la même couche au shader.
+        assert!(loin.couleurs.iter().all(|c| c[3] == 1.0 + SILHOUETTE));
         // Normales unitaires après échelle et rotation.
         assert!(moyen.normales.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
         assert!(moyen.indices.iter().all(|&i| (i as usize) < moyen.positions.len()));

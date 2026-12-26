@@ -2,14 +2,15 @@
 //! d'assets, produit par `blender/arbres.py` (beta1-assets), et leurs textures
 //! `modeles/arbres.p24t`. Logique pure, testée en natif.
 //!
-//! Les arbres sont modélisés par le projet (format v2) : branches en tubes
+//! Les arbres sont modélisés par le projet (format v3 ; le v2 n'a pas de couches d'hiver) : branches en tubes
 //! lisses, feuillage en cartes découpées dont les normales sont celles d'une
 //! enveloppe arrondie (la houppe s'éclaire comme un volume), textures peintes.
 //! Chaque modèle a une hauteur de 1, le pied à l'origine, +Z en haut, et trois
 //! niveaux de détail (près, moyen, loin) ; chaque sommet porte sa normale, son
 //! uv et sa couche de texture (écorce opaque ou feuillage découpé). Chaque
 //! essence a sa version brûlée (même squelette, sans feuillage), désignée par
-//! son rang. Le client met chaque arbre à l'échelle ; pour une essence, il tire
+//! son rang. Le feuillage d'une essence à feuilles caduques désigne ses couches d'hiver, rameaux nus et houppe nue
+//! ([`crate::saisons`]). Le client met chaque arbre à l'échelle ; pour une essence, il tire
 //! un modèle parmi ceux du fichier, comme un tirage dans un pool, pondéré selon
 //! la région forestière du département ([`Region`] : pins des Landes, sapins et
 //! épicéas des montagnes, oliviers du Midi, arbres tropicaux de l'outre-mer…).
@@ -22,17 +23,19 @@ pub const CHEMIN: &str = "modeles/arbres.p24a";
 pub const CHEMIN_TEXTURES: &str = "modeles/arbres.p24t";
 /// Niveaux de détail par modèle.
 pub const NIVEAUX: usize = 3;
-/// Version du format lue.
-const VERSION: u32 = 2;
+/// Versions du format lues.
+const VERSIONS: [u32; 2] = [2, 3];
 /// Garde-fous d'un fichier venu du réseau : modèles, couches, sommets et
 /// triangles par niveau, coordonnées de texture.
 const MODELES_MAX: u32 = 256;
-const COUCHES_MAX: u32 = 256;
+/// Celle des saisons du shader aussi (`arbres_plat.wesl`).
+pub const COUCHES_MAX: u32 = 128;
 const SOMMETS_MAX: u32 = 60_000;
 const TRIANGLES_MAX: u32 = 60_000;
 const UV_MAX: f32 = 1000.0;
-/// Rang de version brûlée absent.
+/// Rang de version brûlée absent, de couche d'hiver absente.
 const SANS_BRULE: u16 = 0xFFFF;
+const SANS_HIVER: u8 = 0xFF;
 
 /// Un niveau de détail : maillage indexé. Arbres : normales, uv et couche de
 /// texture par sommet (`couleurs` vide) ; véhicules et constructions : une
@@ -71,6 +74,19 @@ pub enum Genre {
     Ecorce,
     /// Feuillage, découpé (transparence en tout ou rien).
     Feuillage,
+    /// Hiver d'un feuillage, découpé : ses rameaux nus et les tirages de ses feuilles, aucun sommet ne la porte.
+    Hiver,
+}
+
+/// Feuillage qui tombe l'hiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caduc<'a> {
+    /// Nom du modèle, celui de l'essence.
+    pub nom: &'a str,
+    /// Sa couche de feuillage.
+    pub couche: u8,
+    /// Ses couches d'hiver : rameaux nus d'une carte de feuillage, houppe nue d'une silhouette.
+    pub hiver: [u8; 2],
 }
 
 /// Silhouette d'un modèle, pour les arbres lointains : cartes croisées à la
@@ -139,6 +155,8 @@ pub struct Modeles {
     /// Côté d'une couche de texture (px).
     pub cote: u32,
     pub genres: Vec<Genre>,
+    /// Couches d'hiver de chaque couche ; aucune : elle ne change pas.
+    hivers: Vec<Option<[u8; 2]>>,
     pools: [Vec<u16>; CODES],
 }
 
@@ -280,6 +298,22 @@ fn niveau(l: &mut Lecteur, nom: &str, k: usize, couches: usize) -> Result<Niveau
     Ok(n)
 }
 
+/// Lit les couches d'hiver de chaque couche : les rameaux nus de toutes, puis leurs houppes nues.
+fn hivers(l: &mut Lecteur, genres: &[Genre]) -> Result<Vec<Option<[u8; 2]>>, String> {
+    let (rameaux, houppes) = (l.octets(genres.len())?, l.octets(genres.len())?);
+    let paires = rameaux.iter().zip(houppes).zip(genres);
+    paires
+        .map(|((&r, &h), genre)| {
+            if (r, h) == (SANS_HIVER, SANS_HIVER) {
+                return Ok(None);
+            }
+            let hiver = |c: u8| genres.get(usize::from(c)) == Some(&Genre::Hiver);
+            let bon = *genre == Genre::Feuillage && hiver(r) && hiver(h);
+            bon.then_some(Some([r, h])).ok_or_else(|| format!("arbres.p24a : couches d'hiver {r} et {h}"))
+        })
+        .collect()
+}
+
 impl Modeles {
     /// Lit `arbres.p24a` ; refuse tout fichier incohérent (le réseau ne choisit
     /// ni la taille des tableaux ni les valeurs).
@@ -289,7 +323,7 @@ impl Modeles {
             return Err("arbres.p24a : signature inconnue".into());
         }
         let version = l.u32()?;
-        if version != VERSION {
+        if !VERSIONS.contains(&version) {
             return Err(format!("arbres.p24a : version {version} inconnue"));
         }
         let cote = l.u32()?;
@@ -303,14 +337,16 @@ impl Modeles {
             .map(|g| match g {
                 0 => Ok(Genre::Ecorce),
                 1 => Ok(Genre::Feuillage),
+                2 => Ok(Genre::Hiver),
                 _ => Err(format!("arbres.p24a : genre de couche {g} inconnu")),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let hivers = if version == 2 { vec![None; genres.len()] } else { hivers(&mut l, &genres)? };
         let n = l.u32()?;
         if n == 0 || n > MODELES_MAX {
             return Err(format!("arbres.p24a : {n} modèles"));
         }
-        let mut m = Modeles { cote, genres, ..Default::default() };
+        let mut m = Modeles { cote, genres, hivers, ..Default::default() };
         for _ in 0..n {
             let code = l.u8()?;
             if usize::from(code) >= CODES {
@@ -334,6 +370,15 @@ impl Modeles {
             return Err("arbres.p24a : octets en trop".into());
         }
         Ok(m)
+    }
+
+    /// Feuillages qui tombent l'hiver : ceux des modèles dont la couche a les siennes.
+    pub fn caducs(&self) -> impl Iterator<Item = Caduc<'_>> {
+        self.modeles.iter().filter_map(|m| {
+            let couche = m.silhouette?.couche;
+            let hiver = (*self.hivers.get(usize::from(couche))?)?;
+            Some(Caduc { nom: &m.nom, couche, hiver })
+        })
     }
 
     /// Modèle brûlé de `modele` : sa version brûlée, sinon un arbre brûlé tiré par `graine`.
@@ -398,7 +443,7 @@ pub mod tests {
     /// Fichier minimal : (code, nom, rang de la version brûlée).
     pub fn fichier_complet(modeles: &[(u8, &str, u16)]) -> Vec<u8> {
         let mut b = b"P24A".to_vec();
-        b.extend(VERSION.to_le_bytes());
+        b.extend(2u32.to_le_bytes());
         b.extend(4u32.to_le_bytes());
         b.extend(2u32.to_le_bytes());
         b.extend([0u8, 1]);
@@ -450,6 +495,35 @@ pub mod tests {
         let sil = m.modeles[0].silhouette.unwrap();
         assert_eq!((sil.couche, sil.bas, sil.haut, sil.tronc), (1, 0.2, 1.0, None));
         assert!((sil.rayon - 0.2f32.hypot(0.25)).abs() < 1e-6);
+    }
+
+    /// Le fichier `v2` au format v3 : deux couches d'hiver de plus, désignées par `hiver` pour le feuillage.
+    pub fn en_v3(v2: &[u8], hiver: [u8; 2]) -> Vec<u8> {
+        let mut b = v2[..4].to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(&v2[8..12]);
+        b.extend(4u32.to_le_bytes());
+        b.extend([0, 1, 2, 2]);
+        for c in hiver {
+            b.extend([SANS_HIVER, c, SANS_HIVER, SANS_HIVER]);
+        }
+        b.extend(&v2[18..]);
+        b
+    }
+
+    #[test]
+    fn couches_d_hiver() {
+        let v2 = fichier_noms(&[(0, "chene"), (1, "sapin")]);
+        assert_eq!(Modeles::lire(&v2).unwrap().caducs().count(), 0, "format v2 : pas de saisons");
+        let m = Modeles::lire(&en_v3(&v2, [2, 3])).unwrap();
+        assert_eq!(m.genres[2..], [Genre::Hiver, Genre::Hiver]);
+        // Les deux modèles du fichier d'essai partagent leur couche de feuillage.
+        assert_eq!(m.caducs().next(), Some(Caduc { nom: "chene", couche: 1, hiver: [2, 3] }));
+        assert_eq!(Modeles::lire(&en_v3(&v2, [SANS_HIVER; 2])).unwrap().caducs().count(), 0);
+        // Une couche d'hiver est une couche du fichier, de ce genre ; les deux vont ensemble.
+        for faux in [[2, 9], [0, 3], [2, 1], [SANS_HIVER, 3]] {
+            assert!(Modeles::lire(&en_v3(&v2, faux)).is_err(), "{faux:?}");
+        }
     }
 
     #[test]

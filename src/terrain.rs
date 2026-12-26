@@ -559,6 +559,7 @@ impl Plugin for TerrainPlugin {
                     maillage::mailler,
                     maree::maree,
                     boisement::souffler,
+                    boisement::saisonner,
                     boisement::tomber,
                     bati::animer_chutes,
                 )

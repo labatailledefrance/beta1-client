@@ -1,6 +1,6 @@
 //! Arbres des tiles (B-04) : modèles et matériau communs, paliers selon la distance, morceaux
 //! posés ou refaits, arbres brûlés (A-06), abattus par le souffle (G-05) ou dégagés par le génie
-//! (B-05), vent (A-11). Les maillages sont dans [`crate::arbres`].
+//! (B-05), vent et saisons (A-11). Les maillages sont dans [`crate::arbres`].
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -18,7 +18,8 @@ use crate::batiments::gravats::Eboulis;
 use crate::grain::Tableau;
 use crate::modeles_arbres::{self, Modeles};
 use crate::relief;
-use crate::rendu::{MatArbre, Vent};
+use crate::rendu::{MatArbre, Saison, Saisons, Vent};
+use crate::saisons;
 use crate::vue::Vue;
 
 /// Arbres en instances des modèles sous cette distance de la caméra au centre
@@ -38,6 +39,8 @@ const COUT_INSTANCE: usize = 40;
 const BUDGET_SOUFFLES: Duration = Duration::from_millis(4);
 /// Un arbre abattu met ce temps à tomber (s).
 const DUREE_CHUTE: f32 = 1.6;
+/// Le feuillage suit la date une fois par heure du monde (ms).
+const PAS_SAISON: i64 = 3_600_000;
 
 /// Matériau des arbres, créé au premier appel : un seul, que le vent plie.
 pub(super) fn materiau(t: &mut Terrain, mats: &mut Assets<MatArbre>) -> Handle<MatArbre> {
@@ -363,6 +366,38 @@ pub(super) fn souffler(
     }
 }
 
+/// Feuillage de la saison (A-11), à la date du monde.
+pub(super) fn saisonner(
+    etat: Res<StateRes>,
+    terrain: Res<Terrain>,
+    mut mats: ResMut<Assets<MatArbre>>,
+    mut fait: Local<Option<(AssetId<MatArbre>, i64)>>,
+) {
+    let (Some(Some(m)), Some(h), Some(ms)) = (&terrain.modeles_arbres, &terrain.mat_arbres, etat.0.heure(0.0)) else {
+        return;
+    };
+    let voulu = Some((h.id(), ms.div_euclid(PAS_SAISON)));
+    if *fait == voulu {
+        return;
+    }
+    let Some(mut mat) = mats.get_mut(h) else { return };
+    mat.extension.saisons = saisons_du(&m.modeles, crate::ciel::jour_de_l_annee(ms));
+    *fait = voulu;
+}
+
+/// Saison de chaque couche de texture des modèles au jour `jour` de l'année.
+fn saisons_du(modeles: &Modeles, jour: f32) -> Saisons {
+    let mut s = Saisons::default();
+    for c in modeles.caducs() {
+        if let (Some(f), Some(ligne)) = (saisons::feuillage(c.nom, jour), s.couches.get_mut(usize::from(c.couche))) {
+            let [rameaux, houppe] = c.hiver.map(f32::from);
+            let teinte = Vec3::from(f.teinte).extend(f.prises);
+            *ligne = Saison { teinte, chute: Vec4::new(f.tombees, rameaux, houppe, 0.0) };
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +438,22 @@ mod tests {
         // Debout, sans chute : la place d'avant.
         let debout = Instance { chute: None, ..i };
         assert_eq!(pose(&debout, 1.0).rotation, Quat::from_rotation_z(1.0));
+    }
+
+    #[test]
+    fn seules_les_essences_caduques_ont_une_saison() {
+        let lire = |b: Vec<u8>| Modeles::lire(&b).unwrap();
+        let v2 = modeles_arbres::tests::fichier_noms(&[(0, "chene")]);
+        let tombees = |m: &Modeles, jour| saisons_du(m, jour).couches.map(|c| (c.chute.y >= 0.0).then_some(c.chute.x));
+        // Couches d'hiver absentes : tout reste en feuilles.
+        assert!(tombees(&lire(v2.clone()), 0.0).iter().all(Option::is_none));
+        let m = lire(modeles_arbres::tests::en_v3(&v2, [2, 3]));
+        let hiver = tombees(&m, 0.0);
+        assert!(hiver[1].is_some_and(|t| t > 1.0), "{:?}", hiver[1]);
+        assert_eq!(hiver.iter().flatten().count(), 1, "ni l'écorce ni les couches d'hiver");
+        assert!(tombees(&m, 200.0)[1].is_some_and(|t| t < 0.0));
+        let sapin = modeles_arbres::tests::en_v3(&modeles_arbres::tests::fichier_noms(&[(1, "sapin")]), [2, 3]);
+        assert!(tombees(&lire(sapin), 0.0).iter().all(Option::is_none));
     }
 
     #[test]
