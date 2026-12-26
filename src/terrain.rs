@@ -71,6 +71,7 @@ mod essais;
 mod maillage;
 mod maree;
 mod reception;
+mod retouches;
 mod roussi;
 mod routes;
 pub(crate) mod tabliers;
@@ -279,6 +280,8 @@ pub struct Terrain {
     /// Règles des épaves du catalogue, pour les tiles à décoder, et ce que le serveur en dit (B-05).
     regles_epaves: Option<Arc<ReglesEpaves>>,
     epaves: epaves::Connues,
+    /// Bâtiments retouchés par les mods et le scénario, pour les tiles à décoder (B-02).
+    retouches: retouches::Apprises,
     /// Temps passé au menu principal sans catalogue (s).
     attente_au_menu: f32,
     /// Minute de jeu de la dernière marée affichée.
@@ -591,9 +594,9 @@ fn distance(v: &crate::vue::Vue, fenetres: &Query<&Window>) -> f32 {
 /// La tile est demandée et n'a pas encore de résultat : seule une tile dans cet état reçoit
 /// celui d'une requête ou d'un décodage. Une tile oubliée (caméra partie) puis redemandée
 /// pendant que sa première requête était en vol est servie deux fois : la seconde réponse
-/// ne doit pas remplacer la tile déjà posée.
-fn attendue(tiles: &BTreeMap<TileId, Tuile>, id: TileId) -> bool {
-    matches!(tiles.get(&id), Some(Tuile::Demandee))
+/// ne doit pas remplacer la tile déjà posée. Une tile qu'on relit ([`retouches`]) l'attend aussi, posée.
+fn attendue(t: &Terrain, id: TileId) -> bool {
+    matches!(t.tiles.get(&id), Some(Tuile::Demandee)) || t.retouches.relues.contains(&id)
 }
 
 /// `p` est dans l'anneau (règle pair-impair).
@@ -629,11 +632,13 @@ mod tests {
 
     #[test]
     fn resultat_pose_sur_une_tile_demandee_seulement() {
-        let t = terrain().tiles;
+        let mut t = terrain();
         assert!(attendue(&t, tile_en(146)));
         assert!(!attendue(&t, tile_en(147)), "déjà posée, avec son maillage : la seconde réponse est jetée");
         assert!(!attendue(&t, tile_en(148)));
         assert!(!attendue(&t, tile_en(149)), "oubliée : jetée");
+        t.retouches.relues.insert(tile_en(147));
+        assert!(attendue(&t, tile_en(147)), "posée, mais on la relit");
     }
 
     #[test]

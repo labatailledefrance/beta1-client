@@ -1,0 +1,141 @@
+//! Bâtiments retouchés par les mods et le scénario que joue le serveur (B-02, G-06) : la chaîne les ignore, le client
+//! les applique en décodant une tile, comme le serveur ([`beta1_common::surcharges`]). Le rang d'un bâtiment, par
+//! lequel le serveur en dit les dégâts, est celui de la liste retouchée.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use beta1_common::geo::TileId;
+use beta1_common::surcharges::Retouches;
+
+use super::Tuile;
+
+/// Ce qu'on en sait, et les tiles à relire quand il change. Une tile relue reste posée jusqu'à ce que sa nouvelle
+/// version soit prête : le sol ne disparaît pas sous la caméra.
+#[derive(Default)]
+pub(super) struct Apprises {
+    /// Les retouches, une fois le catalogue reçu.
+    pub connues: Option<Arc<Retouches>>,
+    /// Scénario dont elles viennent ; vide : les mods seuls.
+    scenario: String,
+    /// Tiles que d'autres retouches ont pu servir à décoder (derrière le menu, avant de connaître la partie) : à relire.
+    perimees: BTreeSet<TileId>,
+    /// Tiles posées dont la nouvelle version est demandée.
+    pub relues: BTreeSet<TileId>,
+    /// Versions que des tiles relues viennent de remplacer : leurs entités et leurs maillages sont à rendre.
+    pub remplacees: Vec<Tuile>,
+}
+
+impl Apprises {
+    /// Apprend celles des mods et du scénario `scenario`, que donne `lire`. Un nom vide, l'état du serveur n'est pas
+    /// connu, ou ne l'est plus : les mods seuls, ou ce qu'on savait déjà.
+    pub fn apprendre(&mut self, scenario: &str, lire: impl FnOnce() -> Retouches) {
+        if self.connues.is_some() && (scenario.is_empty() || self.scenario == scenario) {
+            return;
+        }
+        self.scenario = scenario.to_owned();
+        self.remplacer(lire());
+    }
+
+    /// Change les retouches : les tiles où elles diffèrent sont à relire.
+    pub fn remplacer(&mut self, nouvelles: Retouches) {
+        let anciennes = self.connues.take().unwrap_or_default();
+        let touchees = anciennes.iter().chain(nouvelles.iter()).map(|(t, _)| t);
+        self.perimees.extend(touchees.filter(|t| anciennes.de(*t) != nouvelles.de(*t)));
+        self.connues = Some(Arc::new(nouvelles));
+    }
+
+    /// La tile `t`, posée, est à redemander ; pas tant que la demande précédente n'est pas revenue.
+    pub fn a_relire(&self, t: TileId) -> bool {
+        self.perimees.contains(&t) && !self.relues.contains(&t)
+    }
+
+    /// Note que la tile `t` se demande : elle ne se décodera qu'avec les retouches d'aujourd'hui. Vrai si elle est
+    /// `posee` : elle le reste en attendant.
+    pub fn redemander(&mut self, t: TileId, posee: bool) -> bool {
+        self.perimees.remove(&t);
+        if posee {
+            self.relues.insert(t);
+        }
+        posee
+    }
+
+    /// La nouvelle version de la tile `t` n'est pas venue ; `encore` : à redemander. Faux : on ne la relisait pas.
+    pub fn manquer(&mut self, t: TileId, encore: bool) -> bool {
+        let relue = self.relues.remove(&t);
+        if relue && encore {
+            self.perimees.insert(t);
+        }
+        relue
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use beta1_common::catalogue::{BatimentAjoute, BatimentDesigne, Batiments};
+
+    use super::super::essais::tile_en;
+    use super::*;
+
+    /// Un bâtiment de `[x0, x1] × [y0, y1]` (m) ajouté dans `tile`.
+    pub fn ajout(tile: TileId, [x0, x1]: [i32; 2], [y0, y1]: [i32; 2]) -> BatimentAjoute {
+        BatimentAjoute {
+            tile,
+            contour: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|p| p.map(|v| v * 16)).to_vec(),
+            porte: 0,
+            nature: 0,
+            usage: 0,
+            leger: false,
+            hauteur_dm: 60,
+            toit_dm: 0,
+            etages: 2,
+            logements: 1,
+            perte: 0,
+        }
+    }
+
+    #[test]
+    fn retouches_apprises_avec_le_scenario() {
+        // Un mod retouche une tile, le scénario une autre.
+        let (a, b) = (tile_en(146), tile_en(150));
+        let supprimes = vec![BatimentDesigne { tile: a, batiment: 7 }];
+        let mods = Batiments { supprimes, ..Batiments::default() };
+        let scenario = Batiments { ajoutes: vec![ajout(b, [0, 10], [0, 10])], ..Batiments::default() };
+        let connues = |k: &Apprises| k.connues.as_ref().map(|r| [a, b].map(|t| r.de(t).is_some()));
+
+        let mut k = Apprises::default();
+        k.apprendre("", || Retouches::new([&mods]));
+        assert_eq!(connues(&k), Some([true, false]));
+        assert_eq!(std::mem::take(&mut k.perimees), [a].into(), "lue avant le catalogue, elle serait fausse");
+        // La partie est connue : seule la tile que son scénario retouche est à relire.
+        k.apprendre("officiel", || Retouches::new([&mods, &scenario]));
+        assert_eq!(connues(&k), Some([true, true]));
+        assert_eq!(std::mem::take(&mut k.perimees), [b].into());
+        // Rien de neuf, puis le serveur ne répond plus.
+        for nom in ["officiel", ""] {
+            k.apprendre(nom, || panic!("déjà lu"));
+        }
+        assert!(connues(&k) == Some([true, true]) && k.perimees.is_empty());
+    }
+
+    #[test]
+    fn une_tile_se_relit_sans_disparaitre() {
+        let (a, b) = (tile_en(146), tile_en(150));
+        let retouches =
+            |t| Retouches::new([&Batiments { ajoutes: vec![ajout(t, [0, 10], [0, 10])], ..Batiments::default() }]);
+        let mut k = Apprises::default();
+        k.remplacer(retouches(a));
+        assert!(k.a_relire(a) && !k.a_relire(b));
+        // Pas encore posée : une demande ordinaire. Posée : elle le reste.
+        assert!(!k.redemander(a, false) && !k.a_relire(a) && k.relues.is_empty());
+        k.remplacer(retouches(b));
+        assert!(k.redemander(a, true) && k.relues.contains(&a) && !k.a_relire(a));
+        // Changée pendant la demande : à relire encore, une fois celle-ci revenue.
+        k.remplacer(retouches(a));
+        assert!(!k.a_relire(a));
+        assert!(k.manquer(a, false) && k.a_relire(a));
+        // Le serveur demande d'attendre : elle se redemandera.
+        assert!(k.redemander(a, true) && k.manquer(a, true) && k.a_relire(a));
+        assert!(!k.manquer(b, true), "on ne la relisait pas");
+    }
+}

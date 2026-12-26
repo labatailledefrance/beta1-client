@@ -136,7 +136,8 @@ fn habiller_routes(t: &mut Terrain, mats_routes: &mut Assets<MatRoute>) {
     t.affichage_montre = t.affichage_appris;
 }
 
-/// Oublie les tiles loin du point visé : données, entités et maillages.
+/// Oublie les tiles loin du point visé, et celles qu'une nouvelle version vient de remplacer : données, entités et
+/// maillages.
 fn oublier(
     commands: &mut Commands,
     t: &mut Terrain,
@@ -148,31 +149,35 @@ fn oublier(
     let au_dela = oubli();
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > au_dela).copied().collect();
+    let mut parties = std::mem::take(&mut t.retouches.remplacees);
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, .. }) =
-            t.tiles.remove(&id)
-        {
-            if let Some(r) = routes_maillees {
-                r.rendre(meshes);
-            }
-            for (e, h, _) in arbres_faits.into_iter().flatten() {
-                commands.entity(e).despawn();
-                if let Some(h) = h {
-                    meshes.remove(&h);
-                }
-            }
-            if let Some((m, i)) = mat_sol {
-                mats_sol.remove(&m);
-                images.remove(&i);
-            }
-            if let Some(e) = entite {
-                commands.entity(e).despawn();
-            }
-            if let Some(m) = mesh {
-                meshes.remove(&m);
-            }
-            pose.rendre(commands, meshes);
+        t.retouches.relues.remove(&id);
+        parties.extend(t.tiles.remove(&id));
+    }
+    for tuile in parties {
+        let Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, .. } = tuile else {
+            continue;
+        };
+        if let Some(r) = routes_maillees {
+            r.rendre(meshes);
         }
+        for (e, h, _) in arbres_faits.into_iter().flatten() {
+            commands.entity(e).despawn();
+            if let Some(h) = h {
+                meshes.remove(&h);
+            }
+        }
+        if let Some((m, i)) = mat_sol {
+            mats_sol.remove(&m);
+            images.remove(&i);
+        }
+        if let Some(e) = entite {
+            commands.entity(e).despawn();
+        }
+        if let Some(m) = mesh {
+            meshes.remove(&m);
+        }
+        pose.rendre(commands, meshes);
     }
 }
 
