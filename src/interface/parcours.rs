@@ -234,6 +234,7 @@ mod tests {
             but: Some(a(100.0)),
             vehicule: None,
             munitions: [None; 4],
+            secondee: false,
             tourelle: None,
             sante: None,
             tache: Default::default(),

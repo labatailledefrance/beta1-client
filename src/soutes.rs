@@ -159,7 +159,7 @@ mod tests {
     fn un_tir_part_du_bord_du_navire() {
         let c = catalogue();
         let mut navires = c.navires().to_vec();
-        let dotation = Dotation { arme: IdArme(0), coups: [100, 0, 0, 0] };
+        let dotation = Dotation { arme: IdArme(0), coups: [100, 0, 0, 0], a_passer: false };
         navires[1].armes = vec![ArmeDeBord { dotation, axe: 0.0, ouverture: 1.0 }];
         navires[1].hauteur_tir = 9.0;
         let c = Catalogue::new(Contenu { navires, ..c.contenu().clone() }).unwrap();

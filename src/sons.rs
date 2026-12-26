@@ -423,6 +423,7 @@ pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
             return Vec::new();
         }
         "canon-155" | "canon-76" => "depart-155",
+        "mortier-120" => "tir-mortier",
         "lance-roquettes-227" => "depart-roquette-227",
         "at4-cs" => "depart-roquette",
         "akeron-mp" => "depart-missile",
@@ -954,6 +955,7 @@ mod tests {
         assert_eq!(son_tir("minimi", true), ["tir-minimi-lointain", "tir-minimi"]);
         assert_eq!(son_tir("mitrailleuse-7-62-coaxiale", false), ["tir-mitrailleuse-7-62"]);
         assert_eq!(son_tir("canon-155", true), ["depart-155"]);
+        assert_eq!(son_tir("mortier-120", false), ["tir-mortier"]);
         assert!(son_tir("canon-25", false).is_empty());
         assert_eq!(son_explosion(50, false, false), ["explosion-obus"]);
         assert_eq!(son_explosion(30, true, true), ["explosion-bombe-lointaine", "explosion-bombe"]);
@@ -1043,6 +1045,7 @@ mod tests {
             tourelle: false,
             indirect: None,
             groupe_min: 1,
+            servie: None,
         };
         assert_eq!(classe(None), Classe::Fusil);
         assert_eq!(classe(Some(&arme([1, 1], 0.0))), Classe::Fusil);

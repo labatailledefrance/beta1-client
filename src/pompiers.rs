@@ -77,6 +77,7 @@ pub(crate) mod tests {
             tourelle: false,
             indirect: None,
             groupe_min: 1,
+            servie: None,
         }
     }
 
@@ -84,7 +85,8 @@ pub(crate) mod tests {
     pub(crate) fn catalogue() -> Catalogue {
         let mut x = contenu();
         x.armes = vec![lance_incendie()];
-        x.unites[usize::from(CITERNE)].armes = vec![Dotation { arme: IdArme(0), coups: [2000, 0, 0, 0] }];
+        x.unites[usize::from(CITERNE)].armes =
+            vec![Dotation { arme: IdArme(0), coups: [2000, 0, 0, 0], a_passer: false }];
         Catalogue::new(x).unwrap()
     }
 
