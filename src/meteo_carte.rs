@@ -2,8 +2,8 @@
 //!
 //! Un signe tous les quelques kilomètres, ancré au sol : une **flèche** va où va le vent, d'autant plus longue qu'il est
 //! fort (un rond : pas de vent) ; dessous, des **traits penchés** pour la pluie, des **croix** pour la neige, des
-//! **traits couchés** pour la brume et le brouillard, d'un à trois selon la force. Tout se lit à la forme, sans la
-//! couleur (C-08).
+//! **traits couchés** pour la brume et le brouillard, d'un à trois selon la force. En mer, dessus, une à trois **vagues**
+//! selon leur hauteur. Tout se lit à la forme, sans la couleur (C-08).
 
 use bevy::prelude::*;
 
@@ -35,6 +35,9 @@ const TRACE: f32 = 0.1;
 /// Visibilité sous laquelle il y a de la brume, puis du brouillard (m).
 const BRUME: [f32; 2] = [5_000.0, 1_000.0];
 
+/// Hauteur des vagues (m) à partir de laquelle la mer est peu agitée, agitée, puis forte (échelle de Douglas).
+const MER: [f32; 3] = [0.5, 1.25, 2.5];
+
 /// Ce qui tombe, ou ce qui bouche la vue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ciel {
@@ -43,11 +46,13 @@ enum Ciel {
     Brume,
 }
 
-/// Un signe : vent dans la grille de la carte (m/s), et ce qu'il y a dessous, d'un à trois traits.
+/// Un signe : vent dans la grille de la carte (m/s), ce qu'il y a dessous, d'un à trois traits, et dessus, d'une à trois
+/// vagues.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Signe {
     vent: Vec2,
     ciel: Option<(Ciel, u8)>,
+    mer: u8,
 }
 
 /// Force d'une précipitation, d'un à trois : le premier seuil est [`TRACE`], le dernier `forte`.
@@ -68,7 +73,7 @@ fn signe(m: &MeteoLocale, (est, nord): ([f32; 2], [f32; 2])) -> Signe {
         (0, p, _) => Some((Ciel::Pluie, p)),
         (n, ..) => Some((Ciel::Neige, n)),
     };
-    Signe { vent, ciel }
+    Signe { vent, ciel, mer: MER.iter().filter(|s| m.vagues_m() >= **s).count() as u8 }
 }
 
 /// Tiles entre deux signes à l'échelle `echelle` (m par pixel) : une puissance de deux, pour que les signes restent où
@@ -160,6 +165,11 @@ impl Signe {
             let barbe = |angle: f32| pointe - Vec2::from_angle(angle).rotate(d) * 7.0;
             v.extend([(pointe, barbe(0.5)), (pointe, barbe(-0.5))]);
         }
+        // Au-dessus de la plus longue des flèches : une vague, deux crêtes.
+        for k in 0..self.mer {
+            let p = |i: u8| Vec2::new(f32::from(i) * 4.0 - 8.0, 28.0 + f32::from(k) * 6.0 + f32::from(i % 2) * 3.0);
+            v.extend((0..4).map(|i| (p(i), p(i + 1))));
+        }
         let Some((ciel, n)) = self.ciel else { return v };
         for k in 0..n {
             let rang = f32::from(k) - f32::from(n - 1) / 2.0;
@@ -190,7 +200,7 @@ mod tests {
     #[test]
     fn un_signe_dit_le_vent_et_le_ciel() {
         let m = MeteoLocale { vent: [10, 0], ..MeteoLocale::CALME };
-        assert_eq!(signe(&m, NORD_EN_HAUT), Signe { vent: Vec2::new(5.0, 0.0), ciel: None });
+        assert_eq!(signe(&m, NORD_EN_HAUT), Signe { vent: Vec2::new(5.0, 0.0), ciel: None, mer: 0 });
         // Le nord géographique à gauche de la carte : un vent vers l'est monte.
         assert_eq!(signe(&m, ([0.0, 1.0], [-1.0, 0.0])).vent, Vec2::new(0.0, 5.0));
         let ciel = |m: MeteoLocale| signe(&m, NORD_EN_HAUT).ciel;
@@ -199,19 +209,25 @@ mod tests {
         assert_eq!(ciel(MeteoLocale { neige: 10, pluie: 40, ..m }), Some((Ciel::Neige, 3)));
         assert_eq!(ciel(MeteoLocale { humidite: 100, ..m }), Some((Ciel::Brume, 3)));
         assert_eq!(ciel(MeteoLocale { humidite: 95, ..m }), Some((Ciel::Brume, 2)));
+        let mer = [4, 5, 13, 25, 90].map(|vagues| signe(&MeteoLocale { vagues, ..m }, NORD_EN_HAUT).mer);
+        assert_eq!(mer, [0, 1, 2, 3, 3]);
     }
 
     #[test]
     fn une_fleche_va_ou_va_le_vent() {
-        let s = |v: f32| Signe { vent: Vec2::new(0.0, v), ciel: None }.traits();
+        let s = |v: f32| Signe { vent: Vec2::new(0.0, v), ciel: None, mer: 0 }.traits();
         assert_eq!(s(0.0).len(), 6, "un rond");
         let (queue, pointe) = s(10.0)[0];
         assert_eq!((queue, pointe), (Vec2::new(0.0, -13.0), Vec2::new(0.0, 13.0)));
         // Ses barbes partent de la pointe, vers l'arrière.
         assert!(s(10.0)[1..].iter().all(|(a, b)| *a == pointe && b.y < pointe.y));
         assert!(s(20.0)[0].1.y > pointe.y && s(200.0)[0].1.y == FLECHE.2 / 2.0);
-        let pluie = Signe { vent: Vec2::ZERO, ciel: Some((Ciel::Pluie, 3)) }.traits();
+        let pluie = Signe { vent: Vec2::ZERO, ciel: Some((Ciel::Pluie, 3)), mer: 0 }.traits();
         assert_eq!(pluie.len(), 9);
+        // Les vagues sont au-dessus de la plus longue des flèches, la pluie dessous.
+        let forte = Signe { vent: Vec2::new(0.0, 200.0), ciel: Some((Ciel::Pluie, 1)), mer: 3 }.traits();
+        assert_eq!(forte.len(), 3 + 12 + 1);
+        assert!(forte[3..15].iter().all(|(a, b)| a.y.min(b.y) > FLECHE.2 / 2.0));
     }
 
     #[test]

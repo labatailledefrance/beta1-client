@@ -173,6 +173,8 @@ mod meteo_carte;
 pub mod nucleaire;
 /// Étiquettes des bâtiments occupés.
 mod occupes;
+/// Foudre et tonnerre.
+mod orages;
 mod pixel;
 /// Toutes les unités sur la carte et le globe (C-02).
 mod positions;

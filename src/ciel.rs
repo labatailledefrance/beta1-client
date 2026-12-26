@@ -91,6 +91,28 @@ pub struct Eclairage {
     pub teinte_sol: [f32; 3],
 }
 
+/// Ce qu'un éclair ajoute en plein, à toute distance : lumière ambiante, ciel et nuages.
+const ECLAIR_AMBIANTE: f32 = 2200.0;
+const ECLAIR_CIEL: [f32; 3] = [0.42, 0.46, 0.6];
+
+impl Eclairage {
+    /// Le même, illuminé par un éclair d'éclat `k` (0 à 1) : une lumière froide, sans ombres, qui vient de tout le ciel.
+    pub fn sous_un_eclair(mut self, k: f32) -> Eclairage {
+        if k <= 0.0 {
+            return self;
+        }
+        let ajoute = |c: [f32; 3], t: f32| std::array::from_fn(|i| c[i] + t * k * ECLAIR_CIEL[i]);
+        let part = ECLAIR_AMBIANTE * k / (self.ambiante + ECLAIR_AMBIANTE * k);
+        self.ambiante += ECLAIR_AMBIANTE * k;
+        self.couleur_ambiante = melange(self.couleur_ambiante, [0.8, 0.86, 1.0], part);
+        self.zenith = ajoute(self.zenith, 1.0);
+        self.horizon = ajoute(self.horizon, 0.7);
+        self.nuages_couleur = ajoute(self.nuages_couleur, 1.2);
+        self.teinte_sol = self.teinte_sol.map(|c| c + (1.0 - c) * 0.8 * k);
+        self
+    }
+}
+
 /// Éclairement (par canal) d'un sol horizontal sous une ambiante et une lumière directionnelle.
 fn eclairement(ambiante: f32, couleur_ambiante: [f32; 3], lux: f32, couleur: [f32; 3], hauteur: f32) -> [f32; 3] {
     let direct = lux * hauteur.max(0.0) / std::f32::consts::PI;
@@ -273,6 +295,19 @@ pub fn provenance(vent: [f32; 2]) -> &'static str {
     NOMS[((az + 22.5) / 45.0) as usize % 8]
 }
 
+/// Pluie d'orage (mm/h) : à partir de la première la foudre tombe, à la seconde l'orage est au plus fort. Les prévisions ne
+/// disent pas l'orage ; à leur maille, de plusieurs kilomètres, seule une averse d'orage donne autant d'eau en une heure.
+const PLUIE_D_ORAGE: (f32, f32) = (7.0, 20.0);
+/// Plus froid (°C), une forte pluie est celle d'une perturbation d'hiver, sans foudre.
+const TEMPERATURE_D_ORAGE: i8 = 6;
+
+/// Force de l'orage, de 0 à 1 ; `None` : il n'y en a pas (A-11).
+pub fn orage(m: &MeteoLocale) -> Option<f32> {
+    let (debut, plein) = PLUIE_D_ORAGE;
+    let pluie = m.pluie_mmh();
+    (pluie >= debut && m.temperature >= TEMPERATURE_D_ORAGE).then(|| ((pluie - debut) / (plein - debut)).min(1.0))
+}
+
 /// Plafond sous lequel on le donne (m) : au-dessus, il ne gêne plus aucun aéronef.
 const PLAFOND_DIT: f32 = 1500.0;
 /// Vagues à partir desquelles on les donne (m).
@@ -292,6 +327,8 @@ pub fn resume(m: &MeteoLocale) -> String {
     }
     if m.neige_mmh() >= 0.1 {
         s.push_str(", neige");
+    } else if orage(m).is_some() {
+        s.push_str(", orage");
     } else if m.pluie_mmh() >= 4.0 {
         s.push_str(", forte pluie");
     } else if m.pluie_mmh() >= 0.1 {
@@ -435,6 +472,24 @@ mod tests {
         assert_eq!(resume(&m), "14 °C, peu nuageux, plafond 300 m, vent 1 m/s du sud-ouest, vagues 2,5 m");
         let m = MeteoLocale { plafond: 100, vagues: 3, ..MeteoLocale::CALME };
         assert_eq!(resume(&m), resume(&MeteoLocale::CALME), "ni l'un ni l'autre ne gênent");
+        let m = MeteoLocale { nuages: 100, pluie: 90, ..MeteoLocale::CALME };
+        assert_eq!(resume(&m), "14 °C, couvert, orage, vent 1 m/s du sud-ouest");
+    }
+
+    #[test]
+    fn orages_et_eclairs() {
+        let force = |pluie, temperature| orage(&MeteoLocale { pluie, temperature, ..MeteoLocale::CALME });
+        assert_eq!([force(0, 20), force(69, 20), force(150, 3)], [None; 3], "ni averse ordinaire ni pluie d'hiver");
+        assert_eq!((force(70, 20), force(250, 20)), (Some(0.0), Some(1.0)));
+        // De nuit, l'éclair montre le paysage ; de jour, il se voit à peine. Rien n'y a d'ombre.
+        let e = |h| eclairage(ms(2026, 6, 21, h, 0), 0, BREST, &MeteoLocale::CALME);
+        for (avant, gain) in [(e(0), 3.0), (e(12), 1.5)] {
+            let eclair = avant.sous_un_eclair(1.0);
+            assert!(eclair.ambiante > gain * avant.ambiante && eclair.zenith[2] > avant.zenith[2] + 0.5, "{eclair:?}");
+            assert!(eclair.teinte_sol.iter().zip(avant.teinte_sol).all(|(a, b)| (b..=1.0).contains(a)), "{eclair:?}");
+            assert_eq!((eclair.lux, eclair.lumiere, eclair.jour), (avant.lux, avant.lumiere, avant.jour));
+            assert_eq!(avant.sous_un_eclair(0.0), avant);
+        }
     }
 
     #[test]
