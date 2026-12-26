@@ -219,6 +219,8 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::MerForte => "Mer trop forte, il attend",
         GenreAlerte::EquipageEjecte => "Équipage éjecté, à récupérer",
         GenreAlerte::EntretienDu => "Entretien dû",
+        GenreAlerte::CommuneSure => "Commune sûre",
+        GenreAlerte::HordeTropForte => "Horde trop nombreuse",
     }
 }
 
@@ -259,7 +261,7 @@ impl<'a> Noms<'a> {
 }
 
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
-/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie, le nom d'une poche,
+/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie ou d'un ordre de sécuriser, le nom d'une poche,
 /// d'une centrale ou d'un lieu, celui-ci d'après sa place.
 fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos): (GenreAlerte, u32, Pos)) -> String {
     let noms = s.catalogue.as_ref().zip(textes);
@@ -271,8 +273,13 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
         textes.and_then(|t| s.nom_de(t, n)).unwrap_or_else(|| format!("unité {n}"))
     } else if g == GenreAlerte::Vote {
         format!("n° {n}")
-    } else if let (GenreAlerte::ColonieMenacee | GenreAlerte::ColonieAffamee, Some(c)) =
-        (g, communes.and_then(|c| c.commune(n)))
+    } else if let (
+        GenreAlerte::ColonieMenacee
+        | GenreAlerte::ColonieAffamee
+        | GenreAlerte::CommuneSure
+        | GenreAlerte::HordeTropForte,
+        Some(c),
+    ) = (g, communes.and_then(|c| c.commune(n)))
     {
         c.nom.clone()
     } else if let (GenreAlerte::PocheABout, Some(p)) = (g, s.scenario().and_then(|x| x.poches.get(n as usize))) {

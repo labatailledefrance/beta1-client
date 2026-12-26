@@ -48,7 +48,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
         Geste::Eteindre => Dessin::Arroser,
         Geste::Installer | Geste::Mobiliser => Dessin::Loger,
         Geste::Enterrer => Dessin::Enterrer,
-        Geste::Decontaminer | Geste::Tracer => Dessin::Viser,
+        Geste::Decontaminer | Geste::Securiser | Geste::Tracer => Dessin::Viser,
         Geste::Refus(_) | Geste::Bloque => Dessin::Interdit,
     })
 }

@@ -23,7 +23,7 @@ pub(crate) enum Transbordement {
 /// Ordre en cours de saisie.
 #[derive(Resource, Default)]
 pub(crate) struct SaisieOrdre {
-    /// Un bouton Rejoindre, Embarquer ou Approvisionner attend un clic dans le monde.
+    /// Un bouton Rejoindre, Embarquer, Approvisionner ou Sécuriser attend un clic dans le monde.
     pub(crate) viser: Option<crate::commandement::Ordre>,
     /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
     pub(crate) decontaminer: bool,
@@ -94,6 +94,8 @@ pub(crate) enum Saisir {
     QuitterCommandement,
     /// Touche Décontaminer : un clic au sol donnera le centre de la zone.
     Decontaminer,
+    /// Touche Sécuriser : un clic désignera la commune.
+    Securiser,
     /// Bouton Fret du panneau d'un navire : ses ports et ce qu'il porte sont à choisir.
     Fret,
     /// Bouton Installer de la fiche d'un navire : un clic à terre dira où loger ses colons.
@@ -125,6 +127,7 @@ pub(crate) fn appliquer(
                 saisie.fret = None;
             }
             Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
+            Saisir::Securiser => super::viser(&mut saisie, crate::commandement::Ordre::Securiser, &mut toast),
             Saisir::Fret => super::fret::ouvrir(&mut saisie, &state.0, &sel, &mut *toast),
             Saisir::Installer => {
                 saisie.abandonner();

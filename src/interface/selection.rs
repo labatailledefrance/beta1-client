@@ -5,6 +5,9 @@ use super::*;
 use crate::apercus::{Sujet, vignette};
 use crate::commandement::navires::{Bord, cartes_navires};
 use crate::commandement::trains::cartes_trains;
+use crate::communes::CommunesRes;
+use crate::terrain::Terrain;
+use beta1_common::geo::Pos;
 use beta1_common::protocol::Tache;
 
 #[derive(Component)]
@@ -102,6 +105,7 @@ pub(super) fn selection(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     (symboles, lieux, accostages): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
+    (terrain, communes): (Res<Terrain>, Option<Res<CommunesRes>>),
     mut avant: Local<ModeleSelection>,
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
@@ -112,7 +116,11 @@ pub(super) fn selection(
         return;
     }
     let s = &state.0;
-    let (m, ordre) = modele(s, &sel, (&lieux, &accostages));
+    let commune = |p| {
+        let nom = communes.as_ref()?.lues()?.commune(terrain.commune(p)??)?.nom.clone();
+        Some(nom)
+    };
+    let (m, ordre) = modele(s, &sel, (&lieux, &accostages), commune);
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -295,6 +303,7 @@ fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
     (lieux, accostages): (&crate::carte_lieux::CarteLieux, &Accostages),
+    commune: impl FnOnce(Pos) -> Option<String>,
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
@@ -309,7 +318,10 @@ fn modele(
             // Sans but, mais au travail (chargement, emballage…) : elles ne tiennent pas.
             let sans_but = matches!(o, OrdreEnCours::Tenir);
             let travail = sans_but.then(|| crate::actions::travail(&sel.selection.0, &s.actions)).flatten();
-            travail.unwrap_or_else(|| parcours::annoter(s, sel, &o, ordre_texte(&o, tache)))
+            travail.unwrap_or_else(|| {
+                let dit = parcours::annoter(s, sel, &o, ordre_texte(&o, tache));
+                crate::securite::annoter(&s.organigramme, &sel.selection.0, &o, dit, commune)
+            })
         });
     // Des trains (D-03) : la gare où ils vont, et ce qui les retient.
     let trains = sel.connues.trains(&s.trains);

@@ -419,6 +419,7 @@ pub fn action_ordre(o: Ordre) -> Option<Action> {
         Ordre::Charger => Some(Action::Charger),
         Ordre::Ravitailler => Some(Action::Ravitailler),
         Ordre::Decontaminer => Some(Action::Decontaminer),
+        Ordre::Securiser => Some(Action::Securiser),
     }
 }
 

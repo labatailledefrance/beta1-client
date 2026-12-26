@@ -11,6 +11,7 @@
 //! [`crate::commandement::destination`]…) : ce que le curseur annonce est ce qui se passera.
 
 use bevy::prelude::*;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::Pos;
@@ -113,6 +114,8 @@ pub enum Geste {
     AllerEnGare,
     /// Centre d'une zone à décontaminer.
     Decontaminer,
+    /// Sécuriser la commune de ce point (G-06).
+    Securiser,
     /// Poser un élément de construction.
     Construire,
     /// Élément qui ne tient pas là : son étiquette dit pourquoi.
@@ -161,6 +164,7 @@ impl Geste {
             Geste::Traverser => "Y aller par la haute mer",
             Geste::AllerEnGare => "Aller à cette gare",
             Geste::Decontaminer => "Décontaminer ici",
+            Geste::Securiser => "Sécuriser cette commune",
             Geste::Refus(pourquoi) => pourquoi,
         })
     }
@@ -318,6 +322,13 @@ impl<'a> Contexte<'a> {
         self.sel.selection.0.contains(&numero)
     }
 
+    /// Unités choisies qui vont au sol, vues de près ou de loin : ni aéronefs, ni navires, ni trains.
+    pub fn au_sol(&self) -> Vec<u32> {
+        let loin = self.state.positions.iter().filter(|x| x.sorte == Sorte::Unite).map(|x| x.numero);
+        let connues: BTreeSet<u32> = self.unites.iter().map(|u| u.numero).chain(loin).collect();
+        connues.into_iter().filter(|n| self.choisi(*n)).collect()
+    }
+
     /// Navires choisis.
     pub fn navires_choisis(&self) -> Vec<u32> {
         self.navires.iter().map(|n| n.numero).filter(|n| self.choisi(*n)).collect()
@@ -355,7 +366,7 @@ impl<'a> Contexte<'a> {
     /// Choisis qui suivent des points de passage (D-02) : unités au sol et navires, vus ou non.
     pub fn marcheurs(&self) -> Vec<u32> {
         let volent = self.state.positions.iter().filter(|p| p.sorte == Sorte::Aeronef);
-        let volent: std::collections::BTreeSet<u32> = volent.map(|p| p.numero).collect();
+        let volent: BTreeSet<u32> = volent.map(|p| p.numero).collect();
         let au_sol = self.unites.iter().map(|u| u.numero).filter(|n| self.choisi(*n));
         let loin = self.lointaines().into_iter().filter(|n| !volent.contains(n));
         au_sol.chain(self.navires_choisis()).chain(loin).collect()
@@ -634,10 +645,13 @@ impl<'a> Contexte<'a> {
         if saisie.decontaminer {
             return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, crate::commandement::RAYON_ZONE));
         }
-        if saisie.installer {
+        let securiser = saisie.viser == Some(Ordre::Securiser);
+        if saisie.installer || securiser {
             // Vu de trop loin, le client ne sait pas si c'est la terre : le serveur en jugera.
             return if self.terrain.commune(p) == Some(None) {
                 Prevision::refus("Choisir un point à terre, dans une commune")
+            } else if securiser {
+                Prevision::gauche(Geste::Securiser, Objet::Sol(p))
             } else {
                 Prevision::gauche(Geste::Installer, self.logements(p))
             };
@@ -1078,7 +1092,7 @@ pub fn suivre_curseur(
 mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_heliportage, avec_navires, n, u};
-    use beta1_common::protocol::{Attelage, DepotVue, EtatVehicule};
+    use beta1_common::protocol::{Attelage, DepotVue, EtatVehicule, PositionVue};
 
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
     /// 11 : ferry plein) et un dépôt (0).
@@ -1187,6 +1201,19 @@ mod tests {
         s.navires.clear();
         s.haute_mer.recevoir(0, vec![crate::haute_mer::tests::traversee(11, true)]);
         assert_eq!(clic(&s, &[11], antilles), (Geste::Traverser, vec![vec![11]]));
+    }
+
+    #[test]
+    fn on_securise_la_commune_du_clic() {
+        let mut s = monde();
+        // Une unité et un hélicoptère, vus de loin seulement.
+        s.positions = vec![PositionVue::new(7, 1, Sorte::Unite, BREST), PositionVue::new(8, 0, Sorte::Aeronef, BREST)];
+        let saisie = SaisieOrdre { viser: Some(Ordre::Securiser), ..default() };
+        let sel = choisies(&[3, 1, 7, 8, 10]);
+        // Le relief n'est pas encore là : le serveur jugera du point. Ni détour par ce qu'il y a sous le clic.
+        assert_eq!(geste(&s, (&sel, &saisie), 50.0, 1.0), (Geste::Securiser, false));
+        let (ex, terrain) = (Extrapolees::default(), Terrain::default());
+        assert_eq!(Contexte::new(&s, &sel, &saisie, &ex, &terrain, 1.5).au_sol(), [1, 3, 7]);
     }
 
     #[test]

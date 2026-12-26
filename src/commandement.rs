@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, TypeArme};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
     AeronefVue, CargaisonVue, DepotVue, Destination, EmballeVue, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND,
@@ -678,11 +678,12 @@ pub enum Ordre {
     Ravitailler,
     Approvisionner,
     Decontaminer,
+    Securiser,
     Transborder,
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 13] = [
+    pub const TOUS: [Ordre; 14] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
@@ -695,6 +696,7 @@ impl Ordre {
         Ordre::Ravitailler,
         Ordre::Approvisionner,
         Ordre::Decontaminer,
+        Ordre::Securiser,
         Ordre::Transborder,
     ];
 
@@ -712,6 +714,7 @@ impl Ordre {
             Ordre::Ravitailler => "Ravitailler",
             Ordre::Approvisionner => "Approvisionner",
             Ordre::Decontaminer => "Décontaminer",
+            Ordre::Securiser => "Sécuriser",
             Ordre::Transborder => "Navette",
         }
     }
@@ -731,6 +734,7 @@ impl Ordre {
             Ordre::Ravitailler => "ravitailler-groupe",
             Ordre::Approvisionner => "approvisionner-chantiers",
             Ordre::Decontaminer => "decontaminer",
+            Ordre::Securiser => "securiser",
             Ordre::Transborder => "navette",
         }
     }
@@ -748,6 +752,7 @@ impl Ordre {
             Ordre::Charger => "C",
             Ordre::Ravitailler => "V",
             Ordre::Decontaminer => "X",
+            Ordre::Securiser => "U",
         }
     }
 }
@@ -756,6 +761,12 @@ impl Ordre {
 pub fn a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
     c.and_then(|c| c.unites().get(usize::from(genre)))
         .is_some_and(|t| t.vehicule.as_ref().is_some_and(|v| v.fret.is_some()))
+}
+
+/// Le type `genre` a-t-il une arme comme le veut `est` ?
+fn a_une_arme(c: Option<&Catalogue>, genre: u16, est: impl Fn(&TypeArme) -> bool) -> bool {
+    let Some((c, t)) = c.and_then(|c| Some((c, c.unites().get(usize::from(genre))?))) else { return false };
+    t.armes.iter().filter_map(|d| c.armes().get(usize::from(d.arme.0))).any(est)
 }
 
 /// Véhicules à fret de la sélection : ceux qui exécutent `Ravitailler`.
@@ -916,6 +927,15 @@ pub fn possible(
                 Err("Seuls des fantassins décontaminent : ils ramassent les corps et les mettent en tas.")
             }
         }
+        Ordre::Securiser => {
+            // Comme le serveur : une lance à eau ou une pièce d'artillerie ne va pas chercher des zombies.
+            let armee = |u: &UniteVue| a_une_arme(c, u.genre, |a| a.indirect.is_none() && a.portee_errants > 0.0);
+            if unites.iter().any(|u| sel.0.contains(&u.numero) && armee(u)) {
+                Ok(())
+            } else {
+                Err("Aucune unité choisie n'est armée pour chercher des zombies : ni l'artillerie ni les aéronefs.")
+            }
+        }
         Ordre::Approvisionner => {
             if vehicules_fret(sel, unites, c).is_empty() {
                 Err("Aucun véhicule logistique choisi : seul un véhicule à fret approvisionne des chantiers.")
@@ -941,17 +961,7 @@ pub fn possible(
             }
         }
         Ordre::MissionDeFeu => {
-            let indirecte = |u: &UniteVue| {
-                c.and_then(|c| {
-                    let t = c.unites().get(usize::from(u.genre))?;
-                    Some(
-                        t.armes
-                            .iter()
-                            .any(|d| c.armes().get(usize::from(d.arme.0)).is_some_and(|a| a.indirect.is_some())),
-                    )
-                })
-                .unwrap_or(false)
-            };
+            let indirecte = |u: &UniteVue| a_une_arme(c, u.genre, |a| a.indirect.is_some());
             if unites.iter().any(|u| sel.0.contains(&u.numero) && indirecte(u)) {
                 Ok(())
             } else {
@@ -1717,6 +1727,26 @@ pub(crate) mod tests {
             let traits = px.chunks(4).filter(|p| *p == TRAIT).count();
             assert!(traits > 2 * (40 + 28) * 2, "{s:?} sans signe");
         }
+    }
+
+    /// Une arme qui touche un zombie va le chercher ; ni celle qui ne vise que des feux, ni l'artillerie.
+    #[test]
+    fn qui_securise_une_commune() {
+        let lance = crate::pompiers::tests::lance_incendie();
+        let mitrailleuse = TypeArme { id: "mitrailleuse".into(), portee_errants: 30.0, ..lance.clone() };
+        let armee_de = |arme: u16| {
+            let mut x = contenu();
+            x.armes = vec![lance.clone(), mitrailleuse.clone()];
+            x.unites[1].armes = vec![beta1_common::catalogue::Dotation {
+                arme: beta1_common::catalogue::IdArme(arme),
+                coups: [20, 0, 0, 0],
+            }];
+            let c = Catalogue::new(x).unwrap();
+            let unites = [u(0, 1, [0.0, 0.0]), u(1, 0, [2.0, 0.0])];
+            [&[0][..], &[1], &[0, 1]].map(|n| possible(Ordre::Securiser, &sel(n), &unites, &[], Some(&c)).is_ok())
+        };
+        assert_eq!(armee_de(1), [true, false, true]);
+        assert_eq!(armee_de(0), [false; 3]);
     }
 
     #[test]

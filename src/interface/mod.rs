@@ -346,6 +346,18 @@ pub(crate) fn decontaminer(saisie: &mut saisie::SaisieOrdre, toast: &mut impl An
     toast.montrer("Décontaminer : clic au centre de la zone (Échap : annuler)".to_owned());
 }
 
+/// Ordre `o`, qui attend un clic dans le monde, et ce qu'il faut y cliquer si ce n'est pas comme un clic droit.
+pub(crate) fn viser(saisie: &mut saisie::SaisieOrdre, o: Ordre, toast: &mut impl Annoncer) {
+    saisie.abandonner();
+    saisie.viser = Some(o);
+    let quoi = match o {
+        Ordre::Approvisionner => "clic sur un chantier",
+        Ordre::Securiser => "clic dans la commune",
+        _ => return,
+    };
+    toast.montrer(format!("{} : {quoi} (Échap : annuler)", o.nom()));
+}
+
 /// Nom d'une consigne, dans la confirmation d'un ordre.
 fn nom_consigne(c: &Consigne) -> &'static str {
     match c {
@@ -390,6 +402,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Produire { recette: Some(_), .. } => "Produire",
         Consigne::Produire { recette: None, .. } => "Arrêter la production",
         Consigne::Instruire { .. } => "S'instruire",
+        Consigne::Securiser { .. } => "Sécuriser",
     }
 }
 
@@ -1176,7 +1189,7 @@ fn ordres(
             Ordre::Charger if cargo => Ok(()),
             Ordre::Embarquer if a_quai || en_soute => Ok(()),
             Ordre::MissionDeFeu if canon => Ok(()),
-            Ordre::Rejoindre | Ordre::Tenir if !lointaines.is_empty() => Ok(()),
+            Ordre::Rejoindre | Ordre::Tenir | Ordre::Securiser if !lointaines.is_empty() => Ok(()),
             o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
         };
         let vise = (saisie.viser == Some(b.0))
@@ -1227,14 +1240,8 @@ fn ordres(
     }
     let Some((o, Ok(()))) = survol else { return };
     match o {
-        Ordre::Rejoindre | Ordre::Embarquer => {
-            saisie.abandonner();
-            saisie.viser = Some(o);
-        }
-        Ordre::Approvisionner => {
-            saisie.abandonner();
-            saisie.viser = Some(o);
-            toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
+        Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Securiser => {
+            viser(&mut saisie, o, &mut toast);
         }
         Ordre::Decontaminer => decontaminer(&mut saisie, &mut toast),
         Ordre::Transborder => navette(&sel, &mut saisie, s, (porteur, largage), &mut toast),
