@@ -3,11 +3,12 @@
 //!
 //! Un site tenu travaille lot après lot : il prend ses matières aux dépôts de son emprise et y laisse ses
 //! produits. Un engin neuf en sort avec un équipage pris dans la garnison, là où il y a une place pour lui.
-//! Le serveur en juge ; l'ordre de produire ne s'adresse à aucune unité.
+//! Les colons des environs y travaillent d'eux-mêmes et le font aller plus vite (A-15). Le serveur en juge ; l'ordre de
+//! produire ne s'adresse à aucune unité.
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::{Catalogue, Engin, EnginNeuf, IdRecette, IdRessource, Recette, TypeLieu};
+use beta1_common::catalogue::{Catalogue, Engin, EnginNeuf, IdMetier, IdRecette, IdRessource, Recette, TypeLieu};
 use beta1_common::geo::Pos;
 use beta1_common::lieux::Lieu;
 use beta1_common::protocol::{Consigne, EtatProduction, ProductionVue, TICKS_PER_SECOND};
@@ -103,6 +104,23 @@ pub fn phrase(v: &ProductionVue, c: &Catalogue, t: &Textes) -> String {
     format!("{} : {etat}{faits}", nom(c, t, v.recette))
 }
 
+/// Un métier, en minuscules, pour une phrase : « soudeur ».
+pub fn metier(c: &Catalogue, t: &Textes, id: IdMetier) -> String {
+    c.metier(id).map_or_else(String::new, |m| t.texte(&format!("metier-{}", m.id)).to_lowercase())
+}
+
+/// Les colons qui travaillent dans un site de type `genre` : « 240 colons au travail sur 300 postes, dont 31 du
+/// métier (chimiste) » ; vide : il n'offre pas d'emploi.
+fn equipe(v: &ProductionVue, genre: &TypeLieu, c: &Catalogue, t: &Textes) -> String {
+    let Some(e) = genre.emploi else { return String::new() };
+    let metier = metier(c, t, e.metier);
+    if v.ouvriers == 0 {
+        return format!("aucun colon n'y travaille : {} postes ({metier})", e.postes);
+    }
+    let ouvriers = crate::colons::en_mots(v.ouvriers);
+    format!("{ouvriers} au travail sur {} postes, dont {} du métier ({metier})", e.postes, v.qualifies)
+}
+
 /// Dans combien de temps arrive le prochain arrivage d'un port d'outre-mer : le premier est au début de la partie.
 pub fn prochain_arrivage(genre: &TypeLieu, tick: u64) -> Option<String> {
     let periode = f64::from(genre.arrivages.as_ref()?.periode);
@@ -132,6 +150,8 @@ pub struct Site {
     pub vue: Option<ProductionVue>,
     /// La même chose, en mots.
     pub etat: String,
+    /// Les colons qui y travaillent, en mots ; vide : il ne produit rien, ou n'en emploie pas.
+    pub equipe: String,
     /// Ce qu'il sait faire, par ordre alphabétique.
     pub choix: Vec<Choix>,
 }
@@ -152,6 +172,7 @@ impl Site {
             nom: if l.nom.is_empty() { sorte } else { format!("{} · {sorte}", l.nom) },
             vue: vue.copied(),
             etat: vue.map_or_else(|| "Ne produit rien".to_owned(), |v| phrase(v, c, t)),
+            equipe: vue.map_or_else(String::new, |v| equipe(v, genre, c, t)),
             choix,
         }
     }
@@ -169,7 +190,7 @@ pub fn ordre((categorie, rang): Cle, recette: Option<u16>) -> (Vec<u32>, Consign
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use beta1_common::catalogue::{Arrivages, IdRecette, TypeRessource};
+    use beta1_common::catalogue::{Arrivages, Emploi, Metier, TypeRessource};
 
     use super::*;
     use crate::commandement::tests::{BREST, contenu};
@@ -196,7 +217,7 @@ pub(crate) mod tests {
     }
 
     fn vue(etat: EtatProduction, avancement: u8, lots: u32) -> ProductionVue {
-        ProductionVue { categorie: 11, rang: 0, recette: 0, etat, avancement, lots }
+        ProductionVue { categorie: 11, rang: 0, recette: 0, etat, avancement, lots, ouvriers: 0, qualifies: 0 }
     }
 
     #[test]
@@ -227,7 +248,23 @@ pub(crate) mod tests {
         // Une seule recette, déjà en cours : rien à choisir.
         let seule = TypeLieu { recettes: vec![IdRecette(0)], ..genre.clone() };
         let v = vue(EtatProduction::Marche, 0, 0);
-        assert!(!Site::new((11, 0), &l, &seule, Some(&v), &c, &t).a_choisir());
+        let s = Site::new((11, 0), &l, &seule, Some(&v), &c, &t);
+        assert!(!s.a_choisir() && s.equipe.is_empty(), "ni choix, ni emploi");
+    }
+
+    #[test]
+    fn un_site_dit_qui_y_travaille() {
+        let mut x = contenu();
+        x.metiers = vec![Metier { id: "chimiste".into(), part: 0.1 }];
+        let (c, t) = (Catalogue::new(x).unwrap(), Textes::default());
+        let emploi = Some(Emploi { postes: 300, metier: IdMetier(0) });
+        let usine = TypeLieu { emploi, ..genre("usine", "armement", &[], 10) };
+        let dire = |ouvriers, qualifies| {
+            let v = ProductionVue { ouvriers, qualifies, ..vue(EtatProduction::Marche, 0, 0) };
+            equipe(&v, &usine, &c, &t)
+        };
+        assert_eq!(dire(0, 0), "aucun colon n'y travaille : 300 postes (metier-chimiste)");
+        assert_eq!(dire(240, 31), "240 colons au travail sur 300 postes, dont 31 du métier (metier-chimiste)");
     }
 
     /// Le même catalogue, dont la première recette monte un char.

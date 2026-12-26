@@ -1007,8 +1007,16 @@ pub(crate) mod tests {
         use beta1_common::protocol::{EtatProduction, ProductionVue};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
-        let v =
-            ProductionVue { categorie: 11, rang: 3, recette: 0, etat: EtatProduction::Marche, avancement: 9, lots: 2 };
+        let v = ProductionVue {
+            categorie: 11,
+            rang: 3,
+            recette: 0,
+            etat: EtatProduction::Marche,
+            avancement: 9,
+            lots: 2,
+            ouvriers: 0,
+            qualifies: 0,
+        };
         s.receive(&ServerMessage::Production { tick: 10, sites: vec![v] }.encode());
         assert_eq!(s.productions, [((11, 3), v)].into());
         s.receive(&ServerMessage::Production { tick: 20, sites: vec![] }.encode());
@@ -1286,6 +1294,7 @@ pub(crate) mod tests {
             incinerateur: false,
             colons: 0,
             malades: 0,
+            travaillent: 0,
             hygiene: Default::default(),
         };
         s.receive(&controle(vec![brest]));
@@ -1380,6 +1389,7 @@ pub(crate) mod tests {
             incinerateur: false,
             colons: 0,
             malades: 0,
+            travaillent: 0,
             hygiene: Default::default(),
         };
         let bilan = Bilan { elimines: 3, incineres: 0, restants: 40 };

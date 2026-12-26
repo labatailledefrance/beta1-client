@@ -67,6 +67,9 @@ pub(crate) mod tests {
         entassement: 3.0,
         risque_entassement: 0.2,
         alerte_malades: 0.1,
+        embauche: 3000.0,
+        novice: 0.5,
+        plein_emploi: 4.0,
     };
 
     #[test]

@@ -128,6 +128,7 @@ pub(crate) mod tests {
             redemarrage: None,
             groupes: None,
             recettes: vec![],
+            emploi: None,
             arrivages: None,
             escale: None,
         }
