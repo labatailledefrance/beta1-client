@@ -19,7 +19,6 @@ use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContext
 
 use crate::app::{EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, modele_de, sol, sous};
 use crate::charte;
-use crate::ciel::heure_du_jour;
 use crate::ciel_rendu::HeureImposee;
 use crate::constructions::{
     Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, pistes, placer, ponts,
@@ -35,6 +34,7 @@ use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenari
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
+use beta1_common::heure::heure_du_jour;
 
 use super::document::{Detail, Document, Genre, Id, Lieu, Objet, Rectangle, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, coller, copier, tourner_autour};

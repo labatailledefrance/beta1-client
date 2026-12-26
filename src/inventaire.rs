@@ -70,6 +70,7 @@ pub(crate) mod tests {
         embauche: 3000.0,
         novice: 0.5,
         plein_emploi: 4.0,
+        journee: None,
     };
 
     #[test]

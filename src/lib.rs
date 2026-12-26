@@ -95,6 +95,7 @@ pub mod options;
 pub mod ordres;
 pub mod organigramme;
 pub mod ouverture;
+pub mod passants;
 pub mod plages;
 pub mod poches;
 pub mod pompiers;
