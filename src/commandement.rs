@@ -1206,6 +1206,7 @@ pub(crate) mod tests {
             vehicule: Some(Motorisation {
                 places,
                 conducteur: false,
+                soins: false,
                 ouvert: None,
                 tireurs: 0,
                 carburant: beta1_common::catalogue::IdRessource(0),

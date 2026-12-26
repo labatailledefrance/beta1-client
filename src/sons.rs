@@ -412,14 +412,17 @@ fn oreille(cameras: &Cameras, globe: &GlobeRes) -> Option<(Entity, Transform)> {
     cameras.single().ok().filter(|_| !globe.actif()).map(|(e, t)| (e, *t))
 }
 
+/// Ce qu'un montage ajoute à l'identifiant d'une arme, sans changer le bruit qu'elle fait.
+const MONTAGES: [&str; 4] = ["-coaxiale", "-teleopere", "-affut", "-tourelleau"];
+
 /// Sons d'un tir de l'arme `arme` (identifiant du catalogue), du préféré au moins bon :
 /// `tir-<arme>-lointain` puis `tir-<arme>` de loin, `tir-<arme>` de près ; le départ du
 /// projectile d'une pièce, d'un lance-roquettes ou d'un missile. Vide : le son générique
 /// de sa classe (les canons de 20, 25, 30 et 120 mm en ont un).
 pub fn son_tir(arme: &str, loin: bool) -> Vec<String> {
-    let base = arme.strip_suffix("-coaxiale").unwrap_or(arme);
+    let base = MONTAGES.iter().find_map(|m| arme.strip_suffix(m)).unwrap_or(arme);
     let depart = match base {
-        "canon-20" | "canon-20-teleopere" | "canon-25" | "canon-30" | "canon-120" | "grenade-incendiaire" => {
+        "canon-20" | "canon-25" | "canon-30" | "canon-120" | "grenade-incendiaire" => {
             return Vec::new();
         }
         "canon-155" | "canon-76" => "depart-155",
@@ -955,6 +958,10 @@ mod tests {
         assert_eq!(son_tir("minimi", true), ["tir-minimi-lointain", "tir-minimi"]);
         assert_eq!(son_tir("mitrailleuse-7-62-coaxiale", false), ["tir-mitrailleuse-7-62"]);
         assert_eq!(son_tir("canon-155", true), ["depart-155"]);
+        // La même arme sous un autre montage fait le même bruit.
+        assert_eq!(son_tir("akeron-mp-tourelleau", false), son_tir("akeron-mp", false));
+        assert_eq!(son_tir("akeron-mp-affut", true), ["depart-missile"]);
+        assert!(son_tir("canon-20-teleopere", false).is_empty() && son_tir("canon-30-teleopere", true).is_empty());
         assert_eq!(son_tir("mortier-120", false), ["tir-mortier"]);
         assert!(son_tir("canon-25", false).is_empty());
         assert_eq!(son_explosion(50, false, false), ["explosion-obus"]);

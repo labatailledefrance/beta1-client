@@ -31,6 +31,7 @@ use bevy::prelude::*;
 use beta1_common::carte::{N, SANS_COMMUNE, Tuile};
 use beta1_common::communes::{Commune, Communes};
 use beta1_common::protocol::EtatCommune;
+use beta1_common::tile::codes::outre_mer;
 
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::calques::ParCommune;
@@ -61,8 +62,6 @@ const HACHURE_REDEMARRE: [u8; 3] = [168, 146, 74];
 const PAS_HACHURES: usize = 6;
 /// Limite entre deux communes.
 const LIMITE: [u8; 3] = [32, 28, 30];
-/// Premier code de commune d'outre-mer (971…).
-const OUTRE_MER: u32 = 97_000;
 /// Échelle au plus (m/px) des étiquettes : une commune de quelques kilomètres y fait une
 /// cinquantaine de pixels.
 pub const ECHELLE_ETIQUETTES: f32 = 80.0;
@@ -162,7 +161,7 @@ pub fn statut(code: u32, e: Option<&EtatCommune>) -> Option<Statut> {
         Statut::Rouge
     } else if e.corps > 0 {
         Statut::Jaune
-    } else if e.mairie || code >= OUTRE_MER {
+    } else if e.mairie || outre_mer(code) {
         Statut::Vert
     } else {
         // Sans zombie ni cadavre, mairie pas encore reprise (mairies.md, question ouverte).
@@ -477,6 +476,8 @@ mod tests {
         assert_eq!(statut(29_238, Some(&e(0, 0, true))), Some(Statut::Vert));
         assert_eq!(statut(29_238, Some(&e(0, 0, false))), Some(Statut::Jaune), "mairie à reprendre");
         assert_eq!(statut(97_411, Some(&e(0, 0, false))), Some(Statut::Vert), "outre-mer");
+        // Ajaccio (2A004) : un code au-dessus de ceux de l'outre-mer, mais une mairie à reprendre.
+        assert_eq!(statut(1_000_004, Some(&e(0, 0, false))), Some(Statut::Jaune), "Corse");
     }
 
     #[test]
