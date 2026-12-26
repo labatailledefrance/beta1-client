@@ -99,7 +99,7 @@ pub fn dessiner(
         &sel.selection,
         &unites,
         &aeronefs,
-        s.catalogue.as_ref(),
+        (s.catalogue.as_ref(), s.affichage.as_ref()),
         &sel.textes.clone().unwrap_or_default(),
     )
     .into_iter()

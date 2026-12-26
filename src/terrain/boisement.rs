@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use beta1_common::affichage::saisons::Saison as Annee;
 use beta1_common::catalogue::Essence;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::FeuTile;
@@ -366,30 +367,34 @@ pub(super) fn souffler(
     }
 }
 
-/// Feuillage de la saison (A-11), à la date du monde.
+/// Saison déjà donnée aux arbres : leur matériau, le moment, l'affichage du serveur.
+type SaisonFaite = (AssetId<MatArbre>, i64, [u8; 32]);
+
+/// Feuillage de la saison (A-11), à la date du monde, selon l'affichage du serveur.
 pub(super) fn saisonner(
     etat: Res<StateRes>,
     terrain: Res<Terrain>,
     mut mats: ResMut<Assets<MatArbre>>,
-    mut fait: Local<Option<(AssetId<MatArbre>, i64)>>,
+    mut fait: Local<Option<SaisonFaite>>,
 ) {
-    let (Some(Some(m)), Some(h), Some(ms)) = (&terrain.modeles_arbres, &terrain.mat_arbres, etat.0.heure(0.0)) else {
-        return;
-    };
-    let voulu = Some((h.id(), ms.div_euclid(PAS_SAISON)));
+    let (Some(Some(m)), Some(h)) = (&terrain.modeles_arbres, &terrain.mat_arbres) else { return };
+    let (Some(a), Some(ms)) = (&etat.0.affichage, etat.0.heure(0.0)) else { return };
+    let voulu = Some((h.id(), ms.div_euclid(PAS_SAISON), a.hash()));
     if *fait == voulu {
         return;
     }
     let Some(mut mat) = mats.get_mut(h) else { return };
-    mat.extension.saisons = saisons_du(&m.modeles, crate::ciel::jour_de_l_annee(ms));
+    mat.extension.saisons = saisons_du(&m.modeles, a.saisons(), crate::ciel::jour_de_l_annee(ms));
     *fait = voulu;
 }
 
-/// Saison de chaque couche de texture des modèles au jour `jour` de l'année.
-fn saisons_du(modeles: &Modeles, jour: f32) -> Saisons {
+/// Saison de chaque couche de texture des modèles au jour `jour` de l'année, selon celles des arbres.
+fn saisons_du(modeles: &Modeles, annees: &[Annee], jour: f32) -> Saisons {
     let mut s = Saisons::default();
     for c in modeles.caducs() {
-        if let (Some(f), Some(ligne)) = (saisons::feuillage(c.nom, jour), s.couches.get_mut(usize::from(c.couche))) {
+        if let (Some(f), Some(ligne)) =
+            (saisons::feuillage(annees, c.nom, jour), s.couches.get_mut(usize::from(c.couche)))
+        {
             let [rameaux, houppe] = c.hiver.map(f32::from);
             let teinte = Vec3::from(f.teinte).extend(f.prises);
             *ligne = Saison { teinte, chute: Vec4::new(f.tombees, rameaux, houppe, 0.0) };
@@ -444,7 +449,9 @@ mod tests {
     fn seules_les_essences_caduques_ont_une_saison() {
         let lire = |b: Vec<u8>| Modeles::lire(&b).unwrap();
         let v2 = modeles_arbres::tests::fichier_noms(&[(0, "chene")]);
-        let tombees = |m: &Modeles, jour| saisons_du(m, jour).couches.map(|c| (c.chute.y >= 0.0).then_some(c.chute.x));
+        let annees = [saisons::tests::chene()];
+        let tombees =
+            |m: &Modeles, jour| saisons_du(m, &annees, jour).couches.map(|c| (c.chute.y >= 0.0).then_some(c.chute.x));
         // Couches d'hiver absentes : tout reste en feuilles.
         assert!(tombees(&lire(v2.clone()), 0.0).iter().all(Option::is_none));
         let m = lire(modeles_arbres::tests::en_v3(&v2, [2, 3]));

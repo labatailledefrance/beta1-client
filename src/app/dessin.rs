@@ -1,5 +1,7 @@
 //! Unités, navires, aéronefs, munitions et plateformes dessinés, à leur position extrapolée.
 
+use beta1_common::geo::cap_radians;
+
 #[allow(unused_imports)]
 use super::*;
 
@@ -328,7 +330,7 @@ pub(super) fn dessiner(
             zombies3d.zombies.push(crate::foule::PoseZombie {
                 n,
                 pieds: pieds - Vec3::Z * 0.3,
-                cap: f32::from(e.cap) / 256.0 * std::f32::consts::TAU,
+                cap: cap_radians(e.cap),
                 vitesse: e.vitesse(),
                 chasse,
                 feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
@@ -444,14 +446,14 @@ pub(super) fn dessiner_unites(
             continue;
         }
         if u.vehicule.is_some() {
-            let cap = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
+            let cap = extrapolation.cap(u.numero).unwrap_or(cap_radians(u.cap));
             let id =
                 state.catalogue.as_ref().and_then(|cat| cat.unites().get(usize::from(u.genre))).map(|t| t.id.as_str());
             let modele = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
                 .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
             match modele {
                 Some(modele) => {
-                    let tourelle = u.tourelle.map(|t| f32::from(t) / 256.0 * std::f32::consts::TAU);
+                    let tourelle = u.tourelle.map(cap_radians);
                     // Artillerie : canon au-dessus de la cabine en route ; pointé vers le coup, haut,
                     // tant qu'elle tire.
                     let artillerie = state.catalogue.as_ref().is_some_and(|cat| crate::state::artillerie(cat, u.genre));
@@ -496,7 +498,7 @@ pub(super) fn dessiner_unites(
         }
         let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
         let couleur = if mordue { violet } else { vert };
-        let a = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
+        let a = extrapolation.cap(u.numero).unwrap_or(cap_radians(u.cap));
         // Fantassin : son personnage (`fantassins`) s'il est prêt, sinon un cercle et son cap.
         let personnage = modele_unite(state, u.genre).unwrap_or(crate::fantassins::DEFAUT);
         if modeles.fantassins.a_modele(personnage) {
@@ -723,7 +725,7 @@ pub(super) fn dessiner_navires(
     let jaune = crate::charte::PAPIER;
     for n in &state.navires {
         let p = extrapolation.position(n.numero).unwrap_or(n.pos);
-        let cap = extrapolation.cap(n.numero).unwrap_or(f32::from(n.cap) / 256.0 * std::f32::consts::TAU);
+        let cap = extrapolation.cap(n.numero).unwrap_or(cap_radians(n.cap));
         // À flot : au niveau de la mer dessinée, ou sur l'estran couvert où il est.
         let c = sol(v, relief, p);
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
@@ -793,7 +795,7 @@ pub(super) fn dessiner_aeronefs(
     gizmos: &mut Gizmos,
 ) {
     use beta1_common::protocol::PhaseVol;
-    use std::f32::consts::{FRAC_PI_2, TAU};
+    use std::f32::consts::FRAC_PI_2;
     let couleur = crate::charte::AMI;
     let pales = crate::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
@@ -807,7 +809,7 @@ pub(super) fn dessiner_aeronefs(
         // Sur la carte, à plat ; sur le relief, à sa hauteur.
         let h = if relief.is_some() { hauteurs(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) } else { 0.0 };
         let c = bas + Vec3::Z * h;
-        let cap = extrapolation.cap(a.numero).unwrap_or(f32::from(a.cap) / 256.0 * TAU);
+        let cap = extrapolation.cap(a.numero).unwrap_or(cap_radians(a.cap));
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::RAYON_AERONEF * k;
         let type_ = state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre)));
@@ -924,7 +926,6 @@ pub(super) fn dessiner_munitions(
     modeles: &mut Modeles,
     gizmos: &mut Gizmos,
 ) {
-    use std::f32::consts::TAU;
     let couleur = crate::charte::CUIVRE;
     let jaune = crate::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
@@ -945,7 +946,7 @@ pub(super) fn dessiner_munitions(
             continue;
         }
         // Axe : sa trajectoire, à défaut vers le point d'impact ; à plat sur la carte.
-        let cap = extrapolation.cap(m.numero).unwrap_or(f32::from(m.cap) / 256.0 * TAU);
+        let cap = extrapolation.cap(m.numero).unwrap_or(cap_radians(m.cap));
         let vers = if relief.is_some() { impact - c } else { Vec3::new(impact.x - c.x, impact.y - c.y, 0.0) };
         let avant = extrapolation
             .mouvement(m.numero)

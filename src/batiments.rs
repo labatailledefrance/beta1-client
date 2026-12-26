@@ -477,6 +477,9 @@ pub(crate) mod tests {
             civils: None,
             lieux,
             sieges: Vec::new(),
+            bruits: Vec::new(),
+            saisons: Vec::new(),
+            signes: Vec::new(),
         };
         Affichage::new(contenu).unwrap_or_else(|_| panic!())
     }

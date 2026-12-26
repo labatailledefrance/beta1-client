@@ -29,9 +29,11 @@ pub(super) fn titre_echelon(e: Echelon) -> &'static str {
     match e {
         Echelon::Equipe => "Équipes",
         Echelon::Groupe => "Groupes",
+        Echelon::Patrouille => "Patrouilles",
         Echelon::Section => "Sections et pelotons",
         Echelon::Compagnie => "Compagnies, escadrons et batteries",
         Echelon::Regiment => "Régiments",
+        Echelon::GroupeNaval => "Groupes navals",
     }
 }
 
@@ -174,7 +176,7 @@ fn formation(ui: &mut egui::Ui, o: &Objet, types: &Types, modele: &mut String, a
     egui::ComboBox::from_label("Modèle").selected_text(t.map_or(modele.as_str(), |t| t.nom.as_str())).show_ui(
         ui,
         |ui| {
-            for e in Echelon::TOUS.into_iter().rev() {
+            for e in Echelon::TOUS.into_iter().filter(|e| e.a_terre()).rev() {
                 ui.weak(titre_echelon(e));
                 for (fid, t) in types.formations.iter().filter(|(_, t)| t.echelon == e) {
                     change |= ui.selectable_value(modele, fid.clone(), &t.nom).changed();
@@ -226,6 +228,21 @@ fn choisir_categorie(ui: &mut egui::Ui, types: &Types, categorie: &mut String) -
     change
 }
 
+/// Un nom que le scénario peut omettre ; rend vrai s'il a changé.
+fn nom_libre(ui: &mut egui::Ui, (quoi, aide): (&str, &str), nom: &mut Option<String>) -> bool {
+    let mut saisi = nom.clone().unwrap_or_default();
+    let change = ui
+        .horizontal(|ui| {
+            ui.label(quoi).on_hover_text(aide);
+            ui.add(egui::TextEdit::singleline(&mut saisi).char_limit(64)).changed()
+        })
+        .inner;
+    if change {
+        *nom = (!saisi.is_empty()).then_some(saisi);
+    }
+    change
+}
+
 /// Rayon dégagé de zombies au départ ; rend vrai s'il a changé.
 fn rayon(ui: &mut egui::Ui, rayon_degage: &mut Option<f64>) -> bool {
     let mut change = false;
@@ -262,6 +279,8 @@ fn aeronef(
         change |= ui.add(egui::Slider::new(&mut c, 0.0..=1.0).text("carburant")).changed();
     }
     *carburant = (!plein).then_some(c);
+    let aide = "Les aéronefs qui portent le même nom de patrouille volent sous un même ordre ; vide, il est seul";
+    change |= nom_libre(ui, ("Patrouille", aide), &mut emport.patrouille);
     let Some(t) = types.aeronefs.get(genre.as_str()) else { return change };
     if t.appontage != Appontage::Aucun || emport.pont.is_some() {
         change |= choisir_porteur(ui, doc, o, types, &mut emport.pont, "À terre");
@@ -361,15 +380,10 @@ fn navire(
 
 /// Nom propre, places prises, stocks en cale, soute d'aviation et colons d'un navire ; rend vrai s'ils ont changé.
 fn en_cale(ui: &mut egui::Ui, doc: &Document, o: &Objet, types: &Types, cale: &mut Cale) -> bool {
-    let mut change = false;
-    let mut nom = cale.nom_affiche.clone().unwrap_or_default();
-    ui.horizontal(|ui| {
-        ui.label("Nom affiché").on_hover_text("Son nom propre au jeu (« Tonnerre ») ; vide, celui de son type");
-        if ui.add(egui::TextEdit::singleline(&mut nom).char_limit(64)).changed() {
-            cale.nom_affiche = (!nom.is_empty()).then_some(nom);
-            change = true;
-        }
-    });
+    let aide = "Son nom propre au jeu (« Tonnerre ») ; vide, celui de son type";
+    let mut change = nom_libre(ui, ("Nom affiché", aide), &mut cale.nom_affiche);
+    let aide = "Les navires qui portent le même nom de groupe font route sous un même ordre ; vide, il est seul";
+    change |= nom_libre(ui, ("Groupe naval", aide), &mut cale.groupe);
     let Detail::Navire { genre, .. } = &o.detail else { return change };
     let Some(t) = types.navires.get(genre) else { return change };
     for ((quoi, porte), place) in

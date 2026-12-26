@@ -205,7 +205,7 @@ fn charge(s: &mut Section, b: &TypeBombe) {
         s.ligne("Éclats", metres(e.rayon));
     }
     if let Some(r) = b.charge.incendiaire {
-        s.ligne("Allume la végétation à", metres(r));
+        s.ligne("Met le feu à", format!("{} autour, bâtiments compris", metres(r)));
     }
     if let Some(r) = b.charge.cratere {
         s.ligne("Cratère", format!("{} de rayon", metres(r)));
@@ -586,6 +586,10 @@ impl Livre<'_> {
             None => {
                 s.ligne("Au pas", vitesse(u.vitesse_marche));
                 s.ligne("À la course", vitesse(u.vitesse_course));
+                if let Some(m) = c.marche().filter(|_| !u.civil) {
+                    let vers = format!("dans un véhicule qui y va aussi, à {} au plus", distance(m.rayon));
+                    s.ligne("Monte en véhicule", format!("pour aller à plus de {}, {vers}", distance(m.a_pied)));
+                }
                 s.ligne("Chef, abrite son groupe sans ordre", abri(&u.abri));
             }
             Some(v) => {
@@ -624,6 +628,9 @@ impl Livre<'_> {
         if let Some(e) = c.eaux() {
             let largeur = format!("à gué, s'il a {} de large au plus", metres(e.gue));
             s.ligne("Cours d'eau", format!("{largeur} ; à {} % de sa vitesse", arrondi(e.allure * 100.0)));
+        }
+        if u.commandement > 0.0 {
+            s.ligne("Soutient le tir et le moral à", distance(u.commandement));
         }
         if u.guidage > 0.0 {
             s.ligne("Guide les frappes à", format!("{}, s'il voit le point visé", distance(u.guidage)));

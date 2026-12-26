@@ -143,6 +143,8 @@ pub struct Emport {
     pub cargaison: Stocks,
     /// Posé sur le pont d'envol de ce navire (son nom), au premier spot libre.
     pub pont: Option<String>,
+    /// Patrouille : ceux qui portent ce nom volent sous un même ordre (D-01).
+    pub patrouille: Option<String>,
 }
 
 /// Ce qu'un navire a à bord au départ, hors des groupes et des embarcations qui y renvoient.
@@ -156,6 +158,8 @@ pub struct Cale {
     pub aviation: Stocks,
     /// Colons (A-15), dans la limite de ses places.
     pub colons: u16,
+    /// Groupe naval : ceux qui portent ce nom font route sous un même ordre (D-01).
+    pub groupe: Option<String>,
 }
 
 /// Un SNLE en patrouille au départ (G-05) : il n'a pas de position.
@@ -743,6 +747,7 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
                 chargement: texte(t, "chargement")?,
                 cargaison: lire_stocks(t, "cargaison")?.unwrap_or_default(),
                 pont: texte(t, "pont")?,
+                patrouille: texte(t, "patrouille")?,
             },
         },
         Genre::Depot => Detail::Depot {
@@ -768,6 +773,7 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
                 stocks: lire_stocks(t, "stocks")?.unwrap_or_default(),
                 aviation: lire_stocks(t, "aviation")?.unwrap_or_default(),
                 colons: entier(t, "colons")?.unwrap_or_default(),
+                groupe: texte(t, "groupe")?,
             },
         },
         Genre::Batiment => Detail::Batiment(Box::new(Batiment::lire(t)?)),
@@ -968,6 +974,7 @@ fn ecrire_detail(t: &mut Table, detail: &Detail) {
             ecrire_stocks_optionnels(t, "stocks", &cale.stocks);
             ecrire_stocks_optionnels(t, "aviation", &cale.aviation);
             ecrire_entier(t, "colons", cale.colons);
+            ecrire_texte(t, "groupe", cale.groupe.as_deref());
         }
         Detail::Aeronef { genre, carburant, emport } => {
             ecrire_type(t, "type", genre);
@@ -975,6 +982,7 @@ fn ecrire_detail(t: &mut Table, detail: &Detail) {
             ecrire_texte(t, "chargement", emport.chargement.as_deref());
             ecrire_stocks_optionnels(t, "cargaison", &emport.cargaison);
             ecrire_texte(t, "pont", emport.pont.as_deref());
+            ecrire_texte(t, "patrouille", emport.patrouille.as_deref());
         }
         Detail::Construction { genre, niveau } => {
             ecrire_type(t, "type", genre);
@@ -1460,6 +1468,7 @@ nom = "cdg"
 nom_affiche = "Charles de Gaulle"
 aviation = { "f-34" = 3000000, "aasm-hammer" = 200.0 }
 colons = 12
+groupe = "aeronaval"
 
 [[scenario.aeronefs]]
 zone = "LAMB93"
@@ -1468,6 +1477,7 @@ y = 6825000.0
 type = "rafale-m"
 pont = "cdg"
 chargement = "asmp-a"
+patrouille = "chasse"
 
 # En patrouille.
 [[scenario.snle]]
@@ -1481,16 +1491,17 @@ nombre = 16
         assert_eq!(d.a_bord_de(navire).iter().map(|o| o.id).collect::<Vec<_>>(), [avion]);
         let Detail::Navire { genre, a_bord, cale, .. } = d.objet(navire).unwrap().detail.clone() else { panic!() };
         assert_eq!((cale.colons, cale.nom_affiche.as_deref()), (12, Some("Charles de Gaulle")));
+        assert_eq!(cale.groupe.as_deref(), Some("aeronaval"));
         // Renommé : l'avion reste sur son pont ; sans colons, la clé disparaît ; une quantité inchangée garde son écriture.
         let mut aviation = cale.aviation.clone();
         aviation[1].1 = 150.0;
         aviation.push(("obus-30x113".into(), 0.0));
-        let cale = Cale { aviation, colons: 0, ..cale };
+        let cale = Cale { aviation, colons: 0, groupe: None, ..cale };
         d.modifier(navire, &Detail::Navire { genre, nom: Some("charles".into()), a_bord, cale }).unwrap();
         let t = d.texte();
-        assert!(t.contains("pont = \"charles\"\nchargement = \"asmp-a\"\n"), "{t}");
+        assert!(t.contains("pont = \"charles\"\nchargement = \"asmp-a\"\npatrouille = \"chasse\"\n"), "{t}");
         assert!(t.contains("aviation = { \"f-34\" = 3000000, \"aasm-hammer\" = 150.0 }\n"), "{t}");
-        assert!(!t.contains("colons"), "{t}");
+        assert!(!t.contains("colons") && !t.contains("groupe"), "{t}");
         // Un second SNLE, puis plus aucun.
         let mut liste = d.snle().to_vec();
         liste[0].nombre = 12;

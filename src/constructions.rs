@@ -36,7 +36,7 @@ use beta1_common::assise::{Assise, au_plus_haut};
 use beta1_common::catalogue::{Catalogue, Categorie, Remise, Traitement, TypeConstruction, TypeZombie};
 pub(crate) use beta1_common::emprise::EMPILE;
 use beta1_common::emprise::{Emprise, genent};
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::{BATIE, ConstructionVue, RefusChantier};
 
 use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, StateRes, VueRes};
@@ -959,9 +959,8 @@ fn montre_son_stock(
 /// Transform de la racine d'un élément dans le rendu ; `pente` : ce qu'il monte par mètre vers l'avant.
 fn transform(v: &crate::vue::Vue, pos: Pos, cap: u8, (base, pente): (f32, f32)) -> Transform {
     let m = v.monde(pos);
-    Transform::from_xyz(m[0], m[1], base).with_rotation(
-        Quat::from_rotation_z(f32::from(cap) / 256.0 * std::f32::consts::TAU) * Quat::from_rotation_y(-pente.atan()),
-    )
+    Transform::from_xyz(m[0], m[1], base)
+        .with_rotation(Quat::from_rotation_z(cap_radians(cap)) * Quat::from_rotation_y(-pente.atan()))
 }
 
 /// Pose les constructions reçues proches de la vue, sur le relief ; retire les autres.
@@ -1319,6 +1318,7 @@ pub(crate) mod tests {
                 reaffectation: None,
                 infirmier: false,
                 respirateur: false,
+                commandement: 0.0,
                 civil: false,
                 guidage: 0.0,
                 reconnaissance: 0.0,

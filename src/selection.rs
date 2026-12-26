@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use beta1_common::catalogue::Catalogue;
 
 use crate::textes::Textes;
-use beta1_common::geo::{Pos, TileId};
+use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::{
     AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, TrainVue, U_EN_MARCHE, UniteVue,
 };
@@ -107,7 +107,7 @@ pub fn cibles_navires(
         .map(|n| {
             let t = c.and_then(|c| c.navires().get(usize::from(n.genre)));
             let (longueur, largeur) = t.map_or((20.0, 20.0), |t| (t.longueur, t.largeur));
-            let (s, co) = (f32::from(n.cap) / 256.0 * std::f32::consts::TAU).sin_cos();
+            let (s, co) = cap_radians(n.cap).sin_cos();
             let l = (longueur - largeur).max(0.0) / 2.0;
             let pos = position(n.numero).unwrap_or(n.pos);
             Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe: [co * l, s * l], priorite: false }
@@ -684,6 +684,7 @@ pub(crate) mod tests {
             reaffectation: None,
             infirmier: false,
             respirateur: false,
+            commandement: 0.0,
             civil: false,
             guidage: 0.0,
             reconnaissance: 0.0,

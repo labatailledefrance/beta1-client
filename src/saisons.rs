@@ -1,18 +1,20 @@
-//! Saisons des arbres (A-11, B-04) : où en est le feuillage d'une essence à feuilles caduques un jour de l'année.
+//! Saisons des arbres (A-11, B-04) : où en est le feuillage d'un arbre à feuilles caduques un jour de l'année.
 //! Logique pure, testée en natif.
 //!
-//! Le feuillage prend sa couleur d'automne, tombe, puis repousse ; les autres essences gardent le leur. Les dates sont
-//! celles d'un arbre moyen de la moitié nord de la France (indicatives, à vérifier), les mêmes partout : chaque arbre
-//! a son avance ou son retard ([`RETARD`]), que le shader tire de lui. Affichage seul : le serveur n'en sait rien, un
-//! arbre nu cache et brûle comme avant.
+//! Le feuillage prend sa couleur d'automne, tombe, puis repousse, aux dates que donnent les données du jeu
+//! ([`beta1_common::affichage::saisons`]) ; un arbre sans saison garde ses feuilles. Les dates sont les mêmes partout :
+//! chaque arbre a son avance ou son retard ([`RETARD`]), que le shader tire de lui. Affichage seul : le serveur n'en
+//! fait rien, un arbre nu cache et brûle comme avant.
 //!
 //! `arbres_plat.wesl` colore et fait tomber les feuilles une à une, d'après la couche d'hiver de leur texture
 //! ([`crate::modeles_arbres::Modeles::caducs`]) : sans elle, une essence reste en feuilles.
 
+use beta1_common::affichage::saisons::{ETE, Saison};
+
+use crate::relief::lineaire;
+
 /// Écart entre l'arbre le plus en avance et le plus en retard, en part de la durée d'une étape (`arbres_plat.wesl`).
 pub const RETARD: f32 = 0.5;
-/// Jour de l'année où l'on passe de la repousse à l'automne suivant : le 1er août, tous sont en feuilles.
-const ETE: f32 = jour(8, 1);
 /// Au-delà, une part ne change plus rien : bornée, pour la précision du shader.
 const BORNES: (f32, f32) = (-2.0, 3.0);
 
@@ -27,74 +29,52 @@ pub struct Feuillage {
     pub tombees: f32,
 }
 
-/// Année d'une essence : premières feuilles colorées, début et fin de leur chute, débourrement, fin de la repousse.
-struct Annee {
-    essence: &'static str,
-    couleur: f32,
-    chute: f32,
-    nu: f32,
-    bourgeons: f32,
-    feuilles: f32,
-    teinte: [f32; 3],
-}
-
-/// Rang dans l'année (0 : 1er janvier) du jour `j` du mois `m`, année ordinaire.
-const fn jour(m: usize, j: u16) -> f32 {
-    const AVANT: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
-    (AVANT[m - 1] + j - 1) as f32
-}
-
-/// L'année d'une essence : dates (mois, jour) des cinq étapes, couleur d'automne.
-const fn annee(essence: &'static str, d: [(usize, u16); 5], teinte: [f32; 3]) -> Annee {
-    Annee {
-        essence,
-        couleur: jour(d[0].0, d[0].1),
-        chute: jour(d[1].0, d[1].1),
-        nu: jour(d[2].0, d[2].1),
-        bourgeons: jour(d[3].0, d[3].1),
-        feuilles: jour(d[4].0, d[4].1),
-        teinte,
-    }
-}
-
-/// Essences à feuilles caduques, nommées comme leurs modèles (`blender/arbres.py` de beta1-assets).
-const ANNEES: [Annee; 11] = [
-    annee("chene", [(10, 10), (11, 5), (12, 10), (4, 15), (5, 10)], [0.30, 0.13, 0.03]),
-    annee("hetre", [(10, 5), (10, 28), (11, 30), (4, 10), (5, 1)], [0.42, 0.15, 0.025]),
-    annee("frene", [(10, 1), (10, 15), (11, 10), (4, 20), (5, 15)], [0.45, 0.36, 0.06]),
-    annee("chataignier", [(10, 1), (10, 25), (11, 25), (4, 20), (5, 15)], [0.42, 0.24, 0.03]),
-    annee("platane", [(10, 5), (11, 1), (12, 5), (4, 10), (5, 5)], [0.38, 0.23, 0.04]),
-    annee("bouleau", [(9, 25), (10, 20), (11, 20), (3, 25), (4, 20)], [0.62, 0.42, 0.03]),
-    annee("tilleul", [(9, 25), (10, 15), (11, 15), (4, 5), (4, 28)], [0.50, 0.38, 0.04]),
-    annee("peuplier", [(9, 25), (10, 20), (11, 20), (4, 5), (5, 1)], [0.60, 0.42, 0.03]),
-    annee("pommier", [(10, 10), (11, 5), (12, 5), (4, 10), (5, 5)], [0.36, 0.24, 0.04]),
-    annee("poirier", [(10, 10), (11, 1), (12, 1), (3, 25), (4, 25)], [0.45, 0.17, 0.04]),
-    annee("noisetier", [(10, 5), (11, 1), (12, 1), (3, 5), (4, 5)], [0.42, 0.32, 0.05]),
-];
-
-/// Feuillage de l'essence `essence` au jour `jour` de l'année (0 : 1er janvier, fraction comprise) ; aucun : elle
-/// garde ses feuilles, ou n'est pas connue.
-pub fn feuillage(essence: &str, jour: f32) -> Option<Feuillage> {
-    let a = ANNEES.iter().find(|a| a.essence == essence)?;
-    let part = |debut: f32, fin: f32| ((jour - debut) / (fin - debut)).clamp(BORNES.0, BORNES.1);
-    let (prises, tombees) = if jour < ETE {
-        // La repousse est la chute à rebours, en feuilles vertes.
-        (BORNES.0, 1.0 - part(a.bourgeons, a.feuilles))
-    } else {
-        (part(a.couleur, a.chute), part(a.chute, a.nu))
+/// Feuillage de l'arbre `arbre` au jour `jour` de l'année (0 : 1er janvier, fraction comprise), selon ces `saisons` ;
+/// aucun : il garde ses feuilles, ou n'est pas connu.
+pub fn feuillage(saisons: &[Saison], arbre: &str, jour: f32) -> Option<Feuillage> {
+    let s = saisons.iter().find(|s| s.arbre == arbre)?;
+    let part = |debut: u16, fin: u16| {
+        let (debut, fin) = (f32::from(debut), f32::from(fin));
+        ((jour - debut) / (fin - debut)).clamp(BORNES.0, BORNES.1)
     };
-    Some(Feuillage { teinte: a.teinte, prises, tombees })
+    let (prises, tombees) = if jour < f32::from(ETE) {
+        // La repousse est la chute à rebours, en feuilles vertes.
+        (BORNES.0, 1.0 - part(s.bourgeons, s.feuilles))
+    } else {
+        (part(s.couleur, s.chute), part(s.chute, s.nu))
+    };
+    Some(Feuillage { teinte: s.teinte.map(lineaire), prises, tombees })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
     use super::*;
 
+    /// Le chêne du mod `base`.
+    pub(crate) fn chene() -> Saison {
+        Saison {
+            arbre: "chene".into(),
+            couleur: jour(10, 10) as u16,
+            chute: jour(11, 5) as u16,
+            nu: jour(12, 10) as u16,
+            bourgeons: jour(4, 15) as u16,
+            feuilles: jour(5, 10) as u16,
+            teinte: [149, 101, 48],
+        }
+    }
+
+    /// Rang dans l'année (0 : 1er janvier) du jour `j` du mois `m`, année ordinaire.
+    fn jour(m: usize, j: u16) -> f32 {
+        const AVANT: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        f32::from(AVANT[m - 1] + j - 1)
+    }
+
     #[test]
     fn une_annee_de_chene() {
-        let f = |m, j| feuillage("chene", jour(m, j)).unwrap();
+        assert_eq!(jour(8, 1), f32::from(ETE));
+        let f = |m, j| feuillage(&[chene()], "chene", jour(m, j)).unwrap();
         // L'été, toutes ses feuilles sont là et vertes, même sur l'arbre le plus en avance.
         for (m, j) in [(6, 1), (7, 31), (8, 1), (9, 15)] {
             let e = f(m, j);
@@ -102,37 +82,24 @@ mod tests {
         }
         let octobre = f(10, 25);
         assert!(octobre.prises > 0.4 && octobre.prises < 0.8 && octobre.tombees < 0.0, "{octobre:?}");
+        assert!((octobre.teinte[0] - 0.3).abs() < 0.01, "couleur linéaire : {octobre:?}");
         let novembre = f(11, 22);
         assert!(novembre.prises > 1.0 && novembre.tombees > 0.3 && novembre.tombees < 0.7, "{novembre:?}");
         let avril = f(4, 28);
         assert!(avril.prises < 0.0 && avril.tombees > 0.3 && avril.tombees < 0.7, "repousse verte : {avril:?}");
-    }
-
-    #[test]
-    fn nus_l_hiver_sans_saut_au_nouvel_an() {
-        for a in &ANNEES {
-            // Nus du 20 décembre au 1er mars, le plus en retard compris : le passage d'une année à l'autre ne se voit pas.
-            for j in [jour(12, 20), jour(12, 31) + 0.99, 0.0, jour(2, 1), jour(3, 1)] {
-                let f = feuillage(a.essence, j).unwrap();
-                assert!(
-                    f.tombees >= 1.0 + RETARD / 2.0 || (a.essence == "noisetier" && f.tombees >= 1.0),
-                    "{} : {f:?}",
-                    a.essence
-                );
-            }
-            assert!(
-                a.couleur < a.chute && a.chute < a.nu && a.bourgeons < a.feuilles && a.feuilles < ETE,
-                "{}",
-                a.essence
-            );
+        // Nu l'hiver, le plus en retard compris : le passage d'une année à l'autre ne se voit pas.
+        for j in [jour(12, 20), jour(12, 31) + 0.99, 0.0, jour(2, 1), jour(3, 1)] {
+            let f = feuillage(&[chene()], "chene", j).unwrap();
+            assert!(f.tombees >= 1.0 + RETARD / 2.0, "jour {j} : {f:?}");
         }
     }
 
     #[test]
     fn les_autres_gardent_leurs_feuilles() {
-        for e in ["sapin", "pin_maritime", "olivier", "cocotier", "chene_brule", ""] {
-            assert_eq!(feuillage(e, 0.0), None, "{e}");
+        for e in ["sapin", "chene_brule", ""] {
+            assert_eq!(feuillage(&[chene()], e, 0.0), None, "{e}");
         }
+        assert_eq!(feuillage(&[], "chene", 0.0), None);
     }
 
     /// Ce que les deux shaders des arbres ont en commun : la saison, et le feuillage qu'elle donne.

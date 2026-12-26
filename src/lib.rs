@@ -22,7 +22,7 @@
 //! - [`relief`] : relief des tiles, niveaux de détail, maillage (logique pure) ;
 //! - [`arbres`] : arbres semés d'après l'occupation du sol, densité réaliste, posés par morceaux de 125 m (logique pure) ;
 //! - [`modeles_arbres`] : modèles d'arbres faits par le projet, trois niveaux de détail, version brûlée et silhouette (`arbres.p24a` v3, textures `arbres.p24t` ; logique pure) ;
-//! - [`saisons`] : feuillage des arbres selon le jour de l'année : couleurs d'automne, chute, repousse (logique pure) ;
+//! - [`saisons`] : feuillage des arbres selon le jour de l'année et les saisons du mod : couleurs d'automne, chute, repousse (logique pure) ;
 //! - [`batiments`] : bâtiments des tiles, hauteur, toit, maillage par morceaux de 250 m (logique pure) ;
 //! - [`sol`] : sol des tiles, une classe par case de 2 m (occupation, routes, bâti, pentes ; logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;

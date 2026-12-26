@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 
+use beta1_common::geo::cap_radians;
 use beta1_common::protocol::{PlateformeVue, SousVoile};
 
 use super::{Extrapolees, sol};
@@ -50,7 +51,7 @@ pub(super) fn dessiner(
                 };
                 let modele = modele.filter(|m| fantassins.a_modele(m)).unwrap_or(DEFAUT);
                 if relief.is_some() && fantassins.a_modele(modele) {
-                    let cap = f32::from(p.cap) / 256.0 * std::f32::consts::TAU;
+                    let cap = cap_radians(p.cap);
                     let geste = Geste::Attente;
                     poses.push(PoseFantassin { numero, place: 0, modele: modele.to_owned(), pieds, cap, geste });
                 }
@@ -84,7 +85,7 @@ fn plateforme(p: &PlateformeVue, bas: Vec3, h: f32, traits: Option<f32>, gizmos:
     let voile = Color::srgb(0.55, 0.6, 0.45);
     let k = traits.unwrap_or(1.0);
     let c = bas + Vec3::Z * h;
-    let cap = Quat::from_rotation_z(f32::from(p.cap) / 256.0 * std::f32::consts::TAU);
+    let cap = Quat::from_rotation_z(cap_radians(p.cap));
     let coins = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(x, y)| c + cap * Vec3::new(3.05 * k * x, 1.35 * k * y, 0.0));
     if traits.is_some() {

@@ -1,5 +1,5 @@
-//! Menu **Organigramme** de la barre des affichages (D-01, F9) : toutes les formations, à terre puis à bord de chaque
-//! navire (G-06), qu'on déplie échelon par échelon. Un clic sur un nom choisit la formation entière, même encore à
+//! Menu **Organigramme** de la barre des affichages (D-01, F9) : toutes les formations, à terre, en mer, en l'air, puis à
+//! bord de chaque navire (G-06), qu'on déplie échelon par échelon. Un clic sur un nom choisit la formation entière, même encore à
 //! bord : l'ordre qu'elle reçoit alors, elle l'exécute une fois à terre. En tête, la sélection se détache, ou se
 //! rattache à la formation qu'on désigne ensuite. L'arbre lui-même est dans [`crate::organigramme::arbre`].
 
@@ -54,7 +54,8 @@ pub(super) enum BoutonArbre {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Tete {
     nom: String,
-    se_detache: bool,
+    /// Le bouton qui la détache, s'il sert : navires ou aéronefs seuls, il en fait un groupe.
+    detacher: Option<&'static str>,
     /// Elle attend où se rattacher.
     rattacher: bool,
 }
@@ -112,7 +113,7 @@ pub(super) fn cliquer(
         }
         Some(BoutonArbre::Formation(f)) if arbre.rattacher => {
             arbre.rattacher = false;
-            match (o.rattachement(choisies, f), &connection) {
+            match (o.rattachement(&s.choix(choisies), f), &connection) {
                 (Some(c), Some(vers)) => {
                     envoyer(vers, c, Consigne::Rattacher { formation: f }, nom(), &mut toast);
                     arbre.deplies.insert(f);
@@ -134,7 +135,7 @@ pub(super) fn cliquer(
             None => toast.montrer("Pas de position : en haute mer, ou à bord d'un véhicule".to_owned()),
         },
         Some(BoutonArbre::Detacher) => {
-            if let (Some(c), Some(vers)) = (o.detachement(choisies), &connection) {
+            if let (Some(c), Some(vers)) = (o.detachement(&s.choix(choisies)), &connection) {
                 envoyer(vers, c, Consigne::Detacher, nom(), &mut toast);
             }
         }
@@ -143,34 +144,38 @@ pub(super) fn cliquer(
     }
 }
 
-/// Nom de ce qui est choisi, parmi ce que l'organigramme commande : une formation, ou un nombre d'unités.
+/// Nom de ce qui est choisi, parmi ce que l'organigramme commande : une formation, ou un nombre d'unités, de navires et
+/// d'aéronefs encore seuls.
 fn nom_de_la_selection(s: &ClientState, sel: &SelectionRes) -> Option<String> {
     if let Some((_, nom)) = super::formation_choisie(s, sel) {
         return Some(nom);
     }
-    match sel.selection.0.iter().filter(|u| s.organigramme.formation_de(**u).is_some()).count() {
-        0 => None,
-        1 => Some("1 unité".to_owned()),
-        n => Some(format!("{n} unités")),
+    let choix = s.choix(&sel.selection.0);
+    let rangs = choix.tous.iter().filter(|u| s.organigramme.formation_de(**u).is_some()).count();
+    let mut dit = Vec::new();
+    // Ceux d'une formation y sont déjà comptés.
+    let seuls = |v: &BTreeSet<u32>| v.iter().filter(|n| s.organigramme.formation_de(**n).is_none()).count();
+    let quoi = [(rangs, "unité"), (seuls(&choix.navires), "navire"), (seuls(&choix.aeronefs), "aéronef")];
+    for (n, nom) in quoi.into_iter().filter(|x| x.0 > 0) {
+        dit.push(format!("{n} {nom}{}", if n > 1 { "s" } else { "" }));
     }
+    (!dit.is_empty()).then(|| dit.join(", "))
 }
 
 /// Ce que doit montrer le menu.
 fn modele(s: &ClientState, sel: &SelectionRes, arbre: &Arbre) -> Montre {
     let (o, choisies) = (&s.organigramme, &sel.selection.0);
     let textes = sel.textes.clone().unwrap_or_default();
-    let c = s.catalogue.as_ref();
-    let formation = |f: u32, complet: bool| {
-        if complet { o.nom(f, c, &textes) } else { crate::organigramme::majuscule(&o.nom_court(f, c, &textes)) }
-    };
+    let choix = s.choix(choisies);
+    let formation = |f: u32, complet: bool| s.nom_de_formation(&textes, f, complet);
     let navire = |n: u32| s.nom_de(&textes, n).unwrap_or_else(|| "un navire".to_owned());
     let tete = nom_de_la_selection(s, sel).map(|nom| Tete {
         nom,
-        se_detache: o.detachement(choisies).is_some(),
+        detacher: o.detachement(&choix).map(|_| if o.sans_formation(&choix) { "Grouper" } else { "Détacher" }),
         rattacher: arbre.rattacher,
     });
     let noms = Noms { formation: &formation, navire: &navire };
-    (tete, o.rangees(&arbre.deplies, choisies, arbre.rattacher, &noms))
+    (tete, o.rangees(&arbre.deplies, &choix, arbre.rattacher, &noms))
 }
 
 /// Refait le contenu quand il change, menu ouvert seulement. À l'ouverture, l'arbre se déplie jusqu'à la sélection.
@@ -223,8 +228,8 @@ fn tete(p: &mut ChildSpawnerCommands, t: Option<&Tete>) {
     };
     p.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
         l.spawn(Node { flex_grow: 1.0, flex_basis: px(0), ..default() }).with_child(texte(t.nom.clone(), 19.0, AMI));
-        if t.se_detache {
-            bouton(l, BoutonArbre::Detacher, "Détacher", 17.0, (Node::default(), CADRE, PAPIER));
+        if let Some(nom) = t.detacher {
+            bouton(l, BoutonArbre::Detacher, nom, 17.0, (Node::default(), CADRE, PAPIER));
         }
         let nom = if t.rattacher { "Annuler" } else { "Rattacher à…" };
         bouton(l, BoutonArbre::Rattacher, nom, 17.0, (Node::default(), CADRE, PAPIER));
@@ -237,12 +242,8 @@ fn tete(p: &mut ChildSpawnerCommands, t: Option<&Tete>) {
 /// Un lieu, ou une formation et ses boutons. `rattacher` : on cherche où rattacher la sélection.
 fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool) {
     let l = match r {
-        Rangee::Lieu(None) => {
-            p.spawn(titre("À terre", 19.0));
-            return;
-        }
-        Rangee::Lieu(Some(navire)) => {
-            p.spawn(titre(&format!("À bord : {navire}"), 19.0));
+        Rangee::Lieu(lieu) => {
+            p.spawn(titre(lieu, 19.0));
             return;
         }
         Rangee::Formation(l) => l,
@@ -344,11 +345,18 @@ mod tests {
             let selection = crate::selection::Selection(n.iter().copied().collect());
             SelectionRes { selection, ..default() }
         };
-        let tete = |n: &[u32]| modele(&s, &sel(n), &Arbre::default()).0.map(|t| (t.nom, t.se_detache));
+        let la = |n, sorte| PositionVue::new(n, 0, sorte, BREST);
+        s.positions = vec![la(90, Sorte::Navire), la(91, Sorte::Navire), la(95, Sorte::Aeronef), la(99, Sorte::Train)];
+        let tete = |n: &[u32]| modele(&s, &sel(n), &Arbre::default()).0.map(|t| (t.nom, t.detacher));
+        let dit = |nom: &str, detacher| Some((nom.to_owned(), detacher));
         assert_eq!(tete(&[]), None);
-        // Un aéronef : hors de l'organigramme.
+        // Un train : hors de l'organigramme.
         assert_eq!(tete(&[99]), None);
-        assert_eq!(tete(&[10, 11, 12]), Some(("Groupe 0".to_owned(), false)));
-        assert_eq!(tete(&[10, 20, 99]), Some(("2 unités".to_owned(), true)));
+        assert_eq!(tete(&[10, 11, 12]), dit("Groupe 0", None));
+        assert_eq!(tete(&[10, 20, 99]), dit("2 unités", Some("Détacher")));
+        // Des navires encore seuls : on peut en faire un groupe naval.
+        assert_eq!(tete(&[90]), dit("1 navire", None));
+        assert_eq!(tete(&[90, 91]), dit("2 navires", Some("Grouper")));
+        assert_eq!(tete(&[10, 90, 95]), dit("1 unité, 1 navire, 1 aéronef", Some("Détacher")));
     }
 }
