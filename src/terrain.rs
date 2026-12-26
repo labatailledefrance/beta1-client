@@ -71,6 +71,7 @@ mod essais;
 mod maillage;
 mod maree;
 mod reception;
+mod roussi;
 mod routes;
 pub(crate) mod tabliers;
 
@@ -155,6 +156,8 @@ enum Tuile {
         mobilier: Vec<crate::routes::mobilier::Pose>,
         /// Épaves semées sur ses routes ([`epaves`]).
         epaves: epaves::Semees,
+        /// Traces des explosions nucléaires ([`roussi`], G-05).
+        roussi: Box<roussi::Roussi>,
     },
 }
 
@@ -186,6 +189,7 @@ impl Tuile {
             routes: d.routes.map(Box::new),
             routes_maillees: None,
             epaves: d.epaves,
+            roussi: Box::default(),
         }
     }
 }
@@ -299,6 +303,15 @@ impl Terrain {
     /// Matériau des routes et des ponts, une fois l'affichage du serveur connu.
     pub(crate) fn materiau_routes(&self) -> Option<Handle<MatRoute>> {
         self.mat_routes.clone()
+    }
+
+    /// Tous les matériaux des routes : le commun, et ceux des tiles marquées par un éclair.
+    fn mats_routes(&self) -> impl Iterator<Item = &Handle<MatRoute>> {
+        let marquees = self.tiles.values().filter_map(|t| match t {
+            Tuile::Prete { roussi, .. } => roussi.routes.as_ref(),
+            _ => None,
+        });
+        self.mat_routes.iter().chain(marquees)
     }
 
     /// Matériaux des bâtiments vus de près (pleins, ajourés), une fois leurs textures posées.
@@ -553,6 +566,7 @@ impl Plugin for TerrainPlugin {
                     epaves::suivre,
                     tabliers::prendre,
                     bati::degats_bati,
+                    roussi::roussir,
                     boisement::abattre,
                     bati_detail::habiller,
                     bati_detail::choisir,

@@ -12,7 +12,7 @@ use super::routes::{RoutesMaillees, poser_ponts};
 use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::arbres::Palier;
-use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, RouteExt, SolExt};
+use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, SolExt};
 use crate::vue::Vue;
 use crate::{grain, relief, sol};
 
@@ -121,17 +121,17 @@ pub(super) fn mailler(
     percer(v, t, &etat.0, &mut mats_routes);
 }
 
-/// Matériau des routes, aux réglages de l'affichage reçu.
+/// Matériaux des routes, aux réglages de l'affichage reçu.
 fn habiller_routes(t: &mut Terrain, mats_routes: &mut Assets<MatRoute>) {
     let marquage = &t.reglages_routes.marquage;
-    match &t.mat_routes {
-        None => t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(marquage))),
-        Some(h) if t.affichage_montre != t.affichage_appris => {
+    if t.mat_routes.is_none() {
+        t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(marquage)));
+    } else if t.affichage_montre != t.affichage_appris {
+        for h in t.mats_routes() {
             if let Some(mut m) = mats_routes.get_mut(h) {
-                m.extension = RouteExt::new(marquage);
+                m.extension.regler(marquage);
             }
         }
-        Some(_) => return,
     }
     t.affichage_montre = t.affichage_appris;
 }
@@ -258,6 +258,7 @@ fn faire_relief(
         routes,
         routes_maillees,
         creuse,
+        roussi,
         ..
     }) = t.tiles.get_mut(&id)
     else {
@@ -289,12 +290,12 @@ fn faire_relief(
                     .id(),
             );
             // Routes (C-09) : enfants du relief, à la même place, rendues avec lui.
-            if let (Some(e), Some(mat)) = (*entite, &mat_routes) {
+            if let (Some(e), Some(mat)) = (*entite, roussi.routes.as_ref().or(mat_routes.as_ref())) {
                 if let Some(r) = routes.take() {
                     *routes_maillees = Some(RoutesMaillees::new(*r, meshes));
                 }
                 if let Some(r) = routes_maillees {
-                    r.poser(commands, e, mat);
+                    r.poser(commands, (id, e), mat);
                 }
             }
         }

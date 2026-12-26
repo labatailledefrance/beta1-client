@@ -98,6 +98,7 @@ pub mod ouverture;
 pub mod passants;
 pub mod plages;
 pub mod poches;
+pub mod point_zero;
 pub mod pompiers;
 pub mod population;
 pub mod production;
