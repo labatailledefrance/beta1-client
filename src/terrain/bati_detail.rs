@@ -22,6 +22,7 @@ use super::maillage::mesh;
 use super::{Terrain, Tuile, distance};
 use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::batiments::{self, Bati, MORCEAUX, detail};
+use crate::point_zero::Traces;
 use crate::relief::{self, Maillage, Sol};
 use crate::rendu::{Eclairable, MatDetail};
 
@@ -172,6 +173,9 @@ pub(crate) fn modele(b: Building, lieux: &[Place], style: &Style) -> Option<[Opt
     Some([compresser(d.plein), compresser(d.ajoure)])
 }
 
+/// État d'un détail à refaire quel que soit celui du bâtiment ([`Details::perimer`]).
+const PERIME: u8 = u8::MAX;
+
 /// Entités d'un bâtiment en détail et leurs maillages.
 pub(super) type Entites = Vec<(Entity, Handle<Mesh>)>;
 
@@ -247,6 +251,18 @@ impl Details {
         }
     }
 
+    /// L'aspect de tous a changé : chacun est à refaire, l'ancien reste jusqu'au nouveau.
+    pub fn perimer(&mut self) {
+        for b in self.batiments.values_mut() {
+            if let Some((etat, _)) = &mut b.posee {
+                *etat = PERIME;
+            }
+            if let Some((etat, _)) = &mut b.tache {
+                *etat = PERIME;
+            }
+        }
+    }
+
     /// Bâtiments en détail que chaque morceau peut laisser de côté, par indice croissant.
     pub fn prets(&self, bati: &Bati) -> [Vec<u32>; MORCEAUX] {
         let mut v: [Vec<u32>; MORCEAUX] = Default::default();
@@ -283,11 +299,23 @@ impl Details {
         })
     }
 
-    /// Lance la préparation du bâtiment `i`, dans l'état `etat`.
-    fn preparer(&mut self, i: u32, etat: u8, (bati, sol, style): (&Arc<Bati>, &Arc<Sol>, &Arc<Style>)) {
+    /// Lance la préparation du bâtiment `i`, dans l'état `etat`, noirci par les éclairs de `traces`.
+    fn preparer(
+        &mut self,
+        (i, etat): (u32, u8),
+        (bati, sol, style): (&Arc<Bati>, &Arc<Sol>, &Arc<Style>),
+        traces: Option<Arc<Traces>>,
+    ) {
         let Some(b) = self.batiments.get_mut(&i) else { return };
         let (bati, sol, style) = (bati.clone(), sol.clone(), style.clone());
-        let tache = async move { Mailles::new(bati.detailler(i, &sol, &style, etat)) };
+        let tache = async move {
+            let mut d = bati.detailler(i, &sol, &style, etat);
+            if let Some(t) = traces {
+                t.noircir(&mut d.plein);
+                t.noircir(&mut d.ajoure);
+            }
+            Mailles::new(d)
+        };
         b.tache = Some((etat, AsyncComputeTaskPool::get().spawn(tache)));
     }
 
@@ -400,7 +428,7 @@ pub(super) fn preparer(t: &mut Terrain) {
         let Some(Tuile::Prete { sol, bati: Some(bati), pose, .. }) = t.tiles.get_mut(&id) else { continue };
         let etat = pose.etat(i);
         if let Some((style, _)) = &pose.tenue {
-            pose.details.preparer(i, etat, (bati, sol, style));
+            pose.details.preparer((i, etat), (bati, sol, style), pose.traces.clone());
         }
     }
 }
@@ -423,6 +451,15 @@ mod tests {
         let boite = envoye.final_aabb.unwrap();
         assert!((boite.max - boite.min).min_element() > 3.0, "{boite:?}");
         assert!(envoye.final_uv_ranges.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn un_detail_perime_est_refait_dans_le_meme_etat() {
+        let mut d = Details::default();
+        d.batiments.insert(3, Detaille { note: Some(0.5), posee: Some((1, Vec::new())), ..Detaille::default() });
+        assert_eq!(d.a_preparer(|_| 1).count(), 0, "à jour");
+        d.perimer();
+        assert_eq!(d.a_preparer(|_| 1).collect::<Vec<_>>(), [(0.5, 3)]);
     }
 
     #[test]

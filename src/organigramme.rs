@@ -16,6 +16,8 @@ use beta1_common::protocol::FormationVue;
 
 use crate::textes::Textes;
 
+pub mod arbre;
+
 /// Formations connues, par numéro, et leurs index (refaits à chaque envoi du serveur).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Organigramme {
@@ -202,7 +204,13 @@ mod tests {
     use super::*;
     use beta1_common::protocol::{CONSIGNE_TENIR, Plages};
 
-    fn f(numero: u32, echelon: Echelon, parent: Option<u32>, ordinal: u8, membres: &[(u32, u32)]) -> FormationVue {
+    pub(super) fn f(
+        numero: u32,
+        echelon: Echelon,
+        parent: Option<u32>,
+        ordinal: u8,
+        membres: &[(u32, u32)],
+    ) -> FormationVue {
         FormationVue {
             numero,
             modele: None,
@@ -221,7 +229,7 @@ mod tests {
 
     /// Une compagnie (0, commandement 100-101) de deux sections (1, 3), chacune d'un groupe
     /// (2 : 10-12, 4 : 20-22), et un groupe ad hoc (5 : 30).
-    fn organigramme() -> Organigramme {
+    pub(super) fn organigramme() -> Organigramme {
         let mut o = Organigramme::default();
         o.recevoir(vec![
             f(0, Echelon::Compagnie, None, 2, &[(100, 102)]),

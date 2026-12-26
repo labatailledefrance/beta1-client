@@ -20,7 +20,7 @@ use crate::chargement::Etape;
 use crate::donnees::{self, Publications};
 use crate::modeles_arbres::{self, Modeles};
 use crate::plages::{self, Plage};
-use crate::reseau::{Echec, Reponse, Requetes};
+use crate::reseau::{Echec, Reponse, Requetes, permises};
 use crate::{grain, relief, sol};
 
 /// Requêtes du relief.
@@ -141,11 +141,13 @@ struct ALire {
 /// paquet n'a est absente.
 fn examiner(t: &mut Terrain, centre: Pos, rayon: f32) -> ALire {
     let mut a_lire = ALire::default();
-    let Terrain { paquets: Some(paquets), index, tiles, en_vol, .. } = t else { return a_lire };
+    let Terrain { paquets: Some(paquets), index, tiles, en_vol, retouches, .. } = t else { return a_lire };
     let mut examinees = 0;
     for tile in relief::autour(centre, rayon) {
-        if tiles.contains_key(&tile) {
-            continue;
+        match tiles.get(&tile) {
+            None => {}
+            Some(Tuile::Prete { .. }) if retouches.a_relire(tile) => {}
+            Some(_) => continue,
         }
         if examinees >= TILES_PAR_PASSE {
             break;
@@ -161,7 +163,7 @@ fn examiner(t: &mut Terrain, centre: Pos, rayon: f32) -> ALire {
             }
             let cle = (k as u16, bloc.0, bloc.1);
             match index.get(&cle) {
-                None if *en_vol >= EN_VOL_MAX => attente = true,
+                None if *en_vol >= permises(EN_VOL_MAX) => attente = true,
                 None => {
                     a_lire.index.push((cle, relief::chemin_paquet(d, bloc)));
                     index.insert(cle, Index::Demande);
@@ -200,13 +202,17 @@ fn decouper(t: &mut Terrain, a_lire: Vec<(PaquetTiles, Morceaux)>) -> Vec<(u32, 
         let Some((d, _)) = t.paquets.as_ref().and_then(|p| p.departements().get(k)) else { continue };
         let chemin = relief::chemin_paquet(d, bloc);
         for plage in plages::regrouper(morceaux, plages::ECART, plages::MAX) {
-            if t.en_vol >= EN_VOL_MAX {
+            if t.en_vol >= permises(EN_VOL_MAX) {
                 return out;
             }
             let id = t.prochaine;
             t.prochaine = t.prochaine.wrapping_add(1);
             for m in &plage.morceaux {
-                t.tiles.insert(m.0, Tuile::Demandee);
+                // Une tile qu'on relit reste posée jusqu'à ce que sa nouvelle version soit prête.
+                let posee = matches!(t.tiles.get(&m.0), Some(Tuile::Prete { .. }));
+                if !t.retouches.redemander(m.0, posee) {
+                    t.tiles.insert(m.0, Tuile::Demandee);
+                }
             }
             t.plages.insert(id, (k, plage.morceaux.clone()));
             t.en_vol += 1;
@@ -332,15 +338,19 @@ fn ranger_plage(t: &mut Terrain, id: u32, r: &Recu) {
     for (tile, o, l) in morceaux {
         // Tile oubliée pendant le vol, ou déjà servie par une autre requête (oubliée puis
         // redemandée) : rien à faire.
-        if !attendue(&t.tiles, tile) {
+        if !attendue(t, tile) {
             continue;
         }
         if let Err(Echec::Sature) = r {
-            t.tiles.remove(&tile);
+            if !t.retouches.manquer(tile, true) {
+                t.tiles.remove(&tile);
+            }
             continue;
         }
         match r.as_ref().ok().and_then(|rep| rep.plage(o, o + l)) {
             Some(b) => t.recues.push_back((tile, k, b.to_vec())),
+            // Une tile qu'on relisait garde ce qu'elle montre.
+            None if t.retouches.manquer(tile, false) => {}
             None => {
                 t.tiles.insert(tile, Tuile::Absente);
             }
@@ -397,7 +407,7 @@ mod tests {
         let plages = decouper(&mut t, a_lire);
         assert_eq!((plages.len(), t.en_vol), (1, 1));
         assert!(plages[0].1.starts_with("departements/D029/paquets/bloc_"));
-        assert!(attendue(&t.tiles, id));
+        assert!(attendue(&t, id));
         assert!(examiner(&mut t, c, RAYON).tiles.is_empty(), "tile déjà demandée");
         ranger_plage(&mut t, plages[0].0, &recu(paquet));
         assert_eq!((t.en_vol, t.recues.len()), (0, 1));

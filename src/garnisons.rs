@@ -23,9 +23,14 @@ impl Types {
         Types(lieux.lieux().iter().map(|l| rang(&c.type_lieu(l)?.id)).collect())
     }
 
+    /// Le type du lieu `k`, s'il en a un.
+    pub fn genre<'a>(&self, c: &'a Catalogue, k: usize) -> Option<&'a TypeLieu> {
+        c.lieux().get(usize::from((*self.0.get(k)?)?))
+    }
+
     /// Où en est la garde du lieu `k` ; `None` : il s'utilise sans garnison.
     pub fn garde<'a>(&self, c: &'a Catalogue, lieux: &Lieux, presents: &Presents, k: usize) -> Option<Garde<'a>> {
-        let genre = c.lieux().get(usize::from((*self.0.get(k)?)?))?;
+        let genre = self.genre(c, k)?;
         let il_faut = if lieux.lieux().get(k)?.d_office() { 0 } else { genre.garnison };
         let la = lieux.rang(k).and_then(|r| presents.get(&r)).copied().unwrap_or(0);
         Some(Garde { genre, la, il_faut })

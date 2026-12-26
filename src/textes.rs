@@ -38,6 +38,10 @@ impl Textes {
     pub fn texte(&self, cle: &str) -> String {
         self.0.get(cle).cloned().unwrap_or_else(|| cle.to_owned())
     }
+    /// Nom d'une catégorie de lieux.
+    pub fn nom_categorie(&self, id: &str) -> String {
+        self.texte(&format!("categorie_lieux-{id}"))
+    }
     /// Nom d'un type d'unité.
     pub fn nom_unite(&self, c: &Catalogue, genre: u16) -> String {
         match c.unites().get(genre as usize) {

@@ -11,9 +11,9 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
     ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
-    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, Passant, Plages, PocheVue, Pose, PositionVue,
-    PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, Trouvailles,
-    UniteVue,
+    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison, Passant, Plages, PocheVue, Pose,
+    PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue,
+    Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -231,6 +231,8 @@ pub struct ClientState {
     pub installations: Vec<InstallationVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
     pub trouvailles: Option<Trouvailles>,
+    /// Ce que le lien supporte, d'après le serveur (H-05).
+    pub liaison: NiveauLiaison,
     /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
     pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
     /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
@@ -333,6 +335,7 @@ impl Default for ClientState {
             carte_meteo: None,
             installations: Vec::new(),
             trouvailles: None,
+            liaison: NiveauLiaison::Libre,
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
             deblayees: Arc::default(),
@@ -474,6 +477,7 @@ impl ClientState {
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
             ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
+            ServerMessage::Liaison { niveau } => self.liaison = niveau,
             _ => {}
         }
     }
@@ -486,6 +490,22 @@ impl ClientState {
     /// Ce qu'on ne connaît que de loin : par une position sur la carte ou le globe, ou en haute mer.
     pub fn de_loin(&self) -> BTreeSet<u32> {
         self.positions.iter().map(|p| p.numero).chain(self.haute_mer.numeros()).collect()
+    }
+
+    /// Unités parmi `choisies` encore à bord d'un navire (G-06), par navire : rien ne les montre, l'organigramme seul
+    /// les connaît.
+    pub fn embarquees(&self, choisies: &BTreeSet<u32>) -> BTreeMap<u32, Vec<u32>> {
+        let mut par: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let a_bord = self.organigramme.embarquees(choisies);
+        if a_bord.is_empty() {
+            return par;
+        }
+        // Déjà à terre, celles de sa formation qu'on voit.
+        let vues: BTreeSet<u32> = self.unites.iter().map(|u| u.numero).chain(self.de_loin()).collect();
+        for (unite, navire) in a_bord.into_iter().filter(|(u, _)| !vues.contains(u)) {
+            par.entry(navire).or_default().push(unite);
+        }
+        par
     }
 
     /// Le scénario que joue le serveur, une fois connus le catalogue et l'état du serveur.
@@ -706,7 +726,8 @@ impl ClientState {
                     | ServerMessage::Dissuasion(_)
                     | ServerMessage::CarteMeteo { .. }
                     | ServerMessage::Installations { .. }
-                    | ServerMessage::Trouvailles { .. }),
+                    | ServerMessage::Trouvailles { .. }
+                    | ServerMessage::Liaison { .. }),
                 ),
                 ConnectionStatus::Connected,
             ) => self.garder_pays(m),
@@ -1014,6 +1035,12 @@ pub(crate) mod tests {
             let trouvailles = Trouvailles::nouvelles(3, endroits);
             s.receive(&ServerMessage::Trouvailles { tick: 9, trouvailles: trouvailles.clone() }.encode());
             assert_eq!(s.trouvailles, Some(trouvailles));
+        }
+        // Le lien : libre tant que le serveur ne dit rien.
+        assert_eq!(s.liaison, NiveauLiaison::Libre);
+        for niveau in [NiveauLiaison::Engorgee, NiveauLiaison::Libre] {
+            s.receive(&ServerMessage::Liaison { niveau }.encode());
+            assert_eq!(s.liaison, niveau);
         }
     }
 

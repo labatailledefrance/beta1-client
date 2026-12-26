@@ -101,6 +101,21 @@ pub fn cartes_navires(
         .collect()
 }
 
+/// Clé de carte des unités à bord d'un navire, dont on ne sait pas le type.
+pub const CLE_A_BORD: u8 = 9;
+
+/// Cartes des unités choisies encore à bord d'un navire (G-06), une par navire, sous son nom : on n'en sait que le
+/// nombre.
+pub fn cartes_embarquees(par_navire: &BTreeMap<u32, Vec<u32>>, nom: impl Fn(u32) -> Option<String>) -> Vec<Carte> {
+    let carte = |(k, (navire, unites)): (usize, (&u32, &Vec<u32>))| {
+        let nom = nom(*navire).unwrap_or_else(|| "Navire".to_owned());
+        let mut c = Carte::new((CLE_A_BORD, k as u16), nom, Symbole::Infanterie, Etat::Vol("à bord"));
+        unites.iter().for_each(|u| c.compter(*u, false));
+        c
+    };
+    par_navire.iter().enumerate().map(carte).collect()
+}
+
 /// Soute d'aviation d'un navire choisi seul, ressource par ressource, pour sa carte.
 pub fn soute_aviation(
     numeros: &[u32],

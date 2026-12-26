@@ -455,6 +455,11 @@ pub(crate) mod tests {
 
     /// Affichage d'essai : un style par défaut, une teinte par matériau.
     pub fn affichage() -> Affichage {
+        avec_lieux(Vec::new())
+    }
+
+    /// Le même, qui décrit ces catégories de lieux.
+    pub fn avec_lieux(lieux: Vec<beta1_common::affichage::lieux::CategorieLieux>) -> Affichage {
         let s = Style {
             id: DEFAUT.into(),
             departements: Vec::new(),
@@ -470,6 +475,7 @@ pub(crate) mod tests {
             grands_ouvrages: Vec::new(),
             mobilier: Vec::new(),
             civils: None,
+            lieux,
         };
         Affichage::new(contenu).unwrap_or_else(|_| panic!())
     }

@@ -221,6 +221,21 @@ pub fn en_pause() -> bool {
     repli(|r| r.en_pause(maintenant()))
 }
 
+/// Le lien ne suit plus : une requête de tiles à la fois.
+static MENAGER: AtomicBool = AtomicBool::new(false);
+
+/// Ménage le lien, ou non : le serveur mesure le retard de ses états et le dit (H-05). Les tiles passent par un autre
+/// chemin, qui prend sa part du même lien ; sans cela, elles retarderaient les états.
+pub fn menager(oui: bool) {
+    MENAGER.store(oui, Ordering::Relaxed);
+}
+
+/// Requêtes de tiles permises en vol, sur `au_plus` : une seule quand il faut ménager le lien, jamais aucune, le
+/// terrain continue d'arriver.
+pub fn permises(au_plus: usize) -> usize {
+    if MENAGER.load(Ordering::Relaxed) { au_plus.min(1) } else { au_plus }
+}
+
 /// Secondes avant la reprise des requêtes (0 hors pause).
 pub fn reprise_dans() -> f64 {
     repli(|r| r.reste(maintenant()))

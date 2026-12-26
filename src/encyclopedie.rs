@@ -379,7 +379,7 @@ impl Livre<'_> {
             Rubrique::Zombies => self.c.zombies().len(),
             Rubrique::Formations => self.c.formations().len(),
             Rubrique::Batiments => BATIMENTS.len(),
-            Rubrique::Lieux => crate::lieux::NOMS.len(),
+            Rubrique::Lieux => self.c.categories_lieux().count(),
             Rubrique::Ordres => Ordre::TOUS.len(),
         };
         let mut v: Vec<_> = (0..nombre as u16).map(|k| entree(r, k)).map(|e| (e, self.nom(e))).collect();
@@ -415,7 +415,7 @@ impl Livre<'_> {
             Rubrique::Zombies => texte("zombie", c.zombies().get(k).map(|z| &z.id)),
             Rubrique::Formations => texte("formation", c.formations().get(k).map(|f| &f.id)),
             Rubrique::Batiments => BATIMENTS.get(k).map_or("", |b| b.nom).to_owned(),
-            Rubrique::Lieux => crate::lieux::NOMS.get(k).copied().unwrap_or_default().to_owned(),
+            Rubrique::Lieux => c.categories_lieux().nth(k).map_or_else(String::new, |id| t.nom_categorie(id)),
             Rubrique::Ordres => Ordre::TOUS.get(k).map_or("", |o| o.nom()).to_owned(),
         }
     }
@@ -480,7 +480,7 @@ impl Livre<'_> {
                 (modele(Some(Sujet::Batiment(b.id))), self.description("batiment", b.id), batiment(k)?)
             }
             Rubrique::Lieux => {
-                let id = *beta1_common::lieux::CATEGORIES.get(k)?;
+                let id = c.categories_lieux().nth(k)?;
                 let sections = vec![
                     self.garnisons(k),
                     self.escales(k),
@@ -490,7 +490,7 @@ impl Livre<'_> {
                     self.travail(k),
                     self.arrivages(k),
                 ];
-                (Some(self.image_lieu(k)?), self.description("lieu", id), sections)
+                (Some(self.image_lieu(id)), self.description("lieu", id), sections)
             }
             Rubrique::Ordres => {
                 let o = *Ordre::TOUS.get(k)?;
@@ -1388,12 +1388,15 @@ impl Livre<'_> {
     }
 
     /// Image d'une catégorie de lieux : le bâtiment type qui lui ressemble, sinon son icône.
-    fn image_lieu(&self, k: usize) -> Option<Image> {
-        Some(match *beta1_common::lieux::CATEGORIES.get(k)? {
+    fn image_lieu(&self, id: &str) -> Image {
+        match id {
             "mairies" => Image::Modele(Sujet::Batiment("mairie")),
             "armement" => Image::Modele(Sujet::Batiment("usine")),
-            _ => Image::Icone("lieux", (*crate::lieux::ICONES.get(k)?).to_owned()),
-        })
+            _ => {
+                let decrite = self.affichage.and_then(|a| a.categorie_lieux(id));
+                Image::Icone("lieux", decrite.map_or(id, |x| &x.icone).to_owned())
+            }
+        }
     }
 }
 

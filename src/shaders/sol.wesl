@@ -12,6 +12,8 @@
 // l'escalier des cases de 2 m.
 //
 // Opacité du sommet : ce qu'il reste du sol d'avant ; 0, la terre nue d'un cratère (B-05).
+//
+// Trace d'un éclair (G-05) : part de roussi de chaque case, ombres des bâtiments comprises (`point_zero`).
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -29,8 +31,8 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
-// y : classe de la mer ; z : force du grain (0 sans le tableau) ; w : niveau de l'eau (m),
-// marée sur une tile côtière, sinon très bas.
+// x : 1 si un éclair a marqué la tile ; y : classe de la mer ; z : force du grain (0 sans le tableau) ;
+// w : niveau de l'eau (m), marée sur une tile côtière, sinon très bas.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reglage: vec4<f32>;
 // Par classe : teinte linéaire, force du grain.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> teintes: array<vec4<f32>, 16>;
@@ -39,6 +41,8 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var classes: texture_2d<u32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var grain: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var echantillon: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var trace: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var echantillon_trace: sampler;
 
 fn classe(i: vec2<i32>) -> u32 {
     return min(textureLoad(classes, clamp(i, vec2(0), vec2(499)), 0).r, 15u);
@@ -84,8 +88,12 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let roche = couleur(5u, p);
     let pente = 1.0 - smoothstep(0.55, 0.75, normalize(in.world_normal).z);
     // Terre retournée, plus sombre que celle d'un chemin.
-    let retournee = couleur(8u, p) * 0.6;
-    let c = mix(mix(sol, roche, pente), retournee, 1.0 - in.color.a);
+    let terre_nue = couleur(8u, p);
+    let retournee = terre_nue * 0.6;
+    let intact = mix(mix(sol, roche, pente), retournee, 1.0 - in.color.a);
+    // Roussi : la végétation partie en cendre, la terre cuite dessous.
+    let part = textureSample(trace, echantillon_trace, (p + vec2(500.0)) / 1000.0).r * reglage.x;
+    let c = mix(intact, intact * 0.12 + terre_nue * vec3(0.24, 0.17, 0.13), part);
     pbr_input.material.base_color = vec4(c, 1.0);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,

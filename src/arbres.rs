@@ -352,12 +352,22 @@ impl Foret {
     /// Marque brûlés les arbres dont la case l'est (`brulee(case)`, case = j × 500 + i) ;
     /// rend le nombre d'arbres nouvellement brûlés, et salit leurs morceaux.
     pub fn bruler(&mut self, brulee: impl Fn(u32) -> bool) -> usize {
+        self.marquer(|p| brulee(case(p)))
+    }
+
+    /// Calcine les arbres que l'éclair d'une explosion a brûlés sur pied (`calcine(pied de l'arbre)`, G-05) : la
+    /// même version sans feuilles que ceux d'un incendie ; rend leur nombre.
+    pub fn calciner(&mut self, calcine: impl Fn([f32; 2]) -> bool) -> usize {
+        self.marquer(calcine)
+    }
+
+    fn marquer(&mut self, brule: impl Fn([f32; 2]) -> bool) -> usize {
         let mut n = 0;
         for (k, a) in self.arbres.iter().enumerate() {
             if self.brules[k] {
                 continue;
             }
-            if brulee(case(a.pos)) {
+            if brule(a.pos) {
                 self.brules[k] = true;
                 self.sales[morceau(a.pos)] = true;
                 n += 1;

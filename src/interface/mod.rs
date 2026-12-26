@@ -22,6 +22,7 @@ mod logistique;
 pub mod menu;
 mod monde;
 pub mod options;
+mod organigramme;
 pub(crate) mod parcours;
 pub mod patrouille;
 mod plans;
@@ -42,7 +43,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
-use beta1_common::protocol::{Consigne, Largage, NavireVue, TICKS_PER_SECOND};
+use beta1_common::protocol::{Consigne, Largage, NavireVue, NiveauLiaison, TICKS_PER_SECOND};
 
 use crate::accostages::Accostages;
 use crate::annonces::{Annonce, Annoncer};
@@ -255,6 +256,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<barre::MenuOuvert>()
             .init_resource::<encyclopedie::Page>()
             .init_resource::<production::Deplie>()
+            .init_resource::<organigramme::Arbre>()
             .init_resource::<recherche::Recherche>()
             .init_resource::<Symboles>()
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
@@ -295,6 +297,8 @@ impl Plugin for InterfacePlugin {
                     encyclopedie::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::montrer,
                     previsions::montrer,
+                    organigramme::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    organigramme::montrer,
                     onglets,
                     bascules,
                 )
@@ -592,6 +596,8 @@ fn poser_barre(commands: &mut Commands) {
             // À droite : le journal des alertes et les menus, qui s'ouvrent par-dessus. Chaque
             // territoire a sa touche, montrée dans le menu.
             b.spawn(Node { flex_grow: 1.0, ..default() });
+            let organigramme = bouton_barre("Organigramme", Action::Organigramme, "F9");
+            b.spawn((barre::BoutonMenu(barre::MenuBarre::Organigramme), organigramme));
             b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
             let encyclopedie = bouton_barre("Encyclopédie", Action::Encyclopedie, "F7");
             b.spawn((barre::BoutonMenu(barre::MenuBarre::Encyclopedie), encyclopedie));
@@ -920,13 +926,16 @@ fn bandeau(
             if ralenti {
                 v.push_str(&format!(" · temps ralenti à {} %", s.cadence));
             }
+            if let Some(l) = liaison_en_clair(s.liaison) {
+                v.push_str(&format!(" · {l}"));
+            }
             if reprise > 0 {
                 v.push_str(&format!(" · données saturées, reprise dans {reprise} s"));
             }
             if let Some(e) = &donnees.0.erreur {
                 v.push_str(&format!(" · {e}"));
             }
-            (v, if ralenti { KO } else { DOUX })
+            (v, if ralenti || s.liaison >= NiveauLiaison::ProcheRalenti { KO } else { DOUX })
         }
         ConnectionStatus::Connecting => ("Connexion au serveur…".to_owned(), DOUX),
         _ => (s.status_line(), KO),
@@ -937,6 +946,17 @@ fn bandeau(
             c.0 = couleur;
         }
     }
+}
+
+/// Ce que le joueur lit quand son lien ne suit plus (H-05), et ce qui ralentit alors ; rien tant qu'il suit.
+fn liaison_en_clair(niveau: NiveauLiaison) -> Option<&'static str> {
+    Some(match niveau {
+        NiveauLiaison::Libre => return None,
+        NiveauLiaison::LointainRalenti => "liaison lente : la carte se met à jour moins souvent",
+        NiveauLiaison::TilesUneAUne => "liaison lente : la carte et le terrain arrivent moins vite",
+        NiveauLiaison::ProcheRalenti => "liaison saturée : tout arrive moins souvent, sauf vos ordres et les alertes",
+        NiveauLiaison::Engorgee => "liaison engorgée : un état par seconde, vos ordres et les alertes d'abord",
+    })
 }
 
 /// Largeur d'un bouton d'ordre (px) : le plus long nom (« Approvisionner ») y tient, en

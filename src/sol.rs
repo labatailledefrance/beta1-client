@@ -21,7 +21,7 @@ pub const COUCHES: u32 = 8;
 /// Cases par côté (2 m).
 pub const COTE: usize = 500;
 /// Pas d'une case (m).
-const PAS: f32 = 2.0;
+pub const PAS: f32 = 2.0;
 /// Sol urbain (pavés) jusqu'à cette distance des bâtiments (cases).
 const URBAIN: usize = 2;
 
@@ -112,7 +112,7 @@ fn de_occupation(o: u8) -> u8 {
 }
 
 /// Centre de la case `(i, j)` (m, repère de la tile).
-fn centre(i: usize, j: usize) -> [f32; 2] {
+pub fn centre(i: usize, j: usize) -> [f32; 2] {
     [i as f32 * PAS - 500.0 + 1.0, j as f32 * PAS - 500.0 + 1.0]
 }
 
@@ -138,6 +138,18 @@ fn dedans(c: [f32; 2], anneaux: &[Vec<[f32; 2]>]) -> bool {
     d
 }
 
+/// Cases dont le centre est dans le polygone `poly` (contour, puis cours).
+pub fn couvertes(poly: &[Vec<[f32; 2]>]) -> impl Iterator<Item = usize> + '_ {
+    let (mut a, mut z) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in poly.first().into_iter().flatten() {
+        a = [a[0].min(p[0]), a[1].min(p[1])];
+        z = [z[0].max(p[0]), z[1].max(p[1])];
+    }
+    let (is, js) = cases(a, z);
+    let toutes = js.flat_map(move |j| is.clone().map(move |i| (i, j)));
+    toutes.filter(|&(i, j)| dedans(centre(i, j), poly)).map(|(i, j)| j * COTE + i)
+}
+
 /// Classe de chaque case de 2 m (`COTE × COTE`, ligne 0 au sud).
 pub fn classes(occupation: Option<&[u8]>, bats: &[Building], reseau: Option<&Network>) -> Vec<u8> {
     let mut g: Vec<u8> = match occupation {
@@ -146,23 +158,8 @@ pub fn classes(occupation: Option<&[u8]>, bats: &[Building], reseau: Option<&Net
     };
     // Sol urbain : les bâtiments et leurs abords, sur la prairie seulement.
     let mut bati = vec![false; COTE * COTE];
-    for b in bats {
-        for poly in &b.polygons {
-            let Some(ext) = poly.first() else { continue };
-            let (mut a, mut z) = ([f32::MAX; 2], [f32::MIN; 2]);
-            for p in ext {
-                a = [a[0].min(p[0]), a[1].min(p[1])];
-                z = [z[0].max(p[0]), z[1].max(p[1])];
-            }
-            let (is, js) = cases(a, z);
-            for j in js {
-                for i in is.clone() {
-                    if dedans(centre(i, j), poly) {
-                        bati[j * COTE + i] = true;
-                    }
-                }
-            }
-        }
+    for k in bats.iter().flat_map(|b| &b.polygons).flat_map(|p| couvertes(p)) {
+        bati[k] = true;
     }
     // Dilatation séparable : lignes, puis colonnes.
     let mut lignes = vec![false; COTE * COTE];

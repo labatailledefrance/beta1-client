@@ -24,6 +24,7 @@ use crate::app::{CameraPrincipale, StateRes, VueRes};
 use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
 use crate::nucleaire::{Detonation, Nucleaire};
+use crate::point_zero::Traces;
 use crate::relief::Sol;
 use crate::rendu::{Eclairable, Facade, MatBatiment};
 use crate::vue::Vue;
@@ -99,6 +100,8 @@ pub(super) struct BatiPose {
     souffle: [f32; 2],
     /// Heure d'arrivée du front sur chaque bâtiment (horloge de l'explosion), avec sa clé.
     arrivees: Option<((usize, usize, u64), Vec<f64>)>,
+    /// Éclairs qui ont noirci ses murs (G-05).
+    pub traces: Option<Arc<Traces>>,
 }
 
 impl BatiPose {
@@ -112,6 +115,15 @@ impl BatiPose {
     pub fn degagee(&self, case: CaseTile) -> Option<bool> {
         let dessous = self.morceaux.iter().any(|m| m.gravats.binary_search(&case).is_ok());
         dessous.then(|| self.eboulis.degagee(case))
+    }
+
+    /// Un éclair a marqué la tile : ce qui le regardait est à refaire, noirci.
+    pub fn roussir(&mut self, traces: Arc<Traces>) {
+        self.traces = Some(traces);
+        for m in &mut self.morceaux {
+            m.version = m.version.wrapping_add(1);
+        }
+        self.details.perimer();
     }
 
     /// Prend les gravats que donne le serveur : les morceaux de la tile `id` dont des cases sont
@@ -198,12 +210,16 @@ impl BatiPose {
         chutes.retain(|(i, _)| !detaille(i) && visible(*i));
         let (bati, sol, style, etats, c) =
             (bati.clone(), sol.clone(), style.clone(), self.etats.clone(), contenu.clone());
-        let eboulis = self.eboulis.clone();
+        let (eboulis, traces) = (self.eboulis.clone(), self.traces.clone());
         let tache = async move {
             let gravats = (!c.loin).then(|| bati.gravats(k, id, &etats, &eboulis));
             let montre = Montre { loin: c.loin, etats: &etats, sauf: &c.caches, gravats: gravats.as_ref() };
-            let corps = bati.mailler(k, &sol, &style, &montre);
-            let chute = bati.mailler_ces(chutes.iter().copied(), &sol, &style);
+            let mut corps = bati.mailler(k, &sol, &style, &montre);
+            let mut chute = bati.mailler_ces(chutes.iter().copied(), &sol, &style);
+            if let Some(t) = traces {
+                t.noircir(&mut corps);
+                t.noircir(&mut chute);
+            }
             let pied = chutes.iter().map(|(i, _)| sol.altitude(bati.portees[*i as usize].centre)).sum::<f32>();
             let mut gravats: Vec<CaseTile> =
                 gravats.iter().flat_map(|g| g.values()).flat_map(|g| g.cases.iter().copied()).collect();
@@ -527,6 +543,7 @@ mod tests {
     use super::super::essais::{centre, tile_en};
     use super::*;
     use crate::batiments::tests::{bat, rect};
+    use crate::point_zero::Eclair;
 
     #[test]
     fn front_au_plus_tot_des_explosions() {
@@ -541,6 +558,14 @@ mod tests {
         assert!(deux[1] < a[1]);
         assert_eq!(sens_du_souffle(id, &[e(143, 0.0)]), [1.0, 0.0]);
         assert_eq!(sens_du_souffle(id, &[]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn un_eclair_fait_refaire_tous_les_morceaux() {
+        let eclair = Eclair::new(Explosion::new(300.0, 1500.0), centre(tile_en(147)));
+        let mut p = BatiPose::default();
+        p.roussir(Arc::new(Traces::new(tile_en(146), &[eclair]).unwrap()));
+        assert!(p.traces.is_some() && p.morceaux.iter().all(|m| m.version == 1));
     }
 
     #[test]

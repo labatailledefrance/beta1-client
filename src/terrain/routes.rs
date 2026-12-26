@@ -11,6 +11,7 @@ use beta1_common::geo::TileId;
 use bevy::prelude::*;
 
 use super::maillage::mesh;
+use super::roussi::Ruban;
 use super::{Terrain, Tuile};
 use crate::relief::Maillage;
 use crate::rendu::MatRoute;
@@ -77,8 +78,8 @@ impl RoutesMaillees {
         }
     }
 
-    /// Pose les rubans et les ouvrages en enfants du relief `parent`.
-    pub(super) fn poser(&self, commands: &mut Commands, parent: Entity, materiau: &Handle<MatRoute>) {
+    /// Pose les rubans et les ouvrages de la tile `id` en enfants de son relief `parent`.
+    pub(super) fn poser(&self, commands: &mut Commands, (id, parent): (TileId, Entity), materiau: &Handle<MatRoute>) {
         commands.entity(parent).with_children(|e| {
             if let Some(h) = &self.rubans {
                 e.spawn((
@@ -86,10 +87,11 @@ impl RoutesMaillees {
                     MeshMaterial3d(materiau.clone()),
                     Transform::IDENTITY,
                     bevy::light::NotShadowCaster,
+                    Ruban(id),
                 ));
             }
             if let Some(h) = &self.ouvrages {
-                e.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::IDENTITY));
+                e.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau.clone()), Transform::IDENTITY, Ruban(id)));
             }
         });
     }

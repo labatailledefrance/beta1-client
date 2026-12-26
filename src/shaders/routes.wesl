@@ -9,6 +9,7 @@
 // 2 annonce). Les nombres de l'IISR sont des uniformes (`rendu::RouteExt`, mod `base`).
 
 import bevy_pbr::render::{
+    mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 };
@@ -31,11 +32,14 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> lignes: vec4<f32>;
 // Ligne des feux ; passage piéton (art. 118) : longueur, bande, vide.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> passage: vec4<f32>;
-// Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y).
+// Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y) ; 1 si un éclair a marqué la tile (z).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> rails: vec4<f32>;
 // Trous (B-05), deux vecteurs chacun : centre, rayon et demi-longueur (xyzw) ; altitudes entre lesquelles il
 // perce (xy) et direction de sa longueur (zw). Rond, sa demi-longueur est nulle.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> trous: array<vec4<f32>, 64>;
+// Trace de l'éclair sur la tile (G-05), au matériau de ses seules routes.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var trace: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var echantillon_trace: sampler;
 
 // Profils (routes::profil).
 const TERRE: f32 = 0.0;
@@ -222,6 +226,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     // Dérivées en contrôle uniforme, avant toute branche.
     let aa = max(fwidth(t), 0.005);
     let aas = max(fwidth(s), 0.005);
+    // La route est l'enfant du relief de sa tile, à la même place : sa position moins celle du modèle est locale.
+    let locale = in.world_position.xy - mesh_functions::get_world_from_local(in.instance_index)[3].xy;
+    let part = textureSample(trace, echantillon_trace, (locale + vec2(500.0)) / 1000.0).r * rails.z;
     if perce(in.world_position.xyz) {
         discard;
     }
@@ -259,6 +266,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         // Peinture un peu usée.
         c = mix(c, vec3(0.78, 0.78, 0.74), m * (0.75 + 0.25 * grain));
     }
+    // Bitume et peinture brûlés, sauf dans les ombres de l'éclair.
+    c = mix(c, vec3(0.030, 0.026, 0.023) * (0.7 + 0.6 * grain), 0.8 * part);
     pbr_input.material.base_color = vec4(c, 1.0);
     pbr_input.material.perceptual_roughness = 0.92;
     pbr_input.material.base_color = alpha_discard(

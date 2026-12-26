@@ -62,6 +62,18 @@ fn tableau(
     image
 }
 
+/// Trace d'un éclair sur une tile ([`crate::point_zero`]) : une valeur par case de 2 m, niveaux réduits compris.
+pub fn image_trace((octets, niveaux): (Vec<u8>, u32)) -> Image {
+    let bords = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        ..repete()
+    };
+    let mut image = tableau([crate::sol::COTE as u32, 1, niveaux], octets, TextureFormat::R8Unorm, bords);
+    image.texture_view_descriptor = None;
+    image
+}
+
 /// Ordre de dessin du globe : avant tout.
 pub const ORDRE_GLOBE: f32 = -6e9;
 /// Ordre de dessin d'une tuile de la carte de niveau `n` : les grossiers d'abord.
@@ -262,8 +274,8 @@ pub type MatBatiment = ExtendedMaterial<StandardMaterial, Facade>;
 /// voisines (`sol::classes`). Un matériau par tile : sa carte des classes.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct SolExt {
-    /// y : classe de la mer ; z : force du grain (0 sans le tableau) ; w : niveau de l'eau
-    /// (m) d'une tile côtière, [`SANS_MAREE`] sinon.
+    /// x : 1 si un éclair a marqué la tile ; y : classe de la mer ; z : force du grain (0 sans le
+    /// tableau) ; w : niveau de l'eau (m) d'une tile côtière, [`SANS_MAREE`] sinon.
     #[uniform(100)]
     pub reglage: Vec4,
     /// Par classe : teinte linéaire, force du grain.
@@ -279,6 +291,10 @@ pub struct SolExt {
     #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     pub grain: Option<Handle<Image>>,
+    /// Trace de l'éclair ([`image_trace`]).
+    #[texture(106)]
+    #[sampler(107)]
+    pub trace: Option<Handle<Image>>,
 }
 
 /// Niveau de l'eau d'une tile sans marée : le bord de l'eau suit les cases de 2 m.
@@ -310,7 +326,14 @@ impl SolExt {
             couches,
             classes,
             grain,
+            trace: None,
         }
+    }
+
+    /// Un éclair a marqué la tile (G-05).
+    pub fn tracer(&mut self, trace: Handle<Image>) {
+        self.reglage.x = 1.0;
+        self.trace = Some(trace);
     }
 }
 
@@ -338,7 +361,7 @@ pub struct RouteExt {
     /// Ligne des feux ; passage piéton : longueur, largeur d'une bande, vide.
     #[uniform(102)]
     pub passage: Vec4,
-    /// Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y).
+    /// Voies ferrées : entraxe de deux voies (x) ; nombre de trous (y) ; 1 si un éclair a marqué la tile (z).
     #[uniform(103)]
     pub rails: Vec4,
     /// Trous où rien n'est dessiné (B-05, [`percer`]), deux vecteurs chacun : centre, rayon et demi-longueur
@@ -346,6 +369,10 @@ pub struct RouteExt {
     /// longueur (z, w). Rond, sa demi-longueur est nulle.
     #[uniform(104)]
     pub trous: [Vec4; 2 * TROUS],
+    /// Trace de l'éclair sur la tile ([`image_trace`]), au matériau de ses seules routes.
+    #[texture(105)]
+    #[sampler(106)]
+    pub trace: Option<Handle<Image>>,
 }
 
 /// Trous des routes et des ponts, au plus : les plus proches du point visé.
@@ -368,7 +395,23 @@ impl RouteExt {
             passage: Vec4::new(v(m.transversales[2]), v(m.passage[0]), v(m.passage[1]), v(m.passage[2])),
             rails: Vec4::new(v(m.ouvrages.rails[1]), 0.0, 0.0, 0.0),
             trous: [Vec4::ZERO; 2 * TROUS],
+            trace: None,
         }
+    }
+
+    /// Prend les uniformes d'un autre marquage ; la trace de l'éclair reste.
+    pub fn regler(&mut self, m: &beta1_common::affichage::Marquage) {
+        let trace = self.trace.take();
+        *self = RouteExt::new(m);
+        if let Some(t) = trace {
+            self.tracer(t);
+        }
+    }
+
+    /// Un éclair a marqué la tile de ces routes (G-05).
+    pub fn tracer(&mut self, trace: Handle<Image>) {
+        self.rails.z = 1.0;
+        self.trace = Some(trace);
     }
 
     /// Le matériau est percé de ces trous, et d'eux seuls.

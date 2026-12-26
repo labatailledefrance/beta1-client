@@ -546,6 +546,8 @@ pub struct Recu<'a> {
     pub trains: &'a [TrainVue],
     /// Connus de loin ([`crate::state::ClientState::de_loin`]).
     pub de_loin: BTreeSet<u32>,
+    /// Choisies encore à bord d'un navire, connues par l'organigramme seul (G-06).
+    pub embarquees: BTreeSet<u32>,
     /// Navires en haute mer (G-01) : ils ne sont plus où on les a vus.
     pub au_large: BTreeSet<u32>,
 }
@@ -601,6 +603,7 @@ impl Connues {
                 || self.trains.contains_key(n)
                 || en_vol.contains(n)
                 || recu.de_loin.contains(n)
+                || recu.embarquees.contains(n)
         });
     }
 
@@ -1060,6 +1063,10 @@ pub(crate) mod tests {
         k.retenir(&mut s, &Recu { aeronefs: &[h], ..Recu::default() }, BREST);
         assert_eq!(s.numeros(), [8]);
         assert!(k.unites(&[]).is_empty());
+        // Une formation choisie à bord d'un navire le reste, sans qu'on la voie.
+        s.0.extend([20, 21]);
+        k.retenir(&mut s, &Recu { aeronefs: &[h], embarquees: [20].into(), ..Recu::default() }, BREST);
+        assert_eq!(s.numeros(), [8, 20]);
     }
 
     /// Clic droit sur un PHA : les hélicoptères choisis vont sur son pont, le reste garde son

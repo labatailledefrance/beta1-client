@@ -329,6 +329,7 @@ fn retenir(sel: &mut SelectionRes, s: &crate::state::ClientState, vue: Pos) {
         navires: &s.navires,
         trains: &s.trains,
         de_loin: s.de_loin(),
+        embarquees: s.organigramme.embarquees(&sel.selection.0).into_keys().collect(),
         au_large: s.haute_mer.au_large().map(|t| t.numero).collect(),
     };
     sel.connues.retenir(&mut sel.selection, &recu, vue);
@@ -557,6 +558,7 @@ fn ordres_du_clic(
             .chain(ctx.navires_choisis())
             .chain(ctx.trains_choisis())
             .chain(ctx.lointaines())
+            .chain(ctx.embarquees())
             .collect();
         n.sort_unstable();
         vec![(n, Consigne::Tenir)]

@@ -46,7 +46,7 @@ use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::pont::Dessous;
 use beta1_common::protocol::BATIMENT_EN_FEU;
 use beta1_common::tile::passage;
-use beta1_common::tile::sections::{self, Bitmap};
+use beta1_common::tile::sections::{self, Bitmap, Building};
 use bevy::prelude::*;
 
 use crate::arbres::{self, Foret, Palier, Tenue, Vegetation};
@@ -71,6 +71,8 @@ mod essais;
 mod maillage;
 mod maree;
 mod reception;
+mod retouches;
+mod roussi;
 mod routes;
 pub(crate) mod tabliers;
 
@@ -79,6 +81,7 @@ pub(crate) use bati_detail::modele;
 use crateres::{Creuse, Tranchees};
 use decodage::{Decodage, Decodee};
 pub(crate) use maillage::mesh;
+pub(crate) use retouches::Retoucher;
 
 /// Tiles d'une plage : (tile, décalage, taille).
 type Morceaux = Vec<(TileId, u64, u64)>;
@@ -155,6 +158,8 @@ enum Tuile {
         mobilier: Vec<crate::routes::mobilier::Pose>,
         /// Épaves semées sur ses routes ([`epaves`]).
         epaves: epaves::Semees,
+        /// Traces des explosions nucléaires ([`roussi`], G-05).
+        roussi: Box<roussi::Roussi>,
     },
 }
 
@@ -186,6 +191,7 @@ impl Tuile {
             routes: d.routes.map(Box::new),
             routes_maillees: None,
             epaves: d.epaves,
+            roussi: Box::default(),
         }
     }
 }
@@ -275,6 +281,8 @@ pub struct Terrain {
     /// Règles des épaves du catalogue, pour les tiles à décoder, et ce que le serveur en dit (B-05).
     regles_epaves: Option<Arc<ReglesEpaves>>,
     epaves: epaves::Connues,
+    /// Bâtiments retouchés par les mods et le scénario, pour les tiles à décoder (B-02).
+    retouches: retouches::Apprises,
     /// Temps passé au menu principal sans catalogue (s).
     attente_au_menu: f32,
     /// Minute de jeu de la dernière marée affichée.
@@ -299,6 +307,15 @@ impl Terrain {
     /// Matériau des routes et des ponts, une fois l'affichage du serveur connu.
     pub(crate) fn materiau_routes(&self) -> Option<Handle<MatRoute>> {
         self.mat_routes.clone()
+    }
+
+    /// Tous les matériaux des routes : le commun, et ceux des tiles marquées par un éclair.
+    fn mats_routes(&self) -> impl Iterator<Item = &Handle<MatRoute>> {
+        let marquees = self.tiles.values().filter_map(|t| match t {
+            Tuile::Prete { roussi, .. } => roussi.routes.as_ref(),
+            _ => None,
+        });
+        self.mat_routes.iter().chain(marquees)
     }
 
     /// Matériaux des bâtiments vus de près (pleins, ajourés), une fois leurs textures posées.
@@ -461,14 +478,25 @@ impl Terrain {
 
     /// Bâtiment occupable sous `p` : sa tile, son rang dans la section de la tile, son identifiant.
     fn occupable_sous(&self, p: Pos) -> Option<(TileId, usize, u64)> {
+        self.bati_sous(p, beta1_common::batiment::occupable).map(|(t, i, b)| (t, i, b.id))
+    }
+
+    /// Bâtiment sous `p`, occupable ou non, et la tile qui le possède (éditeur de scénario).
+    pub(crate) fn batiment_vise(&self, p: Pos) -> Option<(TileId, &Building)> {
+        self.bati_sous(p, |_| true).map(|(t, _, b)| (t, b))
+    }
+
+    /// Bâtiment `retenu` sous `p` : sa tile, son rang dans la section de la tile, et lui.
+    fn bati_sous(&self, p: Pos, retenu: impl Fn(&Building) -> bool) -> Option<(TileId, usize, &Building)> {
         for t in piste::tiles_autour(p.tile) {
             let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { continue };
             let q = Pos { tile: t, local: [0.0; 2] }.vector_to(p);
-            if let Some((i, b)) = bati.bats.iter().enumerate().find(|(_, b)| {
-                beta1_common::batiment::occupable(b)
-                    && b.polygons.iter().filter_map(|x| x.first()).any(|anneau| dedans(anneau, q))
-            }) {
-                return Some((t, i, b.id));
+            if let Some((i, b)) =
+                bati.bats.iter().enumerate().find(|(_, b)| {
+                    retenu(b) && b.polygons.iter().filter_map(|x| x.first()).any(|anneau| dedans(anneau, q))
+                })
+            {
+                return Some((t, i, b));
             }
         }
         None
@@ -543,16 +571,18 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Terrain>()
             .add_message::<tabliers::TabliersReleves>()
+            .add_message::<Retoucher>()
             .insert_non_send(Requetes::<reception::Req>::new())
             .add_systems(
                 Update,
                 (
                     // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
                     (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
-                    decodage::apprendre,
+                    (decodage::apprendre, retouches::retoucher).chain(),
                     epaves::suivre,
                     tabliers::prendre,
                     bati::degats_bati,
+                    roussi::roussir,
                     boisement::abattre,
                     bati_detail::habiller,
                     bati_detail::choisir,
@@ -577,9 +607,9 @@ fn distance(v: &crate::vue::Vue, fenetres: &Query<&Window>) -> f32 {
 /// La tile est demandée et n'a pas encore de résultat : seule une tile dans cet état reçoit
 /// celui d'une requête ou d'un décodage. Une tile oubliée (caméra partie) puis redemandée
 /// pendant que sa première requête était en vol est servie deux fois : la seconde réponse
-/// ne doit pas remplacer la tile déjà posée.
-fn attendue(tiles: &BTreeMap<TileId, Tuile>, id: TileId) -> bool {
-    matches!(tiles.get(&id), Some(Tuile::Demandee))
+/// ne doit pas remplacer la tile déjà posée. Une tile qu'on relit ([`retouches`]) l'attend aussi, posée.
+fn attendue(t: &Terrain, id: TileId) -> bool {
+    matches!(t.tiles.get(&id), Some(Tuile::Demandee)) || t.retouches.relues.contains(&id)
 }
 
 /// `p` est dans l'anneau (règle pair-impair).
@@ -615,11 +645,13 @@ mod tests {
 
     #[test]
     fn resultat_pose_sur_une_tile_demandee_seulement() {
-        let t = terrain().tiles;
+        let mut t = terrain();
         assert!(attendue(&t, tile_en(146)));
         assert!(!attendue(&t, tile_en(147)), "déjà posée, avec son maillage : la seconde réponse est jetée");
         assert!(!attendue(&t, tile_en(148)));
         assert!(!attendue(&t, tile_en(149)), "oubliée : jetée");
+        t.retouches.relues.insert(tile_en(147));
+        assert!(attendue(&t, tile_en(147)), "posée, mais on la relit");
     }
 
     #[test]

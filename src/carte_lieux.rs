@@ -1,7 +1,7 @@
 //! Lieux d'intérêt sur la carte et le globe : `lieux.bin` de la publication, où le scénario pose ses bases
-//! avancées et ses poches de survivants, un symbole par lieu (disque face à la caméra), le nom des lieux
-//! uniques (FOB, CTM, poches de survivants), un bouton par catégorie en bas à droite, gardé dans les
-//! préférences du joueur. Un lieu à garder (LOCATIONS) est cerné d'un anneau, entier s'il est tenu, entamé
+//! avancées, ses poches de survivants et d'autres lieux, un symbole par lieu (disque face à la caméra), le nom de ceux
+//! dont le mod le demande (FOB, CTM, poches), un bouton par catégorie dans le menu Filtres, gardé dans les
+//! préférences du joueur ; de loin, les plus importants seuls ([`crate::importance`]). Un lieu à garder (LOCATIONS) est cerné d'un anneau, entier s'il est tenu, entamé
 //! tant que sa garnison n'est pas au complet ; une centrale en a un second, la part de son redémarrage (G-04) ;
 //! sous le curseur, une bulle dit son nom, ce qu'il est, ce qui lui manque et ce qu'il produit (A-09).
 //! Couleurs pour daltoniens : une paire (couleur, forme) par catégorie ; contraste élevé : symboles cernés de
@@ -25,8 +25,9 @@ use crate::donnees;
 use crate::energie::{Courant, Etape as EtapeCentrale, Reseaux};
 use crate::fret::Quai;
 use crate::garnisons::{Garde, Types};
+use crate::importance::{Habitants, ecarts};
 use crate::interface::SourisSurInterface;
-use crate::lieux::{Boutons, ECHELLE_NOMS, Forme, ICONES, NOMS, nommee};
+use crate::lieux::{Boutons, Categories, ECHELLE_NOMS, Forme};
 use crate::production::Site;
 use crate::reseau::Requetes;
 use crate::state::ClientState;
@@ -54,6 +55,10 @@ pub(crate) struct CarteLieux {
     demande: bool,
     /// Le scénario y a posé les siens.
     du_scenario: bool,
+    /// Les catégories du serveur, une fois connu son contenu.
+    categories: Option<Categories>,
+    /// À quelle distance chacun est d'un plus important ; vide : pas encore calculé.
+    ecarts: Vec<f32>,
     /// Le type de chacun, d'après le catalogue.
     types: Types,
     /// Ceux où l'on s'instruit (G-06).
@@ -182,6 +187,23 @@ impl CarteLieux {
         (self.camps, self.sites, self.ports, self.types) = (camps, sites, ports, types);
     }
 
+    /// Couleur de la catégorie `code`.
+    fn couleur(&self, code: u8) -> Color {
+        let daltonisme = crate::accessibilite::daltonisme();
+        let [r, g, b] = self.categories.as_ref().map_or([200; 3], |c| c.couleur(code, daltonisme));
+        Color::srgb_u8(r, g, b)
+    }
+
+    /// Lieux qu'on voit à `echelle` mètres par pixel : ceux des catégories que montre le joueur, les plus importants seuls
+    /// quand on s'éloigne.
+    fn montres(&self, echelle: f32) -> impl Fn(usize, &Lieu) -> bool + '_ {
+        let montrees = self.categories.as_ref().map(|c| c.montrees(&self.boutons, echelle)).unwrap_or_default();
+        move |k, l| {
+            let ecart = montrees.get(usize::from(l.categorie)).copied().flatten();
+            ecart.is_some_and(|voulu| self.ecarts.get(k).is_none_or(|e| *e >= voulu))
+        }
+    }
+
     /// L'escale qu'est le lieu `k`, s'il en est une.
     fn escale(&self, s: &ClientState, k: usize) -> Option<Escale<'_>> {
         let garde = self.garde(s, k)?;
@@ -292,6 +314,7 @@ impl Plugin for CarteLieuxPlugin {
                 (
                     charger.before(crate::app::noter_chargement),
                     poser_ceux_du_scenario,
+                    peser,
                     relier,
                     panneau,
                     dire_poches,
@@ -345,19 +368,34 @@ fn charger(
     }
 }
 
-/// Les bases avancées et les poches du scénario prennent la place de celles de la publication (C-02) ; le
-/// catalogue dit le type de chaque lieu.
+/// Les bases avancées et les poches du scénario prennent la place de celles de la publication, ses autres lieux s'y
+/// ajoutent (C-02) ; le catalogue dit le type de chaque lieu, et avec l'affichage ce que sont les catégories.
 fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     if c.du_scenario {
         return;
     }
-    let (Some(l), Some(s), Some(catalogue)) = (&c.lieux, state.0.scenario(), &state.0.catalogue) else { return };
+    let (Some(catalogue), Some(affichage)) = (&state.0.catalogue, &state.0.affichage) else { return };
+    if c.categories.is_none() {
+        (c.categories, c.a_refaire) = (Some(Categories::new(catalogue, affichage)), true);
+    }
+    let (Some(l), Some(s)) = (&c.lieux, state.0.scenario()) else { return };
     match l.clone().avec_scenario(s.lieux()) {
         Ok(l) => (c.lieux, c.a_refaire) = (Some(l), true),
         Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
     }
     c.typer(catalogue);
-    c.du_scenario = true;
+    (c.du_scenario, c.ecarts) = (true, Vec::new());
+}
+
+/// Dit de combien chaque lieu est loin d'un plus important : une fois, quand on connaît les types et les habitants.
+fn peser(mut c: ResMut<CarteLieux>, state: Res<StateRes>, donnees: Res<DonneesRes>) {
+    let (Some(l), Some(catalogue), Some(index)) = (&c.lieux, &state.0.catalogue, &donnees.0.index) else { return };
+    if c.ecarts.len() == l.lieux().len() {
+        return;
+    }
+    let habitants = Habitants::new(index);
+    let garnison = |k: usize| c.types.genre(catalogue, k).map_or(0, |t| t.garnison);
+    c.ecarts = ecarts(l, |k| (garnison(k), habitants.autour(l.lieux()[k].pos)));
 }
 
 /// Retrouve les centrales et les usines d'eau, une fois les lieux et les communes connus (G-04).
@@ -371,14 +409,10 @@ fn relier(mut c: ResMut<CarteLieux>, communes: Option<Res<CommunesRes>>) {
     }
 }
 
-fn couleur(cat: u8) -> Color {
-    let [r, g, b] = crate::lieux::couleur(cat, crate::accessibilite::daltonisme());
-    Color::srgb_u8(r, g, b)
-}
-
 /// Couleurs pour daltoniens prises ou quittées : noms et boutons repeints.
 fn recolorer(
     acces: Res<crate::accessibilite::Accessibilite>,
+    lieux: Res<CarteLieux>,
     mut textes: Query<(&EtiquetteLieu, &mut TextColor)>,
     mut avant: Local<Option<bool>>,
 ) {
@@ -388,7 +422,7 @@ fn recolorer(
     }
     *avant = Some(daltonisme);
     for (e, mut c) in &mut textes {
-        let voulu = couleur(e.0);
+        let voulu = lieux.couleur(e.0);
         if c.0 != voulu {
             c.0 = voulu;
         }
@@ -459,7 +493,8 @@ fn dire_survole(
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    let categorie = NOMS.get(usize::from(lieu.categorie)).copied().unwrap_or_default();
+    let categorie = c.categories.as_ref().and_then(|x| x.get(lieu.categorie)).zip(sel.textes.as_ref());
+    let categorie = categorie.map(|(x, t)| t.nom_categorie(&x.id)).unwrap_or_default();
     let garde = c.garde(&state.0, k).zip(state.0.catalogue.as_ref()).zip(sel.textes.as_ref());
     let dessous = garde.map(|((g, catalogue), t)| {
         let courant = c.dire_courant(&state.0, k, &g, catalogue, t);
@@ -467,7 +502,7 @@ fn dire_survole(
     });
     let voulu = crate::lieux::bulle(
         &lieu.nom,
-        &garde.map_or(categorie.to_owned(), |((g, _), t)| t.texte(&format!("lieu-{}", g.genre.id))),
+        &garde.map_or(categorie, |((g, _), t)| t.texte(&format!("lieu-{}", g.genre.id))),
         garde.map(|((g, catalogue), t)| g.phrase(catalogue, t)),
         &dessous.unwrap_or_default(),
     );
@@ -484,10 +519,11 @@ fn dire_survole(
 fn panneau(
     mut commands: Commands,
     mut c: ResMut<CarteLieux>,
-    state: Res<StateRes>,
+    (state, sel): (Res<StateRes>, Res<SelectionRes>),
     section: Query<Entity, With<SectionLieux>>,
 ) {
-    let (Some(l), Ok(section)) = (&c.lieux, section.single()) else { return };
+    let (Some(l), Some(categories), Some(textes)) = (&c.lieux, &c.categories, &sel.textes) else { return };
+    let Ok(section) = section.single() else { return };
     if !c.a_refaire {
         return;
     }
@@ -499,22 +535,23 @@ fn panneau(
     presentes.dedup();
     let mut lignes = Vec::with_capacity(presentes.len());
     commands.entity(section).with_children(|p| {
-        for cat in presentes {
+        for (cat, x) in presentes.into_iter().filter_map(|cat| Some((cat, categories.get(cat)?))) {
             let mut ligne = p.spawn((crate::charte::ligne(crate::calques::COLONNE), BoutonCategorie(cat)));
             ligne.with_children(|b| {
                 b.spawn(crate::charte::case());
-                b.spawn(crate::icones::noeud("lieux", ICONES[usize::from(cat).min(ICONES.len() - 1)], 16.0));
-                b.spawn((Text::new(NOMS[usize::from(cat)]), TextColor(couleur(cat)), EtiquetteLieu(cat)));
+                b.spawn(crate::icones::noeud("lieux", &x.icone, 16.0));
+                b.spawn((Text::new(textes.nom_categorie(&x.id)), TextColor(c.couleur(cat)), EtiquetteLieu(cat)));
             });
             lignes.push(ligne.id());
         }
     });
     let mut etiquettes = Vec::new();
-    for (k, lieu) in l.lieux().iter().enumerate().filter(|(_, l)| nommee(l.categorie) && !l.nom.is_empty()) {
+    let nomme = |l: &Lieu| !l.nom.is_empty() && categories.get(l.categorie).is_some_and(|x| x.nommee);
+    for (k, lieu) in l.lieux().iter().enumerate().filter(|(_, l)| nomme(l)) {
         let entite = commands
             .spawn((
                 Text::new(lieu.nom.clone()),
-                TextColor(couleur(lieu.categorie)),
+                TextColor(c.couleur(lieu.categorie)),
                 Node { position_type: PositionType::Absolute, ..default() },
                 Visibility::Hidden,
                 // Fond uni en contraste élevé (transparent sinon).
@@ -550,17 +587,19 @@ fn cliquer(
     mut fonds: Query<&mut BackgroundColor>,
 ) {
     let clic = souris.just_pressed(MouseButton::Left);
-    let mut change = false;
+    let mut change = None;
     for (b, curseur, ligne, enfants) in &boutons {
-        let k = usize::from(b.0);
+        let Some(categorie) = c.categories.as_ref().and_then(|x| x.get(b.0)) else { continue };
         if clic && curseur.cursor_over() {
-            c.boutons.0[k] = !c.boutons.0[k];
-            change = true;
+            change = Some(b.0);
         }
-        crate::calques::peindre_interrupteur(c.boutons.0[k], ligne, enfants, &mut fonds);
+        crate::calques::peindre_interrupteur(c.boutons.visible(categorie), ligne, enfants, &mut fonds);
     }
-    if change {
-        crate::dossiers::ecrire_pref(CLE, &c.boutons.ecrire());
+    let Some(code) = change else { return };
+    let CarteLieux { categories, boutons, .. } = &mut *c;
+    if let Some(categorie) = categories.as_ref().and_then(|x| x.get(code)) {
+        boutons.basculer(categorie);
+        crate::dossiers::ecrire_pref(CLE, &boutons.ecrire());
     }
 }
 
@@ -589,9 +628,10 @@ fn dessiner(
     // denses comptent des milliers de lieux sur le territoire.
     let largeur = fenetres.single().map_or(1280.0, |f| f.width().max(f.height()));
     let portee = largeur * v.echelle * 2.0;
+    let montre = c.montres(v.echelle);
     let ou = |k: usize| -> Option<Vec3> {
         let lieu = &l.lieux()[k];
-        if !c.boutons.affiche(lieu.categorie, v.echelle) {
+        if !montre(k, lieu) {
             return None;
         }
         let p = planche.pos(lieu.pos, portee)?;
@@ -600,8 +640,10 @@ fn dessiner(
     let curseur = fenetres.single().ok().and_then(Window::cursor_position).filter(|_| !interface.0);
     let mut dessous: Option<(f32, usize, Vec2)> = None;
     let (daltonisme, contraste) = (crate::accessibilite::daltonisme(), crate::accessibilite::contraste());
+    let forme = |code: u8| c.categories.as_ref().map_or(Forme::Rond, |x| x.forme(code, daltonisme));
     for (k, lieu) in l.lieux().iter().enumerate() {
         let Some(p) = ou(k) else { continue };
+        let couleur = c.couleur(lieu.categorie);
         let d = (oeil - p).length();
         let r = PIXELS * pixel * d;
         let q = Quat::from_rotation_arc(Vec3::Z, (oeil - p).normalize_or(Vec3::Z));
@@ -610,15 +652,15 @@ fn dessiner(
             gizmos.circle(Isometry3d::new(p, q), r * 1.2, Color::BLACK).resolution(10);
             gizmos.circle(Isometry3d::new(p, q), r * 0.8, Color::BLACK).resolution(10);
         }
-        symbole(&mut gizmos, p, q, r, crate::lieux::forme(lieu.categorie, daltonisme), couleur(lieu.categorie));
+        symbole(&mut gizmos, p, q, r, forme(lieu.categorie), couleur);
         if let Some(g) = c.garde(&state.0, k) {
             if contraste {
                 anneau(&mut gizmos, p, q, r * ANNEAU * 1.1, g.part(), Color::BLACK);
             }
-            anneau(&mut gizmos, p, q, r * ANNEAU, g.part(), couleur(lieu.categorie));
+            anneau(&mut gizmos, p, q, r * ANNEAU, g.part(), couleur);
         }
         if let Some(e) = c.centrale(&state.0, k) {
-            anneau(&mut gizmos, p, q, r * ANNEAU_CENTRALE, e.part(), couleur(lieu.categorie));
+            anneau(&mut gizmos, p, q, r * ANNEAU_CENTRALE, e.part(), couleur);
         }
         let ecran = curseur.and_then(|x| Some((x, cam.world_to_viewport(gt, p).ok()?)));
         if let Some((d, e)) = ecran.map(|(x, e)| (e.distance(x), e)).filter(|x| x.0 <= SURVOL)
