@@ -20,7 +20,7 @@ use crate::chargement::Etape;
 use crate::donnees::{self, Publications};
 use crate::modeles_arbres::{self, Modeles};
 use crate::plages::{self, Plage};
-use crate::reseau::{Echec, Reponse, Requetes};
+use crate::reseau::{Echec, Reponse, Requetes, permises};
 use crate::{grain, relief, sol};
 
 /// Requêtes du relief.
@@ -161,7 +161,7 @@ fn examiner(t: &mut Terrain, centre: Pos, rayon: f32) -> ALire {
             }
             let cle = (k as u16, bloc.0, bloc.1);
             match index.get(&cle) {
-                None if *en_vol >= EN_VOL_MAX => attente = true,
+                None if *en_vol >= permises(EN_VOL_MAX) => attente = true,
                 None => {
                     a_lire.index.push((cle, relief::chemin_paquet(d, bloc)));
                     index.insert(cle, Index::Demande);
@@ -200,7 +200,7 @@ fn decouper(t: &mut Terrain, a_lire: Vec<(PaquetTiles, Morceaux)>) -> Vec<(u32, 
         let Some((d, _)) = t.paquets.as_ref().and_then(|p| p.departements().get(k)) else { continue };
         let chemin = relief::chemin_paquet(d, bloc);
         for plage in plages::regrouper(morceaux, plages::ECART, plages::MAX) {
-            if t.en_vol >= EN_VOL_MAX {
+            if t.en_vol >= permises(EN_VOL_MAX) {
                 return out;
             }
             let id = t.prochaine;

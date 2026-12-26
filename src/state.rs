@@ -11,9 +11,9 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
     ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, Estime, ExplosionVue,
-    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, Passant, Plages, PocheVue, Pose, PositionVue,
-    PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, Trouvailles,
-    UniteVue,
+    FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison, Passant, Plages, PocheVue, Pose,
+    PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue,
+    Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -231,6 +231,8 @@ pub struct ClientState {
     pub installations: Vec<InstallationVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
     pub trouvailles: Option<Trouvailles>,
+    /// Ce que le lien supporte, d'après le serveur (H-05).
+    pub liaison: NiveauLiaison,
     /// Explosions nucléaires de la partie (P-27), toutes depuis le début.
     pub nucleaires: Vec<beta1_common::protocol::ExplosionNucleaire>,
     /// Dégâts des bâtiments par tile (P-27) : l'état de chacun, dans l'ordre de la section.
@@ -333,6 +335,7 @@ impl Default for ClientState {
             carte_meteo: None,
             installations: Vec::new(),
             trouvailles: None,
+            liaison: NiveauLiaison::Libre,
             nucleaires: Vec::new(),
             degats: BTreeMap::new(),
             deblayees: Arc::default(),
@@ -474,6 +477,7 @@ impl ClientState {
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
             ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
+            ServerMessage::Liaison { niveau } => self.liaison = niveau,
             _ => {}
         }
     }
@@ -722,7 +726,8 @@ impl ClientState {
                     | ServerMessage::Dissuasion(_)
                     | ServerMessage::CarteMeteo { .. }
                     | ServerMessage::Installations { .. }
-                    | ServerMessage::Trouvailles { .. }),
+                    | ServerMessage::Trouvailles { .. }
+                    | ServerMessage::Liaison { .. }),
                 ),
                 ConnectionStatus::Connected,
             ) => self.garder_pays(m),
@@ -1030,6 +1035,12 @@ pub(crate) mod tests {
             let trouvailles = Trouvailles::nouvelles(3, endroits);
             s.receive(&ServerMessage::Trouvailles { tick: 9, trouvailles: trouvailles.clone() }.encode());
             assert_eq!(s.trouvailles, Some(trouvailles));
+        }
+        // Le lien : libre tant que le serveur ne dit rien.
+        assert_eq!(s.liaison, NiveauLiaison::Libre);
+        for niveau in [NiveauLiaison::Engorgee, NiveauLiaison::Libre] {
+            s.receive(&ServerMessage::Liaison { niveau }.encode());
+            assert_eq!(s.liaison, niveau);
         }
     }
 

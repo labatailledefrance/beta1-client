@@ -1,5 +1,7 @@
 //! Liaison avec le serveur : WebSocket, cache sur disque, requêtes au serveur de données, vue et unités suivies envoyées.
 
+use beta1_common::protocol::NiveauLiaison;
+
 #[allow(unused_imports)]
 use super::*;
 
@@ -83,7 +85,13 @@ pub struct Polices {
 /// Réponse de la sonde de `GET /etat` : l'état et la latence (ms).
 pub(super) type ReponseSonde = ((), Result<(Etat, u32), String>);
 
-pub(super) fn poll_network(connection: Option<NonSend<Connection>>, mut state: ResMut<StateRes>) {
+/// Vide la file du WebSocket dans l'état ; ménage les tiles quand le serveur dit que le lien ne suit plus, sauf
+/// derrière l'écran de chargement, qui les attend.
+pub(super) fn poll_network(
+    connection: Option<NonSend<Connection>>,
+    chargement: Res<ChargementRes>,
+    mut state: ResMut<StateRes>,
+) {
     let Some(connection) = connection else { return };
     for e in connection.drain() {
         match e {
@@ -91,6 +99,7 @@ pub(super) fn poll_network(connection: Option<NonSend<Connection>>, mut state: R
             NetEvent::Closed => state.0.close(),
         }
     }
+    crate::reseau::menager(chargement.0.ferme && state.0.liaison >= NiveauLiaison::TilesUneAUne);
 }
 
 /// Attente au plus de l'état du serveur avant de choisir le dossier du cache (s).
