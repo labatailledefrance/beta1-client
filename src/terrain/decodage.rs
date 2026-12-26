@@ -4,17 +4,19 @@
 
 use std::sync::Arc;
 
+use beta1_common::arbres::Arbre;
 use beta1_common::catalogue::ReglesEpaves;
 use beta1_common::geo::TileId;
 use beta1_common::piste::{self, Piste};
-use beta1_common::tile::sections::{self, Bitmap};
+use beta1_common::surcharges::{self, Grilles, Retouches};
+use beta1_common::tile::sections::{self, Bitmap, Building, Network};
 use beta1_common::tile::{self, SectionId, Tile, passage, relief as rel};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use super::epaves::Semees;
 use super::{Communes10m, Terrain, Tuile, attendue};
-use crate::app::{ServeurRes, StateRes};
+use crate::app::{Mode, ServeurRes, StateRes};
 use crate::arbres::{Foret, Vegetation};
 use crate::batiments::Bati;
 use crate::modeles_arbres::Region;
@@ -54,19 +56,33 @@ pub(super) struct Decodee {
     pub epaves: Semees,
 }
 
+/// Ce que le contenu du serveur donne au décodage, le même pour toutes les tiles.
+#[derive(Clone, Default)]
+struct Contenu {
+    /// Réglages des routes.
+    reglages: Arc<Reglages>,
+    /// Essences et peuplements.
+    vegetation: Arc<Vegetation>,
+    /// Règles des épaves.
+    epaves: Option<Arc<ReglesEpaves>>,
+    /// Bâtiments retouchés.
+    retouches: Arc<Retouches>,
+}
+
 /// Prend dans le catalogue, une fois reçu, ce dont le décodage a besoin : les surcharges des marées, pour
-/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, les épaves, et les réglages des routes (mod
-/// `base`).
-/// Les tiles déjà décodées gardent les leurs.
+/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, les épaves, les bâtiments retouchés, et les
+/// réglages des routes (mod `base`).
+/// Les tiles déjà décodées gardent les leurs, sauf leurs bâtiments : le scénario peut n'être connu qu'après.
 pub(super) fn apprendre(
     etat: Res<StateRes>,
     serveur: Option<Res<ServeurRes>>,
+    mode: Option<Res<Mode>>,
     temps: Res<Time>,
     mut terrain: ResMut<Terrain>,
 ) {
     let t = &mut *terrain;
     let Some(c) = &etat.0.catalogue else {
-        if serveur.is_some_and(|s| s.au_menu()) {
+        if serveur.as_ref().is_some_and(|s| s.au_menu()) {
             t.attente_au_menu += temps.delta_secs();
         } else {
             t.attente_au_menu = 0.0;
@@ -83,6 +99,9 @@ pub(super) fn apprendre(
         t.vegetation = Some(Arc::new(Vegetation::de(c)));
         t.regles_epaves = c.epaves().cloned().map(Arc::new);
     }
+    // L'éditeur montre le scénario qu'on y ouvre, pas celui que joue le serveur.
+    let joue = serveur.as_ref().filter(|_| mode.is_none_or(|m| *m == Mode::Jeu)).map_or("", |s| s.scenario());
+    t.retouches.apprendre(joue, || Retouches::new(c.batiments_changes(c.scenario(joue))));
     if !t.marees_surchargees
         && let Some(Some(m)) = &mut t.marees
     {
@@ -120,10 +139,13 @@ pub(super) fn lancer(t: &mut Terrain) {
         // Région forestière du département de la tile (modèles d'arbres pondérés).
         let region =
             t.paquets.as_ref().and_then(|p| p.departements().get(k)).map_or(Region::default(), |(d, _)| Region::de(d));
-        let (reglages, vegetation) = (t.reglages_routes.clone(), t.vegetation.clone().unwrap_or_default());
-        let epaves = t.regles_epaves.clone();
-        let tache = AsyncComputeTaskPool::get()
-            .spawn(async move { decoder(id, &b, region, plus_haute_mer, &reglages, &vegetation, epaves.as_deref()) });
+        let contenu = Contenu {
+            reglages: t.reglages_routes.clone(),
+            vegetation: t.vegetation.clone().unwrap_or_default(),
+            epaves: t.regles_epaves.clone(),
+            retouches: t.retouches.connues.clone().unwrap_or_default(),
+        };
+        let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer, &contenu) });
         t.decodages.push((id, k, tache));
     }
 }
@@ -143,9 +165,10 @@ pub(super) fn poser(t: &mut Terrain) {
 
 /// Range une tile décodée. Oubliée entre-temps (caméra partie), ou déjà prête (décodée deux
 /// fois), le résultat est jeté : écraser une tile prête perdrait les entités de ses maillages,
-/// qui resteraient affichées sous les nouveaux.
+/// qui resteraient affichées sous les nouveaux. Une tile qu'on relit cède la place : l'ancienne est mise de côté, pour
+/// que ses entités soient rendues.
 fn ranger(t: &mut Terrain, id: TileId, departement: usize, r: Result<Option<Decodee>, ()>) {
-    if !attendue(&t.tiles, id) {
+    if !attendue(t, id) {
         return;
     }
     let etat = match r {
@@ -156,7 +179,10 @@ fn ranger(t: &mut Terrain, id: TileId, departement: usize, r: Result<Option<Deco
             Tuile::Absente
         }
     };
-    t.tiles.insert(id, etat);
+    let ancienne = t.tiles.insert(id, etat);
+    if t.retouches.relues.remove(&id) {
+        t.retouches.remplacees.extend(ancienne);
+    }
 }
 
 /// Section `id` d'une tile, lue par `lire` ; absente ou illisible : `None`.
@@ -164,57 +190,67 @@ fn section<T, E>(t: &Tile, id: SectionId, lire: impl FnOnce(&[u8]) -> Result<T, 
     lire(&t.section(id).ok().flatten()?).ok()
 }
 
+/// Bâtiments d'une tile, dans l'ordre de la publication ; illisibles : aucun.
+fn batiments(t: &Tile) -> Vec<Building> {
+    match t.section(SectionId::Buildings).ok().flatten().map(|b| sections::buildings(&b)) {
+        Some(Ok(v)) => v,
+        Some(Err(_)) => {
+            warn!("bâtiments illisibles");
+            Vec::new()
+        }
+        None => Vec::new(),
+    }
+}
+
 /// Décode une tile : relief de 2 m, occupation du sol, bâtiments, classes du
-/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière), routes (`reglages` de
-/// l'affichage), arbres (`vegetation` du catalogue), épaves (règles du catalogue) ; `Ok(None)` pour une tile sans relief
+/// sol, estran (sous `plus_haute_mer`, cm, si la tile est côtière), routes, arbres et épaves, d'après le
+/// `contenu` du serveur, qui retouche aussi les bâtiments ; `Ok(None)` pour une tile sans relief
 /// (pleine mer : la carte suffit). Hors du relief, une section illisible manque, sans perdre la tile.
 fn decoder(
     id: TileId,
     b: &[u8],
     region: Region,
     plus_haute_mer: Option<i32>,
-    reglages: &Arc<Reglages>,
-    vegetation: &Vegetation,
-    regles_epaves: Option<&ReglesEpaves>,
+    contenu: &Contenu,
 ) -> Result<Option<Decodee>, ()> {
     let t = tile::decode(b, true).map_err(|_| ())?;
     let Some(r) = t.section(SectionId::Relief).map_err(|_| ())? else { return Ok(None) };
     let r = rel::decode(&r, 2).map_err(|_| ())?;
-    let occupation = section(&t, SectionId::Occupation, |o| sections::occupation(o).map(<[u8]>::to_vec));
-    let occ = occupation.as_deref();
-    let Some(mut sol) = Sol::new(&r, occ) else { return Ok(None) };
-    let lieux = section(&t, SectionId::Places, sections::places).unwrap_or_default();
-    let bati = match t.section(SectionId::Buildings).ok().flatten().map(|b| sections::buildings(&b)) {
-        Some(Ok(v)) if !v.is_empty() => Some(Bati::new(v).avec_mairies(&lieux)),
-        Some(Err(_)) => {
-            warn!("bâtiments illisibles");
-            None
-        }
-        _ => None,
-    };
     let reseau = section(&t, SectionId::Network, sections::network);
     let ponts = section(&t, SectionId::Bridges, sections::bridges).unwrap_or_default();
     let carrefours = section(&t, SectionId::Junctions, sections::junctions).unwrap_or_default();
+    let mut bats = batiments(&t);
+    // Bâtiments retouchés (B-02), arbres (B-04) et épaves (B-05), cases constructibles et estran : les mêmes calculs
+    // et les mêmes semis que le serveur.
+    let retouche = contenu.retouches.de(id);
+    let mut semes = None;
+    let (mut occupation, mut franchissable, mut exclues) = (None, None, None);
+    if let Some(o) = section(&t, SectionId::Occupation, |o| sections::occupation(o).map(<[u8]>::to_vec)) {
+        let mut g = Grilles {
+            occupation: o,
+            franchissable: section(&t, SectionId::Passable, sections::passable),
+            exclues: section(&t, SectionId::Zone, sections::zone).and_then(|z| z.excluded),
+        };
+        let semer = |g: &Grilles| semer(id, g, reseau.as_ref(), contenu);
+        semes = Some(surcharges::appliquer(retouche, &mut bats, &mut g, semer).0);
+        (occupation, franchissable, exclues) = (Some(g.occupation), g.franchissable, g.exclues);
+    } else if let Some(r) = retouche {
+        r.batiments(&mut bats);
+    }
+    let (arbres, epaves) = semes.unwrap_or_default();
+    let foret = (!arbres.is_empty()).then(|| Foret::new(id, arbres, region));
+    let occ = occupation.as_deref();
+    let Some(mut sol) = Sol::new(&r, occ) else { return Ok(None) };
+    let lieux = section(&t, SectionId::Places, sections::places).unwrap_or_default();
+    let bati = (!bats.is_empty()).then(|| Bati::new(bats).avec_mairies(&lieux));
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
     // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
-    let mut routes = reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, reglages, occ, &mut sol));
+    let mut routes =
+        reseau.as_ref().map(|n| routes::construire(n, &ponts, &carrefours, &contenu.reglages, occ, &mut sol));
     if let (Some(r), Some(b)) = (&mut routes, &bati) {
         routes::mobilier::hors_des_murs(&mut r.mobilier, &b.bats);
     }
     let voies = sol::voies(reseau.as_ref());
-    // Arbres (B-04) : le même semis que le serveur.
-    let semes = occ.map(|o| beta1_common::arbres::semer(id, o, reseau.as_ref(), &vegetation.peuplements));
-    let foret = semes.filter(|a| !a.is_empty()).map(|a| Foret::new(id, a, region));
-    // Cases constructibles et estran : le même calcul que le serveur.
-    let franchissable = section(&t, SectionId::Passable, sections::passable);
-    let exclues = section(&t, SectionId::Zone, sections::zone).and_then(|z| z.excluded);
-    // Épaves (B-05) : le même semis que le serveur, elles aussi.
-    let epaves = match (regles_epaves, occ, &reseau) {
-        (Some(r), Some(o), Some(n)) => {
-            Semees::new(r, beta1_common::epaves::semer(r, id, &n.roads, o, franchissable.as_ref()))
-        }
-        _ => Semees::default(),
-    };
     // Sous un pont, l'eau ne sert qu'à l'affichage (B-05) : le client ne sait pas lesquels sont
     // détruits, il les voit debout.
     let tabliers: Vec<u32> = ponts.iter().flat_map(|p| p.water.iter().copied()).collect();
@@ -242,16 +278,42 @@ fn decoder(
     }))
 }
 
+/// Sème les arbres et les épaves d'une tile.
+fn semer(id: TileId, g: &Grilles, reseau: Option<&Network>, contenu: &Contenu) -> (Vec<Arbre>, Semees) {
+    let arbres = beta1_common::arbres::semer(id, &g.occupation, reseau, &contenu.vegetation.peuplements);
+    let epaves = match (&contenu.epaves, reseau) {
+        (Some(r), Some(n)) => {
+            let franchissable = g.franchissable.as_ref();
+            Semees::new(r, beta1_common::epaves::semer(r, id, &n.roads, &g.occupation, franchissable))
+        }
+        _ => Semees::default(),
+    };
+    (arbres, epaves)
+}
+
 #[cfg(test)]
 pub(super) mod tests {
+    use beta1_common::catalogue::{BatimentDesigne, Batiments};
+
     use super::super::essais::{self, BATIMENT, COMMUNE, tile_en};
     use super::*;
     use crate::arbres;
 
     /// Décode `octets` avec la végétation d'essai, sous cette plus haute mer (cm).
     fn lire(id: TileId, octets: &[u8], plus_haute_mer: Option<i32>) -> Result<Option<Decodee>, ()> {
-        let vegetation = arbres::tests::vegetation();
-        decoder(id, octets, Region::Atlantique, plus_haute_mer, &Arc::default(), &vegetation, None)
+        lire_avec(id, octets, plus_haute_mer, Retouches::default())
+    }
+
+    /// Avec des bâtiments retouchés.
+    fn lire_avec(
+        id: TileId,
+        octets: &[u8],
+        plus_haute_mer: Option<i32>,
+        retouches: Retouches,
+    ) -> Result<Option<Decodee>, ()> {
+        let vegetation = Arc::new(arbres::tests::vegetation());
+        let contenu = Contenu { vegetation, retouches: Arc::new(retouches), ..Contenu::default() };
+        decoder(id, octets, Region::Atlantique, plus_haute_mer, &contenu)
     }
 
     /// La tile d'essai décodée, sous une plus haute mer de 3 m.
@@ -298,6 +360,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn batiments_retouches() {
+        // Le bâtiment de la tile est supprimé, un autre bâti dans le bois du coin.
+        let id = tile_en(146);
+        let ajoutes = vec![super::super::retouches::tests::ajout(id, [470, 490], [-490, -470])];
+        let supprimes = vec![BatimentDesigne { tile: id, batiment: BATIMENT }];
+        let batiments = Batiments { supprimes, ajoutes, ..Batiments::default() };
+        let d = lire_avec(id, &essais::tile_encodee(id), Some(300), Retouches::new([&batiments])).unwrap().unwrap();
+        let bats = &d.bati.as_ref().unwrap().bats;
+        assert_eq!(bats.iter().map(|b| b.id).collect::<Vec<_>>(), [surcharges::AJOUTE]);
+        let c = d.constructibles.as_ref().unwrap();
+        assert!(!c.get(490, 10) && c.get(430, 10), "ses murs ferment ses cases");
+        let sol = |i: usize, j: usize| d.occupation.as_ref().map(|o| o[j * 500 + i]);
+        assert_eq!((sol(490, 10), sol(475, 10)), (Some(0), Some(1)), "il a pris la place des arbres");
+        // Sans autre bâtiment, la tile n'en a plus.
+        let seul = Batiments { ajoutes: Vec::new(), ..batiments };
+        let d = lire_avec(id, &essais::tile_encodee(id), None, Retouches::new([&seul])).unwrap().unwrap();
+        assert!(d.bati.is_none());
+    }
+
+    #[test]
     fn estran_sous_la_plus_haute_mer() {
         let id = tile_en(146);
         let a = |d: &Decodee, i: u32| d.estran.iter().any(|&(k, _)| k == 250 * 500 + i);
@@ -339,5 +421,12 @@ pub(super) mod tests {
         // Décodée une seconde fois : la tile prête reste.
         ranger(&mut t, tile_en(146), 0, Ok(None));
         assert!(matches!(t.tiles.get(&tile_en(146)), Some(Tuile::Prete { departement: 3, .. })));
+        // On la relisait : sa nouvelle version la remplace, une fois.
+        t.retouches.relues.insert(tile_en(146));
+        for departement in [5, 6] {
+            ranger(&mut t, tile_en(146), departement, Ok(Some(decodee(tile_en(146)))));
+        }
+        assert!(matches!(t.tiles.get(&tile_en(146)), Some(Tuile::Prete { departement: 5, .. })));
+        assert!(matches!(t.retouches.remplacees[..], [Tuile::Prete { departement: 3, .. }]));
     }
 }

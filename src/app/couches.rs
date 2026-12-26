@@ -133,7 +133,7 @@ pub(super) const EN_VOL_MAX: usize = 6;
 
 /// Paquets entiers en vol au plus : avec la carte, le relief et les fichiers
 /// nationaux, 16 requêtes au plus, la limite du serveur de données par adresse IP.
-pub(super) const COMPLETS_EN_VOL: u32 = 3;
+pub(super) const COMPLETS_EN_VOL: usize = 3;
 
 /// Tuiles manquantes examinées par image au plus, avant d'être regroupées en plages.
 pub(super) const TUILES_PAR_PASSE: usize = 64;
@@ -469,7 +469,7 @@ pub(super) fn carte_demander(
         }
         match paquets.get(&pq) {
             None => {
-                if pause || *en_vol >= EN_VOL_MAX {
+                if pause || *en_vol >= crate::reseau::permises(EN_VOL_MAX) {
                     continue;
                 }
                 let fin = beta1_common::tile::pack_index_len((carte::BLOC * carte::BLOC) as usize) as u64;
@@ -507,7 +507,7 @@ pub(super) fn carte_demander(
     // Une requête par plage de tuiles voisines dans le fichier du paquet.
     'paquets: for (pq, morceaux) in a_lire {
         for plage in plages::regrouper(morceaux, plages::ECART, plages::MAX) {
-            if pause || *en_vol >= EN_VOL_MAX {
+            if pause || *en_vol >= crate::reseau::permises(EN_VOL_MAX) {
                 break 'paquets;
             }
             let id = *prochaine;
@@ -537,7 +537,7 @@ fn precharger(carte_res: &mut CarteRes, requetes: &Requetes<Requete>, p: &Public
         carte_res.a_precharger = complets;
     }
     if let Some((_, recus)) = carte_res.nationaux {
-        while carte_res.lances.saturating_sub(recus) < COMPLETS_EN_VOL
+        while carte_res.lances.saturating_sub(recus) < crate::reseau::permises(COMPLETS_EN_VOL) as u32
             && let Some(pq) = carte_res.a_precharger.pop()
         {
             requetes.get_essentiel(Requete::PaquetComplet(pq.0, pq.1, pq.2), &p.url_tiles(&carte::chemin(pq)));

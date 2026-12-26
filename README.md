@@ -67,6 +67,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F5 · F6 | Affichage Dissuasion · menu Filtres : couches et catégories de lieux de la carte |
 | F7 | Encyclopédie : une fiche par unité, arme, munition, construction, ressource, formation, bâtiment, lieu et ordre, avec son modèle qui tourne ; un nom précédé de « › » mène à sa fiche |
 | F8 | Prévisions : la météo des deux prochains jours au centre de la vue, les marées de la côte la plus proche et la lune sur deux semaines |
+| F9 | Organigramme : les formations, à terre et à bord de chaque navire ; un clic sur un nom choisit la formation entière (encore à bord, elle fera son ordre à terre), « Voir » y porte la caméra ; la sélection s'y détache ou s'y rattache |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
 
@@ -74,7 +75,7 @@ Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a a
 
 ## Éditeur de scénario
 
-L'éditeur pose des soldats, des véhicules, des aéronefs, des navires, des constructions déjà bâties et des dépôts sur la carte en 3D, avec leur cap, et écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Au menu, **Éditeur de scénario** choisit le serveur qui donne le contenu (ce qu'on peut poser, les modèles 3D) : le serveur officiel, ou un serveur de la liste ; le client se relance alors en éditeur et demande le scénario à ouvrir (Annuler : en commencer un nouveau). En ligne de commande :
+L'éditeur pose des soldats, des véhicules, des formations entières (section, compagnie, régiment), des aéronefs, des navires, des constructions déjà bâties, des dépôts et des bâtiments sur la carte en 3D, avec leur cap, et écrit le fichier TOML du scénario d'un mod (`mods/<mod>/scenarios/<nom>.toml` de [beta1-server](https://github.com/labatailledefrance/beta1-server)). Au menu, **Éditeur de scénario** choisit le serveur qui donne le contenu (ce qu'on peut poser, les modèles 3D) : le serveur officiel, ou un serveur de la liste ; le client se relance alors en éditeur et demande le scénario à ouvrir (Annuler : en commencer un nouveau). En ligne de commande :
 
 ```
 labatailledefrance --editeur [scenario.toml]
@@ -82,7 +83,13 @@ labatailledefrance --editeur [scenario.toml]
 
 Un fichier qui n'existe pas encore part d'un scénario vide, écrit au premier enregistrement ; le fichier est réécrit sans perte (commentaires, ordre et mise en forme gardés). Pour un mod qui ajoute des types, lancer un serveur local sur ce mod (`--mods`, `--scenario`) et pointer `LBDF_SERVEUR` et `LBDF_WS` dessus. « Menu principal », dans la barre du haut, ramène au menu.
 
-Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement libre de son gabarit n'est à portée (un chasseur prend aussi un emplacement gros porteur, pas l'inverse). Un navire se pose sur l'eau ; nommé, il peut porter des groupes et, s'il a un radier, des embarcations posées après lui (« À bord de », dans leurs propriétés). Les formations du scénario (`[[scenario.formations]]`) sont gardées telles quelles, sans être montrées.
+Une construction s'accroche à ses voisines comme au jeu (bout à bout, flanc contre flanc, ou dessus si elle s'empile). Elle passe en vermillon quand le serveur la refuserait au démarrage : sur l'eau ou un bâtiment, sans l'élément du dessous, sur une autre construction, ou, pour un emplacement d'avion, sans piste en dur à portée. Un avion passe en vermillon quand aucun emplacement libre de son gabarit n'est à portée (un chasseur prend aussi un emplacement gros porteur, pas l'inverse). Un navire se pose sur l'eau ; nommé, il peut porter des groupes et des formations, des aéronefs sur son pont d'envol et, s'il a un radier, des embarcations posées après lui (« À bord de », dans leurs propriétés). Ses propriétés donnent aussi son nom affiché, ses stocks en cale, sa soute d'aviation et ses colons ; surchargé, il passe en vermillon. Un aéronef a un armement et, s'il porte du fret, une cargaison. Les SNLE en patrouille, sans position, sont une liste du panneau de droite.
+
+Une **formation** se pose d'un clic avec toutes ses subordonnées : l'éditeur montre chacun de ses membres là où le serveur le posera. Elle a un modèle, un régiment (facultatif) et peut être à bord d'un navire. « Décomposer », dans ses propriétés, la remplace par ses subordonnées directes (un régiment par ses compagnies, une compagnie par ses sections), chacune à sa place, pour les déplacer une à une ; plus rien ne les commande alors ensemble.
+
+Un clic sur un **bâtiment du monde**, sans outil en main, dit ce qu'en sait la BD TOPO et permet de le retirer, de l'endommager au départ ou d'y mettre une poche de survivants. La palette en propose quatre à ajouter (maison, immeuble, hangar, blockhaus), dont on change ensuite les dimensions, les étages, la porte, la nature et l'usage. Le monde montre le résultat comme en partie.
+
+Les **lieux** de la palette (port, gare, hôpital, ou une catégorie qu'apporte un mod) s'ajoutent à ceux de la carte ; un lieu qui a un type sert comme les autres, une fois sa garnison sur place.
 
 Des constructions choisies ensemble s'enregistrent en **plan de pose** (panneau de la sélection, « Plan de pose ») : le fichier `plans/<identifiant>.toml` du mod, que les joueurs trouvent dans l'onglet « Plans » de l'affichage Construction et posent d'un clic. Son nom s'écrit dans les textes du mod (`plan-<identifiant>`).
 

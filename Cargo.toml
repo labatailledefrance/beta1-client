@@ -11,7 +11,7 @@ publish = false
 
 # Versions exactes, les dernières publiées.
 [dependencies]
-beta1-common = { version = "=0.135.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.135.0" }
+beta1-common = { version = "=0.140.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.140.0" }
 # Empreinte de l'index national, vérifiée contre le MANIFESTE (même version que beta1-common).
 blake3 = "=1.8.9"
 # Client natif (F-04 : le navigateur est abandonné ; Linux, Windows et macOS) :
@@ -27,8 +27,8 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 # Triangulation des toits (emprises à trous), comme P-26 ; licence ISC.
 earcutr = "=0.5.0"
 # Textures des véhicules et des constructions (JPEG), en Rust pur, comme beta1-assets.
-zune-jpeg = "=0.5.15"
-zune-core = "=0.5.4"
+zune-jpeg = "=0.5.17"
+zune-core = "=0.5.5"
 # publications.json du serveur de données (H-06).
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -47,7 +47,7 @@ rustls-platform-verifier = "=0.7.1"
 # l'ordre et la mise en forme, sélecteur de fichier du système (Finder, Explorateur ; sous
 # Linux, par le portail du bureau, libdbus chargée à l'exécution).
 bevy_egui = { version = "=0.43.2", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
-toml_edit = "=0.25.21"
+toml_edit = "=0.25.22"
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 
 [dev-dependencies]

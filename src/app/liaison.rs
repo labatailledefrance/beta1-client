@@ -1,10 +1,12 @@
 //! Liaison avec le serveur : WebSocket, cache sur disque, requêtes au serveur de données, vue et unités suivies envoyées.
 
+use beta1_common::protocol::NiveauLiaison;
+
 #[allow(unused_imports)]
 use super::*;
 
 /// Ce qu'une autre source que la connexion change à l'état reçu : la scène du fond du menu
-/// (connexion simulée, comme une partie), les réglages qui demandent de repeindre les couches.
+/// (connexion simulée, comme une partie), les réglages qui demandent de repeindre les couches, l'éditeur.
 /// L'état reçu n'est écrit qu'ici.
 #[derive(Message, Debug, Clone)]
 pub(crate) enum ModifierEtat {
@@ -16,6 +18,8 @@ pub(crate) enum ModifierEtat {
     Recevoir(u64, Vec<Vec<u8>>),
     /// Couleurs changées (daltonisme) : les couches de la carte se repeignent.
     Repeindre,
+    /// Dégâts des bâtiments d'une tile dans le scénario édité : l'état de chacun ; `None` : tous intacts.
+    Degats(beta1_common::geo::TileId, Option<Vec<u8>>),
 }
 
 /// Réponse du serveur à une demande du joueur (vote) : au panneau qui l'a faite.
@@ -51,6 +55,12 @@ pub(super) fn modifier_etat(mut lus: MessageReader<ModifierEtat>, mut state: Res
                 s.version_densites += 1;
                 s.version_comptes += 1;
             }
+            ModifierEtat::Degats(t, etats) => {
+                match etats {
+                    Some(e) => s.degats.insert(*t, std::sync::Arc::new(e.clone())),
+                    None => s.degats.remove(t),
+                };
+            }
         }
     }
 }
@@ -83,7 +93,13 @@ pub struct Polices {
 /// Réponse de la sonde de `GET /etat` : l'état et la latence (ms).
 pub(super) type ReponseSonde = ((), Result<(Etat, u32), String>);
 
-pub(super) fn poll_network(connection: Option<NonSend<Connection>>, mut state: ResMut<StateRes>) {
+/// Vide la file du WebSocket dans l'état ; ménage les tiles quand le serveur dit que le lien ne suit plus, sauf
+/// derrière l'écran de chargement, qui les attend.
+pub(super) fn poll_network(
+    connection: Option<NonSend<Connection>>,
+    chargement: Res<ChargementRes>,
+    mut state: ResMut<StateRes>,
+) {
     let Some(connection) = connection else { return };
     for e in connection.drain() {
         match e {
@@ -91,6 +107,7 @@ pub(super) fn poll_network(connection: Option<NonSend<Connection>>, mut state: R
             NetEvent::Closed => state.0.close(),
         }
     }
+    crate::reseau::menager(chargement.0.ferme && state.0.liaison >= NiveauLiaison::TilesUneAUne);
 }
 
 /// Attente au plus de l'état du serveur avant de choisir le dossier du cache (s).

@@ -12,7 +12,7 @@ use super::routes::{RoutesMaillees, poser_ponts};
 use super::{Terrain, Tuile, boisement, distance};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::arbres::Palier;
-use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, RouteExt, SolExt};
+use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, SolExt};
 use crate::vue::Vue;
 use crate::{grain, relief, sol};
 
@@ -121,22 +121,23 @@ pub(super) fn mailler(
     percer(v, t, &etat.0, &mut mats_routes);
 }
 
-/// Matériau des routes, aux réglages de l'affichage reçu.
+/// Matériaux des routes, aux réglages de l'affichage reçu.
 fn habiller_routes(t: &mut Terrain, mats_routes: &mut Assets<MatRoute>) {
     let marquage = &t.reglages_routes.marquage;
-    match &t.mat_routes {
-        None => t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(marquage))),
-        Some(h) if t.affichage_montre != t.affichage_appris => {
+    if t.mat_routes.is_none() {
+        t.mat_routes = Some(mats_routes.add(crate::rendu::mat_route(marquage)));
+    } else if t.affichage_montre != t.affichage_appris {
+        for h in t.mats_routes() {
             if let Some(mut m) = mats_routes.get_mut(h) {
-                m.extension = RouteExt::new(marquage);
+                m.extension.regler(marquage);
             }
         }
-        Some(_) => return,
     }
     t.affichage_montre = t.affichage_appris;
 }
 
-/// Oublie les tiles loin du point visé : données, entités et maillages.
+/// Oublie les tiles loin du point visé, et celles qu'une nouvelle version vient de remplacer : données, entités et
+/// maillages.
 fn oublier(
     commands: &mut Commands,
     t: &mut Terrain,
@@ -148,31 +149,35 @@ fn oublier(
     let au_dela = oubli();
     let loin: Vec<TileId> =
         t.tiles.keys().filter(|id| centre.distance(Pos { tile: **id, local: [0.0, 0.0] }) > au_dela).copied().collect();
+    let mut parties = std::mem::take(&mut t.retouches.remplacees);
     for id in loin {
-        if let Some(Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, .. }) =
-            t.tiles.remove(&id)
-        {
-            if let Some(r) = routes_maillees {
-                r.rendre(meshes);
-            }
-            for (e, h, _) in arbres_faits.into_iter().flatten() {
-                commands.entity(e).despawn();
-                if let Some(h) = h {
-                    meshes.remove(&h);
-                }
-            }
-            if let Some((m, i)) = mat_sol {
-                mats_sol.remove(&m);
-                images.remove(&i);
-            }
-            if let Some(e) = entite {
-                commands.entity(e).despawn();
-            }
-            if let Some(m) = mesh {
-                meshes.remove(&m);
-            }
-            pose.rendre(commands, meshes);
+        t.retouches.relues.remove(&id);
+        parties.extend(t.tiles.remove(&id));
+    }
+    for tuile in parties {
+        let Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, .. } = tuile else {
+            continue;
+        };
+        if let Some(r) = routes_maillees {
+            r.rendre(meshes);
         }
+        for (e, h, _) in arbres_faits.into_iter().flatten() {
+            commands.entity(e).despawn();
+            if let Some(h) = h {
+                meshes.remove(&h);
+            }
+        }
+        if let Some((m, i)) = mat_sol {
+            mats_sol.remove(&m);
+            images.remove(&i);
+        }
+        if let Some(e) = entite {
+            commands.entity(e).despawn();
+        }
+        if let Some(m) = mesh {
+            meshes.remove(&m);
+        }
+        pose.rendre(commands, meshes);
     }
 }
 
@@ -258,6 +263,7 @@ fn faire_relief(
         routes,
         routes_maillees,
         creuse,
+        roussi,
         ..
     }) = t.tiles.get_mut(&id)
     else {
@@ -289,12 +295,12 @@ fn faire_relief(
                     .id(),
             );
             // Routes (C-09) : enfants du relief, à la même place, rendues avec lui.
-            if let (Some(e), Some(mat)) = (*entite, &mat_routes) {
+            if let (Some(e), Some(mat)) = (*entite, roussi.routes.as_ref().or(mat_routes.as_ref())) {
                 if let Some(r) = routes.take() {
                     *routes_maillees = Some(RoutesMaillees::new(*r, meshes));
                 }
                 if let Some(r) = routes_maillees {
-                    r.poser(commands, e, mat);
+                    r.poser(commands, (id, e), mat);
                 }
             }
         }

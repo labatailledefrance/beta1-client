@@ -77,7 +77,6 @@ pub(super) fn creuser(t: &mut Terrain, etat: &ClientState) {
 /// Perce les routes et les ponts sous les cratères, dans les tranchées et aux travées tombées, les plus
 /// proches du point visé d'abord ; ils sont donnés au shader dans le repère du rendu.
 pub(super) fn percer(v: &Vue, t: &Terrain, etat: &ClientState, mats: &mut Assets<MatRoute>) {
-    let Some(h) = &t.mat_routes else { return };
     let mut trous: Vec<(f32, [Vec4; 2])> = Vec::new();
     let mut trou = |p: Pos, rayon: f32, [bas, haut]: [f32; 2]| {
         let m = v.monde(p);
@@ -105,10 +104,12 @@ pub(super) fn percer(v: &Vue, t: &Terrain, etat: &ClientState, mats: &mut Assets
     // Dans un ordre qui ne dépend pas du point visé : la liste ne change que si les trous changent.
     trous.sort_unstable_by(|a, b| a.1[0].x.total_cmp(&b.1[0].x).then(a.1[0].y.total_cmp(&b.1[0].y)));
     let trous: Vec<[Vec4; 2]> = trous.into_iter().map(|x| x.1).collect();
-    if mats.get(h).is_some_and(|m| !m.extension.est_perce(&trous))
-        && let Some(mut m) = mats.get_mut(h)
-    {
-        crate::rendu::percer(&mut m, &trous);
+    for h in t.mats_routes() {
+        if mats.get(h).is_some_and(|m| !m.extension.est_perce(&trous))
+            && let Some(mut m) = mats.get_mut(h)
+        {
+            crate::rendu::percer(&mut m, &trous);
+        }
     }
 }
 

@@ -1,69 +1,18 @@
 //! Lieux d'intérêt sur la carte et le globe (C-02), en logique pure :
 //! catégories affichées, boutons, ce qu'on écrit en clair.
 //!
-//! Un bouton par catégorie ; l'état est gardé dans les préférences du joueur,
-//! rien côté serveur. Les catégories denses (mairies, gares, pistes, ports,
-//! hôpitaux) ne s'affichent qu'à une échelle assez fine, et les sites militaires
-//! (des centaines) qu'à l'échelle d'une région, faute encore de critère
-//! d'importance dans les données ; les mairies sont masquées par défaut.
+//! Les catégories et leurs symboles viennent du mod ([`Categories`]). Un bouton par catégorie ; ce que le joueur
+//! change est gardé dans ses préférences, rien côté serveur. De loin, seuls les lieux les plus importants
+//! d'une catégorie se montrent ([`crate::importance`]).
 
+use std::collections::BTreeMap;
+
+use beta1_common::affichage::Affichage;
+use beta1_common::affichage::lieux::{self as aff, CategorieLieux};
+use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::lieux::{CATEGORIES, Lieu, Lieux};
 use beta1_common::protocol::{DepotVue, Garde};
-
-/// Nom affiché de chaque catégorie (ordre de [`CATEGORIES`]).
-pub const NOMS: [&str; 14] = [
-    "CTM",
-    "FOB",
-    "Centrales nucléaires",
-    "Barrages",
-    "Pistes",
-    "Gares",
-    "Ports",
-    "Mairies",
-    "Survivants",
-    "Militaire",
-    "Raffineries",
-    "Armement",
-    "Hôpitaux",
-    "Eau potable",
-];
-
-/// Icône de chaque catégorie (`icones/lieux/<icone>.png` de la publication d'assets).
-pub const ICONES: [&str; 14] = [
-    "ctm",
-    "fob",
-    "cnpe",
-    "barrage",
-    "base-aerienne",
-    "gare",
-    "port",
-    "mairie",
-    "survivants",
-    "base-militaire",
-    "raffinerie",
-    "usine-armement",
-    "hopital",
-    "eau-potable",
-];
-
-/// Couleur (sRGB) du symbole de chaque catégorie.
-pub const COULEURS: [[u8; 3]; 14] = [
-    [230, 60, 60],
-    [80, 200, 255],
-    [255, 220, 60],
-    [90, 140, 255],
-    [200, 200, 230],
-    [210, 120, 255],
-    [60, 200, 200],
-    [240, 240, 240],
-    [120, 255, 120],
-    [150, 170, 90],
-    [255, 150, 60],
-    [200, 80, 40],
-    [255, 90, 160],
-    [80, 170, 255],
-];
 
 /// Forme du symbole d'une catégorie, au centre de son cercle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,38 +26,59 @@ pub enum Forme {
     Hexagone,
 }
 
-/// Couleurs pour daltoniens (palette d'Okabe et Ito) et formes de chaque catégorie : la
-/// couleur seule ne suffit pas à distinguer quatorze catégories, la paire (couleur, forme),
-/// si (WCAG 1.4.1). Ordre de [`CATEGORIES`].
-pub const DALTONISME: [([u8; 3], Forme); 14] = {
+/// Formes, dans l'ordre de celles de l'affichage ([`aff::FORMES`]).
+const FORMES: [Forme; aff::FORMES.len()] =
+    [Forme::Rond, Forme::Carre, Forme::Triangle, Forme::Losange, Forme::Plus, Forme::Sautoir, Forme::Hexagone];
+
+/// Couleurs pour daltoniens (Okabe et Ito), dans l'ordre de celles de l'affichage
+/// ([`aff::PALETTE`]).
+const PALETTE: [[u8; 3]; aff::PALETTE.len()] = {
     use crate::accessibilite::okabe_ito::*;
-    [
-        (VERMILLON, Forme::Carre),
-        (BLEU, Forme::Losange),
-        (JAUNE, Forme::Triangle),
-        (BLEU_CIEL, Forme::Carre),
-        (BLANC, Forme::Plus),
-        (POURPRE, Forme::Hexagone),
-        (BLEU_CIEL, Forme::Losange),
-        (BLANC, Forme::Rond),
-        (VERT_BLEU, Forme::Rond),
-        (VERT_BLEU, Forme::Sautoir),
-        (ORANGE, Forme::Triangle),
-        (VERMILLON, Forme::Sautoir),
-        (VERMILLON, Forme::Plus),
-        (BLEU, Forme::Rond),
-    ]
+    [BLANC, ORANGE, BLEU_CIEL, VERT_BLEU, JAUNE, BLEU, VERMILLON, POURPRE]
 };
 
-/// Couleur (sRGB) du symbole de la catégorie `cat`, pour daltoniens ou non.
-pub fn couleur(cat: u8, daltonisme: bool) -> [u8; 3] {
-    let k = usize::from(cat).min(COULEURS.len() - 1);
-    if daltonisme { DALTONISME[k].0 } else { COULEURS[k] }
-}
+/// Catégories de lieux du serveur, dans l'ordre de leurs codes : celles de la chaîne, puis celles de ses mods.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Categories(Vec<CategorieLieux>);
 
-/// Forme du symbole de la catégorie `cat` : un rond sans les couleurs pour daltoniens.
-pub fn forme(cat: u8, daltonisme: bool) -> Forme {
-    if daltonisme { DALTONISME[usize::from(cat).min(DALTONISME.len() - 1)].1 } else { Forme::Rond }
+impl Categories {
+    /// Celles du catalogue `c`, telles que l'affichage `a` les montre ; ce qu'il ne décrit pas est gris, et se voit.
+    pub fn new(c: &Catalogue, a: &Affichage) -> Categories {
+        let inconnue = |id: &str| CategorieLieux {
+            id: id.to_owned(),
+            icone: id.to_owned(),
+            couleur: [200; 3],
+            daltonisme: (0, 0),
+            visible: true,
+            nommee: false,
+            ecart: 0,
+        };
+        Categories(
+            c.categories_lieux().map(|id| a.categorie_lieux(id).cloned().unwrap_or_else(|| inconnue(id))).collect(),
+        )
+    }
+
+    /// Catégorie de code `code`.
+    pub fn get(&self, code: u8) -> Option<&CategorieLieux> {
+        self.0.get(usize::from(code))
+    }
+
+    /// Couleur (sRGB) du symbole de la catégorie `code`, pour daltoniens ou non.
+    pub fn couleur(&self, code: u8, daltonisme: bool) -> [u8; 3] {
+        self.get(code).map_or(PALETTE[0], |c| if daltonisme { PALETTE[usize::from(c.daltonisme.0)] } else { c.couleur })
+    }
+
+    /// Forme du symbole de la catégorie `code` : un rond sans les couleurs pour daltoniens, qui ne se distinguent que par
+    /// paires (couleur, forme) (WCAG 1.4.1).
+    pub fn forme(&self, code: u8, daltonisme: bool) -> Forme {
+        self.get(code).filter(|_| daltonisme).map_or(Forme::Rond, |c| FORMES[usize::from(c.daltonisme.1)])
+    }
+
+    /// Pour chaque catégorie, à `echelle` mètres par pixel, l'écart (m) sous lequel un lieu ne se montre pas
+    /// ([`crate::importance`]) ; `None` : le joueur l'a masquée.
+    pub fn montrees(&self, boutons: &Boutons, echelle: f32) -> Vec<Option<f32>> {
+        self.0.iter().map(|c| boutons.visible(c).then_some(f32::from(c.ecart) * echelle)).collect()
+    }
 }
 
 /// Sommets d'une forme dans un cercle de rayon 1, dans le plan (x, y) ; fermée (le premier
@@ -132,34 +102,10 @@ pub fn sommets(f: Forme) -> Option<Vec<[f32; 2]>> {
     }
 }
 
-/// Catégories denses : seulement de près.
-const DENSES: [&str; 5] = ["mairies", "gares", "aerien", "ports", "hopitaux"];
-/// Échelle (m par pixel) au-delà de laquelle les catégories denses sont cachées.
-pub const ECHELLE_DENSE: f32 = 60.0;
-/// Catégories nombreuses : jusqu'à l'échelle d'une région.
-const NOMBREUSES: [&str; 1] = ["militaire"];
-/// Échelle (m par pixel) au-delà de laquelle les catégories nombreuses sont cachées.
-pub const ECHELLE_NOMBREUSE: f32 = 400.0;
-/// Catégories dont le nom est écrit sur la carte.
-const NOMMEES: [&str; 3] = ["fob", "ctm", "survivants"];
 /// Échelle (m par pixel) au-delà de laquelle aucun nom n'est écrit (globe entier).
 pub const ECHELLE_NOMS: f32 = 4_000.0;
-/// Catégories masquées par défaut.
-const MASQUEES: [&str; 1] = ["mairies"];
-
-fn est(c: u8, liste: &[&str]) -> bool {
-    CATEGORIES.get(usize::from(c)).is_some_and(|n| liste.contains(n))
-}
-
-/// Catégorie dense.
-pub fn dense(c: u8) -> bool {
-    est(c, &DENSES)
-}
-
-/// Nom écrit sur la carte.
-pub fn nommee(c: u8) -> bool {
-    est(c, &NOMMEES)
-}
+/// Catégorie des mairies.
+const MAIRIES: &str = "mairies";
 
 /// Écart au plus entre un dépôt de mairie et le lieu « mairie » qui lui donne son nom (m).
 const PORTEE_NOM: f32 = 100.0;
@@ -211,7 +157,9 @@ fn lieu_des_stocks(lieux: &Lieux, g: Garde, pos: Pos) -> Option<usize> {
         Garde::Depot(_) => (false, PORTEE_STOCKS),
         _ => return None,
     };
-    let mut siennes = (0..CATEGORIES.len() as u8).filter(|c| est(*c, &["mairies"]) == mairie);
+    let derniere = lieux.lieux().last()?.categorie;
+    let est_mairie = |c: u8| CATEGORIES.get(usize::from(c)) == Some(&MAIRIES);
+    let mut siennes = (0..=derniere).filter(|c| est_mairie(*c) == mairie);
     siennes.find_map(|c| proche(lieux, c, pos, portee))
 }
 
@@ -246,61 +194,96 @@ pub fn bulle(nom: &str, genre: &str, garnison: Option<String>, dessous: &[String
     lignes.into_iter().chain(dessous.iter().map(String::as_str)).collect::<Vec<&str>>().join("\n")
 }
 
-/// Boutons : une catégorie visible ou non.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Boutons(pub [bool; 14]);
-
-impl Default for Boutons {
-    fn default() -> Boutons {
-        Boutons(std::array::from_fn(|k| !est(k as u8, &MASQUEES)))
-    }
-}
+/// Ce que le joueur montre ou masque, par identifiant de catégorie : ce qu'il n'a pas changé suit le mod.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Boutons(BTreeMap<String, bool>);
 
 impl Boutons {
-    /// Depuis le texte gardé dans les préférences (`1` ou `0` par catégorie) ; défaut si illisible.
+    /// Depuis le texte gardé dans les préférences (« mairies=1 ports=0 ») ; ce qui est illisible est ignoré.
     pub fn lire(s: &str) -> Boutons {
-        let b: Vec<bool> = s.bytes().map(|o| o == b'1').collect();
-        if b.len() == 14 && s.bytes().all(|o| o == b'0' || o == b'1') {
-            Boutons(std::array::from_fn(|k| b[k]))
-        } else {
-            Boutons::default()
-        }
+        let choix = |mot: &str| {
+            let (id, v) = mot.split_once('=')?;
+            Some((
+                id.to_owned(),
+                match v {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                },
+            ))
+        };
+        Boutons(s.split_whitespace().filter_map(choix).collect())
     }
 
     /// Texte à garder.
     pub fn ecrire(&self) -> String {
-        self.0.iter().map(|&v| if v { '1' } else { '0' }).collect()
+        let mots: Vec<String> = self.0.iter().map(|(id, v)| format!("{id}={}", u8::from(*v))).collect();
+        mots.join(" ")
     }
 
-    /// Lieu de catégorie `c` affiché à l'échelle `echelle`.
-    pub fn affiche(&self, c: u8, echelle: f32) -> bool {
-        let limite = if dense(c) {
-            ECHELLE_DENSE
-        } else if est(c, &NOMBREUSES) {
-            ECHELLE_NOMBREUSE
+    /// La catégorie `c` se voit.
+    pub fn visible(&self, c: &CategorieLieux) -> bool {
+        self.0.get(&c.id).copied().unwrap_or(c.visible)
+    }
+
+    /// Montre ou masque la catégorie `c`.
+    pub fn basculer(&mut self, c: &CategorieLieux) {
+        let voulu = !self.visible(c);
+        if voulu == c.visible {
+            self.0.remove(&c.id);
         } else {
-            f32::INFINITY
-        };
-        self.0.get(usize::from(c)).copied().unwrap_or(false) && echelle <= limite
+            self.0.insert(c.id.clone(), voulu);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use beta1_common::catalogue::Contenu;
+
     use super::*;
+
+    /// Des gares serrées, des mairies masquées, et une catégorie d'un mod.
+    fn categories() -> Categories {
+        let categorie = |id: &str, daltonisme, visible, ecart| CategorieLieux {
+            id: id.into(),
+            icone: "gare".into(),
+            couleur: [210, 120, 255],
+            daltonisme,
+            visible,
+            nommee: false,
+            ecart,
+        };
+        let lieux = vec![
+            categorie("gares", (7, 6), true, 32),
+            categorie("mairies", (0, 0), false, 0),
+            categorie("musees", (1, 1), true, 0),
+        ];
+        let x = crate::batiments::tests::avec_lieux(lieux);
+        let c = Catalogue::new(Contenu { categories_lieux: vec!["musees".into()], ..Contenu::default() }).unwrap();
+        Categories::new(&c, &x)
+    }
 
     #[test]
     fn boutons() {
-        let b = Boutons::default();
-        assert!(!b.0[7], "mairies masquées par défaut");
-        assert!(b.0[1]);
+        let c = categories();
+        let code = |id: &str| (0..15).find(|k| c.get(*k).is_some_and(|x| x.id == id)).unwrap();
+        let (gares, mairies, musees) = (code("gares"), code("mairies"), code("musees"));
+        assert_eq!(musees, 14, "à la suite de celles de la chaîne");
+        let mut b = Boutons::default();
+        let montree = |b: &Boutons, k: u8, echelle: f32| c.montrees(b, echelle)[usize::from(k)];
+        assert_eq!((montree(&b, gares, 100.0), montree(&b, musees, 100.0)), (Some(3_200.0), Some(0.0)));
+        assert_eq!(montree(&b, mairies, 1.0), None, "masquées par le mod");
+        b.basculer(c.get(mairies).unwrap());
+        b.basculer(c.get(gares).unwrap());
+        assert_eq!((montree(&b, mairies, 1.0), montree(&b, gares, 1.0)), (Some(0.0), None));
+        assert_eq!(b.ecrire(), "gares=0 mairies=1");
         assert_eq!(Boutons::lire(&b.ecrire()), b);
-        assert_eq!(Boutons::lire("n'importe quoi"), b);
-        assert!(b.affiche(1, 10_000.0), "la FOB se voit du globe");
-        assert!(b.affiche(6, 10.0) && !b.affiche(6, 500.0), "ports : seulement de près");
-        assert!(b.affiche(9, 300.0) && !b.affiche(9, 1_500.0), "militaire : jusqu'à une région");
-        assert!(b.affiche(2, 20_000.0), "centrales : jusqu'au globe");
-        assert!(nommee(1) && !nommee(6));
+        b.basculer(c.get(gares).unwrap());
+        assert_eq!(b.ecrire(), "mairies=1", "revenu à ce que dit le mod");
+        // L'ancienne préférence, un chiffre par catégorie, ou n'importe quoi.
+        assert_eq!(Boutons::lire("11111110111111"), Boutons::default());
+        assert_eq!(Boutons::lire("gares=oui ports"), Boutons::default());
     }
 
     #[test]
@@ -318,15 +301,12 @@ mod tests {
     }
 
     #[test]
-    fn paires_distinctes_pour_daltoniens() {
-        for (k, a) in DALTONISME.iter().enumerate() {
-            for b in &DALTONISME[k + 1..] {
-                assert_ne!(a, b, "deux catégories avec la même couleur et la même forme");
-            }
-        }
-        assert_eq!(forme(1, false), Forme::Rond);
-        assert_eq!(couleur(1, false), COULEURS[1]);
-        assert_ne!(couleur(1, true), COULEURS[1]);
+    fn symboles_pour_daltoniens_ou_non() {
+        let c = categories();
+        assert_eq!((c.forme(5, false), c.couleur(5, false)), (Forme::Rond, [210, 120, 255]));
+        assert_eq!((c.forme(5, true), c.couleur(5, true)), (Forme::Hexagone, crate::accessibilite::okabe_ito::POURPRE));
+        // Une catégorie que l'affichage ne décrit pas se voit quand même.
+        assert_eq!((c.forme(6, true), c.get(6).map(|x| x.visible), c.get(15)), (Forme::Rond, Some(true), None));
         let t = sommets(Forme::Triangle).unwrap();
         assert_eq!(t.len(), 4);
         assert!((t[0][1] - 1.0).abs() < 1e-6, "pointe en haut");

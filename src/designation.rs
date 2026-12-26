@@ -349,6 +349,16 @@ impl<'a> Contexte<'a> {
         selection::lointaines(&self.sel.selection, proches, &self.state.de_loin())
     }
 
+    /// Unités choisies encore à bord d'un navire (G-06), si toute la sélection est une formation : elle fera son ordre
+    /// une fois à terre. Des hommes pris un par un, eux, ne le recevraient pas.
+    pub fn embarquees(&self) -> Vec<u32> {
+        let a_bord = self.state.embarquees(&self.sel.selection.0);
+        if a_bord.is_empty() || self.state.organigramme.choisie(&self.sel.selection.0).is_none() {
+            return Vec::new();
+        }
+        a_bord.into_values().flatten().collect()
+    }
+
     /// Navires choisis que la haute mer sépare de `p` (G-01), à flot ou déjà au large : leur numéro, et s'ils sont
     /// des engins de débarquement, qui n'y vont pas.
     fn separes(&self, p: Pos) -> Vec<(u32, bool)> {
@@ -442,9 +452,9 @@ impl<'a> Contexte<'a> {
         crate::postes::diriger(&mut o, &self.unites, || crate::postes::tour_sous(self.state, p));
         crate::pompiers::diriger(&mut o, &self.unites, c, p, || self.feu_sous(p));
         // Les navires choisis y vont (une embarcation envoyée sur la grève s'y échoue), et
-        // les unités choisies de loin ; pas les engins de débarquement que la haute mer en sépare.
+        // les unités choisies de loin, ou encore à bord ; pas les engins de débarquement que la haute mer en sépare.
         let retenus: Vec<u32> = self.separes(p).into_iter().filter(|x| x.1).map(|x| x.0).collect();
-        for mut n in [self.navires_choisis(), self.lointaines()] {
+        for mut n in [self.navires_choisis(), self.lointaines(), self.embarquees()] {
             n.retain(|x| !retenus.contains(x));
             o.push((n, Consigne::Rejoindre { but: p }));
         }
@@ -1144,6 +1154,39 @@ mod tests {
 
     fn choisies(n: &[u32]) -> SelectionRes {
         SelectionRes { selection: crate::selection::Selection(n.iter().copied().collect()), ..default() }
+    }
+
+    /// Une formation encore à bord d'un navire (G-06) se commande : son ordre l'attend à terre. Quelques-uns de ses
+    /// hommes, non.
+    #[test]
+    fn une_formation_a_bord_recoit_un_ordre_entiere() {
+        use beta1_common::protocol::{CONSIGNE_TENIR, FormationVue, Plages};
+        let mut s = monde();
+        s.organigramme.recevoir(vec![FormationVue {
+            numero: 7,
+            modele: None,
+            echelon: beta1_common::catalogue::Echelon::Section,
+            parent: None,
+            ordinal: 1,
+            regiment: None,
+            membres: Plages(vec![(100, 103)]),
+            consigne: CONSIGNE_TENIR,
+            but: None,
+            propre: false,
+            dissoute: false,
+            navire: Some(11),
+        }]);
+        let but = BREST.offset([0.0, 60.0]);
+        let ordres = |n: &[u32]| {
+            let (sel, saisie, ex, terrain) =
+                (choisies(n), SaisieOrdre::default(), Extrapolees::default(), Terrain::default());
+            Contexte::new(&s, &sel, &saisie, &ex, &terrain, 1.5).droit(but)
+        };
+        assert_eq!(ordres(&[100, 101, 102]), [(vec![100, 101, 102], Consigne::Rejoindre { but })]);
+        assert_eq!(ordres(&[100, 101]), []);
+        let rien = SaisieOrdre::default();
+        assert_eq!(geste(&s, (&choisies(&[100, 101, 102]), &rien), 0.0, 60.0), (Geste::Aller, true));
+        assert_eq!(s.embarquees(&choisies(&[1, 100, 102]).selection.0), [(11, vec![100, 102])].into());
     }
 
     #[test]

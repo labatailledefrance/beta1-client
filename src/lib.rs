@@ -98,6 +98,7 @@ pub mod ouverture;
 pub mod passants;
 pub mod plages;
 pub mod poches;
+pub mod point_zero;
 pub mod pompiers;
 pub mod population;
 pub mod production;
@@ -159,6 +160,7 @@ mod fusees;
 pub mod grondement;
 /// Icônes de l'interface, depuis la publication d'assets.
 mod icones;
+pub mod importance;
 /// Couche des constructions utiles, partout, sur la carte.
 mod installations;
 mod interface;

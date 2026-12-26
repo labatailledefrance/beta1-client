@@ -1,8 +1,7 @@
 //! Ce que le serveur refuserait du scénario au démarrage, jugé dans l'éditeur pour le
 //! montrer avant l'enregistrement (G-06) : constructions sur l'eau, sans rien dessous ou
-//! sur l'emprise d'une autre, emplacements d'avion sans piste, avions sans emplacement,
-//! navires à terre, embarcations sans porteur (logique pure ; le terrain vient de
-//! l'appelant).
+//! sur l'emprise d'une autre, emplacements d'avion sans piste, avions sans emplacement
+//! (logique pure ; le terrain vient de l'appelant) ; la flotte est jugée par [`super::flotte`].
 
 use std::collections::BTreeMap;
 
@@ -13,7 +12,7 @@ use beta1_common::piste::{self, Piste, RefPiste};
 use beta1_common::pont::Dessous;
 use beta1_common::protocol::BATIE;
 
-use super::document::{Detail, Document, Genre, Id, pos_de};
+use super::document::{Detail, Document, Id, pos_de};
 use super::types::Types;
 use crate::constructions::{Accroche, EMPILE, Placement, Vue as VueConstruction, pistes, ponts, terrain_refuse};
 
@@ -63,7 +62,11 @@ pub(super) fn avions_sans_emplacement(
         .objets()
         .iter()
         .filter_map(|o| {
-            let Detail::Aeronef { genre, .. } = &o.detail else { return None };
+            // Sur le pont d'un navire, un avion n'en a pas besoin.
+            let Detail::Aeronef { genre, emport, .. } = &o.detail else { return None };
+            if emport.pont.is_some() {
+                return None;
+            }
             let f = c.aeronefs().iter().find(|a| a.id == *genre)?.voilure_fixe.as_ref()?;
             Some((o.id, (pos_de(o.lieu)?, f.gabarit)))
         })
@@ -75,52 +78,6 @@ pub(super) fn avions_sans_emplacement(
         .filter(|(k, _)| k.is_none())
         .map(|(_, (id, _))| (*id, "Aucun emplacement d'avion libre à portée et à son gabarit"))
         .collect()
-}
-
-/// Navires et passagers que le serveur refuserait au démarrage (comme `catalogue::compiler`) :
-/// nom en double, porteur introuvable, embarcation sans radier ; et un navire posé à terre
-/// (le serveur l'accepte, mais il n'en bougera pas). `constructible` : la case de 2 m `k`
-/// d'une tile est terre ferme (`None` : tile pas chargée).
-pub(super) fn refus_flotte(
-    doc: &Document,
-    types: &Types,
-    constructible: impl Fn(TileId, usize) -> Option<bool>,
-) -> Vec<(Id, &'static str)> {
-    let mut r = Vec::new();
-    let mut noms: Vec<&str> = Vec::new();
-    for o in doc.objets() {
-        if let Some(n) = o.detail.nom_navire() {
-            if noms.contains(&n) {
-                r.push((o.id, "Nom de navire en double"));
-            }
-            noms.push(n);
-        }
-        let porteur = doc.porteur(o);
-        if o.detail.a_bord().is_some() {
-            let Some(porteur) = porteur else {
-                r.push((o.id, "Aucun navire de ce nom (avant lui, pour une embarcation)"));
-                continue;
-            };
-            if let (Detail::Navire { genre, .. }, Detail::Navire { genre: g, .. }) = (&o.detail, &porteur.detail) {
-                let embarcation = types.navires.get(genre).is_some_and(|t| t.embarcation);
-                let radier = types.navires.get(g).is_some_and(|t| t.radier);
-                if types.pret && !(embarcation && radier) {
-                    r.push((o.id, "Pas une embarcation, ou son porteur n'a pas de radier"));
-                }
-            }
-        }
-        // À flot : pas sur une case où l'on construirait (terre ferme).
-        if o.id.genre == Genre::Navire
-            && porteur.is_none()
-            && let Some(p) = pos_de(o.lieu)
-        {
-            let case = |v: f32| ((v + 500.0) / 2.0).floor().clamp(0.0, 499.0) as usize;
-            if constructible(p.tile, case(p.local[1]) * 500 + case(p.local[0])) == Some(true) {
-                r.push((o.id, "À terre : un navire se pose sur l'eau"));
-            }
-        }
-    }
-    r
 }
 
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
@@ -196,9 +153,10 @@ pub(super) fn refus(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::editeur) mod tests {
     use super::*;
-    use crate::editeur::types::{TypeConstruction as TypeEditeur, TypeNavire};
+    use crate::editeur::document::Genre;
+    use crate::editeur::types::TypeConstruction as TypeEditeur;
     use beta1_common::catalogue::{
         Categorie, ClasseItineraire, Contenu, Emplacement, IdItineraire, IdRessource, IdUnite, PontDuGenie,
         TypeAeronef, TypeConstruction, TypeRessource, TypeUnite, UniteCompte, VoilureFixe,
@@ -407,7 +365,7 @@ mod tests {
     }
 
     /// Scénario d'essai : `corps` après l'en-tête.
-    fn document(corps: &str) -> Document {
+    pub fn document(corps: &str) -> Document {
         Document::lire(&format!(
             "[scenario]\ngraine = 1\ndensite_zombies = 0.0\ntype_zombie = \"ordinaire\"\nzones_peuplees = []\n\
              tiles_actives = []\nsans_zombie = []\n{corps}"
@@ -436,71 +394,12 @@ mod tests {
         let refusees = BTreeMap::from([(vues[1].0, "Sur l'eau, un bâtiment ou hors de la zone")]);
         let r = avions_sans_emplacement(&c, &doc, &vues, &refusees);
         assert_eq!(r.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [aeronef(1), aeronef(2)]);
+        // Sur le pont d'un navire, il n'en demande pas.
+        let au_pont = document(&(avion("rafale", 104500.0) + "pont = \"charles-de-gaulle\"\n"));
+        assert!(avions_sans_emplacement(&c, &au_pont, &[], &BTreeMap::new()).is_empty());
         // Trop loin (au-delà de la portée de l'emplacement) : sans emplacement.
         let loin = [vue(0, p.offset([400.0, 0.0]), PLACE_GROS, 0)];
         assert_eq!(avions_sans_emplacement(&c, &doc, &loin, &BTreeMap::new()).len(), 3);
-    }
-
-    fn navire(genre: &str, x: f64, nom: &str, a_bord: Option<&str>) -> String {
-        let a_bord = a_bord.map(|n| format!("a_bord = \"{n}\"\n")).unwrap_or_default();
-        format!(
-            "[[scenario.navires]]\nzone = \"LAMB93\"\nx = {x}\ny = 6829400.0\ntype = \"{genre}\"\nnom = \"{nom}\"\n{a_bord}"
-        )
-    }
-
-    #[test]
-    fn flotte_refusee_comme_au_serveur() {
-        let type_navire = |embarcation, radier| TypeNavire {
-            nom: String::new(),
-            modele: None,
-            longueur: 10.0,
-            largeur: 5.0,
-            embarcation,
-            radier,
-        };
-        let types = Types {
-            pret: true,
-            navires: BTreeMap::from([
-                ("pha".to_owned(), type_navire(false, true)),
-                ("fregate".to_owned(), type_navire(false, false)),
-                ("eda-r".to_owned(), type_navire(true, false)),
-            ]),
-            constructions: BTreeMap::from([(
-                "hesco".to_owned(),
-                TypeEditeur { nom: String::new(), indice: 0, categorie: Categorie::Defenses, niveaux: 2 },
-            )]),
-            ..Default::default()
-        };
-        let doc = document(
-            &[
-                navire("pha", 143200.0, "pha", None),
-                navire("eda-r", 143200.0, "eda-1", Some("pha")),
-                navire("fregate", 145200.0, "fregate", None),
-                // Embarcation à bord d'un navire sans radier.
-                navire("eda-r", 145200.0, "eda-2", Some("fregate")),
-                // Porteur inconnu.
-                navire("eda-r", 147200.0, "eda-3", Some("bpc")),
-                // Nom déjà pris.
-                navire("fregate", 147200.0, "pha", None),
-            ]
-            .concat(),
-        );
-        // La tile du dernier est à terre, les autres en mer.
-        let terre = pos_de(doc.objets()[5].lieu).unwrap().tile;
-        let r = refus_flotte(&doc, &types, |t, _| Some(t == terre));
-        let navire = |rang| Id { genre: Genre::Navire, rang };
-        assert_eq!(
-            r,
-            [
-                (navire(3), "Pas une embarcation, ou son porteur n'a pas de radier"),
-                (navire(4), "Aucun navire de ce nom (avant lui, pour une embarcation)"),
-                (navire(5), "Nom de navire en double"),
-                (navire(5), "À terre : un navire se pose sur l'eau"),
-            ]
-        );
-        // Catalogue pas encore reçu : les types ne sont pas jugés, les noms si.
-        let r = refus_flotte(&doc, &Types::default(), |_, _| None);
-        assert_eq!(r.iter().map(|(id, _)| id.rang).collect::<Vec<_>>(), [4, 5]);
     }
 
     #[test]
