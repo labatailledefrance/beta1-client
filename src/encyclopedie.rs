@@ -744,7 +744,9 @@ impl Livre<'_> {
             }
             entretien.ligne("Durée", format!("{} au plus, selon ce qu'il a volé", duree(e.travail.duree)));
         }
-        vec![s, chargements, armes, entretien]
+        let mut reparation = Section::new("Réparation, là où on l'entretient");
+        self.reparation(&mut reparation, &x.reparation);
+        vec![s, chargements, armes, entretien, reparation]
     }
 
     /// Ce que coûte la réparation d'une barre de vie entière, et sa durée.

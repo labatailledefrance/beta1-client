@@ -249,6 +249,8 @@ pub(in crate::editeur) mod tests {
             reconnaissance: 0.0,
             armes: vec![],
             vue_de_nuit: None,
+            souffle: [2.0, 4.0],
+            reparation: beta1_common::catalogue::Reparation { cout: vec![], duree: 14_400.0 },
         };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],

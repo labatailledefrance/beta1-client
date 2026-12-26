@@ -100,7 +100,7 @@ impl Vol {
 /// pour un aéronef, son vol.
 pub struct PoseVehicule {
     pub numero: u32,
-    /// Rang de la voiture dans un train ; 0 pour ce qui est d'un seul tenant.
+    /// Rang de la voiture dans un train ; 0 pour ce qui est d'un seul tenant ; [`EPAVE`] : ce qui en reste.
     pub voiture: u8,
     pub modele: String,
     pub centre: Vec3,
@@ -116,6 +116,15 @@ pub struct PoseVehicule {
     /// est alors posé par son centre, sans être relevé sur des roues.
     pub orientation: Option<Quat>,
 }
+
+/// Rang de l'épave d'un aéronef : noircie, affaissée sur le flanc (G-05).
+pub const EPAVE: u8 = u8::MAX;
+/// Gîte et piqué (rad) d'une épave.
+const COUCHEE: [f32; 2] = [0.2, 0.06];
+/// Part de la hauteur de ses roues qu'elle garde sous elle.
+const AFFAISSEE: f32 = 0.7;
+/// Couleur de la suie, sur les matériaux d'une épave.
+const SUIE: [f32; 3] = [0.13, 0.12, 0.11];
 
 /// Hausse du canon d'une pièce d'artillerie en route : le tube passe au-dessus de la cabine
 /// (CAESAR : 16° au moins).
@@ -201,6 +210,16 @@ pub(crate) struct ModelePret {
     pub modele: Modele,
     pub meshes: Vec<[Vec<MaillagePret>; 2]>,
     pub materiaux: Vec<Handle<StandardMaterial>>,
+    /// Les mêmes, couverts de suie, pour l'épave d'un aéronef ; vide : il n'en laisse pas.
+    noircis: Vec<Handle<StandardMaterial>>,
+}
+
+impl ModelePret {
+    /// Matériau `k` de la voiture `voiture`.
+    fn materiau(&self, voiture: u8, k: usize) -> Handle<StandardMaterial> {
+        let noirci = self.noircis.get(k).filter(|_| voiture == EPAVE);
+        noirci.or_else(|| self.materiaux.get(k)).cloned().unwrap_or_default()
+    }
 }
 
 /// Un sous-maillage envoyé au GPU et l'indice de son matériau.
@@ -217,12 +236,14 @@ pub(crate) fn preparer(
     images: &mut Assets<Image>,
     mats: &mut Assets<StandardMaterial>,
 ) -> ModelePret {
+    let vole = matches!(modele.genre, Genre::Avion | Genre::Helicoptere);
+    let mut noircis = Vec::new();
     let materiaux = modele
         .materiaux
         .iter_mut()
         .map(|m| {
             let [r, g, b, a] = m.couleur;
-            mats.add(StandardMaterial {
+            let materiau = StandardMaterial {
                 base_color: Color::linear_rgba(r, g, b, a),
                 base_color_texture: m.texture.take().map(|t| images.add(image(t))),
                 perceptual_roughness: 0.85,
@@ -231,7 +252,13 @@ pub(crate) fn preparer(
                 double_sided: true,
                 cull_mode: None,
                 ..default()
-            })
+            };
+            if vole {
+                let [sr, sg, sb] = SUIE;
+                let base_color = Color::linear_rgba(r * sr, g * sg, b * sb, a);
+                noircis.push(mats.add(StandardMaterial { base_color, reflectance: 0.05, ..materiau.clone() }));
+            }
+            mats.add(materiau)
         })
         .collect();
     let maillages = modele
@@ -239,7 +266,7 @@ pub(crate) fn preparer(
         .iter()
         .map(|p| [0, 1].map(|n| p.niveaux[n].iter().map(|s| (meshes.add(maillage(s)), s.materiau)).collect()))
         .collect();
-    ModelePret { modele, meshes: maillages, materiaux }
+    ModelePret { modele, meshes: maillages, materiaux, noircis }
 }
 
 /// Texture d'un modèle : répétée (chenilles, grilles), mipmaps et filtrage anisotrope.
@@ -493,13 +520,17 @@ fn charger(
     }
 }
 
-/// Pose les sous-maillages du niveau `niveau` d'une pièce.
-fn poser_niveau(commands: &mut Commands, pret: &ModelePret, k: usize, niveau: usize, piece: Entity) -> Vec<Entity> {
+/// Pose les sous-maillages du niveau `niveau` de la pièce `k` d'une voiture.
+fn poser_niveau(
+    commands: &mut Commands,
+    pret: &ModelePret,
+    (voiture, k, niveau): (u8, usize, usize),
+    piece: Entity,
+) -> Vec<Entity> {
     pret.meshes[k][niveau]
         .iter()
         .map(|(h, m)| {
-            let materiau = pret.materiaux.get(*m).cloned().unwrap_or_default();
-            commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(materiau), ChildOf(piece))).id()
+            commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(pret.materiau(voiture, *m)), ChildOf(piece))).id()
         })
         .collect()
 }
@@ -552,6 +583,26 @@ impl Mobiles {
     }
 }
 
+/// Où est la racine d'un modèle dont le point le plus bas est à `bas` : son centre, relevé sur ses roues si c'est un avion,
+/// qui a son origine au centre (pas une munition en vol), et son orientation ; une épave est affaissée sur le flanc.
+fn pose_racine(p: &PoseVehicule, genre: Genre, bas: f32, anim: Option<Anim>) -> Transform {
+    let epave = p.voiture == EPAVE;
+    let rotation = match (p.orientation, anim) {
+        (Some(q), _) => q,
+        (None, Some(a)) => a.rotation(p.cap),
+        (None, None) if epave => {
+            // D'un côté ou de l'autre, toujours le même.
+            let cote = if p.numero.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let [gite, pique] = COUCHEE;
+            Quat::from_rotation_z(p.cap) * Quat::from_rotation_y(pique) * Quat::from_rotation_x(cote * gite)
+        }
+        (None, None) => Quat::from_rotation_z(p.cap),
+    };
+    let releve = if genre == Genre::Avion && p.orientation.is_none() { -bas * p.echelle } else { 0.0 };
+    let releve = if epave { releve * AFFAISSEE } else { releve };
+    Transform::from_translation(p.centre + Vec3::Z * releve).with_rotation(rotation).with_scale(Vec3::splat(p.echelle))
+}
+
 /// Pose les véhicules et les aéronefs de [`PosesVehicules`] (après `dessiner`, dans `app`).
 pub(crate) fn poser(
     mut commands: Commands,
@@ -595,23 +646,14 @@ pub(crate) fn poser(
             (*a, vol.phase)
         });
         let niveau = usize::from(p.centre.distance(camera) / p.echelle > LOIN);
-        let rotation =
-            p.orientation.unwrap_or_else(|| anim.map_or(Quat::from_rotation_z(p.cap), |(a, _)| a.rotation(p.cap)));
-        // Un avion a son origine au centre : relevé sur ses roues (pas une munition en vol).
-        let releve = match (modele.genre, geo) {
-            (Genre::Avion, Some(g)) if p.orientation.is_none() => -g.bas * p.echelle,
-            _ => 0.0,
-        };
-        let racine_t = Transform::from_translation(p.centre + Vec3::Z * releve)
-            .with_rotation(rotation)
-            .with_scale(Vec3::splat(p.echelle));
+        let racine_t = pose_racine(p, modele.genre, geo.map_or(0.0, |g| g.bas), anim.map(|x| x.0));
         let (racine, pieces, affiche) = v.poses.entry((p.numero, p.voiture)).or_insert_with(|| {
             let racine = commands.spawn((racine_t, Visibility::Visible)).id();
             let mut pieces: Vec<PiecePosee> = Vec::with_capacity(modele.pieces.len());
             for (k, piece) in modele.pieces.iter().enumerate() {
                 let parent = piece.parent.map_or(racine, |i| pieces[i].0);
                 let e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(parent))).id();
-                pieces.push((e, poser_niveau(&mut commands, pret, k, niveau, e)));
+                pieces.push((e, poser_niveau(&mut commands, pret, (p.voiture, k, niveau), e)));
             }
             (racine, pieces, niveau)
         });
@@ -624,7 +666,7 @@ pub(crate) fn poser(
                 for x in sous.drain(..) {
                     commands.entity(x).despawn();
                 }
-                *sous = poser_niveau(&mut commands, pret, k, niveau, *e);
+                *sous = poser_niveau(&mut commands, pret, (p.voiture, k, niveau), *e);
             }
             *affiche = niveau;
         }

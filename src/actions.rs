@@ -33,9 +33,9 @@ pub fn nom(g: GenreAction) -> &'static str {
     }
 }
 
-/// Nom d'une action d'un aéronef : ce qui répare un véhicule l'entretient.
-pub fn nom_aeronef(g: GenreAction) -> &'static str {
-    if g == GenreAction::Reparation { "Entretien" } else { nom(g) }
+/// Nom d'une action d'un aéronef : intact, on ne le répare pas, on l'entretient.
+pub fn nom_aeronef(g: GenreAction, intact: bool) -> &'static str {
+    if g == GenreAction::Reparation && intact { "Entretien" } else { nom(g) }
 }
 
 /// Nom d'une tâche, celui de l'ordre qui la donne.

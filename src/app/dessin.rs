@@ -286,6 +286,7 @@ pub(super) fn dessiner(
         &mut gizmos,
     );
     dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
+    super::epaves::dessiner(v, relief, &state.0, &mut modeles);
     let hauteurs = |n: u32| ex.hauteur(n);
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
     dessiner_aeronefs(
@@ -850,7 +851,7 @@ pub(super) fn dessiner_aeronefs(
             });
         } else if fixe {
             // Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.
-            let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
+            let trait_ = if a.phase == PhaseVol::Panne || crate::cellules::avarie(a) { panne } else { couleur };
             let q = |x: f32, y: f32| c + (avant * x + cote * y) * k;
             gizmos.linestrip(
                 AVION.iter().map(|&(x, y)| q(x, y)).chain(AVION.iter().rev().map(|&(x, y)| q(x, -y))),
@@ -861,7 +862,7 @@ pub(super) fn dessiner_aeronefs(
             }
             gizmos.line(q(-5.0, 0.0), q(-7.2, 0.0) + Vec3::Z * 2.6 * k, trait_);
         } else {
-            let trait_ = if a.phase == PhaseVol::Panne { panne } else { couleur };
+            let trait_ = if a.phase == PhaseVol::Panne || crate::cellules::avarie(a) { panne } else { couleur };
             // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
             let f =
                 [c + avant * 7.0 * k, c + cote * 1.6 * k, c - avant * 6.0 * k, c - cote * 1.6 * k, c + avant * 7.0 * k];

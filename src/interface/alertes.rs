@@ -23,7 +23,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::catalogue::TypeLieu;
 use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AlerteVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
+use beta1_common::protocol::{AlerteVue, EpaveVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
 
 use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
@@ -228,6 +228,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::ColonsEnAttente => "Colons en attente, d'un port repris ou d'un logement",
         GenreAlerte::EquipageEjecte => "Équipage éjecté, à récupérer",
         GenreAlerte::EntretienDu => "Entretien dû",
+        GenreAlerte::AeronefAvarie => "Aéronef avarié ou détruit",
         GenreAlerte::CommuneSure => "Commune sûre",
         GenreAlerte::HordeTropForte => "Horde trop nombreuse",
     }
@@ -358,6 +359,15 @@ pub fn lignes(alertes: &[AlerteVue], tick: u64, place: usize, mots: impl Fn(&Ale
         })
         .collect();
     (l, autres)
+}
+
+/// D'un aéronef qui n'est plus qu'une épave, il n'y a plus rien à suivre : le clic va là où elle est.
+fn aller_aux_epaves(lignes: &mut [Ligne], epaves: &[EpaveVue]) {
+    for l in lignes {
+        if let Some(e) = epaves.iter().find(|e| l.vers == Vers::Unite(e.numero)) {
+            l.vers = Vers::Lieu(e.pos);
+        }
+    }
 }
 
 /// Colonne du haut à droite, sous le bandeau : panneau des alertes,
@@ -634,7 +644,8 @@ pub(super) fn liste(
     }
     let noms = Noms::new(&sel, &carte);
     let mots = |a: &AlerteVue| en_mots(s, noms, (a.genre, a.unite, a.pos));
-    let voulues = lignes(&s.alertes, s.tick_unites, place.alertes, mots);
+    let mut voulues = lignes(&s.alertes, s.tick_unites, place.alertes, mots);
+    aller_aux_epaves(&mut voulues.0, &s.epaves);
     if let Ok(mut n) = panneau.single_mut() {
         // Le journal ouvert en tient lieu.
         let d = if voulues.0.is_empty() || journal.ouvert { Display::None } else { Display::Flex };
@@ -719,6 +730,15 @@ mod tests {
         assert_eq!(vers(GenreAlerte::Vote, 7, p), Vers::Lieu(p));
         assert_eq!(vers(GenreAlerte::ChantierBloque, 7, p), Vers::Lieu(p));
         assert_eq!(vers(GenreAlerte::VehiculeImmobilise, 7, p), Vers::Unite(7));
+    }
+
+    #[test]
+    fn le_clic_va_a_l_epave() {
+        let ligne = |n| Ligne { vers: Vers::Unite(n), texte: String::new(), age: String::new(), critique: false };
+        let mut l = [ligne(7), ligne(8)];
+        let pos = Pos::new(100, 6800, 5.0, 0.0);
+        aller_aux_epaves(&mut l, &[EpaveVue { numero: 7, genre: 0, pos, cap: 0 }]);
+        assert_eq!(l.map(|x| x.vers), [Vers::Lieu(pos), Vers::Unite(8)]);
     }
 
     #[test]

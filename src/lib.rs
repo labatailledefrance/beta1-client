@@ -55,6 +55,7 @@ pub mod batiments;
 pub mod cache;
 pub mod cargaison;
 pub mod carte;
+pub mod cellules;
 pub mod chargement;
 pub mod ciel;
 pub mod cinema;
