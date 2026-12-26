@@ -22,6 +22,7 @@ use beta1_common::geo::TileId;
 
 use crate::batiments::ALLUMEES;
 use crate::batiments::textures::{self, Textures};
+use crate::modeles_arbres::COUCHES_MAX;
 
 /// Échantillonnage d'une texture répétée, anisotrope : le grain reste net en vue rasante.
 pub fn repete() -> ImageSamplerDescriptor {
@@ -483,7 +484,8 @@ pub type MatMer = ExtendedMaterial<StandardMaterial, MerExt>;
 /// shader (`arbres.wesl`) plie chaque arbre dans le sens du vent, ombre
 /// comprise, et dont le fragment shader (`arbres_plat.wesl`) lit la couche de
 /// texture de chaque sommet (écorce, feuillage découpé) ; la prépasse
-/// (`arbres_prepasse.wesl`) découpe le feuillage de la même façon, pour les ombres.
+/// (`arbres_prepasse.wesl`) découpe le feuillage de la même façon, pour les ombres. Les deux
+/// donnent au feuillage la couleur de la saison, et font tomber ses feuilles.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct Vent {
     /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : temps (s, borné).
@@ -496,6 +498,32 @@ pub struct Vent {
     /// P-27 : souffle d'une explosion nucléaire (`crate::nucleaire`).
     #[uniform(103)]
     pub souffle: Souffle,
+    /// Saison de chaque couche de texture (`crate::saisons`).
+    #[uniform(104)]
+    pub saisons: Saisons,
+}
+
+/// Saisons des arbres pour leurs shaders : une ligne par couche de texture.
+#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
+pub struct Saisons {
+    pub couches: [Saison; COUCHES_MAX as usize],
+}
+
+/// Saison d'une couche de feuillage.
+#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
+pub struct Saison {
+    /// xyz : couleur d'automne (linéaire) ; w : part des feuilles qui l'ont prise.
+    pub teinte: Vec4,
+    /// x : part des feuilles tombées ; y : couche de leurs rameaux nus, négative si elles ne tombent pas ;
+    /// z : couche de la houppe nue des silhouettes ; w : -.
+    pub chute: Vec4,
+}
+
+impl Default for Saisons {
+    /// Tout en feuilles.
+    fn default() -> Self {
+        Saisons { couches: [Saison { teinte: Vec4::ZERO, chute: Vec4::NEG_Y }; COUCHES_MAX as usize] }
+    }
 }
 
 /// P-27 : souffle d'une explosion nucléaire pour le shader des arbres : point zéro (repère du

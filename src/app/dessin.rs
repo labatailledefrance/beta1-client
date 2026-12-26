@@ -497,15 +497,13 @@ pub(super) fn dessiner_unites(
         let couleur = if mordue { violet } else { vert };
         let a = extrapolation.cap(u.numero).unwrap_or(f32::from(u.cap) / 256.0 * std::f32::consts::TAU);
         // Fantassin : son personnage (`fantassins`) s'il est prêt, sinon un cercle et son cap.
-        let id = state.catalogue.as_ref().and_then(|cat| cat.unites().get(usize::from(u.genre))).map(|t| t.id.as_str());
-        let personnage = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
-            .unwrap_or_else(|| crate::fantassins::DEFAUT.to_owned());
-        if modeles.fantassins.a_modele(&personnage) {
+        let personnage = modele_unite(state, u.genre).unwrap_or(crate::fantassins::DEFAUT);
+        if modeles.fantassins.a_modele(personnage) {
             let vitesse = extrapolation.mouvement(u.numero).map_or(0.0, |m| m.vitesse);
             let tire = tirs_recents.iter().any(|p| p.distance(u.pos) < 2.0);
             modeles.poses_fantassins.push(crate::fantassins::PoseFantassin {
                 numero: u.numero,
-                modele: personnage,
+                modele: personnage.to_owned(),
                 pieds: c,
                 cap: a,
                 geste: crate::fantassins::Geste::de(vitesse, tire),
@@ -699,6 +697,12 @@ pub(super) struct Modeles<'a> {
 /// Modèle d'un type (unité, aéronef, construction) d'après l'affichage reçu du serveur.
 pub fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, id: Option<&str>) -> Option<String> {
     state.affichage.as_ref()?.modele(genre, id?).map(str::to_owned)
+}
+
+/// Le modèle d'un type d'unité, par son indice au catalogue.
+pub(super) fn modele_unite(state: &ClientState, genre: u16) -> Option<&str> {
+    let t = state.catalogue.as_ref()?.unites().get(usize::from(genre))?;
+    state.affichage.as_ref()?.modele(beta1_common::affichage::GenreModele::Unite, &t.id)
 }
 
 /// Navires : leur modèle sur l'eau s'il est prêt (posé par `vehicules`), sinon une coque en

@@ -1,6 +1,7 @@
 //! Ce qui descend sous voile (D-05) : plateformes de largage et parachutistes, en traits quand leurs modèles manquent ou
 //! de loin. Leurs modèles sont posés par [`crate::constructions::afficher_plateformes`] ; le parachutiste, lui, est un
-//! fantassin comme un autre, pendu à sa voile.
+//! fantassin comme un autre, pendu à sa voile. L'équipage éjecté d'un avion perdu descend de même : il n'est pas encore
+//! une unité, son modèle est celui de son type.
 
 use bevy::prelude::*;
 
@@ -40,12 +41,18 @@ pub(super) fn dessiner(
                 let k = if posees.is_some_and(|x| x.modeles) { None } else { Some(loin) };
                 plateforme(p, bas, h, k, gizmos);
             }
-            SousVoile::Parachutiste(unite) => {
+            SousVoile::Parachutiste(_) | SousVoile::Ejecte(_) => {
                 let pieds = bas + Vec3::Z * h;
-                if relief.is_some() && fantassins.a_modele(DEFAUT) {
+                let (numero, modele) = match p.charge {
+                    SousVoile::Parachutiste(unite) => (unite, None),
+                    SousVoile::Ejecte(genre) => (p.numero, super::dessin::modele_unite(state, genre)),
+                    SousVoile::Fret(_) => (p.numero, None),
+                };
+                let modele = modele.filter(|m| fantassins.a_modele(m)).unwrap_or(DEFAUT);
+                if relief.is_some() && fantassins.a_modele(modele) {
                     let cap = f32::from(p.cap) / 256.0 * std::f32::consts::TAU;
                     let geste = Geste::Attente;
-                    poses.push(PoseFantassin { numero: unite, modele: DEFAUT.to_owned(), pieds, cap, geste });
+                    poses.push(PoseFantassin { numero, modele: modele.to_owned(), pieds, cap, geste });
                 }
                 let k = if posees.is_some_and(|x| x.parachute) { None } else { Some(loin) };
                 parachutiste(bas, pieds, k, gizmos);

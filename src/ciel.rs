@@ -226,6 +226,13 @@ fn civil(j: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// Jour de l'année (0 : le 1er janvier) à l'heure `heure_ms` (UTC), fraction comprise.
+pub fn jour_de_l_annee(heure_ms: i64) -> f32 {
+    let j = heure_ms.div_euclid(86_400_000);
+    let (an, _, _) = civil(j);
+    (j - jours(an, 1, 1)) as f32 + heure_ms.rem_euclid(86_400_000) as f32 / 86_400_000.0
+}
+
 /// Heure légale du jour (h, de 0 à 24) dans la zone `zone` à l'heure `heure_ms` (UTC).
 pub fn heure_du_jour(zone: u8, heure_ms: i64) -> f32 {
     ((heure_ms + decalage(zone, heure_ms) * 60_000).rem_euclid(86_400_000) as f64 / 3_600_000.0) as f32
@@ -351,6 +358,13 @@ mod tests {
         assert_eq!(heure_locale(0, ms(2026, 10, 25, 1, 0)), "2 h 00");
         assert_eq!(heure_locale(1, ms(2026, 11, 30, 2, 0)), "22 h 00");
         assert_eq!(heure_locale(3, ms(2026, 11, 30, 22, 30)), "2 h 30");
+    }
+
+    #[test]
+    fn jours_de_l_annee() {
+        assert_eq!(jour_de_l_annee(ms(2030, 1, 1, 0, 0)), 0.0);
+        assert_eq!(jour_de_l_annee(ms(2030, 11, 15, 12, 0)), 318.5);
+        assert_eq!(jour_de_l_annee(ms(2028, 12, 31, 0, 0)), 365.0, "bissextile");
     }
 
     #[test]

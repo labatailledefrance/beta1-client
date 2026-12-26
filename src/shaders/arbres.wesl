@@ -113,6 +113,13 @@ fn debout(axe: vec3<f32>) -> f32 {
     return smoothstep(0.8, 0.95, axe.z / max(length(axe), 0.000001));
 }
 
+// Tirage d'un arbre (0 à 1) : son orientation, celle de l'instance (`x`, axe X de sa matrice) ou, fusionné, la phase qui la
+// porte (`arbres::alea_souffle`) : stable quand l'origine du rendu est recalée, le même de près et de loin.
+fn tirage(phase: f32, x: vec2<f32>) -> f32 {
+    let angle = atan2(x.y, x.x);
+    return fract(select(fract(phase), fract(angle / 6.2831853 + 1.0), abs(angle) > 1e-5) * 7.31);
+}
+
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -124,12 +131,10 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_B)
     wp = vec4(wp.xyz + flexion(v.uv_b.x * debout(m[2].xyz), fract(v.uv_b.y + fract(sin(dot(m[3].xy, vec2(12.9898, 78.233))) * 43758.5453))), 1.0);
     // P-27 : hauteur de l'arbre dans la partie entière de la phase (arbres fusionnés), sinon
-    // l'échelle verticale de l'instance (modèle de hauteur 1) ; tirage : l'orientation de l'arbre,
-    // celle de l'instance ou, fusionné, la phase qui la porte (`arbres::alea_souffle`) : stable
-    // quand l'origine du rendu est recalée, le même de près et de loin. La tenue de son essence est
-    // dans sa couleur (`arbres::couleur`).
+    // l'échelle verticale de l'instance (modèle de hauteur 1). La tenue de son essence est dans sa
+    // couleur (`arbres::couleur`).
 @if(VERTEX_UVS_B && VERTEX_COLORS)
-    wp = vec4(souffle_nucleaire(wp.xyz, v.uv_b.x * debout(m[2].xyz), max(floor(v.uv_b.y), length(m[2].xyz)), fract(select(fract(v.uv_b.y), fract(atan2(m[0].y, m[0].x) / 6.2831853 + 1.0), abs(atan2(m[0].y, m[0].x)) > 1e-5) * 7.31), v.color.rgb), 1.0);
+    wp = vec4(souffle_nucleaire(wp.xyz, v.uv_b.x * debout(m[2].xyz), max(floor(v.uv_b.y), length(m[2].xyz)), tirage(v.uv_b.y, m[0].xy), v.color.rgb), 1.0);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -139,7 +144,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A)
     out.uv = v.uv;
 @if(VERTEX_UVS_B)
-    out.uv_b = v.uv_b;
+    out.uv_b = vec2(v.uv_b.x, tirage(v.uv_b.y, m[0].xy));
 @if(!PREPASS_PIPELINE && VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex_in.instance_index);
 @if(PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS)
