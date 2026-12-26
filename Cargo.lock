@@ -485,8 +485,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.154.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.154.0#43e80e00fe8fda68343f773a34ae1e430d2b5df5"
+version = "0.155.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.155.0#1f217423c0594cef533ab7f35ae38d3e4c1f6590"
 dependencies = [
  "blake3",
  "libm",

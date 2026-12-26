@@ -238,6 +238,12 @@ pub fn engins_de(navire: u32, navires: &[NavireVue], c: Option<&Catalogue>) -> V
     v
 }
 
+/// Qui fait la navette du navire `navire` : les engins choisis, sinon les siens ([`engins_de`]).
+pub fn engins_pour(navire: u32, sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Vec<u32> {
+    let choisis = engins(sel, navires, c);
+    if choisis.is_empty() { engins_de(navire, navires, c) } else { choisis }
+}
+
 /// Navire sous le point `p` qu'une navette peut vider : le plus proche parmi ceux qui ne sont
 /// pas des engins de débarquement, à moins de la moitié de sa longueur ou de `rayon`.
 pub fn navire_a_vider(p: Pos, navires: &[NavireVue], c: Option<&Catalogue>, rayon: f32) -> Option<u32> {
@@ -343,7 +349,7 @@ mod tests {
         assert_eq!((k[1].nombre, k[1].etat.clone(), k[1].passagers), (2, Etat::Vol("échoué"), Some(13)));
         assert_eq!((k[1].numeros.clone(), k[1].nom.as_str(), &k[1].cargaison), (vec![2, 3], "navire 1", &None));
         // Une navette l'emporte sur l'échouage.
-        navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
+        navires[1].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::AuNavire, retour: false });
         let k = cartes_navires(&sel(&[2, 3]), navires.iter().map(Bord::from), None, &t, noms);
         assert_eq!(k[0].etat, Etat::Vol("navette : charge"));
         // En haute mer (G-01) : son nom, et tout ce qu'il a à bord.
@@ -369,7 +375,7 @@ mod tests {
         assert_eq!(engins_de(1, &navires, c), vec![3, 5], "chacun les siens");
         assert_eq!(engins_de(2, &navires, c), vec![4]);
         // Un engin qui vide déjà l'autre, ou qu'on a envoyé ailleurs, n'est pas pris.
-        navires[2].navette = Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage });
+        navires[2].navette = Some(NavetteVue { navire: 2, etape: EtapeNavette::VersPlage, retour: false });
         navires[4].but = Some(BREST);
         assert_eq!(engins_de(1, &navires, c), Vec::<u32>::new());
         assert_eq!(engins_de(2, &navires, c), vec![3, 4], "le sien continue");
@@ -455,7 +461,7 @@ mod tests {
         );
         assert!(matches!(ordre(&[1, 2], &navires, &its), Some(OrdreEnCours::Rejoindre { route: Route::Aucune, .. })));
         // Une navette à quai dit ce qu'elle fait sur sa carte, pas ici.
-        navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::Chargement });
+        navires[2].navette = Some(NavetteVue { navire: 1, etape: EtapeNavette::AuNavire, retour: false });
         assert_eq!(ordre(&[3], &navires, &its), None);
     }
 

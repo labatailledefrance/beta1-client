@@ -8,7 +8,8 @@ use bevy::prelude::*;
 use super::Toast;
 use crate::app::{SelectionRes, StateRes};
 
-/// Saisie d'une navette de débarquement ou d'un héliportage (G-06) : un navire, puis une grève ou un point à terre.
+/// Saisie d'une navette de débarquement, d'un héliportage ou d'un rembarquement (G-06) : un navire, puis une grève ou un
+/// point à terre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Transbordement {
     /// Aucune.
@@ -18,6 +19,8 @@ pub(crate) enum Transbordement {
     Navire,
     /// Navire choisi (son numéro) : un clic désigne la grève, ou la zone de dépose.
     Plage(u32),
+    /// Navire où rembarquent les unités choisies (son numéro) : un clic désigne la grève où ses engins les prennent.
+    Greve(u32),
 }
 
 /// Ordre en cours de saisie.
@@ -107,6 +110,8 @@ pub(crate) enum Saisir {
     Depot(u32),
     /// Navire à vider par une navette de débarquement : un clic désignera la grève.
     Transborder(u32),
+    /// Navire où rembarquent les unités choisies : un clic désignera la grève.
+    Rembarquer(u32),
 }
 
 /// Applique à la saisie ce que la souris et le clavier y ont changé, dans l'ordre.
@@ -144,6 +149,7 @@ pub(crate) fn appliquer(
             }
             Saisir::Depot(d) => super::chargement::designer(&mut saisie, d, &mut toast),
             Saisir::Transborder(n) => super::transborder(&sel, &mut saisie, &state.0, n, &mut toast),
+            Saisir::Rembarquer(n) => super::rembarquer(&sel, &mut saisie, &state.0, n, &mut toast),
         }
     }
 }

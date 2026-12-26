@@ -223,6 +223,7 @@ pub fn genre(g: GenreAlerte) -> &'static str {
         GenreAlerte::GroupeASec => "À sec, carburant à livrer",
         GenreAlerte::PlafondBas => "Nuages trop bas, il attend",
         GenreAlerte::MerForte => "Mer trop forte, il attend",
+        GenreAlerte::NavirePlein => "Navire plein, des unités attendent à terre",
         GenreAlerte::EquipageEjecte => "Équipage éjecté, à récupérer",
         GenreAlerte::EntretienDu => "Entretien dû",
         GenreAlerte::CommuneSure => "Commune sûre",

@@ -377,6 +377,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Tenir => "Tenir",
         Consigne::Rejoindre { .. } => "Rejoindre",
         Consigne::Embarquer { .. } => "Embarquer",
+        Consigne::Rembarquer { .. } => "Rembarquer",
         Consigne::Debarquer => "Débarquer",
         Consigne::Entrer { .. } => "Entrer",
         Consigne::Poster { .. } => "Se poster",
@@ -1144,6 +1145,26 @@ pub(crate) fn transborder(
     });
 }
 
+/// Navire où montent les unités choisies, à terre loin de tout port : reste à désigner la grève où des engins de
+/// débarquement viendront les prendre (G-06).
+pub(crate) fn rembarquer(
+    sel: &SelectionRes,
+    saisie: &mut saisie::SaisieOrdre,
+    s: &crate::state::ClientState,
+    navire: u32,
+    toast: &mut impl Annoncer,
+) {
+    let navires = sel.connues.navires(&s.navires);
+    let engins = commandement::navires::engins_pour(navire, &sel.selection, &navires, s.catalogue.as_ref());
+    saisie.abandonner();
+    if engins.is_empty() {
+        toast.montrer("Rembarquer : aucun engin de débarquement libre près de ce navire.".to_owned());
+        return;
+    }
+    (saisie.transborder, saisie.engins) = (saisie::Transbordement::Greve(navire), engins);
+    toast.montrer("Rembarquer : cliquez sur la grève où les engins viendront les prendre (Échap : annuler)".to_owned());
+}
+
 /// Ordre Débarquer donné à un navire qu'on a choisi seul. À quai, il met à terre ceux qu'il porte ; ailleurs, il met
 /// ses engins à l'eau ; s'il n'en a plus à bord, ses unités ne descendent que par une navette : elle commence (rend
 /// vrai).
@@ -1207,7 +1228,9 @@ fn ordres(
     // La liste des lots couvre la barre : ni survol ni clic au travers.
     let couverte = saisie.choisir_lot || saisie.fret.is_some();
     let cargo = !crate::fret::cargos(s, &sel.selection.0).is_empty();
-    let a_quai = accostages.ouverts().next().is_some() && unites.iter().any(|u| sel.selection.0.contains(&u.numero));
+    let vient = |n: &NavireVue| accostages.envoie_ses_engins(n.numero, &sel.selection, &flotte, c);
+    let on_y_monte = || accostages.ouverts().next().is_some() || flotte.iter().any(vient);
+    let a_quai = unites.iter().any(|u| sel.selection.0.contains(&u.numero)) && on_y_monte();
     let en_soute = crate::transport::a_portee(s, &sel.selection, &unites);
     let canon = c.is_some_and(|c| !crate::soutes::canons(c, &flotte, &sel.selection.0).is_empty());
     for (b, r, mut fond, mut bord) in &mut boutons {

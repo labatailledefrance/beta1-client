@@ -869,7 +869,7 @@ pub fn possible(
             let soldats = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none());
             if !soldats {
                 return Err(
-                    "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, d'un train en gare ou d'un aéronef posé dont la soute ou l'élingue le prend.",
+                    "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, ou au mouillage avec des engins de débarquement, d'un train en gare ou d'un aéronef posé dont la soute ou l'élingue le prend.",
                 );
             }
             let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
