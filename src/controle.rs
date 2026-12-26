@@ -260,13 +260,17 @@ pub fn pixels(t: &CommunesTuile, teinte: impl Fn(u32) -> Option<Teinte>) -> Vec<
 }
 
 /// Texte de l'étiquette d'une commune : son nom, puis ses zombies en vie, ses cadavres, et si elle en a, ses colons
-/// (A-15), ses malades et ce qui les rend malades (A-17).
+/// et ceux qui travaillent (A-15), ses malades et ce qui les rend malades (A-17).
 pub fn etiquette(nom: &str, e: Option<&EtatCommune>) -> String {
     match e {
         Some(e) => {
             let pluriel =
                 |n: u32, mot: &str| format!("{} {mot}{}", milliers(u64::from(n)), if n > 1 { "s" } else { "" });
-            let colons = if e.colons > 0 { format!("\n{}", crate::colons::en_mots(e.colons)) } else { String::new() };
+            let colons = match (e.colons, e.travaillent) {
+                (0, _) => String::new(),
+                (n, 0) => format!("\n{}", crate::colons::en_mots(n)),
+                (n, t) => format!("\n{}, {} au travail", crate::colons::en_mots(n), milliers(u64::from(t))),
+            };
             let malades = match crate::colons::causes(e.hygiene) {
                 _ if e.malades == 0 => String::new(),
                 causes if causes.is_empty() => format!("\n{}", pluriel(e.malades, "malade")),
@@ -452,7 +456,17 @@ mod tests {
 
     fn e(zombies: u32, corps: u32, mairie: bool) -> EtatCommune {
         let hygiene = beta1_common::protocol::Hygiene::default();
-        EtatCommune { code: 29_238, zombies, corps, mairie, incinerateur: false, colons: 0, malades: 0, hygiene }
+        EtatCommune {
+            code: 29_238,
+            zombies,
+            corps,
+            mairie,
+            incinerateur: false,
+            colons: 0,
+            malades: 0,
+            travaillent: 0,
+            hygiene,
+        }
     }
 
     #[test]
@@ -569,6 +583,8 @@ mod tests {
         let habitee = EtatCommune { colons: 12, ..e(0, 0, true) };
         assert_eq!(etiquette("Roscanvel", Some(&habitee)), "Roscanvel\n0 zombie · 0 cadavre\n12 colons");
         assert_eq!(etiquette("Roscanvel", None), "Roscanvel");
+        let au_travail = EtatCommune { travaillent: 8, ..habitee };
+        assert!(etiquette("Roscanvel", Some(&au_travail)).ends_with("\n12 colons, 8 au travail"));
         let malades = EtatCommune { malades: 2, ..habitee };
         assert!(etiquette("Roscanvel", Some(&malades)).ends_with("\n12 colons\n2 malades"));
         let mut serree = EtatCommune { malades: 1, ..habitee };

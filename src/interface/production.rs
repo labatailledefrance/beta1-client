@@ -119,6 +119,9 @@ fn site(l: &mut ChildSpawnerCommands, (s, distance, ouvert): &Ligne) {
         bouton(b, BoutonSite::Voir(s.pos), &format!("{} · {distance}", s.nom), 19.0);
         let arretee = s.vue.as_ref().is_some_and(|v| arret(v).is_some());
         b.spawn(texte(s.etat.clone(), 17.0, if arretee { CUIVRE } else { PAPIER }));
+        if !s.equipe.is_empty() {
+            b.spawn(texte(s.equipe.clone(), 17.0, DOUX));
+        }
         if let Some(v) = &s.vue {
             b.spawn((Node { width: percent(100), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
                 Node { width: percent(part(v) * 100.0), height: percent(100), ..default() },
