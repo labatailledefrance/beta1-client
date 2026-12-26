@@ -799,7 +799,8 @@ impl<'a> Contexte<'a> {
         let (separes, trains) = (self.separes(p), self.trains_choisis());
         let mut ordres = self.droit(p);
         let base = |p| self.lieux.is_none_or(|l| l.entretient(self.state, p));
-        if let Some(pourquoi) = crate::entretien::filtrer(&mut ordres, &self.aeronefs, base)
+        let au_sol = crate::entretien::filtrer(&mut ordres, &self.aeronefs, base);
+        if let Some(pourquoi) = au_sol.or(crate::coques::filtrer(&mut ordres, &self.navires))
             && ordres.iter().all(|(n, _)| n.is_empty())
         {
             return Prevision::refus(pourquoi);

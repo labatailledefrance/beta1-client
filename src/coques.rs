@@ -1,8 +1,8 @@
 //! Coque des navires (G-05), en logique pure : ce qu'une explosion a pris de leur barre de vie, en mots pour le panneau de
-//! sélection, et la gîte que prend à l'écran celui qui est avarié.
+//! sélection, la gîte que prend à l'écran celui qui est avarié, et les ordres que refuse celui qui est hors de combat.
 
 use beta1_common::catalogue::{Catalogue, IMMOBILISE, TypeNavire};
-use beta1_common::protocol::NavireVue;
+use beta1_common::protocol::{Consigne, NavireVue};
 
 /// Gîte (rad) d'un navire avarié, puis hors de combat.
 const GITE: [f32; 2] = [0.07, 0.16];
@@ -10,6 +10,9 @@ const GITE: [f32; 2] = [0.07, 0.16];
 const LONGUEUR_GITE: f32 = 40.0;
 /// Écart à l'axe (m) d'un spot du pont d'envol au-delà duquel le pont reste plat, sous les aéronefs qui y sont.
 const AXE: f32 = 2.0;
+
+/// Pourquoi un navire hors de combat ne part pas.
+const PERDU: &str = "Hors de combat : ce navire ne fait plus que se vider";
 
 /// Il a perdu la moitié de sa barre de vie : il n'avance plus qu'au ralenti, ou plus du tout.
 pub fn avarie(n: &NavireVue) -> bool {
@@ -30,6 +33,24 @@ pub fn en_mots<'a>(c: Option<&Catalogue>, choisis: impl Iterator<Item = &'a Navi
         None => ", se répare arrêté à un port tenu".to_owned(),
     };
     Some((format!("Coque : {reste} %{suite}"), avarie))
+}
+
+/// Retire des ordres les navires hors de combat que le serveur n'écouterait pas : ils ne font plus que se vider. Pourquoi,
+/// s'il y en avait.
+pub fn filtrer(ordres: &mut [(Vec<u32>, Consigne)], navires: &[NavireVue]) -> Option<&'static str> {
+    let perdus: Vec<u32> = navires.iter().filter(|n| n.perte == u8::MAX).map(|n| n.numero).collect();
+    let mut retires = false;
+    for (numeros, consigne) in ordres.iter_mut() {
+        let se_vide = |n: u32| match *consigne {
+            Consigne::Tenir | Consigne::Debarquer => true,
+            Consigne::Transborder { navire, .. } => navire == n,
+            _ => false,
+        };
+        let avant = numeros.len();
+        numeros.retain(|n| se_vide(*n) || !perdus.contains(n));
+        retires |= numeros.len() < avant;
+    }
+    retires.then_some(PERDU)
 }
 
 /// Gîte (rad) à laquelle dessiner un navire de type `t` qui a perdu `perte` ; `None` : il est droit.
@@ -64,6 +85,21 @@ mod tests {
         let (avarie, oui) = dire(&[204, 51]).unwrap();
         assert!(oui && avarie.starts_with("Coque : 20 %, avarié, à 50 % de sa vitesse"), "{avarie}");
         assert!(dire(&[204, 255]).is_some_and(|x| x.0.contains("hors de combat") && x.1));
+    }
+
+    #[test]
+    fn hors_de_combat_il_ne_fait_que_se_vider() {
+        let navires = [touche(1, 0), touche(2, 200), touche(3, u8::MAX)];
+        let but = crate::commandement::tests::BREST;
+        let juger = |consigne| {
+            let mut o = [(vec![1, 2, 3], consigne)];
+            let pourquoi = filtrer(&mut o, &navires);
+            (o[0].0.clone(), pourquoi)
+        };
+        assert_eq!(juger(Consigne::Rejoindre { but }), (vec![1, 2], Some(PERDU)));
+        for consigne in [Consigne::Tenir, Consigne::Debarquer] {
+            assert_eq!(juger(consigne), (vec![1, 2, 3], None));
+        }
     }
 
     #[test]

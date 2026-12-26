@@ -5,7 +5,8 @@
 //! vient de `depth_bias`, qui trie aussi les objets transparents (le globe
 //! d'abord, puis la carte des niveaux grossiers aux fins, la population, les
 //! densités). Comme des calques empilés : le dernier posé est au-dessus. Le
-//! relief, opaque, cache les couches plates (posées à z = 0) là où il est.
+//! relief, opaque, cache les couches plates (posées à z = 0) là où il est,
+//! sauf la carte qui paraît par-dessus lui quand on s'éloigne (C-02).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -85,6 +86,8 @@ pub fn ordre_carte(n: u32) -> f32 {
 pub fn ordre_controle(n: u32) -> f32 {
     -1.5e9 - n as f32 * 1e7
 }
+/// Ordre de dessin de la carte qui paraît sur le relief ([`MatPlat::dessus`]) : au-dessus de la carte de fond.
+pub const ORDRE_FONDU: f32 = -3.5e9;
 /// Ordre de dessin de la population, puis des densités.
 pub const ORDRE_POPULATION: f32 = -3e9;
 /// Voir [`ORDRE_POPULATION`].
@@ -92,6 +95,7 @@ pub const ORDRE_DENSITES: f32 = -2e9;
 
 /// Couche plate : une image, une opacité, un ordre de dessin.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(ClePlat)]
 pub struct MatPlat {
     /// x : opacité.
     #[uniform(0)]
@@ -107,12 +111,29 @@ pub struct MatPlat {
     pub brume: Vec4,
     /// Ordre de dessin (voir le module).
     pub ordre: f32,
+    /// Par-dessus le relief, au lieu de derrière lui.
+    pub dessus: bool,
+}
+
+/// Ce qui change la façon de dessiner une couche plate.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClePlat {
+    /// Voir [`MatPlat::dessus`].
+    dessus: bool,
+}
+
+impl From<&MatPlat> for ClePlat {
+    fn from(m: &MatPlat) -> ClePlat {
+        ClePlat { dessus: m.dessus }
+    }
 }
 
 impl MatPlat {
     /// Couche d'image `image`, opaque, à l'ordre `ordre`.
     pub fn new(image: Handle<Image>, ordre: f32) -> MatPlat {
-        MatPlat { reglage: Vec4::new(1.0, 0.0, 0.0, 0.0), image, teinte: Vec4::ONE, brume: Vec4::ZERO, ordre }
+        let reglage = Vec4::new(1.0, 0.0, 0.0, 0.0);
+        MatPlat { reglage, image, teinte: Vec4::ONE, brume: Vec4::ZERO, ordre, dessus: false }
     }
 }
 
@@ -162,10 +183,11 @@ impl Material for MatPlat {
         _: &MaterialPipeline,
         d: &mut RenderPipelineDescriptor,
         _: &MeshVertexBufferLayoutRef,
-        _: MaterialPipelineKey<Self>,
+        cle: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         // Le relief (opaque) cache la carte à plat ; au-delà du relief, la carte se voit.
-        couche(d, CompareFunction::GreaterEqual);
+        let dessus = cle.bind_group_data.dessus;
+        couche(d, if dessus { CompareFunction::Always } else { CompareFunction::GreaterEqual });
         Ok(())
     }
 }

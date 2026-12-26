@@ -62,6 +62,7 @@ mod couches;
 mod dessin;
 mod ecrans;
 mod epaves;
+mod fondu;
 mod jets;
 mod liaison;
 mod occupants;
@@ -374,7 +375,7 @@ pub fn application(mode: Mode) -> App {
                 // Boutons des territoires : au jeu seulement (l'éditeur a ses panneaux).
                 liste_territoires.run_if(en_jeu),
                 choisir_territoire.run_if(jeu_ouvert).in_set(CommandesDuJeu),
-                placer_couches,
+                (placer_couches, fondu::fondre).chain(),
                 (dessiner, designer_dessin.run_if(jeu_ouvert).run_if(en_jeu)).chain().in_set(EtapeImage::Dessin),
             )
                 .chain()
