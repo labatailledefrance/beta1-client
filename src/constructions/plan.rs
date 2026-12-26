@@ -7,8 +7,8 @@ use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId};
 
 use super::{
-    Accroche, EMPILE, MARGE_ZOMBIE, OCCUPEE, Placement, RIEN_DESSOUS, TERRAIN, Vue, ZOMBIES, emprise_refusee,
-    ponts::Assise, ponts::assise, sous_voisins, volume_remblai,
+    Accroche, EMPILE, MARGE_ZOMBIE, OCCUPEE, Placement, RIEN_DESSOUS, TERRAIN, Vue, ZOMBIES, assise, emprise_refusee,
+    sous_voisins,
 };
 
 /// Un plan sous la souris.
@@ -73,12 +73,9 @@ pub(crate) fn valider(
     for (genre, pos, cap, niveau) in plan.poser(pivot, tour) {
         let Some(t) = type_de(genre.0) else { continue };
         let e = Emprise::de(t, pos, cap);
-        let Assise { base, pente, sols } = assise(t, &e, &altitude).unwrap_or_else(|| {
-            let h = altitude(pos).unwrap_or(0.0);
-            Assise { base: h, pente: 0.0, sols: [h; 4] }
-        });
-        let base = base + t.hauteur * f32::from(niveau);
-        let remblai = if niveau == 0 { volume_remblai(&e, base, sols) } else { 0.0 };
+        let a = assise(t, &e, &altitude);
+        let remblai = if niveau == 0 { a.remblai(t, &e) } else { 0.0 };
+        let (base, pente) = (a.base + t.hauteur * f32::from(niveau), a.pente);
         let accroche = if niveau == 0 { Accroche::Libre } else { Accroche::Dessus };
         let sols = [base; 4];
         let x = Placement { genre: genre.0, pos, cap, niveau, accroche, base, pente, sols, remblai, refus: None };

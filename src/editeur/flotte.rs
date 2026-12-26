@@ -88,6 +88,8 @@ fn surcharge(doc: &Document, types: &Types, navire: &Objet) -> Option<&'static s
         Some("Plus d'embarcations à bord que de places")
     } else if masse_en_cale(types, &cale.stocks) > f64::from(t.charge) {
         Some("Des stocks trop lourds pour ses cales")
+    } else if cale.stocks.iter().any(|(r, _)| types.unites_compte.get(r).is_some_and(|u| !t.cargaison.prend(*u))) {
+        Some("Des stocks que ses cales ne prennent pas")
     } else if t.pont.is_none() && !cale.aviation.is_empty() {
         Some("Une soute d'aviation sans pont d'envol")
     } else {
@@ -156,7 +158,7 @@ mod tests {
     use crate::editeur::document::Lieu;
     use crate::editeur::jugement::tests::document;
     use crate::editeur::types::{Appontage, TypeAeronef, TypeUnite};
-    use beta1_common::catalogue::PontEnvol;
+    use beta1_common::catalogue::{Cargaison, PontEnvol, UniteCompte};
 
     fn navire(genre: &str, x: f64, nom: &str, a_bord: Option<&str>) -> String {
         let a_bord = a_bord.map(|n| format!("a_bord = \"{n}\"\n")).unwrap_or_default();
@@ -175,6 +177,7 @@ mod tests {
             places: [3, 1, radier],
             colons: 2,
             charge: 1000.0,
+            cargaison: Cargaison::Mixte,
             pont: None,
         }
     }
@@ -249,8 +252,10 @@ mod tests {
             navires: BTreeMap::from([
                 ("pha".to_owned(), TypeNavire { pont: Some(pont), ..type_navire(false, 1) }),
                 ("fregate".to_owned(), type_navire(false, 0)),
+                ("vraquier".to_owned(), TypeNavire { cargaison: Cargaison::Seche, ..type_navire(false, 0) }),
             ]),
             masses: BTreeMap::from([("gazole".to_owned(), 0.8)]),
+            unites_compte: BTreeMap::from([("gazole".to_owned(), UniteCompte::Litre)]),
             ..Default::default()
         }
     }
@@ -315,5 +320,7 @@ mod tests {
         assert_eq!(raison(&[pha + "aviation = { gazole = 1300.0 }\n"]), None);
         let fregate = navire("fregate", 145200.0, "fregate", None) + "aviation = { gazole = 1.0 }\n";
         assert_eq!(raison(&[fregate]), Some("Une soute d'aviation sans pont d'envol"));
+        let vraquier = navire("vraquier", 147200.0, "vraquier", None) + "stocks = { gazole = 1.0 }\n";
+        assert_eq!(raison(&[vraquier]), Some("Des stocks que ses cales ne prennent pas"));
     }
 }

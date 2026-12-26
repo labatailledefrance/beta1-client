@@ -1094,6 +1094,7 @@ pub(crate) mod tests {
             portee_bruit: 0.0,
             chargement: 0.0,
             charge: 0.0,
+            cargaison: beta1_common::catalogue::Cargaison::Mixte,
             mer: 0.0,
             pont,
             propulsion: None,

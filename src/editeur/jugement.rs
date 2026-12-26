@@ -182,6 +182,7 @@ pub(in crate::editeur) mod tests {
             regiments: vec![],
             batisseurs_min: 1,
             duree: 60.0,
+            remblai: 240.0,
             portee_materiaux: 300.0,
             franchissable: emplacement.is_some(),
             terrassement: None,

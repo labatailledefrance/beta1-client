@@ -1,16 +1,17 @@
-//! Ponts du génie (A-08, CONSTRUCTIONS.md, franchissement), vus du client : où celui qu'on a en main tient, comment il
-//! repose, et le tablier où l'on marche une fois qu'il est bâti. Où un pont tient : [`beta1_common::pont`], le même code
-//! que le serveur. Un tronçon de piste sommaire (B-07) repose et porte de même : d'un bout à l'autre, sans marche au
+//! Ponts du génie (A-08, CONSTRUCTIONS.md, franchissement), vus du client : où celui qu'on a en main tient, et le
+//! tablier où l'on marche une fois qu'il est bâti. Où un pont tient, et comment il repose : [`beta1_common::pont`] et
+//! [`beta1_common::assise`], le même code que le serveur. Un tronçon de piste sommaire (B-07) repose et porte de même : d'un bout à l'autre, sans marche au
 //! raccord du suivant.
 
 use bevy::prelude::*;
 
+use beta1_common::assise::Assise;
 use beta1_common::catalogue::{Catalogue, PontDuGenie, TypeConstruction};
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::pont::{self, Dessous};
 
-use super::{Placement, RAYON_DESSIN, Vue, base_au_sol, vues};
+use super::{Placement, RAYON_DESSIN, Vue, vues};
 use crate::app::{StateRes, VueRes};
 use crate::terrain::Terrain;
 use crate::terrain::tabliers::{Tablier, TabliersReleves};
@@ -24,42 +25,6 @@ const PAS: f32 = 200.0;
 const BOUTS: &str = "Ses deux bouts doivent reposer sur la terre ferme";
 const A_SEC: &str = "Un pont flottant se pose sur l'eau";
 const SANS_APPUI: &str = "Ni berge ni module avant lui : le tracer depuis la rive";
-
-/// Comment un élément repose sur le sol.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Assise {
-    /// Altitude de sa base au centre (m).
-    pub base: f32,
-    /// Ce qu'elle monte par mètre vers l'avant de son axe.
-    pub pente: f32,
-    /// Sol aux quatre coins (m), comme si l'élément était à plat : le remblai va de là à la base. Un pont n'en a pas.
-    pub sols: [f32; 4],
-}
-
-/// Assise d'un élément au sol du type `t` sur `e` : au plus haut de ses coins ; un pont flottant, au niveau de l'eau ; un
-/// pont d'assaut, d'une rive à l'autre ; un tronçon de piste, au plus haut de chacun de ses bouts, qu'il partage avec ses
-/// voisins. `None` tant que le relief d'un coin n'est pas chargé.
-pub(super) fn assise(t: &TypeConstruction, e: &Emprise, altitude: impl Fn(Pos) -> Option<f32>) -> Option<Assise> {
-    let (base, sols) = base_au_sol(e, &altitude)?;
-    let pont = |base: f32, pente: f32| Assise { base, pente, sols: [base; 4] };
-    let entre = |avant: f32, arriere: f32| ((avant + arriere) / 2.0, (avant - arriere) / (2.0 * e.demi[0]));
-    Some(match t.pont {
-        None if t.piste.is_some() => {
-            let (avant, arriere) = (sols[0].max(sols[1]), sols[2].max(sols[3]));
-            let (base, pente) = entre(avant, arriere);
-            let bouts = [avant, avant, arriere, arriere];
-            Assise { base, pente, sols: std::array::from_fn(|k| base - (bouts[k] - sols[k])) }
-        }
-        None => Assise { base, pente: 0.0, sols },
-        Some(PontDuGenie::Flottant) => {
-            pont(sols.iter().copied().chain(altitude(e.centre)).fold(f32::MAX, f32::min), 0.0)
-        }
-        Some(PontDuGenie::Assaut) => {
-            let (base, pente) = entre((sols[0] + sols[1]) / 2.0, (sols[2] + sols[3]) / 2.0);
-            pont(base, pente)
-        }
-    })
-}
 
 /// Emprise d'un module de pont flottant du type `genre` ; `None` pour une autre construction.
 fn module(catalogue: &Catalogue, genre: u16, pos: Pos, cap: u8) -> Option<Emprise> {
@@ -149,7 +114,7 @@ pub(crate) fn relever(
         .iter()
         .filter_map(|(x, t)| {
             let emprise = Emprise::de(t, x.pos, x.cap);
-            let a = assise(t, &emprise, |p| terrain.altitude_d_avant(p))?;
+            let a = Assise::de(t, &emprise, |p| terrain.altitude_d_avant(p))?;
             let rampe = if t.pont == Some(PontDuGenie::Assaut) { RAMPE } else { 0.0 };
             Some(Tablier { emprise, base: a.base, pente: a.pente, hauteur: t.hauteur, rampe })
         })
@@ -240,7 +205,7 @@ mod tests {
         };
         let de = |genre: u16, x: f32| {
             let t = &c.constructions()[usize::from(genre)];
-            assise(t, &Emprise::de(t, ICI.offset([x, 0.0]), 0), sol).unwrap()
+            Assise::de(t, &Emprise::de(t, ICI.offset([x, 0.0]), 0), sol).unwrap()
         };
         let a = de(ASSAUT, 10.0);
         assert!((a.base - 6.3).abs() < 1e-3 && (a.pente - 0.1).abs() < 1e-3, "{a:?}");
@@ -262,7 +227,7 @@ mod tests {
         };
         // Le sol ondule vers l'est, et monte de 1 % vers le nord.
         let sol = |p: Pos| Some(10.0 + (p.local[0] / 40.0).sin() + 0.01 * p.local[1]);
-        let de = |x: f32, cap: u8| assise(&t, &Emprise::de(&t, ICI.offset([x, 0.0]), cap), sol).unwrap();
+        let de = |x: f32, cap: u8| Assise::de(&t, &Emprise::de(&t, ICI.offset([x, 0.0]), cap), sol).unwrap();
         // Hauteur du bout est de l'un, et du bout ouest de l'autre, posé dans l'autre sens.
         let (a, b) = (de(0.0, 0), de(60.0, 128));
         let bouts = [a.base + 30.0 * a.pente, b.base + 30.0 * b.pente];

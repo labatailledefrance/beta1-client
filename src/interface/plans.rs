@@ -13,8 +13,9 @@ use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::DepotVue;
 
-use super::construction::{Ligne, a_portee, duree};
+use super::construction::{Ligne, REMBLAI_DIT, a_portee, duree};
 use crate::charte::*;
+use crate::constructions::Placement;
 use crate::constructions::plan::PlanPose;
 use crate::nombres::nombre;
 use crate::textes::{Textes, minuscule};
@@ -118,7 +119,7 @@ fn cout(types: &[(u16, &TypeConstruction, usize)]) -> Vec<(IdRessource, f32, f32
     v.into_iter().map(|(r, (q, p))| (r, q, p)).collect()
 }
 
-/// Travail du plan (secondes d'un bâtisseur seul) : chaque élément prend sa durée à son minimum de
+/// Travail du plan à plat (secondes d'un bâtisseur seul) : chaque élément prend sa durée à son minimum de
 /// bâtisseurs.
 fn travail(types: &[(u16, &TypeConstruction, usize)]) -> f32 {
     types.iter().map(|(_, t, n)| t.duree * f32::from(t.batisseurs_min) * *n as f32).sum()
@@ -150,10 +151,15 @@ pub(super) fn lignes_plan(
         l.push((textes.nom_ressource(c, r), format!("{} · {dispo}", nombre(q)), couleur));
     }
     let remblai: f32 = sous.map_or(0.0, |x| x.elements.iter().map(|e| e.remblai).sum());
-    if remblai > 0.05 {
-        l.push(("Terre de remblai".to_owned(), format!("{} m³ · sur place", nombre(remblai)), PAPIER));
+    // Son travail, comme au serveur (`TypeConstruction::duree_sur`).
+    let terrasse = |e: &Placement| c.constructions().get(usize::from(e.genre)).map_or(0.0, |t| t.remblai * e.remblai);
+    let terre: f32 = sous.map_or(0.0, |x| x.elements.iter().map(terrasse).sum());
+    if remblai > REMBLAI_DIT {
+        let plus = duree(terre / EQUIPE);
+        l.push(("Terre de remblai".to_owned(), format!("{} m³ · {plus} de plus", nombre(remblai)), PAPIER));
     }
-    l.push(("Travail".to_owned(), format!("{} à {EQUIPE} bâtisseurs", duree(travail(&types) / EQUIPE)), PAPIER));
+    let travail = travail(&types) + terre;
+    l.push(("Travail".to_owned(), format!("{} à {EQUIPE} bâtisseurs", duree(travail / EQUIPE)), PAPIER));
     // Qui sait tout bâtir ; les autres en bâtissent une partie.
     let mut tout: BTreeSet<u16> = types.first().map_or_else(BTreeSet::new, |x| metiers(x.1));
     let mut partie = BTreeSet::new();

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beta1_common::catalogue::{Catalogue, Escale, IdRessource, TypeLieu, TypeNavire};
+use beta1_common::catalogue::{Cargaison, Catalogue, Escale, IdRessource, TypeLieu, TypeNavire, UniteCompte};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{CaleVue, Consigne, DepotVue, EtatFret, Liaison, LiaisonVue, MAX_LOTS, Port};
 
@@ -263,12 +263,26 @@ pub struct Ligne {
     pub choisie: bool,
 }
 
-/// Listes du panneau, avec leurs titres : où charger, où décharger, quoi ; `reserve` : ce qui y retiendrait au
-/// mouillage les navires choisis.
+/// L'un de ces navires prend-il une ressource comptée en `unite` ? Des trains n'ont pas de navire : tout.
+fn prennent(navires: &[&TypeNavire], unite: Option<UniteCompte>) -> bool {
+    navires.is_empty() || unite.is_some_and(|u| navires.iter().any(|n| n.cargaison.prend(u)))
+}
+
+/// Ce que prennent des cales, en mots ; rien si elles prennent tout.
+pub fn nature(c: Cargaison) -> &'static str {
+    match c {
+        Cargaison::Mixte => "",
+        Cargaison::Liquide => "des liquides seulement",
+        Cargaison::Seche => "tout sauf des liquides",
+    }
+}
+
+/// Listes du panneau, avec leurs titres : où charger, où décharger, quoi ; `reserve` : ce qui retiendrait au mouillage
+/// les `navires` choisis, dont les cales ne prennent pas toutes la même chose.
 pub fn listes(
     p: &Projet,
     quais: &[Quai],
-    reserve: impl Fn(&Quai) -> Option<&'static str>,
+    (navires, reserve): (&[&TypeNavire], impl Fn(&Quai) -> Option<&'static str>),
     (c, t): (&Catalogue, &Textes),
 ) -> [(&'static str, Vec<Ligne>); 3] {
     // On charge surtout là où arrivent les importations, on décharge surtout dans les ports repris.
@@ -288,12 +302,16 @@ pub fn listes(
         let tout = Ligne {
             choix: Choix::Tout,
             nom: "Tout ce qu'il y a".to_owned(),
-            detail: String::new(),
+            detail: navires
+                .first()
+                .filter(|x| navires.iter().all(|n| n.cargaison == x.cargaison))
+                .map_or_else(String::new, |x| nature(x.cargaison).to_owned()),
             choisie: p.ressources.is_empty(),
         };
         ressources.push(tout);
         // Celles d'un ordre en cours restent, même si le port n'en a plus.
         let mut liste = q.stocks.clone();
+        liste.retain(|r, _| prennent(navires, c.ressource(IdRessource(*r)).map(|x| x.unite)));
         p.ressources.iter().for_each(|r| {
             liste.entry(*r).or_default();
         });
@@ -324,7 +342,7 @@ pub fn listes(
 mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_navires, n};
-    use beta1_common::catalogue::{Arrivages, Contenu, TypeRessource, UniteCompte};
+    use beta1_common::catalogue::{Arrivages, Contenu, TypeRessource};
     use beta1_common::protocol::{EmballeVue, PositionVue, Sorte, TrainVue};
 
     const A: Port = Port { categorie: 6, rang: 0 };
@@ -452,12 +470,12 @@ mod tests {
 
         let mut p = Projet::default();
         let quais = [outre_mer, repris];
-        let noms = |p: &Projet| listes(p, &quais, |_| None, (&c, &Textes::default())).map(|(_, l)| l.len());
+        let noms = |p: &Projet| listes(p, &quais, (&[], |_| None), (&c, &Textes::default())).map(|(_, l)| l.len());
         assert_eq!(noms(&p), [2, 2, 0], "sans port de chargement, rien à choisir");
         p.choisir(Choix::De(A));
         p.choisir(Choix::Ressource(1));
         let reserve = |q: &Quai| (q.port == B).then_some("quais trop courts");
-        let [_, arrivees, ressources] = listes(&p, &quais, reserve, (&c, &Textes::default()));
+        let [_, arrivees, ressources] = listes(&p, &quais, (&[], reserve), (&c, &Textes::default()));
         assert!(arrivees.1.iter().any(|l| l.nom == "Brest" && l.detail.ends_with(" · quais trop courts")));
         assert_eq!(arrivees.1[0].nom, "Brest", "les ports repris d'abord");
         let vues: Vec<(Choix, &str, bool)> =
@@ -470,5 +488,17 @@ mod tests {
                 (Choix::Ressource(1), "20", true)
             ]
         );
+        // Un pétrolier n'y prend rien, un vraquier tout ; à eux deux, tout.
+        let de = |cargaison| TypeNavire { cargaison, ..c.navires()[1].clone() };
+        let (liquide, sec) = (de(Cargaison::Liquide), de(Cargaison::Seche));
+        let vues = |navires: &[&TypeNavire]| {
+            let [.., (_, l)] = listes(&p, &quais, (navires, |_| None), (&c, &Textes::default()));
+            (l.len(), l[0].detail.clone())
+        };
+        assert_eq!(vues(&[&sec]), (3, "tout sauf des liquides".to_owned()));
+        assert_eq!(vues(&[&liquide, &sec]), (3, String::new()));
+        p.choisir(Choix::Tout);
+        let [.., (_, l)] = listes(&p, &quais, (&[&liquide], |_| None), (&c, &Textes::default()));
+        assert_eq!((l.len(), l[0].detail.as_str()), (1, "des liquides seulement"));
     }
 }

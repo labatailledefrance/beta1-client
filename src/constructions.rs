@@ -31,6 +31,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
+use beta1_common::assise::{Assise, au_plus_haut};
 use beta1_common::catalogue::{Catalogue, Categorie, Remise, Traitement, TypeConstruction, TypeZombie};
 pub(crate) use beta1_common::emprise::EMPILE;
 use beta1_common::emprise::{Emprise, genent};
@@ -372,31 +373,16 @@ pub(crate) fn fosse_pleine(state: &crate::state::ClientState, v: &Vue) -> bool {
 /// Contour au sol d'une construction vue : les coins de son emprise.
 pub(crate) fn contour(c: Option<&Catalogue>, v: &Vue) -> Vec<Pos> {
     let t = c.and_then(|c| c.constructions().get(usize::from(v.genre)));
-    t.map_or_else(|| vec![v.pos], |t| coins(&Emprise::de(t, v.pos, v.cap)).to_vec())
+    t.map_or_else(|| vec![v.pos], |t| Emprise::de(t, v.pos, v.cap).coins().to_vec())
 }
 
-/// Coins de l'emprise, dans l'ordre (avant droit, avant gauche, arrière gauche, arrière droit).
-fn coins(e: &Emprise) -> [Pos; 4] {
-    let [ax, ay] = e.axe;
-    let [l, w] = e.demi;
-    [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(s, t)| {
-        let (x, y) = (s * l, t * w);
-        e.centre.offset([x * ax - y * ay, x * ay + y * ax])
+/// Où se pose un élément du type `t` sur `e` ; au niveau du sol sous son centre tant que le relief d'un coin n'est pas
+/// chargé.
+fn assise(t: &TypeConstruction, e: &Emprise, altitude: impl Fn(Pos) -> Option<f32>) -> Assise {
+    Assise::de(t, e, &altitude).unwrap_or_else(|| {
+        let h = altitude(e.centre).unwrap_or(0.0);
+        Assise { base: h, pente: 0.0, sols: [h; 4] }
     })
-}
-
-/// Base d'un élément au sol (le plus haut des coins) et sol aux quatre coins ; `None` tant
-/// que le relief d'un coin n'est pas chargé.
-pub(crate) fn base_au_sol(e: &Emprise, altitude: impl Fn(Pos) -> Option<f32>) -> Option<(f32, [f32; 4])> {
-    let c = coins(e);
-    let sols = [altitude(c[0])?, altitude(c[1])?, altitude(c[2])?, altitude(c[3])?];
-    Some((sols.iter().copied().fold(f32::MIN, f32::max), sols))
-}
-
-/// Volume de terre sous l'élément (m³) : écart moyen entre sa base et le sol, fois l'emprise.
-pub(crate) fn volume_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> f32 {
-    let ecart: f32 = sols.iter().map(|s| (base - s).max(0.0)).sum::<f32>() / 4.0;
-    4.0 * e.demi[0] * e.demi[1] * ecart
 }
 
 /// Ce qu'une construction bâtie fait aux zombies (A-05), en mots ; `None` : elle les laisse passer.
@@ -553,13 +539,9 @@ pub fn placer_avec(
     }
     let e = Emprise::de(t, pos, cap);
     // Base : celle de l'élément du bas de la pile, plus un étage par niveau.
-    let ponts::Assise { base, pente, sols } = ponts::assise(t, &e, &altitude).unwrap_or_else(|| {
-        let h = altitude(pos).unwrap_or(0.0);
-        ponts::Assise { base: h, pente: 0.0, sols: [h; 4] }
-    });
-    let base = base + t.hauteur * f32::from(niveau);
-    // Un terrassement suit le sol.
-    let remblai = if niveau == 0 && t.terrassement.is_none() { volume_remblai(&e, base, sols) } else { 0.0 };
+    let a = assise(t, &e, &altitude);
+    let remblai = if niveau == 0 { a.remblai(t, &e) } else { 0.0 };
+    let (base, pente, sols) = (a.base + t.hauteur * f32::from(niveau), a.pente, a.sols);
     let refus = if prise(&e, niveau) {
         Some(OCCUPEE)
     } else if niveau == 0 && t.pont.is_none() && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE)) {
@@ -618,7 +600,7 @@ pub(crate) fn valider_ligne(
                 .constructions()
                 .get(usize::from(premier.genre))
                 .and_then(|t| {
-                    let (b, _) = base_au_sol(&Emprise::de(t, pos, premier.cap), &altitude)?;
+                    let (b, _) = au_plus_haut(&Emprise::de(t, pos, premier.cap), &altitude)?;
                     Some(b + t.hauteur * f32::from(premier.niveau))
                 })
                 .unwrap_or(premier.base);
@@ -1072,7 +1054,7 @@ pub(crate) fn afficher(
     for (c, teinte) in &visibles {
         let Some(t) = catalogue.constructions().get(usize::from(c.genre)) else { continue };
         let e = Emprise::de(t, c.pos, c.cap);
-        let Some(ponts::Assise { base, pente, sols }) = ponts::assise(t, &e, |p| terrain.altitude_d_avant(p)) else {
+        let Some(Assise { base, pente, sols }) = Assise::de(t, &e, |p| terrain.altitude_d_avant(p)) else {
             continue;
         };
         let cle = Cle {
@@ -1297,6 +1279,7 @@ pub(crate) mod tests {
             regiments: vec![],
             batisseurs_min: 1,
             duree: 60.0,
+            remblai: 240.0,
             portee_materiaux: 300.0,
             franchissable: false,
             terrassement: None,

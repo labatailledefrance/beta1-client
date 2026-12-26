@@ -14,6 +14,7 @@ pub mod alertes;
 pub mod barre;
 pub(crate) mod chargement;
 mod construction;
+mod coupe;
 mod defilement;
 pub(crate) mod dissuasion;
 mod encyclopedie;

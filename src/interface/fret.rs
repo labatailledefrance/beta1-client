@@ -151,7 +151,7 @@ pub(super) fn montrer(
     quais.retain(|q| q.rail() == rail);
     let (navires, mer) = (types(s, c, &cargos), Mer { marees: terrain.marees(), heure: s.heure(0.0) });
     let reserve = |q: &Quai| bassins::reserve(&q.escale?, &navires, q.pos, mer);
-    let voulues = (listes(p, &quais, reserve, (c, t)), p.clone(), Mise { large, rail });
+    let voulues = (listes(p, &quais, (&navires, reserve), (c, t)), p.clone(), Mise { large, rail });
     if faite.as_ref() == Some(&voulues) {
         return;
     }

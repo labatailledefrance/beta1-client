@@ -779,6 +779,10 @@ impl Livre<'_> {
             if n.charge > 0.0 {
                 s.ligne("Stocks par rotation", format!("{} kg", arrondi(n.charge)));
             }
+        } else if n.charge > 0.0 {
+            let tonnes = format!("{} t", arrondi(n.charge / 1000.0));
+            let quoi = Some(crate::fret::nature(n.cargaison)).filter(|x| !x.is_empty());
+            s.ligne("Fret", [Some(tonnes.as_str()), quoi].into_iter().flatten().collect::<Vec<_>>().join(", "));
         }
         if n.mer > 0.0 {
             let quoi = if n.embarcation { "rien n'y débarque" } else { "rien n'y apponte" };
@@ -1529,6 +1533,7 @@ mod tests {
             regiments: vec![],
             batisseurs_min: 2,
             duree: 600.0,
+            remblai: 240.0,
             portee_materiaux: 300.0,
             franchissable: false,
             terrassement: None,
