@@ -402,6 +402,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Deteler => "Dételer",
         Consigne::Eteindre { .. } => "Éteindre le feu",
         Consigne::Installer { .. } => "Installer les colons",
+        Consigne::ChercherColons { .. } => "Chercher des colons",
         Consigne::Mobiliser { .. } => "Mobiliser des colons",
         Consigne::Produire { recette: Some(_), .. } => "Produire",
         Consigne::Produire { recette: None, .. } => "Arrêter la production",

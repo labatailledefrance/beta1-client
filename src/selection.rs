@@ -167,9 +167,12 @@ pub fn rayon_navire(c: Option<&Catalogue>, genre: u16) -> f32 {
     c.and_then(|c| c.navires().get(usize::from(genre))).map_or(10.0, |t| (t.longueur / 2.0).max(10.0))
 }
 
-/// Ce que fait un navire : l'étape de sa navette, ou échoué, en route, à flot.
+/// Ce que fait un navire : l'étape de sa navette ou de son convoi de colons, ou échoué, en route, à flot.
 pub fn marche_navire(n: &NavireVue) -> &'static str {
     use beta1_common::protocol::EtapeNavette;
+    if let Some(e) = n.convoi {
+        return crate::colons::etape(e);
+    }
     match n.navette.map(|x| x.etape) {
         Some(EtapeNavette::VersNavire) => "navette : va au navire",
         Some(EtapeNavette::Chargement) => "navette : charge",
@@ -1083,6 +1086,7 @@ pub(crate) mod tests {
             longueur: 200.0,
             largeur: 32.0,
             passagers: 0,
+            colons: 0,
             vehicules: 0,
             embarcations: 0,
             lits: 0,
@@ -1115,6 +1119,7 @@ pub(crate) mod tests {
             rang: 0,
             navette: None,
             colons: 0,
+            convoi: None,
         };
         let vus = [n(1, 1, 0.0), n(2, 0, 300.0)];
         let sous = |x: f32, y: f32| pont_sous(BREST.offset([x, y]), &vus, Some(&c), 2.0, |_| None);

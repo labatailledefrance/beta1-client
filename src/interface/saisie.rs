@@ -27,7 +27,8 @@ pub(crate) struct SaisieOrdre {
     pub(crate) viser: Option<crate::commandement::Ordre>,
     /// Ordre Décontaminer : un clic sur le sol donne le centre de la zone.
     pub(crate) decontaminer: bool,
-    /// Ordre Installer (A-15) : un clic à terre dit où loger les colons des navires choisis.
+    /// Ordres Installer et ChercherColons (A-15) : un clic à terre dit où loger les colons des navires choisis, ou où
+    /// en embarquer.
     pub(crate) installer: bool,
     /// Ordre Mobiliser (A-18) : formation à lever, qui attend un clic là où elle se rassemble.
     pub(crate) mobiliser: Option<u16>,
@@ -98,7 +99,7 @@ pub(crate) enum Saisir {
     Securiser,
     /// Bouton Fret du panneau d'un navire : ses ports et ce qu'il porte sont à choisir.
     Fret,
-    /// Bouton Installer de la fiche d'un navire : un clic à terre dira où loger ses colons.
+    /// Bouton des colons de la fiche d'un navire : un clic à terre dira où loger les siens, ou où en embarquer.
     Installer,
     /// Bouton d'une formation civile, dans la fiche d'un logement : un clic dira où elle se rassemble.
     Mobiliser(u16),
@@ -132,7 +133,9 @@ pub(crate) fn appliquer(
             Saisir::Installer => {
                 saisie.abandonner();
                 saisie.installer = true;
-                toast.montrer("Installer les colons : cliquez à terre, là où les loger (Échap : annuler)".to_owned());
+                let (navires, c) = (sel.connues.navires(&state.0.navires), state.0.catalogue.as_ref());
+                let choisis = crate::colons::des_choisis(&navires, c, |n| sel.selection.0.contains(&n));
+                toast.montrer(choisis.invite().to_owned());
             }
             Saisir::Mobiliser(modele) => {
                 saisie.abandonner();

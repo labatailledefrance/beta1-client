@@ -534,8 +534,7 @@ fn ordres_du_clic(
             fantassins.sort_unstable();
             vec![(fantassins, Consigne::Decontaminer { zone: p })]
         } else if r.saisie.installer {
-            let (navires, _) = crate::colons::a_bord(&ctx.navires, |n| sel.selection.0.contains(&n));
-            vec![(navires, Consigne::Installer { zone: p })]
+            vec![crate::colons::ordre(&ctx.navires, c, |n| sel.selection.0.contains(&n), p)]
         } else if let Some(modele) = r.saisie.mobiliser {
             vec![crate::mobilisation::ordre(modele, p)]
         } else if r.saisie.viser == Some(crate::commandement::Ordre::Securiser) {

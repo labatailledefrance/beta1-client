@@ -1437,7 +1437,7 @@ pub(crate) mod tests {
             travaillent: 0,
             hygiene: Default::default(),
         };
-        let bilan = Bilan { elimines: 3, incineres: 0, restants: 40 };
+        let bilan = Bilan { elimines: 3, incineres: 0, restants: 40, ..Bilan::default() };
         s.receive(&ServerMessage::Controle { tick: 9, bilan, communes: vec![c(1, 10), c(2, 30)] }.encode());
         s.receive(&ServerMessage::Controle { tick: 10, bilan, communes: vec![c(2, 0)] }.encode());
         assert_eq!((s.bilan, s.communes.len(), s.communes[&2].zombies, s.version_communes), (Some(bilan), 2, 0, 2));

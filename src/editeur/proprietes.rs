@@ -381,10 +381,10 @@ fn en_cale(ui: &mut egui::Ui, doc: &Document, o: &Objet, types: &Types, cale: &m
             ui.colored_label(if trop { ALERTE } else { ui.visuals().text_color() }, texte);
         }
     }
-    if t.places[0] > 0 {
+    if t.colons > 0 {
         ui.horizontal(|ui| {
             ui.label("Colons").on_hover_text("À bord au départ ; ils débarquent par un port repris");
-            change |= ui.add(egui::DragValue::new(&mut cale.colons).range(0..=t.places[0])).changed();
+            change |= ui.add(egui::DragValue::new(&mut cale.colons).range(0..=t.colons)).changed();
         });
     }
     if t.charge > 0.0 || !cale.stocks.is_empty() {

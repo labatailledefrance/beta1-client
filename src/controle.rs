@@ -592,7 +592,7 @@ mod tests {
         (serree.hygiene.eaux_usees, serree.hygiene.entasses) = (true, true);
         let texte = etiquette("Roscanvel", Some(&serree));
         assert!(texte.ends_with("\n1 malade : logements trop pleins, eaux usées"), "{texte}");
-        let b = beta1_common::protocol::Bilan { elimines: 1_250, incineres: 0, restants: 41_000 };
+        let b = beta1_common::protocol::Bilan { elimines: 1_250, incineres: 0, restants: 41_000, refugies: [0; 6] };
         assert_eq!(bilan(&b), "Éliminés 1\u{202f}250 · Incinérés 0 · Restants 41\u{202f}000");
     }
 }
