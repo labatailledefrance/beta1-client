@@ -683,6 +683,7 @@ pub(crate) mod tests {
             sanitaire: false,
             reaffectation: None,
             infirmier: false,
+            respirateur: false,
             civil: false,
             guidage: 0.0,
             reconnaissance: 0.0,

@@ -1,4 +1,4 @@
-//! L'eau des pompiers à l'écran (A-06), en traits : le jet d'une lance et le rideau d'un largage.
+//! L'eau des pompiers à l'écran (A-06), en traits : le jet d'une lance, ses tuyaux au sol et le rideau d'un largage.
 
 use super::*;
 
@@ -13,6 +13,13 @@ const TRAINEES: i32 = 5;
 const RIDEAU: f32 = 25.0;
 /// Longueur d'un rideau à l'écran, au moins (pixels).
 const PIXELS_RIDEAU: f32 = 10.0;
+
+const TUYAU: Color = Color::srgb(0.62, 0.17, 0.13);
+/// Hauteur d'un tuyau au-dessus du sol (m) ; longueur d'un de ses segments, de ses méandres, et leur ampleur.
+const POSE: f32 = 0.08;
+const SEGMENT: f32 = 1.5;
+const MEANDRE: f32 = 14.0;
+const MOU: f32 = 0.8;
 
 /// Eau, ou retardant.
 fn couleur(retardant: bool, alpha: f32) -> Color {
@@ -32,6 +39,26 @@ pub(super) fn jet(gizmos: &mut Gizmos, depart: Vec3, vers: Vec3, part: f32) {
         let alpha = if b == 0 { 0.8 } else { 0.4 };
         let points = (0..=SEGMENTS).map(|k| cloche(depart, bout, part * k as f32 / SEGMENTS as f32));
         gizmos.linestrip(points, couleur(false, alpha));
+    }
+}
+
+/// Points d'un tuyau posé au sol de `de` à `a` : il serpente, droit à ses deux bouts.
+fn serpentin(de: Pos, a: Pos) -> impl Iterator<Item = Pos> {
+    let v = de.vector_to(a);
+    let longueur = v[0].hypot(v[1]).max(0.1);
+    let n = (longueur / SEGMENT).ceil() as u32;
+    (0..=n).map(move |k| {
+        let x = k as f32 / n as f32;
+        let ecart = MOU * (x * longueur / MEANDRE * std::f32::consts::TAU).sin() * 4.0 * x * (1.0 - x) / longueur;
+        de.offset([v[0] * x - v[1] * ecart, v[1] * x + v[0] * ecart]).normalized()
+    })
+}
+
+/// Tuyaux des équipes qui éteignent ([`crate::pompiers::tuyaux`]) ; `pt` : un point au sol dans le repère du rendu.
+pub(super) fn tuyaux(state: &ClientState, pt: &impl Fn(Pos) -> Vec3, gizmos: &mut Gizmos) {
+    let deroules = state.catalogue.as_ref().map(|c| crate::pompiers::tuyaux(&state.unites, c));
+    for [engin, equipe] in deroules.into_iter().flatten() {
+        gizmos.linestrip(serpentin(engin, equipe).map(|p| pt(p) + Vec3::Z * POSE), TUYAU);
     }
 }
 
@@ -66,5 +93,16 @@ mod tests {
         assert_eq!((cloche(a, b, 0.0), cloche(a, b, 1.0)), (a, b));
         let haut = cloche(a, b, 0.5).z;
         assert!((haut - 1.0 - FLECHE * a.distance(b)).abs() < 1e-3, "{haut}");
+    }
+
+    #[test]
+    fn un_tuyau_va_de_l_engin_a_l_equipe() {
+        let de = crate::commandement::tests::BREST;
+        for d in [[0.0, 0.0], [0.4, 0.0], [30.0, -40.0]] {
+            let a = de.offset(d);
+            let points: Vec<Pos> = serpentin(de, a).collect();
+            assert!(points[0].distance(de) < 0.01 && points[points.len() - 1].distance(a) < 0.01, "{d:?}");
+            assert!(points.windows(2).all(|w| w[0].distance(w[1]) < 1.4 * SEGMENT));
+        }
     }
 }

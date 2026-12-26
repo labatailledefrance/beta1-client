@@ -539,7 +539,7 @@ pub(super) fn dessiner_unites(
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,
 /// en un trait lumineux de la longueur qu'il parcourt en [`TRAINEE`] s, comme un traceur vu à
 /// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet, la lance à
-/// incendie un jet d'eau. Le tir indirect n'en a pas : ses obus en vol sont dessinés
+/// incendie un jet d'eau, au bout de ses tuyaux. Le tir indirect n'en a pas : ses obus en vol sont dessinés
 /// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
 /// `serveur` : l'heure du serveur (s).
 fn dessiner_tirs(
@@ -549,6 +549,7 @@ fn dessiner_tirs(
     gizmos: &mut Gizmos,
 ) {
     let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
+    jets::tuyaux(state, pt, gizmos);
     for (t, recu) in &state.tirs {
         let Some(c) = state.catalogue.as_ref() else { break };
         let (Some(arme), Some(m)) = (c.armes().get(usize::from(t.arme)), crate::state::munition_tir(c, t)) else {

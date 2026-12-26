@@ -130,6 +130,7 @@ pub(crate) mod tests {
             instruction: false,
             atelier: None,
             entretien: id == "aerodrome",
+            logement: 0,
             redemarrage: None,
             groupes: None,
             recettes: vec![],

@@ -85,8 +85,9 @@ fn arrondi(champ: Champ) -> Champ {
 mod tests {
     use super::*;
     use crate::commandement::tests::contenu;
+    use crate::fumee::tests::FEU;
     use crate::state::sans_feu;
-    use beta1_common::catalogue::{Catalogue, Contenu, ReglesFeu};
+    use beta1_common::catalogue::{Catalogue, Contenu};
     use beta1_common::protocol::{FeuTile, Plages};
     use bevy::tasks::TaskPool;
 
@@ -102,9 +103,8 @@ mod tests {
     #[test]
     fn une_tempete_couche_les_flammes_vers_son_coeur() {
         AsyncComputeTaskPool::get_or_init(TaskPool::new);
-        let feu = ReglesFeu { eau_batiment: 10.0, densite: 0.3, surface: 500_000.0, aspiration: 0.02, vent_max: 25.0 };
         let mut s = ClientState {
-            catalogue: Some(Catalogue::new(Contenu { feu: Some(feu), ..contenu() }).unwrap()),
+            catalogue: Some(Catalogue::new(Contenu { feu: Some(FEU), ..contenu() }).unwrap()),
             ..ClientState::default()
         };
         let brule = |en_feu: Plages| {
