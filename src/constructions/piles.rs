@@ -407,7 +407,7 @@ mod tests {
     const PALETTE: Vec2 = Vec2::new(1.2, 0.8);
 
     fn catalogue() -> Catalogue {
-        let r = |id: &str, unite, masse, volume| TypeRessource { id: id.into(), unite, masse, volume };
+        let r = |id: &str, unite, masse, volume| TypeRessource { id: id.into(), unite, masse, volume, feu: 0.0 };
         let colis = |masse, volume| TypeEmballage { masse, volume, contenant: None, rapidite: 2.0, debit: 1.0 };
         Catalogue::new(Contenu {
             mods: vec![("base".into(), "0".into())],

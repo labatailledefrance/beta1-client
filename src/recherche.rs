@@ -154,7 +154,8 @@ mod tests {
             ("obus-155", "Obus de 155 mm explosifs"),
             ("obus-eclairants", "Obus de 155 mm éclairants"),
         ];
-        let r = |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Litre, masse: 1.0, volume: 1.0 };
+        let r =
+            |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Litre, masse: 1.0, volume: 1.0, feu: 0.0 };
         let source: String = noms.iter().map(|(id, nom)| format!("ressource-{id} = {nom}\n")).collect();
         let contenu = Contenu {
             ressources: noms.iter().map(|x| r(x.0)).collect(),

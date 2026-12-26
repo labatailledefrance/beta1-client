@@ -1300,7 +1300,7 @@ pub(crate) mod tests {
             electrique: None,
             traitement: None,
             remise: None,
-            solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25 },
+            solidite: Solidite { points: 3600.0, seuils: [5.0, 15.0], demontage: 0.5, recuperation: 0.25, feu: 0.0 },
             obstacle: Obstacle { cout: 40, traversee: None, porte: false },
             depot: None,
         };

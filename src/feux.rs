@@ -12,6 +12,7 @@
 //! - un **panache de fumée** : des bouffées qui montent, grossissent et dérivent
 //!   avec le vent ; au loin, celles d'un grand incendie laissent la place à sa fumée en volume
 //!   ([`crate::panaches`]) ;
+//! - les **constructions et dépôts** en feu ([`objets`]), de même ;
 //! - une **lueur** orange sur ce qui entoure le foyer, qui vacille (fixe et flammes moins
 //!   vives en mode épilepsie, C-08) ;
 //! - le **sol brûlé**, mouillé ou couvert de retardant ([`sols`]) ;
@@ -28,6 +29,7 @@
 //! Comme le relief, chaque maillage est posé dans le repère de sa tile, et son
 //! entité suit l'origine du rendu.
 
+pub(crate) mod objets;
 mod sols;
 mod vents;
 
@@ -455,6 +457,7 @@ fn elements(
             );
         }
     }
+    objets::embraser(etat, sol, &mut feu, &mut fumee);
     let n = etat.en_feu.len() as usize;
     if n == 0 {
         return (feu, fumee);
@@ -734,11 +737,11 @@ fn batiments_en_feu(etats: &[u8], degats: &[u8], bati: &Bati) -> Vec<BatimentEnF
 }
 
 /// Lumières d'une tile en feu : une par quart de tile (500 m), au milieu de ses cases en feu,
-/// avec leur nombre ; un bâtiment en feu compte pour cent cases. Une seule par tile faisait de
-/// loin une grille de taches orange, une par kilomètre.
-fn foyers(cases: impl Iterator<Item = u32>, batiments: &[BatimentEnFeu]) -> Vec<([f32; 2], u32)> {
+/// avec leur nombre ; `autres` : bâtiments et objets en feu, et les cases pour lesquelles ils comptent. Une seule par
+/// tile faisait de loin une grille de taches orange, une par kilomètre.
+fn foyers(cases: impl Iterator<Item = u32>, autres: impl Iterator<Item = ([f32; 2], u32)>) -> Vec<([f32; 2], u32)> {
     let mut quarts = [(0.0f64, 0.0f64, 0u32); 4];
-    for (c, poids) in cases.map(|k| (centre(k), 1)).chain(batiments.iter().map(|b| (b.centre, 100))) {
+    for (c, poids) in cases.map(|k| (centre(k), 1)).chain(autres) {
         let q = &mut quarts[usize::from(c[0] >= 0.0) + 2 * usize::from(c[1] >= 0.0)];
         q.0 += f64::from(c[0]) * f64::from(poids);
         q.1 += f64::from(c[1]) * f64::from(poids);
@@ -844,7 +847,8 @@ fn mailler(
         for (e, ..) in r.lueurs.drain(..) {
             commands.entity(e).despawn();
         }
-        for (m, n) in foyers(etat.en_feu.cases(), &en_feu) {
+        let batiments = en_feu.iter().map(|b| (b.centre, CASES_BATIMENT as u32));
+        for (m, n) in foyers(etat.en_feu.cases(), batiments.chain(crate::fumee::objets(etat))) {
             let e = commands
                 .spawn((
                     Transform::default(),
@@ -1058,7 +1062,7 @@ fn boules(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use beta1_common::protocol::Plages;
+    use beta1_common::protocol::{ObjetEnFeu, Plages};
 
     pub(crate) fn plat() -> Sol {
         let n = crate::relief::COTE * crate::relief::COTE;
@@ -1076,14 +1080,13 @@ pub(crate) mod tests {
 
     #[test]
     fn un_foyer_par_quart_de_tile() {
-        assert!(foyers([].into_iter(), &[]).is_empty());
+        assert!(foyers([].into_iter(), [].into_iter()).is_empty());
         // Deux cases voisines au sud-ouest, un bâtiment au nord-est, qui compte pour cent.
-        let b = BatimentEnFeu { centre: [100.0, 200.0], hauteur: 9.0, rayon: 5.0, effondre: false, graine: 1 };
-        let f = foyers([0, 1].into_iter(), &[b]);
+        let batiment = [([100.0, 200.0], 100)];
+        let f = foyers([0, 1].into_iter(), batiment.into_iter());
         assert_eq!(f, [([-498.0, -499.0], 2), ([100.0, 200.0], 100)]);
         // Une case de plus à côté du bâtiment déplace à peine son foyer.
-        let b = BatimentEnFeu { centre: [100.0, 200.0], hauteur: 9.0, rayon: 5.0, effondre: false, graine: 1 };
-        let f = foyers([case([201.0, 201.0])].into_iter(), &[b]);
+        let f = foyers([case([201.0, 201.0])].into_iter(), batiment.into_iter());
         assert!(f.len() == 1 && f[0].1 == 101 && (f[0].0[0] - 101.0).abs() < 0.1, "{f:?}");
     }
 
@@ -1120,6 +1123,10 @@ pub(crate) mod tests {
         fumer(&fours[&voisine], &plat(), &mut colonne);
         assert_eq!(genres(&colonne, FUMEE), BOUFFEES as usize);
         assert_eq!(colonne.pied[0], [-490.0, 0.0, CHEMINEE - DEPART_FUMEE]);
+        // Une tente en feu : des flammes et sa fumée, sans végétation.
+        let tente = FeuTile { objets: vec![ObjetEnFeu { case: 0, rayon: 3 }], ..sans_feu(t) };
+        let (feu, fumee) = elements(t, &tente, &plat(), None, &[]);
+        assert_eq!((genres(&feu, FLAMME), genres(&fumee, FUMEE)), (5, 2));
         // Rien sans case en feu.
         let vide = FeuTile { en_feu: Plages::default(), ..e };
         assert!(elements(t, &vide, &plat(), None, &[]).0.maillage(&vents::CALME).is_none());

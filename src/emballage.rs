@@ -188,7 +188,8 @@ mod tests {
 
     /// Un mur trop lourd pour tout colis, des palettes vides, des rations, des conteneurs vides.
     fn catalogue() -> Catalogue {
-        let r = |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0 };
+        let r =
+            |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0, feu: 0.0 };
         let caisse = TypeEmballage { masse: 40.0, volume: 60.0, contenant: None, rapidite: 2.0, debit: 10.0 };
         let palette = TypeEmballage { masse: 1000.0, volume: 1500.0, contenant: Some(IdRessource(1)), ..caisse };
         let conteneur = TypeConteneur { masse: 13_500.0, volume: 33_000.0, vide: IdRessource(3), debit: 30.0 };

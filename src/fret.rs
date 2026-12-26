@@ -349,7 +349,8 @@ mod tests {
     const B: Port = Port { categorie: 6, rang: 3 };
 
     fn catalogue() -> Catalogue {
-        let r = |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0 };
+        let r =
+            |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0, feu: 0.0 };
         let mut navires = avec_navires().navires().to_vec();
         navires[1].charge = 2_000_000.0;
         let ressources = vec![r("acier", 1000.0), r("bois", 10.0), r("cuivre", 1.0)];

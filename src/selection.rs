@@ -728,6 +728,7 @@ pub(crate) mod tests {
                 unite: beta1_common::catalogue::UniteCompte::Litre,
                 masse: 0.8,
                 volume: 1.0,
+                feu: 0.0,
             }],
             mods: vec![("base".into(), "0.1.0".into())],
             itineraires: vec![ClasseItineraire {
