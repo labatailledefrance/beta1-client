@@ -79,6 +79,8 @@ fn surcharge(doc: &Document, types: &Types, navire: &Objet) -> Option<&'static s
     let trop = |k: usize| porte[k] > u32::from(t.places[k]);
     if trop(0) {
         Some("Plus d'unités à pied et de colons à bord que de places")
+    } else if cale.colons > t.colons {
+        Some("Plus de colons à bord que ce navire n'en prend")
     } else if trop(1) {
         Some("Plus de véhicules à bord que de places")
     } else if trop(2) && t.radier() {
@@ -171,6 +173,7 @@ mod tests {
             largeur: 5.0,
             embarcation,
             places: [3, 1, radier],
+            colons: 2,
             charge: 1000.0,
             pont: None,
         }
@@ -302,6 +305,7 @@ mod tests {
             raison(&[plein.clone(), pha.clone() + "colons = 2\n"]),
             Some("Plus d'unités à pied et de colons à bord que de places")
         );
+        assert_eq!(raison(&[pha.clone() + "colons = 3\n"]), Some("Plus de colons à bord que ce navire n'en prend"));
         assert_eq!(raison(&[plein, groupe("\"vbci\""), pha.clone()]), Some("Plus de véhicules à bord que de places"));
         assert_eq!(raison(&[pha.clone() + "stocks = { gazole = 1200.0 }\n"]), None);
         assert_eq!(

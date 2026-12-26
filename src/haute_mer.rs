@@ -97,6 +97,7 @@ pub(crate) mod tests {
             embarcations: 2,
             tonnes: 1_254,
             colons: 0,
+            convoi: None,
             etapes: vec![EtapeMer::new(IROISE, 10.0), EtapeMer::new(ANTILLES, 10.0)],
         }
     }

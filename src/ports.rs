@@ -15,7 +15,7 @@ use crate::calques::{Calques, Couche};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{DOUX, PAPIER};
 use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, poser, preparer};
-use crate::nombres::{arrondi, nombre};
+use crate::nombres::{arrondi, milliers, nombre};
 
 /// Deux ports plus proches que cela à l'écran (px d'interface) : le moins utile des deux n'a pas d'étiquette.
 const ECART: Vec2 = Vec2::new(300.0, 46.0);
@@ -61,13 +61,18 @@ fn arretes(e: &Escale, navires: &[NavireVue]) -> usize {
     navires.iter().filter(|n| n.but.is_none() && n.pos.distance(e.pos) <= e.genre.portee).count()
 }
 
-/// Ce qu'on dit du port `e`, où sont arrêtés `navires` navires, avec l'eau qu'il a.
-fn dire(e: &Escale, navires: usize, eau: Option<Eau>) -> String {
+/// Ce qu'on dit du port `e`, où sont arrêtés `navires` navires et où attendent `refugies` réfugiés à embarquer (A-15),
+/// avec l'eau qu'il a.
+fn dire(e: &Escale, navires: usize, refugies: u32, eau: Option<Eau>) -> String {
     let garde = if e.tenu { "tenu" } else { "sans garnison" };
     let presents = match navires {
         0 => String::new(),
         1 => ", 1 navire".to_owned(),
         n => format!(", {n} navires"),
+    };
+    let refugies = match refugies {
+        0 => String::new(),
+        n => format!(", {} réfugié{}", milliers(u64::from(n)), if n > 1 { "s" } else { "" }),
     };
     let quais = match (e.genre.bassin, eau) {
         (Some(b), Some(x)) => {
@@ -80,7 +85,7 @@ fn dire(e: &Escale, navires: usize, eau: Option<Eau>) -> String {
         }
         _ => "navires de toute taille".to_owned(),
     };
-    format!("{} : {garde}{presents}\n{quais}", e.nom)
+    format!("{} : {garde}{presents}{refugies}\n{quais}", e.nom)
 }
 
 /// Place les étiquettes.
@@ -102,7 +107,8 @@ fn etiqueter(
     let etiquettes: Vec<(Vec2, (String, Color))> = choisir(a_l_ecran.collect(), taille / 2.0)
         .into_iter()
         .map(|(place, e)| {
-            let texte = dire(&e, arretes(&e, &s.navires), eau(&e.genre, e.pos, mer));
+            let refugies = s.bilan.and_then(|b| b.refugies.get(usize::from(e.pos.tile.zone())).copied()).unwrap_or(0);
+            let texte = dire(&e, arretes(&e, &s.navires), refugies, eau(&e.genre, e.pos, mer));
             (place, (texte, if e.tenu { PAPIER } else { DOUX }))
         })
         .collect();
@@ -124,15 +130,19 @@ mod tests {
     fn ce_qu_un_port_peut_recevoir() {
         let monte = Eau { profondeur: 6.24, monte: Some(true) };
         assert_eq!(
-            dire(&port("Rochefort", Some(COURTS), false), 0, Some(monte)),
+            dire(&port("Rochefort", Some(COURTS), false), 0, 0, Some(monte)),
             "Rochefort : sans garnison\nnavires de 120 m au plus, 6,2 m d'eau, qui monte"
         );
         let etale = Eau { profondeur: 4.0, monte: None };
         assert_eq!(
-            dire(&port("Sète", Some(COURTS), true), 1, Some(etale)),
+            dire(&port("Sète", Some(COURTS), true), 1, 0, Some(etale)),
             "Sète : tenu, 1 navire\nnavires de 120 m au plus, 4 m d'eau"
         );
-        assert_eq!(dire(&port("Brest", None, true), 3, None), "Brest : tenu, 3 navires\nnavires de toute taille");
+        assert_eq!(dire(&port("Brest", None, true), 3, 0, None), "Brest : tenu, 3 navires\nnavires de toute taille");
+        assert_eq!(
+            dire(&port("Dégrad des Cannes", None, true), 0, 1_500_000, None),
+            "Dégrad des Cannes : tenu, 1\u{202f}500\u{202f}000 réfugiés\nnavires de toute taille"
+        );
     }
 
     #[test]

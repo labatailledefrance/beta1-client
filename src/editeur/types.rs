@@ -65,6 +65,8 @@ pub(super) struct TypeNavire {
     pub(super) embarcation: bool,
     /// Places à bord : unités à pied, véhicules, embarcations (sur son radier).
     pub(super) places: [u16; 3],
+    /// Colons qu'il prend au plus, sur ses places à pied (A-15).
+    pub(super) colons: u16,
     /// Masse qu'il porte en cale (kg).
     pub(super) charge: f32,
     pub(super) pont: Option<PontEnvol>,
@@ -178,6 +180,7 @@ impl Types {
                     largeur: n.largeur,
                     embarcation: n.embarcation,
                     places: [n.passagers, n.vehicules, n.embarcations],
+                    colons: n.colons,
                     charge: n.charge,
                     pont: n.pont.clone(),
                 },

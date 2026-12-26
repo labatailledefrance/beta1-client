@@ -1340,6 +1340,7 @@ pub(crate) mod tests {
             longueur,
             largeur: 12.0,
             passagers: 100,
+            colons: if embarcation { 0 } else { 100 },
             vehicules: 2,
             embarcations: 0,
             lits: 0,
@@ -1375,6 +1376,7 @@ pub(crate) mod tests {
             rang: 0,
             navette: None,
             colons: 0,
+            convoi: None,
         }
     }
 

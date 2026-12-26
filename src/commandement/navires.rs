@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AeronefVue, DepotVue, NavireVue, PhaseVol, TraverseeVue};
+use beta1_common::protocol::{AeronefVue, DepotVue, EtapeConvoi, NavireVue, PhaseVol, TraverseeVue};
 
 use super::{Carte, Etat, OrdreEnCours};
 use crate::itineraires::{ItineraireRecu, Route};
@@ -41,7 +41,12 @@ impl From<&NavireVue> for Bord {
 impl From<&TraverseeVue> for Bord {
     fn from(t: &TraverseeVue) -> Bord {
         let &TraverseeVue { numero, genre, rang, unites, embarcations, tonnes, colons, .. } = t;
-        let etat = if t.but.is_some() { "en haute mer" } else { "stoppé en haute mer" };
+        let etat = match (t.but, t.convoi) {
+            (None, _) => "stoppé en haute mer",
+            (_, Some(EtapeConvoi::VersRefuge)) => "en haute mer, va chercher des colons",
+            (_, Some(EtapeConvoi::VersPort)) => "en haute mer, va débarquer ses colons",
+            _ => "en haute mer",
+        };
         Bord { numero, genre, rang, etat, unites, embarcations, tonnes, colons }
     }
 }
@@ -64,9 +69,9 @@ pub fn cartes_navires(
             (carte, Bord { embarcations: 0, tonnes: 0, colons: 0, ..n })
         });
         carte.compter(n.numero, false);
-        // Le plus remarquable l'emporte : en navette, puis échoué, puis en route, puis à flot.
+        // Le plus remarquable l'emporte : en navette ou en convoi de colons, puis échoué, puis en route, puis à flot.
         let rang = |e: &Etat| match e {
-            Etat::Vol(x) if x.starts_with("navette") => 4,
+            Etat::Vol(x) if x.starts_with("navette") || x.contains("colons") => 4,
             Etat::Vol("échoué") => 3,
             Etat::Vol("en route" | "en haute mer") => 2,
             Etat::Vol(_) => 1,
@@ -326,6 +331,7 @@ mod tests {
             rang: numero as u16 - 1,
             navette: None,
             colons: 0,
+            convoi: None,
         };
         let t = Textes::default();
         let noms = |rang: u16| Some(if rang == 0 { "Tonnerre" } else { "" }.to_owned());
@@ -351,6 +357,9 @@ mod tests {
         assert_eq!((k[0].nom.as_str(), k[0].etat.clone()), ("Tonnerre (navire 0)", Etat::Vol("en haute mer")));
         let a_bord = k[0].cargaison.iter().flatten().map(|x| x.1.clone()).collect::<Vec<_>>();
         assert_eq!(a_bord, ["2", "1\u{202f}254 t", "2\u{202f}400"]);
+        // Ce qu'il va y faire des colons (A-15).
+        let retour = Bord::from(&TraverseeVue { convoi: Some(EtapeConvoi::VersPort), ..traversee });
+        assert_eq!(retour.etat, "en haute mer, va débarquer ses colons");
     }
 
     #[test]
@@ -419,6 +428,7 @@ mod tests {
             rang: 0,
             navette: None,
             colons: 0,
+            convoi: None,
         };
         let but = BREST.offset([0.0, 6_000.0]);
         let mut navires = [n(1, 0.0, Some(but)), n(2, 500.0, Some(but.offset([500.0, 0.0]))), n(3, 0.0, None)];

@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::apercus::{Sujet, vignette};
+use crate::colons::DesChoisis;
 use crate::commandement::navires::{Bord, cartes_navires};
 use crate::commandement::trains::cartes_trains;
 use crate::communes::CommunesRes;
@@ -32,8 +33,8 @@ pub(super) struct ModeleSelection {
     pub(super) formation: Option<String>,
     /// Formations à bord des navires choisis (G-06).
     pub(super) a_bord: Option<String>,
-    /// Navires choisis qui ont des colons, et combien (A-15).
-    pub(super) colons: (Vec<u32>, u32),
+    /// Colons des navires choisis (A-15).
+    pub(super) colons: DesChoisis,
     /// Cales des navires choisis, wagons des trains, et leur liaison de fret (D-03).
     pub(super) fret: Option<crate::fret::Etat>,
     /// Port où est le seul navire choisi, gare où est le seul train (A-18).
@@ -58,7 +59,7 @@ pub(super) enum BoutonFiche {
     Ordres(Vec<(Vec<u32>, Consigne)>, &'static str),
     /// Choisit cette unité (occupant d'un bâtiment : elle est dans le monde, à sa porte).
     Choisir(u32),
-    /// Commence l'ordre d'installer les colons des navires choisis (A-15).
+    /// Commence l'ordre d'installer les colons des navires choisis, ou d'aller en chercher (A-15).
     Installer,
     /// Ouvre le panneau de fret des navires choisis (D-03).
     Fret,
@@ -194,12 +195,7 @@ pub(super) fn selection(
         if let Some(noms) = &m.a_bord {
             p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
         }
-        if m.colons.1 > 0 {
-            p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-                l.spawn(texte(format!("À bord : {}", crate::colons::en_mots(m.colons.1)), 17.0, PAPIER));
-                bouton_fiche(l, "Installer", BoutonFiche::Installer);
-            });
-        }
+        colons(p, m.colons);
         navires(p, m.quai.as_deref(), m.fret.as_ref(), m.soutes.as_ref());
         if let Some(x) = &m.sante {
             sante(p, x);
@@ -247,6 +243,17 @@ pub(super) fn selection(
         }
     });
     *avant = m;
+}
+
+/// Colons des navires choisis, et le bouton qui les installe ou va en chercher (A-15).
+fn colons(p: &mut ChildSpawnerCommands, choisis: DesChoisis) {
+    let Some(bouton) = choisis.bouton() else { return };
+    p.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        if choisis.nombre > 0 {
+            l.spawn(texte(format!("À bord : {}", crate::colons::en_mots(choisis.nombre)), 17.0, PAPIER));
+        }
+        bouton_fiche(l, bouton, BoutonFiche::Installer);
+    });
 }
 
 /// Où est le navire choisi (`quai`), et ce que les navires choisis ont à bord : cales et ordre de fret, puis carburant,
@@ -381,7 +388,7 @@ fn modele(
             &textes,
             FORMATIONS_A_BORD,
         ),
-        colons: crate::colons::a_bord(&sel.connues.navires(&s.navires), |n| sel.selection.0.contains(&n)),
+        colons: crate::colons::des_choisis(&sel.connues.navires(&s.navires), c, |n| sel.selection.0.contains(&n)),
         fret,
         quai: seule(&sel.selection.0).and_then(|n| accostages.phrase(n)),
         soutes,

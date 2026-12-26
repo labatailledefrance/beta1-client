@@ -104,6 +104,8 @@ pub enum Geste {
     Eteindre,
     /// Installer des colons autour de ce point (A-15).
     Installer,
+    /// En embarquer au port d'outre-mer le plus proche (A-15).
+    ChercherColons,
     /// Lever une formation parmi les colons, qui se rassemble en ce point (A-18).
     Mobiliser,
     /// Vider ce navire avec les engins de débarquement.
@@ -161,6 +163,7 @@ impl Geste {
             Geste::RemettreEnRoute(_) => "Remettre en route",
             Geste::Eteindre => "Éteindre le feu",
             Geste::Installer => "Installer les colons",
+            Geste::ChercherColons => "Embarquer des colons",
             Geste::Mobiliser => "Rassembler ici",
             Geste::Vider => "Vider ce navire",
             Geste::Debarquer => "Débarquer ici",
@@ -465,8 +468,9 @@ impl<'a> Contexte<'a> {
         {
             o.push((trains, Consigne::Rejoindre { but: gare }));
         }
-        // Ceux qui ont des colons les y installent, à terre.
-        crate::colons::diriger(&mut o, &self.navires, p, || self.terrain.commune(p).flatten().is_some());
+        // Ceux qui ont des colons les y installent, à terre ; outre-mer, ils en embarquent.
+        let c = self.state.catalogue.as_ref();
+        crate::colons::diriger(&mut o, &self.navires, c, p, || self.terrain.commune(p).flatten().is_some());
         o.retain(|(n, _)| !n.is_empty());
         o
     }
@@ -594,6 +598,7 @@ impl<'a> Contexte<'a> {
                 Some((Geste::RemettreEnRoute(x.etat), Objet::Contour(x.contour())))
             }
             Consigne::Installer { zone } => Some((Geste::Installer, self.logements(zone))),
+            Consigne::ChercherColons { zone } => Some((Geste::ChercherColons, Objet::Sol(zone))),
             Consigne::Eteindre { zone } => Some((Geste::Eteindre, Objet::Zone(zone, f32::from(RAYON_INCENDIE)))),
             Consigne::TraiterCorps { .. } => {
                 let (v, t) = crate::constructions::site_sous(self.state, p)?;
@@ -668,6 +673,8 @@ impl<'a> Contexte<'a> {
                 Prevision::refus("Choisir un point à terre, dans une commune")
             } else if securiser {
                 Prevision::gauche(Geste::Securiser, Objet::Sol(p))
+            } else if crate::colons::outre_mer(p) {
+                Prevision::gauche(Geste::ChercherColons, Objet::Sol(p))
             } else {
                 Prevision::gauche(Geste::Installer, self.logements(p))
             };

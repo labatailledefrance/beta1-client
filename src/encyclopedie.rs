@@ -763,8 +763,13 @@ impl Livre<'_> {
         s.ligne("Vitesse", format!("{} nœuds", nombre((n.vitesse * 1.944).round())));
         s.ligne("Longueur × largeur", format!("{} × {}", nombre(n.longueur), metres(n.largeur)));
         s.ligne("Tirant d'eau", metres(n.tirant_eau));
-        for (nom, x) in [("Unités à pied", n.passagers), ("Véhicules", n.vehicules), ("Embarcations", n.embarcations)]
-        {
+        let places = [
+            ("Unités à pied", n.passagers),
+            ("Dont colons", n.colons),
+            ("Véhicules", n.vehicules),
+            ("Embarcations", n.embarcations),
+        ];
+        for (nom, x) in places {
             if x > 0 {
                 s.ligne(nom, format!("{x} au plus"));
             }
