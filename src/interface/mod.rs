@@ -1033,7 +1033,33 @@ pub(crate) fn suivre(
     }));
 }
 
-/// Navire d'une navette choisi : reste à désigner la grève, s'il y a des engins pour le vider.
+/// Bouton Navette. Un avion de transport choisi (`largage`) : la liste de ce qu'il largue. Un navire choisi (`porteur`), ou
+/// celui où sont posés les hélicoptères choisis : c'est lui qu'on vide, reste à dire où. Sinon, un clic le désigne.
+fn navette(
+    sel: &SelectionRes,
+    saisie: &mut saisie::SaisieOrdre,
+    s: &crate::state::ClientState,
+    (porteur, largage): (Option<u32>, bool),
+    toast: &mut impl Annoncer,
+) {
+    if largage {
+        return chargement::ouvrir_largage(saisie, toast);
+    }
+    let (aeronefs, flotte) = (sel.connues.aeronefs(&s.aeronefs), sel.connues.navires(&s.navires));
+    let c = s.catalogue.as_ref();
+    let helicos = commandement::navires::heliporteurs(&sel.selection, &aeronefs, c);
+    let seuls = commandement::navires::engins(&sel.selection, &flotte, c).is_empty();
+    let sous_eux = || commandement::navires::navire_sous(&helicos, &aeronefs).filter(|_| seuls);
+    if let Some(n) = porteur.or_else(sous_eux) {
+        return transborder(sel, saisie, s, n, toast);
+    }
+    saisie.abandonner();
+    saisie.transborder = saisie::Transbordement::Navire;
+    toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
+}
+
+/// Navire d'une navette choisi : reste à désigner la grève, ou la zone de dépose, s'il y a des engins ou des hélicoptères
+/// pour le vider.
 pub(crate) fn transborder(
     sel: &SelectionRes,
     saisie: &mut saisie::SaisieOrdre,
@@ -1042,25 +1068,37 @@ pub(crate) fn transborder(
     toast: &mut impl Annoncer,
 ) {
     let (navires, c) = (sel.connues.navires(&s.navires), s.catalogue.as_ref());
+    let pont = navires.iter().any(|x| x.numero == navire && commandement::navires::a_un_pont(c, x.genre));
+    let mut helicos = commandement::navires::heliporteurs(&sel.selection, &sel.connues.aeronefs(&s.aeronefs), c);
+    let sans_pont = !helicos.is_empty() && !pont;
+    helicos.retain(|_| pont);
     let mut engins = commandement::navires::engins(&sel.selection, &navires, c);
-    if engins.is_empty() {
+    if engins.is_empty() && helicos.is_empty() && !sans_pont {
         engins = commandement::navires::engins_de(navire, &navires, c);
     }
     saisie.abandonner();
-    if engins.is_empty() {
-        toast.montrer(
+    if engins.is_empty() && helicos.is_empty() {
+        toast.montrer(if sans_pont {
+            "Héliportage : ce navire n'a pas de pont d'envol.".to_owned()
+        } else {
             "Navette : aucun engin de débarquement libre près de ce navire. Choisissez des engins, puis clic droit sur lui."
-                .to_owned(),
-        );
+                .to_owned()
+        });
         return;
     }
     // Le navire qui porte ses engins compte pour eux.
     let portes = navires.iter().find(|x| x.numero == navire).map_or(0, |x| usize::from(x.embarcations));
     let n = if engins.contains(&navire) { engins.len() - 1 + portes } else { engins.len() };
     saisie.transborder = saisie::Transbordement::Plage(navire);
-    saisie.engins = engins;
-    let s = if n > 1 { "s" } else { "" };
-    toast.montrer(format!("Navette de {n} engin{s} : cliquez sur la grève où débarquer (Échap : annuler)"));
+    let h = helicos.len();
+    saisie.engins = engins.into_iter().chain(helicos).collect();
+    let s = |n: usize| if n > 1 { "s" } else { "" };
+    let (engins, helicos) = (format!("{n} engin{}", s(n)), format!("{h} hélicoptère{}", s(h)));
+    toast.montrer(match (n, h) {
+        (_, 0) => format!("Navette de {engins} : cliquez sur la grève où débarquer (Échap : annuler)"),
+        (0, _) => format!("Héliportage par {helicos} : cliquez sur le point à terre où déposer (Échap : annuler)"),
+        _ => format!("Navette de {engins} et {helicos} : cliquez sur la grève où débarquer (Échap : annuler)"),
+    });
 }
 
 /// Ordre Débarquer donné à un navire qu'on a choisi seul. À quai, il met à terre ceux qu'il porte ; ailleurs, il met
@@ -1117,7 +1155,7 @@ fn ordres(
     // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
     let largage = !engins
         && porteur.is_none()
-        && commandement::possible(Ordre::Transborder, &sel.selection, &unites, &aeronefs, c).is_ok();
+        && aeronefs.iter().any(|a| sel.selection.0.contains(&a.numero) && commandement::largueur(c, a.genre));
     // Choisies de loin, sur la carte ou le globe, ou en haute mer : elles rejoignent et tiennent.
     let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
     let proches = proches.chain(trains.iter().copied());
@@ -1199,14 +1237,7 @@ fn ordres(
             toast.montrer("Approvisionner : clic sur un chantier (Échap : annuler)".to_owned());
         }
         Ordre::Decontaminer => decontaminer(&mut saisie, &mut toast),
-        Ordre::Transborder if largage => chargement::ouvrir_largage(&mut saisie, &mut toast),
-        // Un navire choisi : c'est lui que ses engins vident, reste la grève.
-        Ordre::Transborder if let Some(n) = porteur => transborder(&sel, &mut saisie, s, n, &mut toast),
-        Ordre::Transborder => {
-            saisie.abandonner();
-            saisie.transborder = crate::interface::saisie::Transbordement::Navire;
-            toast.montrer("Navette : cliquez sur le navire à vider (Échap : annuler)".to_owned());
-        }
+        Ordre::Transborder => navette(&sel, &mut saisie, s, (porteur, largage), &mut toast),
         Ordre::Charger if cargo => fret::ouvrir(&mut saisie, s, &sel, &mut toast),
         Ordre::Charger => chargement::ouvrir(&mut saisie, &mut toast),
         Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut saisie, &mut toast),

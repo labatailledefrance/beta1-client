@@ -753,6 +753,7 @@ pub(crate) mod tests {
                 soute: None,
                 treuil: Some(beta1_common::catalogue::Treuil { hauteur: 30.0, montee: 30.0, descente: 5.0 }),
                 elingue: None,
+                heliportage: Some(beta1_common::catalogue::Heliportage { chargement: 90.0 }),
                 saut: None,
                 ravitailleur: None,
                 perche: false,

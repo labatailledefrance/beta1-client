@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use beta1_common::catalogue::{Catalogue, IdRessource};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{DepotVue, NavireVue, TraverseeVue};
+use beta1_common::protocol::{AeronefVue, DepotVue, NavireVue, PhaseVol, TraverseeVue};
 
 use super::{Carte, Etat, OrdreEnCours};
 use crate::itineraires::{ItineraireRecu, Route};
@@ -163,6 +163,31 @@ pub fn engins(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> 
     navires.iter().filter(|n| sel.0.contains(&n.numero) && embarcation(c, n.genre)).map(|n| n.numero).collect()
 }
 
+/// Ce type de navire a un pont où un hélicoptère se pose.
+pub fn a_un_pont(c: Option<&Catalogue>, genre: u16) -> bool {
+    c.and_then(|c| c.navires().get(usize::from(genre))).is_some_and(|t| t.pont.is_some())
+}
+
+/// Hélicoptères choisis qui vident un navire à pont d'envol de ses formations à pied (héliportage, G-06) ; pas ceux qui
+/// ont une charge sous élingue.
+pub fn heliporteurs(sel: &Selection, aeronefs: &[AeronefVue], c: Option<&Catalogue>) -> Vec<u32> {
+    let capable = |a: &&AeronefVue| {
+        let t = c.and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+        sel.0.contains(&a.numero) && a.charge.is_none() && t.is_some_and(|t| t.heliportage.is_some())
+    };
+    aeronefs.iter().filter(capable).map(|a| a.numero).collect()
+}
+
+/// Le navire sur le pont duquel sont posés tous les hélicoptères `helicos` : c'est lui qu'ils vident.
+pub fn navire_sous(helicos: &[u32], aeronefs: &[AeronefVue]) -> Option<u32> {
+    let mut navires = helicos.iter().map(|n| {
+        let a = aeronefs.iter().find(|a| a.numero == *n)?;
+        a.pont.filter(|_| a.phase == PhaseVol::Pose)
+    });
+    let premier = navires.next()??;
+    navires.all(|n| n == Some(premier)).then_some(premier)
+}
+
 /// Le seul navire choisi qu'on puisse vider, sans engin de débarquement choisi avec lui : la
 /// navette se commande aussi depuis lui.
 pub fn porteur(sel: &Selection, navires: &[NavireVue], c: Option<&Catalogue>) -> Option<u32> {
@@ -243,6 +268,31 @@ mod tests {
     use super::super::tests::{BREST, avec_navires, n, sel};
     use super::*;
     use beta1_common::protocol::{EtatItineraire, PointItineraire};
+
+    #[test]
+    fn helicopteres_qui_vident_un_navire() {
+        use super::super::tests::{avec_heliportage, contenu};
+        use crate::commandement::{Ordre, possible};
+        use crate::selection::tests::nh90;
+        let c = avec_heliportage(true);
+        let pose = |numero, pont| AeronefVue { pont, ..nh90(numero, [0.0, 0.0], PhaseVol::Pose) };
+        let aeronefs = [pose(20, Some(11)), pose(21, Some(11)), pose(22, Some(12)), pose(23, None)];
+        assert_eq!(heliporteurs(&sel(&[20, 21, 9]), &aeronefs, Some(&c)), vec![20, 21]);
+        assert_eq!(possible(Ordre::Transborder, &sel(&[20]), &[], &aeronefs, Some(&c)), Ok(()));
+        // Tous sur le même pont : ce navire, sans avoir à le désigner.
+        assert_eq!(navire_sous(&[20, 21], &aeronefs), Some(11));
+        assert_eq!(navire_sous(&[20, 22], &aeronefs), None, "deux navires");
+        assert_eq!(navire_sous(&[20, 23], &aeronefs), None, "l'un est à terre");
+        assert_eq!(navire_sous(&[], &aeronefs), None);
+        let en_route = [AeronefVue { phase: PhaseVol::Croisiere, ..aeronefs[0] }];
+        assert_eq!(navire_sous(&[20], &en_route), None, "encore en vol vers lui");
+        // Un véhicule sous l'élingue, ou un type sans héliportage : pas de navette.
+        let charge = [AeronefVue { charge: Some(5), ..aeronefs[0] }];
+        assert!(heliporteurs(&sel(&[20]), &charge, Some(&c)).is_empty());
+        let sans = Catalogue::new(contenu()).unwrap();
+        assert!(possible(Ordre::Transborder, &sel(&[20]), &[], &aeronefs, Some(&sans)).is_err());
+        assert!(a_un_pont(Some(&c), 1) && !a_un_pont(Some(&c), 0));
+    }
 
     #[test]
     fn cartes_des_navires() {

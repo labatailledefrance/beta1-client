@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use super::Toast;
 use crate::app::{SelectionRes, StateRes};
 
-/// Saisie d'une navette de débarquement (G-06) : un navire, puis une grève.
+/// Saisie d'une navette de débarquement ou d'un héliportage (G-06) : un navire, puis une grève ou un point à terre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Transbordement {
     /// Aucune.
@@ -16,7 +16,7 @@ pub(crate) enum Transbordement {
     Non,
     /// Un clic désigne le navire à vider.
     Navire,
-    /// Navire choisi (son numéro) : un clic désigne la grève.
+    /// Navire choisi (son numéro) : un clic désigne la grève, ou la zone de dépose.
     Plage(u32),
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct SaisieOrdre {
     pub(crate) ravitailler: Option<u32>,
     /// Navette de débarquement en cours de saisie.
     pub(crate) transborder: Transbordement,
-    /// Engins qui la feront, retenus au choix du navire : il n'est plus en vue quand on clique
+    /// Engins et hélicoptères qui la feront, retenus au choix du navire : il n'est plus en vue quand on clique
     /// la grève.
     pub(crate) engins: Vec<u32>,
     /// Navette de largage : la liste des lots est ouverte pour elle.

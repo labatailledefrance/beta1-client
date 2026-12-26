@@ -298,6 +298,10 @@ fn transport(s: &mut Section, x: &TypeAeronef) {
         let allure = format!("{} km/h", arrondi(e.vitesse * 3.6));
         s.ligne("Sous élingue", format!("un véhicule de {} au plus, à {allure}", tonnes(e.masse)));
     }
+    if let Some(h) = &x.heliportage {
+        let duree = format!("{} s", arrondi(h.chargement));
+        s.ligne("Héliportage", format!("vide un porte-hélicoptères de ses formations à pied, {duree} pour embarquer"));
+    }
     if let Some(p) = &x.saut {
         s.ligne("Parachutistes", format!("sautent à {}, un tous les {}", distance(p.hauteur), metres(p.intervalle)));
     }
@@ -1276,7 +1280,7 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
             "choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
         }
         Ordre::Transborder => {
-            "un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève."
+            "un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève. Des hélicoptères de transport choisis : ce bouton, puis le navire s'ils ne sont pas déjà sur son pont, puis un point à terre ; ils y déposent ses formations à pied, par rotations ; celles qui ont un véhicule à bord débarquent par la mer."
         }
         Ordre::Patrouiller => {
             "clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
