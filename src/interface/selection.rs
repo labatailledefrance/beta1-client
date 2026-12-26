@@ -7,6 +7,7 @@ use crate::colons::DesChoisis;
 use crate::commandement::navires::{Bord, cartes_navires};
 use crate::commandement::trains::cartes_trains;
 use crate::communes::CommunesRes;
+use crate::fumee::Foyers;
 use crate::terrain::Terrain;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::Tache;
@@ -20,6 +21,8 @@ pub(super) struct ModeleSelection {
     pub(super) cartes: Vec<Carte>,
     /// Santé des personnes choisies.
     pub(super) sante: Option<commandement::ResumeSante>,
+    /// Ce que leur fait la fumée d'un incendie (A-06).
+    pub(super) fumee: Option<String>,
     /// Provisions des soldats choisis (D-05).
     pub(super) provisions: Option<crate::inventaire::Resume>,
     /// Attelages et avaries des véhicules choisis.
@@ -106,7 +109,7 @@ pub(super) fn selection(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     (symboles, lieux, accostages): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
-    (terrain, communes): (Res<Terrain>, Option<Res<CommunesRes>>),
+    (terrain, foyers, communes): (Res<Terrain>, Res<Foyers>, Option<Res<CommunesRes>>),
     mut avant: Local<ModeleSelection>,
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
@@ -121,7 +124,7 @@ pub(super) fn selection(
         let nom = communes.as_ref()?.lues()?.commune(terrain.commune(p)??)?.nom.clone();
         Some(nom)
     };
-    let (m, ordre) = modele(s, &sel, (&lieux, &accostages), commune);
+    let (m, ordre) = modele(s, &sel, (&lieux, &accostages, &foyers), commune);
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -197,9 +200,7 @@ pub(super) fn selection(
         }
         colons(p, m.colons);
         navires(p, m.quai.as_deref(), m.fret.as_ref(), m.soutes.as_ref());
-        if let Some(x) = &m.sante {
-            sante(p, x);
-        }
+        sante(p, m.sante.as_ref(), m.fumee.as_deref());
         // Inventaire des soldats (D-05) : en cuivre si une provision est épuisée.
         if let Some(i) = &m.provisions {
             p.spawn(texte(format!("Inventaire : {}", i.texte), 17.0, if i.epuise { CUIVRE } else { PAPIER }));
@@ -292,8 +293,12 @@ fn cales(p: &mut ChildSpawnerCommands, x: &crate::fret::Etat) {
     }
 }
 
-/// Santé des personnes choisies : jauges moyennes, états.
-fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
+/// Ce que la fumée fait aux unités choisies ; santé des personnes : jauges moyennes, états.
+fn sante(p: &mut ChildSpawnerCommands, x: Option<&commandement::ResumeSante>, fumee: Option<&str>) {
+    if let Some(t) = fumee {
+        p.spawn(texte(t.to_owned(), 17.0, CUIVRE));
+    }
+    let Some(x) = x else { return };
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(14), row_gap: px(3), ..default() }).with_children(|g| {
         for &(nom, pourcent, haute_mauvaise) in &x.jauges {
             jauge_sante(g, nom, pourcent, haute_mauvaise);
@@ -309,7 +314,7 @@ fn sante(p: &mut ChildSpawnerCommands, x: &commandement::ResumeSante) {
 fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
-    (lieux, accostages): (&crate::carte_lieux::CarteLieux, &Accostages),
+    (lieux, accostages, foyers): (&crate::carte_lieux::CarteLieux, &Accostages, &Foyers),
     commune: impl FnOnce(Pos) -> Option<String>,
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
@@ -376,6 +381,7 @@ fn modele(
             k
         },
         sante: commandement::sante(&sel.selection, &unites),
+        fumee: foyers.phrase(s, &sel.selection.0),
         provisions: crate::inventaire::resume(&sel.selection, &unites, c, &textes),
         vehicules: crate::depannage::etat(&sel.selection, &unites, c),
         instruction: crate::instruction::etat(&sel.selection, &unites, &lieux.camps(s), c, &textes),

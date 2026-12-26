@@ -6,12 +6,13 @@ use std::collections::{BTreeSet, HashSet};
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{Catalogue, Emplacement, Remise, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Emplacement, Plan, Remise, TypeConstruction};
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::piste::{sommaire, tiles_autour};
-use beta1_common::protocol::{ElementPose, UniteVue};
+use beta1_common::protocol::{Consigne, ElementPose, UniteVue};
 
+use super::deplacement;
 use super::plan::{self, PlanPose};
 use super::{
     Accroche, EPAVE, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, Vue, accuse, chaine, emprise_refusee,
@@ -193,13 +194,24 @@ impl Monde<'_> {
     /// Le plan d'indice `plan`, son pivot en `pivot`, tourné de `tour`.
     fn plan(&self, plan: u16, pivot: Pos, tour: u8) -> Option<PlanPose> {
         let x = self.catalogue.plans().get(usize::from(plan))?;
+        Some(PlanPose { plan: Some(plan), pivot, tour, elements: self.elements(x, pivot, tour) })
+    }
+
+    /// Le bloc qu'on déplace, son milieu en `pivot`, tourné de `tour`.
+    fn bloc(&self, bloc: &[Vue], pivot: Pos, tour: u8) -> Option<PlanPose> {
+        let mut elements = self.elements(&deplacement::plan(bloc)?, pivot, tour);
+        deplacement::a_portee(self.catalogue, bloc, &mut elements);
+        Some(PlanPose { plan: None, pivot, tour, elements })
+    }
+
+    /// Les éléments du plan `x` posé là, chacun jugé.
+    fn elements(&self, x: &Plan, pivot: Pos, tour: u8) -> Vec<Placement> {
         let rayon = plan::rayon(self.catalogue, x) + RAYON_VOISINS;
         let voisins = vues(self.state, pivot, rayon);
         let zombies = self.zombies(pivot, rayon);
         let (altitude, constructible) = (|q| self.terrain.altitude_d_avant(q), |t, k| self.terrain.constructible(t, k));
         let elements = plan::valider(self.catalogue, x, (pivot, tour), &voisins, &zombies, altitude, constructible);
-        let elements = self.controler_pose(elements, &voisins);
-        Some(PlanPose { plan, pivot, tour, elements })
+        self.controler_pose(elements, &voisins)
     }
 }
 
@@ -250,13 +262,20 @@ pub(crate) fn poser(
     if pose.placement != placement {
         pose.placement = placement;
     }
-    match (pose.outil, sol) {
-        (Outil::Plan(k), Some(p)) => {
+    let modele = match pose.outil {
+        Outil::Plan(k) => Some(Some(k)),
+        _ => (!pose.bloc.is_empty()).then_some(None),
+    };
+    match (modele, sol) {
+        (Some(k), Some(p)) => {
             let place = |x: &PlanPose| (x.plan, x.tour) == (k, pose.cap) && x.pivot.distance(p) <= PAS_PLAN;
             let maintenant = temps.elapsed_secs();
             if maintenant - *revu >= REVOIR_PLAN || !pose.plan.as_ref().is_some_and(place) {
                 *revu = maintenant;
-                pose.plan = monde.plan(k, p, pose.cap);
+                pose.plan = match k {
+                    Some(k) => monde.plan(k, p, pose.cap),
+                    None => monde.bloc(&pose.bloc, p, pose.cap),
+                };
             }
         }
         _ if pose.plan.is_some() => pose.plan = None,
@@ -287,24 +306,41 @@ pub(crate) fn poser(
     }
     let Some((_, bouge)) = appui.take() else { return };
     let ligne = pose.ligne.take();
-    let (elements, plan) = match (bouge, ligne, &pose.plan) {
-        (true, Some(l), _) => (l.elements, None),
-        (false, None, Some(p)) => (p.elements.clone(), Some(p.plan)),
-        (false, _, _) => (pose.placement.iter().cloned().collect(), None),
+    let (elements, source) = match (bouge, ligne, &pose.plan) {
+        (true, Some(l), _) => (l.elements, Source::Elements),
+        (false, None, Some(p)) => (p.elements.clone(), p.plan.map_or(Source::Bloc(&pose.bloc), Source::Plan)),
+        (false, _, _) => (pose.placement.iter().cloned().collect(), Source::Elements),
         (true, None, _) => return,
     };
-    if let Some(t) = envoyer(connection.as_deref(), &monde, &sel, (&elements, plan), &mut jeton) {
+    let dit = envoyer(connection.as_deref(), &monde, &sel, (&elements, source), &mut jeton);
+    // Posé, le bloc n'est plus en main ; là où rien ne tient, il y reste.
+    if elements.iter().any(|x| x.refus.is_none()) && !pose.bloc.is_empty() {
+        pose.prendre(Outil::Deplacer);
+    }
+    if let Some(t) = dit {
         toast.montrer(t);
     }
 }
 
-/// Envoie ce qui est posable d'une pose (les `elements`, d'un `plan` ou non), en une seule zone, et y
-/// envoie les bâtisseurs choisis ; rend ce qu'il faut en dire au joueur.
+/// D'où viennent les éléments d'une pose.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// Un seul, ou une ligne.
+    Elements,
+    /// Un plan du catalogue.
+    Plan(u16),
+    /// Des constructions qu'on déplace, dans le même ordre.
+    Bloc(&'a [Vue]),
+}
+
+/// Envoie ce qui est posable d'une pose (les `elements`, et d'où ils viennent), en une seule zone, et y
+/// envoie les bâtisseurs choisis ; rend ce qu'il faut en dire au joueur. D'un bloc, ce qui se pose est à démonter là
+/// où il était, dans la même zone ; le reste ne bouge pas.
 fn envoyer(
     connexion: Option<&Connection>,
     monde: &Monde,
     sel: &SelectionRes,
-    (elements, plan): (&[Placement], Option<u16>),
+    (elements, source): (&[Placement], Source),
     jeton: &mut u16,
 ) -> Option<String> {
     let bons: Vec<&Placement> = elements.iter().filter(|x| x.refus.is_none()).collect();
@@ -323,24 +359,33 @@ fn envoyer(
     let batisseurs = choisies.filter(|u| bati(u)).count();
     let a_poser: Vec<ElementPose> =
         bons.iter().map(|x| ElementPose { construction: x.genre, pos: x.pos, cap: x.cap, niveau: x.niveau }).collect();
-    let messages = crate::state::construire(sel.selection.0.iter().copied().collect(), &a_poser, *jeton);
+    let quittes: Vec<&Vue> = match source {
+        Source::Bloc(bloc) => bloc.iter().zip(elements).filter(|(_, x)| x.refus.is_none()).map(|(v, _)| v).collect(),
+        _ => Vec::new(),
+    };
+    let ancien = |v: &&Vue| ElementPose { construction: v.genre, pos: v.pos, cap: v.cap, niveau: v.niveau };
+    let anciens: Vec<ElementPose> = quittes.iter().map(ancien).collect();
+    let messages = crate::state::construire(sel.selection.0.iter().copied().collect(), &a_poser, &anciens, *jeton);
     *jeton = jeton.wrapping_add(messages.len() as u16);
-    if !messages.iter().all(|b| connexion.send(b)) {
+    let constructions: Vec<u32> = quittes.iter().map(|v| v.numero).collect();
+    let demonter = (!constructions.is_empty()).then_some(Consigne::Demonter { constructions, annuler: false });
+    let demontage = demonter.and_then(|c| crate::state::ordre(Vec::new(), c));
+    if !demontage.into_iter().chain(messages).all(|b| connexion.send(&b)) {
         return None;
     }
     let textes = sel.textes.as_ref();
-    let quoi = match (plan, bons.len()) {
-        (Some(k), n) => {
+    let nom = || {
+        let sans_texte = || format!("construction {}", premier.genre);
+        textes.map_or_else(sans_texte, |x| x.nom_construction(monde.catalogue, premier.genre))
+    };
+    let quoi = match (source, bons.len()) {
+        (Source::Plan(k), n) => {
             let nom = textes.map_or_else(|| format!("plan {k}"), |x| x.nom_plan(monde.catalogue, k));
             format!("{nom} : {n} chantiers")
         }
-        (None, n) => {
-            let nom = textes.map_or_else(
-                || format!("construction {}", premier.genre),
-                |x| x.nom_construction(monde.catalogue, premier.genre),
-            );
-            if n == 1 { format!("Chantier : {nom}") } else { format!("Ligne : {n} × {nom}") }
-        }
+        (Source::Bloc(_), n) => format!("À déplacer : {n} × {}", nom()),
+        (Source::Elements, 1) => format!("Chantier : {}", nom()),
+        (Source::Elements, n) => format!("Ligne : {n} × {}", nom()),
     };
     let ecartes = match elements.len() - bons.len() {
         0 => String::new(),

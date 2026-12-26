@@ -125,7 +125,7 @@ pub(crate) fn demonter(
     unites.sort_unstable();
     unites.truncate(MAX_UNITES_ORDRE);
     let batisseurs = unites.len();
-    let consigne = Consigne::Demonter { construction: x.numero, annuler };
+    let consigne = Consigne::Demonter { constructions: vec![x.numero], annuler };
     if connexion.send(&ClientMessage::Ordre { unites, consigne }.encode()) {
         let nom = sel.textes.as_ref().map_or_else(|| t.id.clone(), |s| s.nom_construction(catalogue, x.genre));
         toast.montrer(annonce(&nom, n, annuler, batisseurs));

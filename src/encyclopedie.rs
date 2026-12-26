@@ -488,6 +488,7 @@ impl Livre<'_> {
                     self.garnisons(k),
                     self.escales(k),
                     self.services(k),
+                    self.logements(k),
                     self.electricite(k),
                     self.production(k),
                     self.travail(k),
@@ -630,6 +631,9 @@ impl Livre<'_> {
         if u.reconnaissance > 0.0 {
             s.ligne("Reconnaissance", distance(u.reconnaissance));
         }
+        if u.respirateur {
+            s.ligne("Appareil respiratoire", "la fumée ne l'intoxique pas");
+        }
         if let Some(i) = &u.inventaire {
             let sac = i.sac.map_or(0.0, |x| x.masse);
             s.ligne("Charge portée", format!("{} kg", arrondi(i.porte.masse + sac)));
@@ -642,7 +646,8 @@ impl Livre<'_> {
             let e = entree(Rubrique::Armes, d.arme.0);
             let coups: u32 = d.coups.iter().sum();
             let pour = if d.a_passer { ", pour le tireur qu'il seconde" } else { "" };
-            armes.lien(self.nom(e), format!("{} coups{pour}", arrondi(coups as f32)), e);
+            let unite = if c.arme(d.arme).is_some_and(|a| a.lance()) { "L" } else { "coups" };
+            armes.lien(self.nom(e), format!("{} {unite}{pour}", arrondi(coups as f32)), e);
         }
         if !u.armes.is_empty() {
             tir_de_nuit(&mut armes, u.vue_de_nuit, u.optique);
@@ -871,6 +876,9 @@ impl Livre<'_> {
         s.ligne("Bruit entendu à", distance(x.portee_bruit));
         if let Some(e) = x.munitions.first().and_then(|m| m.extinction.as_ref()) {
             extinction(&mut s, e);
+        }
+        if x.tuyaux > 0.0 {
+            s.ligne("Prend son eau à", format!("un engin arrêté à {} au plus", distance(x.tuyaux)));
         }
         if x.groupe_min > 1 {
             s.ligne("Ne tire que sur", format!("{} zombies au moins", x.groupe_min));
@@ -1309,6 +1317,15 @@ impl Livre<'_> {
             if t.entretien {
                 s.ligne(&nom, "entretient les aéronefs posés");
             }
+        }
+        s
+    }
+
+    /// Combien des nôtres se reposent à l'abri dans les lieux d'une catégorie, une fois tenus (SYSTEMES, abris).
+    fn logements(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Logement, une fois tenu");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie && t.logement > 0) {
+            s.ligne(&self.nom_du_type(t), format!("{} personnes à l'arrêt, dans son emprise", t.logement));
         }
         s
     }

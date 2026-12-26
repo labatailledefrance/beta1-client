@@ -6,7 +6,7 @@
 //! c'est le pyrocumulus.
 //!
 //! Le client ne simule pas la fumée, il la retrouve : le shader remonte le vent depuis chaque point jusqu'à la **carte
-//! des feux**, refaite ici chaque seconde depuis les cases et les bâtiments en feu reçus. Elle dit, par maille de
+//! des feux**, refaite ici chaque seconde depuis ce qui brûle ([`crate::fumee`]). Elle dit, par maille de
 //! 250 m, la part en feu et la hauteur que la fumée a eu le temps d'atteindre : une colonne monte avec son feu et se
 //! dissipe après lui ; celle d'un incendie déjà ancien quand on y arrive est entière tout de suite.
 
@@ -16,13 +16,13 @@ use bevy::prelude::*;
 
 use beta1_common::geo::{Pos, TILE_SIZE, TileId};
 use beta1_common::geodesie::geo_de;
-use beta1_common::protocol::{BATIMENT_EN_FEU, CASES_TILE, RAYON_FEUX};
-use beta1_common::tempete::{Comptes, MAILLES, compter};
+use beta1_common::protocol::{CASES_TILE, RAYON_FEUX};
+use beta1_common::tempete::{Comptes, MAILLES};
 
 use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::fumee::Foyers;
 use crate::options::Graphismes;
 use crate::relief::VISIBLE;
-use crate::state::ClientState;
 use crate::terrain::Terrain;
 use crate::volumes::{FeuxVolumes, Volumes, demi_flottant};
 use crate::vue::{Vue, lisse};
@@ -33,8 +33,6 @@ const TILES: i32 = (COTE / MAILLES) as i32;
 /// Côté d'une maille (m), et ses cases.
 const MAILLE: f32 = TILE_SIZE / MAILLES as f32;
 const CASES: f32 = CASES_TILE as f32 / (MAILLES * MAILLES) as f32;
-/// Un bâtiment en feu fume comme autant de cases : quatre ares.
-const CASES_BATIMENT: u32 = 100;
 /// Temps entre deux cartes (s).
 const PERIODE: f32 = 1.0;
 /// Part en feu alentour sous laquelle il n'y a pas de colonne : un feu ramassé d'un tiers d'hectare.
@@ -141,20 +139,6 @@ fn floutees(v: &[f32]) -> Vec<f32> {
         (0..COTE * COTE).map(|c| (0..5).filter_map(|k| voisine(c % COTE, c / COTE, k)).sum()).collect()
     };
     passe(&passe(v, 1, 0), 0, 1)
-}
-
-/// Cases en feu de chaque maille de la tile `t`, bâtiments compris.
-fn comptes(t: TileId, s: &ClientState, terrain: &Terrain) -> Comptes {
-    let mut n = s.feux.get(&t).map_or([0; MAILLES * MAILLES], |f| compter(&f.en_feu));
-    if let (Some(etats), Some(bati)) = (s.feux_bati.get(&t), terrain.bati(t))
-        && etats.len() == bati.bats.len()
-    {
-        let maille = |x: f32| (((x + TILE_SIZE / 2.0) / MAILLE) as usize).min(MAILLES - 1);
-        for ([x, y], _) in bati.centres().into_iter().zip(etats.iter()).filter(|(_, e)| **e == BATIMENT_EN_FEU) {
-            n[maille(y) * MAILLES + maille(x)] += CASES_BATIMENT;
-        }
-    }
-    n
 }
 
 impl Panaches {
@@ -290,7 +274,7 @@ impl Panaches {
 pub(crate) fn suivre(
     (etat, vue, globe, terrain): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
     graphismes: Option<Res<Graphismes>>,
-    temps: Res<Time>,
+    (temps, foyers): (Res<Time>, Res<Foyers>),
     fenetres: Query<&Window>,
     carte: Option<Res<FeuxVolumes>>,
     mut images: ResMut<Assets<Image>>,
@@ -301,7 +285,7 @@ pub(crate) fn suivre(
     let voulues = graphismes.as_deref().copied().unwrap_or_default().fumees;
     let distance = v.distance(fenetres.single().map_or(720.0, |f| f.height()));
     let lieu = geo_de(v.centre).filter(|_| voulues && !globe.actif() && distance <= VISIBLE);
-    let brule = panaches.actifs() || !s.feux.is_empty() || !s.feux_bati.is_empty();
+    let brule = panaches.actifs() || !foyers.comptes.is_empty();
     let Some(g) = lieu.filter(|_| brule) else {
         if panaches.actifs() {
             *panaches = Panaches::default();
@@ -317,10 +301,8 @@ pub(crate) fn suivre(
         return;
     }
     let ecoule = std::mem::take(&mut panaches.depuis).min(10.0 * PERIODE);
-    let tiles: BTreeSet<TileId> = s.feux.keys().chain(s.feux_bati.keys()).copied().collect();
     let ancien = |t: &TileId| s.feux.get(t).is_some_and(|f| f.brulees.len() > ANCIEN);
-    let feux = tiles.iter().map(|t| (*t, (comptes(*t, s, &terrain), ancien(t))));
-    let feux: BTreeMap<_, _> = feux.filter(|(_, (n, _))| n.iter().any(|n| *n > 0)).collect();
+    let feux: BTreeMap<_, _> = foyers.comptes.iter().map(|(t, n)| (*t, (*n, ancien(t)))).collect();
     if feux.is_empty() && !panaches.actifs() {
         return;
     }
@@ -340,7 +322,8 @@ pub struct PanachesPlugin;
 
 impl Plugin for PanachesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Panaches>().add_systems(Update, suivre.after(crate::app::placer_camera));
+        app.init_resource::<Panaches>()
+            .add_systems(Update, suivre.after(crate::app::placer_camera).after(crate::fumee::suivre));
     }
 }
 

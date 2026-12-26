@@ -365,13 +365,14 @@ pub fn hello() -> Vec<u8> {
 /// part de [`MAX_ELEMENTS_POSE`](beta1_common::protocol::MAX_ELEMENTS_POSE) éléments, dans
 /// l'ordre (un élément empilé après celui du dessous) ; le seul ordre possible sans unité. Toutes
 /// les parts portent la zone de la pose entière : les unités données (triées, sans doublon, 256 au
-/// plus) qui savent bâtir y vont. Chaque part a son jeton, à partir de `jeton` : l'accusé du serveur
+/// plus) qui savent bâtir y vont. `anciens` : ce que la pose déplace, à démonter dans la même zone. Chaque part a son jeton, à partir de `jeton` : l'accusé du serveur
 /// le rend.
-pub fn construire(mut unites: Vec<u32>, elements: &[ElementPose], jeton: u16) -> Vec<Vec<u8>> {
+pub fn construire(mut unites: Vec<u32>, elements: &[ElementPose], anciens: &[ElementPose], jeton: u16) -> Vec<Vec<u8>> {
     unites.sort_unstable();
     unites.dedup();
     unites.truncate(beta1_common::protocol::MAX_UNITES_ORDRE);
-    let Some(zone) = beta1_common::protocol::ZonePose::de(elements) else { return Vec::new() };
+    let tous = [elements, anciens].concat();
+    let Some(zone) = beta1_common::protocol::ZonePose::de(&tous) else { return Vec::new() };
     elements
         .chunks(beta1_common::protocol::MAX_ELEMENTS_POSE)
         .enumerate()
@@ -930,7 +931,7 @@ pub(crate) mod tests {
         let mut elements = vec![e; MAX_ELEMENTS_POSE + 2];
         elements[0].pos = p.offset([300.0, 0.0]);
         let zone = beta1_common::protocol::ZonePose::de(&elements).unwrap();
-        let m = construire(vec![3, 1, 3], &elements, u16::MAX);
+        let m = construire(vec![3, 1, 3], &elements, &[], u16::MAX);
         assert_eq!(m.len(), 2);
         let ordres: Vec<_> = m.iter().map(|b| ClientMessage::decode(b).unwrap()).collect();
         match &ordres[1] {
@@ -1176,6 +1177,7 @@ pub(crate) mod tests {
             indirect,
             groupe_min: 1,
             servie: None,
+            tuyaux: 0.0,
         };
         let ressource = |id: &str| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse: 1.0, volume: 1.0 };
         let charge = Charge {
