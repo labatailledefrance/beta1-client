@@ -30,12 +30,15 @@ pub struct Bord {
     pub tonnes: u32,
     /// Colons à bord, en haute mer ; à flot, le panneau les dit à part, avec le bouton qui les installe (A-15).
     pub colons: u32,
+    /// Barre de vie perdue (sur 255).
+    pub perte: u8,
 }
 
 impl From<&NavireVue> for Bord {
     fn from(n: &NavireVue) -> Bord {
-        let &NavireVue { numero, genre, rang, unites, embarcations, tonnes, .. } = n;
-        Bord { numero, genre, rang, etat: crate::selection::marche_navire(n), unites, embarcations, tonnes, colons: 0 }
+        let &NavireVue { numero, genre, rang, unites, embarcations, tonnes, perte, .. } = n;
+        let etat = crate::selection::marche_navire(n);
+        Bord { numero, genre, rang, etat, unites, embarcations, tonnes, colons: 0, perte }
     }
 }
 
@@ -48,7 +51,8 @@ impl From<&TraverseeVue> for Bord {
             (_, Some(EtapeConvoi::VersPort)) => "en haute mer, va débarquer ses colons",
             _ => "en haute mer",
         };
-        Bord { numero, genre, rang, etat, unites, embarcations, tonnes, colons }
+        // En haute mer, aucune explosion ne l'atteint, et il n'y va pas avarié.
+        Bord { numero, genre, rang, etat, unites, embarcations, tonnes, colons, perte: 0 }
     }
 }
 
@@ -70,6 +74,7 @@ pub fn cartes_navires(
             (carte, Bord { embarcations: 0, tonnes: 0, colons: 0, ..n })
         });
         carte.compter(n.numero, false);
+        carte.avarier(n.perte);
         // Le plus remarquable l'emporte : en navette ou en convoi de colons, puis échoué, puis en route, puis à flot.
         let rang = |e: &Etat| match e {
             Etat::Vol(x) if x.starts_with("navette") || x.contains("colons") => 4,
@@ -334,6 +339,7 @@ mod tests {
             navette: None,
             colons: 0,
             convoi: None,
+            perte: 0,
         };
         let t = Textes::default();
         let noms = |rang: u16| Some(if rang == 0 { "Tonnerre" } else { "" }.to_owned());
@@ -430,6 +436,7 @@ mod tests {
             navette: None,
             colons: 0,
             convoi: None,
+            perte: 0,
         };
         let but = BREST.offset([0.0, 6_000.0]);
         let mut navires = [n(1, 0.0, Some(but)), n(2, 500.0, Some(but.offset([500.0, 0.0]))), n(3, 0.0, None)];

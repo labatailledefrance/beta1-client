@@ -86,7 +86,7 @@ pub struct Carte {
     pub carburant: Option<u8>,
     /// Passagers à bord, pour un véhicule ou un aéronef.
     pub passagers: Option<u32>,
-    /// Véhicules immobilisés, détruits par le souffle d'une explosion (G-05).
+    /// Véhicules immobilisés, détruits par le souffle d'une explosion (G-05) ; navires avariés, hors de combat.
     pub avaries: [usize; 2],
     /// Tireurs d'une arme servie à deux sans second à côté d'eux ([`sans_second`]).
     pub seuls: usize,
@@ -134,7 +134,13 @@ impl Carte {
         self.numeros.push(numero);
     }
 
-    /// Sa ligne de détail : carburant, passagers, entretien d'un aéronef, véhicules immobilisés et détruits par le souffle
+    /// Compte ce que le souffle a fait à l'un d'eux : `perte`, sur 255, de sa barre de vie.
+    fn avarier(&mut self, perte: u8) {
+        self.avaries[1] += usize::from(perte == u8::MAX);
+        self.avaries[0] += usize::from((beta1_common::catalogue::IMMOBILISE..u8::MAX).contains(&perte));
+    }
+
+    /// Sa ligne de détail : carburant, passagers, entretien d'un aéronef, véhicules et navires touchés par le souffle
     /// d'une explosion (G-05), tireurs sans second (D-02) ; `None` sans rien à dire.
     pub fn detail(&self) -> Option<String> {
         let mut d = Vec::new();
@@ -147,11 +153,12 @@ impl Carte {
         if let Some(s) = self.entretien {
             d.push(crate::entretien::phrase(s));
         }
-        match self.avaries {
-            [0, 0] => {}
-            [i, 0] => d.push(format!("{i} immobilisé{}", if i > 1 { "s" } else { "" })),
-            [i, n] => d.push(format!("{i} immobilisé(s), {n} détruit(s)")),
-        }
+        let mots = match self.symbole {
+            Symbole::Navire => [("avarié", "avariés"), ("hors de combat", "hors de combat")],
+            _ => [("immobilisé", "immobilisés"), ("détruit", "détruits")],
+        };
+        let touches = mots.into_iter().zip(self.avaries).filter(|(_, n)| *n > 0);
+        d.extend(touches.map(|((un, plusieurs), n)| format!("{n} {}", if n > 1 { plusieurs } else { un })));
         match self.seuls {
             0 => {}
             _ if self.nombre == 1 => d.push("sans second".to_owned()),
@@ -218,11 +225,7 @@ pub fn cartes(
         if let Some(e) = u.vehicule {
             carte.carburant = Some(moyenne(carte.carburant, carte.nombre, pourcent(e.carburant)));
             *carte.passagers.get_or_insert(0) += u32::from(e.passagers);
-            if e.perte == u8::MAX {
-                carte.avaries[1] += 1;
-            } else if e.perte >= beta1_common::catalogue::IMMOBILISE {
-                carte.avaries[0] += 1;
-            }
+            carte.avarier(e.perte);
         }
         // Munitions de chaque arme du type (canon, coaxiale, tourelleau…).
         for (k, m) in u.munitions.iter().enumerate() {
@@ -1162,6 +1165,7 @@ pub(crate) mod tests {
             infirmier: false,
             respirateur: false,
             commandement: 0.0,
+            ravitaillement: 0.0,
             civil: false,
             guidage: 0.0,
             reconnaissance: 0.0,
@@ -1328,6 +1332,9 @@ pub(crate) mod tests {
             armes: Vec::new(),
             hauteur_tir: 0.0,
             ravitailleur: None,
+            souffle: [10.0, 30.0],
+            allure_avarie: 0.5,
+            reparation: beta1_common::catalogue::Reparation { cout: Vec::new(), duree: 60.0 },
         };
         c.navires = vec![navire("eda-r", true, 30.0), navire("ferry", false, 185.0)];
         c
@@ -1350,6 +1357,7 @@ pub(crate) mod tests {
             navette: None,
             colons: 0,
             convoi: None,
+            perte: 0,
         }
     }
 

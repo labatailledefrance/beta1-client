@@ -11,8 +11,8 @@ use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{
     Abri, ArmeDeBord, Catalogue, Categorie, Depannage, Electrique, Engin, Extinction, Fret, Fusee, Gabarit, IdBombe,
     IdConstruction, IdFormation, IdRessource, IdUnite, Motorisation, PontDuGenie, Recette, ReglesSante, Remise,
-    Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeNavire, TypeTrain,
-    TypeUnite, UniteCompte, VueDeNuit,
+    Reparation, Traitement, TypeAeronef, TypeArme, TypeBombe, TypeConstruction, TypeFormation, TypeLieu, TypeNavire,
+    TypeTrain, TypeUnite, UniteCompte, VueDeNuit,
 };
 
 use crate::apercus::Sujet;
@@ -630,6 +630,10 @@ impl Livre<'_> {
             let largeur = format!("à gué, s'il a {} de large au plus", metres(e.gue));
             s.ligne("Cours d'eau", format!("{largeur} ; à {} % de sa vitesse", arrondi(e.allure * 100.0)));
         }
+        if u.ravitaillement > 0.0 && !u.civil {
+            let ou = format!("à un dépôt à moins de {}", distance(u.ravitaillement));
+            s.ligne("À court et au calme", format!("va se refaire sans ordre {ou}, puis revient"));
+        }
         if u.commandement > 0.0 {
             s.ligne("Soutient le tir et le moral à", distance(u.commandement));
         }
@@ -670,10 +674,7 @@ impl Livre<'_> {
         });
         let mut reparation = Section::new("Réparation en atelier");
         if let Some(v) = &u.vehicule {
-            for (r, q) in &v.reparation.cout {
-                self.lien_ressource(&mut reparation, *r, *q);
-            }
-            reparation.ligne("Durée", format!("{}, d'une barre de vie vide", duree(v.reparation.duree)));
+            self.reparation(&mut reparation, &v.reparation);
         }
         let instruction = self.renvois("Peut s'instruire pour devenir", Rubrique::Formations, |k| {
             let i = c.formation(IdFormation(k))?.instruction.as_ref()?;
@@ -744,6 +745,14 @@ impl Livre<'_> {
             entretien.ligne("Durée", format!("{} au plus, selon ce qu'il a volé", duree(e.travail.duree)));
         }
         vec![s, chargements, armes, entretien]
+    }
+
+    /// Ce que coûte la réparation d'une barre de vie entière, et sa durée.
+    fn reparation(&self, s: &mut Section, x: &Reparation) {
+        for (r, q) in &x.cout {
+            self.lien_ressource(s, *r, *q);
+        }
+        s.ligne("Durée", format!("{}, d'une barre de vie vide", duree(x.duree)));
     }
 
     /// Les armes de bord d'un aéronef ou d'un navire, une ligne chacune, avec leur dotation.
@@ -831,7 +840,13 @@ impl Livre<'_> {
         // Par la haute mer (G-01).
         s.ligne("Vers un autre territoire", if n.embarcation { "à bord d'un navire" } else { "par la haute mer" });
         s.ligne("Bruit entendu à", distance(n.portee_bruit));
-        Some(vec![s, armes, self.operation(n.lits)])
+        s.ligne(
+            "Avarié par une explosion",
+            format!("va à {} % de sa vitesse, sans haute mer", arrondi(n.allure_avarie * 100.0)),
+        );
+        let mut reparation = Section::new("Réparation, arrêté à un port tenu");
+        self.reparation(&mut reparation, &n.reparation);
+        Some(vec![s, armes, self.operation(n.lits), reparation])
     }
 
     /// Modèle à montrer pour l'arme `k` sans modèle à elle (canon, coaxiale) : ce qui la porte, le

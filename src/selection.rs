@@ -690,6 +690,7 @@ pub(crate) mod tests {
             infirmier: false,
             respirateur: false,
             commandement: 0.0,
+            ravitaillement: 0.0,
             civil: false,
             guidage: 0.0,
             reconnaissance: 0.0,
@@ -1110,6 +1111,9 @@ pub(crate) mod tests {
             armes: Vec::new(),
             hauteur_tir: 0.0,
             ravitailleur: None,
+            souffle: [10.0, 30.0],
+            allure_avarie: 0.5,
+            reparation: beta1_common::catalogue::Reparation { cout: Vec::new(), duree: 60.0 },
         };
         let pont = Some(PontEnvol { hauteur: 15.6, spots: vec![[0.0, 8.0]], avions: false });
         let navires = vec![navire("ferry", None), navire("pha", pont)];
@@ -1129,6 +1133,7 @@ pub(crate) mod tests {
             navette: None,
             colons: 0,
             convoi: None,
+            perte: 0,
         };
         let vus = [n(1, 1, 0.0), n(2, 0, 300.0)];
         let sous = |x: f32, y: f32| pont_sous(BREST.offset([x, y]), &vus, Some(&c), 2.0, |_| None);
