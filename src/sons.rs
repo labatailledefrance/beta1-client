@@ -1053,6 +1053,7 @@ mod tests {
             indirect: None,
             groupe_min: 1,
             servie: None,
+            tuyaux: 0.0,
         };
         assert_eq!(classe(None), Classe::Fusil);
         assert_eq!(classe(Some(&arme([1, 1], 0.0))), Classe::Fusil);

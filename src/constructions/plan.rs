@@ -14,8 +14,8 @@ use super::{
 /// Un plan sous la souris.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlanPose {
-    /// Plan (indice dans le catalogue).
-    pub plan: u16,
+    /// Plan (indice dans le catalogue) ; `None` : un bloc qu'on déplace ([`super::deplacement`]).
+    pub plan: Option<u16>,
     pub pivot: Pos,
     /// Rotation (1/256 de tour, sens direct).
     pub tour: u8,
@@ -146,7 +146,7 @@ mod tests {
         let v = valider(&c, &plan(), (ICI, 0), &[], &[], |_| Some(10.0), |_, _| Some(true));
         assert!((v[2].base - 11.1).abs() < 1e-4, "un étage au-dessus du sol : {}", v[2].base);
         assert!((rayon(&c, &plan()) - (10.0 + 3.0f32.hypot(0.5) / 2.0)).abs() < 1e-4);
-        let mut p = PlanPose { plan: 0, pivot: ICI, tour: 0, elements: v };
+        let mut p = PlanPose { plan: Some(0), pivot: ICI, tour: 0, elements: v };
         assert_eq!(p.impossibles(), (0, None));
         for (k, r) in [(0, OCCUPEE), (1, TERRAIN), (3, TERRAIN)] {
             p.elements[k].refus = Some(r);

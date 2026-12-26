@@ -1,11 +1,12 @@
 //! Lutte contre le feu (A-06), en logique pure : un clic droit sur des flammes y envoie les unités
-//! choisies qui ont une lance à incendie ; les autres gardent leur ordre.
+//! choisies qui ont une lance à incendie ; les autres gardent leur ordre. Une équipe à pied éteint au bout des
+//! tuyaux d'un engin, qu'on voit au sol.
 
 use std::collections::BTreeMap;
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, TypeArme};
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{Consigne, FeuTile, UniteVue};
+use beta1_common::protocol::{Consigne, FeuTile, Tache, U_EN_MARCHE, UniteVue};
 
 use crate::ordres::{Ordres, detourner};
 
@@ -17,6 +18,33 @@ fn a_lance(c: Option<&Catalogue>, genre: u16) -> bool {
     let arme = |id| c.and_then(|c| c.arme(id));
     let unite = c.and_then(|c| c.unites().get(usize::from(genre)));
     unite.is_some_and(|t| t.armes.iter().any(|d| arme(d.arme).is_some_and(|a| a.lance())))
+}
+
+/// La lance de l'unité `u`, et s'il lui reste de l'eau.
+fn lance<'a>(c: &'a Catalogue, u: &UniteVue) -> Option<(&'a TypeArme, bool)> {
+    let armes = c.unites().get(usize::from(u.genre))?.armes.iter().zip(u.munitions);
+    armes.filter_map(|(d, reste)| Some((c.arme(d.arme)?, reste != Some(0)))).find(|(a, _)| a.lance())
+}
+
+/// Les tuyaux déroulés, de l'engin à l'équipe : une équipe arrêtée qui éteint prend l'eau de l'engin arrêté le plus
+/// proche, à longueur de tuyaux, comme au serveur.
+pub fn tuyaux(unites: &[UniteVue], c: &Catalogue) -> Vec<[Pos; 2]> {
+    let arretees = || unites.iter().filter(|u| u.drapeaux & U_EN_MARCHE == 0);
+    let equipes: Vec<(Pos, f32)> = arretees()
+        .filter(|u| u.tache == Tache::Eteindre)
+        .filter_map(|u| Some((u.pos, lance(c, u)?.0.tuyaux)))
+        .filter(|(_, longueur)| *longueur > 0.0)
+        .collect();
+    if equipes.is_empty() {
+        return Vec::new();
+    }
+    let a_de_l_eau = |u: &&UniteVue| lance(c, u).is_some_and(|(a, eau)| eau && a.tuyaux == 0.0);
+    let engins: Vec<Pos> = arretees().filter(a_de_l_eau).map(|u| u.pos).collect();
+    let relie = |(p, longueur): (Pos, f32)| {
+        let engin = engins.iter().copied().min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))?;
+        (engin.distance(p) <= longueur).then_some([engin, p])
+    };
+    equipes.into_iter().filter_map(relie).collect()
 }
 
 /// De la végétation brûle à `rayon` m du point `p` (celui du clic, borné).
@@ -78,6 +106,7 @@ pub(crate) mod tests {
             indirect: None,
             groupe_min: 1,
             servie: None,
+            tuyaux: 0.0,
         }
     }
 
@@ -108,6 +137,28 @@ pub(crate) mod tests {
         let mut o = vec![y_aller(&[1])];
         diriger(&mut o, &unites, Some(&c), BREST, || unreachable!("aucune lance choisie"));
         assert_eq!(o, [y_aller(&[1])]);
+    }
+
+    #[test]
+    fn une_equipe_au_bout_de_ses_tuyaux() {
+        let mut x = contenu();
+        x.armes = vec![lance_incendie(), TypeArme { id: "petite-lance".into(), tuyaux: 80.0, ..lance_incendie() }];
+        let dotation = |k, l| vec![Dotation { arme: IdArme(k), coups: [l, 0, 0, 0], a_passer: false }];
+        x.unites[usize::from(CITERNE)].armes = dotation(0, 2000);
+        x.unites[usize::from(FUSILIER)].armes = dotation(1, 40);
+        let c = Catalogue::new(x).unwrap();
+        let eau = |n: u8| std::array::from_fn(|k| (k == 0).then_some(n));
+        let engin = |n, d, l| UniteVue { munitions: eau(l), ..u(n, CITERNE, d) };
+        let equipe = UniteVue { tache: Tache::Eteindre, munitions: eau(0), ..u(1, FUSILIER, [0.0, 0.0]) };
+        let de = |unites: &[UniteVue]| tuyaux(unites, &c);
+        let (vide, pres, loin) = (engin(2, [10.0, 0.0], 0), engin(3, [60.0, 0.0], 9), engin(4, [90.0, 0.0], 255));
+        // Le plus proche qui a de l'eau, à longueur de tuyaux.
+        assert_eq!(de(&[equipe, vide, pres, loin]), [[pres.pos, equipe.pos]]);
+        assert!(de(&[equipe, vide, loin]).is_empty());
+        // Ni en marche, ni sans l'ordre d'éteindre.
+        let roule = UniteVue { drapeaux: U_EN_MARCHE, ..pres };
+        assert!(de(&[equipe, roule]).is_empty());
+        assert!(de(&[UniteVue { tache: Tache::Tenir, ..equipe }, pres]).is_empty());
     }
 
     #[test]

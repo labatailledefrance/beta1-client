@@ -193,7 +193,7 @@ impl Plugin for FeuxPlugin {
         bevy::asset::embedded_asset!(app, "shaders/feu.wesl");
         bevy::asset::embedded_asset!(app, "shaders/lueur.wesl");
         app.add_plugins((MaterialPlugin::<MatFeu>::default(), MaterialPlugin::<MatLueur>::default()))
-            .add_plugins(crate::panaches::PanachesPlugin)
+            .add_plugins((crate::fumee::FumeePlugin, crate::panaches::PanachesPlugin))
             .init_resource::<Feux>()
             .init_resource::<PlanchesEffets>()
             .init_resource::<crate::prevision::Prevision>()
