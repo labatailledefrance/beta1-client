@@ -463,6 +463,7 @@ impl Livre<'_> {
                     self.services(k),
                     self.electricite(k),
                     self.production(k),
+                    self.travail(k),
                     self.arrivages(k),
                 ];
                 (Some(self.image_lieu(k)?), self.description("lieu", id), sections)
@@ -1315,6 +1316,21 @@ impl Livre<'_> {
         s
     }
 
+    /// Ce que les lieux d'une catégorie offrent aux colons des environs, une fois tenus et alimentés (A-15).
+    fn travail(&self, categorie: usize) -> Section {
+        let mut s = Section::new("Emplois des colons");
+        for t in self.c.lieux().iter().filter(|t| usize::from(t.categorie) == categorie) {
+            if let Some(e) = t.emploi {
+                let metier = crate::production::metier(self.c, self.textes, e.metier);
+                s.ligne(&self.nom_du_type(t), format!("{} postes, métier : {metier}", nombre(f32::from(e.postes))));
+            }
+        }
+        if let (false, Some(c)) = (s.lignes.is_empty(), self.c.colons()) {
+            s.ligne("Y viennent de", format!("{} au plus, à pied", metres(c.embauche)));
+        }
+        s
+    }
+
     /// Ce que reçoivent les ports d'outre-mer (G-03).
     fn arrivages(&self, categorie: usize) -> Section {
         let mut s = Section::new("Arrivages, outre-mer");
@@ -1445,7 +1461,9 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
 mod tests {
     use super::*;
     use crate::commandement::tests::contenu;
-    use beta1_common::catalogue::{Contenu, IdRessource, Instruction, Redemarrage, ReglesSante, TypeLieu};
+    use beta1_common::catalogue::{
+        Contenu, Emploi, IdMetier, IdRessource, Instruction, Metier, Redemarrage, ReglesSante, TypeLieu,
+    };
     use beta1_common::protocol::Echelon;
 
     /// Catalogue d'essai : des soldats, des véhicules, une construction que bâtit le fusilier, un
@@ -1621,13 +1639,18 @@ mod tests {
         let redemarrage = Redemarrage { ressource: IdRessource(0), quantite: 4000.0, duree: 7200.0 };
         let centrale = crate::garnisons::tests::genre("cnpe", "cnpe", &[], 100);
         let centrale = TypeLieu { redemarrage: Some(redemarrage), ..centrale };
-        let c = Catalogue::new(Contenu { lieux: vec![centrale], ..contenu() }).unwrap();
+        let emploi = Some(Emploi { postes: 60, metier: IdMetier(0) });
+        let hopital = TypeLieu { emploi, ..crate::garnisons::tests::genre("hopital", "hopitaux", &[], 10) };
+        let metiers = vec![Metier { id: "soignant".into(), part: 0.1 }];
+        let c = Catalogue::new(Contenu { lieux: vec![centrale, hopital], metiers, ..contenu() }).unwrap();
         let textes = Textes::new(&c);
         let livre = Livre { c: &c, affichage: None, textes: &textes };
         let f = livre.fiche(entree(Rubrique::Lieux, rang("cnpe"))).unwrap();
         let quantite = textes.compte(&c, IdRessource(0), 4000.0);
         let attendue = format!("{quantite} pour redémarrer, ≈ 2 h 00");
         assert_eq!(lignes(&f, "Électricité"), [("lieu-cnpe", attendue.as_str())]);
+        let f = livre.fiche(entree(Rubrique::Lieux, rang("hopitaux"))).unwrap();
+        assert_eq!(lignes(&f, "Emplois des colons"), [("lieu-hopital", "60 postes, métier : metier-soignant")]);
     }
 
     #[test]
