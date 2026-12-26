@@ -1,4 +1,4 @@
-//! Passe pixel art plein écran (E-01), portée de P-24, adoucie : pixel de 1,
+//! Passe pixel art plein écran (E-01), portée de P-24, adoucie : pixel de 1 (réglable),
 //! palette de 57 couleurs écrites à la main appliquée à 30 % (le reste garde
 //! ses nuances : à 60 %, l'herbe et les dégradés se tachaient), contours
 //! d'après la profondeur assombris de 17 %, sans tramage. Shader `pixel.wesl`, adapté de
@@ -94,13 +94,14 @@ impl Pixel {
             voile: Vec4::ZERO,
             grisees: [UVec4::ZERO; 8],
         };
-        p.choisir(true);
+        p.choisir(true, 1);
         p
     }
 
-    /// Avec ou sans la palette et les contours (option « Passe pixel art »).
-    fn choisir(&mut self, art: bool) {
-        (self.r.y, self.r.z) = if art { (1.0, 0.5) } else { (0.0, 0.0) };
+    /// Avec ou sans la palette, les contours et des pixels de `taille` (options « Passe pixel art » et « Taille du
+    /// pixel »).
+    fn choisir(&mut self, art: bool, taille: u8) {
+        (self.r.x, self.r.y, self.r.z) = if art { (f32::from(taille.max(1)), 1.0, 0.5) } else { (1.0, 0.0, 0.0) };
     }
 }
 
@@ -113,7 +114,7 @@ pub fn active() -> bool {
 /// proche (la profondeur s'y rapporte) et la matrice qui rend sa place à chaque pixel.
 fn suivre(g: Res<Graphismes>, brouillard: Res<Brouillard>, mut cameras: Query<(&mut Pixel, &Projection, &Transform)>) {
     for (mut p, projection, camera) in &mut cameras {
-        p.choisir(g.pixel);
+        p.choisir(g.pixel, g.taille_pixel);
         (p.voile, p.grisees) = (brouillard.voile, brouillard.grisees);
         p.monde_de_clip = camera.to_matrix() * projection.get_clip_from_view().inverse();
         if let Projection::Perspective(pp) = projection {
@@ -272,7 +273,10 @@ mod tests {
         let mut p = Pixel::retenu(0.5);
         assert_eq!((p.r.y, p.r.z), (1.0, 0.5));
         p.voile.z = 1.0;
-        p.choisir(false);
-        assert_eq!((p.r.y, p.r.z, p.voile.z), (0.0, 0.0, 1.0));
+        p.choisir(true, 3);
+        assert_eq!(p.r, Vec4::new(3.0, 1.0, 0.5, 0.0));
+        // Coupée, elle rend l'image telle quelle : ses gros pixels aussi s'en vont.
+        p.choisir(false, 3);
+        assert_eq!((p.r, p.voile.z), (Vec4::X, 1.0));
     }
 }

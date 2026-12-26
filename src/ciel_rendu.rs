@@ -22,10 +22,12 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
+use beta1_common::geo::Pos;
 use beta1_common::geodesie::geo_de;
 
 use crate::app::{CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
 use crate::ciel::{self, Eclairage};
+use crate::orages::Foudre;
 
 /// Particules de pluie ou de neige au plus.
 const PARTICULES: u32 = 6000;
@@ -187,7 +189,10 @@ impl Plugin for CielPlugin {
             .init_resource::<Phases>()
             .init_resource::<HeureImposee>()
             .add_systems(Startup, creer)
-            .add_systems(Update, appliquer.after(crate::app::placer_camera).after(crate::nuages::suivre));
+            .add_systems(
+                Update,
+                appliquer.after(crate::app::placer_camera).after(crate::nuages::suivre).after(crate::orages::suivre),
+            );
     }
 }
 
@@ -258,6 +263,18 @@ pub(crate) fn heure_montree(imposee: &HeureImposee, zone: u8, heure: i64) -> i64
     }
 }
 
+/// L'éclairage qu'on montre au point visé : l'heure ([`heure_montree`]), le temps qu'il fait, l'éclair qui tombe.
+pub(crate) fn eclairage(
+    etat: &crate::state::ClientState,
+    vise: Pos,
+    imposee: &HeureImposee,
+    foudre: &Foudre,
+) -> Option<Eclairage> {
+    let (zone, heure) = (vise.tile.zone(), etat.heure(0.0)?);
+    let e = ciel::eclairage(heure_montree(imposee, zone, heure), zone, geo_de(vise)?, &etat.meteo);
+    Some(e.sous_un_eclair(foudre.eclat))
+}
+
 /// Pose l'éclairage de l'heure, du lieu et de la météo.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn appliquer(
@@ -282,20 +299,19 @@ pub(crate) fn appliquer(
     >,
     mut mats_ciel: ResMut<Assets<MatCiel>>,
     mut mats_pluie: ResMut<Assets<MatPluie>>,
-    (imposee, graphismes, volume, mut nuit): (
-        Res<HeureImposee>,
+    ((imposee, foudre), graphismes, volume, mut nuit): (
+        (Res<HeureImposee>, Res<Foudre>),
         Option<Res<crate::options::Graphismes>>,
         Res<crate::nuages::Nuages>,
         ResMut<Nuit>,
     ),
 ) {
     let reglages = graphismes.as_deref().copied().unwrap_or_default();
-    let (Some(v), Some(heure)) = (&vue.0, etat.0.heure(0.0)) else { return };
+    let Some(v) = &vue.0 else { return };
     let zone = v.centre.tile.zone();
-    let heure = heure_montree(&imposee, zone, heure);
     let Some(g) = geo_de(v.centre) else { return };
     let m = etat.0.meteo;
-    let e: Eclairage = ciel::eclairage(heure, zone, g, &m);
+    let Some(e) = eclairage(&etat.0, v.centre, &imposee, &foudre) else { return };
     nuit.set_if_neq(Nuit(1.0 - e.jour));
     let dist = v.distance(fenetres.single().map_or(720.0, |f| f.height()));
     let au_sol = !globe.actif() && dist <= crate::relief::VISIBLE;

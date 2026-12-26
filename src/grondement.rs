@@ -1,5 +1,6 @@
 //! P-27 : grondement d'une explosion nucléaire (G-05), synthétisé, sans enregistrement : joué à
-//! l'arrivée du choc à la caméra (le son voyage avec lui : d'abord le silence).
+//! l'arrivée du choc à la caméra (le son voyage avec lui : d'abord le silence). Le tonnerre (A-11) en est un plus court,
+//! sans vent.
 //!
 //! - **Claquement** du front : bruit large bande, bref ; l'air absorbe les aigus avec la distance
 //!   (coupure de 6 kHz à 1 km, vers 150 Hz au-delà de 40 km).
@@ -20,7 +21,7 @@ use beta1_common::nucleaire::Explosion;
 
 /// Échantillons par seconde.
 const CADENCE: SampleRate = NonZero::new(44_100).unwrap();
-/// Durée du son (s).
+/// Durée du grondement d'une explosion nucléaire (s).
 const DUREE: f32 = 75.0;
 /// Pas de la table des enveloppes (s).
 const PAS: f32 = 0.01;
@@ -34,9 +35,25 @@ pub struct Grondement {
     pub graine: u64,
 }
 
+/// Le tonnerre d'un éclair tombé à `distance` m.
+#[derive(Asset, TypePath, Debug, Clone, Copy)]
+pub struct Tonnerre {
+    pub distance: f32,
+    pub graine: u64,
+}
+
+impl Tonnerre {
+    /// Force à laquelle on l'entend.
+    pub fn gain(&self) -> f32 {
+        0.8 / (1.0 + self.distance / 2500.0)
+    }
+}
+
 /// Échantillons du grondement.
 pub struct Echantillons {
     alea: u64,
+    /// Durée du son (s).
+    duree: f32,
     /// Échantillon courant.
     k: u64,
     /// Vent relatif (de −1 à 1), une valeur par `PAS`.
@@ -53,6 +70,23 @@ pub struct Echantillons {
 }
 
 impl Echantillons {
+    /// Un son de `duree` s sous le vent `vent` : claquement coupé à `coupure` Hz, échos qui s'éteignent en `roulement` s.
+    fn new(graine: u64, duree: f32, vent: Vec<f32>, coupure: f32, roulement: f32) -> Echantillons {
+        Echantillons {
+            alea: graine | 1,
+            duree,
+            k: 0,
+            vent,
+            coupure,
+            roulement,
+            claque: [0.0; 2],
+            rugit: [0.0; 2],
+            roule: [0.0; 2],
+            module: 0.6,
+            module_vers: 0.6,
+        }
+    }
+
     fn bruit(&mut self) -> f32 {
         let mut x = self.alea.max(1);
         x ^= x << 13;
@@ -75,7 +109,7 @@ impl Iterator for Echantillons {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         let t = self.k as f32 / CADENCE.get() as f32;
-        if t > DUREE {
+        if t > self.duree {
             return None;
         }
         self.k += 1;
@@ -116,7 +150,7 @@ impl Source for Echantillons {
         CADENCE
     }
     fn total_duration(&self) -> Option<Duration> {
-        Some(Duration::from_secs_f32(DUREE))
+        Some(Duration::from_secs_f32(self.duree))
     }
 }
 
@@ -129,18 +163,19 @@ impl Decodable for Grondement {
         let crete = e.vent_crete(d).max(0.1);
         let vent =
             (0..=(DUREE / PAS) as usize).map(|k| (e.vent(d, ta + k as f32 * PAS) / crete).clamp(-1.0, 1.0)).collect();
-        Echantillons {
-            alea: self.graine | 1,
-            k: 0,
-            vent,
-            coupure: (6000.0 * (1000.0 / d.max(1000.0)).powf(1.4)).clamp(150.0, 6000.0),
-            roulement: 6.0 + d / 2500.0,
-            claque: [0.0; 2],
-            rugit: [0.0; 2],
-            roule: [0.0; 2],
-            module: 0.6,
-            module_vers: 0.6,
-        }
+        let coupure = (6000.0 * (1000.0 / d.max(1000.0)).powf(1.4)).clamp(150.0, 6000.0);
+        Echantillons::new(self.graine, DUREE, vent, coupure, 6.0 + d / 2500.0)
+    }
+}
+
+impl Decodable for Tonnerre {
+    type Decoder = Echantillons;
+    fn decoder(&self) -> Echantillons {
+        // Sec tout près, sourd de loin ; les échos durent d'autant plus que l'éclair est loin.
+        let d = self.distance.max(0.0);
+        let coupure = (6000.0 * 300.0 / d.max(300.0)).clamp(150.0, 6000.0);
+        let roulement = 2.0 + d / 4000.0;
+        Echantillons::new(self.graine, 5.0 * roulement, Vec::new(), coupure, roulement)
     }
 }
 
@@ -166,6 +201,22 @@ mod tests {
         }
         assert_eq!(n, (DUREE * CADENCE.get() as f32) as usize + 1);
         assert!(max > 0.3 && max <= 1.0, "amplitude {max}");
+    }
+
+    /// Proche, il claque ; de loin, il roule, plus longtemps et moins fort. Il s'éteint avant sa fin.
+    #[test]
+    fn tonnerre_proche_et_lointain() {
+        let efficace = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32).sqrt();
+        let [proche, loin] = [500.0, 12_000.0].map(|distance| Tonnerre { distance, graine: 5 });
+        let [p, l] = [proche, loin].map(|t| t.decoder().collect::<Vec<f32>>());
+        assert!(p.iter().chain(&l).all(|x| x.is_finite() && x.abs() <= 1.0));
+        assert!(l.len() > p.len() && proche.gain() > 3.0 * loin.gain());
+        // Les aigus : ce qui change d'un échantillon au suivant, dans le claquement.
+        let aigus = |v: &[f32]| efficace(&v[..4000].windows(2).map(|x| x[1] - x[0]).collect::<Vec<_>>());
+        assert!(aigus(&p) > 3.0 * aigus(&l), "{} {}", aigus(&p), aigus(&l));
+        for v in [&p, &l] {
+            assert!(efficace(&v[v.len() - 4000..]) < 0.1 * efficace(&v[..40_000]));
+        }
     }
 
     /// Écrit des WAV d'écoute (`LBDF_P27_WAV=dossier`), avec le silence d'avant le choc.

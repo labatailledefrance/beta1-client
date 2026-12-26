@@ -4,7 +4,7 @@
 //! L'oreille du joueur est la caméra. Chaque son a une distance de référence
 //! sous laquelle il est à plein volume ; au-delà, il décroît en 1/d (pression
 //! acoustique : −6 dB par doublement de la distance) et se tait sous
-//! [`SEUIL`]. Le son arrive avec le retard de sa propagation (340 m/s) : une
+//! [`SEUIL`]. En stéréo, il vient de son côté ([`cote`]). Le son arrive avec le retard de sa propagation (340 m/s) : une
 //! bombe à 3 km s'entend presque 9 s après l'éclair.
 //!
 //! - Ponctuels : tirs (le son de l'arme, proche ou lointain), explosions (selon leur
@@ -37,7 +37,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{ETAT_CHASSE, PhaseVol, U_EN_MARCHE};
-use bevy::audio::{AddAudioSource, AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume};
+use bevy::audio::{
+    AddAudioSource, AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, SpatialAudioSink, Volume,
+};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -46,6 +48,10 @@ use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes
 use crate::options::{Canal, Volumes};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
+
+mod cote;
+
+use cote::{Ecoute, ecouter};
 
 /// Fichiers lus dans `sons/` de la publication d'assets.
 pub const FICHIERS: [&str; 22] = [
@@ -102,7 +108,7 @@ const VOIX: usize = 16;
 /// Nouveaux sons ponctuels par image au plus.
 const PAR_IMAGE: usize = 6;
 /// Vitesse du son (m/s).
-const SON: f32 = 340.0;
+pub(crate) const SON: f32 = 340.0;
 /// Taille maximale d'un fichier son (octets) : bien au-delà des sons du jeu.
 const TAILLE_MAX: usize = 8 << 20;
 
@@ -176,6 +182,7 @@ pub struct SonsPlugin;
 
 impl Plugin for SonsPlugin {
     fn build(&self, app: &mut App) {
+        cote::tendre(app);
         app.add_audio_source::<Vent>()
             .add_audio_source::<Nappe>()
             .init_resource::<SonsRes>()
@@ -237,12 +244,28 @@ impl Boucle {
     }
 }
 
-/// Un bruit en boucle voulu à cette image : sorte, volume, vitesse de lecture, son nommé
-/// (à défaut, le son générique de la sorte).
-type Voulue = (Boucle, f32, f32, Option<&'static str>);
+/// Un bruit en boucle voulu à cette image.
+#[derive(Debug, Clone, Copy)]
+struct Voulue {
+    boucle: Boucle,
+    volume: f32,
+    /// Vitesse de lecture.
+    vitesse: f32,
+    /// Son nommé ; à défaut, le son générique de la sorte.
+    nom: Option<&'static str>,
+    /// De quel côté il vient ([`Ecoute::cote`]) ; `None` : de partout.
+    cote: Option<f32>,
+}
+
+impl Voulue {
+    /// Un bruit de fond, qui vient de partout.
+    fn fond(boucle: Boucle, volume: f32, nom: &'static str) -> Voulue {
+        Voulue { boucle, volume, vitesse: 1.0, nom: Some(nom), cote: None }
+    }
+}
 
 /// Un son ponctuel en attente de sa propagation : instant (s), sons nommés (le premier reçu
-/// est joué), à défaut le fichier générique, volume, vitesse de lecture, catégorie.
+/// est joué), à défaut le fichier générique, volume, vitesse de lecture, catégorie, côté d'où il vient.
 struct Attente {
     t: f32,
     noms: Vec<String>,
@@ -250,10 +273,11 @@ struct Attente {
     volume: f32,
     vitesse: f32,
     canal: Canal,
+    cote: Option<f32>,
 }
 
-/// Un son ponctuel à mettre en attente : sons nommés, fichier générique, distance (m).
-type Nouveau = (Vec<String>, Option<usize>, f32);
+/// Un son ponctuel à mettre en attente : sons nommés, fichier générique, d'où il vient.
+type Nouveau = (Vec<String>, Option<usize>, Ecoute);
 
 /// Un son nommé : demandé, reçu, ou absent de la publication.
 enum Nomme {
@@ -380,11 +404,12 @@ fn nom_sur(nom: &str) -> bool {
 }
 
 /// Oreille : la caméra du rendu, si on est au sol (ni carte lointaine ni globe).
-fn oreille(cameras: &Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>, globe: &GlobeRes) -> Option<Vec3> {
-    if globe.actif() {
-        return None;
-    }
-    cameras.single().ok().map(|t| t.translation)
+/// La caméra du jeu, qui entend.
+type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform), (With<Camera3d>, With<CameraPrincipale>)>;
+
+/// La caméra, si elle entend ce qui se passe au sol : pas depuis le globe.
+fn oreille(cameras: &Cameras, globe: &GlobeRes) -> Option<(Entity, Transform)> {
+    cameras.single().ok().filter(|_| !globe.actif()).map(|(e, t)| (e, *t))
 }
 
 /// Sons d'un tir de l'arme `arme` (identifiant du catalogue), du préféré au moins bon :
@@ -463,7 +488,7 @@ fn ponctuels(
     temps: Res<Time>,
     souris: Res<ButtonInput<MouseButton>>,
     survols: Query<&RelativeCursorPosition>,
-    cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
+    cameras: Cameras,
     volumes: Res<Volumes>,
 ) {
     let s = &mut *s;
@@ -498,20 +523,28 @@ fn ponctuels(
     for nom in interface {
         let noms = vec![nom.to_owned()];
         s.choisir(&noms, None);
-        s.attente.push(Attente { t: maintenant, noms, rang: None, volume: 0.5, vitesse: 1.0, canal: Canal::Interface });
+        s.attente.push(Attente {
+            t: maintenant,
+            noms,
+            rang: None,
+            volume: 0.5,
+            vitesse: 1.0,
+            canal: Canal::Interface,
+            cote: None,
+        });
     }
-    let (Some(v), Some(oeil)) = (&vue.0, oreille(&cameras, &globe)) else {
+    let (Some(v), Some((camera, oeil))) = (&vue.0, oreille(&cameras, &globe)) else {
         s.vu = etat.tick_unites;
         s.attente.retain(|a| a.rang.is_none());
-        jouer(&mut commands, s, maintenant, &volumes);
+        jouer(&mut commands, s, maintenant, &volumes, None);
         return;
     };
-    let distance = |p: Pos| crate::app::sol(v, Some(&terrain), p).distance(oeil);
+    let ici = |p: Pos, h: f32| ecouter(&oeil, crate::app::sol(v, Some(&terrain), p) + Vec3::Z * h);
     // Nouveaux tirs et explosions depuis le dernier tick joué.
     let mut nouveaux: Vec<(f32, Nouveau)> = Vec::new();
     if s.vu > 0 {
         for (t, recu) in etat.tirs.iter().filter(|(_, r)| *r > s.vu) {
-            let d = (crate::app::sol(v, Some(&terrain), t.de) + Vec3::Z * f32::from(t.hauteur)).distance(oeil);
+            let e = ici(t.de, f32::from(t.hauteur));
             let h = (*recu ^ u64::from(t.de.local[0].to_bits())) as usize;
             let arme = etat.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme)));
             // Un jet d'eau ne claque pas comme un coup de feu ; il n'a pas encore son bruit.
@@ -524,20 +557,20 @@ fn ponctuels(
                 Classe::Canon => (CANON_25, CANON),
                 Classe::CanonLourd => (CANON_120, CANON),
             };
-            let noms = arme.map(|a| son_tir(&a.id, d > LOINTAIN_TIR)).unwrap_or_default();
-            nouveaux.push((volume(portee, d), (noms, Some(rang), d)));
+            let noms = arme.map(|a| son_tir(&a.id, e.distance > LOINTAIN_TIR)).unwrap_or_default();
+            nouveaux.push((volume(portee, e.distance), (noms, Some(rang), e)));
         }
         for (x, _) in etat.explosions.iter().filter(|(_, r)| *r > s.vu) {
-            let d = distance(x.pos);
+            let e = ici(x.pos, 0.0);
             let rang = if x.incendiaire || x.rayon >= 30 { EXPLOSION_LOURDE } else { EXPLOSION };
-            let noms = son_explosion(x.rayon, x.incendiaire, d > LOINTAIN_EXPLOSION);
-            nouveaux.push((volume(BOUM, d), (noms, Some(rang), d)));
+            let noms = son_explosion(x.rayon, x.incendiaire, e.distance > LOINTAIN_EXPLOSION);
+            nouveaux.push((volume(BOUM, e.distance), (noms, Some(rang), e)));
         }
         for m in etat.munitions.iter().filter(|m| !s.lancees.contains(&m.numero)) {
             let bombe = etat.catalogue.as_ref().and_then(|c| c.bombes().get(usize::from(m.bombe)));
             if let Some(nom) = bombe.and_then(|b| son_depart(&b.id)) {
-                let d = distance(m.pos) + f32::from(m.hauteur) / 10.0;
-                nouveaux.push((volume(CANON, d), (vec![nom.to_owned()], None, d)));
+                let e = ici(m.pos, f32::from(m.hauteur) / 10.0);
+                nouveaux.push((volume(CANON, e.distance), (vec![nom.to_owned()], None, e)));
             }
         }
     }
@@ -554,42 +587,44 @@ fn ponctuels(
             .is_some_and(|b| b.id.starts_with("obus") && !b.inerte());
         let reste = f32::from(m.reste) / beta1_common::protocol::TICKS_PER_SECOND as f32;
         if obus && reste <= SIFFLEMENT.0 && !s.siffles.contains(&m.numero) {
-            let d = distance(m.but);
-            if d < SIFFLEMENT.1 {
+            let e = ici(m.but, 0.0);
+            if e.distance < SIFFLEMENT.1 {
                 s.siffles.insert(m.numero);
-                let vol = volume(Portee { reference: 150.0, gain: 0.6 }, d);
-                nouveaux.push((vol, (vec!["sifflement-obus".to_owned()], None, 0.0)));
+                let vol = volume(Portee { reference: 150.0, gain: 0.6 }, e.distance);
+                // Tout de suite : il précède l'obus.
+                nouveaux.push((vol, (vec!["sifflement-obus".to_owned()], None, Ecoute { distance: 0.0, ..e })));
             }
         }
     }
     // Cris : un zombie proche de temps en temps, plus souvent s'ils chassent.
     if maintenant >= s.prochain_cri {
-        let proches: Vec<(f32, bool)> = etat
+        let proches: Vec<(Ecoute, bool)> = etat
             .zombies
             .positions_etats(0.0)
-            .map(|(p, e)| (distance(p), e == ETAT_CHASSE))
-            .filter(|(d, _)| volume(CRI, *d) > 0.0)
+            .map(|(p, e)| (ici(p, 0.0), e == ETAT_CHASSE))
+            .filter(|(e, _)| volume(CRI, e.distance) > 0.0)
             .collect();
         let chasse = proches.iter().any(|(_, c)| *c);
         let tirage = s.tirer();
-        if let Some(&(d, _)) = proches.get(tirage as usize % proches.len().max(1)) {
+        if let Some(&(e, _)) = proches.get(tirage as usize % proches.len().max(1)) {
             let rang = ZOMBIES.start + (tirage >> 16) as usize % ZOMBIES.len();
-            nouveaux.push((volume(CRI, d), (Vec::new(), Some(rang), d)));
+            nouveaux.push((volume(CRI, e.distance), (Vec::new(), Some(rang), e)));
         }
         let pause = if chasse { 0.6 } else { 2.0 } / (proches.len() as f32).sqrt().max(1.0);
         s.prochain_cri = maintenant + pause * (0.5 + (tirage >> 40) as f32 / (1u64 << 24) as f32);
     }
-    for (vol, (noms, rang, d)) in plus_forts(nouveaux, PAR_IMAGE) {
+    for (volume, (noms, rang, e)) in plus_forts(nouveaux, PAR_IMAGE) {
         // Demandés dès maintenant : reçus, souvent, avant l'arrivée du son.
         s.choisir(&noms, None);
         let vitesse = 0.94 + (s.tirer() % 1000) as f32 / 1000.0 * 0.12;
-        s.attente.push(Attente { t: maintenant + d / SON, noms, rang, volume: vol, vitesse, canal: Canal::Effets });
+        let (t, cote) = (maintenant + e.distance / SON, Some(e.cote));
+        s.attente.push(Attente { t, noms, rang, volume, vitesse, canal: Canal::Effets, cote });
     }
-    jouer(&mut commands, s, maintenant, &volumes);
+    jouer(&mut commands, s, maintenant, &volumes, Some(camera));
 }
 
-/// Joue les sons ponctuels arrivés, s'il reste des voix, au volume de leur catégorie.
-fn jouer(commands: &mut Commands, s: &mut SonsRes, maintenant: f32, volumes: &Volumes) {
+/// Joue les sons ponctuels arrivés, s'il reste des voix, au volume de leur catégorie, du côté de `camera` d'où ils viennent.
+fn jouer(commands: &mut Commands, s: &mut SonsRes, maintenant: f32, volumes: &Volumes, camera: Option<Entity>) {
     let (prets, reste): (Vec<Attente>, Vec<Attente>) = s.attente.drain(..).partition(|a| a.t <= maintenant);
     s.attente = reste;
     for mut a in prets {
@@ -598,13 +633,8 @@ fn jouer(commands: &mut Commands, s: &mut SonsRes, maintenant: f32, volumes: &Vo
             continue;
         }
         let Some(h) = s.choisir(&a.noms, a.rang) else { continue };
-        let e = commands
-            .spawn((
-                AudioPlayer(h),
-                PlaybackSettings { volume: Volume::Linear(a.volume), speed: a.vitesse, ..PlaybackSettings::DESPAWN },
-            ))
-            .id();
-        s.voix.push(e);
+        let reglages = PlaybackSettings { speed: a.vitesse, ..PlaybackSettings::DESPAWN };
+        s.voix.push(cote::lancer(commands, camera, (AudioPlayer(h), a.volume, a.cote), reglages));
     }
 }
 
@@ -652,27 +682,32 @@ fn incendie_proche(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// Bruits candidats d'une sorte : volume, puis boucle, vitesse de lecture et son nommé.
-type Candidats = Vec<(f32, (Boucle, f32, Option<&'static str>))>;
+/// Bruits candidats d'une sorte.
+type Candidats = Vec<Voulue>;
+
+/// Un bruit entendu en `e`, d'autant plus fort que `part` est grande.
+fn situe(boucle: Boucle, (portee, e, part): (Portee, Ecoute, f32), vitesse: f32, nom: Option<&'static str>) -> Voulue {
+    Voulue { boucle, volume: volume(portee, e.distance) * part, vitesse, nom, cote: Some(e.cote) }
+}
 
 /// Aéronefs : rotors au `regime` de leur modèle, moteurs des avions en vol (réacteur, postcombustion à la montée, ou
-/// turbopropulseur), petits moteurs des drones en vol ; `distance` : celle d'une position et d'une hauteur à l'oreille (m).
+/// turbopropulseur), petits moteurs des drones en vol ; `ecoute` : ce qu'on entend d'une position et d'une hauteur (m).
 fn aeronefs(
     etat: &crate::state::ClientState,
     ex: &Extrapolees,
     regime: impl Fn(u32) -> Option<f32>,
-    distance: impl Fn(Pos, f32) -> f32,
+    ecoute: impl Fn(Pos, f32) -> Ecoute,
 ) -> [Candidats; 3] {
     let [mut rotors, mut reacteurs, mut moteurs] = [const { Vec::new() }; 3];
     for a in &etat.aeronefs {
         let Some(p) = ex.position(a.numero) else { continue };
-        let d = distance(p, ex.hauteur(a.numero).unwrap_or(0.0));
+        let e = ecoute(p, ex.hauteur(a.numero).unwrap_or(0.0));
         let ty = etat.catalogue.as_ref().and_then(|c| c.aeronefs().get(usize::from(a.genre)));
         let en_vol = a.phase != PhaseVol::Pose;
         match ty {
             Some(t) if crate::symboles::drone(&t.id) => {
                 if en_vol {
-                    moteurs.push((0.5 * volume(MOTEURS, d), (Boucle::Moteur(a.numero), 1.8, None)));
+                    moteurs.push(situe(Boucle::Moteur(a.numero), (MOTEURS, e, 0.5), 1.8, None));
                 }
             }
             Some(t) if t.voilure_fixe.is_some() => {
@@ -682,13 +717,13 @@ fn aeronefs(
                     _ => None,
                 };
                 if en_vol {
-                    reacteurs.push((volume(REACTEURS, d), (Boucle::Reacteur(a.numero), 1.0, nom)));
+                    reacteurs.push(situe(Boucle::Reacteur(a.numero), (REACTEURS, e, 1.0), 1.0, nom));
                 }
             }
             _ => {
                 let regime = regime(a.numero).unwrap_or(if en_vol { 1.0 } else { 0.0 });
                 if regime > 0.05 {
-                    rotors.push((volume(ROTORS, d) * regime, (Boucle::Rotor(a.numero), 0.55 + 0.45 * regime, None)));
+                    rotors.push(situe(Boucle::Rotor(a.numero), (ROTORS, e, regime), 0.55 + 0.45 * regime, None));
                 }
             }
         }
@@ -696,39 +731,116 @@ fn aeronefs(
     [rotors, reacteurs, moteurs]
 }
 
-/// Moteurs des véhicules en marche : chenillés, camions, les autres ; `distance` : celle d'une position à l'oreille (m).
-fn vehicules_en_marche(etat: &crate::state::ClientState, ex: &Extrapolees, distance: impl Fn(Pos) -> f32) -> Candidats {
+/// Moteurs des véhicules en marche : chenillés, camions, les autres ; `ecoute` : ce qu'on entend d'une position.
+fn vehicules_en_marche(
+    etat: &crate::state::ClientState,
+    ex: &Extrapolees,
+    ecoute: impl Fn(Pos) -> Ecoute,
+) -> Candidats {
     let en_marche = etat.unites.iter().filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE != 0);
     let moteur = |u: &beta1_common::protocol::UniteVue| {
-        let d = distance(ex.position(u.numero).unwrap_or(u.pos));
+        let e = ecoute(ex.position(u.numero).unwrap_or(u.pos));
         let itineraire = etat.catalogue.as_ref().and_then(|c| {
             c.unites().get(usize::from(u.genre)).and_then(|t| c.itineraires().get(t.itineraire.0 as usize))
         });
         let vitesse = if itineraire.is_some_and(|i| i.chenille) { 0.8 } else { 1.0 };
         let nom = itineraire.and_then(|i| son_moteur(&i.id, i.chenille));
-        (volume(MOTEURS, d), (Boucle::Moteur(u.numero), vitesse, nom))
+        situe(Boucle::Moteur(u.numero), (MOTEURS, e, 1.0), vitesse, nom)
     };
     en_marche.map(moteur).collect()
 }
 
-/// Moteurs des navires et des trains qui font route ; `distance` : celle d'une position à l'oreille (m).
+/// Moteurs des navires et des trains qui font route ; `ecoute` : ce qu'on entend d'une position.
 fn navires_et_trains(
     etat: &crate::state::ClientState,
     ex: &Extrapolees,
-    distance: impl Fn(Pos) -> f32,
+    ecoute: impl Fn(Pos) -> Ecoute,
 ) -> (Candidats, Candidats) {
-    let ici = |n: u32, p: Pos| distance(ex.position(n).unwrap_or(p));
+    let ici = |n: u32, p: Pos| ecoute(ex.position(n).unwrap_or(p));
     let navires = etat.navires.iter().filter(|n| !n.echoue && ex.mouvement(n.numero).is_some_and(|m| m.vitesse > 0.3));
-    let navires = navires
-        .map(|n| (volume(NAVIRES, ici(n.numero, n.pos)), (Boucle::Navire(n.numero), 1.0, Some("moteur-navire"))));
+    let navires = navires.map(|n| {
+        let e = ici(n.numero, n.pos);
+        situe(Boucle::Navire(n.numero), (NAVIRES, e, 1.0), 1.0, Some("moteur-navire"))
+    });
     let trains = etat.trains.iter().filter(|t| t.vitesse > 0);
-    let trains =
-        trains.map(|t| (volume(TRAINS, ici(t.numero, t.pos())), (Boucle::Train(t.numero), 1.0, Some("moteur-train"))));
+    let trains = trains.map(|t| {
+        let e = ici(t.numero, t.pos());
+        situe(Boucle::Train(t.numero), (TRAINS, e, 1.0), 1.0, Some("moteur-train"))
+    });
     (navires.collect(), trains.collect())
 }
 
-/// Bruits en boucle : voulus à cette image (sorte → volume, vitesse), lancés,
-/// réglés ou arrêtés.
+/// Bruits en boucle voulus à cette image, vus de la caméra posée en `oeil` ; `regime` : celui des rotors d'un aéronef.
+fn voulues(
+    (etat, ex): (&crate::state::ClientState, &Extrapolees),
+    vue: Option<&crate::vue::Vue>,
+    terrain: &Terrain,
+    (hauteur, oeil): (f32, Option<Transform>),
+    regime: impl Fn(u32) -> Option<f32>,
+) -> Vec<Voulue> {
+    // Vent : selon sa force, plus fort en altitude ; partout, même sur le globe.
+    let vent = etat.meteo.vent_ms();
+    let force = (vent[0].hypot(vent[1]) / 15.0).clamp(0.0, 1.0);
+    let haut = (hauteur / 2000.0).clamp(0.0, 1.0);
+    let volume_du_vent = 0.05 + 0.3 * force + 0.05 * haut;
+    let mut voulues = vec![Voulue {
+        boucle: Boucle::Vent,
+        volume: volume_du_vent,
+        vitesse: 0.9 + 0.2 * force,
+        nom: None,
+        cote: None,
+    }];
+    let (Some(v), Some(oeil)) = (vue, oeil) else { return voulues };
+    let ici = |p: Pos, h: f32| ecouter(&oeil, crate::app::sol(v, Some(terrain), p) + Vec3::Z * h);
+    // Vagues : part de la mer autour du point visé, atténuée par la hauteur de l'œil.
+    let autour = (0..8).map(|k| {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        v.centre.offset([400.0 * a.cos(), 400.0 * a.sin()])
+    });
+    let mer = autour.chain([v.centre]).filter(|p| terrain.altitude(*p).is_some_and(|h| h <= 0.5)).count();
+    let vagues = mer as f32 / 9.0 * volume(Portee { reference: 300.0, gain: 0.5 }, ici(v.centre, 0.0).distance);
+    voulues.push(Voulue { boucle: Boucle::Vagues, volume: vagues, vitesse: 1.0, nom: None, cote: None });
+    // Pluie, selon son intensité ; oiseaux, par temps calme, près du sol, sur la terre.
+    let pluie = etat.meteo.pluie_mmh();
+    let bas = 1.0 - (hauteur / 600.0).clamp(0.0, 1.0);
+    if pluie > 0.0 {
+        voulues.push(Voulue::fond(Boucle::Pluie, (0.05 + pluie / 25.0).min(0.25) * (0.4 + 0.6 * bas), "pluie"));
+    } else if force < 0.5 && mer < 5 {
+        voulues.push(Voulue::fond(Boucle::Oiseaux, 0.05 * bas, "oiseaux"));
+    }
+    // Incendie : la tile en feu la plus proche, d'autant plus fort qu'elle brûle.
+    if let Some((d, n)) = incendie_proche(etat, v, terrain, oeil.translation) {
+        let vol = volume(Portee { reference: 150.0, gain: 0.4 }, d) * (n as f32 / 400.0).clamp(0.2, 1.0);
+        voulues.push(Voulue::fond(Boucle::Incendie, vol, "incendie"));
+    }
+    // Zombies proches : la rumeur de la foule, et la course de ceux qui chassent.
+    let (mut proches, mut chasseurs) = (0usize, 0usize);
+    for (p, e) in etat.zombies.positions_etats(0.0) {
+        if ici(p, 0.0).distance < 90.0 {
+            proches += 1;
+            chasseurs += usize::from(e == ETAT_CHASSE);
+        }
+    }
+    if proches > 3 {
+        voulues.push(Voulue::fond(Boucle::Foule, 0.5 * (proches as f32 / 40.0).min(1.0), "zombies-foule"));
+    }
+    if chasseurs > 2 {
+        voulues.push(Voulue::fond(Boucle::Course, 0.45 * (chasseurs as f32 / 20.0).min(1.0), "zombies-course"));
+    }
+    let [rotors, reacteurs, mut moteurs] = aeronefs(etat, ex, regime, ici);
+    moteurs.extend(vehicules_en_marche(etat, ex, |p| ici(p, 0.0)));
+    let (navires, trains) = navires_et_trains(etat, ex, |p| ici(p, 0.0));
+    for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6), (navires, 2), (trains, 2)] {
+        let liste = liste.into_iter().map(|x| (x.volume, x)).collect();
+        voulues.extend(plus_forts(liste, n).into_iter().map(|(_, x)| x));
+    }
+    voulues
+}
+
+/// Bruits situés en cours, et leur place contre la caméra.
+type Situes<'w, 's> = Query<'w, 's, (&'static mut SpatialAudioSink, &'static mut Transform), Without<CameraPrincipale>>;
+
+/// Bruits en boucle : voulus à cette image, lancés, réglés ou arrêtés.
 #[allow(clippy::too_many_arguments)]
 fn boucles(
     mut commands: Commands,
@@ -740,81 +852,31 @@ fn boucles(
     ex: Res<Extrapolees>,
     serveur: Res<ServeurRes>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
-    cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
-    mut sinks: Query<&mut AudioSink>,
+    cameras: Cameras,
+    (mut sinks, mut situes): (Query<&mut AudioSink>, Situes),
     volumes: Res<Volumes>,
     sources: Res<Assets<AudioSource>>,
     mut vents: ResMut<Assets<Vent>>,
     mut nappes: ResMut<Assets<Nappe>>,
 ) {
     let s = &mut *s;
-    let etat = &state.0;
-    let mut voulues: Vec<Voulue> = Vec::new();
+    let hauteur = cameras.single().map_or(0.0, |(_, t)| t.translation.z);
+    let (camera, oeil) = oreille(&cameras, &globe).unzip();
+    let regime = |n| vehicules.regime(n);
+    let mut voulues = voulues((&state.0, &ex), vue.0.as_ref(), &terrain, (hauteur, oeil), regime);
     // Musique : au menu principal seulement.
     if serveur.au_menu() {
-        voulues.push((Boucle::Musique, 0.35, 1.0, Some("musique-menu")));
-    }
-    // Vent : selon sa force, plus fort en altitude ; partout, même sur le globe.
-    let vent = etat.meteo.vent_ms();
-    let force = (vent[0].hypot(vent[1]) / 15.0).clamp(0.0, 1.0);
-    let hauteur = cameras.single().map_or(0.0, |t| t.translation.z);
-    let haut = (hauteur / 2000.0).clamp(0.0, 1.0);
-    voulues.push((Boucle::Vent, 0.05 + 0.3 * force + 0.05 * haut, 0.9 + 0.2 * force, None));
-    if let (Some(v), Some(oeil)) = (&vue.0, oreille(&cameras, &globe)) {
-        let ici = |p: Pos, h: f32| crate::app::sol(v, Some(&terrain), p) + Vec3::Z * h;
-        // Vagues : part de la mer autour du point visé, atténuée par la hauteur de l'œil.
-        let autour = (0..8).map(|k| {
-            let a = k as f32 * std::f32::consts::FRAC_PI_4;
-            v.centre.offset([400.0 * a.cos(), 400.0 * a.sin()])
-        });
-        let mer = autour.chain([v.centre]).filter(|p| terrain.altitude(*p).is_some_and(|h| h <= 0.5)).count();
-        let vagues =
-            mer as f32 / 9.0 * volume(Portee { reference: 300.0, gain: 0.5 }, oeil.distance(ici(v.centre, 0.0)));
-        voulues.push((Boucle::Vagues, vagues, 1.0, None));
-        // Pluie, selon son intensité ; oiseaux, par temps calme, près du sol, sur la terre.
-        let pluie = etat.meteo.pluie_mmh();
-        let bas = 1.0 - (hauteur / 600.0).clamp(0.0, 1.0);
-        if pluie > 0.0 {
-            voulues.push((Boucle::Pluie, (0.05 + pluie / 25.0).min(0.25) * (0.4 + 0.6 * bas), 1.0, Some("pluie")));
-        } else if force < 0.5 && mer < 5 {
-            voulues.push((Boucle::Oiseaux, 0.05 * bas, 1.0, Some("oiseaux")));
-        }
-        // Incendie : la tile en feu la plus proche, d'autant plus fort qu'elle brûle.
-        if let Some((d, n)) = incendie_proche(etat, v, &terrain, oeil) {
-            let vol = volume(Portee { reference: 150.0, gain: 0.4 }, d) * (n as f32 / 400.0).clamp(0.2, 1.0);
-            voulues.push((Boucle::Incendie, vol, 1.0, Some("incendie")));
-        }
-        // Zombies proches : la rumeur de la foule, et la course de ceux qui chassent.
-        let (mut proches, mut chasseurs) = (0usize, 0usize);
-        for (p, e) in etat.zombies.positions_etats(0.0) {
-            if oeil.distance(ici(p, 0.0)) < 90.0 {
-                proches += 1;
-                chasseurs += usize::from(e == ETAT_CHASSE);
-            }
-        }
-        if proches > 3 {
-            voulues.push((Boucle::Foule, 0.5 * (proches as f32 / 40.0).min(1.0), 1.0, Some("zombies-foule")));
-        }
-        if chasseurs > 2 {
-            voulues.push((Boucle::Course, 0.45 * (chasseurs as f32 / 20.0).min(1.0), 1.0, Some("zombies-course")));
-        }
-        let [rotors, reacteurs, mut moteurs] =
-            aeronefs(etat, &ex, |n| vehicules.regime(n), |p, h| oeil.distance(ici(p, h)));
-        moteurs.extend(vehicules_en_marche(etat, &ex, |p| oeil.distance(ici(p, 0.0))));
-        let (navires, trains) = navires_et_trains(etat, &ex, |p| oeil.distance(ici(p, 0.0)));
-        for (liste, n) in [(rotors, 4), (reacteurs, 2), (moteurs, 6), (navires, 2), (trains, 2)] {
-            voulues.extend(plus_forts(liste, n).into_iter().map(|(vol, (b, vit, nom))| (b, vol, vit, nom)));
-        }
+        voulues.push(Voulue::fond(Boucle::Musique, 0.35, "musique-menu"));
     }
     // Arrêt de celles qui ne sont plus voulues.
     s.boucles.retain(|b, e| {
-        let garde = voulues.iter().any(|(v, vol, _, _)| v == b && *vol > 0.0);
+        let garde = voulues.iter().any(|v| v.boucle == *b && v.volume > 0.0);
         if !garde {
             commands.entity(*e).despawn();
         }
         garde
     });
-    for (b, vol, vitesse, nom) in voulues {
+    for Voulue { boucle: b, volume: vol, vitesse, nom, cote } in voulues {
         if vol <= 0.0 {
             continue;
         }
@@ -824,6 +886,10 @@ fn boucles(
                 if let Ok(mut sink) = sinks.get_mut(*e) {
                     sink.set_volume(Volume::Linear(vol));
                     sink.set_speed(vitesse);
+                } else if let Ok((mut sink, mut place)) = situes.get_mut(*e) {
+                    sink.set_volume(cote::de_face(vol));
+                    sink.set_speed(vitesse);
+                    *place = cote::place(cote.unwrap_or(0.0));
                 }
             }
             None => {
@@ -834,10 +900,10 @@ fn boucles(
                     Boucle::Vagues => Some(RANG_VAGUES),
                     _ => None,
                 };
-                let reglages = PlaybackSettings { volume: Volume::Linear(vol), speed: vitesse, ..default() };
+                let reglages = PlaybackSettings { speed: vitesse, ..default() };
                 if b == Boucle::Vent {
                     let vent = vents.add(Vent { graine: s.tirer() });
-                    s.boucles.insert(b, commands.spawn((AudioPlayer(vent), reglages)).id());
+                    s.boucles.insert(b, cote::lancer(&mut commands, camera, (AudioPlayer(vent), vol, cote), reglages));
                     continue;
                 }
                 let noms: Vec<String> = nom.into_iter().map(str::to_owned).collect();
@@ -854,23 +920,15 @@ fn boucles(
                         }
                     };
                     if let Some(n) = decodee {
-                        s.boucles.insert(b, commands.spawn((AudioPlayer(n), reglages)).id());
+                        s.boucles.insert(b, cote::lancer(&mut commands, camera, (AudioPlayer(n), vol, cote), reglages));
                         continue;
                     }
                 }
                 // Départ décalé dans la boucle : deux rotors ne battent pas ensemble.
                 let depart = std::time::Duration::from_millis(s.tirer() % 3000);
-                let e = commands
-                    .spawn((
-                        AudioPlayer(h),
-                        PlaybackSettings {
-                            mode: bevy::audio::PlaybackMode::Loop,
-                            start_position: Some(depart),
-                            ..reglages
-                        },
-                    ))
-                    .id();
-                s.boucles.insert(b, e);
+                let mode = bevy::audio::PlaybackMode::Loop;
+                let reglages = PlaybackSettings { mode, start_position: Some(depart), ..reglages };
+                s.boucles.insert(b, cote::lancer(&mut commands, camera, (AudioPlayer(h), vol, cote), reglages));
             }
         }
     }

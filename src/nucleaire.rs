@@ -519,6 +519,10 @@ fn corps_noir(k: f32) -> [f32; 3] {
     [r.powf(2.2), g.powf(2.2), b.powf(2.2)]
 }
 
+/// Ce qui fait la lumière du ciel, avec l'heure et la météo.
+type DuCiel<'w> =
+    (Res<'w, crate::nuages::Nuages>, Res<'w, crate::ciel_rendu::HeureImposee>, Res<'w, crate::orages::Foudre>);
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animer(
     mut commands: Commands,
@@ -532,7 +536,7 @@ fn animer(
     mut mats: ResMut<Assets<crate::rendu::MatArbre>>,
     relief: Option<Res<crate::volumes::ReliefVolumes>>,
     mut images: ResMut<Assets<Image>>,
-    (nuages, imposee): (Res<crate::nuages::Nuages>, Res<crate::ciel_rendu::HeureImposee>),
+    (nuages, imposee, foudre): DuCiel,
     (mut grondements, volumes_son): (
         ResMut<Assets<crate::grondement::Grondement>>,
         Option<Res<crate::options::Volumes>>,
@@ -547,8 +551,7 @@ fn animer(
     // Éclairage du ciel de l'heure (mêmes couleurs que le ciel et les nuages du dôme).
     let Some(g) = beta1_common::geodesie::geo_de(v.centre) else { return };
     let zone = v.centre.tile.zone();
-    let heure = s.heure(0.0).map(|h| crate::ciel_rendu::heure_montree(&imposee, zone, h));
-    let e = heure.map(|h| crate::ciel::eclairage(h, zone, g, &m));
+    let e = crate::ciel_rendu::eclairage(s, v.centre, &imposee, &foudre);
 
     let (mut u, clip_de_monde) = Volumes::du_ciel(ct, proj, temps.elapsed_secs_wrapped(), e.as_ref());
     let mut exposition_voulue = 1.0f32;

@@ -536,6 +536,8 @@ pub const CARTES_OMBRES: [usize; 3] = [1024, 2048, 4096];
 pub struct Graphismes {
     /// Passe pixel art plein écran.
     pub pixel: bool,
+    /// Côté d'un pixel de cette passe, en pixels de l'écran (1 à [`TAILLE_PIXEL`]).
+    pub taille_pixel: u8,
     /// Nuages bas en volume, avec leur ombre au sol (sinon, peints sur le ciel).
     pub nuages: bool,
     /// Ombres du soleil et de la lune.
@@ -560,6 +562,8 @@ pub struct Graphismes {
     pub plein_ecran: bool,
 }
 
+/// Pixel le plus gros de la passe pixel art (px).
+pub const TAILLE_PIXEL: u8 = 4;
 /// Distance du relief (km) : bornes, pas.
 pub const RELIEF: (f32, f32, f32) = (7.5, 16.0, 0.5);
 /// Distance des arbres (km) : bornes, pas.
@@ -569,6 +573,7 @@ impl Default for Graphismes {
     fn default() -> Self {
         Graphismes {
             pixel: true,
+            taille_pixel: 1,
             nuages: true,
             ombres: true,
             carte_ombres: 2048,
@@ -595,6 +600,7 @@ impl Graphismes {
         let pas = |v: f32, (min, max, p): (f32, f32, f32)| ((v.clamp(min, max) / p).round() * p).clamp(min, max);
         self.relief = pas(self.relief, RELIEF);
         self.arbres = pas(self.arbres, ARBRES);
+        self.taille_pixel = self.taille_pixel.clamp(1, TAILLE_PIXEL);
         self.cascades = self.cascades.clamp(1, 4);
         self.batiments = self.batiments.clamp(1, 3);
         self.detail = self.detail.min(3);
@@ -608,8 +614,9 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\nnuages = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
             oui(self.pixel),
+            self.taille_pixel,
             oui(self.nuages),
             oui(self.ombres),
             self.carte_ombres,
@@ -638,6 +645,7 @@ impl Graphismes {
             let f = v.parse::<f32>().ok().filter(|x| x.is_finite());
             match cle {
                 "pixel" => g.pixel = b.unwrap_or(g.pixel),
+                "taille-pixel" => g.taille_pixel = v.parse().unwrap_or(g.taille_pixel),
                 "nuages" => g.nuages = b.unwrap_or(g.nuages),
                 "ombres" => g.ombres = b.unwrap_or(g.ombres),
                 "carte-ombres" => g.carte_ombres = v.parse().unwrap_or(g.carte_ombres),
@@ -893,6 +901,7 @@ mod tests {
     fn graphismes_aller_retour_et_bornes() {
         let g = Graphismes {
             pixel: false,
+            taille_pixel: 3,
             nuages: false,
             ombres: true,
             carte_ombres: 2048,
@@ -908,12 +917,12 @@ mod tests {
         assert_eq!(Graphismes::lire(&g.ecrire()), g);
         assert_eq!(Graphismes::lire(""), Graphismes::default());
         let b = Graphismes::lire(
-            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\npixel = peut-etre",
+            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\npixel = peut-etre\ntaille-pixel = 12",
         );
         assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
         // Une taille qui n'est plus au choix revient à celle par défaut.
         assert_eq!(Graphismes::lire("carte-ombres = 8192").carte_ombres, 2048);
-        assert!(b.pixel);
+        assert_eq!((b.pixel, b.taille_pixel), (true, TAILLE_PIXEL));
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
         assert_eq!((b.detail, b.detail_m(), Graphismes::default().detail_m()), (3, 500, 300));
         assert_eq!((b.mobilier, b.mobilier_m(), g.mobilier_m()), (3, 600, 0));
