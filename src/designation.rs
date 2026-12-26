@@ -96,6 +96,8 @@ pub enum Geste {
     Transvaser,
     /// Remorquer ce véhicule jusqu'à l'atelier.
     Depanner,
+    /// Le charger sur le porte-char.
+    Porter,
     /// Remettre en route ce véhicule abandonné, dans cet état.
     RemettreEnRoute(crate::remises::Etat),
     /// Éteindre le feu autour de ce point (A-06).
@@ -155,6 +157,7 @@ impl Geste {
             Geste::Ravitailler => "Ravitailler ce groupe",
             Geste::Transvaser => "Lui passer la cargaison",
             Geste::Depanner => "Dépanner",
+            Geste::Porter => "Charger sur le porte-char",
             Geste::RemettreEnRoute(_) => "Remettre en route",
             Geste::Eteindre => "Éteindre le feu",
             Geste::Installer => "Installer les colons",
@@ -572,7 +575,10 @@ impl<'a> Contexte<'a> {
                 Some((geste, self.emprise(&v)))
             }
             Consigne::Approvisionner { .. } => Some((Geste::Approvisionner, self.emprise(&chantier()?))),
-            Consigne::Depanner { vehicule } => Some((Geste::Depanner, Objet::Numero(vehicule))),
+            Consigne::Depanner { vehicule } => {
+                let porte = |n: &u32| crate::depannage::porte(&self.unites, self.state.catalogue.as_ref(), *n);
+                Some((if qui.iter().any(porte) { Geste::Porter } else { Geste::Depanner }, Objet::Numero(vehicule)))
+            }
             Consigne::RemettreEnRoute { .. } => {
                 let x = self.epave_sous(p)?;
                 Some((Geste::RemettreEnRoute(x.etat), Objet::Contour(x.contour())))

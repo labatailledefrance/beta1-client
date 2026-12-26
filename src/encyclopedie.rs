@@ -513,13 +513,22 @@ impl Livre<'_> {
         }
     }
 
-    /// Ce qu'un dépanneur remorque, et comment.
+    /// Ce qu'un dépanneur remorque, ou ce qu'un porte-char porte, et comment.
     fn depannage(&self, s: &mut Section, d: &Depannage) {
         let classes = d.classes.iter().filter_map(|i| self.c.itineraires().get(usize::from(i.0)));
         let noms: Vec<String> = classes.map(|i| self.textes.texte(&format!("itineraire-{}", i.id))).collect();
-        s.ligne("Remorque", noms.join(", "));
-        s.ligne("Attelle en", duree(d.attelage));
-        s.ligne("Vitesse, un véhicule derrière lui", vitesse(d.vitesse));
+        let Some(p) = d.plateau else {
+            s.ligne("Remorque", noms.join(", "));
+            s.ligne("Attelle en", duree(d.attelage));
+            s.ligne("Vitesse, un véhicule derrière lui", vitesse(d.vitesse));
+            return;
+        };
+        s.ligne("Porte", noms.join(", "));
+        s.ligne("Baisse ses rampes en", duree(d.attelage));
+        s.ligne("Vitesse en charge", vitesse(d.vitesse));
+        if let Some(i) = self.c.itineraires().get(usize::from(p.charge.0)) {
+            s.ligne("Poids en charge, pour les ponts", format!("{} t", i.masse_t));
+        }
     }
 
     /// Ce qu'un incinérateur ou une fosse commune fait des corps (A-16).

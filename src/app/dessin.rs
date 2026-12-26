@@ -431,7 +431,8 @@ pub(super) fn dessiner_unites(
         .collect();
     let tours = crate::postes::Tours::vues(relief, state);
     for u in &state.unites {
-        let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * tours.hauteur(u.pos);
+        let hauteur = tours.hauteur(u.pos) + crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref());
+        let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * hauteur;
         // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
         // seul trait vers le but d'une unité choisie.
         if relief.is_none() {
