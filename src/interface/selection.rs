@@ -1,8 +1,10 @@
 //! Panneau de sélection : cartes des unités choisies, santé, ordre en cours, fiches des contenants (qui est dedans).
 
+use super::cargaison::{Deplies, Noeuds, arbre};
 #[allow(unused_imports)]
 use super::*;
 use crate::apercus::{Sujet, vignette};
+use crate::cargaison::{self, Contenu, Mots, Porteur};
 use crate::colons::DesChoisis;
 use crate::commandement::navires::{Bord, cartes_navires};
 use crate::commandement::trains::cartes_trains;
@@ -110,13 +112,14 @@ pub(super) fn selection(
     sel: Res<SelectionRes>,
     (symboles, lieux, accostages): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
     (terrain, foyers, communes): (Res<Terrain>, Res<Foyers>, Option<Res<CommunesRes>>),
+    deplies: Res<Deplies>,
     mut avant: Local<ModeleSelection>,
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
     mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
     mut detail: Query<&mut Text, With<OrdreDetail>>,
 ) {
-    if !state.is_changed() && !sel.is_changed() && !accostages.is_changed() {
+    if !state.is_changed() && !sel.is_changed() && !accostages.is_changed() && !deplies.is_changed() {
         return;
     }
     let s = &state.0;
@@ -124,7 +127,7 @@ pub(super) fn selection(
         let nom = communes.as_ref()?.lues()?.commune(terrain.commune(p)??)?.nom.clone();
         Some(nom)
     };
-    let (m, ordre) = modele(s, &sel, (&lieux, &accostages, &foyers), commune);
+    let (m, ordre) = modele(s, &sel, (&lieux, &accostages, &foyers, &deplies), commune);
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
@@ -314,11 +317,12 @@ fn sante(p: &mut ChildSpawnerCommands, x: Option<&commandement::ResumeSante>, fu
 fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
-    (lieux, accostages, foyers): (&crate::carte_lieux::CarteLieux, &Accostages, &Foyers),
+    (lieux, accostages, foyers, deplies): (&crate::carte_lieux::CarteLieux, &Accostages, &Foyers, &Deplies),
     commune: impl FnOnce(Pos) -> Option<String>,
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
+    let mots = Mots { catalogue: c, textes: &textes };
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
     let tache = crate::actions::tache(&sel.selection.0, &unites);
     let ordre = commandement::ordre_en_cours(&sel.selection, &unites, &aeronefs, c, &s.itineraires)
@@ -351,7 +355,9 @@ fn modele(
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, (c, s.affichage.as_ref()), &textes);
             for carte in &mut k {
-                carte.cargaison = commandement::cargaison(&carte.numeros, &s.cargaisons, c, &textes);
+                let ouvert = deplies.de(porteur(carte));
+                let bord = Contenu::des_vehicules(&carte.numeros, &s.cargaisons);
+                carte.cargaison = bord.map(|x| x.arbre(mots, &ouvert));
                 carte.abri = commandement::abri(&carte.numeros, &s.batiments);
             }
             let navires = sel.connues.navires(&s.navires);
@@ -363,8 +369,14 @@ fn modele(
                     carte.cargaison.get_or_insert_default().extend(soute);
                 }
             }
+            flotte.extend(cartes_trains(&trains, c, &textes));
+            for carte in &mut flotte {
+                let (p, cales) = (porteur(carte), Contenu::des_cales(&carte.numeros, &s.cales));
+                if let Some(l) = &mut carte.cargaison {
+                    cargaison::detailler(l, &cales, mots, &deplies.de(p));
+                }
+            }
             k.extend(flotte);
-            k.extend(cartes_trains(&trains, c, &textes));
             // Choisies de loin, sur la carte ou le globe.
             let proches = unites
                 .iter()
@@ -410,6 +422,11 @@ fn modele(
         },
     };
     (m, ordre)
+}
+
+/// Ce que désigne une carte dans l'arbre de sa cargaison.
+fn porteur(k: &Carte) -> Porteur {
+    Porteur::Carte(k.cle.0, k.cle.1)
 }
 
 /// La seule choisie, s'il n'y en a qu'une.
@@ -495,17 +512,9 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: O
         if let Some(detail) = k.detail() {
             c.spawn(texte(detail, 17.0, DOUX));
         }
-        // Cargaison en arbre : le véhicule, puis ses lots par ressource.
-        if let Some(lots) = &k.cargaison {
-            c.spawn(texte(if lots.is_empty() { "Cargaison : vide" } else { "Cargaison" }, 17.0, TOUCHE));
-            for (i, (nom, q)) in lots.iter().enumerate() {
-                let branche = if i + 1 == lots.len() { "└" } else { "├" };
-                c.spawn(Node { column_gap: px(10), justify_content: JustifyContent::SpaceBetween, ..default() })
-                    .with_children(|l| {
-                        l.spawn(texte(format!("{branche} {nom}"), 17.0, DOUX));
-                        l.spawn(texte(q.clone(), 17.0, PAPIER));
-                    });
-            }
+        if let Some(lignes) = &k.cargaison {
+            c.spawn(texte(if lignes.is_empty() { "Cargaison : vide" } else { "Cargaison" }, 17.0, TOUCHE));
+            arbre(c, porteur(k), lignes);
         }
         c.spawn(Node { column_gap: px(3), flex_wrap: FlexWrap::Wrap, row_gap: px(3), ..default() }).with_children(
             |mm| {
@@ -734,18 +743,19 @@ pub(super) fn jauge_sante(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8,
 }
 
 /// Clic sur une carte : la caméra se centre sur ces unités et les suit ;
-/// Maj + clic : la sélection se réduit à ce type d'unité.
+/// Maj + clic : la sélection se réduit à ce type d'unité. Sur une ligne de sa cargaison, le clic la déplie.
 pub(super) fn choisir_carte(
     souris: Res<ButtonInput<MouseButton>>,
     clavier: Res<ButtonInput<KeyCode>>,
     mut choisir: MessageWriter<crate::app::Choisir>,
     mut suivi: ResMut<Suivi>,
     cartes: Query<(&CarteSel, &RelativeCursorPosition)>,
+    noeuds: Noeuds,
 ) {
     if clavier.just_pressed(KeyCode::Escape) {
         suivi.0 = None;
     }
-    if !souris.just_pressed(MouseButton::Left) {
+    if !souris.just_pressed(MouseButton::Left) || noeuds.survoles() {
         return;
     }
     if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {

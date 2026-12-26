@@ -10,9 +10,6 @@ use beta1_common::protocol::{Consigne, ConteneurVue, DepotVue, EmballeVue};
 
 use crate::textes::Textes;
 
-/// Conteneurs dont on montre le contenu, au plus ; les suivants sont seulement comptés.
-const MAX_CONTENEURS: usize = 4;
-
 /// Ce que des véhicules à fret font d'un lot d'un dépôt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Travail {
@@ -119,7 +116,7 @@ fn emballe(emballes: &[EmballeVue], r: u16) -> EmballeVue {
 }
 
 /// Conteneurs qui contiennent de la ressource `r`, et combien.
-fn en_conteneurs(conteneurs: &[ConteneurVue], r: u16) -> (usize, f32) {
+pub fn en_conteneurs(conteneurs: &[ConteneurVue], r: u16) -> (usize, f32) {
     let parts = conteneurs.iter().flat_map(|k| &k.contenu).filter(|x| x.0 == r && x.1 > 0.0);
     parts.fold((0, 0.0), |(n, total), x| (n + 1, total + x.1))
 }
@@ -130,17 +127,19 @@ pub fn disponible(d: &DepotVue, r: u16) -> Option<f32> {
     Some((total - emballe(&d.emballes, r).palettes).max(0.0))
 }
 
+/// Nombre de colis de ce genre qu'il faut pour `q` de `r`, en mots : « 3 palettes » ; `None` : aucun.
+pub fn compte(c: &Catalogue, genre: Colis, r: u16, q: f32) -> Option<String> {
+    let n = c.emballages()?.de(genre)?.colis(c.ressource(IdRessource(r))?, q);
+    let nom = if genre == Colis::Caisse { "caisse" } else { "palette" };
+    let nombre = crate::nombres::milliers(u64::from(n));
+    (n > 0).then(|| format!("{nombre} {nom}{}", if n > 1 { "s" } else { "" }))
+}
+
 /// Colis de `r` en mots, après son nom : « · 2 palettes, 15 caisses » ; vide : tout est en vrac.
 pub fn colis(c: Option<&Catalogue>, emballes: &[EmballeVue], r: u16) -> String {
     let e = emballe(emballes, r);
-    let compte = |genre: Colis, q: f32| {
-        let n = c.and_then(|c| Some(c.emballages()?.de(genre)?.colis(c.ressource(IdRessource(r))?, q))).unwrap_or(0);
-        let nom = if genre == Colis::Caisse { "caisse" } else { "palette" };
-        let nombre = crate::nombres::milliers(u64::from(n));
-        (n > 0).then(|| format!("{nombre} {nom}{}", if n > 1 { "s" } else { "" }))
-    };
-    let mots: Vec<String> =
-        [compte(Colis::Palette, e.palettes), compte(Colis::Caisse, e.caisses)].into_iter().flatten().collect();
+    let parts = [(Colis::Palette, e.palettes), (Colis::Caisse, e.caisses)];
+    let mots: Vec<String> = parts.into_iter().filter_map(|(genre, q)| compte(c?, genre, r, q)).collect();
     if mots.is_empty() { String::new() } else { format!(" · {}", mots.join(", ")) }
 }
 
@@ -161,33 +160,14 @@ pub fn dans_conteneurs(conteneurs: &[ConteneurVue], r: u16) -> String {
     }
 }
 
-/// Conteneurs pleins en mots, (nom, quantité) : chacun, la masse de ce qu'il porte, puis ses
-/// palettes ; au-delà de [`MAX_CONTENEURS`], leur nombre.
-pub fn conteneurs(c: Option<&Catalogue>, textes: &Textes, liste: &[ConteneurVue]) -> Vec<(String, String)> {
-    let mut v = Vec::new();
-    for k in liste.iter().take(MAX_CONTENEURS) {
-        let masse = |&(r, q): &(u16, f32)| c.and_then(|c| c.ressource(IdRessource(r))).map_or(0.0, |t| t.masse * q);
-        let kilos = k.contenu.iter().map(masse).sum::<f32>();
-        v.push(("Conteneur plein".to_owned(), format!("{} kg", crate::nombres::arrondi(kilos))));
-        for &(r, q) in &k.contenu {
-            let (nom, q) = lot(c, textes, &[EmballeVue { ressource: r, caisses: 0.0, palettes: q }], (r, q));
-            v.push((format!("– {nom}"), q));
-        }
-    }
-    if let Some(reste) = liste.len().checked_sub(MAX_CONTENEURS).filter(|n| *n > 0) {
-        v.push(("Autres conteneurs pleins".to_owned(), reste.to_string()));
-    }
-    v
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use beta1_common::catalogue::{Contenu, Emballages, TypeConteneur, TypeEmballage, TypeRessource, UniteCompte};
     use beta1_common::geo::Pos;
 
     /// Un mur trop lourd pour tout colis, des palettes vides, des rations, des conteneurs vides.
-    fn catalogue() -> Catalogue {
+    pub(crate) fn catalogue() -> Catalogue {
         let r =
             |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0, feu: 0.0 };
         let caisse = TypeEmballage { masse: 40.0, volume: 60.0, contenant: None, rapidite: 2.0, debit: 10.0 };
@@ -237,7 +217,7 @@ mod tests {
     #[test]
     fn conteneurs_a_charger_a_ouvrir_et_a_lire() {
         let k = |contenu: &[(u16, f32)]| ConteneurVue { contenu: contenu.to_vec() };
-        let (c, t) = (catalogue(), Textes::default());
+        let c = catalogue();
         let d = depot(vec![k(&[(2, 600.0)]), k(&[(0, 1.0), (2, 100.0)])]);
         // Seul un camion à bras compte ce qui est en conteneurs.
         assert_eq!(Travail::Charger.lots(&c, &d, false), [(0, 4.0), (1, 12.0), (2, 2000.0)]);
@@ -245,10 +225,5 @@ mod tests {
         assert_eq!(Travail::Deballer.lots(&c, &d, false), [(2, 1230.0), (3, 2.0)], "deux conteneurs à ouvrir");
         let dans = [1, 0, 2].map(|r| dans_conteneurs(&d.conteneurs, r));
         assert_eq!(dans, ["", " · dans 1 conteneur", " · dans 2 conteneurs"]);
-        let v = conteneurs(Some(&c), &t, &d.conteneurs);
-        assert_eq!((v.len(), v[0].1.replace('\u{202f}', " ")), (5, "1 200 kg".to_owned()));
-        assert!(v[1].0.starts_with("– ") && v[1].0.ends_with(" · 2 palettes") && v[1].1 == "600", "{v:?}");
-        let v = conteneurs(Some(&c), &t, &vec![k(&[(2, 1.0)]); MAX_CONTENEURS + 3]);
-        assert_eq!(v.last().map(|x| x.1.as_str()), Some("3"));
     }
 }

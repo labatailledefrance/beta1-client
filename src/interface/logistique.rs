@@ -6,7 +6,8 @@
 //! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où. Une mairie en ruine y est dite telle, avec
 //! un bouton qui met en main le chantier de sa reconstruction (B-02) ; un lieu sans sa garnison, fermé, avec ce
 //! qui lui manque (LOCATIONS). Au-dessus des dépôts, les usines et les raffineries tenues ([`super::production`]) ; en
-//! tête, la recherche d'une ressource dans le monde entier ([`super::recherche`]).
+//! tête, la recherche d'une ressource dans le monde entier ([`super::recherche`]) et les transports
+//! ([`super::transports`]).
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -15,16 +16,16 @@ use beta1_common::catalogue::{Catalogue, IdRessource, Remise};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{DepotVue, FosseVue};
 
+use super::cargaison::{Deplies, Noeuds, arbre, bouton, signe};
 use super::defilement::{self, MARGE};
 use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::cargaison::{Contenu, Ligne, Mots, Porteur, Ressource};
 use crate::charte::*;
 use crate::constructions::{Onglet, Outil, Pose};
-use crate::emballage;
 use crate::nombres::arrondi;
 use crate::terrain::Terrain;
-use crate::textes::Textes;
 
 /// Dépôts listés au plus.
 const MAX_DEPOTS: usize = 8;
@@ -41,18 +42,19 @@ pub(super) struct BoutonDepot(Pos);
 #[derive(Component)]
 pub(super) struct BoutonReconstruire(Pos);
 
-/// Une ligne de la liste : un dépôt, sa distance, ce que contient une fosse commune, ses stocks
-/// (ressource, nom, quantité) puis ses conteneurs (nom, quantité) ; `ruine` : là où se pose le chantier
-/// d'une mairie en ruine ; `ferme` : pourquoi rien n'y entre ni n'en sort.
+/// Une ligne de la liste : un dépôt, sa distance, ce que contient une fosse commune, ses stocks puis ses
+/// conteneurs, qui se déplient (D-05) ; `ruine` : là où se pose le chantier d'une mairie en ruine ; `ferme` :
+/// pourquoi rien n'y entre ni n'en sort.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
+    pub numero: u32,
     pub pos: Pos,
     pub titre: String,
     pub ferme: Option<String>,
     pub fosse: Option<String>,
     pub ruine: Option<Pos>,
-    pub stocks: Vec<(u16, String, String)>,
-    pub conteneurs: Vec<(String, String)>,
+    pub stocks: Vec<Ressource>,
+    pub conteneurs: Vec<Ligne>,
 }
 
 /// Largeur du modèle d'un stock (px).
@@ -80,12 +82,12 @@ fn fosse(f: FosseVue) -> String {
 }
 
 /// Lignes de la liste : les dépôts les plus proches de `centre` d'abord, stocks
-/// dans l'ordre du catalogue, vides omis. `decrire` : le nom d'un dépôt, et pourquoi il est fermé.
+/// dans l'ordre du catalogue, vides omis, conteneurs compris. `decrire` : le nom d'un dépôt, et pourquoi il est fermé.
 pub(super) fn lignes(
     depots: &[DepotVue],
     centre: Pos,
-    c: &Catalogue,
-    textes: &Textes,
+    m: Mots,
+    deplies: &Deplies,
     decrire: impl Fn(&DepotVue) -> (String, Option<String>),
 ) -> Vec<LigneDepot> {
     let mut proches: Vec<(f32, &DepotVue)> = depots.iter().map(|d| (d.pos.distance(centre), d)).collect();
@@ -94,23 +96,17 @@ pub(super) fn lignes(
         .into_iter()
         .take(MAX_DEPOTS)
         .map(|(d, depot)| {
-            let mut stocks: Vec<(u16, f32)> = depot.stocks.iter().copied().filter(|(_, q)| *q > 0.0).collect();
-            stocks.sort_by_key(|(r, _)| *r);
             let (nom, ferme) = decrire(depot);
+            let (contenu, ouvert) = (Contenu::du_depot(depot), deplies.de(Porteur::Depot(depot.numero)));
             LigneDepot {
+                numero: depot.numero,
                 pos: depot.pos,
                 titre: format!("{nom} · {} · rayon {} m", distance(d), arrondi(depot.rayon)),
                 ferme,
                 fosse: depot.fosse.map(fosse),
                 ruine: depot.ruine,
-                stocks: stocks
-                    .into_iter()
-                    .map(|l| {
-                        let (nom, quantite) = emballage::lot(Some(c), textes, &depot.emballes, l);
-                        (l.0, nom, quantite)
-                    })
-                    .collect(),
-                conteneurs: emballage::conteneurs(Some(c), textes, &depot.conteneurs),
+                stocks: contenu.ressources(m, &ouvert),
+                conteneurs: contenu.pleins(m, &ouvert),
             }
         })
         .collect()
@@ -136,11 +132,16 @@ pub(super) fn poser(commands: &mut Commands) {
             i.spawn(super::recherche::champ());
             let listes = children![
                 (super::recherche::ListeRecherche, colonne.clone()),
+                (super::transports::ListeTransports, colonne.clone()),
                 (super::production::ListeSites, colonne.clone()),
                 (ListeDepots, colonne.clone())
             ];
             defilement::poser(i, e, colonne, listes);
-            i.spawn(texte("Clic sur un dépôt ou un endroit : y aller", 17.0, DOUX));
+            i.spawn(texte(
+                "Clic sur un transport, un flux, un dépôt ou un endroit : y aller · « + » : le détail",
+                17.0,
+                DOUX,
+            ));
         });
     });
 }
@@ -203,6 +204,7 @@ pub(super) fn liste(
     mut suivi: ResMut<Suivi>,
     boutons: Query<(&BoutonDepot, &RelativeCursorPosition)>,
     contenu: Query<Entity, With<ListeDepots>>,
+    (deplies, noeuds): (Res<Deplies>, Noeuds),
     lieux: Res<crate::carte_lieux::CarteLieux>,
     mut faite: Local<Vec<LigneDepot>>,
 ) {
@@ -210,6 +212,7 @@ pub(super) fn liste(
         return;
     }
     if souris.just_pressed(MouseButton::Left)
+        && !noeuds.survoles()
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
         && vue.0.is_some()
     {
@@ -219,8 +222,9 @@ pub(super) fn liste(
     let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &sel.textes, &vue.0, contenu.single()) else {
         return;
     };
-    let voulues =
-        lignes(&state.0.depots, v.centre, c, textes, |d| (lieux.nom_depot(d), lieux.ferme(&state.0, textes, d)));
+    let mots = Mots { catalogue: Some(c), textes };
+    let decrire = |d: &DepotVue| (lieux.nom_depot(d), lieux.ferme(&state.0, textes, d));
+    let voulues = lignes(&state.0.depots, v.centre, mots, &deplies, decrire);
     if *faite == voulues {
         return;
     }
@@ -230,6 +234,7 @@ pub(super) fn liste(
             l.spawn(texte("Aucun dépôt connu.", 18.0, DOUX));
         }
         for d in &voulues {
+            let porteur = Porteur::Depot(d.numero);
             // Les deux boutons d'une mairie en ruine mènent au même endroit.
             l.spawn((
                 BoutonDepot(d.ruine.unwrap_or(d.pos)),
@@ -260,44 +265,44 @@ pub(super) fn liste(
                 }
                 b.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: percent(2), row_gap: px(4), ..default() })
                     .with_children(|g| {
-                        for (r, nom, q) in &d.stocks {
-                            stock(g, c, state.0.affichage.as_ref(), *r, nom, q);
+                        for s in &d.stocks {
+                            stock(g, c, state.0.affichage.as_ref(), porteur, s);
                         }
                     });
-                for (nom, q) in &d.conteneurs {
-                    b.spawn(Node { justify_content: JustifyContent::SpaceBetween, column_gap: px(12), ..default() })
-                        .with_children(|r| {
-                            r.spawn(texte(nom.clone(), 17.0, DOUX));
-                            r.spawn(texte(q.clone(), 17.0, PAPIER));
-                        });
-                }
+                arbre(b, porteur, &d.conteneurs);
             });
         }
     });
     *faite = voulues;
 }
 
-/// Un stock d'un dépôt, sur une demi-largeur : ce à quoi il ressemble, son nom, sa quantité.
+/// Un stock d'un dépôt, sur une demi-largeur : ce à quoi il ressemble, son nom, sa quantité ; déplié, ce qu'il y en a
+/// sous chaque forme.
 fn stock(
     g: &mut ChildSpawnerCommands,
     c: &Catalogue,
     affichage: Option<&beta1_common::affichage::Affichage>,
-    ressource: u16,
-    nom: &str,
-    quantite: &str,
+    porteur: Porteur,
+    (ressource, lignes): &Ressource,
 ) {
-    let id = IdRessource(ressource);
+    let (id, Some((tete, formes))) = (IdRessource(*ressource), lignes.split_first()) else { return };
     // Le modèle tourne quand le curseur est sur le stock.
     let rangee = Node { width: percent(49), column_gap: px(8), align_items: AlignItems::Center, ..default() };
-    g.spawn((rangee, RelativeCursorPosition::default())).with_children(|r| {
+    let mut e = g.spawn((rangee, RelativeCursorPosition::default()));
+    if let Some(b) = bouton(porteur, tete) {
+        e.insert(b);
+    }
+    e.with_children(|r| {
         if let Some(s) = Sujet::ressource(c, affichage, id) {
             r.spawn(vignette(s, VIGNETTE));
         } else if let Some(t) = c.ressource(id) {
             r.spawn(crate::icones::noeud("ressources", &t.id, 32.0));
         }
         r.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|t| {
-            t.spawn(texte(nom.to_owned(), 17.0, DOUX));
-            t.spawn(texte(quantite.to_owned(), 17.0, PAPIER));
+            let nom = if tete.noeud.is_some() { format!("{} {}", signe(tete), tete.nom) } else { tete.nom.clone() };
+            t.spawn(texte(nom, 17.0, DOUX));
+            t.spawn(texte(tete.quantite.clone(), 17.0, PAPIER));
+            arbre(t, porteur, formes);
         });
     });
 }

@@ -1,6 +1,6 @@
 //! Recherche d'une ressource, en tête de l'affichage Logistique (G-03, D-05) : un champ où taper quelques lettres, les
 //! ressources qui y répondent, puis ce qu'il reste de celle qu'on choisit et où, dans le monde entier. Tant qu'elle
-//! est cherchée, ce résultat prend la place des usines et des dépôts ; un clic sur un endroit y mène. La logique pure
+//! est cherchée, ce résultat prend la place des transports, des usines et des dépôts ; un clic sur un endroit y mène. La logique pure
 //! est dans [`crate::recherche`].
 //!
 //! Le champ prend le clavier : ce qu'on y tape ne donne ni ordre ni mouvement de caméra. Entrée choisit la première
@@ -18,6 +18,7 @@ use super::Affichage;
 use super::alertes::{Aller, Vers};
 use super::logistique::ListeDepots;
 use super::production::ListeSites;
+use super::transports::ListeTransports;
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
 use crate::recherche::{Abonnement, Ligne, MAX_LETTRES, Resultat, proposees, resultat};
@@ -212,7 +213,7 @@ pub(super) fn montrer(
     (vue, lieux): (Res<VueRes>, Res<crate::carte_lieux::CarteLieux>),
     mut commands: Commands,
     (mut champ, liste): (Query<(&mut Text, &mut TextColor), With<TexteRecherche>>, Query<Entity, With<ListeRecherche>>),
-    mut autres: Query<&mut Node, Or<(With<ListeSites>, With<ListeDepots>)>>,
+    mut autres: Query<&mut Node, Or<(With<ListeTransports>, With<ListeSites>, With<ListeDepots>)>>,
     (mut faite, mut noms): (Local<Contenu>, Local<Noms>),
 ) {
     if *a != Affichage::Logistique {
@@ -283,7 +284,7 @@ fn remplir(l: &mut ChildSpawnerCommands, x: &Contenu) {
 }
 
 /// Une ligne : son nom à gauche, son détail à droite.
-fn rangee(nom: String, detail: String) -> impl Bundle {
+pub(super) fn rangee(nom: String, detail: String) -> impl Bundle {
     (
         Node {
             width: percent(100),

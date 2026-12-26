@@ -101,7 +101,7 @@ pub struct Resultat {
 }
 
 /// Où est un endroit, vu de `centre` : « à 12 km », son territoire si ce n'est pas celui de la vue, ou la haute mer.
-fn ou(pos: Option<Pos>, centre: Pos) -> String {
+pub fn ou(pos: Option<Pos>, centre: Pos) -> String {
     match pos {
         None => "en haute mer".to_owned(),
         Some(p) if p.tile.zone() != centre.tile.zone() => {
