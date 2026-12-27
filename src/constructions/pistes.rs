@@ -1,6 +1,6 @@
 //! Pistes sommaires (B-07), vues du client : celles que font les tronçons bâtis qu'on voit, assemblées avec le même code
-//! que le serveur ([`beta1_common::piste::sommaire`]), et l'emplacement d'avion qui n'a de piste d'aucune sorte à sa
-//! portée.
+//! que le serveur ([`beta1_common::piste::sommaire`]), et l'emplacement d'avion qui est sur
+//! une piste, ou n'en a d'aucune sorte à sa portée.
 
 use beta1_common::catalogue::{Catalogue, Emplacement, Gabarit};
 use beta1_common::emprise::Emprise;
@@ -29,10 +29,19 @@ pub(crate) fn autour(
     dures.map(|v| v.into_iter().chain(sommaire::autour(sommaires, p)).collect())
 }
 
-/// Refus de l'emplacement `e` posé en `p` sans piste à sa portée, parmi celles d'autour de lui ([`autour`] ; `None` : on
-/// ne sait pas, le serveur jugera).
-pub(crate) fn sans_piste(pistes: Option<Vec<(RefPiste, Piste)>>, p: Pos, e: &Emplacement) -> Option<&'static str> {
-    let rattache = piste::rattacher(pistes?.iter().map(|(r, x)| (*r, x)), p, e);
+/// Refus de l'emplacement `e` posé sur une piste, ou sans piste à sa portée, parmi celles d'autour de lui ([`autour`] ;
+/// `None` : on ne sait pas, le serveur jugera).
+pub(crate) fn refus(
+    pistes: Option<Vec<(RefPiste, Piste)>>,
+    emprise: &Emprise,
+    e: &Emplacement,
+) -> Option<&'static str> {
+    let pistes = pistes?;
+    let connues = || pistes.iter().map(|(r, x)| (*r, x));
+    if piste::dessus(connues(), emprise) {
+        return Some("Sur une piste : à poser à côté");
+    }
+    let rattache = piste::rattacher(connues(), emprise.centre, e);
     rattache.is_none().then_some(match e.gabarit {
         Gabarit::Chasseur => "Aucune piste en dur à portée",
         Gabarit::GrosPorteur => "Aucune piste à portée",
@@ -68,7 +77,8 @@ mod tests {
         // Un emplacement de gros porteur s'y rattache, pas celui d'un chasseur ; sans les tiles, on ne sait pas.
         let (faites, p) = (sommaires(&c, &vues), ouest.offset([420.0, 80.0]));
         let refus = |dures: Option<Vec<(RefPiste, Piste)>>, gabarit| {
-            sans_piste(autour(dures, &faites, p), p, &Emplacement { portee: 300.0, gabarit })
+            let emprise = Emprise::new(p, 0, 48.0, 46.0);
+            super::refus(autour(dures, &faites, p), &emprise, &Emplacement { portee: 300.0, gabarit })
         };
         assert_eq!([refus(Some(vec![]), Gabarit::GrosPorteur), refus(None, Gabarit::Chasseur)], [None, None]);
         assert_eq!(refus(Some(vec![]), Gabarit::Chasseur), Some("Aucune piste en dur à portée"));

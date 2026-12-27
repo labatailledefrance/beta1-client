@@ -82,20 +82,20 @@ impl Monde<'_> {
     fn controler(&self, x: Placement) -> Placement {
         let lieu = || {
             let t = self.catalogue.constructions().get(usize::from(x.genre))?;
-            let e = Emprise::de(t, x.pos, x.cap);
+            let emprise = Emprise::de(t, x.pos, x.cap);
             if let Some(e) = &t.emplacement {
-                self.sans_piste(x.pos, e)
-            } else if t.piste.is_some_and(|q| self.en_pente(&e, q.denivele)) {
+                self.refus_emplacement(&emprise, e)
+            } else if t.piste.is_some_and(|q| self.en_pente(&emprise, q.denivele)) {
                 Some("Terrain trop en pente")
             } else if incinerateur(t) && self.commune_servie(x.pos) {
                 Some("Un incinérateur est déjà dans cette commune")
             } else {
                 match t.remise {
                     Some(Remise::Mairie) => {
-                        (!self.ruines().any(|r| e.contient(r, 0.0))).then_some("Aucune mairie en ruine ici")
+                        (!self.ruines().any(|r| emprise.contient(r, 0.0))).then_some("Aucune mairie en ruine ici")
                     }
-                    Some(Remise::Epaves) => (!self.terrain.epave_sous(&e)).then_some("Aucune épave ici"),
-                    _ if x.niveau == 0 => crateres::refus(&self.state.coupures, t, &e),
+                    Some(Remise::Epaves) => (!self.terrain.epave_sous(&emprise)).then_some("Aucune épave ici"),
+                    _ if x.niveau == 0 => crateres::refus(&self.state.coupures, t, &emprise),
                     _ => None,
                 }
             }
@@ -115,10 +115,11 @@ impl Monde<'_> {
         ponts::juger(self.catalogue, elements, modules, |t, k| self.terrain.dessous(t, k))
     }
 
-    /// Refus de l'emplacement d'avion `e` posé en `p` sans piste à sa portée, en dur ou sommaire.
-    fn sans_piste(&self, p: Pos, e: &Emplacement) -> Option<&'static str> {
+    /// Refus de l'emplacement d'avion `e` posé sur une piste, ou sans piste à sa portée, en dur ou sommaire.
+    fn refus_emplacement(&self, emprise: &Emprise, e: &Emplacement) -> Option<&'static str> {
+        let p = emprise.centre;
         let sommaires = pistes::sommaires(self.catalogue, &vues(self.state, p, RAYON_PISTES));
-        pistes::sans_piste(pistes::autour(self.terrain.pistes_autour(p), &sommaires, p), p, e)
+        pistes::refus(pistes::autour(self.terrain.pistes_autour(p), &sommaires, p), emprise, e)
     }
 
     /// Le relief monte de plus de `max` m sous un tronçon de piste.

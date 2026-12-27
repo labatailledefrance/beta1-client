@@ -134,7 +134,7 @@ mod tests {
     const T: TileId = TileId { ix: 104, iy: 6848 };
 
     fn piste() -> (RefPiste, Piste) {
-        (RefPiste::dur(T, 0), Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 950.0 })
+        (RefPiste::dur(T, 0), Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 950.0, largeur: 30.0 })
     }
 
     fn avion(roulage: f32, gabarit: Gabarit) -> VoilureFixe {
@@ -143,6 +143,7 @@ mod tests {
             roulage,
             virage: 0.1,
             vitesse_roulage: 10.0,
+            portee_bruit: 8000.0,
             gabarit,
             embarque: false,
             sommaire: gabarit == Gabarit::GrosPorteur,
@@ -177,7 +178,7 @@ mod tests {
 
     #[test]
     fn une_piste_sommaire_pour_les_seuls_gros_porteurs_et_sans_garnison() {
-        let terre = Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 900.0 };
+        let terre = Piste { centre: [0.0, 0.0], axe: [1.0, 0.0], longueur: 900.0, largeur: 30.0 };
         let reference = RefPiste { tile: T, rang: Rang::Sommaire(5) };
         let libre = [Emplacement { numero: 40, piste: reference, gabarit: Gabarit::GrosPorteur }];
         let refus = |f: VoilureFixe, longueur: f32| {
