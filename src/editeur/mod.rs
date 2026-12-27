@@ -1,6 +1,6 @@
 //! Éditeur de scénario (F-03, G-06) : on pose des soldats, des véhicules, des formations
 //! entières (D-01), des aéronefs, des navires, des constructions déjà bâties et des dépôts sur
-//! le relief, on ajoute, retire ou endommage des bâtiments (B-02), et l'éditeur écrit le fichier
+//! le relief, on ajoute, retire ou endommage des bâtiments, on en remplace par un monument (B-02), et l'éditeur écrit le fichier
 //! TOML du scénario d'un mod. Le client en [`Mode::Editeur`] lui donne le monde, la caméra et la
 //! connexion au serveur du contenu (catalogue et modèles).
 //!
@@ -16,11 +16,14 @@
 //! - [`placement`] : places des membres d'un groupe et d'une formation, ce que devient une
 //!   formation décomposée, objet sous le curseur (logique pure) ;
 //! - [`ensemble`] : plusieurs objets à la fois, copier-coller, pose à la chaîne (logique pure) ;
+//! - `fichiers` : les fichiers du mod autour du scénario ;
 //! - `plan` : les constructions choisies, écrites en plan de pose du mod (logique pure) ;
 //! - `types` : ce que l'éditeur sait du catalogue reçu ;
 //! - `jugement` : ce que le serveur refuserait du scénario au démarrage (logique pure) ;
 //! - [`batiments`] : les bâtiments que le scénario ajoute, retire ou endommage (logique pure) ;
 //! - `apercu` : ces bâtiments montrés dans le monde ;
+//! - `monuments` : les monuments du mod, leurs fichiers et leurs refus (logique pure) ;
+//! - `atelier` : le monument qu'on règle, montré dans le monde (egui) ;
 //! - `flotte` : ce que portent les navires, et ce que le serveur en refuserait (logique pure) ;
 //! - `action` : ce que l'interface demande ;
 //! - `proprietes` : les propriétés de l'objet choisi (egui) ;
@@ -30,13 +33,16 @@
 mod action;
 mod apercu;
 pub mod app;
+pub mod atelier;
 pub mod batiments;
 mod dessin;
 pub mod document;
 pub mod ensemble;
+mod fichiers;
 mod flotte;
 pub mod historique;
 mod jugement;
+mod monuments;
 pub mod placement;
 mod plan;
 mod proprietes;
@@ -48,6 +54,7 @@ use std::process::ExitCode;
 use crate::app::Mode;
 use crate::lancement::{Relance, relancer};
 use app::{EditeurPlugin, Edition};
+use atelier::Atelier;
 use document::{Document, SCENARIO_VIDE};
 
 /// Argument de la ligne de commande qui ouvre l'éditeur.
@@ -75,6 +82,7 @@ pub fn lancer(chemin: Option<PathBuf>) -> ExitCode {
         Err(e) => return vers_menu(Some(format!("Scénario refusé : {e}"))),
     };
     let mut app = crate::app::application(Mode::Editeur);
+    app.insert_resource(Atelier::ouvrir(&chemin));
     app.insert_resource(Edition::ouvrir(chemin, texte, doc)).add_plugins(EditeurPlugin);
     app.run();
     ExitCode::SUCCESS

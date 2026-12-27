@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::grands_ouvrages::lieu;
 use crate::relief;
-use crate::terrain::Terrain;
+use crate::terrain::{MontrerMonuments, Terrain};
 use crate::vehicules::VehiculesRes;
 
 /// Distance (m) de l'œil en deçà de laquelle le modèle fin se montre.
@@ -41,10 +41,27 @@ struct Pose {
 struct Poses {
     /// Monuments de l'affichage : un autre serveur en a d'autres.
     source: Vec<Monument>,
+    /// Ceux que l'éditeur montre à leur place.
+    demandes: Option<Vec<Monument>>,
     entites: BTreeMap<usize, Pose>,
     /// Ceux dont le bâtiment principal est effondré : depuis combien de temps on les voit tomber (s) ; l'infini, ils
     /// étaient à terre avant qu'on les voie.
     tombes: BTreeMap<usize, f32>,
+}
+
+impl Poses {
+    /// Prend les monuments `voulus`. Déplacé ou tourné, un monument reste posé ; une autre liste ou un autre modèle, et tous
+    /// sont à refaire : rend les entités de ceux d'avant.
+    fn prendre(&mut self, voulus: Vec<Monument>) -> Vec<Entity> {
+        let memes = self.source.len() == voulus.len()
+            && self.source.iter().zip(&voulus).all(|(a, b)| (&a.id, &a.modele) == (&b.id, &b.modele));
+        self.source = voulus;
+        if memes {
+            return Vec::new();
+        }
+        self.tombes.clear();
+        std::mem::take(&mut self.entites).into_values().map(|p| p.entite).collect()
+    }
 }
 
 /// Monuments à l'écran.
@@ -52,7 +69,14 @@ pub struct MonumentsPlugin;
 
 impl Plugin for MonumentsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Poses>().add_systems(Update, poser.after(crate::app::placer_camera));
+        app.init_resource::<Poses>().add_systems(Update, (retenir, poser).chain().after(crate::app::placer_camera));
+    }
+}
+
+/// Retient les monuments que l'éditeur demande de montrer.
+fn retenir(mut lus: MessageReader<MontrerMonuments>, mut poses: ResMut<Poses>) {
+    if let Some(MontrerMonuments(v)) = lus.read().last() {
+        poses.demandes = Some(v.clone());
     }
 }
 
@@ -107,11 +131,12 @@ fn poser(
 ) {
     let (Some(a), Some(v), Ok(camera)) = (&etat.0.affichage, &vue.0, cameras.single()) else { return };
     let poses = &mut *poses;
-    if poses.source != a.monuments() {
-        for p in std::mem::take(&mut poses.entites).into_values() {
-            commands.entity(p.entite).despawn();
+    let voulus = poses.demandes.as_deref().unwrap_or(a.monuments());
+    if poses.source != voulus {
+        let voulus = voulus.to_vec();
+        for e in poses.prendre(voulus) {
+            commands.entity(e).despawn();
         }
-        *poses = Poses { source: a.monuments().to_vec(), ..Poses::default() };
     }
     suivre(poses, &terrain, temps.delta_secs());
     let visible = !globe.actif() && v.distance(fenetres.single().map_or(720.0, |f| f.height())) <= relief::VISIBLE;
@@ -277,6 +302,21 @@ mod tests {
         a.world_mut().resource_mut::<VueRes>().0.as_mut().unwrap().centre = pos.offset([40_000.0, 0.0]);
         assert!(montres(&mut a).is_empty());
         assert_eq!(a.world_mut().query::<&Mesh3d>().iter(a.world()).count(), 0);
+        // L'éditeur le déplace : le même, ailleurs. Il en change le modèle : un autre, dont on attend le fichier.
+        let debout = a.world().resource::<Poses>().source[0].clone();
+        a.world_mut().resource_mut::<VueRes>().0 = Some(crate::vue::Vue::new(pos));
+        assert_eq!(montres(&mut a), [(1, 330.0, true)]);
+        let entite = |a: &App| a.world().resource::<Poses>().entites.values().map(|p| p.entite).next();
+        let avant = entite(&a);
+        let deplace = Monument { position: [14_752_000, 683_850_600, 3_350], ..debout };
+        a.world_mut().resource_mut::<Poses>().demandes = Some(vec![deplace.clone()]);
+        assert_eq!(montres(&mut a), [(1, 330.0, true)]);
+        assert_eq!(entite(&a), avant);
+        // Dix mètres plus à l'est que les dix d'avant.
+        assert_eq!(a.world().get::<Transform>(avant.unwrap()).map(|t| t.translation.x), Some(20.0));
+        a.world_mut().resource_mut::<Poses>().demandes = Some(vec![Monument { modele: "autre".into(), ..deplace }]);
+        assert!(montres(&mut a).is_empty());
+        a.world_mut().resource_mut::<Poses>().demandes = None;
         // Un autre serveur n'a pas les mêmes.
         a.world_mut().resource_mut::<StateRes>().0.affichage = affichage(Vec::new());
         a.update();

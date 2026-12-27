@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use beta1_common::affichage::monuments::Monument;
 use beta1_common::geo::TileId;
 use beta1_common::surcharges::Retouches;
 use bevy::prelude::*;
@@ -14,6 +15,27 @@ use super::{Terrain, Tuile};
 /// D'autres retouches à montrer : celles du scénario que l'éditeur a ouvert (G-06).
 #[derive(Message, Debug, Clone)]
 pub(crate) struct Retoucher(pub(crate) Retouches);
+
+/// Les monuments à montrer au lieu de ceux du serveur : l'éditeur y met ceux du mod qu'il écrit (B-02).
+#[derive(Message, Debug, Clone)]
+pub(crate) struct MontrerMonuments(pub(crate) Vec<Monument>);
+
+/// Cache les bâtiments que ces monuments habillent et rend les autres : les tiles posées qui en portent sont à relire.
+pub(super) fn montrer_monuments(mut lus: MessageReader<MontrerMonuments>, mut terrain: ResMut<Terrain>) {
+    let Some(MontrerMonuments(v)) = lus.read().last() else { return };
+    let voulus: BTreeSet<u64> = v.iter().flat_map(|m| m.batiments.iter().copied()).collect();
+    let t = &mut *terrain;
+    let changes: BTreeSet<u64> = t.habilles.symmetric_difference(&voulus).copied().collect();
+    if changes.is_empty() {
+        return;
+    }
+    let porte = |x: &Tuile| match x {
+        Tuile::Prete { bati: Some(b), .. } => b.bats.iter().any(|b| changes.contains(&b.id)),
+        _ => false,
+    };
+    t.retouches.perimees.extend(t.tiles.iter().filter(|(_, x)| porte(x)).map(|(id, _)| *id));
+    t.habilles = Arc::new(voulus);
+}
 
 /// Retouche le terrain comme l'éditeur le demande.
 pub(super) fn retoucher(mut lus: MessageReader<Retoucher>, mut terrain: ResMut<Terrain>) {

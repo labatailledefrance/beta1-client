@@ -652,6 +652,9 @@ impl Livre<'_> {
             if let Some(r) = c.sante() {
                 piles(&mut s, u, i.provisions.piles, r);
             }
+            if i.provisions.sacs > 0.0 {
+                s.ligne("Sacs mortuaires", format!("{}, un par corps ramassé", arrondi(i.provisions.sacs)));
+            }
         }
         let mut armes = Section::new("Armement");
         for d in &u.armes {

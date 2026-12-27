@@ -89,6 +89,8 @@ Une **formation** se pose d'un clic avec toutes ses subordonnées : l'éditeur m
 
 Un clic sur un **bâtiment du monde**, sans outil en main, dit ce qu'en sait la BD TOPO et permet de le retirer, de l'endommager au départ ou d'y mettre une poche de survivants. La palette en propose quatre à ajouter (maison, immeuble, hangar, blockhaus), dont on change ensuite les dimensions, les étages, la porte, la nature et l'usage. Le monde montre le résultat comme en partie.
 
+Un **monument** remplace un bâtiment du monde par un modèle : cliquer sur le bâtiment, « Le remplacer par un monument », lui donner un identifiant et un modèle, puis l'ajuster (place, altitude, cap) et désigner les autres bâtiments qu'il cache. Les modèles proposés sont ceux que publie le serveur du contenu : celui d'un mod y est une fois ses assets publiés. Un monument vaut pour tous les scénarios du mod ; il s'enregistre avec le scénario, dans `monuments/<identifiant>.toml`. « Monuments du mod », dans le panneau de droite, rouvre ceux qui y sont déjà.
+
 Les **lieux** de la palette (port, gare, hôpital, ou une catégorie qu'apporte un mod) s'ajoutent à ceux de la carte ; un lieu qui a un type sert comme les autres, une fois sa garnison sur place.
 
 Des constructions choisies ensemble s'enregistrent en **plan de pose** (panneau de la sélection, « Plan de pose ») : le fichier `plans/<identifiant>.toml` du mod, que les joueurs trouvent dans l'onglet « Plans » de l'affichage Construction et posent d'un clic. Son nom s'écrit dans les textes du mod (`plan-<identifiant>`).
@@ -139,7 +141,8 @@ src/
   accessibilite.rs             réglages d'accessibilité, filtre et palettes pour daltoniens, éclat sans éclair
   daltonisme.rs                filtre plein écran pour daltoniens (passe après l'interface)
   editeur/                     éditeur de scénario : interface (egui), fichier du scénario réécrit
-                               sans perte (toml_edit), annuler et rétablir, copier-coller
+                               sans perte (toml_edit), annuler et rétablir, copier-coller,
+                               monuments du mod
   shaders/                     shaders WESL, intégrés au binaire
 ```
 

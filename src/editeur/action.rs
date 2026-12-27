@@ -1,5 +1,6 @@
 //! Ce que l'interface de l'éditeur demande, appliqué après son dessin, et ce que fait le clic gauche.
 
+use super::batiments::Touche;
 use super::document::{Detail, Id, Lieu, Snle};
 
 /// Ce que fait le clic gauche.
@@ -18,6 +19,8 @@ pub(super) enum Action {
     Outil(Outil),
     /// Poser cet objet là : un bâtiment qu'on retire ou qu'on endommage, une poche de survivants.
     Placer(Lieu, Detail),
+    /// Régler le monument qui remplace ce bâtiment, un nouveau s'il n'y en a pas.
+    Habiller(Touche),
     Modifier(Id, Detail, String),
     Deplacer(Id, Lieu, String),
     /// Donner un cap (degrés) à un objet.

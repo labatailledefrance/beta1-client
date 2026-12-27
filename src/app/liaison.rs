@@ -250,6 +250,7 @@ pub(super) fn poll_requetes(
                 let texte = String::from_utf8_lossy(&octets);
                 etat.0.fichiers = Some(donnees::fichiers(&texte));
                 etat.0.constructions = Some(donnees::constructions(&texte));
+                etat.0.modeles = donnees::modeles(&texte);
             }
             Requete::PaquetCarte(..)
             | Requete::TuileCarte(..)

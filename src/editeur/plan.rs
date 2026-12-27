@@ -8,14 +8,13 @@ use std::path::{Path, PathBuf};
 use beta1_common::catalogue::{MAX_DECALAGE_PLAN, MAX_ELEMENTS_PLAN};
 
 use super::document::{Detail, Lieu, Objet};
+use super::fichiers::dossier;
 use crate::constructions::EMPILE;
 
 /// Fichier du plan `id`, à côté du dossier du scénario (`mods/<mod>/scenarios/`) ; un scénario hors d'un
 /// mod a le plan dans son propre dossier.
 pub(super) fn chemin(scenario: &Path, id: &str) -> PathBuf {
-    let dossier = scenario.parent().unwrap_or(Path::new(""));
-    let du_mod = dossier.parent().filter(|m| m.join("mod.toml").is_file());
-    du_mod.map_or_else(|| dossier.to_owned(), |m| m.join("plans")).join(format!("{id}.toml"))
+    dossier(scenario, "plans").join(format!("{id}.toml"))
 }
 
 /// Une construction à écrire.
