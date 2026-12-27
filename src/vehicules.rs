@@ -28,6 +28,7 @@ use beta1_common::protocol::PhaseVol;
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::extrapolation::Mouvement;
 use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMaillage, Texture};
+use crate::rendu::{MATIERE_PEINTE, MatModele, mat_modele};
 use crate::reseau::Requetes;
 
 /// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle)…
@@ -212,14 +213,14 @@ pub struct PosesVehicules(pub Vec<PoseVehicule>);
 pub(crate) struct ModelePret {
     pub modele: Modele,
     pub meshes: Vec<[Vec<MaillagePret>; 2]>,
-    pub materiaux: Vec<Handle<StandardMaterial>>,
+    pub materiaux: Vec<Handle<MatModele>>,
     /// Les mêmes, couverts de suie, pour l'épave d'un aéronef ; vide : il n'en laisse pas.
-    noircis: Vec<Handle<StandardMaterial>>,
+    noircis: Vec<Handle<MatModele>>,
 }
 
 impl ModelePret {
     /// Matériau `k` de la voiture `voiture`.
-    fn materiau(&self, voiture: u8, k: usize) -> Handle<StandardMaterial> {
+    fn materiau(&self, voiture: u8, k: usize) -> Handle<MatModele> {
         let noirci = self.noircis.get(k).filter(|_| voiture == EPAVE);
         noirci.or_else(|| self.materiaux.get(k)).cloned().unwrap_or_default()
     }
@@ -230,14 +231,14 @@ pub(crate) type MaillagePret = (Handle<Mesh>, usize);
 
 /// Un modèle au repos, pour l'aperçu de l'interface ou un monument : maillages et matériaux, et les
 /// coins de sa boîte (m, repère du modèle).
-pub(crate) type AuRepos = (Vec<(Handle<Mesh>, Handle<StandardMaterial>)>, [Vec3; 2]);
+pub(crate) type AuRepos = (Vec<(Handle<Mesh>, Handle<MatModele>)>, [Vec3; 2]);
 
 /// Envoie au GPU les maillages et les textures d'un modèle lu.
 pub(crate) fn preparer(
     mut modele: Modele,
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
-    mats: &mut Assets<StandardMaterial>,
+    mats: &mut Assets<MatModele>,
 ) -> ModelePret {
     let vole = matches!(modele.genre, Genre::Avion | Genre::Helicoptere);
     let mut noircis = Vec::new();
@@ -259,9 +260,10 @@ pub(crate) fn preparer(
             if vole {
                 let [sr, sg, sb] = SUIE;
                 let base_color = Color::linear_rgba(r * sr, g * sg, b * sb, a);
-                noircis.push(mats.add(StandardMaterial { base_color, reflectance: 0.05, ..materiau.clone() }));
+                let suie = StandardMaterial { base_color, reflectance: 0.05, ..materiau.clone() };
+                noircis.push(mats.add(mat_modele(suie, Vec4::ZERO)));
             }
-            mats.add(materiau)
+            mats.add(mat_modele(materiau, MATIERE_PEINTE))
         })
         .collect();
     let maillages = modele
@@ -484,7 +486,7 @@ fn charger(
     mut v: ResMut<VehiculesRes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    (mut mats, mut flammes): (ResMut<Assets<MatModele>>, ResMut<Assets<StandardMaterial>>),
 ) {
     let v = &mut *v;
     if v.communs.is_none() {
@@ -495,7 +497,7 @@ fn charger(
                     .with_translation(Vec3::new(-1.5, 0.0, 0.0)),
             ),
         );
-        let feu = mats.add(StandardMaterial {
+        let feu = flammes.add(StandardMaterial {
             base_color: Color::srgba(1.0, 0.62, 0.25, 0.85),
             emissive: LinearRgba::rgb(6.0, 2.6, 0.8),
             unlit: true,

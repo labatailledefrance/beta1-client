@@ -34,7 +34,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use beta1_common::geo::{Pos, TileId};
 
 use crate::app::{CameraPrincipale, DonneesRes, StateRes};
-use crate::rendu::{FouleExt, MatFoule};
+use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;
 
 /// Variantes de zombie (tenues), dans l'ordre des fichiers.
@@ -410,10 +410,7 @@ fn charger(
         };
         let niveaux = [pres, loin].map(|vat| {
             let texture = images.add(vat.texture());
-            let mat = mats.add(MatFoule {
-                base: StandardMaterial { perceptual_roughness: 0.95, reflectance: 0.15, cull_mode: None, ..default() },
-                extension: FouleExt { vat: texture },
-            });
+            let mat = mats.add(mat_foule(texture));
             (meshes.add(vat.maillage()), mat, vat)
         });
         if *v == EN_FEU {

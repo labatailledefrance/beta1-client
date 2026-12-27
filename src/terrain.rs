@@ -396,6 +396,17 @@ impl Terrain {
         self.tiles.keys().copied().filter(|t| !self.estran(*t).is_empty())
     }
 
+    /// La mer est à trois tiles du point `p` ou moins : une grève, ou une tile sans relief (la mer, ou hors des données).
+    pub(crate) fn pres_de_la_mer(&self, p: Pos) -> bool {
+        (-3..=3).flat_map(|x| (-3..=3).map(move |y| TileId { ix: p.tile.ix + x, iy: p.tile.iy + y })).any(
+            |t| match self.tiles.get(&t) {
+                Some(Tuile::Prete { estran, .. }) => !estran.is_empty(),
+                Some(Tuile::Absente) => true,
+                Some(Tuile::Demandee) | None => false,
+            },
+        )
+    }
+
     /// Estran d'une tile chargée : (case, altitude en cm), de bas en haut.
     pub(crate) fn estran(&self, t: TileId) -> &[(u32, i32)] {
         match self.tiles.get(&t) {

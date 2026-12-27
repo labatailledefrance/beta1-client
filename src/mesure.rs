@@ -48,7 +48,7 @@ pub(crate) use chronometrer;
 /// Période du journal (s).
 const PERIODE: f32 = 5.0;
 /// Passes affichées au plus, les plus coûteuses d'abord.
-const PASSES: usize = 12;
+const PASSES: usize = 18;
 
 /// Les mesures sont-elles demandées (`LBDF_MESURE`) ?
 pub fn active() -> bool {
@@ -244,6 +244,7 @@ fn par_image<T: PartialEq + Copy>(mesures: impl Iterator<Item = (T, f64)>) -> (f
 #[derive(bevy::ecs::system::SystemParam)]
 struct Materiaux<'w, 's> {
     standard: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<StandardMaterial>>>,
+    modeles: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatModele>>>,
     batiments: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatBatiment>>>,
     sol: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatSol>>>,
     arbres: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatArbre>>>,
@@ -257,8 +258,9 @@ impl Materiaux<'_, '_> {
             q.iter().filter(|v| v.get()).count()
         }
         format!(
-            "standard {}, bâtiments {}, sol {}, arbres {}, zombies {}, couches {}",
+            "standard {}, modèles {}, bâtiments {}, sol {}, arbres {}, zombies {}, couches {}",
             n(&self.standard),
+            n(&self.modeles),
             n(&self.batiments),
             n(&self.sol),
             n(&self.arbres),

@@ -328,7 +328,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     });
     app.add_plugins((
         moteur,
-        RenduPlugin,
+        (crate::effets::EffetsPlugin, crate::bloom::BloomPlugin, crate::reflets::RefletsPlugin, RenduPlugin),
         (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
         (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin, jets::JetsPlugin),
@@ -479,6 +479,10 @@ fn connecter(app: &mut App, jeu: bool, partie: bool) {
 
 /// Calque des traits (zombies, unités), dessinés par la caméra des traits.
 const CALQUE_TRAITS: usize = 1;
+/// Calque du monde, celui de tout ce qui n'en demande pas d'autre.
+pub(crate) const CALQUE_MONDE: usize = 0;
+/// Calque de ce que la caméra du monde montre et que la mer ne reflète pas ([`crate::reflets`]).
+pub(crate) const CALQUE_SANS_REFLET: usize = 8;
 
 /// Caméra du monde (relief, modèles, couches plates, passe pixel art) ; l'interface est
 /// dessinée par la caméra des traits, qui passe après elle.
@@ -493,7 +497,8 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
     let projection =
         Projection::Perspective(PerspectiveProjection { fov: crate::vue::FOV, near: 0.5, far: 60_000.0, ..default() });
     let t = Transform::from_xyz(0.0, 0.0, 1000.0).looking_at(Vec3::ZERO, Vec3::Y);
-    crate::pixel::poser(&mut commands.spawn((Camera3d::default(), projection.clone(), t, CameraPrincipale)));
+    let calques = bevy::camera::visibility::RenderLayers::from_layers(&[CALQUE_MONDE, CALQUE_SANS_REFLET]);
+    crate::pixel::poser(&mut commands.spawn((Camera3d::default(), projection.clone(), t, CameraPrincipale, calques)));
     // Traits par-dessus le monde : une seconde caméra, même vue, dessinée après la
     // première sans effacer l'image (les couches plates ignorent la profondeur).
     // L'interface est la sienne : dessinée après les traits, elle reste au-dessus

@@ -138,6 +138,8 @@ pub mod vue;
 /// Aperçus 3D de l'interface : le modèle d'un élément du jeu, qui tourne.
 mod apercus;
 mod app;
+/// Halo des lumières vives.
+mod bloom;
 /// Brouillard de guerre : les tiles inactives, ternies.
 mod brouillard;
 mod calques;
@@ -155,6 +157,8 @@ mod daltonisme;
 mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.
 mod dossiers;
+/// Effets du rendu, un à un.
+mod effets;
 mod emplacements;
 /// Encyclopédie : une fiche par élément du jeu, tirée du catalogue.
 mod encyclopedie;
@@ -203,6 +207,8 @@ mod positions;
 mod postes;
 pub mod prechargement;
 pub mod prevision;
+/// Reflet du monde dans la mer.
+mod reflets;
 mod remises;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.

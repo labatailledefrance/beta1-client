@@ -457,25 +457,8 @@ fn textures(
 ) {
     let f = facteur();
     for (e, v, u) in &vues {
-        let taille = v.viewport.zw();
-        let mut texture = |label: &'static str, format: TextureFormat| {
-            cache.get(
-                &dev,
-                TextureDescriptor {
-                    label: Some(label),
-                    size: Extent3d {
-                        width: taille.x.div_ceil(f).max(1),
-                        height: taille.y.div_ceil(f).max(1),
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-            )
+        let mut texture = |nom: &'static str, format: TextureFormat| {
+            plein_ecran::texture(&mut cache, &dev, nom, (v.viewport.zw(), f), format)
         };
         let nouveau = (texture("volumes_nouveau", FORMAT), texture("volumes_nouveau_d", FORMAT_DISTANCE));
         let a = (texture("volumes_histoire_a", FORMAT), texture("volumes_histoire_a_d", FORMAT_DISTANCE));

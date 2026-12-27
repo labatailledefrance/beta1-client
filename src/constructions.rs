@@ -43,6 +43,7 @@ use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, StateRes, VueRes}
 use crate::charte::{AMI, PAPIER, ZOMBIE};
 use crate::interface::Affichage;
 use crate::modeles_vehicules::{self, Modeles};
+use crate::rendu::{MATIERE_PEINTE, MATIERE_TOILE, MatModele, mat_modele};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -678,14 +679,14 @@ fn quarts_depuis(voisin: u8, choisi: u8) -> u8 {
 /// Maillages d'un modèle, leurs matériaux (textures peintes) et les distances où ils se
 /// voient ; fantômes et chantiers prennent les mêmes maillages, d'une teinte unie.
 struct ModeleConstruction {
-    maillages: Vec<(Handle<Mesh>, Handle<StandardMaterial>, VisibilityRange)>,
+    maillages: Vec<(Handle<Mesh>, Handle<MatModele>, VisibilityRange)>,
     /// Longueur, largeur et hauteur (m), de part et d'autre de l'origine.
     taille: Vec3,
 }
 
 impl ModeleConstruction {
     /// Pose les maillages à leur `place` sous `racine`, à leurs matériaux ou tous à `uni`.
-    fn poser(&self, commands: &mut Commands, racine: Entity, place: Transform, uni: Option<&Handle<StandardMaterial>>) {
+    fn poser(&self, commands: &mut Commands, racine: Entity, place: Transform, uni: Option<&Handle<MatModele>>) {
         for (maillage, propre, portee) in &self.maillages {
             commands.spawn((
                 Mesh3d(maillage.clone()),
@@ -764,12 +765,12 @@ impl ModelesConstructions {
 
 struct Prets {
     modeles: HashMap<String, ModeleConstruction>,
-    bati: Handle<StandardMaterial>,
-    chantier: Handle<StandardMaterial>,
-    bleu: Handle<StandardMaterial>,
-    rouge: Handle<StandardMaterial>,
-    terre: Handle<StandardMaterial>,
-    terre_chantier: Handle<StandardMaterial>,
+    bati: Handle<MatModele>,
+    chantier: Handle<MatModele>,
+    bleu: Handle<MatModele>,
+    rouge: Handle<MatModele>,
+    terre: Handle<MatModele>,
+    terre_chantier: Handle<MatModele>,
 }
 
 /// Ce qui fait (re)poser une construction : type, état, place.
@@ -786,11 +787,28 @@ struct Cle {
     vide: bool,
 }
 
+/// Modèles de toile.
+const TOILES: [&str; 3] = ["tente", "filet-de-camouflage", "hopital-de-campagne"];
+
 /// Teintes d'un élément.
 const BATI: u8 = 0;
 const CHANTIER: u8 = 1;
 const FANTOME_BLEU: u8 = 2;
 const FANTOME_ROUGE: u8 = 3;
+
+/// La toile laisse passer le jour : celle d'une voile toujours, celle d'une tente quand le joueur le veut.
+fn entoiler(nom: &str, materiaux: &[Handle<MatModele>], mats: &mut Assets<MatModele>) {
+    let voile = [largage::VOILE, largage::PARACHUTE].contains(&nom);
+    if !voile && !TOILES.contains(&nom) {
+        return;
+    }
+    for h in materiaux {
+        if let Some(mut mat) = mats.get_mut(h) {
+            mat.extension.matiere = MATIERE_TOILE;
+            mat.base.diffuse_transmission = if voile { largage::TOILE_TRAVERSEE } else { 0.0 };
+        }
+    }
+}
 
 /// Demande les fichiers de modèles ([`fichiers`]), les lit en tâche de fond, puis prépare
 /// leurs maillages et les matériaux.
@@ -800,7 +818,7 @@ pub(crate) fn charger(
     mut m: ResMut<ModelesConstructions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<MatModele>>,
 ) {
     // Le manifeste de la publication dit quels modèles ont leur propre fichier.
     if m.demandes.is_empty()
@@ -851,14 +869,7 @@ pub(crate) fn charger(
             let distances = if nom == largage::PARACHUTE { fichiers::D_CONSTRUCTION } else { distances };
             let taille = taille(&x);
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
-            // La toile d'une voile laisse passer le jour.
-            if [largage::VOILE, largage::PARACHUTE].contains(&nom.as_str()) {
-                for h in &p.materiaux {
-                    if let Some(mut mat) = mats.get_mut(h) {
-                        mat.diffuse_transmission = largage::TOILE_TRAVERSEE;
-                    }
-                }
-            }
+            entoiler(&nom, &p.materiaux, &mut mats);
             let lointain = p.meshes.iter().any(|niveaux| !niveaux[1].is_empty());
             let maillages = p
                 .meshes
@@ -871,31 +882,40 @@ pub(crate) fn charger(
                 .collect();
             prets.insert(nom, ModeleConstruction { maillages, taille });
         }
-        let translucide = |c: Color| StandardMaterial {
-            base_color: c,
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.9,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
+        let translucide = |c: Color| {
+            let base = StandardMaterial {
+                base_color: c,
+                alpha_mode: AlphaMode::Blend,
+                perceptual_roughness: 0.9,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            };
+            mat_modele(base, Vec4::ZERO)
         };
         let rgba = |c: Color, a: f32| c.with_alpha(a);
         let terre = Color::srgb(0.54, 0.42, 0.31);
         info!("constructions : {} modèles", prets.len());
         m.prets = Some(Prets {
             modeles: prets,
-            bati: mats.add(StandardMaterial {
-                base_color: Color::srgb(0.6, 0.6, 0.58),
-                perceptual_roughness: 0.85,
-                reflectance: 0.2,
-                double_sided: true,
-                cull_mode: None,
-                ..default()
-            }),
+            bati: mats.add(mat_modele(
+                StandardMaterial {
+                    base_color: Color::srgb(0.6, 0.6, 0.58),
+                    perceptual_roughness: 0.85,
+                    reflectance: 0.2,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                },
+                MATIERE_PEINTE,
+            )),
             chantier: mats.add(translucide(rgba(PAPIER, 0.45))),
             bleu: mats.add(translucide(rgba(AMI, 0.5))),
             rouge: mats.add(translucide(rgba(ZOMBIE, 0.55))),
-            terre: mats.add(StandardMaterial { base_color: terre, perceptual_roughness: 1.0, ..default() }),
+            terre: mats.add(mat_modele(
+                StandardMaterial { base_color: terre, perceptual_roughness: 1.0, ..default() },
+                Vec4::ZERO,
+            )),
             terre_chantier: mats.add(translucide(rgba(terre, 0.7))),
         });
     }

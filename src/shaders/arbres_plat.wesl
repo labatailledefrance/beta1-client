@@ -2,7 +2,8 @@
 // sommet porte son uv et sa couche (alpha de la couleur) : écorce opaque ou
 // feuillage découpé (transparence en tout ou rien), de la couleur de la saison. Les normales sont celles du
 // modèle, lisses : tubes des branches, enveloppe arrondie du feuillage. Le
-// reste est la lumière de Bevy.
+// soleil traverse les feuilles et borde la houppe (`effets.wesl`) ; le reste
+// est la lumière de Bevy.
 
 import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 
@@ -14,8 +15,10 @@ import bevy_pbr::{
 @else
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::main_pass_post_lighting_processing,
 };
+@if(!PREPASS_PIPELINE)
+import beta1_client::shaders::effets::{Matiere, eclairer};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var textures: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var echantillon: sampler;
@@ -61,6 +64,15 @@ fn feuillage(uv: vec2<f32>, couche: f32, alea: f32) -> vec4<f32> {
     return vec4(mix(texel.rgb, automne, smoothstep(0.0, 0.6, prises * 1.6 - hiver.g)), texel.a);
 }
 
+// Ce qu'un point de l'arbre fait de la lumière : une feuille, verte ou d'une essence qui perd les siennes, en laisse passer,
+// l'écorce non.
+@if(!PREPASS_PIPELINE)
+fn matiere(couche: f32, c: vec3<f32>) -> Matiere {
+    let caduque = saisons.couches[clamp(i32(couche + 0.5), 0, 127)].chute.y >= 0.0;
+    let feuille = select(smoothstep(0.0, 0.03, c.g - c.r), 1.0, caduque);
+    return Matiere(0.6 * (0.3 + 0.7 * feuille), vec3(1.1, 1.3, 0.35) * feuille, 0.35 * feuille, 1.5);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // Tirage de l'arbre, posé par `arbres.wesl`.
@@ -78,7 +90,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
-    out.color = apply_pbr_lighting(pbr_input);
+    out.color = eclairer(pbr_input, matiere(in.color.a, texel.rgb));
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

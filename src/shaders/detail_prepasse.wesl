@@ -1,6 +1,7 @@
 // Bâtiments vus de près, prépasse (profondeur, ombres) : ferronneries et feuillages découpés
 // comme dans `detail.wesl`, sinon ils feraient des ombres pleines. Bevy ne fait tourner ce
-// fragment que pour le matériau en `AlphaMode::Mask` : les pièces pleines n'en ont pas besoin.
+// fragment que pour le matériau en `AlphaMode::Mask` : les pièces pleines n'en ont pas besoin, sauf pour les normales de
+// l'occlusion ambiante.
 
 import bevy_pbr::prepass::io::VertexOutput;
 @if(PREPASS_FRAGMENT)

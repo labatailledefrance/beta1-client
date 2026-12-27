@@ -26,6 +26,11 @@ couvert          | 45 | -  | LBDF_DEPART=146.500,6838.500,0.8,8,200 METEO=couver
 penfeld          | 45 | -  | LBDF_DEPART=145.400,6837.600,0.15,30,45
 port             | 45 | -  | LBDF_DEPART=146.500,6836.900,0.2,30,0
 horizon          | 45 | -  | LBDF_DEPART=146.500,6838.500,0.8,8,200
+sans-effet-rue   | 45 | -  | LBDF_DEPART=146.300,6838.300,0.03,18,40 LBDF_EFFETS=
+sans-effet-port  | 45 | -  | LBDF_DEPART=146.500,6836.900,0.2,30,0 LBDF_EFFETS=
+sans-effet-nuit  | 45 | -  | LBDF_DEPART=146.300,6838.300,0.05,25,40 LBDF_HEURE=0 LBDF_EFFETS=
+port-ras         | 45 | -  | LBDF_DEPART=146.500,6836.900,0.1,14,0
+port-nuit        | 45 | -  | LBDF_DEPART=146.500,6836.900,0.12,18,0 LBDF_HEURE=0
 carte            | 30 | -  | LBDF_DEPART=146.500,6838.500,14,90,0
 carte-large      | 30 | -  | LBDF_DEPART=146.500,6838.500,120,90,0
 globe            | 30 | -  | LBDF_DEPART=146.500,6838.500,6000,90,0
@@ -40,6 +45,7 @@ encyclopedie     | 30 | F7 | LBDF_DEPART=148.610,6840.880,0.13,50,0
 organigramme     | 30 | F9 | LBDF_DEPART=147.450,6840.650,0.08,35,0
 journal          | 30 | F4 | LBDF_DEPART=147.450,6840.650,0.08,35,0
 graphismes       | 30 | -  | LBDF_OPTIONS=graphismes
+effets           | 30 | -  | LBDF_OPTIONS=effets
 son              | 30 | -  | LBDF_OPTIONS=son
 donnees          | 30 | -  | LBDF_OPTIONS=donnees
 touches          | 30 | -  | LBDF_OPTIONS=touches

@@ -1,7 +1,7 @@
 //! Passes plein écran : un triangle qui couvre l'image, un shader, des uniformes posés sur la caméra. La passe pixel art
 //! ([`crate::pixel`]) et le filtre pour daltoniens ([`crate::daltonisme`]) sont chacune une [`PasseUnique`], placée dans
-//! l'image par son plugin ; le moteur volumétrique ([`crate::volumes`]), qui en enchaîne trois, prend ici ce qu'elles ont
-//! de commun.
+//! l'image par son plugin ; le moteur volumétrique ([`crate::volumes`]) et le halo ([`crate::bloom`]), qui en enchaînent
+//! plusieurs, prennent ici ce qu'elles ont de commun.
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -14,6 +14,7 @@ use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex};
 use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, uniform_buffer};
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
@@ -169,6 +170,28 @@ pub(crate) fn dessiner(
     rp.set_bind_group(0, bg, &[decalage]);
     rp.draw(0..3, 0..1);
     span.end(&mut rp);
+}
+
+/// Image de travail d'une passe, reprise d'une image à l'autre : la taille de la vue divisée par `part`.
+pub(crate) fn texture(
+    cache: &mut TextureCache,
+    dev: &RenderDevice,
+    nom: &'static str,
+    (vue, part): (UVec2, u32),
+    format: TextureFormat,
+) -> CachedTexture {
+    let [width, height] = vue.to_array().map(|cote| cote.div_ceil(part).max(1));
+    let desc = TextureDescriptor {
+        label: Some(nom),
+        size: Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    };
+    cache.get(dev, desc)
 }
 
 /// Cible d'une passe, effacée puis écrite.

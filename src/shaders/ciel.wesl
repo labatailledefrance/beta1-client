@@ -1,14 +1,13 @@
-// Ciel (A-11) : dôme autour de la caméra, posé au plan lointain (il ne cache
+// Ciel (A-11) : dôme autour de l'œil, celui du reflet de la mer compris, posé au plan lointain (il ne cache
 // jamais rien). Dégradé de l'horizon au zénith, soleil, lune et sa phase,
 // étoiles la nuit, nuages qui défilent avec le vent. Toutes les couleurs sont
 // calculées sur le CPU (`ciel::eclairage`) ; ici, seulement leur mélange.
 import bevy_pbr::render::{
-    mesh_functions,
+    mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 };
 
 struct Sommet {
-    @builtin(instance_index) instance: u32,
     @location(0) position: vec3<f32>,
 };
 
@@ -33,9 +32,7 @@ struct Sortie {
 @vertex
 fn vertex(s: Sommet) -> Sortie {
     var out: Sortie;
-    let m = mesh_functions::get_world_from_local(s.instance);
-    let w = mesh_functions::mesh_position_local_to_world(m, vec4(s.position, 1.0));
-    var c = position_world_to_clip(w.xyz);
+    var c = position_world_to_clip(view.world_position + s.position);
     // Profondeur inversée : 0 est le plan lointain.
     c.z = 0.0;
     out.clip = c;

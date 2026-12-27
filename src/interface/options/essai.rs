@@ -49,6 +49,7 @@ fn chaque_reglage_se_change_et_se_rend() {
         let mut b = en_partie();
         let onglets = [
             (Onglet::Graphismes, "graphismes", Reglage::TOUS.map(Ligne::Graphisme).to_vec()),
+            (Onglet::Effets, "effets", Effet::TOUS.map(Ligne::Effet).to_vec()),
             (Onglet::Son, "son", Curseur::TOUS.map(Ligne::Son).to_vec()),
             (Onglet::Accessibilite, "accessibilité", ReglageAcces::TOUS.map(Ligne::Acces).to_vec()),
         ];

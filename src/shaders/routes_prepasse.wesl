@@ -1,6 +1,7 @@
 // Routes et ponts, prépasse (profondeur, ombres) : percés comme dans `routes.wesl`, sinon la chaussée
 // disparue cacherait encore le fond du cratère et ferait de l'ombre. Bevy ne fait tourner ce fragment
-// que pour le matériau en `AlphaMode::Mask`, donc quand il y a des trous (`rendu::percer`).
+// que pour le matériau en `AlphaMode::Mask`, donc quand il y a des trous (`rendu::percer`), ou pour les normales de
+// l'occlusion ambiante.
 
 import bevy_pbr::prepass::io::VertexOutput;
 @if(PREPASS_FRAGMENT)

@@ -2,7 +2,7 @@
 //! image l'[`Eclairage`](crate::ciel::Eclairage) de l'heure, du lieu et de la
 //! météo reçus du serveur (A-11). Logique pure dans [`crate::ciel`].
 //!
-//! - **Ciel** : dôme autour de la caméra, au plan lointain (`ciel.wesl`).
+//! - **Ciel** : dôme autour de l'œil, au plan lointain (`ciel.wesl`).
 //! - **Lumière** : le soleil (ou la lune) est la seule lumière directionnelle ;
 //!   ses ombres en cascades suivent la distance de la caméra au sol.
 //! - **Brouillard** : de la couleur de l'horizon, à la visibilité du jour ; il
@@ -12,7 +12,7 @@
 //! Tout cela n'existe qu'au sol (relief visible) : sur la carte et le globe, rien ne change.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::light::{
     CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver,
 };
@@ -28,14 +28,18 @@ use beta1_common::geo::Pos;
 use beta1_common::geodesie::geo_de;
 use beta1_common::heure::a_l_heure;
 
-use crate::app::{CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
+use crate::app::{CALQUE_SANS_REFLET, CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
 use crate::ciel::{self, Eclairage};
+use crate::options::effets::Effet;
 use crate::orages::Foudre;
 
 /// Particules de pluie ou de neige au plus.
 const PARTICULES: u32 = 6000;
 /// Côté de la boîte des particules (m).
 const BOITE: f32 = 36.0;
+/// Taille du soleil pour la pénombre des ombres douces, dans l'unité de Bevy : un peu plus que le vrai, dont le bord ne
+/// se verrait pas ; bien plus, une ombre se détacherait du pied de ce qui la porte.
+const PENOMBRE: f32 = 6.0;
 /// Pluie et neige visibles seulement sous cette distance de la caméra au point visé (m).
 const PRES: f32 = 900.0;
 
@@ -279,6 +283,7 @@ fn creer(
         NotShadowCaster,
         NotShadowReceiver,
         Pluie,
+        RenderLayers::layer(CALQUE_SANS_REFLET),
     ));
 }
 
@@ -375,6 +380,7 @@ pub(crate) fn appliquer(
         if l.shadow_maps_enabled != ombres {
             l.shadow_maps_enabled = ombres;
         }
+        l.soft_shadow_size = reglages.effets.a(Effet::OmbresDouces).then_some(PENOMBRE);
         if ombres && let Some(c) = phases.cascader(dist, reglages.cascades) {
             commands.entity(ent).insert(c);
         }

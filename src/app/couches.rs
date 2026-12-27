@@ -1,5 +1,7 @@
 //! Couches plates de la carte : tuiles de fond, contrôle, densités, population ; territoires.
 
+use bevy::camera::visibility::RenderLayers;
+
 #[allow(unused_imports)]
 use super::*;
 use crate::calques::ParCommune;
@@ -191,7 +193,13 @@ pub(super) fn couche(
 ) -> Couche {
     let materiau = mats.add(MatPlat::new(image.clone(), ordre));
     let entite = commands
-        .spawn((Mesh3d(quad.0.clone()), MeshMaterial3d(materiau.clone()), Transform::default(), Visibility::Hidden))
+        .spawn((
+            Mesh3d(quad.0.clone()),
+            MeshMaterial3d(materiau.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            RenderLayers::layer(CALQUE_SANS_REFLET),
+        ))
         .id();
     Couche { entite, image, materiau, drape: None }
 }

@@ -25,6 +25,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import beta1_client::shaders::effets::{LUMINANCE, grain, lisser, relief};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var couleurs: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var echantillon: sampler;
@@ -79,35 +80,6 @@ var<private> SURFACES: array<vec4<f32>, 31> = array<vec4<f32>, 31>(
     vec4(0.25, 0.0, 0.8, 0.0),   // vitrail
     vec4(0.08, 0.0, 0.0, 0.0),   // vitre
 );
-
-// Tirage dans [0, 1[ d'un nœud de la grille du bruit (PCG 3D).
-fn noeud(p: vec3<i32>) -> f32 {
-    var v = bitcast<vec3<u32>>(p) * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v ^= v >> vec3(16u);
-    v.x += v.y * v.z;
-    return f32(v.x >> 16u) / 65536.0;
-}
-
-// Bruit de valeur, lissé entre les nœuds.
-fn grain(p: vec3<f32>) -> f32 {
-    let i = vec3<i32>(floor(p));
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let bas = mix(
-        mix(noeud(i), noeud(i + vec3(1, 0, 0)), u.x),
-        mix(noeud(i + vec3(0, 1, 0)), noeud(i + vec3(1, 1, 0)), u.x),
-        u.y,
-    );
-    let haut = mix(
-        mix(noeud(i + vec3(0, 0, 1)), noeud(i + vec3(1, 0, 1)), u.x),
-        mix(noeud(i + vec3(0, 1, 1)), noeud(i + vec3(1, 1, 1)), u.x),
-        u.y,
-    );
-    return mix(bas, haut, u.z);
-}
 
 // Bruit de `n` octaves, dans [0, 1], centré sur 0,5.
 fn bruit(p: vec3<f32>, n: i32) -> f32 {
@@ -191,6 +163,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var c = pbr_input.material.base_color.rgb;
     var alpha = 1.0;
     var reflet = 0.25;
+    var motif = 1.0;
     if couche >= AJOUREES {
         let texel = textureSampleGrad(ajours, echantillon, in.uv, couche - AJOUREES, dx, dy);
         c *= texel.rgb / 0.4;
@@ -200,9 +173,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     } else {
         let s = SURFACES[min(couche, VITRE)];
         if couche < VITRE {
-            c *= textureSampleGrad(couleurs, echantillon, in.uv, couche, dx, dy).rgb / 0.4;
+            let texel = textureSampleGrad(couleurs, echantillon, in.uv, couche, dx, dy).rgb / 0.4;
+            c *= texel;
+            motif = dot(texel, LUMINANCE);
             let r = textureSampleGrad(reliefs, echantillon, in.uv, couche, dx, dy).rg * 2.0 - 1.0;
-            pbr_input.N = creuser(pbr_input.N, r, s.z, dpx, dpy, dx, dy);
+            pbr_input.N = creuser(pbr_input.N, r * relief(), s.z * relief(), dpx, dpy, dx, dy);
         }
         if couche < VITRAIL {
             // Repère de la tile : le même quand l'origine du rendu est recalée.
@@ -216,7 +191,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             let force = f32(mesh_functions::get_tag(in.instance_index)) / FORCE_MAX;
             pbr_input.material.emissive = vec4(LAMPE * sale * force * 0.8, 0.0);
         }
-        pbr_input.material.perceptual_roughness = s.x;
+        // Les vitres gardent leur éclat ; le reste, mat sans les cartes de rugosité.
+        pbr_input.material.perceptual_roughness = lisser(select(0.9, s.x, couche >= VITRAIL), s.x, motif);
         pbr_input.material.metallic = s.y;
     }
     c = passer(c);

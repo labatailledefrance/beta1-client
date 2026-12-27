@@ -22,7 +22,11 @@ pub(crate) trait Preference: Resource<Mutability = Mutable> + Clone + PartialEq 
 impl Preference for Graphismes {
     const FICHIER: &'static str = "graphismes";
     fn relire(texte: &str) -> Graphismes {
-        Graphismes::lire(texte)
+        let mut g = Graphismes::lire(texte);
+        if let Ok(liste) = std::env::var("LBDF_EFFETS") {
+            g.effets = super::effets::Effets::seuls(&liste);
+        }
+        g
     }
     fn garder(&self) -> String {
         self.ecrire()
