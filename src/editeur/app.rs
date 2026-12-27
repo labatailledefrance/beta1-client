@@ -20,12 +20,12 @@ use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContext
 
 use crate::app::{DonneesRes, EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
 use crate::charte;
-use crate::ciel_rendu::HeureImposee;
+use crate::ciel_rendu::{HeureImposee, ImposerHeure};
 use crate::constructions::{
     Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, pistes, placer, ponts,
     terrain_refuse,
 };
-use crate::interface::InterfaceExterne;
+use crate::interface::{InterfaceExterne, Occuper};
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 use crate::vehicules::{PosesVehicules, VehiculesRes};
@@ -943,10 +943,10 @@ fn interface(
     mut ed: ResMut<Edition>,
     types: Res<Types>,
     state: Res<StateRes>,
-    mut externe: ResMut<InterfaceExterne>,
+    (externe, mut occuper): (Res<InterfaceExterne>, MessageWriter<Occuper>),
     (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
     temps: Res<Time>,
-    mut heure: ResMut<HeureImposee>,
+    (heure, mut imposer): (Res<HeureImposee>, MessageWriter<ImposerHeure>),
     (terrain, fenetres, cameras): (Res<Terrain>, Query<&Window>, Query<(&Camera, &GlobalTransform)>),
     jugement: Res<Jugement>,
     (mut atelier, donnees): (ResMut<Atelier>, Res<DonneesRes>),
@@ -964,7 +964,7 @@ fn interface(
     // Heure du serveur dans le territoire de la vue : celle que le curseur montre sans heure imposée.
     let maintenant = vue.0.as_ref().map(|v| v.centre.tile.zone()).zip(state.0.heure(0.0));
     let panneaux = [
-        barre(&mut ui, &ed, &state, (&mut heure, maintenant), &mut actions),
+        barre(&mut ui, &ed, &state, ((&heure, &mut imposer), maintenant), &mut actions),
         aide(&mut ui, &ed),
         palette(&mut ui, &mut ed, &types, &mut actions),
         objets(&mut ui, &ed, &types, refusees, (&mut atelier, &sources), &mut actions),
@@ -1005,8 +1005,9 @@ fn interface(
     }
     // Un champ de saisie, ou Ctrl enfoncé (Ctrl+S, Ctrl+D…) : les lettres ne bougent pas la caméra.
     let clavier = ctx.egui_wants_keyboard_input() || ctx.input(|i| i.modifiers.command);
-    if externe.souris != souris || externe.clavier != clavier {
-        *externe = InterfaceExterne { souris, clavier };
+    let occupee = InterfaceExterne { souris, clavier };
+    if *externe != occupee {
+        occuper.write(Occuper(occupee));
     }
     let monde = Monde {
         vue: vue.0.as_ref(),
@@ -1158,11 +1159,14 @@ fn raccourcis(ctx: &egui::Context, ed: &Edition, actions: &mut Vec<Action>) {
     }
 }
 
+/// L'heure imposée au ciel, et de quoi la changer.
+type HeureDuCiel<'a, 'w> = (&'a HeureImposee, &'a mut MessageWriter<'w, ImposerHeure>);
+
 fn barre(
     racine: &mut egui::Ui,
     ed: &Edition,
     state: &StateRes,
-    (heure, maintenant): (&mut HeureImposee, Option<(u8, i64)>),
+    (heure, maintenant): (HeureDuCiel, Option<(u8, i64)>),
     actions: &mut Vec<Action>,
 ) -> egui::Rect {
     let r = egui::Panel::top("barre").show(racine, |ui| {
@@ -1220,7 +1224,7 @@ fn barre(
 
 /// Heure du ciel : un curseur sur l'heure légale du territoire (le quart d'heure), pour
 /// l'éclairage seulement ; sans geste, il suit l'heure du serveur.
-fn curseur_heure(ui: &mut egui::Ui, heure: &mut HeureImposee, serveur: f32) {
+fn curseur_heure(ui: &mut egui::Ui, (heure, imposer): HeureDuCiel, serveur: f32) {
     ui.label("Heure");
     let mut h = heure.0.unwrap_or(serveur);
     ui.spacing_mut().slider_width = 240.0;
@@ -1231,14 +1235,14 @@ fn curseur_heure(ui: &mut egui::Ui, heure: &mut HeureImposee, serveur: f32) {
         }))
         .on_hover_text("Heure légale du territoire affiché : l'éclairage seulement, le scénario ne change pas");
     if curseur.changed() {
-        heure.0 = Some(h);
+        imposer.write(ImposerHeure(Some(h)));
     }
     if ui
         .add_enabled(heure.0.is_some(), egui::Button::new("Heure du serveur"))
         .on_hover_text("Reprendre l'heure réelle de la partie")
         .clicked()
     {
-        heure.0 = None;
+        imposer.write(ImposerHeure(None));
     }
 }
 

@@ -1,12 +1,15 @@
 //! Réglages du joueur (menu d'options) : graphismes, un réglage à la fois, volumes du son
 //! par catégorie, et touches du clavier réattribuables. Logique pure : valeurs par défaut,
 //! bornes, conflits, lecture et écriture des fichiers de préférences (`graphismes`, `sons`,
-//! `touches`). Le menu et l'application au rendu sont dans `interface::options` ; les
-//! réglages d'accessibilité dans [`crate::accessibilite`].
+//! `touches`) ; leur mise en place et leurs changements en jeu sont dans `reglages`. Le menu et
+//! l'application au rendu sont dans `interface::options` ; les réglages d'accessibilité dans
+//! [`crate::accessibilite`].
 //!
 //! Les touches sont des positions physiques ([`KeyCode`]) : Z, Q, S, D sur un clavier
 //! AZERTY sont W, A, S, D en QWERTY. Leur nom à l'écran est celui que le clavier du
 //! joueur y imprime, appris quand il les presse ([`Touches::etiquette`]).
+
+pub(crate) mod reglages;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};

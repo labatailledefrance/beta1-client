@@ -230,13 +230,23 @@ pub struct InterfacePlugin {
     pub jeu: bool,
 }
 
-/// Interface de l'éditeur de scénario, qu'il met à jour à chaque image.
-#[derive(Resource, Default)]
+/// Interface de l'éditeur de scénario, qui l'annonce ([`Occuper`]).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InterfaceExterne {
     /// Le curseur y est : compté dans [`SourisSurInterface`] (ni clic ni glisser au monde).
     pub souris: bool,
     /// Elle prend le clavier (champ de saisie) : ni déplacement de la caméra ni touches 1 à 6.
     pub clavier: bool,
+}
+
+/// L'interface de l'éditeur prend la souris ou le clavier, ou les rend : à l'image suivante.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Occuper(pub InterfaceExterne);
+
+fn occuper(mut lus: MessageReader<Occuper>, mut externe: ResMut<InterfaceExterne>) {
+    if let Some(x) = lus.read().last() {
+        *externe = x.0;
+    }
 }
 
 impl Plugin for InterfacePlugin {
@@ -250,6 +260,8 @@ impl Plugin for InterfacePlugin {
             .init_resource::<Affichage>()
             .init_resource::<SourisSurInterface>()
             .init_resource::<InterfaceExterne>()
+            .add_message::<Occuper>()
+            .add_systems(PreUpdate, occuper)
             .init_resource::<Toast>()
             .init_resource::<Suivi>()
             .init_resource::<HauteurVisee>()

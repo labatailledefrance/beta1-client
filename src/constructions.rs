@@ -94,7 +94,9 @@ impl Plugin for ConstructionsPlugin {
             .init_resource::<Pose>()
             .init_resource::<PosesConstructions>()
             .init_resource::<sommets::Sommets>()
-            .insert_non_send(Requetes::<ReqConstructions>::new());
+            .insert_non_send(Requetes::<ReqConstructions>::new())
+            .add_message::<Prendre>()
+            .add_systems(PreUpdate, prendre);
     }
 }
 
@@ -193,6 +195,30 @@ pub(crate) enum Outil {
 pub(crate) enum Onglet {
     Categorie(Categorie),
     Plans,
+}
+
+/// Le joueur choisit dans le catalogue de l'affichage Construction : en main à l'image suivante.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Prendre {
+    /// Cet onglet s'ouvre, cet outil en main.
+    Onglet(Onglet, Outil),
+    /// Cet outil, à la place de celui qui est en main.
+    Outil(Outil),
+    /// Cet outil, ou rien s'il est déjà en main.
+    Basculer(Outil),
+}
+
+fn prendre(mut lus: MessageReader<Prendre>, mut pose: ResMut<Pose>) {
+    for x in lus.read() {
+        match *x {
+            Prendre::Onglet(onglet, outil) => {
+                pose.onglet = onglet;
+                pose.prendre(outil);
+            }
+            Prendre::Outil(outil) => pose.prendre(outil),
+            Prendre::Basculer(outil) => pose.basculer(outil),
+        }
+    }
 }
 
 /// Affichage Construction : onglet, ce qui est en main, cap libre, et ce qui se poserait sous la
@@ -1129,7 +1155,7 @@ pub(crate) fn pictogrammes(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
     mut noeuds: Query<(&Pictogramme, &mut Node, &Children)>,
-    mut icones: Query<&mut crate::icones::Icone>,
+    icones: Query<&crate::icones::Icone>,
     transforms: Query<&GlobalTransform>,
     mut fait: Local<bool>,
 ) {
@@ -1170,10 +1196,8 @@ pub(crate) fn pictogrammes(
                 n.left = px(ecran.x / k - COTE_PICTOGRAMME / 2.0);
                 n.top = px(ecran.y / k - COTE_PICTOGRAMME);
                 let voulue = crate::icones::Icone::de("chantiers", cause);
-                if let Some(mut i) = enfants.first().and_then(|e| icones.get_mut(*e).ok())
-                    && *i != voulue
-                {
-                    *i = voulue;
+                if let Some(&e) = enfants.first().filter(|e| icones.get(**e).is_ok_and(|i| *i != voulue)) {
+                    commands.entity(e).insert(voulue);
                 }
             }
             None => {

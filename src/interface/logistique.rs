@@ -23,7 +23,7 @@ use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::cargaison::{Contenu, Ligne, Mots, Porteur, Ressource};
 use crate::charte::*;
-use crate::constructions::{Onglet, Outil, Pose};
+use crate::constructions::{Onglet, Outil, Pose, Prendre};
 use crate::nombres::arrondi;
 use crate::terrain::Terrain;
 
@@ -152,7 +152,7 @@ pub(super) fn reconstruire(
     state: Res<StateRes>,
     souris: Res<ButtonInput<MouseButton>>,
     mut a: ResMut<Affichage>,
-    mut pose: ResMut<Pose>,
+    mut prendre: MessageWriter<Prendre>,
     (mut suivi, mut viser): (ResMut<Suivi>, MessageWriter<crate::app::Viser>),
     mut boutons: Query<(&BoutonReconstruire, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
@@ -172,8 +172,7 @@ pub(super) fn reconstruire(
     let (Some(p), Some((genre, t))) = (ruine, chantier) else { return };
     suivi.0 = None;
     viser.write(crate::app::Viser::centre(p));
-    pose.onglet = Onglet::Categorie(t.categorie);
-    pose.prendre(Outil::Element(genre as u16));
+    prendre.write(Prendre::Onglet(Onglet::Categorie(t.categorie), Outil::Element(genre as u16)));
     *a = Affichage::Construction;
 }
 

@@ -336,6 +336,7 @@ impl Plugin for NucleairePlugin {
                 camera_essai.after(crate::app::placer_camera).before(crate::ciel_rendu::appliquer),
                 (declencher, animer)
                     .chain()
+                    .before(crate::volumes::Reception)
                     .after(camera_essai)
                     .after(crate::app::placer_camera)
                     .after(crate::app::EtapeImage::Modeles),
@@ -751,7 +752,8 @@ fn animer(
     vue: Res<VueRes>,
     terrain: Res<Terrain>,
     mut n: ResMut<Nucleaire>,
-    mut cameras: Query<(Entity, &Transform, &Projection, Option<&mut Volumes>), With<CameraPrincipale>>,
+    cameras: Query<(&Transform, &Projection), With<CameraPrincipale>>,
+    mut dessiner: MessageWriter<crate::volumes::Dessiner>,
     mut lumieres: Query<(&mut PointLight, &mut Transform), Without<CameraPrincipale>>,
     mut mats: ResMut<Assets<crate::rendu::MatArbre>>,
     relief: Option<Res<crate::volumes::ReliefVolumes>>,
@@ -764,7 +766,7 @@ fn animer(
 ) {
     let n = &mut *n;
     let Some(v) = &vue.0 else { return };
-    let Ok((cam, ct, proj, vol)) = cameras.single_mut() else { return };
+    let Ok((ct, proj)) = cameras.single() else { return };
     let s = &state.0;
     let m = s.meteo;
     // Éclairage du ciel de l'heure (mêmes couleurs que le ciel et les nuages du dôme).
@@ -824,12 +826,7 @@ fn animer(
     n.reprojeter(&mut u, clip_de_monde, camera);
     panaches.poser(&mut u, v);
     u.allumer();
-    match vol {
-        Some(mut vv) => *vv = u,
-        None => {
-            commands.entity(cam).insert(u);
-        }
-    }
+    dessiner.write(crate::volumes::Dessiner(u));
     if let Some(h) = &terrain.mat_arbres
         && let Some(mut mat) = mats.get_mut(h)
         && (mat.extension.souffle.pied != souffle.pied || souffle.pied.w > 0.5)

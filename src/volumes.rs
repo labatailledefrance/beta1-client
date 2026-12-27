@@ -20,7 +20,6 @@ use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d};
 use bevy::prelude::*;
-use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
 };
@@ -32,6 +31,7 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::ciel::Eclairage;
+use crate::plein_ecran::{self, ParFormat, description, dessiner, effacer};
 
 /// Côté de la texture de bruit (voxels).
 const BRUIT: u32 = 128;
@@ -73,7 +73,7 @@ impl Nuee {
     }
 }
 
-/// Réglages de l'image, en uniformes (posés par `crate::nucleaire` sur la caméra principale).
+/// Réglages de l'image, en uniformes (demandés par `crate::nucleaire`, [`Dessiner`] ; posés sur la caméra principale).
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType, Default, Debug)]
 #[extract_app(RenderApp)]
 pub struct Volumes {
@@ -208,15 +208,42 @@ impl Plugin for VolumesPlugin {
             bevy::render::extract_resource::ExtractResourcePlugin::<ReliefVolumes>::default(),
             bevy::render::extract_resource::ExtractResourcePlugin::<FeuxVolumes>::default(),
         ))
-        .add_systems(Startup, creer_cartes);
+        .add_message::<Dessiner>()
+        .add_systems(Startup, creer_cartes)
+        .add_systems(Update, recevoir.in_set(Reception));
         let Some(r) = app.get_sub_app_mut(RenderApp) else { return };
         r.add_systems(RenderStartup, pipeline)
             .add_systems(Render, preparer.in_set(RenderSystems::Prepare))
             .add_systems(Render, textures.in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
-                passe.in_set(Core3dSystems::PostProcess).after(tonemapping).before(crate::pixel::passe),
+                passe
+                    .in_set(Core3dSystems::PostProcess)
+                    .after(tonemapping)
+                    .before(plein_ecran::passe::<crate::pixel::Pixel>),
             );
+    }
+}
+
+/// Ce que la passe dessine à cette image, écrit avant [`Reception`].
+#[derive(Message, Clone, Copy)]
+pub struct Dessiner(pub Volumes);
+
+/// La caméra du monde prend ce qu'elle dessine ([`Dessiner`], phase Update).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reception;
+
+fn recevoir(
+    mut lus: MessageReader<Dessiner>,
+    mut cameras: Query<(Entity, Option<&mut Volumes>), With<crate::app::CameraPrincipale>>,
+    mut commands: Commands,
+) {
+    let (Some(&Dessiner(u)), Ok((camera, volumes))) = (lus.read().last(), cameras.single_mut()) else { return };
+    match volumes {
+        Some(mut v) => *v = u,
+        None => {
+            commands.entity(camera).insert(u);
+        }
     }
 }
 
@@ -244,8 +271,7 @@ pub(crate) struct VolumesPipeline {
     layout_compose: BindGroupLayoutDescriptor,
     volume: CachedRenderPipelineId,
     temps: CachedRenderPipelineId,
-    desc_compose: RenderPipelineDescriptor,
-    par_format: std::collections::HashMap<TextureFormat, CachedRenderPipelineId>,
+    compose: ParFormat,
     bruit: TextureView,
     lineaire: Sampler,
     proche: Sampler,
@@ -304,17 +330,14 @@ fn pipeline(
         Some(ColorTargetState { format: FORMAT, blend: None, write_mask: ColorWrites::ALL }),
         Some(ColorTargetState { format: FORMAT_DISTANCE, blend: None, write_mask: ColorWrites::ALL }),
     ];
-    let desc_temps = RenderPipelineDescriptor {
-        label: Some("volumes_temps".into()),
-        layout: vec![layout_temps.clone()],
-        vertex: plein.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: assets.load("embedded://beta1_client/shaders/volumes_temps.wesl"),
-            targets: deux_cibles.clone(),
-            ..default()
-        }),
-        ..default()
+    let shader = |nom: &str| assets.load(format!("embedded://beta1_client/shaders/{nom}.wesl"));
+    let vers_deux_cibles = |mut d: RenderPipelineDescriptor| {
+        if let Some(f) = d.fragment.as_mut() {
+            f.targets.clone_from(&deux_cibles);
+        }
+        d
     };
+    let desc_temps = description("volumes_temps", shader("volumes_temps"), &layout_temps, &plein);
     let layout_compose = BindGroupLayoutDescriptor::new(
         "volumes_compose_layout",
         &BindGroupLayoutEntries::sequential(
@@ -330,32 +353,8 @@ fn pipeline(
             ),
         ),
     );
-    let desc_volume = RenderPipelineDescriptor {
-        label: Some("volumes".into()),
-        layout: vec![layout.clone()],
-        vertex: plein.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: assets.load("embedded://beta1_client/shaders/volumes.wesl"),
-            targets: deux_cibles,
-            ..default()
-        }),
-        ..default()
-    };
-    let desc_compose = RenderPipelineDescriptor {
-        label: Some("volumes_compose".into()),
-        layout: vec![layout_compose.clone()],
-        vertex: plein.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: assets.load("embedded://beta1_client/shaders/volumes_compose.wesl"),
-            targets: vec![Some(ColorTargetState {
-                format: TextureFormat::Rgba8UnormSrgb,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
-            ..default()
-        }),
-        ..default()
-    };
+    let desc_volume = description("volumes", shader("volumes"), &layout, &plein);
+    let desc_compose = description("volumes_compose", shader("volumes_compose"), &layout_compose, &plein);
     // Bruit 3D, calculé une fois.
     let debut = std::time::Instant::now();
     let donnees = bruit_3d(BRUIT);
@@ -391,8 +390,8 @@ fn pipeline(
         ..default()
     });
     commands.insert_resource(VolumesPendant {
-        desc_volume,
-        desc_temps,
+        desc_volume: vers_deux_cibles(desc_volume),
+        desc_temps: vers_deux_cibles(desc_temps),
         layout,
         layout_temps,
         layout_compose,
@@ -434,8 +433,7 @@ fn preparer(
             layout_compose: pd.layout_compose.clone(),
             volume,
             temps,
-            desc_compose: pd.desc_compose.clone(),
-            par_format: Default::default(),
+            compose: ParFormat::new(pd.desc_compose.clone()),
             bruit: pd.bruit.clone(),
             lineaire: pd.lineaire.clone(),
             proche: pd.proche.clone(),
@@ -443,17 +441,8 @@ fn preparer(
         commands.remove_resource::<VolumesPendant>();
         return;
     }
-    let Some(mut p) = p else { return };
-    for v in &vues {
-        let f = v.target_format;
-        if !p.par_format.contains_key(&f) {
-            let mut d = p.desc_compose.clone();
-            if let Some(t) = d.fragment.as_mut().and_then(|fr| fr.targets.first_mut()).and_then(Option::as_mut) {
-                t.format = f;
-            }
-            let id = cache.queue_render_pipeline(d);
-            p.par_format.insert(f, id);
-        }
+    if let Some(mut p) = p {
+        p.compose.preparer(&cache, vues.iter());
     }
 }
 
@@ -521,18 +510,15 @@ pub(crate) fn passe(
         return;
     }
     let Some(p) = p else { return };
-    let Some(id) = p.par_format.get(&ev.target_format) else { return };
     let (Some(pl_volume), Some(pl_temps), Some(pl_compose), Some(u), Some(prof)) = (
         cache.get_render_pipeline(p.volume),
         cache.get_render_pipeline(p.temps),
-        cache.get_render_pipeline(*id),
+        p.compose.pret(&cache, ev),
         uni.uniforms().binding(),
         pre.depth_only_view(),
     ) else {
         return;
     };
-    let recorder = ctx.diagnostic_recorder();
-    let diagnostics = recorder.as_deref();
     // 1. Volume, en basse résolution.
     let bg = dev.create_bind_group(
         "volumes",
@@ -546,22 +532,8 @@ pub(crate) fn passe(
             &carte_feux.texture_view,
         )),
     );
-    {
-        let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-            label: Some("volumes"),
-            color_attachments: &[cible_de(&tex.nouveau.0.default_view), cible_de(&tex.nouveau.1.default_view)],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        // Temps de la passe pour `LBDF_MESURE`.
-        let span = diagnostics.pass_span(&mut rp, "volumes");
-        rp.set_pipeline(pl_volume);
-        rp.set_bind_group(0, &bg, &[idx.index()]);
-        rp.draw(0..3, 0..1);
-        span.end(&mut rp);
-    }
+    let cibles = [effacer(&tex.nouveau.0.default_view), effacer(&tex.nouveau.1.default_view)];
+    dessiner(&mut ctx, "volumes", &cibles, pl_volume, (&bg, idx.index()));
     // 2. Reprojection : l'image complète, dans l'historique courant.
     let bg = dev.create_bind_group(
         "volumes_temps",
@@ -575,21 +547,8 @@ pub(crate) fn passe(
             u.clone(),
         )),
     );
-    {
-        let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-            label: Some("volumes_temps"),
-            color_attachments: &[cible_de(&tex.courant.0.default_view), cible_de(&tex.courant.1.default_view)],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        let span = diagnostics.pass_span(&mut rp, "volumes_temps");
-        rp.set_pipeline(pl_temps);
-        rp.set_bind_group(0, &bg, &[idx.index()]);
-        rp.draw(0..3, 0..1);
-        span.end(&mut rp);
-    }
+    let cibles = [effacer(&tex.courant.0.default_view), effacer(&tex.courant.1.default_view)];
+    dessiner(&mut ctx, "volumes_temps", &cibles, pl_temps, (&bg, idx.index()));
     // 3. Composition, en pleine résolution.
     let post = cible.post_process_write();
     let bg = dev.create_bind_group(
@@ -605,29 +564,7 @@ pub(crate) fn passe(
             &p.lineaire,
         )),
     );
-    let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("volumes_compose"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    let span = diagnostics.pass_span(&mut rp, "volumes_compose");
-    rp.set_pipeline(pl_compose);
-    rp.set_bind_group(0, &bg, &[idx.index()]);
-    rp.draw(0..3, 0..1);
-    span.end(&mut rp);
-}
-
-/// Cible d'une passe, effacée puis écrite.
-fn cible_de(v: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
-    Some(RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: Operations::default() })
+    dessiner(&mut ctx, "volumes_compose", &[effacer(post.destination)], pl_compose, (&bg, idx.index()));
 }
 
 // ---------------------------------------------------------------------------- bruit 3D

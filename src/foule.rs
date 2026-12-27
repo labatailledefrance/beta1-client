@@ -22,11 +22,10 @@
 //! zombie a été touché, dos au tireur ; il reste au sol (affichage seulement, comme
 //! le veut ASSETS.md), [`MAX_CORPS`] au plus, les plus anciens retirés.
 
-use std::collections::VecDeque;
-
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::ecs::system::SystemParam;
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -385,164 +384,153 @@ fn abattus(state: Res<StateRes>, temps: Res<Time>, mut f: ResMut<FouleRes>) {
     }
 }
 
+/// Une entité de la foule : place, visibilité, image de l'animation, modèle.
+type Piece = (
+    &'static mut Transform,
+    &'static mut Visibility,
+    &'static mut MeshTag,
+    &'static mut Mesh3d,
+    &'static mut MeshMaterial3d<MatFoule>,
+);
+
+/// Les entités de la foule : celles qui existent prennent leur place de cette image, les autres naissent.
+#[derive(SystemParam)]
+pub(crate) struct Figurants<'w, 's> {
+    commands: Commands<'w, 's>,
+    pieces: Query<'w, 's, Piece, (With<Zombie3d>, Without<Camera3d>)>,
+}
+
+/// Un zombie, debout ou à terre, à cette image : son modèle, son étiquette ([`etiquette`]), sa place.
+struct Vu<'a> {
+    niveau: &'a Niveau,
+    etiquette: u32,
+    place: Transform,
+}
+
+impl Figurants<'_, '_> {
+    /// Montre `v` sur l'entité `e`, ou sur une neuve ; rend celle qui le montre.
+    fn montrer(&mut self, e: Option<Entity>, v: Vu) -> Entity {
+        let (mesh, mat, _) = v.niveau;
+        let Some(e) = e else {
+            let modele = (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), MeshTag::new(v.etiquette));
+            return self.commands.spawn((modele, v.place, Visibility::Inherited, Zombie3d)).id();
+        };
+        if let Ok((mut place, mut vis, mut tag, mut m3, mut mm)) = self.pieces.get_mut(e) {
+            *place = v.place;
+            tag.value = v.etiquette;
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
+            if m3.0 != *mesh {
+                m3.0 = mesh.clone();
+                mm.0 = mat.clone();
+            }
+        }
+        e
+    }
+
+    fn cacher(&mut self, e: Entity) {
+        if let Ok((_, mut vis, ..)) = self.pieces.get_mut(e)
+            && *vis != Visibility::Hidden
+        {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
+impl Variante {
+    /// Son modèle vu de la `camera`.
+    fn niveau(&self, pieds: Vec3, camera: Vec3) -> &Niveau {
+        &self.niveaux[usize::from(pieds.distance(camera) > LOIN)]
+    }
+}
+
 /// Pose les zombies de [`PosesZombies`] (après `dessiner`, dans `app`) : un pool
 /// d'entités, rendues invisibles quand leur zombie quitte la vue.
-#[allow(clippy::type_complexity)]
 pub(crate) fn poser(
-    mut commands: Commands,
     poses: Res<PosesZombies>,
     temps: Res<Time>,
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut f: ResMut<FouleRes>,
-    mut q: Query<
-        (&mut Transform, &mut Visibility, &mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatFoule>),
-        (With<Zombie3d>, Without<Camera3d>),
-    >,
+    mut figurants: Figurants,
 ) {
-    let f = &mut *f;
-    if f.variantes.is_empty() {
+    if !f.prete() {
         return;
     }
+    let f = &mut *f;
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
     let t = temps.elapsed_secs();
-    // Sortis de la vue : cachés, rendus au pool.
-    let presents: std::collections::HashSet<u16> = poses.zombies.iter().map(|p| p.n).collect();
     for e in f.retires.drain(..) {
-        commands.entity(e).despawn();
+        figurants.commands.entity(e).despawn();
     }
-    let FouleRes { vus, libres, variantes, en_feu, corps, tas, .. } = f;
-    vus.retain(|n, e| {
-        let garde = presents.contains(n);
-        if !garde {
-            if let Ok((_, mut vis, ..)) = q.get_mut(*e) {
-                *vis = Visibility::Hidden;
+    f.debout(&poses.zombies, camera, t, &mut figurants);
+    f.a_terre(&poses.corps, camera, t, &mut figurants);
+    f.en_tas(&poses.tas, camera, &mut figurants);
+}
+
+impl FouleRes {
+    /// Les zombies en vie. Ceux qui sortent de la vue sont cachés et rendus au pool.
+    fn debout(&mut self, zombies: &[PoseZombie], camera: Vec3, t: f32, figurants: &mut Figurants) {
+        let presents: HashSet<u16> = zombies.iter().map(|p| p.n).collect();
+        let FouleRes { vus, libres, variantes, en_feu, .. } = self;
+        vus.retain(|n, e| {
+            let garde = presents.contains(n);
+            if !garde {
+                figurants.cacher(*e);
+                libres.push(*e);
             }
-            libres.push(*e);
-        }
-        garde
-    });
-    for p in &poses.zombies {
-        // Graine du zombie : sa variante, sa teinte, sa taille, sa phase.
-        let graine = u32::from(p.n).wrapping_mul(2_654_435_761) >> 12;
-        let variante = match en_feu {
-            Some(v) if p.feu => v,
-            _ => &variantes[graine as usize % variantes.len()],
-        };
-        let loin = usize::from(p.pieds.distance(camera) > LOIN);
-        let (mesh, mat, vat) = &variante.niveaux[loin];
-        let rythme = 0.85 + (graine % 7) as f32 * 0.05;
-        let image = vat.image(animation(p.vitesse, p.chasse), t * rythme + f32::from(p.n) * 0.377, false);
-        let transform = Transform::from_translation(p.pieds)
-            .with_rotation(Quat::from_rotation_z(p.cap))
-            .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
-        let tag = etiquette(image, graine);
-        let e = *vus.entry(p.n).or_insert_with(|| match libres.pop() {
-            Some(e) => e,
-            None => commands
-                .spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(mat.clone()),
-                    MeshTag::new(tag),
-                    transform,
-                    Visibility::Inherited,
-                    Zombie3d,
-                ))
-                .id(),
+            garde
         });
-        // Entité créée à cette image : déjà à jour.
-        let Ok((mut tr, mut vis, mut mt, mut m3, mut mm)) = q.get_mut(e) else { continue };
-        *tr = transform;
-        mt.value = tag;
-        if *vis != Visibility::Inherited {
-            *vis = Visibility::Inherited;
-        }
-        if m3.0 != *mesh {
-            m3.0 = mesh.clone();
-            mm.0 = mat.clone();
-        }
-    }
-    // Corps : la chute (animation de mort), puis la dernière image ; cachés sur la carte.
-    let premier = corps.front().map_or(0, |c| c.id);
-    let mut poses_corps = vec![false; corps.len()];
-    for p in &poses.corps {
-        let Some(k) = p.id.checked_sub(premier).map(|k| k as usize).filter(|&k| k < corps.len()) else { continue };
-        poses_corps[k] = true;
-        let c = &mut corps[k];
-        let variante = &variantes[c.graine as usize % variantes.len()];
-        let (mesh, mat, vat) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
-        let tag = etiquette(vat.image(Animation::Mort, t - c.depuis, true), c.graine);
-        let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(c.cap));
-        match c.e.and_then(|e| q.get_mut(e).ok()) {
-            Some((mut tr, mut vis, mut mt, mut m3, mut mm)) => {
-                *tr = transform;
-                mt.value = tag;
-                if *vis != Visibility::Inherited {
-                    *vis = Visibility::Inherited;
-                }
-                if m3.0 != *mesh {
-                    m3.0 = mesh.clone();
-                    mm.0 = mat.clone();
-                }
-            }
-            None => {
-                let e = commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(mat.clone()),
-                    MeshTag::new(tag),
-                    transform,
-                    Visibility::Inherited,
-                    Zombie3d,
-                ));
-                c.e = Some(e.id());
-            }
+        for p in zombies {
+            // Graine du zombie : sa variante, sa teinte, sa taille, sa phase.
+            let graine = u32::from(p.n).wrapping_mul(2_654_435_761) >> 12;
+            let variante = match en_feu {
+                Some(v) if p.feu => v,
+                _ => &variantes[graine as usize % variantes.len()],
+            };
+            let niveau = variante.niveau(p.pieds, camera);
+            let rythme = 0.85 + (graine % 7) as f32 * 0.05;
+            let image = niveau.2.image(animation(p.vitesse, p.chasse), t * rythme + f32::from(p.n) * 0.377, false);
+            let place = Transform::from_translation(p.pieds)
+                .with_rotation(Quat::from_rotation_z(p.cap))
+                .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
+            let e = vus.get(&p.n).copied().or_else(|| libres.pop());
+            vus.insert(p.n, figurants.montrer(e, Vu { niveau, etiquette: etiquette(image, graine), place }));
         }
     }
-    // Tas : la dernière image de la mort, sans animation ; entités en trop cachées.
-    for (k, p) in poses.tas.iter().enumerate() {
-        let variante = &variantes[p.graine as usize % variantes.len()];
-        let (mesh, mat, vat) = &variante.niveaux[usize::from(p.pieds.distance(camera) > LOIN)];
-        let tag = etiquette(vat.image(Animation::Mort, 60.0, true), p.graine);
-        let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
-        match tas.get(k).and_then(|e| q.get_mut(*e).ok()) {
-            Some((mut tr, mut vis, mut mt, mut m3, mut mm)) => {
-                *tr = transform;
-                mt.value = tag;
-                if *vis != Visibility::Inherited {
-                    *vis = Visibility::Inherited;
-                }
-                if m3.0 != *mesh {
-                    m3.0 = mesh.clone();
-                    mm.0 = mat.clone();
-                }
-            }
-            None => {
-                let e = commands
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(mat.clone()),
-                        MeshTag::new(tag),
-                        transform,
-                        Visibility::Inherited,
-                        Zombie3d,
-                    ))
-                    .id();
-                tas.push(e);
+
+    /// Les corps : la chute (animation de mort), puis la dernière image ; cachés sur la carte.
+    fn a_terre(&mut self, poses: &[PoseCorps], camera: Vec3, t: f32, figurants: &mut Figurants) {
+        let premier = self.corps.front().map_or(0, |c| c.id);
+        let mut montres = vec![false; self.corps.len()];
+        for p in poses {
+            let rang = p.id.checked_sub(premier).map(|k| k as usize);
+            let Some(k) = rang.filter(|&k| k < montres.len()) else { continue };
+            montres[k] = true;
+            let c = &mut self.corps[k];
+            let niveau = self.variantes[c.graine as usize % self.variantes.len()].niveau(p.pieds, camera);
+            let image = niveau.2.image(Animation::Mort, t - c.depuis, true);
+            let place = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(c.cap));
+            c.e = Some(figurants.montrer(c.e, Vu { niveau, etiquette: etiquette(image, c.graine), place }));
+        }
+        let caches = self.corps.iter().zip(montres).filter(|(_, montre)| !montre).filter_map(|(c, _)| c.e);
+        caches.for_each(|e| figurants.cacher(e));
+    }
+
+    /// Les tas : la dernière image de la mort, sans animation ; les entités en trop sont cachées.
+    fn en_tas(&mut self, poses: &[PoseTas], camera: Vec3, figurants: &mut Figurants) {
+        for (k, p) in poses.iter().enumerate() {
+            let niveau = self.variantes[p.graine as usize % self.variantes.len()].niveau(p.pieds, camera);
+            let image = niveau.2.image(Animation::Mort, 60.0, true);
+            let place = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
+            let vu = Vu { niveau, etiquette: etiquette(image, p.graine), place };
+            let e = figurants.montrer(self.tas.get(k).copied(), vu);
+            if k == self.tas.len() {
+                self.tas.push(e);
             }
         }
-    }
-    for e in tas.iter().skip(poses.tas.len()) {
-        if let Ok((_, mut vis, ..)) = q.get_mut(*e)
-            && *vis != Visibility::Hidden
-        {
-            *vis = Visibility::Hidden;
-        }
-    }
-    for (c, pose) in corps.iter().zip(poses_corps) {
-        if !pose
-            && let Some(Ok((_, mut vis, ..))) = c.e.map(|e| q.get_mut(e))
-            && *vis != Visibility::Hidden
-        {
-            *vis = Visibility::Hidden;
+        for &e in self.tas.iter().skip(poses.len()) {
+            figurants.cacher(e);
         }
     }
 }

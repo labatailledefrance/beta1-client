@@ -190,6 +190,7 @@ mod occupes;
 /// Foudre et tonnerre.
 mod orages;
 mod pixel;
+mod plein_ecran;
 /// Ce que chaque port peut recevoir, sur la carte.
 mod ports;
 /// Toutes les unités sur la carte et le globe (C-02).
