@@ -5,7 +5,7 @@ use beta1_common::protocol::{AeronefVue, Attelage, Consigne, PhaseVol, UniteVue}
 
 use crate::app::SelectionRes;
 use crate::commandement::PORTEE_EMBARQUER;
-use crate::selection::Selection;
+use crate::selection::{self, Selection};
 use crate::state::ClientState;
 
 const SANS_SOUTE: &str = "Cet aéronef ne prend pas de véhicule : il faut une soute ou une élingue";
@@ -14,6 +14,7 @@ const TROP_LOURD: &str = "Trop lourd pour l'élingue de cet hélicoptère";
 const DEJA_CHARGE: &str = "Cet hélicoptère a déjà un véhicule sous élingue";
 const PLEINE: &str = "Plus de place dans la soute avec les véhicules qui y sont";
 const CHARGE: &str = "Cet avion porte du fret, ou va en charger : c'est du fret ou des véhicules";
+const EAU: &str = "Sa soute est à l'eau ou au retardant : choisir d'abord le transport dans son armement";
 const ATTELE: &str = "Il faut d'abord dételer ce véhicule";
 
 /// Le véhicule `u` monte-t-il dans l'aéronef posé `a` ? Sinon, pourquoi.
@@ -32,6 +33,9 @@ pub fn monte(s: &ClientState, a: &AeronefVue, u: &UniteVue) -> Result<(), &'stat
     }
     if u.vehicule.is_some_and(|e| e.attelage != Attelage::Libre) {
         return Err(ATTELE);
+    }
+    if !selection::transporte(t, a) {
+        return Err(EAU);
     }
     if a.fret.is_some() || a_du_fret(s, a) {
         return Err(CHARGE);
@@ -65,10 +69,19 @@ pub fn a_portee(s: &ClientState, sel: &Selection, unites: &[UniteVue]) -> bool {
     choisis.any(|u| poses().any(|a| a.pos.distance(u.pos) <= PORTEE_EMBARQUER && monte(s, a, u).is_ok()))
 }
 
-/// Pourquoi aucun de ces véhicules ne monte dans l'aéronef posé `a`.
-pub fn refus(s: &ClientState, a: &AeronefVue, vehicules: &[&UniteVue]) -> Option<&'static str> {
+/// Pourquoi aucun de ces véhicules, ni les soldats choisis (`soldats` : il y en a), ne monte dans l'aéronef posé `a`.
+pub fn refus(s: &ClientState, a: &AeronefVue, soldats: bool, vehicules: &[&UniteVue]) -> Option<&'static str> {
+    let t = s.catalogue.as_ref().and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+    if soldats && t.is_some_and(|t| t.places > 0 && !selection::transporte(t, a)) {
+        return Some(EAU);
+    }
     let refus: Vec<&'static str> = vehicules.iter().filter_map(|u| monte(s, a, u).err()).collect();
     refus.first().copied().filter(|_| refus.len() == vehicules.len())
+}
+
+/// Il a des passagers ou du fret à bord, ou va en charger : sa soute n'est pas à prendre.
+pub fn occupe(s: &ClientState, a: &AeronefVue) -> bool {
+    a.passagers > 0 || a.fret.is_some() || a_du_fret(s, a)
 }
 
 /// Cet aéronef a du fret à bord, d'après la dernière cargaison reçue.
@@ -100,8 +113,11 @@ impl ALarguer {
 }
 
 #[cfg(test)]
-mod tests {
-    use beta1_common::catalogue::{Catalogue, Elingue, Saut, SouteVehicules};
+pub(crate) mod tests {
+    use beta1_common::catalogue::{
+        Catalogue, Charge, Chargement, Elingue, Extinction, Fret, IdBombe, IdRessource, LargageEau, Saut,
+        SouteVehicules, TypeBombe,
+    };
     use beta1_common::protocol::{CargaisonVue, EtatVehicule, PassagerVue};
 
     use super::*;
@@ -126,6 +142,62 @@ mod tests {
         let etat =
             EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre, sans_conducteur: false };
         UniteVue { vehicule: Some(etat), ..u(numero, 4, [0.0, 0.0]) }
+    }
+
+    /// L'aéronef 0 du catalogue d'essai en bombardier d'eau : 20 largages, ou des passagers et du fret soute vide. Il est
+    /// posé, plein.
+    pub(crate) fn bombardier_d_eau() -> ClientState {
+        let mut x = contenu();
+        let charge = Charge {
+            rendement: 0.0,
+            hauteur: 0.0,
+            bruit: 0.0,
+            eclats: None,
+            incendiaire: None,
+            cratere: None,
+            nucleaire: false,
+        };
+        let extinction = Extinction { rayon: 9.0, duree: 30.0, retardant: false };
+        x.bombes = vec![TypeBombe {
+            id: "eau".into(),
+            munition: IdRessource(0),
+            portee_largage: 150.0,
+            vitesse: 60.0,
+            precision: 3.0,
+            ecart_sans_guidage: 5.0,
+            tous_temps: false,
+            charge,
+            nucleaire: None,
+            eau: Some(LargageEau { extinction, litres: 500.0, hauteur: 40.0 }),
+            fusee: None,
+        }];
+        x.aeronefs[0].chargements = vec![
+            Chargement { id: "eau-20".into(), bombe: Some(IdBombe(0)), nombre: 20 },
+            Chargement { id: "transport".into(), bombe: None, nombre: 0 },
+        ];
+        x.aeronefs[0].fret = Some(Fret { masse: 9000.0, volume: 60_000.0, citerne: 0.0, debit: 25.0, levage: 0.0 });
+        let plein = AeronefVue { emport: 20, ..avion() };
+        ClientState { catalogue: Some(Catalogue::new(x).unwrap()), aeronefs: vec![plein], ..ClientState::default() }
+    }
+
+    #[test]
+    fn un_bombardier_d_eau_ne_prend_du_monde_que_soute_vide() {
+        let s = bombardier_d_eau();
+        let c = s.catalogue.as_ref();
+        let sel = Selection([20].into());
+        let plein = s.aeronefs[0];
+        // Le transport choisi, tant que l'eau n'est pas partie : pas encore.
+        let se_vide = AeronefVue { chargement: 1, ..plein };
+        for a in [plein, AeronefVue { emport: 0, ..plein }, se_vide] {
+            assert!(!selection::on_y_monte(c, &a));
+            assert!(crate::commandement::porteurs_fret(&sel, &[], &[a], c).is_empty());
+            assert_eq!(refus(&s, &a, true, &[]), Some(EAU));
+        }
+        let vide = AeronefVue { emport: 0, ..se_vide };
+        assert!(selection::on_y_monte(c, &vide));
+        assert_eq!(crate::commandement::porteurs_fret(&sel, &[], &[vide], c), [20]);
+        assert_eq!(refus(&s, &vide, true, &[]), None);
+        assert!(!occupe(&s, &vide) && occupe(&s, &AeronefVue { passagers: 8, ..vide }));
     }
 
     #[test]
@@ -179,8 +251,8 @@ mod tests {
         let mut rien = Vec::new();
         monter(&mut rien, &sans, &a, &[&vbci(9)]);
         assert!(rien.is_empty());
-        assert_eq!(refus(&sans, &a, &[&vbci(9)]), Some(SANS_SOUTE));
-        assert_eq!((refus(&s, &a, &[&vbci(9)]), refus(&s, &a, &[])), (None, None));
+        assert_eq!(refus(&sans, &a, false, &[&vbci(9)]), Some(SANS_SOUTE));
+        assert_eq!((refus(&s, &a, false, &[&vbci(9)]), refus(&s, &a, true, &[])), (None, None));
         // Le bouton Embarquer s'allume pour lui, près de l'avion.
         let choisi = Selection([9].into());
         assert!(a_portee(&s, &choisi, &[vbci(9)]) && !a_portee(&sans, &choisi, &[vbci(9)]));

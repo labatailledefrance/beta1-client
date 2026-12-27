@@ -40,8 +40,18 @@ pub(super) struct TypeAeronef {
     pub(super) chargements: Vec<(String, String)>,
     /// Il porte du fret.
     pub(super) fret: bool,
+    /// Son chargement sans bombe, s'il en a un : il ne porte du fret qu'avec lui (bombardier d'eau).
+    pub(super) vide: Option<String>,
     /// Où il apponte.
     pub(super) appontage: Appontage,
+}
+
+impl TypeAeronef {
+    /// Il porte du fret avec ce chargement (`None` : celui par défaut).
+    pub(super) fn porte(&self, chargement: Option<&str>) -> bool {
+        let defaut = || self.chargements.first().map(|(id, _)| id.as_str());
+        self.fret && (self.vide.is_none() || self.vide.as_deref() == chargement.or_else(defaut))
+    }
 }
 
 /// Les ponts d'envol où se pose un aéronef.
@@ -168,6 +178,7 @@ impl Types {
                         .map(|x| (x.id.clone(), textes.texte(&format!("chargement-{}", x.id))))
                         .collect(),
                     fret: a.fret.is_some(),
+                    vide: a.chargements.iter().find(|x| x.bombe.is_none()).map(|x| x.id.clone()),
                     appontage: match &a.voilure_fixe {
                         None => Appontage::Tous,
                         Some(v) if v.embarque => Appontage::PorteAvions,
@@ -414,6 +425,7 @@ mod tests {
                     modele: None,
                     chargements: vec![],
                     fret: false,
+                    vide: None,
                     appontage: Appontage::Tous,
                 },
             )]),

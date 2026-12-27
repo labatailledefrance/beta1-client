@@ -835,16 +835,17 @@ fn nucleaire(c: &Catalogue, b: beta1_common::catalogue::IdBombe) -> bool {
     c.bombe(b).is_some_and(|t| t.nucleaire.is_some())
 }
 
-/// Le type d'aéronef `genre` a-t-il du fret (avion de transport) ?
-pub fn aeronef_a_fret(c: Option<&Catalogue>, genre: u16) -> bool {
-    c.and_then(|c| c.aeronefs().get(usize::from(genre))).is_some_and(|t| t.fret.is_some())
+/// L'aéronef `a` porte du fret (avion de transport), et sa soute est libre de ce qui l'en empêche.
+fn aeronef_a_fret(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
+    let t = c.and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+    t.is_some_and(|t| t.fret.is_some() && crate::selection::transporte(t, a))
 }
 
 /// Porteurs de fret de la sélection, par numéro : véhicules à fret et avions de transport,
 /// ceux qui exécutent `Charger`.
 pub fn porteurs_fret(sel: &Selection, unites: &[UniteVue], aeronefs: &[AeronefVue], c: Option<&Catalogue>) -> Vec<u32> {
     let mut v = vehicules_fret(sel, unites, c);
-    v.extend(aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && aeronef_a_fret(c, a.genre)).map(|a| a.numero));
+    v.extend(aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && aeronef_a_fret(c, a)).map(|a| a.numero));
     v.sort_unstable();
     v
 }
@@ -962,7 +963,7 @@ fn embarquement_possible(
         u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && crate::selection::a_des_places(c, u) && a_portee(u.pos)
     };
     exiger(
-        unites.iter().any(vehicule) || aeronefs.iter().any(|a| crate::selection::on_y_monte(a) && a_portee(a.pos)),
+        unites.iter().any(vehicule) || aeronefs.iter().any(|a| crate::selection::on_y_monte(c, a) && a_portee(a.pos)),
         "Aucun véhicule ni aéronef à l'arrêt, avec des places, à portée de la sélection, ni navire à quai.",
     )
 }
@@ -1148,6 +1149,7 @@ pub(crate) mod tests {
             sanitaire: false,
             reaffectation: None,
             infirmier: false,
+            mecanicien: None,
             respirateur: false,
             commandement: 0.0,
             ravitaillement: 0.0,

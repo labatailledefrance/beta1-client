@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beta1_common::catalogue::Catalogue;
+use beta1_common::catalogue::{Catalogue, TypeAeronef};
 
 use crate::textes::Textes;
 use beta1_common::geo::{Pos, TileId, cap_radians};
@@ -245,9 +245,18 @@ pub fn phase(p: PhaseVol) -> &'static str {
     }
 }
 
-/// On y monte à pied : posé, ou au treuil, sauf avec une charge suspendue à déposer.
-pub fn on_y_monte(a: &AeronefVue) -> bool {
-    a.phase == PhaseVol::Pose || a.phase == PhaseVol::Treuil && a.charge.is_none()
+/// On y monte à pied : posé, ou au treuil, sauf avec une charge suspendue à déposer ; des places, et une soute qui les
+/// laisse ([`transporte`]). Sans catalogue, on suppose des places.
+pub fn on_y_monte(c: Option<&Catalogue>, a: &AeronefVue) -> bool {
+    let arrete = a.phase == PhaseVol::Pose || a.phase == PhaseVol::Treuil && a.charge.is_none();
+    let t = c.and_then(|c| c.aeronefs().get(usize::from(a.genre)));
+    arrete && t.is_none_or(|t| t.places > 0 && transporte(t, a))
+}
+
+/// Il prend des passagers et du fret : toujours, sauf un bombardier d'eau, soute vide seulement
+/// ([`TypeAeronef::transporte`]), et vidée de ce qu'elle avait quand on l'a voulue ainsi.
+pub fn transporte(t: &TypeAeronef, a: &AeronefVue) -> bool {
+    t.transporte(a.chargement) && (a.emport == 0 || t.emport(a.chargement).is_some())
 }
 
 /// Il peut se tenir au treuil au-dessus d'un bâtiment (D-03) : pas avec une charge suspendue.
@@ -387,7 +396,7 @@ impl Selection {
         let (treuils, appareils): (Vec<&AeronefVue>, Vec<&AeronefVue>) =
             choisis.partition(|a| batiment.is_some() && chantier.is_none() && treuille(a, c));
         let numeros = |v: Vec<&AeronefVue>| -> Vec<u32> { v.into_iter().map(|a| a.numero).collect() };
-        let poses = aeronefs.iter().filter(|a| on_y_monte(a)).map(|a| (a.pos, RAYON_AERONEF, a.numero));
+        let poses = aeronefs.iter().filter(|a| on_y_monte(c, a)).map(|a| (a.pos, RAYON_AERONEF, a.numero));
         let arretes = unites
             .iter()
             .filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && a_des_places(c, u))
@@ -697,6 +706,7 @@ pub(crate) mod tests {
             sanitaire: false,
             reaffectation: None,
             infirmier: false,
+            mecanicien: None,
             respirateur: false,
             commandement: 0.0,
             ravitaillement: 0.0,

@@ -523,12 +523,15 @@ impl<'a> Contexte<'a> {
         Some((n, accostages.refus(n)))
     }
 
-    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est, ni les véhicules
-    /// choisis dans la soute de l'aéronef, ou sous lui.
+    /// Pourquoi un clic droit en `p` ne fait monter personne à bord du navire ou du train qui y est, ni les soldats et les
+    /// véhicules choisis dans l'aéronef, ou sous lui.
     pub fn refus_a_bord(&self, p: Pos) -> Option<&'static str> {
         match self.bord_sous(p) {
             Some((_, refus)) => refus,
-            None => crate::transport::refus(self.state, self.avion_sous(p)?, &self.vehicules_choisis()),
+            None => {
+                let soldats = self.unites.iter().any(|u| u.vehicule.is_none() && self.choisi(u.numero));
+                crate::transport::refus(self.state, self.avion_sous(p)?, soldats, &self.vehicules_choisis())
+            }
         }
     }
 
@@ -920,7 +923,7 @@ impl<'a> Contexte<'a> {
             let roulants = self.vehicules_choisis();
             let monte = |a: &AeronefVue| {
                 let prend = || roulants.iter().any(|u| crate::transport::monte(s, a, u).is_ok());
-                soldats && selection::on_y_monte(a) || a.phase == PhaseVol::Pose && prend()
+                soldats && selection::on_y_monte(c, a) || a.phase == PhaseVol::Pose && prend()
             };
             let poses = s.aeronefs.iter().filter(|a| !self.choisi(a.numero) && monte(a));
             v.extend(poses.map(|a| (a.pos.distance(p), Objet::Numero(a.numero))));
