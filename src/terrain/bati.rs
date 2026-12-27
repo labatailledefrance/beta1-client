@@ -12,6 +12,7 @@ use std::sync::Arc;
 use beta1_common::affichage::{Affichage, Style};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::paquets::Paquets;
+use beta1_common::piste::tiles_autour;
 use beta1_common::protocol::{BATIMENT_BRULE, BATIMENT_EFFONDRE};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -207,7 +208,8 @@ impl BatiPose {
         // Un bâtiment en détail tombe avec ses propres entités ; loin, les petits ne se voyaient pas.
         let detaille = |i: &u32| m.montre.as_ref().is_some_and(|c| c.caches.binary_search(i).is_ok());
         let visible = |i: u32| !contenu.loin || batiments::lointain(&bati.bats[i as usize], &bati.repli);
-        chutes.retain(|(i, _)| !detaille(i) && visible(*i));
+        // Un monument tombe de son côté ([`crate::monuments`]).
+        chutes.retain(|(i, avant)| !detaille(i) && visible(*i) && !bati.habille(*i, *avant));
         let (bati, sol, style, etats, c) =
             (bati.clone(), sol.clone(), style.clone(), self.etats.clone(), contenu.clone());
         let (eboulis, traces) = (self.eboulis.clone(), self.traces.clone());
@@ -309,6 +311,18 @@ impl BatiPose {
         for (m, _) in self.morceaux.iter_mut().zip(changes).filter(|(_, c)| *c) {
             m.version = m.version.wrapping_add(1);
         }
+    }
+}
+
+impl Terrain {
+    /// Le bâtiment `id`, habillé par un monument placé dans la tile `t`, est-il montré effondré ? `None` : sa tile n'est
+    /// pas chargée.
+    pub(crate) fn monument_effondre(&self, t: TileId, id: u64) -> Option<bool> {
+        tiles_autour(t).find_map(|v| {
+            let Some(Tuile::Prete { bati: Some(b), pose, .. }) = self.tiles.get(&v) else { return None };
+            let i = b.habilles().iter().find(|&&i| b.bats[i as usize].id == id)?;
+            Some(degre(pose.etat(*i)) == BATIMENT_EFFONDRE)
+        })
     }
 }
 
@@ -594,6 +608,21 @@ mod tests {
         let brulee = [voulus[0], voulus[1] | batiments::BRULE, 0, voulus[3]];
         p.montrer(brulee.into_iter(), morceau);
         assert_eq!(vu(&p)[0], (2, vec![(1, 0)]));
+    }
+
+    #[test]
+    fn un_monument_sait_si_son_batiment_est_effondre() {
+        let (ici, voisine) = (tile_en(146), tile_en(147));
+        let mut t = Terrain::default();
+        assert_eq!(t.monument_effondre(ici, 7), None, "rien n'est chargé");
+        let mut d = super::super::decodage::tests::decodee(voisine);
+        let bats = vec![bat(5, rect(0.0, 0.0, 12.0, 12.0)), bat(7, rect(40.0, 0.0, 12.0, 12.0))];
+        d.bati = Some(Bati::new(bats).avec_monuments(&[7].into()));
+        t.tiles.insert(voisine, Tuile::prete(d, 0));
+        assert_eq!((t.monument_effondre(ici, 7), t.monument_effondre(ici, 5)), (Some(false), None));
+        let Some(Tuile::Prete { pose, .. }) = t.tiles.get_mut(&voisine) else { panic!() };
+        pose.montrer([0, BATIMENT_EFFONDRE].into_iter(), |_| 0);
+        assert_eq!(t.monument_effondre(ici, 7), Some(true));
     }
 
     #[test]
