@@ -24,6 +24,7 @@ mod logistique;
 pub mod menu;
 mod monde;
 pub mod options;
+mod ordres;
 mod organigramme;
 pub(crate) mod parcours;
 pub mod patrouille;
@@ -58,7 +59,6 @@ use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::{ConnectionStatus, ordre};
 use crate::symboles::Symbole;
-use crate::transport::ALarguer;
 
 /// Hauteur de la barre des affichages (px).
 pub const BARRE: f32 = 52.0;
@@ -331,7 +331,7 @@ impl Plugin for InterfacePlugin {
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
-                ordres.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                ordres::ordres.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 patrouille::poser.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (construction::choisir, construction::outils).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 construction::fiche,
@@ -1209,149 +1209,6 @@ pub(crate) fn navire_a_debarquer(
     let n = commandement::navires::porteur(&sel.selection, &navires, c).filter(|_| sel.selection.0.len() == 1)?;
     let ailleurs = |x: &NavireVue| x.embarcations == 0 && !(x.unites > 0 && accostages.a_quai(n));
     navires.iter().any(|x| x.numero == n && ailleurs(x)).then_some(n)
-}
-
-/// Barre d'ordres : état des boutons, info-bulle, clics.
-#[allow(clippy::too_many_arguments)]
-fn ordres(
-    connection: Option<NonSend<Connection>>,
-    (state, accostages): (Res<StateRes>, Res<Accostages>),
-    (sel, mut saisie): (Res<SelectionRes>, ResMut<saisie::SaisieOrdre>),
-    souris: Res<ButtonInput<MouseButton>>,
-    mut toast: ResMut<Toast>,
-    mut patrouillage: ResMut<patrouille::Patrouillage>,
-    mut boutons: Query<(&BoutonOrdre, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
-    mut bulle: Query<(&mut Node, &Children), With<Bulle>>,
-    mut textes: Query<&mut Text>,
-    mut couleurs: Query<(&TexteOrdre, &mut TextColor)>,
-    a: Res<Affichage>,
-) {
-    let s = &state.0;
-    let c = s.catalogue.as_ref();
-    let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));
-    // Navires choisis : ils rejoignent, tiennent, débarquent et patrouillent ; les trains, sans patrouiller.
-    let navires: Vec<u32> =
-        sel.connues.navires(&s.navires).iter().map(|n| n.numero).filter(|n| sel.selection.0.contains(n)).collect();
-    let (flotte, trains) = (sel.connues.navires(&s.navires), s.trains_parmi(&sel.selection.0));
-    let engins = !commandement::navires::engins(&sel.selection, &flotte, c).is_empty();
-    let porteur = commandement::navires::porteur(&sel.selection, &flotte, c);
-    // Un avion de transport choisi sans engin : le bouton Navette est celui du largage.
-    let largage = !engins
-        && porteur.is_none()
-        && aeronefs.iter().any(|a| sel.selection.0.contains(&a.numero) && commandement::largueur(c, a.genre));
-    // Choisies de loin, sur la carte ou le globe, ou en haute mer : elles rejoignent et tiennent.
-    let proches = unites.iter().map(|u| u.numero).chain(aeronefs.iter().map(|a| a.numero)).chain(navires.clone());
-    let proches = proches.chain(trains.iter().copied());
-    let lointaines = crate::selection::lointaines(&sel.selection, proches, &s.de_loin());
-    let mut survol = None;
-    // La liste des lots couvre la barre : ni survol ni clic au travers.
-    let couverte = saisie.choisir_lot || saisie.fret.is_some();
-    let cargo = !crate::fret::cargos(s, &sel.selection.0).is_empty();
-    let vient = |n: &NavireVue| accostages.envoie_les_prendre(n.numero, &sel.selection, (&flotte, &aeronefs), c);
-    let on_y_monte = || accostages.ouverts().next().is_some() || flotte.iter().any(vient);
-    let a_quai = unites.iter().any(|u| sel.selection.0.contains(&u.numero)) && on_y_monte();
-    let en_soute = crate::transport::a_portee(s, &sel.selection, &unites);
-    let canon = c.is_some_and(|c| !crate::soutes::canons(c, &flotte, &sel.selection.0).is_empty());
-    for (b, r, mut fond, mut bord) in &mut boutons {
-        let dessus = r.cursor_over() && !couverte;
-        let ok = match b.0 {
-            Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer | Ordre::Patrouiller if !navires.is_empty() => Ok(()),
-            Ordre::Rejoindre | Ordre::Tenir | Ordre::Debarquer if !trains.is_empty() => Ok(()),
-            Ordre::Transborder if engins || porteur.is_some() => Ok(()),
-            Ordre::Charger if cargo => Ok(()),
-            Ordre::Embarquer if a_quai || en_soute => Ok(()),
-            Ordre::MissionDeFeu if canon => Ok(()),
-            Ordre::Rejoindre | Ordre::Tenir | Ordre::Securiser if !lointaines.is_empty() => Ok(()),
-            o => commandement::possible(o, &sel.selection, &unites, &aeronefs, c),
-        };
-        let vise = (saisie.viser == Some(b.0))
-            || (saisie.decontaminer && b.0 == Ordre::Decontaminer)
-            || (saisie.transvaser && b.0 == Ordre::Charger)
-            || (saisie.transborder != crate::interface::saisie::Transbordement::Non && b.0 == Ordre::Transborder)
-            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Circuit && b.0 == Ordre::Patrouiller)
-            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Frappe && b.0 == Ordre::Frapper)
-            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Largage && b.0 == Ordre::Larguer)
-            || (saisie.largage || patrouillage.actif && patrouillage.pose == patrouille::Pose::Navette)
-                && b.0 == Ordre::Transborder
-            || (patrouillage.actif && patrouillage.pose == patrouille::Pose::Feu && b.0 == Ordre::MissionDeFeu);
-        let (f, t) = match (&ok, vise, dessus) {
-            (_, true, _) => (AMI_FOND, AMI),
-            (Ok(()), _, true) => (ACTIF, PAPIER),
-            (Ok(()), _, false) => (CADRE, TRAIT),
-            (Err(_), _, _) => (PANNEAU, TRAIT),
-        };
-        if fond.0 != f {
-            fond.0 = f;
-        }
-        *bord = BorderColor::all(t);
-        let couleur = if ok.is_ok() { PAPIER } else { ETEINT };
-        for (t, mut c) in &mut couleurs {
-            if t.0 == b.0 && c.0 != couleur {
-                c.0 = couleur;
-            }
-        }
-        if dessus {
-            survol = Some((b.0, ok));
-        }
-    }
-    if let Ok((mut n, enfants)) = bulle.single_mut() {
-        let voulu = survol.filter(|_| *a == Affichage::Commandement).map(|(o, ok)| bulle_ordre(o, ok, largage));
-        let d = if voulu.is_some() { Display::Flex } else { Display::None };
-        if n.display != d {
-            n.display = d;
-        }
-        if let (Some(v), Some(&e)) = (voulu, enfants.first())
-            && let Ok(mut t) = textes.get_mut(e)
-            && t.0 != v
-        {
-            t.0 = v;
-        }
-    }
-    if !souris.just_pressed(MouseButton::Left) {
-        return;
-    }
-    let Some((o, Ok(()))) = survol else { return };
-    match o {
-        Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Securiser => {
-            viser(&mut saisie, o, &mut toast);
-        }
-        Ordre::Decontaminer => decontaminer(&mut saisie, &mut toast),
-        Ordre::Transborder => navette(&sel, &mut saisie, s, (porteur, largage), &mut toast),
-        Ordre::Charger if cargo => fret::ouvrir(&mut saisie, s, &sel, &mut toast),
-        Ordre::Charger => chargement::ouvrir(&mut saisie, &mut toast),
-        Ordre::Ravitailler => chargement::ouvrir_ravitailler(&mut saisie, &mut toast),
-        Ordre::Patrouiller => patrouillage.commencer(&mut toast),
-        Ordre::Frapper => patrouillage.commencer_frappe(&mut toast),
-        Ordre::Larguer => patrouillage.commencer_largage(&ALarguer::de(s, &sel), &mut toast),
-        Ordre::MissionDeFeu => patrouillage.commencer_feu(&mut toast),
-        Ordre::Tenir | Ordre::Debarquer => {
-            let Some(connection) = connection else { return };
-            if s.status != ConnectionStatus::Connected {
-                return;
-            }
-            if o == Ordre::Debarquer && debarquer_navire(&sel, &mut saisie, (s, &accostages), &mut toast) {
-                return;
-            }
-            let ordres = if o == Ordre::Tenir {
-                vec![(sel.selection.numeros(), Consigne::Tenir)]
-            } else {
-                let mut n = sel.selection.contenants(&unites, &aeronefs);
-                n.extend(navires.iter().chain(&trains).copied());
-                n.sort_unstable();
-                vec![(n, Consigne::Debarquer)]
-            };
-            envoyer(&connection, ordres, formation_choisie(s, &sel), &mut toast);
-        }
-    }
-}
-
-/// Bulle d'aide d'un bouton d'ordre survolé : pourquoi il est refusé, ou comment le donner.
-/// `largage` : un avion de transport choisi, dont la navette est celle du largage.
-fn bulle_ordre(o: Ordre, ok: Result<(), &str>, largage: bool) -> String {
-    let texte = ok.err().unwrap_or_else(|| crate::encyclopedie::aide_ordre(o, largage));
-    // La navette de largage a son nom (sa barre d'ordres dit « Navette »).
-    let nom = if largage && o == Ordre::Transborder { "Navette de largage" } else { o.nom() };
-    format!("{nom} — {texte}")
 }
 
 fn toast(

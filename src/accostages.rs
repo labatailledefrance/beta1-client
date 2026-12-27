@@ -174,6 +174,20 @@ impl Accostages {
         self.0.get(&n).and_then(|(mode, a)| a.phrase(*mode))
     }
 
+    /// Le navire `n` a du monde à bord et touche la terre en métropole : les zombies y montent (G-02). Ce qu'il faut tenir.
+    pub fn expose(&self, n: &NavireVue) -> Option<&'static str> {
+        if n.unites == 0 || crate::colons::outre_mer(n.pos) {
+            return None;
+        }
+        match self.0.get(&n.numero) {
+            _ if n.echoue => Some("Échoué, à portée des zombies : tenir la grève"),
+            Some((Mode::Mer, Accostage::AuPort { place: Place::AQuai, .. })) => {
+                Some("À portée des zombies : tenir le quai")
+            }
+            _ => None,
+        }
+    }
+
     /// Navires et trains où l'on monte.
     pub fn ouverts(&self) -> impl Iterator<Item = u32> + '_ {
         self.0.keys().copied().filter(|n| self.refus(*n).is_none())
@@ -243,6 +257,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::bassins::tests::{COURTS, escale};
     use crate::commandement::tests::{BREST, avec_navires, n, u};
+    use beta1_common::geo::{TileId, ZONE_STRIDE};
     use beta1_common::protocol::{Attelage, EtatVehicule};
 
     /// Le navire `navire` est à quai, avec de la place.
@@ -330,6 +345,19 @@ pub(crate) mod tests {
         let mut o = vec![y_aller(&[1, 5]), y_aller(&[11])];
         retenir(&mut o, &unites);
         assert_eq!(o, [y_aller(&[11])]);
+    }
+
+    /// Contre la terre, avec du monde à bord, il n'est plus un refuge ; vide, au large ou outre-mer, si (G-02).
+    #[test]
+    fn a_quai_ou_echoue_il_est_expose() {
+        let charge = NavireVue { unites: 3, ..n(11, 1, 0.0) };
+        let outre_mer = Pos { tile: TileId { ix: BREST.tile.ix + ZONE_STRIDE, ..BREST.tile }, ..BREST };
+        assert_eq!(a_quai(11).expose(&charge), Some("À portée des zombies : tenir le quai"));
+        assert_eq!(a_quai(11).expose(&NavireVue { unites: 0, ..charge }), None);
+        assert_eq!(a_quai(11).expose(&NavireVue { pos: outre_mer, ..charge }), None);
+        assert_eq!(au_large(11).expose(&charge), None);
+        let echoue = NavireVue { echoue: true, ..charge };
+        assert_eq!(au_large(11).expose(&echoue), Some("Échoué, à portée des zombies : tenir la grève"));
     }
 
     #[test]

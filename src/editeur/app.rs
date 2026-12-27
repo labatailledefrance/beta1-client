@@ -29,29 +29,29 @@ use crate::interface::{InterfaceExterne, Occuper};
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 use crate::vehicules::{PosesVehicules, VehiculesRes};
-use beta1_common::catalogue::{Catalogue, Categorie, cap_scenario, degres_scenario, identifiant_valide};
+use beta1_common::catalogue::{Catalogue, cap_scenario, degres_scenario, identifiant_valide};
 use beta1_common::emprise::Emprise;
 use beta1_common::formation::NORD;
 use beta1_common::geo::{Pos, ZONES};
 use beta1_common::heure::heure_du_jour;
-use beta1_common::protocol::Echelon;
 
 use super::action::{Action, Outil};
 use super::apercu::{Montres, montrer};
 use super::atelier::{self, Atelier, Sources, montrer_monuments};
-use super::batiments::{self, Batiment, Touche};
+use super::batiments::{self, Touche};
 use super::dessin::{Dessin, numero, rectangle};
-use super::document::{Cale, Detail, Document, Emport, Genre, Id, Lieu, Objet, lieu_de, pos_de};
+use super::document::{Detail, Document, Genre, Id, Lieu, Objet, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
 use super::fichiers::{ecrire, ecrire_du_mod};
 use super::flotte::{appontages, refus_flotte};
 use super::historique::Historique;
 use super::jugement::{avions_sans_emplacement, refus, vues_constructions};
 use super::monuments;
+use super::palette::palette;
 use super::placement::{morceaux, plus_proche, prises};
 use super::plan;
-use super::proprietes::{designe, proprietes, snle, titre_echelon};
-use super::types::{TypeConstruction, Types, connaitre_types};
+use super::proprietes::{designe, proprietes, snle};
+use super::types::{Types, connaitre_types};
 use crate::constructions::chaine;
 
 /// Rayon de clic sur un objet (pixels).
@@ -62,8 +62,6 @@ const RAYON_CLIC_MIN: f32 = 3.0;
 const GLISSER: f32 = 5.0;
 /// Décalage d'un objet dupliqué (m, vers l'est).
 const DECALAGE_DOUBLE: f32 = 15.0;
-/// Rayon d'un dépôt nouvellement posé (m).
-const RAYON_DEPOT: f64 = 100.0;
 /// Échelle (m par pixel) sous laquelle les noms des objets s'écrivent à côté d'eux.
 const ECHELLE_NOMS: f32 = 3.0;
 /// Pas de R : un seizième de tour (1/256 de tour), comme au jeu.
@@ -964,10 +962,11 @@ fn interface(
     let mut ui = egui::Ui::new(ctx.clone(), "racine".into(), racine);
     // Heure du serveur dans le territoire de la vue : celle que le curseur montre sans heure imposée.
     let maintenant = vue.0.as_ref().map(|v| v.centre.tile.zone()).zip(state.0.heure(0.0));
+    let outil = ed.outil.clone();
     let panneaux = [
         barre(&mut ui, &ed, &state, ((&heure, &mut imposer), maintenant), &mut actions),
         aide(&mut ui, &ed),
-        palette(&mut ui, &mut ed, &types, &mut actions),
+        palette(&mut ui, (&mut ed.filtre, &outil), &types, &mut actions),
         objets(&mut ui, &ed, &types, refusees, (&mut atelier, &sources), &mut actions),
     ];
     // Zone du monde : l'écran moins les panneaux.
@@ -1246,113 +1245,6 @@ fn curseur_heure(ui: &mut egui::Ui, (heure, imposer): HeureDuCiel, serveur: f32)
         imposer.write(ImposerHeure(None));
     }
 }
-
-fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut Vec<Action>) -> egui::Rect {
-    let r = egui::Panel::left("palette").default_size(250.0).show(racine, |ui| {
-        ui.heading("Poser");
-        if !types.pret {
-            ui.weak("En attente du catalogue du serveur…");
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.label("Filtre");
-            ui.text_edit_singleline(&mut ed.filtre);
-        });
-        let filtre = ed.filtre.to_lowercase();
-        let garde =
-            |id: &str, nom: &str| filtre.is_empty() || id.contains(&filtre) || nom.to_lowercase().contains(&filtre);
-        let courant = match &ed.outil {
-            Outil::Poser(d) => Some(d.clone()),
-            Outil::Choisir => None,
-        };
-        let mut item = |ui: &mut egui::Ui, d: Detail, nom: &str, id: &str| {
-            let actif = courant.as_ref() == Some(&d);
-            if ui.selectable_label(actif, nom).on_hover_text(id).clicked() {
-                actions.push(Action::Outil(if actif { Outil::Choisir } else { Outil::Poser(d) }));
-            }
-        };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (titre, vehicule) in [("Véhicules", true), ("Soldats", false)] {
-                egui::CollapsingHeader::new(titre).default_open(true).show(ui, |ui| {
-                    for (id, t) in types.unites.iter().filter(|(id, t)| t.vehicule == vehicule && garde(id, &t.nom)) {
-                        let membres = vec![id.clone()];
-                        let d = Detail::Groupe { membres, regiment: None, rayon_degage: None, a_bord: None };
-                        item(ui, d, &t.nom, id);
-                    }
-                });
-            }
-            // Fermées au départ, ouvertes par le filtre : il y en a près de cent.
-            let ouvertes = (!filtre.is_empty()).then_some(true);
-            egui::CollapsingHeader::new("Formations").open(ouvertes).show(ui, |ui| {
-                for e in Echelon::TOUS.into_iter().filter(|e| e.a_terre()).rev() {
-                    egui::CollapsingHeader::new(titre_echelon(e)).open(ouvertes).show(ui, |ui| {
-                        for (id, t) in types.formations.iter().filter(|(id, t)| t.echelon == e && garde(id, &t.nom)) {
-                            let modele = id.clone();
-                            let d = Detail::Formation { modele, regiment: None, rayon_degage: None, a_bord: None };
-                            item(ui, d, &t.nom, &format!("{id} : {} unités", t.effectif()));
-                        }
-                    });
-                }
-            });
-            egui::CollapsingHeader::new("Aéronefs").default_open(true).show(ui, |ui| {
-                for (id, t) in types.aeronefs.iter().filter(|(id, t)| garde(id, &t.nom)) {
-                    item(
-                        ui,
-                        Detail::Aeronef { genre: id.clone(), carburant: None, emport: Emport::default() },
-                        &t.nom,
-                        id,
-                    );
-                }
-            });
-            egui::CollapsingHeader::new("Navires").default_open(true).show(ui, |ui| {
-                for (id, t) in types.navires.iter().filter(|(id, t)| garde(id, &t.nom)) {
-                    item(
-                        ui,
-                        Detail::Navire { genre: id.clone(), nom: None, a_bord: None, cale: Cale::default() },
-                        &t.nom,
-                        id,
-                    );
-                }
-            });
-            for (titre, categorie) in [
-                ("Constructions : défenses", Categorie::Defenses),
-                ("Constructions : franchissement", Categorie::Franchissement),
-                ("Constructions : soutien", Categorie::Soutien),
-            ] {
-                let liste: Vec<(&String, &TypeConstruction)> = types
-                    .constructions
-                    .iter()
-                    .filter(|(id, t)| t.categorie == categorie && garde(id, &t.nom))
-                    .collect();
-                if liste.is_empty() {
-                    continue;
-                }
-                egui::CollapsingHeader::new(titre).default_open(true).show(ui, |ui| {
-                    for (id, t) in liste {
-                        item(ui, Detail::Construction { genre: id.clone(), niveau: 0 }, &t.nom, id);
-                    }
-                });
-            }
-            egui::CollapsingHeader::new("Logistique").default_open(true).show(ui, |ui| {
-                item(ui, Detail::Depot { rayon: RAYON_DEPOT, stocks: Vec::new() }, "Dépôt sans modèle", "depot");
-                item(ui, Detail::Fob { nom: "Base avancée".to_owned() }, "Base avancée (nom sur la carte)", "fob");
-            });
-            egui::CollapsingHeader::new("Lieux").default_open(false).show(ui, |ui| {
-                for (id, nom) in types.categories.iter().filter(|(id, nom)| garde(id, nom)) {
-                    item(ui, Detail::Site { categorie: id.clone(), nom: nom.clone() }, nom, id);
-                }
-            });
-            egui::CollapsingHeader::new("Bâtiments").default_open(true).show(ui, |ui| {
-                for (nom, b) in Batiment::modeles() {
-                    item(ui, Detail::Batiment(Box::new(b)), nom, "à retoucher une fois posé");
-                }
-                ui.weak("Pour en retirer un, l'endommager, y mettre des survivants ou un monument : cliquer dessus, sans outil.");
-            });
-        });
-    });
-    r.response.rect
-}
-
 fn objets(
     racine: &mut egui::Ui,
     ed: &Edition,

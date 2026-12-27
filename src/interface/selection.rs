@@ -44,6 +44,8 @@ pub(super) struct ModeleSelection {
     pub(super) fret: Option<crate::fret::Etat>,
     /// Port où est le seul navire choisi, gare où est le seul train (A-18).
     pub(super) quai: Option<String>,
+    /// Il est à portée des zombies, contre la terre (G-02).
+    pub(super) expose: Option<&'static str>,
     /// Carburant et obus des navires choisis (G-01).
     pub(super) soutes: Option<crate::soutes::Etat>,
     /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
@@ -131,24 +133,16 @@ pub(super) fn selection(
     let vide = m.cartes.is_empty() && m.fiche.is_none();
     for (mut n, ordres) in &mut panneaux {
         // Un bâtiment seul : pas d'ordres, rien n'est choisi.
-        let d = if vide || ordres && m.cartes.is_empty() { Display::None } else { Display::Flex };
-        if n.display != d {
-            n.display = d;
-        }
+        montrer(&mut n, !(vide || ordres && m.cartes.is_empty()));
     }
     for mut n in &mut aide {
-        let d = if vide { Display::Flex } else { Display::None };
-        if n.display != d {
-            n.display = d;
-        }
+        montrer(&mut n, vide);
     }
     // Même panneau : seul le détail de l'ordre change, en place.
     if *avant == m && !vide {
-        if let Some((_, d)) = &ordre {
-            for mut t in &mut detail {
-                if t.0 != *d {
-                    t.0.clone_from(d);
-                }
+        for mut t in &mut detail {
+            if let Some((_, d)) = ordre.as_ref().filter(|(_, d)| t.0 != *d) {
+                t.0.clone_from(d);
             }
         }
         return;
@@ -159,9 +153,6 @@ pub(super) fn selection(
         *avant = m;
         return;
     }
-    let total: usize = m.cartes.iter().map(|k| k.nombre).sum();
-    let mordues: usize = m.cartes.iter().map(|k| k.mordues).sum();
-    let principal = m.cartes.iter().max_by_key(|k| k.nombre).map(|k| k.symbole).unwrap_or(Symbole::Infanterie);
     commands.entity(racine).with_children(|p| {
         // Un bâtiment, rien de choisi : sa fiche seule.
         if m.cartes.is_empty() {
@@ -173,65 +164,10 @@ pub(super) fn selection(
             }
             return;
         }
-        // En-tête.
-        p.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|e| {
-            if let Some(h) = symboles.0.get(&principal) {
-                e.spawn((ImageNode::new(h.clone()), Node { width: px(40), height: px(28), ..default() }));
-            }
-            e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
-                n.spawn(titre("Sélection", 26.0));
-                // La formation choisie (D-01) : un ordre lui sera donné, que son chef décompose.
-                if let Some(f) = &m.formation {
-                    n.spawn(texte(f.clone(), 19.0, AMI));
-                }
-                let mut sous = if total > 1 { format!("{total} unités") } else { "1 unité".to_owned() };
-                if mordues > 0 {
-                    sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
-                }
-                n.spawn(texte(sous, 19.0, DOUX));
-            });
-            e.spawn(Node { flex_grow: 1.0, ..default() });
-            e.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }).with_children(|a| {
-                for (nom, p) in commandement::munitions(&m.cartes) {
-                    jauge(a, &nom, p);
-                }
-            });
-        });
-        // Formations à bord des navires choisis (G-06) : ce qu'une navette en débarquera.
-        if let Some(noms) = &m.a_bord {
-            p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
-        }
-        colons(p, m.colons);
-        navires(p, m.quai.as_deref(), m.fret.as_ref(), m.soutes.as_ref());
-        sante(p, m.sante.as_ref(), m.fumee.as_deref());
-        // Inventaire des soldats (D-05) : en cuivre si une provision est épuisée.
-        if let Some(i) = &m.provisions {
-            p.spawn(texte(format!("Inventaire : {}", i.texte), 17.0, if i.epuise { CUIVRE } else { PAPIER }));
-        }
-        if let Some(e) = &m.vehicules {
-            vehicules(p, e);
-        }
-        if let Some(e) = &m.instruction {
-            instruire(p, e);
-        }
-        // Ordre en cours.
+        en_tete(p, &m, &symboles);
+        etat(p, &m);
         if let Some((nom, detail)) = ordre {
-            p.spawn((
-                Node {
-                    padding: UiRect::axes(px(10), px(4)),
-                    column_gap: px(10),
-                    border: UiRect::left(px(3)),
-                    ..default()
-                },
-                BackgroundColor(ACTIF),
-                BorderColor::all(AMI),
-            ))
-            .with_children(|b| {
-                b.spawn(texte("Ordre", 19.0, DOUX));
-                b.spawn(texte(nom, 19.0, AMI));
-                b.spawn(Node { flex_grow: 1.0, ..default() });
-                b.spawn((OrdreDetail, texte(detail, 19.0, DOUX)));
-            });
+            en_cours(p, nom, detail);
         }
         // Cartes.
         p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
@@ -247,6 +183,83 @@ pub(super) fn selection(
         }
     });
     *avant = m;
+}
+
+/// Montre ou cache un panneau.
+fn montrer(n: &mut Mut<Node>, visible: bool) {
+    let d = if visible { Display::Flex } else { Display::None };
+    if n.display != d {
+        n.display = d;
+    }
+}
+
+/// En-tête : le symbole du plus grand nombre, la formation choisie, combien elles sont, leurs munitions.
+fn en_tete(p: &mut ChildSpawnerCommands, m: &ModeleSelection, symboles: &Symboles) {
+    let total: usize = m.cartes.iter().map(|k| k.nombre).sum();
+    let mordues: usize = m.cartes.iter().map(|k| k.mordues).sum();
+    let principal = m.cartes.iter().max_by_key(|k| k.nombre).map(|k| k.symbole).unwrap_or(Symbole::Infanterie);
+    let mut sous = if total > 1 { format!("{total} unités") } else { "1 unité".to_owned() };
+    if mordues > 0 {
+        sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
+    }
+    p.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|e| {
+        if let Some(h) = symboles.0.get(&principal) {
+            e.spawn((ImageNode::new(h.clone()), Node { width: px(40), height: px(28), ..default() }));
+        }
+        e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
+            n.spawn(titre("Sélection", 26.0));
+            // La formation choisie (D-01) : un ordre lui sera donné, que son chef décompose.
+            if let Some(f) = &m.formation {
+                n.spawn(texte(f.clone(), 19.0, AMI));
+            }
+            n.spawn(texte(sous, 19.0, DOUX));
+        });
+        e.spawn(Node { flex_grow: 1.0, ..default() });
+        e.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }).with_children(|a| {
+            for (nom, p) in commandement::munitions(&m.cartes) {
+                jauge(a, &nom, p);
+            }
+        });
+    });
+}
+
+/// Ce qu'on sait des choisis, une ligne ou un bloc par sujet : bord, soutes, santé, inventaire, véhicules, instruction.
+fn etat(p: &mut ChildSpawnerCommands, m: &ModeleSelection) {
+    // Formations à bord des navires choisis (G-06) : ce qu'une navette en débarquera.
+    if let Some(noms) = &m.a_bord {
+        p.spawn(texte(format!("À bord : {noms}"), 17.0, PAPIER));
+    }
+    colons(p, m.colons);
+    if let Some(danger) = m.expose {
+        p.spawn(texte(danger, 17.0, CUIVRE));
+    }
+    navires(p, m.quai.as_deref(), m.fret.as_ref(), m.soutes.as_ref());
+    sante(p, m.sante.as_ref(), m.fumee.as_deref());
+    // Inventaire des soldats (D-05) : en cuivre si une provision est épuisée.
+    if let Some(i) = &m.provisions {
+        p.spawn(texte(format!("Inventaire : {}", i.texte), 17.0, if i.epuise { CUIVRE } else { PAPIER }));
+    }
+    if let Some(e) = &m.vehicules {
+        vehicules(p, e);
+    }
+    if let Some(e) = &m.instruction {
+        instruire(p, e);
+    }
+}
+
+/// L'ordre en cours : son nom et son détail, seul à changer en place ([`OrdreDetail`]).
+fn en_cours(p: &mut ChildSpawnerCommands, nom: &'static str, detail: String) {
+    p.spawn((
+        Node { padding: UiRect::axes(px(10), px(4)), column_gap: px(10), border: UiRect::left(px(3)), ..default() },
+        BackgroundColor(ACTIF),
+        BorderColor::all(AMI),
+    ))
+    .with_children(|b| {
+        b.spawn(texte("Ordre", 19.0, DOUX));
+        b.spawn(texte(nom, 19.0, AMI));
+        b.spawn(Node { flex_grow: 1.0, ..default() });
+        b.spawn((OrdreDetail, texte(detail, 19.0, DOUX)));
+    });
 }
 
 /// Colons des navires choisis, et le bouton qui les installe ou va en chercher (A-15).
@@ -412,6 +425,7 @@ fn modele(
         colons: crate::colons::des_choisis(&sel.connues.navires(&s.navires), c, |n| sel.selection.0.contains(&n)),
         fret,
         quai: seule(&sel.selection.0).and_then(|n| accostages.phrase(n)),
+        expose: seule(&sel.selection.0).and_then(|n| accostages.expose(s.navires.iter().find(|x| x.numero == n)?)),
         soutes,
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         levables: ouvert

@@ -876,124 +876,95 @@ pub fn possible(
     if sel.0.is_empty() {
         return Err("Aucune unité choisie.");
     }
+    let choisies = || unites.iter().filter(|u| sel.0.contains(&u.numero));
+    let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero));
     // Une munition en vol ne reçoit pas d'ordre : il faut au moins une unité ou un aéronef.
-    if !unites.iter().any(|u| sel.0.contains(&u.numero)) && !aeronefs.iter().any(|a| sel.0.contains(&a.numero)) {
-        return Err("Une munition en vol ne reçoit pas d'ordre.");
-    }
+    exiger(choisies().next().is_some() || choisis().next().is_some(), "Une munition en vol ne reçoit pas d'ordre.")?;
     match o {
         Ordre::Rejoindre | Ordre::Tenir => Ok(()),
-        Ordre::Embarquer => {
-            let soldats = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none());
-            if !soldats {
-                return Err(
-                    "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, ou au mouillage avec des engins de débarquement, d'un train en gare ou d'un aéronef posé dont la soute ou l'élingue le prend.",
-                );
-            }
-            let Some(centre) = centre(sel, unites, aeronefs) else { return Err("Aucune unité choisie.") };
-            let vehicule = unites.iter().any(|u| {
-                u.vehicule.is_some()
-                    && u.drapeaux & U_EN_MARCHE == 0
-                    && crate::selection::a_des_places(c, u)
-                    && u.pos.distance(centre) <= PORTEE_EMBARQUER
-            });
-            let monte = |a: &AeronefVue| crate::selection::on_y_monte(a) && a.pos.distance(centre) <= PORTEE_EMBARQUER;
-            let aeronef = aeronefs.iter().any(monte);
-            if vehicule || aeronef {
-                Ok(())
-            } else {
-                Err("Aucun véhicule ni aéronef à l'arrêt, avec des places, à portée de la sélection, ni navire à quai.")
-            }
-        }
-        Ordre::Patrouiller => {
-            if aeronefs.iter().any(|a| sel.0.contains(&a.numero)) {
-                Ok(())
-            } else {
-                Err(
-                    "Un circuit, pour les aéronefs. Au sol et en mer : Maj + clic droit à chaque point, puis sur le premier.",
-                )
-            }
-        }
-        Ordre::Charger => {
-            if porteurs_fret(sel, unites, aeronefs, c).is_empty() {
-                Err("Aucun véhicule logistique ni avion de transport choisi : seuls eux chargent du fret.")
-            } else {
-                Ok(())
-            }
-        }
-        Ordre::Decontaminer => {
-            if unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none()) {
-                Ok(())
-            } else {
-                Err("Seuls des fantassins décontaminent : ils ramassent les corps et les mettent en tas.")
-            }
-        }
-        Ordre::Securiser => {
-            // Comme le serveur : une lance à eau ou une pièce d'artillerie ne va pas chercher des zombies.
-            let armee = |u: &UniteVue| a_une_arme(c, u.genre, |a| a.indirect.is_none() && a.portee_errants > 0.0);
-            if unites.iter().any(|u| sel.0.contains(&u.numero) && armee(u)) {
-                Ok(())
-            } else {
-                Err("Aucune unité choisie n'est armée pour chercher des zombies : ni l'artillerie ni les aéronefs.")
-            }
-        }
-        Ordre::Approvisionner => {
-            if vehicules_fret(sel, unites, c).is_empty() {
-                Err("Aucun véhicule logistique choisi : seul un véhicule à fret approvisionne des chantiers.")
-            } else {
-                Ok(())
-            }
-        }
-        Ordre::Ravitailler => {
-            if vehicules_fret(sel, unites, c).is_empty() {
-                Err("Aucun véhicule logistique choisi : seul un véhicule à fret ravitaille un groupe.")
-            } else {
-                Ok(())
-            }
-        }
+        Ordre::Embarquer => embarquement_possible(sel, unites, aeronefs, c),
+        Ordre::Patrouiller => exiger(
+            choisis().next().is_some(),
+            "Un circuit, pour les aéronefs. Au sol et en mer : Maj + clic droit à chaque point, puis sur le premier.",
+        ),
+        Ordre::Charger => exiger(
+            !porteurs_fret(sel, unites, aeronefs, c).is_empty(),
+            "Aucun véhicule logistique ni avion de transport choisi : seuls eux chargent du fret.",
+        ),
+        Ordre::Decontaminer => exiger(
+            choisies().any(|u| u.vehicule.is_none()),
+            "Seuls des fantassins décontaminent : ils ramassent les corps et les mettent en tas.",
+        ),
+        // Comme le serveur : une lance à eau ou une pièce d'artillerie ne va pas chercher des zombies.
+        Ordre::Securiser => exiger(
+            choisies().any(|u| a_une_arme(c, u.genre, |a| a.indirect.is_none() && a.portee_errants > 0.0)),
+            "Aucune unité choisie n'est armée pour chercher des zombies : ni l'artillerie ni les aéronefs.",
+        ),
+        Ordre::Approvisionner => exiger(
+            !vehicules_fret(sel, unites, c).is_empty(),
+            "Aucun véhicule logistique choisi : seul un véhicule à fret approvisionne des chantiers.",
+        ),
+        Ordre::Ravitailler => exiger(
+            !vehicules_fret(sel, unites, c).is_empty(),
+            "Aucun véhicule logistique choisi : seul un véhicule à fret ravitaille un groupe.",
+        ),
         Ordre::Frapper => {
-            let choisis = || aeronefs.iter().filter(|a| sel.0.contains(&a.numero) && bombardier(c, a));
-            if choisis().next().is_none() {
-                Err("Aucun aéronef choisi n'a de bombes, de roquettes, de missiles ni d'eau à bord.")
-            } else if choisis().all(|a| arme_nucleaire(c, a)) {
-                Err("Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).")
-            } else {
-                Ok(())
-            }
+            let armes = || choisis().filter(|a| bombardier(c, a));
+            exiger(
+                armes().next().is_some(),
+                "Aucun aéronef choisi n'a de bombes, de roquettes, de missiles ni d'eau à bord.",
+            )?;
+            exiger(
+                !armes().all(|a| arme_nucleaire(c, a)),
+                "Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).",
+            )
         }
-        Ordre::MissionDeFeu => {
-            let indirecte = |u: &UniteVue| a_une_arme(c, u.genre, |a| a.indirect.is_some());
-            if unites.iter().any(|u| sel.0.contains(&u.numero) && indirecte(u)) {
-                Ok(())
-            } else {
-                Err("Ni pièce d'artillerie ni frégate choisie : seules elles tirent une mission de feu.")
-            }
-        }
+        Ordre::MissionDeFeu => exiger(
+            choisies().any(|u| a_une_arme(c, u.genre, |a| a.indirect.is_some())),
+            "Ni pièce d'artillerie ni frégate choisie : seules elles tirent une mission de feu.",
+        ),
         Ordre::Larguer => {
-            if aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre)) {
-                Ok(())
-            } else {
-                Err("Aucun avion choisi ne largue de fret ni de parachutistes.")
-            }
+            exiger(choisis().any(|a| largueur(c, a.genre)), "Aucun avion choisi ne largue de fret ni de parachutistes.")
         }
-        Ordre::Debarquer => {
-            let v = unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_some_and(|e| e.passagers > 0));
-            let a = aeronefs.iter().any(|a| sel.0.contains(&a.numero) && a.passagers > 0);
-            if v || a { Ok(()) } else { Err("Aucun véhicule ni aéronef choisi n'a de passagers.") }
-        }
+        Ordre::Debarquer => exiger(
+            choisies().any(|u| u.vehicule.is_some_and(|e| e.passagers > 0)) || choisis().any(|a| a.passagers > 0),
+            "Aucun véhicule ni aéronef choisi n'a de passagers.",
+        ),
         // Les navires ne sont pas dans ces listes : l'interface l'accorde aux engins ([`engins`]), et la mission de
         // feu à ceux qui ont un canon ([`crate::soutes::canons`]).
         // Un avion qui largue du fret, lui, en fait une navette de largage ; un hélicoptère de transport vide un navire.
-        Ordre::Transborder => {
-            let largue = aeronefs.iter().any(|a| sel.0.contains(&a.numero) && largueur(c, a.genre));
-            if largue || !navires::heliporteurs(sel, aeronefs, c).is_empty() {
-                Ok(())
-            } else {
-                Err(
-                    "Ni engin de débarquement, ni avion ou hélicoptère de transport choisi : seuls eux font la navette.",
-                )
-            }
-        }
+        Ordre::Transborder => exiger(
+            choisis().any(|a| largueur(c, a.genre)) || !navires::heliporteurs(sel, aeronefs, c).is_empty(),
+            "Ni engin de débarquement, ni avion ou hélicoptère de transport choisi : seuls eux font la navette.",
+        ),
     }
+}
+
+/// `sinon` dit pourquoi, si la condition manque.
+fn exiger(condition: bool, sinon: &'static str) -> Result<(), &'static str> {
+    if condition { Ok(()) } else { Err(sinon) }
+}
+
+/// Des soldats choisis ont à leur portée de quoi monter à bord : un véhicule à l'arrêt ou un aéronef posé, avec des places.
+fn embarquement_possible(
+    sel: &Selection,
+    unites: &[UniteVue],
+    aeronefs: &[AeronefVue],
+    c: Option<&Catalogue>,
+) -> Result<(), &'static str> {
+    exiger(
+        unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none()),
+        "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, ou au mouillage avec des engins de débarquement, d'un train en gare ou d'un aéronef posé dont la soute ou l'élingue le prend.",
+    )?;
+    let centre = centre(sel, unites, aeronefs).ok_or("Aucune unité choisie.")?;
+    let a_portee = |p: Pos| p.distance(centre) <= PORTEE_EMBARQUER;
+    let vehicule = |u: &UniteVue| {
+        u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && crate::selection::a_des_places(c, u) && a_portee(u.pos)
+    };
+    exiger(
+        unites.iter().any(vehicule) || aeronefs.iter().any(|a| crate::selection::on_y_monte(a) && a_portee(a.pos)),
+        "Aucun véhicule ni aéronef à l'arrêt, avec des places, à portée de la sélection, ni navire à quai.",
+    )
 }
 
 /// Couleurs du symbole : fond (ami), trait (papier).

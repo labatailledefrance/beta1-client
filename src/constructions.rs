@@ -461,6 +461,85 @@ pub fn placer(
     placer_avec(catalogue, genre, p, cap_libre, libre, true, voisins, zombies, altitude)
 }
 
+/// Un élément à poser, parmi ses voisins.
+struct APoser<'a> {
+    catalogue: &'a Catalogue,
+    genre: u16,
+    t: &'a TypeConstruction,
+    voisins: &'a [Vue],
+}
+
+impl<'a> APoser<'a> {
+    fn type_de(&self, v: &Vue) -> Option<&'a TypeConstruction> {
+        self.catalogue.constructions().get(usize::from(v.genre))
+    }
+
+    /// L'emprise `e` au niveau `n` serait-elle prise par une construction ?
+    fn prise(&self, e: &Emprise, n: u8) -> bool {
+        let gene =
+            |w: &Vue| self.type_de(w).is_some_and(|tw| genent((self.t, e), (tw, &Emprise::de(tw, w.pos, w.cap))));
+        self.voisins.iter().filter(|w| w.niveau == n).any(gene)
+    }
+
+    /// Ce sur quoi il s'empile : l'élément du même type le plus haut sous le curseur `p`, s'il reste un niveau.
+    fn dessous(&self, p: Pos) -> Option<&'a Vue> {
+        let couvert = |v: &Vue| {
+            self.voisins
+                .iter()
+                .any(|w| w.genre == self.genre && w.niveau == v.niveau + 1 && w.pos.distance(v.pos) < EMPILE)
+        };
+        self.voisins
+            .iter()
+            .filter(|v| v.genre == self.genre && v.niveau + 1 < self.t.niveaux)
+            .filter(|v| self.type_de(v).is_some_and(|tv| Emprise::de(tv, v.pos, v.cap).contient(p, 0.0)))
+            .filter(|v| !couvert(v))
+            .max_by_key(|v| (v.niveau, v.numero))
+    }
+
+    /// Sa place contre un voisin, la plus proche du curseur `p` et libre, son cap et le type de ce voisin : à l'orientation
+    /// du voisin, tournée du quart de tour le plus proche du cap choisi (R). Un filet ne s'aligne que sur un filet : il
+    /// passe par-dessus le reste.
+    fn cote(&self, p: Pos, cap_libre: u8) -> Option<(Pos, u8, u16)> {
+        let t = self.t;
+        let seuil = t.longueur.max(t.largeur) * 0.8 + 0.6;
+        let mut meilleur: Option<(f32, Pos, u8, u16)> = None;
+        for v in self.voisins.iter().filter(|v| v.niveau == 0) {
+            let Some(tv) = self.type_de(v).filter(|tv| tv.par_dessus() == t.par_dessus()) else { continue };
+            let quarts = quarts_depuis(v.cap, cap_libre);
+            let cap = v.cap.wrapping_add(QUART.wrapping_mul(quarts));
+            for c in places_contre(t, (tv, v), quarts.is_multiple_of(2)) {
+                let d = c.distance(p);
+                let mieux = d < seuil && meilleur.is_none_or(|m| d < m.0);
+                if mieux && !self.prise(&Emprise::de(t, c, cap), 0) {
+                    meilleur = Some((d, c, cap, v.genre));
+                }
+            }
+        }
+        meilleur.map(|(_, c, cap, voisin)| (c, cap, voisin))
+    }
+}
+
+/// Places d'un élément de type `t` contre un bout ou un flanc du voisin `v`, centré ou aligné sur l'un de ses bords (coins
+/// de mur) ; `aligne` : dans son axe, sinon en travers.
+fn places_contre(t: &TypeConstruction, (tv, v): (&TypeConstruction, &Vue), aligne: bool) -> impl Iterator<Item = Pos> {
+    // Demi-dimensions de l'élément le long de l'axe du voisin, puis en travers.
+    let (demi_long, demi_large) = (t.longueur / 2.0, t.largeur / 2.0);
+    let (long, travers) = if aligne { (demi_long, demi_large) } else { (demi_large, demi_long) };
+    let (vl, vw) = (tv.longueur / 2.0, tv.largeur / 2.0);
+    let ([ax, ay], centre) = (Emprise::de(tv, v.pos, v.cap).axe, v.pos);
+    // Point à `a` le long de l'axe du voisin et `b` en travers, depuis son centre.
+    let point = move |(a, b): (f32, f32)| centre.offset([a * ax - b * ay, a * ay + b * ax]);
+    let (bout, flanc) = ((travers - vw).abs(), (vl - long).abs());
+    [-1.0f32, 1.0]
+        .into_iter()
+        .flat_map(move |s| {
+            let bouts = [0.0, bout, -bout].map(|u| (s * (vl + long), u));
+            let flancs = [0.0, flanc, -flanc].map(|u| (u, s * (vw + travers)));
+            bouts.into_iter().chain(flancs)
+        })
+        .map(point)
+}
+
 /// Comme [`placer`] ; `dessus` faux, l'élément ne s'empile pas (en jeu, Maj l'empile).
 #[allow(clippy::too_many_arguments)]
 pub fn placer_avec(
@@ -474,79 +553,23 @@ pub fn placer_avec(
     zombies: &[Pos],
     altitude: impl Fn(Pos) -> Option<f32>,
 ) -> Option<Placement> {
-    let t = catalogue.constructions().get(usize::from(genre))?;
-    let type_de = |g: u16| catalogue.constructions().get(usize::from(g));
-    let emprise_de = |v: &Vue| type_de(v.genre).map(|tv| Emprise::de(tv, v.pos, v.cap));
-    // L'emprise `e` au niveau `n` serait-elle prise par une construction ?
-    let prise = |e: &Emprise, n: u8| {
-        let gene = |w: &Vue| type_de(w.genre).is_some_and(|tw| genent((t, e), (tw, &Emprise::de(tw, w.pos, w.cap))));
-        voisins.iter().filter(|w| w.niveau == n).any(gene)
+    let x = APoser { catalogue, genre, t: catalogue.constructions().get(usize::from(genre))?, voisins };
+    let t = x.t;
+    let sur = if libre || !dessus { None } else { x.dessous(p) };
+    let contre = || if libre { None } else { x.cote(p, cap_libre) };
+    let (pos, cap, niveau, accroche) = match sur {
+        Some(v) => (v.pos, v.cap, v.niveau + 1, Accroche::Dessus),
+        None => match contre() {
+            Some((c, cap, voisin)) => (c, cap, 0, Accroche::Cote(voisin)),
+            None => (p, cap_libre, 0, Accroche::Libre),
+        },
     };
-    let occupe = |c: Pos, cap: u8| prise(&Emprise::de(t, c, cap), 0);
-    let (mut pos, mut cap, mut niveau, mut accroche) = (p, cap_libre, 0u8, Accroche::Libre);
-    if !libre {
-        // Dessus : l'élément du même type le plus haut sous le curseur, s'il reste un niveau.
-        let dessus = voisins
-            .iter()
-            .filter(|_| dessus)
-            .filter(|v| v.genre == genre && v.niveau + 1 < t.niveaux)
-            .filter(|v| emprise_de(v).is_some_and(|e| e.contient(p, 0.0)))
-            .filter(|v| {
-                !voisins.iter().any(|w| w.genre == genre && w.niveau == v.niveau + 1 && w.pos.distance(v.pos) < EMPILE)
-            })
-            .max_by_key(|v| (v.niveau, v.numero));
-        if let Some(v) = dessus {
-            (pos, cap, niveau, accroche) = (v.pos, v.cap, v.niveau + 1, Accroche::Dessus);
-        } else {
-            // Côtés : contre un bout ou un flanc du voisin, centré ou aligné sur l'un de
-            // ses bords (coins de mur), à l'orientation du voisin tournée du quart de tour
-            // le plus proche du cap choisi (R). Un filet ne s'aligne que sur un filet : il passe
-            // par-dessus le reste.
-            let seuil = t.longueur.max(t.largeur) * 0.8 + 0.6;
-            let mut meilleur: Option<(f32, Pos, u8, u16)> = None;
-            for v in voisins.iter().filter(|v| v.niveau == 0) {
-                let Some(tv) = type_de(v.genre).filter(|tv| tv.par_dessus() == t.par_dessus()) else { continue };
-                let quarts = quarts_depuis(v.cap, cap_libre);
-                let cap_ici = v.cap.wrapping_add(QUART.wrapping_mul(quarts));
-                // Demi-dimensions de l'élément le long de l'axe du voisin, puis en travers.
-                let (long, travers) = if quarts.is_multiple_of(2) {
-                    (t.longueur / 2.0, t.largeur / 2.0)
-                } else {
-                    (t.largeur / 2.0, t.longueur / 2.0)
-                };
-                let (vl, vw) = (tv.longueur / 2.0, tv.largeur / 2.0);
-                let [ax, ay] = Emprise::de(tv, v.pos, v.cap).axe;
-                // Point à `a` le long de l'axe du voisin et `b` en travers, depuis son centre.
-                let point = |a: f32, b: f32| v.pos.offset([a * ax - b * ay, a * ay + b * ax]);
-                let (decale_bout, decale_flanc) = ((travers - vw).abs(), (vl - long).abs());
-                for s in [-1.0f32, 1.0] {
-                    for u in [0.0, decale_bout, -decale_bout] {
-                        let c = point(s * (vl + long), u);
-                        let d = c.distance(p);
-                        if d < seuil && meilleur.is_none_or(|m| d < m.0) && !occupe(c, cap_ici) {
-                            meilleur = Some((d, c, cap_ici, v.genre));
-                        }
-                    }
-                    for u in [0.0, decale_flanc, -decale_flanc] {
-                        let c = point(u, s * (vw + travers));
-                        let d = c.distance(p);
-                        if d < seuil && meilleur.is_none_or(|m| d < m.0) && !occupe(c, cap_ici) {
-                            meilleur = Some((d, c, cap_ici, v.genre));
-                        }
-                    }
-                }
-            }
-            if let Some((_, c, cv, g)) = meilleur {
-                (pos, cap, accroche) = (c, cv, Accroche::Cote(g));
-            }
-        }
-    }
     let e = Emprise::de(t, pos, cap);
     // Base : celle de l'élément du bas de la pile, plus un étage par niveau.
     let a = assise(t, &e, &altitude);
     let remblai = if niveau == 0 { a.remblai(t, &e) } else { 0.0 };
     let (base, pente, sols) = (a.base + t.hauteur * f32::from(niveau), a.pente, a.sols);
-    let refus = if prise(&e, niveau) {
+    let refus = if x.prise(&e, niveau) {
         Some(OCCUPEE)
     } else if niveau == 0 && t.pont.is_none() && zombies.iter().any(|z| e.contient(*z, MARGE_ZOMBIE)) {
         Some(ZOMBIES)

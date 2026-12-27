@@ -43,6 +43,7 @@ mod flotte;
 pub mod historique;
 mod jugement;
 mod monuments;
+mod palette;
 pub mod placement;
 mod plan;
 mod proprietes;
