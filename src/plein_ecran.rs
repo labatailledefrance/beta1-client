@@ -66,10 +66,15 @@ fn preparer<R: PasseUnique>(
     }
 }
 
+/// Les vues où la passe `R` se dessine : celles qui portent encore son composant. Bevy laisse son rang d'uniformes à une
+/// vue qui l'a perdu, et vide le tampon : sans ce filtre, la passe continuerait avec des réglages nuls (image d'une seule
+/// couleur, ou noire) jusqu'à ce que le jeu soit relancé.
+pub(crate) type Portee<R> = (With<DynamicUniformIndex<R>>, With<R>);
+
 /// La passe `R` sur la vue en cours.
 #[allow(clippy::type_complexity)]
 pub(crate) fn passe<R: PasseUnique>(
-    vue: ViewQuery<(&ViewTarget, &ExtractedView, &DynamicUniformIndex<R>, Option<&ViewPrepassTextures>)>,
+    vue: ViewQuery<(&ViewTarget, &ExtractedView, &DynamicUniformIndex<R>, Option<&ViewPrepassTextures>), Portee<R>>,
     p: Option<Res<Passe<R>>>,
     cache: Res<PipelineCache>,
     uni: Res<ComponentUniforms<R>>,
@@ -169,4 +174,44 @@ pub(crate) fn dessiner(
 /// Cible d'une passe, effacée puis écrite.
 pub(crate) fn effacer(v: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
     Some(RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: Operations::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::essai::{Banc, dans_un_fil};
+    use crate::app::{CameraPrincipale, Mode};
+    use crate::daltonisme::{CameraFiltree, FiltreDaltonisme};
+    use crate::lancement::Lancement;
+    use crate::pixel::Pixel;
+
+    /// Vues où la passe `R` se dessinerait à la prochaine image.
+    fn dessinees<R: PasseUnique>(b: &mut Banc, quand: &str) -> usize {
+        b.images(2, quand);
+        let m = b.app.sub_app_mut(RenderApp).world_mut();
+        let mut vues = m.query_filtered::<(), Portee<R>>();
+        vues.iter(m).count()
+    }
+
+    /// Pose la passe `R` sur la caméra `C`, la retire, la repose.
+    fn couper<R: PasseUnique + Copy, C: Component>(b: &mut Banc, r: R) {
+        let mut cameras = b.app.world_mut().query_filtered::<Entity, With<C>>();
+        let camera = cameras.single(b.app.world()).unwrap();
+        b.app.world_mut().entity_mut(camera).insert(r);
+        assert_eq!(dessinees::<R>(b, R::NOM), 1, "{} : posée", R::NOM);
+        b.app.world_mut().entity_mut(camera).remove::<R>();
+        assert_eq!(dessinees::<R>(b, R::NOM), 0, "{} : retirée, elle dessinerait des réglages nuls", R::NOM);
+        b.app.world_mut().entity_mut(camera).insert(r);
+        assert_eq!(dessinees::<R>(b, R::NOM), 1, "{} : remise", R::NOM);
+    }
+
+    #[test]
+    fn une_passe_retiree_ne_dessine_plus() {
+        dans_un_fil(|| {
+            let mut b = Banc::new(Mode::Jeu, Lancement::Menu { ouverture: false, message: None }, |_| {});
+            couper::<_, CameraPrincipale>(&mut b, Pixel::retenu(0.5));
+            let neutre = FiltreDaltonisme { m0: Vec4::X, m1: Vec4::Y, m2: Vec4::Z };
+            couper::<_, CameraFiltree>(&mut b, neutre);
+        });
+    }
 }
