@@ -52,7 +52,7 @@ pub(super) fn dessiner(
                 let modele = modele.filter(|m| fantassins.a_modele(m)).unwrap_or(DEFAUT);
                 if relief.is_some() && fantassins.a_modele(modele) {
                     let cap = cap_radians(p.cap);
-                    let geste = Geste::Attente;
+                    let geste = Geste::SousVoile;
                     poses.push(PoseFantassin { numero, place: 0, modele: modele.to_owned(), pieds, cap, geste });
                 }
                 let k = if posees.is_some_and(|x| x.parachute) { None } else { Some(loin) };

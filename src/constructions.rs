@@ -63,7 +63,7 @@ pub(crate) mod pose;
 pub(crate) mod sommets;
 
 pub use etat::Ouvrage;
-pub(crate) use etat::{EN_TRAVAUX, barre, cause_blocage, etat_ouvrage};
+pub(crate) use etat::{EN_TRAVAUX, avance, barre, cause_blocage, etat_ouvrage};
 pub(crate) use largage::{PlateformesPosees, afficher_plateformes, voiles_en_vol};
 pub(crate) use piles::{CoursPosees, afficher_depots};
 

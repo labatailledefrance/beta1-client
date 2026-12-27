@@ -65,6 +65,11 @@ fn travaux(c: &ConstructionVue) -> &'static str {
     }
 }
 
+/// Des bâtisseurs y travaillent en ce moment, et rien ne les arrête.
+pub(crate) fn avance(c: &ConstructionVue) -> bool {
+    Ouvrage::de(c).is_some() && travaux(c) == EN_TRAVAUX
+}
+
 /// État d'un ouvrage, en mots.
 pub(crate) fn etat_ouvrage(c: &ConstructionVue) -> String {
     let nom = Ouvrage::de(c).map_or("Bâtie", Ouvrage::nom);
@@ -142,5 +147,15 @@ mod tests {
         assert_eq!(barre(&abimee(C_BATISSEURS)), Some(("Barre de vie", 20.0, None)));
         assert_eq!(barre(&abimee(0)), Some(("Réparation", 20.0, Some(EN_TRAVAUX))));
         assert_eq!(barre(&chantier(0, 0)), Some(("Chantier", 0.0, Some(EN_TRAVAUX))));
+    }
+
+    #[test]
+    fn un_ouvrage_avance_quand_rien_ne_l_arrete() {
+        assert!(avance(&chantier(0, 0)) && avance(&chantier(51, 0)));
+        assert!(avance(&chantier(BATIE, C_DEMONTAGE)), "un démontage aussi");
+        assert!(!avance(&chantier(BATIE, 0)), "bâtie, intacte");
+        for arret in [C_MATERIAUX, C_OCCUPEE, C_BATISSEURS] {
+            assert!(!avance(&chantier(51, arret)));
+        }
     }
 }

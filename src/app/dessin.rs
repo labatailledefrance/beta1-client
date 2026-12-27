@@ -1,4 +1,5 @@
-//! Unités, navires, aéronefs, munitions et plateformes dessinés, à leur position extrapolée.
+//! Navires, aéronefs, munitions et plateformes dessinés, à leur position extrapolée ; les unités à terre, dans
+//! [`super::unites`].
 
 use beta1_common::geo::cap_radians;
 
@@ -274,17 +275,15 @@ pub(super) fn dessiner(
     };
     // Heure du serveur (s), sans la gigue du réseau : les projectiles avancent image par image.
     let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(crate::extrapolation::secondes(state.0.tick_unites));
-    dessiner_unites(
+    let a_terre = super::unites::Unites {
         v,
         relief,
-        &state.0,
-        serveur,
-        &unites.extrapolation,
-        &sel,
-        calques.montre(crate::calques::Couche::Cercles),
-        &mut modeles,
-        &mut gizmos,
-    );
+        state: &state.0,
+        extrapolation: &unites.extrapolation,
+        sel: &sel,
+        cercles: calques.montre(crate::calques::Couche::Cercles),
+    };
+    a_terre.dessiner(serveur, &mut modeles, &mut gizmos);
     dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     super::epaves::dessiner(v, relief, &state.0, &mut modeles);
     let hauteurs = |n: u32| ex.hauteur(n);
@@ -390,171 +389,16 @@ pub(super) fn poser_tas(
     }
 }
 
-/// Unités (sélection, but, mordues), tirs récents, rectangle de sélection. Un
-/// véhicule : sur le relief, son modèle s'il est prêt (posé par `vehicules`) ;
-/// sinon un rectangle de 7 × 3 m et un trait vers l'avant. Sur le relief, un anneau
-/// bleu au sol sous chaque soldat et véhicule qui n'est pas choisi, comme l'anneau des
-/// zombies qui chassent : nos unités se repèrent dans une scène chargée ou par mauvais
-/// temps ; choisies, elles ont l'anneau de la sélection, mordues, celui des mordus. Sans
-/// `cercles` (calque), il ne reste que celui de la sélection.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn dessiner_unites(
-    v: &Vue,
-    relief: Option<&Terrain>,
-    state: &ClientState,
-    serveur: f64,
-    extrapolation: &crate::extrapolation::Extrapolation,
-    sel: &SelectionRes,
-    cercles: bool,
-    modeles: &mut Modeles,
-    gizmos: &mut Gizmos,
-) {
-    let pt = |p: Pos| sol(v, relief, p);
-    let rayon = RAYON_UNITE.max(PIXELS_UNITE * v.echelle);
-    // Charte : amis en bleu horizon, mordus en cuivre, sélection en papier.
-    let vert = crate::charte::AMI;
-    let violet = crate::charte::CUIVRE;
-    let jaune = crate::charte::PAPIER;
-    // De loin, une taille minimale à l'écran pour les véhicules.
-    let k = (PIXELS_VEHICULE * v.echelle / crate::selection::RAYON_VEHICULE).max(1.0);
-    // Tireurs de la dernière seconde : un fantassin là tire.
-    let tirs_recents: Vec<Pos> = state
-        .tirs
-        .iter()
-        .filter(|(_, recu)| state.tick_unites.saturating_sub(*recu) < u64::from(TICKS_PER_SECOND))
-        .map(|(t, _)| t.de)
-        .collect();
-    let tours = crate::postes::Tours::vues(relief, state);
-    for u in &state.unites {
-        let hauteur = tours.hauteur(u.pos) + crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref());
-        let c = pt(extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * hauteur;
-        // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
-        // seul trait vers le but d'une unité choisie.
-        if relief.is_none() {
-            if sel.selection.0.contains(&u.numero) {
-                vers_le_but(gizmos, (v, relief), state, u, c);
-            }
-            continue;
-        }
-        if u.vehicule.is_some() {
-            let cap = extrapolation.cap(u.numero).unwrap_or(cap_radians(u.cap));
-            let id =
-                state.catalogue.as_ref().and_then(|cat| cat.unites().get(usize::from(u.genre))).map(|t| t.id.as_str());
-            let modele = modele_de(state, beta1_common::affichage::GenreModele::Unite, id)
-                .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
-            match modele {
-                Some(modele) => {
-                    let tourelle = u.tourelle.map(cap_radians);
-                    // Artillerie : canon au-dessus de la cabine en route ; pointé vers le coup, haut,
-                    // tant qu'elle tire.
-                    let artillerie = state.catalogue.as_ref().is_some_and(|cat| crate::state::artillerie(cat, u.genre));
-                    let (tourelle, site) = match (artillerie, state.pointages.get(&u.numero)) {
-                        (true, Some(&(cap_tir, _))) => (Some(cap_tir), Some(crate::vehicules::SITE_TIR)),
-                        (true, None) => (tourelle, Some(crate::vehicules::SITE_ROUTE)),
-                        (false, _) => (tourelle, None),
-                    };
-                    modeles.poses.push(crate::vehicules::PoseVehicule {
-                        numero: u.numero,
-                        voiture: 0,
-                        modele,
-                        centre: c,
-                        cap,
-                        echelle: k,
-                        vol: None,
-                        tourelle,
-                        site,
-                        orientation: None,
-                    })
-                }
-                None => {
-                    let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
-                    let (l, w) = (avant * 3.5 * k, cote * 1.5 * k);
-                    gizmos.linestrip([c + l + w, c - l + w, c - l - w, c + l - w, c + l + w], vert);
-                    gizmos.line(c, c + l * 1.4, vert);
-                }
-            }
-            let r = crate::selection::RAYON_VEHICULE * k;
-            if cercles && !sel.selection.0.contains(&u.numero) {
-                gizmos.circle(Isometry3d::from_translation(c), r * 1.15, vert).resolution(20);
-            }
-            if sel.selection.0.contains(&u.numero) {
-                gizmos.circle(Isometry3d::from_translation(c), r * 1.3, jaune).resolution(20);
-                if let Some(b) = vers_le_but(gizmos, (v, relief), state, u, c) {
-                    gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), jaune);
-                }
-            }
-            continue;
-        }
-        let mordue = u.drapeaux & beta1_common::protocol::U_MORDUE != 0;
-        let couleur = if mordue { violet } else { vert };
-        let a = extrapolation.cap(u.numero).unwrap_or(cap_radians(u.cap));
-        // Fantassin : son personnage (`fantassins`) s'il est prêt, sinon un cercle et son cap.
-        let personnage = modele_unite(state, u.genre).unwrap_or(crate::fantassins::DEFAUT);
-        if modeles.fantassins.a_modele(personnage) {
-            let vitesse = extrapolation.mouvement(u.numero).map_or(0.0, |m| m.vitesse);
-            let tire = tirs_recents.iter().any(|p| p.distance(u.pos) < 2.0);
-            modeles.poses_fantassins.push(crate::fantassins::PoseFantassin {
-                numero: u.numero,
-                place: 0,
-                modele: personnage.to_owned(),
-                pieds: c,
-                cap: a,
-                geste: crate::fantassins::Geste::de(vitesse, tire),
-            });
-            if !cercles {
-                // Le personnage seul.
-            } else if mordue {
-                gizmos.circle(Isometry3d::from_translation(c), 0.7, couleur).resolution(12);
-            } else if !sel.selection.0.contains(&u.numero) {
-                // Comme l'anneau d'un zombie qui chasse, en bleu.
-                gizmos.circle(Isometry3d::from_translation(c), ANNEAU_PIEDS, vert).resolution(12);
-            }
-        } else {
-            gizmos.circle(Isometry3d::from_translation(c), rayon, couleur).resolution(12);
-            gizmos.line(c, c + Vec3::new(a.cos(), a.sin(), 0.0) * rayon * 2.0, couleur);
-        }
-        if sel.selection.0.contains(&u.numero) {
-            gizmos.circle(Isometry3d::from_translation(c), rayon * 1.8, jaune).resolution(16);
-            if let Some(b) = vers_le_but(gizmos, (v, relief), state, u, c) {
-                let x = rayon;
-                gizmos.line(b - Vec3::new(x, x, 0.0), b + Vec3::new(x, x, 0.0), jaune);
-                gizmos.line(b - Vec3::new(x, -x, 0.0), b + Vec3::new(x, -x, 0.0), jaune);
-            }
-        }
-    }
-    dessiner_tirs(state, serveur, (&pt, &tours), gizmos);
-}
-
-/// Trait de l'unité choisie `u`, dessinée en `c`, vers son but : son itinéraire réel s'il est connu, sinon tout droit.
-/// Rend le but, au sol ; `None` : elle n'en a pas.
-fn vers_le_but(
-    gizmos: &mut Gizmos,
-    (v, relief): (&Vue, Option<&Terrain>),
-    state: &ClientState,
-    u: &beta1_common::protocol::UniteVue,
-    c: Vec3,
-) -> Option<Vec3> {
-    let but = sol(v, relief, u.but?);
-    match state.itineraires.get(&u.numero).and_then(|i| i.restant(u.pos)) {
-        Some(r) => {
-            let suite = r.trace.iter().skip(1).map(|p| sol(v, relief, *p));
-            liseres::suite(gizmos, v, std::iter::once(c).chain(suite), liseres::vers_but());
-        }
-        None => liseres::trait_(gizmos, v, c, but, liseres::vers_but()),
-    }
-    Some(but)
-}
-
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,
 /// en un trait lumineux de la longueur qu'il parcourt en [`TRAINEE`] s, comme un traceur vu à
 /// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet, la lance à
 /// incendie un jet d'eau, au bout de ses tuyaux. Le tir indirect n'en a pas : ses obus en vol sont dessinés
 /// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
-/// `serveur` : l'heure du serveur (s).
-fn dessiner_tirs(
+/// `a_genou` : d'où l'on tire un genou à terre ; `serveur` : l'heure du serveur (s).
+pub(super) fn dessiner_tirs(
     state: &ClientState,
     serveur: f64,
-    (pt, tours): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours),
+    (pt, tours, a_genou): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[Pos]),
     gizmos: &mut Gizmos,
 ) {
     let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
@@ -578,7 +422,8 @@ fn dessiner_tirs(
         } else if obus || arme.tourelle {
             de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
         } else {
-            de + Vec3::Z * (tours.hauteur(t.de) + HAUTEUR_EPAULE)
+            let baisse = a_genou.iter().any(|p| p.distance(t.de) < 0.5);
+            de + Vec3::Z * if baisse { HAUTEUR_A_GENOU } else { tours.hauteur(t.de) + HAUTEUR_EPAULE }
         };
         let longueur = depart.distance(vers);
         if longueur < 0.5 {
@@ -615,6 +460,8 @@ pub(super) const TRAINEE: f32 = 0.025;
 
 /// Hauteur d'où tire un fantassin (m) : l'épaule.
 pub(super) const HAUTEUR_EPAULE: f32 = 1.4;
+/// La même, un genou à terre (m).
+const HAUTEUR_A_GENOU: f32 = 0.95;
 
 /// Hauteur visée sur un zombie (m) : le torse.
 pub(super) const HAUTEUR_CIBLE: f32 = 1.1;

@@ -10,7 +10,7 @@ pub const CHEMIN: &str = "ATTRIBUTIONS.md";
 pub const PROJET: [&str; 4] = [
     "La Bataille de France : jeu libre, code sous AGPL-3.0-or-later, documentation sous CC-BY-SA-4.0 \
      (github.com/labatailledefrance). Moteur : Bevy.",
-    "Données : BD TOPO et RGE ALTI (IGN), carreaux de population (INSEE), prévisions ARPEGE (Météo-France), \
+    "Données : BD TOPO et RGE ALTI (IGN), carreaux de population (INSEE), prévisions AROME et ARPEGE (Météo-France), \
      sous Licence Ouverte 2.0 ; terres de Natural Earth (domaine public).",
     "Marées : FES2022, financé par le CNES, produit par LEGOS, NOVELTIS et CLS, distribué par AVISO+.",
     "Modèles, textures, sons et polices d'autres auteurs (chacun garde sa licence) :",
