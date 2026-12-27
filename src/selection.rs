@@ -18,12 +18,14 @@ use beta1_common::protocol::{
     AeronefVue, Consigne, EtapeFret, MunitionVue, NavireVue, PhaseVol, TrainVue, U_EN_MARCHE, UniteVue,
 };
 
-/// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
+/// Rayon d'un aéronef dont on ne connaît pas le gabarit (m) : celui du rotor d'un NH90.
 pub const RAYON_AERONEF: f32 = 8.0;
 /// Rayon d'un véhicule terrestre dont on ne connaît pas le gabarit (m).
 pub const RAYON_VEHICULE: f32 = 4.0;
-/// Rayon d'un engin étroit (moto, robot), pour qu'on le vise encore (m).
+/// Rayon d'un engin étroit (moto, drone), pour qu'on le vise encore (m).
 const ETROIT: f32 = 2.0;
+/// Une cible à moins d'un pas du clic est dessous (m) : un homme, sans rayon propre, l'est rarement au centimètre.
+const DESSOUS: f32 = 0.6;
 
 /// Ce qu'on peut choisir : numéro, position, rayon propre (m) ; un navire ou un véhicule est allongé.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +79,12 @@ pub fn cible_vehicule(u: &UniteVue, c: Option<&Catalogue>) -> Cible {
     Cible { numero: u.numero, pos: u.pos, rayon, axe, priorite: false }
 }
 
+/// Rayon du cercle qui entoure un aéronef (m) : la moitié de sa longueur ou de son envergure (rotor compris).
+pub fn rayon_aeronef(c: Option<&Catalogue>, genre: u16) -> f32 {
+    let t = c.and_then(|c| c.aeronefs().get(usize::from(genre)));
+    t.map_or(RAYON_AERONEF, |t| (t.longueur.max(t.envergure) / 2.0).max(ETROIT))
+}
+
 /// Unités et aéronefs, comme cibles du clic.
 pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue], c: Option<&Catalogue>) -> Vec<Cible> {
     let u = unites.iter().map(|u| match u.vehicule {
@@ -86,24 +94,23 @@ pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue], c: Option<&Catalogue
     u.chain(aeronefs.iter().map(|a| Cible {
         numero: a.numero,
         pos: a.pos,
-        rayon: RAYON_AERONEF,
+        rayon: rayon_aeronef(c, a.genre),
         axe: [0.0; 2],
         priorite: a.pont.is_some() && a.phase == beta1_common::protocol::PhaseVol::Pose,
     }))
     .collect()
 }
 
-/// La cible la plus proche de `p`, à moins de `rayon` m (plus son rayon propre).
+/// La cible que désigne un clic en `p` : dessous, un avion posé sur un pont avant le navire, puis la plus petite (un
+/// homme sous l'aile d'un avion) ; sinon la plus proche, à moins de `rayon` m (plus son rayon propre).
 pub fn plus_proche(cibles: &[Cible], p: Pos, rayon: f32) -> Option<u32> {
-    // Une cible prioritaire sous le clic (un avion sur un pont) passe avant les autres.
-    let sous: Vec<(f32, u32)> =
-        cibles.iter().filter(|c| c.priorite).map(|c| (c.distance(p), c.numero)).filter(|(d, _)| *d <= 0.0).collect();
-    let liste = if sous.is_empty() {
-        cibles.iter().map(|c| (c.distance(p), c.numero)).filter(|(d, _)| *d <= rayon).collect()
-    } else {
-        sous
-    };
-    liste.into_iter().min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|(_, n)| n)
+    let vues: Vec<(&Cible, f32)> = cibles.iter().map(|c| (c, c.distance(p))).filter(|(_, d)| *d <= rayon).collect();
+    let par_distance = |a: &&(&Cible, f32), b: &&(&Cible, f32)| a.1.total_cmp(&b.1).then(a.0.numero.cmp(&b.0.numero));
+    let dessous = vues.iter().filter(|(_, d)| *d <= DESSOUS).min_by(|a, b| {
+        let rang = |c: &Cible| !c.priorite;
+        rang(a.0).cmp(&rang(b.0)).then(a.0.rayon.total_cmp(&b.0.rayon)).then(par_distance(a, b))
+    });
+    dessous.or_else(|| vues.iter().min_by(par_distance)).map(|(c, _)| c.numero)
 }
 
 /// Le véhicule prend des passagers. Sans catalogue, on suppose des places : le serveur refusera
@@ -403,7 +410,7 @@ impl Selection {
             .filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && a_des_places(c, u))
             .map(|u| (cible_vehicule(u, c).distance(p), u.numero));
         let vise = poses
-            .map(|a| (a.pos.distance(p) - RAYON_AERONEF, a.numero))
+            .map(|a| (a.pos.distance(p) - rayon_aeronef(c, a.genre), a.numero))
             .chain(arretes)
             .filter(|(d, _)| *d <= rayon)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
@@ -928,6 +935,19 @@ pub(crate) mod tests {
         let o =
             Selection([0].into()).clic_droit(&tous, &[], Some(&c), BREST.offset([-7.5, 0.0]), 1.0, None, None, None);
         assert_eq!(o, [(vec![0], Consigne::Embarquer { vehicule: 1 })]);
+    }
+
+    #[test]
+    fn un_homme_sous_l_aile_se_choisit_avant_l_avion() {
+        let mut x = catalogue().contenu().clone();
+        (x.aeronefs[0].longueur, x.aeronefs[0].envergure) = (45.1, 42.4);
+        let c = Catalogue::new(x).unwrap();
+        let (unites, aeronefs) = ([u(1, 0, [15.0, 0.0])], [nh90(8, [0.0, 0.0], PhaseVol::Pose)]);
+        let choisi = |d| plus_proche(&cibles(&unites, &aeronefs, Some(&c)), BREST.offset(d), 3.0);
+        assert_eq!(choisi([20.0, 0.0]), Some(8), "sous le bout de l'aile");
+        assert_eq!(choisi([15.3, 0.2]), Some(1), "sur l'homme");
+        assert_eq!(choisi([13.0, 0.0]), Some(8), "à deux mètres de lui, sous l'aile");
+        assert_eq!(choisi([30.0, 0.0]), None);
     }
 
     #[test]

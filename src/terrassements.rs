@@ -3,7 +3,7 @@
 //!
 //! Le serveur n'envoie que des constructions (type, centre, cap) ; leur relief vient du catalogue, par le même code pour
 //! tous ([`beta1_common::terrassement`]). Bâti, un terrassement n'a pas de modèle : il est dans le relief
-//! ([`crate::crateres`]).
+//! ([`crate::crateres`]) ; son aperçu est une motte de terrain ([`motte`]).
 
 use std::collections::BTreeMap;
 
@@ -13,6 +13,9 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::piste::tiles_autour;
 use beta1_common::protocol::{BATIE, ConstructionVue};
 use beta1_common::terrassement::{denivele, etendue};
+use bevy::color::Color;
+
+use crate::sol::{CLASSES, classe};
 
 /// Constructions reçues, par tile.
 pub type Constructions = BTreeMap<TileId, Vec<ConstructionVue>>;
@@ -21,6 +24,10 @@ pub type Constructions = BTreeMap<TileId, Vec<ConstructionVue>>;
 const TRACE: f32 = 0.15;
 /// Écart toléré entre deux éléments d'une même tranchée (m).
 const JEU: f32 = 0.2;
+/// Motte d'un aperçu : prairie laissée de chaque côté, terre sous le point le plus bas, et pas du maillage (m).
+const BORD: f32 = 1.2;
+const SOCLE: f32 = 0.5;
+const MAILLE: f32 = 0.25;
 
 /// Terrassements bâtis de la tile `v` : rang de leur type, et emprise.
 fn de_la_tile<'a>(
@@ -107,6 +114,76 @@ pub fn forme(t: &TypeConstruction, base: f32, sols: [f32; 4]) -> Option<(Vec<[f3
     Some((sommets, triangles))
 }
 
+/// Maillage d'une motte de terrain.
+#[derive(Debug, Default, Clone)]
+pub struct Motte {
+    /// Sommets (m) : +X le long du terrassement, le sol d'avant en z = 0.
+    pub positions: Vec<[f32; 3]>,
+    pub normales: Vec<[f32; 3]>,
+    /// Teintes linéaires.
+    pub teintes: Vec<[f32; 4]>,
+    pub triangles: Vec<u32>,
+}
+
+impl Motte {
+    /// Ajoute un sommet, son grain tiré de son rang.
+    fn sommet(&mut self, p: [f32; 3], normale: [f32; 3], nature: u8, eclat: f32) {
+        let tirage = ((self.positions.len() as u32).wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0;
+        let [r, v, b] = CLASSES[usize::from(nature)].teinte;
+        let (c, k) = (Color::srgb_u8(r, v, b).to_linear(), eclat * (0.8 + 0.4 * tirage));
+        self.positions.push(p);
+        self.normales.push(normale);
+        self.teintes.push([c.red * k, c.green * k, c.blue * k, 1.0]);
+    }
+
+    /// Paroi sous le bord `dessus`, parcouru dans le sens direct vu du ciel, jusqu'à la hauteur `fond`.
+    fn paroi(&mut self, dessus: impl Iterator<Item = [f32; 3]>, normale: [f32; 3], fond: f32) {
+        let debut = self.positions.len() as u32;
+        for [x, y, z] in dessus {
+            self.sommet([x, y, z], normale, classe::TERRE, 0.7);
+            self.sommet([x, y, fond], normale, classe::TERRE, 0.45);
+        }
+        for haut in (debut..self.positions.len() as u32 - 2).step_by(2) {
+            self.triangles.extend_from_slice(&[haut + 1, haut + 3, haut + 2, haut + 1, haut + 2, haut]);
+        }
+    }
+}
+
+/// Un terrassement bâti, taillé dans le terrain avec un peu de ce qui l'entoure, et coupé à ses deux bouts : on en voit le
+/// profil. `None` : ce n'est pas un terrassement.
+pub fn motte(t: &TypeConstruction) -> Option<Motte> {
+    let x = t.terrassement?;
+    let e = Emprise::de(t, Pos { tile: TileId { ix: 0, iy: 0 }, local: [0.0; 2] }, 0);
+    let demi = [e.demi[0], e.demi[1] + BORD];
+    let fond = if x.creuse { -t.hauteur - SOCLE } else { -SOCLE };
+    let profil = |b: f32| denivele(t, &e, e.centre.offset([0.0, b]));
+    let [n, m] = demi.map(|d| (2.0 * d / MAILLE).ceil() as u32);
+    let point = |i: u32, j: u32| {
+        let a = demi[0] * (2.0 * i as f32 / n as f32 - 1.0);
+        let b = demi[1] * (2.0 * j as f32 / m as f32 - 1.0);
+        [a, b, profil(b)]
+    };
+    let mut motte = Motte::default();
+    for j in 0..=m {
+        for i in 0..=n {
+            let p = point(i, j);
+            let pente = (profil(p[1] + MAILLE) - profil(p[1] - MAILLE)) / (2.0 * MAILLE);
+            let k = pente.hypot(1.0).recip();
+            let nature = if p[1].abs() < e.demi[1] { classe::TERRE } else { classe::PRAIRIE };
+            motte.sommet(p, [0.0, -pente * k, k], nature, 1.0);
+        }
+    }
+    for (i, j) in (0..m).flat_map(|j| (0..n).map(move |i| (i, j))) {
+        let k = j * (n + 1) + i;
+        motte.triangles.extend_from_slice(&[k, k + 1, k + n + 2, k, k + n + 2, k + n + 1]);
+    }
+    motte.paroi((0..=n).map(|i| point(i, 0)), [0.0, -1.0, 0.0], fond);
+    motte.paroi((0..=m).map(|j| point(n, j)), [1.0, 0.0, 0.0], fond);
+    motte.paroi((0..=n).rev().map(|i| point(i, m)), [0.0, 1.0, 0.0], fond);
+    motte.paroi((0..=m).rev().map(|j| point(0, j)), [-1.0, 0.0, 0.0], fond);
+    Some(motte)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use beta1_common::catalogue::Terrassement;
@@ -171,6 +248,30 @@ pub(crate) mod tests {
         // En travers l'un de l'autre, ils ne se prolongent pas.
         let croix = posees(T, &[(0, 0.0, 0.0, 0, BATIE), (0, 4.0, 0.0, 64, BATIE)]);
         assert_eq!(tranchees(&croix, &types).len(), 2);
+    }
+
+    #[test]
+    fn une_motte_montre_le_profil() {
+        let types = types();
+        let bornes = |m: &Motte| {
+            let z = || m.positions.iter().map(|p| p[2]);
+            (z().fold(f32::MAX, f32::min), z().fold(f32::MIN, f32::max))
+        };
+        let (fosse, levee) = (motte(&types[0]).unwrap(), motte(&types[1]).unwrap());
+        assert_eq!((bornes(&fosse), bornes(&levee)), ((-2.0 - SOCLE, 0.0), (-SOCLE, 2.0)));
+        assert!(motte(&types[2]).is_none());
+        for m in [&fosse, &levee] {
+            let p = |k: u32| bevy::math::Vec3::from(m.positions[k as usize]);
+            for t in m.triangles.as_chunks::<3>().0 {
+                let dehors = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+                assert!(dehors.length() > 0.0, "triangle plat : {t:?}");
+                assert!(t.iter().all(|&k| dehors.dot(m.normales[k as usize].into()) > 0.0), "tourné vers le dedans");
+            }
+            // De la terre au milieu, de l'herbe au bord : plus verte que rouge.
+            let verte = |k: usize| m.teintes[k][1] > m.teintes[k][0];
+            let milieu = m.positions.iter().position(|p| p[1].abs() < 0.2).unwrap();
+            assert!(verte(0) && !verte(milieu));
+        }
     }
 
     #[test]

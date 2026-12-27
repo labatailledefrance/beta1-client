@@ -254,6 +254,15 @@ impl Edition {
         }
     }
 
+    /// Constructions qu'on pose, pas encore dans le document : celles d'une pose à la chaîne, sinon celle sous le curseur.
+    fn en_main(&self) -> &[Placement] {
+        match (&self.chaine, &self.outil) {
+            (Some(ch), _) if !ch.elements.is_empty() => &ch.elements,
+            (_, Outil::Poser(Detail::Construction { .. })) => self.placement.as_slice(),
+            _ => &[],
+        }
+    }
+
     /// Objets choisis, dans l'ordre du document.
     fn objets_choisis(&self) -> Vec<&Objet> {
         self.doc.objets().iter().filter(|o| self.selection.contains(&o.id)).collect()
@@ -796,6 +805,23 @@ struct Couleurs {
     erreur: Color,
 }
 
+impl Couleurs {
+    /// Celle d'un objet du document ; `refuse` : le serveur n'en voudrait pas.
+    fn d_un_objet(&self, o: &Objet, ed: &Edition, refuse: bool) -> Color {
+        if refuse {
+            self.erreur
+        } else if ed.choisi(o.id) {
+            self.choisi
+        } else if ed.survol == Some(o.id) {
+            self.survol
+        } else if o.id.genre == Genre::Depot {
+            self.depot
+        } else {
+            self.objet
+        }
+    }
+}
+
 /// Objets du document, fantôme de l'outil et zones : modèles sur le relief, traits ailleurs.
 #[allow(clippy::too_many_arguments)]
 fn dessiner(
@@ -830,38 +856,16 @@ fn dessiner(
     }
     // Constructions : modèles du jeu, vermillon quand le serveur les refuserait.
     let Jugement { vues, refusees } = &*jugement;
-    for (id, x) in vues {
+    constructions.0.extend(vues.iter().map(|(id, x)| {
         let teinte = if refusees.contains_key(id) { Teinte::Refusee } else { Teinte::Batie };
-        constructions.0.push(PoseConstruction {
-            numero: numero((id.genre as u8, id.rang)),
-            genre: x.genre,
-            pos: x.pos,
-            cap: x.cap,
-            niveau: x.niveau,
-            teinte,
-        });
-    }
-    if let Some(ch) = ed.chaine.as_ref().filter(|ch| !ch.elements.is_empty()) {
-        for (k, x) in ch.elements.iter().enumerate() {
-            constructions.0.push(PoseConstruction {
-                numero: numero(("chaine", k)),
-                genre: x.genre,
-                pos: x.pos,
-                cap: x.cap,
-                niveau: x.niveau,
-                teinte: if x.refus.is_some() { Teinte::Refusee } else { Teinte::Fantome },
-            });
-        }
-    } else if let (Outil::Poser(Detail::Construction { .. }), Some(x)) = (&ed.outil, &ed.placement) {
-        constructions.0.push(PoseConstruction {
-            numero: numero("fantome"),
-            genre: x.genre,
-            pos: x.pos,
-            cap: x.cap,
-            niveau: x.niveau,
-            teinte: if x.refus.is_some() { Teinte::Refusee } else { Teinte::Fantome },
-        });
-    }
+        let numero = numero((id.genre as u8, id.rang));
+        PoseConstruction { numero, genre: x.genre, pos: x.pos, cap: x.cap, niveau: x.niveau, teinte }
+    }));
+    constructions.0.extend(ed.en_main().iter().enumerate().map(|(k, x)| {
+        let teinte = if x.refus.is_some() { Teinte::Refusee } else { Teinte::Fantome };
+        let numero = numero(("en main", k));
+        PoseConstruction { numero, genre: x.genre, pos: x.pos, cap: x.cap, niveau: x.niveau, teinte }
+    }));
     let emprise = |genre: u16, p: Pos, cap: u8| {
         let cat = state.0.catalogue.as_ref()?;
         cat.constructions().get(usize::from(genre)).map(|t| Emprise::de(t, p, cap))
@@ -877,17 +881,7 @@ fn dessiner(
     };
     let au_pont = appontages(&ed.doc, &types);
     for o in ed.doc.objets() {
-        let couleur = if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
-            c.erreur
-        } else if ed.choisi(o.id) {
-            c.choisi
-        } else if ed.survol == Some(o.id) {
-            c.survol
-        } else if o.id.genre == Genre::Depot {
-            c.depot
-        } else {
-            c.objet
-        };
+        let couleur = c.d_un_objet(o, &ed, !types.inconnus(o).is_empty() || refusees.contains_key(&o.id));
         let choisi = ed.choisi(o.id);
         let cle = (o.id.genre as u8, o.id.rang);
         // À bord : dans son navire, qui seul se dessine ; un aéronef, à son spot sur le pont.
@@ -917,24 +911,15 @@ fn dessiner(
             d.contour(tile.0, tile.1, c.objet);
         }
     }
-    match (&ed.outil, ed.curseur) {
-        (Outil::Poser(Detail::Construction { .. }), _) => {
-            let montres: Vec<&Placement> = match &ed.chaine {
-                Some(ch) if !ch.elements.is_empty() => ch.elements.iter().collect(),
-                _ => ed.placement.iter().collect(),
-            };
-            for x in montres {
-                if let Some(e) = emprise(x.genre, x.pos, x.cap) {
-                    let couleur = if x.refus.is_some() { c.erreur } else { c.choisi.with_alpha(0.7) };
-                    d.emprise(&e, couleur);
-                }
-            }
+    for x in ed.en_main() {
+        if let Some(e) = emprise(x.genre, x.pos, x.cap) {
+            d.emprise(&e, if x.refus.is_some() { c.erreur } else { c.choisi.with_alpha(0.7) });
         }
-        (Outil::Poser(detail), Some(p)) => {
-            let couleur = c.choisi.with_alpha(0.7);
-            d.objet(&"fantome", p, ed.cap_pose, detail, None, couleur, false);
-        }
-        _ => {}
+    }
+    if let (Outil::Poser(detail), Some(p)) = (&ed.outil, ed.curseur)
+        && !matches!(detail, Detail::Construction { .. })
+    {
+        d.objet(&"fantome", p, ed.cap_pose, detail, None, c.choisi.with_alpha(0.7), false);
     }
 }
 

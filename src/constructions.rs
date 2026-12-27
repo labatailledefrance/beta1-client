@@ -1068,8 +1068,9 @@ pub(crate) fn afficher(
             .map(|c| (c, if c.batie() { BATI } else { CHANTIER }))
             .collect()
     };
+    let numeros: HashSet<u32> = visibles.iter().map(|(c, _)| c.numero).collect();
     m.posees.retain(|numero, (racine, _)| {
-        let garde = visibles.iter().any(|(c, _)| c.numero == *numero);
+        let garde = numeros.contains(numero);
         if !garde {
             commands.entity(*racine).despawn();
         }

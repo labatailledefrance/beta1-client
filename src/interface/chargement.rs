@@ -26,6 +26,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
+use beta1_common::geo::Pos;
 use beta1_common::protocol::{Consigne, DepotVue, Destination};
 
 use super::defilement::{self, MARGE};
@@ -315,6 +316,39 @@ fn cliquer(
     None
 }
 
+/// Dépôts ouverts que montre la liste, le plus proche de `centre` d'abord, avec leur distance : les [`MAX_DEPOTS`]
+/// plus proches, dont le dernier cède sa place à `ouvert`, celui qu'on a ouvert d'un clic dans le monde.
+fn retenus(depots: &[DepotVue], centre: Pos, ouvert: Option<u32>) -> Vec<(f32, &DepotVue)> {
+    let mut depots: Vec<_> = depots.iter().filter(|d| !d.ferme).map(|d| (d.pos.distance(centre), d)).collect();
+    depots.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.numero.cmp(&y.1.numero)));
+    if let Some(k) = depots.iter().skip(MAX_DEPOTS).position(|x| Some(x.1.numero) == ouvert) {
+        depots.swap(MAX_DEPOTS - 1, MAX_DEPOTS + k);
+    }
+    depots.truncate(MAX_DEPOTS);
+    depots
+}
+
+/// Titre de la liste, et ce que fait un clic.
+fn titre_et_aide(saisie: &super::saisie::SaisieOrdre) -> (&'static str, &'static str) {
+    if saisie.choisir_depot {
+        return ("Ravitailler", "Clic sur le dépôt, puis sur une unité du groupe · Échap : annuler");
+    }
+    if saisie.largage {
+        return ("Navette de largage", "Clic sur un lot : le cocher · sur un dépôt : l'ouvrir · Échap : annuler");
+    }
+    let aide = match saisie.travail {
+        Travail::Emballer(Colis::Conteneur) => {
+            "Clic sur un lot : ses palettes vont en conteneurs, sans vrac ni caisses · Échap : annuler"
+        }
+        Travail::Charger if saisie.a_bord => {
+            "Clic sur un lot : en faire le plein et le garder · sur un dépôt : l'ouvrir · Échap : annuler"
+        }
+        Travail::Charger => "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler",
+        _ => "Clic sur un lot : le traiter en entier, sur place · sur un dépôt : l'ouvrir · Échap : annuler",
+    };
+    ("Charger", aide)
+}
+
 /// Touche C, Échap, clic sur une ligne ; liste refaite quand elle change.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn choisir(
@@ -345,18 +379,20 @@ pub(super) fn choisir(
         saisie.ravitailler = None;
         saisie.largage = false;
     } else {
-        for (action, o) in [
-            (crate::options::Action::Charger, Ordre::Charger),
-            (crate::options::Action::Ravitailler, Ordre::Ravitailler),
-        ] {
-            if touches.juste(action, &clavier) {
-                match (commandement::possible(o, &sel.selection, &unites, &aeronefs, c), o) {
-                    // Un navire a son propre panneau ([`super::fret`]).
-                    (_, Ordre::Charger) if !crate::fret::cargos(s, &sel.selection.0).is_empty() => {}
-                    (Ok(()), Ordre::Charger) => ouvrir(&mut saisie, &mut toast),
-                    (Ok(()), _) => ouvrir_ravitailler(&mut saisie, &mut toast),
-                    (Err(pourquoi), _) => toast.montrer(pourquoi.to_owned()),
-                }
+        let possible = |o| commandement::possible(o, &sel.selection, &unites, &aeronefs, c);
+        // Un navire a son propre panneau ([`super::fret`]).
+        if touches.juste(crate::options::Action::Charger, &clavier)
+            && crate::fret::cargos(s, &sel.selection.0).is_empty()
+        {
+            match possible(Ordre::Charger) {
+                Ok(()) => ouvrir(&mut saisie, &mut toast),
+                Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
+            }
+        }
+        if touches.juste(crate::options::Action::Ravitailler, &clavier) {
+            match possible(Ordre::Ravitailler) {
+                Ok(()) => ouvrir_ravitailler(&mut saisie, &mut toast),
+                Err(pourquoi) => toast.montrer(pourquoi.to_owned()),
             }
         }
     }
@@ -392,15 +428,8 @@ pub(super) fn choisir(
     }
     let (Some(c), Some(textes), Ok(e)) = (c, sel.textes.as_ref(), liste.single()) else { return };
     let Some(centre) = commandement::centre(&sel.selection, &unites, &aeronefs) else { return };
-    let ouverts = s.depots.iter().filter(|d| !d.ferme);
-    let mut depots: Vec<_> = ouverts.map(|d| (d.pos.distance(centre), d, lieux.nom_depot(d))).collect();
-    depots.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.numero.cmp(&y.1.numero)));
-    // Les plus proches, et celui qu'on a ouvert d'un clic dans le monde.
-    let ouvert = depots.iter().skip(MAX_DEPOTS).position(|x| Some(x.1.numero) == saisie.depot_ouvert);
-    if let Some(k) = ouvert {
-        depots.swap(MAX_DEPOTS - 1, MAX_DEPOTS + k);
-    }
-    depots.truncate(MAX_DEPOTS);
+    let depots = retenus(&s.depots, centre, saisie.depot_ouvert);
+    let depots = depots.into_iter().map(|(m, d)| (m, d, lieux.nom_depot(d))).collect();
     let choisies = unites.iter().filter(|u| sel.selection.0.contains(&u.numero));
     let contenu = Contenu {
         depots,
@@ -413,20 +442,7 @@ pub(super) fn choisir(
         ouvert: saisie.depot_ouvert,
     };
     let voulues = lignes(&contenu, c, textes);
-    let (titre_voulu, aide) = match (saisie.choisir_depot, saisie.largage) {
-        (true, _) => ("Ravitailler", "Clic sur le dépôt, puis sur une unité du groupe · Échap : annuler"),
-        (_, true) => ("Navette de largage", "Clic sur un lot : le cocher · sur un dépôt : l'ouvrir · Échap : annuler"),
-        _ if saisie.travail == Travail::Emballer(Colis::Conteneur) => {
-            ("Charger", "Clic sur un lot : ses palettes vont en conteneurs, sans vrac ni caisses · Échap : annuler")
-        }
-        _ if saisie.travail != Travail::Charger => {
-            ("Charger", "Clic sur un lot : le traiter en entier, sur place · sur un dépôt : l'ouvrir · Échap : annuler")
-        }
-        _ if saisie.a_bord => {
-            ("Charger", "Clic sur un lot : en faire le plein et le garder · sur un dépôt : l'ouvrir · Échap : annuler")
-        }
-        _ => ("Charger", "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler"),
-    };
+    let (titre_voulu, aide) = titre_et_aide(&saisie);
     for (mut t, est_titre) in &mut libelles {
         let v = if est_titre { titre_voulu } else { aide };
         if t.0 != v {
@@ -482,8 +498,55 @@ fn remplir(commands: &mut Commands, e: Entity, lignes: &[Ligne], double: bool) {
 mod tests {
     use super::*;
     use beta1_common::catalogue::{Contenu as Brut, TypeRessource, UniteCompte};
-    use beta1_common::geo::Pos;
     use beta1_common::protocol::ConteneurVue;
+
+    /// Un dépôt à `x` mètres du centre de sa tile.
+    fn depot(numero: u32, x: f32, stocks: &[(u16, f32)]) -> DepotVue {
+        DepotVue {
+            numero,
+            pos: Pos::new(100, 6800, x, 0.0),
+            rayon: 50.0,
+            stocks: stocks.to_vec(),
+            emballes: vec![],
+            conteneurs: vec![],
+            mairie: false,
+            ferme: false,
+            ruine: None,
+            navire: None,
+            fosse: None,
+        }
+    }
+
+    #[test]
+    fn la_liste_garde_les_depots_proches_et_celui_qu_on_a_ouvert() {
+        let mut depots: Vec<DepotVue> = (0..7).map(|k| depot(k, 60.0 - 10.0 * k as f32, &[])).collect();
+        depots[6].ferme = true;
+        let centre = depots[6].pos;
+        let vus = |ouvert| retenus(&depots, centre, ouvert).iter().map(|x| x.1.numero).collect::<Vec<_>>();
+        assert_eq!(vus(None), [5, 4, 3, 2], "sans celui qui est fermé, le plus proche d'abord");
+        assert_eq!(vus(Some(4)), [5, 4, 3, 2]);
+        assert_eq!(vus(Some(0)), [5, 4, 3, 0]);
+        assert_eq!(retenus(&depots, centre, None)[1].0, 20.0);
+    }
+
+    #[test]
+    fn l_aide_dit_ce_que_fait_un_clic() {
+        let mut s = crate::interface::saisie::SaisieOrdre::default();
+        assert_eq!(titre_et_aide(&s).0, "Charger");
+        let simple = titre_et_aide(&s).1;
+        s.a_bord = true;
+        let garde = titre_et_aide(&s).1;
+        s.travail = Travail::Emballer(Colis::Palette);
+        let palettes = titre_et_aide(&s).1;
+        s.travail = Travail::Emballer(Colis::Conteneur);
+        let conteneurs = titre_et_aide(&s).1;
+        let aides = std::collections::BTreeSet::from([simple, garde, palettes, conteneurs]);
+        assert_eq!(aides.len(), 4, "une par travail");
+        s.largage = true;
+        assert_eq!(titre_et_aide(&s).0, "Navette de largage");
+        s.choisir_depot = true;
+        assert_eq!(titre_et_aide(&s).0, "Ravitailler");
+    }
 
     #[test]
     fn deux_colonnes_si_l_ecran_les_porte() {
@@ -504,19 +567,7 @@ mod tests {
             |id: &str, masse| TypeRessource { id: id.into(), unite: UniteCompte::Piece, masse, volume: 1.0, feu: 0.0 };
         let c = Catalogue::new(Brut { ressources: vec![r("eau", 1.0), r("rations", 2.0)], ..Default::default() });
         let (c, t) = (c.unwrap(), Textes::default());
-        let d = |numero, stocks: &[(u16, f32)]| DepotVue {
-            numero,
-            pos: Pos::new(100, 6800, 0.0, 0.0),
-            rayon: 50.0,
-            stocks: stocks.to_vec(),
-            emballes: vec![],
-            conteneurs: vec![],
-            mairie: false,
-            ferme: false,
-            ruine: None,
-            navire: None,
-            fosse: None,
-        };
+        let d = |numero, stocks: &[(u16, f32)]| depot(numero, 0.0, stocks);
         // Le plus proche est vide : c'est le suivant qui s'ouvre.
         let (a, b, e) = (d(0, &[(0, 0.0)]), d(1, &[(0, 5000.0), (1, 500.0)]), d(2, &[(1, 10.0)]));
         let (rien, un) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::from([1]));

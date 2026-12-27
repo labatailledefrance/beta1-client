@@ -26,7 +26,7 @@ use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
 use crate::constructions::Ouvrage;
 use crate::interface::saisie::{SaisieOrdre, Transbordement};
-use crate::selection::{self, RAYON_AERONEF};
+use crate::selection;
 use crate::state::ClientState;
 use crate::terrain::Terrain;
 use crate::textes::minuscule;
@@ -538,7 +538,8 @@ impl<'a> Contexte<'a> {
     /// L'aéronef posé à terre sous un clic en `p`.
     fn avion_sous(&self, p: Pos) -> Option<&AeronefVue> {
         let poses = self.state.aeronefs.iter().filter(|a| a.phase == PhaseVol::Pose && a.pont.is_none());
-        let a_portee = |a: &&AeronefVue| a.pos.distance(p) - selection::RAYON_AERONEF <= self.rayon;
+        let rayon = |a: &AeronefVue| selection::rayon_aeronef(self.state.catalogue.as_ref(), a.genre);
+        let a_portee = |a: &&AeronefVue| a.pos.distance(p) - rayon(a) <= self.rayon;
         poses.filter(a_portee).min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)))
     }
 
@@ -1002,7 +1003,7 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
                 let vehicule = || selection::rayon_vehicule(state.catalogue.as_ref(), u.genre) * 1.7;
                 cercle(ici(u.pos) + en_haut, if u.vehicule.is_some() { vehicule() } else { 1.3 });
             } else if let Some(a) = state.aeronefs.iter().find(|a| a.numero == *n) {
-                cercle(ici(a.pos) + h, RAYON_AERONEF * 1.4);
+                cercle(ici(a.pos) + h, selection::rayon_aeronef(state.catalogue.as_ref(), a.genre) * 1.4);
             } else if let Some(x) = state.navires.iter().find(|x| x.numero == *n) {
                 // La coque, un peu élargie.
                 let t = state.catalogue.as_ref().and_then(|c| c.navires().get(usize::from(x.genre)));

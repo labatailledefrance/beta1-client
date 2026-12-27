@@ -20,13 +20,9 @@ pub struct EtiquetteCarte;
 #[derive(Component)]
 pub struct SansContraste;
 
-/// Couleurs d'origine d'un nœud repeint par le contraste élevé.
+/// Couleur d'origine d'un nœud repeint par le contraste élevé : son fond, son texte ou ses traits.
 #[derive(Component)]
-pub(crate) struct FondOrigine(Color);
-#[derive(Component)]
-pub(crate) struct TexteOrigine(Color);
-#[derive(Component)]
-pub(crate) struct TraitOrigine(BorderColor);
+pub(crate) struct Origine<T>(T);
 /// Contour posé sur une icône par le contraste élevé.
 #[derive(Component)]
 pub(crate) struct ContourAjoute;
@@ -70,12 +66,49 @@ fn fond_voulu(c: Color, etiquette: bool) -> Color {
     if etiquette && c.alpha() < 0.05 { FOND_ETIQUETTE } else { fond_contraste(c) }
 }
 
-fn bord_voulu(b: &BorderColor) -> BorderColor {
+fn bord_voulu(b: BorderColor) -> BorderColor {
     BorderColor {
         top: trait_contraste(b.top),
         right: trait_contraste(b.right),
         bottom: trait_contraste(b.bottom),
         left: trait_contraste(b.left),
+    }
+}
+
+/// La couleur `c` d'un nœud et celle d'origine à garder ; `origine` : celle d'avant, s'il est déjà repeint ;
+/// `voulue` : ce que devient une couleur en contraste élevé (`on`).
+fn repeinte<T: Copy + PartialEq>(on: bool, c: T, origine: Option<T>, voulue: impl Fn(T) -> T) -> (T, Option<T>) {
+    match (on, origine) {
+        (true, Some(o)) if c == voulue(o) => (c, origine),
+        // Nouveau, ou l'interface en a changé la couleur depuis.
+        (true, _) => {
+            let v = voulue(c);
+            (v, (v != c).then_some(c))
+        }
+        (false, Some(o)) if c == voulue(o) => (o, None),
+        (false, _) => (c, None),
+    }
+}
+
+/// Repeint un nœud ([`repeinte`]) et note sa couleur d'origine.
+fn repeindre<T: Component<Mutability = bevy::ecs::component::Mutable> + Copy + PartialEq>(
+    commands: &mut Commands,
+    on: bool,
+    e: Entity,
+    (mut c, o): (Mut<T>, Option<&Origine<T>>),
+    voulue: impl Fn(T) -> T,
+) {
+    let avant = o.map(|o| o.0);
+    let (couleur, origine) = repeinte(on, *c, avant, voulue);
+    c.set_if_neq(couleur);
+    match origine {
+        Some(x) if avant != Some(x) => {
+            commands.entity(e).insert(Origine(x));
+        }
+        None if avant.is_some() => {
+            commands.entity(e).remove::<Origine<T>>();
+        }
+        _ => {}
     }
 }
 
@@ -86,11 +119,11 @@ pub fn contraster(
     mut commands: Commands,
     acces: Res<Accessibilite>,
     mut fonds: Query<
-        (Entity, &mut BackgroundColor, Option<&FondOrigine>, Has<EtiquetteCarte>, &Node),
+        (Entity, &mut BackgroundColor, Option<&Origine<BackgroundColor>>, Has<EtiquetteCarte>, &Node),
         Without<SansContraste>,
     >,
-    mut textes: Query<(Entity, &mut TextColor, Option<&TexteOrigine>)>,
-    mut traits: Query<(Entity, &mut BorderColor, Option<&TraitOrigine>), Without<SansContraste>>,
+    mut textes: Query<(Entity, &mut TextColor, Option<&Origine<TextColor>>)>,
+    mut traits: Query<(Entity, &mut BorderColor, Option<&Origine<BorderColor>>), Without<SansContraste>>,
     icones: Query<(Entity, Has<ContourAjoute>), With<Icone>>,
     mut fait: Local<bool>,
 ) {
@@ -100,84 +133,21 @@ pub fn contraster(
     if !on && !tous {
         return;
     }
-    for (e, mut c, o, etiquette, n) in &mut fonds {
-        if !tous && !c.is_changed() {
-            continue;
-        }
+    for (e, c, o, etiquette, n) in &mut fonds {
         // Voile plein écran (sous le menu principal, sous les options) : il reste un voile, le
         // fond de la scène se voit encore ; les panneaux posés dessus sont opaques.
-        if voile(n) && o.is_none() {
-            continue;
-        }
-        match (on, o) {
-            (true, Some(FondOrigine(x))) if c.0 == fond_voulu(*x, etiquette) => {}
-            (true, _) => {
-                let source = c.0;
-                let voulu = fond_voulu(source, etiquette);
-                if voulu != source {
-                    commands.entity(e).insert(FondOrigine(source));
-                    c.0 = voulu;
-                } else if o.is_some() {
-                    commands.entity(e).remove::<FondOrigine>();
-                }
-            }
-            (false, Some(FondOrigine(x))) => {
-                if c.0 == fond_voulu(*x, etiquette) {
-                    c.0 = *x;
-                }
-                commands.entity(e).remove::<FondOrigine>();
-            }
-            (false, None) => {}
+        if (tous || c.is_changed()) && (o.is_some() || !voile(n)) {
+            repeindre(&mut commands, on, e, (c, o), |c| BackgroundColor(fond_voulu(c.0, etiquette)));
         }
     }
-    for (e, mut c, o) in &mut textes {
-        if !tous && !c.is_changed() {
-            continue;
-        }
-        match (on, o) {
-            (true, Some(TexteOrigine(x))) if c.0 == texte_contraste(*x) => {}
-            (true, _) => {
-                let source = c.0;
-                let voulu = texte_contraste(source);
-                if voulu != source {
-                    commands.entity(e).insert(TexteOrigine(source));
-                    c.0 = voulu;
-                } else if o.is_some() {
-                    commands.entity(e).remove::<TexteOrigine>();
-                }
-            }
-            (false, Some(TexteOrigine(x))) => {
-                if c.0 == texte_contraste(*x) {
-                    c.0 = *x;
-                }
-                commands.entity(e).remove::<TexteOrigine>();
-            }
-            (false, None) => {}
+    for (e, c, o) in &mut textes {
+        if tous || c.is_changed() {
+            repeindre(&mut commands, on, e, (c, o), |c| TextColor(texte_contraste(c.0)));
         }
     }
-    for (e, mut b, o) in &mut traits {
-        if !tous && !b.is_changed() {
-            continue;
-        }
-        match (on, o) {
-            (true, Some(TraitOrigine(x))) if *b == bord_voulu(x) => {}
-            (true, _) => {
-                let source = *b;
-                let voulu = bord_voulu(&source);
-                if voulu != source {
-                    commands.entity(e).insert(TraitOrigine(source));
-                    *b = voulu;
-                } else if o.is_some() {
-                    commands.entity(e).remove::<TraitOrigine>();
-                }
-            }
-            (false, Some(TraitOrigine(x))) => {
-                if *b == bord_voulu(x) {
-                    *b = *x;
-                }
-                commands.entity(e).remove::<TraitOrigine>();
-            }
-            (false, None) => {}
+    for (e, b, o) in &mut traits {
+        if tous || b.is_changed() {
+            repeindre(&mut commands, on, e, (b, o), bord_voulu);
         }
     }
     // Icônes : un contour clair, hors de leur place (il ne pousse rien).
@@ -206,5 +176,30 @@ mod tests {
         assert_eq!(texte_contraste(DOUX), DOUX_CONTRASTE);
         assert_eq!(texte_contraste(PAPIER), PAPIER);
         assert_eq!(trait_contraste(TRAIT), TRAIT_CONTRASTE);
+    }
+
+    #[test]
+    fn le_contraste_se_pose_suit_l_interface_et_se_retire() {
+        let mut app = App::new();
+        app.insert_resource(Accessibilite { contraste: true, ..default() }).add_systems(Update, contraster);
+        let noeud = (Node::default(), BackgroundColor(PANNEAU), TextColor(DOUX), BorderColor::all(TRAIT));
+        let n = app.world_mut().spawn(noeud).id();
+        let couleurs = |app: &App| {
+            let e = app.world().entity(n);
+            let bord = e.get::<BorderColor>().unwrap().top;
+            (e.get::<BackgroundColor>().unwrap().0, e.get::<TextColor>().unwrap().0, bord)
+        };
+        app.update();
+        let repeint = (fond_contraste(PANNEAU), DOUX_CONTRASTE, TRAIT_CONTRASTE);
+        assert_eq!(couleurs(&app), repeint);
+        app.update();
+        assert_eq!(couleurs(&app), repeint, "une seule fois");
+        // L'interface change le texte pendant le contraste : c'est cette couleur qui revient.
+        app.world_mut().entity_mut(n).insert(TextColor(PAPIER));
+        app.update();
+        assert_eq!(couleurs(&app).1, PAPIER, "déjà lisible");
+        app.world_mut().resource_mut::<Accessibilite>().contraste = false;
+        app.update();
+        assert_eq!(couleurs(&app), (PANNEAU, PAPIER, TRAIT));
     }
 }

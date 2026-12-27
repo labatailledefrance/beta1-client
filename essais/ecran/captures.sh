@@ -30,10 +30,17 @@ while IFS='|' read -r nom attente touche variables; do
   debut=$SECONDS
   # Avec une touche : une première image, la touche, puis la capture gardée.
   image="$SORTIE/$nom.png,$attente"
-  [ "$touche" = - ] || image="$image,2,30"
-  read -ra vars <<< "$variables"
-  env XDG_CONFIG_HOME="$SORTIE/reglages" LBDF_HEURE=11 LBDF_CAPTURE="$image" "${vars[@]}" \
-    timeout 900 "$CLIENT" > "$SORTIE/$nom.log" 2>&1 < /dev/null &
+  [ "$touche" = - ] || image="$image,2,10"
+  retirees=() vars=() arguments=()
+  for mot in $variables; do
+    case $mot in
+      -LBDF_*) retirees+=(-u "${mot#-}") ;;
+      LBDF_*=*) vars+=("$mot") ;;
+      *) arguments+=("$mot") ;;
+    esac
+  done
+  env "${retirees[@]}" XDG_CONFIG_HOME="$SORTIE/reglages" LBDF_HEURE=11 LBDF_CAPTURE="$image" "${vars[@]}" \
+    timeout 900 "$CLIENT" "${arguments[@]}" > "$SORTIE/$nom.log" 2>&1 < /dev/null &
   client=$!
   if [ "$touche" != - ]; then
     while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-01.png" ]; do sleep 1; done
