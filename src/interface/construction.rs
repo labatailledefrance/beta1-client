@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, TypeConstruction, TypeUnite};
+use beta1_common::catalogue::{Catalogue, Categorie, IdConstruction, IdRessource, TypeConstruction, TypeUnite};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
@@ -381,6 +381,16 @@ fn lignes_demontage() -> Vec<Ligne> {
     ]
 }
 
+/// Ce qui se lève demande une grue parmi ses bâtisseurs ; `choisie` : la sélection en a une.
+pub(super) fn ligne_grue(choisie: bool) -> Ligne {
+    let (dit, couleur) = if choisie {
+        ("dans la sélection", PAPIER)
+    } else {
+        ("indispensable, à envoyer avec les bâtisseurs", CUIVRE)
+    };
+    ("Grue".to_owned(), dit.to_owned(), couleur)
+}
+
 /// Lignes de la fiche de l'élément `t` (`n` éléments d'une ligne), sur `terre` m³ de remblai en tout.
 #[allow(clippy::too_many_arguments)]
 fn lignes_fiche(
@@ -438,6 +448,9 @@ fn lignes_fiche(
         n => (format!("{n} dans la sélection, qui en valent {bras}"), PAPIER),
     };
     l.push(("Choisis".to_owned(), choisis.0, choisis.1));
+    if t.levage {
+        l.push(ligne_grue(batisseurs_choisis.iter().any(|u| u.vehicule.is_some())));
+    }
     l.push((
         "Durée".to_owned(),
         format!("{} à {} · {} à {}", duree(travail), t.batisseurs_min, duree(travail / 2.0), 2 * t.batisseurs_min),
@@ -558,7 +571,8 @@ fn lignes_chantiers(state: &crate::state::ClientState, c: &Catalogue, textes: &T
         PAPIER,
     )];
     for (bloque, d, _, x) in chantiers.iter().take(LIGNES_CHANTIERS) {
-        let etat = crate::constructions::etat_ouvrage(x);
+        let levage = c.construction(IdConstruction(x.genre)).is_some_and(|t| t.levage);
+        let etat = crate::constructions::etat_ouvrage(x, levage);
         let etat = etat.strip_prefix("Chantier · ").unwrap_or(&etat).to_owned();
         l.push((
             format!("{} · {etat}", textes.nom_construction(c, x.genre)),

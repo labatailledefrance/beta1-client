@@ -10,6 +10,7 @@
 
 use bevy::prelude::*;
 
+use beta1_common::catalogue::IdConstruction;
 use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{BATIE, EtatProduction};
@@ -178,7 +179,8 @@ fn actions(
         let montrees = l.iter().filter(|c| pres || (1..BATIE).contains(&c.avancement));
         // Sous la construction : au-dessus, le pictogramme dit ce qui la bloque.
         v.extend(montrees.filter_map(|c| {
-            let (nom, part, etat) = barre(c)?;
+            let genre = state.catalogue.as_ref().and_then(|x| x.construction(IdConstruction(c.genre)));
+            let (nom, part, etat) = barre(c, genre.is_some_and(|t| t.levage))?;
             Some(Action { pos: Pos { tile: *t, local: c.local }, hauteur: None, nom, part, etat })
         }));
     }

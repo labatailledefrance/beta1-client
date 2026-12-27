@@ -1101,6 +1101,9 @@ impl Livre<'_> {
         if x.batisseurs.iter().any(engin) {
             chantier.ligne("Engins", "chacun vaut plusieurs bâtisseurs, sans limite de nombre");
         }
+        if x.levage {
+            chantier.ligne("Grue", "indispensable pour la bâtir et la démonter");
+        }
         if !x.regiments.is_empty() {
             chantier.ligne("Réservé à", self.textes.noms_regiments(self.c, &x.regiments));
         }
@@ -1585,6 +1588,7 @@ mod tests {
             batisseurs: vec![fusilier],
             regiments: vec![],
             batisseurs_min: 2,
+            levage: false,
             duree: 600.0,
             remblai: 240.0,
             portee_materiaux: 300.0,

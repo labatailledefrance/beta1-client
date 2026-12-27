@@ -1,9 +1,14 @@
-// Moteur volumétrique (P-27), composition en pleine résolution : la scène, à l'ombre des nuages
+// Moteur volumétrique (P-27), composition en pleine résolution : la scène, à l'ombre des nuages et des fumées
 // au-dessus d'elle, vue à travers le volume (transmission), à l'exposition de l'œil, plus sa lumière,
 // comprimée au-delà de 0,8 (la boule de feu va au blanc) ; puis le halo de la boule de feu.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 const NUEES: u32 = 10u;
+// Extinction (1/m) de la fumée des incendies et de leur tête condensée : celles de `volumes.wesl`.
+const SIGMA_PANACHE: f32 = 0.006;
+const SIGMA_PYROCUMULUS: f32 = 0.012;
+// Échantillons de fumée entre un point de la scène et le soleil.
+const PAS_FUMEES: i32 = 10;
 
 struct Nuee {
     pied: vec4<f32>,
@@ -43,6 +48,7 @@ struct Volumes {
 @group(0) @binding(4) var prof: texture_depth_2d;
 @group(0) @binding(5) var bruit: texture_3d<f32>;
 @group(0) @binding(6) var echant: sampler;
+@group(0) @binding(7) var carte_feux: texture_2d<f32>;
 
 // Densité de la couche nuageuse, sans détail ; `p` absolu (repère du rendu). Même code dans `volumes.wesl` et
 // `volumes_compose.wesl` : l'ombre au sol est celle du nuage qu'on voit.
@@ -71,15 +77,112 @@ fn ombre(p: vec3<f32>) -> f32 {
     return 1.0 - exp(-d / 4.0 * (u.couche.z - bas) * 0.015 * 0.5);
 }
 
-// Ce que l'ombre des nuages laisse de la scène à ce pixel : rien ne change au ciel, ni dans la brume.
-fn eclaire(pixel: vec2<i32>, uv: vec2<f32>) -> f32 {
+fn sat(x: f32) -> f32 {
+    return clamp(x, 0.0, 1.0);
+}
+
+// Carte des feux en `xy` (repère du rendu) : part en feu, part alentour, hauteur que la fumée a atteinte (m),
+// altitude du sol (m).
+fn feux_en(xy: vec2<f32>) -> vec4<f32> {
+    let uv = (xy - u.feux.xy) / (2.0 * u.feux.z) + 0.5;
+    let bord = 0.5 / f32(textureDimensions(carte_feux).x);
+    return textureSampleLevel(carte_feux, echant, clamp(uv, vec2(bord), vec2(1.0 - bord)), 0.0);
+}
+
+// Fumée des grands incendies, sans bruit : celle qui est à la hauteur `h` vient d'un feu en amont du vent, et n'est pas
+// plus haut que la carte ne le dit ; `trouble` (0 à 1, signé) déforme la colonne, de plus en plus en montant.
+struct Panache {
+    // Forme (0 à 1), ce qu'il en reste une fois diluée dans la traîne, hauteur au-dessus du sol (m), part en feu dessous.
+    forme: f32,
+    reste: f32,
+    h: f32,
+    feu: f32,
+}
+
+fn panache(p: vec3<f32>, trouble: vec2<f32>) -> Panache {
+    var s: Panache;
+    s.h = p.z - feux_en(p.xy).a;
+    s.reste = 1.0;
+    if s.h < 0.0 {
+        return s;
+    }
+    let source = p.xy - u.vent_feux.xy * (s.h / u.vent_feux.z) + trouble * (60.0 + 0.22 * s.h);
+    let ici = feux_en(source);
+    s.feu = ici.r;
+    // Près du sol, la fumée de chaque foyer ; plus haut, une seule masse, qui s'évase.
+    let r = s.h / max(ici.b, 1.0);
+    let f = mix(ici.r, ici.g, smoothstep(0.0, 900.0, s.h));
+    s.forme = sat(f * (5.0 + 22.0 * sat(r))) * (1.0 - smoothstep(0.8, 1.12, r));
+    // Traîne : ce qui a fini de monter plus tôt, en amont, glisse à la hauteur atteinte.
+    let pas = u.vent_feux.xy / max(length(u.vent_feux.xy), 0.1) * u.feux.w / 5.0;
+    for (var k = 1; k <= 5; k++) {
+        let a = feux_en(source - pas * f32(k));
+        let e = (s.h / max(a.b, 1.0) - 0.86) / (0.18 + 0.04 * f32(k));
+        let q = sat(a.g * 20.0) * sat(1.3 - 1.3 * e * e);
+        if q > s.forme {
+            s.forme = q;
+            s.reste = 1.0 - 0.16 * f32(k);
+        }
+    }
+    return s;
+}
+
+// Part de cette fumée qui s'est condensée : la tête blanche du pyrocumulus.
+fn condensee(h: f32) -> f32 {
+    return smoothstep(u.volutes.w, u.volutes.w + 500.0, h);
+}
+
+// Part de la lumière du soleil que la fumée des grands incendies arrête au-dessus de ce point de la scène.
+fn ombre_des_fumees(p: vec3<f32>) -> f32 {
+    let bas = max(p.z, u.vent_feux.w);
+    if u.feux.w <= 0.0 || bas >= u.panache.w {
+        return 0.0;
+    }
+    // La même pente bornée que pour les nuages. Le long du rayon, on compte en mètres montés.
+    let s = normalize(u.soleil.xyz);
+    let pente = s.xy / max(s.z, 0.25);
+    let depart = p.xy + pente * (bas - p.z);
+    // Ce que le rayon parcourt du cylindre où elles tiennent.
+    let e = depart - u.panache.xy;
+    let a = max(dot(pente, pente), 1e-4);
+    let demi_b = dot(e, pente);
+    let disc = demi_b * demi_b - a * (dot(e, e) - u.panache.z * u.panache.z);
+    if disc <= 0.0 {
+        return 0.0;
+    }
+    let entree = max((-demi_b - sqrt(disc)) / a, 0.0);
+    let sortie = min((-demi_b + sqrt(disc)) / a, u.panache.w - bas);
+    if sortie <= entree {
+        return 0.0;
+    }
+    var d = 0.0;
+    for (var k = 0; k < PAS_FUMEES; k++) {
+        let monte = mix(entree, sortie, (f32(k) + 0.5) / f32(PAS_FUMEES));
+        let f = panache(vec3(depart + pente * monte, bas + monte), vec2(0.0));
+        d += f.forme * f.reste * 0.6 * mix(SIGMA_PANACHE, SIGMA_PYROCUMULUS, condensee(f.h));
+    }
+    return 1.0 - exp(-d / f32(PAS_FUMEES) * (sortie - entree) * sqrt(1.0 + a));
+}
+
+// Ce que l'ombre des nuages et des fumées laisse de la scène, de couleur `scene` à ce pixel : rien ne change au ciel, ni
+// dans la brume ; sous leur fumée, les flammes (orange vif) gardent leur éclat.
+fn eclaire(pixel: vec2<i32>, uv: vec2<f32>, scene: vec3<f32>) -> f32 {
     let z = textureLoad(prof, pixel, 0);
-    if u.foyer.w <= 0.0 || z <= 1e-7 {
+    if max(u.foyer.w, u.defile.z) <= 0.0 || z <= 1e-7 {
         return 1.0;
     }
     let w = u.monde_de_clip * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
     let p = w.xyz / w.w;
-    return 1.0 - u.foyer.w * ombre(p) * exp(-u.ciel.w * length(p - u.camera.xyz));
+    let clarte = exp(-u.ciel.w * length(p - u.camera.xyz));
+    var reste = 1.0;
+    if u.foyer.w > 0.0 {
+        reste *= 1.0 - u.foyer.w * ombre(p) * clarte;
+    }
+    if u.defile.z > 0.0 {
+        let flamme = smoothstep(0.35, 0.7, scene.r - scene.b);
+        reste *= 1.0 - u.defile.z * ombre_des_fumees(p) * clarte * (1.0 - flamme);
+    }
+    return reste;
 }
 
 fn compresser(c: vec3<f32>) -> vec3<f32> {
@@ -99,7 +202,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let v = textureSampleLevel(vol, lisse, in.uv, 0.0);
     // Exposition (x) : la scène s'assombrit quand l'œil s'adapte à la boule de feu ; le volume
     // l'a déjà appliquée à sa lumière diffusée, pas à l'émission de la boule.
-    let sol = scene * eclaire(vec2<i32>(in.position.xy), in.uv);
+    let sol = scene * eclaire(vec2<i32>(in.position.xy), in.uv, scene);
     var c = sol * v.a * u.eclair.x + compresser(v.rgb);
     // Halo de la boule de feu (éblouissement), si elle est devant la caméra.
     if u.eclair.y > 0.0 {
