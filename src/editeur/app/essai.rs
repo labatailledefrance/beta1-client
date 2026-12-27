@@ -9,6 +9,7 @@ use bevy_egui::EguiContext;
 use bevy_egui::egui::{WidgetRect, WidgetType};
 
 use super::*;
+use crate::accessibilite::Accessibilite;
 use crate::app::essai::{Banc, brest, catalogue, dans_un_fil, un_endroit};
 use crate::app::{ChargementRes, Mode};
 use crate::commandement::tests::BREST;
@@ -204,6 +205,16 @@ impl Element {
     }
 }
 
+/// Un champ de saisie.
+enum Champ {
+    /// La recherche de la palette, à gauche.
+    Palette,
+    /// Le premier du panneau de droite.
+    Premier,
+    /// Le dernier du panneau de droite.
+    Dernier,
+}
+
 /// L'éditeur en marche, sur un fichier d'un mod d'essai.
 struct Essai {
     b: Banc,
@@ -225,8 +236,11 @@ impl Essai {
         });
         b.images(5, "éditeur, avant l'accueil");
         let mut e = Essai { b, chemin };
-        // egui ne garde les textes de ses éléments que pour les montrer.
-        e.egui().all_styles_mut(|s| s.debug.show_interactive_widgets = true);
+        // egui ne garde les textes de ses éléments que pour les montrer ; une section s'ouvre aussitôt.
+        e.egui().all_styles_mut(|s| {
+            s.debug.show_interactive_widgets = true;
+            s.animation_time = 0.0;
+        });
         e
     }
 
@@ -296,12 +310,16 @@ impl Essai {
         self.b.images(3, texte);
     }
 
-    /// Clique dans le champ de saisie le plus haut (`rang` 0) ou les suivants, à gauche ou à droite du monde, et y tape.
-    fn saisir(&mut self, a_gauche: bool, texte: &str) {
-        let champs = self.elements().into_iter().filter(|e| e.genre == WidgetType::TextEdit);
-        let mut champs = champs.filter(|e| (e.ou.x < PALETTE) == a_gauche);
-        // Celui de la palette est le premier ; à droite, celui qu'on veut est le dernier du panneau.
-        let e = if a_gauche { champs.next() } else { champs.next_back() }.expect("un champ de saisie");
+    /// Clique dans un champ de saisie, et y tape.
+    fn saisir(&mut self, champ: Champ, texte: &str) {
+        let tous = self.elements().into_iter().filter(|e| e.genre == WidgetType::TextEdit);
+        let (a_gauche, mut a_droite): (Vec<_>, Vec<_>) = tous.partition(|e| e.ou.x < PALETTE);
+        let e = match champ {
+            Champ::Palette => a_gauche.into_iter().next(),
+            Champ::Premier => a_droite.into_iter().next(),
+            Champ::Dernier => a_droite.pop(),
+        };
+        let e = e.expect("un champ de saisie");
         self.b.clic(MouseButton::Left, e.ou, "champ de saisie");
         self.b.taper(texte, "saisie");
         self.b.images(2, "saisie");
@@ -426,6 +444,18 @@ fn a_la_souris(e: &mut Essai) {
     assert!(centre.distance(BREST) < 0.1, "la carte a suivi : {centre:?}");
     e.revenir("glisser", SCENARIO);
 
+    // Un objet de la sélection emmène les autres.
+    e.choisir(&[tete, helico]);
+    let ou_est = |e: &Essai, i: Id| pos_de(e.ed().doc.objet(i).unwrap().lieu).unwrap();
+    let (d, avant) = ([20.0, -20.0], [tete, helico].map(|i| ou_est(e, i)));
+    let trajet = [ou, e.b.a_l_ecran(BREST.offset(d))];
+    e.b.glisser(MouseButton::Left, trajet, "glisser la sélection");
+    assert_eq!(e.ed().selection, [tete, helico]);
+    for (i, p) in [tete, helico].into_iter().zip(avant) {
+        assert!(ou_est(e, i).distance(p.offset(d)) < 2.0, "{i:?} : {:?} depuis {p:?}", ou_est(e, i));
+    }
+    e.revenir("glisser la sélection", SCENARIO);
+
     // Un rectangle prend le groupe et l'hélicoptère ; Maj + clic en retire un.
     let coins = [[-30.0, 30.0], [80.0, -30.0]].map(|d| e.b.a_l_ecran(BREST.offset(d)));
     e.b.tenir(MAJ, "rectangle", |b| b.glisser(MouseButton::Left, coins, "rectangle"));
@@ -446,7 +476,7 @@ fn a_la_souris(e: &mut Essai) {
     e.revenir("coller", SCENARIO);
 
     // Un type cherché dans la palette se pose à chaque clic, jusqu'au clic droit.
-    e.saisir(true, "vbci");
+    e.saisir(Champ::Palette, "vbci");
     assert_eq!(e.ed().filtre, "vbci");
     e.presser("VBCI");
     assert!(matches!(&e.ed().outil, Outil::Poser(Detail::Groupe { membres, .. }) if membres == &["vbci"]));
@@ -489,7 +519,7 @@ fn sur_le_disque(e: &mut Essai) {
 
     // Les constructions choisies font un plan de pose du mod.
     e.choisir(&[id(Genre::Construction, 0), id(Genre::Construction, 1), id(Genre::Construction, 2)]);
-    e.saisir(false, "poste-d-essai");
+    e.saisir(Champ::Dernier, "poste-d-essai");
     e.presser("Enregistrer");
     let plan = plan::chemin(&e.chemin, "poste-d-essai");
     let plan = std::fs::read_to_string(&plan).unwrap_or_else(|x| panic!("{} : {x} : {}", plan.display(), e.message()));
@@ -521,6 +551,62 @@ fn un_batiment(t: &Terrain, centre: Pos) -> (Pos, u64) {
     dedans.min_by(|a, b| a.0.distance(centre).total_cmp(&b.0.distance(centre))).expect("un bâtiment")
 }
 
+/// Un monument à la place du bâtiment désigné : abandonné ; puis nommé, habillé d'un modèle du serveur, enregistré dans le
+/// mod, et rouvert par la liste.
+fn un_monument(e: &mut Essai, batiment: u64) {
+    let regle = |e: &Essai| e.b.monde().resource::<Atelier>().regle().cloned();
+    e.presser("Le remplacer par un monument");
+    let m = regle(e).expect("un monument à régler");
+    assert_eq!((m.batiments.as_slice(), m.loin), (&[batiment][..], false));
+    e.presser("Visible jusqu'à l'horizon");
+    assert!(regle(e).is_some_and(|m| m.loin));
+    e.presser("Abandonner les changements");
+    assert_eq!(regle(e), None);
+
+    e.presser("Le remplacer par un monument");
+    e.saisir(Champ::Premier, "phare-d-essai");
+    e.saisir(Champ::Dernier, "griff");
+    e.presser("griffon");
+    let m = regle(e).unwrap();
+    assert_eq!((m.id.as_str(), m.modele.as_str()), ("phare-d-essai", "griffon"));
+    e.b.regarder(BREST, 0.25, "un monument");
+    e.presser("Enregistrer");
+    let fichier = e.chemin.ancestors().nth(2).unwrap().join("monuments/phare-d-essai.toml");
+    assert!(fichier.is_file(), "{} : {}", fichier.display(), e.message());
+    e.presser("Fermer");
+    assert_eq!(regle(e), None);
+
+    e.presser("Monuments du mod (1)");
+    e.presser("phare-d-essai");
+    assert_eq!(regle(e), Some(m), "tel qu'on l'a enregistré");
+    let cap = e.elements().into_iter().rfind(|x| x.genre == WidgetType::DragValue).expect("son cap");
+    e.b.glisser(MouseButton::Left, [cap.ou, cap.ou + Vec2::X * 40.0], "tourner");
+    e.b.images(2, "tourner");
+    assert_ne!(regle(e).unwrap().cap, 0);
+    e.presser("✕");
+    assert!(regle(e).is_some_and(|m| m.batiments.is_empty()));
+    e.presser(&format!("Remplacer aussi le bâtiment choisi ({batiment})"));
+    assert_eq!(regle(e).unwrap().batiments, [batiment]);
+    e.presser("Abandonner les changements");
+    assert_eq!(regle(e), None);
+}
+
+/// Les réglages d'accessibilité valent aussi dans l'éditeur (C-08) : échelle, contraste élevé et OpenDyslexic, puis sans.
+fn accessible(e: &mut Essai) {
+    let mut regler = |a: Accessibilite| {
+        e.b.app.world_mut().insert_resource(a);
+        e.b.images(5, "accessibilité");
+        let ctx = e.egui();
+        let police = ctx.fonts(|f| f.definitions().font_data.contains_key("opendyslexic"));
+        (ctx.zoom_factor(), ctx.global_style().visuals.panel_fill, police)
+    };
+    let sans = regler(Accessibilite::default());
+    assert_eq!((sans.0, sans.2), (1.0, false));
+    let avec = regler(Accessibilite { dyslexie: true, contraste: true, echelle: 110, ..default() });
+    assert_eq!(avec, (1.1, egui::Color32::BLACK, true));
+    assert_eq!(regler(Accessibilite::default()), sans);
+}
+
 #[test]
 fn l_editeur_dans_brest() {
     let Some(tiles) = brest::publication() else { return };
@@ -548,18 +634,13 @@ fn l_editeur_dans_brest() {
             e.b.regarder(BREST, 0.25, bouton);
             e.revenir(bouton, SCENARIO_VIDE);
         }
-        e.presser("Le remplacer par un monument");
-        let regle = |e: &Essai| e.b.monde().resource::<Atelier>().regle().cloned();
-        let m = regle(&e).expect("un monument à régler");
-        assert_eq!((m.batiments.as_slice(), m.loin), (&[batiment][..], false));
-        e.presser("Visible jusqu'à l'horizon");
-        assert!(regle(&e).is_some_and(|m| m.loin));
-        e.presser("Abandonner les changements");
-        assert_eq!(regle(&e), None);
+        un_monument(&mut e, batiment);
+        accessible(&mut e);
+        e.b.regarder(BREST, 0.25, "de retour");
 
         // Une construction là où le serveur la prendrait, puis une rangée d'un glisser.
         let place = un_endroit(e.b.monde().resource::<Terrain>(), BREST, true, 6);
-        e.saisir(true, "hesco");
+        e.saisir(Champ::Palette, "hesco");
         e.presser("construction-hesco");
         e.clic(MouseButton::Left, place, "poser");
         assert_eq!(e.combien(Genre::Construction), 1, "{}", e.message());

@@ -1,0 +1,367 @@
+//! Les gestes de la souris dans le monde : choisir une unité, un cadre, une formation ou une icône de la carte, puis
+//! donner d'un clic la cible de l'ordre qui l'attend.
+
+use beta1_common::catalogue::Echelon;
+use beta1_common::geo::Pos;
+use beta1_common::protocol::{
+    CONSIGNE_TENIR, DepotVue, Destination, FormationVue, Plages, PositionVue, Sorte, UniteVue,
+};
+
+use super::*;
+use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
+use crate::positions::{Amas, IconesCarte};
+
+/// Écart toléré entre le point voulu et celui de l'ordre (m).
+const PRES: f32 = 1.5;
+/// Le dépôt posé au sud-est des unités.
+const DEPOT: u32 = 9;
+
+/// La place de l'unité `k` : celles du groupe ([`groupe`]), à pied (1, 2, 4), un char (3), un véhicule de combat (5) et un
+/// camion (6), puis un second camion (7).
+fn unite(k: u32) -> Pos {
+    BREST.offset([(k - 1) as f32 * 12.0, 0.0])
+}
+
+/// Un point où il n'y a rien.
+fn sol() -> Pos {
+    BREST.offset([10.0, -20.0])
+}
+
+fn depot() -> Pos {
+    BREST.offset([45.0, -25.0])
+}
+
+/// La caméra au-dessus d'elles et de leur dépôt.
+fn devant_brest() -> Banc {
+    let mut troupe = groupe();
+    troupe.push(UniteVue { numero: 7, pos: unite(7), ..troupe[5] });
+    let mut b = partie();
+    b.etat(1004, &troupe);
+    let stock = DepotVue {
+        numero: DEPOT,
+        pos: depot(),
+        rayon: 50.0,
+        stocks: vec![(0, 5000.0)],
+        emballes: vec![],
+        conteneurs: vec![],
+        mairie: false,
+        ferme: false,
+        ruine: None,
+        navire: None,
+        fosse: None,
+    };
+    b.envoyer(&ServerMessage::Depots { tick: 1004, depots: vec![stock] });
+    b.regarder(BREST, 0.2, "devant Brest");
+    b
+}
+
+/// Clique en ce point de l'écran, où rien de l'interface ne prend le clic au monde.
+fn cliquer_la(b: &mut Banc, bouton: MouseButton, ou: Vec2, quand: &str) {
+    b.pointer(ou, quand);
+    assert!(!b.monde().resource::<SourisSurInterface>().0, "{quand} : un panneau couvre {ou}");
+    b.clic(bouton, ou, quand);
+    b.images(2, quand);
+}
+
+/// Clique en ce point du monde.
+fn cliquer_en(b: &mut Banc, bouton: MouseButton, p: Pos, quand: &str) {
+    let ou = b.a_l_ecran(p);
+    cliquer_la(b, bouton, ou, quand);
+}
+
+/// Fait `geste` la touche Maj enfoncée.
+fn avec_maj(b: &mut Banc, quand: &str, geste: impl FnOnce(&mut Banc)) {
+    b.tenir((KeyCode::ShiftLeft, Key::Shift), quand, geste);
+}
+
+fn presser_touche(b: &mut Banc, a: Action, quand: &str) {
+    let k = b.monde().resource::<Touches>().de(a)[0].unwrap();
+    b.touche(k, quand);
+    b.images(2, quand);
+}
+
+fn choisies(b: &Banc) -> Vec<u32> {
+    b.monde().resource::<SelectionRes>().selection.numeros()
+}
+
+fn saisie(b: &Banc) -> &SaisieOrdre {
+    b.monde().resource::<SaisieOrdre>()
+}
+
+fn annonce(b: &Banc) -> &str {
+    &b.monde().resource::<Toast>().texte
+}
+
+/// Ce que fait le joueur.
+type Geste<'a> = &'a dyn Fn(&mut Banc);
+
+/// Clique sur le bouton de l'ordre `o`, dans la barre.
+fn ordonner(b: &mut Banc, o: Ordre) {
+    b.presser::<BoutonOrdre>(|x| x.0 == o, o.nom());
+}
+
+/// Arme `s` comme le fait un bouton d'une fiche.
+fn armer(b: &mut Banc, s: Saisir) {
+    b.app.world_mut().write_message(s);
+    b.images(2, &format!("{s:?}"));
+}
+
+/// Clique sur la dernière ligne de la liste des lots que `si` retient.
+fn ligne(b: &mut Banc, si: impl Fn(&str) -> bool, quand: &str) {
+    let lignes = vus::<With<chargement::BoutonLot>>(b);
+    let Some((_, r)) = lignes.iter().rfind(|x| si(&x.0)) else { panic!("{quand} : {lignes:?}") };
+    b.clic(MouseButton::Left, r.center(), quand);
+    b.images(2, quand);
+}
+
+/// `choix` choisis et leur ordre armé par `armer`, un clic en `p` lui donne sa cible : ce qui part.
+fn donner(
+    b: &mut Banc,
+    choix: &[u32],
+    armer: impl FnOnce(&mut Banc),
+    p: Pos,
+    quand: &str,
+) -> Vec<(Vec<u32>, Consigne)> {
+    situer(b, Affichage::Commandement, choix, quand);
+    armer(b);
+    assert!(saisie(b).en_saisie(), "{quand} : aucun ordre n'attend sa cible");
+    assert!(donnes(b).is_empty(), "{quand} : rien ne part avant sa cible");
+    cliquer_en(b, MouseButton::Left, p, quand);
+    donnes(b)
+}
+
+/// Un seul ordre est parti, à `unites`, tel que `si`.
+fn verifier(parti: &[(Vec<u32>, Consigne)], unites: &[u32], si: impl Fn(&Consigne) -> bool) {
+    assert!(matches!(parti, [(n, c)] if n == unites && si(c)), "{unites:?} : {parti:?}");
+}
+
+#[test]
+fn un_clic_choisit_une_unite_et_maj_plusieurs() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let quand = "choisir";
+        situer(&mut b, Affichage::Commandement, &[], quand);
+        cliquer_en(&mut b, MouseButton::Left, unite(2), quand);
+        assert_eq!(choisies(&b), [2]);
+        avec_maj(&mut b, quand, |b| cliquer_en(b, MouseButton::Left, unite(4), quand));
+        assert_eq!(choisies(&b), [2, 4]);
+        avec_maj(&mut b, quand, |b| cliquer_en(b, MouseButton::Left, unite(2), quand));
+        assert_eq!(choisies(&b), [4], "Maj sur une unité choisie l'en retire");
+
+        let cadre = [[-6.0, 6.0], [30.0, -6.0]].map(|d| b.a_l_ecran(BREST.offset(d)));
+        avec_maj(&mut b, quand, |b| b.glisser(MouseButton::Left, cadre, quand));
+        assert_eq!(choisies(&b), [1, 2, 3], "le cadre remplace ce qui était choisi");
+        assert_eq!(b.monde().resource::<SelectionRes>().rectangle, None);
+        cliquer_en(&mut b, MouseButton::Left, sol(), quand);
+        assert_eq!(choisies(&b), [0; 0], "un clic dans le vide ne garde personne");
+    });
+}
+
+/// La touche de l'échelon supérieur (D-01) étend le choix à la formation, qui reçoit alors l'ordre à la place des siens.
+#[test]
+fn l_echelon_superieur_se_choisit_d_une_touche() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let quand = "échelon supérieur";
+        let formation = |numero, echelon, parent, membres| FormationVue {
+            numero,
+            modele: None,
+            echelon,
+            parent,
+            ordinal: 1,
+            regiment: None,
+            membres: Plages(vec![membres]),
+            consigne: CONSIGNE_TENIR,
+            but: None,
+            propre: false,
+            dissoute: false,
+            navire: None,
+        };
+        let formations =
+            vec![formation(0, Echelon::Section, None, (4, 8)), formation(1, Echelon::Groupe, Some(0), (1, 4))];
+        b.envoyer(&ServerMessage::Organigramme { tick: 1004, formations });
+        situer(&mut b, Affichage::Commandement, &[1, 2], quand);
+        presser_touche(&mut b, Action::EchelonSuperieur, quand);
+        assert_eq!(choisies(&b), [1, 2, 3], "leur groupe");
+
+        b.ordres();
+        cliquer_en(&mut b, MouseButton::Right, sol(), quand);
+        let ordre = |m| {
+            if let ClientMessage::OrdreFormation { formation, consigne } = m {
+                Some((formation, consigne))
+            } else {
+                None
+            }
+        };
+        let partis: Vec<(u32, Consigne)> = b.ordres().into_iter().filter_map(ordre).collect();
+        let au_groupe = matches!(&partis[..], [(1, Consigne::Rejoindre { but })] if but.distance(sol()) < PRES);
+        assert!(au_groupe, "{partis:?}");
+
+        presser_touche(&mut b, Action::EchelonSuperieur, quand);
+        assert_eq!(choisies(&b), [1, 2, 3, 4, 5, 6, 7], "leur section");
+        presser_touche(&mut b, Action::EchelonSuperieur, quand);
+        assert_eq!((choisies(&b).len(), annonce(&b)), (7, "Aucun échelon au-dessus"));
+    });
+}
+
+#[test]
+fn une_icone_de_la_carte_choisit_ce_qu_elle_reunit() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let quand = "sur la carte";
+        let a_terre = (1..8).map(|k| PositionVue::new(k, 0, Sorte::Unite, unite(k)));
+        let en_mer = [(30, 0, 900.0), (31, 1, 1200.0)];
+        let en_mer = en_mer.map(|(k, genre, x)| PositionVue::new(k, genre, Sorte::Navire, BREST.offset([x, 0.0])));
+        b.envoyer(&ServerMessage::Positions { tick: 1004, positions: a_terre.chain(en_mer).collect() });
+        b.regarder(BREST, 10.0, quand);
+        situer(&mut b, Affichage::Commandement, &[], quand);
+        let icone = |k: u32| -> Amas {
+            let icones = b.monde().resource::<IconesCarte>();
+            assert!(icones.actives);
+            icones.amas.iter().find(|a| a.numeros.contains(&k)).unwrap_or_else(|| panic!("{:?}", icones.amas)).clone()
+        };
+        let (terre, mer) = (icone(1), icone(31));
+        assert_eq!(terre.numeros, [1, 2, 3, 4, 5, 6, 7]);
+        let tout: Vec<u32> = terre.numeros.iter().chain(&mer.numeros).copied().collect();
+
+        cliquer_la(&mut b, MouseButton::Left, terre.centre, quand);
+        assert_eq!(choisies(&b), terre.numeros);
+        avec_maj(&mut b, quand, |b| cliquer_la(b, MouseButton::Left, mer.centre, quand));
+        assert_eq!(choisies(&b), tout);
+        avec_maj(&mut b, quand, |b| cliquer_la(b, MouseButton::Left, terre.centre, quand));
+        assert_eq!(choisies(&b), mer.numeros);
+        let cadre = [terre.centre - Vec2::splat(20.0), mer.centre + Vec2::splat(20.0)];
+        avec_maj(&mut b, quand, |b| b.glisser(MouseButton::Left, cadre, quand));
+        assert!(tout.iter().all(|k| choisies(&b).contains(k)), "{:?}", choisies(&b));
+    });
+}
+
+/// Un ordre de la barre attend son clic, et ne part qu'à ceux qui peuvent le suivre ; une cible qui ne convient pas le
+/// laisse attendre.
+#[test]
+fn un_clic_donne_a_l_ordre_sa_cible() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let ici = |voulu: Pos| move |p: &Pos| p.distance(voulu) < PRES;
+        let parti = donner(&mut b, &[1, 2, 3], |b| ordonner(b, Ordre::Rejoindre), sol(), "rejoindre");
+        verifier(&parti, &[1, 2, 3], |c| matches!(c, Consigne::Rejoindre { but } if ici(sol())(but)));
+
+        let parti = donner(&mut b, &[1, 2], |b| ordonner(b, Ordre::Embarquer), sol(), "embarquer");
+        assert_eq!((parti.len(), saisie(&b).viser), (0, Some(Ordre::Embarquer)), "rien où monter : il attend encore");
+        cliquer_en(&mut b, MouseButton::Left, unite(5), "embarquer");
+        verifier(&donnes(&b), &[1, 2], |c| *c == Consigne::Embarquer { vehicule: 5 });
+        assert!(!saisie(&b).en_saisie());
+
+        // Au milieu de l'écran : ailleurs, les panneaux des camions le couvrent.
+        let chantier = BREST.offset([30.0, -40.0]);
+        b.regarder(chantier, 0.2, "le chantier");
+        let parti = donner(&mut b, &[6, 7], |b| ordonner(b, Ordre::Approvisionner), chantier, "approvisionner");
+        verifier(&parti, &[6, 7], |c| matches!(c, Consigne::Approvisionner { zone } if ici(chantier)(zone)));
+        b.regarder(BREST, 0.2, "de retour");
+
+        let touche = |b: &mut Banc| presser_touche(b, Action::Decontaminer, "décontaminer");
+        let parti = donner(&mut b, &[1, 2, 3, 4], touche, sol(), "décontaminer");
+        verifier(&parti, &[1, 2, 4], |c| matches!(c, Consigne::Decontaminer { zone } if ici(sol())(zone)));
+
+        // Personne n'est armé : la touche dit pourquoi elle ne fait rien.
+        situer(&mut b, Affichage::Commandement, &[1, 2, 3], "sécuriser");
+        presser_touche(&mut b, Action::Securiser, "sécuriser");
+        assert!(!saisie(&b).en_saisie() && annonce(&b).starts_with("Aucune unité choisie n'est armée"));
+        let parti = donner(&mut b, &[1, 2, 3, 4], |b| armer(b, Saisir::Securiser), sol(), "sécuriser");
+        verifier(&parti, &[1, 2, 3, 4], |c| matches!(c, Consigne::Securiser { zone } if ici(sol())(zone)));
+
+        let parti = donner(&mut b, &[], |b| armer(b, Saisir::Mobiliser(0)), sol(), "mobiliser");
+        verifier(&parti, &[], |c| matches!(c, Consigne::Mobiliser { modele: 0, zone } if ici(sol())(zone)));
+
+        // Un autre affichage : plus rien n'attend.
+        situer(&mut b, Affichage::Commandement, &[1, 2, 3], "changer d'affichage");
+        ordonner(&mut b, Ordre::Rejoindre);
+        remettre(&mut b, Affichage::Construction, &[1, 2, 3], "changer d'affichage");
+        b.images(3, "changer d'affichage");
+        assert!(!saisie(&b).en_saisie());
+    });
+}
+
+/// Un lot se choisit dans la liste, son dépôt d'un clic dans le monde ; reste à dire où il va.
+#[test]
+fn un_lot_se_choisit_puis_se_livre() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let charger = |b: &mut Banc| {
+            ordonner(b, Ordre::Charger);
+            cliquer_en(b, MouseButton::Left, depot(), "le dépôt");
+            assert_eq!(saisie(b).depot_ouvert, Some(DEPOT));
+            ligne(b, |_| true, "le lot");
+        };
+        let livre = |c: &Consigne| match *c {
+            Consigne::Charger { depot: DEPOT, ressource: 0, vers, navette: false, .. } => Some(vers),
+            _ => None,
+        };
+        let parti = donner(&mut b, &[6], charger, unite(1), "livrer à une unité");
+        verifier(&parti, &[6], |c| livre(c) == Some(Destination::Unite(1)));
+        let parti = donner(&mut b, &[6], charger, sol(), "livrer au sol");
+        verifier(&parti, &[6], |c| matches!(livre(c), Some(Destination::Point(p)) if p.distance(sol()) < PRES));
+
+        let passer = |b: &mut Banc| {
+            ordonner(b, Ordre::Charger);
+            ligne(b, |dit| dit.contains("Passer la cargaison"), "passer la cargaison");
+        };
+        let parti = donner(&mut b, &[6], passer, unite(7), "passer la cargaison");
+        verifier(&parti, &[6], |c| *c == Consigne::Transvaser { vers: 7 });
+
+        let ravitailler = |b: &mut Banc| {
+            ordonner(b, Ordre::Ravitailler);
+            cliquer_en(b, MouseButton::Left, depot(), "le dépôt");
+            assert_eq!(saisie(b).ravitailler, Some(DEPOT));
+        };
+        let parti = donner(&mut b, &[6], ravitailler, unite(1), "ravitailler");
+        verifier(&parti, &[6], |c| *c == Consigne::Ravitailler { unite: 1, depot: DEPOT });
+    });
+}
+
+/// Navette, rembarquement, colons (G-06, A-15) : le navire se désigne du bouton ou d'un clic droit, puis la grève.
+#[test]
+fn un_navire_puis_une_greve_font_une_navette() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let [engin, ferry] = [30, 31];
+        let (au_mouillage, greve) = (BREST.offset([1200.0, 0.0]), BREST.offset([1050.0, -150.0]));
+        b.regarder(BREST.offset([1050.0, 0.0]), 1.0, "au mouillage");
+        let ici = |p: &Pos| p.distance(greve) < 2.0 * PRES;
+
+        let bouton = |b: &mut Banc| {
+            ordonner(b, Ordre::Transborder);
+            cliquer_en(b, MouseButton::Left, au_mouillage, "le navire à vider");
+        };
+        let droit = |b: &mut Banc| cliquer_en(b, MouseButton::Right, au_mouillage, "le navire à vider");
+        let facons: [(&str, Geste); 2] = [("navette, au bouton", &bouton), ("navette, au clic", &droit)];
+        for (quand, designer) in facons {
+            let parti = donner(&mut b, &[engin], designer, greve, quand);
+            verifier(&parti, &[engin], |c| matches!(c, Consigne::Transborder { navire: 31, plage } if ici(plage)));
+        }
+
+        let parti = donner(&mut b, &[1, 2, 3], droit, greve, "rembarquer");
+        let [(engins, Consigne::Rembarquer { navire: 31, plage }), (unites, autre)] = &parti[..] else {
+            panic!("{parti:?}")
+        };
+        assert_eq!((&engins[..], &unites[..]), (&[engin][..], &[1, 2, 3][..]));
+        assert!(
+            ici(plage) && matches!(autre, Consigne::Rembarquer { navire: 31, plage: p } if p == plage),
+            "{parti:?}"
+        );
+
+        let parti = donner(&mut b, &[ferry], |b| armer(b, Saisir::Installer), greve, "installer des colons");
+        verifier(&parti, &[ferry], |c| matches!(c, Consigne::Installer { zone } if ici(zone)));
+
+        // Les raccourcis partent sans cible.
+        situer(&mut b, Affichage::Commandement, &[1, 2, 20, ferry], "tenir");
+        b.ordres();
+        presser_touche(&mut b, Action::Tenir, "tenir");
+        verifier(&donnes(&b), &[1, 2, 20, ferry], |c| *c == Consigne::Tenir);
+        situer(&mut b, Affichage::Commandement, &[ferry], "débarquer");
+        b.ordres();
+        presser_touche(&mut b, Action::Debarquer, "débarquer");
+        verifier(&donnes(&b), &[ferry], |c| *c == Consigne::Debarquer);
+        assert_eq!(saisie(&b).transborder, Transbordement::Non);
+    });
+}

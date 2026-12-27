@@ -129,7 +129,8 @@ pub(super) fn montrer_monuments(
 
 /// Monuments du mod : un clic en rouvre un.
 pub(super) fn liste(ui: &mut egui::Ui, a: &mut Atelier, actions: &mut Vec<Action>) {
-    egui::CollapsingHeader::new(format!("Monuments du mod ({})", a.du_mod.len())).show(ui, |ui| {
+    let titre = format!("Monuments du mod ({})", a.du_mod.len());
+    egui::CollapsingHeader::new(titre).id_salt("monuments").show(ui, |ui| {
         for e in &a.illisibles {
             ui.colored_label(ALERTE, format!("⚠ {e}"));
         }

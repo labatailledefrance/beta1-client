@@ -464,6 +464,13 @@ impl VehiculesRes {
         self.prets.insert(nom.to_owned(), (pret, geometrie));
     }
 
+    /// Ceux qui sont posés, croissants.
+    #[cfg(test)]
+    pub(crate) fn numeros(&self) -> Vec<u32> {
+        let poses: std::collections::BTreeSet<u32> = self.poses.keys().map(|cle| cle.0).collect();
+        poses.into_iter().collect()
+    }
+
     /// Modèles à demander au prochain passage de [`charger`].
     #[cfg(test)]
     pub(crate) fn a_demander(&self) -> Vec<String> {
