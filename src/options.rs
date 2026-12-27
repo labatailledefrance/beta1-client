@@ -376,11 +376,6 @@ impl Touches {
         self.liaisons[a.rang()]
     }
 
-    /// Action qui a cette touche, s'il y en a une.
-    pub fn action_de(&self, k: KeyCode) -> Option<Action> {
-        Action::TOUTES.into_iter().find(|a| self.de(*a).contains(&Some(k)))
-    }
-
     /// L'action vient d'être déclenchée (une de ses touches pressée à cette image).
     pub fn juste(&self, a: Action, clavier: &ButtonInput<KeyCode>) -> bool {
         !self.bloque && self.de(a).iter().flatten().any(|k| clavier.just_pressed(*k))
@@ -885,7 +880,7 @@ mod tests {
         assert_eq!(Touches::lire(""), Touches::default());
         // L'ancienne action « son » (M, coupure du son, retirée) : ignorée, M reste libre.
         let t = Touches::lire("son = KeyM\ntenir = KeyT\n");
-        assert_eq!(t.action_de(KeyCode::KeyM), None);
+        assert!(Action::TOUTES.into_iter().all(|a| !t.de(a).contains(&Some(KeyCode::KeyM))));
         assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyT), None]);
         assert_eq!(Touches::lire("son = KeyT"), Touches::default());
     }

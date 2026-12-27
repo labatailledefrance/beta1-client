@@ -46,15 +46,15 @@ pub fn regrouper<K>(morceaux: Vec<(K, u64, u64)>, ecart: u64, max: u64) -> Vec<P
     plages.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Octets lus pour rien dans une plage (trous entre les morceaux).
-pub fn perdus<K>(p: &Plage<K>) -> u64 {
-    let utiles: u64 = p.morceaux.iter().map(|m| m.2).sum();
-    (p.fin - p.debut).saturating_sub(utiles)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Octets lus pour rien dans une plage (trous entre les morceaux).
+    fn perdus<K>(p: &Plage<K>) -> u64 {
+        let utiles: u64 = p.morceaux.iter().map(|m| m.2).sum();
+        (p.fin - p.debut).saturating_sub(utiles)
+    }
 
     #[test]
     fn voisines_ensemble() {

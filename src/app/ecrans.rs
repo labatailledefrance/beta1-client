@@ -134,8 +134,13 @@ pub(super) fn chargement(
     let (d, ch) = (&donnees.0, &mut c.0);
     ch.noter(Etape::Serveur, u32::from(state.0.camera.is_some()), 1);
     let police_prete = police.is_some_and(|p| fonts.contains(&p.0));
-    let faits =
-        [d.publications.is_some(), d.departements.is_some(), d.fichiers.is_some(), d.index.is_some(), police_prete];
+    let faits = [
+        d.publications.is_some(),
+        d.departements.is_some(),
+        d.constructions.is_some(),
+        d.index.is_some(),
+        police_prete,
+    ];
     ch.noter(Etape::Donnees, faits.iter().filter(|f| **f).count() as u32, faits.len() as u32);
     // Manifeste des tiles lu : on sait ce que la publication contient.
     if d.departements.is_some() {

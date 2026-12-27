@@ -148,11 +148,6 @@ pub fn lire_index(octets: &[u8], empreinte: &str) -> Result<NationalIndex, Strin
     lire("index.bin", Ok::<_, String>(octets), empreinte, NationalIndex::decode)
 }
 
-/// Nombre de fichiers d'une publication d'assets (`<sha256>  <chemin>` par ligne).
-pub fn fichiers(manifeste: &str) -> usize {
-    entrees(manifeste).count()
-}
-
 /// Modèles de constructions qui ont leur propre fichier dans une publication d'assets : ceux des mods, et ceux qui
 /// prennent la place d'un modèle du jeu (F-03).
 pub fn constructions(manifeste: &str) -> Vec<String> {
@@ -164,7 +159,7 @@ pub fn modeles(manifeste: &str) -> Vec<String> {
     chemins(manifeste).filter_map(|c| modele_du_chemin(c, Place::Vehicule)).collect()
 }
 
-/// Chemins des fichiers d'une publication d'assets.
+/// Chemins des fichiers d'une publication d'assets (`<sha256>  <chemin>` par ligne).
 fn chemins(manifeste: &str) -> impl Iterator<Item = &str> {
     entrees(manifeste).filter_map(|l| l.split_once("  ")).map(|(_, chemin)| chemin)
 }
@@ -191,36 +186,11 @@ pub struct EtatDonnees {
     pub index: Option<NationalIndex>,
     /// La publication a une carte de fond (ligne `carte` du MANIFESTE).
     pub carte: bool,
-    pub fichiers: Option<usize>,
     /// Fichiers de la publication d'assets qui portent un seul modèle de construction.
     pub constructions: Option<Vec<String>>,
     /// Modèles de la publication d'assets au format des véhicules.
     pub modeles: Vec<String>,
     pub erreur: Option<String>,
-}
-
-impl EtatDonnees {
-    /// Ligne d'état affichée au joueur.
-    pub fn ligne(&self) -> String {
-        if let Some(e) = &self.erreur {
-            return format!("Données indisponibles : {e}");
-        }
-        let Some(p) = &self.publications else { return "Données : chargement…".to_owned() };
-        let court = |id: &str| id.chars().take(8).collect::<String>();
-        let mut tiles = match &self.departements {
-            None => "…".to_owned(),
-            Some(d) if d.len() <= 4 => d.join(", "),
-            Some(d) => format!("{} départements", d.len()),
-        };
-        if let Some(x) = &self.index {
-            tiles.push_str(&format!(", {} tiles", x.len()));
-        }
-        let assets = match self.fichiers {
-            None => "…".to_owned(),
-            Some(n) => format!("{n} fichiers"),
-        };
-        format!("Tiles {} : {tiles} — assets {} : {assets}", court(p.id_tiles()), court(p.id_assets()))
-    }
 }
 
 #[cfg(test)]
@@ -270,7 +240,6 @@ mod tests {
         assert!(!a_une_carte(&t));
         assert!(a_une_carte("publication a\ncarte 1b192b38371751e7\n"));
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
-        assert_eq!(fichiers(a), 2);
         assert!(constructions(a).is_empty());
         let mods = "aa  modeles/constructions.p24v\nbb  modeles/constructions/hesco.p24v\n\
                     cc  modeles/constructions/m/bunker.p24v\ndd  modeles/vehicules/m/leclerc.p24v\n";
@@ -306,20 +275,5 @@ mod tests {
         assert_eq!(lire("x.bin", Ok::<_, String>(b"abc"), &e, |_| Err::<(), _>(())), Err("x.bin illisible".to_owned()));
         let faux = lire("x.bin", Ok::<_, String>(b"abd"), &e, longueur).unwrap_err();
         assert!(faux.starts_with("x.bin : empreinte ") && faux.ends_with(&e), "{faux}");
-    }
-
-    #[test]
-    fn lignes() {
-        let mut e = EtatDonnees::default();
-        assert!(e.ligne().contains("chargement"));
-        e.publications = Some(Publications::lire(JSON).unwrap());
-        assert_eq!(e.ligne(), "Tiles 4cf1f605 : … — assets bf566b7e : …");
-        e.departements = Some(vec!["D029".into()]);
-        e.fichiers = Some(44);
-        assert_eq!(e.ligne(), "Tiles 4cf1f605 : D029 — assets bf566b7e : 44 fichiers");
-        e.departements = Some((0..101).map(|i| format!("D{i:03}")).collect());
-        assert!(e.ligne().contains("101 départements"));
-        e.erreur = Some("HTTP 404".into());
-        assert!(e.ligne().starts_with("Données indisponibles"));
     }
 }
