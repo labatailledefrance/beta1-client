@@ -385,7 +385,7 @@ fn jouer_la_scene(
     etat.write(crate::app::ModifierEtat::Recevoir(tick, messages));
 }
 
-/// En quittant le menu : la scène s'efface (pièces, feu), puis l'état du client repart de
+/// En quittant le menu : le feu de la scène s'éteint, puis l'état du client repart de
 /// zéro pour la partie (sa poignée de main n'est acceptée qu'en connexion).
 pub(crate) fn effacer_la_scene(world: &mut World) {
     let joue = world.get_resource::<Scene>().is_some_and(|s| s.prete && !s.pieces.is_empty());
@@ -393,7 +393,6 @@ pub(crate) fn effacer_la_scene(world: &mut World) {
     let s = &mut state.0;
     if joue {
         let tick = s.tick.unwrap_or(1) + 1;
-        s.receive(&crate::fond::unites(tick, &[], Vec::new()).encode());
         s.receive(&crate::fond::feu(tick, true).encode());
     }
     // Versions croissantes : les couches qui les suivent se refont.

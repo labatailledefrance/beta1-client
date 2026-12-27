@@ -641,6 +641,35 @@ impl ClientState {
         etat(&self.feux_bati) == BATIMENT_SANS_FEU && etat(&self.degats) != BATIMENT_EFFONDRE
     }
 
+    /// Ce qui bouge sous la caméra, en différences avec le message précédent (H-05).
+    fn recevoir_unites(&mut self, m: ServerMessage) {
+        let ServerMessage::Unites {
+            tick,
+            unites,
+            aeronefs,
+            navires,
+            trains,
+            tirs,
+            explosions,
+            munitions,
+            plateformes,
+            batiments,
+        } = m
+        else {
+            return;
+        };
+        unites.recevoir(&mut self.unites);
+        aeronefs.recevoir(&mut self.aeronefs);
+        navires.recevoir(&mut self.navires);
+        trains.recevoir(&mut self.trains);
+        (self.plateformes, self.munitions) = (plateformes, munitions);
+        if let Some(occupes) = batiments {
+            self.batiments = occupes;
+        }
+        self.tick_unites = tick;
+        self.recevoir_tirs(tick, tirs, explosions);
+    }
+
     /// Applique un message du serveur.
     pub fn receive(&mut self, bytes: &[u8]) {
         match (ServerMessage::decode(bytes), self.status) {
@@ -672,31 +701,7 @@ impl ClientState {
                 self.densites.extend(tiles.into_iter().map(|t| (t.tile, t.niveaux)));
                 self.version_densites += 1;
             }
-            (
-                Ok(ServerMessage::Unites {
-                    tick,
-                    unites,
-                    aeronefs,
-                    navires,
-                    trains,
-                    tirs,
-                    explosions,
-                    munitions,
-                    plateformes,
-                    batiments,
-                }),
-                ConnectionStatus::Connected,
-            ) => {
-                self.unites = unites;
-                self.navires = navires;
-                self.trains = trains;
-                self.plateformes = plateformes;
-                self.batiments = batiments;
-                self.aeronefs = aeronefs;
-                self.munitions = munitions;
-                self.tick_unites = tick;
-                self.recevoir_tirs(tick, tirs, explosions);
-            }
+            (Ok(m @ ServerMessage::Unites { .. }), ConnectionStatus::Connected) => self.recevoir_unites(m),
             (Ok(ServerMessage::Itineraires { itineraires, .. }), ConnectionStatus::Connected) => {
                 for i in itineraires {
                     let unite = self.unites.iter().find(|u| u.numero == i.numero).map(|u| u.pos);
@@ -993,7 +998,7 @@ pub(crate) mod tests {
         assert_eq!((s.accuses[15].0, s.accuses[15].1), (20, 19));
     }
     use beta1_common::geo::TileId;
-    use beta1_common::protocol::{Correction, Pose, vitesse_etat};
+    use beta1_common::protocol::{Correction, Ecarts, Pose, vitesse_etat};
 
     fn zombies(tick: u64, total: u32, retraits: Vec<u16>, poses: Vec<Pose>, corrections: Vec<Correction>) -> Vec<u8> {
         ServerMessage::Zombies { tick, ancre: BREST.tile, total, retraits, poses, corrections }.encode()
@@ -1134,15 +1139,15 @@ pub(crate) mod tests {
         s.receive(
             &ServerMessage::Unites {
                 tick: 10,
-                unites: vec![u],
-                aeronefs: vec![],
-                navires: vec![],
-                trains: vec![],
+                unites: Ecarts::entiers(&[u]),
+                aeronefs: Ecarts::default(),
+                navires: Ecarts::default(),
+                trains: Ecarts::default(),
                 tirs: vec![tir],
                 explosions: vec![],
                 munitions: vec![],
                 plateformes: vec![],
-                batiments: vec![],
+                batiments: None,
             }
             .encode(),
         );
@@ -1154,15 +1159,15 @@ pub(crate) mod tests {
         s.receive(
             &ServerMessage::Unites {
                 tick: 12,
-                unites: vec![],
-                aeronefs: vec![],
-                navires: vec![],
-                trains: vec![],
+                unites: Ecarts { partis: vec![4], changes: vec![] },
+                aeronefs: Ecarts::default(),
+                navires: Ecarts::default(),
+                trains: Ecarts::default(),
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
                 plateformes: vec![],
-                batiments: vec![],
+                batiments: None,
             }
             .encode(),
         );
@@ -1170,15 +1175,15 @@ pub(crate) mod tests {
         s.receive(
             &ServerMessage::Unites {
                 tick: 16,
-                unites: vec![],
-                aeronefs: vec![],
-                navires: vec![],
-                trains: vec![],
+                unites: Ecarts::default(),
+                aeronefs: Ecarts::default(),
+                navires: Ecarts::default(),
+                trains: Ecarts::default(),
                 tirs: vec![],
                 explosions: vec![],
                 munitions: vec![],
                 plateformes: vec![],
-                batiments: vec![],
+                batiments: None,
             }
             .encode(),
         );
@@ -1292,15 +1297,15 @@ pub(crate) mod tests {
         let unites = |tick, tirs| {
             ServerMessage::Unites {
                 tick,
-                unites: pieces.clone(),
-                aeronefs: vec![],
-                navires: vec![],
-                trains: vec![],
+                unites: Ecarts::entiers(&pieces),
+                aeronefs: Ecarts::default(),
+                navires: Ecarts::default(),
+                trains: Ecarts::default(),
                 tirs,
                 explosions: vec![],
                 munitions: vec![],
                 plateformes: vec![],
-                batiments: vec![],
+                batiments: None,
             }
             .encode()
         };
