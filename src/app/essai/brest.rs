@@ -1,6 +1,6 @@
-//! Le serveur de données d'un essai, sur cette machine : la publication de Brest que livre la chaîne de données
-//! (vingt-cinq vraies tiles, leur carte, leurs lieux et leurs communes), et, pour chaque asset que le client demande, un
-//! fichier fabriqué au plus petit, de son format.
+//! Le serveur de données d'un essai, sur cette machine : la publication de Brest que livre la chaîne de données (de vraies
+//! tiles, leur carte, leurs lieux et leurs communes), et, pour chaque asset que le client demande, un fichier fabriqué au
+//! plus petit, de son format.
 
 use std::io::{Cursor, Write};
 use std::net::TcpListener;

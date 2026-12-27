@@ -8,22 +8,24 @@
 //!
 //! La partie se joue deux fois : sans aucun serveur de données, sur un monde vide, et dans Brest ([`brest`]).
 
-mod brest;
+pub(crate) mod brest;
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use bevy::camera::RenderTarget;
+use bevy::ecs::system::RunSystemOnce;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
-use bevy::input::mouse::MouseButtonInput;
+use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
+use bevy::input::touch::TouchPhase;
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
 use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue};
 use bevy::render::settings::RenderCreation;
 use bevy::render::{RenderApp, RenderPlugin};
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::PrimaryWindow;
+use bevy::window::{PrimaryWindow, WindowEvent};
 use bevy::winit::WinitPlugin;
 
 use beta1_common::catalogue::{Catalogue, Contenu};
@@ -34,7 +36,6 @@ use beta1_common::protocol::{
 
 use super::*;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
-use crate::editeur::document::{Document, SCENARIO_VIDE};
 use crate::options::{Action, Touches};
 use crate::selection::tests::nh90;
 use crate::state::sans_feu;
@@ -48,7 +49,7 @@ const PILE: usize = 32 << 20;
 /// Temps d'une image.
 const IMAGE: Duration = Duration::from_millis(50);
 /// La fenêtre pour laquelle l'interface est faite.
-const ECRAN: Vec2 = Vec2::new(1920.0, 1080.0);
+pub(crate) const ECRAN: Vec2 = Vec2::new(1920.0, 1080.0);
 
 /// Un périphérique qui vérifie tout et ne dessine rien, avec les moyens de la machine de référence (F-02).
 fn peripherique() -> RenderCreation {
@@ -118,8 +119,8 @@ fn peripherique() -> RenderCreation {
 }
 
 /// Le client en marche, et l'autre bout de sa connexion.
-struct Banc {
-    app: App,
+pub(crate) struct Banc {
+    pub(crate) app: App,
     serveur: Sender<NetEvent>,
     recus: Receiver<Vec<u8>>,
 }
@@ -127,7 +128,7 @@ struct Banc {
 impl Banc {
     /// Le client tel que le jeu l'assemble, à ceci près : ni fenêtre du système, ni fil de rendu à part (son monde se lit
     /// entre deux images), pipelines faits dans l'image qui les demande, et une connexion que tient l'essai.
-    fn new(mode: Mode, lancement: Lancement, ajouter: impl FnOnce(&mut App)) -> Banc {
+    pub(crate) fn new(mode: Mode, lancement: Lancement, ajouter: impl FnOnce(&mut App)) -> Banc {
         let moteur = moteur(mode)
             .set(RenderPlugin { render_creation: peripherique(), synchronous_pipeline_compilation: true, ..default() })
             .disable::<WinitPlugin>()
@@ -144,7 +145,7 @@ impl Banc {
         banc
     }
 
-    fn fenetre(&mut self) -> Mut<'_, Window> {
+    pub(crate) fn fenetre(&mut self) -> Mut<'_, Window> {
         let mut q = self.app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
         q.single_mut(self.app.world_mut()).unwrap()
     }
@@ -155,19 +156,19 @@ impl Banc {
     }
 
     /// Fait passer `n` images ; `quand` dit où on en est, si le client s'arrête.
-    fn images(&mut self, n: u32, quand: &str) {
+    pub(crate) fn images(&mut self, n: u32, quand: &str) {
         for k in 0..n {
             self.app.update();
             assert!(self.app.should_exit().is_none(), "{quand} : le client s'est arrêté à l'image {k}");
         }
     }
 
-    fn monde(&self) -> &World {
+    pub(crate) fn monde(&self) -> &World {
         self.app.world()
     }
 
     /// Fait passer des images, au rythme du réseau et des tâches de fond, jusqu'à ce que `si`.
-    fn attendre(&mut self, quand: &str, si: impl Fn(&World) -> bool) {
+    pub(crate) fn attendre(&mut self, quand: &str, si: impl Fn(&World) -> bool) {
         let debut = Instant::now();
         while !si(self.monde()) {
             if debut.elapsed() > PATIENCE_DONNEES {
@@ -181,7 +182,7 @@ impl Banc {
     }
 
     /// Mène la caméra au-dessus de `centre`, à `echelle` mètres par pixel, laisse le monde s'y charger, et dessine.
-    fn regarder(&mut self, centre: Pos, echelle: f32, quand: &str) {
+    pub(crate) fn regarder(&mut self, centre: Pos, echelle: f32, quand: &str) {
         self.app.world_mut().resource_mut::<VueRes>().0.as_mut().unwrap().aller(centre, echelle);
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(20));
@@ -191,7 +192,7 @@ impl Banc {
     }
 
     /// Fait dessiner `n` images par toutes les caméras de la fenêtre, puis lit ce que les pipelines ont donné.
-    fn dessiner(&mut self, n: u32, quand: &str) {
+    pub(crate) fn dessiner(&mut self, n: u32, quand: &str) {
         // Le format auquel Bevy ramène celui de toute fenêtre, et qu'egui attend.
         let toile = Image::new_target_texture(ECRAN.x as u32, ECRAN.y as u32, TextureFormat::Rgba8UnormSrgb, None);
         let toile = self.app.world_mut().resource_mut::<Assets<Image>>().add(toile);
@@ -249,23 +250,37 @@ impl Banc {
     }
 
     /// Le serveur envoie `m`.
-    fn envoyer(&self, m: &ServerMessage) {
+    pub(crate) fn envoyer(&self, m: &ServerMessage) {
         self.serveur.send(NetEvent::Message(m.encode())).unwrap();
     }
 
     /// Presse la touche `k`, puis la relâche.
-    fn touche(&mut self, k: KeyCode, quand: &str) {
+    pub(crate) fn touche(&mut self, k: KeyCode, quand: &str) {
+        let logique = || Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified);
+        self.frappe((k, logique()), ButtonState::Pressed, quand);
+        self.frappe((k, logique()), ButtonState::Released, quand);
+    }
+
+    /// Fait `geste` la touche `k` enfoncée ; `logique` : ce qu'elle dit, par quoi egui reconnaît Ctrl et Maj.
+    pub(crate) fn tenir(&mut self, (k, logique): (KeyCode, Key), quand: &str, geste: impl FnOnce(&mut Banc)) {
+        self.frappe((k, logique.clone()), ButtonState::Pressed, quand);
+        geste(self);
+        self.frappe((k, logique), ButtonState::Released, quand);
+    }
+
+    /// La touche `key_code`, enfoncée ou relâchée, le temps d'une image.
+    fn frappe(&mut self, (key_code, logical_key): (KeyCode, Key), state: ButtonState, quand: &str) {
         let window = self.entite_fenetre();
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            self.app.world_mut().write_message(KeyboardInput {
-                key_code: k,
-                logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
-                state,
-                text: None,
-                repeat: false,
-                window,
-            });
-            self.images(1, &format!("{quand}, touche {k:?}"));
+        let frappe = KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window };
+        self.app.world_mut().write_message(frappe);
+        self.images(1, &format!("{quand}, touche {key_code:?}"));
+    }
+
+    /// Tape `texte` dans le champ qui a le clavier.
+    pub(crate) fn taper(&mut self, texte: &str, quand: &str) {
+        for c in texte.chars() {
+            let k = KeyCode::Unidentified(bevy::input::keyboard::NativeKeyCode::Unidentified);
+            self.tenir((k, Key::Character(c.to_string().into())), quand, |_| {});
         }
     }
 
@@ -284,31 +299,86 @@ impl Banc {
         assert!(!ouvert(self), "{quand} : Échap ne ferme pas le menu");
     }
 
+    /// Où est `p` à l'écran.
+    pub(crate) fn a_l_ecran(&mut self, p: Pos) -> Vec2 {
+        let projeter = move |vue: Res<VueRes>, terrain: Res<Terrain>, cameras: Query<(&Camera, &GlobalTransform)>| {
+            let v = vue.0.as_ref()?;
+            let relief = (v.distance(ECRAN.y) <= crate::relief::VISIBLE).then_some(&*terrain);
+            let (cam, gt) = cameras.iter().find(|(c, _)| c.order == 0)?;
+            cam.world_to_viewport(gt, sol(v, relief, p)).ok()
+        };
+        self.app.world_mut().run_system_once(projeter).unwrap().expect("un point visible")
+    }
+
     /// Mène le curseur en `ou` (pixels), puis clique.
-    fn clic(&mut self, bouton: MouseButton, ou: Vec2, quand: &str) {
-        self.fenetre().set_cursor_position(Some(ou));
-        self.images(2, &format!("{quand}, curseur en {ou}"));
-        let window = self.entite_fenetre();
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            self.app.world_mut().write_message(MouseButtonInput { button: bouton, state, window });
-            self.images(1, &format!("{quand}, clic {bouton:?} en {ou}"));
+    pub(crate) fn clic(&mut self, bouton: MouseButton, ou: Vec2, quand: &str) {
+        self.glisser(bouton, [ou, ou], quand);
+    }
+
+    /// Appuie le curseur en `de`, le mène en `a` par le milieu, et relâche.
+    pub(crate) fn glisser(&mut self, button: MouseButton, [de, a]: [Vec2; 2], quand: &str) {
+        self.pointer(de, quand);
+        self.bouton(button, ButtonState::Pressed, quand);
+        if de != a {
+            self.pointer(de.midpoint(a), quand);
+            self.pointer(a, quand);
         }
+        self.bouton(button, ButtonState::Released, quand);
+    }
+
+    /// Un bouton de la souris, enfoncé ou relâché, le temps d'une image. Comme winit, l'essai dit chaque geste de la
+    /// souris deux fois : au jeu par son message, à egui par celui de la fenêtre.
+    fn bouton(&mut self, button: MouseButton, state: ButtonState, quand: &str) {
+        let geste = MouseButtonInput { button, state, window: self.entite_fenetre() };
+        self.app.world_mut().write_message(geste);
+        self.app.world_mut().write_message(WindowEvent::from(geste));
+        self.images(1, &format!("{quand}, {button:?} {state:?}"));
+    }
+
+    /// Mène le curseur en `position` (pixels).
+    pub(crate) fn pointer(&mut self, position: Vec2, quand: &str) {
+        self.fenetre().set_cursor_position(Some(position));
+        let geste = CursorMoved { window: self.entite_fenetre(), position, delta: None };
+        self.app.world_mut().write_message(geste.clone());
+        self.app.world_mut().write_message(WindowEvent::from(geste));
+        self.images(2, &format!("{quand}, curseur en {position}"));
+    }
+
+    /// Clique au milieu du premier élément visible de l'interface du jeu dont le composant `C` répond à `si`.
+    pub(crate) fn presser<C: Component>(&mut self, si: impl Fn(&C) -> bool, quand: &str) {
+        let mut q = self.app.world_mut().query::<(&C, &UiGlobalTransform, &ComputedNode, &InheritedVisibility)>();
+        let mut vus = q.iter(self.app.world()).filter(|(c, _, n, v)| v.get() && !n.is_empty() && si(c));
+        let ou = vus.next().map(|(_, t, ..)| t.translation);
+        let ou = ou.unwrap_or_else(|| panic!("{quand} : rien de tel à l'écran"));
+        assert!(Rect::from_corners(Vec2::ZERO, ECRAN).contains(ou), "{quand} : hors de l'écran, en {ou}");
+        self.clic(MouseButton::Left, ou, quand);
+        // Ce qui se refait sur ce clic est de nouveau en place.
+        self.images(2, quand);
+    }
+
+    /// Tourne la molette de `crans`, vers soi s'ils sont négatifs.
+    pub(crate) fn molette(&mut self, crans: f32, quand: &str) {
+        let (window, phase) = (self.entite_fenetre(), TouchPhase::Moved);
+        let geste = MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: crans, window, phase };
+        self.app.world_mut().write_message(geste);
+        self.app.world_mut().write_message(WindowEvent::from(geste));
+        self.images(2, quand);
     }
 
     /// Ce que le client a envoyé depuis le dernier appel.
-    fn ordres(&self) -> Vec<ClientMessage> {
+    pub(crate) fn ordres(&self) -> Vec<ClientMessage> {
         self.recus.try_iter().map(|o| ClientMessage::decode(&o).unwrap()).collect()
     }
 
-    /// Le serveur accepte le client et lui décrit la partie, sur la publication de tiles `publication`.
-    fn accueillir(&mut self, publication: &str) {
+    /// Le serveur accepte le client et lui décrit la partie : son contenu, et sa publication de tiles.
+    pub(crate) fn accueillir(&mut self, publication: &str, contenu: &Catalogue) {
         self.envoyer(&ServerMessage::Welcome {
             tick: 1000,
             heure: 1_796_040_000_000,
             vitesse: 1,
             camera: BREST,
             depart: Depart { publication: publication.into(), densite: 0.5, zones: 1, sans_zombie: Vec::new() },
-            catalogue: catalogue().octets().to_vec(),
+            catalogue: contenu.octets().to_vec(),
             affichage: crate::batiments::tests::affichage().octets().to_vec(),
         });
         self.images(3, "accueil du serveur");
@@ -318,8 +388,14 @@ impl Banc {
 
     /// Le jeu s'ouvre sur un monde sans relief ni carte : les données nationales, qu'aucun serveur ne donne, passent pour
     /// chargées.
-    fn ouvrir(&mut self) {
-        self.accueillir("abcd");
+    pub(crate) fn ouvrir(&mut self, contenu: &Catalogue) {
+        self.accueillir("abcd", contenu);
+        self.app.world_mut().resource_mut::<ChargementRes>().0.ferme = true;
+        self.passer_les_ecrans();
+    }
+
+    /// Passe l'écran des sources et celui du chargement, sans rien en attendre.
+    pub(crate) fn passer_les_ecrans(&mut self) {
         // Les polices de la publication n'arrivent pas : celle de Bevy les remplace toutes.
         self.app.insert_resource(Police(Handle::default())).insert_resource(Polices {
             texte: Handle::default(),
@@ -328,17 +404,16 @@ impl Banc {
             dyslexie_absente: true,
         });
         self.app.world_mut().resource_mut::<OuvertureRes>().fini = true;
-        self.app.world_mut().resource_mut::<ChargementRes>().0.ferme = true;
         let monde = self.app.world_mut();
         let mut q = monde.query_filtered::<Entity, Or<(With<Ecran>, With<Ouverture>)>>();
         for e in q.iter(monde).collect::<Vec<_>>() {
             monde.entity_mut(e).despawn();
         }
-        self.images(3, "ouverture du jeu");
+        self.images(3, "après les écrans du démarrage");
     }
 
     /// Un état du serveur : `unites` à terre, un hélicoptère, deux navires, une centaine de zombies.
-    fn etat(&self, tick: u64, unites: &[UniteVue]) {
+    pub(crate) fn etat(&self, tick: u64, unites: &[UniteVue]) {
         self.envoyer(&ServerMessage::State { tick, joueurs: 3, cadence: 100 });
         self.envoyer(&ServerMessage::Unites {
             tick,
@@ -355,14 +430,26 @@ impl Banc {
     }
 }
 
+/// Le point le plus proche de `centre` autour duquel, à `rayon` cases près, tout se bâtit (`libre`) ou rien.
+pub(crate) fn un_endroit(t: &Terrain, centre: Pos, libre: bool, rayon: i32) -> Pos {
+    let case = |p: Pos| {
+        let [i, j] = p.local.map(|x| ((x + 500.0) / 2.0) as usize);
+        t.constructible(p.tile, j * 500 + i) == Some(libre)
+    };
+    let carre = |n: i32, pas: f32| (-n..=n).flat_map(move |i| (-n..=n).map(move |j| [i as f32 * pas, j as f32 * pas]));
+    let convient = |p: &Pos| carre(rayon, 2.0).all(|d| case(p.offset(d).normalized()));
+    let points = carre(30, 4.0).map(|d| centre.offset(d).normalized()).filter(convient);
+    points.min_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre))).expect("un tel endroit")
+}
+
 /// Le catalogue du serveur : des unités, un hélicoptère, des navires et des constructions.
-fn catalogue() -> Catalogue {
+pub(crate) fn catalogue() -> Catalogue {
     let constructions = crate::constructions::tests::types();
     Catalogue::new(Contenu { constructions, ..avec_navires().contenu().clone() }).unwrap()
 }
 
 /// Fait `essai` dans un fil à la pile du jeu, et rend son échec tel quel.
-fn dans_un_fil(essai: impl FnOnce() + Send + 'static) {
+pub(crate) fn dans_un_fil(essai: impl FnOnce() + Send + 'static) {
     let fil = std::thread::Builder::new().stack_size(PILE).spawn(essai).unwrap();
     if let Err(echec) = fil.join() {
         std::panic::resume_unwind(echec);
@@ -370,7 +457,7 @@ fn dans_un_fil(essai: impl FnOnce() + Send + 'static) {
 }
 
 /// Les unités d'un groupe et ses véhicules, devant Brest.
-fn groupe() -> Vec<UniteVue> {
+pub(crate) fn groupe() -> Vec<UniteVue> {
     (0..6u16).map(|k| u(u32::from(k) + 1, k, [f32::from(k) * 12.0, 0.0])).collect()
 }
 
@@ -403,7 +490,7 @@ fn une_partie_tourne_et_toutes_ses_touches_repondent() {
         let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
         b.images(5, "avant l'accueil");
         b.dessiner(2, "écran de chargement");
-        b.ouvrir();
+        b.ouvrir(&catalogue());
         let troupe = groupe();
         b.etat(1002, &troupe);
         b.envoyer(&zombies(1002));
@@ -477,7 +564,7 @@ fn une_partie_dans_brest() {
         let donnees = brest::Donnees::servir(tiles);
         crate::reseau::tests::servir_depuis(&donnees.url);
         let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
-        b.accueillir(brest::PUBLICATION);
+        b.accueillir(brest::PUBLICATION, &catalogue());
         b.dessiner(2, "écran de chargement");
         // Comme pour un joueur : l'écran de chargement attend tout ce qu'il annonce, puis le jeu s'ouvre.
         b.attendre("chargement", |m| m.resource::<ChargementRes>().0.ferme);
@@ -512,22 +599,5 @@ fn une_partie_dans_brest() {
         b.regarder(BREST, 0.5, "de retour");
         assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0, "messages du serveur refusés");
         assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
-    });
-}
-
-#[test]
-fn l_editeur_tourne() {
-    dans_un_fil(|| {
-        let chemin = std::env::temp_dir().join(format!("lbdf-essai-{}", std::process::id())).join("scenario.toml");
-        let doc = Document::lire(SCENARIO_VIDE).unwrap();
-        let mut b = Banc::new(Mode::Editeur, Lancement::Direct, |app| {
-            crate::editeur::ajouter(app, chemin, String::new(), doc);
-        });
-        b.images(5, "éditeur, avant l'accueil");
-        b.ouvrir();
-        b.images(10, "éditeur");
-        b.dessiner(5, "éditeur");
-        b.clic(MouseButton::Left, ECRAN / 2.0, "éditeur");
-        b.clic(MouseButton::Right, ECRAN / 2.0, "éditeur");
     });
 }

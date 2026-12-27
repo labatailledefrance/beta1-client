@@ -144,6 +144,7 @@ src/
                                sans perte (toml_edit), annuler et rétablir, copier-coller,
                                monuments du mod
   shaders/                     shaders WESL, intégrés au binaire
+essais/ecran/                  essai à l'écran, en CI : le client contre le vrai serveur, une capture par vue de vues.txt
 ```
 
 Les modules publics de `lib.rs` contiennent la logique pure, testée par `cargo test` ; les autres la posent dans Bevy.

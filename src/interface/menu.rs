@@ -522,6 +522,7 @@ fn supprimer(menu: &mut MenuPrincipal, serveur: &ServeurRes) {
     let Some(k) = menu.choisi.filter(|k| *k < menu.liste.len()) else { return };
     let x = menu.liste.remove(k);
     menu.choisi = None;
+    menu.defile = menu.defile.min(menu.liste.len().saturating_sub(RANGEES));
     garder(menu);
     // Le cache du serveur de ce processus reste : il est en usage.
     if x.adresse != serveur.adresse && !menu.liste.iter().any(|y| y.adresse == x.adresse) {
@@ -649,6 +650,14 @@ fn choisir_rangee(menu: &mut MenuPrincipal, k: usize) {
     }
 }
 
+/// Ce qui se clique : sous une fenêtre ouverte (saisie, confirmation), rien d'autre qu'elle, les rangées et les boutons
+/// qu'elle recouvre étant toujours sous la souris.
+fn devant(menu: &MenuPrincipal, c: Clic) -> bool {
+    let de_la_fenetre =
+        matches!(c, Clic::Champ(_) | Clic::SaisieOk | Clic::SaisieAnnuler | Clic::SupprimerOk | Clic::SupprimerAnnuler);
+    de_la_fenetre || (menu.saisie.is_none() && !menu.supprimer)
+}
+
 /// Souris : survol des boutons de l'accueil, clics, molette dans la liste.
 #[allow(clippy::too_many_arguments)]
 fn cliquer(
@@ -667,14 +676,13 @@ fn cliquer(
     if !ouv.fini {
         return;
     }
-    let sous = clics.iter().find(|(_, r, v)| v.get() && r.cursor_over()).map(|x| *x.0);
+    let sous = clics.iter().find(|(c, r, v)| v.get() && r.cursor_over() && devant(&menu, **c)).map(|x| *x.0);
     // Le menu n'est pris en écriture que s'il change : une écriture le marque modifié, et
     // `dessiner` le refait. Refait à chaque image, ses boutons, neufs, n'étaient jamais
     // sous la souris (mis en page après le calcul du survol) : aucun clic n'aboutissait.
     // Survol de l'accueil : le bouton suit la souris.
     if let Some(Clic::Accueil(k)) = sous
         && menu.choix != k
-        && menu.saisie.is_none()
     {
         menu.choix = k;
     }
@@ -1111,3 +1119,6 @@ fn confirmation_(c: &mut ChildSpawnerCommands, x: &Serveur) {
         });
     });
 }
+
+#[cfg(test)]
+mod essai;

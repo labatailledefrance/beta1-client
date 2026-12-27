@@ -711,6 +711,8 @@ pub(super) fn etiquette(
 }
 
 #[cfg(test)]
+mod essai;
+#[cfg(test)]
 mod tests {
     use super::*;
 

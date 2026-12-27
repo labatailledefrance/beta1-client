@@ -10,6 +10,9 @@
 //! Un navire se pose sur l'eau ; ce qui est à son bord (groupes, embarcations) ne se
 //! dessine pas à part : on l'embarque, le choisit et le débarque dans les propriétés.
 
+#[cfg(test)]
+mod essai;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
