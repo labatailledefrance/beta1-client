@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 
-use crate::app::{EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
+use crate::app::{DonneesRes, EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
 use crate::charte;
 use crate::ciel_rendu::HeureImposee;
 use crate::constructions::{
@@ -38,13 +38,16 @@ use beta1_common::protocol::Echelon;
 
 use super::action::{Action, Outil};
 use super::apercu::{Montres, montrer};
+use super::atelier::{self, Atelier, Sources, montrer_monuments};
 use super::batiments::{self, Batiment, Touche};
 use super::dessin::{Dessin, numero, rectangle};
 use super::document::{Cale, Detail, Document, Emport, Genre, Id, Lieu, Objet, lieu_de, pos_de};
 use super::ensemble::{Copie, centre, coller, copier, tourner_autour};
+use super::fichiers::{ecrire, ecrire_du_mod};
 use super::flotte::{appontages, refus_flotte};
 use super::historique::Historique;
 use super::jugement::{avions_sans_emplacement, refus, vues_constructions};
+use super::monuments;
 use super::placement::{morceaux, plus_proche, prises};
 use super::plan;
 use super::proprietes::{designe, proprietes, snle, titre_echelon};
@@ -83,7 +86,8 @@ impl Plugin for EditeurPlugin {
             .init_resource::<Types>()
             .init_resource::<Jugement>()
             .init_resource::<Montres>()
-            .add_systems(Update, (attacher_egui, connaitre_types, montrer.run_if(on_timer(APERCU))))
+            .init_resource::<Atelier>()
+            .add_systems(Update, (attacher_egui, connaitre_types, montrer.run_if(on_timer(APERCU)), montrer_monuments))
             .add_systems(
                 Update,
                 (souris.run_if(jeu_ouvert), juger, dessiner)
@@ -526,12 +530,19 @@ impl Edition {
         }
     }
 
+    /// Ajoute à ce que dit le bas de l'écran.
+    fn dire_aussi(&mut self, texte: String, erreur: bool) {
+        self.message = Some(match self.message.take() {
+            Some((avant, deja)) => (format!("{avant} · {texte}"), deja || erreur),
+            None => (texte, erreur),
+        });
+    }
+
     /// Écrit les constructions choisies en plan de pose `id` du mod ([`plan`]).
     fn enregistrer_plan(&mut self, id: &str) {
         let chemin = plan::chemin(&self.chemin, id);
         let ecrit = plan::texte(&self.objets_choisis()).and_then(|(t, n)| {
-            let dossier = chemin.parent().map_or(Ok(()), std::fs::create_dir_all);
-            dossier.and_then(|()| ecrire(&chemin, &t)).map_err(|e| format!("Écriture impossible : {e}"))?;
+            ecrire_du_mod(&chemin, &t)?;
             Ok(n)
         });
         self.message = Some(match ecrit {
@@ -560,14 +571,6 @@ impl Edition {
             Err(e) => self.message = Some((format!("Lecture impossible : {e}"), true)),
         }
     }
-}
-
-/// Écrit un fichier d'un coup : un fichier voisin, puis un renommage (pas de fichier à moitié écrit).
-fn ecrire(chemin: &std::path::Path, texte: &str) -> std::io::Result<()> {
-    let nom = chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = chemin.with_file_name(format!(".{nom}.editeur"));
-    std::fs::write(&tmp, texte)?;
-    std::fs::rename(&tmp, chemin)
 }
 
 /// Cap de l'objet `o` après un pas de R (1) ou Maj+R (-1). Un bâtiment garde ses degrés : il s'aligne sur une rue, pas
@@ -798,7 +801,7 @@ fn dessiner(
     types: Res<Types>,
     (vue, globe, terrain, state): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>, Res<StateRes>),
     fenetres: Query<&Window>,
-    (vehicules, jugement): (Res<VehiculesRes>, Res<Jugement>),
+    (vehicules, jugement, atelier): (Res<VehiculesRes>, Res<Jugement>, Res<Atelier>),
     mut poses: ResMut<PosesVehicules>,
     mut constructions: ResMut<PosesConstructions>,
     mut gizmos: Gizmos,
@@ -904,6 +907,14 @@ fn dessiner(
     for (b, couleur) in ed.vise.iter().map(|b| (b, c.survol)).chain(choisi) {
         d.contour(b.tile, b.batiment, couleur);
     }
+    // Les bâtiments que remplace le monument qu'on règle.
+    if let Some(m) = atelier.regle()
+        && let Some(p) = pos_de(monuments::lieu(m))
+    {
+        for tile in terrain.tiles_des_batiments(p.tile, &m.batiments) {
+            d.contour(tile.0, tile.1, c.objet);
+        }
+    }
     match (&ed.outil, ed.curseur) {
         (Outil::Poser(Detail::Construction { .. }), _) => {
             let montres: Vec<&Placement> = match &ed.chaine {
@@ -938,12 +949,15 @@ fn interface(
     mut heure: ResMut<HeureImposee>,
     (terrain, fenetres, cameras): (Res<Terrain>, Query<&Window>, Query<(&Camera, &GlobalTransform)>),
     jugement: Res<Jugement>,
+    (mut atelier, donnees): (ResMut<Atelier>, Res<DonneesRes>),
     mut sortie: MessageWriter<AppExit>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     let mut actions = Vec::new();
     raccourcis(ctx, &ed, &mut actions);
     let refusees = &jugement.refusees;
+    let serveur = state.0.affichage.as_ref().map_or(&[][..], |a| a.monuments());
+    let sources = Sources { serveur, modeles: &donnees.0.modeles, terrain: &terrain };
     // Racine des panneaux : tout l'écran, sur la couche du fond.
     let racine = egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect());
     let mut ui = egui::Ui::new(ctx.clone(), "racine".into(), racine);
@@ -953,7 +967,7 @@ fn interface(
         barre(&mut ui, &ed, &state, (&mut heure, maintenant), &mut actions),
         aide(&mut ui, &ed),
         palette(&mut ui, &mut ed, &types, &mut actions),
-        objets(&mut ui, &ed, &types, refusees, &mut actions),
+        objets(&mut ui, &ed, &types, refusees, (&mut atelier, &sources), &mut actions),
     ];
     // Zone du monde : l'écran moins les panneaux.
     let [haut, bas, gauche, droite] = panneaux;
@@ -994,7 +1008,39 @@ fn interface(
     if externe.souris != souris || externe.clavier != clavier {
         *externe = InterfaceExterne { souris, clavier };
     }
-    let t = temps.elapsed_secs_f64();
+    let monde = Monde {
+        vue: vue.0.as_ref(),
+        catalogue: state.0.catalogue.as_ref(),
+        types: &types,
+        sources: &sources,
+        refusees: refusees.len(),
+        t: temps.elapsed_secs_f64(),
+    };
+    appliquer(&mut ed, &mut atelier, actions, &monde, &mut viser, &mut sortie);
+    Ok(())
+}
+
+/// Ce que voit l'éditeur quand il applique un geste.
+struct Monde<'a> {
+    vue: Option<&'a crate::vue::Vue>,
+    catalogue: Option<&'a Catalogue>,
+    types: &'a Types,
+    sources: &'a Sources<'a>,
+    /// Objets que le serveur refuserait.
+    refusees: usize,
+    /// Instant (s).
+    t: f64,
+}
+
+/// Fait ce que l'interface a demandé, dans l'ordre.
+fn appliquer(
+    ed: &mut Edition,
+    atelier: &mut Atelier,
+    actions: Vec<Action>,
+    m: &Monde,
+    viser: &mut MessageWriter<crate::app::Viser>,
+    sortie: &mut MessageWriter<AppExit>,
+) {
     for a in actions {
         match a {
             Action::Choisir(id) => ed.selection = vec![id],
@@ -1006,7 +1052,7 @@ fn interface(
             },
             Action::ToutChoisir => ed.selection = ed.doc.objets().iter().map(|o| o.id).collect(),
             Action::Centrer(l) => {
-                if let (Some(v), Some(p)) = (&vue.0, pos_de(l)) {
+                if let (Some(v), Some(p)) = (m.vue, pos_de(l)) {
                     viser.write(crate::app::Viser::centre(p).avec_echelle(v.echelle.min(0.6)));
                 }
             }
@@ -1015,54 +1061,59 @@ fn interface(
                 ed.selection.clear();
             }
             Action::Placer(l, d) => {
-                ed.poser_objets(t, &[(l, 0.0, d)]);
+                ed.poser_objets(m.t, &[(l, 0.0, d)]);
             }
+            Action::Habiller(b) => atelier.habiller(&b, m.sources),
             Action::Modifier(id, d, cle) => {
-                ed.appliquer(Some(&cle), t, |doc| doc.modifier(id, &d));
+                ed.appliquer(Some(&cle), m.t, |doc| doc.modifier(id, &d));
             }
             Action::Deplacer(id, l, cle) => {
-                ed.appliquer(Some(&cle), t, |doc| doc.deplacer(id, l));
+                ed.appliquer(Some(&cle), m.t, |doc| doc.deplacer(id, l));
             }
             Action::Orienter(id, cap, cle) => {
-                ed.appliquer(Some(&cle), t, |doc| doc.tourner(id, cap));
+                ed.appliquer(Some(&cle), m.t, |doc| doc.tourner(id, cap));
             }
             Action::Snle(liste) => {
-                ed.appliquer(Some("snle"), t, |doc| doc.ecrire_snle(&liste));
+                ed.appliquer(Some("snle"), m.t, |doc| doc.ecrire_snle(&liste));
             }
-            Action::Decomposer(id) => ed.decomposer(t, id, state.0.catalogue.as_ref(), &types),
-            Action::Tourner(sens) => ed.tourner(t, sens),
-            Action::Supprimer => ed.supprimer_choisis(t),
-            Action::Dupliquer => ed.dupliquer(t),
+            Action::Decomposer(id) => ed.decomposer(m.t, id, m.catalogue, m.types),
+            Action::Tourner(sens) => ed.tourner(m.t, sens),
+            Action::Supprimer => ed.supprimer_choisis(m.t),
+            Action::Dupliquer => ed.dupliquer(m.t),
             Action::Copier => {
                 ed.copier("copié(s)");
             }
             Action::Couper => {
                 if ed.copier("coupé(s)") {
-                    ed.supprimer_choisis(t);
+                    ed.supprimer_choisis(m.t);
                 }
             }
             Action::Coller => {
                 // Sous le curseur, sinon au centre de la vue.
-                let ici = ed.curseur.or(vue.0.as_ref().map(|v| v.centre));
-                ed.coller(t, ici);
+                let ici = ed.curseur.or(m.vue.map(|v| v.centre));
+                ed.coller(m.t, ici);
             }
-            Action::Enregistrer(forcer) => ed.enregistrer(forcer, refusees.len()),
+            Action::Enregistrer(forcer) => {
+                ed.enregistrer(forcer, m.refusees);
+                if let Some((texte, erreur)) = atelier.enregistrer(&ed.chemin, m.sources.serveur) {
+                    ed.dire_aussi(texte, erreur);
+                }
+            }
             Action::Plan(id) => ed.enregistrer_plan(&id),
             Action::Recharger => ed.recharger(),
             Action::Annuler => ed.annuler(),
             Action::Retablir => ed.retablir(),
             Action::FermerConflit => ed.conflit = None,
             Action::Menu(forcer) => {
-                if ed.modifie() && !forcer {
+                if (ed.modifie() || atelier.modifie()) && !forcer {
                     ed.quitter = true;
                 } else {
-                    crate::app::relancer(&crate::lancement::Relance::vers_menu(None), &mut sortie);
+                    crate::app::relancer(&crate::lancement::Relance::vers_menu(None), sortie);
                 }
             }
             Action::FermerQuitter => ed.quitter = false,
         }
     }
-    Ok(())
 }
 
 fn raccourcis(ctx: &egui::Context, ed: &Edition, actions: &mut Vec<Action>) {
@@ -1290,7 +1341,7 @@ fn palette(racine: &mut egui::Ui, ed: &mut Edition, types: &Types, actions: &mut
                 for (nom, b) in Batiment::modeles() {
                     item(ui, Detail::Batiment(Box::new(b)), nom, "à retoucher une fois posé");
                 }
-                ui.weak("Pour en retirer un, l'endommager ou y mettre des survivants : cliquer dessus, sans outil.");
+                ui.weak("Pour en retirer un, l'endommager, y mettre des survivants ou un monument : cliquer dessus, sans outil.");
             });
         });
     });
@@ -1302,6 +1353,7 @@ fn objets(
     ed: &Edition,
     types: &Types,
     refusees: &BTreeMap<Id, &'static str>,
+    (atelier, sources): (&mut Atelier, &Sources),
     actions: &mut Vec<Action>,
 ) -> egui::Rect {
     let r = egui::Panel::right("objets").default_size(320.0).show(racine, |ui| {
@@ -1334,9 +1386,13 @@ fn objets(
         });
         egui::CollapsingHeader::new(format!("SNLE en patrouille ({})", ed.doc.snle().len()))
             .show(ui, |ui| snle(ui, ed.doc.snle(), types, actions));
+        atelier::liste(ui, atelier, actions);
         ui.separator();
         match (ed.seul().and_then(|id| ed.doc.objet(id)), ed.selection.len()) {
             (Some(o), _) => proprietes(ui, &ed.doc, o, types, refusees.get(&o.id).copied(), actions),
+            (None, 0) if atelier.regle().is_some() => {
+                atelier::reglages(ui, atelier, ed.batiment.as_ref(), sources, actions);
+            }
             (None, 0) => match &ed.batiment {
                 Some(b) => designe(ui, b, actions),
                 None => {
@@ -1440,7 +1496,7 @@ fn aide(racine: &mut egui::Ui, ed: &Edition) -> egui::Rect {
                     "Clic : poser · R, Maj+R : tourner · Glisser : la carte · Échap ou clic droit : arrêter de poser"
                 }
                 Outil::Choisir => {
-                    "Clic : choisir · Maj+clic : ajouter, retirer · Maj+glisser : rectangle · Glisser un objet : déplacer la sélection · Clic sur un bâtiment : le retirer, l'endommager · R, Maj+R : tourner · Glisser ailleurs : la carte · Suppr · Ctrl+C, X, V : copier, couper, coller · Ctrl+D : dupliquer · Ctrl+A : tout · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
+                    "Clic : choisir · Maj+clic : ajouter, retirer · Maj+glisser : rectangle · Glisser un objet : déplacer la sélection · Clic sur un bâtiment : le retirer, l'endommager, le remplacer · R, Maj+R : tourner · Glisser ailleurs : la carte · Suppr · Ctrl+C, X, V : copier, couper, coller · Ctrl+D : dupliquer · Ctrl+A : tout · Ctrl+Z, Ctrl+Maj+Z · Ctrl+S"
                 }
             };
             ui.weak(texte);
@@ -1488,7 +1544,7 @@ fn noms(
 /// Retour au menu avec des modifications non enregistrées.
 fn quitter(ctx: &egui::Context, actions: &mut Vec<Action>) {
     egui::Window::new("Modifications non enregistrées").collapsible(false).resizable(false).show(ctx, |ui| {
-        ui.label("Le scénario a changé depuis le dernier enregistrement.");
+        ui.label("Le scénario, ou le monument qu'on règle, a changé depuis le dernier enregistrement.");
         ui.horizontal(|ui| {
             if ui.button("Enregistrer et revenir au menu").clicked() {
                 actions.push(Action::Enregistrer(false));

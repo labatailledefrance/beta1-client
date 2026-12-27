@@ -15,7 +15,7 @@ use super::flotte::{a_bord, masse_en_cale};
 use super::types::{Appontage, TypeNavire, Types};
 
 /// Couleur de ce que le serveur refuserait.
-const ALERTE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x9a, 0x85);
+pub(super) const ALERTE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x9a, 0x85);
 
 /// Les quatre SNLE de la Marine nationale : le nom d'un nouveau, tant qu'il en reste un.
 const NOMS_SNLE: [&str; 4] = ["Le Triomphant", "Le Téméraire", "Le Vigilant", "Le Terrible"];
@@ -489,6 +489,10 @@ pub(super) fn designe(ui: &mut egui::Ui, b: &Touche, actions: &mut Vec<Action>) 
     if ui.button("Y mettre une poche de survivants").clicked() {
         let nom = "Poche de survivants".to_owned();
         placer(Detail::Poche { nom, batiment, survivants: SURVIVANTS, stocks: Vec::new() });
+    }
+    let aide = "Un modèle prend sa place à l'écran, dans tous les scénarios du mod";
+    if ui.button("Le remplacer par un monument").on_hover_text(aide).clicked() {
+        actions.push(Action::Habiller(b.clone()));
     }
 }
 

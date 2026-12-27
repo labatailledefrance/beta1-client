@@ -81,7 +81,7 @@ pub(crate) use bati_detail::modele;
 use crateres::{Creuse, Tranchees};
 use decodage::{Decodage, Decodee};
 pub(crate) use maillage::mesh;
-pub(crate) use retouches::Retoucher;
+pub(crate) use retouches::{MontrerMonuments, Retoucher};
 
 /// Tiles d'une plage : (tile, décalage, taille).
 type Morceaux = Vec<(TileId, u64, u64)>;
@@ -543,6 +543,17 @@ impl Terrain {
         Some(anneau.iter().map(|&[x, y]| Pos { tile: t, local: [0.0; 2] }.offset([x, y])).collect())
     }
 
+    /// Ceux des bâtiments `ids` que rangent la tile `t` et ses voisines, si elles sont chargées, et leur tile.
+    pub(crate) fn tiles_des_batiments(&self, t: TileId, ids: &[u64]) -> Vec<(TileId, u64)> {
+        let ids: BTreeSet<u64> = ids.iter().copied().collect();
+        let mut v = Vec::new();
+        for t in piste::tiles_autour(t) {
+            let Some(Tuile::Prete { bati: Some(bati), .. }) = self.tiles.get(&t) else { continue };
+            v.extend(bati.bats.iter().filter(|b| ids.contains(&b.id)).map(|b| (t, b.id)));
+        }
+        v
+    }
+
     /// Les bâtiments de la tile `t` sont chargés.
     pub fn bati_charge(&self, t: TileId) -> bool {
         matches!(self.tiles.get(&t), Some(Tuile::Prete { bati: Some(_), .. }))
@@ -595,13 +606,14 @@ impl Plugin for TerrainPlugin {
         app.init_resource::<Terrain>()
             .add_message::<tabliers::TabliersReleves>()
             .add_message::<Retoucher>()
+            .add_message::<MontrerMonuments>()
             .insert_non_send(Requetes::<reception::Req>::new())
             .add_systems(
                 Update,
                 (
                     // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
                     (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
-                    (decodage::apprendre, retouches::retoucher).chain(),
+                    (decodage::apprendre, retouches::retoucher, retouches::montrer_monuments).chain(),
                     epaves::suivre,
                     tabliers::prendre,
                     bati::degats_bati,

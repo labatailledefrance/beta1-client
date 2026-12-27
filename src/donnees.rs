@@ -156,8 +156,17 @@ pub fn fichiers(manifeste: &str) -> usize {
 /// Modèles de constructions qui ont leur propre fichier dans une publication d'assets : ceux des mods, et ceux qui
 /// prennent la place d'un modèle du jeu (F-03).
 pub fn constructions(manifeste: &str) -> Vec<String> {
-    let chemins = entrees(manifeste).filter_map(|l| l.split_once("  ")).map(|(_, chemin)| chemin);
-    chemins.filter(|c| modele_du_chemin(c, Place::Construction).is_some()).map(str::to_owned).collect()
+    chemins(manifeste).filter(|c| modele_du_chemin(c, Place::Construction).is_some()).map(str::to_owned).collect()
+}
+
+/// Modèles d'une publication d'assets au format des véhicules : véhicules, aéronefs, navires, monuments…
+pub fn modeles(manifeste: &str) -> Vec<String> {
+    chemins(manifeste).filter_map(|c| modele_du_chemin(c, Place::Vehicule)).collect()
+}
+
+/// Chemins des fichiers d'une publication d'assets.
+fn chemins(manifeste: &str) -> impl Iterator<Item = &str> {
+    entrees(manifeste).filter_map(|l| l.split_once("  ")).map(|(_, chemin)| chemin)
 }
 
 /// Ce que le client sait des données.
@@ -185,6 +194,8 @@ pub struct EtatDonnees {
     pub fichiers: Option<usize>,
     /// Fichiers de la publication d'assets qui portent un seul modèle de construction.
     pub constructions: Option<Vec<String>>,
+    /// Modèles de la publication d'assets au format des véhicules.
+    pub modeles: Vec<String>,
     pub erreur: Option<String>,
 }
 
@@ -267,6 +278,7 @@ mod tests {
             constructions(&format!("{a}{mods}")),
             ["modeles/constructions/hesco.p24v", "modeles/constructions/m/bunker.p24v"]
         );
+        assert_eq!(modeles(mods), ["m:leclerc"]);
     }
 
     #[test]

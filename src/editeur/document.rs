@@ -710,7 +710,7 @@ pub(super) fn nombre(v: Option<&Item>) -> Option<f64> {
     v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
 }
 
-fn zone(nom: &str) -> Result<u8, String> {
+pub(super) fn zone(nom: &str) -> Result<u8, String> {
     ZONES.iter().position(|z| *z == nom).map(|z| z as u8).ok_or_else(|| format!("zone « {nom} » inconnue"))
 }
 
