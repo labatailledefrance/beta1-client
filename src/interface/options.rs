@@ -11,7 +11,8 @@
 //! comme dans l'éditeur. La logique pure est dans [`crate::options`]
 //! et [`crate::accessibilite`].
 
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::ecs::system::SystemParam;
+use bevy::input::keyboard::KeyboardInput;
 use bevy::input::{ButtonState, InputSystems};
 use bevy::light::DirectionalLightShadowMap;
 use bevy::prelude::*;
@@ -26,18 +27,13 @@ use crate::app::{Mode, ServeurRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
-use crate::dossiers::{ecrire_pref, lire_pref};
+use crate::options::reglages::{self, Regler, ReglerTouche};
 use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
 };
 use crate::prechargement::{Prechargement, PrechargementPlugin};
 use crate::reseau::Requetes;
 
-/// Fichiers de préférences.
-const GRAPHISMES: &str = "graphismes";
-const TOUCHES: &str = "touches";
-const SONS: &str = "sons";
-const ACCESSIBILITE: &str = "accessibilite";
 /// Œuvres par page de l'onglet Crédits.
 const PAR_PAGE: usize = 12;
 
@@ -378,19 +374,13 @@ pub struct OptionsPlugin {
 
 impl Plugin for OptionsPlugin {
     fn build(&self, app: &mut App) {
-        let graphismes = Graphismes::lire(&lire_pref(GRAPHISMES).unwrap_or_default());
-        let touches = Touches::lire(&lire_pref(TOUCHES).unwrap_or_default());
-        let volumes = Volumes::lire(&lire_pref(SONS).unwrap_or_default());
-        let accessibilite = Accessibilite::lire(&lire_pref(ACCESSIBILITE).unwrap_or_default());
-        crate::options::publier(&graphismes);
-        crate::accessibilite::publier(&accessibilite);
-        app.insert_resource(graphismes)
-            .insert_resource(touches)
-            .insert_resource(volumes)
-            .insert_resource(UiScale(1.0))
-            .insert_resource(accessibilite)
+        crate::options::publier(reglages::brancher::<Graphismes>(app));
+        crate::accessibilite::publier(reglages::brancher::<Accessibilite>(app));
+        reglages::brancher::<Volumes>(app);
+        reglages::brancher_touches(app);
+        app.insert_resource(UiScale(1.0))
             .init_resource::<Menu>()
-            .add_systems(Update, (apprendre, appliquer, super::acces::appliquer))
+            .add_systems(Update, (appliquer, super::acces::appliquer))
             .add_systems(PostUpdate, super::acces::contraster.before(bevy::ui::UiSystems::Prepare));
         if self.jeu {
             // Les clics du menu après ceux du jeu (qui ne tournent pas menu ouvert) : un clic
@@ -399,7 +389,13 @@ impl Plugin for OptionsPlugin {
                 .init_resource::<Credits>()
                 .insert_non_send(Requetes::<ReqCredits>::new())
                 .add_systems(Startup, (poser, essai))
-                .add_systems(PreUpdate, echap.after(InputSystems).run_if(jeu_ouvert.or_eager(crate::app::au_menu)))
+                .add_systems(
+                    PreUpdate,
+                    echap
+                        .after(InputSystems)
+                        .before(reglages::Application)
+                        .run_if(jeu_ouvert.or_eager(crate::app::au_menu)),
+                )
                 .add_systems(Update, charger_credits)
                 .add_systems(
                     PostUpdate,
@@ -462,24 +458,6 @@ pub fn bouton_options() -> impl Bundle {
     )
 }
 
-/// Retient le nom que le clavier du joueur imprime sur chaque touche pressée.
-fn apprendre(mut lues: MessageReader<KeyboardInput>, mut touches: ResMut<Touches>) {
-    let mut nouveau = false;
-    for e in lues.read() {
-        if e.state == ButtonState::Pressed
-            && let Key::Character(s) = &e.logical_key
-            && attribuable(e.key_code)
-        {
-            // Sans déclencher la mise à jour des étiquettes pour rien.
-            nouveau |= touches.bypass_change_detection().apprendre(e.key_code, s);
-        }
-    }
-    if nouveau {
-        touches.set_changed();
-        ecrire_pref(TOUCHES, &touches.ecrire());
-    }
-}
-
 /// Applique les réglages graphiques quand ils changent (la passe pixel art lit le sien) : distances,
 /// ombres, fenêtre (au jeu seulement : l'éditeur garde la sienne).
 fn appliquer(
@@ -525,7 +503,7 @@ fn appliquer(
 pub(super) fn echap(
     clavier: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
-    mut touches: ResMut<Touches>,
+    mut touches: MessageWriter<ReglerTouche>,
     saisie: Res<crate::interface::saisie::SaisieOrdre>,
     pose: Res<crate::constructions::Pose>,
     (patrouillage, trace): (Res<Patrouillage>, Res<super::parcours::Trace>),
@@ -562,30 +540,84 @@ pub(super) fn echap(
 }
 
 /// Ouvre les options (graphismes), depuis le menu principal.
-pub fn ouvrir_options(menu: &mut Menu, touches: &mut Touches) {
+pub fn ouvrir_options(menu: &mut Menu, touches: &mut MessageWriter<ReglerTouche>) {
     ouvrir(menu, touches);
     menu.onglet = Onglet::Graphismes;
 }
 
 /// Ouvre les crédits, depuis le menu principal : un seul écran, sans onglets.
-pub fn ouvrir_credits(menu: &mut Menu, touches: &mut Touches) {
+pub fn ouvrir_credits(menu: &mut Menu, touches: &mut MessageWriter<ReglerTouche>) {
     ouvrir(menu, touches);
     menu.onglet = Onglet::Credits;
     menu.page = 0;
 }
 
-fn ouvrir(menu: &mut Menu, touches: &mut Touches) {
+fn ouvrir(menu: &mut Menu, touches: &mut MessageWriter<ReglerTouche>) {
     menu.ouvert = true;
     menu.capture = None;
     menu.message = String::new();
-    touches.bloque = true;
+    touches.write(ReglerTouche::Bloquer(true));
 }
 
-fn fermer(menu: &mut Menu, touches: &mut Touches) {
+fn fermer(menu: &mut Menu, touches: &mut MessageWriter<ReglerTouche>) {
     menu.ouvert = false;
     menu.capture = None;
     menu.message = String::new();
-    touches.bloque = false;
+    touches.write(ReglerTouche::Bloquer(false));
+}
+
+/// Ce que le menu change : chaque réglage s'applique et s'enregistre chez lui.
+#[derive(SystemParam)]
+struct Reglages<'w> {
+    graphismes: Res<'w, Graphismes>,
+    volumes: Res<'w, Volumes>,
+    acces: Res<'w, Accessibilite>,
+    regler_graphismes: MessageWriter<'w, Regler<Graphismes>>,
+    regler_volumes: MessageWriter<'w, Regler<Volumes>>,
+    regler_acces: MessageWriter<'w, Regler<Accessibilite>>,
+    touches: MessageWriter<'w, ReglerTouche>,
+}
+
+impl Reglages<'_> {
+    /// Change la ligne d'un cran.
+    fn changer(&mut self, l: Ligne, sens: i32) {
+        match l {
+            Ligne::Graphisme(r) => {
+                let mut g = *self.graphismes;
+                r.changer(&mut g, sens);
+                self.regler_graphismes.write(Regler(g));
+            }
+            Ligne::Son(c) => {
+                let mut v = *self.volumes;
+                c.changer(&mut v, sens);
+                self.regler_volumes.write(Regler(v));
+            }
+            Ligne::Acces(r) => {
+                let mut a = *self.acces;
+                r.changer(&mut a, sens);
+                self.regler_acces.write(Regler(a));
+            }
+        }
+    }
+
+    /// Remet par défaut les réglages de l'onglet.
+    fn par_defaut(&mut self, onglet: Onglet) {
+        match onglet {
+            Onglet::Graphismes => {
+                self.regler_graphismes.write(Regler(Graphismes::default()));
+            }
+            Onglet::Son => {
+                self.regler_volumes.write(Regler(Volumes::default()));
+            }
+            Onglet::Accessibilite => {
+                self.regler_acces.write(Regler(Accessibilite::default()));
+            }
+            Onglet::Touches => {
+                self.touches.write(ReglerTouche::ParDefaut);
+            }
+            Onglet::Donnees | Onglet::Credits => {}
+        }
+    }
 }
 
 /// Clics : bouton « Options » du bandeau, puis tout ce qui se clique dans le menu.
@@ -596,9 +628,7 @@ fn cliquer(
     bouton: Query<&RelativeCursorPosition, With<BoutonOptions>>,
     clics: Query<(&Clic, &RelativeCursorPosition, &InheritedVisibility)>,
     mut menu: ResMut<Menu>,
-    mut touches: ResMut<Touches>,
-    mut graphismes: ResMut<Graphismes>,
-    (mut volumes, mut acces): (ResMut<Volumes>, ResMut<Accessibilite>),
+    mut reglages: Reglages,
     mut sortie: MessageWriter<AppExit>,
 ) {
     if !souris.just_pressed(MouseButton::Left) {
@@ -607,7 +637,7 @@ fn cliquer(
     // Les clics du menu principal passent par son plugin : ici, seulement le menu d'options.
     if !menu.ouvert {
         if chargement.0.ferme && bouton.iter().any(RelativeCursorPosition::cursor_over) {
-            ouvrir(&mut menu, &mut touches);
+            ouvrir(&mut menu, &mut reglages.touches);
         }
         return;
     }
@@ -630,61 +660,15 @@ fn cliquer(
                 case + 1
             );
         }
-        Clic::Moins(l) | Clic::Plus(l) => {
-            let sens = if matches!(clic, Clic::Plus(_)) { 1 } else { -1 };
-            match l {
-                Ligne::Graphisme(r) => {
-                    let mut g = *graphismes;
-                    r.changer(&mut g, sens);
-                    if g != *graphismes {
-                        *graphismes = g;
-                        ecrire_pref(GRAPHISMES, &g.ecrire());
-                    }
-                }
-                Ligne::Son(c) => {
-                    let mut v = *volumes;
-                    c.changer(&mut v, sens);
-                    if v != *volumes {
-                        *volumes = v;
-                        ecrire_pref(SONS, &v.ecrire());
-                    }
-                }
-                Ligne::Acces(r) => {
-                    let mut a = *acces;
-                    r.changer(&mut a, sens);
-                    if a != *acces {
-                        *acces = a;
-                        ecrire_pref(ACCESSIBILITE, &a.ecrire());
-                    }
-                }
-            }
-        }
+        Clic::Moins(l) => reglages.changer(l, -1),
+        Clic::Plus(l) => reglages.changer(l, 1),
         Clic::ParDefaut if matches!(menu.onglet, Onglet::Donnees | Onglet::Credits) => {}
         Clic::ParDefaut => {
-            match menu.onglet {
-                Onglet::Graphismes => {
-                    *graphismes = Graphismes::default();
-                    ecrire_pref(GRAPHISMES, &graphismes.ecrire());
-                }
-                Onglet::Son => {
-                    *volumes = Volumes::default();
-                    ecrire_pref(SONS, &volumes.ecrire());
-                }
-                Onglet::Accessibilite => {
-                    *acces = Accessibilite::default();
-                    ecrire_pref(ACCESSIBILITE, &acces.ecrire());
-                }
-                Onglet::Touches => {
-                    touches.par_defaut();
-                    touches.bloque = true;
-                    ecrire_pref(TOUCHES, &touches.ecrire());
-                }
-                Onglet::Donnees | Onglet::Credits => {}
-            }
+            reglages.par_defaut(menu.onglet);
             menu.capture = None;
             menu.message = "Réglages par défaut remis.".to_owned();
         }
-        Clic::Fermer => fermer(&mut menu, &mut touches),
+        Clic::Fermer => fermer(&mut menu, &mut reglages.touches),
         Clic::Quitter => {
             sortie.write(AppExit::Success);
         }
@@ -700,17 +684,23 @@ fn cliquer(
 }
 
 /// Touche attendue : la première pressée va à la case choisie ; une autre action qui l'avait la perd.
-fn capturer(mut lues: MessageReader<KeyboardInput>, mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
+fn capturer(
+    mut lues: MessageReader<KeyboardInput>,
+    mut menu: ResMut<Menu>,
+    touches: Res<Touches>,
+    mut regler: MessageWriter<ReglerTouche>,
+) {
     let pressees: Vec<KeyCode> =
         lues.read().filter(|e| e.state == ButtonState::Pressed && !e.repeat).map(|e| e.key_code).collect();
     let Some((a, case)) = menu.capture else { return };
     let Some(&k) = pressees.iter().find(|&&k| k != KeyCode::Escape) else { return };
     if k == KeyCode::Backspace {
-        touches.effacer(a, case);
+        regler.write(ReglerTouche::Effacer(a, case));
         menu.message = format!("« {} » : case {} vidée.", a.nom(), case + 1);
     } else if attribuable(k) {
         let nom = touches.etiquette(k);
-        menu.message = match touches.donner(a, case, k) {
+        regler.write(ReglerTouche::Donner(a, case, k));
+        menu.message = match touches.clone().donner(a, case, k) {
             Some(b) => format!("« {nom} » va à « {} » ; « {} » ne l'a plus.", a.nom(), b.nom()),
             None => format!("« {nom} » va à « {} ».", a.nom()),
         };
@@ -720,7 +710,6 @@ fn capturer(mut lues: MessageReader<KeyboardInput>, mut menu: ResMut<Menu>, mut 
         return;
     }
     menu.capture = None;
-    ecrire_pref(TOUCHES, &touches.ecrire());
 }
 
 /// Bouton du menu.
@@ -745,7 +734,7 @@ pub(super) fn bouton(clic: impl Component, libelle: String, largeur: f32, actif:
 
 /// Essai (`LBDF_OPTIONS=graphismes`, `son`, `accessibilite`, `touches`, `donnees` ou `credits`) : le menu
 /// ouvert dès le lancement, sur cet onglet.
-fn essai(mut menu: ResMut<Menu>, mut touches: ResMut<Touches>) {
+fn essai(mut menu: ResMut<Menu>, mut touches: MessageWriter<ReglerTouche>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
         Ok("graphismes") => Onglet::Graphismes,
         Ok("son") => Onglet::Son,

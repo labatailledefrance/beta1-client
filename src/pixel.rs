@@ -11,22 +11,17 @@
 //! Posée sur la caméra principale avec un `DepthPrepass`, sans MSAA ; elle
 //! s'exécute après le tonemapping. `LBDF_PIXEL=0` la coupe (image brute).
 
-use bevy::core_pipeline::prepass::{DepthPrepass, ViewPrepassTextures};
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::tonemapping;
-use bevy::core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d};
+use bevy::core_pipeline::{Core3dSystems, schedule::Core3d};
 use bevy::prelude::*;
-use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{
-    ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
-};
-use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, uniform_buffer};
-use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::RenderApp;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
+use bevy::render::render_resource::ShaderType;
 
 use crate::brouillard::Brouillard;
 use crate::options::Graphismes;
+use crate::plein_ecran::{self, PasseUnique};
 
 /// Réglages de la passe, en uniformes.
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
@@ -44,6 +39,12 @@ pub struct Pixel {
     pub voile: Vec4,
     /// Tiles sous le brouillard, un bit chacune, d'ouest en est puis du sud au nord.
     pub grisees: [UVec4; 8],
+}
+
+impl PasseUnique for Pixel {
+    const NOM: &'static str = "pixel";
+    const SHADER: &'static str = "embedded://beta1_client/shaders/pixel.wesl";
+    const PROFONDEUR: bool = true;
 }
 
 /// Palette écrite à la main (sRGB) : pierre, ardoise, sable, herbe, mer,
@@ -130,109 +131,10 @@ impl Plugin for PixelPlugin {
         bevy::asset::embedded_asset!(app, "shaders/pixel.wesl");
         app.add_plugins((ExtractComponentPlugin::<Pixel>::default(), UniformComponentPlugin::<Pixel>::default()))
             .add_systems(PostUpdate, suivre);
+        plein_ecran::brancher::<Pixel>(app);
         let Some(r) = app.get_sub_app_mut(RenderApp) else { return };
-        r.add_systems(RenderStartup, pipeline)
-            .add_systems(Render, preparer.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, passe.in_set(Core3dSystems::PostProcess).after(tonemapping));
+        r.add_systems(Core3d, plein_ecran::passe::<Pixel>.in_set(Core3dSystems::PostProcess).after(tonemapping));
     }
-}
-
-#[derive(Resource)]
-pub(crate) struct PixelPipeline {
-    layout: BindGroupLayoutDescriptor,
-    desc: RenderPipelineDescriptor,
-    par_format: std::collections::HashMap<TextureFormat, CachedRenderPipelineId>,
-}
-
-fn pipeline(mut commands: Commands, assets: Res<AssetServer>, plein: Res<FullscreenShader>) {
-    let layout = BindGroupLayoutDescriptor::new(
-        "pixel_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                texture_depth_2d(),
-                uniform_buffer::<Pixel>(true),
-            ),
-        ),
-    );
-    let desc = RenderPipelineDescriptor {
-        label: Some("pixel".into()),
-        layout: vec![layout.clone()],
-        vertex: plein.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: assets.load("embedded://beta1_client/shaders/pixel.wesl"),
-            targets: vec![Some(ColorTargetState {
-                format: TextureFormat::Rgba8UnormSrgb,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
-            ..default()
-        }),
-        ..default()
-    };
-    commands.insert_resource(PixelPipeline { layout, desc, par_format: Default::default() });
-}
-
-/// Un pipeline par format de cible.
-fn preparer(p: Option<ResMut<PixelPipeline>>, cache: Res<PipelineCache>, vues: Query<&ExtractedView, With<Pixel>>) {
-    let Some(mut p) = p else { return };
-    for v in &vues {
-        let f = v.target_format;
-        if !p.par_format.contains_key(&f) {
-            let mut d = p.desc.clone();
-            if let Some(t) = d.fragment.as_mut().and_then(|fr| fr.targets.first_mut()).and_then(Option::as_mut) {
-                t.format = f;
-            }
-            let id = cache.queue_render_pipeline(d);
-            p.par_format.insert(f, id);
-        }
-    }
-}
-
-pub(crate) fn passe(
-    vue: ViewQuery<(&ViewTarget, &ExtractedView, &DynamicUniformIndex<Pixel>, &ViewPrepassTextures)>,
-    p: Option<Res<PixelPipeline>>,
-    cache: Res<PipelineCache>,
-    uni: Res<ComponentUniforms<Pixel>>,
-    dev: Res<RenderDevice>,
-    mut ctx: RenderContext,
-) {
-    let (cible, ev, idx, pre) = vue.into_inner();
-    let Some(p) = p else { return };
-    let Some(id) = p.par_format.get(&ev.target_format) else { return };
-    let (Some(pl), Some(u), Some(prof)) =
-        (cache.get_render_pipeline(*id), uni.uniforms().binding(), pre.depth_only_view())
-    else {
-        return;
-    };
-    let post = cible.post_process_write();
-    let recorder = ctx.diagnostic_recorder();
-    let diagnostics = recorder.as_deref();
-    let bg = dev.create_bind_group(
-        "pixel",
-        &cache.get_bind_group_layout(&p.layout),
-        &BindGroupEntries::sequential((post.source, prof, u)),
-    );
-    let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("pixel"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    // Temps de la passe pour `LBDF_MESURE` (rien sans le plugin des diagnostics).
-    let span = diagnostics.pass_span(&mut rp, "pixel");
-    rp.set_pipeline(pl);
-    rp.set_bind_group(0, &bg, &[idx.index()]);
-    rp.draw(0..3, 0..1);
-    span.end(&mut rp);
 }
 
 /// Pose sur la caméra principale le tonemapping de P-24 et la passe pixel art (si active).

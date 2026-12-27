@@ -18,7 +18,7 @@ use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, coupe, panneau, pla
 use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
-use crate::constructions::{Accroche, Onglet, Outil, Pose, face_aux_zombies};
+use crate::constructions::{Accroche, Onglet, Outil, Pose, Prendre, face_aux_zombies};
 use crate::nombres::nombre;
 use crate::textes::{Textes, minuscule};
 
@@ -205,7 +205,7 @@ pub(super) fn choisir(
     sel: Res<SelectionRes>,
     souris: Res<ButtonInput<MouseButton>>,
     a: Res<Affichage>,
-    mut pose: ResMut<Pose>,
+    (pose, mut prendre): (Res<Pose>, MessageWriter<Prendre>),
     mut onglets: Query<(&BoutonOnglet, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
     mut cartes: Query<
         (&BoutonElement, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor),
@@ -219,8 +219,7 @@ pub(super) fn choisir(
     let clic = *a == Affichage::Construction && souris.just_pressed(MouseButton::Left);
     for (b, r, mut fond, mut bord) in &mut onglets {
         if clic && r.cursor_over() && pose.onglet != b.0 {
-            pose.onglet = b.0;
-            pose.prendre(premier(c, b.0));
+            prendre.write(Prendre::Onglet(b.0, premier(c, b.0)));
         }
         let (f, t) = if pose.onglet == b.0 { (ACTIF, PAPIER) } else { (CADRE, TRAIT) };
         if fond.0 != f {
@@ -230,7 +229,7 @@ pub(super) fn choisir(
     }
     for (b, r, mut fond, mut bord) in &mut cartes {
         if clic && r.cursor_over() {
-            pose.prendre(b.0);
+            prendre.write(Prendre::Outil(b.0));
         }
         let (f, t) = match (pose.outil == b.0, r.cursor_over()) {
             (true, _) => (AMI_FOND, AMI),
@@ -335,12 +334,12 @@ fn cartes_plans(g: &mut ChildSpawnerCommands, c: &Catalogue, textes: &Textes, im
 pub(super) fn outils(
     souris: Res<ButtonInput<MouseButton>>,
     a: Res<Affichage>,
-    mut pose: ResMut<Pose>,
+    (pose, mut prendre): (Res<Pose>, MessageWriter<Prendre>),
     mut boutons: Query<(&BoutonOutil, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
 ) {
     let clic = *a == Affichage::Construction && souris.just_pressed(MouseButton::Left);
     if let Some((b, ..)) = boutons.iter().find(|x| clic && x.1.cursor_over()) {
-        pose.basculer(b.0);
+        prendre.write(Prendre::Basculer(b.0));
     }
     for (b, r, mut fond, mut bord) in &mut boutons {
         let (f, t) = match (pose.outil == b.0, r.cursor_over()) {

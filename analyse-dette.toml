@@ -3,31 +3,18 @@
 # peut que rétrécir : rien n'y entre sans `--accepter`, et ce qui est corrigé en sort.
 
 ecritures = [
-    "accessibilite::Accessibilite <- interface",
-    "ciel_rendu::HeureImposee <- editeur",
-    "constructions::Pose <- interface",
     "constructions::PosesConstructions <- editeur",
     "designation::Designation <- app",
     "designation::Eclats <- app",
     "fantassins::PosesFantassins <- app",
     "foule::PosesZombies <- app",
-    "icones::Icone <- constructions",
-    "interface::InterfaceExterne <- editeur",
-    "options::Graphismes <- interface",
-    "options::Touches <- interface",
-    "options::Volumes <- interface",
     "vehicules::PosesVehicules <- app",
     "vehicules::PosesVehicules <- editeur",
-    "volumes::Volumes <- nucleaire",
 ]
 cycles = []
-doublons = [
-    "daltonisme::passe ~ pixel::passe",
-    "daltonisme::preparer ~ pixel::preparer",
-]
+doublons = []
 motifs = []
 
 [fonctions]
-"foule::poser" = 161
 
 [fichiers]

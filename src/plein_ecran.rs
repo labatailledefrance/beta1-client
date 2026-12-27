@@ -1,0 +1,172 @@
+//! Passes plein écran : un triangle qui couvre l'image, un shader, des uniformes posés sur la caméra. La passe pixel art
+//! ([`crate::pixel`]) et le filtre pour daltoniens ([`crate::daltonisme`]) sont chacune une [`PasseUnique`], placée dans
+//! l'image par son plugin ; le moteur volumétrique ([`crate::volumes`]), qui en enchaîne trois, prend ici ce qu'elles ont
+//! de commun.
+
+use std::collections::HashMap;
+use std::marker::PhantomData;
+
+use bevy::core_pipeline::FullscreenShader;
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
+use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex};
+use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, uniform_buffer};
+use bevy::render::render_resource::*;
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+
+/// Une passe qui réécrit toute l'image, faite d'un seul shader. Il lit l'image (0), la profondeur s'il la demande, puis
+/// ses uniformes : ce composant, sur la caméra. Sans lui, pas de passe.
+pub(crate) trait PasseUnique: Component + ShaderType {
+    /// Son nom, pour les outils et `LBDF_MESURE`.
+    const NOM: &'static str;
+    /// Son shader, embarqué par son plugin.
+    const SHADER: &'static str;
+    /// Elle lit la profondeur : la caméra a un `DepthPrepass`.
+    const PROFONDEUR: bool;
+}
+
+/// Prépare la passe `R` dans l'application du rendu ; son plugin la place dans l'image ([`passe`]).
+pub(crate) fn brancher<R: PasseUnique>(app: &mut App) {
+    if let Some(r) = app.get_sub_app_mut(RenderApp) {
+        r.add_systems(RenderStartup, creer::<R>).add_systems(Render, preparer::<R>.in_set(RenderSystems::Prepare));
+    }
+}
+
+/// De quoi dessiner la passe `R`.
+#[derive(Resource)]
+pub(crate) struct Passe<R> {
+    layout: BindGroupLayoutDescriptor,
+    pipelines: ParFormat,
+    de: PhantomData<fn() -> R>,
+}
+
+fn creer<R: PasseUnique>(mut commands: Commands, assets: Res<AssetServer>, plein: Res<FullscreenShader>) {
+    let image = texture_2d(TextureSampleType::Float { filterable: false });
+    let (etape, uniformes) = (ShaderStages::FRAGMENT, uniform_buffer::<R>(true));
+    let layout = if R::PROFONDEUR {
+        let entrees = BindGroupLayoutEntries::sequential(etape, (image, texture_depth_2d(), uniformes));
+        BindGroupLayoutDescriptor::new(R::NOM, &entrees)
+    } else {
+        BindGroupLayoutDescriptor::new(R::NOM, &BindGroupLayoutEntries::sequential(etape, (image, uniformes)))
+    };
+    let pipelines = ParFormat::new(description(R::NOM, assets.load(R::SHADER), &layout, &plein));
+    commands.insert_resource(Passe::<R> { layout, pipelines, de: PhantomData });
+}
+
+fn preparer<R: PasseUnique>(
+    p: Option<ResMut<Passe<R>>>,
+    cache: Res<PipelineCache>,
+    vues: Query<&ExtractedView, With<R>>,
+) {
+    if let Some(mut p) = p {
+        p.pipelines.preparer(&cache, vues.iter());
+    }
+}
+
+/// La passe `R` sur la vue en cours.
+#[allow(clippy::type_complexity)]
+pub(crate) fn passe<R: PasseUnique>(
+    vue: ViewQuery<(&ViewTarget, &ExtractedView, &DynamicUniformIndex<R>, Option<&ViewPrepassTextures>)>,
+    p: Option<Res<Passe<R>>>,
+    cache: Res<PipelineCache>,
+    uni: Res<ComponentUniforms<R>>,
+    dev: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let (cible, ev, idx, prepasse) = vue.into_inner();
+    let Some(p) = p else { return };
+    let (Some(pl), Some(u)) = (p.pipelines.pret(&cache, ev), uni.uniforms().binding()) else { return };
+    let profondeur = prepasse.filter(|_| R::PROFONDEUR).and_then(ViewPrepassTextures::depth_only_view);
+    if R::PROFONDEUR && profondeur.is_none() {
+        return;
+    }
+    let layout = cache.get_bind_group_layout(&p.layout);
+    let post = cible.post_process_write();
+    let bg = match profondeur {
+        Some(d) => dev.create_bind_group(R::NOM, &layout, &BindGroupEntries::sequential((post.source, d, u))),
+        None => dev.create_bind_group(R::NOM, &layout, &BindGroupEntries::sequential((post.source, u))),
+    };
+    dessiner(&mut ctx, R::NOM, &[effacer(post.destination)], pl, (&bg, idx.index()));
+}
+
+/// Un pipeline par format de cible, mis en file à la première vue qui le demande.
+pub(crate) struct ParFormat {
+    desc: RenderPipelineDescriptor,
+    par_format: HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+
+impl ParFormat {
+    pub(crate) fn new(desc: RenderPipelineDescriptor) -> ParFormat {
+        ParFormat { desc, par_format: HashMap::new() }
+    }
+
+    /// Met en file les pipelines que les `vues` n'ont pas encore.
+    pub(crate) fn preparer<'a>(&mut self, cache: &PipelineCache, vues: impl Iterator<Item = &'a ExtractedView>) {
+        for v in vues {
+            let desc = &self.desc;
+            self.par_format.entry(v.target_format).or_insert_with(|| {
+                let mut d = desc.clone();
+                if let Some(t) = d.fragment.as_mut().and_then(|f| f.targets.first_mut()).and_then(Option::as_mut) {
+                    t.format = v.target_format;
+                }
+                cache.queue_render_pipeline(d)
+            });
+        }
+    }
+
+    /// Le pipeline de `vue` ; `None` : son shader se compile encore.
+    pub(crate) fn pret<'a>(&self, cache: &'a PipelineCache, vue: &ExtractedView) -> Option<&'a RenderPipeline> {
+        cache.get_render_pipeline(*self.par_format.get(&vue.target_format)?)
+    }
+}
+
+/// Pipeline de la passe `nom` vers une cible en couleurs, dont [`ParFormat`] fixe le format.
+pub(crate) fn description(
+    nom: &'static str,
+    shader: Handle<Shader>,
+    layout: &BindGroupLayoutDescriptor,
+    plein: &FullscreenShader,
+) -> RenderPipelineDescriptor {
+    let cible = ColorTargetState { format: TextureFormat::Rgba8UnormSrgb, blend: None, write_mask: ColorWrites::ALL };
+    RenderPipelineDescriptor {
+        label: Some(nom.into()),
+        layout: vec![layout.clone()],
+        vertex: plein.to_vertex_state(),
+        fragment: Some(FragmentState { shader, targets: vec![Some(cible)], ..default() }),
+        ..default()
+    }
+}
+
+/// Dessine le triangle de la passe `nom` dans ses `cibles` ; `decalage` : ses uniformes parmi ceux de toutes les vues. Son
+/// temps est relevé pour `LBDF_MESURE` (rien sans le plugin des diagnostics).
+pub(crate) fn dessiner(
+    ctx: &mut RenderContext,
+    nom: &'static str,
+    cibles: &[Option<RenderPassColorAttachment<'_>>],
+    pipeline: &RenderPipeline,
+    (bg, decalage): (&BindGroup, u32),
+) {
+    let recorder = ctx.diagnostic_recorder();
+    let diagnostics = recorder.as_deref();
+    let mut rp = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some(nom),
+        color_attachments: cibles,
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let span = diagnostics.pass_span(&mut rp, nom);
+    rp.set_pipeline(pipeline);
+    rp.set_bind_group(0, bg, &[decalage]);
+    rp.draw(0..3, 0..1);
+    span.end(&mut rp);
+}
+
+/// Cible d'une passe, effacée puis écrite.
+pub(crate) fn effacer(v: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
+    Some(RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: Operations::default() })
+}

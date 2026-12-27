@@ -21,7 +21,7 @@ use super::options;
 use crate::app::{OuvertureRes, ServeurRes, au_menu};
 use crate::charte::*;
 use crate::lancement::{Etat, OFFICIEL, Relance};
-use crate::options::Touches;
+use crate::options::reglages::ReglerTouche;
 use crate::serveurs::{self, NOM_PAR_DEFAUT, Serveur};
 
 /// Reste visible au menu : les autres racines de l'interface y sont cachées.
@@ -537,7 +537,7 @@ fn accueil(
     menu: &mut MenuPrincipal,
     s: &Sondes,
     serveur: &ServeurRes,
-    (opt, touches): (&mut options::Menu, &mut Touches),
+    (opt, touches): (&mut options::Menu, &mut MessageWriter<ReglerTouche>),
     commands: &mut Commands,
     sortie: &mut MessageWriter<AppExit>,
 ) {
@@ -568,7 +568,7 @@ fn clavier(
     s: Res<Sondes>,
     serveur: Res<ServeurRes>,
     ouv: Res<OuvertureRes>,
-    (mut opt, mut touches): (ResMut<options::Menu>, ResMut<Touches>),
+    (mut opt, mut touches): (ResMut<options::Menu>, MessageWriter<ReglerTouche>),
     mut commands: Commands,
     mut sortie: MessageWriter<AppExit>,
 ) {
@@ -661,7 +661,7 @@ fn cliquer(
     s: Res<Sondes>,
     serveur: Res<ServeurRes>,
     ouv: Res<OuvertureRes>,
-    (mut opt, mut touches): (ResMut<options::Menu>, ResMut<Touches>),
+    (mut opt, mut touches): (ResMut<options::Menu>, MessageWriter<ReglerTouche>),
     mut commands: Commands,
     mut sortie: MessageWriter<AppExit>,
 ) {

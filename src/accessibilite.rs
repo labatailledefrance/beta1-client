@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use bevy::prelude::Resource;
 
+use crate::options::reglages::Preference;
+
 /// Échelle de l'interface (%) : bornes, pas.
 pub const ECHELLE: (u16, u16, u16) = (80, 150, 10);
 /// Vitesse de la caméra au plus (%) : bornes, pas.
@@ -232,6 +234,16 @@ static DALTONISME: AtomicBool = AtomicBool::new(false);
 static CONTRASTE: AtomicBool = AtomicBool::new(false);
 static EPILEPSIE: AtomicBool = AtomicBool::new(false);
 static ECHELLE_UI: AtomicU32 = AtomicU32::new(100);
+
+impl Preference for Accessibilite {
+    const FICHIER: &'static str = "accessibilite";
+    fn relire(texte: &str) -> Accessibilite {
+        Accessibilite::lire(texte)
+    }
+    fn garder(&self) -> String {
+        self.ecrire()
+    }
+}
 
 /// Publie les réglages (l'échelle de l'interface à part : [`publier_echelle`]).
 pub fn publier(a: &Accessibilite) {

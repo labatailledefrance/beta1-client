@@ -178,6 +178,16 @@ pub struct CielPlugin;
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 pub struct HeureImposee(pub Option<f32>);
 
+/// L'éditeur impose cette heure au ciel, ou rend celle du serveur ([`HeureImposee`]) : à l'image suivante.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct ImposerHeure(pub Option<f32>);
+
+fn imposer(mut lues: MessageReader<ImposerHeure>, mut heure: ResMut<HeureImposee>) {
+    if let Some(x) = lues.read().last() {
+        heure.0 = x.0;
+    }
+}
+
 impl Plugin for CielPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "shaders/ciel.wesl");
@@ -189,6 +199,8 @@ impl Plugin for CielPlugin {
             .init_resource::<Nuit>()
             .init_resource::<Phases>()
             .init_resource::<HeureImposee>()
+            .add_message::<ImposerHeure>()
+            .add_systems(PreUpdate, imposer)
             .add_systems(Startup, creer)
             .add_systems(
                 Update,
