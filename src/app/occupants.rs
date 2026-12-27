@@ -67,7 +67,7 @@ pub(super) fn asseoir(
             if fantassins.monte(modele) {
                 let (pieds, cap) = placer(p.centre, p.cap, s);
                 let geste = Geste::ABord(s.posture);
-                poses.0.push(PoseFantassin { numero, place, modele: modele.to_owned(), pieds, cap, geste });
+                poses.0.push(PoseFantassin { numero, place, modele: modele.to_owned(), pieds, cap, pente: 0.0, geste });
             }
         }
     }

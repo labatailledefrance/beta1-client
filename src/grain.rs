@@ -50,6 +50,24 @@ pub fn decoder(b: &[u8], attendues: u32) -> Option<Tableau> {
     (octets.len() == par_couche * couches as usize).then(|| Tableau { cote, couches, niveaux, octets: octets.to_vec() })
 }
 
+/// Niveaux réduits d'une image carrée de côté `cote`, à la suite de la pleine taille, et leur nombre : de loin, elle ne
+/// scintille pas. Un texel réduit est la `moyenne` des quatre qu'il couvre.
+pub fn reduire<T: Copy>(pleine: Vec<T>, cote: usize, moyenne: impl Fn([T; 4]) -> T) -> (Vec<T>, u32) {
+    let (mut texels, mut cote, mut debut, mut n) = (pleine, cote, 0, 1);
+    while cote > 1 {
+        let demi = cote / 2;
+        let reduit = |k: usize| {
+            let k = debut + 2 * (k / demi) * cote + 2 * (k % demi);
+            moyenne([k, k + 1, k + cote, k + cote + 1].map(|k| texels[k]))
+        };
+        let reduits: Vec<T> = (0..demi * demi).map(reduit).collect();
+        debut = texels.len();
+        texels.extend(reduits);
+        (cote, n) = (demi, n + 1);
+    }
+    (texels, n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

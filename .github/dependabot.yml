@@ -10,6 +10,9 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+    # Validation des shaders : la version de naga est celle qu'en prend Bevy, elle monte avec lui.
+    ignore:
+      - dependency-name: naga
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

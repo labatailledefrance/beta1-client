@@ -394,11 +394,11 @@ pub(super) fn poser_tas(
 /// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet, la lance à
 /// incendie un jet d'eau, au bout de ses tuyaux. Le tir indirect n'en a pas : ses obus en vol sont dessinés
 /// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
-/// `a_genou` : d'où l'on tire un genou à terre ; `serveur` : l'heure du serveur (s).
+/// `baisses` : d'où l'on tire baissé, et la hauteur du canon (m) ; `serveur` : l'heure du serveur (s).
 pub(super) fn dessiner_tirs(
     state: &ClientState,
     serveur: f64,
-    (pt, tours, a_genou): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[Pos]),
+    (pt, tours, baisses): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[(Pos, f32)]),
     gizmos: &mut Gizmos,
 ) {
     let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
@@ -422,8 +422,8 @@ pub(super) fn dessiner_tirs(
         } else if obus || arme.tourelle {
             de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
         } else {
-            let baisse = a_genou.iter().any(|p| p.distance(t.de) < 0.5);
-            de + Vec3::Z * if baisse { HAUTEUR_A_GENOU } else { tours.hauteur(t.de) + HAUTEUR_EPAULE }
+            let baisse = baisses.iter().find(|(p, _)| p.distance(t.de) < 0.5);
+            de + Vec3::Z * baisse.map_or_else(|| tours.hauteur(t.de) + HAUTEUR_EPAULE, |(_, h)| *h)
         };
         let longueur = depart.distance(vers);
         if longueur < 0.5 {
@@ -460,8 +460,6 @@ pub(super) const TRAINEE: f32 = 0.025;
 
 /// Hauteur d'où tire un fantassin (m) : l'épaule.
 pub(super) const HAUTEUR_EPAULE: f32 = 1.4;
-/// La même, un genou à terre (m).
-const HAUTEUR_A_GENOU: f32 = 0.95;
 
 /// Hauteur visée sur un zombie (m) : le torse.
 pub(super) const HAUTEUR_CIBLE: f32 = 1.1;

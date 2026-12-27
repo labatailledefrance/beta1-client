@@ -14,8 +14,11 @@
 // Opacité du sommet : ce qu'il reste du sol d'avant ; 0, la terre nue d'un cratère (B-05).
 //
 // Trace d'un éclair (G-05) : part de roussi de chaque case, ombres des bâtiments comprises (`point_zero`).
+//
+// Relief de 1 m (B-01) : de près, les pentes qu'il ajoute au maillage de 4 m gravent la normale (`relief_fin`).
 
 import bevy_pbr::render::{
+    mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 };
@@ -43,6 +46,10 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var echantillon: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var trace: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107) var echantillon_trace: sampler;
+// x : pente (m par m) d'un texel plein, 0 sans la carte ; y, z : distances où la gravure s'efface, puis disparaît.
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var<uniform> fin: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var pentes: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var echantillon_pentes: sampler;
 
 fn classe(i: vec2<i32>) -> u32 {
     return min(textureLoad(classes, clamp(i, vec2(0), vec2(499)), 0).r, 15u);
@@ -54,6 +61,14 @@ fn couleur(k: u32, p: vec2<f32>) -> vec3<f32> {
     let c = couches[k];
     let texel = textureSample(grain, echantillon, p / c.y, i32(c.x)).rgb / 0.4;
     return t.rgb * mix(vec3(1.0), texel, t.a * reglage.z);
+}
+
+// Normale `n` du sol au point `p` (m), gravée du relief de 1 m, vue à la distance `d` (m) ; `part` : ce qu'il reste
+// du sol d'avant.
+fn graver(n: vec3<f32>, p: vec2<f32>, d: f32, part: f32) -> vec3<f32> {
+    let pente = textureSample(pentes, echantillon_pentes, (p + vec2(500.0)) / 1000.0).rg * fin.x;
+    let force = part * (1.0 - smoothstep(fin.y, fin.z, d));
+    return normalize(vec3(n.xy / max(n.z, 0.05) - pente * force, 1.0));
 }
 
 @fragment
@@ -95,6 +110,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let part = textureSample(trace, echantillon_trace, (p + vec2(500.0)) / 1000.0).r * reglage.x;
     let c = mix(intact, intact * 0.12 + terre_nue * vec3(0.24, 0.17, 0.13), part);
     pbr_input.material.base_color = vec4(c, 1.0);
+    pbr_input.N = graver(pbr_input.N, p, distance(view.world_position, in.world_position.xyz), in.color.a);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

@@ -13,7 +13,7 @@ use beta1_common::paquets::Paquets;
 use beta1_common::tile;
 use bevy::prelude::*;
 
-use super::{Index, Morceaux, Terrain, Tuile, attendue, decodage, distance};
+use super::{Index, Morceaux, Terrain, Tuile, attendue, decodage, distance, fin};
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, Signaler, VueRes};
 use crate::batiments::textures::{self, Textures};
 use crate::chargement::Etape;
@@ -37,6 +37,8 @@ pub(super) enum Req {
     Matieres,
     /// Modèles d'arbres (`arbres.p24a`, publication d'assets).
     Arbres,
+    /// Tile proche, relue pour son relief de 1 m ([`fin`]).
+    Fin(TileId),
     /// Textures des arbres (`arbres.p24t`, publication d'assets).
     TexturesArbres,
     /// Index d'un paquet.
@@ -50,10 +52,10 @@ type CleIndex = (u16, i32, i32);
 /// Paquet de tiles : (rang du département dans la liste, bloc).
 type PaquetTiles = (usize, (i32, i32));
 /// Réponse à une requête.
-type Recu = Result<Reponse, Echec>;
+pub(super) type Recu = Result<Reponse, Echec>;
 
 /// Requêtes du relief en vol au plus (index de paquets et plages).
-const EN_VOL_MAX: usize = 4;
+pub(super) const EN_VOL_MAX: usize = 4;
 /// Tiles manquantes examinées par image au plus, avant d'être regroupées en plages.
 const TILES_PAR_PASSE: usize = 48;
 
@@ -264,6 +266,7 @@ pub(super) fn recevoir(
             Req::Arbres => t.arbres_recus = Some(lire_modeles(r)),
             Req::TexturesArbres => t.textures_arbres_recues = Some(lire_textures(r)),
             Req::Index(cle) => ranger_index(t, cle, r),
+            Req::Fin(id) => fin::ranger(t, id, r),
             Req::Plage(id) => ranger_plage(t, id, &r),
         }
     }

@@ -7,7 +7,7 @@
 //! Animations des personnages humains (beta1-assets, `blender/personnages.py`) :
 //! 0 attente, 1 course, 2 tir, 3 mort, 4 marche (absente : la course, ralentie), 5 à 8 à bord d'un véhicule ouvert, une
 //! par posture, puis les gestes : 9 à la pelle, 10 à genoux à l'ouvrage, 11 tir un genou à terre, 12 sous voile, 13 blessé
-//! étendu, 14 à la lance à incendie. Un personnage d'une ancienne publication, sans gestes, attend ou tire à la place. Le
+//! étendu, 14 à la lance à incendie, 15 recharger, 16 tir couché. Un personnage d'une ancienne publication, sans gestes, attend ou tire à la place. Le
 //! geste se choisit dans `app::gestes` ; un tireur reste en joue quelques secondes après son dernier coup ([`GARDE`]).
 //!
 //! Analogie : comme un cache de contenu derrière un proxy, chaque personnage est
@@ -40,8 +40,12 @@ pub enum Geste {
     Course,
     Tir,
     TirAGenou,
+    /// À plat ventre, l'arme sur son bipied.
+    TirCouche,
     /// Au jet de sa lance à incendie.
     Lance,
+    /// Un genou à terre, il change de chargeur : où il en est, en 1/256.
+    Recharge(u8),
     Pelle,
     /// Un genou à terre, les mains à l'ouvrage.
     AGenoux,
@@ -54,6 +58,8 @@ pub enum Geste {
 
 /// Temps qu'un tireur reste en joue après son dernier coup (s) : l'état ne garde un tir qu'un instant.
 const GARDE: f32 = 3.0;
+/// Le même, à plat ventre (s) : il ne se relève ni entre deux rafales, ni pour recharger.
+const GARDE_COUCHE: f32 = 12.0;
 
 /// Rang de l'animation de la première posture à bord.
 const A_BORD: usize = 5;
@@ -66,7 +72,26 @@ impl Geste {
 
     /// L'arme ou la lance en joue.
     fn en_joue(self) -> bool {
-        matches!(self, Geste::Tir | Geste::TirAGenou | Geste::Lance)
+        matches!(self, Geste::Tir | Geste::TirAGenou | Geste::TirCouche | Geste::Lance)
+    }
+
+    /// Temps qu'il reste dans ce geste en joue après son dernier coup (s).
+    fn garde(self) -> f32 {
+        if self == Geste::TirCouche { GARDE_COUCHE } else { GARDE }
+    }
+
+    /// Hauteur du canon au-dessus du sol (m) s'il tire baissé ; `None` : debout.
+    pub fn canon(self) -> Option<f32> {
+        match self {
+            Geste::TirAGenou => Some(0.95),
+            Geste::TirCouche => Some(0.4),
+            _ => None,
+        }
+    }
+
+    /// Le corps à terre de tout son long : il suit la pente du sol.
+    pub fn allonge(self) -> bool {
+        matches!(self, Geste::TirCouche | Geste::Etendu)
     }
 
     /// Rang de l'animation dans un fichier de `n` animations, et vitesse de lecture.
@@ -85,17 +110,24 @@ impl Geste {
             Geste::SousVoile => ou(12, 0),
             Geste::Etendu => ou(13, 0),
             Geste::Lance => ou(14, 2),
+            Geste::Recharge(_) => ou(15, 0),
+            Geste::TirCouche => ou(16, Geste::TirAGenou.rang(n).0),
         }
     }
 }
 
 /// Geste montré à l'instant `t` (s) à la place de `geste`, et s'il est tenu sans bouger ; `coup` : le dernier geste en joue
-/// et son instant. Un tireur qui attend reste en joue pendant [`GARDE`].
+/// et son instant. Un tireur qui attend reste en joue [un moment](Geste::garde).
 fn montrer(geste: Geste, coup: Option<&(Geste, f32)>, t: f32) -> (Geste, bool) {
     match coup {
-        Some(&(joue, depuis)) if geste == Geste::Attente && t - depuis < GARDE => (joue, true),
+        Some(&(joue, depuis)) if geste == Geste::Attente && t - depuis < joue.garde() => (joue, true),
         _ => (geste, false),
     }
+}
+
+/// Tourné vers `cap` (rad), penché en arrière de `pente` (rad) : +X devant, +Z au-dessus.
+fn orientation(cap: f32, pente: f32) -> Quat {
+    Quat::from_rotation_z(cap) * Quat::from_rotation_y(-pente)
 }
 
 /// Un soldat à poser à cette image (rempli par `app::unites`, et `app::occupants` à bord).
@@ -109,6 +141,8 @@ pub(crate) struct PoseFantassin {
     /// Ses pieds, ou l'assise de son siège.
     pub pieds: Vec3,
     pub cap: f32,
+    /// Pente sous lui, dans le sens de son cap (rad, positive s'il monte) : celle que suit un corps à terre.
+    pub pente: f32,
     pub geste: Geste,
 }
 
@@ -273,7 +307,7 @@ pub(crate) fn poser(
         }
         garde
     });
-    coups.retain(|n, (_, depuis)| presents.contains(n) && t - *depuis < GARDE);
+    coups.retain(|n, (joue, depuis)| presents.contains(n) && t - *depuis < joue.garde());
     for p in &poses.0 {
         let Some(Some(pret)) = prets.get(&p.modele) else { continue };
         let cle = (p.numero, p.place);
@@ -284,10 +318,13 @@ pub(crate) fn poser(
         let (rang, rythme) = geste.rang(pret.vat.animations.len());
         // Phase propre au soldat : un groupe ne marche pas au pas.
         let phase = (p.numero % 97) as f32 * 0.137;
-        let image = pret.vat.image_rang(rang, if tenu { 0.0 } else { t * rythme + phase }, false);
+        let image = match geste {
+            Geste::Recharge(part) => pret.vat.image_part(rang, part),
+            _ => pret.vat.image_rang(rang, if tenu { 0.0 } else { t * rythme + phase }, false),
+        };
         // Pas de teinte (bit 24 nul) : la tenue est celle du personnage.
         let tag = image & 0xffff;
-        let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
+        let transform = Transform::from_translation(p.pieds).with_rotation(orientation(p.cap, p.pente));
         let e = *vus.entry(cle).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => commands
@@ -334,12 +371,25 @@ mod tests {
         // Il part, ou il tire encore : rien ne le retient.
         assert_eq!(montrer(Geste::Marche, Some(&coup), 11.0), (Geste::Marche, false));
         assert_eq!(montrer(Geste::TirAGenou, Some(&coup), 11.0), (Geste::TirAGenou, false));
+        // À plat ventre, il ne se relève pas pour recharger ; un genou à terre, il recharge aussitôt.
+        let couche = (Geste::TirCouche, 10.0);
+        assert_eq!(montrer(Geste::Attente, Some(&couche), 18.0), (Geste::TirCouche, true));
+        assert_eq!(montrer(Geste::Recharge(8), Some(&coup), 10.5), (Geste::Recharge(8), false));
+    }
+
+    #[test]
+    fn un_corps_a_terre_suit_la_pente() {
+        let devant = orientation(std::f32::consts::FRAC_PI_2, 0.2) * Vec3::X;
+        assert!(devant.x.abs() < 1e-6 && devant.y > 0.9 && (devant.z - 0.2f32.sin()).abs() < 1e-6, "{devant}");
+        assert!(Geste::TirCouche.allonge() && Geste::Etendu.allonge() && !Geste::TirAGenou.allonge());
     }
 
     #[test]
     fn sans_gestes_dans_le_fichier_il_attend_ou_il_tire() {
         let gestes = [Geste::Pelle, Geste::AGenoux, Geste::TirAGenou, Geste::SousVoile, Geste::Etendu, Geste::Lance];
         assert_eq!(gestes.map(|g| g.rang(15).0), [9, 10, 11, 12, 13, 14]);
+        let suite = [Geste::Recharge(0), Geste::TirCouche];
+        assert_eq!([17, 15, 9].map(|n| suite.map(|g| g.rang(n).0)), [[15, 16], [0, 11], [0, 2]]);
         assert_eq!(gestes.map(|g| g.rang(9).0), [0, 0, 2, 0, 0, 2]);
     }
 
