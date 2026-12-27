@@ -563,7 +563,7 @@ mod tests {
         assert_eq!((0..5).filter_map(|k| travail_de(TRAVAUX + k)).collect::<Vec<_>>(), Travail::TOUS);
         assert_eq!([0, A_BORD, TRANSVASER].map(travail_de), [None; 3]);
         // Un camion à bras compte aussi ce qui est en conteneurs.
-        let conteneurs = vec![ConteneurVue { contenu: vec![(1, 40.0)] }];
+        let conteneurs = vec![ConteneurVue { nombre: 1, contenu: vec![(1, 40.0)] }];
         let plein = DepotVue { conteneurs, ..d(1, &[(0, 5000.0)]) };
         for (leve, lots) in [(false, 1), (true, 2)] {
             let depots = vec![(0.0, &plein, "D".to_owned())];

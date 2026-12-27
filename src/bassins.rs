@@ -168,9 +168,9 @@ pub(crate) mod tests {
         Marees::new(vec![m2], vec![c]).unwrap()
     }
 
-    /// Une escale de 60 unités par minute, à 1 500 m, avec ces quais.
+    /// Une escale de 60 unités par minute, à 1 500 m, qui a des grues, avec ces quais.
     pub(crate) fn escale(bassin: Option<Bassin>) -> Escale {
-        Escale { portee: 1_500.0, debit: 100.0, passages: 60.0, rail: false, bassin }
+        Escale { portee: 1_500.0, debit: 100.0, levage: 20.0, passages: 60.0, rail: false, bassin }
     }
 
     /// Quais de 120 m et de 4 m d'eau ; la moitié du débit au mouillage.

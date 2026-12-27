@@ -63,7 +63,7 @@ impl Travail {
             Travail::Charger => total,
             _ if corps => 0.0,
             // Déballer la ressource des conteneurs vides, c'est ouvrir les pleins.
-            Travail::Deballer if conteneur.is_some_and(|x| x.vide.0 == r) => d.conteneurs.len() as f32,
+            Travail::Deballer if conteneur.is_some_and(|x| x.vide.0 == r) => nombre(&d.conteneurs) as f32,
             Travail::Deballer => e.caisses + e.palettes,
             Travail::Emballer(Colis::Conteneur) if conteneur.is_some() => e.palettes,
             Travail::Emballer(genre) => {
@@ -115,10 +115,16 @@ fn emballe(emballes: &[EmballeVue], r: u16) -> EmballeVue {
     emballes.iter().find(|e| e.ressource == r).copied().unwrap_or(rien)
 }
 
+/// Combien il y a de conteneurs, les identiques étant décrits ensemble.
+pub fn nombre(conteneurs: &[ConteneurVue]) -> u32 {
+    conteneurs.iter().map(|k| k.nombre).sum()
+}
+
 /// Conteneurs qui contiennent de la ressource `r`, et combien.
-pub fn en_conteneurs(conteneurs: &[ConteneurVue], r: u16) -> (usize, f32) {
-    let parts = conteneurs.iter().flat_map(|k| &k.contenu).filter(|x| x.0 == r && x.1 > 0.0);
-    parts.fold((0, 0.0), |(n, total), x| (n + 1, total + x.1))
+pub fn en_conteneurs(conteneurs: &[ConteneurVue], r: u16) -> (u32, f32) {
+    let parts = conteneurs.iter().flat_map(|k| k.contenu.iter().map(move |x| (k.nombre, x)));
+    let siennes = parts.filter(|(_, x)| x.0 == r && x.1 > 0.0);
+    siennes.fold((0, 0.0), |(n, total), (k, x)| (n + k, total + k as f32 * x.1))
 }
 
 /// Quantité de `r` qu'un dépôt distribue sans déballer ; `None` : il n'en a pas la ligne.
@@ -216,14 +222,14 @@ pub(crate) mod tests {
 
     #[test]
     fn conteneurs_a_charger_a_ouvrir_et_a_lire() {
-        let k = |contenu: &[(u16, f32)]| ConteneurVue { contenu: contenu.to_vec() };
+        let k = |nombre, contenu: &[(u16, f32)]| ConteneurVue { nombre, contenu: contenu.to_vec() };
         let c = catalogue();
-        let d = depot(vec![k(&[(2, 600.0)]), k(&[(0, 1.0), (2, 100.0)])]);
+        let d = depot(vec![k(2, &[(2, 300.0)]), k(1, &[(0, 1.0), (2, 100.0)])]);
         // Seul un camion à bras compte ce qui est en conteneurs.
         assert_eq!(Travail::Charger.lots(&c, &d, false), [(0, 4.0), (1, 12.0), (2, 2000.0)]);
         assert_eq!(Travail::Charger.lots(&c, &d, true), [(0, 5.0), (1, 12.0), (2, 2700.0)]);
-        assert_eq!(Travail::Deballer.lots(&c, &d, false), [(2, 1230.0), (3, 2.0)], "deux conteneurs à ouvrir");
+        assert_eq!(Travail::Deballer.lots(&c, &d, false), [(2, 1230.0), (3, 3.0)], "trois conteneurs à ouvrir");
         let dans = [1, 0, 2].map(|r| dans_conteneurs(&d.conteneurs, r));
-        assert_eq!(dans, ["", " · dans 1 conteneur", " · dans 2 conteneurs"]);
+        assert_eq!(dans, ["", " · dans 1 conteneur", " · dans 3 conteneurs"]);
     }
 }

@@ -1450,7 +1450,7 @@ pub(crate) mod tests {
         let mut s = ClientState::default();
         s.receive(&welcome(1));
         let emballes = vec![EmballeVue { ressource: 2, caisses: 0.0, palettes: 9000.0 }];
-        let conteneurs = vec![ConteneurVue { contenu: vec![(2, 800.0), (9, 4.0)] }];
+        let conteneurs = vec![ConteneurVue { nombre: 2, contenu: vec![(2, 800.0), (9, 4.0)] }];
         let pleine = CargaisonVue { numero: 7, lots: vec![(2, 9000.0), (5, 12.0)], emballes, conteneurs };
         s.receive(&ServerMessage::Cargaisons { tick: 4, cargaisons: vec![pleine.clone()] }.encode());
         assert_eq!(s.cargaisons.get(&7), Some(&pleine));

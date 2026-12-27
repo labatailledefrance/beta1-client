@@ -720,7 +720,8 @@ pub(crate) mod tests {
     /// Le contenu `x` où les gares prennent des trains à 300 m, et une carte qui a une gare en `gare` et un port en
     /// `port`.
     pub(crate) fn avec_gare(x: Contenu, gare: Pos, port: Pos) -> (Catalogue, CarteLieux) {
-        let escale = |rail| Some(TypeEscale { portee: 300.0, debit: 50.0, passages: 60.0, rail, bassin: None });
+        let escale =
+            |rail| Some(TypeEscale { portee: 300.0, debit: 50.0, levage: 0.0, passages: 60.0, rail, bassin: None });
         let gares = TypeLieu { escale: escale(true), ..genre("gare", "gares", &[], 2) };
         let ports = TypeLieu { escale: escale(false), ..genre("port", "ports", &[], 2) };
         let c = Catalogue::new(Contenu { lieux: vec![gares, ports], ..x }).unwrap();

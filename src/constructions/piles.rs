@@ -145,7 +145,7 @@ fn lots<'a>(
         ajouter(ressource, quantite - palettes, EN_VRAC);
     }
     if let Some(conteneur) = &emballages.conteneur {
-        ajouter(conteneur.vide.0, d.conteneurs.len() as f32, EN_VRAC);
+        ajouter(conteneur.vide.0, crate::emballage::nombre(&d.conteneurs) as f32, EN_VRAC);
     }
     piles.into_iter().map(|(modele, n)| Lot { modele, piles: montrees(n) }).collect()
 }
@@ -435,7 +435,7 @@ mod tests {
             rayon: 50.0,
             stocks: vec![(1, 5000.0), (2, 23.0), (3, 1200.0)],
             emballes: vec![EmballeVue { ressource: 3, caisses: 0.0, palettes: 1000.0 }],
-            conteneurs: vec![ConteneurVue { contenu: vec![(3, 500.0)] }],
+            conteneurs: vec![ConteneurVue { nombre: 1, contenu: vec![(3, 500.0)] }],
             mairie: false,
             ferme: false,
             ruine: None,
