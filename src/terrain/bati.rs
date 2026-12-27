@@ -20,7 +20,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 
 use super::bati_detail::{self, Details, Entites};
 use super::maillage::{Cadre, Travail, Travaux, mesh};
-use super::{Terrain, Tuile};
+use super::{Effondrement, Terrain, Tuile};
 use crate::app::{CameraPrincipale, StateRes, VueRes};
 use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
@@ -286,12 +286,13 @@ impl BatiPose {
     }
 
     /// Prend l'état à montrer de chaque bâtiment (`morceau` : le sien) : les morceaux de ceux qui
-    /// changent sont à refaire, ceux qui s'effondrent tombent avec leur état d'avant.
-    fn montrer(&mut self, voulus: impl ExactSizeIterator<Item = u8>, morceau: impl Fn(usize) -> usize) {
+    /// changent sont à refaire, ceux qui s'effondrent tombent avec leur état d'avant. Rend ceux qu'on voit s'effondrer.
+    fn montrer(&mut self, voulus: impl ExactSizeIterator<Item = u8>, morceau: impl Fn(usize) -> usize) -> Vec<usize> {
         if self.etats.len() != voulus.len() {
             self.etats = vec![0; voulus.len()];
         }
         let mut changes = [false; MORCEAUX];
+        let mut tombent = Vec::new();
         for (i, voulu) in voulus.enumerate() {
             let avant = std::mem::replace(&mut self.etats[i], voulu);
             if voulu == avant {
@@ -306,11 +307,13 @@ impl BatiPose {
             let pose = self.morceaux[k].montre.is_some();
             if pose && degre(voulu) == BATIMENT_EFFONDRE && degre(avant) != BATIMENT_EFFONDRE {
                 self.morceaux[k].chutes.push((i as u32, avant));
+                tombent.push(i);
             }
         }
         for (m, _) in self.morceaux.iter_mut().zip(changes).filter(|(_, c)| *c) {
             m.version = m.version.wrapping_add(1);
         }
+        tombent
     }
 }
 
@@ -478,8 +481,13 @@ fn sens_du_souffle(id: TileId, detonations: &[Detonation]) -> [f32; 2] {
 }
 
 /// P-27 : l'état des bâtiments envoyé par le serveur, montré au passage du front de choc ;
-/// les morceaux touchés sont refaits, les effondrements lancés.
-pub(super) fn degats_bati(state: Res<StateRes>, nucleaire: Res<Nucleaire>, mut terrain: ResMut<Terrain>) {
+/// les morceaux touchés sont refaits, les effondrements lancés et annoncés.
+pub(super) fn degats_bati(
+    state: Res<StateRes>,
+    nucleaire: Res<Nucleaire>,
+    mut terrain: ResMut<Terrain>,
+    mut effondrements: MessageWriter<Effondrement>,
+) {
     if state.0.degats.is_empty() {
         return;
     }
@@ -505,7 +513,12 @@ pub(super) fn degats_bati(state: Res<StateRes>, nucleaire: Res<Nucleaire>, mut t
         let feux = state.0.feux_bati.get(id);
         let brule = |i: usize| feux.is_some_and(|f| f.get(i) == Some(&BATIMENT_BRULE));
         let voulus = etats.iter().zip(&arr).enumerate().map(|(i, (&e, &a))| montre(e, h >= a, brule(i)));
-        pose.montrer(voulus, |i| batiments::morceau(&bati.bats[i]));
+        let tombent = pose.montrer(voulus, |i| batiments::morceau(&bati.bats[i]));
+        effondrements.write_batch(tombent.into_iter().map(|i| {
+            let (b, p) = (&bati.bats[i], bati.portees[i]);
+            let centre = Pos { tile: *id, local: p.centre }.normalized();
+            Effondrement { centre, rayon: p.rayon, hauteur: bati.repli.hauteur(b) }
+        }));
         pose.arrivees = Some((cle, arr));
         pose.souffle = sens_du_souffle(*id, &nucleaire.detonations);
     }
@@ -598,7 +611,7 @@ mod tests {
         p.montrer([0; 4].into_iter(), morceau);
         assert_eq!(vu(&p), [(0, vec![]), (0, vec![]), (0, vec![])]);
         let voulus = [BATIMENT_EVENTRE, BATIMENT_EFFONDRE, 0, BATIMENT_EFFONDRE];
-        p.montrer(voulus.into_iter(), morceau);
+        assert_eq!(p.montrer(voulus.into_iter(), morceau), [1], "le 3 ne se voit pas tomber");
         let attendu = [(1, vec![(1, 0)]), (0, vec![]), (1, vec![])];
         assert_eq!(vu(&p), attendu, "un effondrement à montrer ; le morceau 5 se posera déjà effondré");
         assert_eq!((p.etat(1), p.etat(2)), (BATIMENT_EFFONDRE, 0));

@@ -157,6 +157,12 @@ fn couche(d: &mut RenderPipelineDescriptor, test: CompareFunction) {
     }
 }
 
+/// Part de la lumière du plein jour que reçoit un effet sans éclairage propre (fumée, eau) ; la nuit, il en reste un peu.
+pub(crate) fn clarte(soleil: &Query<&DirectionalLight, With<crate::app::Soleil>>) -> f32 {
+    let jour = soleil.iter().map(|l| l.illuminance).fold(0.0, f32::max);
+    (jour / 25_000.0).clamp(0.12, 1.0)
+}
+
 /// Dessin d'un effet (flammes, fumée, lueur, halo) : ces attributs des sommets, les deux faces, sans
 /// écrire la profondeur ; un `biais` positif le tire devant le sol qui le porte.
 pub(crate) fn effet(
@@ -741,6 +747,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/mer.wesl");
         bevy::asset::embedded_asset!(app, "shaders/halos.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/jets.wesl");
         app.add_plugins((
             MaterialPlugin::<MatPlat>::default(),
             MaterialPlugin::<MatGlobe>::default(),

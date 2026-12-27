@@ -315,7 +315,7 @@ pub fn application(mode: Mode) -> App {
         RenduPlugin,
         (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
-        (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin),
+        (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin, jets::JetsPlugin),
         crate::constructions::ConstructionsPlugin,
         (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
         (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin, crate::ports::PortsPlugin),

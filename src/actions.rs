@@ -52,6 +52,7 @@ pub fn nom_tache(t: Tache) -> &'static str {
         Tache::Decontaminer => "Décontaminer",
         Tache::MissionDeFeu => "Mission de feu",
         Tache::TraiterCorps => "Traiter les corps",
+        Tache::PorterCorps => "Porter un corps",
         Tache::Approvisionner => "Approvisionner",
         Tache::Ravitailler => "Ravitailler",
         Tache::SeRavitailler => "Se refaire au dépôt",
@@ -67,11 +68,15 @@ pub fn nom_tache(t: Tache) -> &'static str {
 }
 
 /// La tâche commune de tous les `choisies` ; `None` : des tâches différentes, ou il s'y trouve autre chose que
-/// des unités qu'on voit (`unites`).
+/// des unités qu'on voit (`unites`). D'une équipe sanitaire, les uns portent un corps, les autres en cherchent : elle les
+/// traite.
 pub fn tache(choisies: &BTreeSet<u32>, unites: &[UniteVue]) -> Option<Tache> {
     let taches: Vec<Tache> = unites.iter().filter(|u| choisies.contains(&u.numero)).map(|u| u.tache).collect();
-    let premiere = *taches.first()?;
-    (taches.len() == choisies.len() && taches.iter().all(|t| *t == premiere)).then_some(premiere)
+    let commune = |f: fn(Tache) -> Tache| {
+        let premiere = f(*taches.first()?);
+        (taches.len() == choisies.len() && taches.iter().all(|t| f(*t) == premiere)).then_some(premiere)
+    };
+    commune(|t| t).or_else(|| commune(|t| if t == Tache::PorterCorps { Tache::TraiterCorps } else { t }))
 }
 
 /// Se fait sans ordre, l'unité tient sa position pendant ce temps : le plein, les munitions,
@@ -141,12 +146,15 @@ mod tests {
     #[test]
     fn une_tache_se_dit_quand_tous_y_sont() {
         let u = |numero, tache| UniteVue { tache, ..crate::commandement::tests::u(numero, 0, [0.0, 0.0]) };
-        let unites = [u(1, Tache::Charger), u(2, Tache::Charger), u(3, Tache::Livrer)];
+        let equipe = [u(4, Tache::PorterCorps), u(5, Tache::TraiterCorps)];
+        let unites = [&[u(1, Tache::Charger), u(2, Tache::Charger), u(3, Tache::Livrer)][..], &equipe].concat();
         let tache = |n: &[u32]| tache(&n.iter().copied().collect(), &unites);
         assert_eq!(tache(&[1, 2]), Some(Tache::Charger));
         assert_eq!(tache(&[1, 3]), None, "chacun la sienne");
         assert_eq!(tache(&[1, 9]), None, "un aéronef, ou une unité qu'on ne voit pas");
         assert_eq!(tache(&[]), None);
+        assert_eq!(tache(&[4]), Some(Tache::PorterCorps));
+        assert_eq!(tache(&[4, 5]), Some(Tache::TraiterCorps), "le même ordre");
         // Un nom à chacune.
         let noms: BTreeSet<&str> = Tache::TOUTES.into_iter().map(nom_tache).collect();
         assert_eq!(noms.len(), Tache::TOUTES.len());

@@ -42,6 +42,8 @@ pub enum Geste {
     TirAGenou,
     /// À plat ventre, l'arme sur son bipied.
     TirCouche,
+    /// Un genou à terre, le lance-roquettes sur l'épaule.
+    TirALEpaule,
     /// Au jet de sa lance à incendie.
     Lance,
     /// Un genou à terre, il change de chargeur : où il en est, en 1/256.
@@ -52,6 +54,10 @@ pub enum Geste {
     SousVoile,
     /// Blessé grave.
     Etendu,
+    /// Un corps sur l'épaule, à l'arrêt.
+    Porte,
+    /// Un corps sur l'épaule, en route.
+    PorteEnMarche,
     /// À bord d'un véhicule ouvert, dans une [posture](beta1_common::affichage::sieges::POSTURES) (son rang).
     ABord(u8),
 }
@@ -72,7 +78,7 @@ impl Geste {
 
     /// L'arme ou la lance en joue.
     fn en_joue(self) -> bool {
-        matches!(self, Geste::Tir | Geste::TirAGenou | Geste::TirCouche | Geste::Lance)
+        matches!(self, Geste::Tir | Geste::TirAGenou | Geste::TirCouche | Geste::TirALEpaule | Geste::Lance)
     }
 
     /// Temps qu'il reste dans ce geste en joue après son dernier coup (s).
@@ -84,6 +90,7 @@ impl Geste {
     pub fn canon(self) -> Option<f32> {
         match self {
             Geste::TirAGenou => Some(0.95),
+            Geste::TirALEpaule => Some(1.15),
             Geste::TirCouche => Some(0.4),
             _ => None,
         }
@@ -112,6 +119,10 @@ impl Geste {
             Geste::Lance => ou(14, 2),
             Geste::Recharge(_) => ou(15, 0),
             Geste::TirCouche => ou(16, Geste::TirAGenou.rang(n).0),
+            Geste::PorteEnMarche if n > 17 => (17, 1.0),
+            Geste::PorteEnMarche => Geste::Marche.rang(n),
+            Geste::Porte => ou(18, 0),
+            Geste::TirALEpaule => ou(19, Geste::TirAGenou.rang(n).0),
         }
     }
 }

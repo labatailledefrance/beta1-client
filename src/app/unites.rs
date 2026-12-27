@@ -60,7 +60,7 @@ impl Unites<'_> {
                 self.soldat(u, c, geste, modeles, gizmos);
             }
         }
-        dessiner_tirs(state, serveur, (&pt, &tours, &baisses), gizmos);
+        dessiner_tirs(state, serveur, (&pt, &tours, &baisses), modeles.jets, gizmos);
     }
 
     fn choisie(&self, u: &UniteVue) -> bool {
