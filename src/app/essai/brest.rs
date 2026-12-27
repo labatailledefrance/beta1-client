@@ -117,6 +117,7 @@ fn asset(chemin: &str) -> Option<Vec<u8>> {
         // Fichiers groupés : un modèle de construction dans chacun des deux premiers.
         (modeles_vehicules::CHEMIN_CONSTRUCTIONS, _) => modeles_vehicules::tests::fichier("hesco"),
         (modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET, _) => modeles_vehicules::tests::fichier("conteneur"),
+        (_, "p24v") if nom == "leclerc" => modeles_vehicules::tests::blinde(nom),
         (_, "p24v") => modeles_vehicules::tests::fichier(nom),
         (_, "vat") => foule::tests::fichier(6),
         (_, "wav") => sons::tests::wav(4410),

@@ -127,6 +127,8 @@ pub fn bloque(a: &AeronefVue, avion: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::constructions::tests::{catalogue_de, types, vue};
+    use beta1_common::catalogue::{self, TypeConstruction};
     use beta1_common::geo::TileId;
     use beta1_common::piste::Rang;
     use beta1_common::protocol::{CoupuresTile, CratereVue};
@@ -148,6 +150,25 @@ mod tests {
             embarque: false,
             sommaire: gabarit == Gabarit::GrosPorteur,
         }
+    }
+
+    #[test]
+    fn un_emplacement_bati_se_rattache_a_la_piste_a_sa_portee() {
+        let parking = catalogue::Emplacement { portee: 200.0, gabarit: Gabarit::Chasseur };
+        let mut types = types();
+        types[2] = TypeConstruction { emplacement: Some(parking), ..types[2].clone() };
+        let c = catalogue_de(types);
+        let en = |y: f32| Pos { tile: T, local: [100.0, y] };
+        let vues = [
+            vue(1, en(150.0), 2, 0, 0),
+            // Trop loin de la piste, en chantier, ou qui n'est pas un emplacement : aucun avion n'y va.
+            vue(2, en(250.0), 2, 0, 0),
+            Vue { avancement: 10, ..vue(3, en(100.0), 2, 0, 0) },
+            vue(4, en(100.0), 0, 0, 0),
+        ];
+        let attendu = Emplacement { numero: 1, piste: piste().0, gabarit: Gabarit::Chasseur };
+        assert_eq!(emplacements(&c, &vues, |_| Some(vec![piste()])), [attendu]);
+        assert_eq!(emplacements(&c, &vues, |_| None), [], "les tiles d'autour ne sont pas là");
     }
 
     #[test]

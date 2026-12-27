@@ -1246,30 +1246,17 @@ fn objets(
         egui::ScrollArea::vertical().id_salt("liste").max_height(ui.available_height() * 0.45).show(ui, |ui| {
             for genre in Genre::TOUS {
                 let liste: Vec<&Objet> = ed.doc.objets().iter().filter(|o| o.id.genre == genre).collect();
-                egui::CollapsingHeader::new(format!("{} ({})", genre.titre(), liste.len())).default_open(true).show(
-                    ui,
-                    |ui| {
-                        for o in liste {
-                            let mut nom = types.nom(o);
-                            if ed.doc.porteur(o).is_some() {
-                                nom = format!("{nom} (à bord)");
-                            }
-                            if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
-                                nom = format!("⚠ {nom}");
-                            }
-                            let r = ui.selectable_label(ed.choisi(o.id), nom);
-                            if r.clicked() && ui.input(|i| i.modifiers.shift) {
-                                actions.push(Action::Basculer(o.id));
-                            } else if r.clicked() {
-                                actions.push(Action::Choisir(o.id));
-                                actions.push(Action::Centrer(o.lieu));
-                            }
-                        }
-                    },
-                );
+                let titre = format!("{} ({})", genre.titre(), liste.len());
+                // Repliée, la liste le reste quand son compte change.
+                egui::CollapsingHeader::new(titre).id_salt(genre.titre()).default_open(true).show(ui, |ui| {
+                    for o in liste {
+                        ligne(ui, ed, types, refusees, o, actions);
+                    }
+                });
             }
         });
         egui::CollapsingHeader::new(format!("SNLE en patrouille ({})", ed.doc.snle().len()))
+            .id_salt("snle")
             .show(ui, |ui| snle(ui, ed.doc.snle(), types, actions));
         atelier::liste(ui, atelier, actions);
         ui.separator();
@@ -1288,6 +1275,31 @@ fn objets(
         }
     });
     r.response.rect
+}
+
+/// Un objet dans la liste : un clic le choisit et y va, Maj + clic l'ajoute à la sélection ou l'en retire.
+fn ligne(
+    ui: &mut egui::Ui,
+    ed: &Edition,
+    types: &Types,
+    refusees: &BTreeMap<Id, &'static str>,
+    o: &Objet,
+    actions: &mut Vec<Action>,
+) {
+    let mut nom = types.nom(o);
+    if ed.doc.porteur(o).is_some() {
+        nom = format!("{nom} (à bord)");
+    }
+    if !types.inconnus(o).is_empty() || refusees.contains_key(&o.id) {
+        nom = format!("⚠ {nom}");
+    }
+    let r = ui.selectable_label(ed.choisi(o.id), nom);
+    if r.clicked() && ui.input(|i| i.modifiers.shift) {
+        actions.push(Action::Basculer(o.id));
+    } else if r.clicked() {
+        actions.push(Action::Choisir(o.id));
+        actions.push(Action::Centrer(o.lieu));
+    }
 }
 
 /// Rectangle de sélection (Maj + glisser), ses coins à l'écran.

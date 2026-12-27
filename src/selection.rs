@@ -642,7 +642,7 @@ pub(crate) mod tests {
     }
 
     /// Un véhicule en état, vide.
-    const EN_ETAT: EtatVehicule =
+    pub(crate) const EN_ETAT: EtatVehicule =
         EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre, sans_conducteur: false };
 
     fn catalogue() -> Catalogue {

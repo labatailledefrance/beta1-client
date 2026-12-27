@@ -20,6 +20,7 @@ use crate::commandement::tests::BREST;
 use crate::lancement::Lancement;
 use crate::selection::tests::nh90;
 
+mod gestes;
 mod lieux;
 
 /// Clics au plus dans une même situation : une liste qui se renouvelle n'en finirait pas.

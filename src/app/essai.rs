@@ -30,19 +30,21 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PrimaryWindow, WindowEvent, WindowResized};
 use bevy::winit::WinitPlugin;
 
-use beta1_common::catalogue::{Catalogue, Contenu};
+use beta1_common::affichage::{Affichage, Contenu as Presentation, GenreModele, Modele as ModeleDeType};
+use beta1_common::catalogue::{Catalogue, Contenu, TypeUnite};
 use beta1_common::messages::{SERVEUR, rang};
 use beta1_common::protocol::{
-    BATIE, BATIMENT_EFFONDRE, BATIMENT_EN_FEU, ClientMessage, ConstructionVue, ConstructionsTile, Correction,
-    DegatsTile, Depart, Ecarts, FeuTile, INTACTE, MeteoLocale, Plages, PlateformeVue, Pose, ServerMessage, SousVoile,
-    UniteVue, vitesse_etat,
+    AeronefVue, BATIE, BATIMENT_EFFONDRE, BATIMENT_EN_FEU, ClientMessage, ConstructionVue, ConstructionsTile,
+    Correction, DegatsTile, Depart, Ecarts, FeuTile, INTACTE, MeteoLocale, PhaseVol, Plages, PlateformeVue, Pose,
+    ServerMessage, SousVoile, UniteVue, vitesse_etat,
 };
 
 use super::*;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
 use crate::options::{Action, Touches};
-use crate::selection::tests::nh90;
+use crate::selection::tests::{EN_ETAT, nh90};
 use crate::state::sans_feu;
+use crate::vehicules::VehiculesRes;
 
 /// Images attendues au plus, de 10 ms chacune, pour qu'un pipeline soit fait.
 const PATIENCE: u32 = 1000;
@@ -54,6 +56,15 @@ const PILE: usize = 32 << 20;
 const IMAGE: Duration = Duration::from_millis(50);
 /// Traits d'une image au plus : au-delà, un tracé n'a pas de limite, et le jeu se fige chez qui le regarde de trop près.
 const TRAITS: usize = 200_000;
+/// Modèle de chaque type qui en a un, par genre puis par identifiant : le char a une tourelle ([`brest`]).
+const MODELES: [(GenreModele, &str, &str); 6] = [
+    (GenreModele::Unite, "leclerc", "leclerc"),
+    (GenreModele::Unite, "vbci", "vbci"),
+    (GenreModele::Unite, "vtl", "gbc-180"),
+    (GenreModele::Aeronef, "nh90-caiman-tth", "nh90-caiman"),
+    (GenreModele::Navire, "eda-r", "eda-r"),
+    (GenreModele::Navire, "ferry", "ferry"),
+];
 /// La fenêtre pour laquelle l'interface est faite.
 pub(crate) const ECRAN: Vec2 = Vec2::new(1920.0, 1080.0);
 
@@ -422,6 +433,11 @@ impl Banc {
 
     /// Le serveur accepte le client et lui décrit la partie : son contenu, et sa publication de tiles.
     pub(crate) fn accueillir(&mut self, publication: &str, contenu: &Catalogue) {
+        self.accueillir_avec(publication, contenu, &crate::batiments::tests::affichage());
+    }
+
+    /// Le même, qui dit aussi comment montrer ce contenu.
+    fn accueillir_avec(&mut self, publication: &str, contenu: &Catalogue, affichage: &Affichage) {
         self.envoyer(&ServerMessage::Welcome {
             tick: 1000,
             heure: 1_796_040_000_000,
@@ -429,7 +445,7 @@ impl Banc {
             camera: BREST,
             depart: Depart { publication: publication.into(), densite: 0.5, zones: 1, sans_zombie: Vec::new() },
             catalogue: contenu.octets().to_vec(),
-            affichage: crate::batiments::tests::affichage().octets().to_vec(),
+            affichage: affichage.octets().to_vec(),
         });
         self.accueilli();
     }
@@ -503,15 +519,21 @@ impl Banc {
     /// Un état du serveur : `unites` à terre, un hélicoptère, deux navires, une centaine de zombies.
     pub(crate) fn etat(&self, tick: u64, unites: &[UniteVue]) {
         self.envoyer(&ServerMessage::State { tick, joueurs: 3, cadence: 100 });
-        self.envoyer(&self.unites(tick, unites, vec![]));
+        self.envoyer(&self.unites(tick, unites, helicoptere(), vec![]));
     }
 
-    /// Les unités de cet état : `unites` à terre, un hélicoptère, deux navires, et ce qui descend sous voile.
-    fn unites(&self, tick: u64, unites: &[UniteVue], plateformes: Vec<PlateformeVue>) -> ServerMessage {
+    /// Les unités de cet état : `unites` à terre, l'hélicoptère, deux navires, et ce qui descend sous voile.
+    fn unites(
+        &self,
+        tick: u64,
+        unites: &[UniteVue],
+        helicoptere: AeronefVue,
+        plateformes: Vec<PlateformeVue>,
+    ) -> ServerMessage {
         ServerMessage::Unites {
             tick,
             unites: Ecarts::entiers(unites),
-            aeronefs: Ecarts::entiers(&[nh90(20, [60.0, 40.0], beta1_common::protocol::PhaseVol::Pose)]),
+            aeronefs: Ecarts::entiers(&[helicoptere]),
             navires: Ecarts::entiers(&[n(30, 0, 900.0), n(31, 1, 1200.0)]),
             trains: Ecarts::default(),
             tirs: vec![],
@@ -549,9 +571,32 @@ pub(crate) fn dans_un_fil(essai: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Les unités d'un groupe et ses véhicules, devant Brest.
+/// Un groupe devant Brest, de 12 en 12 m vers l'est : une unité de chaque type du catalogue, dans l'ordre. À pied : 1, 2 et
+/// 4 ; un char : 3 ; un véhicule de combat : 5 ; un camion : 6.
 pub(crate) fn groupe() -> Vec<UniteVue> {
-    (0..6u16).map(|k| u(u32::from(k) + 1, k, [f32::from(k) * 12.0, 0.0])).collect()
+    let types = catalogue();
+    let une = |(k, t): (u16, &TypeUnite)| UniteVue {
+        vehicule: t.vehicule.as_ref().map(|_| EN_ETAT),
+        tourelle: (t.id == "leclerc").then_some(64),
+        ..u(u32::from(k) + 1, k, [f32::from(k) * 12.0, 0.0])
+    };
+    (0..).zip(types.unites()).map(une).collect()
+}
+
+/// L'hélicoptère, posé à côté du groupe.
+fn helicoptere() -> AeronefVue {
+    nh90(20, [60.0, 40.0], PhaseVol::Pose)
+}
+
+/// L'affichage du serveur : un modèle pour chaque véhicule, l'hélicoptère et chaque navire du catalogue.
+fn avec_modeles() -> Affichage {
+    let modele = |(genre, id, modele): (GenreModele, &str, &str)| ModeleDeType {
+        genre,
+        id: id.to_owned(),
+        modele: modele.to_owned(),
+    };
+    let modeles = MODELES.map(modele).to_vec();
+    Affichage::new(Presentation { modeles, ..crate::batiments::tests::contenu(Vec::new()) }).unwrap()
 }
 
 /// Une centaine de zombies en grille, qui marchent vers l'est.
@@ -650,17 +695,52 @@ pub(crate) fn quartier(b: &Banc, centre: Pos) {
     b.envoyer(&ServerMessage::Constructions { tick, tiles: vec![ConstructionsTile { tile, liste, manques: vec![] }] });
 }
 
+/// Le tick où le client croit le serveur : l'image qui suit dure alors le temps qu'elle montre.
+fn tick_du_serveur(b: &Banc) -> u64 {
+    let jeu = b.monde().resource::<TempsDuJeu>().0;
+    let heure = b.monde().resource::<Extrapolees>().heure_serveur(jeu).unwrap();
+    (heure * TICKS_PER_SECOND as f64) as u64
+}
+
+/// Chaque véhicule, l'hélicoptère et les navires ont leur modèle, téléchargé quand on les voit (E-01) ; l'hélicoptère
+/// décolle, ses pales tournent ; ceux que le serveur ne montre plus disparaissent.
+fn sous_leurs_modeles(b: &mut Banc) {
+    let quand = "sous leurs modèles";
+    b.attendre(quand, |m| MODELES.iter().all(|x| m.resource::<VehiculesRes>().demi_longueur(x.2).is_some()));
+    b.images(3, quand);
+    let poses = |b: &Banc| b.monde().resource::<VehiculesRes>().numeros();
+    assert_eq!(poses(b), [3, 5, 6, 20, 30, 31]);
+    assert_eq!(b.monde().resource::<VehiculesRes>().regime(20), Some(0.0), "posé, ses pales sont arrêtées");
+    b.dessiner(2, quand);
+
+    let mut tick = tick_du_serveur(b);
+    for hauteur in 0..20 {
+        tick += 2;
+        b.envoyer(&ServerMessage::State { tick, joueurs: 3, cadence: 100 });
+        let decolle = AeronefVue { phase: PhaseVol::Montee, hauteur: hauteur * 10, ..helicoptere() };
+        b.envoyer(&b.unites(tick, &groupe(), decolle, vec![]));
+        b.images(2, quand);
+    }
+    let regime = b.monde().resource::<VehiculesRes>().regime(20).unwrap();
+    assert!((0.2..1.0).contains(&regime), "ses pales se lancent : {regime}");
+    b.dessiner(2, quand);
+    let mut partis = b.unites(tick + 2, &[], helicoptere(), vec![]);
+    if let ServerMessage::Unites { unites, .. } = &mut partis {
+        unites.partis = groupe().iter().map(|u| u.numero).collect();
+    }
+    b.envoyer(&partis);
+    b.images(2, quand);
+    assert_eq!(poses(b), [20, 30, 31]);
+}
+
 /// Une caisse, un soldat et le pilote d'un avion perdu descendent sous voile devant la caméra (D-05), jusqu'au sol.
 fn sous_voile(b: &mut Banc) {
     let quand = "sous voile";
-    // Le serveur en est à l'heure que le client lui croit, et l'image qui suit dure le temps qu'elle montre.
-    let jeu = b.monde().resource::<TempsDuJeu>().0;
-    let heure = b.monde().resource::<Extrapolees>().heure_serveur(jeu).unwrap();
-    let mut tick = (heure * TICKS_PER_SECOND as f64) as u64;
+    let mut tick = tick_du_serveur(b);
     let mut montrer = |b: &mut Banc, plateformes: Vec<PlateformeVue>| {
         tick += 2;
         b.envoyer(&ServerMessage::State { tick, joueurs: 3, cadence: 100 });
-        b.envoyer(&b.unites(tick, &groupe(), plateformes));
+        b.envoyer(&b.unites(tick, &groupe(), helicoptere(), plateformes));
         b.images(2, quand);
         b.traits(quand)
     };
@@ -688,7 +768,7 @@ fn une_partie_dans_brest() {
         let donnees = brest::Donnees::servir(tiles);
         crate::reseau::tests::servir_depuis(&donnees.url);
         let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
-        b.accueillir(brest::PUBLICATION, &catalogue());
+        b.accueillir_avec(brest::PUBLICATION, &catalogue(), &avec_modeles());
         b.dessiner(2, "écran de chargement");
         // Comme pour un joueur : l'écran de chargement attend tout ce qu'il annonce, puis le jeu s'ouvre.
         b.attendre("chargement", |m| m.resource::<ChargementRes>().0.ferme);
@@ -704,6 +784,7 @@ fn une_partie_dans_brest() {
         b.regarder(BREST, 0.5, "au départ");
         b.attendre("matières des bâtiments", |m| m.resource::<Terrain>().mats_detail().is_some());
         b.regarder(BREST, 0.03, "au ras du sol");
+        sous_leurs_modeles(&mut b);
         sous_voile(&mut b);
         let voisine = Pos { tile: TileId { ix: 147, iy: 6836 }, local: [0.0; 2] };
         b.regarder(voisine, 0.03, "au ras du sol, à côté");
@@ -711,10 +792,10 @@ fn une_partie_dans_brest() {
         // Un groupe choisi, un clic droit sur le sol : il y va.
         b.regarder(BREST, 0.5, "avant l'ordre");
         b.ordres();
-        b.app.world_mut().write_message(Choisir { unites: BTreeSet::from([1, 2, 3]), oublier_batiment: true });
+        b.app.world_mut().write_message(Choisir { unites: BTreeSet::from([1, 2, 4]), oublier_batiment: true });
         b.clic(MouseButton::Right, ECRAN / 2.0 + Vec2::new(0.0, 80.0), "ordre");
         let ordres = b.ordres();
-        let donne = |m: &ClientMessage| matches!(m, ClientMessage::Ordre { unites, .. } if unites == &[1, 2, 3]);
+        let donne = |m: &ClientMessage| matches!(m, ClientMessage::Ordre { unites, .. } if unites == &[1, 2, 4]);
         assert!(ordres.iter().any(donne), "{ordres:?}");
 
         for (echelle, quand) in [(4.0, "de haut"), (60.0, "sur la carte"), (1500.0, "le pays"), (12_000.0, "le globe")]

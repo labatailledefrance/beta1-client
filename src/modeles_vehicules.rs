@@ -445,19 +445,29 @@ pub mod tests {
     /// Fichier minimal : l'hélicoptère `nom`, deux matériaux (texture, couleur unie),
     /// caisse et rotor (axe Z, pivot à 2 m).
     pub fn fichier(nom: &str) -> Vec<u8> {
+        fichier_de(nom, 1, &[(0, 2, 255, [0.0; 3], 0), (3, 2, 0, [0.5, 0.0, 2.0], 1)])
+    }
+
+    /// Le même d'un véhicule : caisse, tourelle (axe Z) et canon (axe Y).
+    pub fn blinde(nom: &str) -> Vec<u8> {
+        fichier_de(nom, 0, &[(0, 2, 255, [0.0; 3], 0), (1, 2, 0, [0.0, 0.0, 1.5], 1), (2, 1, 1, [0.5, 0.0, 1.8], 1)])
+    }
+
+    /// Fichier d'un seul modèle, de ces pièces : rôle, axe, parente (255 : aucune), pivot, matériau.
+    fn fichier_de(nom: &str, genre: u8, pieces: &[(u8, u8, u8, [f32; 3], u8)]) -> Vec<u8> {
         let mut b = b"P24V".to_vec();
         b.extend(2u32.to_le_bytes());
         b.extend(1u32.to_le_bytes());
         b.push(nom.len() as u8);
         b.extend(nom.as_bytes());
-        b.extend([1, 2]);
+        b.extend([genre, 2]);
         b.extend([255, 255, 255]);
         b.extend((CARRE.len() as u32).to_le_bytes());
         b.extend(CARRE);
         b.extend([8, 11, 13]);
         b.extend(0u32.to_le_bytes());
-        b.push(2);
-        for (role, axe, parent, pivot, m) in [(0u8, 2u8, 255u8, [0.0f32; 3], 0u8), (3, 2, 0, [0.5, 0.0, 2.0], 1)] {
+        b.push(pieces.len() as u8);
+        for &(role, axe, parent, pivot, m) in pieces {
             b.extend([role, axe, parent]);
             for x in pivot {
                 b.extend(x.to_le_bytes());
