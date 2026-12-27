@@ -6,13 +6,14 @@ use super::*;
 use crate::apercus::{Sujet, vignette};
 use crate::cargaison::{self, Contenu, Mots, Porteur};
 use crate::colons::DesChoisis;
+use crate::commandement::Contenant;
 use crate::commandement::navires::{Bord, cartes_navires};
 use crate::commandement::trains::cartes_trains;
 use crate::communes::CommunesRes;
 use crate::fumee::Foyers;
 use crate::terrain::Terrain;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::Tache;
+use beta1_common::protocol::{Tache, UniteVue};
 
 #[derive(Component)]
 pub(super) struct CarteSel(pub(super) Vec<u32>);
@@ -562,92 +563,94 @@ fn vehicules(p: &mut ChildSpawnerCommands, e: &crate::depannage::Etat) {
     }
 }
 
+/// L'ordre qui fait sortir ces occupants : d'un bâtiment, rejoindre leur place devant la porte (tout autre ordre que tenir
+/// les fait sortir) ; d'un véhicule, débarquer.
+fn sortir(contenant: Contenant, numeros: Vec<u32>, unites: &[UniteVue]) -> Option<Vec<(Vec<u32>, Consigne)>> {
+    match contenant {
+        Contenant::Batiment => {
+            let but = unites.iter().find(|u| Some(&u.numero) == numeros.first())?.pos;
+            Some(vec![(numeros, Consigne::Rejoindre { but })])
+        }
+        Contenant::Vehicule(_) => Some(vec![(numeros, Consigne::Debarquer)]),
+    }
+}
+
 /// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous ; `habitants` : les
 /// colons qui y vivent.
-pub(super) fn fiche(
-    p: &mut ChildSpawnerCommands,
-    f: &commandement::Fiche,
-    unites: &[beta1_common::protocol::UniteVue],
-    habitants: &str,
-) {
-    use commandement::Contenant;
+pub(super) fn fiche(p: &mut ChildSpawnerCommands, f: &commandement::Fiche, unites: &[UniteVue], habitants: &str) {
     let batiment = f.contenant == Contenant::Batiment;
-    let pos = |n: u32| unites.iter().find(|u| u.numero == n).map(|u| u.pos);
-    // L'ordre qui fait sortir ces occupants : d'un bâtiment, rejoindre leur place devant la
-    // porte (tout autre ordre que tenir les fait sortir) ; d'un véhicule, débarquer.
-    let sortir = |numeros: Vec<u32>| -> Option<Vec<(Vec<u32>, Consigne)>> {
-        match f.contenant {
-            Contenant::Batiment => {
-                let but = pos(*numeros.first()?)?;
-                Some(vec![(numeros, Consigne::Rejoindre { but })])
-            }
-            Contenant::Vehicule(_) => Some(vec![(numeros, Consigne::Debarquer)]),
-        }
-    };
-    let (dedans, action, tous) = if batiment {
-        ("À l'intérieur", "Sortir", "Tout sortir")
-    } else {
-        ("À bord", "Débarquer", "Tout débarquer")
-    };
     p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(|b| {
         b.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
             if batiment {
                 l.spawn(titre(&f.nom, 26.0));
             }
-            let compte = match (f.nombre, batiment) {
-                (0, true) if !habitants.is_empty() => habitants.to_owned(),
-                (0, true) => "Personne à l'intérieur".to_owned(),
-                (0, false) => "Personne à bord".to_owned(),
-                (n, _) => format!("{dedans} : {n}"),
-            };
-            l.spawn(texte(compte, 19.0, if batiment { DOUX } else { PAPIER }));
-            l.spawn(Node { flex_grow: 1.0, ..default() });
-            let tout = match f.contenant {
-                Contenant::Vehicule(v) => Some(vec![(vec![v], Consigne::Debarquer)]),
-                Contenant::Batiment => sortir(f.occupants.iter().map(|o| o.numero).collect()),
-            };
-            if let Some(o) = tout.filter(|_| f.nombre > 0 && f.tous) {
-                bouton_fiche(l, tous, BoutonFiche::Ordres(o, tous));
-            }
+            combien(l, f, unites, habitants);
         });
-        if !habitants.is_empty() && f.nombre > 0 {
+        if f.nombre > 0 && !habitants.is_empty() {
             b.spawn(texte(habitants, 17.0, DOUX));
         }
         if f.zombies > 0 {
             let s = if f.zombies > 1 { "s" } else { "" };
             b.spawn(texte(format!("{} zombie{s} entré{s}", f.zombies), 17.0, CUIVRE));
         }
-        match f.bloque {
-            Some(pourquoi) if f.nombre > 0 => {
-                b.spawn(texte(pourquoi, 17.0, CUIVRE));
-            }
-            None if f.en_marche && f.nombre > 0 => {
-                b.spawn(texte("En marche : ils descendront à l'arrêt", 17.0, DOUX));
-            }
-            _ => {}
+        let en_marche = f.en_marche.then_some(("En marche : ils descendront à l'arrêt", DOUX));
+        let attente = f.bloque.map(|pourquoi| (pourquoi, CUIVRE)).or(en_marche);
+        if let Some((attente, couleur)) = attente.filter(|_| f.nombre > 0) {
+            b.spawn(texte(attente, 17.0, couleur));
         }
         if f.nombre > 0 && f.occupants.is_empty() {
             b.spawn(texte("Liste en cours…", 17.0, DOUX));
         }
         for o in f.occupants.iter().take(FICHE_LIGNES) {
-            b.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-                // L'occupant d'un bâtiment est dans le monde : un clic sur son nom le choisit.
-                if batiment {
-                    bouton_fiche(l, &o.nom, BoutonFiche::Choisir(o.numero));
-                } else {
-                    l.spawn(texte(o.nom.clone(), 18.0, PAPIER));
-                }
-                if !o.etat.is_empty() {
-                    l.spawn(texte(o.etat.clone(), 17.0, CUIVRE));
-                }
-                l.spawn(Node { flex_grow: 1.0, ..default() });
-                if let Some(ordres) = sortir(vec![o.numero]).filter(|_| f.bloque.is_none()) {
-                    bouton_fiche(l, action, BoutonFiche::Ordres(ordres, action));
-                }
-            });
+            occupant(b, f, o, unites);
         }
         if f.occupants.len() > FICHE_LIGNES {
             b.spawn(texte(format!("… et {} autres", f.occupants.len() - FICHE_LIGNES), 17.0, DOUX));
+        }
+    });
+}
+
+/// Combien sont dedans, et le bouton qui les fait tous sortir.
+fn combien(l: &mut ChildSpawnerCommands, f: &commandement::Fiche, unites: &[UniteVue], habitants: &str) {
+    let (compte, couleur, tous, tout) = match f.contenant {
+        Contenant::Batiment => {
+            let compte = match f.nombre {
+                0 if !habitants.is_empty() => habitants.to_owned(),
+                0 => "Personne à l'intérieur".to_owned(),
+                n => format!("À l'intérieur : {n}"),
+            };
+            let tout = sortir(f.contenant, f.occupants.iter().map(|o| o.numero).collect(), unites);
+            (compte, DOUX, "Tout sortir", tout)
+        }
+        Contenant::Vehicule(v) => {
+            let compte = if f.nombre == 0 { "Personne à bord".to_owned() } else { format!("À bord : {}", f.nombre) };
+            (compte, PAPIER, "Tout débarquer", sortir(f.contenant, vec![v], unites))
+        }
+    };
+    l.spawn(texte(compte, 19.0, couleur));
+    l.spawn(Node { flex_grow: 1.0, ..default() });
+    if let Some(ordres) = tout.filter(|_| f.nombre > 0 && f.tous) {
+        bouton_fiche(l, tous, BoutonFiche::Ordres(ordres, tous));
+    }
+}
+
+/// Ligne d'un occupant : son nom, son état, et le bouton qui le fait sortir.
+fn occupant(p: &mut ChildSpawnerCommands, f: &commandement::Fiche, o: &commandement::Occupant, unites: &[UniteVue]) {
+    p.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+        // L'occupant d'un bâtiment est dans le monde : un clic sur son nom le choisit.
+        let action = if f.contenant == Contenant::Batiment {
+            bouton_fiche(l, &o.nom, BoutonFiche::Choisir(o.numero));
+            "Sortir"
+        } else {
+            l.spawn(texte(o.nom.clone(), 18.0, PAPIER));
+            "Débarquer"
+        };
+        if !o.etat.is_empty() {
+            l.spawn(texte(o.etat.clone(), 17.0, CUIVRE));
+        }
+        l.spawn(Node { flex_grow: 1.0, ..default() });
+        if let Some(ordres) = sortir(f.contenant, vec![o.numero], unites).filter(|_| f.bloque.is_none()) {
+            bouton_fiche(l, action, BoutonFiche::Ordres(ordres, action));
         }
     });
 }

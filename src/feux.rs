@@ -252,6 +252,41 @@ struct Communs {
 }
 
 impl Communs {
+    /// Lueur au sol, jusqu'au `bord` (centre, rayon) des feux reçus : pâle sous le soleil, vive la nuit.
+    fn eclairer(
+        &self,
+        mats: &mut Assets<MatLueur>,
+        (centre, rayon): ([f32; 2], f32),
+        (t, jour): (f32, f32),
+        epilepsie: bool,
+    ) {
+        let Some(mut m) = mats.get_mut(&self.lueur) else { return };
+        let nuit = 1.0 - ((jour - 0.12) / 0.88).clamp(0.0, 1.0);
+        m.reglage = Vec4::new(t, 0.45 + 0.75 * nuit, if epilepsie { 1.0 } else { 0.0 }, rayon);
+        m.portee = Vec4::new(centre[0], centre[1], 150.0, 700.0);
+    }
+
+    /// Flammes et fumée : leur temps, le vent qui les couche, et la lumière qui les éclaire.
+    fn animer(
+        &self,
+        mats: &mut Assets<MatFeu>,
+        ((centre, rayon), panaches): (([f32; 2], f32), bool),
+        vent: [f32; 2],
+        (t, jour): (f32, f32),
+        epilepsie: bool,
+    ) {
+        // Mode épilepsie : flammes moins vives (leur scintillement ne fait plus d'éclair).
+        let flammes = Vec4::new(1.0, 1.0, 1.0, if epilepsie { 0.6 } else { 1.0 });
+        // Fumée éclairée par le jour, à peine la nuit (la lueur du feu fait le reste).
+        let fumee = Vec4::new(jour, jour, jour * 1.02, 1.0);
+        for (h, lumiere) in [(&self.flammes, flammes), (&self.fumee, fumee)] {
+            let Some(mut m) = mats.get_mut(h) else { continue };
+            m.portee = Vec4::new(centre[0], centre[1], if panaches { 1.0 } else { 0.0 }, rayon);
+            m.reglage = Vec4::new(vent[0], vent[1], t, IMAGES as f32);
+            m.lumiere = lumiere;
+        }
+    }
+
     fn new(
         planches: Handle<Image>,
         mats_feu: &mut Assets<MatFeu>,
@@ -882,7 +917,7 @@ fn poser(
     temps: Res<Time>,
     fenetres: Query<&Window>,
     soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
-    mut feux: ResMut<Feux>,
+    feux: Res<Feux>,
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,
     mut poses: Query<(&mut Transform, &mut Visibility)>,
@@ -891,49 +926,27 @@ fn poser(
 ) {
     let Some(v) = &vue.0 else { return };
     let visible = visible(v, &globe, &fenetres);
-    let vis = if visible { Visibility::Inherited } else { Visibility::Hidden };
-    let f = &mut *feux;
+    let f = &*feux;
     // Temps borné (C-01) : les cycles du shader tiennent dans l'heure.
     let t = temps.elapsed_secs_wrapped() % 3600.0;
-    let vent = state.0.meteo.vent_ms();
-    // Fumée éclairée par le jour, à peine la nuit (la lueur du feu fait le reste).
-    let clarte = crate::rendu::clarte(&soleil);
-    // Au bord des feux reçus du serveur (autour du centre de la vue), tout s'estompe.
-    let centre = v.monde(v.centre);
-    let rayon = beta1_common::protocol::RAYON_FEUX;
-    let portee = Vec4::new(centre[0], centre[1], if panaches.actifs() { 1.0 } else { 0.0 }, rayon);
     let epilepsie = crate::accessibilite::epilepsie();
     if let Some(c) = &f.communs {
-        if let Some(mut m) = mats_lueur.get_mut(&c.lueur) {
-            // Pâle sous le soleil, vive la nuit.
-            let nuit = 1.0 - ((clarte - 0.12) / 0.88).clamp(0.0, 1.0);
-            m.reglage = Vec4::new(t, 0.45 + 0.75 * nuit, if epilepsie { 1.0 } else { 0.0 }, rayon);
-            m.portee = Vec4::new(centre[0], centre[1], 150.0, 700.0);
-        }
-        for (h, fumee) in [(&c.flammes, false), (&c.fumee, true)] {
-            if let Some(mut m) = mats_feu.get_mut(h) {
-                m.portee = portee;
-                m.reglage = Vec4::new(vent[0], vent[1], t, IMAGES as f32);
-                // Mode épilepsie : flammes moins vives (leur scintillement ne fait plus d'éclair).
-                let flammes = if epilepsie { 0.6 } else { 1.0 };
-                m.lumiere = if fumee {
-                    Vec4::new(clarte, clarte, clarte * 1.02, 1.0)
-                } else {
-                    Vec4::new(1.0, 1.0, 1.0, flammes)
-                };
-            }
-        }
+        // Au bord des feux reçus du serveur (autour du centre de la vue), tout s'estompe.
+        let bord = (v.monde(v.centre), beta1_common::protocol::RAYON_FEUX);
+        let jour = crate::rendu::clarte(&soleil);
+        c.eclairer(&mut mats_lueur, bord, (t, jour), epilepsie);
+        c.animer(&mut mats_feu, (bord, panaches.actifs()), state.0.meteo.vent_ms(), (t, jour), epilepsie);
     }
     let oeil = cameras.iter().next().map(|g| g.translation());
-    for (id, r) in &mut f.tiles {
+    let mut placer = |e: Entity, ici: Vec3, vu: bool| {
+        let Ok((mut tr, mut vi)) = poses.get_mut(e) else { return };
+        tr.translation = ici;
+        vi.set_if_neq(if vu { Visibility::Inherited } else { Visibility::Hidden });
+    };
+    for (id, r) in &f.tiles {
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
         for (e, _) in [&r.flammes, &r.fumee, &r.brule, &r.mouille, &r.sol_feu].into_iter().flatten() {
-            if let Ok((mut tr, mut vi)) = poses.get_mut(*e) {
-                tr.translation = Vec3::new(c[0], c[1], 0.0);
-                if *vi != vis {
-                    *vi = vis;
-                }
-            }
+            placer(*e, Vec3::new(c[0], c[1], 0.0), visible);
         }
         for &(e, p, pleine) in &r.lueurs {
             // La lueur vacille (fixe en mode épilepsie).
@@ -942,13 +955,7 @@ fn poser(
             // Allumée près de l'œil seulement : de loin, la lueur au sol fait le feu.
             let pres = oeil.map_or(1.0, |o| 1.0 - lisse(1000.0, 3000.0, o.distance(ici)));
             let allumee = visible && pres > 0.0;
-            if let Ok((mut tr, mut vi)) = poses.get_mut(e) {
-                tr.translation = ici;
-                let voulu = if allumee { Visibility::Inherited } else { Visibility::Hidden };
-                if *vi != voulu {
-                    *vi = voulu;
-                }
-            }
+            placer(e, ici, allumee);
             if allumee && let Ok(mut l) = lumieres.get_mut(e) {
                 l.intensity = pleine * pres;
             }
