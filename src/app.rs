@@ -65,7 +65,7 @@ mod dessin;
 mod ecrans;
 mod epaves;
 #[cfg(test)]
-mod essai;
+pub(crate) mod essai;
 mod fondu;
 mod gestes;
 mod jets;

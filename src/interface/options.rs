@@ -59,6 +59,13 @@ struct Credits {
     echec: bool,
 }
 
+impl Credits {
+    /// Pages de la liste, une au moins.
+    fn pages(&self) -> usize {
+        self.oeuvres.as_ref().map_or(1, |o| o.len().div_ceil(PAR_PAGE).max(1))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ReqCredits;
 
@@ -628,6 +635,7 @@ fn cliquer(
     bouton: Query<&RelativeCursorPosition, With<BoutonOptions>>,
     clics: Query<(&Clic, &RelativeCursorPosition, &InheritedVisibility)>,
     mut menu: ResMut<Menu>,
+    credits: Res<Credits>,
     mut reglages: Reglages,
     mut sortie: MessageWriter<AppExit>,
 ) {
@@ -650,7 +658,7 @@ fn cliquer(
             menu.page = 0;
         }
         Clic::Page(suivante) => {
-            menu.page = if suivante { menu.page + 1 } else { menu.page.saturating_sub(1) };
+            menu.page = if suivante { (menu.page + 1).min(credits.pages() - 1) } else { menu.page.saturating_sub(1) };
         }
         Clic::Case(a, case) => {
             menu.capture = Some((a, case));
@@ -940,8 +948,7 @@ fn credits_(c: &mut ChildSpawnerCommands, credits: &Credits, page: usize) {
         c.spawn(texte(attente, 18.0, DOUX));
         return;
     };
-    let pages = oeuvres.len().div_ceil(PAR_PAGE).max(1);
-    let page = page.min(pages - 1);
+    let pages = credits.pages();
     let colonnes = [470.0, 190.0, 340.0];
     let ligne = |c: &mut ChildSpawnerCommands, cases: [&str; 3], couleur: Color| {
         c.spawn(Node { column_gap: px(12), ..default() }).with_children(|l| {
@@ -1050,3 +1057,6 @@ fn etiquettes(touches: Res<Touches>, mut textes: Query<(&EtiquetteAction, &mut T
         }
     }
 }
+
+#[cfg(test)]
+mod essai;

@@ -1,0 +1,135 @@
+# Essai à l'écran : le client joue contre le vrai serveur et prend une capture par vue (essais/ecran/vues.txt) : dans les
+# vraies rues de Brest, un exemplaire de chaque unité, aéronef et construction posé en scène ; à Ouessant et en mer
+# d'Iroise, la partie officielle telle qu'elle commence. À lancer à la main, avant
+# une release ou après un changement qui se voit ; on regarde les captures, en artefacts de l'exécution. Le rendu est
+# logiciel : il montre ce qui s'affiche, pas à quelle vitesse.
+name: ecran
+
+on:
+  workflow_dispatch:
+    inputs:
+      serveur:
+        description: Étiquette de l'image de beta1-server (même protocole que ce client)
+        default: main
+      assets:
+        description: Étiquette de l'image de beta1-assets
+        default: main
+
+permissions: {}
+
+env:
+  SERVEUR: ghcr.io/labatailledefrance/beta1-server:${{ inputs.serveur || 'main' }}
+  ASSETS: ghcr.io/labatailledefrance/beta1-assets:${{ inputs.assets || 'main' }}
+
+jobs:
+  client:
+    name: client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Chaîne Rust (rust-toolchain.toml) et ALSA
+        run: |
+          rustup toolchain install && rustup show active-toolchain
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Construction
+        # Sans optimisation à l'édition de liens : le rendu logiciel est de loin le plus lent.
+        run: cargo build --release --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client
+          path: target/release/labatailledefrance
+          retention-days: 3
+
+  # Modèles du projet, refaits seulement quand l'image des assets change. En cache et non en artefact : les textures
+  # viennent de sources tierces, que le projet ne redistribue pas.
+  modeles:
+    name: modèles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    outputs:
+      cle: ${{ steps.image.outputs.cle }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Image des assets
+        id: image
+        run: |
+          docker pull -q "$ASSETS"
+          echo "cle=ecran-modeles-$(docker inspect --format '{{index .RepoDigests 0}}' "$ASSETS" | sed 's/.*://' | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ecran/modeles
+          key: ${{ steps.image.outputs.cle }}
+      - name: Conversion
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: mkdir -p ecran && essais/ecran/modeles.sh ecran "$ASSETS"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ecran/modeles
+          key: ${{ steps.image.outputs.cle }}
+
+  captures:
+    name: captures (${{ matrix.lot }})
+    needs: [client, modeles]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        lot: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Écran virtuel, Vulkan logiciel et serveur web
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb xdotool mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 nginx-light
+          sudo systemctl stop nginx || true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client
+          path: client
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ecran/modeles
+          key: ${{ needs.modeles.outputs.cle }}
+          fail-on-cache-miss: true
+      - name: Données, scène et serveurs
+        run: essais/ecran/preparer.sh ecran "$SERVEUR"
+      - name: Captures
+        env:
+          LOT: ${{ matrix.lot }}
+        run: |
+          chmod +x client/labatailledefrance
+          essais/ecran/captures.sh client/labatailledefrance captures "$LOT" 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+      - name: Journaux des serveurs
+        if: always()
+        env:
+          LOT: ${{ matrix.lot }}
+        run: |
+          mkdir -p captures
+          for s in scene officiel; do docker logs "$s" > "captures/serveur-$s-$LOT.log" 2>&1 || true; done
+          cp ecran/scene.txt captures/ || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: captures-${{ matrix.lot }}
+          path: captures
+          retention-days: 14
