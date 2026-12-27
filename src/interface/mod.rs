@@ -1344,6 +1344,8 @@ fn essai(
 }
 
 #[cfg(test)]
+mod essai;
+#[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
