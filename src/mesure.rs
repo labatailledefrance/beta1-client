@@ -34,6 +34,17 @@ use bevy::window::{PresentMode, PrimaryWindow};
 
 use crate::rendu;
 
+/// La valeur de `$x`, dont le calcul se chronomètre au banc (fonction `chrono` de Cargo) sous le nom `$nom`, à part du
+/// système qui le contient ; ailleurs, rien de plus que `$x`.
+macro_rules! chronometrer {
+    ($nom:literal, $x:expr) => {{
+        #[cfg(feature = "chrono")]
+        let _chrono = bevy::log::tracing::info_span!("system", name = $nom).entered();
+        $x
+    }};
+}
+pub(crate) use chronometrer;
+
 /// Période du journal (s).
 const PERIODE: f32 = 5.0;
 /// Passes affichées au plus, les plus coûteuses d'abord.

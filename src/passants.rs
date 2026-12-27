@@ -149,9 +149,7 @@ fn montrer(
         }
     }
     let Some(((_, ecran, p), civils)) = dessous.zip(civils) else {
-        if noeud.display != Display::None {
-            noeud.display = Display::None;
-        }
+        crate::charte::cacher(&mut noeud);
         return;
     };
     let voulu = dire(p, civils, metier(p, s, sel.textes.as_ref()));

@@ -241,11 +241,11 @@ pub(super) fn choisir(
         }
         bord.set_if_neq(BorderColor::all(t));
     }
-    // Rangée : refaite quand l'onglet ou le catalogue change, ou que l'affichage (les modèles)
-    // arrive.
+    // Rangée, au premier regard sur ce panneau : refaite quand l'onglet ou le catalogue change, ou que l'affichage (les
+    // modèles) arrive.
     let voulue = (pose.onglet, c.constructions().len(), c.plans().len(), state.0.affichage.is_some());
     let (Some(textes), Ok(r)) = (&sel.textes, rangee.single()) else { return };
-    if *faite == Some(voulue) {
+    if *a != Affichage::Construction || *faite == Some(voulue) {
         return;
     }
     *faite = Some(voulue);
@@ -689,9 +689,7 @@ pub(super) fn etiquette(
     };
     let voulue = textes_etiquette(&pose, nom).filter(|_| *a == Affichage::Construction && !interface.0);
     let (Some(voulue), Some(curseur)) = (voulue, curseur) else {
-        if n.display != Display::None {
-            n.display = Display::None;
-        }
+        crate::charte::cacher(&mut n);
         return;
     };
     crate::charte::placer(&mut n, curseur / crate::accessibilite::echelle_ui() + Vec2::new(24.0, -64.0));

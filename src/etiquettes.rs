@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use beta1_common::geo::{Pos, TileId};
 
 use crate::app::{CameraPrincipale, GlobeRes, VueRes, sol};
-use crate::charte::{PANNEAU, PAPIER, Style, placer};
+use crate::charte::{PANNEAU, PAPIER, Style, cacher, placer};
 use crate::terrain::Terrain;
 use crate::vue::Vue;
 
@@ -30,33 +30,45 @@ pub type Etiquette<T> = (Vec2, T);
 /// Ce qu'on dit des bâtiments de chaque tile, identifiants croissants.
 pub type Valeurs<T> = BTreeMap<TileId, Vec<(u64, T)>>;
 
-/// Les étiquettes d'une sorte `S`, par leur rang.
-#[derive(Component)]
-pub struct Noeud<S: Send + Sync + 'static>(pub S, pub usize);
+/// Une sorte d'étiquettes.
+pub trait SorteEtiquettes: Default + Send + Sync + 'static {
+    /// Sous le point visé, et non au-dessus.
+    const DESSOUS: bool;
+}
 
-/// Les étiquettes d'une sorte, et ce qui s'en écrit.
-pub type Noeuds<'w, 's, S> =
+/// Une étiquette de la sorte `S`, par son rang.
+#[derive(Component)]
+pub struct Noeud<S: SorteEtiquettes>(pub S, pub usize);
+
+/// Ce qui s'écrit des étiquettes d'une sorte.
+type Ecrits<'w, 's, S> =
     Query<'w, 's, (&'static Noeud<S>, &'static mut Node, &'static mut Text, &'static mut TextColor)>;
 
-/// Crée les étiquettes de la sorte `S`, cachées ; `dessous` : sous le point visé, et non au-dessus.
-pub fn preparer<S: Default + Send + Sync + 'static>(commands: &mut Commands, dessous: bool) {
-    for k in 0..ETIQUETTES {
-        commands.spawn((
-            Noeud(S::default(), k),
-            Text::new(""),
-            Style::Texte(16.0),
-            TextColor(PAPIER),
-            BackgroundColor(PANNEAU),
-            Node {
-                position_type: PositionType::Absolute,
-                padding: UiRect::horizontal(px(4)),
-                display: Display::None,
-                ..default()
-            },
-            UiTransform::from_translation(Val2::percent(-50.0, if dessous { 0.0 } else { -100.0 })),
-            GlobalZIndex(-3),
-        ));
-    }
+/// Les étiquettes d'une sorte : il s'en crée quand il en manque, à voir à l'image suivante, puis elles se gardent.
+/// Toutes prêtes d'avance, elles coûteraient à chaque image : Bevy parcourt aussi les éléments cachés.
+#[derive(SystemParam)]
+pub struct Noeuds<'w, 's, S: SorteEtiquettes> {
+    commands: Commands<'w, 's>,
+    ecrits: Ecrits<'w, 's, S>,
+}
+
+/// Une étiquette de la sorte `S`, cachée.
+fn noeud<S: SorteEtiquettes>(rang: usize) -> impl Bundle {
+    (
+        Noeud(S::default(), rang),
+        Text::new(""),
+        Style::Texte(16.0),
+        TextColor(PAPIER),
+        BackgroundColor(PANNEAU),
+        Node {
+            position_type: PositionType::Absolute,
+            padding: UiRect::horizontal(px(4)),
+            display: Display::None,
+            ..default()
+        },
+        UiTransform::from_translation(Val2::percent(-50.0, if S::DESSOUS { 0.0 } else { -100.0 })),
+        GlobalZIndex(-3),
+    )
 }
 
 /// Toits dont le bâtiment est chargé, gardés d'une image à l'autre : refaits quand la version de ce qu'on en dit change, ou
@@ -144,25 +156,24 @@ fn reunir<T: AddAssign>(mut toits: Vec<Etiquette<T>>, centre: Vec2) -> Vec<Etiqu
     v
 }
 
-/// Pose les étiquettes de la sorte `S`, et cache celles qui ne servent pas ; `dire` : leur texte et sa couleur.
-pub fn poser<S: Send + Sync + 'static, T>(
-    noeuds: &mut Noeuds<S>,
-    etiquettes: &[Etiquette<T>],
-    dire: impl Fn(&T) -> (String, Color),
-) {
-    for (rang, mut noeud, mut texte, mut couleur) in noeuds {
-        let Some((place, x)) = etiquettes.get(rang.1) else {
-            if noeud.display != Display::None {
-                noeud.display = Display::None;
-            }
-            continue;
-        };
-        placer(&mut noeud, *place);
-        let (voulu, teinte) = dire(x);
-        if texte.0 != voulu {
-            texte.0 = voulu;
+impl<S: SorteEtiquettes> Noeuds<'_, '_, S> {
+    /// Pose ces étiquettes, et cache celles qui ne servent pas ; `dire` : leur texte et sa couleur.
+    pub fn poser<T>(&mut self, etiquettes: &[Etiquette<T>], dire: impl Fn(&T) -> (String, Color)) {
+        for rang in self.ecrits.iter().count()..etiquettes.len() {
+            self.commands.spawn(noeud::<S>(rang));
         }
-        couleur.set_if_neq(TextColor(teinte));
+        for (rang, mut noeud, mut texte, mut couleur) in &mut self.ecrits {
+            let Some((place, x)) = etiquettes.get(rang.1) else {
+                cacher(&mut noeud);
+                continue;
+            };
+            placer(&mut noeud, *place);
+            let (voulu, teinte) = dire(x);
+            if texte.0 != voulu {
+                texte.0 = voulu;
+            }
+            couleur.set_if_neq(TextColor(teinte));
+        }
     }
 }
 
@@ -182,5 +193,37 @@ mod tests {
         assert_eq!(r, [(Vec2::new(100.0, 100.0), 9), (Vec2::new(150.0, 200.0), 3), (Vec2::new(500.0, 100.0), 1)]);
         let beaucoup = (0..200).map(|k| (Vec2::new(k as f32 * 200.0, 0.0), 1)).collect();
         assert_eq!(reunir(beaucoup, Vec2::ZERO).len(), ETIQUETTES);
+    }
+
+    /// Des étiquettes pour l'essai, et celles qu'on veut montrer.
+    #[derive(Default)]
+    struct Essai;
+    impl SorteEtiquettes for Essai {
+        const DESSOUS: bool = false;
+    }
+    #[derive(Resource)]
+    struct Voulues(Vec<Etiquette<u32>>);
+
+    #[test]
+    fn les_etiquettes_se_creent_au_besoin() {
+        let mut app = App::new();
+        app.insert_resource(Voulues(Vec::new()));
+        app.add_systems(Update, |v: Res<Voulues>, mut n: Noeuds<Essai>| n.poser(&v.0, |x| (x.to_string(), PAPIER)));
+        // Celles qui existent, puis les textes de celles qui se voient.
+        let mut vues = |voulues: &[u32]| {
+            app.world_mut().resource_mut::<Voulues>().0 = voulues.iter().map(|x| (Vec2::splat(9.0), *x)).collect();
+            app.update();
+            app.update();
+            let monde = app.world_mut();
+            let mut q = monde.query_filtered::<(&Node, &Text), With<Noeud<Essai>>>();
+            let mut textes: Vec<String> =
+                q.iter(monde).filter(|(n, _)| n.display != Display::None).map(|(_, t)| t.0.clone()).collect();
+            textes.sort();
+            (q.iter(monde).count(), textes)
+        };
+        assert_eq!(vues(&[]), (0, vec![]), "rien à montrer, rien de créé");
+        assert_eq!(vues(&[4, 5, 6]), (3, vec!["4".to_owned(), "5".to_owned(), "6".to_owned()]));
+        assert_eq!(vues(&[7]), (3, vec!["7".to_owned()]), "gardées, cachées");
+        assert_eq!(vues(&[7, 8]), (3, vec!["7".to_owned(), "8".to_owned()]));
     }
 }

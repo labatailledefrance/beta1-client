@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::{Affichage, Symboles};
 use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
-use crate::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style};
+use crate::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style, cacher};
 use crate::commandement::{self, OrdreEnCours};
 use crate::itineraires::Route;
 use crate::liseres;
@@ -46,11 +46,6 @@ pub fn dessiner(
         poser_noeuds(&mut commands);
         return;
     }
-    let cacher = |n: &mut Mut<Node>| {
-        if n.display != Display::None {
-            n.display = Display::None;
-        }
-    };
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
     let s = &state.0;
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));

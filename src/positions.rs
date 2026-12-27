@@ -306,9 +306,7 @@ fn afficher(
     for (k, &(icone, compte)) in reserve.0.iter().enumerate() {
         let Ok((mut node, mut image, mut bord)) = noeuds.get_mut(icone) else { continue };
         let Some(a) = icones.amas.get(k).filter(|_| k < n) else {
-            if node.display != Display::None {
-                node.display = Display::None;
-            }
+            crate::charte::cacher(&mut node);
             continue;
         };
         let choisie = a.numeros.iter().any(|x| sel.selection.0.contains(x));

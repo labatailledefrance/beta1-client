@@ -146,6 +146,13 @@ pub fn placer(n: &mut Mut<Node>, coin: Vec2) {
     }
 }
 
+/// Cache `n`, sans l'écrire s'il l'est déjà.
+pub fn cacher(n: &mut Mut<Node>) {
+    if n.display != Display::None {
+        n.display = Display::None;
+    }
+}
+
 /// Cartouche, filet extérieur : `node` porte la position et la taille.
 pub fn cartouche(mut node: Node) -> impl Bundle {
     node.border = UiRect::all(px(1));

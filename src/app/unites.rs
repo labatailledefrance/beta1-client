@@ -16,6 +16,7 @@ use crate::charte::{AMI, CUIVRE, PAPIER};
 use crate::extrapolation::Extrapolation;
 use crate::fantassins::{DEFAUT, Geste, PoseFantassin};
 use crate::liseres;
+use crate::mesure::chronometrer;
 use crate::selection::{RAYON_VEHICULE, rayon_vehicule};
 use crate::vehicules::{PoseVehicule, SITE_ROUTE, SITE_TIR};
 
@@ -36,7 +37,7 @@ impl Unites<'_> {
     pub fn dessiner(&self, serveur: f64, modeles: &mut Modeles, gizmos: &mut Gizmos) {
         let Unites { v, relief, state, .. } = *self;
         let pt = |p: Pos| pied(v, relief, p);
-        let scene = Scene::de(state, relief.is_some(), serveur);
+        let scene = chronometrer!("app::dessin : gestes", Scene::de(state, relief.is_some(), serveur));
         // Où l'on tire baissé, et la hauteur du canon.
         let mut baisses: Vec<(Pos, f32)> = Vec::new();
         let tours = crate::postes::Tours::vues(relief, state);
@@ -60,7 +61,8 @@ impl Unites<'_> {
                 self.soldat(u, pieds, geste, modeles, gizmos);
             }
         }
-        dessiner_tirs(state, serveur, (&pt, &tours, &baisses), modeles.jets, gizmos);
+        let d_ou = (&pt, &tours, &*baisses);
+        chronometrer!("app::dessin : tirs", dessiner_tirs(state, serveur, d_ou, modeles.jets, gizmos));
     }
 
     fn choisie(&self, u: &UniteVue) -> bool {

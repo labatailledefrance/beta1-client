@@ -863,12 +863,15 @@ fn dessiner(
             t.0 = voulu.to_owned();
         }
     }
+    // Fermé, il ne garde rien : Bevy parcourt à chaque image les éléments cachés aussi.
+    for e in contenu.iter().chain(&boutons) {
+        commands.entity(e).despawn_children();
+    }
     if !menu.ouvert {
         return;
     }
     // Boutons du bas : selon qu'on est en partie, au menu principal, ou dans les crédits.
     if let Ok(b) = boutons.single() {
-        commands.entity(b).despawn_children();
         commands.entity(b).with_children(|b| {
             if !matches!(menu.onglet, Onglet::Donnees | Onglet::Credits) {
                 b.spawn(bouton(Clic::ParDefaut, "Par défaut".to_owned(), 0.0, false));
@@ -886,7 +889,6 @@ fn dessiner(
         });
     }
     let Ok(c) = contenu.single() else { return };
-    commands.entity(c).despawn_children();
     commands.entity(c).with_children(|c| {
         // Onglets des options ; les crédits n'en ont pas (ils ne s'ouvrent que du menu principal).
         if !credits_seuls {

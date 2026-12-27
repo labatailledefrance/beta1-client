@@ -350,7 +350,8 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     ressources(&mut app);
     app.add_systems(
         Startup,
-        (designation::poser_noeuds, crate::curseurs::preparer, crate::avancement::preparer).run_if(en_jeu),
+        // Ce qui suit le curseur : l'éditeur a le sien.
+        (designation::poser_noeuds, crate::curseurs::preparer).run_if(en_jeu),
     )
     .insert_resource(ClearColor(crate::charte::ENCRE))
     .add_systems(Startup, setup)

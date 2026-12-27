@@ -6,6 +6,7 @@ use beta1_common::geo::cap_radians;
 #[allow(unused_imports)]
 use super::*;
 use crate::liseres;
+use crate::mesure::chronometrer;
 
 /// Rayon de l'anneau aux pieds d'un zombie qui chasse, et d'un soldat qui n'est pas choisi (m).
 pub(super) const ANNEAU_PIEDS: f32 = 0.6;
@@ -282,7 +283,7 @@ pub(super) fn dessiner(
         sel: &sel,
         cercles: calques.montre(crate::calques::Couche::Cercles),
     };
-    a_terre.dessiner(serveur, &mut modeles, &mut gizmos);
+    chronometrer!("app::dessin : unités", a_terre.dessiner(serveur, &mut modeles, &mut gizmos));
     dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     super::epaves::dessiner(v, relief, &state.0, &mut modeles);
     let hauteurs = |n: u32| ex.hauteur(n);
@@ -321,7 +322,7 @@ pub(super) fn dessiner(
         champ: projection.compute_frustum(&GlobalTransform::from(*oeil)),
         cercles: calques.montre(crate::calques::Couche::Cercles),
     };
-    autour.dessiner(dt, maintenant, &mut zombies3d, &mut gizmos);
+    chronometrer!("app::dessin : zombies", autour.dessiner(dt, maintenant, &mut zombies3d, &mut gizmos));
 }
 
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,

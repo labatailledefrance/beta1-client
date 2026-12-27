@@ -321,7 +321,27 @@ fn texte(couche: ParCommune, s: &ClientState, communes: &Communes, lieux: &Carte
     }
 }
 
+/// Une étiquette, cachée.
+fn noeud() -> impl Bundle {
+    (
+        Text::new(""),
+        crate::charte::Style::Texte(15.0),
+        TextColor(crate::charte::PAPIER),
+        // Fond uni en contraste élevé (transparent sinon).
+        BackgroundColor(Color::NONE),
+        crate::interface::acces::EtiquetteCarte,
+        TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
+        // Sans largeur imposée : la taille du texte ; centrée sur son point.
+        Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(MARGE)), ..default() },
+        UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+        Visibility::Hidden,
+        GlobalZIndex(-1),
+    )
+}
+
 /// Étiquettes des communes proches du centre de la vue, sur la carte découpée par commune.
+///
+/// Il se crée des étiquettes quand il en manque, à voir à l'image suivante.
 #[allow(clippy::too_many_arguments)]
 fn etiqueter(
     mut commands: Commands,
@@ -340,28 +360,6 @@ fn etiqueter(
     // Autre police (option pour la dyslexie, polices de la charte arrivées) : autres tailles.
     if acces.is_changed() || polices.is_some_and(|p| p.is_changed()) {
         c.gabarit.oublier();
-    }
-    if c.etiquettes.is_empty() {
-        for _ in 0..ETIQUETTES {
-            let e = commands
-                .spawn((
-                    Text::new(""),
-                    crate::charte::Style::Texte(15.0),
-                    TextColor(crate::charte::PAPIER),
-                    // Fond uni en contraste élevé (transparent sinon).
-                    BackgroundColor(Color::NONE),
-                    crate::interface::acces::EtiquetteCarte,
-                    TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
-                    // Sans largeur imposée : la taille du texte ; centrée sur son point.
-                    Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(MARGE)), ..default() },
-                    UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-                    Visibility::Hidden,
-                    GlobalZIndex(-1),
-                ))
-                .id();
-            c.etiquettes.push((e, None));
-        }
-        return;
     }
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
     let couche = calques.par_commune().filter(|_| !globe.actif() && v.echelle <= ECHELLE_ETIQUETTES);
@@ -414,6 +412,9 @@ fn etiqueter(
         .collect();
     let rects: Vec<[f32; 4]> = avec_texte.iter().map(|(k, s, t)| rectangle(*s, gabarit.taille(*k, t))).collect();
     let gardes: Vec<usize> = sans_chevauchement(&rects).into_iter().take(ETIQUETTES).collect();
+    for _ in etiquettes.len()..gardes.len() {
+        etiquettes.push((commands.spawn(noeud()).id(), None));
+    }
     for (rang, (e, affichee)) in etiquettes.iter_mut().enumerate() {
         let Ok((mut t, mut n, mut vis, _)) = textes.get_mut(*e) else { continue };
         match gardes.get(rang).map(|&g| &avec_texte[g]) {

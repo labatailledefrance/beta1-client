@@ -11,7 +11,7 @@ use beta1_common::protocol::BatimentVue;
 use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::{AMI, KO};
-use crate::etiquettes::{Noeuds, Regard, Toits, Valeurs, poser, preparer};
+use crate::etiquettes::{Noeuds, Regard, SorteEtiquettes, Toits, Valeurs};
 
 /// Qui est dans un bâtiment.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -57,11 +57,14 @@ pub struct OccupesPlugin;
 #[derive(Default)]
 struct Occupes;
 
+impl SorteEtiquettes for Occupes {
+    // Au-dessus, il y a celle des colons du même logement.
+    const DESSOUS: bool = true;
+}
+
 impl Plugin for OccupesPlugin {
     fn build(&self, app: &mut App) {
-        // Sous le point visé : au-dessus, il y a celle des colons du même logement.
-        app.add_systems(Startup, |mut c: Commands| preparer::<Occupes>(&mut c, true))
-            .add_systems(Update, etiqueter.after(crate::app::placer_camera));
+        app.add_systems(Update, etiqueter.after(crate::app::placer_camera));
     }
 }
 
@@ -75,7 +78,7 @@ fn etiqueter(
     let valeurs = par_tile(batiments);
     let toits = toits.a_jour(valeurs.clone(), &valeurs, &regard.terrain);
     if let Some(e) = regard.etiquettes(toits) {
-        poser(&mut noeuds, &e, Dedans::dire);
+        noeuds.poser(&e, Dedans::dire);
     }
 }
 

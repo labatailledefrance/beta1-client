@@ -414,9 +414,7 @@ fn minicarte(
     let zone = vue.0.as_ref().map(|v| v.centre.tile.zone());
     let e = population.population.as_ref().zip(zone).and_then(|(p, z)| p.etendues.get(&z).copied());
     let (true, Some(e), Some(h), false) = (c.montre(Couche::Minicarte), e, mini.image.clone(), globe.actif()) else {
-        if n.display != Display::None {
-            n.display = Display::None;
-        }
+        crate::charte::cacher(&mut n);
         return;
     };
     if n.display != Display::Flex {

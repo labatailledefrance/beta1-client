@@ -192,45 +192,42 @@ pub(crate) struct NoeudBarre(usize);
 #[derive(Component)]
 pub(crate) struct Jauge;
 
-/// Crée les barres, cachées.
-pub(crate) fn preparer(mut commands: Commands) {
-    for k in 0..BARRES {
-        commands.spawn((
-            NoeudBarre(k),
-            Node {
-                position_type: PositionType::Absolute,
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                width: px(LARGEUR * 4.0),
-                display: Display::None,
-                ..default()
-            },
-            GlobalZIndex(-3),
-            children![
-                (
-                    Text::new(""),
-                    Style::Texte(17.0),
-                    TextColor(PAPIER),
-                    TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK },
-                ),
-                (
-                    Node { width: px(LARGEUR), height: px(9), border: UiRect::all(px(1)), ..default() },
-                    BackgroundColor(PANNEAU),
-                    BorderColor::all(TRAIT_CLAIR),
-                    children![(
-                        Jauge,
-                        Node { width: percent(0), height: percent(100), ..default() },
-                        BackgroundColor(AMI),
-                    )],
-                ),
-            ],
-        ));
-    }
+/// Une barre, cachée.
+fn noeud(rang: usize) -> impl Bundle {
+    (
+        NoeudBarre(rang),
+        Node {
+            position_type: PositionType::Absolute,
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            width: px(LARGEUR * 4.0),
+            display: Display::None,
+            ..default()
+        },
+        GlobalZIndex(-3),
+        children![
+            (
+                Text::new(""),
+                Style::Texte(17.0),
+                TextColor(PAPIER),
+                TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK },
+            ),
+            (
+                Node { width: px(LARGEUR), height: px(9), border: UiRect::all(px(1)), ..default() },
+                BackgroundColor(PANNEAU),
+                BorderColor::all(TRAIT_CLAIR),
+                children![
+                    (Jauge, Node { width: percent(0), height: percent(100), ..default() }, BackgroundColor(AMI),)
+                ],
+            ),
+        ],
+    )
 }
 
-/// Place les barres des actions en cours.
+/// Place les barres des actions en cours ; il s'en crée quand il en manque, à voir à l'image suivante.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn afficher(
+    mut commands: Commands,
     state: Res<StateRes>,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
@@ -270,11 +267,12 @@ pub(crate) fn afficher(
     let barres = reunir(barres, taille / 2.0);
     placees.write(BarresPlacees(barres.iter().map(Barre::cadre).collect()));
     let avec_texte = barres.len() <= AVEC_TEXTE;
+    for rang in noeuds.iter().count()..barres.len() {
+        commands.spawn(noeud(rang));
+    }
     for (n, mut noeud, e) in &mut noeuds {
         let Some(b) = barres.get(n.0) else {
-            if noeud.display != Display::None {
-                noeud.display = Display::None;
-            }
+            crate::charte::cacher(&mut noeud);
             continue;
         };
         let voulu = (Display::Flex, px(b.place.x - LARGEUR * 2.0), px(taille.y - b.place.y));
