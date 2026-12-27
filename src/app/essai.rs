@@ -25,7 +25,7 @@ use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, Ren
 use bevy::render::settings::RenderCreation;
 use bevy::render::{RenderApp, RenderPlugin};
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::{PrimaryWindow, WindowEvent};
+use bevy::window::{PrimaryWindow, WindowEvent, WindowResized};
 use bevy::winit::WinitPlugin;
 
 use beta1_common::catalogue::{Catalogue, Contenu};
@@ -148,6 +148,15 @@ impl Banc {
     pub(crate) fn fenetre(&mut self) -> Mut<'_, Window> {
         let mut q = self.app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
         q.single_mut(self.app.world_mut()).unwrap()
+    }
+
+    /// Le joueur donne `taille` (pixels) à la fenêtre.
+    pub(crate) fn redimensionner(&mut self, taille: Vec2, quand: &str) {
+        self.fenetre().resolution.set(taille.x, taille.y);
+        let geste = WindowResized { window: self.entite_fenetre(), width: taille.x, height: taille.y };
+        self.app.world_mut().write_message(geste.clone());
+        self.app.world_mut().write_message(WindowEvent::from(geste));
+        self.images(3, quand);
     }
 
     fn entite_fenetre(&mut self) -> Entity {
@@ -286,17 +295,35 @@ impl Banc {
 
     /// Échap jusqu'à ce que le menu du jeu s'ouvre (il annule d'abord ce qui est en cours), puis le referme.
     fn menu(&mut self, quand: &str) {
-        let ouvert = |b: &Banc| b.app.world().resource::<Touches>().bloque;
+        self.ouvrir_le_menu(quand);
+        self.dessiner(2, &format!("{quand}, menu ouvert"));
+        self.fermer_le_menu(quand);
+    }
+
+    /// Le même, sans rien dessiner : plus rien n'est en cours.
+    pub(crate) fn annuler_tout(&mut self, quand: &str) {
+        self.ouvrir_le_menu(quand);
+        self.fermer_le_menu(quand);
+    }
+
+    /// Le menu du jeu est ouvert : les touches ne vont plus au monde.
+    pub(crate) fn menu_ouvert(&self) -> bool {
+        self.monde().resource::<Touches>().bloque
+    }
+
+    fn ouvrir_le_menu(&mut self, quand: &str) {
         for _ in 0..8 {
-            if ouvert(self) {
-                break;
+            if self.menu_ouvert() {
+                return;
             }
             self.touche(KeyCode::Escape, quand);
         }
-        assert!(ouvert(self), "{quand} : Échap n'ouvre pas le menu");
-        self.dessiner(2, &format!("{quand}, menu ouvert"));
+        assert!(self.menu_ouvert(), "{quand} : Échap n'ouvre pas le menu");
+    }
+
+    fn fermer_le_menu(&mut self, quand: &str) {
         self.touche(KeyCode::Escape, quand);
-        assert!(!ouvert(self), "{quand} : Échap ne ferme pas le menu");
+        assert!(!self.menu_ouvert(), "{quand} : Échap ne ferme pas le menu");
     }
 
     /// Où est `p` à l'écran.
@@ -462,7 +489,7 @@ pub(crate) fn groupe() -> Vec<UniteVue> {
 }
 
 /// Une centaine de zombies en grille, qui marchent vers l'est.
-fn zombies(tick: u64) -> ServerMessage {
+pub(crate) fn zombies(tick: u64) -> ServerMessage {
     let pose =
         |k: u16| Pose { n: k, d: [(k % 10) as i16 * 40, (k / 10) as i16 * 40 + 200], cap: 0, ve: vitesse_etat(1.0, 0) };
     ServerMessage::Zombies {
@@ -532,7 +559,7 @@ fn une_partie_tourne_et_toutes_ses_touches_repondent() {
 
 /// Ce que le serveur dit du quartier de `centre` : des herbes en feu, un bâtiment effondré sur trois et un en flammes sur
 /// sept, et un petit camp.
-fn quartier(b: &Banc, centre: Pos) {
+pub(crate) fn quartier(b: &Banc, centre: Pos) {
     let (tick, tile) = (1002, centre.tile);
     let case = |k: u32| (240 + k / 20) * 500 + 240 + k % 20;
     let feu = FeuTile { en_feu: Plages::depuis((0..200).map(case)), ..sans_feu(tile) };
