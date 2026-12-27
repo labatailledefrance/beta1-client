@@ -2,6 +2,7 @@
 //! une construction à démonter ; sa part faite et ce qu'elle attend, en mots, pour la liste des
 //! chantiers, les barres de progression et les pictogrammes.
 
+use beta1_common::catalogue::TypeConstruction;
 use beta1_common::protocol::{
     BATIE, C_BATISSEURS, C_BLOQUE, C_DEMONTAGE, C_MATERIAUX, C_OCCUPEE, ConstructionVue, INTACTE,
 };
@@ -71,6 +72,11 @@ fn travaux(c: &ConstructionVue, levage: bool) -> &'static str {
 /// Des bâtisseurs y travaillent en ce moment, et rien ne les arrête.
 pub(crate) fn avance(c: &ConstructionVue) -> bool {
     Ouvrage::de(c).is_some() && travaux(c, false) == EN_TRAVAUX
+}
+
+/// On y remue surtout de la terre : fossé, talus, piste, et ce qui ne coûte que la terre prise sur place.
+pub(crate) fn de_terre(t: &TypeConstruction) -> bool {
+    t.terrassement.is_some() || t.piste.is_some() || t.cout.is_empty()
 }
 
 /// État d'un ouvrage, en mots ; `levage` : il lui faut une grue.
