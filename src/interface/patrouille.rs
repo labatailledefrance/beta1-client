@@ -23,6 +23,7 @@ use beta1_common::protocol::{Consigne, Forme, Largage, Obus, Patrouille, RAYON_M
 use super::{SourisSurInterface, Toast, envoyer};
 use crate::annonces::Annoncer;
 use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
+use crate::options::Action;
 use crate::reseau::Connection;
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
@@ -183,6 +184,56 @@ impl Patrouillage {
         toast.montrer("Patrouille : clic au centre et glisser · R : cercle ou huit · Échap : annuler".to_owned());
     }
 
+    /// L'ordre du tracé achevé, et à qui le donner ; aucun tant que rien n'est tracé.
+    fn ordre(&self, qui: Tracables, s: &crate::state::ClientState, sel: &SelectionRes) -> Option<(Vec<u32>, Consigne)> {
+        Some(match self.pose {
+            Pose::Circuit => (qui.patrouilleurs, Consigne::Patrouiller(self.circuit()?)),
+            Pose::Feu => {
+                let ((centre, rayon), coups, obus) = (self.zone()?, self.coups, self.obus);
+                (qui.pieces, Consigne::MissionDeFeu { centre, rayon, coups, obus })
+            }
+            Pose::Frappe => {
+                let (de, a) = self.axe()?;
+                (qui.bombardiers, Consigne::Frapper { de, a })
+            }
+            Pose::Largage => {
+                let (de, a) = self.axe()?;
+                let qui = match self.largage {
+                    Largage::Fret => qui.largueurs,
+                    Largage::Passagers => ALarguer::de(s, sel).sauteurs,
+                };
+                (qui, Consigne::Larguer { de, a, quoi: self.largage })
+            }
+            Pose::Navette => {
+                let ((de, a), (depot, ressources)) = (self.axe()?, self.navette.clone());
+                (qui.largueurs, Consigne::NavetteLargage { depot, ressources, de, a })
+            }
+        })
+    }
+
+    /// Les touches qui commencent un tracé (`juste` enfoncées), si un des choisis peut en recevoir l'ordre.
+    fn commencer_au_clavier(
+        &mut self,
+        juste: impl Fn(Action) -> bool,
+        qui: &Tracables,
+        a_larguer: impl Fn() -> ALarguer,
+        toast: &mut impl Annoncer,
+    ) {
+        let demande = |a, pose| juste(a) && !qui.pour(pose).is_empty();
+        if demande(Action::Patrouiller, Pose::Circuit) {
+            self.commencer(toast);
+        }
+        if demande(Action::Frapper, Pose::Frappe) {
+            self.commencer_frappe(toast);
+        }
+        if demande(Action::Larguer, Pose::Largage) {
+            self.commencer_largage(&a_larguer(), toast);
+        }
+        if demande(Action::MissionDeFeu, Pose::Feu) {
+            self.commencer_feu(toast);
+        }
+    }
+
     fn arreter(&mut self) {
         self.actif = false;
         self.centre = None;
@@ -262,6 +313,18 @@ struct Tracables {
     pieces: Vec<u32>,
 }
 
+impl Tracables {
+    /// Ceux à qui irait ce tracé.
+    fn pour(&self, pose: Pose) -> &[u32] {
+        match pose {
+            Pose::Circuit => &self.patrouilleurs,
+            Pose::Frappe => &self.bombardiers,
+            Pose::Largage | Pose::Navette => &self.largueurs,
+            Pose::Feu => &self.pieces,
+        }
+    }
+}
+
 fn tracables(s: &crate::state::ClientState, sel: &SelectionRes, obus: Obus) -> Tracables {
     let mut patrouilleurs: Vec<u32> = sel
         .connues
@@ -303,55 +366,33 @@ pub fn poser(
     touches: Res<crate::options::Touches>,
     mut molette: MessageReader<bevy::input::mouse::MouseWheel>,
 ) {
-    use crate::options::Action;
     // P et F ne commencent un circuit ou un axe que dans l'affichage Commandement.
     if *affichage != super::Affichage::Commandement && !p.actif {
         return;
     }
     let obus = if p.actif { p.obus } else { Obus::Explosif };
-    let Tracables { patrouilleurs: aeronefs, bombardiers, largueurs, pieces } = tracables(&state.0, &sel, obus);
-    if touches.juste(Action::Patrouiller, &clavier) && !aeronefs.is_empty() {
-        p.commencer(&mut toast);
-    }
-    if touches.juste(Action::Frapper, &clavier) && !bombardiers.is_empty() {
-        p.commencer_frappe(&mut toast);
-    }
-    if touches.juste(Action::Larguer, &clavier) && !largueurs.is_empty() {
-        p.commencer_largage(&ALarguer::de(&state.0, &sel), &mut toast);
-    }
-    if touches.juste(Action::MissionDeFeu, &clavier) && !pieces.is_empty() {
-        p.commencer_feu(&mut toast);
-    }
+    let tracables = tracables(&state.0, &sel, obus);
+    let a_larguer = || ALarguer::de(&state.0, &sel);
+    p.commencer_au_clavier(|a| touches.juste(a, &clavier), &tracables, a_larguer, &mut toast);
     if !p.actif {
         molette.clear();
         return;
     }
-    let sans = match p.pose {
-        Pose::Circuit => aeronefs.is_empty(),
-        Pose::Frappe => bombardiers.is_empty(),
-        Pose::Largage | Pose::Navette => largueurs.is_empty(),
-        Pose::Feu => pieces.is_empty(),
-    };
-    if clavier.just_pressed(KeyCode::Escape) || sans {
+    if clavier.just_pressed(KeyCode::Escape) || tracables.pour(p.pose).is_empty() {
         p.arreter();
         return;
     }
     let tourner = touches.juste(Action::Tourner, &clavier);
     if p.pose == Pose::Feu {
         let cran: f32 = molette.read().map(|m| m.y.signum()).sum();
-        let eclairants = tourner && !self::pieces(&state.0, &sel, Obus::Eclairant).is_empty();
+        let eclairants = tourner && !pieces(&state.0, &sel, Obus::Eclairant).is_empty();
         p.regler_feu(cran, tourner, eclairants, &mut toast);
     } else {
         molette.clear();
     }
     match p.pose {
-        Pose::Circuit if tourner => {
-            p.forme = match p.forme {
-                Forme::Cercle => Forme::Huit,
-                Forme::Huit => Forme::Cercle,
-            };
-        }
-        Pose::Largage if tourner => p.changer_largage(&ALarguer::de(&state.0, &sel), &mut toast),
+        Pose::Circuit if tourner => p.forme = if p.forme == Forme::Cercle { Forme::Huit } else { Forme::Cercle },
+        Pose::Largage if tourner => p.changer_largage(&a_larguer(), &mut toast),
         _ => {}
     }
     let Some(v) = &vue.0 else { return };
@@ -372,56 +413,14 @@ pub fn poser(
         p.bout = au_sol;
     }
     if souris.just_released(MouseButton::Left)
-        && let Some((de, a)) = p.axe()
+        && let Some(ordre) = p.ordre(tracables, &state.0, &sel)
     {
         if let Some(connection) = connection
             && state.0.status == ConnectionStatus::Connected
         {
-            let ordre = match p.pose {
-                Pose::Largage => {
-                    let qui = match p.largage {
-                        Largage::Fret => largueurs,
-                        Largage::Passagers => ALarguer::de(&state.0, &sel).sauteurs,
-                    };
-                    (qui, Consigne::Larguer { de, a, quoi: p.largage })
-                }
-                Pose::Navette => {
-                    let (depot, ressources) = p.navette.clone();
-                    (largueurs, Consigne::NavetteLargage { depot, ressources, de, a })
-                }
-                _ => (bombardiers, Consigne::Frapper { de, a }),
-            };
-            envoyer(&connection, vec![ordre], None, &mut toast);
-        }
-        p.arreter();
-        return;
-    }
-    if souris.just_released(MouseButton::Left)
-        && let Some((centre, rayon)) = p.zone()
-    {
-        if let Some(connection) = connection
-            && state.0.status == ConnectionStatus::Connected
-        {
-            let (coups, obus) = (p.coups, p.obus);
-            let formation = super::formation_choisie(&state.0, &sel);
-            envoyer(
-                &connection,
-                vec![(pieces, Consigne::MissionDeFeu { centre, rayon, coups, obus })],
-                formation,
-                &mut toast,
-            );
-        }
-        p.arreter();
-        return;
-    }
-    if souris.just_released(MouseButton::Left)
-        && p.pose == Pose::Circuit
-        && let Some(c) = p.circuit()
-    {
-        if let Some(connection) = connection
-            && state.0.status == ConnectionStatus::Connected
-        {
-            envoyer(&connection, vec![(aeronefs, Consigne::Patrouiller(c))], None, &mut toast);
+            // Seule la mission de feu se donne à une formation entière : son chef la répartit.
+            let formation = super::formation_choisie(&state.0, &sel).filter(|_| p.pose == Pose::Feu);
+            envoyer(&connection, vec![ordre], formation, &mut toast);
         }
         p.arreter();
     }
