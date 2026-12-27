@@ -5,9 +5,10 @@
 //! publication), le soldat reste un cercle au sol.
 //!
 //! Animations des personnages humains (beta1-assets, `blender/personnages.py`) :
-//! 0 attente, 1 course, 2 tir, 3 mort, 4 marche (absente de `soldat.vat` : la course,
-//! ralentie) ; à bord d'un véhicule ouvert, une par posture. Le soldat tire quand un tir part d'où il est ; il marche ou court selon
-//! sa vitesse.
+//! 0 attente, 1 course, 2 tir, 3 mort, 4 marche (absente : la course, ralentie), 5 à 8 à bord d'un véhicule ouvert, une
+//! par posture, puis les gestes : 9 à la pelle, 10 à genoux à l'ouvrage, 11 tir un genou à terre, 12 sous voile, 13 blessé
+//! étendu, 14 à la lance à incendie. Un personnage d'une ancienne publication, sans gestes, attend ou tire à la place. Le
+//! geste se choisit dans `app::gestes` ; un tireur reste en joue quelques secondes après son dernier coup ([`GARDE`]).
 //!
 //! Analogie : comme un cache de contenu derrière un proxy, chaque personnage est
 //! demandé une fois, à la première unité qui en a besoin, puis servi à toutes.
@@ -38,29 +39,39 @@ pub enum Geste {
     Marche,
     Course,
     Tir,
+    TirAGenou,
+    /// Au jet de sa lance à incendie.
+    Lance,
+    Pelle,
+    /// Un genou à terre, les mains à l'ouvrage.
+    AGenoux,
+    SousVoile,
+    /// Blessé grave.
+    Etendu,
     /// À bord d'un véhicule ouvert, dans une [posture](beta1_common::affichage::sieges::POSTURES) (son rang).
     ABord(u8),
 }
+
+/// Temps qu'un tireur reste en joue après son dernier coup (s) : l'état ne garde un tir qu'un instant.
+const GARDE: f32 = 3.0;
 
 /// Rang de l'animation de la première posture à bord.
 const A_BORD: usize = 5;
 
 impl Geste {
-    /// Geste d'après la vitesse (m/s) et un tir récent.
-    pub fn de(vitesse: f32, tire: bool) -> Geste {
-        if vitesse > COURSE {
-            Geste::Course
-        } else if vitesse > MARCHE {
-            Geste::Marche
-        } else if tire {
-            Geste::Tir
-        } else {
-            Geste::Attente
-        }
+    /// Il marche ou il court, à `vitesse` (m/s) ; `None` : à l'arrêt.
+    pub fn en_route(vitesse: f32) -> Option<Geste> {
+        if vitesse > COURSE { Some(Geste::Course) } else { (vitesse > MARCHE).then_some(Geste::Marche) }
+    }
+
+    /// L'arme ou la lance en joue.
+    fn en_joue(self) -> bool {
+        matches!(self, Geste::Tir | Geste::TirAGenou | Geste::Lance)
     }
 
     /// Rang de l'animation dans un fichier de `n` animations, et vitesse de lecture.
     pub fn rang(self, n: usize) -> (usize, f32) {
+        let ou = |rang: usize, sinon: usize| (if rang < n { rang } else { sinon }, 1.0);
         match self {
             Geste::Attente => (0, 1.0),
             Geste::Course => (1, 1.0),
@@ -68,11 +79,26 @@ impl Geste {
             Geste::Marche if n > 4 => (4, 1.0),
             Geste::Marche => (1, 0.55),
             Geste::ABord(posture) => (A_BORD + usize::from(posture), 1.0),
+            Geste::Pelle => ou(9, 0),
+            Geste::AGenoux => ou(10, 0),
+            Geste::TirAGenou => ou(11, 2),
+            Geste::SousVoile => ou(12, 0),
+            Geste::Etendu => ou(13, 0),
+            Geste::Lance => ou(14, 2),
         }
     }
 }
 
-/// Un soldat à poser à cette image (rempli par `app::dessiner_unites`, et `app::occupants` à bord).
+/// Geste montré à l'instant `t` (s) à la place de `geste`, et s'il est tenu sans bouger ; `coup` : le dernier geste en joue
+/// et son instant. Un tireur qui attend reste en joue pendant [`GARDE`].
+fn montrer(geste: Geste, coup: Option<&(Geste, f32)>, t: f32) -> (Geste, bool) {
+    match coup {
+        Some(&(joue, depuis)) if geste == Geste::Attente && t - depuis < GARDE => (joue, true),
+        _ => (geste, false),
+    }
+}
+
+/// Un soldat à poser à cette image (rempli par `app::unites`, et `app::occupants` à bord).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PoseFantassin {
     /// Numéro de l'unité, ou du véhicule où il est.
@@ -106,6 +132,8 @@ pub(crate) struct FantassinsRes {
     /// Entités posées, par numéro et place à bord ; entités cachées, prêtes à resservir.
     vus: HashMap<(u32, u8), Entity>,
     libres: Vec<Entity>,
+    /// Dernier geste en joue de chacun, et son instant (s).
+    coups: HashMap<(u32, u8), (Geste, f32)>,
 }
 
 impl FantassinsRes {
@@ -232,7 +260,7 @@ pub(crate) fn poser(
         (With<Fantassin3d>, Without<CameraPrincipale>),
     >,
 ) {
-    let FantassinsRes { prets, vus, libres, .. } = &mut *f;
+    let FantassinsRes { prets, vus, libres, coups, .. } = &mut *f;
     let t = temps.elapsed_secs();
     let presents: HashSet<(u32, u8)> = poses.0.iter().map(|p| (p.numero, p.place)).collect();
     vus.retain(|n, e| {
@@ -245,16 +273,22 @@ pub(crate) fn poser(
         }
         garde
     });
+    coups.retain(|n, (_, depuis)| presents.contains(n) && t - *depuis < GARDE);
     for p in &poses.0 {
         let Some(Some(pret)) = prets.get(&p.modele) else { continue };
-        let (rang, rythme) = p.geste.rang(pret.vat.animations.len());
+        let cle = (p.numero, p.place);
+        if p.geste.en_joue() {
+            coups.insert(cle, (p.geste, t));
+        }
+        let (geste, tenu) = montrer(p.geste, coups.get(&cle), t);
+        let (rang, rythme) = geste.rang(pret.vat.animations.len());
         // Phase propre au soldat : un groupe ne marche pas au pas.
         let phase = (p.numero % 97) as f32 * 0.137;
-        let image = pret.vat.image_rang(rang, t * rythme + phase, false);
+        let image = pret.vat.image_rang(rang, if tenu { 0.0 } else { t * rythme + phase }, false);
         // Pas de teinte (bit 24 nul) : la tenue est celle du personnage.
         let tag = image & 0xffff;
         let transform = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(p.cap));
-        let e = *vus.entry((p.numero, p.place)).or_insert_with(|| match libres.pop() {
+        let e = *vus.entry(cle).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => commands
                 .spawn((
@@ -285,11 +319,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn geste_selon_la_vitesse_et_le_tir() {
-        assert_eq!(Geste::de(0.0, false), Geste::Attente);
-        assert_eq!(Geste::de(0.0, true), Geste::Tir);
-        assert_eq!(Geste::de(1.4, true), Geste::Marche);
-        assert_eq!(Geste::de(3.5, false), Geste::Course);
+    fn geste_selon_la_vitesse() {
+        assert_eq!(Geste::en_route(0.0), None);
+        assert_eq!(Geste::en_route(1.4), Some(Geste::Marche));
+        assert_eq!(Geste::en_route(3.5), Some(Geste::Course));
+    }
+
+    #[test]
+    fn un_tireur_reste_en_joue_un_moment() {
+        let coup = (Geste::TirAGenou, 10.0);
+        assert_eq!(montrer(Geste::Attente, Some(&coup), 11.0), (Geste::TirAGenou, true));
+        assert_eq!(montrer(Geste::Attente, Some(&coup), 10.0 + GARDE), (Geste::Attente, false));
+        assert_eq!(montrer(Geste::Attente, None, 11.0), (Geste::Attente, false));
+        // Il part, ou il tire encore : rien ne le retient.
+        assert_eq!(montrer(Geste::Marche, Some(&coup), 11.0), (Geste::Marche, false));
+        assert_eq!(montrer(Geste::TirAGenou, Some(&coup), 11.0), (Geste::TirAGenou, false));
+    }
+
+    #[test]
+    fn sans_gestes_dans_le_fichier_il_attend_ou_il_tire() {
+        let gestes = [Geste::Pelle, Geste::AGenoux, Geste::TirAGenou, Geste::SousVoile, Geste::Etendu, Geste::Lance];
+        assert_eq!(gestes.map(|g| g.rang(15).0), [9, 10, 11, 12, 13, 14]);
+        assert_eq!(gestes.map(|g| g.rang(9).0), [0, 0, 2, 0, 0, 2]);
     }
 
     #[test]

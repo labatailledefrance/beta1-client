@@ -64,12 +64,14 @@ mod dessin;
 mod ecrans;
 mod epaves;
 mod fondu;
+mod gestes;
 mod jets;
 mod liaison;
 mod occupants;
 mod souris;
 mod suspendu;
 mod trains;
+mod unites;
 mod voiles;
 
 pub(crate) use camera::*;

@@ -19,7 +19,7 @@ pub struct Source {
 pub const SOURCES: [Source; 5] = [
     Source { organismes: &["IGN"], donnees: "BD TOPO, RGE ALTI" },
     Source { organismes: &["Insee"], donnees: "Population carroyée" },
-    Source { organismes: &["Météo-France"], donnees: "Prévisions ARPEGE" },
+    Source { organismes: &["Météo-France"], donnees: "Prévisions AROME et ARPEGE" },
     Source { organismes: &["CNES", "LEGOS", "NOVELTIS", "CLS"], donnees: "Marées FES2022 (AVISO)" },
     Source { organismes: &["Natural Earth"], donnees: "Terres du globe" },
 ];
