@@ -338,6 +338,20 @@ mod tests {
     }
 
     #[test]
+    fn un_groupe_ad_hoc_dit_de_quoi_il_est() {
+        let mut s = ClientState { catalogue: Some(crate::state::tests::catalogue_artillerie()), ..default() };
+        let numerote = FormationVue { ordinal: 2, ..formation(1, None, (20, 22)) };
+        s.organigramme.recevoir(vec![formation(0, None, (10, 11)), numerote, formation(3, None, (30, 31))]);
+        s.positions = [10, 20].map(|n| PositionVue::new(n, 0, Sorte::Unite, BREST)).to_vec();
+        let t = crate::textes::Textes::default();
+        let piece = t.nom_unite(s.catalogue.as_ref().unwrap(), 0);
+        assert_eq!(s.nom_de_formation(&t, 0, false), format!("Groupe 0 ({piece})"));
+        assert_eq!(s.nom_de_formation(&t, 1, false), "2e groupe");
+        // Son premier membre n'est pas connu : son numéro seul.
+        assert_eq!(s.nom_de_formation(&t, 3, false), "Groupe 3");
+    }
+
+    #[test]
     fn la_tete_dit_ce_qui_est_choisi() {
         let mut s = ClientState::default();
         s.organigramme.recevoir(vec![formation(0, None, (10, 13)), formation(1, None, (20, 22))]);

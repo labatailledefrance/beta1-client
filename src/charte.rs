@@ -7,7 +7,7 @@
 //! (`interface::acces`).
 
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontSmoothing};
+use bevy::text::{FontFeatureTag, FontFeatures, FontSize, FontSmoothing};
 use bevy::ui::RelativeCursorPosition;
 
 use crate::app::Polices;
@@ -86,6 +86,8 @@ pub fn police(
     };
     let mut f = TextFont::from_font_size(FontSize::Px(taille)).with_font(h);
     f.font_smoothing = FontSmoothing::None;
+    // « Griffon », « Raffinerie » : une ligature tasserait deux ou trois lettres dans la largeur d'une seule.
+    f.font_features = FontFeatures::builder().set(FontFeatureTag::STANDARD_LIGATURES, 0).build();
     f
 }
 

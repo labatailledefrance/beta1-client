@@ -33,8 +33,8 @@ const PAS_TRANCHEE: f32 = 8.0;
 /// Cratères et terrassements d'une tile, et ce qu'en montre son relief.
 #[derive(Debug, Default)]
 pub(super) struct Creuse {
-    /// Versions des coupures et des constructions dont ils viennent (`None` : pas encore lues).
-    version: Option<(u64, u64)>,
+    /// Versions des coupures, des constructions et des tabliers dont ils viennent (`None` : pas encore lues).
+    version: Option<(u64, u64, u64)>,
     /// Ceux qui la touchent.
     pub trous: Option<Arc<Trous>>,
     /// Le relief proche ne les montre pas encore.
@@ -48,22 +48,23 @@ pub(super) struct Tranchees {
     liste: Vec<Emprise>,
 }
 
-/// Chaque tile prête prend ses cratères et ses terrassements quand le serveur en donne de nouveaux, ou quand elle
-/// arrive.
+/// Chaque tile prête prend ses cratères, ses terrassements et ses plaques au sol quand il y en a de nouveaux, ou quand
+/// elle arrive.
 pub(super) fn creuser(t: &mut Terrain, etat: &ClientState) {
     let regles = etat.catalogue.as_ref().and_then(|c| c.crateres());
     let types = etat.catalogue.as_ref().map_or(&[][..], |c| c.constructions());
-    let version = (etat.version_coupures, etat.version_constructions);
+    let version = (etat.version_coupures, etat.version_constructions, t.tabliers.version);
     if t.tranchees.version != Some(version.1) {
         t.tranchees = Tranchees { version: Some(version.1), liste: tranchees(&etat.constructions, types) };
     }
     for (id, tuile) in &mut t.tiles {
-        let Tuile::Prete { creuse, foret, .. } = tuile else { continue };
+        let Tuile::Prete { creuse, foret, sol, .. } = tuile else { continue };
         if creuse.version == Some(version) {
             continue;
         }
         creuse.version = Some(version);
-        let trous = Trous::new(*id).crateres(&etat.coupures, regles).terrassements(&etat.constructions, types).utiles();
+        let faconnes = Trous::new(*id).crateres(&etat.coupures, regles).terrassements(&etat.constructions, types);
+        let trous = faconnes.aplani(&t.tabliers.plaques, sol).utiles();
         if trous.as_ref() != creuse.trous.as_deref() {
             if let (Some(x), Some(f)) = (&trous, foret) {
                 f.arracher(|p| x.remuee(p));
@@ -150,10 +151,12 @@ mod tests {
     use super::super::decodage::tests::decodee;
     use super::super::essais::{centre, tile_en};
     use super::super::routes::RoutesMaillees;
+    use super::super::tabliers::Tabliers;
     use super::*;
     use crate::crateres::tests::{REGLES, coupures};
     use crate::relief::Maillage;
     use crate::routes::Routes;
+    use crate::tabliers::Tablier;
 
     fn etat() -> ClientState {
         let catalogue = Catalogue::new(Contenu { crateres: Some(REGLES), ..Default::default() }).unwrap();
@@ -187,6 +190,35 @@ mod tests {
         (e.coupures, e.version_coupures) = (Default::default(), 2);
         creuser(&mut t, &e);
         assert_eq!(t.altitude(p), Some(avant));
+    }
+
+    #[test]
+    fn une_plaque_porte_ce_qui_s_y_pose_et_le_sol_s_arrete_dessous() {
+        use crate::app::{TRACES, pied, sol};
+        let id = tile_en(146);
+        let (mut t, e) = (terrain(id), etat());
+        let p = Pos { tile: id, local: [40.0, 40.0] };
+        let bord = p.offset([11.0, 0.0]);
+        let (avant, berme) = (t.altitude(p).unwrap(), t.altitude(bord).unwrap());
+        creuser(&mut t, &e);
+        let emprise = Emprise::new(p, 0, 20.0, 20.0);
+        // Cinquante centimètres plus bas que la bosse qui est sous elle.
+        let x = Tablier { emprise, base: avant - 0.5, pente: 0.0, hauteur: 0.06, rampe: 0.0, au_sol: true };
+        t.tabliers = Tabliers::from(&[x][..]);
+        t.tabliers.version = 1;
+        creuser(&mut t, &e);
+        assert!(a_refaire(&t, id), "le relief est à refaire dessous");
+        assert!((t.altitude(p).unwrap() - (avant - 0.44)).abs() < 1e-3, "sur la plaque");
+        assert!((t.altitude(bord).unwrap() - berme.min(avant - 0.48)).abs() < 1e-3, "à côté, le sol aplani");
+        // Un modèle y pose le pied ; un tracé passe un peu au-dessus.
+        let v = Vue::new(p);
+        assert_eq!(Some(pied(&v, Some(&t), p).z), t.altitude(p));
+        assert!((sol(&v, Some(&t), p).z - pied(&v, Some(&t), p).z - TRACES).abs() < 1e-4);
+        // Retirée : le sol est rendu.
+        t.tabliers = Tabliers::default();
+        t.tabliers.version = 2;
+        creuser(&mut t, &e);
+        assert_eq!((t.altitude(p), t.altitude(bord)), (Some(avant), Some(berme)));
     }
 
     #[test]

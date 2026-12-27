@@ -1,7 +1,8 @@
 //! Ponts du génie (A-08, CONSTRUCTIONS.md, franchissement), vus du client : où celui qu'on a en main tient, et le
 //! tablier où l'on marche une fois qu'il est bâti. Où un pont tient, et comment il repose : [`beta1_common::pont`] et
-//! [`beta1_common::assise`], le même code que le serveur. Un tronçon de piste sommaire (B-07) repose et porte de même : d'un bout à l'autre, sans marche au
-//! raccord du suivant.
+//! [`beta1_common::assise`], le même code que le serveur. Un tronçon de piste sommaire (B-07) repose et porte de même :
+//! d'un bout à l'autre, sans marche au raccord du suivant ; un emplacement d'avion et une zone de poser portent aussi ce
+//! qui s'y pose.
 
 use bevy::prelude::*;
 
@@ -13,11 +14,16 @@ use beta1_common::pont::{self, Dessous};
 
 use super::{Placement, RAYON_DESSIN, Vue, vues};
 use crate::app::{StateRes, VueRes};
+use crate::tabliers::Tablier;
 use crate::terrain::Terrain;
-use crate::terrain::tabliers::{Tablier, TabliersReleves};
+use crate::terrain::tabliers::TabliersReleves;
 
 /// Longueur des rampes d'un pont d'assaut (m) : cotes du modèle.
 const RAMPE: f32 = 4.0;
+/// Hauteur d'une plaque au sol, bourrelets et lampes compris, au plus (m).
+const PLAQUE: f32 = 0.5;
+/// Hauteur où l'on roule sur une plaque (m) : cote des modèles, sans leurs bourrelets.
+const ROULEMENT: f32 = 0.06;
 /// Déplacement de la vue au-delà duquel on relève les tabliers à nouveau (m).
 const PAS: f32 = 200.0;
 
@@ -78,9 +84,16 @@ pub(crate) fn juger(
     elements.into_iter().map(juge).collect()
 }
 
+/// Une plaque au sol, où l'on va et vient : tronçon de piste, emplacement d'avion, zone de poser. Plus haut, ce qu'on
+/// franchit est un toit de toile ou un tas ; une remise en état ne reste pas.
+fn plaque(t: &TypeConstruction) -> bool {
+    let provisoire = t.pont.is_some() || t.remise.is_some() || t.terrassement.is_some();
+    t.franchissable && !provisoire && t.hauteur <= PLAQUE
+}
+
 /// On marche et on roule dessus, pas sur le sol en dessous.
 fn porte(t: &TypeConstruction) -> bool {
-    t.pont.is_some() || t.piste.is_some()
+    t.pont.is_some() || plaque(t)
 }
 
 /// Ce qui était vu au dernier relevé des tabliers.
@@ -91,7 +104,7 @@ pub(crate) struct Releve {
     tabliers: Vec<Tablier>,
 }
 
-/// Relève les tabliers des ponts et des tronçons de piste bâtis autour de la vue, quand les constructions changent ou que
+/// Relève les tabliers des ponts et des plaques bâtis autour de la vue, quand les constructions changent ou que
 /// la vue se déplace.
 pub(crate) fn relever(
     state: Res<StateRes>,
@@ -116,7 +129,9 @@ pub(crate) fn relever(
             let emprise = Emprise::de(t, x.pos, x.cap);
             let a = Assise::de(t, &emprise, |p| terrain.altitude_d_avant(p))?;
             let rampe = if t.pont == Some(PontDuGenie::Assaut) { RAMPE } else { 0.0 };
-            Some(Tablier { emprise, base: a.base, pente: a.pente, hauteur: t.hauteur, rampe })
+            let au_sol = plaque(t);
+            let hauteur = if au_sol { ROULEMENT } else { t.hauteur };
+            Some(Tablier { emprise, base: a.base, pente: a.pente, hauteur, rampe, au_sol })
         })
         .collect();
     releve.fait = (tabliers.len() == ponts.len()).then_some((version, v.centre));
@@ -128,6 +143,8 @@ pub(crate) fn relever(
 
 #[cfg(test)]
 mod tests {
+    use beta1_common::catalogue::Remise;
+
     use super::super::tests::{catalogue_de, types, vue};
     use super::super::{Accroche, placer};
     use super::*;
@@ -213,6 +230,22 @@ mod tests {
         assert_eq!(de(FLOTTANT, 1.0), Assise { base: 3.0, pente: 0.0, sols: [3.0; 4] });
         let x = placer(&c, FLOTTANT, ICI, 0, true, &[], &[ICI], sol).unwrap();
         assert_eq!((x.base, x.remblai, x.accroche, x.refus), (3.0, 0.0, Accroche::Libre, None), "zombies au fond");
+    }
+
+    #[test]
+    fn on_va_sur_une_plaque_au_sol_et_sous_un_filet() {
+        let c = |hauteur, franchissable, remise| TypeConstruction {
+            hauteur,
+            franchissable,
+            remise,
+            ..types().swap_remove(0)
+        };
+        assert!(plaque(&c(0.1, true, None)) && porte(&c(0.3, true, None)), "un emplacement, une piste");
+        assert!(!porte(&c(3.0, true, None)), "un filet");
+        assert!(!porte(&c(0.3, true, Some(Remise::Cratere))), "un comblement");
+        assert!(!porte(&c(0.3, false, None)), "un muret");
+        let pont = TypeConstruction { pont: Some(PontDuGenie::Flottant), ..c(0.42, true, None) };
+        assert!(porte(&pont) && !plaque(&pont), "le sol reste ce qu'il est sous un pont");
     }
 
     #[test]

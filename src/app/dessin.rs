@@ -323,17 +323,17 @@ pub(super) fn dessiner(
     let en_3d = relief.is_some() && foule.prete();
     if en_3d {
         for (id, p) in foule.corps() {
-            zombies3d.corps.push(crate::foule::PoseCorps { id, pieds: sol(v, relief, p) - Vec3::Z * 0.3 });
+            zombies3d.corps.push(crate::foule::PoseCorps { id, pieds: pied(v, relief, p) });
         }
         poser_tas(v, relief, &state.0, &foule, &mut zombies3d.tas);
     }
     for (n, p, e) in state.0.zombies.suivis(dt) {
         let chasse = e.etat() == beta1_common::protocol::ETAT_CHASSE;
-        let pieds = sol(v, relief, p) + Vec3::Z * relief.map_or(0.0, |t| sommets.hauteur(p, |q| t.altitude(q)));
+        let pieds = pied(v, relief, p) + Vec3::Z * relief.map_or(0.0, |t| sommets.hauteur(p, |q| t.altitude(q)));
         if en_3d {
             zombies3d.zombies.push(crate::foule::PoseZombie {
                 n,
-                pieds: pieds - Vec3::Z * 0.3,
+                pieds,
                 cap: cap_radians(e.cap),
                 vitesse: e.vitesse(),
                 chasse,
@@ -341,7 +341,8 @@ pub(super) fn dessiner(
                 feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
             });
             if chasse && calques.montre(crate::calques::Couche::Cercles) {
-                gizmos.circle(Isometry3d::from_translation(pieds), ANNEAU_PIEDS, orange).resolution(12);
+                let anneau = Isometry3d::from_translation(pieds + Vec3::Z * TRACES);
+                gizmos.circle(anneau, ANNEAU_PIEDS, orange).resolution(12);
             }
             continue;
         }
@@ -387,7 +388,7 @@ pub(super) fn poser_tas(
             if poses.len() >= tas::MAX_CORPS {
                 return;
             }
-            let pieds = sol(v, relief, c.pos) + Vec3::Z * (c.hauteur - 0.3);
+            let pieds = pied(v, relief, c.pos) + Vec3::Z * c.hauteur;
             poses.push(crate::foule::PoseTas { pieds, cap: c.cap, graine: c.graine });
         }
     }
@@ -422,7 +423,7 @@ pub(super) fn dessiner_tirs(
             de + Vec3::Z * baisse.map_or_else(|| tours.hauteur(t.de) + HAUTEUR_EPAULE, |(_, h)| *h)
         }
     };
-    jets::tuyaux(state, pt, gizmos);
+    jets::tuyaux(state, &|p| pt(p) + Vec3::Z * TRACES, gizmos);
     jets.couler(state, serveur, |t, vers| bouche(t, vers, false), pt);
     for (t, recu) in &state.tirs {
         let Some(c) = state.catalogue.as_ref() else { break };
@@ -593,7 +594,7 @@ pub(super) fn dessiner_navires(
                 numero: n.numero,
                 voiture: 0,
                 modele,
-                centre: c,
+                centre: pied(v, relief, p),
                 cap,
                 echelle: 1.0,
                 vol: None,
@@ -662,7 +663,7 @@ pub(super) fn dessiner_aeronefs(
         let bas = sol(v, relief, p);
         // Sur la carte, à plat ; sur le relief, à sa hauteur.
         let h = if relief.is_some() { hauteurs(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) } else { 0.0 };
-        let c = bas + Vec3::Z * h;
+        let (roues, c) = (pied(v, relief, p) + Vec3::Z * h, bas + Vec3::Z * h);
         let cap = extrapolation.cap(a.numero).unwrap_or(cap_radians(a.cap));
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::RAYON_AERONEF * k;
@@ -684,7 +685,7 @@ pub(super) fn dessiner_aeronefs(
                 numero: a.numero,
                 voiture: 0,
                 modele,
-                centre: c,
+                centre: roues,
                 cap,
                 echelle: k,
                 vol: Some(crate::vehicules::Vol {
@@ -728,7 +729,7 @@ pub(super) fn dessiner_aeronefs(
             }
         }
         if let Some(t) = type_ {
-            suspendu::dessiner(state, (a, t), (c, h, cap), &mut modeles, gizmos);
+            suspendu::dessiner(state, (a, t), (roues, h, cap), &mut modeles, gizmos);
         }
         // Son ombre, sauf posé sur le pont d'un navire : elle serait sur la mer, sous la coque.
         if h > 0.5 && !(a.pont.is_some() && a.phase == PhaseVol::Pose) {

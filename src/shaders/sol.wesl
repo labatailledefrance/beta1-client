@@ -15,6 +15,9 @@
 //
 // Trace d'un éclair (G-05) : part de roussi de chaque case, ombres des bâtiments comprises (`point_zero`).
 //
+// Un grain se répète tous les 2 à 12 m : chaque plage de sol le lit décalé au hasard, et ses motifs ne s'alignent pas
+// en grille sur une prairie.
+//
 // Relief de 1 m (B-01) : de près, les pentes qu'il ajoute au maillage de 4 m gravent la normale (`relief_fin`).
 
 import bevy_pbr::render::{
@@ -55,12 +58,52 @@ fn classe(i: vec2<i32>) -> u32 {
     return min(textureLoad(classes, clamp(i, vec2(0), vec2(499)), 0).r, 15u);
 }
 
-// Teinte et grain d'une classe au point `p` (m) ; texel ≈ 0,4 × (texel / moyenne).
-fn couleur(k: u32, p: vec2<f32>) -> vec3<f32> {
+// Taille d'une plage où le grain garde son décalage, en répétitions, et nombre de décalages.
+const PLAGE: f32 = 2.0;
+const DECALAGES: f32 = 8.0;
+
+// Tirage de 0 à 1 du nœud `n`.
+fn tirage(n: vec2<f32>) -> f32 {
+    return fract(sin(dot(n, vec2(127.1, 311.7))) * 43758.547);
+}
+
+// Bruit lisse de 0 à 1, un nœud par unité.
+fn bruit(p: vec2<f32>) -> f32 {
+    let n = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let bas = mix(tirage(n), tirage(n + vec2(1.0, 0.0)), u.x);
+    let haut = mix(tirage(n + vec2(0.0, 1.0)), tirage(n + vec2(1.0, 1.0)), u.x);
+    return mix(bas, haut, u.y);
+}
+
+// Le grain `c` (couche, répétition), lu au point `p` (m) avec le décalage de rang `rang`. Dérivées données : on le lit
+// dans une branche.
+fn texel(c: vec4<f32>, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, rang: f32) -> vec3<f32> {
+    let decalage = vec2(tirage(vec2(rang, 3.0)), tirage(vec2(rang, 7.0)));
+    return textureSampleGrad(grain, echantillon, p / c.y + decalage, i32(c.x), dx / c.y, dy / c.y).rgb;
+}
+
+// Teinte et grain d'une classe au point `p` (m), de dérivées `dx` et `dy` ; texel ≈ 0,4 × (texel / moyenne). D'une plage
+// à l'autre, les deux grains se fondent là où ils se ressemblent.
+fn couleur(k: u32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
     let t = teintes[k];
     let c = couches[k];
-    let texel = textureSample(grain, echantillon, p / c.y, i32(c.x)).rgb / 0.4;
-    return t.rgb * mix(vec3(1.0), texel, t.a * reglage.z);
+    let plage = bruit(p / (c.y * PLAGE)) * DECALAGES;
+    let a = texel(c, p, dx, dy, floor(plage));
+    let b = texel(c, p, dx, dy, floor(plage) + 1.0);
+    let fondu = smoothstep(0.2, 0.8, fract(plage) - 0.1 * dot(a - b, vec3(1.0)));
+    return t.rgb * mix(vec3(1.0), mix(a, b, fondu) / 0.4, t.a * reglage.z);
+}
+
+// La roche au point `p` (m, altitude comprise) d'une pente de normale `n`, lue par ses trois faces : vue d'en haut
+// seulement, elle s'étirerait en longues rayures sur une falaise.
+fn roche(p: vec3<f32>, n: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> vec3<f32> {
+    let w = pow(abs(n), vec3(4.0));
+    let dessus = couleur(5u, p.xy, dx.xy, dy.xy) * w.z;
+    let est = couleur(5u, p.yz, dx.yz, dy.yz) * w.x;
+    let nord = couleur(5u, p.xz, dx.xz, dy.xz) * w.y;
+    return (dessus + est + nord) / (w.x + w.y + w.z);
 }
 
 // Normale `n` du sol au point `p` (m), gravée du relief de 1 m, vue à la distance `d` (m) ; `part` : ce qu'il reste
@@ -80,14 +123,21 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let g = (p + vec2(500.0)) / 2.0 - vec2(0.5);
     let i = vec2<i32>(floor(g));
     let f = fract(g);
-    // Échantillons hors de toute branche (dérivées en contrôle uniforme).
+    // Dérivées hors de toute branche (contrôle uniforme) ; loin d'une limite, les quatre cases n'ont qu'une classe à lire.
+    let q = vec3(p, in.world_position.z);
+    let dq_x = dpdx(q);
+    let dq_y = dpdy(q);
+    let dx = dq_x.xy;
+    let dy = dq_y.xy;
     let k = vec4(classe(i), classe(i + vec2(1, 0)), classe(i + vec2(0, 1)), classe(i + vec2(1, 1)));
-    let c00 = couleur(k.x, p);
-    let c10 = couleur(k.y, p);
-    let c01 = couleur(k.z, p);
-    let c11 = couleur(k.w, p);
+    let c00 = couleur(k.x, p, dx, dy);
+    var c10 = c00;
+    if k.y != k.x { c10 = couleur(k.y, p, dx, dy); }
+    var c01 = c00;
+    if k.z != k.x { c01 = couleur(k.z, p, dx, dy); }
+    var c11 = c00;
+    if k.w != k.x { c11 = couleur(k.w, p, dx, dy); }
     let mer = u32(reglage.y);
-    let cm = couleur(mer, p);
     // Poids bilinéaires des quatre cases, et part de la mer.
     let w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     let m = select(vec4(0.0), vec4(1.0), k == vec4(mer));
@@ -98,16 +148,18 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let terre = (c00 * wt.x + c10 * wt.y + c01 * wt.z + c11 * wt.w) / max(dot(wt, vec4(1.0)), 1e-4);
     let eau = 1.0 - smoothstep(reglage.w - 0.04, reglage.w + 0.04, in.world_position.z);
     let bord = select(0.0, 1.0, reglage.w > -1000.0 && wm > 0.0 && wm < 1.0);
-    let sol = mix(bilin, mix(terre, cm, eau), bord);
+    var sol = bilin;
+    if bord > 0.0 { sol = mix(terre, couleur(mer, p, dx, dy), eau); }
     // Roche des fortes pentes : selon l'inclinaison (normale), continue.
-    let roche = couleur(5u, p);
-    let pente = 1.0 - smoothstep(0.55, 0.75, normalize(in.world_normal).z);
-    // Terre retournée, plus sombre que celle d'un chemin.
-    let terre_nue = couleur(8u, p);
-    let retournee = terre_nue * 0.6;
-    let intact = mix(mix(sol, roche, pente), retournee, 1.0 - in.color.a);
+    let n = normalize(in.world_normal);
+    let pente = 1.0 - smoothstep(0.55, 0.75, n.z);
+    if pente > 0.0 { sol = mix(sol, roche(q, n, dq_x, dq_y), pente); }
     // Roussi : la végétation partie en cendre, la terre cuite dessous.
     let part = textureSample(trace, echantillon_trace, (p + vec2(500.0)) / 1000.0).r * reglage.x;
+    // Terre retournée, plus sombre que celle d'un chemin.
+    var terre_nue = vec3(0.0);
+    if part > 0.0 || in.color.a < 1.0 { terre_nue = couleur(8u, p, dx, dy); }
+    let intact = mix(sol, terre_nue * 0.6, 1.0 - in.color.a);
     let c = mix(intact, intact * 0.12 + terre_nue * vec3(0.24, 0.17, 0.13), part);
     pbr_input.material.base_color = vec4(c, 1.0);
     pbr_input.N = graver(pbr_input.N, p, distance(view.world_position, in.world_position.xyz), in.color.a);

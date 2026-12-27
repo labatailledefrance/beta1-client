@@ -10,17 +10,17 @@ construc-pres    | 60 | -  | LBDF_DEPART=147.265,6840.920,0.03,25,20
 aeronefs         | 60 | -  | LBDF_DEPART=144.270,6840.045,0.09,40,0
 aeronefs-pres    | 60 | -  | LBDF_DEPART=144.300,6840.045,0.025,18,40
 compagnie        | 60 | -  | LBDF_DEPART=147.450,6840.650,0.08,35,0 LBDF_SELECTION=1 LBDF_ECHELON=3
-ville-haut       | 90 | -  | LBDF_DEPART=146.300,6838.000,0.6,45,0
+ville-haut       | 90 | -  | LBDF_DEPART=146.300,6838.500,0.6,45,0
 ville            | 90 | -  | LBDF_DEPART=146.300,6838.300,0.12,35,20
 ville-pres       | 90 | -  | LBDF_DEPART=146.300,6838.300,0.03,18,40
 rue-nuit         | 90 | -  | LBDF_DEPART=146.300,6838.300,0.05,25,40 LBDF_HEURE=0
 orage            | 90 | -  | LBDF_DEPART=146.300,6838.300,0.12,12,40 LBDF_ORAGE=1
 penfeld          | 90 | -  | LBDF_DEPART=145.400,6837.600,0.15,30,45
 port             | 90 | -  | LBDF_DEPART=146.500,6836.900,0.2,30,0
-horizon          | 90 | -  | LBDF_DEPART=146.000,6838.000,0.8,8,200
-carte            | 60 | -  | LBDF_DEPART=146.000,6838.000,14,90,0
-carte-large      | 60 | -  | LBDF_DEPART=146.000,6838.000,120,90,0
-globe            | 60 | -  | LBDF_DEPART=146.000,6838.000,6000,90,0
+horizon          | 90 | -  | LBDF_DEPART=146.500,6838.500,0.8,8,200
+carte            | 60 | -  | LBDF_DEPART=146.500,6838.500,14,90,0
+carte-large      | 60 | -  | LBDF_DEPART=146.500,6838.500,120,90,0
+globe            | 60 | -  | LBDF_DEPART=146.500,6838.500,6000,90,0
 construction     | 60 | -  | LBDF_DEPART=147.250,6840.895,0.09,45,0 LBDF_AFFICHAGE=construction
 logistique       | 60 | -  | LBDF_DEPART=147.250,6840.895,0.09,45,0 LBDF_AFFICHAGE=logistique
 dissuasion       | 60 | -  | LBDF_DEPART=147.250,6840.895,0.09,45,0 LBDF_AFFICHAGE=dissuasion
@@ -41,5 +41,5 @@ flotte           | 90 | -  | LBDF_DEPART=124.700,6826.500,1.6,25,60 LBDF_WS=ws:/
 pha              | 90 | -  | LBDF_DEPART=125.100,6826.500,0.2,22,50 LBDF_WS=ws://127.0.0.1:7426
 porte-avions     | 90 | -  | LBDF_DEPART=116.500,6825.000,0.25,25,40 LBDF_WS=ws://127.0.0.1:7426
 roscanvel        | 90 | -  | LBDF_DEPART=144.585,6827.407,0.15,35,0 LBDF_WS=ws://127.0.0.1:7426
-carte-iroise     | 90 | -  | LBDF_DEPART=115.000,6838.000,45,90,0 LBDF_WS=ws://127.0.0.1:7426
+carte-iroise     | 90 | -  | LBDF_DEPART=115.500,6838.500,45,90,0 LBDF_WS=ws://127.0.0.1:7426
 base-nuit        | 90 | -  | LBDF_DEPART=104.500,6848.450,0.25,35,0 LBDF_HEURE=0 LBDF_WS=ws://127.0.0.1:7426

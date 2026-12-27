@@ -31,7 +31,7 @@ pub(super) fn dessiner(v: &Vue, relief: Option<&Terrain>, state: &ClientState, m
             numero: e.numero,
             voiture: EPAVE,
             modele,
-            centre: sol(v, relief, e.pos),
+            centre: pied(v, relief, e.pos),
             cap: cap_radians(e.cap),
             echelle: 1.0,
             vol: None,

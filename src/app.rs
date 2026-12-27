@@ -647,10 +647,19 @@ pub fn sous(
     }
 }
 
-/// Point du rendu au sol (au-dessus du relief, s'il est chargé).
+/// Hauteur des tracés au-dessus du sol (m) : plus bas, le relief les couperait.
+pub const TRACES: f32 = 0.3;
+
+/// Point du rendu au niveau du sol, où se pose un modèle ; à 0 m tant que le relief n'est pas chargé.
+pub fn pied(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
+    let m = v.monde(p);
+    Vec3::new(m[0], m[1], terrain.and_then(|t| t.altitude(p)).unwrap_or(0.0))
+}
+
+/// Point du rendu d'un tracé au sol : à [`TRACES`] du relief, s'il est chargé.
 pub fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
-    let z = terrain.and_then(|t| t.altitude(p)).map_or(0.0, |h| h + 0.3);
+    let z = terrain.and_then(|t| t.altitude(p)).map_or(0.0, |h| h + TRACES);
     Vec3::new(m[0], m[1], z)
 }
 

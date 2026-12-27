@@ -440,16 +440,27 @@ fn minicarte(
         suivi.write(ChangerSuivi(None));
         viser.write(crate::app::Viser::centre(point(&e, [r.x + 0.5, r.y + 0.5])));
     }
-    // Rectangle de la vue : l'écran posé à plat autour du point visé, 4 pixels au moins.
+    // Rectangle de la vue : l'écran posé à plat autour du point visé.
     let [x, y] = place(&e, v.centre);
-    let w = (f.width() * v.echelle / (e.taille[0] as f32 * 1_000.0) * l).max(4.0);
-    let hv = (f.height() * v.echelle / (e.taille[1] as f32 * 1_000.0) * ht).max(4.0);
+    let part = |pixels: f32, km: u32| pixels * v.echelle / (km as f32 * 1_000.0);
+    let [gauche, large] = dedans(x * l, part(f.width(), e.taille[0]) * l, l);
+    let [haut, hauteur] = dedans(y * ht, part(f.height(), e.taille[1]) * ht, ht);
     if let Ok(mut cn) = cadre.single_mut() {
-        cn.left = px(x * l - w / 2.0);
-        cn.top = px(y * ht - hv / 2.0);
-        cn.width = px(w);
-        cn.height = px(hv);
+        (cn.left, cn.width) = (px(gauche), px(large));
+        (cn.top, cn.height) = (px(haut), px(hauteur));
     }
+}
+
+/// Côté le plus court du cadre de la vue (pixels).
+const CADRE_MIN: f32 = 4.0;
+
+/// Début et longueur, sur un côté de la minicarte long de `cote` pixels, de ce qu'on voit : `vue` pixels autour de
+/// `centre`. Le cadre ne déborde pas de la minicarte et garde [`CADRE_MIN`] pixels, au bord si l'on regarde au-delà.
+fn dedans(centre: f32, vue: f32, cote: f32) -> [f32; 2] {
+    let demi = (vue / 2.0).max(CADRE_MIN / 2.0);
+    let debut = (centre - demi).clamp(0.0, (cote - CADRE_MIN).max(0.0));
+    let fin = (centre + demi).clamp(debut + CADRE_MIN, cote.max(debut + CADRE_MIN));
+    [debut, fin - debut]
 }
 
 #[cfg(test)]
@@ -479,6 +490,15 @@ mod tests {
         // Tout est allumé par défaut, sauf ce qui peint les communes, la météo et les ports.
         let eteintes = [Couche::Controle, Couche::Electricite, Couche::Meteo, Couche::Ports];
         assert_eq!(pleines, BOUTONS.map(|(c, ..)| Some(!eteintes.contains(&c))));
+    }
+
+    #[test]
+    fn le_cadre_de_la_vue_reste_dans_la_minicarte() {
+        assert_eq!(dedans(120.0, 40.0, 240.0), [100.0, 40.0]);
+        assert_eq!(dedans(120.0, 1.0, 240.0), [118.0, 4.0], "encore visible de tout près");
+        assert_eq!(dedans(230.0, 60.0, 240.0), [200.0, 40.0], "coupé au bord");
+        assert_eq!(dedans(200.0, 2_000.0, 240.0), [0.0, 240.0], "tout le territoire est à l'écran");
+        assert_eq!([dedans(-50.0, 20.0, 240.0), dedans(900.0, 20.0, 240.0)], [[0.0, 4.0], [236.0, 4.0]], "au-delà");
     }
 
     #[test]

@@ -306,7 +306,14 @@ impl CarteLieux {
 
 /// Lieu sous le curseur (son rang), et où il est à l'écran (pixels).
 #[derive(Resource, Default)]
-struct Survole(Option<(usize, Vec2)>);
+pub(crate) struct Survole(Option<(usize, Vec2)>);
+
+impl Survole {
+    /// Le curseur est sur un lieu : sa bulle est à l'écran.
+    pub(crate) fn montre(&self) -> bool {
+        self.0.is_some()
+    }
+}
 
 /// Bulle du lieu sous le curseur.
 #[derive(Component)]

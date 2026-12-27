@@ -738,7 +738,15 @@ fn poser_commandement(commands: &mut Commands) {
     commands.spawn((
         Aide,
         PanneauDe(Affichage::Commandement),
-        Node { position_type: PositionType::Absolute, left: px(16), bottom: px(BARRE + 12.0), ..default() },
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(12),
+            bottom: px(BARRE + 12.0),
+            padding: UiRect::axes(px(8), px(2)),
+            ..default()
+        },
+        // Lisible sur l'herbe comme de nuit.
+        BackgroundColor(PANNEAU),
         children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller · Maj + clic droit : points de passage", 18.0, DOUX)],
     ));
 }

@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beta1_common::affichage::Affichage;
-use beta1_common::catalogue::{Catalogue, IdUnite, Scenario, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Echelon, IdUnite, Scenario, TypeConstruction};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
     ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, EpaveVue, Estime,
-    ExplosionVue, FINGERPRINT, FeuTile, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison, Passant, Plages,
-    PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND,
-    TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
+    ExplosionVue, FINGERPRINT, FeuTile, FormationVue, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison,
+    Passant, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres,
+    TICKS_PER_SECOND, TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -561,13 +561,15 @@ impl ClientState {
         })
     }
 
-    /// Nom de la formation `f` (D-01), avec celles au-dessus d'elle si `complet`. Un groupe naval ou une patrouille n'a
-    /// qu'un numéro : le nom de son premier membre dit duquel il s'agit (« 1er groupe naval (Charles de Gaulle) »).
+    /// Nom de la formation `f` (D-01), avec celles au-dessus d'elle si `complet`. Un groupe naval, une patrouille ou un
+    /// groupe ad hoc n'a qu'un numéro : le nom de son premier membre dit duquel il s'agit (« 1er groupe naval (Charles
+    /// de Gaulle) », « Groupe 11 (Griffon) »).
     pub fn nom_de_formation(&self, textes: &Textes, f: u32, complet: bool) -> String {
         let (o, c) = (&self.organigramme, self.catalogue.as_ref());
         let nom = if complet { o.nom(f, c, textes) } else { majuscule(&o.nom_court(f, c, textes)) };
-        let constitue = o.formations.get(&f).filter(|x| !x.echelon.a_terre());
-        match constitue.and_then(|x| self.nom_de(textes, x.membres.cases().next()?)) {
+        let ad_hoc = |x: &FormationVue| x.echelon == Echelon::Groupe && x.modele.is_none() && x.ordinal == 0;
+        let sans_nom = o.formations.get(&f).filter(|x| !x.echelon.a_terre() || ad_hoc(x));
+        match sans_nom.and_then(|x| self.nom_de(textes, x.membres.cases().next()?)) {
             Some(premier) => format!("{nom} ({premier})"),
             None => nom,
         }

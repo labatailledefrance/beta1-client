@@ -8,6 +8,7 @@ use beta1_common::catalogue::{Catalogue, IdConstruction, RoleConstruction};
 
 use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes};
 use crate::calques::{Calques, Couche};
+use crate::carte_lieux::Survole;
 use crate::charte::{AMI, PANNEAU, PAPIER};
 use crate::interface::SourisSurInterface;
 use crate::lieux::Forme;
@@ -63,7 +64,8 @@ fn poser_bulle(mut commands: Commands) {
 
 /// Dessine les constructions, et dit celle que le curseur montre.
 fn dessiner(
-    (c, state, sel, interface): (Res<Calques>, Res<StateRes>, Res<SelectionRes>, Res<SourisSurInterface>),
+    (c, state, sel): (Res<Calques>, Res<StateRes>, Res<SelectionRes>),
+    (interface, lieu): (Res<SourisSurInterface>, Res<Survole>),
     (vue, globe): (Res<VueRes>, Res<GlobeRes>),
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
@@ -82,7 +84,8 @@ fn dessiner(
     let pixel = 2.0 * (crate::vue::FOV / 2.0).tan() / f.height().max(1.0);
     let planche = crate::positions::Planche::new(v, &globe, oeil);
     let portee = f.width().max(f.height()) * v.echelle * 2.0;
-    let curseur = f.cursor_position().filter(|_| !interface.0);
+    // Sur un lieu, la bulle est la sienne : deux se cacheraient l'une l'autre.
+    let curseur = f.cursor_position().filter(|_| !interface.0 && !lieu.montre());
     let mut dessous: Option<(f32, u16, Vec2)> = None;
     for x in &state.0.installations {
         let (Some(p), Some(forme)) = (planche.pos(x.pos, portee), forme_du_type(catalogue, x.genre)) else { continue };

@@ -6,7 +6,7 @@ use beta1_common::catalogue::{Catalogue, Depannage, Plateau};
 use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{Attelage, Consigne, U_EN_MARCHE, UniteVue};
 
-use crate::selection::{RAYON_VEHICULE, Selection};
+use crate::selection::{Selection, cible_vehicule};
 
 /// Ce que remorque le type `genre` ; `None` : ce n'est pas un dépanneur.
 fn depannage(c: Option<&Catalogue>, genre: u16) -> Option<&Depannage> {
@@ -84,8 +84,8 @@ pub fn diriger(
 ) {
     let vise = a_depanner(sel, unites, c)
         .into_iter()
-        .map(|(v, d)| (v.pos.distance(p), v.numero, d.numero))
-        .filter(|(d, ..)| *d <= rayon + RAYON_VEHICULE)
+        .map(|(v, d)| (cible_vehicule(v, c).distance(p), v.numero, d.numero))
+        .filter(|(d, ..)| *d <= rayon)
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let Some((_, vehicule, depanneur)) = vise else { return };
     for (numeros, _) in ordres.iter_mut() {

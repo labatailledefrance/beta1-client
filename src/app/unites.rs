@@ -16,7 +16,7 @@ use crate::charte::{AMI, CUIVRE, PAPIER};
 use crate::extrapolation::Extrapolation;
 use crate::fantassins::{DEFAUT, Geste, PoseFantassin};
 use crate::liseres;
-use crate::selection::RAYON_VEHICULE;
+use crate::selection::{RAYON_VEHICULE, rayon_vehicule};
 use crate::vehicules::{PoseVehicule, SITE_ROUTE, SITE_TIR};
 
 /// Ce qu'il faut savoir pour dessiner les unités, le même pour toutes.
@@ -35,29 +35,29 @@ impl Unites<'_> {
     /// Dessine les unités et leurs tirs récents ; `serveur` : l'heure du serveur (s).
     pub fn dessiner(&self, serveur: f64, modeles: &mut Modeles, gizmos: &mut Gizmos) {
         let Unites { v, relief, state, .. } = *self;
-        let pt = |p: Pos| sol(v, relief, p);
+        let pt = |p: Pos| pied(v, relief, p);
         let scene = Scene::de(state, relief.is_some(), serveur);
         // Où l'on tire baissé, et la hauteur du canon.
         let mut baisses: Vec<(Pos, f32)> = Vec::new();
         let tours = crate::postes::Tours::vues(relief, state);
         for u in &state.unites {
             let hauteur = tours.hauteur(u.pos) + crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref());
-            let c = pt(self.extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * hauteur;
+            let pieds = pt(self.extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * hauteur;
             if relief.is_none() {
                 // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
                 // seul trait vers le but d'une unité choisie.
                 if self.choisie(u) {
-                    self.vers_le_but(u, c, gizmos);
+                    self.vers_le_but(u, pieds, gizmos);
                 }
             } else if u.vehicule.is_some() {
-                self.vehicule(u, c, modeles, gizmos);
+                self.vehicule(u, pieds, modeles, gizmos);
             } else {
                 let vitesse = self.extrapolation.mouvement(u.numero).map_or(0.0, |m| m.vitesse);
                 let types = state.catalogue.as_ref().map(|c| c.unites());
                 let infirmier = types.and_then(|t| t.get(usize::from(u.genre))).is_some_and(|t| t.infirmier);
                 let geste = scene.geste(u, vitesse, infirmier, hauteur > 0.0);
                 baisses.extend(geste.canon().map(|h| (u.pos, h)));
-                self.soldat(u, c, geste, modeles, gizmos);
+                self.soldat(u, pieds, geste, modeles, gizmos);
             }
         }
         dessiner_tirs(state, serveur, (&pt, &tours, &baisses), modeles.jets, gizmos);
@@ -71,10 +71,11 @@ impl Unites<'_> {
         self.extrapolation.cap(u.numero).unwrap_or(cap_radians(u.cap))
     }
 
-    /// Le véhicule `u` en `c` : son modèle s'il est prêt (posé par `vehicules`), sinon un rectangle de 7 × 3 m et un trait
+    /// Le véhicule `u`, ses roues en `roues` : son modèle s'il est prêt (posé par `vehicules`), sinon un rectangle de 7 × 3 m et un trait
     /// vers l'avant.
-    fn vehicule(&self, u: &UniteVue, c: Vec3, modeles: &mut Modeles, gizmos: &mut Gizmos) {
+    fn vehicule(&self, u: &UniteVue, roues: Vec3, modeles: &mut Modeles, gizmos: &mut Gizmos) {
         let state = self.state;
+        let c = roues + Vec3::Z * TRACES;
         // De loin, une taille minimale à l'écran.
         let k = (PIXELS_VEHICULE * self.v.echelle / RAYON_VEHICULE).max(1.0);
         let cap = self.cap(u);
@@ -86,7 +87,7 @@ impl Unites<'_> {
                     numero: u.numero,
                     voiture: 0,
                     modele,
-                    centre: c,
+                    centre: roues,
                     cap,
                     echelle: k,
                     vol: None,
@@ -102,7 +103,7 @@ impl Unites<'_> {
                 gizmos.line(c, c + l * 1.4, AMI);
             }
         }
-        let r = RAYON_VEHICULE * k;
+        let r = rayon_vehicule(state.catalogue.as_ref(), u.genre) * k;
         if self.choisie(u) {
             gizmos.circle(Isometry3d::from_translation(c), r * 1.3, PAPIER).resolution(20);
             if let Some(b) = self.vers_le_but(u, c, gizmos) {
@@ -125,8 +126,9 @@ impl Unites<'_> {
         }
     }
 
-    /// Le soldat `u`, ses pieds en `c` : son personnage s'il est prêt (posé par `fantassins`), sinon un cercle et son cap.
-    fn soldat(&self, u: &UniteVue, c: Vec3, geste: Geste, modeles: &mut Modeles, gizmos: &mut Gizmos) {
+    /// Le soldat `u`, ses pieds en `pieds` : son personnage s'il est prêt (posé par `fantassins`), sinon un cercle et son cap.
+    fn soldat(&self, u: &UniteVue, pieds: Vec3, geste: Geste, modeles: &mut Modeles, gizmos: &mut Gizmos) {
+        let c = pieds + Vec3::Z * TRACES;
         let rayon = RAYON_UNITE.max(PIXELS_UNITE * self.v.echelle);
         let mordue = u.drapeaux & U_MORDUE != 0;
         let couleur = if mordue { CUIVRE } else { AMI };
@@ -135,7 +137,7 @@ impl Unites<'_> {
         if modeles.fantassins.a_modele(personnage) {
             let modele = personnage.to_owned();
             let pente = if geste.allonge() { self.pente(u.pos, geste.cap().unwrap_or(cap)) } else { 0.0 };
-            let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds: c, cap, pente, geste };
+            let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds, cap, pente, geste };
             modeles.poses_fantassins.push(pose);
             if !self.cercles {
                 // Le personnage seul.
