@@ -297,9 +297,10 @@ fn aeronef(
                 }
             });
     }
-    // Sur un pont, le serveur n'en charge pas : le fret se prend à terre.
-    if (t.fret && emport.pont.is_none()) || !emport.cargaison.is_empty() {
-        ui.label("Fret à bord");
+    // Sur un pont, le serveur n'en charge pas : le fret se prend à terre. Un bombardier d'eau n'en porte que soute vide.
+    let porte = t.porte(emport.chargement.as_deref());
+    if (porte && emport.pont.is_none()) || !emport.cargaison.is_empty() {
+        ui.label(if porte { "Fret à bord" } else { "Fret à bord : refusé par le serveur avec cet armement" });
         change |= stocks(ui, types, "cargaison", &mut emport.cargaison);
     }
     change

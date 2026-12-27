@@ -171,6 +171,23 @@ fn a_portee(s: &crate::state::ClientState, a: &AeronefVue, r: u16) -> f32 {
     }
 }
 
+/// Ligne du chargement `k` sans bombe de l'avion `a` : sa soute aux passagers et au fret.
+fn ligne_transport(a: &AeronefVue, k: u8, nom: &str) -> Ligne {
+    let pose = a.phase == PhaseVol::Pose;
+    let (etat, couleur) = match (k == a.chargement, a.emport > 0) {
+        (true, true) if pose => ("sa soute se vide ; un dépôt à portée reprend le retardant", AMI),
+        (true, true) => ("pris au prochain poser", AMI),
+        (true, false) => ("en place : des passagers ou du fret", AMI),
+        (false, _) if pose => ("des passagers ou du fret, sans eau ni retardant", PAPIER),
+        (false, _) => ("en vol : choisi pour le prochain poser", DOUX),
+    };
+    let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
+    if k != a.chargement {
+        l.boutons.push(("Prendre".into(), Bouton::Armer(a.numero, k), true));
+    }
+    l
+}
+
 /// Lignes du panneau d'armement d'un avion.
 fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue, t: &Textes) -> Vec<Ligne> {
     let Some(ty) = c.aeronefs().get(usize::from(a.genre)) else { return Vec::new() };
@@ -179,8 +196,16 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
     for (k, ch) in ty.chargements.iter().enumerate() {
         let k = k as u8;
         let nom = t.texte(&format!("chargement-{}", ch.id));
-        let munition = c.bombe(ch.bombe).map(|b| b.munition.0);
-        let (etat, actif, couleur) = if k == a.chargement && a.emport > 0 {
+        let Some(bombe) = ch.bombe else {
+            v.push(ligne_transport(a, k, &nom));
+            continue;
+        };
+        let munition = c.bombe(bombe).map(|b| b.munition.0);
+        // Une soute de transport ne se reprend que vide.
+        let occupe = !ty.transporte(k) && crate::transport::occupe(s, a);
+        let (etat, actif, couleur) = if occupe {
+            ("pas avec des passagers ou du fret à bord".into(), false, DOUX)
+        } else if k == a.chargement && a.emport > 0 {
             (format!("à bord : {}/{}", a.emport, ch.nombre), false, AMI)
         } else if k == a.chargement {
             let stock = munition.map_or(0.0, |r| a_portee(s, a, r));
@@ -198,7 +223,7 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
             }
         };
         let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
-        l.apercu = Sujet::bombe(c, ch.bombe);
+        l.apercu = Sujet::bombe(c, bombe);
         if actif {
             l.boutons.push(("Prendre".into(), Bouton::Armer(a.numero, k), true));
         }
@@ -599,5 +624,39 @@ pub(super) fn dessiner(
         for p in &t.cibles {
             croix(&mut gizmos, *p, ZOMBIE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::tests::bombardier_d_eau;
+
+    #[test]
+    fn l_armement_d_un_bombardier_d_eau_dit_quand_il_transporte() {
+        let s = bombardier_d_eau();
+        let c = s.catalogue.as_ref().unwrap();
+        let t = Textes::new(c);
+        // Texte de chaque chargement, et s'il se prend.
+        let lignes = |a: AeronefVue| -> Vec<(String, bool)> {
+            let v = lignes_armement(&s, &a, c, &t);
+            v[1..3].iter().map(|l| (l.texte.split(" — ").nth(1).unwrap().to_owned(), !l.boutons.is_empty())).collect()
+        };
+        let plein = s.aeronefs[0];
+        assert_eq!(
+            lignes(plein),
+            [
+                ("à bord : 20/20".to_owned(), false),
+                ("des passagers ou du fret, sans eau ni retardant".to_owned(), true)
+            ]
+        );
+        let charge = AeronefVue { emport: 0, chargement: 1, passagers: 8, ..plein };
+        assert_eq!(
+            lignes(charge),
+            [
+                ("pas avec des passagers ou du fret à bord".to_owned(), false),
+                ("en place : des passagers ou du fret".to_owned(), false)
+            ]
+        );
     }
 }

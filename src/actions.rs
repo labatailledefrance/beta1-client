@@ -64,6 +64,7 @@ pub fn nom_tache(t: Tache) -> &'static str {
         Tache::Eteindre => "Éteindre le feu",
         Tache::Instruire => "S'instruire",
         Tache::AttendrePassagers => "Attendre ses passagers",
+        Tache::Reparer => "Réparer",
     }
 }
 

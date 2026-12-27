@@ -232,8 +232,14 @@ mod tests {
     /// Un porte-hélicoptères à deux spots, une frégate sans pont, un hélicoptère, un avion embarqué, deux unités.
     fn types() -> Types {
         let pont = PontEnvol { hauteur: 12.0, spots: vec![[40.0, 5.0], [-20.0, 0.0]], avions: false };
-        let avion =
-            |appontage| TypeAeronef { nom: String::new(), modele: None, chargements: vec![], fret: false, appontage };
+        let avion = |appontage| TypeAeronef {
+            nom: String::new(),
+            modele: None,
+            chargements: vec![],
+            fret: false,
+            vide: None,
+            appontage,
+        };
         let unite = |vehicule| TypeUnite {
             nom: String::new(),
             vehicule,

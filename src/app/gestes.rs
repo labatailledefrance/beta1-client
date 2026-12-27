@@ -123,7 +123,9 @@ impl<'a> Scene<'a> {
             Tache::PorterCorps => Geste::Porte,
             Tache::Batir if !self.chantiers.iter().any(|e| e.contient(u.pos, A_PIED_D_OEUVRE)) => Geste::Attente,
             Tache::Batir if !u.numero.is_multiple_of(3) => Geste::Pelle,
-            Tache::Batir | Tache::TraiterCorps | Tache::Depanner | Tache::RemettreEnRoute => Geste::AGenoux,
+            Tache::Batir | Tache::TraiterCorps | Tache::Depanner | Tache::RemettreEnRoute | Tache::Reparer => {
+                Geste::AGenoux
+            }
             _ if self.actions.get(&u.numero).is_some_and(|a| des_mains(*a)) => Geste::AGenoux,
             _ if infirmier && au_chevet() => Geste::AGenoux,
             _ => Geste::Attente,

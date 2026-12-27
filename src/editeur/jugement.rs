@@ -285,6 +285,7 @@ pub(in crate::editeur) mod tests {
                 sanitaire: false,
                 reaffectation: None,
                 infirmier: false,
+                mecanicien: None,
                 respirateur: false,
                 commandement: 0.0,
                 ravitaillement: 0.0,

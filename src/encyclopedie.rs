@@ -289,6 +289,27 @@ fn gabarit(g: Gabarit) -> &'static str {
     }
 }
 
+/// Ce qu'une unité fait de plus que les autres, sans qu'on le lui ordonne.
+fn metier(s: &mut Section, u: &TypeUnite) {
+    if u.commandement > 0.0 {
+        s.ligne("Soutient le tir et le moral à", distance(u.commandement));
+    }
+    if u.guidage > 0.0 {
+        s.ligne("Guide les frappes à", format!("{}, s'il voit le point visé", distance(u.guidage)));
+    }
+    if u.reconnaissance > 0.0 {
+        s.ligne("Reconnaissance", distance(u.reconnaissance));
+    }
+    if u.respirateur {
+        s.ligne("Appareil respiratoire", "la fumée ne l'intoxique pas");
+    }
+    if let Some(m) = &u.mecanicien {
+        let gain = arrondi(m.gain * 100.0);
+        s.ligne("Répare et entretient à", format!("{}, sans ordre et à l'arrêt", distance(m.portee)));
+        s.ligne("Hâte le travail de", format!("{gain} % chacun, {} au plus par engin", m.equipe));
+    }
+}
+
 /// Qui monte à bord d'un véhicule, qui le conduit, et ce qui leur arrive face aux zombies.
 fn occupants(s: &mut Section, v: &Motorisation) {
     if v.places > 0 {
@@ -634,18 +655,7 @@ impl Livre<'_> {
             let ou = format!("à un dépôt à moins de {}", distance(u.ravitaillement));
             s.ligne("À court et au calme", format!("va se refaire sans ordre {ou}, puis revient"));
         }
-        if u.commandement > 0.0 {
-            s.ligne("Soutient le tir et le moral à", distance(u.commandement));
-        }
-        if u.guidage > 0.0 {
-            s.ligne("Guide les frappes à", format!("{}, s'il voit le point visé", distance(u.guidage)));
-        }
-        if u.reconnaissance > 0.0 {
-            s.ligne("Reconnaissance", distance(u.reconnaissance));
-        }
-        if u.respirateur {
-            s.ligne("Appareil respiratoire", "la fumée ne l'intoxique pas");
-        }
+        metier(&mut s, u);
         if let Some(i) = &u.inventaire {
             let sac = i.sac.map_or(0.0, |x| x.masse);
             s.ligne("Charge portée", format!("{} kg", arrondi(i.porte.masse + sac)));
@@ -735,7 +745,10 @@ impl Livre<'_> {
         let mut chargements = Section::new("Chargements");
         for ch in &x.chargements {
             let nom = self.textes.texte(&format!("chargement-{}", ch.id));
-            chargements.lien(nom, format!("×{}", ch.nombre), entree(Rubrique::Munitions, ch.bombe.0));
+            match ch.bombe {
+                Some(b) => chargements.lien(nom, format!("×{}", ch.nombre), entree(Rubrique::Munitions, b.0)),
+                None => chargements.ligne(&nom, "des passagers ou du fret, avec lui seul"),
+            }
         }
         let mut armes = Section::new("Armes de bord");
         self.armes_de_bord(&mut armes, &x.armes);
@@ -967,7 +980,7 @@ impl Livre<'_> {
         stock.lien(self.nom(e), String::new(), e);
         let aeronefs = self.renvois("Sous les ailes de", Rubrique::Aeronefs, |k| {
             let a = c.aeronefs().get(usize::from(k))?;
-            a.chargements.iter().find(|x| x.bombe.0 == rang).map(|x| format!("×{}", x.nombre))
+            a.chargements.iter().find(|x| x.bombe.is_some_and(|b| b.0 == rang)).map(|x| format!("×{}", x.nombre))
         });
         let armes = self.renvois("Tirée par", Rubrique::Armes, |k| {
             let a = c.armes().get(usize::from(k))?;

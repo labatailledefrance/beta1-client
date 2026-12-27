@@ -485,8 +485,8 @@ dependencies = [
 
 [[package]]
 name = "beta1-common"
-version = "0.167.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.167.0#c217388501b4f79d56a73f7460c2613eab77607c"
+version = "0.168.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.168.0#271fda39361086e35ca7d7e02bf1f457e02bb041"
 dependencies = [
  "blake3",
  "libm",
@@ -6915,9 +6915,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
-version = "0.5.5"
+version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
 
 [[package]]
 name = "zune-jpeg"
