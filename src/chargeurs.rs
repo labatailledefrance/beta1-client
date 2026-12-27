@@ -113,6 +113,11 @@ pub fn couche(c: &Catalogue, t: &TirVue) -> bool {
     balle(c, t).is_some_and(appuyee)
 }
 
+/// Le coup `t` part-il d'une arme à bande, qu'un second peut lui passer ?
+pub fn a_bande(c: &Catalogue, t: &TirVue) -> bool {
+    balle(c, t).is_some_and(|a| a.chargeur >= BIPIED)
+}
+
 /// Le second du soldat d'où part `t`, d'une arme servie à deux : à côté de lui, celui que le serveur a dû choisir (D-02),
 /// d'abord qui porte ses bandes, puis le plus proche ; `None` : il tire seul.
 pub fn second(c: &Catalogue, unites: &[UniteVue], t: &TirVue) -> Option<u32> {
@@ -244,6 +249,7 @@ pub(crate) mod tests {
         assert!(x.0.is_empty());
         assert!(couche(&c, &coup(BREST, 50.0, MITRAILLEUSE)));
         assert!(!couche(&c, &coup(BREST, 50.0, FUSIL)) && !couche(&c, &coup(BREST, 50.0, LANCE)));
+        assert!(a_bande(&c, &coup(BREST, 50.0, MITRAILLEUSE)) && !a_bande(&c, &coup(BREST, 50.0, FUSIL)));
     }
 
     #[test]

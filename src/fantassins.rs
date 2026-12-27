@@ -7,8 +7,10 @@
 //! Animations des personnages humains (beta1-assets, `blender/personnages.py`) :
 //! 0 attente, 1 course, 2 tir, 3 mort, 4 marche (absente : la course, ralentie), 5 à 8 à bord d'un véhicule ouvert, une
 //! par posture, puis les gestes : 9 à la pelle, 10 à genoux à l'ouvrage, 11 tir un genou à terre, 12 sous voile, 13 blessé
-//! étendu, 14 à la lance à incendie, 15 recharger, 16 tir couché. Un personnage d'une ancienne publication, sans gestes, attend ou tire à la place. Le
-//! geste se choisit dans `app::gestes` ; un tireur reste en joue quelques secondes après son dernier coup ([`GARDE`]).
+//! étendu, 14 à la lance à incendie, 15 recharger, 16 tir couché, 17 et 18 un corps sur l'épaule (en marche, à l'arrêt),
+//! 19 tir à l'épaule, 20 à la masse, 21 passer la bande, 22 observer aux jumelles. Un personnage d'une ancienne
+//! publication, sans ces gestes, attend ou tire à la place. Le geste se choisit dans `app::gestes` ; un tireur reste en
+//! joue quelques secondes après son dernier coup ([`GARDE`]).
 //!
 //! Analogie : comme un cache de contenu derrière un proxy, chaque personnage est
 //! demandé une fois, à la première unité qui en a besoin, puis servi à toutes.
@@ -20,6 +22,7 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
 use beta1_common::asset::{IdAsset, Place};
+use beta1_common::geo::cap_radians;
 
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::foule::Vat;
@@ -42,6 +45,10 @@ pub enum Geste {
     TirAGenou,
     /// À plat ventre, l'arme sur son bipied.
     TirCouche,
+    /// À plat ventre, il passe sa bande à la mitrailleuse, dans cette direction (cap, en 1/256 de tour).
+    Bande(u8),
+    /// À plat ventre à côté d'un tireur, les jumelles aux yeux.
+    Jumelles,
     /// Un genou à terre, le lance-roquettes sur l'épaule.
     TirALEpaule,
     /// Au jet de sa lance à incendie.
@@ -49,6 +56,8 @@ pub enum Geste {
     /// Un genou à terre, il change de chargeur : où il en est, en 1/256.
     Recharge(u8),
     Pelle,
+    /// Il plante un piquet à la masse.
+    Masse,
     /// Un genou à terre, les mains à l'ouvrage.
     AGenoux,
     SousVoile,
@@ -76,14 +85,15 @@ impl Geste {
         if vitesse > COURSE { Some(Geste::Course) } else { (vitesse > MARCHE).then_some(Geste::Marche) }
     }
 
-    /// L'arme ou la lance en joue.
+    /// L'arme ou la lance en joue, ou à côté de qui l'a.
     fn en_joue(self) -> bool {
-        matches!(self, Geste::Tir | Geste::TirAGenou | Geste::TirCouche | Geste::TirALEpaule | Geste::Lance)
+        use Geste::*;
+        matches!(self, Tir | TirAGenou | TirCouche | TirALEpaule | Lance | Bande(_) | Jumelles)
     }
 
     /// Temps qu'il reste dans ce geste en joue après son dernier coup (s).
     fn garde(self) -> f32 {
-        if self == Geste::TirCouche { GARDE_COUCHE } else { GARDE }
+        if self.allonge() { GARDE_COUCHE } else { GARDE }
     }
 
     /// Hauteur du canon au-dessus du sol (m) s'il tire baissé ; `None` : debout.
@@ -98,7 +108,15 @@ impl Geste {
 
     /// Le corps à terre de tout son long : il suit la pente du sol.
     pub fn allonge(self) -> bool {
-        matches!(self, Geste::TirCouche | Geste::Etendu)
+        matches!(self, Geste::TirCouche | Geste::Bande(_) | Geste::Jumelles | Geste::Etendu)
+    }
+
+    /// Vers où il est tourné (rad), si ce n'est pas vers là où va son unité.
+    pub fn cap(self) -> Option<f32> {
+        match self {
+            Geste::Bande(cap) => Some(cap_radians(cap)),
+            _ => None,
+        }
     }
 
     /// Rang de l'animation dans un fichier de `n` animations, et vitesse de lecture.
@@ -123,6 +141,9 @@ impl Geste {
             Geste::PorteEnMarche => Geste::Marche.rang(n),
             Geste::Porte => ou(18, 0),
             Geste::TirALEpaule => ou(19, Geste::TirAGenou.rang(n).0),
+            Geste::Masse => ou(20, Geste::Pelle.rang(n).0),
+            Geste::Bande(_) => ou(21, Geste::TirCouche.rang(n).0),
+            Geste::Jumelles => ou(22, Geste::TirCouche.rang(n).0),
         }
     }
 }
@@ -292,6 +313,19 @@ fn charger(
     }
 }
 
+/// Image du fichier `vat` que montre à l'instant `t` (s) le soldat `numero` qui fait `geste` ; `tenu` : il en garde la
+/// première.
+fn image(vat: &Vat, geste: Geste, tenu: bool, numero: u32, t: f32) -> u32 {
+    let (rang, rythme) = geste.rang(vat.animations.len());
+    // Phase propre au soldat : un groupe ne marche pas au pas.
+    let phase = (numero % 97) as f32 * 0.137;
+    match geste {
+        Geste::Recharge(part) => vat.image_part(rang, part),
+        _ if tenu => vat.image_rang(rang, 0.0, false),
+        _ => vat.image_rang(rang, t * rythme + phase, false),
+    }
+}
+
 /// Pose les fantassins de [`PosesFantassins`] (après `dessiner`) : un pool d'entités,
 /// cachées quand leur soldat n'est plus à poser.
 #[allow(clippy::type_complexity)]
@@ -326,16 +360,10 @@ pub(crate) fn poser(
             coups.insert(cle, (p.geste, t));
         }
         let (geste, tenu) = montrer(p.geste, coups.get(&cle), t);
-        let (rang, rythme) = geste.rang(pret.vat.animations.len());
-        // Phase propre au soldat : un groupe ne marche pas au pas.
-        let phase = (p.numero % 97) as f32 * 0.137;
-        let image = match geste {
-            Geste::Recharge(part) => pret.vat.image_part(rang, part),
-            _ => pret.vat.image_rang(rang, if tenu { 0.0 } else { t * rythme + phase }, false),
-        };
         // Pas de teinte (bit 24 nul) : la tenue est celle du personnage.
-        let tag = image & 0xffff;
-        let transform = Transform::from_translation(p.pieds).with_rotation(orientation(p.cap, p.pente));
+        let tag = image(&pret.vat, geste, tenu, p.numero, t) & 0xffff;
+        let cap = geste.cap().unwrap_or(p.cap);
+        let transform = Transform::from_translation(p.pieds).with_rotation(orientation(cap, p.pente));
         let e = *vus.entry(cle).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => commands
@@ -386,6 +414,11 @@ mod tests {
         let couche = (Geste::TirCouche, 10.0);
         assert_eq!(montrer(Geste::Attente, Some(&couche), 18.0), (Geste::TirCouche, true));
         assert_eq!(montrer(Geste::Recharge(8), Some(&coup), 10.5), (Geste::Recharge(8), false));
+        // Son second non plus, tourné comme il l'était.
+        let bande = (Geste::Bande(64), 10.0);
+        let (geste, tenu) = montrer(Geste::Attente, Some(&bande), 18.0);
+        assert!(tenu && geste.cap().is_some_and(|c| (c - std::f32::consts::FRAC_PI_2).abs() < 1e-3), "{geste:?}");
+        assert_eq!(Geste::TirCouche.cap(), None);
     }
 
     #[test]
@@ -402,6 +435,11 @@ mod tests {
         let suite = [Geste::Recharge(0), Geste::TirCouche];
         assert_eq!([17, 15, 9].map(|n| suite.map(|g| g.rang(n).0)), [[15, 16], [0, 11], [0, 2]]);
         assert_eq!(gestes.map(|g| g.rang(9).0), [0, 0, 2, 0, 0, 2]);
+        let derniers = [Geste::TirALEpaule, Geste::Masse, Geste::Bande(0), Geste::Jumelles];
+        assert_eq!(
+            [23, 20, 9].map(|n| derniers.map(|g| g.rang(n).0)),
+            [[19, 20, 21, 22], [19, 9, 16, 16], [2, 0, 2, 2]]
+        );
     }
 
     #[test]

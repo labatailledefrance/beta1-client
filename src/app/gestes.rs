@@ -3,17 +3,19 @@
 //!
 //! - À l'arrêt seulement : en route, il marche ou court.
 //! - Il bâtit à pied d'œuvre d'un chantier qui avance ; devant un chantier bloqué, il attend.
-//! - Entre deux gestes possibles (la pelle ou les mains, le tir debout ou un genou à terre), son numéro choisit : un groupe
-//!   n'est pas au garde-à-vous, et chacun garde le sien.
+//! - Entre plusieurs gestes possibles (la pelle, la masse ou les mains, le tir debout ou un genou à terre), son numéro
+//!   choisit : un groupe n'est pas au garde-à-vous, et chacun garde le sien. Pour remuer de la terre, pas de masse.
 //! - Une arme sur bipied ou servie à deux se tire à plat ventre, au loin et sans rien devant, et le second du tireur se
-//!   couche à côté de lui ; un lance-roquettes se tire sur l'épaule ; un fusil se recharge un genou à terre, au bout de son
-//!   chargeur ([`crate::chargeurs`]).
+//!   couche à côté de lui : tourné vers une mitrailleuse, il lui passe sa bande ; près d'un tireur d'élite, il observe aux
+//!   jumelles ; il ne prend son fusil que s'il tire lui-même. Un lance-roquettes se tire sur l'épaule ; un fusil se
+//!   recharge un genou à terre, au bout de son chargeur ([`crate::chargeurs`]).
 //! - Celui qui porte un corps l'a sur l'épaule, en route comme à l'arrêt.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::emprise::Emprise;
+use beta1_common::geo::cap_octet;
 use beta1_common::protocol::{ConstructionVue, GenreAction, S_GRAVE, S_OPERE, Tache, TirVue, UniteVue};
 
 use super::*;
@@ -48,16 +50,16 @@ enum Tir {
 pub(super) struct Scene<'a> {
     /// D'où partent les tirs de la dernière seconde.
     tirs: Vec<(Pos, Tir)>,
-    /// Les seconds des tireurs couchés.
-    seconds: HashSet<u32>,
+    /// Les seconds des tireurs couchés, et ce qu'ils font près d'eux.
+    seconds: HashMap<u32, Geste>,
     /// Ceux qui rechargent, et où ils en sont, en 1/256.
     rechargent: HashMap<u32, u8>,
     /// Constructions et chantiers des tiles proches.
     constructions: Option<(&'a Catalogue, &'a BTreeMap<TileId, Vec<ConstructionVue>>)>,
     /// Actions en cours, par numéro d'unité.
     actions: HashMap<u32, GenreAction>,
-    /// Chantiers, réparations et démontages qui avancent.
-    chantiers: Vec<Emprise>,
+    /// Chantiers, réparations et démontages qui avancent, [de terre](crate::constructions::de_terre) ou non.
+    chantiers: Vec<(Emprise, bool)>,
     /// Blessés graves à terre.
     blesses: Vec<Pos>,
 }
@@ -77,12 +79,12 @@ impl<'a> Scene<'a> {
         let chantiers = state.constructions.iter().flat_map(|(tile, l)| {
             l.iter().filter(|x| crate::constructions::avance(x)).filter_map(|x| {
                 let t = c.constructions().get(usize::from(x.genre))?;
-                Some(Emprise::de(t, Pos { tile: *tile, local: x.local }, x.cap))
+                Some((Emprise::de(t, Pos { tile: *tile, local: x.local }, x.cap), crate::constructions::de_terre(t)))
             })
         });
         let mut scene = Scene {
             tirs: state.tirs.iter().filter(|(_, recu)| recent(*recu)).map(|(t, _)| (t.de, tir(t))).collect(),
-            seconds: HashSet::new(),
+            seconds: HashMap::new(),
             rechargent: state.chargeurs.rechargent(c, serveur),
             constructions: Some((c, &state.constructions)),
             actions: state.actions.iter().map(|a| (a.numero, a.genre)).collect(),
@@ -91,7 +93,7 @@ impl<'a> Scene<'a> {
         };
         let recents = state.tirs.iter().filter(|(t, recu)| recent(*recu) && tir(t) == Tir::Couche);
         let couches = recents.filter(|(t, _)| scene.degage(t.de));
-        scene.seconds = couches.filter_map(|(t, _)| crate::chargeurs::second(c, &state.unites, t)).collect();
+        scene.seconds = couches.filter_map(|(t, _)| pres_du_tireur(c, &state.unites, t)).collect();
         scene
     }
 
@@ -103,8 +105,9 @@ impl<'a> Scene<'a> {
         if etendu(u) {
             return Geste::Etendu;
         }
-        if self.seconds.contains(&u.numero) && !perche && self.degage(u.pos) {
-            return Geste::TirCouche;
+        if let Some(g) = self.seconds.get(&u.numero).filter(|_| !perche && self.degage(u.pos)) {
+            let tire = self.tirs.iter().any(|(p, tir)| *tir == Tir::Autre && p.distance(u.pos) < TIREUR);
+            return if tire { Geste::TirCouche } else { *g };
         }
         if let Some(part) = self.rechargent.get(&u.numero) {
             return Geste::Recharge(*part);
@@ -121,14 +124,21 @@ impl<'a> Scene<'a> {
         let au_chevet = || self.blesses.iter().any(|p| p.distance(u.pos) < CHEVET);
         match u.tache {
             Tache::PorterCorps => Geste::Porte,
-            Tache::Batir if !self.chantiers.iter().any(|e| e.contient(u.pos, A_PIED_D_OEUVRE)) => Geste::Attente,
-            Tache::Batir if !u.numero.is_multiple_of(3) => Geste::Pelle,
-            Tache::Batir | Tache::TraiterCorps | Tache::Depanner | Tache::RemettreEnRoute | Tache::Reparer => {
-                Geste::AGenoux
-            }
+            Tache::Batir => self.batir(u),
+            Tache::TraiterCorps | Tache::Depanner | Tache::RemettreEnRoute | Tache::Reparer => Geste::AGenoux,
             _ if self.actions.get(&u.numero).is_some_and(|a| des_mains(*a)) => Geste::AGenoux,
             _ if infirmier && au_chevet() => Geste::AGenoux,
             _ => Geste::Attente,
+        }
+    }
+
+    /// Ce que fait le bâtisseur `u` sur son chantier.
+    fn batir(&self, u: &UniteVue) -> Geste {
+        match self.chantiers.iter().find(|(e, _)| e.contient(u.pos, A_PIED_D_OEUVRE)) {
+            None => Geste::Attente,
+            Some(_) if u.numero.is_multiple_of(3) => Geste::AGenoux,
+            Some((_, false)) if u.numero % 3 == 1 => Geste::Masse,
+            Some(_) => Geste::Pelle,
         }
     }
 
@@ -141,6 +151,17 @@ impl<'a> Scene<'a> {
         };
         !tiles.get(&p.tile).is_some_and(|l| l.iter().any(autour))
     }
+}
+
+/// Le second du tireur couché d'où part `t`, et ce qu'il fait : il passe la bande, tourné vers l'arme, ou il observe.
+fn pres_du_tireur(c: &Catalogue, unites: &[UniteVue], t: &TirVue) -> Option<(u32, Geste)> {
+    let numero = crate::chargeurs::second(c, unites, t)?;
+    if !crate::chargeurs::a_bande(c, t) {
+        return Some((numero, Geste::Jumelles));
+    }
+    let second = unites.iter().find(|u| u.numero == numero)?;
+    let [x, y] = second.pos.vector_to(t.de);
+    Some((numero, Geste::Bande(cap_octet(y.atan2(x)))))
 }
 
 /// Blessé grave, ou sur la table d'opération : il ne se tient pas debout.
@@ -248,12 +269,24 @@ mod tests {
                 ..ClientState::default()
             };
             let scene = Scene::de(&s, true, 0.0);
-            let geste = |x: &UniteVue| scene.geste(x, 0.0, false, false) == Geste::TirCouche;
-            s.unites.iter().map(geste).collect::<Vec<_>>()
+            let bande = scene.geste(&s.unites[1], 0.0, false, false);
+            (bande, s.unites.iter().map(|x| scene.geste(x, 0.0, false, false).allonge()).collect::<Vec<_>>())
         };
-        assert_eq!(couches(true, 80.0), [true, true, false], "le plus proche, et lui seul");
-        assert_eq!(couches(false, 80.0), [true, false, false], "il tire seul");
-        assert_eq!(couches(true, 20.0), [false; 3], "de près, personne ne se couche");
+        let (geste, a_terre) = couches(true, 80.0);
+        assert_eq!(a_terre, [true, true, false], "le plus proche, et lui seul");
+        assert_eq!(geste, Geste::Bande(128), "tourné vers l'arme, à l'ouest");
+        assert_eq!(couches(false, 80.0).1, [true, false, false], "il tire seul");
+        assert_eq!(couches(true, 20.0).1, [false; 3], "de près, personne ne se couche");
+    }
+
+    #[test]
+    fn le_second_n_observe_que_s_il_ne_tire_pas() {
+        let seconds = HashMap::from([(3, Geste::Jumelles)]);
+        let scene = |tirs| Scene { tirs, seconds: seconds.clone(), ..Scene::default() };
+        let geste = |tirs, x| scene(tirs).geste(&u(3, 1, [x, 0.0]), 0.0, false, false);
+        assert_eq!(geste(vec![(BREST, Tir::Couche)], 1.0), Geste::Jumelles, "le coup est celui du tireur");
+        assert_eq!(geste(vec![(BREST, Tir::Autre)], 1.0), Geste::TirCouche);
+        assert_eq!(geste(vec![(BREST, Tir::Autre)], 6.0), Geste::Jumelles, "un autre a tiré");
     }
 
     #[test]
@@ -267,9 +300,11 @@ mod tests {
     #[test]
     fn il_batit_un_chantier_qui_avance() {
         let batir = |numero, x| UniteVue { tache: Tache::Batir, ..u(numero, 0, [x, 0.0]) };
-        let s = Scene { chantiers: vec![Emprise::new(BREST, 0, 6.0, 4.0)], ..Scene::default() };
-        assert_eq!(s.geste(&batir(1, 5.0), 0.0, false, false), Geste::Pelle);
-        assert_eq!(s.geste(&batir(3, 5.0), 0.0, false, false), Geste::AGenoux);
+        let chantier = |terre| Scene { chantiers: vec![(Emprise::new(BREST, 0, 6.0, 4.0), terre)], ..Scene::default() };
+        let gestes = |terre| [1, 2, 3].map(|n| chantier(terre).geste(&batir(n, 5.0), 0.0, false, false));
+        assert_eq!(gestes(false), [Geste::Masse, Geste::Pelle, Geste::AGenoux]);
+        assert_eq!(gestes(true), [Geste::Pelle, Geste::Pelle, Geste::AGenoux], "de la terre");
+        let s = chantier(false);
         assert_eq!(s.geste(&batir(1, 12.0), 0.0, false, false), Geste::Attente, "pas à pied d'œuvre");
         assert_eq!(Scene::default().geste(&batir(1, 5.0), 0.0, false, false), Geste::Attente, "chantier bloqué");
     }

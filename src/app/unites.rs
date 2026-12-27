@@ -134,7 +134,7 @@ impl Unites<'_> {
         let personnage = modele_unite(self.state, u.genre).unwrap_or(DEFAUT);
         if modeles.fantassins.a_modele(personnage) {
             let modele = personnage.to_owned();
-            let pente = if geste.allonge() { self.pente(u.pos, cap) } else { 0.0 };
+            let pente = if geste.allonge() { self.pente(u.pos, geste.cap().unwrap_or(cap)) } else { 0.0 };
             let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds: c, cap, pente, geste };
             modeles.poses_fantassins.push(pose);
             if !self.cercles {

@@ -121,10 +121,10 @@ fn chantiers<'a>(etat: &'a ClientState, v: &Vue, ici: &impl Fn(Pos, f32) -> Ecou
     outils.chain(forts(engins.map(|x| (x.volume, x)).collect(), 2)).collect()
 }
 
-/// L'outil qu'on entend sur le chantier `numero` : la pelle pour la terre et les pistes, sinon l'un ou l'autre.
+/// L'outil qu'on entend sur le chantier `numero` : la pelle pour la terre, sinon l'un ou l'autre.
 fn outil(t: &TypeConstruction, numero: u32) -> &'static str {
     match numero % 3 {
-        _ if t.terrassement.is_some() || t.piste.is_some() => "chantier-pelle",
+        _ if crate::constructions::de_terre(t) => "chantier-pelle",
         0 => "chantier-scie",
         1 => "chantier-pelle",
         _ => "chantier-marteau",
