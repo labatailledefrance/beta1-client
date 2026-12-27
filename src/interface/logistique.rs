@@ -321,12 +321,16 @@ pub(super) fn dessiner(
     let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     let couleur = CUIVRE.with_alpha(0.8);
+    // Autour de la vue, le cercle suit le sol ; plus loin, sa pente ne se voit pas.
+    let suivi = |d: &DepotVue| relief.is_some() && v.centre.distance(d.pos) < d.rayon + 3.0 * v.distance(f.height());
     for d in &state.0.depots {
         let c = sol(v, relief, d.pos);
         let x = (10.0 * v.echelle).max(3.0);
         if d.ferme {
             // Barré d'une croix, sans rayon : rien ne s'y prend.
             gizmos.line(c + Vec3::new(-x, x, 0.0), c + Vec3::new(x, -x, 0.0), couleur);
+        } else if suivi(d) {
+            super::monde::cercle_au_sol(&mut gizmos, v, relief, d.pos, d.rayon, couleur.with_alpha(0.45));
         } else {
             gizmos.circle(Isometry3d::from_translation(c), d.rayon, couleur.with_alpha(0.45)).resolution(64);
         }

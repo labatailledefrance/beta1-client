@@ -423,8 +423,7 @@ fn etiqueter(
                 }
                 *affichee = Some(*k);
                 // Le centre de l'étiquette : `UiTransform` la décale de la moitié de sa taille.
-                n.left = px(s.x);
-                n.top = px(s.y);
+                crate::charte::placer(&mut n, *s);
                 if *vis != Visibility::Inherited {
                     *vis = Visibility::Inherited;
                 }

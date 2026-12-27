@@ -446,8 +446,10 @@ fn minicarte(
     let [gauche, large] = dedans(x * l, part(f.width(), e.taille[0]) * l, l);
     let [haut, hauteur] = dedans(y * ht, part(f.height(), e.taille[1]) * ht, ht);
     if let Ok(mut cn) = cadre.single_mut() {
-        (cn.left, cn.width) = (px(gauche), px(large));
-        (cn.top, cn.height) = (px(haut), px(hauteur));
+        let voulu = (px(gauche), px(large), px(haut), px(hauteur));
+        if (cn.left, cn.width, cn.top, cn.height) != voulu {
+            (cn.left, cn.width, cn.top, cn.height) = voulu;
+        }
     }
 }
 

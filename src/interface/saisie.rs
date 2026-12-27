@@ -89,6 +89,14 @@ impl SaisieOrdre {
     }
 }
 
+/// Ferme la liste des lots, et oublie ce qu'on y a choisi. Appelée à chaque image hors de Commandement : déjà fermée, elle
+/// ne s'écrit pas, sinon tout ce qui guette la saisie se referait.
+pub(super) fn fermer_les_lots(mut s: Mut<SaisieOrdre>) {
+    if s.choisir_lot || s.lot.is_some() || s.ravitailler.is_some() || s.largage {
+        (s.choisir_lot, s.lot, s.ravitailler, s.largage) = (false, None, None, false);
+    }
+}
+
 /// Ce que le clavier ou le clic dans le monde change à la saisie.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Saisir {

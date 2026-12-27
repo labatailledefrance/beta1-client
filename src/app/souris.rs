@@ -652,13 +652,12 @@ pub(super) fn cadre_selection(
     match sel.rectangle {
         Some((a, b)) => {
             let (min, max) = (a.min(b), a.max(b));
-            n.display = Display::Flex;
             let k = crate::accessibilite::echelle_ui();
-            n.left = px(min.x / k);
-            n.top = px(min.y / k);
+            crate::charte::placer(&mut n, min / k);
             n.width = px((max.x - min.x) / k);
             n.height = px((max.y - min.y) / k);
         }
-        None => n.display = Display::None,
+        None if n.display != Display::None => n.display = Display::None,
+        None => {}
     }
 }

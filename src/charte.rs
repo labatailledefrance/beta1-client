@@ -137,6 +137,15 @@ pub fn titre(t: &str, taille: f32) -> impl Bundle {
     (Text::new(t.to_uppercase()), Style::Titre(taille), TextColor(PAPIER))
 }
 
+/// Montre `n`, son coin en haut à gauche à `coin` (px d'interface). Rien ne s'écrit quand rien ne change : un `Node`
+/// touché fait refaire sa mise en page.
+pub fn placer(n: &mut Mut<Node>, coin: Vec2) {
+    let voulu = (Display::Flex, px(coin.x), px(coin.y));
+    if (n.display, n.left, n.top) != voulu {
+        (n.display, n.left, n.top) = voulu;
+    }
+}
+
 /// Cartouche, filet extérieur : `node` porte la position et la taille.
 pub fn cartouche(mut node: Node) -> impl Bundle {
     node.border = UiRect::all(px(1));

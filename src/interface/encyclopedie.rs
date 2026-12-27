@@ -86,7 +86,8 @@ pub(super) fn poser(commands: &mut Commands) {
         ..default()
     };
     let e = panneau(commands, noeud, (PanneauMenu(MenuBarre::Encyclopedie), SousBandeau, GlobalZIndex(8)));
-    commands.entity(e).with_children(|p| {
+    // Longue à lire : opaque, rien du jeu ne passe sous le texte.
+    commands.entity(e).insert(BackgroundColor(ENCRE)).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {
             i.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|t| {
                 t.spawn(titre("Encyclopédie", 24.0));

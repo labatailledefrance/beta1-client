@@ -158,7 +158,7 @@ fn montrer(
     if texte.0 != voulu {
         texte.0 = voulu;
     }
-    (noeud.display, noeud.left, noeud.top) = (Display::Flex, px(ecran.x), px(ecran.y));
+    crate::charte::placer(&mut noeud, ecran);
 }
 
 #[cfg(test)]

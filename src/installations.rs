@@ -113,7 +113,7 @@ fn dessiner(
         texte.0 = voulu;
     }
     let echelle = crate::accessibilite::echelle_ui();
-    (noeud.left, noeud.top) = (px(ecran.x / echelle + 14.0), px(ecran.y / echelle + 10.0));
+    crate::charte::placer(&mut noeud, ecran / echelle + Vec2::new(14.0, 10.0));
     vis.set_if_neq(Visibility::Inherited);
 }
 

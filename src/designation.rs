@@ -1144,9 +1144,11 @@ pub fn cerner_icone(
     };
     let k = crate::accessibilite::echelle_ui();
     let cote = Vec2::new(crate::positions::LARGEUR + 10.0, crate::positions::HAUTEUR + 10.0) * marge;
-    (n.left, n.top) = (px(c.x / k - cote.x / 2.0), px(c.y / k - cote.y / 2.0));
-    (n.width, n.height, n.display) = (px(cote.x), px(cote.y), Display::Flex);
-    *bord = BorderColor::all(PAPIER.with_alpha(alpha));
+    crate::charte::placer(&mut n, c / k - cote / 2.0);
+    if (n.width, n.height) != (px(cote.x), px(cote.y)) {
+        (n.width, n.height) = (px(cote.x), px(cote.y));
+    }
+    bord.set_if_neq(BorderColor::all(PAPIER.with_alpha(alpha)));
 }
 
 /// Texte de la bulle : l'ordre, le bouton quand c'est le droit, et l'état de ce qu'on remettrait en route.
@@ -1176,8 +1178,7 @@ pub fn suivre_curseur(
         return;
     };
     let k = crate::accessibilite::echelle_ui();
-    (n.left, n.top) = (px(c.x / k + 24.0), px(c.y / k + 26.0));
-    n.display = Display::Flex;
+    crate::charte::placer(&mut n, c / k + Vec2::new(24.0, 26.0));
     if let Some((mut t, mut couleur)) = enfants.first().and_then(|e| textes.get_mut(*e).ok()) {
         if t.0 != texte {
             t.0 = texte;

@@ -16,10 +16,10 @@ jobs:
       # Vraies tiles de Brest, comme pour la CI.
       # Le jeu d'essai de la chaîne, et les parties enregistrées par la CI du serveur.
       donnees: |
-        https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-7e2439bd6593/essai-brest.tar.zst
+        https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-71a8ea8afade/essai-brest.tar.zst
         https://github.com/labatailledefrance/beta1-server/releases/download/partie-8b9bc5aa6931/essai-partie.tar.zst
       donnees-sha256: |
-        887ce3341aa6f9b8023b843ae081f67024c41c4e626dc54e402f290c1cf5c3ce
+        e097f05e094d22b943ab655b0028d6433cf46a0de1079bcae27ee3a8793af9b3
         862a24ae8f74281de0257d1bf3cf5f10b79b8fafaa6415b2a42051176661f596
     permissions:
       contents: read

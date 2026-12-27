@@ -1,22 +1,26 @@
-//! Cratères, terrassements et ponts tombés, posés dans le monde (B-05) : le relief proche des tiles
-//! façonnées se refait ([`crate::crateres`]), et le matériau des routes est **percé** où il n'y a plus
-//! de chaussée.
+//! Cratères, terrassements, plaques au sol et ponts tombés, posés dans le monde (B-05) : le relief proche des tiles
+//! façonnées se refait ([`crate::crateres`]), le relief lointain passe sous les plaques, rien ne pousse plus sous une
+//! construction, et le matériau des routes est **percé** où il n'y a plus de chaussée.
 //!
 //! Percer dans le shader évite de garder en mémoire les maillages des routes pour les recouper : la
 //! liste des trous les plus proches suffit, revue quand elle change.
 
 use std::sync::Arc;
 
+use beta1_common::catalogue::TypeConstruction;
 use beta1_common::emprise::Emprise;
-use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::PONT_DETRUIT;
+use beta1_common::geo::{Pos, TILE_SIZE, TileId};
+use beta1_common::piste::tiles_autour;
+use beta1_common::protocol::{BATIE, PONT_DETRUIT};
+use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
 use super::{Terrain, Tuile};
-use crate::crateres::Trous;
+use crate::crateres::{Trous, plaques_proches};
 use crate::rendu::{MatRoute, TROUS};
 use crate::state::ClientState;
-use crate::terrassements::tranchees;
+use crate::tabliers::Tablier;
+use crate::terrassements::{Constructions, tranchees};
 use crate::vue::Vue;
 
 /// Au-dessus et au-dessous du sol d'un cratère, ce qu'il perce (m) : sa chaussée, pas le pont qui
@@ -27,6 +31,8 @@ const EPAISSEUR: f32 = 1.5;
 const TRAVEE: [f32; 2] = [3.0, 12.0];
 /// Ce qu'une tranchée perce de plus que sa demi-largeur (m) : la chaussée casse à son bord, pas dans son flanc.
 const BORD: f32 = 0.3;
+/// Bande autour d'une construction où rien ne pousse (m) : un buisson planté là la traverserait.
+const TOUFFE: f32 = 1.0;
 /// Pas du relevé du sol le long d'une tranchée (m).
 const PAS_TRANCHEE: f32 = 8.0;
 
@@ -38,7 +44,28 @@ pub(super) struct Creuse {
     /// Ceux qui la touchent.
     pub trous: Option<Arc<Trous>>,
     /// Le relief proche ne les montre pas encore.
-    pub a_refaire: bool,
+    a_refaire: bool,
+    /// Plaques sous lesquelles passe son relief lointain, et s'il ne le montre pas encore.
+    pub plaques: Vec<Tablier>,
+    a_refaire_de_loin: bool,
+    /// Cases que couvrent des constructions, déjà défrichées.
+    couvertes: HashSet<u32>,
+}
+
+impl Creuse {
+    /// Le relief du niveau `niveau` ne montre pas encore ce qui le façonne.
+    pub fn a_refaire(&self, niveau: Option<u8>) -> bool {
+        niveau.is_some_and(|n| if n == 0 { self.a_refaire } else { self.a_refaire_de_loin })
+    }
+
+    /// Il vient d'être refait.
+    pub fn refait(&mut self, niveau: u8) {
+        if niveau == 0 {
+            self.a_refaire = false;
+        } else {
+            self.a_refaire_de_loin = false;
+        }
+    }
 }
 
 /// Tranchées des fossés bâtis, et la version des constructions dont elles viennent.
@@ -48,8 +75,24 @@ pub(super) struct Tranchees {
     liste: Vec<Emprise>,
 }
 
-/// Chaque tile prête prend ses cratères, ses terrassements et ses plaques au sol quand il y en a de nouveaux, ou quand
-/// elle arrive.
+/// Cases de la tile `id` où une construction est bâtie, d'ici ou d'une voisine, et la bande qui l'entoure.
+fn couvertes(constructions: &Constructions, types: &[TypeConstruction], id: TileId) -> HashSet<u32> {
+    let mut cases = HashSet::new();
+    let toutes = tiles_autour(id).flat_map(|v| constructions.get(&v).into_iter().flatten().map(move |c| (v, c)));
+    for (tile, c) in toutes.filter(|(_, c)| c.avancement == BATIE) {
+        let Some(t) = types.get(usize::from(c.genre)) else { continue };
+        let e = Emprise::de(t, Pos { tile, local: c.local }, c.cap);
+        let e = Emprise { demi: e.demi.map(|d| d + TOUFFE), ..e };
+        let (d, rayon) = (Pos { tile: id, local: [0.0; 2] }.vector_to(e.centre), e.demi[0].hypot(e.demi[1]));
+        if d.iter().all(|x| x.abs() < TILE_SIZE / 2.0 + rayon) {
+            cases.extend(e.cases().into_iter().filter(|(t, _)| *t == id).map(|(_, k)| k as u32));
+        }
+    }
+    cases
+}
+
+/// Chaque tile prête prend ses cratères, ses terrassements, ses plaques au sol et ses constructions quand il y en a de
+/// nouveaux, ou quand elle arrive.
 pub(super) fn creuser(t: &mut Terrain, etat: &ClientState) {
     let regles = etat.catalogue.as_ref().and_then(|c| c.crateres());
     let types = etat.catalogue.as_ref().map_or(&[][..], |c| c.constructions());
@@ -62,7 +105,21 @@ pub(super) fn creuser(t: &mut Terrain, etat: &ClientState) {
         if creuse.version == Some(version) {
             continue;
         }
-        creuse.version = Some(version);
+        let avant = creuse.version.replace(version);
+        if avant.is_none_or(|v| v.1 != version.1)
+            && let Some(f) = foret
+        {
+            let cases = couvertes(&etat.constructions, types, *id);
+            if cases != creuse.couvertes {
+                f.defricher(&cases);
+                creuse.couvertes = cases;
+            }
+        }
+        if avant.is_none_or(|v| v.2 != version.2) {
+            let plaques = plaques_proches(&t.tabliers.plaques, *id);
+            creuse.a_refaire_de_loin |= plaques != creuse.plaques;
+            creuse.plaques = plaques;
+        }
         let faconnes = Trous::new(*id).crateres(&etat.coupures, regles).terrassements(&etat.constructions, types);
         let trous = faconnes.aplani(&t.tabliers.plaques, sol).utiles();
         if trous.as_ref() != creuse.trous.as_deref() {
@@ -170,7 +227,7 @@ mod tests {
     }
 
     fn a_refaire(t: &Terrain, id: TileId) -> bool {
-        matches!(t.tiles.get(&id), Some(Tuile::Prete { creuse, .. }) if creuse.a_refaire)
+        matches!(t.tiles.get(&id), Some(Tuile::Prete { creuse, .. }) if creuse.a_refaire(Some(0)))
     }
 
     #[test]
@@ -208,6 +265,13 @@ mod tests {
         t.tabliers.version = 1;
         creuser(&mut t, &e);
         assert!(a_refaire(&t, id), "le relief est à refaire dessous");
+        let de_loin = |t: &mut Terrain| {
+            let Some(Tuile::Prete { creuse, .. }) = t.tiles.get_mut(&id) else { panic!("tile absente") };
+            let a_refaire = [Some(1), Some(3), None].map(|n| creuse.a_refaire(n));
+            creuse.refait(2);
+            (a_refaire, creuse.a_refaire(Some(1)), creuse.a_refaire(Some(0)))
+        };
+        assert_eq!(de_loin(&mut t), ([true, true, false], false, true), "de loin aussi, puis de près seulement");
         assert!((t.altitude(p).unwrap() - (avant - 0.44)).abs() < 1e-3, "sur la plaque");
         assert!((t.altitude(bord).unwrap() - berme.min(avant - 0.48)).abs() < 1e-3, "à côté, le sol aplani");
         // Un modèle y pose le pied ; un tracé passe un peu au-dessus.
@@ -219,6 +283,35 @@ mod tests {
         t.tabliers.version = 2;
         creuser(&mut t, &e);
         assert_eq!((t.altitude(p), t.altitude(bord)), (Some(avant), Some(berme)));
+    }
+
+    #[test]
+    fn rien_ne_pousse_sous_une_construction() {
+        use beta1_common::protocol::{ConstructionVue, INTACTE};
+        let id = tile_en(146);
+        let types = crate::constructions::tests::types();
+        let vue = |x: f32, avancement| ConstructionVue {
+            numero: 1,
+            genre: 0,
+            local: [x, 0.0],
+            cap: 0,
+            niveau: 0,
+            avancement,
+            drapeaux: 0,
+            vie: INTACTE,
+        };
+        let cases = |x: f32, avancement, ou: TileId| {
+            let posees = Constructions::from([(ou, vec![vue(x, avancement)])]);
+            couvertes(&posees, &types, id)
+        };
+        let ici = cases(40.0, BATIE, id);
+        assert!(ici.contains(&crate::arbres::case([40.0, 0.0])) && !ici.contains(&crate::arbres::case([60.0, 0.0])));
+        assert!(cases(40.0, 100, id).is_empty(), "un chantier n'a encore rien défriché");
+        // Posée chez la voisine, contre le bord : elle déborde ici.
+        let voisine = tile_en(145);
+        let bord = cases(499.0, BATIE, voisine);
+        assert!(!bord.is_empty() && bord.contains(&crate::arbres::case([-499.0, 0.0])), "{bord:?}");
+        assert!(cases(400.0, BATIE, voisine).is_empty());
     }
 
     #[test]

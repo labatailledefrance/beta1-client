@@ -12,6 +12,7 @@
 //! Analogie : un correctif appliqué à la volée sur un fichier publié ; le fichier, lui, ne change pas.
 
 use std::collections::BTreeMap;
+use std::f32::consts::SQRT_2;
 
 use beta1_common::catalogue::{ReglesCrateres, Remise, TypeConstruction};
 use beta1_common::crateres;
@@ -111,6 +112,47 @@ pub fn mailler(sol: &Sol, niveau: u8, hauteur: f32, trous: Option<&Trous>) -> Ma
     let mut m = relief::mailler(sol, niveau, hauteur, |c| !t.carreaux.contains_key(&c));
     t.creuser(&mut m, sol, hauteur);
     m
+}
+
+/// Plaques que le relief de la tile `tile` pourrait traverser, vu de loin : à moins d'un de ses plus grands carreaux.
+pub fn plaques_proches(plaques: &[Tablier], tile: TileId) -> Vec<Tablier> {
+    let marge = PAS * relief::saut(u8::MAX) as f32 * SQRT_2;
+    let proche = |x: &&Tablier| {
+        let (c, e) = (Pos { tile, local: [0.0; 2] }.vector_to(x.emprise.centre), x.etendue());
+        x.au_sol && (0..2).all(|k| c[k].abs() < DEMI + e[k] + marge)
+    };
+    plaques.iter().filter(proche).copied().collect()
+}
+
+/// Le relief de la tile `tile` à maillage lâche (`niveau` 1 et plus), ses nœuds passés sous les `plaques` : ceux des
+/// carreaux que touche une plaque sont sous son plan, et les triangles entre eux aussi. `None` : rien ne la traverse.
+pub fn abaisser(tile: TileId, sol: &Sol, niveau: u8, plaques: &[Tablier]) -> Option<Sol> {
+    if niveau == 0 {
+        return None;
+    }
+    let s = relief::saut(niveau);
+    let pas = PAS * s as f32;
+    let marge = pas * SQRT_2;
+    let mut bas: Vec<(usize, f32)> = Vec::new();
+    for x in plaques {
+        let (c, e) = (Pos { tile, local: [0.0; 2] }.vector_to(x.emprise.centre), x.etendue());
+        let rangs = |k: usize| {
+            let [de, a] = [-1.0, 1.0].map(|cote| (c[k] + cote * (e[k] + marge * SQRT_2) + DEMI) / pas);
+            de.ceil().max(0.0) as usize..=a.floor().clamp(0.0, ((COTE - 1) / s) as f32) as usize
+        };
+        for (i, j) in rangs(1).flat_map(|j| rangs(0).map(move |i| (i, j))) {
+            let k = j * s * COTE + i * s;
+            let l = [i as f32 * pas - DEMI, j as f32 * pas - DEMI];
+            bas.extend(x.plan(Pos { tile, local: l }, marge).filter(|z| sol.alt[k] > *z).map(|z| (k, z)));
+        }
+    }
+    (!bas.is_empty()).then(|| {
+        let mut sol = sol.clone();
+        for (k, z) in bas {
+            sol.alt[k] = sol.alt[k].min(z);
+        }
+        sol
+    })
 }
 
 impl Trous {
@@ -283,6 +325,7 @@ impl Trous {
 #[cfg(test)]
 pub(crate) mod tests {
     use beta1_common::protocol::CratereVue;
+    use bevy::math::Vec3;
 
     use super::*;
 
@@ -425,6 +468,43 @@ pub(crate) mod tests {
         let nord = faconne(TileId { ix: 146, iy: 6838 }).unwrap();
         assert_eq!((nord.denivele([1.0, -500.0], 10.0), t.denivele([1.0, 500.0], 10.0)), (-2.0, -2.0));
         assert!(faconne(TileId { ix: 145, iy: 6837 }).is_none());
+    }
+
+    #[test]
+    fn de_loin_non_plus_rien_ne_traverse_une_plaque() {
+        let ici = Pos { tile: T, local: [93.0, -61.0] };
+        let emprise = Emprise::new(ici, 20, 60.0, 50.0);
+        let plaque = Tablier { emprise, base: 11.0, pente: 0.03, hauteur: 0.06, rampe: 0.0, au_sol: true };
+        // Des sillons de deux mètres : la plaque en coupe les crêtes.
+        let mut sol = plat(10.0);
+        for (k, z) in sol.alt.iter_mut().enumerate() {
+            *z += ((k % COTE) as f32 * 0.9).sin() + ((k / COTE) as f32 * 0.7).cos();
+        }
+        let proches = plaques_proches(&[plaque], T);
+        assert_eq!(proches, [plaque]);
+        for niveau in 1..4 {
+            let abaisse = abaisser(T, &sol, niveau, &proches).unwrap();
+            let m = mailler(&abaisse, niveau, 30.0, None);
+            // Chaque triangle, en quinze points.
+            let p = |k: u32| Vec3::from(m.positions[k as usize]);
+            for t in m.indices.chunks(3).map(|t| [p(t[0]), p(t[1]), p(t[2])]) {
+                for (a, b) in (0..=4).flat_map(|a| (0..=4 - a).map(move |b| (a as f32 / 4.0, b as f32 / 4.0))) {
+                    let q = t[0] * a + t[1] * b + t[2] * (1.0 - a - b);
+                    if let Some(z) = plaque.altitude(Pos { tile: T, local: [q.x, q.y] }) {
+                        assert!(q.z < z, "niveau {niveau} : le relief à {} sur la plaque à {z}, en {q}", q.z);
+                    }
+                }
+            }
+            let loin = |s: &Sol| s.altitude([-300.0, 300.0]);
+            assert_eq!(loin(&abaisse), loin(&sol), "intact plus loin");
+        }
+        assert!(abaisser(T, &sol, 0, &proches).is_none(), "de près, le relief est façonné");
+        assert!(abaisser(T, &plat(5.0), 1, &proches).is_none(), "tout est déjà dessous");
+        // La tile voisine s'abaisse aussi si la plaque est près de son bord ; pas une autre.
+        let au_bord = Tablier { emprise: Emprise { centre: ici.offset([370.0, 0.0]), ..emprise }, ..plaque };
+        assert_eq!([T, EST].map(|t| plaques_proches(&[au_bord], t).len()), [1, 1]);
+        assert!(plaques_proches(&[plaque], EST).is_empty());
+        assert!(plaques_proches(&[Tablier { au_sol: false, ..plaque }], T).is_empty(), "un pont passe au-dessus");
     }
 
     #[test]

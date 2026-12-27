@@ -178,7 +178,7 @@ pub(super) fn ordres(
         if fond.0 != f {
             fond.0 = f;
         }
-        *bord = BorderColor::all(t);
+        bord.set_if_neq(BorderColor::all(t));
         let couleur = if ok.is_ok() { PAPIER } else { ETEINT };
         for (t, mut c) in &mut couleurs {
             if t.0 == b.0 && c.0 != couleur {

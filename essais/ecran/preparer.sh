@@ -9,10 +9,10 @@ ICI=$(cd "$(dirname "$0")" && pwd)
 D=$(realpath "$1")
 IMAGE=$2
 OFFICIEL=https://srv.labatailledefrance.fr
-TILES=https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-7e2439bd6593/essai-brest.tar.zst
-TILES_SHA256=887ce3341aa6f9b8023b843ae081f67024c41c4e626dc54e402f290c1cf5c3ce
+TILES=https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-71a8ea8afade/essai-brest.tar.zst
+TILES_SHA256=e097f05e094d22b943ab655b0028d6433cf46a0de1079bcae27ee3a8793af9b3
 
-mkdir -p "$D"/{tiles,assets,tmp}
+mkdir -p "$D"/{tiles,assets,tmp,meteo}
 curl -fsSL --retry 3 -o "$D/tiles.tar.zst" "$TILES"
 echo "$TILES_SHA256  $D/tiles.tar.zst" | sha256sum -c -
 tar --zstd -xf "$D/tiles.tar.zst" -C "$D/tiles"
@@ -40,11 +40,17 @@ tiles=$(awk '$1 == "publication" { print $2 }' "$D/tiles/essai-ci/publication/MA
 sed "s|@D@|$D|g; s|@TILES@|$tiles|g" "$ICI/nginx.conf" > "$D/nginx.conf"
 nginx -e stderr -c "$D/nginx.conf"
 
-# Un serveur du jeu : <nom> <port> <mods> <scénario>. Le client y lit aussi /etat et /catalogue. Midi en juin : on y voit clair.
+# Midi en juin : on y voit clair. Le temps qu'il fait change d'une vue à l'autre (captures.sh).
+DEPART=$(date -u -d '2030-06-21 11:00' +%s)000
+echo "$DEPART" > "$D/depart"
+"$ICI/meteo.py" calme "$D/meteo/meteo.bin" "$DEPART"
+
+# Un serveur du jeu : <nom> <port> <mods> <scénario>. Le client y lit aussi /etat et /catalogue.
 servir() {
   docker run -d --name "$1" --network host -v "$D/ecran:/mods/ecran:ro" -v "$D/tiles/essai-ci/publication:/tiles:ro" \
+    -v "$D/meteo:/meteo:ro" \
     "$IMAGE" --listen "127.0.0.1:$2" --threads 1 --tiles /tiles --mod "$3" --scenario "$4" \
-    --depart "$(date -u -d '2030-06-21 11:00' +%s)000"
+    --meteo /meteo/meteo.bin --depart "$DEPART"
   for _ in $(seq 60); do
     if curl -fsS "http://127.0.0.1:$2/etat"; then echo; return 0; fi
     sleep 2

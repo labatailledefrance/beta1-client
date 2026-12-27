@@ -115,6 +115,8 @@ pub struct Entree {
     /// Tick de début (celui du serveur), et de fin quand l'alerte a quitté la liste.
     pub depuis: u64,
     pub fin: Option<u64>,
+    /// Ce qu'elle dit, dès qu'on sait nommer ce qu'elle vise : une fois morte, une unité n'a plus de nom.
+    mots: Option<String>,
 }
 
 /// Journal des alertes de la partie, les plus anciennes d'abord.
@@ -139,7 +141,8 @@ impl Journal {
         for a in alertes {
             let vue = self.entrees.iter().rev().any(|e| (e.unite, e.genre, e.depuis) == (a.unite, a.genre, a.depuis));
             if !vue {
-                self.entrees.push(Entree { unite: a.unite, genre: a.genre, pos: a.pos, depuis: a.depuis, fin: None });
+                let AlerteVue { unite, genre, pos, depuis } = *a;
+                self.entrees.push(Entree { unite, genre, pos, depuis, fin: None, mots: None });
                 change = true;
             }
         }
@@ -148,6 +151,13 @@ impl Journal {
             self.entrees.drain(..trop);
         }
         change
+    }
+
+    /// Retient ce que disent les alertes en cours, une fois pour toutes, dès que `nomme` le sait.
+    fn nommer(&mut self, nomme: impl Fn(&Entree) -> Option<String>) {
+        for e in self.entrees.iter_mut().filter(|e| e.fin.is_none() && e.mots.is_none()) {
+            e.mots = nomme(e);
+        }
     }
 
     /// Entrées de la page `page` (`par_page` par page), les plus récentes d'abord, et le
@@ -272,17 +282,26 @@ impl<'a> Noms<'a> {
     }
 }
 
+/// Nom de l'unité ou de la construction `n` que vise une alerte `g`, tant qu'on la connaît ; une construction, même
+/// disparue il y a peu.
+fn nom_vise(s: &ClientState, textes: Option<&Textes>, (g, n): (GenreAlerte, u32)) -> Option<String> {
+    let textes = textes?;
+    if g.de_construction() {
+        let debout = s.constructions.values().flatten().find(|c| c.numero == n).map(|c| c.genre);
+        let genre = debout.or_else(|| s.disparues.get(&n).copied())?;
+        return Some(textes.nom_construction(s.catalogue.as_ref()?, genre));
+    }
+    if g.d_unite() { s.nom_de(textes, n) } else { None }
+}
+
 /// L'alerte en mots : son genre, puis ce qu'elle vise, le type de l'unité ou de la construction (son
-/// numéro si on ne la voit pas, ou plus), le numéro du vote, la commune d'une colonie ou d'un ordre de sécuriser, le nom d'une poche,
+/// numéro si on ne le connaît pas, ou plus), le numéro du vote, la commune d'une colonie ou d'un ordre de sécuriser, le nom d'une poche,
 /// d'une centrale ou d'un lieu, celui-ci d'après sa place.
 fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos): (GenreAlerte, u32, Pos)) -> String {
-    let noms = s.catalogue.as_ref().zip(textes);
     let vise = if g.de_construction() {
-        let construction = s.constructions.values().flatten().find(|c| c.numero == n);
-        let nom = construction.zip(noms).map(|(x, (c, t))| t.nom_construction(c, x.genre));
-        nom.unwrap_or_else(|| format!("n° {n}"))
+        nom_vise(s, textes, (g, n)).unwrap_or_else(|| format!("n° {n}"))
     } else if g.d_unite() {
-        textes.and_then(|t| s.nom_de(t, n)).unwrap_or_else(|| format!("unité {n}"))
+        nom_vise(s, textes, (g, n)).unwrap_or_else(|| format!("unité {n}"))
     } else if g == GenreAlerte::Vote {
         format!("n° {n}")
     } else if let (
@@ -501,7 +520,10 @@ pub(super) fn journal(
     mut fait: Local<Option<PageFaite>>,
 ) {
     let s = &state.0;
-    j.bypass_change_detection().noter(&s.alertes, s.tick_unites);
+    let noms = Noms::new(&sel, &carte);
+    let tenu = j.bypass_change_detection();
+    tenu.noter(&s.alertes, s.tick_unites);
+    tenu.nommer(|e| nom_vise(s, noms.textes, (e.genre, e.unite)).map(|nom| format!("{} · {nom}", genre(e.genre))));
     // Menu d'options ouvert : ses clics ne vont pas au journal dessous.
     let clic = souris.just_pressed(MouseButton::Left) && !menu.ouvert;
     if touches.juste(crate::options::Action::JournalAlertes, &clavier)
@@ -542,7 +564,6 @@ pub(super) fn journal(
         return;
     }
     let zone = vue.0.as_ref().map_or(0, |v| v.zone());
-    let noms = Noms::new(&sel, &carte);
     let (entrees, pages) = j.page(j.page, place.journal);
     let page = j.page.min(pages - 1);
     let total = j.entrees.len();
@@ -554,7 +575,8 @@ pub(super) fn journal(
                 Some(h) => format!("réglée à {h}"),
                 None => "en cours".to_owned(),
             };
-            (format!("{debut} · {}", en_mots(s, noms, (e.genre, e.unite, e.pos))), fin)
+            let mots = e.mots.clone().unwrap_or_else(|| en_mots(s, noms, (e.genre, e.unite, e.pos)));
+            (format!("{debut} · {mots}"), fin)
         })
         .collect();
     let voulu = (page, pages, lignes);
@@ -720,6 +742,28 @@ mod tests {
             en_mots(&s, noms, (GenreAlerte::CentraleEnMarche, 0, alerte(0, 0).pos)),
             "Centrale en marche · Brennilis"
         );
+    }
+
+    #[test]
+    fn ce_qui_a_disparu_garde_son_nom() {
+        use crate::constructions::tests::{catalogue_de, types};
+        let (c, textes) = (catalogue_de(types()), Textes::default());
+        let hesco = textes.nom_construction(&c, 1);
+        let s = ClientState { catalogue: Some(c), disparues: [(5, 1)].into(), ..ClientState::default() };
+        let noms = Noms { textes: Some(&textes), ..Noms::default() };
+        let mots = |n| en_mots(&s, noms, (GenreAlerte::ConstructionDetruite, n, alerte(n, 0).pos));
+        assert_eq!(
+            [mots(5), mots(6)],
+            [format!("Construction détruite · {hesco}"), "Construction détruite · n° 6".into()]
+        );
+        // Le journal retient le nom d'une unité tant qu'elle vit, puis n'y touche plus.
+        let mut j = Journal::default();
+        j.noter(&[alerte(1, 100), alerte(2, 100)], 100);
+        j.nommer(|e| (e.unite == 1).then(|| "Munitions basses · Fusilier".into()));
+        j.noter(&[], 200);
+        j.nommer(|_| Some("autre chose".into()));
+        let mots: Vec<_> = j.entrees.iter().map(|e| e.mots.as_deref()).collect();
+        assert_eq!(mots, [Some("Munitions basses · Fusilier"), None]);
     }
 
     #[test]

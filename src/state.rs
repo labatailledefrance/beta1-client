@@ -179,6 +179,8 @@ pub struct ClientState {
     pub version_corps: u64,
     /// Constructions et chantiers des tiles proches (dernier état reçu de chacune), numéros croissants.
     pub constructions: BTreeMap<TileId, Vec<ConstructionVue>>,
+    /// Type des dernières constructions qui n'y sont plus, par numéro : l'alerte d'une destruction les nomme encore.
+    pub disparues: BTreeMap<u32, u16>,
     /// Cratères et ponts touchés des tiles proches (B-05), dernier état reçu de chacune.
     pub coupures: crate::crateres::Coupures,
     /// Incrémenté à chaque message de coupures.
@@ -274,6 +276,8 @@ pub const DUREE_TIRS: u64 = TICKS_PER_SECOND as u64 * 3 / 10;
 pub const DUREE_EXPLOSIONS: u64 = 20 * TICKS_PER_SECOND as u64;
 /// Ticks pendant lesquels une pièce reste pointée après son dernier coup : 90 s.
 pub const DUREE_POINTAGE: u64 = 90 * TICKS_PER_SECOND as u64;
+/// Constructions disparues dont on retient le type, au plus.
+const DISPARUES_MAX: usize = 256;
 
 impl Default for ClientState {
     fn default() -> Self {
@@ -318,6 +322,7 @@ impl Default for ClientState {
             corps: BTreeMap::new(),
             version_corps: 0,
             constructions: BTreeMap::new(),
+            disparues: BTreeMap::new(),
             coupures: BTreeMap::new(),
             version_coupures: 0,
             habitants: BTreeMap::new(),
@@ -422,6 +427,16 @@ fn garder<T>(de: &mut BTreeMap<TileId, T>, tile: TileId, etat: T, vide: impl Fn(
 }
 
 impl ClientState {
+    /// Retient le type des constructions de `tile` qui ne sont plus dans sa nouvelle `liste`.
+    fn retenir_disparues(&mut self, tile: TileId, liste: &[ConstructionVue]) {
+        let avant = self.constructions.get(&tile).into_iter().flatten();
+        let parties = avant.filter(|c| !liste.iter().any(|x| x.numero == c.numero));
+        self.disparues.extend(parties.map(|c| (c.numero, c.genre)));
+        while self.disparues.len() > DISPARUES_MAX {
+            self.disparues.pop_first();
+        }
+    }
+
     /// Garde le dernier état des tiles proches : corps, constructions, coupures, logements habités, colons dehors.
     fn garder_tiles(&mut self, m: ServerMessage) {
         match m {
@@ -433,6 +448,7 @@ impl ClientState {
             }
             ServerMessage::Constructions { tiles, .. } => {
                 for t in tiles {
+                    self.retenir_disparues(t.tile, &t.liste);
                     garder(&mut self.manques, t.tile, t.manques, Vec::is_empty);
                     garder(&mut self.constructions, t.tile, t.liste, Vec::is_empty);
                 }
@@ -562,15 +578,15 @@ impl ClientState {
     }
 
     /// Nom de la formation `f` (D-01), avec celles au-dessus d'elle si `complet`. Un groupe naval, une patrouille ou un
-    /// groupe ad hoc n'a qu'un numéro : le nom de son premier membre dit duquel il s'agit (« 1er groupe naval (Charles
-    /// de Gaulle) », « Groupe 11 (Griffon) »).
+    /// groupe ad hoc n'a qu'un numéro : le nom de son premier membre dit duquel il s'agit (« 1er groupe naval · Charles
+    /// de Gaulle », « Groupe 11 · Griffon »).
     pub fn nom_de_formation(&self, textes: &Textes, f: u32, complet: bool) -> String {
         let (o, c) = (&self.organigramme, self.catalogue.as_ref());
         let nom = if complet { o.nom(f, c, textes) } else { majuscule(&o.nom_court(f, c, textes)) };
         let ad_hoc = |x: &FormationVue| x.echelon == Echelon::Groupe && x.modele.is_none() && x.ordinal == 0;
         let sans_nom = o.formations.get(&f).filter(|x| !x.echelon.a_terre() || ad_hoc(x));
         match sans_nom.and_then(|x| self.nom_de(textes, x.membres.cases().next()?)) {
-            Some(premier) => format!("{nom} ({premier})"),
+            Some(premier) => format!("{nom} · {premier}"),
             None => nom,
         }
     }
@@ -1359,8 +1375,10 @@ pub(crate) mod tests {
         s.receive(&constructions(vec![ManqueChantier { numero: 1, ressource: 0, quantite: 2.0 }], vec![chantier]));
         assert_eq!((s.manques.len(), s.constructions.len(), s.version_constructions), (1, 1, 1));
         // Chantier fini, plus rien ne manque : la tile n'a plus d'entrée.
+        assert!(s.disparues.is_empty());
         s.receive(&constructions(vec![], vec![]));
         assert_eq!((s.manques.len(), s.constructions.len(), s.version_constructions), (0, 0, 2));
+        assert_eq!(s.disparues, BTreeMap::from([(1, 0)]), "on sait encore ce que c'était");
         // Bâtiments : en feu, puis éteints (l'état des dégâts reste).
         let souffle =
             SouffleArbres::new(Pos { tile: t, local: [3.0, 4.0] }, &beta1_common::nucleaire::Explosion::tna());

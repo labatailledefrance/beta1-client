@@ -374,10 +374,7 @@ pub(super) fn choisir(
     // Un avion de transport choisi seul charge aussi (fret aérien).
     let aeronefs = sel.connues.aeronefs(&s.aeronefs);
     if *a != Affichage::Commandement || clavier.just_pressed(KeyCode::Escape) {
-        saisie.choisir_lot = false;
-        saisie.lot = None;
-        saisie.ravitailler = None;
-        saisie.largage = false;
+        super::saisie::fermer_les_lots(saisie.reborrow());
     } else {
         let possible = |o| commandement::possible(o, &sel.selection, &unites, &aeronefs, c);
         // Un navire a son propre panneau ([`super::fret`]).
