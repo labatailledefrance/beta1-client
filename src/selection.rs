@@ -13,10 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::{Catalogue, TypeAeronef};
 
-use crate::textes::Textes;
 use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, EtapeFret, EtatVehicule, MunitionVue, NavireVue, PhaseVol, TrainVue, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, EtapeFret, MunitionVue, NavireVue, PhaseVol, TrainVue, U_EN_MARCHE, UniteVue,
 };
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
@@ -199,21 +198,6 @@ pub fn marche_navire(n: &NavireVue) -> &'static str {
     }
 }
 
-/// État d'un navire en mots : « échoué, 9 à bord, 2 embarcations », « à flot, 2 400 colons ».
-pub fn etat_navire(n: &NavireVue) -> String {
-    let mut v = vec![marche_navire(n).to_owned()];
-    if n.unites > 0 {
-        v.push(format!("{} à bord", n.unites));
-    }
-    if n.colons > 0 {
-        v.push(crate::colons::en_mots(n.colons));
-    }
-    if n.embarcations > 0 {
-        v.push(format!("{} embarcation{}", n.embarcations, if n.embarcations > 1 { "s" } else { "" }));
-    }
-    v.join(", ")
-}
-
 /// Rayon d'une munition en vol pour le clic (m) : large, elle file vite.
 pub const RAYON_MUNITION: f32 = 25.0;
 
@@ -357,12 +341,6 @@ impl Selection {
         }
     }
 
-    /// Oublie ce qui n'est plus vu (perdu, à bord, ou hors de la vue).
-    pub fn garder_vues(&mut self, unites: &[Cible]) {
-        let vues: BTreeSet<u32> = unites.iter().map(|u| u.numero).collect();
-        self.0.retain(|n| vues.contains(n));
-    }
-
     /// Numéros, croissants.
     pub fn numeros(&self) -> Vec<u32> {
         self.0.iter().copied().collect()
@@ -489,68 +467,6 @@ impl Selection {
         let mut n: Vec<u32> = v.chain(aeronefs.iter().map(|a| a.numero)).filter(|n| self.0.contains(n)).collect();
         n.sort_unstable();
         n
-    }
-
-    /// « Sélection : Chef de groupe, Fusilier ×5 — NH90 Caïman (posé, 74 %, 8 à bord) », ou une aide.
-    pub fn resume(
-        &self,
-        unites: &[UniteVue],
-        aeronefs: &[AeronefVue],
-        c: Option<&Catalogue>,
-        textes: &Textes,
-    ) -> String {
-        if self.0.is_empty() {
-            return "Clic : choisir une unité, un véhicule ou un hélicoptère — Maj + glisser : plusieurs".to_owned();
-        }
-        let mut par_genre: BTreeMap<u16, usize> = BTreeMap::new();
-        for u in unites.iter().filter(|u| self.0.contains(&u.numero) && u.vehicule.is_none()) {
-            *par_genre.entry(u.genre).or_default() += 1;
-        }
-        let mut noms: Vec<String> = par_genre
-            .into_iter()
-            .map(|(g, n)| {
-                let nom = c.map_or_else(|| format!("unité {g}"), |c| textes.nom_unite(c, g));
-                if n > 1 { format!("{nom} ×{n}") } else { nom }
-            })
-            .collect();
-        let roulants: Vec<(&UniteVue, EtatVehicule)> =
-            unites.iter().filter(|u| self.0.contains(&u.numero)).filter_map(|u| u.vehicule.map(|e| (u, e))).collect();
-        for (u, e) in &roulants {
-            let nom = c.map_or_else(|| format!("unité {}", u.genre), |c| textes.nom_unite(c, u.genre));
-            let carburant = (f32::from(e.carburant) / 255.0 * 100.0).round();
-            let etat = if u.drapeaux & U_EN_MARCHE != 0 { "roule" } else { "à l'arrêt" };
-            noms.push(format!("{nom} ({etat}, carburant {carburant} %, {} à bord)", e.passagers));
-        }
-        let choisis: Vec<&AeronefVue> = aeronefs.iter().filter(|a| self.0.contains(&a.numero)).collect();
-        for a in &choisis {
-            let nom = c.map_or_else(|| format!("aéronef {}", a.genre), |c| textes.nom_aeronef(c, a.genre));
-            let carburant = (f32::from(a.carburant) / 255.0 * 100.0).round();
-            let etat = etat_aeronef(a, avion(c, a.genre));
-            noms.push(format!("{nom} ({etat}, carburant {carburant} %, {} à bord)", a.passagers));
-        }
-        let mut aide = Vec::new();
-        if choisis.len() + roulants.len() < self.0.len() {
-            aide.push(
-                "clic droit : y aller (sur un hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer)",
-            );
-        }
-        if !roulants.is_empty() {
-            aide.push("clic droit : y rouler, B : débarquer");
-        }
-        if !choisis.is_empty() {
-            aide.push("clic droit : s'y poser, B : débarquer");
-        }
-        // Sanitaires et camions à plateau : l'affectation à un incinérateur (A-16).
-        let affectable = unites.iter().filter(|u| self.0.contains(&u.numero)).any(|u| {
-            c.and_then(|c| c.unites().get(usize::from(u.genre))).is_some_and(|t| {
-                t.sanitaire || t.vehicule.as_ref().and_then(|v| v.fret).is_some_and(|f| f.volume > 0.0)
-            })
-        });
-        if affectable {
-            aide.push("clic droit sur un incinérateur : s'y affecter");
-        }
-        aide.push("T : tenir");
-        format!("Sélection : {} — {}", noms.join(", "), aide.join(", "))
     }
 }
 
@@ -957,7 +873,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn clic_rectangle_et_resume() {
+    fn clic_et_rectangle() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0]), u(3, 1, [50.0, 0.0])];
         let unites = cibles(&unites, &[]);
         let mut s = Selection::default();
@@ -971,32 +887,21 @@ pub(crate) mod tests {
         assert!(s.numeros().is_empty(), "clic dans le vide");
         s.rectangle(ecran(&unites), [5.0, 1.0], [-1.0, -1.0], false);
         assert_eq!(s.numeros(), [0, 1, 2]);
-        s.garder_vues(&unites[1..]);
-        assert_eq!(s.numeros(), [1, 2]);
     }
 
     #[test]
-    fn aeronef_choisi_embarquer_et_resume() {
+    fn aeronef_choisi_embarquer() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0])];
         let aeronefs = [nh90(8, [40.0, 0.0], PhaseVol::Pose), nh90(9, [200.0, 0.0], PhaseVol::Croisiere)];
         let c = catalogue();
-        let t = Textes::new(&c);
         let mut s = Selection::default();
         // Le rotor compte : un clic à 6 m du centre choisit l'aéronef.
         s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([46.0, 0.0]), 1.5, false);
         assert_eq!(s.numeros(), [8]);
-        assert_eq!(
-            s.resume(&unites, &aeronefs, Some(&c), &t),
-            "Sélection : NH90 Caïman (posé, carburant 74 %, 0 à bord) — clic droit : s'y poser, B : débarquer, T : tenir"
-        );
         assert_eq!(s.contenants(&unites, &aeronefs), [8]);
         // Soldats choisis, clic droit sur l'aéronef posé : ils y embarquent.
         s.rectangle(ecran(&cibles(&unites, &aeronefs)), [-1.0, -1.0], [5.0, 1.0], false);
         assert_eq!(s.numeros(), [0, 1, 2]);
-        assert_eq!(
-            s.resume(&unites, &aeronefs, Some(&c), &t),
-            "Sélection : Chef de groupe, Fusilier ×2 — clic droit : y aller (sur un hélicoptère posé ou un véhicule : embarquer ; sur un bâtiment : entrer), T : tenir"
-        );
         let o = s.clic_droit(&unites, &aeronefs, Some(&c), BREST.offset([43.0, 0.0]), 1.5, None, None, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Embarquer { vehicule: 8 })]);
         // Sur un aéronef en vol, ou à côté : ils y vont.
@@ -1042,15 +947,10 @@ pub(crate) mod tests {
         let leclerc = UniteVue { vehicule: etat, ..u(11, 2, [60.0, 0.0]) };
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), vbci, leclerc];
         let c = catalogue();
-        let t = Textes::new(&c);
         let mut s = Selection::default();
         // Le rayon du véhicule compte : un clic à 3 m de son centre le choisit.
         s.cliquer(&cibles(&unites, &[]), BREST.offset([33.0, 0.0]), 1.0, false);
         assert_eq!(s.numeros(), [10]);
-        assert_eq!(
-            s.resume(&unites, &[], Some(&c), &t),
-            "Sélection : VBCI (à l'arrêt, carburant 100 %, 0 à bord) — clic droit : y rouler, B : débarquer, T : tenir"
-        );
         assert_eq!(s.contenants(&unites, &[]), [10]);
         // Soldats et VBCI choisis, clic droit sur le VBCI : les soldats y montent, le VBCI reste.
         s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [31.0, 1.0], false);
