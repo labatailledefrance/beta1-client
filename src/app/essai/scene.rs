@@ -54,6 +54,28 @@ pub(super) fn refaits(b: &Banc) -> Vec<(String, Comptes)> {
     comptes(b).into_iter().filter(|(_, [tous, _, changes, _])| *tous >= 50 && changes * 2 > *tous).collect()
 }
 
+/// Éléments d'un arbre d'interface à partir duquel il se nomme ; les autres se comptent ensemble.
+const ARBRE: usize = 10;
+
+/// Les arbres de l'interface, cachés compris, les plus fournis d'abord : un de leurs textes, et leurs éléments.
+fn arbres(m: &World) -> Vec<(String, usize)> {
+    let mut noeuds = m.try_query_filtered::<(Entity, Option<&Text>), With<ComputedNode>>().unwrap();
+    let mut parents = m.try_query::<&ChildOf>().unwrap();
+    let parents = parents.query(m);
+    let mut par_racine: BTreeMap<Entity, (String, usize)> = BTreeMap::new();
+    for (e, texte) in noeuds.iter(m) {
+        let (nom, n) = par_racine.entry(parents.root_ancestor(e)).or_default();
+        *n += 1;
+        if let Some(t) = texte.filter(|_| nom.is_empty()) {
+            *nom = t.0.lines().next().unwrap_or_default().to_owned();
+        }
+    }
+    let (mut v, petits): (Vec<_>, Vec<_>) = par_racine.into_values().partition(|(_, n)| *n >= ARBRE);
+    v.push((format!("{} petits", petits.len()), petits.iter().map(|(_, n)| n).sum()));
+    v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    v
+}
+
 /// Les comptes de la scène, en Markdown.
 pub(super) fn bilan(b: &Banc) -> String {
     let l = comptes(b);
@@ -69,5 +91,7 @@ pub(super) fn bilan(b: &Banc) -> String {
         (tous, visibles, textes) = (tous + 1, visibles + usize::from(visible), textes + usize::from(texte));
     }
     let _ = writeln!(t, "\nInterface : {tous} éléments, dont {textes} textes ; {visibles} visibles.");
+    let arbres = arbres(b.monde()).into_iter().map(|(nom, n)| format!("« {nom} » {n}"));
+    let _ = writeln!(t, "\nPar arbre : {}.", arbres.collect::<Vec<_>>().join(", "));
     t
 }

@@ -15,7 +15,7 @@ use crate::bassins::{Eau, Mer, eau};
 use crate::calques::{Calques, Couche};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{DOUX, PAPIER};
-use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, poser, preparer};
+use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, SorteEtiquettes};
 use crate::nombres::{arrondi, milliers, nombre};
 
 /// Deux ports plus proches que cela à l'écran (px d'interface) : le moins utile des deux n'a pas d'étiquette.
@@ -28,10 +28,13 @@ pub struct PortsPlugin;
 #[derive(Default)]
 struct Ports;
 
+impl SorteEtiquettes for Ports {
+    const DESSOUS: bool = true;
+}
+
 impl Plugin for PortsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, |mut c: Commands| preparer::<Ports>(&mut c, true))
-            .add_systems(Update, etiqueter.after(crate::app::placer_camera));
+        app.add_systems(Update, etiqueter.after(crate::app::placer_camera));
     }
 }
 
@@ -97,7 +100,7 @@ fn etiqueter(
 ) {
     let vue = regard.de_pres(f32::INFINITY).filter(|_| calques.montre(Couche::Ports));
     let (Some(v), Some(taille)) = (vue, regard.taille()) else {
-        poser(&mut noeuds, &[], |x: &(String, Color)| x.clone());
+        noeuds.poser(&[], |x: &(String, Color)| x.clone());
         return;
     };
     let s = &state.0;
@@ -114,7 +117,7 @@ fn etiqueter(
             (place, (texte, if e.tenu { PAPIER } else { DOUX }))
         })
         .collect();
-    poser(&mut noeuds, &etiquettes, Clone::clone);
+    noeuds.poser(&etiquettes, Clone::clone);
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use beta1_common::protocol::{Consigne, EtapeConvoi, Hygiene, NavireVue};
 use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::PAPIER;
-use crate::etiquettes::{Noeuds, Regard, Toits, poser, preparer};
+use crate::etiquettes::{Noeuds, Regard, SorteEtiquettes, Toits};
 use crate::ordres::{Ordres, detourner};
 
 /// Colons présents dans les logements d'une tile : (bâtiment, colons), bâtiments croissants.
@@ -139,10 +139,13 @@ pub struct ColonsPlugin;
 #[derive(Default)]
 struct Colons;
 
+impl SorteEtiquettes for Colons {
+    const DESSOUS: bool = false;
+}
+
 impl Plugin for ColonsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, |mut c: Commands| preparer::<Colons>(&mut c, false))
-            .add_systems(Update, etiqueter.after(crate::app::placer_camera));
+        app.add_systems(Update, etiqueter.after(crate::app::placer_camera));
     }
 }
 
@@ -155,7 +158,7 @@ fn etiqueter(
     let toits = toits.a_jour(state.0.version_habitants, &state.0.habitants, &regard.terrain);
     let toits = if calques.montre(Couche::Colons) { toits } else { &[] };
     if let Some(e) = regard.etiquettes(toits) {
-        poser(&mut noeuds, &e, |n| (en_mots(*n), PAPIER));
+        noeuds.poser(&e, |n| (en_mots(*n), PAPIER));
     }
 }
 

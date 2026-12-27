@@ -1181,20 +1181,7 @@ pub(crate) fn pictogrammes(
     mut noeuds: Query<(&Pictogramme, &mut Node, &Children)>,
     icones: Query<&crate::icones::Icone>,
     transforms: Query<&GlobalTransform>,
-    mut fait: Local<bool>,
 ) {
-    if !*fait {
-        *fait = true;
-        for k in 0..PICTOGRAMMES {
-            commands.spawn((
-                Pictogramme(k),
-                Node { position_type: PositionType::Absolute, display: Display::None, ..default() },
-                GlobalZIndex(-2),
-                children![crate::icones::noeud("chantiers", "materiaux", COTE_PICTOGRAMME)],
-            ));
-        }
-        return;
-    }
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
     let loin = globe.actif() || v.distance(f.height()) > PICTOGRAMMES_JUSQU_A;
     let mut bloques: Vec<(f32, Entity, &'static str)> = Vec::new();
@@ -1208,6 +1195,15 @@ pub(crate) fn pictogrammes(
         }
     }
     bloques.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Il s'en crée quand il en manque, à voir à l'image suivante.
+    for rang in noeuds.iter().count()..bloques.len().min(PICTOGRAMMES) {
+        commands.spawn((
+            Pictogramme(rang),
+            Node { position_type: PositionType::Absolute, display: Display::None, ..default() },
+            GlobalZIndex(-2),
+            children![crate::icones::noeud("chantiers", "materiaux", COTE_PICTOGRAMME)],
+        ));
+    }
     for (p, mut n, enfants) in &mut noeuds {
         let place = bloques.get(p.0).and_then(|(_, racine, cause)| {
             let pos = transforms.get(*racine).ok()?.translation() + Vec3::Z * 4.5;
@@ -1223,9 +1219,7 @@ pub(crate) fn pictogrammes(
                 }
             }
             None => {
-                if n.display != Display::None {
-                    n.display = Display::None;
-                }
+                crate::charte::cacher(&mut n);
             }
         }
     }

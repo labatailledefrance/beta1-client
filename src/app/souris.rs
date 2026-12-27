@@ -657,7 +657,6 @@ pub(super) fn cadre_selection(
             n.width = px((max.x - min.x) / k);
             n.height = px((max.y - min.y) / k);
         }
-        None if n.display != Display::None => n.display = Display::None,
-        None => {}
+        None => crate::charte::cacher(&mut n),
     }
 }

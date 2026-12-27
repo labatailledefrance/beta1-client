@@ -10,6 +10,7 @@ use super::dessin::ANNEAU_PIEDS;
 use super::*;
 use crate::constructions::sommets::Sommets;
 use crate::foule::{FouleRes, PoseCorps, PoseTas, PoseZombie, PosesZombies};
+use crate::mesure::chronometrer;
 use crate::state::ClientState;
 use crate::tas;
 
@@ -52,7 +53,9 @@ impl Zombies<'_> {
             let corps = self.foule.corps().map(|(id, p)| PoseCorps { id, pieds: pied(self.v, self.relief, p) });
             poses.corps.extend(corps);
             poses.tas.montrer(maintenant, self.v.origine, || self.tas());
-            poses.zombies = a_plusieurs(&suivis, |&(n, p, e)| self.pose(n, p, e)).into_iter().flatten().collect();
+            let pose = |&(n, p, e): &(u16, Pos, &Estime)| self.pose(n, p, e);
+            let vus = chronometrer!("app::dessin : poses des zombies", a_plusieurs(&suivis, pose));
+            poses.zombies = vus.into_iter().flatten().collect();
             for z in poses.zombies.iter().filter(|z| z.chasse && self.cercles) {
                 let anneau = Isometry3d::from_translation(z.pieds + Vec3::Z * TRACES);
                 gizmos.circle(anneau, ANNEAU_PIEDS, orange).resolution(12);

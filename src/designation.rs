@@ -1137,9 +1137,7 @@ pub fn cerner_icone(
         _ => None,
     });
     let Some((c, marge, alpha)) = place else {
-        if n.display != Display::None {
-            n.display = Display::None;
-        }
+        crate::charte::cacher(&mut n);
         return;
     };
     let k = crate::accessibilite::echelle_ui();
@@ -1172,9 +1170,7 @@ pub fn suivre_curseur(
     let Ok((mut n, enfants)) = bulle.single_mut() else { return };
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
     let Some(((texte, refus), c)) = texte_bulle(&d.prevision).zip(curseur) else {
-        if n.display != Display::None {
-            n.display = Display::None;
-        }
+        crate::charte::cacher(&mut n);
         return;
     };
     let k = crate::accessibilite::echelle_ui();

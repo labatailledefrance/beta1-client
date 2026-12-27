@@ -15,7 +15,7 @@ use beta1_common::protocol::{C_A_SEC, C_EN_SERVICE, C_INSTALLATION, C_SANS_COURA
 use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::{AMI, KO};
-use crate::etiquettes::{Noeuds, Regard, Toit, poser, preparer};
+use crate::etiquettes::{Noeuds, Regard, SorteEtiquettes, Toit};
 use crate::lueurs::{Lueur, Sorte};
 use crate::state::ClientState;
 
@@ -98,10 +98,13 @@ pub struct SoutienPlugin;
 #[derive(Default)]
 struct Installations;
 
+impl SorteEtiquettes for Installations {
+    const DESSOUS: bool = false;
+}
+
 impl Plugin for SoutienPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, |mut c: Commands| preparer::<Installations>(&mut c, false))
-            .add_systems(Update, etiqueter.after(crate::app::placer_camera));
+        app.add_systems(Update, etiqueter.after(crate::app::placer_camera));
     }
 }
 
@@ -109,7 +112,7 @@ impl Plugin for SoutienPlugin {
 fn etiqueter((state, calques, regard): (Res<StateRes>, Res<Calques>, Regard), mut noeuds: Noeuds<Installations>) {
     let faits = faits(&state.0, calques.montre(Couche::Cercles));
     if let Some(e) = regard.etiquettes(&faits) {
-        poser(&mut noeuds, &e, Fait::dire);
+        noeuds.poser(&e, Fait::dire);
     }
 }
 
