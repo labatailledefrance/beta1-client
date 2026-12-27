@@ -209,6 +209,7 @@ mod tests {
     fn une_passe_retiree_ne_dessine_plus() {
         dans_un_fil(|| {
             let mut b = Banc::new(Mode::Jeu, Lancement::Menu { ouverture: false, message: None }, |_| {});
+            b.images(2, "les caméras posées");
             couper::<_, CameraPrincipale>(&mut b, Pixel::retenu(0.5));
             let neutre = FiltreDaltonisme { m0: Vec4::X, m1: Vec4::Y, m2: Vec4::Z };
             couper::<_, CameraFiltree>(&mut b, neutre);
