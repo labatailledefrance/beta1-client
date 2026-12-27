@@ -13,6 +13,9 @@ use crate::ordres::{Ordres, detourner};
 /// Rayon où un clic cherche une case en feu (m), quel que soit le zoom.
 const RAYON_CLIC: [f32; 2] = [4.0, 30.0];
 
+/// Une giclée suit la précédente un peu plus tard que la pause de sa lance (s).
+const REPRISE: f64 = 0.3;
+
 /// Le type `genre` a une lance à incendie.
 fn a_lance(c: Option<&Catalogue>, genre: u16) -> bool {
     let arme = |id| c.and_then(|c| c.arme(id));
@@ -24,6 +27,13 @@ fn a_lance(c: Option<&Catalogue>, genre: u16) -> bool {
 fn lance<'a>(c: &'a Catalogue, u: &UniteVue) -> Option<(&'a TypeArme, bool)> {
     let armes = c.unites().get(usize::from(u.genre))?.armes.iter().zip(u.munitions);
     armes.filter_map(|(d, reste)| Some((c.arme(d.arme)?, reste != Some(0)))).find(|(a, _)| a.lance())
+}
+
+/// Temps que coule un jet de l'arme `a` (s) : tous les coups d'une giclée ; une lance à incendie ne se ferme pas pour viser
+/// ailleurs, elle coule jusqu'à la giclée suivante.
+pub(crate) fn giclee(a: &TypeArme) -> f64 {
+    let coups = f64::from(a.rafale[0]) * f64::from(a.intervalle);
+    if a.lance() { coups + f64::from(a.pause[1]) + REPRISE } else { coups }
 }
 
 /// Les tuyaux déroulés, de l'engin à l'équipe : une équipe arrêtée qui éteint prend l'eau de l'engin arrêté le plus

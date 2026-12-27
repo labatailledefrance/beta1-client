@@ -8,15 +8,15 @@
 //! bombe à 3 km s'entend presque 9 s après l'éclair.
 //!
 //! - Ponctuels : tirs (le son de l'arme, proche ou lointain), explosions (selon leur
-//!   souffle), sifflement des obus qui arrivent, cris des zombies proches ; ordre donné,
-//!   nouvelle alerte, clic sur l'interface ; [`VOIX`] à la fois au plus, les plus
+//!   souffle), sifflement des obus qui arrivent, effondrements, cris des zombies proches ; ordre donné,
+//!   nouvelle alerte, vote ouvert, clic sur l'interface ; [`VOIX`] à la fois au plus, les plus
 //!   proches d'abord.
 //! - En boucle : rotors des hélicoptères (au régime de leurs rotors), réacteurs des
 //!   avions (postcombustion à la montée) et turbopropulseurs, moteurs des véhicules en
 //!   marche (chenillés, camions, autres) et des navires, les plus proches de chaque
-//!   sorte ; rumeur et course des zombies proches, incendies ; vent selon la météo,
-//!   pluie, oiseaux, vagues près de la mer ; musique au menu principal. Les bruits de fond
-//!   n'ont pas de raccord audible ([`crate::ambiance`]).
+//!   sorte ; rumeur et course des zombies proches ; incendies, lances et largages d'eau, chantiers, rues désertes
+//!   ([`alentours`]) ; vent selon la météo, pluie, oiseaux, vagues près de la mer ; musique au menu principal. Les bruits de
+//!   fond n'ont pas de raccord audible ([`crate::ambiance`]).
 //!
 //! Sons nommés : ceux d'une arme, d'une munition ou d'un moteur sont dans les données du jeu
 //! ([`beta1_common::affichage::bruits`]), les autres ici ([`son_explosion`]…). Demandés à leur premier
@@ -40,7 +40,7 @@ use beta1_common::affichage::bruits::Occasion;
 use beta1_common::affichage::signes::Signe;
 use beta1_common::affichage::{Affichage, GenreModele};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{ETAT_CHASSE, PhaseVol, U_EN_MARCHE};
+use beta1_common::protocol::{ETAT_CHASSE, EtatVote, PhaseVol, U_EN_MARCHE};
 use bevy::audio::{
     AddAudioSource, AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, SpatialAudioSink, Volume,
 };
@@ -51,10 +51,12 @@ use crate::ambiance::{Nappe, Vent};
 use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes, StateRes, VueRes};
 use crate::options::{Canal, Volumes};
 use crate::reseau::Requetes;
-use crate::terrain::Terrain;
+use crate::terrain::{Effondrement, Terrain};
 
+mod alentours;
 mod cote;
 
+use alentours::Lances;
 use cote::{Ecoute, ecouter};
 
 /// Fichiers lus dans `sons/` de la publication d'assets.
@@ -127,6 +129,8 @@ const TIR: Portee = Portee { reference: 60.0, gain: 0.7 };
 const BOUM: Portee = Portee { reference: 350.0, gain: 1.0 };
 /// Départ d'un coup de canon : plus fort qu'un fusil, moins qu'une bombe.
 const CANON: Portee = Portee { reference: 200.0, gain: 0.9 };
+/// Un immeuble qui s'effondre.
+const FRACAS: Portee = Portee { reference: 120.0, gain: 0.9 };
 const CRI: Portee = Portee { reference: 12.0, gain: 0.6 };
 const MOTEURS: Portee = Portee { reference: 30.0, gain: 0.5 };
 const ROTORS: Portee = Portee { reference: 150.0, gain: 0.8 };
@@ -218,6 +222,11 @@ enum Boucle {
     Foule,
     Course,
     Incendie,
+    Lance,
+    Largage,
+    Chantier(u32),
+    Engin(u32),
+    Ville,
     Musique,
 }
 
@@ -225,25 +234,17 @@ impl Boucle {
     /// Bruit de fond sans rythme : joué par morceaux enchaînés ([`Nappe`]), sans raccord audible.
     /// Un moteur ou un rotor, lui, a sa période dans son fichier.
     fn nappe(self) -> bool {
-        matches!(
-            self,
-            Boucle::Vagues | Boucle::Pluie | Boucle::Oiseaux | Boucle::Foule | Boucle::Incendie | Boucle::Navire(_)
-        )
+        use Boucle::*;
+        matches!(self, Vagues | Pluie | Oiseaux | Foule | Incendie | Lance | Largage | Ville | Navire(_))
     }
 
     /// Catégorie du son, pour son volume.
     fn canal(self) -> Canal {
+        use Boucle::*;
         match self {
-            Boucle::Vent | Boucle::Vagues | Boucle::Pluie | Boucle::Oiseaux | Boucle::Incendie | Boucle::Musique => {
-                Canal::Ambiance
-            }
-            Boucle::Rotor(_)
-            | Boucle::Reacteur(_)
-            | Boucle::Moteur(_)
-            | Boucle::Navire(_)
-            | Boucle::Train(_)
-            | Boucle::Foule
-            | Boucle::Course => Canal::Effets,
+            Vent | Vagues | Pluie | Oiseaux | Incendie | Ville | Musique => Canal::Ambiance,
+            Rotor(_) | Reacteur(_) | Moteur(_) | Navire(_) | Train(_) | Engin(_) | Chantier(_) => Canal::Effets,
+            Foule | Course | Lance | Largage => Canal::Effets,
         }
     }
 }
@@ -315,6 +316,9 @@ struct SonsRes {
     ordres: u64,
     choix: u64,
     alerte: Option<u64>,
+    /// Dernier vote ouvert annoncé.
+    vote: Option<u32>,
+    lances: Lances,
 }
 
 impl SonsRes {
@@ -437,6 +441,38 @@ pub fn son_explosion(rayon: u16, incendiaire: bool, loin: bool) -> Vec<String> {
     if loin { vec![format!("{proche}-lointaine"), proche] } else { vec![proche] }
 }
 
+/// Sons de l'interface depuis l'image d'avant : `clic` sur un panneau ou un bouton, choix dans le monde, ordre donné, nouvelle
+/// alerte, vote ouvert.
+fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool) -> Vec<&'static str> {
+    let mut sons = Vec::new();
+    let choix = crate::designation::CHOIX.load(Ordering::Relaxed);
+    if clic {
+        sons.push("interface-clic");
+    }
+    if choix != s.choix {
+        s.choix = choix;
+        sons.push("interface-clic");
+    }
+    let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
+    if ordres != s.ordres {
+        s.ordres = ordres;
+        sons.push("interface-ordre");
+    }
+    let derniere = etat.alertes.iter().map(|a| a.depuis).max();
+    if derniere > s.alerte && s.alerte.is_some() {
+        sons.push("interface-alerte");
+    }
+    // Celles d'avant l'arrivée du joueur ne sonnent pas.
+    s.alerte = s.alerte.max(derniere).or(Some(0));
+    let ouvert = etat.votes.iter().filter(|v| v.etat == EtatVote::EnCours).map(|v| v.numero).max();
+    if ouvert > s.vote {
+        sons.push("interface-vote");
+    }
+    // Une autre partie reprend ses votes au début.
+    s.vote = if etat.votes.is_empty() { None } else { s.vote.max(ouvert) };
+    sons
+}
+
 /// Tirs, explosions, sifflements, cris et sons de l'interface : mis en attente selon leur
 /// distance, joués à l'heure.
 #[allow(clippy::too_many_arguments)]
@@ -452,38 +488,16 @@ fn ponctuels(
     survols: Query<&RelativeCursorPosition>,
     cameras: Cameras,
     volumes: Res<Volumes>,
+    mut effondrements: MessageReader<Effondrement>,
 ) {
     let s = &mut *s;
     let maintenant = temps.elapsed_secs();
     s.voix.retain(|e| commands.get_entity(*e).is_ok());
     let etat = &state.0;
     let affichage = etat.affichage.as_ref();
-    // Interface : clic sur un panneau ou un bouton, ordre donné, nouvelle alerte.
-    let mut interface: Vec<&str> = Vec::new();
-    if souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over()) {
-        interface.push("interface-clic");
-    }
-    // Clic dans le monde qui a choisi quelque chose.
-    let choix = crate::designation::CHOIX.load(Ordering::Relaxed);
-    if choix != s.choix {
-        s.choix = choix;
-        interface.push("interface-clic");
-    }
-    let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
-    if ordres != s.ordres {
-        s.ordres = ordres;
-        interface.push("interface-ordre");
-    }
-    let derniere = etat.alertes.iter().map(|a| a.depuis).max();
-    if derniere > s.alerte && s.alerte.is_some() {
-        interface.push("interface-alerte");
-    }
-    if derniere.is_some() {
-        s.alerte = s.alerte.max(derniere);
-    } else if s.alerte.is_none() {
-        s.alerte = Some(0);
-    }
-    for nom in interface {
+    s.lances.fermer(maintenant);
+    let clic = souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over());
+    for nom in interface(s, etat, clic) {
         let noms = vec![nom.to_owned()];
         s.choisir(&noms, None);
         s.attente.push(Attente {
@@ -510,8 +524,9 @@ fn ponctuels(
             let e = ici(t.de, f32::from(t.hauteur));
             let h = (*recu ^ u64::from(t.de.local[0].to_bits())) as usize;
             let arme = etat.catalogue.as_ref().and_then(|c| c.armes().get(usize::from(t.arme)));
-            // Un jet d'eau ne claque pas comme un coup de feu ; il n'a pas encore son bruit.
-            if arme.is_some_and(|a| a.lance()) {
+            // Un jet d'eau ne claque pas comme un coup de feu : il coule.
+            if let Some(a) = arme.filter(|a| a.lance()) {
+                s.lances.ouvrir(t, a, maintenant);
                 continue;
             }
             let (rang, portee) = match classe(arme) {
@@ -530,8 +545,11 @@ fn ponctuels(
             nouveaux.push((volume(BOUM, e.distance), (noms, Some(rang), e)));
         }
         for m in etat.munitions.iter().filter(|m| !s.lancees.contains(&m.numero)) {
-            // Une bombe tombe sans bruit ; une munition tirée du sol a le tir de son arme.
-            if let Some(nom) = bruit_de_munition(etat, m.bombe, Occasion::Depart) {
+            // Une bombe tombe sans bruit ; une munition tirée du sol a le tir de son arme ; l'eau d'un largage, qui tombe
+            // longtemps, a sa boucle.
+            let bombe = etat.catalogue.as_ref().and_then(|c| c.bombes().get(usize::from(m.bombe)));
+            let bruit = bruit_de_munition(etat, m.bombe, Occasion::Depart);
+            if let Some(nom) = bruit.filter(|_| bombe.is_some_and(|b| b.eau.is_none())) {
                 let e = ici(m.pos, f32::from(m.hauteur) / 10.0);
                 nouveaux.push((volume(CANON, e.distance), (vec![nom.to_owned()], None, e)));
             }
@@ -554,6 +572,12 @@ fn ponctuels(
                 nouveaux.push((vol, (vec![nom.to_owned()], None, Ecoute { distance: 0.0, ..e })));
             }
         }
+    }
+    // Bâtiments qui s'effondrent, plus fort s'ils sont grands.
+    for b in effondrements.read() {
+        let e = ici(b.centre, 0.0);
+        let vol = volume(FRACAS, e.distance) * (b.rayon * b.hauteur / 200.0).clamp(0.3, 1.0);
+        nouveaux.push((vol, (vec!["effondrement".to_owned()], None, e)));
     }
     // Cris : un zombie proche de temps en temps, plus souvent s'ils chassent.
     if maintenant >= s.prochain_cri {
@@ -627,25 +651,6 @@ pub fn classe(arme: Option<&beta1_common::catalogue::TypeArme>) -> Classe {
         Some(a) if a.rafale[1] > 1 => Classe::Mitrailleuse,
         _ => Classe::Fusil,
     }
-}
-
-/// Distance (m) de l'oreille à la tile en feu la plus proche, et nombre de ses cases en feu.
-fn incendie_proche(
-    state: &crate::state::ClientState,
-    v: &crate::vue::Vue,
-    terrain: &Terrain,
-    oeil: Vec3,
-) -> Option<(f32, u32)> {
-    state
-        .feux
-        .iter()
-        .map(|(t, f)| (t, f.en_feu.len() + crate::fumee::objets(f).map(|x| x.1).sum::<u32>()))
-        .filter(|(_, n)| *n > 0)
-        .map(|(t, n)| {
-            let centre = crate::app::sol(v, Some(terrain), Pos { tile: *t, local: [0.0, 0.0] });
-            ((centre.distance(oeil) - 500.0).max(0.0), n)
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// Bruits candidats d'une sorte.
@@ -740,7 +745,7 @@ fn navires_et_trains(
 
 /// Bruits en boucle voulus à cette image, vus de la caméra posée en `oeil` ; `regime` : celui des rotors d'un aéronef.
 fn voulues<'a>(
-    (etat, ex): (&'a crate::state::ClientState, &Extrapolees),
+    (etat, ex, lances): (&'a crate::state::ClientState, &Extrapolees, &Lances),
     vue: Option<&crate::vue::Vue>,
     terrain: &Terrain,
     (hauteur, oeil): (f32, Option<Transform>),
@@ -776,11 +781,7 @@ fn voulues<'a>(
     } else if force < 0.5 && mer < 5 {
         voulues.push(Voulue::fond(Boucle::Oiseaux, 0.05 * bas, "oiseaux"));
     }
-    // Incendie : la tile en feu la plus proche, d'autant plus fort qu'elle brûle.
-    if let Some((d, n)) = incendie_proche(etat, v, terrain, oeil.translation) {
-        let vol = volume(Portee { reference: 150.0, gain: 0.4 }, d) * (n as f32 / 400.0).clamp(0.2, 1.0);
-        voulues.push(Voulue::fond(Boucle::Incendie, vol, "incendie"));
-    }
+    voulues.extend(alentours::voulues(etat, lances, (v, terrain), &ici, bas));
     // Zombies proches : la rumeur de la foule, et la course de ceux qui chassent.
     let (mut proches, mut chasseurs) = (0usize, 0usize);
     for (p, e) in etat.zombies.positions_etats(0.0) {
@@ -831,7 +832,7 @@ fn boucles(
     let hauteur = cameras.single().map_or(0.0, |(_, t)| t.translation.z);
     let (camera, oeil) = oreille(&cameras, &globe).unzip();
     let regime = |n| vehicules.regime(n);
-    let mut voulues = voulues((&state.0, &ex), vue.0.as_ref(), &terrain, (hauteur, oeil), regime);
+    let mut voulues = voulues((&state.0, &ex, &s.lances), vue.0.as_ref(), &terrain, (hauteur, oeil), regime);
     // Musique : au menu principal seulement.
     if serveur.au_menu() {
         voulues.push(Voulue::fond(Boucle::Musique, 0.35, "musique-menu"));

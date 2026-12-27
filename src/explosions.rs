@@ -223,8 +223,7 @@ fn poser(
     let visible = !globe.actif() && v.distance(hauteur) <= crate::relief::VISIBLE;
     let vis = if visible { Visibility::Inherited } else { Visibility::Hidden };
     let vent = s.meteo.vent_ms();
-    let jour = soleil.iter().map(|l| l.illuminance).fold(0.0, f32::max);
-    let clarte = (jour / 25_000.0).clamp(0.12, 1.0);
+    let clarte = crate::rendu::clarte(&soleil);
     let quad = x.quad.get_or_insert_with(|| meshes.add(quad())).clone();
     let vie = DUREE_EXPLOSIONS as f32 / TICKS_PER_SECOND as f32;
     let age = |recu: u64| maintenant.saturating_sub(recu) as f32 / TICKS_PER_SECOND as f32;

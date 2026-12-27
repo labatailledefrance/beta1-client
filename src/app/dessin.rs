@@ -222,7 +222,7 @@ pub(super) fn dessiner(
     vehicules: Res<crate::vehicules::VehiculesRes>,
     mut poses: ResMut<crate::vehicules::PosesVehicules>,
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
-    mut gizmos: Gizmos,
+    (mut gizmos, mut jets): (Gizmos, ResMut<jets::Jets>),
     (mode, calques, sommets, plateformes): (
         Res<Mode>,
         Res<crate::calques::Calques>,
@@ -241,6 +241,7 @@ pub(super) fn dessiner(
     zombies3d.zombies.clear();
     zombies3d.corps.clear();
     zombies3d.tas.clear();
+    jets.vider();
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, .. } = &*ex;
     if state.0.zombies.tick != horloge.tick {
@@ -272,6 +273,7 @@ pub(super) fn dessiner(
         poses: &mut poses.0,
         fantassins: &fantassins,
         poses_fantassins: &mut poses_fantassins.0,
+        jets: &mut jets,
     };
     // Heure du serveur (s), sans la gigue du réseau : les projectiles avancent image par image.
     let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(crate::extrapolation::secondes(state.0.tick_unites));
@@ -288,6 +290,7 @@ pub(super) fn dessiner(
     super::epaves::dessiner(v, relief, &state.0, &mut modeles);
     let hauteurs = |n: u32| ex.hauteur(n);
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
+    modeles.jets.retomber(jeu.0, &|p| sol(v, relief, p));
     dessiner_aeronefs(
         v,
         relief,
@@ -334,6 +337,7 @@ pub(super) fn dessiner(
                 cap: cap_radians(e.cap),
                 vitesse: e.vitesse(),
                 chasse,
+                mur: chasse && sommets.au_mur(p, crate::foule::a_l_arret(e.vitesse())),
                 feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
             });
             if chasse && calques.montre(crate::calques::Couche::Cercles) {
@@ -391,40 +395,46 @@ pub(super) fn poser_tas(
 
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,
 /// en un trait lumineux de la longueur qu'il parcourt en [`TRAINEE`] s, comme un traceur vu à
-/// l'œil ; roquettes et missiles laissent une traînée de fumée, le lance-flammes un jet, la lance à
-/// incendie un jet d'eau, au bout de ses tuyaux. Le tir indirect n'en a pas : ses obus en vol sont dessinés
+/// l'œil ; roquettes et missiles laissent une traînée de fumée ; l'eau d'une lance, au bout de ses tuyaux, et le
+/// carburant d'un lance-flammes coulent en jets ([`jets`]). Le tir indirect n'en a pas : ses obus en vol sont dessinés
 /// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
 /// `baisses` : d'où l'on tire baissé, et la hauteur du canon (m) ; `serveur` : l'heure du serveur (s).
 pub(super) fn dessiner_tirs(
     state: &ClientState,
     serveur: f64,
     (pt, tours, baisses): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[(Pos, f32)]),
+    jets: &mut jets::Jets,
     gizmos: &mut Gizmos,
 ) {
     let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
+    // La bouche de l'arme qui tire `t` vers `vers` ; `haute` : sur un véhicule, ou à l'épaule.
+    let bouche = |t: &beta1_common::protocol::TirVue, vers: Vec3, haute: bool| {
+        let de = pt(t.de);
+        if t.hauteur > 0 {
+            // Arme de bord d'un navire ou d'un aéronef (de sa porte), du bord où elle tire.
+            let affut = crate::soutes::affut(state, t).unwrap_or(PORTE);
+            let bord = (vers - de).truncate().normalize_or_zero() * affut.x;
+            de + bord.extend(f32::from(t.hauteur) + affut.y)
+        } else if haute {
+            de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
+        } else {
+            let baisse = baisses.iter().find(|(p, _)| p.distance(t.de) < 0.5);
+            de + Vec3::Z * baisse.map_or_else(|| tours.hauteur(t.de) + HAUTEUR_EPAULE, |(_, h)| *h)
+        }
+    };
     jets::tuyaux(state, pt, gizmos);
+    jets.couler(state, serveur, |t, vers| bouche(t, vers, false), pt);
     for (t, recu) in &state.tirs {
         let Some(c) = state.catalogue.as_ref() else { break };
         let (Some(arme), Some(m)) = (c.armes().get(usize::from(t.arme)), crate::state::munition_tir(c, t)) else {
             continue;
         };
-        if arme.indirect.is_some() || m.vitesse <= 0.0 {
+        if arme.indirect.is_some() || m.vitesse <= 0.0 || jets::Jets::dessine(arme, m) {
             continue;
         }
         let obus = m.rayon_effet > 0.0;
         let vers = pt(t.vers()) + Vec3::Z * if obus { 0.3 } else { HAUTEUR_CIBLE };
-        let de = pt(t.de);
-        let depart = if t.hauteur > 0 {
-            // Arme de bord d'un navire ou d'un aéronef (de sa porte), du bord où elle tire.
-            let affut = crate::soutes::affut(state, t).unwrap_or(PORTE);
-            let bord = (vers - de).truncate().normalize_or_zero() * affut.x;
-            de + bord.extend(f32::from(t.hauteur) + affut.y)
-        } else if obus || arme.tourelle {
-            de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
-        } else {
-            let baisse = baisses.iter().find(|(p, _)| p.distance(t.de) < 0.5);
-            de + Vec3::Z * baisse.map_or_else(|| tours.hauteur(t.de) + HAUTEUR_EPAULE, |(_, h)| *h)
-        };
+        let depart = bouche(t, vers, obus || arme.tourelle);
         let longueur = depart.distance(vers);
         if longueur < 0.5 {
             continue;
@@ -438,15 +448,6 @@ pub(super) fn dessiner_tirs(
             continue;
         }
         let (queue, tete) = ((tete - trainee).clamp(0.0, longueur), tete.min(longueur));
-        if m.extinction.is_some() {
-            jets::jet(gizmos, depart, vers - Vec3::Z * HAUTEUR_CIBLE, tete / longueur);
-            continue;
-        }
-        if m.incendiaire {
-            // Un jet, de l'arme à sa tête qui avance.
-            gizmos.line(depart, depart + dir * tete, Color::srgba(1.0, 0.45, 0.15, 0.85 * doux));
-            continue;
-        }
         let couleur = if obus { Color::srgba(1.0, 0.62, 0.25, doux) } else { Color::srgba(1.0, 0.86, 0.55, doux) };
         gizmos.line(depart + dir * queue, depart + dir * tete, couleur);
         if m.vitesse < FUMEE_SOUS {
@@ -542,12 +543,13 @@ impl Default for HorlogeAeronefs {
 }
 
 /// Modèles des véhicules, des aéronefs et des fantassins : prêts ou non, et poses à remplir
-/// pour `vehicules` et `fantassins`.
+/// pour `vehicules` et `fantassins` ; jets d'eau et de flammes, largages.
 pub(super) struct Modeles<'a> {
     pub(super) vehicules: &'a crate::vehicules::VehiculesRes,
     pub(super) poses: &'a mut Vec<crate::vehicules::PoseVehicule>,
     pub(super) fantassins: &'a crate::fantassins::FantassinsRes,
     pub(super) poses_fantassins: &'a mut Vec<crate::fantassins::PoseFantassin>,
+    pub(super) jets: &'a mut jets::Jets,
 }
 
 /// Modèle 3D d'un type du catalogue, d'après l'affichage du serveur.
@@ -816,9 +818,10 @@ pub(super) fn dessiner_munitions(
         let demi = demi.unwrap_or(DEMI_MUNITION);
         let r = demi.max(PIXELS_MUNITION * v.echelle);
         let k = r / demi;
-        let eau = bombe.and_then(|b| b.eau).map(|e| e.extinction);
+        let eau = bombe.and_then(|b| b.eau);
         match (eau, modele) {
-            (Some(e), _) => jets::rideau(gizmos, c, (avant, cote), e.rayon, e.retardant, v.echelle),
+            (Some(e), _) if relief.is_some() => modeles.jets.larguer(m, c, h, &e),
+            (Some(e), _) => jets::rideau(gizmos, c, (avant, cote), &e.extinction, v.echelle),
             (None, Some(modele)) => modeles.poses.push(crate::vehicules::PoseVehicule {
                 numero: m.numero,
                 voiture: 0,
@@ -840,7 +843,7 @@ pub(super) fn dessiner_munitions(
                 gizmos.circle(Isometry3d::from_translation(c), 0.5 * k, couleur).resolution(8);
             }
         }
-        if h > 0.5 {
+        if h > 0.5 && eau.is_none() {
             gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(12);
             gizmos.line(bas, c, ombre);
         }
@@ -850,7 +853,7 @@ pub(super) fn dessiner_munitions(
             // Ce qu'elle mouille ou éclaire, ou sa distance de sécurité : éclats, souffle qui blesse (G-05).
             let leger = state.catalogue.as_ref().and_then(|c| c.sante()).map_or(1.5, |r| r.souffle_leger);
             let eclaire = bombe.and_then(|b| b.fusee).map(|f| f.rayon);
-            let effet = eau.map(|e| e.rayon).or(eclaire).or(bombe.map(|b| b.charge.securite(leger)));
+            let effet = eau.map(|e| e.extinction.rayon).or(eclaire).or(bombe.map(|b| b.charge.securite(leger)));
             gizmos.circle(Isometry3d::from_translation(impact), effet.unwrap_or(20.0), couleur).resolution(32);
         }
     }

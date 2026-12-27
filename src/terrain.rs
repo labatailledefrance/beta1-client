@@ -605,6 +605,14 @@ impl Terrain {
         }
     }
 }
+/// Un bâtiment vient de s'effondrer à l'écran (B-02) : le centre et le rayon de son emprise, sa hauteur (m).
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct Effondrement {
+    pub centre: Pos,
+    pub rayon: f32,
+    pub hauteur: f32,
+}
+
 /// Relief des tiles.
 pub struct TerrainPlugin;
 
@@ -614,6 +622,7 @@ impl Plugin for TerrainPlugin {
             .add_message::<tabliers::TabliersReleves>()
             .add_message::<Retoucher>()
             .add_message::<MontrerMonuments>()
+            .add_message::<Effondrement>()
             .insert_non_send(Requetes::<reception::Req>::new())
             .add_systems(
                 Update,

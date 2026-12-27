@@ -13,7 +13,7 @@
 //!
 //! Six variantes (tenues civiles, d'homme et de femme), une teinte propre à chaque
 //! zombie, un maillage réduit au-delà de [`LOIN`] ; animations : attente, marche,
-//! course, coup, mort. Un zombie dans une case en feu prend la variante [`EN_FEU`].
+//! course, coup, mort, agripper, griffer un mur. Un zombie dans une case en feu prend la variante [`EN_FEU`].
 //! Variante absente de la publication (publication d'avant) : ignorée. Sur le relief
 //! seulement : sur la carte, les zombies restent des points (`dessiner`). Fichier absent ou
 //! illisible : des points aussi.
@@ -48,7 +48,7 @@ pub const MAX_CORPS: usize = 400;
 const MARCHE: f32 = 0.2;
 const COURSE: f32 = 1.6;
 
-/// Animations des zombies, dans l'ordre des fichiers (`ZA` de `personnages.py`).
+/// Animations des zombies, dans l'ordre des fichiers (`demarche` de `zombies.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Animation {
     Attente = 0,
@@ -56,6 +56,10 @@ pub enum Animation {
     Course = 2,
     Coup = 3,
     Mort = 4,
+    /// Il tire sa proie à lui et mord.
+    Agrippe = 5,
+    /// Contre un mur, il griffe et cherche à monter.
+    Griffe = 6,
 }
 
 /// Bornes du format : un fichier qui les dépasse est refusé (il vient du réseau).
@@ -131,8 +135,9 @@ impl Vat {
     }
 
     /// Ligne de la texture de l'animation `a` à l'instant `t` (s) ; `fige` : la dernière
-    /// image reste (mort). Animation absente : la première image.
+    /// image reste (mort). Animation absente (publication d'avant) : le coup, ou la première image.
     pub fn image(&self, a: Animation, t: f32, fige: bool) -> u32 {
+        let a = if (a as usize) < self.animations.len() { a } else { Animation::Coup };
         self.image_rang(a as usize, t, fige)
     }
 
@@ -172,17 +177,26 @@ impl Vat {
     }
 }
 
-/// Animation d'un zombie d'après sa vitesse et son état.
-pub fn animation(vitesse: f32, chasse: bool) -> Animation {
-    if vitesse > COURSE {
+/// Un zombie qui va à `vitesse` (m/s) est à l'arrêt.
+pub fn a_l_arret(vitesse: f32) -> bool {
+    vitesse <= MARCHE
+}
+
+/// Animation d'un zombie.
+fn animation(p: &PoseZombie) -> Animation {
+    if p.mur {
+        Animation::Griffe
+    } else if p.vitesse > COURSE {
         Animation::Course
-    } else if vitesse > MARCHE {
+    } else if !a_l_arret(p.vitesse) {
         Animation::Marche
-    } else if chasse {
-        // Arrêté en chasse : il frappe sa proie.
+    } else if !p.chasse {
+        Animation::Attente
+    } else if p.n.is_multiple_of(2) {
+        // Arrêté en chasse : il est sur sa proie. Les uns frappent, les autres agrippent.
         Animation::Coup
     } else {
-        Animation::Attente
+        Animation::Agrippe
     }
 }
 
@@ -200,6 +214,8 @@ pub(crate) struct PoseZombie {
     pub cap: f32,
     pub vitesse: f32,
     pub chasse: bool,
+    /// Contre un mur, ou en train d'y monter.
+    pub mur: bool,
     /// Dans une case en feu.
     pub feu: bool,
 }
@@ -495,7 +511,7 @@ impl FouleRes {
             };
             let niveau = variante.niveau(p.pieds, camera);
             let rythme = 0.85 + (graine % 7) as f32 * 0.05;
-            let image = niveau.2.image(animation(p.vitesse, p.chasse), t * rythme + f32::from(p.n) * 0.377, false);
+            let image = niveau.2.image(animation(p), t * rythme + f32::from(p.n) * 0.377, false);
             let place = Transform::from_translation(p.pieds)
                 .with_rotation(Quat::from_rotation_z(p.cap))
                 .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
@@ -610,10 +626,14 @@ mod tests {
 
     #[test]
     fn animation_selon_la_vitesse() {
-        assert_eq!(animation(0.0, false), Animation::Attente);
-        assert_eq!(animation(0.0, true), Animation::Coup);
-        assert_eq!(animation(0.8, true), Animation::Marche);
-        assert_eq!(animation(3.0, false), Animation::Course);
+        let p = |n, vitesse, chasse, mur| {
+            animation(&PoseZombie { n, pieds: Vec3::ZERO, cap: 0.0, vitesse, chasse, mur, feu: false })
+        };
+        assert_eq!(p(1, 0.0, false, false), Animation::Attente);
+        assert_eq!([1, 2].map(|n| p(n, 0.0, true, false)), [Animation::Agrippe, Animation::Coup]);
+        assert_eq!(p(1, 0.8, true, false), Animation::Marche);
+        assert_eq!(p(1, 3.0, false, false), Animation::Course);
+        assert_eq!([0.0, 3.0].map(|v| p(1, v, true, true)), [Animation::Griffe; 2]);
         assert_eq!(etiquette(70_000, 1) & 0xffff, 70_000 & 0xffff);
         assert_ne!(etiquette(3, 1) >> 24, 0);
     }

@@ -20,6 +20,10 @@ const RAYON: f32 = 1300.0;
 const PAS: f32 = 200.0;
 /// Largeur de la pente au bord d'une construction (m).
 const PENTE: f32 = 0.6;
+/// Un zombie arrêté est contre une construction à moins de cela (m).
+const CONTRE: f32 = 1.2;
+/// Hauteur d'une construction qu'il griffe des deux mains (m) : plus basse, il l'enjambe.
+const MUR: f32 = 1.5;
 
 /// Constructions bâties qui arrêtent les zombies autour de la vue, par case de 2 m qu'elles ferment.
 #[derive(Resource, Default)]
@@ -53,6 +57,23 @@ impl Sommets {
                 Some((base + haut - sol) * (1.0 - e.distance(p) / PENTE).max(0.0))
             })
             .fold(0.0, f32::max)
+    }
+
+    /// Un zombie en `p` est au pied d'un mur, ou sur la pente à son bord : arrêté, il en est contre ; en mouvement, il y
+    /// monte ou en descend.
+    pub(crate) fn au_mur(&self, p: Pos, arrete: bool) -> bool {
+        if self.piles.is_empty() {
+            return false;
+        }
+        let (portee, voisines) = if arrete { (CONTRE, -1..=1) } else { (PENTE, 0..=0) };
+        let bord = |q: Pos| {
+            let l = self.cases.get(&(q.tile, crate::feux::case(q.local) as usize));
+            l.into_iter().flatten().any(|&k| {
+                let (e, haut) = &self.piles[k];
+                *haut >= MUR && (f32::EPSILON..portee).contains(&e.distance(p))
+            })
+        };
+        voisines.clone().any(|i| voisines.clone().any(|j| bord(p.offset([2.0 * i as f32, 2.0 * j as f32]))))
     }
 }
 
@@ -97,5 +118,21 @@ mod tests {
         // Au bord, dans la case fermée : à mi-pente ; plus loin, au sol.
         assert!((h(-1.5, 0.8) - 1.35 * 0.5).abs() < 1e-3, "{}", h(-1.5, 0.8));
         assert_eq!((h(-1.5, 3.0), h(10.0, 0.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn il_griffe_un_mur_pas_un_muret() {
+        let ici = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [1.0, 1.0] };
+        let mut s = Sommets::default();
+        let mur = |haut| [(Emprise::new(ici, 0, 4.0, 1.0), haut)].into_iter();
+        s.relever(mur(2.0));
+        let au_mur = |s: &Sommets, y: f32, arrete| s.au_mur(ici.offset([0.0, y]), arrete);
+        // Le bord du mur est à 50 cm de son axe.
+        assert!(au_mur(&s, 1.5, true) && !au_mur(&s, 1.5, false), "à un mètre : à l'arrêt, il est contre");
+        assert!(au_mur(&s, 0.8, true) && au_mur(&s, 0.8, false), "sur la pente, il monte");
+        assert!(!au_mur(&s, 0.0, true) && !au_mur(&s, 0.0, false), "en haut, il est debout");
+        assert!(!au_mur(&s, 3.0, true));
+        s.relever(mur(1.0));
+        assert!(!au_mur(&s, 1.5, true), "un muret s'enjambe");
     }
 }

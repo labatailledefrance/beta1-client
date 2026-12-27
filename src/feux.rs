@@ -897,8 +897,7 @@ fn poser(
     let t = temps.elapsed_secs_wrapped() % 3600.0;
     let vent = state.0.meteo.vent_ms();
     // Fumée éclairée par le jour, à peine la nuit (la lueur du feu fait le reste).
-    let jour = soleil.iter().map(|l| l.illuminance).fold(0.0, f32::max);
-    let clarte = (jour / 25_000.0).clamp(0.12, 1.0);
+    let clarte = crate::rendu::clarte(&soleil);
     // Au bord des feux reçus du serveur (autour du centre de la vue), tout s'estompe.
     let centre = v.monde(v.centre);
     let rayon = beta1_common::protocol::RAYON_FEUX;

@@ -17,6 +17,8 @@ use beta1_common::protocol::{TICKS_PER_SECOND, TirVue, UniteVue};
 const PETIT: u16 = 5;
 /// Une arme d'au moins autant de coups est une mitrailleuse, sur son bipied.
 const BIPIED: u16 = 100;
+/// Au-delà de cette vitesse (m/s), un projectile n'est pas lancé à la main.
+const A_LA_MAIN: f32 = 60.0;
 /// Un coup part d'un soldat à moins de cela (m).
 const TIREUR: f32 = 1.0;
 /// Part du rechargement du catalogue sous laquelle aucune arme n'est rechargée (le serveur en tire 0,85 à 1,25 fois).
@@ -111,6 +113,34 @@ pub fn couche(c: &Catalogue, t: &TirVue) -> bool {
     balle(c, t).is_some_and(appuyee)
 }
 
+/// Le second du soldat d'où part `t`, d'une arme servie à deux : à côté de lui, celui que le serveur a dû choisir (D-02),
+/// d'abord qui porte ses bandes, puis le plus proche ; `None` : il tire seul.
+pub fn second(c: &Catalogue, unites: &[UniteVue], t: &TirVue) -> Option<u32> {
+    let portee = balle(c, t)?.servie?.portee;
+    let loin = |u: &UniteVue| u.pos.distance(t.de);
+    let autour: Vec<&UniteVue> = unites.iter().filter(|u| u.vehicule.is_none() && loin(u) <= portee).collect();
+    let tireur = tireur(c, &autour, t)?;
+    if !autour.iter().any(|u| u.numero == tireur && u.secondee) {
+        return None;
+    }
+    let sans_bandes = |u: &UniteVue| {
+        let armes = c.unites().get(usize::from(u.genre)).map_or(&[][..], |g| g.armes.as_slice());
+        !armes.iter().any(|d| d.arme.0 == t.arme && d.a_passer)
+    };
+    let autres = autour.into_iter().filter(|u| u.numero != tireur);
+    let choisi = autres.min_by(|a, b| sans_bandes(a).cmp(&sans_bandes(b)).then(loin(a).total_cmp(&loin(b))));
+    choisi.map(|u| u.numero)
+}
+
+/// Le coup `t` part-il d'un lance-roquettes à un coup, qu'un homme seul tire sur l'épaule ?
+pub fn epaule(c: &Catalogue, t: &TirVue) -> bool {
+    let roquette = |a: &TypeArme| {
+        a.munitions.get(usize::from(t.munition)).is_some_and(|m| m.rayon_effet > 0.0 && m.vitesse > A_LA_MAIN)
+    };
+    let seul = |a: &&TypeArme| !a.tourelle && a.indirect.is_none() && a.servie.is_none() && a.chargeur == 1;
+    c.armes().get(usize::from(t.arme)).filter(seul).is_some_and(roquette)
+}
+
 /// Le soldat de `a_pied` d'où part `t` : le plus proche qui a cette arme.
 fn tireur(c: &Catalogue, a_pied: &[&UniteVue], t: &TirVue) -> Option<u32> {
     let a_l_arme = |u: &UniteVue| {
@@ -134,10 +164,11 @@ pub(crate) mod tests {
     pub(crate) const FUSIL: u16 = 0;
     pub(crate) const LANCE: u16 = 1;
     pub(crate) const MITRAILLEUSE: u16 = 2;
+    pub(crate) const ROQUETTES: u16 = 3;
     const FUSILIER: u16 = 1;
 
-    /// Le catalogue d'essai et trois armes, que porte le fusilier : un fusil de dix coups (3 s à recharger), une lance à
-    /// incendie, une mitrailleuse.
+    /// Le catalogue d'essai et quatre armes : un fusil de dix coups (3 s à recharger), une lance à incendie et une
+    /// mitrailleuse, que porte le fusilier, et un lance-roquettes.
     pub(crate) fn armes() -> Catalogue {
         let lance = lance_incendie();
         let balle = MunitionArme { extinction: None, vitesse: 900.0, efficacite: 1.0, ..lance.munitions[0] };
@@ -151,7 +182,9 @@ pub(crate) mod tests {
             ..lance.clone()
         };
         let mut x = contenu();
-        x.armes = vec![arme("fusil", 10), lance.clone(), arme("mitrailleuse", 200)];
+        let roquette = MunitionArme { rayon_effet: 4.0, vitesse: 220.0, ..balle };
+        let roquettes = TypeArme { munitions: vec![roquette], ..arme("roquettes", 1) };
+        x.armes = vec![arme("fusil", 10), lance.clone(), arme("mitrailleuse", 200), roquettes];
         let dotation = |k| Dotation { arme: IdArme(k), coups: [500, 0, 0, 0], a_passer: false };
         x.unites[usize::from(FUSILIER)].armes = [FUSIL, LANCE, MITRAILLEUSE].map(dotation).to_vec();
         Catalogue::new(x).unwrap()
