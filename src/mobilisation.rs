@@ -125,5 +125,14 @@ mod tests {
         let noms: Vec<(u16, String)> =
             levables(&c, &Textes::default()).into_iter().map(|l| (l.modele, l.nom)).collect();
         assert_eq!(noms, [(2, "formation-voisins (4)".to_owned()), (0, "formation-section (12)".to_owned())]);
+
+        // Rien ne s'y oppose tant que le serveur n'a rien dit ; puis il faut quatre colons à portée.
+        let (mut state, terrain) = (ClientState::default(), Terrain::default());
+        assert_eq!(refus(&state, &terrain, 2, BREST), None);
+        state.catalogue = Some(c);
+        assert!(refus(&state, &terrain, 2, BREST).is_some(), "personne ne loge là");
+        state.habitants.insert(BREST.tile, vec![(3, 3), (9, 1)]);
+        assert_eq!(refus(&state, &terrain, 2, BREST), None);
+        assert!(refus(&state, &terrain, 0, BREST).is_some(), "une section en demande douze");
     }
 }

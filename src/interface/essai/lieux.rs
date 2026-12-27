@@ -2,7 +2,7 @@
 //! est et ce qui lui manque ; tenus, les usines se commandent et les navires y font escale.
 
 use beta1_common::lieux::Lieu;
-use beta1_common::protocol::{EtatProduction, GarnisonVue, ProductionVue};
+use beta1_common::protocol::{EtatProduction, GarnisonVue, InstallationVue, ProductionVue};
 
 use super::*;
 use crate::carte_lieux::CarteLieux;
@@ -136,5 +136,43 @@ fn les_usines_tenues_se_commandent() {
         tout_cliquer(&mut b, Affichage::Logistique, ("usines en marche", &[]), &mut debords);
         assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0);
         assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}
+
+/// De haut, une construction qui a un rôle est un signe, et son nom sort sous le curseur.
+#[test]
+fn sur_la_carte_une_installation_se_nomme() {
+    dans_un_fil(|| {
+        let Some(mut b) = vraie_partie("officiel") else { return };
+        let etat = &b.monde().resource::<StateRes>().0;
+        let (c, tick) = (etat.catalogue.clone().unwrap(), etat.tick.unwrap());
+        // Loin des lieux posés, dont la bulle passerait devant.
+        let centre = b.monde().resource::<VueRes>().0.as_ref().unwrap().centre.offset([8_000.0, 0.0]);
+        let types = c.constructions().iter().enumerate().filter(|(_, t)| t.role().is_some());
+        let posees: Vec<(InstallationVue, String)> = types
+            .zip(0..)
+            .map(|((genre, t), k)| {
+                let pos = centre.offset([(k % 6) as f32 * 1_000.0 - 2_500.0, (k / 6) as f32 * 1_000.0 - 1_000.0]);
+                (InstallationVue { numero: k as u32 + 1, genre: genre as u16, pos }, format!("construction-{}", t.id))
+            })
+            .collect();
+        assert!(posees.len() > 6, "{posees:?}");
+        b.envoyer(&ServerMessage::Installations { tick, installations: posees.iter().map(|x| x.0).collect() });
+        situer(&mut b, Affichage::Commandement, &[], "installations");
+        b.regarder(centre, 12.0, "installations");
+        let textes = b.monde().resource::<SelectionRes>().textes.clone().unwrap();
+        for (x, cle) in &posees {
+            let (ou, nom) = (b.a_l_ecran(x.pos), textes.texte(cle));
+            b.pointer(ou, &nom);
+            let vus = vus::<With<acces::EtiquetteCarte>>(&mut b);
+            assert!(vus.iter().any(|v| v.0 == nom), "pas de bulle « {nom} » en {ou}, mais {vus:?}");
+        }
+        // De près, la construction elle-même se voit : plus de signe.
+        let (x, cle) = &posees[0];
+        b.regarder(x.pos, 0.5, "de près");
+        let (ou, nom) = (b.a_l_ecran(x.pos), textes.texte(cle));
+        b.pointer(ou, "de près");
+        let vus = vus::<With<acces::EtiquetteCarte>>(&mut b);
+        assert!(vus.iter().all(|v| v.0 != nom), "{vus:?}");
     });
 }

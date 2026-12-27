@@ -464,11 +464,20 @@ fn dedans(centre: f32, vue: f32, cote: f32) -> [f32; 2] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
     use beta1_common::geo::TileId;
+
+    /// Les couches du départ, celle-là allumée ou éteinte.
+    pub(crate) fn regles(c: Couche, montre: bool) -> Calques {
+        let mut v = Calques::default();
+        if v.montre(c) != montre {
+            v.basculer(c);
+        }
+        v
+    }
 
     #[test]
     fn le_menu_filtres_montre_chaque_couche_et_son_etat() {

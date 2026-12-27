@@ -864,7 +864,8 @@ fn onglets(
     }
 }
 
-/// Ticks par seconde du serveur : mesurés sur une fenêtre de 2 s.
+/// Ticks par seconde du serveur : mesurés sur une fenêtre de 2 s de temps réel, celui du jeu n'avançant que de 250 ms par
+/// image au plus.
 #[derive(Default)]
 struct Cadence {
     debut: Option<(f32, u64)>,
@@ -882,7 +883,7 @@ fn bandeau(
     terrain: Res<crate::terrain::Terrain>,
     mut annuaire: Local<Annuaire>,
     donnees: Res<crate::app::DonneesRes>,
-    temps: Res<Time>,
+    temps: Res<Time<Real>>,
     mut cadence: Local<Cadence>,
     mut horloge: Query<&mut Text, (With<Horloge>, Without<MeteoTexte>, Without<EtatServeur>, Without<MareeTexte>)>,
     mut meteo: Query<&mut Text, (With<MeteoTexte>, Without<Horloge>, Without<EtatServeur>, Without<MareeTexte>)>,

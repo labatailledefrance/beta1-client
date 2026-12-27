@@ -40,6 +40,15 @@ pub(super) struct Cadre<'a> {
     pub camera: Vec3,
 }
 
+/// Pose une entité au centre `c` de sa tile, dans le repère du rendu. Sans rien écrire si elle y est déjà : elles sont des
+/// milliers, et ce qui change de place est renvoyé au rendu.
+pub(super) fn placer(pose: &mut Mut<Transform>, c: [f32; 2]) {
+    let place = Vec3::new(c[0], c[1], 0.0);
+    if pose.translation != place {
+        pose.translation = place;
+    }
+}
+
 /// Un maillage à refaire, pris dans le budget de sommets de l'image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Travail {
@@ -152,12 +161,16 @@ fn oublier(
     let mut parties = std::mem::take(&mut t.retouches.remplacees);
     for id in loin {
         t.retouches.relues.remove(&id);
+        t.emprises.oublier(id);
         parties.extend(t.tiles.remove(&id));
     }
     for tuile in parties {
-        let Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, fin, .. } = tuile else {
+        let Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, mut tarmac, fin, .. } =
+            tuile
+        else {
             continue;
         };
+        tarmac.rendre(commands, entite, meshes);
         if let Some(r) = routes_maillees {
             r.rendre(meshes);
         }
@@ -236,11 +249,9 @@ fn poser_relief(
         if let Some(e) = entite
             && let Ok((mut tr, mut vis)) = poses.get_mut(*e)
         {
-            tr.translation = Vec3::new(c[0], c[1], 0.0);
+            placer(&mut tr, c);
             let voulue = if visible { Visibility::Inherited } else { Visibility::Hidden };
-            if *vis != voulue {
-                *vis = voulue;
-            }
+            vis.set_if_neq(voulue);
         }
     }
 }

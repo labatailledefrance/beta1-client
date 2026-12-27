@@ -20,6 +20,7 @@ use crate::commandement::tests::BREST;
 use crate::lancement::Lancement;
 use crate::selection::tests::nh90;
 
+mod donnees;
 mod gestes;
 mod lieux;
 

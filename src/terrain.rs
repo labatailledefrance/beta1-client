@@ -79,6 +79,7 @@ mod retouches;
 mod roussi;
 mod routes;
 pub(crate) mod tabliers;
+mod tarmac;
 
 use bati::BatiPose;
 pub(crate) use bati_detail::modele;
@@ -160,6 +161,8 @@ enum Tuile {
         routes: Option<Box<Routes>>,
         /// Leurs maillages, gardés pour reposer les enfants du relief s'il revient.
         routes_maillees: Option<routes::RoutesMaillees>,
+        /// Sa part des surfaces revêtues des aérodromes ([`tarmac`]).
+        tarmac: Box<tarmac::Part>,
         /// Mobilier et panneaux au bord des rues ([`crate::mobilier`]).
         mobilier: Vec<crate::routes::mobilier::Pose>,
         /// Épaves semées sur ses routes ([`epaves`]).
@@ -197,6 +200,7 @@ impl Tuile {
             mobilier: d.routes.as_mut().map(|r| std::mem::take(&mut r.mobilier)).unwrap_or_default(),
             routes: d.routes.map(Box::new),
             routes_maillees: None,
+            tarmac: Box::default(),
             epaves: d.epaves,
             roussi: Box::default(),
         }
@@ -247,6 +251,8 @@ pub struct Terrain {
     paquets: Option<Paquets>,
     index: BTreeMap<(u16, i32, i32), Index>,
     tiles: BTreeMap<TileId, Tuile>,
+    /// Surfaces revêtues des aérodromes que rangent les tiles prêtes.
+    emprises: tarmac::Emprises,
     /// Tiles reçues, à décoder : (tile, rang du département, octets).
     recues: VecDeque<(TileId, usize, Vec<u8>)>,
     /// Tiles en cours de décodage, en tâches de fond : (tile, rang du département, tâche).
@@ -587,12 +593,15 @@ impl Terrain {
     /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, si sa tile est chargée ; sur un pont du génie, une
     /// piste sommaire ou un emplacement d'avion, celle de son dessus.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
-        let trous = match self.tiles.get(&p.tile) {
-            Some(Tuile::Prete { creuse, .. }) => creuse.trous.as_ref(),
-            _ => None,
+        let sol = match self.tiles.get(&p.tile)? {
+            Tuile::Prete { sol, creuse, .. } => {
+                let avant = sol.altitude(p.local);
+                avant + creuse.trous.as_ref().map_or(0.0, |t| t.denivele(p.local, avant))
+            }
+            Tuile::Absente => 0.0,
+            _ => return None,
         };
-        let avant = self.altitude_d_avant(p)?;
-        Some(self.tabliers.dessus(p, avant + trous.map_or(0.0, |t| t.denivele(p.local, avant))))
+        Some(self.tabliers.dessus(p, sol))
     }
 
     /// Altitude du sol (m) en `p` avant tout cratère ou terrassement : celle des constructions, qu'un cratère voisin ne
@@ -637,7 +646,7 @@ impl Plugin for TerrainPlugin {
                     boisement::abattre,
                     bati_detail::habiller,
                     bati_detail::choisir,
-                    maillage::mailler,
+                    (maillage::mailler, tarmac::poser).chain(),
                     (fin::demander, fin::poser).chain(),
                     maree::maree,
                     boisement::souffler,

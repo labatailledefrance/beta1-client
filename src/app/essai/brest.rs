@@ -5,6 +5,7 @@
 use std::io::{Cursor, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::asset::RenderAssetUsages;
@@ -12,7 +13,7 @@ use bevy::image::{Image, ImageFormat};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::reseau::tests::{recue, reponse};
-use crate::{batiments, feux, foule, grain, modeles_arbres, modeles_vehicules, sol, sons};
+use crate::{batiments, feux, fond, foule, grain, modeles_arbres, modeles_vehicules, sol, sons};
 
 /// Identifiant de la publication de tiles (hexadécimal, comme les vrais), que le serveur de jeu annonce aussi.
 pub const PUBLICATION: &str = "b2e57";
@@ -34,25 +35,43 @@ pub fn publication() -> Option<PathBuf> {
 pub struct Donnees {
     pub url: String,
     absents: Arc<Mutex<Vec<String>>>,
+    paquets: Arc<AtomicUsize>,
 }
 
 impl Donnees {
     /// Sert les tiles du dossier `tiles` et les assets fabriqués, une requête par connexion.
     pub fn servir(tiles: PathBuf) -> Donnees {
+        Donnees::servir_au_menu(tiles, None)
+    }
+
+    /// Les mêmes, et ce catalogue et cet affichage au menu qui les demande (`GET /catalogue`).
+    pub fn servir_au_menu(tiles: PathBuf, contenu: Option<[Vec<u8>; 2]>) -> Donnees {
+        let contenu = contenu.map(|c| {
+            let morceaux = c.iter().flat_map(|x| [&(x.len() as u32).to_le_bytes()[..], x.as_slice()].concat());
+            fond::MAGIQUE.iter().copied().chain(morceaux).collect::<Vec<u8>>()
+        });
         let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", ecoute.local_addr().unwrap());
         let absents = Arc::<Mutex<Vec<String>>>::default();
-        let note = absents.clone();
+        let paquets = Arc::<AtomicUsize>::default();
+        let (note, compte) = (absents.clone(), paquets.clone());
         std::thread::spawn(move || {
             for mut s in ecoute.incoming().flatten() {
-                let (tiles, note) = (tiles.clone(), note.clone());
+                let (tiles, contenu) = (tiles.clone(), contenu.clone());
+                let (note, compte) = (note.clone(), compte.clone());
                 std::thread::spawn(move || {
                     let requete = recue(&mut s);
-                    let _ = s.write_all(&repondre(&requete, &tiles, &note));
+                    compte.fetch_add(usize::from(requete.contains("/paquets/")), Ordering::Relaxed);
+                    let _ = s.write_all(&repondre(&requete, (&tiles, contenu), &note));
                 });
             }
         });
-        Donnees { url, absents }
+        Donnees { url, absents, paquets }
+    }
+
+    /// Requêtes reçues pour des paquets de tiles.
+    pub fn paquets(&self) -> usize {
+        self.paquets.load(Ordering::Relaxed)
     }
 
     /// Fichiers de la publication de tiles que le client a demandés et qu'elle n'a pas.
@@ -61,9 +80,10 @@ impl Donnees {
     }
 }
 
-fn repondre(requete: &str, tiles: &Path, absents: &Mutex<Vec<String>>) -> Vec<u8> {
+fn repondre(requete: &str, (tiles, contenu): (&Path, Option<Vec<u8>>), absents: &Mutex<Vec<String>>) -> Vec<u8> {
     let chemin = requete.split_whitespace().nth(1).unwrap_or_default();
-    let Some(octets) = fichier(chemin, tiles) else {
+    let octets = if chemin == "/catalogue" { contenu } else { fichier(chemin, tiles) };
+    let Some(octets) = octets else {
         absents.lock().unwrap().push(chemin.to_owned());
         return reponse("404 Not Found", "", b"");
     };

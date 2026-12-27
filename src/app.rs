@@ -76,6 +76,7 @@ mod suspendu;
 mod trains;
 mod unites;
 mod voiles;
+mod zombies;
 
 pub(crate) use camera::*;
 pub(crate) use couches::*;

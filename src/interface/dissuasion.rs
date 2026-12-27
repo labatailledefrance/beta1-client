@@ -413,8 +413,9 @@ pub(super) fn panneaux(
     >,
     mut faites: Local<[Vec<Ligne>; 3]>,
 ) {
+    let change = a.is_changed() || state.is_changed() || sel.is_changed() || saisie.is_changed() || lieux.is_changed();
     let s = &state.0;
-    let Some(c) = s.catalogue.as_ref() else { return };
+    let Some(c) = s.catalogue.as_ref().filter(|_| change) else { return };
     let t = sel.textes.clone().unwrap_or_default();
     let scenario = s.scenario();
     // Armement : un seul avion choisi, qui a des chargements ; pas pendant la liste des lots.

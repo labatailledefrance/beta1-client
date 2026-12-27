@@ -10,8 +10,12 @@
 //! partie, enregistrée au serveur, s'y rejoue ([`partie`]).
 
 pub(crate) mod brest;
+mod chrono;
+mod nuit;
 pub(crate) mod partie;
+mod scene;
 
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -21,6 +25,7 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::input::touch::TouchPhase;
+use bevy::log::LogPlugin;
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
 use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue};
@@ -143,6 +148,8 @@ fn peripherique() -> RenderCreation {
 /// Le client en marche, et l'autre bout de sa connexion.
 pub(crate) struct Banc {
     pub(crate) app: App,
+    /// Durée de chaque image passée.
+    durees: Vec<Duration>,
     serveur: Sender<NetEvent>,
     recus: Receiver<Vec<u8>>,
 }
@@ -153,6 +160,7 @@ impl Banc {
     pub(crate) fn new(mode: Mode, lancement: Lancement, ajouter: impl FnOnce(&mut App)) -> Banc {
         let moteur = moteur(mode)
             .set(RenderPlugin { render_creation: peripherique(), synchronous_pipeline_compilation: true, ..default() })
+            .set(LogPlugin { custom_layer: chrono::couche, ..default() })
             .disable::<WinitPlugin>()
             .disable::<PipelinedRenderingPlugin>();
         let mut app = assembler(mode, lancement, moteur);
@@ -162,7 +170,7 @@ impl Banc {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(IMAGE));
         app.finish();
         app.cleanup();
-        let mut banc = Banc { app, serveur, recus };
+        let mut banc = Banc { app, durees: Vec::new(), serveur, recus };
         banc.fenetre().resolution.set(ECRAN.x, ECRAN.y);
         banc
     }
@@ -189,7 +197,9 @@ impl Banc {
     /// Fait passer `n` images ; `quand` dit où on en est, si le client s'arrête.
     pub(crate) fn images(&mut self, n: u32, quand: &str) {
         for k in 0..n {
+            let debut = Instant::now();
             self.app.update();
+            self.durees.push(debut.elapsed());
             assert!(self.app.should_exit().is_none(), "{quand} : le client s'est arrêté à l'image {k}");
             let traits = self.traits(quand);
             assert!(traits <= TRAITS, "{quand} : {traits} traits à l'image {k}");
@@ -236,12 +246,10 @@ impl Banc {
 
     /// Fait dessiner `n` images par toutes les caméras de la fenêtre, puis lit ce que les pipelines ont donné.
     pub(crate) fn dessiner(&mut self, n: u32, quand: &str) {
-        // Le format auquel Bevy ramène celui de toute fenêtre, et qu'egui attend.
-        let toile = Image::new_target_texture(ECRAN.x as u32, ECRAN.y as u32, TextureFormat::Rgba8UnormSrgb, None);
-        let toile = self.app.world_mut().resource_mut::<Assets<Image>>().add(toile);
+        let toile = self.toile();
         for k in 0..n {
             // À chaque image : une caméra posée entre-temps vise la fenêtre.
-            self.viser(|c| matches!(c, RenderTarget::Window(_)), &RenderTarget::Image(toile.clone().into()));
+            self.peindre(&toile);
             self.images(1, &format!("{quand}, image dessinée {k}"));
         }
         // Les shaders se lisent en tâche de fond : l'image qui demande un pipeline ne l'a pas toujours.
@@ -255,6 +263,17 @@ impl Banc {
         let ici = toile.id();
         self.viser(|c| matches!(c, RenderTarget::Image(i) if i.handle.id() == ici), &RenderTarget::default());
         self.pipelines(quand);
+    }
+
+    /// Une image de la taille de la fenêtre, au format auquel Bevy ramène celui de toute fenêtre, et qu'egui attend.
+    fn toile(&mut self) -> Handle<Image> {
+        let toile = Image::new_target_texture(ECRAN.x as u32, ECRAN.y as u32, TextureFormat::Rgba8UnormSrgb, None);
+        self.app.world_mut().resource_mut::<Assets<Image>>().add(toile)
+    }
+
+    /// Les caméras de la fenêtre dessinent dans `toile`.
+    fn peindre(&mut self, toile: &Handle<Image>) {
+        self.viser(|c| matches!(c, RenderTarget::Window(_)), &RenderTarget::Image(toile.clone().into()));
     }
 
     /// Fait viser `cible` aux caméras dont la cible répond à `si`.
@@ -292,9 +311,11 @@ impl Banc {
         prets
     }
 
-    /// Le serveur envoie `m`.
+    /// Le serveur envoie `m`, qui respecte le protocole : le client laisserait passer les autres sans rien en faire.
     pub(crate) fn envoyer(&self, m: &ServerMessage) {
-        self.serveur.send(NetEvent::Message(m.encode())).unwrap();
+        let octets = m.encode();
+        assert!(ServerMessage::decode(&octets).is_ok(), "aucun serveur n'enverrait {m:?}");
+        self.serveur.send(NetEvent::Message(octets)).unwrap();
     }
 
     /// Presse la touche `k`, puis la relâche.
@@ -481,11 +502,16 @@ impl Banc {
 
     /// Reçoit `messages` à la vitesse du serveur : deux images par état.
     fn derouler(&mut self, messages: impl Iterator<Item = Vec<u8>>, quand: &str) {
+        self.derouler_a(2, messages, quand);
+    }
+
+    /// Reçoit `messages`, à raison de `par_etat` images par état du serveur.
+    fn derouler_a(&mut self, par_etat: u32, messages: impl Iterator<Item = Vec<u8>>, quand: &str) {
         for m in messages {
             let etat = SERVEUR[rang(&m, &SERVEUR)] == "unites";
             self.serveur.send(NetEvent::Message(m)).unwrap();
             if etat {
-                self.images(2, quand);
+                self.images(par_etat, quand);
             }
         }
         self.images(1, quand);
@@ -619,6 +645,32 @@ fn le_menu_principal_tourne() {
         let mut b = Banc::new(Mode::Jeu, Lancement::Menu { ouverture: true, message: None }, |_| {});
         b.images(20, "menu");
         b.dessiner(5, "menu");
+    });
+}
+
+/// Derrière le menu, la batterie d'Ouessant tire et la lande brûle, avec les types du serveur choisi ; rien n'en reste
+/// quand on le rejoint.
+#[test]
+fn le_menu_joue_sa_scene() {
+    let (Some(tiles), Some(messages)) = (brest::publication(), partie::messages("combat")) else { return };
+    dans_un_fil(move || {
+        let ServerMessage::Welcome { catalogue, affichage, .. } = ServerMessage::decode(&messages[0]).unwrap() else {
+            panic!("pas d'accueil")
+        };
+        let donnees = brest::Donnees::servir_au_menu(tiles, Some([catalogue, affichage]));
+        crate::reseau::tests::servir_depuis(&donnees.url);
+        let mut b = Banc::new(Mode::Jeu, Lancement::Menu { ouverture: false, message: None }, |_| {});
+        let etat = |m: &World| (m.resource::<StateRes>().0.unites.len(), m.resource::<StateRes>().0.tirs.len());
+        b.attendre("la batterie tire", |m| matches!(etat(m), (4, 1..)));
+        let (x, y) = crate::fond::PIECES[0];
+        b.attendre("le relief sous elle", |m| m.resource::<Terrain>().altitude(crate::fond::pos(x, y)).is_some());
+        b.images(40, "la scène du menu");
+        b.dessiner(5, "la scène du menu");
+        assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0, "messages de la scène refusés");
+        assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
+        crate::interface::menu::effacer_la_scene(b.app.world_mut());
+        assert_eq!(etat(b.monde()), (0, 0));
+        b.images(5, "la scène effacée");
     });
 }
 
@@ -808,33 +860,83 @@ fn une_partie_dans_brest() {
     });
 }
 
-/// Le combat du banc du serveur dans Brest, tel qu'un joueur l'a reçu, sur ses vraies tiles : zombies en chasse, tirs,
-/// incendies, chantiers. La caméra suit les troupes, du ras du sol à la carte.
+/// Le combat du banc du serveur dans Brest, tel qu'un joueur l'a reçu, sur ses vraies tiles : le client qui l'a rejoint, le
+/// serveur de ses données, et la suite des messages.
+fn combat(tiles: PathBuf, mut messages: Vec<Vec<u8>>) -> (Banc, brest::Donnees, Vec<Vec<u8>>) {
+    let donnees = brest::Donnees::servir(tiles);
+    crate::reseau::tests::servir_depuis(&donnees.url);
+    let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
+    let suite = messages.split_off(1);
+    let mut accueil = ServerMessage::decode(&messages[0]).unwrap();
+    let ServerMessage::Welcome { depart, .. } = &mut accueil else { panic!("{accueil:?}") };
+    depart.publication = brest::PUBLICATION.into();
+    b.envoyer(&accueil);
+    b.accueilli();
+    b.attendre("chargement", |m| m.resource::<ChargementRes>().0.ferme);
+    (b, donnees, suite)
+}
+
+/// Où sont les troupes.
+fn troupes(b: &Banc) -> Pos {
+    b.monde().resource::<StateRes>().0.unites.first().map_or(BREST, |u| u.pos)
+}
+
+/// Zombies en chasse, tirs, incendies, chantiers. La caméra suit les troupes, du ras du sol à la carte.
 #[test]
 fn un_combat_dans_brest_se_rejoue() {
     let (Some(tiles), Some(messages)) = (brest::publication(), partie::messages("combat")) else { return };
     dans_un_fil(move || {
-        let donnees = brest::Donnees::servir(tiles);
-        crate::reseau::tests::servir_depuis(&donnees.url);
-        let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
-        let mut accueil = ServerMessage::decode(&messages[0]).unwrap();
-        let ServerMessage::Welcome { depart, .. } = &mut accueil else { panic!("{accueil:?}") };
-        depart.publication = brest::PUBLICATION.into();
-        b.envoyer(&accueil);
-        b.accueilli();
-        b.attendre("chargement", |m| m.resource::<ChargementRes>().0.ferme);
-
+        let (mut b, donnees, messages) = combat(tiles, messages);
         let (mut zombies, mut tirs) = (0, 0);
-        for (k, lot) in messages[1..].chunks(messages.len().div_ceil(12)).enumerate() {
+        for (k, lot) in messages.chunks(messages.len().div_ceil(12)).enumerate() {
             let quand = format!("combat, {k} sur 12");
             b.derouler(lot.iter().cloned(), &quand);
             let etat = &b.monde().resource::<StateRes>().0;
-            let ou = etat.unites.first().map_or(BREST, |u| u.pos);
             (zombies, tirs) = (zombies.max(etat.zombies.estimes.len()), tirs + etat.tirs.len());
-            println!("{quand} : {} unités, {} zombies, en {ou:?}", etat.unites.len(), etat.zombies.estimes.len());
+            println!("{quand} : {} unités, {} zombies", etat.unites.len(), etat.zombies.estimes.len());
+            let ou = troupes(&b);
             b.regarder(ou, [0.03, 0.2, 1.0, 8.0][k % 4], &quand);
         }
         assert!(zombies > 100 && tirs > 0, "{zombies} zombies, {tirs} tirs");
+        b.images(10, "le combat fini");
+        let refaits = scene::refaits(&b);
+        assert!(refaits.is_empty(), "préparés de nouveau à chaque image : {refaits:?}");
         assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
+    });
+}
+
+/// Le banc du client : le même combat, vu de quatre hauteurs, à 60 images par seconde, chacune dessinée. Le bilan va au
+/// bout du fichier `LBDF_BANC`.
+#[test]
+#[ignore = "à la demande : workflow banc"]
+fn le_combat_dans_brest_se_mesure() {
+    const PAR_ETAT: u32 = 6;
+    let (Some(tiles), Some(messages)) = (brest::publication(), partie::messages("combat")) else { return };
+    dans_un_fil(move || {
+        chrono::allumer();
+        let (mut b, _donnees, messages) = combat(tiles, messages);
+        b.app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1) / 60));
+        let toile = b.toile();
+        let vues = [("Au ras du sol", 0.03), ("Dans la rue", 0.2), ("Le quartier", 1.0), ("La carte", 8.0)];
+        for ((nom, echelle), lot) in vues.into_iter().zip(messages.chunks(messages.len().div_ceil(vues.len()))) {
+            // Le début du lot mène les troupes où il les montre ; le reste se mesure.
+            let (debut, reste) = lot.split_at(lot.len() / 4);
+            b.derouler(debut.iter().cloned(), nom);
+            let ou = troupes(&b);
+            b.regarder(ou, echelle, nom);
+            b.peindre(&toile);
+            b.images(10, nom);
+            chrono::vider();
+            b.durees.clear();
+            b.derouler_a(PAR_ETAT, reste.iter().cloned(), nom);
+            let etat = &b.monde().resource::<StateRes>().0;
+            let titre = format!("{nom} ({} unités, {} zombies)", etat.unites.len(), etat.zombies.estimes.len());
+            let bilan = format!("{}\n{}", chrono::bilan(&titre, &b.durees), scene::bilan(&b));
+            println!("{bilan}");
+            if let Some(f) = std::env::var_os("LBDF_BANC") {
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap();
+                std::io::Write::write_all(&mut f, format!("{bilan}\n").as_bytes()).unwrap();
+            }
+        }
     });
 }

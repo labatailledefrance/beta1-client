@@ -3,9 +3,10 @@
 //! cerné deux fois, une voie ferrée coupée d'un signe égal, une épave en travers d'un tiret : la forme le dit, sans la
 //! couleur.
 
+use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, TILE_SIZE};
 use beta1_common::protocol::PONT_DETRUIT;
 
 use crate::app::{GlobeRes, StateRes, VueRes, sol};
@@ -26,7 +27,7 @@ impl Plugin for CoupuresPlugin {
 const PIXELS: f32 = 8.0;
 
 /// Ce que dit une marque.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Marque {
     /// Un cratère coupe la route aux véhicules à roues.
     Route,
@@ -54,6 +55,17 @@ fn marques(coupures: &Coupures) -> impl Iterator<Item = (Pos, Marque)> + '_ {
     })
 }
 
+/// Une seule marque de chaque sorte par carreau de `cote` mètres : de haut, une rue barrée de cinquante épaves n'est
+/// qu'une tache. Les carreaux tiennent au sol : une marque ne saute pas quand la caméra glisse.
+fn espacees(marques: impl Iterator<Item = (Pos, Marque)>, cote: f32) -> impl Iterator<Item = (Pos, Marque)> {
+    let mut pris = HashSet::new();
+    marques.filter(move |&(p, marque)| {
+        let carreau = [(p.tile.ix, p.local[0]), (p.tile.iy, p.local[1])]
+            .map(|(i, l)| ((f64::from(i) * f64::from(TILE_SIZE) + f64::from(l)) / f64::from(cote)).floor() as i64);
+        pris.insert((carreau, marque))
+    })
+}
+
 /// Dessine les marques proches de l'écran.
 fn dessiner(
     c: Res<Calques>,
@@ -68,10 +80,9 @@ fn dessiner(
     let r = (PIXELS * v.echelle).max(3.0);
     let portee = f.width().max(f.height()) * v.echelle * 2.0;
     let couleur = crate::charte::alerte();
-    for (p, marque) in marques(&state.0.coupures) {
-        if p.tile.zone() != v.zone() || p.distance(v.centre) > portee {
-            continue;
-        }
+    let proches =
+        marques(&state.0.coupures).filter(|(p, _)| p.tile.zone() == v.zone() && p.distance(v.centre) <= portee);
+    for (p, marque) in espacees(proches, r) {
         let m = sol(v, relief, p);
         gizmos.circle(Isometry3d::from_translation(m), r, couleur).resolution(16);
         if crate::accessibilite::contraste() {
@@ -125,5 +136,15 @@ mod tests {
         let v: Vec<_> = marques(&[(tile, c)].into()).map(|(p, m)| (p.local[0], m)).collect();
         let ponts = [(3.0, Marque::PontDetruit), (4.0, Marque::PontEndommage)];
         assert_eq!(v, [(1.0, Marque::Route), ponts[0], ponts[1], (5.0, Marque::Voie), (6.0, Marque::Epave)]);
+    }
+
+    #[test]
+    fn de_haut_les_marques_ne_se_couvrent_pas() {
+        let en = |x: f32| Pos { tile: TileId { ix: 146, iy: 6837 }, local: [x, 0.0] };
+        let rue: Vec<_> =
+            (0..50).map(|i| (en(i as f32 * 4.0), Marque::Epave)).chain([(en(0.0), Marque::Voie)]).collect();
+        assert_eq!(espacees(rue.iter().copied(), 3.0).count(), 51, "de près, toutes");
+        let vues: Vec<_> = espacees(rue.into_iter(), 100.0).collect();
+        assert_eq!(vues, [(en(0.0), Marque::Epave), (en(100.0), Marque::Epave), (en(0.0), Marque::Voie)]);
     }
 }

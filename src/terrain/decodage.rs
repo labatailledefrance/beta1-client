@@ -24,6 +24,7 @@ use crate::modeles_arbres::Region;
 use crate::relief::Sol;
 use crate::routes::{self, Reglages, Routes};
 use crate::sol;
+use crate::tarmac::{self, Revetement};
 
 /// Tiles décodées en même temps, en tâches de fond.
 const DECODAGES_EN_VOL: usize = 16;
@@ -46,6 +47,8 @@ pub(super) struct Decodee {
     /// Cases d'une route revêtue ou d'une voie ferrée (`sol::voies`).
     pub voies: Bitmap,
     pub pistes: Vec<Piste>,
+    /// Surfaces revêtues des aérodromes : pistes, voies de circulation, aires.
+    pub revetements: Vec<Revetement>,
     /// Estran : (case, altitude en cm), par altitude.
     pub estran: Vec<(u32, i32)>,
     pub communes: Option<Communes10m>,
@@ -177,7 +180,10 @@ fn ranger(t: &mut Terrain, id: TileId, departement: usize, r: Result<Option<Deco
         return;
     }
     let etat = match r {
-        Ok(Some(d)) => Tuile::prete(d, departement),
+        Ok(Some(mut d)) => {
+            t.emprises.ranger(id, std::mem::take(&mut d.revetements));
+            Tuile::prete(d, departement)
+        }
         Ok(None) => Tuile::Absente,
         Err(()) => {
             warn!("relief : tile ({}, {}) illisible", id.ix, id.iy);
@@ -265,7 +271,7 @@ fn decoder(
         (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),
         _ => Vec::new(),
     };
-    let pistes = piste::pistes(&lieux);
+    let (pistes, revetements) = (piste::pistes(&lieux), tarmac::des_lieux(&lieux));
     let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
     Ok(Some(Decodee {
         sol,
@@ -275,6 +281,7 @@ fn decoder(
         constructibles,
         voies,
         pistes,
+        revetements,
         estran,
         communes,
         occupation,
@@ -359,7 +366,7 @@ pub(super) mod tests {
         assert_eq!(plantes, [arbres::morceau([480.0, -480.0])], "le bois du coin sud-est, rien ailleurs");
         let c = d.constructibles.as_ref().unwrap();
         assert!(!c.get(50, 250) && c.get(300, 250));
-        assert_eq!(d.pistes.len(), 1);
+        assert_eq!((d.pistes.len(), d.revetements.len()), (1, 1));
         assert_eq!(d.communes.as_ref().and_then(|c| c.code([0.0, 0.0])), Some(COMMUNE));
         assert_eq!(d.occupation.as_ref().map(Vec::len), Some(500 * 500));
     }

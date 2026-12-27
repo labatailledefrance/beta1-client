@@ -244,8 +244,16 @@ fn poser(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Triangles des sillages montrés.
+    pub(crate) fn trace(m: &World) -> usize {
+        let Some((e, mesh)) = &m.resource::<Sillages>().rendu else { return 0 };
+        let montre = m.get::<Visibility>(*e) != Some(&Visibility::Hidden);
+        let mesh = m.resource::<Assets<Mesh>>().get(mesh).filter(|_| montre);
+        mesh.and_then(|x| x.indices()).map_or(0, |i| i.len() / 3)
+    }
 
     /// Un navire de 30 m sur 12 qui a filé vers l'est : un point tous les 4 m, 1 s chacun.
     fn sillage(points: usize) -> (Vec<Sommet>, Vec<u32>) {

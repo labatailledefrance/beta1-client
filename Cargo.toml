@@ -50,6 +50,10 @@ bevy_egui = { version = "=0.43.2", default-features = false, features = ["render
 toml_edit = "=0.25.22"
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 
+[features]
+# Pour le banc (workflow `banc`) : Bevy nomme et chronomètre chaque système.
+chrono = ["bevy/trace", "bevy/debug"]
+
 [dev-dependencies]
 # Validation des shaders dans les essais : le compilateur de wgpu, à la version qu'en prend Bevy.
 naga = { version = "=30.0.2", features = ["wgsl-in"] }
@@ -150,3 +154,12 @@ opt-level = 3
 lto = "thin"
 codegen-units = 16
 strip = "debuginfo"
+
+# Le banc : le code du jeu, sans l'optimisation à l'édition de liens, longue.
+[profile.banc]
+inherits = "release"
+lto = "off"
+
+# Les essais de l'éditeur lisent les textes d'egui, qui ne les garde qu'avec ses assertions.
+[profile.banc.package.egui]
+debug-assertions = true

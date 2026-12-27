@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::defilement::{self, MARGE};
-use super::{BARRE, Encombre, panneau};
+use super::{Affichage, BARRE, Encombre, panneau};
 use crate::charte::{interieur, titre};
 use crate::options::Action;
 
@@ -137,16 +137,18 @@ fn place(ecran: f32, bord: f32, largeur: f32) -> (f32, f32) {
     (largeur, (ecran - bord).min(ecran - largeur - MARGE).max(0.0).round())
 }
 
-/// Montre le menu ouvert au-dessus de son bouton ; l'aide des clics, qui se lisait au travers, s'efface.
+/// Montre le menu ouvert au-dessus de son bouton ; l'aide des clics, qui se lisait au travers, s'efface, comme sous
+/// un autre affichage que le sien, qui a la sienne.
 pub(super) fn montrer(
-    ouvert: Res<MenuOuvert>,
+    (ouvert, affichage): (Res<MenuOuvert>, Res<Affichage>),
     fenetres: Query<&Window>,
     boutons: Query<(&BoutonMenu, &ComputedNode, &UiGlobalTransform)>,
     mut panneaux: Query<(&PanneauMenu, &mut Node)>,
     mut aide: Query<&mut Visibility, With<super::Aide>>,
 ) {
+    let aider = ouvert.0.is_none() && *affichage == Affichage::Commandement;
     for mut v in &mut aide {
-        v.set_if_neq(if ouvert.0.is_some() { Visibility::Hidden } else { Visibility::Inherited });
+        v.set_if_neq(if aider { Visibility::Inherited } else { Visibility::Hidden });
     }
     let Ok(f) = fenetres.single() else { return };
     let ecran = f.width() / crate::accessibilite::echelle_ui();
@@ -207,11 +209,17 @@ mod tests {
     }
 
     #[test]
-    fn l_aide_s_efface_sous_un_menu() {
+    fn l_aide_s_efface_sous_un_menu_et_hors_du_commandement() {
         let mut w = World::new();
         let aide = w.spawn((super::super::Aide, Visibility::Inherited)).id();
-        for (menu, attendue) in [(Some(Filtres), Visibility::Hidden), (None, Visibility::Inherited)] {
+        let cas = [
+            (Some(Filtres), Affichage::Commandement, Visibility::Hidden),
+            (None, Affichage::Commandement, Visibility::Inherited),
+            (None, Affichage::Construction, Visibility::Hidden),
+        ];
+        for (menu, affichage, attendue) in cas {
             w.insert_resource(MenuOuvert(menu));
+            w.insert_resource(affichage);
             w.run_system_once(montrer).unwrap();
             assert_eq!(w.get::<Visibility>(aide), Some(&attendue));
         }

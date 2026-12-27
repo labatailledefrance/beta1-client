@@ -329,6 +329,14 @@ impl Vue {
     }
 }
 
+/// Celle de l'éditeur, comme bâtie.
+impl From<&PoseConstruction> for Vue {
+    fn from(c: &PoseConstruction) -> Vue {
+        let PoseConstruction { numero, genre, pos, cap, niveau, .. } = *c;
+        Vue { numero, pos, genre, cap, niveau, avancement: BATIE, ouvrage: None }
+    }
+}
+
 /// Toutes les constructions reçues, à moins de `rayon` de `centre`.
 pub(crate) fn vues(state: &crate::state::ClientState, centre: Pos, rayon: f32) -> Vec<Vue> {
     let mut v: Vec<Vue> = state
@@ -1039,21 +1047,12 @@ pub(crate) fn afficher(
             .iter()
             .filter(|c| c.pos.distance(v.centre) < RAYON_DESSIN)
             .map(|c| {
-                let vue = Vue {
-                    numero: c.numero,
-                    pos: c.pos,
-                    genre: c.genre,
-                    cap: c.cap,
-                    niveau: c.niveau,
-                    avancement: BATIE,
-                    ouvrage: None,
-                };
                 let teinte = match c.teinte {
                     Teinte::Batie => BATI,
                     Teinte::Fantome => FANTOME_BLEU,
                     Teinte::Refusee => FANTOME_ROUGE,
                 };
-                (vue, teinte)
+                (Vue::from(c), teinte)
             })
             .collect()
     } else {
