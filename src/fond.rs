@@ -12,7 +12,7 @@
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
-use beta1_common::protocol::{Attelage, EtatVehicule, FeuTile, Plages, ServerMessage, TirVue, UniteVue};
+use beta1_common::protocol::{Attelage, Ecarts, EtatVehicule, FeuTile, Plages, ServerMessage, TirVue, UniteVue};
 use beta1_common::tile::sections::GRID;
 
 /// Pièces de la batterie, Lambert-93 (m) : celles du scénario `roscanvel`.
@@ -115,15 +115,15 @@ pub fn tir(c: &Catalogue, k: usize) -> Option<TirVue> {
 pub fn unites(tick: u64, pieces: &[UniteVue], tirs: Vec<TirVue>) -> ServerMessage {
     ServerMessage::Unites {
         tick,
-        unites: pieces.to_vec(),
-        aeronefs: Vec::new(),
-        navires: Vec::new(),
-        trains: Vec::new(),
+        unites: Ecarts::entiers(pieces),
+        aeronefs: Ecarts::default(),
+        navires: Ecarts::default(),
+        trains: Ecarts::default(),
         tirs,
         explosions: Vec::new(),
         munitions: Vec::new(),
         plateformes: Vec::new(),
-        batiments: Vec::new(),
+        batiments: None,
     }
 }
 
