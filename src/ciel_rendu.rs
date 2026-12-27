@@ -13,7 +13,9 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver};
+use bevy::light::{
+    CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver,
+};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -169,6 +171,26 @@ pub(crate) struct Phases {
     cascades: u8,
 }
 
+impl Phases {
+    /// Les cascades d'ombres d'une caméra à `dist` m du point visé, si elles ont changé : leur portée suit cette
+    /// distance, refaite par paliers.
+    fn cascader(&mut self, dist: f32, cascades: u8) -> Option<CascadeShadowConfig> {
+        let (portee, cascades) = ((dist * 3.0).clamp(300.0, 4000.0), cascades.clamp(1, 4));
+        if (portee / self.ombres.max(1.0) - 1.0).abs() <= 0.25 && self.cascades == cascades {
+            return None;
+        }
+        (self.ombres, self.cascades) = (portee, cascades);
+        let c = CascadeShadowConfigBuilder {
+            num_cascades: usize::from(cascades),
+            minimum_distance: 0.5,
+            maximum_distance: portee,
+            first_cascade_far_bound: portee / 8.0,
+            overlap_proportion: 0.2,
+        };
+        Some(c.build())
+    }
+}
+
 /// Ciel, lumière, brouillard, pluie et neige.
 pub struct CielPlugin;
 
@@ -276,16 +298,20 @@ pub(crate) fn heure_montree(imposee: &HeureImposee, zone: u8, heure: i64) -> i64
     }
 }
 
-/// L'éclairage qu'on montre au point visé : l'heure ([`heure_montree`]), le temps qu'il fait, l'éclair qui tombe.
+/// L'éclairage du point visé, à l'heure montrée ([`heure_montree`]) et par le temps qu'il fait.
+fn sans_eclair(etat: &crate::state::ClientState, vise: Pos, imposee: &HeureImposee) -> Option<Eclairage> {
+    let (zone, heure) = (vise.tile.zone(), etat.heure(0.0)?);
+    Some(ciel::eclairage(heure_montree(imposee, zone, heure), zone, geo_de(vise)?, &etat.meteo))
+}
+
+/// Le même, avec l'éclair qui tombe.
 pub(crate) fn eclairage(
     etat: &crate::state::ClientState,
     vise: Pos,
     imposee: &HeureImposee,
     foudre: &Foudre,
 ) -> Option<Eclairage> {
-    let (zone, heure) = (vise.tile.zone(), etat.heure(0.0)?);
-    let e = ciel::eclairage(heure_montree(imposee, zone, heure), zone, geo_de(vise)?, &etat.meteo);
-    Some(e.sous_un_eclair(foudre.eclat))
+    sans_eclair(etat, vise, imposee).map(|e| e.sous_un_eclair(foudre.eclat))
 }
 
 /// Pose l'éclairage de l'heure, du lieu et de la météo.
@@ -324,7 +350,9 @@ pub(crate) fn appliquer(
     let zone = v.centre.tile.zone();
     let Some(g) = geo_de(v.centre) else { return };
     let m = etat.0.meteo;
-    let Some(e) = eclairage(&etat.0, v.centre, &imposee, &foudre) else { return };
+    let Some(e) = sans_eclair(&etat.0, v.centre, &imposee) else { return };
+    // Avant l'éclair, dont l'éclat ne dépend pas de ce réglage.
+    let e = e.plus_clair_la_nuit(reglages.clarte_de_nuit()).sous_un_eclair(foudre.eclat);
     nuit.set_if_neq(Nuit(1.0 - e.jour));
     let dist = v.distance(fenetres.single().map_or(720.0, |f| f.height()));
     let au_sol = !globe.actif() && dist <= crate::relief::VISIBLE;
@@ -347,22 +375,8 @@ pub(crate) fn appliquer(
         if l.shadow_maps_enabled != ombres {
             l.shadow_maps_enabled = ombres;
         }
-        // Portée des cascades : selon la distance de la caméra, refaite par paliers.
-        let portee = (dist * 3.0).clamp(300.0, 4000.0);
-        let cascades = reglages.cascades.clamp(1, 4);
-        if ombres && ((portee / phases.ombres.max(1.0) - 1.0).abs() > 0.25 || phases.cascades != cascades) {
-            phases.ombres = portee;
-            phases.cascades = cascades;
-            commands.entity(ent).insert(
-                CascadeShadowConfigBuilder {
-                    num_cascades: usize::from(cascades),
-                    minimum_distance: 0.5,
-                    maximum_distance: portee,
-                    first_cascade_far_bound: portee / 8.0,
-                    overlap_proportion: 0.2,
-                }
-                .build(),
-            );
+        if ombres && let Some(c) = phases.cascader(dist, reglages.cascades) {
+            commands.entity(ent).insert(c);
         }
     }
     ambiante.brightness = e.ambiante;
@@ -443,4 +457,19 @@ fn precipiter(mp: &mut MatPluie, neige: bool, intensite: f32, vent: Vec2, temps:
     } else {
         Vec4::new(0.6 * clair, 0.65 * clair, 0.72 * clair, 0.32)
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_cascades_ne_se_refont_que_par_paliers() {
+        let mut p = Phases::default();
+        assert!(p.cascader(200.0, 4).is_some());
+        assert!(p.cascader(220.0, 4).is_none(), "à un quart près, celles d'avant");
+        assert!(p.cascader(220.0, 2).is_some(), "le joueur en veut moins");
+        assert!(p.cascader(400.0, 2).is_some(), "deux fois plus loin");
+        assert_eq!((p.ombres, p.cascades), (1200.0, 2));
+    }
 }
