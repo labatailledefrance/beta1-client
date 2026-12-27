@@ -904,7 +904,7 @@ fn boucles(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -947,7 +947,7 @@ mod tests {
     }
 
     /// WAV PCM 16 bits mono de `n` échantillons.
-    fn wav(n: u32) -> Vec<u8> {
+    pub(crate) fn wav(n: u32) -> Vec<u8> {
         let mut o = b"RIFF".to_vec();
         o.extend((36 + 2 * n).to_le_bytes());
         o.extend(b"WAVEfmt ");

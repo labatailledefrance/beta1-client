@@ -34,16 +34,17 @@ fn variable(nom: &str) -> Option<PathBuf> {
 
 /// Dossier de cache du jeu : `%LOCALAPPDATA%\labatailledefrance` sous Windows,
 /// `~/Library/Caches/labatailledefrance` sous macOS, `$XDG_CACHE_HOME/labatailledefrance`
-/// (sinon `~/.cache/labatailledefrance`) ailleurs.
+/// (sinon `~/.cache/labatailledefrance`) ailleurs ; aucun dans les essais.
 pub fn cache() -> Option<PathBuf> {
-    cache_de(ICI, variable)
+    if cfg!(test) { None } else { cache_de(ICI, variable) }
 }
 
 /// Dossier des préférences : `%APPDATA%\labatailledefrance` sous Windows,
 /// `~/Library/Application Support/labatailledefrance` sous macOS,
-/// `$XDG_CONFIG_HOME/labatailledefrance` (sinon `~/.config/labatailledefrance`) ailleurs.
+/// `$XDG_CONFIG_HOME/labatailledefrance` (sinon `~/.config/labatailledefrance`) ailleurs ;
+/// aucun dans les essais, qui n'ont ni à lire ni à changer les préférences du joueur.
 pub fn configuration() -> Option<PathBuf> {
-    configuration_de(ICI, variable)
+    if cfg!(test) { None } else { configuration_de(ICI, variable) }
 }
 
 fn cache_de(s: Systeme, var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {

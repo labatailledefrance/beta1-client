@@ -69,10 +69,11 @@ pub fn reduire<T: Copy>(pleine: Vec<T>, cote: usize, moyenne: impl Fn([T; 4]) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn fichier(cote: u32, couches: u32) -> Vec<u8> {
+    /// Fichier minimal : des couches grises de `cote` pixels (une puissance de deux).
+    pub(crate) fn fichier(cote: u32, couches: u32) -> Vec<u8> {
         let mut b = b"P24T".to_vec();
         b.extend(cote.to_le_bytes());
         b.extend(couches.to_le_bytes());

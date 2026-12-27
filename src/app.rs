@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
+use bevy::app::PluginGroupBuilder;
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
 use bevy::image::ImageSampler;
 use bevy::math::DVec3;
@@ -63,6 +64,8 @@ mod couches;
 mod dessin;
 mod ecrans;
 mod epaves;
+#[cfg(test)]
+mod essai;
 mod fondu;
 mod gestes;
 mod jets;
@@ -278,21 +281,37 @@ fn ressources(app: &mut App) {
 /// Application du client, connectée au serveur (`LBDF_SERVEUR`, `LBDF_WS`), prête à
 /// lancer : le jeu, ou la base de l'éditeur de scénario, qui y ajoute ses plugins.
 pub fn application(mode: Mode) -> App {
+    // Menu principal, ou partie directe (variables d'essai, relance vers un serveur, éditeur).
+    let lancement = match mode {
+        Mode::Jeu => Lancement::de(|k| std::env::var(k).ok().filter(|v| !v.is_empty())),
+        Mode::Editeur => Lancement::Direct,
+    };
+    assembler(mode, lancement, moteur(mode))
+}
+
+/// Les plugins de Bevy, réglés pour le client, et sa fenêtre.
+fn moteur(mode: Mode) -> PluginGroupBuilder {
     let titre = match mode {
         Mode::Jeu => "La Bataille de France",
         Mode::Editeur => "La Bataille de France — éditeur de scénario",
     };
-    let jeu = mode == Mode::Jeu;
     // Fenêtre agrandie à l'ouverture : l'interface est faite pour 1920 × 1080 (en
     // 1280 × 720, taille par défaut, ses panneaux se recouvrent).
     let mut fenetre = Window { title: titre.into(), ..default() };
     fenetre.set_maximized(true);
     crate::mesure::regler(&mut fenetre);
+    DefaultPlugins
+        .set(WindowPlugin { primary_window: Some(fenetre), ..default() })
+        // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
+        // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
+        .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
+}
+
+/// Assemble le client : les plugins de Bevy (`moteur`), les nôtres, et la connexion au serveur.
+fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> App {
+    let jeu = mode == Mode::Jeu;
     let mut app = App::new();
     app.insert_resource(mode);
-    // Menu principal, ou partie directe (variables d'essai, relance vers un serveur, éditeur).
-    let lancement =
-        if jeu { Lancement::de(|k| std::env::var(k).ok().filter(|v| !v.is_empty())) } else { Lancement::Direct };
     let (sortie_sonde, sonde) = std::sync::mpsc::channel();
     if let Some(u) = crate::lancement::url_etat(&server_url()) {
         crate::reseau::sonder((), u, sortie_sonde);
@@ -307,11 +326,7 @@ pub fn application(mode: Mode) -> App {
         sonde: Mutex::new(sonde),
     });
     app.add_plugins((
-        DefaultPlugins
-            .set(WindowPlugin { primary_window: Some(fenetre), ..default() })
-            // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
-            // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
-            .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
+        moteur,
         RenduPlugin,
         (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),

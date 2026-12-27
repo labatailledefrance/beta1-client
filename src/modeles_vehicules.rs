@@ -442,14 +442,14 @@ pub mod tests {
         }
     }
 
-    /// Fichier minimal : un hélicoptère, deux matériaux (texture, couleur unie),
+    /// Fichier minimal : l'hélicoptère `nom`, deux matériaux (texture, couleur unie),
     /// caisse et rotor (axe Z, pivot à 2 m).
-    pub fn fichier() -> Vec<u8> {
+    pub fn fichier(nom: &str) -> Vec<u8> {
         let mut b = b"P24V".to_vec();
         b.extend(2u32.to_le_bytes());
         b.extend(1u32.to_le_bytes());
-        b.push(11);
-        b.extend(b"nh90-caiman");
+        b.push(nom.len() as u8);
+        b.extend(nom.as_bytes());
         b.extend([1, 2]);
         b.extend([255, 255, 255]);
         b.extend((CARRE.len() as u32).to_le_bytes());
@@ -475,7 +475,7 @@ pub mod tests {
 
     #[test]
     fn lecture() {
-        let m = Modeles::lire(&fichier()).unwrap();
+        let m = Modeles::lire(&fichier("nh90-caiman")).unwrap();
         let h = m.modele("nh90-caiman").unwrap();
         assert_eq!(h.genre, Genre::Helicoptere);
         assert_eq!(h.materiaux.len(), 2);
@@ -534,7 +534,7 @@ pub mod tests {
 
     #[test]
     fn refus() {
-        let bon = fichier();
+        let bon = fichier("nh90-caiman");
         assert!(Modeles::lire(&bon).is_ok());
         assert!(Modeles::lire(&bon[..bon.len() - 1]).is_err(), "tronqué");
         let mut trop = bon.clone();

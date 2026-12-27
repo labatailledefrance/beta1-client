@@ -656,6 +656,12 @@ pub(super) fn fiche(
 fn instruire(p: &mut ChildSpawnerCommands, e: &crate::instruction::Etat) {
     let (tenue, tenu) = e.tenue();
     p.spawn(texte(tenue, 17.0, if tenu { PAPIER } else { CUIVRE }));
+    if let Some(refus) = e.refus() {
+        p.spawn(texte(refus, 17.0, CUIVRE));
+    }
+    if e.choix.is_empty() {
+        return;
+    }
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(4), ..default() }).with_children(|l| {
         l.spawn(texte("Instruire, pour devenir :", 17.0, DOUX));
         for x in &e.choix {

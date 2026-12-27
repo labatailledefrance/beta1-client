@@ -656,6 +656,10 @@ impl Livre<'_> {
             s.ligne("À court et au calme", format!("va se refaire sans ordre {ou}, puis revient"));
         }
         metier(&mut s, u);
+        if let Some(r) = u.reaffectation {
+            let e = entree(Rubrique::Unites, r.0);
+            s.lien(self.nom(e), "son poste à l'arrière, s'il est amputé", e);
+        }
         if let Some(i) = &u.inventaire {
             let sac = i.sac.map_or(0.0, |x| x.masse);
             s.ligne("Charge portée", format!("{} kg", arrondi(i.porte.masse + sac)));
@@ -693,7 +697,10 @@ impl Livre<'_> {
             let i = c.formation(IdFormation(k))?.instruction.as_ref()?;
             i.depuis.contains(&id).then(|| duree(i.duree))
         });
-        vec![s, armes, reparation, batit, formations, instruction]
+        let amputes = self.renvois("Poste à l'arrière des amputés", Rubrique::Unites, |k| {
+            c.unite(IdUnite(k)).filter(|x| x.reaffectation == Some(id)).map(|_| String::new())
+        });
+        vec![s, armes, reparation, batit, formations, instruction, amputes]
     }
 
     fn aeronef(&self, x: &TypeAeronef) -> Vec<Section> {
@@ -1676,6 +1683,20 @@ mod tests {
         // Hors du catalogue : rien, sans paniquer.
         assert_eq!(livre.fiche(entree(Rubrique::Navires, 0)), None);
         assert_eq!(livre.fiche(entree(Rubrique::Unites, 999)), None);
+    }
+
+    #[test]
+    fn un_ampute_a_un_poste_a_l_arriere() {
+        let mut contenu = contenu();
+        contenu.unites[1].reaffectation = Some(IdUnite(0));
+        let c = Catalogue::new(contenu).unwrap();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let [arriere, metier] = [0, 1].map(|k| livre.fiche(entree(Rubrique::Unites, k)).unwrap());
+        let poste = (arriere.nom.as_str(), "son poste à l'arrière, s'il est amputé");
+        assert!(lignes(&metier, "Caractéristiques").contains(&poste));
+        assert_eq!(lignes(&arriere, "Poste à l'arrière des amputés"), [(metier.nom.as_str(), "")]);
+        assert_eq!(lignes(&metier, "Poste à l'arrière des amputés"), []);
     }
 
     #[test]

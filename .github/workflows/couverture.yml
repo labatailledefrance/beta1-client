@@ -13,5 +13,8 @@ jobs:
     with:
       # En-têtes d'ALSA, comme pour la CI.
       paquets: libasound2-dev
+      # Vraies tiles de Brest, comme pour la CI.
+      donnees: https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-73c934efd730/essai-brest.tar.zst
+      donnees-sha256: 80377493ca656a6a51403a4fdcd445c703a392bbf7997a867e2ba2655b585f52
     permissions:
       contents: read
