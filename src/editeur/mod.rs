@@ -52,6 +52,8 @@ mod types;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bevy::prelude::App;
+
 use crate::app::Mode;
 use crate::lancement::{Relance, relancer};
 use app::{EditeurPlugin, Edition};
@@ -83,10 +85,16 @@ pub fn lancer(chemin: Option<PathBuf>) -> ExitCode {
         Err(e) => return vers_menu(Some(format!("Scénario refusé : {e}"))),
     };
     let mut app = crate::app::application(Mode::Editeur);
-    app.insert_resource(Atelier::ouvrir(&chemin));
-    app.insert_resource(Edition::ouvrir(chemin, texte, doc)).add_plugins(EditeurPlugin);
+    ajouter(&mut app, chemin, texte, doc);
     app.run();
     ExitCode::SUCCESS
+}
+
+/// Ajoute l'éditeur au client `app`, ouvert sur `doc` : le scénario du fichier `chemin`, dont le texte sur le disque
+/// est `texte`.
+pub(crate) fn ajouter(app: &mut App, chemin: PathBuf, texte: String, doc: Document) {
+    app.insert_resource(Atelier::ouvrir(&chemin));
+    app.insert_resource(Edition::ouvrir(chemin, texte, doc)).add_plugins(EditeurPlugin);
 }
 
 /// Relance le client sur le menu principal, avec la raison s'il y en a une.

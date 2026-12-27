@@ -58,10 +58,11 @@ pub fn decoder(b: &[u8]) -> Option<Textures> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn fichier(cote: u32, opaques: u32) -> Vec<u8> {
+    /// Fichier minimal : des couches unies de `cote` pixels.
+    pub(crate) fn fichier(cote: u32, opaques: u32) -> Vec<u8> {
         let mut b = b"P24M".to_vec();
         for x in [cote, opaques, AJOURS] {
             b.extend(x.to_le_bytes());

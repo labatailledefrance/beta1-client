@@ -33,8 +33,8 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use crate::ciel::Eclairage;
 use crate::plein_ecran::{self, ParFormat, description, dessiner, effacer};
 
-/// Côté de la texture de bruit (voxels).
-const BRUIT: u32 = 128;
+/// Côté de la texture de bruit (voxels) ; dans les essais, qui n'en regardent pas l'image, de quoi ne pas l'attendre.
+const BRUIT: u32 = if cfg!(test) { 32 } else { 128 };
 
 /// Explosions nucléaires dessinées à la fois, au plus : une salve de M51 entière, une par tête.
 pub const NUEES: usize = 10;
@@ -622,27 +622,40 @@ fn perlin(p: [f32; 3], periode: i32, graine: u32) -> f32 {
     l(l(x00, x10, u[1]), l(x01, x11, u[1]), u[2])
 }
 
-/// Bruit cellulaire (Worley) inversé de période `periode`, en `p` (unités de cellule) : 1 au
-/// centre d'une cellule, 0 loin de tout point (des bosses rondes : la forme des cumulus).
-fn worley(p: [f32; 3], periode: i32, graine: u32) -> f32 {
-    let i = p.map(|c| c.floor() as i32);
-    let mut d2 = f32::MAX;
-    for dz in -1..=1 {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let c = [i[0] + dx, i[1] + dy, i[2] + dz];
-                let h = hache3(c[0].rem_euclid(periode), c[1].rem_euclid(periode), c[2].rem_euclid(periode), graine);
-                let q = [
-                    c[0] as f32 + alea(h),
-                    c[1] as f32 + alea(hache(h ^ 0x9e37_79b9)),
-                    c[2] as f32 + alea(hache(h ^ 0x85eb_ca6b)),
-                ];
-                let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-                d2 = d2.min(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+/// Bruit cellulaire (Worley) inversé : un point par cellule, tiré une fois, et la même grille répétée tous les `periode`
+/// cellules (une puissance de deux).
+struct Cellules {
+    periode: i32,
+    /// Place du point de chaque cellule dans la sienne.
+    points: Vec<[f32; 3]>,
+}
+
+impl Cellules {
+    fn new(periode: i32, graine: u32) -> Cellules {
+        let point = |k: i32| {
+            let h = hache3(k % periode, k / periode % periode, k / (periode * periode), graine);
+            [alea(h), alea(hache(h ^ 0x9e37_79b9)), alea(hache(h ^ 0x85eb_ca6b))]
+        };
+        Cellules { periode, points: (0..periode.pow(3)).map(point).collect() }
+    }
+
+    /// Le bruit en `p` (unités de cellule) : 1 sur un point, 0 loin de tous (des bosses rondes : la forme des cumulus).
+    fn bruit(&self, p: [f32; 3]) -> f32 {
+        let i = p.map(|c| c.floor() as i32);
+        let masque = self.periode - 1;
+        let mut d2 = f32::MAX;
+        for z in i[2] - 1..=i[2] + 1 {
+            for y in i[1] - 1..=i[1] + 1 {
+                let rangee = ((z & masque) * self.periode + (y & masque)) * self.periode;
+                for x in i[0] - 1..=i[0] + 1 {
+                    let q = self.points[(rangee + (x & masque)) as usize];
+                    let d = [p[0] - (x as f32 + q[0]), p[1] - (y as f32 + q[1]), p[2] - (z as f32 + q[2])];
+                    d2 = d2.min(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                }
             }
         }
+        (1.0 - d2.sqrt()).clamp(0.0, 1.0)
     }
-    (1.0 - d2.sqrt()).clamp(0.0, 1.0)
 }
 
 /// Texture de bruit tuilable, `n`³ voxels RGBA8 : R Perlin-Worley (formes), G, B, A Worley de
@@ -650,6 +663,10 @@ fn worley(p: [f32; 3], periode: i32, graine: u32) -> f32 {
 fn bruit_3d(n: u32) -> Vec<u8> {
     let n = n as usize;
     let mut sortie = vec![0u8; n * n * n * 4];
+    // Par canal : trois grilles, chacune deux fois plus fine que la précédente.
+    let grilles = [(4, 101), (8, 201), (16, 301), (32, 401)]
+        .map(|(f, g)| [(f, g), (2 * f, g + 1), (4 * f, g + 2)].map(|(f, g)| Cellules::new(f, g)));
+    let grilles = &grilles;
     let coeurs = std::thread::available_parallelism().map_or(4, |c| c.get());
     let tranche = n.div_ceil(coeurs);
     std::thread::scope(|s| {
@@ -669,20 +686,19 @@ fn bruit_3d(n: u32) -> Vec<u8> {
                         amp *= 0.5;
                     }
                     let perl = (fbm * 0.5 / 0.47 + 0.5).clamp(0.0, 1.0);
-                    let w = |f: i32, g: u32| {
-                        0.625 * worley(a(f), f, g)
-                            + 0.25 * worley(a(2 * f), 2 * f, g + 1)
-                            + 0.125 * worley(a(4 * f), 4 * f, g + 2)
+                    let w = |canal: usize| {
+                        let [large, moyen, fin] = grilles[canal].each_ref().map(|g| g.bruit(a(g.periode)));
+                        0.625 * large + 0.25 * moyen + 0.125 * fin
                     };
-                    let w1 = w(4, 101);
+                    let w1 = w(0);
                     // Perlin-Worley : le Perlin remappé par le Worley (bords en bosses).
                     let pw = (perl - (1.0 - w1)).max(0.0) / w1.max(1e-3);
                     let pw = (0.5 * pw + 0.5 * perl * w1).clamp(0.0, 1.0);
                     let px = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     v[0] = px(pw);
-                    v[1] = px(w(8, 201));
-                    v[2] = px(w(16, 301));
-                    v[3] = px(w(32, 401));
+                    v[1] = px(w(1));
+                    v[2] = px(w(2));
+                    v[3] = px(w(3));
                 }
             });
         }
@@ -792,6 +808,10 @@ mod tests {
         assert!(max - min > 60, "bruit trop plat : {min}..{max}");
         // Période : perlin en 0 et en 1 (une période) identiques.
         assert!((perlin([0.3, 0.7, 0.1], 4, 1) - perlin([4.3, 0.7, 0.1], 4, 1)).abs() < 1e-5);
-        assert!((worley([0.3, 0.7, 0.1], 4, 1) - worley([0.3, 4.7, 0.1], 4, 1)).abs() < 1e-5);
+        let g = Cellules::new(4, 1);
+        assert!((g.bruit([0.3, 0.7, 0.1]) - g.bruit([0.3, 4.7, 0.1])).abs() < 1e-5);
+        // Un point est au sommet de sa bosse.
+        let q = g.points[(2 * 4 + 1) * 4 + 3];
+        assert_eq!(g.bruit([3.0 + q[0], 1.0 + q[1], 2.0 + q[2]]), 1.0);
     }
 }

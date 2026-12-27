@@ -91,6 +91,10 @@ impl Relance {
 /// (`--editeur`, le fichier demandé par le sélecteur) ou en jeu ; le client courant se
 /// ferme ensuite.
 pub fn relancer(r: &Relance) -> std::io::Result<()> {
+    // L'exécutable d'un essai est celui de tous les essais : il ne se relance pas.
+    if cfg!(test) {
+        return Err(std::io::Error::other("le client ne se relance pas dans les essais"));
+    }
     let mut c = std::process::Command::new(std::env::current_exe()?);
     if r.editeur {
         c.arg(crate::editeur::ARGUMENT);

@@ -18,6 +18,9 @@ jobs:
       paquets: libasound2-dev
       # Clippy aussi sous Windows et macOS, où le client est distribué.
       plateformes: true
+      # Vraies tiles de Brest, publiées par la CI de beta1-datachain : l'essai de l'application entière y joue.
+      donnees: https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-73c934efd730/essai-brest.tar.zst
+      donnees-sha256: 80377493ca656a6a51403a4fdcd445c703a392bbf7997a867e2ba2655b585f52
     permissions:
       contents: read
   securite:

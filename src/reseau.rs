@@ -32,10 +32,12 @@ use crate::repli::{self, Repli};
 /// Serveur par défaut.
 const SERVEUR: &str = "https://srv.labatailledefrance.fr";
 
+/// Racine HTTP du serveur de données, une fois choisie.
+static BASE: OnceLock<String> = OnceLock::new();
+
 /// Racine HTTP du serveur de données, sans `/` final.
 pub(crate) fn base() -> &'static str {
-    static B: OnceLock<String> = OnceLock::new();
-    B.get_or_init(|| {
+    BASE.get_or_init(|| {
         // `LBDF_OFFICIEL` (essais) : le serveur du menu, à la place du serveur officiel.
         std::env::var("LBDF_SERVEUR")
             .or_else(|_| std::env::var("LBDF_OFFICIEL"))
@@ -84,6 +86,7 @@ fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
 /// pour les seuls essais locaux (`LBDF_WS`).
 fn ouvrir(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     use tungstenite::client::IntoClientRequest;
+    joignable(url)?;
     let req = url.into_client_request().map_err(|e| e.to_string())?;
     let chiffre = req.uri().scheme_str() == Some("wss");
     let hote = req.uri().host().ok_or("URL sans hôte")?.trim_start_matches('[').trim_end_matches(']').to_owned();
@@ -152,6 +155,15 @@ impl Connection {
             })
             .map_err(|e| e.to_string())?;
         Ok(Connection { recus, envois, ouverte })
+    }
+
+    /// Connexion ouverte, sans réseau (essais) : avec elle, de quoi dire ce que le serveur envoie, et de quoi lire ce
+    /// que le client lui envoie.
+    #[cfg(test)]
+    pub(crate) fn d_essai() -> (Connection, Sender<NetEvent>, Receiver<Vec<u8>>) {
+        let (du_serveur, recus) = channel();
+        let (envois, du_client) = channel();
+        (Connection { recus, envois, ouverte: Arc::new(AtomicBool::new(true)) }, du_serveur, du_client)
     }
 
     /// Événements reçus depuis le dernier appel.
@@ -264,9 +276,21 @@ impl Reponse {
     }
 }
 
-fn agent() -> &'static ureq::Agent {
+/// Dans les essais, seule cette machine se joint : celui qui fait tourner l'application entière irait sinon sur la
+/// partie officielle. Sans effet dans le jeu.
+fn joignable(url: &str) -> Result<(), String> {
+    let hote = url.split_once("://").map_or(url, |(_, reste)| reste);
+    if cfg!(test) && !hote.starts_with("127.0.0.1:") {
+        return Err(format!("les essais ne joignent aucun serveur ({url})"));
+    }
+    Ok(())
+}
+
+/// Client HTTP, commun à toutes les requêtes, pour joindre `url`.
+fn agent(url: &str) -> Result<&'static ureq::Agent, String> {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
-    A.get_or_init(|| {
+    joignable(url)?;
+    Ok(A.get_or_init(|| {
         let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         ureq::Agent::config_builder()
             .tls_config(tls)
@@ -274,7 +298,7 @@ fn agent() -> &'static ureq::Agent {
             .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .into()
-    })
+    }))
 }
 
 /// Taille au plus d'une réponse (octets) : la plus grosse publication (planches d'effets)
@@ -293,7 +317,7 @@ pub fn sonder<K: Send + 'static>(cle: K, url: String, sortie: Sender<(K, Sonde)>
     let _ = std::thread::Builder::new().name("sonde".into()).spawn(move || {
         let debut = std::time::Instant::now();
         let r = (|| {
-            let mut rep = agent()
+            let mut rep = agent(&url)?
                 .get(&url)
                 .config()
                 .timeout_global(Some(DELAI_SONDE))
@@ -322,7 +346,7 @@ pub fn sonder<K: Send + 'static>(cle: K, url: String, sortie: Sender<(K, Sonde)>
 pub fn obtenir(url: String, max: u64, sortie: Sender<Result<Vec<u8>, String>>) {
     let _ = std::thread::Builder::new().name("obtenir".into()).spawn(move || {
         let r = (|| {
-            let mut rep = agent().get(&url).call().map_err(|e| format!("injoignable : {e}"))?;
+            let mut rep = agent(&url)?.get(&url).call().map_err(|e| format!("injoignable : {e}"))?;
             let statut = rep.status().as_u16();
             if statut != 200 {
                 return Err(format!("HTTP {statut}"));
@@ -341,7 +365,7 @@ fn chercher(chemin: &str, plage: Option<(u64, u64)>) -> Result<Reponse, Echec> {
 
 /// `GET url`, les octets `[a, b[` seulement avec `plage`, corps de `max` octets au plus.
 fn requete(url: &str, plage: Option<(u64, u64)>, max: u64) -> Result<Reponse, Echec> {
-    let mut req = agent().get(url);
+    let mut req = agent(url).map_err(Echec::Autre)?.get(url);
     if let Some((a, b)) = plage {
         req = req.header("Range", &format!("bytes={a}-{}", b.saturating_sub(1)));
     }
@@ -505,10 +529,28 @@ impl<K: Copy + Send + 'static> Requetes<K> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+
+    /// Dans cet essai, le serveur de données est à `url`. Avant toute requête, et une fois par processus : `cargo
+    /// nextest` en donne un à chaque essai.
+    pub(crate) fn servir_depuis(url: &str) {
+        assert_eq!(BASE.get_or_init(|| url.to_owned()), url, "un essai de ce processus a déjà choisi son serveur");
+    }
+
+    /// La requête HTTP reçue par `s`, jusqu'à la fin de ses en-têtes.
+    pub(crate) fn recue(s: &mut TcpStream) -> String {
+        let (mut requete, mut b) = (Vec::new(), [0u8; 1024]);
+        while !requete.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut b) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => requete.extend_from_slice(&b[..n]),
+            }
+        }
+        String::from_utf8_lossy(&requete).into_owned()
+    }
 
     #[test]
     fn websocket_sur_l_hote_des_donnees() {
@@ -517,6 +559,16 @@ mod tests {
         // En clair : seuls les essais locaux (`LBDF_SERVEUR=http://127.0.0.1:8000`).
         assert_eq!(ws_de("http://127.0.0.1:8000"), "ws://127.0.0.1:8000/ws");
         assert_eq!(ws_de("127.0.0.1:8000"), "ws://127.0.0.1:8000/ws");
+    }
+
+    #[test]
+    fn un_essai_ne_joint_que_cette_machine() {
+        assert!(joignable("http://127.0.0.1:8000/tiles").is_ok());
+        for url in [SERVEUR, "wss://srv.labatailledefrance.fr/ws", "https://127.0.0.1.exemple.fr/", "exemple.fr"] {
+            assert!(joignable(url).is_err(), "{url}");
+        }
+        assert!(matches!(requete(SERVEUR, None, 1000), Err(Echec::Autre(_))));
+        assert!(ouvrir("wss://srv.labatailledefrance.fr/ws").is_err());
     }
 
     #[test]
@@ -561,20 +613,14 @@ mod tests {
         let reponse = reponse.to_vec();
         let fil = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let (mut req, mut b) = (Vec::new(), [0u8; 1024]);
-            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
-                match s.read(&mut b) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => req.extend_from_slice(&b[..n]),
-                }
-            }
+            let requete = recue(&mut s);
             let _ = s.write_all(&reponse);
-            String::from_utf8_lossy(&req).into_owned()
+            requete
         });
         (url, fil)
     }
 
-    fn reponse(statut: &str, entetes: &str, corps: &[u8]) -> Vec<u8> {
+    pub(crate) fn reponse(statut: &str, entetes: &str, corps: &[u8]) -> Vec<u8> {
         let mut v =
             format!("HTTP/1.1 {statut}\r\n{entetes}Content-Length: {}\r\nConnection: close\r\n\r\n", corps.len())
                 .into_bytes();

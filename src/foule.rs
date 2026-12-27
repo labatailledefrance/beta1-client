@@ -557,11 +557,11 @@ impl FouleRes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Fichier `.vat` minimal : un triangle, `nf` images, deux animations.
-    fn fichier(nf: u32) -> Vec<u8> {
+    pub(crate) fn fichier(nf: u32) -> Vec<u8> {
         let mut b = b"P24V".to_vec();
         for x in [3u32, 3, nf, 2] {
             b.extend(x.to_le_bytes());

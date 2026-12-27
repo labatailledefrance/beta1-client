@@ -4,7 +4,7 @@
 
 use beta1_common::catalogue::{Catalogue, IdFormation, IdUnite};
 use beta1_common::lieux::Lieu;
-use beta1_common::protocol::{Consigne, UniteVue};
+use beta1_common::protocol::{Consigne, S_INAPTE, UniteVue};
 
 use crate::garnisons::Garde;
 use crate::selection::Selection;
@@ -40,6 +40,8 @@ pub struct Etat {
     pub garnison: (u16, u16),
     /// Formations possibles, les plus petites d'abord.
     pub choix: Vec<Choix>,
+    /// Celles qui auraient à y apprendre, mais que leur santé écarte : blessées graves, convalescentes, amputées…
+    pub inaptes: usize,
 }
 
 /// État des choisies dans un des `camps` de la carte, chacun avec sa garde ; `None` : elles ne sont dans aucun,
@@ -57,14 +59,18 @@ pub fn etat(
     let ici = camps.iter().find(|x| choisies().any(|u| y_est(u, x)))?;
     let (camp, garde) = ici;
     let dedans = |u: &&UniteVue| y_est(u, ici);
+    let apte = |u: &UniteVue| u.sante.is_none_or(|s| s.etat & S_INAPTE == 0);
     let mut choix: Vec<(u32, Choix)> = Vec::new();
+    let mut inaptes = std::collections::BTreeSet::new();
     for (k, f) in c.formations().iter().enumerate() {
         let Some(i) = &f.instruction else { continue };
         let admise = |u: &&UniteVue| {
             let experience = u.sante.map_or(0.0, |s| f32::from(s.experience) / f32::from(u8::MAX));
             i.admet(IdUnite(u.genre), experience)
         };
-        let mut admises: Vec<u32> = choisies().filter(dedans).filter(admise).map(|u| u.numero).collect();
+        let (admises, ecartees): (Vec<&UniteVue>, _) = choisies().filter(dedans).filter(admise).partition(|u| apte(u));
+        inaptes.extend(ecartees.iter().map(|u| u.numero));
+        let mut admises: Vec<u32> = admises.iter().map(|u| u.numero).collect();
         if admises.is_empty() {
             continue;
         }
@@ -73,7 +79,7 @@ pub fn etat(
         let nom = format!("{} ({}/{effectif})", t.texte(&format!("formation-{}", f.id)), admises.len());
         choix.push((effectif, Choix { modele: k as u16, nom, duree: i.duree, unites: admises }));
     }
-    if choix.is_empty() {
+    if choix.is_empty() && inaptes.is_empty() {
         return None;
     }
     choix.sort_by_key(|(effectif, x)| (*effectif, x.modele));
@@ -81,6 +87,7 @@ pub fn etat(
         camp: camp.nom.clone(),
         garnison: (garde.la, garde.il_faut),
         choix: choix.into_iter().map(|x| x.1).collect(),
+        inaptes: inaptes.len(),
     })
 }
 
@@ -92,6 +99,15 @@ impl Etat {
             (format!("{} : tenu par le génie", self.camp), true)
         } else {
             (format!("{} : garnison du génie {la}/{il_faut}, l'instruction n'avance pas", self.camp), false)
+        }
+    }
+
+    /// Pourquoi certaines n'y apprendront rien ; `None` : toutes sont aptes.
+    pub fn refus(&self) -> Option<String> {
+        match self.inaptes {
+            0 => None,
+            1 => Some("1 inapte : sa santé l'écarte de l'instruction".into()),
+            n => Some(format!("{n} inaptes : leur santé les écarte de l'instruction")),
         }
     }
 }
@@ -147,6 +163,15 @@ mod tests {
         assert_eq!((e.garnison, e.tenue().1), ((1, 2), false));
         // Un second garde arrive : le camp est tenu.
         assert!(de(&[4], &unites, &garde(2)).unwrap().tenue().1);
+        assert_eq!(e.refus(), None);
+        // Un inapte n'apprend rien (A-18), et le panneau dit pourquoi.
+        let convalescent = SanteVue { etat: S_INAPTE, ..SanteVue::default() };
+        let mut blesses = unites;
+        blesses[0].sante = Some(convalescent);
+        let e = de(&[2, 4, 8], &blesses, &camps).unwrap();
+        assert!(e.choix.iter().all(|x| x.unites == [2]), "{:?}", e.choix);
+        assert_eq!(e.refus().as_deref(), Some("1 inapte : sa santé l'écarte de l'instruction"));
+        assert_eq!(de(&[4], &blesses, &camps).unwrap().choix, []);
         // Hors du camp, sans rien à apprendre, ou sans camp : rien.
         assert_eq!(de(&[7], &unites, &camps), None);
         assert_eq!(de(&[8], &unites, &camps), None);

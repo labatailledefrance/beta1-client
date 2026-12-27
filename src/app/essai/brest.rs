@@ -1,0 +1,140 @@
+//! Le serveur de données d'un essai, sur cette machine : la publication de Brest que livre la chaîne de données
+//! (vingt-cinq vraies tiles, leur carte, leurs lieux et leurs communes), et, pour chaque asset que le client demande, un
+//! fichier fabriqué au plus petit, de son format.
+
+use std::io::{Cursor, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{Image, ImageFormat};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+use crate::reseau::tests::{recue, reponse};
+use crate::{batiments, feux, foule, grain, modeles_arbres, modeles_vehicules, sol, sons};
+
+/// Identifiant de la publication de tiles (hexadécimal, comme les vrais), que le serveur de jeu annonce aussi.
+pub const PUBLICATION: &str = "b2e57";
+const TILES: &str = "/tiles/b2e57/";
+const ASSETS: &str = "/assets/essai/";
+
+/// Dossier de la publication d'essai de Brest. Sans elle l'essai se saute ; il échoue là où elle est promise, en CI
+/// (`LBDF_DONNEES_D_ESSAI`).
+pub fn publication() -> Option<PathBuf> {
+    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/generated/essai-ci/publication");
+    if d.join("COMPLET").is_file() {
+        return Some(d);
+    }
+    let promis = std::env::var("LBDF_DONNEES_D_ESSAI").is_ok_and(|x| !x.is_empty());
+    assert!(!promis, "jeu d'essai de Brest absent de {}", d.display());
+    eprintln!("pas de jeu d'essai de Brest : essai sauté");
+    None
+}
+
+/// Le serveur, jusqu'à la fin de l'essai.
+pub struct Donnees {
+    pub url: String,
+    absents: Arc<Mutex<Vec<String>>>,
+}
+
+impl Donnees {
+    /// Sert les tiles du dossier `tiles` et les assets fabriqués, une requête par connexion.
+    pub fn servir(tiles: PathBuf) -> Donnees {
+        let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", ecoute.local_addr().unwrap());
+        let absents = Arc::<Mutex<Vec<String>>>::default();
+        let note = absents.clone();
+        std::thread::spawn(move || {
+            for mut s in ecoute.incoming().flatten() {
+                let (tiles, note) = (tiles.clone(), note.clone());
+                std::thread::spawn(move || {
+                    let requete = recue(&mut s);
+                    let _ = s.write_all(&repondre(&requete, &tiles, &note));
+                });
+            }
+        });
+        Donnees { url, absents }
+    }
+
+    /// Fichiers de la publication de tiles que le client a demandés et qu'elle n'a pas.
+    pub fn absents(&self) -> Vec<String> {
+        self.absents.lock().unwrap().iter().filter(|c| c.starts_with(TILES)).cloned().collect()
+    }
+}
+
+fn repondre(requete: &str, tiles: &Path, absents: &Mutex<Vec<String>>) -> Vec<u8> {
+    let chemin = requete.split_whitespace().nth(1).unwrap_or_default();
+    let Some(octets) = fichier(chemin, tiles) else {
+        absents.lock().unwrap().push(chemin.to_owned());
+        return reponse("404 Not Found", "", b"");
+    };
+    let Some((a, b)) = plage(requete) else { return reponse("200 OK", "", &octets) };
+    let b = (b + 1).min(octets.len());
+    if a >= b {
+        return reponse("416 Range Not Satisfiable", "", b"");
+    }
+    reponse("206 Partial Content", &format!("Content-Range: bytes {a}-{}/{}\r\n", b - 1, octets.len()), &octets[a..b])
+}
+
+/// Premier et dernier octets de l'en-tête `Range`, s'il y en a un.
+fn plage(requete: &str) -> Option<(usize, usize)> {
+    let requete = requete.to_ascii_lowercase();
+    let (a, b) = requete.lines().find_map(|l| l.strip_prefix("range: bytes="))?.trim().split_once('-')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+fn fichier(chemin: &str, tiles: &Path) -> Option<Vec<u8>> {
+    if let Some(relatif) = chemin.strip_prefix(TILES) {
+        return std::fs::read(tiles.join(relatif)).ok();
+    }
+    if let Some(relatif) = chemin.strip_prefix(ASSETS) {
+        return asset(relatif);
+    }
+    match chemin {
+        "/publications.json" => Some(format!(r#"{{"tiles":"{TILES}","assets":"{ASSETS}"}}"#).into_bytes()),
+        "/etat" => {
+            let empreinte = crate::lancement::empreinte_locale();
+            Some(format!(r#"{{"format":1,"empreinte":"{empreinte}","scenario":"essai","joueurs":3}}"#).into_bytes())
+        }
+        _ => None,
+    }
+}
+
+/// L'asset `chemin`, au plus petit.
+fn asset(chemin: &str) -> Option<Vec<u8>> {
+    let (nom, extension) = chemin.rsplit('/').next()?.rsplit_once('.').unwrap_or((chemin, ""));
+    Some(match (chemin, extension) {
+        ("MANIFESTE", _) => "publication essai\nversion 0\naa  modeles/vehicules/griffon.p24v\n".into(),
+        (crate::credits::CHEMIN, _) => "# Attributions\n".into(),
+        (grain::CHEMIN, _) => grain::tests::fichier(8, grain::COUCHES),
+        (sol::CHEMIN, _) => grain::tests::fichier(8, sol::COUCHES),
+        (feux::CHEMIN, _) => grain::tests::fichier(8, feux::COUCHES_EXPLOSIONS),
+        (batiments::textures::CHEMIN, _) => batiments::textures::tests::fichier(8, batiments::textures::OPAQUES),
+        (modeles_arbres::CHEMIN, _) => {
+            let essences = [(0, "chene"), (1, "sapin"), (4, "noisetier")];
+            modeles_arbres::tests::en_v3(&modeles_arbres::tests::fichier_noms(&essences), [2, 3])
+        }
+        (modeles_arbres::CHEMIN_TEXTURES, _) => grain::tests::fichier(4, 4),
+        // Fichiers groupés : un modèle de construction dans chacun des deux premiers.
+        (modeles_vehicules::CHEMIN_CONSTRUCTIONS, _) => modeles_vehicules::tests::fichier("hesco"),
+        (modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET, _) => modeles_vehicules::tests::fichier("conteneur"),
+        (_, "p24v") => modeles_vehicules::tests::fichier(nom),
+        (_, "vat") => foule::tests::fichier(6),
+        (_, "wav") => sons::tests::wav(4410),
+        (_, "png") => png(),
+        (_, "ttf" | "otf") => bevy::text::DEFAULT_FONT_DATA.to_vec(),
+        _ => return None,
+    })
+}
+
+/// Une icône unie de 8 pixels.
+fn png() -> Vec<u8> {
+    let taille = Extent3d { width: 8, height: 8, depth_or_array_layers: 1 };
+    let (plat, format) = (TextureDimension::D2, TextureFormat::Rgba8UnormSrgb);
+    let image = Image::new_fill(taille, plat, &[200, 180, 120, 255], format, RenderAssetUsages::default());
+    let mut sortie = Cursor::new(Vec::new());
+    let png = ImageFormat::Png.as_image_crate_format().unwrap();
+    image.try_into_dynamic().unwrap().write_to(&mut sortie, png).unwrap();
+    sortie.into_inner()
+}
