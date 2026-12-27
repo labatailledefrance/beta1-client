@@ -5,18 +5,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::ecs::query::QueryFilter;
+use bevy::input::keyboard::Key;
 use bevy::ui::CalculatedClip;
 
 use beta1_common::protocol::{
-    AeronefVue, BatimentVue, ClientMessage, Ecarts, Forme, PassagerVue, PassagersVue, PhaseVol, ServerMessage,
+    AeronefVue, BatimentVue, ClientMessage, Ecarts, EndroitVu, Forme, Garde, PassagerVue, PassagersVue, PhaseVol,
+    ServerMessage, Trouvailles,
 };
 
 use super::*;
-use crate::app::essai::{Banc, ECRAN, catalogue, dans_un_fil, groupe, quartier, zombies};
+use crate::app::essai::{self, Banc, ECRAN, catalogue, dans_un_fil, groupe, quartier, zombies};
 use crate::app::{Choisir, Mode};
 use crate::commandement::tests::BREST;
 use crate::lancement::Lancement;
 use crate::selection::tests::nh90;
+
+mod lieux;
 
 /// Clics au plus dans une même situation : une liste qui se renouvelle n'en finirait pas.
 const CLICS: usize = 120;
@@ -64,7 +68,7 @@ fn remettre(b: &mut Banc, affichage: Affichage, choix: &[u32], quand: &str) {
     }
 }
 
-/// Ce que `F` retient de l'interface et que rien ne rogne, de haut en bas.
+/// Ce que `F` retient de l'interface et que rien ne rogne, de haut en bas ; au même endroit, le plus petit d'abord.
 fn vus<F: QueryFilter>(b: &mut Banc) -> Vec<Vu> {
     type Noeud = (
         Entity,
@@ -89,7 +93,8 @@ fn vus<F: QueryFilter>(b: &mut Banc) -> Vec<Vu> {
         }
         vus.push((dit.join(" "), Rect::from_center_size(t.translation, n.size())));
     }
-    vus.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y).then(a.1.min.x.total_cmp(&b.1.min.x)));
+    // Un cadre dit aussi ce que disent ses boutons, et commence souvent avec le premier : le bouton d'abord.
+    vus.sort_by_key(|(_, r)| [r.min.y, r.min.x, r.width() * r.height()].map(|x| x.round() as i32));
     vus
 }
 
@@ -120,39 +125,56 @@ fn relever(b: &mut Banc, quand: &str, debords: &mut Debords) {
     }
 }
 
+/// Clique une fois sur chaque bouton de la situation, [`CLICS`] au plus, et relève ce qui sort de l'écran.
+fn tout_cliquer(b: &mut Banc, affichage: Affichage, (nom, choix): (&str, &[u32]), debords: &mut Debords) {
+    let ou = format!("{affichage:?}, {nom}");
+    situer(b, affichage, choix, &ou);
+    let mut faits: BTreeSet<(String, [i32; 2])> = BTreeSet::new();
+    while faits.len() < CLICS {
+        let cle = |(dit, r): &Vu| (dit.clone(), r.center().to_array().map(|x| x as i32));
+        let ecran = ecran(b);
+        let permis = |x: &Vu| {
+            let dissuasion = x.0.to_lowercase().contains("dissuasion");
+            !dissuasion && ecran.contains(x.1.center()) && !faits.contains(&cle(x))
+        };
+        let Some(bouton) = boutons(b).into_iter().find(permis) else { break };
+        let quand = format!("{ou}, « {} »", bouton.0);
+        b.clic(MouseButton::Left, bouton.1.center(), &quand);
+        b.images(2, &quand);
+        relever(b, &quand, debords);
+        faits.insert(cle(&bouton));
+        if b.menu_ouvert() {
+            b.annuler_tout(&quand);
+        }
+        remettre(b, affichage, choix, &quand);
+    }
+    println!("{ou} : {} clics", faits.len());
+    assert!(faits.len() > 5, "{ou} : {faits:?}");
+    b.dessiner(1, &ou);
+    // Le serveur lit tout ce qui lui est envoyé.
+    b.ordres();
+}
+
+/// Ouvre l'un après l'autre les panneaux qui ont leur touche, et relève ce qui sort de l'écran.
+fn tout_ouvrir(b: &mut Banc, ou: &str, debords: &mut Debords) {
+    for a in [Action::JournalAlertes, Action::Filtres, Action::Encyclopedie, Action::Previsions, Action::Organigramme] {
+        let k = b.monde().resource::<Touches>().de(a)[0].unwrap();
+        let quand = format!("{ou}, {}", a.nom());
+        b.touche(k, &quand);
+        b.images(3, &quand);
+        relever(b, &quand, debords);
+        b.touche(k, &quand);
+    }
+}
+
 #[test]
 fn chaque_bouton_se_clique() {
     dans_un_fil(|| {
         let mut b = partie();
         let mut debords = Debords::new();
         for affichage in AFFICHAGES {
-            for (nom, choix) in CHOIX {
-                let ou = format!("{affichage:?}, {nom}");
-                situer(&mut b, affichage, choix, &ou);
-                let mut faits: BTreeSet<(String, [i32; 2])> = BTreeSet::new();
-                while faits.len() < CLICS {
-                    let cle = |(dit, r): &Vu| (dit.clone(), r.center().to_array().map(|x| x as i32));
-                    let ecran = ecran(&mut b);
-                    let permis = |x: &Vu| {
-                        let dissuasion = x.0.to_lowercase().contains("dissuasion");
-                        !dissuasion && ecran.contains(x.1.center()) && !faits.contains(&cle(x))
-                    };
-                    let Some(bouton) = boutons(&mut b).into_iter().find(permis) else { break };
-                    let quand = format!("{ou}, « {} »", bouton.0);
-                    b.clic(MouseButton::Left, bouton.1.center(), &quand);
-                    b.images(2, &quand);
-                    relever(&mut b, &quand, &mut debords);
-                    faits.insert(cle(&bouton));
-                    if b.menu_ouvert() {
-                        b.annuler_tout(&quand);
-                    }
-                    remettre(&mut b, affichage, choix, &quand);
-                }
-                println!("{ou} : {} clics", faits.len());
-                assert!(faits.len() > 5, "{ou} : {faits:?}");
-                b.dessiner(1, &ou);
-                // Le serveur lit tout ce qui lui est envoyé.
-                b.ordres();
+            for choix in CHOIX {
+                tout_cliquer(&mut b, affichage, choix, &mut debords);
             }
         }
         assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0);
@@ -172,24 +194,172 @@ fn les_panneaux_tiennent_dans_toutes_les_fenetres() {
                     let ou = format!("{taille}, {affichage:?}, {nom}");
                     situer(&mut b, affichage, choix, &ou);
                     relever(&mut b, &ou, &mut debords);
-                    for a in [
-                        Action::JournalAlertes,
-                        Action::Filtres,
-                        Action::Encyclopedie,
-                        Action::Previsions,
-                        Action::Organigramme,
-                    ] {
-                        let k = b.monde().resource::<Touches>().de(a)[0].unwrap();
-                        let quand = format!("{ou}, {}", a.nom());
-                        b.touche(k, &quand);
-                        b.images(3, &quand);
-                        relever(&mut b, &quand, &mut debords);
-                        b.touche(k, &quand);
-                    }
+                    tout_ouvrir(&mut b, &ou, &mut debords);
                 }
             }
         }
         assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}
+
+/// La partie `scene` du vrai serveur, si elle a été enregistrée, avec un lieu de chaque type autour de la caméra.
+pub(super) fn vraie_partie(scene: &str) -> Option<Banc> {
+    let messages = essai::partie::messages(scene)?;
+    let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
+    b.rejouer(messages, essai::partie::scenario(scene));
+    lieux::poser(&mut b);
+    Some(b)
+}
+
+/// Une unité, un aéronef ou un navire de chaque type que le joueur voit : son nom au catalogue, son numéro.
+fn exemplaires(b: &Banc) -> BTreeMap<String, u32> {
+    let s = &b.monde().resource::<StateRes>().0;
+    let c = s.catalogue.as_ref().unwrap();
+    let unites = s.unites.iter().map(|x| (c.unites()[usize::from(x.genre)].id.clone(), x.numero));
+    let aeronefs = s.aeronefs.iter().map(|x| (c.aeronefs()[usize::from(x.genre)].id.clone(), x.numero));
+    let navires = s.navires.iter().map(|x| (c.navires()[usize::from(x.genre)].id.clone(), x.numero));
+    unites.chain(aeronefs).chain(navires).collect()
+}
+
+/// Choisit tour à tour une unité de chaque type que montre la partie `scene`, `au_moins` types en tout : sa fiche, avec ses
+/// vrais noms et sa vraie cargaison, tient à l'écran.
+fn montrer_chaque_fiche(scene: &'static str, au_moins: usize) {
+    dans_un_fil(move || {
+        let Some(mut b) = vraie_partie(scene) else { return };
+        let mut debords = Debords::new();
+        let types = exemplaires(&b);
+        println!("{} types : {types:?}", types.len());
+        assert!(types.len() >= au_moins, "{} types seulement : {types:?}", types.len());
+        for taille in [Vec2::new(1280.0, 720.0), ECRAN] {
+            b.redimensionner(taille, "fenêtre");
+            for affichage in [Affichage::Commandement, Affichage::Logistique] {
+                for (nom, numero) in &types {
+                    let ou = format!("{taille}, {affichage:?}, {nom}");
+                    situer(&mut b, affichage, &[*numero], &ou);
+                    relever(&mut b, &ou, &mut debords);
+                }
+            }
+        }
+        assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}
+
+#[test]
+fn la_fiche_de_chaque_unite_tient_a_l_ecran() {
+    montrer_chaque_fiche("vitrine", 60);
+}
+
+#[test]
+fn la_fiche_de_chaque_navire_tient_a_l_ecran() {
+    montrer_chaque_fiche("flotte", 8);
+}
+
+/// Les mêmes boutons que sur la partie écrite à la main, devant de vrais stocks, de vrais équipages et de vraies soutes :
+/// chacun de ces types de la partie `scene`, dans cet affichage.
+fn cliquer_devant(scene: &'static str, voulus: &'static [(&'static str, Affichage)]) {
+    dans_un_fil(move || {
+        let Some(mut b) = vraie_partie(scene) else { return };
+        lieux::garnir(&mut b);
+        let mut debords = Debords::new();
+        let types = exemplaires(&b);
+        for &(nom, affichage) in voulus {
+            let numero = types.get(nom).unwrap_or_else(|| panic!("pas de {nom} : {types:?}"));
+            tout_cliquer(&mut b, affichage, (nom, &[*numero]), &mut debords);
+        }
+        assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}
+
+#[test]
+fn chaque_bouton_se_clique_devant_une_vraie_unite() {
+    use Affichage::{Commandement, Construction, Logistique};
+    let voulus = &[
+        ("a400m", Commandement),
+        ("caesar", Commandement),
+        ("camion-citerne", Commandement),
+        ("gbc-180", Commandement),
+        ("gbc-180", Logistique),
+        ("griffon-vtt", Commandement),
+        ("nh90-caiman-tth", Commandement),
+        ("sapeur", Commandement),
+        ("sapeur", Construction),
+    ];
+    cliquer_devant("vitrine", voulus);
+}
+
+#[test]
+fn chaque_bouton_se_clique_devant_un_vrai_navire() {
+    let voulus = &[
+        ("eda-s", Affichage::Commandement),
+        ("pha-mistral", Affichage::Commandement),
+        ("roulier", Affichage::Commandement),
+        ("roulier", Affichage::Logistique),
+    ];
+    cliquer_devant("flotte", voulus);
+}
+
+/// La partie officielle : tout l'organigramme, tous les dépôts, les transports du monde.
+#[test]
+fn la_partie_officielle_se_lit() {
+    dans_un_fil(|| {
+        let Some(mut b) = vraie_partie("officiel") else { return };
+        let mut debords = Debords::new();
+        for affichage in AFFICHAGES {
+            tout_cliquer(&mut b, affichage, ("rien", &[]), &mut debords);
+        }
+        for taille in [Vec2::new(1280.0, 720.0), ECRAN] {
+            b.redimensionner(taille, "fenêtre");
+            tout_ouvrir(&mut b, &format!("{taille}, partie officielle"), &mut debords);
+        }
+        assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}
+
+/// Chercher une ressource (G-03) : quelques lettres et Entrée, le serveur dit ce qu'il en reste, un clic y mène.
+#[test]
+fn une_ressource_se_cherche() {
+    dans_un_fil(|| {
+        let Some(mut b) = vraie_partie("officiel") else { return };
+        let quand = "recherche";
+        let demandes = |b: &Banc| -> Vec<Option<u16>> {
+            let une = |m| if let ClientMessage::Chercher { ressource } = m { Some(ressource) } else { None };
+            b.ordres().into_iter().filter_map(une).collect()
+        };
+        let clic = |b: &mut Banc, dit: &str| {
+            let vus = boutons(b);
+            let Some((_, r)) = vus.iter().find(|x| x.0.contains(dit)) else { panic!("pas de « {dit} » : {vus:?}") };
+            b.clic(MouseButton::Left, r.center(), quand);
+            b.images(2, quand);
+        };
+        situer(&mut b, Affichage::Logistique, &[], quand);
+        demandes(&b);
+        clic(&mut b, "Chercher une ressource");
+        b.taper("gazole r", quand);
+        b.tenir((KeyCode::Enter, Key::Enter), quand, |_| {});
+        b.images(2, quand);
+        let etat = &b.monde().resource::<StateRes>().0;
+        let gazole = etat.catalogue.as_ref().unwrap().id_ressource("gazole-routier").unwrap().0;
+        let camera = etat.camera.unwrap();
+        let depot =
+            etat.depots.iter().max_by(|x, y| x.pos.distance(camera).total_cmp(&y.pos.distance(camera))).unwrap();
+        let (tick, numero, pos) = (etat.tick.unwrap(), depot.numero, depot.pos);
+        assert_eq!(demandes(&b), [Some(gazole)]);
+
+        let la = EndroitVu { garde: Garde::Depot(numero), pos: Some(pos), quantite: 1200.0, ferme: false };
+        let trouvailles = Trouvailles { ressource: gazole, total: 1200.0, ferme: 0.0, endroits: 1, gros: vec![la] };
+        b.envoyer(&ServerMessage::Trouvailles { tick, trouvailles });
+        b.images(3, quand);
+        // Sous le nom de la ressource, dans la même colonne, l'endroit.
+        let vus = boutons(&mut b);
+        let (_, nom) = vus.iter().find(|x| x.0.contains("Fermer")).unwrap_or_else(|| panic!("{vus:?}"));
+        let dessous = |r: &Rect| r.min.y > nom.min.y + 1.0 && (r.min.x - nom.min.x).abs() < 1.0;
+        let (dit, endroit) = vus.iter().find(|x| dessous(&x.1)).unwrap_or_else(|| panic!("{vus:?}"));
+        b.clic(MouseButton::Left, endroit.center(), quand);
+        b.images(60, quand);
+        let centre = b.monde().resource::<VueRes>().0.as_ref().unwrap().centre;
+        assert!(centre.distance(pos) < 10.0, "« {dit} » mène à {} m du dépôt", centre.distance(pos));
+        clic(&mut b, "Fermer");
+        assert_eq!(demandes(&b), [None]);
     });
 }
 

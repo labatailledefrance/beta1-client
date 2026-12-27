@@ -30,8 +30,10 @@ use crate::extrapolation::Mouvement;
 use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMaillage, Texture};
 use crate::reseau::Requetes;
 
-/// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle).
+/// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle)…
 pub(crate) const LOIN: f32 = 350.0;
+/// … ou de ce nombre de fois sa longueur : à 350 m, un porte-avions remplit encore l'écran.
+const LONGUEURS: f32 = 8.0;
 /// Vitesse du rotor principal (rad/s) ; rotor de queue et hélices, plus vite.
 const VITESSE_ROTOR: f32 = 9.0;
 const VITESSE_QUEUE: f32 = 27.0;
@@ -326,6 +328,11 @@ struct Geometrie {
 }
 
 impl Geometrie {
+    /// Distance au-delà de laquelle il se montre à son niveau lointain (m).
+    fn loin(&self) -> f32 {
+        LOIN.max(2.0 * self.demi * LONGUEURS)
+    }
+
     fn de(m: &Modele) -> Geometrie {
         let points = || m.points(0);
         let bas = points().map(|p| p[2]).fold(f32::MAX, f32::min);
@@ -714,7 +721,7 @@ pub(crate) fn poser(
             a.avancer(modele.genre, vol, dt);
             (*a, vol.phase)
         });
-        let niveau = usize::from(p.centre.distance(camera) / p.echelle > LOIN);
+        let niveau = usize::from(p.centre.distance(camera) / p.echelle > geo.loin());
         let racine_t = pose_racine(p, modele.genre, geo.bas, anim.map(|x| x.0));
         let (racine, pieces, affiche) = v.poses.entry((p.numero, p.voiture)).or_insert_with(|| {
             let racine = commands.spawn((racine_t, Visibility::Visible)).id();
@@ -819,6 +826,8 @@ mod tests {
         ];
         preter(&mut v, "char", Genre::Terrestre, &blinde);
         preter(&mut v, "chasseur", Genre::Avion, &[(Role::Caisse, None, [-5.0, 0.0, 0.0], 5.0)]);
+        let coque = [(Role::Caisse, None, [-100.0, 0.0, 0.0], 100.0), (Role::Caisse, Some(0), [0.0; 3], 1.0)];
+        preter(&mut v, "navire", Genre::Navire, &coque);
         let mut w = World::new();
         let mut temps = Time::<()>::default();
         temps.advance_by(std::time::Duration::from_millis(100));
@@ -847,9 +856,12 @@ mod tests {
         assert_eq!(montrer(&mut w, std::slice::from_ref(&base)), 3);
         let bouche = w.resource::<VehiculesRes>().bouche(1).unwrap();
         assert!(bouche.distance(Vec3::new(0.0, 5.0, 2.0)) < 1e-3, "{bouche}");
-        // De loin, le niveau grossier.
-        let loin = PoseVehicule { centre: Vec3::X * (LOIN + 50.0), ..base.clone() };
-        assert_eq!(montrer(&mut w, &[loin]), 1);
+        // De loin, le niveau grossier ; un navire de 200 m garde le sien bien au-delà.
+        let a = |modele: &str, x: f32| PoseVehicule { modele: modele.to_owned(), centre: Vec3::X * x, ..base.clone() };
+        assert_eq!(montrer(&mut w, &[a("char", LOIN + 50.0)]), 1);
+        assert_eq!(montrer(&mut w, &[]), 0);
+        assert_eq!(montrer(&mut w, &[a("navire", LOIN + 50.0)]), 2);
+        assert_eq!(montrer(&mut w, &[a("navire", 200.0 * LONGUEURS + 50.0)]), 1);
         // Un avion à réaction : deux flammes quand il décolle, plus aucune en croisière.
         let avion = |phase| {
             let vol = Some(Vol { phase, ..Vol::POSE });

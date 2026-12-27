@@ -132,9 +132,10 @@ fn sous_parachute(a: &AeronefVue, c: &Catalogue) -> bool {
 fn descentes(state: &StateRes, ex: &crate::app::Extrapolees) -> Vec<Descente> {
     let plateformes = state.0.plateformes.iter().map(|x| {
         let pendu = if matches!(x.charge, SousVoile::Fret(_)) { Pendu::Plateforme } else { Pendu::Personne };
-        let au_sol = f32::from(x.hauteur) / 10.0;
-        let hauteur = au_sol + ex.ecart(x.numero);
-        Descente { cle: (pendu, x.numero), pos: x.pos, hauteur, cap: x.cap, en_vol: au_sol > 1.0 }
+        let recue = f32::from(x.hauteur) / 10.0;
+        let hauteur = ex.hauteur(x.numero).unwrap_or(recue);
+        let pos = ex.position(x.numero).unwrap_or(x.pos);
+        Descente { cle: (pendu, x.numero), pos, hauteur, cap: x.cap, en_vol: recue > 1.0 }
     });
     let drones = state.0.catalogue.iter().flat_map(|c| state.0.aeronefs.iter().filter(move |a| sous_parachute(a, c)));
     let drones = drones.map(|a| {

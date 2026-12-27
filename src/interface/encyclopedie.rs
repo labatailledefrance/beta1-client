@@ -285,7 +285,63 @@ fn section(p: &mut ChildSpawnerCommands, s: &Section) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::app::essai::dans_un_fil;
+    use crate::interface::essai::vraie_partie;
+
+    /// Ce que le livre dit de l'entrée `e` et n'aurait pas dû dire : ni titre ni ligne vides, et des liens qui mènent à une
+    /// fiche.
+    fn defauts(livre: &Livre, e: Entree, nom: &str) -> Vec<String> {
+        let Some(f) = livre.fiche(e) else { return vec![format!("{e:?} « {nom} » : pas de fiche")] };
+        let mut d = Vec::new();
+        if f.nom.is_empty() || f.nom != nom {
+            d.push(format!("{e:?} « {nom} » : sa fiche s'appelle « {} »", f.nom));
+        }
+        for s in &f.sections {
+            if s.lignes.is_empty() {
+                d.push(format!("« {nom} » : section « {} » vide", s.titre));
+            }
+            for l in &s.lignes {
+                if l.nom.is_empty() {
+                    d.push(format!("« {nom} », {} : ligne sans nom, « {} »", s.titre, l.valeur));
+                }
+                if l.lien.is_some_and(|x| livre.fiche(x).is_none()) {
+                    d.push(format!("« {nom} », {} : « {} » ne mène nulle part", s.titre, l.nom));
+                }
+            }
+        }
+        d
+    }
+
+    /// Tout le livre du vrai jeu : ce que chaque fiche dit, puis chaque page à l'écran.
+    #[test]
+    fn chaque_page_du_vrai_jeu_s_ouvre() {
+        dans_un_fil(|| {
+            let Some(mut b) = vraie_partie("officiel") else { return };
+            let (etat, choix) = (&b.monde().resource::<StateRes>().0, b.monde().resource::<SelectionRes>());
+            let (c, textes) = (etat.catalogue.as_ref().unwrap(), choix.textes.as_ref().unwrap());
+            let livre = Livre { c, affichage: etat.affichage.as_ref(), textes };
+            let entrees: Vec<_> = Rubrique::TOUTES.into_iter().flat_map(|r| livre.entrees(r)).collect();
+            let rubriques: BTreeSet<_> = entrees.iter().map(|(e, _)| e.rubrique.nom()).collect();
+            assert!(rubriques.len() >= Rubrique::TOUTES.len() - 1, "{rubriques:?}");
+            let defauts: Vec<String> = entrees.iter().flat_map(|(e, nom)| defauts(&livre, *e, nom)).collect();
+            assert!(defauts.is_empty(), "{defauts:#?}");
+
+            b.app.world_mut().resource_mut::<MenuOuvert>().0 = Some(MenuBarre::Encyclopedie);
+            b.images(2, "encyclopédie");
+            for (e, nom) in entrees {
+                b.app.world_mut().resource_mut::<Page>().aller(Aller::Entree(e));
+                b.images(2, &nom);
+                let w = b.app.world_mut();
+                let mut fiches = w.query_filtered::<&Children, With<ContenuFiche>>();
+                let titre = fiches.single(w).ok().and_then(|x| w.get::<Text>(*x.first()?));
+                assert_eq!(titre.map(|t| t.0.clone()), Some(nom.to_uppercase()), "{e:?}");
+            }
+            b.dessiner(2, "encyclopédie");
+        });
+    }
 
     #[test]
     fn retour_remonte_les_liens() {

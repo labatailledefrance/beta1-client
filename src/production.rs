@@ -169,7 +169,12 @@ impl Site {
         Site {
             cle,
             pos: l.pos,
-            nom: if l.nom.is_empty() { sorte } else { format!("{} · {sorte}", l.nom) },
+            nom: match l.nom.as_str() {
+                "" => sorte,
+                // « Raffinerie des Antilles » dit déjà ce qu'elle est.
+                nom if nom.starts_with(&sorte) => nom.to_owned(),
+                nom => format!("{nom} · {sorte}"),
+            },
             vue: vue.copied(),
             etat: vue.map_or_else(|| "Ne produit rien".to_owned(), |v| phrase(v, c, t)),
             equipe: vue.map_or_else(String::new, |v| equipe(v, genre, c, t)),
@@ -240,6 +245,8 @@ pub(crate) mod tests {
         let genre = c.lieux().iter().find(|x| x.id == "usine").unwrap();
         let s = Site::new((11, 0), &l, genre, None, &c, &t);
         assert_eq!((s.nom.as_str(), s.etat.as_str()), ("Tarbes · lieu-usine", "Ne produit rien"));
+        let dit = Lieu { nom: "lieu-usine de Tarbes".to_owned(), ..l.clone() };
+        assert_eq!(Site::new((11, 0), &dit, genre, None, &c, &t).nom, "lieu-usine de Tarbes");
         let noms: Vec<&str> = s.choix.iter().map(|x| x.nom.as_str()).collect();
         assert_eq!(noms, ["recette-aller", "recette-retour"]);
         let (brut, fini) = (t.compte(&c, IdRessource(0), 60.0), t.compte(&c, IdRessource(1), 30.0));

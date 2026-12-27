@@ -19,15 +19,13 @@ pub const PUBLICATION: &str = "b2e57";
 const TILES: &str = "/tiles/b2e57/";
 const ASSETS: &str = "/assets/essai/";
 
-/// Dossier de la publication d'essai de Brest. Sans elle l'essai se saute ; il échoue là où elle est promise, en CI
-/// (`LBDF_DONNEES_D_ESSAI`).
+/// Dossier de la publication d'essai de Brest. Sans elle l'essai se saute ; il échoue là où elle est promise.
 pub fn publication() -> Option<PathBuf> {
     let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/generated/essai-ci/publication");
     if d.join("COMPLET").is_file() {
         return Some(d);
     }
-    let promis = std::env::var("LBDF_DONNEES_D_ESSAI").is_ok_and(|x| !x.is_empty());
-    assert!(!promis, "jeu d'essai de Brest absent de {}", d.display());
+    assert!(!super::donnees_promises(), "jeu d'essai de Brest absent de {}", d.display());
     eprintln!("pas de jeu d'essai de Brest : essai sauté");
     None
 }
@@ -95,7 +93,7 @@ fn fichier(chemin: &str, tiles: &Path) -> Option<Vec<u8>> {
         "/publications.json" => Some(format!(r#"{{"tiles":"{TILES}","assets":"{ASSETS}"}}"#).into_bytes()),
         "/etat" => {
             let empreinte = crate::lancement::empreinte_locale();
-            Some(format!(r#"{{"format":1,"empreinte":"{empreinte}","scenario":"essai","joueurs":3}}"#).into_bytes())
+            Some(format!(r#"{{"format":1,"empreinte":"{empreinte}","scenario":"brest","joueurs":3}}"#).into_bytes())
         }
         _ => None,
     }

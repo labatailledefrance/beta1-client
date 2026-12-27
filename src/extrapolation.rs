@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::{Pos, cap_radians};
-use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, TICKS_PER_SECOND, TrainVue, UniteVue};
+use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, PlateformeVue, TICKS_PER_SECOND, TrainVue, UniteVue};
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
 pub const RETARD: f32 = 0.15;
@@ -163,15 +163,22 @@ impl Extrapolation {
 
     /// Nouvel état des aéronefs au `tick`, hauteur comprise.
     pub fn recevoir_aeronefs(&mut self, tick: u64, aeronefs: &[AeronefVue]) {
-        self.recevoir_vols(tick, aeronefs, &[]);
+        self.recevoir_vols(tick, aeronefs, &[], &[]);
     }
 
-    /// Nouvel état des aéronefs et des munitions en vol au `tick` (numéros d'une même
-    /// suite), hauteur comprise : une bombe se dessine et se suit comme un aéronef.
-    pub fn recevoir_vols(&mut self, tick: u64, aeronefs: &[AeronefVue], munitions: &[MunitionVue]) {
+    /// Nouvel état de tout ce qui est en l'air au `tick` (numéros d'une même suite), hauteur comprise : une bombe se
+    /// dessine et se suit comme un aéronef, et ce qui descend sous voile glisse au lieu de tomber par marches.
+    pub fn recevoir_vols(
+        &mut self,
+        tick: u64,
+        aeronefs: &[AeronefVue],
+        munitions: &[MunitionVue],
+        sous_voile: &[PlateformeVue],
+    ) {
         let a = aeronefs.iter().map(|a| (a.numero, a.pos, cap_radians(a.cap), f32::from(a.hauteur) / 10.0));
         let m = munitions.iter().map(|m| (m.numero, m.pos, cap_radians(m.cap), f32::from(m.hauteur) / 10.0));
-        self.recevoir_etats(tick, a.chain(m));
+        let v = sous_voile.iter().map(|p| (p.numero, p.pos, cap_radians(p.cap), f32::from(p.hauteur) / 10.0));
+        self.recevoir_etats(tick, a.chain(m).chain(v));
     }
 }
 
@@ -245,7 +252,8 @@ impl<K: Ord + Copy> Extrapolation<K> {
                         Affiche {
                             pos: dernier.pos.offset([v[0] * k, v[1] * k]),
                             cap: dernier.cap,
-                            hauteur: dernier.hauteur + (dernier.hauteur - avant.hauteur) * k,
+                            // Jamais sous le sol, s'il était sur le point de le toucher.
+                            hauteur: (dernier.hauteur + (dernier.hauteur - avant.hauteur) * k).max(0.0),
                         }
                     }
                     _ => Affiche { pos: dernier.pos, cap: dernier.cap, hauteur: dernier.hauteur },
@@ -313,6 +321,7 @@ impl<K: Ord + Copy> Extrapolation<K> {
 mod tests {
     use super::*;
     use beta1_common::geo::TileId;
+    use beta1_common::protocol::SousVoile;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 
@@ -362,6 +371,30 @@ mod tests {
         e.recevoir(104, &[unite(0.30, 0)]);
         e.avancer(10.0);
         assert!((x(&e) - 0.675).abs() < 1e-3);
+    }
+
+    /// Une caisse larguée descend d'autant à chaque image, et s'arrête au sol.
+    #[test]
+    fn sous_voile_la_descente_est_continue() {
+        let mut e = Extrapolation::aeronefs();
+        // 7 m/s, un état tous les 0,1 s : 2,1 m, 1,4 m, 0,7 m.
+        for (k, tick) in [100u64, 102, 104].into_iter().enumerate() {
+            let hauteur = 21 - 7 * k as u16;
+            let caisse = PlateformeVue { numero: 3, pos: BREST, hauteur, charge: SousVoile::Fret(0), cap: 64 };
+            e.recevoir_vols(tick, &[], &[], &[caisse]);
+        }
+        let debut = 5.0 + f64::from(RETARD);
+        let hauteurs: Vec<f32> = (0..=20).map(|k| hauteur_a(&mut e, debut + f64::from(k) / 60.0)).collect();
+        assert!((hauteurs[0] - 2.1).abs() < 1e-3 && hauteurs[20] == 0.0, "{hauteurs:?}");
+        for pas in hauteurs[..=17].windows(2).map(|h| h[0] - h[1]) {
+            assert!((pas - 7.0 / 60.0).abs() < 1e-3, "pas de {pas} : {hauteurs:?}");
+        }
+        assert!((e.cap(3).unwrap() - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+    }
+
+    fn hauteur_a(e: &mut Extrapolation, maintenant: f64) -> f32 {
+        e.avancer(maintenant);
+        e.hauteur(3).unwrap()
     }
 
     #[test]

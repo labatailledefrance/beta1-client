@@ -212,8 +212,8 @@ fn dessiner_trajet(
         Route::Reelle(r) => pointilles(gizmos, v, relief, &r.trace, 8.0 * px_m, AMI),
         Route::Aucune => pointilles(gizmos, v, relief, &[centre, but], 8.0 * px_m, KO),
         Route::Droite | Route::Calcul => {
-            let pas = 8.0 * px_m;
             let longueur = (b - c3).length();
+            let pas = pas_de_trait(8.0 * px_m, longueur);
             if longueur > pas {
                 let dir = (b - c3) / longueur;
                 let mut t = 0.0;
@@ -238,6 +238,12 @@ fn dessiner_trajet(
 /// Traits au plus d'un itinéraire en pointillés : au-delà, ils s'allongent.
 const MAX_TRAITS: f32 = 2_000.0;
 
+/// Longueur (m) des traits et des blancs d'une ligne de `longueur` m : `voulu`, ou plus pour en dessiner [`MAX_TRAITS`]
+/// au plus, vue de près et longue de centaines de kilomètres.
+fn pas_de_trait(voulu: f32, longueur: f32) -> f32 {
+    voulu.max(longueur / (2.0 * MAX_TRAITS))
+}
+
 /// Polyligne `trace` en pointillés posés sur le sol, traits de `pas` m (allongés pour en
 /// dessiner [`MAX_TRAITS`] au plus) ; les traits suivent les coudes.
 pub(super) fn pointilles(
@@ -249,7 +255,7 @@ pub(super) fn pointilles(
     couleur: Color,
 ) {
     let longueur: f32 = trace.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let pas = pas.max(longueur / (2.0 * MAX_TRAITS));
+    let pas = pas_de_trait(pas, longueur);
     if pas <= 0.0 {
         return;
     }
@@ -384,4 +390,23 @@ pub fn apercu_patrouille(
     let r = 8.0 * v.echelle;
     gizmos.line(centre - Vec3::X * r, centre + Vec3::X * r, PAPIER);
     gizmos.line(centre - Vec3::Y * r, centre + Vec3::Y * r, PAPIER);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// De près, vers l'autre bout du monde : la ligne reste dessinée en un nombre borné de traits, et chacun la fait
+    /// avancer.
+    #[test]
+    fn une_ligne_a_un_nombre_borne_de_traits() {
+        assert_eq!(pas_de_trait(8.0, 500.0), 8.0);
+        for longueur in [100_000.0f32, 9_000_000.0] {
+            let pas = pas_de_trait(0.05, longueur);
+            assert!(
+                longueur / (2.0 * pas) <= MAX_TRAITS * 1.001 && longueur + pas > longueur,
+                "{longueur} m : {pas} m"
+            );
+        }
+    }
 }

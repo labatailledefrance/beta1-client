@@ -89,6 +89,20 @@ struct Etiquette {
     poche: Option<usize>,
 }
 
+#[cfg(test)]
+impl CarteLieux {
+    /// Prend `lieux` pour ceux de la publication, comme s'ils venaient d'arriver.
+    pub(crate) fn poser(&mut self, lieux: Lieux) {
+        (self.lieux, self.demande, self.du_scenario) = (Some(lieux), true, false);
+        self.types = Types::default();
+    }
+
+    /// Ceux de la publication et du scénario, une fois lus.
+    pub(crate) fn connus(&self) -> Option<&Lieux> {
+        self.lieux.as_ref()
+    }
+}
+
 impl CarteLieux {
     /// Nom d'un dépôt dans les listes ([`crate::lieux::nom_depot`]).
     pub(crate) fn nom_depot(&self, d: &DepotVue) -> String {
@@ -197,13 +211,14 @@ impl CarteLieux {
         places.filter(|[x, y]| x.hypot(*y) < AUTOUR).collect()
     }
 
-    /// Donne son type à chaque lieu, d'après le catalogue.
+    /// Donne son type à chaque lieu, d'après le catalogue ; ce qui s'en déduit est à refaire.
     fn typer(&mut self, catalogue: &Catalogue) {
         let types = self.lieux.as_ref().map(|l| Types::new(catalogue, l)).unwrap_or_default();
         let ceux = |garder: fn(&TypeLieu) -> bool| types.ceux(catalogue, garder);
         let (camps, sites) = (ceux(|t| t.instruction), ceux(|t| !t.recettes.is_empty()));
         let ports = ceux(|t| t.escale.is_some());
         (self.camps, self.sites, self.ports, self.types) = (camps, sites, ports, types);
+        (self.ecarts, self.reseaux) = (Vec::new(), None);
     }
 
     /// Couleur de la catégorie `code`.
@@ -395,7 +410,8 @@ fn charger(
 }
 
 /// Les bases avancées et les poches du scénario prennent la place de celles de la publication, ses autres lieux s'y
-/// ajoutent (C-02) ; le catalogue dit le type de chaque lieu, et avec l'affichage ce que sont les catégories.
+/// ajoutent (C-02) ; le catalogue dit le type de chaque lieu, et avec l'affichage ce que sont les catégories. Un serveur
+/// qui ne dit pas son scénario n'y change rien : ceux de la publication se tiennent et se commandent quand même.
 fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     if c.du_scenario {
         return;
@@ -404,13 +420,19 @@ fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     if c.categories.is_none() {
         (c.categories, c.a_refaire) = (Some(Categories::new(catalogue, affichage)), true);
     }
-    let (Some(l), Some(s)) = (&c.lieux, state.0.scenario()) else { return };
+    let Some(l) = &c.lieux else { return };
+    let Some(s) = state.0.scenario() else {
+        if !c.types.sont_ceux_de(l) {
+            c.typer(catalogue);
+        }
+        return;
+    };
     match l.clone().avec_scenario(s.lieux()) {
         Ok(l) => (c.lieux, c.a_refaire) = (Some(l), true),
         Err(_) => warn!("lieux du scénario refusés : ceux de la publication restent"),
     }
     c.typer(catalogue);
-    (c.du_scenario, c.ecarts) = (true, Vec::new());
+    c.du_scenario = true;
 }
 
 /// Dit de combien chaque lieu est loin d'un plus important : une fois, quand on connaît les types et les habitants.
@@ -426,10 +448,11 @@ fn peser(mut c: ResMut<CarteLieux>, state: Res<StateRes>, donnees: Res<DonneesRe
 
 /// Retrouve les centrales et les usines d'eau, une fois les lieux et les communes connus (G-04).
 fn relier(mut c: ResMut<CarteLieux>, communes: Option<Res<CommunesRes>>) {
-    if !c.du_scenario || c.reseaux.is_some() {
+    if c.reseaux.is_some() {
         return;
     }
-    let reseaux = communes.as_ref().and_then(|x| Some(Reseaux::new(x.lues()?, c.lieux.as_ref()?)));
+    let lieux = c.lieux.as_ref().filter(|l| c.types.sont_ceux_de(l));
+    let reseaux = communes.as_ref().and_then(|x| Some(Reseaux::new(x.lues()?, lieux?)));
     if reseaux.is_some() {
         c.reseaux = reseaux;
     }
@@ -748,5 +771,22 @@ pub(crate) mod tests {
         // Au port même, à portée de la gare : c'est encore elle qu'on désigne aux trains.
         assert_eq!(carte.gare_en(&s, port).map(|e| (e.nom, e.genre.rail)), Some(("Gare de Brest", true)));
         assert!(carte.gare_en(&s, BREST.offset([400.0, 0.0])).is_none());
+    }
+
+    /// Le serveur n'a pas dit son scénario : ce qu'est un lieu ne dépend que du catalogue.
+    #[test]
+    fn les_lieux_ont_leur_type_sans_scenario() {
+        use crate::commandement::tests::{BREST, contenu};
+        use bevy::ecs::system::RunSystemOnce;
+        let (c, carte) = avec_gare(contenu(), BREST, BREST.offset([200.0, 0.0]));
+        let mut w = World::new();
+        w.insert_resource(CarteLieux { lieux: carte.lieux, ..Default::default() });
+        let affichage = Some(crate::batiments::tests::affichage());
+        w.insert_resource(StateRes(ClientState { catalogue: Some(c), affichage, ..ClientState::default() }));
+        let escales = |w: &World| w.resource::<CarteLieux>().escales(&w.resource::<StateRes>().0).len();
+        assert_eq!(escales(&w), 0);
+        w.run_system_once(poser_ceux_du_scenario).unwrap();
+        assert_eq!(escales(&w), 1);
+        assert!(!w.resource::<CarteLieux>().du_scenario, "le scénario peut encore venir");
     }
 }
