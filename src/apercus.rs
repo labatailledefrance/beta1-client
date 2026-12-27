@@ -17,11 +17,12 @@ use std::f32::consts::TAU;
 
 use beta1_common::affichage::{Affichage, GenreModele};
 use beta1_common::catalogue::{Catalogue, IdBombe, IdRessource};
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::ecs::system::SystemParam;
-use bevy::mesh::{MeshTag, VertexAttributeValues};
+use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::ui::RelativeCursorPosition;
@@ -73,6 +74,8 @@ pub(crate) enum Sujet {
     Personnage(String),
     /// Construction, ou ce qu'on pose dans un dépôt.
     Construction(String),
+    /// Fossé ou talus : une motte de terrain ([`crate::terrassements::motte`]).
+    Terrassement(String),
     /// Pile d'une famille de ressources : sur palette, en tas, ou l'objet seul.
     Pile(String),
     /// Bâtiment type ([`exemples`]).
@@ -117,6 +120,9 @@ impl Sujet {
 
     pub fn construction(c: &Catalogue, a: Option<&Affichage>, genre: u16) -> Option<Sujet> {
         let t = c.constructions().get(usize::from(genre))?;
+        if t.terrassement.is_some() {
+            return Some(Sujet::Terrassement(t.id.clone()));
+        }
         Some(Sujet::Construction(a?.modele(GenreModele::Construction, &t.id)?.to_owned()))
     }
 
@@ -226,6 +232,41 @@ type Batie = ([Option<Handle<Mesh>>; 2], [Vec3; 2]);
 #[derive(Resource, Default)]
 struct Batis(HashMap<&'static str, Option<Batie>>);
 
+/// Une motte de terrain, et sa boîte.
+type Motte = (Handle<Mesh>, Handle<StandardMaterial>, [Vec3; 2]);
+
+/// Mottes déjà taillées, par type de terrassement.
+#[derive(Resource, Default)]
+struct Mottes(HashMap<String, Motte>);
+
+/// Taille la motte d'un terrassement à sa première apparition.
+fn tailler(
+    apercus: Query<&Apercu, With<ImageNode>>,
+    state: Res<StateRes>,
+    mut mottes: ResMut<Mottes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materiaux: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(c) = &state.0.catalogue else { return };
+    for a in &apercus {
+        let Sujet::Terrassement(id) = &a.sujet else { continue };
+        if mottes.0.contains_key(id) {
+            continue;
+        }
+        let Some(m) = c.constructions().iter().find(|t| t.id == *id).and_then(crate::terrassements::motte) else {
+            continue;
+        };
+        let boite = boite(m.positions.iter());
+        let maillage = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normales)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, m.teintes)
+            .with_inserted_indices(Indices::U32(m.triangles));
+        let terre = StandardMaterial { perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
+        mottes.0.insert(id.clone(), (meshes.add(maillage), materiaux.add(terre), boite));
+    }
+}
+
 /// Maille un bâtiment type à sa première apparition, quand les matières des façades sont là.
 fn batir(
     apercus: Query<&Apercu, With<ImageNode>>,
@@ -262,6 +303,7 @@ struct Sources<'w> {
     fantassins: Res<'w, FantassinsRes>,
     terrain: Res<'w, Terrain>,
     batis: Res<'w, Batis>,
+    mottes: Res<'w, Mottes>,
 }
 
 impl Sources<'_> {
@@ -271,6 +313,7 @@ impl Sources<'_> {
             Sujet::Vehicule(n) => self.vehicules.a_modele(n),
             Sujet::Personnage(n) => self.fantassins.a_modele(n),
             Sujet::Construction(n) => self.constructions.a_modele(n),
+            Sujet::Terrassement(id) => self.mottes.0.contains_key(id),
             Sujet::Pile(f) => self.constructions.pile(f).is_some(),
             Sujet::Batiment(id) => self.batis.0.get(id).is_some_and(Option::is_some),
         }
@@ -289,6 +332,10 @@ impl Sources<'_> {
         let m = match s {
             Sujet::Vehicule(n) => peints(self.vehicules.au_repos(n)?),
             Sujet::Construction(n) => peints(self.constructions.au_repos(n)?),
+            Sujet::Terrassement(id) => {
+                let (maillage, terre, boite) = self.mottes.0.get(id)?.clone();
+                Montre { maillages: vec![(maillage, Matiere::Peinte(terre))], boite }
+            }
             Sujet::Pile(f) => peints(self.constructions.au_repos(&self.constructions.pile(f)?)?),
             Sujet::Personnage(n) => {
                 let (maillage, mat, points) = self.fantassins.au_repos(n)?;
@@ -629,9 +676,10 @@ impl Plugin for ApercusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Images>()
             .init_resource::<Batis>()
+            .init_resource::<Mottes>()
             .add_observer(habiller)
             .add_systems(Startup, poser)
-            .add_systems(Update, (batir, tourner).chain());
+            .add_systems(Update, (batir, tailler, tourner).chain());
     }
 }
 
@@ -654,6 +702,7 @@ mod tests {
         w.init_resource::<FantassinsRes>();
         w.init_resource::<Terrain>();
         w.init_resource::<Batis>();
+        w.init_resource::<Mottes>();
         w.run_system_once(montrer).unwrap();
         assert_eq!(w.resource::<VehiculesRes>().a_demander(), ["hk416f"]);
         assert_eq!(w.resource::<FantassinsRes>().a_demander(), ["soldat-chef"]);

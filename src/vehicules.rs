@@ -98,6 +98,7 @@ impl Vol {
 /// Un véhicule ou un aéronef à poser, d'après `dessiner` : centre du rendu
 /// (au sol pour un véhicule), cap (rad), échelle (taille minimale à l'écran) ;
 /// pour un aéronef, son vol.
+#[derive(Debug, Clone)]
 pub struct PoseVehicule {
     pub numero: u32,
     /// Rang de la voiture dans un train ; 0 pour ce qui est d'un seul tenant ; [`EPAVE`] : ce qui en reste.
@@ -622,6 +623,68 @@ fn pose_racine(p: &PoseVehicule, genre: Genre, bas: f32, anim: Option<Anim>) -> 
     Transform::from_translation(p.centre + Vec3::Z * releve).with_rotation(rotation).with_scale(Vec3::splat(p.echelle))
 }
 
+impl VehiculesRes {
+    /// Oublie ce qui n'est plus montré : disparu, ou passé sur la carte.
+    fn oublier(&mut self, montres: &[PoseVehicule], commands: &mut Commands) {
+        let voitures: HashSet<(u32, u8)> = montres.iter().map(|p| (p.numero, p.voiture)).collect();
+        let numeros: HashSet<u32> = montres.iter().map(|p| p.numero).collect();
+        self.poses.retain(|cle, (racine, ..)| {
+            let garde = voitures.contains(cle);
+            if !garde {
+                commands.entity(*racine).despawn();
+            }
+            garde
+        });
+        self.anims.retain(|n, _| numeros.contains(n));
+        self.tourelles.retain(|n, _| numeros.contains(n));
+        self.sites.retain(|n, _| numeros.contains(n));
+        self.bouches.retain(|n, _| numeros.contains(n));
+        // Les flammes sont filles de la racine : parties avec elle.
+        self.flammes.retain(|n, _| self.poses.contains_key(&(*n, 0)));
+    }
+}
+
+/// Fait suivre à `angle` (rad) sa valeur voulue, à la vitesse `k` (1/s) : les états arrivent à 10 Hz.
+fn suivre(angle: &mut f32, voulu: f32, k: f32, dt: f32) -> f32 {
+    *angle += ecart_angle(*angle, voulu) * (1.0 - (-dt * k).exp());
+    *angle
+}
+
+/// Entités posées, à déplacer.
+type Places<'w, 's> = Query<'w, 's, &'static mut Transform, Without<Camera3d>>;
+
+/// Bout du tube du canon, pièce `k` : à travers ses parents (la tourelle) et la racine.
+fn bout_du_tube(
+    (k, bout): (usize, [f32; 3]),
+    racine: Transform,
+    (modele, pieces): (&Modele, &[PiecePosee]),
+    places: &Places,
+) -> Vec3 {
+    let mut m = Mat4::IDENTITY;
+    let mut i = Some(k);
+    while let Some(j) = i {
+        m = places.get(pieces[j].0).map_or(Mat4::IDENTITY, Transform::to_matrix) * m;
+        i = modele.pieces[j].parent;
+    }
+    (racine.to_matrix() * m).transform_point3(Vec3::from(bout))
+}
+
+/// Postcombustion : deux flammes, à l'arrière d'un avion à réaction, filles de sa `racine`.
+fn allumer(commands: &mut Commands, communs: &Communs, racine: Entity, g: &Geometrie) -> Entity {
+    let place = Transform::from_translation(Vec3::from(g.tuyeres));
+    let flammes = commands.spawn((place, Visibility::Inherited, ChildOf(racine))).id();
+    for y in [-g.ecart, g.ecart] {
+        commands.spawn((
+            Mesh3d(communs.flamme.0.clone()),
+            MeshMaterial3d(communs.flamme.1.clone()),
+            Transform::from_xyz(0.0, y, 0.0),
+            bevy::light::NotShadowCaster,
+            ChildOf(flammes),
+        ));
+    }
+    flammes
+}
+
 /// Pose les véhicules et les aéronefs de [`PosesVehicules`] (après `dessiner`, dans `app`).
 pub(crate) fn poser(
     mut commands: Commands,
@@ -629,31 +692,18 @@ pub(crate) fn poser(
     temps: Res<Time>,
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut v: ResMut<VehiculesRes>,
-    mut transforms: Query<&mut Transform, Without<Camera3d>>,
+    mut places: Places,
 ) {
     let v = &mut *v;
+    v.oublier(&poses.0, &mut commands);
     let Some(communs) = &v.communs else { return };
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
-    // Disparus (ou passés sur la carte) : retirés.
-    v.poses.retain(|cle, (racine, _, _)| {
-        let garde = poses.0.iter().any(|p| (p.numero, p.voiture) == *cle);
-        if !garde {
-            commands.entity(*racine).despawn();
-        }
-        garde
-    });
-    v.anims.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
-    v.tourelles.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
-    v.sites.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
-    v.bouches.retain(|numero, _| poses.0.iter().any(|p| p.numero == *numero));
-    // Les flammes sont filles de la racine : parties avec elle.
-    v.flammes.retain(|numero, _| v.poses.contains_key(&(*numero, 0)));
     let (t, dt) = (temps.elapsed_secs(), temps.delta_secs());
     for p in &poses.0 {
         let Some((pret, geo)) = v.prets.get(&p.modele) else {
             continue;
         };
-        let (modele, geo) = (&pret.modele, Some(*geo));
+        let modele = &pret.modele;
         let anim = p.vol.map(|vol| {
             let a = v.anims.entry(p.numero).or_insert_with(|| Anim {
                 // Vu pour la première fois en vol : rotors déjà en régime, train déjà rentré.
@@ -665,7 +715,7 @@ pub(crate) fn poser(
             (*a, vol.phase)
         });
         let niveau = usize::from(p.centre.distance(camera) / p.echelle > LOIN);
-        let racine_t = pose_racine(p, modele.genre, geo.map_or(0.0, |g| g.bas), anim.map(|x| x.0));
+        let racine_t = pose_racine(p, modele.genre, geo.bas, anim.map(|x| x.0));
         let (racine, pieces, affiche) = v.poses.entry((p.numero, p.voiture)).or_insert_with(|| {
             let racine = commands.spawn((racine_t, Visibility::Visible)).id();
             let mut pieces: Vec<PiecePosee> = Vec::with_capacity(modele.pieces.len());
@@ -676,7 +726,7 @@ pub(crate) fn poser(
             }
             (racine, pieces, niveau)
         });
-        if let Ok(mut tr) = transforms.get_mut(*racine) {
+        if let Ok(mut tr) = places.get_mut(*racine) {
             *tr = racine_t;
         }
         // Changement de niveau : les sous-maillages de chaque pièce sont reposés.
@@ -689,76 +739,35 @@ pub(crate) fn poser(
             }
             *affiche = niveau;
         }
-        // Tourelle (son cap reçu, par rapport à la caisse) et canon (sa hausse) : lissés, les états
-        // arrivent à 10 Hz.
+        // Tourelle : son cap reçu, par rapport à la caisse ; canon : sa hausse.
         let mobiles = Mobiles {
             tourelle: p.tourelle.map(|cap| {
                 let voulu = ecart_angle(p.cap, cap);
-                let a = v.tourelles.entry(p.numero).or_insert(voulu);
-                *a += ecart_angle(*a, voulu) * (1.0 - (-dt * 8.0).exp());
-                *a
+                suivre(v.tourelles.entry(p.numero).or_insert(voulu), voulu, 8.0, dt)
             }),
-            site: p.site.map(|site| {
-                let a = v.sites.entry(p.numero).or_insert(site);
-                *a += (site - *a) * (1.0 - (-dt * 3.0).exp());
-                *a
-            }),
+            site: p.site.map(|site| suivre(v.sites.entry(p.numero).or_insert(site), site, 3.0, dt)),
             anim: anim.map_or_else(Anim::default, |(a, _)| a),
         };
         for (k, piece) in modele.pieces.iter().enumerate() {
             if let Some(pose) = mobiles.pose(k, piece)
-                && let Ok(mut tr) = transforms.get_mut(pieces[k].0)
+                && let Ok(mut tr) = places.get_mut(pieces[k].0)
             {
                 *tr = pose;
             }
         }
-        // Bouche : le bout du tube, à travers le canon, ses parents (tourelle) et la racine.
-        if p.site.is_some()
-            && let Some((k, bout)) = geo.and_then(|g| g.bouche)
-        {
-            let mut m = Mat4::IDENTITY;
-            let mut i = Some(k);
-            while let Some(j) = i {
-                let locale = transforms.get(pieces[j].0).map_or(Mat4::IDENTITY, |t| t.to_matrix());
-                m = locale * m;
-                i = modele.pieces[j].parent;
-            }
-            let monde = racine_t.to_matrix() * m;
-            v.bouches.insert(p.numero, monde.transform_point3(Vec3::from(bout)));
+        if let Some(bouche) = geo.bouche.filter(|_| p.site.is_some()) {
+            v.bouches.insert(p.numero, bout_du_tube(bouche, racine_t, (modele, pieces), &places));
         }
-        // Postcombustion : deux flammes qui vacillent, à l'arrière d'un avion à réaction qui décolle.
+        // Les flammes d'un avion à réaction qui décolle vacillent.
         let reacteurs = modele.genre == Genre::Avion && !modele.a_helices();
-        let allumee = reacteurs && anim.is_some_and(|(a, phase)| a.postcombustion(phase));
-        match (allumee, v.flammes.get(&p.numero), geo) {
-            (true, None, Some(g)) => {
-                let racine = *racine;
-                let f = commands
-                    .spawn((Transform::from_translation(Vec3::from(g.tuyeres)), Visibility::Inherited, ChildOf(racine)))
-                    .with_children(|c| {
-                        for y in [-g.ecart, g.ecart] {
-                            c.spawn((
-                                Mesh3d(communs.flamme.0.clone()),
-                                MeshMaterial3d(communs.flamme.1.clone()),
-                                Transform::from_xyz(0.0, y, 0.0),
-                                bevy::light::NotShadowCaster,
-                            ));
-                        }
-                    })
-                    .id();
-                v.flammes.insert(p.numero, f);
+        if reacteurs && anim.is_some_and(|(a, phase)| a.postcombustion(phase)) {
+            let flammes = *v.flammes.entry(p.numero).or_insert_with(|| allumer(&mut commands, communs, *racine, geo));
+            let vacille = 1.0 + 0.12 * (t * 41.0).sin() + 0.08 * (t * 67.0 + p.numero as f32).sin();
+            if let Ok(mut tr) = places.get_mut(flammes) {
+                tr.scale.x = vacille;
             }
-            (true, Some(f), Some(g)) => {
-                let vacille = 1.0 + 0.12 * (t * 41.0).sin() + 0.08 * (t * 67.0 + p.numero as f32).sin();
-                if let Ok(mut tr) = transforms.get_mut(*f) {
-                    *tr = Transform::from_translation(Vec3::from(g.tuyeres)).with_scale(Vec3::new(vacille, 1.0, 1.0));
-                }
-            }
-            (false, Some(_), _) => {
-                if let Some(f) = v.flammes.remove(&p.numero) {
-                    commands.entity(f).despawn();
-                }
-            }
-            _ => {}
+        } else if let Some(flammes) = v.flammes.remove(&p.numero) {
+            commands.entity(flammes).despawn();
         }
     }
 }
@@ -776,6 +785,82 @@ mod tests {
         for _ in 0..(n * 60.0) as usize {
             a.avancer(genre, Vol { phase, mouvement: m, hauteur: 0.0 }, 1.0 / 60.0);
         }
+    }
+
+    /// Un modèle prêt, de ces pièces (rôle, parent, pivot, bout d'un segment sur l'axe X) ; de loin, la première seule.
+    fn preter(v: &mut VehiculesRes, nom: &str, genre: Genre, pieces: &[(Role, Option<usize>, [f32; 3], f32)]) {
+        let piece = |&(role, parent, pivot, bout): &(Role, Option<usize>, [f32; 3], f32)| {
+            let positions = vec![pivot, [bout, pivot[1], pivot[2]]];
+            let s = SousMaillage { positions, ..SousMaillage::default() };
+            let axe = if role == Role::Canon { 1 } else { 2 };
+            Piece { role, axe, parent, pivot, sens: 1.0, niveaux: [vec![s.clone()], vec![s]] }
+        };
+        let pieces: Vec<Piece> = pieces.iter().map(piece).collect();
+        let meshes = (0..pieces.len())
+            .map(|k| [vec![(Handle::default(), 0)], vec![(Handle::default(), 0); usize::from(k == 0)]]);
+        let meshes = meshes.collect();
+        let modele = Modele { nom: nom.to_owned(), genre, materiaux: Vec::new(), pieces };
+        let geometrie = Geometrie::de(&modele);
+        let pret = ModelePret { modele, meshes, materiaux: Vec::new(), noircis: Vec::new() };
+        v.prets.insert(nom.to_owned(), (pret, geometrie));
+    }
+
+    #[test]
+    fn un_modele_se_pose_vise_s_eloigne_et_s_en_va() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut v = VehiculesRes {
+            communs: Some(Communs { flamme: (Handle::default(), Handle::default()) }),
+            ..VehiculesRes::default()
+        };
+        let blinde = [
+            (Role::Caisse, None, [0.0; 3], 3.0),
+            (Role::Tourelle, Some(0), [0.0, 0.0, 2.0], 1.0),
+            (Role::Canon, Some(1), [1.0, 0.0, 2.0], 5.0),
+        ];
+        preter(&mut v, "char", Genre::Terrestre, &blinde);
+        preter(&mut v, "chasseur", Genre::Avion, &[(Role::Caisse, None, [-5.0, 0.0, 0.0], 5.0)]);
+        let mut w = World::new();
+        let mut temps = Time::<()>::default();
+        temps.advance_by(std::time::Duration::from_millis(100));
+        w.insert_resource(temps);
+        w.insert_resource(v);
+        // Ce qu'on montre, deux images de suite : une entité n'est déplacée qu'à la suivante.
+        let montrer = |w: &mut World, poses: &[PoseVehicule]| {
+            w.insert_resource(PosesVehicules(poses.to_vec()));
+            w.run_system_once(poser).unwrap();
+            w.run_system_once(poser).unwrap();
+            w.query::<&Mesh3d>().iter(w).count()
+        };
+        let base = PoseVehicule {
+            numero: 1,
+            voiture: 0,
+            modele: "char".to_owned(),
+            centre: Vec3::ZERO,
+            cap: 0.0,
+            echelle: 1.0,
+            vol: None,
+            tourelle: Some(std::f32::consts::FRAC_PI_2),
+            site: Some(0.0),
+            orientation: None,
+        };
+        // La tourelle vers la gauche : la bouche est à gauche, à la hauteur du tube.
+        assert_eq!(montrer(&mut w, std::slice::from_ref(&base)), 3);
+        let bouche = w.resource::<VehiculesRes>().bouche(1).unwrap();
+        assert!(bouche.distance(Vec3::new(0.0, 5.0, 2.0)) < 1e-3, "{bouche}");
+        // De loin, le niveau grossier.
+        let loin = PoseVehicule { centre: Vec3::X * (LOIN + 50.0), ..base.clone() };
+        assert_eq!(montrer(&mut w, &[loin]), 1);
+        // Un avion à réaction : deux flammes quand il décolle, plus aucune en croisière.
+        let avion = |phase| {
+            let vol = Some(Vol { phase, ..Vol::POSE });
+            PoseVehicule { numero: 2, modele: "chasseur".to_owned(), vol, tourelle: None, site: None, ..base.clone() }
+        };
+        assert_eq!(montrer(&mut w, &[avion(PhaseVol::Pose)]), 1, "le char est parti");
+        assert!(w.resource::<VehiculesRes>().bouche(1).is_none());
+        assert_eq!(montrer(&mut w, &[avion(PhaseVol::Roulage)]), 3);
+        assert_eq!(montrer(&mut w, &[avion(PhaseVol::Croisiere)]), 1);
+        assert_eq!(montrer(&mut w, &[]), 0);
+        assert_eq!(w.query::<&Transform>().iter(&w).count(), 0, "rien ne reste");
     }
 
     #[test]

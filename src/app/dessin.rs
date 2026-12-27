@@ -553,7 +553,6 @@ pub(super) struct Modeles<'a> {
     pub(super) jets: &'a mut jets::Jets,
 }
 
-/// Modèle 3D d'un type du catalogue, d'après l'affichage du serveur.
 /// Modèle d'un type (unité, aéronef, construction) d'après l'affichage reçu du serveur.
 pub fn modele_de(state: &ClientState, genre: beta1_common::affichage::GenreModele, id: Option<&str>) -> Option<String> {
     state.affichage.as_ref()?.modele(genre, id?).map(str::to_owned)
@@ -633,6 +632,77 @@ pub(super) fn dessiner_navires(
 pub(super) const AVION: [(f32, f32); 7] =
     [(7.5, 0.0), (1.5, 0.9), (-4.8, 5.4), (-6.2, 5.4), (-6.2, 0.8), (-7.3, 0.6), (-7.3, 0.0)];
 
+/// Un aéronef sans modèle, en traits.
+struct Silhouette {
+    /// Son centre, et ses axes : devant, à gauche.
+    centre: Vec3,
+    avant: Vec3,
+    cote: Vec3,
+    /// Fois sa taille.
+    k: f32,
+    couleur: Color,
+}
+
+impl Silhouette {
+    /// Point à `x` m devant et `y` m à gauche.
+    fn point(&self, x: f32, y: f32) -> Vec3 {
+        self.centre + (self.avant * x + self.cote * y) * self.k
+    }
+
+    /// Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.
+    fn avion(&self, gizmos: &mut Gizmos) {
+        let droite = AVION.iter().rev().map(|&(x, y)| self.point(x, -y));
+        gizmos.linestrip(AVION.iter().map(|&(x, y)| self.point(x, y)).chain(droite), self.couleur);
+        for s in [1.0, -1.0] {
+            gizmos.line(self.point(2.8, 0.8 * s), self.point(1.6, 2.6 * s), self.couleur);
+        }
+        gizmos.line(self.point(-5.0, 0.0), self.point(-7.2, 0.0) + Vec3::Z * 2.6 * self.k, self.couleur);
+    }
+
+    /// Hélicoptère : son rotor a `r` m de rayon, une pale à l'`angle` (rad).
+    fn helicoptere(&self, r: f32, angle: f32, gizmos: &mut Gizmos) {
+        use std::f32::consts::FRAC_PI_2;
+        // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
+        let contour = [(7.0, 0.0), (0.0, 1.6), (-6.0, 0.0), (0.0, -1.6), (7.0, 0.0)];
+        gizmos.linestrip(contour.map(|(x, y)| self.point(x, y)), self.couleur);
+        let queue = self.point(-15.0, 0.0);
+        gizmos.line(self.point(-6.0, 0.0), queue, self.couleur);
+        gizmos.line(queue - Vec3::Z * 1.2 * self.k, queue + Vec3::Z * 1.8 * self.k, self.couleur);
+        // Rotor : disque et quatre pales.
+        let rotor = self.centre + Vec3::Z * 0.5 * self.k;
+        gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.93, 0.89, 0.82, 0.25)).resolution(24);
+        for q in 0..2 {
+            let t = angle + q as f32 * FRAC_PI_2;
+            let d = Vec3::new(t.cos(), t.sin(), 0.0) * r;
+            gizmos.line(rotor - d, rotor + d, crate::charte::PAPIER);
+        }
+    }
+}
+
+/// Un aéronef choisi, en `c` : son cercle de rayon `r`, et où il va, le pont d'un navire ou son point de poser.
+fn aeronef_choisi(
+    (v, relief, state): (&Vue, Option<&Terrain>, &ClientState),
+    extrapolation: &crate::extrapolation::Extrapolation,
+    a: &beta1_common::protocol::AeronefVue,
+    (c, cote, r): (Vec3, Vec3, f32),
+    gizmos: &mut Gizmos,
+) {
+    let jaune = crate::charte::PAPIER;
+    gizmos.circle(Isometry3d::from_translation(c), r * 1.4, jaune).resolution(24);
+    // En route vers le pont d'un navire : un trait jusqu'à lui.
+    let navire = a.pont.filter(|_| a.phase != beta1_common::protocol::PhaseVol::Pose);
+    if let Some(n) = navire.and_then(|n| state.navires.iter().find(|x| x.numero == n)) {
+        let q = sol(v, relief, extrapolation.position(n.numero).unwrap_or(n.pos));
+        liseres::trait_(gizmos, v, c, q, liseres::vers_but());
+    }
+    if let Some(b) = a.but {
+        let b = sol(v, relief, b);
+        liseres::trait_(gizmos, v, c, b, liseres::vers_but());
+        gizmos.circle(Isometry3d::from_translation(b), r, jaune).resolution(16);
+        gizmos.line(b - cote * r * 0.5, b + cote * r * 0.5, jaune);
+    }
+}
+
 /// Aéronefs : sur le relief, leur modèle s'il est prêt (posé par `vehicules`) ;
 /// sinon en traits : un avion à voilure fixe en aile delta ; un hélicoptère en
 /// fuselage, poutre de queue et rotor qui tourne en vol. En vol,
@@ -650,35 +720,27 @@ pub(super) fn dessiner_aeronefs(
     gizmos: &mut Gizmos,
 ) {
     use beta1_common::protocol::PhaseVol;
-    use std::f32::consts::FRAC_PI_2;
-    let couleur = crate::charte::AMI;
-    let pales = crate::charte::PAPIER;
     let ombre = Color::srgba(0.0, 0.0, 0.0, 0.4);
-    let jaune = crate::charte::PAPIER;
-    let panne = crate::charte::CUIVRE;
     // De loin, une taille minimale à l'écran (le rotor fait 8 m de rayon).
     let k = (PIXELS_AERONEF * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
     for a in &state.aeronefs {
+        let choisi = sel.selection.0.contains(&a.numero);
         let p = extrapolation.position(a.numero).unwrap_or(a.pos);
         let bas = sol(v, relief, p);
-        // Sur la carte, à plat ; sur le relief, à sa hauteur.
-        let h = if relief.is_some() { hauteurs(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0) } else { 0.0 };
-        let (roues, c) = (pied(v, relief, p) + Vec3::Z * h, bas + Vec3::Z * h);
-        let cap = extrapolation.cap(a.numero).unwrap_or(cap_radians(a.cap));
-        let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
-        let r = crate::selection::RAYON_AERONEF * k;
-        let type_ = state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre)));
-        let (id, fixe) = (type_.map(|t| t.id.as_str()), type_.is_some_and(|t| t.voilure_fixe.is_some()));
         // Sur la carte, le symbole vient de `positions` : ici, le seul trait vers le but.
         if relief.is_none() {
-            if sel.selection.0.contains(&a.numero)
-                && let Some(b) = a.but
-            {
-                liseres::trait_(gizmos, v, c, sol(v, relief, b), liseres::vers_but());
+            if let Some(b) = a.but.filter(|_| choisi) {
+                liseres::trait_(gizmos, v, bas, sol(v, relief, b), liseres::vers_but());
             }
             continue;
         }
-        let modele = modele_de(state, beta1_common::affichage::GenreModele::Aeronef, id)
+        let h = hauteurs(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0);
+        let (roues, c) = (pied(v, relief, p) + Vec3::Z * h, bas + Vec3::Z * h);
+        let cap = extrapolation.cap(a.numero).unwrap_or(cap_radians(a.cap));
+        let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
+        let r = crate::selection::rayon_aeronef(state.catalogue.as_ref(), a.genre) * k;
+        let type_ = state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre)));
+        let modele = modele_de(state, beta1_common::affichage::GenreModele::Aeronef, type_.map(|t| t.id.as_str()))
             .filter(|m| modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
             modeles.poses.push(crate::vehicules::PoseVehicule {
@@ -697,35 +759,17 @@ pub(super) fn dessiner_aeronefs(
                 site: None,
                 orientation: None,
             });
-        } else if fixe {
-            // Avion : aile delta et plans canard (silhouette du Rafale, 15 m × 11 m), dérive.
-            let trait_ = if a.phase == PhaseVol::Panne || crate::cellules::avarie(a) { panne } else { couleur };
-            let q = |x: f32, y: f32| c + (avant * x + cote * y) * k;
-            gizmos.linestrip(
-                AVION.iter().map(|&(x, y)| q(x, y)).chain(AVION.iter().rev().map(|&(x, y)| q(x, -y))),
-                trait_,
-            );
-            for s in [1.0, -1.0] {
-                gizmos.line(q(2.8, 0.8 * s), q(1.6, 2.6 * s), trait_);
-            }
-            gizmos.line(q(-5.0, 0.0), q(-7.2, 0.0) + Vec3::Z * 2.6 * k, trait_);
         } else {
-            let trait_ = if a.phase == PhaseVol::Panne || crate::cellules::avarie(a) { panne } else { couleur };
-            // Fuselage : de 7 m devant à 6 m derrière le mât, 3,2 m de large ; poutre jusqu'à 15 m.
-            let f =
-                [c + avant * 7.0 * k, c + cote * 1.6 * k, c - avant * 6.0 * k, c - cote * 1.6 * k, c + avant * 7.0 * k];
-            gizmos.linestrip(f, trait_);
-            let queue = c - avant * 15.0 * k;
-            gizmos.line(c - avant * 6.0 * k, queue, trait_);
-            gizmos.line(queue - Vec3::Z * 1.2 * k, queue + Vec3::Z * 1.8 * k, trait_);
-            // Rotor : disque et quatre pales, qui tournent sauf posé.
-            let rotor = c + Vec3::Z * 0.5 * k;
-            gizmos.circle(Isometry3d::from_translation(rotor), r, Color::srgba(0.93, 0.89, 0.82, 0.25)).resolution(24);
-            let angle = if a.phase == PhaseVol::Pose { cap + FRAC_PI_2 / 2.0 } else { temps * VITESSE_ROTOR };
-            for q in 0..2 {
-                let t = angle + q as f32 * FRAC_PI_2;
-                let d = Vec3::new(t.cos(), t.sin(), 0.0) * r;
-                gizmos.line(rotor - d, rotor + d, pales);
+            let en_panne = a.phase == PhaseVol::Panne || crate::cellules::avarie(a);
+            let couleur = if en_panne { crate::charte::CUIVRE } else { crate::charte::AMI };
+            let silhouette = Silhouette { centre: c, avant, cote, k, couleur };
+            if type_.is_some_and(|t| t.voilure_fixe.is_some()) {
+                silhouette.avion(gizmos);
+            } else {
+                // Ses pales tournent, sauf posé.
+                let pose = a.phase == PhaseVol::Pose;
+                let angle = if pose { cap + std::f32::consts::FRAC_PI_4 } else { temps * VITESSE_ROTOR };
+                silhouette.helicoptere(r, angle, gizmos);
             }
         }
         if let Some(t) = type_ {
@@ -736,20 +780,8 @@ pub(super) fn dessiner_aeronefs(
             gizmos.circle(Isometry3d::from_translation(bas), r, ombre).resolution(16);
             gizmos.line(bas, c, ombre);
         }
-        if sel.selection.0.contains(&a.numero) {
-            gizmos.circle(Isometry3d::from_translation(c), r * 1.4, jaune).resolution(24);
-            // En route vers le pont d'un navire : un trait jusqu'à lui.
-            let navire = a.pont.filter(|_| a.phase != PhaseVol::Pose);
-            if let Some(n) = navire.and_then(|n| state.navires.iter().find(|x| x.numero == n)) {
-                let q = sol(v, relief, extrapolation.position(n.numero).unwrap_or(n.pos));
-                liseres::trait_(gizmos, v, c, q, liseres::vers_but());
-            }
-            if let Some(b) = a.but {
-                let b = sol(v, relief, b);
-                liseres::trait_(gizmos, v, c, b, liseres::vers_but());
-                gizmos.circle(Isometry3d::from_translation(b), r, jaune).resolution(16);
-                gizmos.line(b - cote * r * 0.5, b + cote * r * 0.5, jaune);
-            }
+        if choisi {
+            aeronef_choisi((v, relief, state), extrapolation, a, (c, cote, r), gizmos);
         }
     }
 }

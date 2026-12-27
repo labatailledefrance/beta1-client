@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mod d'essai « ecran » : un exemplaire de chaque unité, de chaque aéronef à voilure tournante et de chaque construction
-du mod `base`, posés dans les terrains dégagés du jeu d'essai de Brest, et une compagnie à la lisière de la ville ; et le
-scénario officiel sans l'outre-mer (« metropole »), dont le jeu d'essai n'a pas les tiles.
+du mod `base`, posés dans les terrains dégagés du jeu d'essai de Brest, une compagnie à la lisière de la ville et une rue
+en ruine ; et le scénario officiel sans l'outre-mer (« metropole »), dont le jeu d'essai n'a pas les tiles.
 
     scene.py <mods/base du serveur> <dossier du mod à écrire>
 
@@ -18,6 +18,13 @@ CONSTRUCTIONS = (147182.0, 6840842.0, 136.0)
 AERONEFS = (144202.0, 6840002.0, 136.0)
 # Ce qui ne se pose pas n'importe où : un emplacement veut sa piste, un pont son eau, une remise en état sa ruine.
 AILLEURS = {"emplacement", "pont", "remise"}
+# Maisons des deux côtés d'une rue de Brest (tile, identifiants de la BD TOPO) : vitres soufflées, éventrées, effondrées.
+RUE = (146500.0, 6838500.0)
+RUINES = {
+    0.3: [317327992, 317327997, 317328043, 317328046],
+    0.7: [317327993, 317327996, 317327999, 317328044, 317328132],
+    1.0: [317327994, 317327998, 317328045, 317328131],
+}
 
 
 def objets(base: Path, genre: str, table: str):
@@ -87,6 +94,9 @@ def main():
     ]
     for nom, x, y in en_rayons(tailles, CONSTRUCTIONS):
         poser("constructions", x, y, f'type = "{nom}"', "cap = 90.0")
+    for degats, maisons in RUINES.items():
+        for m in maisons:
+            poser("batiments.endommages", *RUE, f"batiment = {m}", f"degats = {degats}")
     poser("formations", 147450.0, 6840650.0, 'formation = "compagnie-griffon"', "cap = 180.0")
     (mod / "scenarios").mkdir(parents=True, exist_ok=True)
     (mod / "locales/fr").mkdir(parents=True, exist_ok=True)

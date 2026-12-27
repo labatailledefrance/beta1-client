@@ -395,6 +395,14 @@ pub(super) fn voulues_globe(v: &Vue, g: &Globe, pop: &Population, oeil: DVec3) -
     out
 }
 
+/// Tuiles de la carte sous une vue à plat. Inclinée, elle voit plus loin que le rectangle de l'écran : marge selon
+/// l'inclinaison.
+fn voulues_carte(v: &Vue, f: &Window) -> Vec<carte::Cle> {
+    let (_, p) = v.angles(v.distance(f.height()));
+    let k = 0.5 * v.echelle / p.sin().max(0.35);
+    carte::visibles(v.centre, [f.width() * k, f.height() * k], carte::niveau(v.echelle))
+}
+
 /// Demande les tuiles de la carte qui manquent à l'écran (niveau selon
 /// l'échelle), les plus proches du centre d'abord ; sur le globe, celles des
 /// territoires visibles.
@@ -423,13 +431,7 @@ pub(super) fn carte_demander(
     let voulues = match (&globe.globe, &population.population, cameras.single()) {
         (Some(g), Some(pop), Ok(cam)) if g.actif => voulues_globe(v, g, pop, cam.translation().as_dvec3()),
         (Some(g), _, _) if g.actif => return,
-        _ => {
-            // La vue inclinée voit plus loin que le rectangle de l'écran : marge selon l'inclinaison.
-            let (_, p) = v.angles(v.distance(f.height()));
-            let k = 1.0 / p.sin().max(0.35);
-            let demi = [f.width() * 0.5 * v.echelle * k, f.height() * 0.5 * v.echelle * k];
-            carte::visibles(v.centre, demi, carte::niveau(v.echelle))
-        }
+        _ => voulues_carte(v, f),
     };
     let CarteRes {
         existants: Some(existants),
@@ -469,11 +471,12 @@ pub(super) fn carte_demander(
         }
         examinees += 1;
         let pq = carte::paquet(k);
-        if !existants.contains(&pq) {
-            continue;
-        }
-        match paquets.get(&pq) {
-            None => {
+        match source(k, existants, paquets) {
+            Source::EnRoute => {}
+            Source::Inexistante => {
+                absentes.insert(k);
+            }
+            Source::SansIndex => {
                 if pause || *en_vol >= crate::reseau::permises(EN_VOL_MAX) {
                     continue;
                 }
@@ -482,31 +485,18 @@ pub(super) fn carte_demander(
                 paquets.insert(pq, IndexPaquet::Demande);
                 *en_vol += 1;
             }
-            Some(IndexPaquet::Pret(m)) => match m.get(&(k.1, k.2)) {
-                Some(&(o, l)) => {
-                    let cle = Requete::TuileCarte(k.0, k.1, k.2);
-                    match complets.get(&pq) {
-                        // Paquet préchargé : la tuile est déjà là, décodée par `carte_recevoir`.
-                        Some(b) => {
-                            if locales >= LOCALES_PAR_IMAGE {
-                                continue;
-                            }
-                            locales += 1;
-                            let octets = b.get(o as usize..(o + l) as usize).map(<[u8]>::to_vec).unwrap_or_default();
-                            recues.push((cle, Reponse { debut: o, octets }));
-                            en_cours.insert(k);
-                        }
-                        None => match a_lire.iter_mut().find(|(q, _)| *q == pq) {
-                            Some((_, v)) => v.push((k, o, l)),
-                            None => a_lire.push((pq, vec![(k, o, l)])),
-                        },
-                    }
+            Source::Paquet(o, l) => match (complets.get(&pq), a_lire.iter_mut().find(|(q, _)| *q == pq)) {
+                // Paquet préchargé : la tuile est déjà là, décodée par `carte_recevoir`.
+                (Some(b), _) if locales < LOCALES_PAR_IMAGE => {
+                    locales += 1;
+                    let octets = b.get(o as usize..(o + l) as usize).map(<[u8]>::to_vec).unwrap_or_default();
+                    recues.push((Requete::TuileCarte(k.0, k.1, k.2), Reponse { debut: o, octets }));
+                    en_cours.insert(k);
                 }
-                None => {
-                    absentes.insert(k);
-                }
+                (Some(_), _) => {}
+                (None, Some((_, v))) => v.push((k, o, l)),
+                (None, None) => a_lire.push((pq, vec![(k, o, l)])),
             },
-            Some(_) => {}
         }
     }
     // Une requête par plage de tuiles voisines dans le fichier du paquet.
@@ -551,6 +541,37 @@ fn precharger(carte_res: &mut CarteRes, requetes: &Requetes<Requete>, p: &Public
     }
 }
 
+/// Où se lit une tuile de la carte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// Nulle part : ni elle, ni peut-être son paquet.
+    Inexistante,
+    /// L'index de son paquet est à demander.
+    SansIndex,
+    /// L'index de son paquet est demandé.
+    EnRoute,
+    /// Dans son paquet : décalage et taille.
+    Paquet(u64, u64),
+}
+
+/// Où se lit la tuile `k`, d'après les paquets qui existent et les index reçus.
+fn source(
+    k: carte::Cle,
+    existants: &std::collections::BTreeSet<(u32, i32, i32)>,
+    paquets: &BTreeMap<(u32, i32, i32), IndexPaquet>,
+) -> Source {
+    let pq = carte::paquet(k);
+    if !existants.contains(&pq) {
+        return Source::Inexistante;
+    }
+    match paquets.get(&pq) {
+        None => Source::SansIndex,
+        Some(IndexPaquet::Demande) => Source::EnRoute,
+        Some(IndexPaquet::Absent) => Source::Inexistante,
+        Some(IndexPaquet::Pret(m)) => m.get(&(k.1, k.2)).map_or(Source::Inexistante, |&(o, l)| Source::Paquet(o, l)),
+    }
+}
+
 /// La tuile `k` est prête pour l'écran de chargement : déjà là, ou elle n'existe pas.
 fn prete(
     k: carte::Cle,
@@ -559,15 +580,7 @@ fn prete(
     existants: &std::collections::BTreeSet<(u32, i32, i32)>,
     paquets: &BTreeMap<(u32, i32, i32), IndexPaquet>,
 ) -> bool {
-    let pq = carte::paquet(k);
-    tuiles.toucher(&k)
-        || absentes.contains(&k)
-        || !existants.contains(&pq)
-        || match paquets.get(&pq) {
-            Some(IndexPaquet::Absent) => true,
-            Some(IndexPaquet::Pret(m)) => !m.contains_key(&(k.1, k.2)),
-            _ => false,
-        }
+    tuiles.toucher(&k) || absentes.contains(&k) || matches!(source(k, existants, paquets), Source::Inexistante)
 }
 
 /// Tuile de la carte du niveau `n` (32 km et plus : préchargée) qui contient la tile `t`, décodée.
@@ -893,5 +906,24 @@ pub(super) fn opacite(mats: &mut Assets<MatPlat>, c: &Couche, x: f32) {
         && let Some(mut m) = mats.get_mut(&c.materiau)
     {
         m.reglage.x = x;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn une_tuile_se_lit_dans_son_paquet() {
+        let k: carte::Cle = (5, 3, 4);
+        let pq = carte::paquet(k);
+        let existants = std::collections::BTreeSet::from([pq]);
+        let ou = |index: Option<IndexPaquet>| source(k, &existants, &index.map(|i| (pq, i)).into_iter().collect());
+        assert_eq!(ou(None), Source::SansIndex);
+        assert_eq!(ou(Some(IndexPaquet::Demande)), Source::EnRoute);
+        assert_eq!(ou(Some(IndexPaquet::Absent)), Source::Inexistante);
+        assert_eq!(ou(Some(IndexPaquet::Pret([((9, 9), (0, 1))].into()))), Source::Inexistante, "une autre");
+        assert_eq!(ou(Some(IndexPaquet::Pret([((3, 4), (70, 12))].into()))), Source::Paquet(70, 12));
+        assert_eq!(source(k, &Default::default(), &BTreeMap::new()), Source::Inexistante, "pas de paquet");
     }
 }
