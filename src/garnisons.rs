@@ -23,6 +23,11 @@ impl Types {
         Types(lieux.lieux().iter().map(|l| rang(&c.type_lieu(l)?.id)).collect())
     }
 
+    /// Ce sont ceux de `lieux`, ou de lieux aussi nombreux.
+    pub fn sont_ceux_de(&self, lieux: &Lieux) -> bool {
+        self.0.len() == lieux.lieux().len()
+    }
+
     /// Le type du lieu `k`, s'il en a un.
     pub fn genre<'a>(&self, c: &'a Catalogue, k: usize) -> Option<&'a TypeLieu> {
         c.lieux().get(usize::from((*self.0.get(k)?)?))

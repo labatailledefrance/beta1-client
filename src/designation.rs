@@ -1008,14 +1008,9 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
                 // La coque, un peu élargie.
                 let t = state.catalogue.as_ref().and_then(|c| c.navires().get(usize::from(x.genre)));
                 let (l, w) = t.map_or((10.0, 10.0), |t| (t.longueur / 2.0, t.largeur / 2.0));
-                let cap = cap_radians(x.cap);
-                let (l, w) = ((l + 4.0).max(au_moins) * marge, (w + 4.0).max(au_moins) * marge);
-                let (a, b) = (Vec3::new(cap.cos(), cap.sin(), 0.0) * l, Vec3::new(-cap.sin(), cap.cos(), 0.0) * w);
-                let c = ici(x.pos) + Vec3::Z;
-                g.linestrip(
-                    [c + a * 1.15, c + a * 0.6 + b, c - a + b, c - a - b, c + a * 0.6 - b, c + a * 1.15],
-                    couleur,
-                );
+                let demi = [l, w].map(|x| (x + 4.0).max(au_moins) * marge);
+                let cap = s.ex.cap(*n).unwrap_or(cap_radians(x.cap));
+                g.linestrip(crate::coques::trace(ici(x.pos) + Vec3::Z, cap, demi), couleur);
             } else if let Some(t) = state.trains.iter().find(|t| t.numero == *n) {
                 let bouts = crate::trains::bouts(v, s.relief, s.ex, t);
                 g.linestrip(crate::trains::contour(&bouts, au_moins.max(1.5) * marge), couleur);

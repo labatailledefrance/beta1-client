@@ -115,7 +115,8 @@ pub(crate) fn extrapoler(
         unites.tick = tick;
         unites.extrapolation.recevoir_avec_navires(tick, &state.0.unites, &state.0.navires);
         aeronefs.0.tick = tick;
-        aeronefs.0.extrapolation.recevoir_vols(tick, &state.0.aeronefs, &state.0.munitions);
+        let s = &state.0;
+        aeronefs.0.extrapolation.recevoir_vols(tick, &s.aeronefs, &s.munitions, &s.plateformes);
         trains.0.recevoir_trains(tick, &state.0.trains);
         horloge.recevoir(maintenant, tick);
     }
@@ -165,7 +166,7 @@ pub(crate) fn extrapoler(
     // Plateformes sous voile : du plafond de l'avion le plus proche au sol.
     for p in &state.0.plateformes {
         vus.insert(p.numero);
-        let Some(ici) = terrain.altitude(p.pos) else { continue };
+        let Some(ici) = terrain.altitude(ex.position(p.numero).unwrap_or(p.pos)) else { continue };
         let depart = state
             .0
             .aeronefs
@@ -176,7 +177,7 @@ pub(crate) fn extrapoler(
             .unwrap_or(ici);
         let plafond = plafonds.entry(p.numero).or_insert(depart);
         *plafond = crate::vol::lisser(*plafond, ici, dt);
-        ecarts.insert(p.numero, crate::vol::ecart(*plafond, ici, f32::from(p.hauteur) / 10.0));
+        ecarts.insert(p.numero, crate::vol::ecart(*plafond, ici, ex.hauteur(p.numero).unwrap_or(0.0)));
     }
     ecarts.retain(|n, _| vus.contains(n));
     plafonds.retain(|n, _| vus.contains(n));
@@ -515,16 +516,10 @@ impl Extrapolees {
         self.unites.extrapolation.mouvement(numero)
     }
 
-    /// Hauteur dessinée d'un aéronef ou d'une munition au-dessus du sol sous lui (m).
+    /// Hauteur dessinée au-dessus du sol sous lui (m) de ce qui est en l'air : aéronef, munition, charge sous voile.
     pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
         let h = self.aeronefs.0.extrapolation.hauteur(numero)?;
-        Some(h + self.ecart(numero))
-    }
-
-    /// Écart dessiné au-dessus de la hauteur au sol reçue du serveur (m) : celui d'une
-    /// plateforme de largage, qui n'est pas extrapolée.
-    pub(crate) fn ecart(&self, numero: u32) -> f32 {
-        self.ecarts.get(&numero).copied().unwrap_or(0.0)
+        Some(h + self.ecarts.get(&numero).copied().unwrap_or(0.0))
     }
 }
 
@@ -582,7 +577,6 @@ pub(super) fn dessiner_navires(
         let cap = extrapolation.cap(n.numero).unwrap_or(cap_radians(n.cap));
         // À flot : au niveau de la mer dessinée, ou sur l'estran couvert où il est.
         let c = sol(v, relief, p);
-        let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let type_ = state.catalogue.as_ref().and_then(|cat| cat.navires().get(usize::from(n.genre)));
         let (longueur, largeur) = type_.map_or((20.0, 6.0), |t| (t.longueur, t.largeur));
         let modele = modele_de(state, beta1_common::affichage::GenreModele::Navire, type_.map(|t| t.id.as_str()))
@@ -602,10 +596,7 @@ pub(super) fn dessiner_navires(
                 orientation: gite.map(|x| Quat::from_rotation_z(cap) * Quat::from_rotation_x(x)),
             });
         } else {
-            // Coque : étrave en pointe, poupe carrée.
-            let (l, b) = (longueur / 2.0, largeur / 2.0);
-            let q = |x: f32, y: f32| c + avant * x + cote * y;
-            let coque = [q(l, 0.0), q(l * 0.7, b), q(-l, b), q(-l, -b), q(l * 0.7, -b), q(l, 0.0)];
+            let coque = crate::coques::trace(c, cap, [longueur / 2.0, largeur / 2.0]);
             let trait_ = if n.echoue || crate::coques::avarie(n) { crate::charte::CUIVRE } else { crate::charte::AMI };
             gizmos.linestrip(coque, trait_);
         }

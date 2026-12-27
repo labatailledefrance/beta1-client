@@ -6,9 +6,11 @@
 //! caméras visent la fenêtre, qui n'a ici pas de surface : Bevy ne les dessine alors pas. [`Banc::dessiner`] leur donne
 //! une image à la place, le temps de quelques images.
 //!
-//! La partie se joue deux fois : sans aucun serveur de données, sur un monde vide, et dans Brest ([`brest`]).
+//! La partie se joue deux fois : sans aucun serveur de données, sur un monde vide, et dans Brest ([`brest`]). Une vraie
+//! partie, enregistrée au serveur, s'y rejoue ([`partie`]).
 
 pub(crate) mod brest;
+pub(crate) mod partie;
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -29,9 +31,11 @@ use bevy::window::{PrimaryWindow, WindowEvent, WindowResized};
 use bevy::winit::WinitPlugin;
 
 use beta1_common::catalogue::{Catalogue, Contenu};
+use beta1_common::messages::{SERVEUR, rang};
 use beta1_common::protocol::{
     BATIE, BATIMENT_EFFONDRE, BATIMENT_EN_FEU, ClientMessage, ConstructionVue, ConstructionsTile, Correction,
-    DegatsTile, Depart, Ecarts, FeuTile, INTACTE, MeteoLocale, Plages, Pose, ServerMessage, UniteVue, vitesse_etat,
+    DegatsTile, Depart, Ecarts, FeuTile, INTACTE, MeteoLocale, Plages, PlateformeVue, Pose, ServerMessage, SousVoile,
+    UniteVue, vitesse_etat,
 };
 
 use super::*;
@@ -48,8 +52,15 @@ const PATIENCE_DONNEES: Duration = Duration::from_secs(300);
 const PILE: usize = 32 << 20;
 /// Temps d'une image.
 const IMAGE: Duration = Duration::from_millis(50);
+/// Traits d'une image au plus : au-delà, un tracé n'a pas de limite, et le jeu se fige chez qui le regarde de trop près.
+const TRAITS: usize = 200_000;
 /// La fenêtre pour laquelle l'interface est faite.
 pub(crate) const ECRAN: Vec2 = Vec2::new(1920.0, 1080.0);
+
+/// Les données d'essai sont là, dit la CI (`LBDF_DONNEES_D_ESSAI`) : sans elles, un essai échoue au lieu de se sauter.
+fn donnees_promises() -> bool {
+    std::env::var("LBDF_DONNEES_D_ESSAI").is_ok_and(|x| !x.is_empty())
+}
 
 /// Un périphérique qui vérifie tout et ne dessine rien, avec les moyens de la machine de référence (F-02).
 fn peripherique() -> RenderCreation {
@@ -169,7 +180,19 @@ impl Banc {
         for k in 0..n {
             self.app.update();
             assert!(self.app.should_exit().is_none(), "{quand} : le client s'est arrêté à l'image {k}");
+            let traits = self.traits(quand);
+            assert!(traits <= TRAITS, "{quand} : {traits} traits à l'image {k}");
         }
+    }
+
+    /// Bouts des traits de la dernière image (cercles, itinéraires, tirs, cordages) ; chacun est quelque part.
+    pub(crate) fn traits(&self, quand: &str) -> usize {
+        let de = |g: &GizmoAsset| {
+            let t = g.buffer();
+            assert!(t.list_positions.iter().all(|p| p.is_finite()), "{quand} : un trait ne mène nulle part");
+            t.list_positions.len() + t.strip_positions.len()
+        };
+        self.monde().resource::<Assets<GizmoAsset>>().iter().map(|(_, g)| de(g)).sum()
     }
 
     pub(crate) fn monde(&self) -> &World {
@@ -408,6 +431,11 @@ impl Banc {
             catalogue: contenu.octets().to_vec(),
             affichage: crate::batiments::tests::affichage().octets().to_vec(),
         });
+        self.accueilli();
+    }
+
+    /// Le client a lu l'accueil du serveur.
+    fn accueilli(&mut self) {
         self.images(3, "accueil du serveur");
         assert_eq!(self.app.world().resource::<StateRes>().0.status, ConnectionStatus::Connected);
         assert!(self.app.world().resource::<StateRes>().0.catalogue.is_some(), "catalogue refusé");
@@ -417,6 +445,39 @@ impl Banc {
     /// chargées.
     pub(crate) fn ouvrir(&mut self, contenu: &Catalogue) {
         self.accueillir("abcd", contenu);
+        self.commencer();
+    }
+
+    /// Le client rejoint la partie dont voici les messages, sur le même monde sans relief ni carte, et en reçoit tout ;
+    /// le serveur y joue `scenario`.
+    pub(crate) fn rejouer(&mut self, messages: Vec<Vec<u8>>, scenario: &str) {
+        let mut messages = messages.into_iter();
+        self.serveur.send(NetEvent::Message(messages.next().unwrap())).unwrap();
+        self.accueilli();
+        self.commencer();
+        let empreinte = crate::lancement::empreinte_locale();
+        let etat = format!(r#"{{"format": 1, "empreinte": "{empreinte}", "scenario": "{scenario}"}}"#);
+        let etat = crate::lancement::Etat::lire(etat.as_bytes()).unwrap();
+        self.app.world_mut().resource_mut::<ServeurRes>().etat = Some(Ok((etat, 1)));
+        self.derouler(messages, "une vraie partie");
+        self.images(5, "une vraie partie");
+    }
+
+    /// Reçoit `messages` à la vitesse du serveur : deux images par état.
+    fn derouler(&mut self, messages: impl Iterator<Item = Vec<u8>>, quand: &str) {
+        for m in messages {
+            let etat = SERVEUR[rang(&m, &SERVEUR)] == "unites";
+            self.serveur.send(NetEvent::Message(m)).unwrap();
+            if etat {
+                self.images(2, quand);
+            }
+        }
+        self.images(1, quand);
+        assert_eq!(self.monde().resource::<StateRes>().0.invalid, 0, "{quand} : messages du serveur refusés");
+    }
+
+    /// Le jeu s'ouvre sans rien attendre des données.
+    fn commencer(&mut self) {
         self.app.world_mut().resource_mut::<ChargementRes>().0.ferme = true;
         self.passer_les_ecrans();
     }
@@ -442,7 +503,12 @@ impl Banc {
     /// Un état du serveur : `unites` à terre, un hélicoptère, deux navires, une centaine de zombies.
     pub(crate) fn etat(&self, tick: u64, unites: &[UniteVue]) {
         self.envoyer(&ServerMessage::State { tick, joueurs: 3, cadence: 100 });
-        self.envoyer(&ServerMessage::Unites {
+        self.envoyer(&self.unites(tick, unites, vec![]));
+    }
+
+    /// Les unités de cet état : `unites` à terre, un hélicoptère, deux navires, et ce qui descend sous voile.
+    fn unites(&self, tick: u64, unites: &[UniteVue], plateformes: Vec<PlateformeVue>) -> ServerMessage {
+        ServerMessage::Unites {
             tick,
             unites: Ecarts::entiers(unites),
             aeronefs: Ecarts::entiers(&[nh90(20, [60.0, 40.0], beta1_common::protocol::PhaseVol::Pose)]),
@@ -451,9 +517,9 @@ impl Banc {
             tirs: vec![],
             explosions: vec![],
             munitions: vec![],
-            plateformes: vec![],
+            plateformes,
             batiments: None,
-        });
+        }
     }
 }
 
@@ -584,6 +650,37 @@ pub(crate) fn quartier(b: &Banc, centre: Pos) {
     b.envoyer(&ServerMessage::Constructions { tick, tiles: vec![ConstructionsTile { tile, liste, manques: vec![] }] });
 }
 
+/// Une caisse, un soldat et le pilote d'un avion perdu descendent sous voile devant la caméra (D-05), jusqu'au sol.
+fn sous_voile(b: &mut Banc) {
+    let quand = "sous voile";
+    // Le serveur en est à l'heure que le client lui croit, et l'image qui suit dure le temps qu'elle montre.
+    let jeu = b.monde().resource::<TempsDuJeu>().0;
+    let heure = b.monde().resource::<Extrapolees>().heure_serveur(jeu).unwrap();
+    let mut tick = (heure * TICKS_PER_SECOND as f64) as u64;
+    let mut montrer = |b: &mut Banc, plateformes: Vec<PlateformeVue>| {
+        tick += 2;
+        b.envoyer(&ServerMessage::State { tick, joueurs: 3, cadence: 100 });
+        b.envoyer(&b.unites(tick, &groupe(), plateformes));
+        b.images(2, quand);
+        b.traits(quand)
+    };
+    let personne = montrer(b, vec![]);
+    let charges = [SousVoile::Fret(0), SousVoile::Parachutiste(2), SousVoile::Ejecte(0)];
+    let (mut hauteurs, mut avec) = (Vec::new(), 0);
+    for hauteur in (0..=30u16).rev() {
+        let un = |(k, charge): (u32, SousVoile)| {
+            let pos = BREST.offset([k as f32 * 8.0, 6.0]);
+            PlateformeVue { numero: 40 + k, pos, hauteur: hauteur * 7, charge, cap: 0 }
+        };
+        avec = montrer(b, (0..).zip(charges).map(un).collect());
+        assert!(avec > personne, "à {} m : {avec} traits, {personne} sans eux", f32::from(hauteur) * 0.7);
+        hauteurs.push(b.monde().resource::<Extrapolees>().hauteur(41).unwrap());
+    }
+    assert!(hauteurs[0] >= 21.0 && hauteurs.is_sorted_by(|x, y| x >= y), "la descente est continue : {hauteurs:?}");
+    b.dessiner(2, quand);
+    assert!(montrer(b, vec![]) < avec, "au sol, le serveur les dit autrement");
+}
+
 #[test]
 fn une_partie_dans_brest() {
     let Some(tiles) = brest::publication() else { return };
@@ -607,6 +704,7 @@ fn une_partie_dans_brest() {
         b.regarder(BREST, 0.5, "au départ");
         b.attendre("matières des bâtiments", |m| m.resource::<Terrain>().mats_detail().is_some());
         b.regarder(BREST, 0.03, "au ras du sol");
+        sous_voile(&mut b);
         let voisine = Pos { tile: TileId { ix: 147, iy: 6836 }, local: [0.0; 2] };
         b.regarder(voisine, 0.03, "au ras du sol, à côté");
 
@@ -625,6 +723,37 @@ fn une_partie_dans_brest() {
         }
         b.regarder(BREST, 0.5, "de retour");
         assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0, "messages du serveur refusés");
+        assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
+    });
+}
+
+/// Le combat du banc du serveur dans Brest, tel qu'un joueur l'a reçu, sur ses vraies tiles : zombies en chasse, tirs,
+/// incendies, chantiers. La caméra suit les troupes, du ras du sol à la carte.
+#[test]
+fn un_combat_dans_brest_se_rejoue() {
+    let (Some(tiles), Some(messages)) = (brest::publication(), partie::messages("combat")) else { return };
+    dans_un_fil(move || {
+        let donnees = brest::Donnees::servir(tiles);
+        crate::reseau::tests::servir_depuis(&donnees.url);
+        let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
+        let mut accueil = ServerMessage::decode(&messages[0]).unwrap();
+        let ServerMessage::Welcome { depart, .. } = &mut accueil else { panic!("{accueil:?}") };
+        depart.publication = brest::PUBLICATION.into();
+        b.envoyer(&accueil);
+        b.accueilli();
+        b.attendre("chargement", |m| m.resource::<ChargementRes>().0.ferme);
+
+        let (mut zombies, mut tirs) = (0, 0);
+        for (k, lot) in messages[1..].chunks(messages.len().div_ceil(12)).enumerate() {
+            let quand = format!("combat, {k} sur 12");
+            b.derouler(lot.iter().cloned(), &quand);
+            let etat = &b.monde().resource::<StateRes>().0;
+            let ou = etat.unites.first().map_or(BREST, |u| u.pos);
+            (zombies, tirs) = (zombies.max(etat.zombies.estimes.len()), tirs + etat.tirs.len());
+            println!("{quand} : {} unités, {} zombies, en {ou:?}", etat.unites.len(), etat.zombies.estimes.len());
+            b.regarder(ou, [0.03, 0.2, 1.0, 8.0][k % 4], &quand);
+        }
+        assert!(zombies > 100 && tirs > 0, "{zombies} zombies, {tirs} tirs");
         assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
     });
 }

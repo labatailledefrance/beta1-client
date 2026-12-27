@@ -12,37 +12,42 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     with:
       # En-têtes d'ALSA : l'audio de Bevy (cpal) les lie à la compilation.
       paquets: libasound2-dev
       # Clippy aussi sous Windows et macOS, où le client est distribué.
       plateformes: true
       # Vraies tiles de Brest, publiées par la CI de beta1-datachain : l'essai de l'application entière y joue.
-      donnees: https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-7e2439bd6593/essai-brest.tar.zst
-      donnees-sha256: 887ce3341aa6f9b8023b843ae081f67024c41c4e626dc54e402f290c1cf5c3ce
+      # Le jeu d'essai de la chaîne, et les parties enregistrées par la CI du serveur.
+      donnees: |
+        https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-7e2439bd6593/essai-brest.tar.zst
+        https://github.com/labatailledefrance/beta1-server/releases/download/partie-8b9bc5aa6931/essai-partie.tar.zst
+      donnees-sha256: |
+        887ce3341aa6f9b8023b843ae081f67024c41c4e626dc54e402f290c1cf5c3ce
+        862a24ae8f74281de0257d1bf3cf5f10b79b8fafaa6415b2a42051176661f596
     permissions:
       contents: read
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
   # Règles d'architecture (analyse.toml du dépôt, hors de la dette analyse-dette.toml) :
   # échoue sur toute nouvelle infraction.
   analyse:
-    uses: labatailledefrance/.github/.github/workflows/analyse.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/analyse.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     with:
       paquets: libasound2-dev
     permissions:
@@ -52,7 +57,7 @@ jobs:
   binaire:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [rust, securite]
-    uses: labatailledefrance/.github/.github/workflows/binaire.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/binaire.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     with:
       package: beta1-client
       bin: labatailledefrance
@@ -69,7 +74,7 @@ jobs:
   discord:
     if: ${{ !cancelled() }}
     needs: [rust, securite, codeql, dco, binaire, analyse]
-    uses: labatailledefrance/.github/.github/workflows/discord.yml@032fb5fd32017067c7c61f761d6cfd05cc8c8952 # v2.12.0
+    uses: labatailledefrance/.github/.github/workflows/discord.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     with:
       resultats: ${{ toJSON(needs) }}
     secrets:

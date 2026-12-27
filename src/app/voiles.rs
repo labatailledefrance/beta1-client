@@ -35,15 +35,16 @@ pub(super) fn dessiner(
     // De loin, une taille minimale à l'écran.
     let loin = (PIXELS * v.echelle / crate::selection::RAYON_AERONEF).max(1.0);
     for p in &state.plateformes {
-        let bas = sol(v, relief, p.pos);
-        let h = if relief.is_some() { f32::from(p.hauteur) / 10.0 + ex.ecart(p.numero) } else { 0.0 };
+        let pos = ex.position(p.numero).unwrap_or(p.pos);
+        let bas = sol(v, relief, pos);
+        let h = ex.hauteur(p.numero).filter(|_| relief.is_some()).unwrap_or(0.0);
         match p.charge {
             SousVoile::Fret(_) => {
                 let k = if posees.is_some_and(|x| x.modeles) { None } else { Some(loin) };
                 plateforme(p, bas, h, k, gizmos);
             }
             SousVoile::Parachutiste(_) | SousVoile::Ejecte(_) => {
-                let pieds = pied(v, relief, p.pos) + Vec3::Z * h;
+                let pieds = pied(v, relief, pos) + Vec3::Z * h;
                 let (numero, modele) = match p.charge {
                     SousVoile::Parachutiste(unite) => (unite, None),
                     SousVoile::Ejecte(genre) => (p.numero, super::dessin::modele_unite(state, genre)),

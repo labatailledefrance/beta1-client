@@ -1,0 +1,140 @@
+//! Les lieux de la carte dans une vraie partie : un de chaque type du catalogue, autour de la caméra. Chacun dit ce qu'il
+//! est et ce qui lui manque ; tenus, les usines se commandent et les navires y font escale.
+
+use beta1_common::lieux::Lieu;
+use beta1_common::protocol::{EtatProduction, GarnisonVue, ProductionVue};
+
+use super::*;
+use crate::carte_lieux::CarteLieux;
+
+/// Écart entre deux lieux posés (m), et combien par rangée.
+const PAS: f32 = 200.0;
+const PAR_RANGEE: usize = 6;
+
+/// Pose un lieu de chaque type du catalogue autour de la caméra, comme s'ils venaient de la publication. Aucun n'est tenu
+/// ni ne produit : ce que la partie en a dit valait pour ceux du serveur.
+pub(super) fn poser(b: &mut Banc) {
+    let centre = b.monde().resource::<VueRes>().0.as_ref().unwrap().centre;
+    let c = b.monde().resource::<StateRes>().0.catalogue.clone().unwrap();
+    let rangees = c.lieux().len().div_ceil(PAR_RANGEE);
+    let lieu = |(k, t): (usize, &beta1_common::catalogue::TypeLieu)| {
+        let au_milieu = |i: usize, n: usize| (i as f32 - (n as f32 - 1.0) / 2.0) * PAS;
+        let pos = centre.offset([au_milieu(k % PAR_RANGEE, PAR_RANGEE), au_milieu(k / PAR_RANGEE, rangees)]);
+        let l = Lieu { categorie: t.categorie, pos, nom: format!("Essai {k} {}", t.noms.first().map_or("", |n| n)) };
+        assert_eq!(c.type_lieu(&l).map(|x| &x.id), Some(&t.id), "{l:?}");
+        l
+    };
+    let lieux = c.lieux().iter().enumerate().map(lieu).collect();
+    b.app.world_mut().resource_mut::<CarteLieux>().poser(beta1_common::lieux::Lieux::new(lieux).unwrap());
+    let tick = b.monde().resource::<StateRes>().0.tick.unwrap();
+    b.envoyer(&ServerMessage::Garnisons { tick, lieux: Vec::new() });
+    b.envoyer(&ServerMessage::Production { tick, sites: Vec::new() });
+    b.images(3, "lieux posés");
+}
+
+/// Les lieux qui ont un type : leur rang sur la carte, leur clé, eux-mêmes et l'identifiant de leur type.
+fn types(b: &Banc) -> Vec<((u8, u32), Lieu, String)> {
+    let c = b.monde().resource::<StateRes>().0.catalogue.as_ref().unwrap();
+    let lieux = b.monde().resource::<CarteLieux>().connus().unwrap();
+    let un = |(k, l): (usize, &Lieu)| Some((lieux.rang(k)?, l.clone(), c.type_lieu(l)?.id.clone()));
+    lieux.lieux().iter().enumerate().filter_map(un).collect()
+}
+
+/// Donne à chacun la garnison qu'il lui faut.
+pub(super) fn garnir(b: &mut Banc) {
+    let tick = b.monde().resource::<StateRes>().0.tick.unwrap();
+    let mut lieux: Vec<GarnisonVue> =
+        types(b).into_iter().map(|((categorie, rang), ..)| GarnisonVue { categorie, rang, nombre: 500 }).collect();
+    lieux.sort_by_key(|g| (g.categorie, g.rang));
+    b.envoyer(&ServerMessage::Garnisons { tick, lieux });
+    b.images(3, "lieux tenus");
+}
+
+/// Sous le curseur, chaque lieu dit son nom, ce qu'il est et sa garnison, qui manque puis qui y est.
+#[test]
+fn chaque_lieu_dit_ce_qu_il_est() {
+    dans_un_fil(|| {
+        let Some(mut b) = vraie_partie("officiel") else { return };
+        let centre = b.monde().resource::<VueRes>().0.as_ref().unwrap().centre;
+        let poses: Vec<(Lieu, String)> =
+            types(&b).into_iter().filter(|x| x.1.nom.starts_with("Essai ")).map(|(_, l, id)| (l, id)).collect();
+        assert!(poses.len() > 15, "{poses:?}");
+        situer(&mut b, Affichage::Commandement, &[], "lieux");
+        b.regarder(centre, 2.0, "lieux");
+        let textes = b.monde().resource::<SelectionRes>().textes.clone().unwrap();
+        let bulles = |b: &mut Banc, quand: &str| -> Vec<String> {
+            let lire = |b: &mut Banc, (l, id): &(Lieu, String)| {
+                let ou = b.a_l_ecran(l.pos);
+                b.pointer(ou, quand);
+                let vus = vus::<With<acces::EtiquetteCarte>>(b);
+                let genre = textes.texte(&format!("lieu-{id}"));
+                let bulle = vus.iter().find(|x| x.0.contains(&l.nom) && x.0.contains(&genre));
+                bulle
+                    .unwrap_or_else(|| panic!("{quand} : pas de bulle « {genre} » pour {l:?} en {ou}, mais {vus:?}"))
+                    .0
+                    .clone()
+            };
+            poses.iter().map(|x| lire(b, x)).collect()
+        };
+        let vides = bulles(&mut b, "sans garnison");
+        garnir(&mut b);
+        let tenus = bulles(&mut b, "tenus");
+        for (vide, tenu) in vides.iter().zip(&tenus) {
+            println!("{}", tenu.replace('\n', " / "));
+            assert!(vide.contains("à garder : 0/") && tenu.contains("tenu, garnison de 500"), "{vide}\n{tenu}");
+        }
+        assert!(tenus.iter().any(|x| x.contains("ne produit rien")), "{tenus:?}");
+    });
+}
+
+/// Les usines tenues (A-09) : chacune se met à produire ce qu'on y choisit, et dit où elle en est, quel que soit son état.
+#[test]
+fn les_usines_tenues_se_commandent() {
+    dans_un_fil(|| {
+        let Some(mut b) = vraie_partie("officiel") else { return };
+        garnir(&mut b);
+        let mut debords = Debords::new();
+        situer(&mut b, Affichage::Logistique, &[], "usines");
+        assert!(cliquer(&mut b, "Choisir la production", "usines").is_empty());
+        let c = b.monde().resource::<StateRes>().0.catalogue.clone().unwrap();
+        let textes = b.monde().resource::<SelectionRes>().textes.clone().unwrap();
+        let recettes: Vec<String> =
+            (0..c.recettes().len()).map(|k| crate::production::nom(&c, &textes, k as u16)).collect();
+        let vus = boutons(&mut b);
+        let Some((nom, _)) = vus.iter().find(|x| recettes.contains(&x.0)) else { panic!("pas de recette : {vus:?}") };
+        let nom = nom.clone();
+        let ordres = cliquer(&mut b, &nom, "usines");
+        let [(unites, Consigne::Produire { recette: Some(recette), .. })] = &ordres[..] else { panic!("{ordres:?}") };
+        assert!(unites.is_empty() && recettes[usize::from(*recette)] == nom, "{ordres:?}");
+
+        // Chacune dans un état différent.
+        let etats = [
+            EtatProduction::Marche,
+            EtatProduction::SansGarnison,
+            EtatProduction::SansCourant,
+            EtatProduction::Manque(c.id_ressource("acier").unwrap().0),
+            EtatProduction::SansEquipage,
+            EtatProduction::SansPlace,
+        ];
+        let usine = |((categorie, rang), l, _): &((u8, u32), Lieu, String)| {
+            let recette = c.type_lieu(l)?.recettes.first()?.0;
+            Some((*categorie, *rang, recette))
+        };
+        let mut sites: Vec<(u8, u32, u16)> = types(&b).iter().filter_map(usine).collect();
+        sites.sort_unstable();
+        assert!(sites.len() >= etats.len(), "{sites:?}");
+        let sites = sites.into_iter().zip(etats.into_iter().cycle()).map(|((categorie, rang, recette), etat)| {
+            ProductionVue { categorie, rang, recette, etat, avancement: 90, lots: 3, ouvriers: 40, qualifies: 12 }
+        });
+        let tick = b.monde().resource::<StateRes>().0.tick.unwrap();
+        b.envoyer(&ServerMessage::Production { tick, sites: sites.collect() });
+        for taille in [Vec2::new(1280.0, 720.0), ECRAN] {
+            b.redimensionner(taille, "fenêtre");
+            situer(&mut b, Affichage::Logistique, &[], "usines en marche");
+            relever(&mut b, &format!("{taille}, usines en marche"), &mut debords);
+        }
+        tout_cliquer(&mut b, Affichage::Logistique, ("usines en marche", &[]), &mut debords);
+        assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0);
+        assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}

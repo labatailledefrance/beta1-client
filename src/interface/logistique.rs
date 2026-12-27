@@ -60,15 +60,9 @@ pub(super) struct LigneDepot {
 /// Largeur du modèle d'un stock (px).
 const VIGNETTE: f32 = 64.0;
 
-/// Distance en mots : « ici », « à 350 m », « à 12,4 km ».
+/// Distance en mots : « ici », « à 350 m », « à 1,2 km », « à 5 842 km ».
 pub(super) fn distance(d: f32) -> String {
-    if d < 50.0 {
-        "ici".to_owned()
-    } else if d < 1_000.0 {
-        format!("à {} m", (d / 10.0).round() * 10.0)
-    } else {
-        format!("à {} km", format!("{:.1}", d / 1_000.0).replace('.', ","))
-    }
+    if d < 50.0 { "ici".to_owned() } else { format!("à {}", crate::commandement::distance(d)) }
 }
 
 /// Remplissage d'une fosse commune : « 312 corps sur 500 », « 500 corps : pleine ».
@@ -362,6 +356,7 @@ mod tests {
     fn distances() {
         assert_eq!(distance(10.0), "ici");
         assert_eq!(distance(347.0), "à 350 m");
-        assert_eq!(distance(12_430.0), "à 12,4 km");
+        assert_eq!(distance(1_240.0), "à 1,2 km");
+        assert_eq!(distance(5_842_000.0), "à 5\u{202f}842 km");
     }
 }

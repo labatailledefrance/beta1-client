@@ -137,13 +137,17 @@ fn place(ecran: f32, bord: f32, largeur: f32) -> (f32, f32) {
     (largeur, (ecran - bord).min(ecran - largeur - MARGE).max(0.0).round())
 }
 
-/// Montre le menu ouvert au-dessus de son bouton.
+/// Montre le menu ouvert au-dessus de son bouton ; l'aide des clics, qui se lisait au travers, s'efface.
 pub(super) fn montrer(
     ouvert: Res<MenuOuvert>,
     fenetres: Query<&Window>,
     boutons: Query<(&BoutonMenu, &ComputedNode, &UiGlobalTransform)>,
     mut panneaux: Query<(&PanneauMenu, &mut Node)>,
+    mut aide: Query<&mut Visibility, With<super::Aide>>,
 ) {
+    for mut v in &mut aide {
+        v.set_if_neq(if ouvert.0.is_some() { Visibility::Hidden } else { Visibility::Inherited });
+    }
     let Ok(f) = fenetres.single() else { return };
     let ecran = f.width() / crate::accessibilite::echelle_ui();
     for (p, mut n) in &mut panneaux {
@@ -200,6 +204,17 @@ mod tests {
             w.spawn((BoutonMenu(Territoires), dessus()));
         });
         assert_eq!(v, Some(Territoires));
+    }
+
+    #[test]
+    fn l_aide_s_efface_sous_un_menu() {
+        let mut w = World::new();
+        let aide = w.spawn((super::super::Aide, Visibility::Inherited)).id();
+        for (menu, attendue) in [(Some(Filtres), Visibility::Hidden), (None, Visibility::Inherited)] {
+            w.insert_resource(MenuOuvert(menu));
+            w.run_system_once(montrer).unwrap();
+            assert_eq!(w.get::<Visibility>(aide), Some(&attendue));
+        }
     }
 
     #[test]

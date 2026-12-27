@@ -1,6 +1,8 @@
 //! Coque des navires (G-05), en logique pure : ce qu'une explosion a pris de leur barre de vie, en mots pour le panneau de
 //! sélection, la gîte que prend à l'écran celui qui est avarié, et les ordres que refuse celui qui est hors de combat.
 
+use bevy::math::Vec3;
+
 use beta1_common::catalogue::{Catalogue, IMMOBILISE, TypeNavire};
 use beta1_common::protocol::{Consigne, NavireVue};
 
@@ -13,6 +15,14 @@ const AXE: f32 = 2.0;
 
 /// Pourquoi un navire hors de combat ne part pas.
 const PERDU: &str = "Hors de combat : ce navire ne fait plus que se vider";
+
+/// Contour d'une coque à plat, étrave en pointe, poupe carrée : son milieu, son cap (rad), sa demi-longueur et sa
+/// demi-largeur (m).
+pub fn trace(milieu: Vec3, cap: f32, [l, b]: [f32; 2]) -> [Vec3; 6] {
+    let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
+    let q = |x: f32, y: f32| milieu + avant * x + cote * y;
+    [q(l, 0.0), q(l * 0.7, b), q(-l, b), q(-l, -b), q(l * 0.7, -b), q(l, 0.0)]
+}
 
 /// Il a perdu la moitié de sa barre de vie : il n'avance plus qu'au ralenti, ou plus du tout.
 pub fn avarie(n: &NavireVue) -> bool {
@@ -68,6 +78,18 @@ mod tests {
 
     use super::*;
     use crate::commandement::tests::{avec_navires, n};
+
+    /// Le contour ne dépasse ni de l'étrave ni de la poupe.
+    #[test]
+    fn le_contour_tient_dans_la_coque() {
+        let milieu = Vec3::new(10.0, 20.0, 1.0);
+        for cap in [0.0f32, 1.0, 4.0] {
+            let t = trace(milieu, cap, [100.0, 16.0]).map(|p| (p - milieu).rotate_z(-cap));
+            assert_eq!(t[0], t[5], "fermé");
+            assert!((t[0] - Vec3::X * 100.0).length() < 1e-3, "{t:?}");
+            assert!(t.iter().all(|p| p.x.abs() < 100.01 && p.y.abs() < 16.01 && p.z == 0.0), "{t:?}");
+        }
+    }
 
     fn touche(numero: u32, perte: u8) -> NavireVue {
         NavireVue { perte, ..n(numero, 1, 0.0) }
