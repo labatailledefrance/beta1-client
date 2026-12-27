@@ -589,7 +589,8 @@ pub type MatMer = ExtendedMaterial<StandardMaterial, MerExt>;
 /// donnent au feuillage la couleur de la saison, et font tomber ses feuilles.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct Vent {
-    /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : temps (s, borné).
+    /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : -. L'heure est celle du rendu : rien ne
+    /// s'écrit ici à chaque image, sinon Bevy prépare de nouveau chaque arbre.
     #[uniform(100)]
     pub vent: Vec4,
     /// Textures des arbres (`arbres.p24t`), une couche par écorce ou feuillage.

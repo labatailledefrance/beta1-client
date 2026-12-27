@@ -11,7 +11,7 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::FeuTile;
 use bevy::prelude::*;
 
-use super::maillage::{Cadre, Travail, Travaux, image_grain, mesh};
+use super::maillage::{Cadre, Travail, Travaux, image_grain, mesh, placer};
 use super::{ModelesArbres, Terrain, Tuile};
 use crate::app::{CameraPrincipale, StateRes, VueRes};
 use crate::arbres::{self, Instance, Palier, Tenue};
@@ -40,6 +40,8 @@ const COUT_INSTANCE: usize = 40;
 const BUDGET_SOUFFLES: Duration = Duration::from_millis(4);
 /// Un arbre abattu met ce temps à tomber (s).
 const DUREE_CHUTE: f32 = 1.6;
+/// Écart de vent (m/s) qui ne se voit pas dans les arbres.
+const ECART_VENT: f32 = 0.05;
 /// Le feuillage suit la date une fois par heure du monde (ms).
 const PAS_SAISON: i64 = 3_600_000;
 
@@ -242,7 +244,7 @@ pub(super) fn boiser(
                 if let Some((e, ..)) = fait
                     && let Ok((_, mut vis)) = poses.get_mut(*e)
                 {
-                    *vis = Visibility::Hidden;
+                    vis.set_if_neq(Visibility::Hidden);
                 }
                 continue;
             }
@@ -263,10 +265,8 @@ pub(super) fn boiser(
             if let Some((e, ..)) = fait
                 && let Ok((mut tr, mut vis)) = poses.get_mut(*e)
             {
-                tr.translation = Vec3::new(c[0], c[1], 0.0);
-                if *vis != Visibility::Inherited {
-                    *vis = Visibility::Inherited;
-                }
+                placer(&mut tr, c);
+                vis.set_if_neq(Visibility::Inherited);
             }
         }
     }
@@ -344,24 +344,22 @@ pub(super) fn faire_arbres(
     cout
 }
 
-/// Vent des arbres : celui du centre de la vue, tourné dans le repère du rendu ; phase bornée (C-01).
+/// Vent des arbres : celui du centre de la vue, tourné dans le repère du rendu. Le nord y tourne à peine quand la caméra
+/// avance : le matériau ne change que si le vent se voit autrement.
 pub(super) fn souffler(
     etat: Res<StateRes>,
     vue: Res<VueRes>,
-    temps: Res<Time>,
     terrain: Res<Terrain>,
     mut mats: ResMut<Assets<MatArbre>>,
-    mut phase: Local<f32>,
 ) {
-    *phase = (*phase + temps.delta_secs()).rem_euclid(1000.0);
     let (Some(v), Some(h)) = (&vue.0, &terrain.mat_arbres) else { return };
     let Some(g) = beta1_common::geodesie::geo_de(v.centre) else { return };
     let (est, nord) = crate::ciel::repere(v.centre.tile.zone(), g);
     let m = etat.0.meteo;
     let [u, w] = m.vent_ms();
-    let vent = Vec4::new(u * est[0] + w * nord[0], u * est[1] + w * nord[1], m.rafales_ms(), *phase);
+    let vent = Vec4::new(u * est[0] + w * nord[0], u * est[1] + w * nord[1], m.rafales_ms(), 0.0);
     if let Some(mut mat) = mats.get_mut(h)
-        && mat.extension.vent != vent
+        && mat.extension.vent.distance(vent) > ECART_VENT
     {
         mat.extension.vent = vent;
     }

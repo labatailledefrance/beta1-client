@@ -15,10 +15,10 @@
 //! Analogie : comme un cache de contenu derrière un proxy, chaque personnage est
 //! demandé une fois, à la première unité qui en a besoin, puis servi à toutes.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use bevy::mesh::MeshTag;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 use beta1_common::asset::{IdAsset, Place};
@@ -378,11 +378,9 @@ pub(crate) fn poser(
                 .id(),
         });
         let Ok((mut tr, mut vis, mut mt, mut m3, mut mm)) = q.get_mut(e) else { continue };
-        *tr = transform;
-        mt.value = tag;
-        if *vis != Visibility::Inherited {
-            *vis = Visibility::Inherited;
-        }
+        tr.set_if_neq(transform);
+        mt.set_if_neq(MeshTag::new(tag));
+        vis.set_if_neq(Visibility::Inherited);
         if m3.0 != pret.mesh {
             m3.0 = pret.mesh.clone();
             mm.0 = pret.mat.clone();

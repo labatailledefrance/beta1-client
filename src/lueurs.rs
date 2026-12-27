@@ -160,9 +160,14 @@ fn eclairer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use beta1_common::geo::TileId;
+
+    /// Grandes lumières allumées.
+    pub(crate) fn allumees(m: &World) -> usize {
+        m.resource::<Posees>().lueurs.len()
+    }
 
     #[test]
     fn elle_eclaire_tout_son_rayon() {

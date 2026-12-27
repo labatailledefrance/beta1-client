@@ -1,5 +1,5 @@
 // Routes (C-09, porté de P-28) : chaussée, accotements, marquages de l'IISR 7e partie, surfaces
-// des carrefours, béton des ouvrages.
+// des carrefours, béton des ouvrages ; pistes et aires des aérodromes (B-07).
 //
 // Repère du ruban (uv) : x = abscisse sur le tronçon entier (m), y = écart à l'axe (m, + à gauche
 // du sens de circulation). uv_b : x = profil (`routes::profil`), y = unité u (mm) × 100 +
@@ -59,6 +59,8 @@ const RAIL_LARGEUR: f32 = 0.072;
 const TRAVERSE = vec2(1.3, 0.6);
 const BETON: f32 = 10.0;
 const PEINT: f32 = 11.0;
+// Aérodrome : x, abscisse depuis le milieu de la piste ; couleur r : sa longueur, 0 sans marquages.
+const PISTE: f32 = 12.0;
 
 const CONTINUE = vec2(1.0, 0.0);
 // Marques d'un bout (`tile::codes::MARK_*`).
@@ -214,6 +216,48 @@ fn marquages(profil: f32, s: f32, t: f32, demi: f32, u: f32, aa: f32, aas: f32, 
     return m;
 }
 
+// Entre `a` et `b`, bords adoucis sur `aas`.
+fn entre(d: f32, a: f32, b: f32, aas: f32) -> f32 {
+    return smoothstep(a - aas, a + aas, d) * (1.0 - smoothstep(b - aas, b + aas, d));
+}
+
+// Marquages d'une piste d'aviation (règlement européen des aérodromes, CS-ADR-DSN, chapitre L), les mêmes depuis chaque
+// bout : `d`, distance au bout le plus proche ; `x`, à l'axe (m). Sans numéro : il se lit sur une boussole, que la carte
+// ne donne pas.
+fn marquages_piste(d: f32, x: f32, demi: f32, longueur: f32, aa: f32, aas: f32) -> f32 {
+    // Rives.
+    let rive = select(0.45, 0.9, demi >= 15.0);
+    var m = ligne(x, demi - rive, rive, aa);
+    // Seuil : à 6 m du bout, des bandes de 30 m sur 1,8 m, écartées d'autant, du double au milieu.
+    let bandes = max(1.0, floor(demi / 3.6));
+    let k = clamp(round((x - 2.7) / 3.6), 0.0, bandes - 1.0);
+    m = max(m, entre(d, 6.0, 36.0, aas) * ligne(x, 2.7 + 3.6 * k, 1.8, aa));
+    // Axe : des traits de 30 m tous les 50 m.
+    m = max(m, step(60.0, d) * tiret(d - 60.0, vec2(30.0, 20.0)) * ligne(x, 0.0, 0.45, aa));
+    // Point de visée : distance au bout, longueur, largeur, écart à l'axe.
+    var visee = vec4(150.0, 30.0, 4.0, 3.0);
+    if longueur >= 2400.0 {
+        visee = vec4(400.0, 60.0, 8.0, 9.0);
+    } else if longueur >= 1200.0 {
+        visee = vec4(300.0, 45.0, 6.0, 9.0);
+    } else if longueur >= 800.0 {
+        visee = vec4(250.0, 30.0, 6.0, 4.5);
+    }
+    let bord = min(visee.w, 0.4 * demi);
+    let large = min(visee.z, demi - bord - 3.0);
+    m = max(m, entre(d, visee.x, visee.x + visee.y, aas) * ligne(x, bord + 0.5 * large, large, aa));
+    // Zone de toucher : une paire de marques tous les 150 m, sauf au point de visée.
+    var paires = 0.0;
+    if longueur >= 1200.0 { paires = 3.0; }
+    if longueur >= 1500.0 { paires = 4.0; }
+    if longueur >= 2400.0 { paires = 6.0; }
+    let rang = clamp(floor(d / 150.0), 1.0, max(paires, 1.0));
+    if rang <= paires && abs(150.0 * rang - visee.x) > 60.0 {
+        m = max(m, entre(d, 150.0 * rang, 150.0 * rang + 22.5, aas) * ligne(x, bord + 1.5, 3.0, aa));
+    }
+    return m;
+}
+
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var in = vertex_output;
@@ -247,6 +291,19 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let bord = smoothstep(demi - aa, demi + aa, abs(t));
         c = mix(mix(ballast, traverse, sur_traverse), vec3(0.55, 0.55, 0.57), rail);
         c = mix(c, vec3(0.20, 0.21, 0.14) * (0.7 + 0.6 * grain), bord);
+    } else if profil > PISTE - 0.5 {
+        // Aérodrome : un enrobé plus clair que celui des routes.
+        let longueur = in.color.r;
+        let d = 0.5 * longueur - abs(s);
+        let x = abs(t);
+        c = vec3(0.115, 0.116, 0.12) * (0.8 + 0.4 * grain);
+        if d > 0.0 && x < demi {
+            // La piste : posée en bandes de 5 m, noircie de gomme là où les roues touchent.
+            let gomme = smoothstep(80.0, 250.0, d) * (1.0 - smoothstep(500.0, 900.0, d)) * (1.0 - smoothstep(2.0, 9.0, x));
+            c *= (0.93 + 0.14 * hachage(vec2(floor(t / 5.0), 3.0))) * (1.0 - 0.45 * gomme * (0.6 + 0.4 * bruit(vec2(s * 0.05, t * 1.5))));
+            let m = marquages_piste(d, x, demi, longueur, aa, aas);
+            c = mix(c, vec3(0.78, 0.78, 0.74), m * (0.75 + 0.25 * grain));
+        }
     } else if profil > PEINT - 0.5 {
         // Grand ouvrage : la teinte de la pièce, un peu salie.
         c = in.color.rgb * (0.85 + 0.3 * grain);

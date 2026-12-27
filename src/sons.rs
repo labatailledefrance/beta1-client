@@ -104,6 +104,8 @@ pub static ORDRES_ENVOYES: AtomicU64 = AtomicU64::new(0);
 /// Distance (m) au-delà de laquelle un tir s'entend lointain, puis une explosion.
 const LOINTAIN_TIR: f32 = 300.0;
 const LOINTAIN_EXPLOSION: f32 = 1500.0;
+/// Distance (m) à laquelle un zombie compte dans la rumeur de la foule.
+const RUMEUR: f32 = 90.0;
 /// Un obus siffle dans ses dernières secondes de vol, s'il tombe à moins de cette distance (m).
 const SIFFLEMENT: (f32, f32) = (3.0, 900.0);
 
@@ -318,6 +320,8 @@ struct SonsRes {
     alerte: Option<u64>,
     /// Dernier vote ouvert annoncé.
     vote: Option<u32>,
+    /// Zombies proches et ceux qui chassent, au dernier état reçu (tick).
+    rumeur: (u64, [usize; 2]),
     lances: Lances,
 }
 
@@ -748,7 +752,7 @@ fn voulues<'a>(
     (etat, ex, lances): (&'a crate::state::ClientState, &Extrapolees, &Lances),
     vue: Option<&crate::vue::Vue>,
     terrain: &Terrain,
-    (hauteur, oeil): (f32, Option<Transform>),
+    (hauteur, oeil, [proches, chasseurs]): (f32, Option<Transform>, [usize; 2]),
     regime: impl Fn(u32) -> Option<f32>,
 ) -> Vec<Voulue<'a>> {
     // Vent : selon sa force, plus fort en altitude ; partout, même sur le globe.
@@ -783,13 +787,6 @@ fn voulues<'a>(
     }
     voulues.extend(alentours::voulues(etat, lances, (v, terrain), &ici, bas));
     // Zombies proches : la rumeur de la foule, et la course de ceux qui chassent.
-    let (mut proches, mut chasseurs) = (0usize, 0usize);
-    for (p, e) in etat.zombies.positions_etats(0.0) {
-        if ici(p, 0.0).distance < 90.0 {
-            proches += 1;
-            chasseurs += usize::from(e == ETAT_CHASSE);
-        }
-    }
     if proches > 3 {
         voulues.push(Voulue::fond(Boucle::Foule, 0.5 * (proches as f32 / 40.0).min(1.0), "zombies-foule"));
     }
@@ -804,6 +801,17 @@ fn voulues<'a>(
         voulues.extend(plus_forts(liste, n).into_iter().map(|(_, x)| x));
     }
     voulues
+}
+
+/// Zombies à moins de [`RUMEUR`] m de l'œil, et parmi eux ceux qui chassent. L'altitude ne se lit que pour ceux qui sont
+/// assez près à plat : ils sont des milliers.
+fn rumeur(etat: &crate::state::ClientState, v: &crate::vue::Vue, terrain: &Terrain, oeil: Transform) -> [usize; 2] {
+    let pres = |p: Pos| {
+        let a_plat = Vec2::from(v.monde(p)).distance(oeil.translation.truncate());
+        a_plat < RUMEUR && ecouter(&oeil, crate::app::sol(v, Some(terrain), p)).distance < RUMEUR
+    };
+    let proches = etat.zombies.positions_etats(0.0).filter(|(p, _)| pres(*p));
+    proches.fold([0, 0], |[tous, chasseurs], (_, e)| [tous + 1, chasseurs + usize::from(e == ETAT_CHASSE)])
 }
 
 /// Bruits situés en cours, et leur place contre la caméra.
@@ -832,7 +840,14 @@ fn boucles(
     let hauteur = cameras.single().map_or(0.0, |(_, t)| t.translation.z);
     let (camera, oeil) = oreille(&cameras, &globe).unzip();
     let regime = |n| vehicules.regime(n);
-    let mut voulues = voulues((&state.0, &ex, &s.lances), vue.0.as_ref(), &terrain, (hauteur, oeil), regime);
+    // Les zombies ne se recomptent qu'à chaque état reçu : la rumeur n'en change pas plus vite.
+    if let (Some(v), Some(oeil)) = (&vue.0, oeil)
+        && s.rumeur.0 != state.0.zombies.tick
+    {
+        s.rumeur = (state.0.zombies.tick, rumeur(&state.0, v, &terrain, oeil));
+    }
+    let oreille = (hauteur, oeil, s.rumeur.1);
+    let mut voulues = voulues((&state.0, &ex, &s.lances), vue.0.as_ref(), &terrain, oreille, regime);
     // Musique : au menu principal seulement.
     if serveur.au_menu() {
         voulues.push(Voulue::fond(Boucle::Musique, 0.35, "musique-menu"));

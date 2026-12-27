@@ -12,8 +12,8 @@ use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::pont::{self, Dessous};
 
-use super::{Placement, RAYON_DESSIN, Vue, vues};
-use crate::app::{StateRes, VueRes};
+use super::{Placement, PoseConstruction, PosesConstructions, RAYON_DESSIN, Teinte, Vue, vues};
+use crate::app::{Mode, StateRes, VueRes};
 use crate::tabliers::Tablier;
 use crate::terrain::Terrain;
 use crate::terrain::tabliers::TabliersReleves;
@@ -96,33 +96,64 @@ fn porte(t: &TypeConstruction) -> bool {
     t.pont.is_some() || plaque(t)
 }
 
+/// D'où viennent les tabliers, et à quoi se voit qu'ils changent.
+#[derive(Debug, Clone, PartialEq)]
+enum Source {
+    /// Le serveur : la version de ses constructions.
+    Serveur(u64),
+    /// L'éditeur : les ponts et les plaques de son scénario.
+    Scenario(Vec<PoseConstruction>),
+}
+
 /// Ce qui était vu au dernier relevé des tabliers.
 #[derive(Default)]
 pub(crate) struct Releve {
-    /// Version des constructions et centre de la vue ; `None` : à refaire (relief pas encore chargé).
-    fait: Option<(u64, Pos)>,
+    /// Source et centre de la vue ; `None` : à refaire (relief pas encore chargé).
+    fait: Option<(Source, Pos)>,
+    /// La source à l'image d'avant.
+    avant: Option<Source>,
     tabliers: Vec<Tablier>,
 }
 
+impl Releve {
+    /// Les tabliers sont-ils à relever, vus de `centre` ? Une piste que l'éditeur déplace change à chaque image, et le
+    /// relief avec elle : on attend qu'elle s'arrête.
+    fn a_refaire(&mut self, source: &Source, centre: Pos) -> bool {
+        let arretee = self.avant.as_ref().is_none_or(|a| a == source);
+        if self.avant.as_ref() != Some(source) {
+            self.avant = Some(source.clone());
+        }
+        let fait = self.fait.as_ref().is_some_and(|(s, c)| s == source && c.distance(centre) < PAS);
+        !fait && (arretee || matches!(source, Source::Serveur(_)))
+    }
+}
+
 /// Relève les tabliers des ponts et des plaques bâtis autour de la vue, quand les constructions changent ou que
-/// la vue se déplace.
+/// la vue se déplace ; dans l'éditeur, ceux du scénario qui tiennent.
 pub(crate) fn relever(
-    state: Res<StateRes>,
-    vue: Res<VueRes>,
-    terrain: Res<Terrain>,
+    (state, vue, terrain): (Res<StateRes>, Res<VueRes>, Res<Terrain>),
+    (mode, poses): (Res<Mode>, Res<PosesConstructions>),
     mut releves: MessageWriter<TabliersReleves>,
     mut releve: Local<Releve>,
 ) {
     let (Some(v), Some(c)) = (&vue.0, &state.0.catalogue) else { return };
-    let version = state.0.version_constructions;
-    if releve.fait.is_some_and(|(x, centre)| x == version && centre.distance(v.centre) < PAS) {
+    let type_porteur = |genre: u16| c.constructions().get(usize::from(genre)).filter(|t| porte(t));
+    let source = match *mode {
+        Mode::Jeu => Source::Serveur(state.0.version_constructions),
+        Mode::Editeur => {
+            let tient = |x: &&PoseConstruction| x.teinte == Teinte::Batie && type_porteur(x.genre).is_some();
+            Source::Scenario(poses.0.iter().filter(tient).copied().collect())
+        }
+    };
+    if !releve.a_refaire(&source, v.centre) {
         return;
     }
-    let ponts: Vec<(Vue, &TypeConstruction)> = vues(&state.0, v.centre, RAYON_DESSIN)
-        .into_iter()
-        .filter(Vue::batie)
-        .filter_map(|x| Some((x, c.constructions().get(usize::from(x.genre)).filter(|t| porte(t))?)))
-        .collect();
+    let autour: Vec<Vue> = match &source {
+        Source::Serveur(_) => vues(&state.0, v.centre, RAYON_DESSIN),
+        Source::Scenario(p) => p.iter().filter(|x| x.pos.distance(v.centre) < RAYON_DESSIN).map(Vue::from).collect(),
+    };
+    let ponts: Vec<(Vue, &TypeConstruction)> =
+        autour.into_iter().filter(Vue::batie).filter_map(|x| Some((x, type_porteur(x.genre)?))).collect();
     let tabliers: Vec<Tablier> = ponts
         .iter()
         .filter_map(|(x, t)| {
@@ -134,7 +165,7 @@ pub(crate) fn relever(
             Some(Tablier { emprise, base: a.base, pente: a.pente, hauteur, rampe, au_sol })
         })
         .collect();
-    releve.fait = (tabliers.len() == ponts.len()).then_some((version, v.centre));
+    releve.fait = (tabliers.len() == ponts.len()).then_some((source, v.centre));
     if releve.tabliers != tabliers {
         releves.write(TabliersReleves(tabliers.clone()));
         releve.tabliers = tabliers;
@@ -246,6 +277,37 @@ mod tests {
         assert!(!porte(&c(0.3, false, None)), "un muret");
         let pont = TypeConstruction { pont: Some(PontDuGenie::Flottant), ..c(0.42, true, None) };
         assert!(porte(&pont) && !plaque(&pont), "le sol reste ce qu'il est sous un pont");
+    }
+
+    #[test]
+    fn une_piste_qu_on_deplace_n_aplanit_qu_a_l_arret() {
+        let piste = |x: f32| {
+            let pos = ICI.offset([x, 0.0]);
+            Source::Scenario(vec![PoseConstruction {
+                numero: 1,
+                genre: 0,
+                pos,
+                cap: 0,
+                niveau: 0,
+                teinte: Teinte::Batie,
+            }])
+        };
+        let mut r = Releve::default();
+        let releve = |r: &mut Releve, s: Source, centre: Pos| {
+            let refaire = r.a_refaire(&s, centre);
+            if refaire {
+                r.fait = Some((s, centre));
+            }
+            refaire
+        };
+        assert!(releve(&mut r, piste(0.0), ICI), "le premier relevé n'attend pas");
+        assert!(!releve(&mut r, piste(0.0), ICI.offset([PAS - 1.0, 0.0])), "rien de changé");
+        assert!(releve(&mut r, piste(0.0), ICI.offset([PAS + 1.0, 0.0])), "la vue s'est déplacée");
+        let ici = ICI.offset([PAS + 1.0, 0.0]);
+        let glisse: Vec<bool> = [5.0, 9.0, 14.0, 14.0, 14.0].map(|x| releve(&mut r, piste(x), ici)).to_vec();
+        assert_eq!(glisse, [false, false, false, true, false]);
+        // En jeu, une construction ne se déplace pas : aussitôt.
+        assert!([1, 2, 3].into_iter().all(|v| releve(&mut r, Source::Serveur(v), ici)));
     }
 
     #[test]

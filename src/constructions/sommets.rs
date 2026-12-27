@@ -3,8 +3,7 @@
 //! la construction ferme est dessiné à son sommet, et sur une pente au bord ; au-dessus d'un fossé, au ras
 //! du sol.
 
-use std::collections::HashMap;
-
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 use beta1_common::assise::au_plus_haut;

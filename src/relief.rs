@@ -19,11 +19,13 @@ use crate::vue::lisse;
 pub const PAS: f32 = 4.0;
 /// Nœuds par côté de la grille gardée (1 000 m / 4 m + 1).
 pub const COTE: usize = 251;
-/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 16 m, 40 m ;
+/// Distances (m, de l'œil au centre de la tile) des niveaux de détail : 4 m, 8 m, 20 m, 40 m ;
 /// la dernière est celle des réglages ([`niveaux`]).
 pub const NIVEAUX: [f32; 4] = [1000.0, 3500.0, 7000.0, 12_000.0];
-/// Pas du maillage de chaque niveau, en nœuds de la grille gardée.
-const SAUT: [usize; 4] = [1, 2, 4, 10];
+/// Pas du maillage de chaque niveau, en nœuds de la grille gardée. Il en divise le côté : sinon le maillage s'arrêterait
+/// avant le bord de la tile.
+const SAUT: [usize; 4] = [1, 2, 5, 10];
+const _: () = assert!(COTE == 251 && 250 % SAUT[1] == 0 && 250 % SAUT[2] == 0 && 250 % SAUT[3] == 0);
 /// Horizon (m) : plan lointain de la caméra au sol, un peu au-delà du dernier
 /// niveau ; le brouillard fond la fin du rendu avant lui.
 pub const HORIZON: f32 = 14_000.0;
@@ -72,6 +74,11 @@ pub fn niveaux() -> [f32; 4] {
 /// Horizon en cours (m) : au moins [`HORIZON`], et au-delà du dernier niveau.
 pub fn horizon() -> f32 {
     HORIZON.max(niveaux()[3] + 2000.0)
+}
+
+/// Pas du maillage du niveau `niveau`, en nœuds de la grille gardée.
+pub fn saut(niveau: u8) -> usize {
+    SAUT[usize::from(niveau).min(SAUT.len() - 1)]
 }
 
 /// Niveau voulu à `distance` m de l'œil, sachant le niveau `actuel` (hystérésis) ; `None` au-delà.
@@ -136,11 +143,18 @@ impl Sol {
 
     /// Altitude (m) au point local `l` (m depuis le centre de la tile), interpolée sur le triangle du maillage fin.
     pub fn altitude(&self, l: [f32; 2]) -> f32 {
-        let x = ((l[0] + 500.0) / PAS).clamp(0.0, (COTE - 1) as f32);
-        let y = ((l[1] + 500.0) / PAS).clamp(0.0, (COTE - 1) as f32);
-        let (i, j) = ((x as usize).min(COTE - 2), (y as usize).min(COTE - 2));
+        self.altitude_au_pas(l, 1)
+    }
+
+    /// La même, sur le maillage dont un carreau fait `saut` nœuds de côté ([`saut`]).
+    #[inline]
+    pub fn altitude_au_pas(&self, l: [f32; 2], saut: usize) -> f32 {
+        let (pas, n) = (PAS * saut as f32, (COTE - 1) / saut);
+        let x = ((l[0] + 500.0) / pas).clamp(0.0, n as f32);
+        let y = ((l[1] + 500.0) / pas).clamp(0.0, n as f32);
+        let (i, j) = ((x as usize).min(n - 1), (y as usize).min(n - 1));
         let (fx, fy) = (x - i as f32, y - j as f32);
-        let a = |i: usize, j: usize| self.alt[j * COTE + i];
+        let a = |i: usize, j: usize| self.alt[(j * COTE + i) * saut];
         // Même diagonale que le maillage (sud-ouest → nord-est).
         if fx >= fy {
             a(i, j) + fx * (a(i + 1, j) - a(i, j)) + fy * (a(i + 1, j + 1) - a(i + 1, j))
@@ -246,7 +260,7 @@ pub fn jupe(m: &mut Maillage, bord: &[u32], hauteur: f32, garde: impl Fn(usize) 
 /// Maillage du niveau `niveau`, avec des jupes de `hauteur` m sous les bords, sans les carreaux
 /// (colonne, ligne) que `garde` écarte, ni leur jupe.
 pub fn mailler(sol: &Sol, niveau: u8, hauteur: f32, garde: impl Fn((usize, usize)) -> bool) -> Maillage {
-    let s = SAUT[usize::from(niveau).min(SAUT.len() - 1)];
+    let s = saut(niveau);
     let n = (COTE - 1) / s + 1;
     let pas = PAS * s as f32;
     let a = |i: usize, j: usize| sol.alt[(j * s).min(COTE - 1) * COTE + (i * s).min(COTE - 1)];
@@ -380,6 +394,14 @@ mod tests {
         assert_eq!(fin.indices.len(), (n - 1) * (n - 1) * 6 + 4 * (n - 1) * 6);
         let gros = mailler(&s, 1, 20.0, |_| true);
         assert_eq!(gros.positions.len(), 126 * 126 + 4 * 126);
+        // De loin comme de près, la tile va d'un bord à l'autre.
+        for niveau in 0..4 {
+            let m = mailler(&s, niveau, 20.0, |_| true);
+            let bord = |x: f32| [0, 1].map(|k| m.positions.iter().map(|p| p[k] * x).fold(f32::MIN, f32::max));
+            assert_eq!((bord(-1.0), bord(1.0)), ([500.0; 2], [500.0; 2]), "niveau {niveau}");
+            let p = m.positions[m.indices[0] as usize];
+            assert_eq!(s.altitude_au_pas([p[0], p[1]], saut(niveau)), p[2]);
+        }
         // Normale du plan incliné vers l'est : tournée vers l'ouest.
         assert!(fin.normales[n * 100 + 100][0] < 0.0 && fin.normales[n * 100 + 100][2] > 0.99);
         // Premier triangle en sens direct vu d'en haut.

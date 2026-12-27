@@ -10,11 +10,6 @@ use crate::liseres;
 /// Rayon de l'anneau aux pieds d'un zombie qui chasse, et d'un soldat qui n'est pas choisi (m).
 pub(super) const ANNEAU_PIEDS: f32 = 0.6;
 
-/// Rayon affiché d'un zombie : au moins 0,4 m, au moins 1 pixel.
-pub(super) const RAYON_ZOMBIE: f32 = 0.4;
-
-pub(super) const PIXELS_ZOMBIE: f32 = 1.0;
-
 /// Au-delà de cette échelle (m par pixel), plus de zombies individuels : la densité partout.
 pub(super) const ECHELLE_FOULE: f32 = 5.0;
 
@@ -208,6 +203,9 @@ fn grille(bas: Vec2, haut: Vec2, gizmos: &mut Gizmos) {
     }
 }
 
+/// La caméra du monde : sa place et ce qu'elle embrasse.
+type Regard<'w, 's> = Query<'w, 's, (&'static Transform, &'static Projection), With<CameraPrincipale>>;
+
 /// Grille des tiles, zombies et unités, en traits posés au sol.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dessiner(
@@ -215,7 +213,7 @@ pub(super) fn dessiner(
     globe: Res<GlobeRes>,
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
-    fenetres: Query<&Window>,
+    (fenetres, cameras): (Query<&Window>, Regard),
     (temps, jeu): (Res<Time>, Res<TempsDuJeu>),
     terrain: Res<Terrain>,
     mut horloge: Local<HorlogeZombies>,
@@ -239,9 +237,7 @@ pub(super) fn dessiner(
     // dessine pas.
     poses.0.clear();
     poses_fantassins.0.clear();
-    zombies3d.zombies.clear();
-    zombies3d.corps.clear();
-    zombies3d.tas.clear();
+    zombies3d.vider();
     jets.vider();
     let maintenant = temps.elapsed_secs();
     let Extrapolees { unites, aeronefs, .. } = &*ex;
@@ -315,84 +311,17 @@ pub(super) fn dessiner(
     if relief.is_none() {
         gizmos.circle(Isometry3d::from_translation(Vec3::new(c[0], c[1], 0.0)), 1000.0, Color::srgb(0.3, 0.3, 0.25));
     }
-    let rayon = RAYON_ZOMBIE.max(PIXELS_ZOMBIE * v.echelle);
-    let rouge = crate::charte::ZOMBIE;
-    // En chasse : plus vif.
-    let orange = crate::charte::CHASSE;
-    // Sur le relief, avec les modèles : des zombies en 3D (`foule`), un anneau orange
-    // aux pieds de ceux qui chassent ; sinon, des points.
-    let en_3d = relief.is_some() && foule.prete();
-    if en_3d {
-        for (id, p) in foule.corps() {
-            zombies3d.corps.push(crate::foule::PoseCorps { id, pieds: pied(v, relief, p) });
-        }
-        poser_tas(v, relief, &state.0, &foule, &mut zombies3d.tas);
-    }
-    for (n, p, e) in state.0.zombies.suivis(dt) {
-        let chasse = e.etat() == beta1_common::protocol::ETAT_CHASSE;
-        let pieds = pied(v, relief, p) + Vec3::Z * relief.map_or(0.0, |t| sommets.hauteur(p, |q| t.altitude(q)));
-        if en_3d {
-            zombies3d.zombies.push(crate::foule::PoseZombie {
-                n,
-                pieds,
-                cap: cap_radians(e.cap),
-                vitesse: e.vitesse(),
-                chasse,
-                mur: chasse && sommets.au_mur(p, crate::foule::a_l_arret(e.vitesse())),
-                feu: state.0.feux.get(&p.tile).is_some_and(|f| f.en_feu.contient(crate::feux::case(p.local))),
-            });
-            if chasse && calques.montre(crate::calques::Couche::Cercles) {
-                let anneau = Isometry3d::from_translation(pieds + Vec3::Z * TRACES);
-                gizmos.circle(anneau, ANNEAU_PIEDS, orange).resolution(12);
-            }
-            continue;
-        }
-        let couleur = if chasse { orange } else { rouge };
-        gizmos.circle(Isometry3d::from_translation(pieds), rayon, couleur).resolution(8);
-    }
-}
-
-/// Tas de corps tenus par le serveur (A-16, module `tas`) : les cases à moins de
-/// [`crate::tas::PORTEE`] du point visé, les plus proches d'abord. Les corps tombés
-/// sous nos yeux (`foule`) restent où ils sont tombés et sont décomptés de leur case.
-pub(super) fn poser_tas(
-    v: &Vue,
-    relief: Option<&Terrain>,
-    state: &ClientState,
-    foule: &crate::foule::FouleRes,
-    poses: &mut Vec<crate::foule::PoseTas>,
-) {
-    use crate::tas;
-    let mut locaux: BTreeMap<(TileId, u16), u16> = BTreeMap::new();
-    for (_, p) in foule.corps() {
-        if let Some(c) = tas::case_de(p) {
-            *locaux.entry((p.tile, c)).or_default() += 1;
-        }
-    }
-    let mut cases: Vec<(f32, TileId, u16, u16)> = Vec::new();
-    for (tile, liste) in &state.corps {
-        // Tile entière trop loin : rien à voir (demi-diagonale d'une tile, 710 m).
-        if (Pos { tile: *tile, local: [0.0, 0.0] }).distance(v.centre) > tas::PORTEE + 710.0 {
-            continue;
-        }
-        for &(case, n) in liste {
-            let d = tas::centre(*tile, case).distance(v.centre);
-            let n = n.saturating_sub(locaux.get(&(*tile, case)).copied().unwrap_or(0));
-            if d <= tas::PORTEE && n > 0 {
-                cases.push((d, *tile, case, n));
-            }
-        }
-    }
-    cases.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, tile, case, n) in cases {
-        for c in tas::generer(tile, case, n) {
-            if poses.len() >= tas::MAX_CORPS {
-                return;
-            }
-            let pieds = pied(v, relief, c.pos) + Vec3::Z * c.hauteur;
-            poses.push(crate::foule::PoseTas { pieds, cap: c.cap, graine: c.graine });
-        }
-    }
+    let Ok((oeil, projection)) = cameras.single() else { return };
+    let autour = super::zombies::Zombies {
+        v,
+        relief,
+        state: &state.0,
+        sommets: &sommets,
+        foule: &foule,
+        champ: projection.compute_frustum(&GlobalTransform::from(*oeil)),
+        cercles: calques.montre(crate::calques::Couche::Cercles),
+    };
+    autour.dessiner(dt, maintenant, &mut zombies3d, &mut gizmos);
 }
 
 /// Tirs : le projectile file à la vitesse de sa munition, de la bouche de l'arme au point visé,

@@ -146,6 +146,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn un_train_suit_ses_rails() {
+        let assises = [Assise::Sol, Assise::Tablier(123), Assise::Tunnel];
+        let attache = |(k, assise): (usize, Assise)| Attache { pos: BREST.offset([-20.0 * k as f32, 0.0]), assise };
+        let t = TrainVue { attaches: assises.into_iter().enumerate().map(attache).collect(), ..train(7) };
+        let (v, ex) = (Vue::new(BREST), Extrapolees::default());
+        // Le relief n'est pas arrivé : le sol est à zéro ; le tablier, lui, dit sa hauteur.
+        let poses: Vec<_> =
+            bouts(&v, Some(&Terrain::default()), &ex, &t).into_iter().map(|b| (b.ici, b.cache)).collect();
+        assert_eq!(poses.iter().map(|b| b.1).collect::<Vec<_>>(), [false, false, true]);
+        assert!([RAIL, 12.3 + RAIL, RAIL].iter().zip(&poses).all(|(z, b)| (b.0.z - z).abs() < 1e-4), "{poses:?}");
+        assert!((poses[0].0.x - poses[2].0.x - 40.0).abs() < 1e-2, "{poses:?}");
+        assert!(bouts(&v, None, &ex, &t).iter().all(|b| b.ici.z == 0.0), "à plat sur la carte");
+    }
+
+    #[test]
     fn le_contour_fait_le_tour_du_train() {
         let droit = [bout(0.0, 0.0, 0.0, false), bout(-20.0, 0.0, 0.0, false)];
         let c = contour(&droit, 0.5);

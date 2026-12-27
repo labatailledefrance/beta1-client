@@ -33,7 +33,7 @@ const SEUIL: f32 = 8.0;
 /// Au coin d'une rue, ils tournent sur ce chemin (m) avant et après.
 const VIRAGE: f32 = 2.5;
 /// Bit des numéros de poses des passants : ceux des unités n'y arrivent jamais.
-const POSE: u32 = 1 << 31;
+pub(crate) const POSE: u32 = 1 << 31;
 /// Du curseur à celui dont on dit le nom, au plus (px d'interface), et hauteurs de son corps et de sa bulle (m).
 const SURVOL: f32 = 24.0;
 const CORPS: f32 = 0.9;
@@ -162,10 +162,16 @@ fn montrer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commandement::tests::BREST;
     use beta1_common::protocol::Trajet;
+
+    /// Ce que dit la bulle, si elle est ouverte.
+    pub(crate) fn bulle(m: &mut World) -> Option<String> {
+        let mut q = m.query_filtered::<(&Text, &Node), With<Bulle>>();
+        q.iter(m).find(|(_, n)| n.display != Display::None).map(|(t, _)| t.0.clone())
+    }
 
     /// Une rue de 100 m vers l'est, puis 50 m vers le nord.
     fn passant(numero: u32, depart: u64) -> Passant {

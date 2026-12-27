@@ -252,7 +252,9 @@ pub(crate) fn souris_unites(
         saisir.write(Saisir::Abandonner);
         sel.batiment = None;
     }
-    raccourcis(&mut sel, &mut saisir, &state.0, (&clavier, &touches), &mut toast);
+    if let Some(unites) = raccourcis(&sel, &mut saisir, &state.0, (&clavier, &touches), &mut toast) {
+        sel.selection.0 = unites;
+    }
     // Un ordre attend sa cible : le clic la lui donne.
     let en_saisie = saisie.en_saisie();
     let mut cible = None;
@@ -395,12 +397,12 @@ impl Regard<'_, '_, '_> {
 
 /// Raccourcis de la sélection : décontaminer une zone, sécuriser une commune, choisir l'échelon supérieur (D-01).
 fn raccourcis(
-    sel: &mut SelectionRes,
+    sel: &SelectionRes,
     saisir: &mut MessageWriter<Saisir>,
     s: &crate::state::ClientState,
     (clavier, touches): (&ButtonInput<KeyCode>, &crate::options::Touches),
     toast: &mut impl Annoncer,
-) {
+) -> Option<BTreeSet<u32>> {
     use crate::{commandement::Ordre, options::Action};
     let vises = [
         (Action::Decontaminer, Ordre::Decontaminer, Saisir::Decontaminer),
@@ -417,18 +419,19 @@ fn raccourcis(
         }
     }
     // Échelon supérieur : la sélection devient toute la formation au-dessus d'elle.
-    if touches.juste(crate::options::Action::EchelonSuperieur, clavier) {
-        let o = &s.organigramme;
-        match o.superieure(&sel.selection.0) {
-            Some(f) => {
-                sel.selection.0 = o.unites(f);
-                let textes = sel.textes.clone().unwrap_or_default();
-                toast.montrer(format!("Choisie : {}", o.nom(f, s.catalogue.as_ref(), &textes)));
-            }
-            None if !sel.selection.0.is_empty() => toast.montrer("Aucun échelon au-dessus".to_owned()),
-            None => {}
-        }
+    if !touches.juste(Action::EchelonSuperieur, clavier) {
+        return None;
     }
+    let o = &s.organigramme;
+    let Some(f) = o.superieure(&sel.selection.0) else {
+        if !sel.selection.0.is_empty() {
+            toast.montrer("Aucun échelon au-dessus".to_owned());
+        }
+        return None;
+    };
+    let textes = sel.textes.clone().unwrap_or_default();
+    toast.montrer(format!("Choisie : {}", o.nom(f, s.catalogue.as_ref(), &textes)));
+    Some(o.unites(f))
 }
 
 /// Clic gauche relâché, appuyé en `debut` (`bouge` : glissé) : la cible d'un ordre en attente

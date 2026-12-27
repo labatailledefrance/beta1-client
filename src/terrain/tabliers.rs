@@ -2,9 +2,10 @@
 //! ([`crate::constructions::ponts`]) et les lui envoie ([`TabliersReleves`]) ; tout ce qui demande l'altitude du sol les
 //! trouve là, et le relief est aplani sous les plaques ([`crate::crateres`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use beta1_common::geo::{Pos, TileId};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 use super::Terrain;

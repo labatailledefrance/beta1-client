@@ -202,10 +202,15 @@ fn poser_halos(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use beta1_common::affichage::mobilier::{Lumiere, Place};
 
     use super::*;
+
+    /// Tiles dont les lampadaires ont leurs halos.
+    pub(crate) fn halos(m: &World) -> usize {
+        m.resource::<Lumieres>().tiles.values().filter(|h| h.pose.is_some()).count()
+    }
 
     #[test]
     fn les_lumieres_suivent_le_crepuscule() {

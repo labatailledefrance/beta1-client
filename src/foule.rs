@@ -22,15 +22,16 @@
 //! zombie a été touché, dos au tireur ; il reste au sol (affichage seulement, comme
 //! le veut ASSETS.md), [`MAX_CORPS`] au plus, les plus anciens retirés.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
+use bevy::platform::collections::{HashMap, hash_map::Entry};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use beta1_common::geo::Pos;
+use beta1_common::geo::{Pos, TileId};
 
 use crate::app::{CameraPrincipale, DonneesRes, StateRes};
 use crate::rendu::{FouleExt, MatFoule};
@@ -44,6 +45,12 @@ pub const EN_FEU: &str = "en_feu";
 pub const LOIN: f32 = 110.0;
 /// Corps au sol au plus.
 pub const MAX_CORPS: usize = 400;
+/// Les tas de corps se refont au plus tard toutes les tant de secondes.
+const PERIODE_TAS: f32 = 0.25;
+/// Entités cachées gardées au moins, prêtes à resservir ; au-delà de ce nombre et de celui des zombies montrés, elles
+/// partent, [`RENDUES`] par image : une horde passée ne pèse pas sur toute la suite de la partie.
+const RESERVE: usize = 1_000;
+const RENDUES: usize = 16;
 /// Vitesses (m/s) au-delà desquelles un zombie marche, puis court.
 const MARCHE: f32 = 0.2;
 const COURSE: f32 = 1.6;
@@ -239,9 +246,42 @@ pub(crate) struct PoseTas {
 #[derive(Resource, Default)]
 pub(crate) struct PosesZombies {
     pub zombies: Vec<PoseZombie>,
-    /// Corps des tas tenus par le serveur, générés par `tas`.
-    pub tas: Vec<PoseTas>,
+    pub tas: Tas,
     pub corps: Vec<PoseCorps>,
+}
+
+impl PosesZombies {
+    /// Rien à poser, au début d'une image.
+    pub(crate) fn vider(&mut self) {
+        self.zombies.clear();
+        self.corps.clear();
+        let Tas { faits, montres, neufs, .. } = &mut self.tas;
+        // Cachés à l'image d'avant : à reposer s'ils se montrent.
+        *faits = faits.filter(|_| *montres);
+        (*montres, *neufs) = (false, false);
+    }
+}
+
+/// Corps des tas tenus par le serveur, générés par `tas` : ils ne bougent pas, on ne les refait que de temps en temps.
+#[derive(Default)]
+pub(crate) struct Tas {
+    poses: Vec<PoseTas>,
+    /// Quand (s) et pour quelle origine du rendu.
+    faits: Option<(f32, TileId)>,
+    /// Ils se montrent à cette image ; ils viennent d'être refaits.
+    montres: bool,
+    neufs: bool,
+}
+
+impl Tas {
+    /// Les montre à cette image : refaits par `faire` s'ils ont plus de [`PERIODE_TAS`] s, ou si l'origine du rendu a changé.
+    pub(crate) fn montrer(&mut self, maintenant: f32, origine: TileId, faire: impl FnOnce() -> Vec<PoseTas>) {
+        self.montres = true;
+        let recents = |(quand, pour)| pour == origine && (0.0..PERIODE_TAS).contains(&(maintenant - quand));
+        if !self.faits.is_some_and(recents) {
+            (self.poses, self.faits, self.neufs) = (faire(), Some((maintenant, origine)), true);
+        }
+    }
 }
 
 /// Un corps au sol : où, cap de sa chute (rad), heure locale de sa chute (s),
@@ -437,11 +477,10 @@ impl Figurants<'_, '_> {
             return self.commands.spawn((modele, v.place, Visibility::Inherited, Zombie3d)).id();
         };
         if let Ok((mut place, mut vis, mut tag, mut m3, mut mm)) = self.pieces.get_mut(e) {
-            *place = v.place;
-            tag.value = v.etiquette;
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
-            }
+            // Rien n'est écrit pour rien : ce qui n'a pas changé n'est pas renvoyé au rendu.
+            place.set_if_neq(v.place);
+            tag.set_if_neq(MeshTag::new(v.etiquette));
+            vis.set_if_neq(Visibility::Inherited);
             if m3.0 != *mesh {
                 m3.0 = mesh.clone();
                 mm.0 = mat.clone();
@@ -451,10 +490,8 @@ impl Figurants<'_, '_> {
     }
 
     fn cacher(&mut self, e: Entity) {
-        if let Ok((_, mut vis, ..)) = self.pieces.get_mut(e)
-            && *vis != Visibility::Hidden
-        {
-            *vis = Visibility::Hidden;
+        if let Ok((_, mut vis, ..)) = self.pieces.get_mut(e) {
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
 }
@@ -492,10 +529,11 @@ pub(crate) fn poser(
 impl FouleRes {
     /// Les zombies en vie. Ceux qui sortent de la vue sont cachés et rendus au pool.
     fn debout(&mut self, zombies: &[PoseZombie], camera: Vec3, t: f32, figurants: &mut Figurants) {
-        let presents: HashSet<u16> = zombies.iter().map(|p| p.n).collect();
+        let mut presents = vec![false; usize::from(u16::MAX) + 1];
+        zombies.iter().for_each(|p| presents[usize::from(p.n)] = true);
         let FouleRes { vus, libres, variantes, en_feu, .. } = self;
         vus.retain(|n, e| {
-            let garde = presents.contains(n);
+            let garde = presents[usize::from(*n)];
             if !garde {
                 figurants.cacher(*e);
                 libres.push(*e);
@@ -515,8 +553,19 @@ impl FouleRes {
             let place = Transform::from_translation(p.pieds)
                 .with_rotation(Quat::from_rotation_z(p.cap))
                 .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
-            let e = vus.get(&p.n).copied().or_else(|| libres.pop());
-            vus.insert(p.n, figurants.montrer(e, Vu { niveau, etiquette: etiquette(image, graine), place }));
+            let vu = Vu { niveau, etiquette: etiquette(image, graine), place };
+            match vus.entry(p.n) {
+                Entry::Occupied(e) => {
+                    figurants.montrer(Some(*e.get()), vu);
+                }
+                Entry::Vacant(e) => {
+                    e.insert(figurants.montrer(libres.pop(), vu));
+                }
+            }
+        }
+        let trop = libres.len().saturating_sub(RESERVE.max(vus.len())).min(RENDUES);
+        for e in libres.drain(libres.len() - trop..) {
+            figurants.commands.entity(e).despawn();
         }
     }
 
@@ -539,7 +588,11 @@ impl FouleRes {
     }
 
     /// Les tas : la dernière image de la mort, sans animation ; les entités en trop sont cachées.
-    fn en_tas(&mut self, poses: &[PoseTas], camera: Vec3, figurants: &mut Figurants) {
+    fn en_tas(&mut self, tas: &Tas, camera: Vec3, figurants: &mut Figurants) {
+        if tas.montres && !tas.neufs {
+            return;
+        }
+        let poses = if tas.montres { &tas.poses[..] } else { &[] };
         for (k, p) in poses.iter().enumerate() {
             let niveau = self.variantes[p.graine as usize % self.variantes.len()].niveau(p.pieds, camera);
             let image = niveau.2.image(Animation::Mort, 60.0, true);
@@ -558,6 +611,8 @@ impl FouleRes {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
 
     /// Fichier `.vat` minimal : un triangle, `nf` images, deux animations.
@@ -636,6 +691,53 @@ pub(crate) mod tests {
         assert_eq!([0.0, 3.0].map(|v| p(1, v, true, true)), [Animation::Griffe; 2]);
         assert_eq!(etiquette(70_000, 1) & 0xffff, 70_000 & 0xffff);
         assert_ne!(etiquette(3, 1) >> 24, 0);
+    }
+
+    #[test]
+    fn une_horde_passee_rend_ses_entites() {
+        let mut w = World::new();
+        w.init_resource::<Time>();
+        w.init_resource::<PosesZombies>();
+        let niveau = || (Handle::default(), Handle::default(), Vat::lire(&fichier(6)).unwrap());
+        let variantes = vec![Variante { niveaux: [niveau(), niveau()] }];
+        w.insert_resource(FouleRes { variantes, ..default() });
+        // Entités posées, une image après en avoir montré `n`.
+        let mut montrer = |n: usize| {
+            let zombie =
+                |n| PoseZombie { n, pieds: Vec3::ZERO, cap: 0.0, vitesse: 0.0, chasse: false, mur: false, feu: false };
+            w.resource_mut::<PosesZombies>().zombies = (0..n as u16).map(zombie).collect();
+            w.run_system_once(poser).unwrap();
+            w.query_filtered::<(), With<Zombie3d>>().iter(&w).count()
+        };
+        let horde = RESERVE + 10 * RENDUES;
+        assert_eq!(montrer(horde), horde);
+        assert_eq!(montrer(0), horde - RENDUES, "peu à la fois");
+        for _ in 0..20 {
+            montrer(0);
+        }
+        assert_eq!(montrer(0), RESERVE);
+        assert_eq!(montrer(200), RESERVE, "ceux qui reviennent reprennent la réserve");
+    }
+
+    #[test]
+    fn les_tas_se_refont_de_temps_en_temps() {
+        let (ici, ailleurs) = (TileId { ix: 146, iy: 6837 }, TileId { ix: 150, iy: 6837 });
+        let mut p = PosesZombies::default();
+        // Refaits à une image de l'heure `t` ?
+        let mut image = |t: f32, origine: Option<TileId>| {
+            p.vider();
+            if let Some(o) = origine {
+                p.tas.montrer(t, o, || vec![PoseTas { pieds: Vec3::ZERO, cap: 0.0, graine: 0 }]);
+            }
+            (p.tas.montres, p.tas.neufs)
+        };
+        assert_eq!(image(1.0, Some(ici)), (true, true));
+        assert_eq!(image(1.1, Some(ici)), (true, false), "ils n'ont pas bougé");
+        assert_eq!(image(1.15, Some(ailleurs)), (true, true), "leurs places changent avec l'origine");
+        assert_eq!(image(1.2, Some(ailleurs)), (true, false));
+        assert_eq!(image(1.5, Some(ailleurs)), (true, true));
+        assert_eq!(image(1.55, None), (false, false), "sur la carte");
+        assert_eq!(image(1.6, Some(ailleurs)), (true, true), "cachés, ils sont à reposer");
     }
 
     #[test]

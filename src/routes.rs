@@ -54,6 +54,9 @@ pub mod profil {
     pub const BETON: f32 = 10.0;
     /// Pièce d'un grand ouvrage, à la teinte du sommet.
     pub const PEINT: f32 = 11.0;
+    /// Aérodrome : piste et ses marquages, voies de circulation, aires ([`crate::tarmac`] ; `uv` : le long de l'axe depuis
+    /// le milieu, écart à l'axe ; couleur : la longueur de la piste, 0 sans marquages).
+    pub const PISTE: f32 = 12.0;
 }
 
 /// Ce que l'affichage du serveur règle des routes.
@@ -514,29 +517,27 @@ fn aplanir(sol: &mut Sol, rubans: &[Ruban], accotement: f32) {
     }
 }
 
-/// Contour d'un carrefour coupé au carré de la tile (Sutherland-Hodgman) : chaque tile dessine
-/// sa part, sans trou ni recouvrement.
-fn couper_a_la_tile(contour: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    let mut pts = contour.to_vec();
-    for (axe, signe) in [(0, 1.0f32), (0, -1.0), (1, 1.0), (1, -1.0)] {
-        let dedans = |p: [f32; 2]| signe * p[axe] <= DEMI_TILE;
-        let mut out = Vec::with_capacity(pts.len() + 2);
-        for i in 0..pts.len() {
-            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-            if dedans(a) {
-                out.push(a);
-            }
-            if dedans(a) != dedans(b) {
-                let t = (signe * DEMI_TILE - a[axe]) / (b[axe] - a[axe]);
-                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-            }
+/// Ce que `garde` retient d'un polygone convexe : là où elle est positive (Sutherland-Hodgman).
+pub(crate) fn couper(points: &[[f32; 2]], garde: impl Fn([f32; 2]) -> f32) -> Vec<[f32; 2]> {
+    let mut v = Vec::with_capacity(points.len() + 1);
+    for (k, &a) in points.iter().enumerate() {
+        let b = points[(k + 1) % points.len()];
+        let (ga, gb) = (garde(a), garde(b));
+        if ga >= 0.0 {
+            v.push(a);
         }
-        pts = out;
-        if pts.len() < 3 {
-            return Vec::new();
+        if (ga > 0.0 && gb < 0.0) || (ga < 0.0 && gb > 0.0) {
+            let t = ga / (ga - gb);
+            v.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         }
     }
-    pts
+    v
+}
+
+/// Contour d'un carrefour coupé au carré de la tile : chaque tile dessine sa part, sans trou ni recouvrement.
+fn couper_a_la_tile(contour: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let cotes = [(0, 1.0f32), (0, -1.0), (1, 1.0), (1, -1.0)];
+    cotes.into_iter().fold(contour.to_vec(), |pts, (axe, signe)| couper(&pts, |p| DEMI_TILE - signe * p[axe]))
 }
 
 /// Point dans un polygone convexe (sens direct).
@@ -798,7 +799,7 @@ fn piles(o: &mut Maillage, axe: &Axe, demi: f32, sol: &Sol, ouv: &Ouvrages) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use beta1_common::tile::codes::{MARK_GIVE_WAY, ZONE_SOLID};
     use beta1_common::tile::sections::{Cycle, Deck, LineZone, RoadEnd};
 

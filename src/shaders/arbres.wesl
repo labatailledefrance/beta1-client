@@ -15,12 +15,22 @@ import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 
+// L'heure (s, bornée à une heure) vient du rendu, pas du matériau : un matériau modifié à chaque image fait préparer de
+// nouveau tous les arbres qui le portent, ombres comprises.
+@if(PREPASS_PIPELINE)
+import bevy_render::globals::Globals;
+@else
+import bevy_pbr::render::mesh_view_bindings::globals;
+
 import bevy_pbr::render::{
     mesh_functions,
     view_transformations::position_world_to_clip,
 };
 
-// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : temps (s, borné sur le CPU).
+@if(PREPASS_PIPELINE)
+@group(0) @binding(1) var<uniform> globals: Globals;
+
+// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : -.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> vent: vec4<f32>;
 
 // P-27 : souffle d'une explosion nucléaire. pied : point zéro (xy), âge (z, s), actif (w) ;
@@ -95,7 +105,7 @@ fn flexion(poids: f32, phase: f32) -> vec3<f32> {
     }
     let sens = v / vitesse;
     let travers = vec2(-sens.y, sens.x);
-    let t = vent.w;
+    let t = globals.time;
     let p = phase * 6.2831853;
     // Inclinaison moyenne (m à la cime), puis balancement et frémissement.
     let penche = clamp(0.006 * vitesse * vitesse + 0.02 * vitesse, 0.0, 2.5);

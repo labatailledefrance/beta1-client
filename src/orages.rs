@@ -247,8 +247,15 @@ fn dessiner(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Heure (s) du premier éclair qui tombe après `avant` à moins de 2 km de `ici`, sous le plus fort des orages.
+    pub(crate) fn tout_pres(avant: f64, ici: Pos) -> f64 {
+        let heures = (0..48).map(|h| avant + f64::from(h) * 3600.0);
+        let mut v = heures.flat_map(|t| chutes(t, t + 3600.0, ici, 1.0));
+        v.find(|c| ici.distance(c.ou) < 2000.0).unwrap().instant
+    }
 
     fn brest() -> Pos {
         let tile = TileId::from_zone(0, 150, 6830).unwrap();
