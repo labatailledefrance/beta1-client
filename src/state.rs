@@ -154,6 +154,8 @@ pub struct ClientState {
     /// Tirs récents : (tir, tick de réception), gardés jusqu'à l'arrivée du projectile, puis
     /// [`DUREE_TIRS`] ticks.
     pub tirs: Vec<(TirVue, u64)>,
+    /// Chargeurs des soldats à pied, comptés sur leurs tirs : qui recharge (E-01).
+    pub chargeurs: crate::chargeurs::Chargeurs,
     /// Éclatements des obus en vol : (explosion, tick de leur arrivée), versés dans
     /// [`ClientState::explosions`] à ce tick.
     pub impacts: Vec<(ExplosionVue, u64)>,
@@ -306,6 +308,7 @@ impl Default for ClientState {
             cadence: beta1_common::protocol::CADENCE_PLEINE,
             tick_unites: 0,
             tirs: Vec::new(),
+            chargeurs: Default::default(),
             impacts: Vec::new(),
             explosions: Vec::new(),
             pointages: BTreeMap::new(),
@@ -810,6 +813,9 @@ impl ClientState {
                     self.impacts.push((x, tick + ticks_de_vol(c, t)));
                 }
             }
+        }
+        if let Some(c) = self.catalogue.as_ref() {
+            self.chargeurs.compter(c, &self.unites, &tirs, tick);
         }
         self.tirs.extend(tirs.into_iter().map(|x| (x, tick)));
         self.explosions.retain(|(_, t)| t + DUREE_EXPLOSIONS > tick);

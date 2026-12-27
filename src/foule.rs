@@ -62,7 +62,7 @@ pub enum Animation {
 const MAX_SOMMETS: u32 = 8192;
 const MAX_INDICES: u32 = 3 * 65_536;
 const MAX_IMAGES: u32 = 4096;
-const MAX_ANIMATIONS: u32 = 16;
+const MAX_ANIMATIONS: u32 = 32;
 
 /// Personnage animé lu d'un fichier `.vat` (`P24V`, petit-boutien).
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +141,11 @@ impl Vat {
         let Some(&(d, n, ips)) = self.animations.get(rang) else { return 0 };
         let k = (t.max(0.0) * ips) as u32;
         d + if fige { k.min(n - 1) } else { k % n }
+    }
+
+    /// Image de l'animation de rang `rang` jouée une fois, à `part` / 256 de son cours.
+    pub fn image_part(&self, rang: usize, part: u8) -> u32 {
+        self.animations.get(rang).map_or(0, |&(d, n, _)| d + u32::from(part) * n / 256)
     }
 
     /// Maillage : positions de la première image (pour la boîte englobante), numéro du

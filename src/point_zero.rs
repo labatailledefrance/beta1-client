@@ -202,19 +202,7 @@ impl Traces {
 
 /// Niveaux réduits d'une trace, à la suite de la pleine taille, et leur nombre : de loin, le sol ne scintille pas.
 pub fn niveaux(trace: Vec<u8>) -> (Vec<u8>, u32) {
-    let (mut octets, mut cote, mut debut, mut n) = (trace, COTE, 0, 1);
-    while cote > 1 {
-        let demi = cote / 2;
-        let moyenne = |k: usize| {
-            let k = debut + 2 * (k / demi) * cote + 2 * (k % demi);
-            [k, k + 1, k + cote, k + cote + 1].into_iter().map(|k| u32::from(octets[k])).sum::<u32>() / 4
-        };
-        let reduit: Vec<u8> = (0..demi * demi).map(|k| moyenne(k) as u8).collect();
-        debut = octets.len();
-        octets.extend(reduit);
-        (cote, n) = (demi, n + 1);
-    }
-    (octets, n)
+    crate::grain::reduire(trace, COTE, |v| (v.map(u32::from).iter().sum::<u32>() / 4) as u8)
 }
 
 #[cfg(test)]

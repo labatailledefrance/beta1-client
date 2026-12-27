@@ -122,6 +122,18 @@ pub fn tile_encodee(id: TileId) -> Vec<u8> {
     encoder(id, &s)
 }
 
+/// Relief de 1 m d'un plateau à 10 m, qu'un fossé d'un mètre traverse du sud au nord entre deux nœuds de 4 m ; rien
+/// d'autre dans la tile.
+pub fn tile_a_fosse(id: TileId) -> Vec<u8> {
+    let mut g = Nodes::new(1);
+    let cote = g.side;
+    for (k, v) in g.cm.iter_mut().enumerate() {
+        *v = if (601..=602).contains(&(k % cote)) { 900 } else { 1000 };
+    }
+    let (base, fin) = relief::encode_two(&g, 10);
+    encoder(id, &[section(SectionId::Relief, &base), section(SectionId::Relief1m, &fin)])
+}
+
 /// Pleine mer : une tile sans relief.
 pub fn pleine_mer(id: TileId) -> Vec<u8> {
     encoder(id, &[])

@@ -24,6 +24,7 @@ use beta1_common::geo::TileId;
 use crate::batiments::ALLUMEES;
 use crate::batiments::textures::{self, Textures};
 use crate::modeles_arbres::COUCHES_MAX;
+use crate::relief_fin;
 
 /// Échantillonnage d'une texture répétée, anisotrope : le grain reste net en vue rasante.
 pub fn repete() -> ImageSamplerDescriptor {
@@ -65,12 +66,22 @@ fn tableau(
 
 /// Trace d'un éclair sur une tile ([`crate::point_zero`]) : une valeur par case de 2 m, niveaux réduits compris.
 pub fn image_trace((octets, niveaux): (Vec<u8>, u32)) -> Image {
+    image_de_tile(crate::sol::COTE, octets, niveaux, TextureFormat::R8Unorm)
+}
+
+/// Pentes que le relief de 1 m ajoute au sol d'une tile.
+pub fn image_pentes(p: relief_fin::Pentes) -> Image {
+    image_de_tile(relief_fin::COTE, p.octets, p.niveaux, TextureFormat::Rg8Snorm)
+}
+
+/// Image qui couvre une tile, sans se répéter.
+fn image_de_tile(cote: usize, octets: Vec<u8>, niveaux: u32, format: TextureFormat) -> Image {
     let bords = ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
         ..repete()
     };
-    let mut image = tableau([crate::sol::COTE as u32, 1, niveaux], octets, TextureFormat::R8Unorm, bords);
+    let mut image = tableau([cote as u32, 1, niveaux], octets, format, bords);
     image.texture_view_descriptor = None;
     image
 }
@@ -317,7 +328,18 @@ pub struct SolExt {
     #[texture(106)]
     #[sampler(107)]
     pub trace: Option<Handle<Image>>,
+    /// Relief de 1 m : pente d'un texel plein (0 sans la carte), distances (m) de l'œil où il commence à
+    /// s'effacer et où il a disparu.
+    #[uniform(108)]
+    pub fin: Vec4,
+    /// Carte de pentes du relief de 1 m ([`image_pentes`]).
+    #[texture(109)]
+    #[sampler(110)]
+    pub pentes: Option<Handle<Image>>,
 }
+
+/// Distances (m) de l'œil où le relief de 1 m commence à s'effacer, et où il a disparu.
+pub const FIN: [f32; 2] = [600.0, 900.0];
 
 /// Niveau de l'eau d'une tile sans marée : le bord de l'eau suit les cases de 2 m.
 pub const SANS_MAREE: f32 = -1.0e4;
@@ -349,7 +371,15 @@ impl SolExt {
             classes,
             grain,
             trace: None,
+            fin: Vec4::new(0.0, FIN[0], FIN[1], 0.0),
+            pentes: None,
         }
+    }
+
+    /// Montre le relief de 1 m de la tile, ou cesse de le montrer.
+    pub fn graver(&mut self, pentes: Option<Handle<Image>>) {
+        self.fin.x = if pentes.is_some() { relief_fin::PENTE_MAX } else { 0.0 };
+        self.pentes = pentes;
     }
 
     /// Un éclair a marqué la tile (G-05).

@@ -155,7 +155,7 @@ fn oublier(
         parties.extend(t.tiles.remove(&id));
     }
     for tuile in parties {
-        let Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, .. } = tuile else {
+        let Tuile::Prete { entite, mesh, mut pose, mat_sol, arbres_faits, routes_maillees, fin, .. } = tuile else {
             continue;
         };
         if let Some(r) = routes_maillees {
@@ -167,6 +167,7 @@ fn oublier(
                 meshes.remove(&h);
             }
         }
+        fin.rendre(images);
         if let Some((m, i)) = mat_sol {
             mats_sol.remove(&m);
             images.remove(&i);

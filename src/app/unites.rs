@@ -36,9 +36,9 @@ impl Unites<'_> {
     pub fn dessiner(&self, serveur: f64, modeles: &mut Modeles, gizmos: &mut Gizmos) {
         let Unites { v, relief, state, .. } = *self;
         let pt = |p: Pos| sol(v, relief, p);
-        let scene = Scene::de(state, relief.is_some());
-        // Où l'on tire un genou à terre.
-        let mut a_genou: Vec<Pos> = Vec::new();
+        let scene = Scene::de(state, relief.is_some(), serveur);
+        // Où l'on tire baissé, et la hauteur du canon.
+        let mut baisses: Vec<(Pos, f32)> = Vec::new();
         let tours = crate::postes::Tours::vues(relief, state);
         for u in &state.unites {
             let hauteur = tours.hauteur(u.pos) + crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref());
@@ -56,13 +56,11 @@ impl Unites<'_> {
                 let types = state.catalogue.as_ref().map(|c| c.unites());
                 let infirmier = types.and_then(|t| t.get(usize::from(u.genre))).is_some_and(|t| t.infirmier);
                 let geste = scene.geste(u, vitesse, infirmier, hauteur > 0.0);
-                if geste == Geste::TirAGenou {
-                    a_genou.push(u.pos);
-                }
+                baisses.extend(geste.canon().map(|h| (u.pos, h)));
                 self.soldat(u, c, geste, modeles, gizmos);
             }
         }
-        dessiner_tirs(state, serveur, (&pt, &tours, &a_genou), gizmos);
+        dessiner_tirs(state, serveur, (&pt, &tours, &baisses), gizmos);
     }
 
     fn choisie(&self, u: &UniteVue) -> bool {
@@ -136,7 +134,9 @@ impl Unites<'_> {
         let personnage = modele_unite(self.state, u.genre).unwrap_or(DEFAUT);
         if modeles.fantassins.a_modele(personnage) {
             let modele = personnage.to_owned();
-            modeles.poses_fantassins.push(PoseFantassin { numero: u.numero, place: 0, modele, pieds: c, cap, geste });
+            let pente = if geste.allonge() { self.pente(u.pos, cap) } else { 0.0 };
+            let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds: c, cap, pente, geste };
+            modeles.poses_fantassins.push(pose);
             if !self.cercles {
                 // Le personnage seul.
             } else if mordue {
@@ -157,6 +157,13 @@ impl Unites<'_> {
                 gizmos.line(b - Vec3::new(x, -x, 0.0), b + Vec3::new(x, -x, 0.0), PAPIER);
             }
         }
+    }
+
+    /// Pente du sol en `p` dans le sens de `cap` (rad), sur la longueur d'un homme à terre ; à plat sans relief.
+    fn pente(&self, p: Pos, cap: f32) -> f32 {
+        let a = |d: f32| self.relief?.altitude(p.offset([d * cap.cos(), d * cap.sin()]));
+        let demi = 0.9;
+        a(demi).zip(a(-demi)).map_or(0.0, |(devant, derriere)| (devant - derriere).atan2(2.0 * demi))
     }
 
     /// Trait de l'unité choisie `u`, dessinée en `c`, vers son but : son itinéraire réel s'il est connu, sinon tout droit.

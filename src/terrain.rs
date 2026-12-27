@@ -11,6 +11,9 @@
 //! d'abord (le sol avant ce qui pose dessus), puis le plus proche de la caméra,
 //! le reste à l'image suivante.
 //!
+//! Le sol est maillé au pas de 4 m ; de près, le relief de 1 m de la tile s'y grave dans l'ombrage, sans un
+//! sommet de plus ([`fin`], [`crate::relief_fin`], B-01).
+//!
 //! Les bâtiments (B-02, [`crate::batiments`]) sont maillés à moins de 12 km,
 //! par morceaux de 250 m, en tâches de fond ; au-delà de 7 km, seul le bâti qui
 //! compte dans le paysage (ni annexes légères ni petites emprises), sans ombre
@@ -68,6 +71,7 @@ mod decodage;
 mod epaves;
 #[cfg(test)]
 mod essais;
+mod fin;
 mod maillage;
 mod maree;
 mod reception;
@@ -126,6 +130,8 @@ enum Tuile {
         classes: Option<Vec<u8>>,
         /// Matériau du sol de la tile et sa carte des classes.
         mat_sol: Option<(Handle<MatSol>, Handle<Image>)>,
+        /// Relief de 1 m que montre le sol de près (B-01).
+        fin: fin::Fin,
         /// Rang du département de la tile dans `paquets.bin` : il choisit le style (B-02).
         departement: usize,
         /// Bâtiments posés : morceaux, détails, dégâts montrés.
@@ -176,6 +182,7 @@ impl Tuile {
             bati: d.bati.map(Arc::new),
             classes: Some(d.classes),
             mat_sol: None,
+            fin: fin::Fin::default(),
             departement,
             pose: Box::default(),
             foret: d.foret.map(Box::new),
@@ -622,6 +629,7 @@ impl Plugin for TerrainPlugin {
                     bati_detail::habiller,
                     bati_detail::choisir,
                     maillage::mailler,
+                    (fin::demander, fin::poser).chain(),
                     maree::maree,
                     boisement::souffler,
                     boisement::saisonner,

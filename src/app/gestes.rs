@@ -5,11 +5,14 @@
 //! - Il bâtit à pied d'œuvre d'un chantier qui avance ; devant un chantier bloqué, il attend.
 //! - Entre deux gestes possibles (la pelle ou les mains, le tir debout ou un genou à terre), son numéro choisit : un groupe
 //!   n'est pas au garde-à-vous, et chacun garde le sien.
+//! - Une arme sur bipied ou servie à deux se tire à plat ventre, au loin et sans rien devant ; un fusil se recharge un
+//!   genou à terre, au bout de son chargeur ([`crate::chargeurs`]).
 
 use std::collections::HashMap;
 
+use beta1_common::catalogue::Catalogue;
 use beta1_common::emprise::Emprise;
-use beta1_common::protocol::{GenreAction, S_GRAVE, S_OPERE, Tache, TirVue, UniteVue};
+use beta1_common::protocol::{ConstructionVue, GenreAction, S_GRAVE, S_OPERE, Tache, TirVue, UniteVue};
 
 use super::*;
 use crate::fantassins::Geste;
@@ -21,11 +24,30 @@ const A_PIED_D_OEUVRE: f32 = 4.0;
 /// Un infirmier est au chevet d'un blessé à moins de cela (m).
 const CHEVET: f32 = 3.0;
 
+/// Un tireur ne se couche que pour une cible à plus de cela (m) : de près, il faut pouvoir se dégager.
+const AU_LOIN: f32 = 40.0;
+/// Rien à plat ventre à moins de cela d'une construction (m) : elle arrêterait ses balles.
+const DEGAGE: f32 = 3.0;
+
+/// Comment part un tir.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tir {
+    /// Le jet d'une lance à incendie.
+    Eau,
+    /// D'une arme qui se tire à plat ventre, sur une cible éloignée.
+    Couche,
+    Autre,
+}
+
 /// Ce qui se passe autour des soldats, relevé une fois par image.
 #[derive(Default)]
-pub(super) struct Scene {
-    /// D'où partent les tirs de la dernière seconde, et si c'est le jet d'une lance à incendie.
-    tirs: Vec<(Pos, bool)>,
+pub(super) struct Scene<'a> {
+    /// D'où partent les tirs de la dernière seconde.
+    tirs: Vec<(Pos, Tir)>,
+    /// Ceux qui rechargent, et où ils en sont, en 1/256.
+    rechargent: HashMap<u32, u8>,
+    /// Constructions et chantiers des tiles proches.
+    constructions: Option<(&'a Catalogue, &'a BTreeMap<TileId, Vec<ConstructionVue>>)>,
     /// Actions en cours, par numéro d'unité.
     actions: HashMap<u32, GenreAction>,
     /// Chantiers, réparations et démontages qui avancent.
@@ -34,12 +56,17 @@ pub(super) struct Scene {
     blesses: Vec<Pos>,
 }
 
-impl Scene {
-    /// Ce qui se passe dans `state` ; rien de loin (`pres` faux), où l'on ne voit pas les soldats.
-    pub(super) fn de(state: &ClientState, pres: bool) -> Scene {
+impl<'a> Scene<'a> {
+    /// Ce qui se passe dans `state` à l'instant `serveur` (s, à son heure) ; rien de loin (`pres` faux), où l'on ne voit
+    /// pas les soldats.
+    pub(super) fn de(state: &'a ClientState, pres: bool, serveur: f64) -> Scene<'a> {
         let Some(c) = state.catalogue.as_ref().filter(|_| pres) else { return Scene::default() };
         let recent = |recu: u64| state.tick_unites.saturating_sub(recu) < u64::from(TICKS_PER_SECOND);
-        let eau = |t: &TirVue| crate::state::munition_tir(c, t).is_some_and(|m| m.extinction.is_some());
+        let tir = |t: &TirVue| match crate::state::munition_tir(c, t) {
+            Some(m) if m.extinction.is_some() => Tir::Eau,
+            _ if crate::chargeurs::couche(c, t) && t.de.distance(t.vers()) > AU_LOIN => Tir::Couche,
+            _ => Tir::Autre,
+        };
         let chantiers = state.constructions.iter().flat_map(|(tile, l)| {
             l.iter().filter(|x| crate::constructions::avance(x)).filter_map(|x| {
                 let t = c.constructions().get(usize::from(x.genre))?;
@@ -47,7 +74,9 @@ impl Scene {
             })
         });
         Scene {
-            tirs: state.tirs.iter().filter(|(_, recu)| recent(*recu)).map(|(t, _)| (t.de, eau(t))).collect(),
+            tirs: state.tirs.iter().filter(|(_, recu)| recent(*recu)).map(|(t, _)| (t.de, tir(t))).collect(),
+            rechargent: state.chargeurs.rechargent(c, serveur),
+            constructions: Some((c, &state.constructions)),
             actions: state.actions.iter().map(|a| (a.numero, a.genre)).collect(),
             chantiers: chantiers.collect(),
             blesses: state.unites.iter().filter(|u| etendu(u)).map(|u| u.pos).collect(),
@@ -62,11 +91,15 @@ impl Scene {
         if etendu(u) {
             return Geste::Etendu;
         }
-        if let Some((_, eau)) = self.tirs.iter().find(|(p, _)| p.distance(u.pos) < TIREUR) {
-            return match eau {
-                true => Geste::Lance,
-                false if perche || u.numero.is_multiple_of(2) => Geste::Tir,
-                false => Geste::TirAGenou,
+        if let Some(part) = self.rechargent.get(&u.numero) {
+            return Geste::Recharge(*part);
+        }
+        if let Some((_, tir)) = self.tirs.iter().find(|(p, _)| p.distance(u.pos) < TIREUR) {
+            return match tir {
+                Tir::Eau => Geste::Lance,
+                Tir::Couche if !perche && self.degage(u.pos) => Geste::TirCouche,
+                _ if perche || u.numero.is_multiple_of(2) => Geste::Tir,
+                _ => Geste::TirAGenou,
             };
         }
         let au_chevet = || self.blesses.iter().any(|p| p.distance(u.pos) < CHEVET);
@@ -78,6 +111,16 @@ impl Scene {
             _ if infirmier && au_chevet() => Geste::AGenoux,
             _ => Geste::Attente,
         }
+    }
+
+    /// Aucune construction autour de `p`, dans sa tile.
+    fn degage(&self, p: Pos) -> bool {
+        let Some((c, tiles)) = self.constructions else { return true };
+        let autour = |x: &ConstructionVue| {
+            let t = c.constructions().get(usize::from(x.genre));
+            t.is_some_and(|t| Emprise::de(t, Pos { tile: p.tile, local: x.local }, x.cap).contient(p, DEGAGE))
+        };
+        !tiles.get(&p.tile).is_some_and(|l| l.iter().any(autour))
     }
 }
 
@@ -94,7 +137,8 @@ fn des_mains(a: GenreAction) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use beta1_common::protocol::{ActionVue, SanteVue};
+    use beta1_common::catalogue::Contenu;
+    use beta1_common::protocol::{ActionVue, BATIE, INTACTE, SanteVue};
 
     use super::*;
     use crate::commandement::tests::{BREST, u};
@@ -105,7 +149,7 @@ mod tests {
 
     #[test]
     fn en_route_il_marche_quoi_qu_il_fasse() {
-        let s = Scene { tirs: vec![(BREST, false)], ..Scene::default() };
+        let s = Scene { tirs: vec![(BREST, Tir::Autre)], ..Scene::default() };
         let blesse = UniteVue { sante: sante(S_GRAVE), ..u(1, 0, [0.0; 2]) };
         assert_eq!(s.geste(&blesse, 1.4, false, false), Geste::Marche);
         assert_eq!(s.geste(&blesse, 3.5, false, false), Geste::Course);
@@ -114,12 +158,51 @@ mod tests {
 
     #[test]
     fn il_tire_debout_ou_un_genou_a_terre() {
-        let s = Scene { tirs: vec![(BREST, false), (BREST.offset([50.0, 0.0]), true)], ..Scene::default() };
+        let s = Scene { tirs: vec![(BREST, Tir::Autre), (BREST.offset([50.0, 0.0]), Tir::Eau)], ..Scene::default() };
         assert_eq!(s.geste(&u(2, 0, [0.0; 2]), 0.0, false, false), Geste::Tir);
         assert_eq!(s.geste(&u(3, 0, [0.0; 2]), 0.0, false, false), Geste::TirAGenou);
         assert_eq!(s.geste(&u(3, 0, [0.0; 2]), 0.0, false, true), Geste::Tir, "en haut d'une tour, il voit debout");
         assert_eq!(s.geste(&u(3, 0, [50.0, 0.0]), 0.0, false, false), Geste::Lance);
         assert_eq!(s.geste(&u(3, 0, [20.0, 0.0]), 0.0, false, false), Geste::Attente);
+    }
+
+    #[test]
+    fn la_mitrailleuse_se_tire_a_plat_ventre() {
+        use crate::chargeurs::tests::{FUSIL, MITRAILLEUSE, armes, coup};
+        use crate::constructions::tests::types;
+        let catalogue = Catalogue::new(Contenu { constructions: types(), ..armes().contenu().clone() }).unwrap();
+        let tir = |arme, loin, constructions: BTreeMap<_, _>| {
+            let s = ClientState {
+                catalogue: Some(catalogue.clone()),
+                tirs: vec![(coup(BREST, loin, arme), 0)],
+                constructions,
+                ..ClientState::default()
+            };
+            [false, true].map(|perche| Scene::de(&s, true, 0.0).geste(&u(2, 1, [0.0; 2]), 0.0, false, perche))
+        };
+        let rien = BTreeMap::new;
+        assert_eq!(tir(MITRAILLEUSE, 80.0, rien()), [Geste::TirCouche, Geste::Tir], "pas en haut d'une tour");
+        assert_eq!(tir(MITRAILLEUSE, 20.0, rien())[0], Geste::Tir, "de près, il reste sur ses pieds");
+        assert_eq!(tir(FUSIL, 80.0, rien())[0], Geste::Tir);
+        let sacs = ConstructionVue {
+            numero: 1,
+            genre: 0,
+            local: BREST.offset([2.0, 0.0]).local,
+            cap: 0,
+            niveau: 0,
+            avancement: BATIE,
+            drapeaux: 0,
+            vie: INTACTE,
+        };
+        assert_eq!(tir(MITRAILLEUSE, 80.0, [(BREST.tile, vec![sacs])].into())[0], Geste::Tir, "derrière un muret");
+    }
+
+    #[test]
+    fn il_recharge_avant_de_tirer_encore() {
+        let s = Scene { tirs: vec![(BREST, Tir::Autre)], rechargent: [(2, 90)].into(), ..Scene::default() };
+        assert_eq!(s.geste(&u(2, 1, [0.0; 2]), 0.0, false, false), Geste::Recharge(90));
+        assert_eq!(s.geste(&u(4, 1, [0.0; 2]), 0.0, false, false), Geste::Tir);
+        assert_eq!(s.geste(&u(2, 1, [0.0; 2]), 3.0, false, false), Geste::Course, "en route, il court");
     }
 
     #[test]
@@ -155,9 +238,9 @@ mod tests {
             actions: vec![ActionVue { numero: 1, genre: GenreAction::Emballage, part: 10 }],
             ..ClientState::default()
         };
-        let scene = Scene::de(&s, true);
+        let scene = Scene::de(&s, true, 0.0);
         assert_eq!(scene.geste(&s.unites[0], 0.0, false, false), Geste::AGenoux);
         assert_eq!(scene.blesses, [BREST.offset([8.0, 0.0])]);
-        assert!(Scene::de(&s, false).actions.is_empty(), "de loin, on ne les voit pas");
+        assert!(Scene::de(&s, false, 0.0).actions.is_empty(), "de loin, on ne les voit pas");
     }
 }
