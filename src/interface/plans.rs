@@ -8,12 +8,12 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, Plan, TypeConstruction};
+use beta1_common::catalogue::{Catalogue, Categorie, IdRessource, IdUnite, Plan, TypeConstruction};
 use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::DepotVue;
 
-use super::construction::{Ligne, REMBLAI_DIT, a_portee, duree};
+use super::construction::{Ligne, REMBLAI_DIT, a_portee, duree, ligne_grue};
 use crate::charte::*;
 use crate::constructions::Placement;
 use crate::constructions::plan::PlanPose;
@@ -175,6 +175,12 @@ pub(super) fn lignes_plan(
         0 => ("Choisis".to_owned(), "aucun : il attendra qu'on en envoie".to_owned(), CUIVRE),
         n => ("Choisis".to_owned(), format!("{n} dans la sélection"), PAPIER),
     });
+    // Ce que le plan a de murs de béton ou de conteneurs se lève.
+    if types.iter().any(|x| x.1.levage) {
+        let engin = |g: &&u16| c.unite(IdUnite(**g)).is_some_and(|u| u.vehicule.is_some());
+        let leve = |g: &u16| types.iter().any(|(_, t, _)| t.levage && t.batisseurs.contains(&IdUnite(*g)));
+        l.push(ligne_grue(choisies.iter().filter(engin).any(leve)));
+    }
     if let Some((n @ 1.., raison)) = sous.map(PlanPose::impossibles) {
         l.push((format!("Impossibles ici : {n}. {}.", raison.unwrap_or_default()), String::new(), KO));
     }

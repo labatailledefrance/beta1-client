@@ -8,7 +8,8 @@
 //! Le client ne simule pas la fumée, il la retrouve : le shader remonte le vent depuis chaque point jusqu'à la **carte
 //! des feux**, refaite ici chaque seconde depuis ce qui brûle ([`crate::fumee`]). Elle dit, par maille de
 //! 250 m, la part en feu et la hauteur que la fumée a eu le temps d'atteindre : une colonne monte avec son feu et se
-//! dissipe après lui ; celle d'un incendie déjà ancien quand on y arrive est entière tout de suite.
+//! dissipe après lui ; celle d'un incendie déjà ancien quand on y arrive est entière tout de suite. La même colonne fait
+//! de l'ombre au sol, de près comme de loin.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +23,7 @@ use beta1_common::tempete::{Comptes, MAILLES};
 use crate::app::{GlobeRes, StateRes, VueRes};
 use crate::fumee::Foyers;
 use crate::options::Graphismes;
-use crate::relief::VISIBLE;
+use crate::relief::{VISIBLE, part_de_carte};
 use crate::terrain::Terrain;
 use crate::volumes::{FeuxVolumes, Volumes, demi_flottant};
 use crate::vue::{Vue, lisse};
@@ -55,6 +56,8 @@ const TRAINE: f32 = 2750.0;
 const VENT_TRAINE: f32 = 8.0;
 /// Temps que la fumée met à suivre un vent qui tourne (s).
 const SUIVI: f32 = 20.0;
+/// Part de la lumière du sol que retire l'ombre d'une fumée épaisse, par ciel clair.
+const OMBRE: f32 = 0.55;
 /// Le bruit de la fumée se répète à cette distance (m) : multiple de ses périodes dans `volumes.wesl` (2 000, 1 500,
 /// 1 000 et 250 m).
 const REPETITION: i64 = 6000;
@@ -97,6 +100,8 @@ pub(crate) struct Panaches {
     /// Vent qui penche les colonnes (m/s, repère du rendu), et chemin de leurs volutes (m, à [`REPETITION`] près).
     vent: Vec2,
     defile: Vec3,
+    /// Part de la lumière du sol que retire leur ombre, le jour (0 à 1).
+    ombre: f32,
     /// Temps depuis la dernière carte (s).
     depuis: f32,
 }
@@ -111,6 +116,7 @@ impl Default for Panaches {
             base: 0.0,
             vent: Vec2::ZERO,
             defile: Vec3::ZERO,
+            ombre: 0.0,
             depuis: PERIODE,
         }
     }
@@ -126,6 +132,13 @@ fn hauteur(autour: f32, base: f32) -> f32 {
 /// rosée, lui-même d'un degré par 5 % qui manquent.
 fn condensation(humidite: u8) -> f32 {
     (25.0 * (100.0 - f32::from(humidite.min(100)))).max(400.0)
+}
+
+/// Ce que l'ombre d'une fumée retire de la lumière du sol, de jour, sous cette nébulosité (%) et vue de `distance` m :
+/// un ciel bouché n'a presque plus d'ombres, la carte jamais (C-02).
+fn ombre(nuages: u8, distance: f32) -> f32 {
+    let couvert = f32::from(nuages.min(100)) / 100.0;
+    OMBRE * (1.0 - 0.8 * couvert * couvert) * (1.0 - part_de_carte(distance))
 }
 
 /// Moyenne de chaque maille et de ses voisines à deux rangs, les plus proches pesant le plus.
@@ -267,6 +280,7 @@ impl Panaches {
         let origine = Vec2::from(v.origine_modulo(REPETITION)).extend(0.0);
         u.volutes = (origine - self.defile).map(|x| x.rem_euclid(REPETITION as f32)).extend(self.base);
         u.vent_feux = self.vent.extend(MONTEE).extend(e.sols[0]);
+        u.defile.z = self.ombre * u.soleil.w;
     }
 }
 
@@ -292,6 +306,7 @@ pub(crate) fn suivre(
         }
         return;
     };
+    panaches.ombre = ombre(s.meteo.nuages, distance);
     let dt = temps.delta_secs();
     let (est, nord) = crate::ciel::repere(v.centre.tile.zone(), g);
     let [e, n] = s.meteo.vent_a(panaches.etendue.map_or(1000.0, |e| e.haut / 2.0));
@@ -433,6 +448,25 @@ mod tests {
         let mut u = Volumes { relief: Vec4::new(16_000.0, 1.0, 0.0, 0.0), ..Volumes::default() };
         p.poser(&mut u, &Vue::new(vue));
         assert_eq!(u.feux, Vec4::ZERO);
+    }
+
+    #[test]
+    fn la_fumee_fait_de_l_ombre_le_jour_mais_pas_sur_la_carte() {
+        assert_eq!((ombre(0, 500.0), ombre(0, VISIBLE)), (OMBRE, 0.0));
+        assert!(ombre(100, 500.0) < 0.3 * OMBRE);
+        let (mut p, feux) = incendie(0.4, true);
+        p.ombre = ombre(0, 500.0);
+        let vue = Pos { tile: T, local: [0.0; 2] };
+        let posee = |p: &Panaches, jour: f32| {
+            let mut u = Volumes { soleil: Vec4::new(0.0, 0.0, 1.0, jour), ..Volumes::default() };
+            p.poser(&mut u, &Vue::new(vue));
+            u.defile.z
+        };
+        assert_eq!(posee(&p, 1.0), 0.0, "sans fumée");
+        p.avancer(&feux, 1.0);
+        p.image(vue, |_| Some(0.0));
+        assert_eq!(posee(&p, 1.0), OMBRE);
+        assert!(posee(&p, 0.02) < 0.02, "la nuit");
     }
 
     #[test]

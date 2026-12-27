@@ -9,7 +9,7 @@
 //! 2. **Reprojection** : chaque pixel non recalculé reprend l'historique là où ce point du volume
 //!    était à l'image précédente (borné par ses voisins frais : pas de traînée), sinon son voisin
 //!    frais ; tout est recalculé quand l'image change d'un coup (éclair, saut de caméra) ;
-//! 3. **Composition**, en pleine résolution : scène × ombre des nuages au sol × transmission + lumière, puis
+//! 3. **Composition**, en pleine résolution : scène × ombre des nuages et des fumées au sol × transmission + lumière, puis
 //!    le halo de la boule de feu.
 //!
 //! Sources de densité : les boules de feu et leurs champignons (`crate::nucleaire`), la couche
@@ -97,7 +97,8 @@ pub struct Volumes {
     pub eclair: Vec4,
     /// Couche nuageuse : seuil du bruit (0 à 1), base, sommet (m), 1 s'il y en a une.
     pub couche: Vec4,
-    /// Du repère du rendu à celui du bruit des nuages (m) ; zw : -.
+    /// Du repère du rendu à celui du bruit des nuages (m) ; z : part de la lumière du sol que retire l'ombre d'une
+    /// fumée d'incendie ; w : -.
     pub defile: Vec4,
     /// Carte du relief et des feux autour du point zéro : demi-côté (m), feux (1 si la carte en
     /// porte), rayon de la fumée de l'éclair (m), âge de la carte (s).
@@ -350,6 +351,7 @@ fn pipeline(
                 texture_depth_2d(),
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
+                texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -562,6 +564,7 @@ pub(crate) fn passe(
             prof,
             &p.bruit,
             &p.lineaire,
+            &carte_feux.texture_view,
         )),
     );
     dessiner(&mut ctx, "volumes_compose", &[effacer(post.destination)], pl_compose, (&bg, idx.index()));
@@ -708,8 +711,14 @@ mod tests {
         assert_eq!(bloc(volumes, "struct Volumes {"), bloc(temps, "struct Volumes {"));
         assert_eq!(bloc(volumes, "struct Nuee {"), bloc(compose, "struct Nuee {"));
         assert_eq!(bloc(volumes, "struct Nuee {"), bloc(temps, "struct Nuee {"));
-        // Les nuages et leur ombre sont au même endroit.
-        assert_eq!(bloc(volumes, "fn forme("), bloc(compose, "fn forme("));
+        // Les nuages, les fumées et leurs ombres sont au même endroit.
+        for commun in ["fn forme(", "fn sat(", "fn feux_en(", "struct Panache {", "fn panache(", "fn condensee("] {
+            assert_eq!(bloc(volumes, commun), bloc(compose, commun));
+        }
+        for sigma in ["const SIGMA_PANACHE", "const SIGMA_PYROCUMULUS"] {
+            let ligne = |s: &str| s.lines().find(|l| l.starts_with(sigma)).map(str::to_owned);
+            assert!(ligne(volumes).is_some() && ligne(volumes) == ligne(compose), "{sigma}");
+        }
     }
 
     /// Un shader refusé ne se verrait qu'à l'écran : la passe disparaît, sans erreur du jeu.

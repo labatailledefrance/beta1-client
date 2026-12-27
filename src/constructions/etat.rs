@@ -52,12 +52,15 @@ fn part(c: &ConstructionVue) -> u8 {
 /// Un ouvrage qui avance.
 pub(crate) const EN_TRAVAUX: &str = "en travaux";
 
-/// Ce qui se passe sur un ouvrage, en mots.
-fn travaux(c: &ConstructionVue) -> &'static str {
+/// Ce qui se passe sur un ouvrage, en mots ; `levage` : ses éléments ne se posent ni ne s'enlèvent sans une grue, qui
+/// vaut à elle seule plus que le minimum de bâtisseurs. S'il en manque, c'est donc elle.
+fn travaux(c: &ConstructionVue, levage: bool) -> &'static str {
     if c.drapeaux & C_MATERIAUX != 0 {
         "attend une livraison"
     } else if c.drapeaux & C_OCCUPEE != 0 {
         "emprise occupée"
+    } else if c.drapeaux & C_BATISSEURS != 0 && levage && Ouvrage::de(c) != Some(Ouvrage::Reparation) {
+        "attend une grue"
     } else if c.drapeaux & C_BATISSEURS != 0 {
         "attend les bâtisseurs"
     } else {
@@ -67,25 +70,25 @@ fn travaux(c: &ConstructionVue) -> &'static str {
 
 /// Des bâtisseurs y travaillent en ce moment, et rien ne les arrête.
 pub(crate) fn avance(c: &ConstructionVue) -> bool {
-    Ouvrage::de(c).is_some() && travaux(c) == EN_TRAVAUX
+    Ouvrage::de(c).is_some() && travaux(c, false) == EN_TRAVAUX
 }
 
-/// État d'un ouvrage, en mots.
-pub(crate) fn etat_ouvrage(c: &ConstructionVue) -> String {
+/// État d'un ouvrage, en mots ; `levage` : il lui faut une grue.
+pub(crate) fn etat_ouvrage(c: &ConstructionVue, levage: bool) -> String {
     let nom = Ouvrage::de(c).map_or("Bâtie", Ouvrage::nom);
     let bloque = if c.drapeaux & C_BLOQUE != 0 { " · bloqué" } else { "" };
-    format!("{nom} · {} % · {}{bloque}", u32::from(part(c)) * 100 / 255, travaux(c))
+    format!("{nom} · {} % · {}{bloque}", u32::from(part(c)) * 100 / 255, travaux(c, levage))
 }
 
 /// Barre de progression d'une construction : son nom, sa part (0 à 100) et ce qui s'y passe ;
-/// endommagée, sans personne pour la réparer, sa barre de vie. `None` : rien à y faire.
-pub(crate) fn barre(c: &ConstructionVue) -> Option<(&'static str, f32, Option<&'static str>)> {
+/// endommagée, sans personne pour la réparer, sa barre de vie. `levage` : il lui faut une grue. `None` : rien à y faire.
+pub(crate) fn barre(c: &ConstructionVue, levage: bool) -> Option<(&'static str, f32, Option<&'static str>)> {
     let o = Ouvrage::de(c)?;
     let part = f32::from(part(c)) / 255.0 * 100.0;
     if o == Ouvrage::Reparation && c.drapeaux & C_BATISSEURS != 0 {
         return Some(("Barre de vie", part, None));
     }
-    Some((o.nom(), part, Some(travaux(c))))
+    Some((o.nom(), part, Some(travaux(c, levage))))
 }
 
 /// Pictogramme de la cause d'un ouvrage bloqué (`icones/chantiers/<id>.png`) : il lui manque
@@ -122,7 +125,7 @@ mod tests {
         assert_eq!(cause_blocage(&c(C_MATERIAUX)), Some("materiaux"));
         assert_eq!(cause_blocage(&c(C_OCCUPEE | C_BLOQUE)), Some("emprise-occupee"));
         assert_eq!(cause_blocage(&chantier(BATIE, 0)), None);
-        assert!(etat_ouvrage(&c(C_MATERIAUX | C_BLOQUE)).ends_with("attend une livraison · bloqué"));
+        assert!(etat_ouvrage(&c(C_MATERIAUX | C_BLOQUE), false).ends_with("attend une livraison · bloqué"));
         // Une réparation sans matériaux à portée est bloquée comme un chantier.
         let abimee = ConstructionVue { vie: 100, ..chantier(BATIE, C_MATERIAUX) };
         assert_eq!(cause_blocage(&abimee), Some("materiaux"));
@@ -130,23 +133,34 @@ mod tests {
 
     #[test]
     fn etats_des_ouvrages() {
-        assert_eq!(etat_ouvrage(&chantier(51, 0)), "Chantier · 20 % · en travaux");
-        assert_eq!(etat_ouvrage(&chantier(51, C_MATERIAUX | C_BATISSEURS)), "Chantier · 20 % · attend une livraison");
+        assert_eq!(etat_ouvrage(&chantier(51, 0), false), "Chantier · 20 % · en travaux");
+        assert_eq!(
+            etat_ouvrage(&chantier(51, C_MATERIAUX | C_BATISSEURS), true),
+            "Chantier · 20 % · attend une livraison"
+        );
         // Un démontage avance quand le travail se défait.
         assert_eq!(
-            etat_ouvrage(&chantier(BATIE, C_DEMONTAGE | C_BATISSEURS)),
+            etat_ouvrage(&chantier(BATIE, C_DEMONTAGE | C_BATISSEURS), false),
             "Démontage · 0 % · attend les bâtisseurs"
         );
-        assert_eq!(etat_ouvrage(&chantier(51, C_DEMONTAGE)), "Démontage · 80 % · en travaux");
+        assert_eq!(etat_ouvrage(&chantier(51, C_DEMONTAGE), true), "Démontage · 80 % · en travaux");
+        // Ce qui se lève attend sa grue, sauf pour une réparation.
+        for (sans, attend) in [
+            (chantier(0, C_BATISSEURS), "attend une grue"),
+            (chantier(BATIE, C_DEMONTAGE | C_BATISSEURS), "attend une grue"),
+            (ConstructionVue { vie: 100, ..chantier(BATIE, C_BATISSEURS) }, "attend les bâtisseurs"),
+        ] {
+            assert!(etat_ouvrage(&sans, true).ends_with(attend), "{}", etat_ouvrage(&sans, true));
+        }
     }
 
     #[test]
     fn barres_des_constructions() {
-        assert_eq!(barre(&chantier(BATIE, 0)), None, "bâtie et intacte");
+        assert_eq!(barre(&chantier(BATIE, 0), false), None, "bâtie et intacte");
         let abimee = |drapeaux| ConstructionVue { vie: 51, ..chantier(BATIE, drapeaux) };
-        assert_eq!(barre(&abimee(C_BATISSEURS)), Some(("Barre de vie", 20.0, None)));
-        assert_eq!(barre(&abimee(0)), Some(("Réparation", 20.0, Some(EN_TRAVAUX))));
-        assert_eq!(barre(&chantier(0, 0)), Some(("Chantier", 0.0, Some(EN_TRAVAUX))));
+        assert_eq!(barre(&abimee(C_BATISSEURS), false), Some(("Barre de vie", 20.0, None)));
+        assert_eq!(barre(&abimee(0), false), Some(("Réparation", 20.0, Some(EN_TRAVAUX))));
+        assert_eq!(barre(&chantier(0, 0), false), Some(("Chantier", 0.0, Some(EN_TRAVAUX))));
     }
 
     #[test]

@@ -107,7 +107,7 @@ impl Nuages {
     pub fn poser(&self, u: &mut Volumes, v: &Vue, jour: f32) {
         let Some(c) = self.couche.filter(|c| c.couverture >= CLAIR) else { return };
         u.couche = Vec4::new(seuil(c.couverture), c.base, c.sommet, 1.0);
-        u.defile = self.decalage(v).extend(0.0).extend(0.0);
+        u.defile = self.decalage(v).extend(u.defile.z).extend(0.0);
         let [x, y] = v.monde(v.centre);
         // Sous un ciel bouché, plus de soleil à cacher : tout est déjà à l'ombre.
         let ombre = OMBRE * jour * (1.0 - c.couverture * c.couverture);

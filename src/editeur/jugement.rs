@@ -182,6 +182,7 @@ pub(in crate::editeur) mod tests {
             batisseurs: vec![IdUnite(0)],
             regiments: vec![],
             batisseurs_min: 1,
+            levage: false,
             duree: 60.0,
             remblai: 240.0,
             portee_materiaux: 300.0,
