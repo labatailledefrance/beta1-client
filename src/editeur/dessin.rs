@@ -14,7 +14,7 @@ use super::document::{Detail, Lieu, Rectangle, lieu_de, pos_de};
 use super::flotte::Spot;
 use super::placement::troupes;
 use super::types::Types;
-use crate::app::sol;
+use crate::app::{TRACES, pied, sol};
 use crate::terrain::Terrain;
 use crate::vehicules::{PoseVehicule, SITE_ROUTE, VehiculesRes, Vol};
 
@@ -43,6 +43,11 @@ pub(super) struct Dessin<'a, 'g, 'w, 's> {
 impl Dessin<'_, '_, '_, '_> {
     fn sol(&self, p: Pos) -> Vec3 {
         sol(self.v, self.relief, p)
+    }
+
+    /// Où se pose un modèle en `p`.
+    fn pied(&self, p: Pos) -> Vec3 {
+        pied(self.v, self.relief, p)
     }
 
     /// Un modèle prêt et visible (sur le relief) : son nom.
@@ -99,7 +104,7 @@ impl Dessin<'_, '_, '_, '_> {
                     }
                 }
             }
-            Detail::Aeronef { genre, .. } => self.aeronef(cle, genre, c, radians, couleur, choisi),
+            Detail::Aeronef { genre, .. } => self.aeronef(cle, genre, self.pied(p), radians, couleur, choisi),
             Detail::Construction { .. } => {
                 // Le modèle est dessiné par le client (PosesConstructions) ; ici, le contour,
                 // visible aussi de loin, et le sens de l'axe.
@@ -122,7 +127,7 @@ impl Dessin<'_, '_, '_, '_> {
                         numero: numero((cle, &modele)),
                         voiture: 0,
                         modele,
-                        centre: c,
+                        centre: self.pied(p),
                         cap: radians,
                         echelle: 1.0,
                         vol: None,
@@ -207,7 +212,7 @@ impl Dessin<'_, '_, '_, '_> {
 
     /// Un aéronef du type `genre` posé en `pied`, tourné de `radians` : son modèle, sinon un cercle et un trait.
     fn aeronef(&mut self, cle: &impl Hash, genre: &str, pied: Vec3, radians: f32, couleur: Color, choisi: bool) {
-        let px = self.v.echelle;
+        let (px, c) = (self.v.echelle, pied + Vec3::Z * TRACES);
         let t = self.types.aeronefs.get(genre);
         if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
             self.poses.push(PoseVehicule {
@@ -224,31 +229,30 @@ impl Dessin<'_, '_, '_, '_> {
             });
         } else {
             let r = (6.0 * px).max(7.0);
-            self.gizmos.circle(Isometry3d::from_translation(pied), r, couleur).resolution(24);
-            self.gizmos.line(pied, pied + tourne(radians, r * 1.6, 0.0), couleur);
+            self.gizmos.circle(Isometry3d::from_translation(c), r, couleur).resolution(24);
+            self.gizmos.line(c, c + tourne(radians, r * 1.6, 0.0), couleur);
         }
         if choisi {
-            self.gizmos.circle(Isometry3d::from_translation(pied), (8.0 * px).max(10.0), couleur).resolution(32);
+            self.gizmos.circle(Isometry3d::from_translation(c), (8.0 * px).max(10.0), couleur).resolution(32);
         }
     }
 
     /// Un aéronef sur le pont de son navire.
     pub(super) fn au_pont(&mut self, cle: &impl Hash, genre: &str, spot: Spot, couleur: Color, choisi: bool) {
-        let pied = self.sol(spot.pos) + Vec3::Z * spot.hauteur;
+        let pied = self.pied(spot.pos) + Vec3::Z * spot.hauteur;
         self.aeronef(cle, genre, pied, cap_radians(spot.cap), couleur, choisi);
     }
 
     /// Un membre d'un groupe ou d'une formation : son modèle, sinon son gabarit (véhicule) ou un cercle.
     fn membre(&mut self, cle: &impl Hash, unite: &str, p: Pos, radians: f32, couleur: Color) {
-        let pied = self.sol(p);
-        let px = self.v.echelle;
+        let (px, c) = (self.v.echelle, self.sol(p));
         let t = self.types.unites.get(unite);
         if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
             self.poses.push(PoseVehicule {
                 numero: numero((cle, &modele)),
                 voiture: 0,
                 modele,
-                centre: pied,
+                centre: self.pied(p),
                 cap: radians,
                 echelle: 1.0,
                 vol: None,
@@ -260,10 +264,10 @@ impl Dessin<'_, '_, '_, '_> {
             // Gabarit au sol, au cap du groupe (comme au déploiement).
             let [l, w] = t.gabarit.map(|x| x.max(4.0 * px) / 2.0);
             let coins = [[l, w], [-l, w], [-l, -w], [l, -w], [l, w]];
-            self.gizmos.linestrip(coins.map(|[x, y]| pied + tourne(radians, x, y)), couleur);
-            self.gizmos.line(pied, pied + tourne(radians, l * 1.4, 0.0), couleur);
+            self.gizmos.linestrip(coins.map(|[x, y]| c + tourne(radians, x, y)), couleur);
+            self.gizmos.line(c, c + tourne(radians, l * 1.4, 0.0), couleur);
         } else {
-            self.gizmos.circle(Isometry3d::from_translation(pied), (3.0 * px).max(0.5), couleur).resolution(10);
+            self.gizmos.circle(Isometry3d::from_translation(c), (3.0 * px).max(0.5), couleur).resolution(10);
         }
     }
 

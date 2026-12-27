@@ -12,7 +12,7 @@ use beta1_common::affichage::civils::Civils;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Passant, Sortie};
 
-use crate::app::{EtapeImage, Extrapolees, SelectionRes, StateRes, TempsDuJeu, sol};
+use crate::app::{EtapeImage, Extrapolees, SelectionRes, StateRes, TempsDuJeu, pied};
 use crate::charte::{PANNEAU, PAPIER, Style};
 use crate::etiquettes::Regard;
 use crate::extrapolation::secondes;
@@ -137,7 +137,7 @@ fn montrer(
             if !fantassins.a_modele(modele) {
                 continue;
             }
-            let pieds = sol(v, Some(&*regard.terrain), pos) - Vec3::Z * 0.3;
+            let pieds = pied(v, Some(&*regard.terrain), pos);
             let (numero, modele) = (p.numero | POSE, modele.to_owned());
             poses.0.push(PoseFantassin { numero, place: 0, modele, pieds, cap, pente: 0.0, geste: Geste::Marche });
             let ecart = curseur.zip(regard.place(pieds + Vec3::Z * CORPS)).map(|(c, e)| c.distance(e));

@@ -26,7 +26,7 @@ use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
 use crate::constructions::Ouvrage;
 use crate::interface::saisie::{SaisieOrdre, Transbordement};
-use crate::selection::{self, RAYON_AERONEF, RAYON_VEHICULE};
+use crate::selection::{self, RAYON_AERONEF};
 use crate::state::ClientState;
 use crate::terrain::Terrain;
 use crate::textes::minuscule;
@@ -860,7 +860,8 @@ impl<'a> Contexte<'a> {
 
     /// Tout ce qu'un clic peut choisir.
     pub fn cibles(&self) -> Vec<selection::Cible> {
-        let mut v = selection::cibles(&self.state.unites, &self.state.aeronefs);
+        let c = self.state.catalogue.as_ref();
+        let mut v = selection::cibles(&self.state.unites, &self.state.aeronefs, c);
         // Un aéronef sur un pont est au-dessus de la mer, un tireur sur sa tour au-dessus du sol : on les vise là où le
         // rayon de l'œil qui passe par eux touche la mer, ou le sol.
         if let Some((oeil, z)) = self.oeil {
@@ -879,7 +880,6 @@ impl<'a> Contexte<'a> {
             }
         }
         v.extend(selection::cibles_munitions(&self.state.munitions, |n| self.ex.position(n)));
-        let c = self.state.catalogue.as_ref();
         v.extend(selection::cibles_navires(&self.state.navires, c, |n| self.ex.position(n)));
         v.extend(crate::trains::cibles(&self.state.trains, self.ex));
         v
@@ -999,7 +999,8 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
             let h = Vec3::Z * if s.relief.is_some() { s.ex.hauteur(*n).unwrap_or(0.0) } else { 0.0 };
             if let Some(u) = state.unites.iter().find(|u| u.numero == *n) {
                 let en_haut = Vec3::Z * s.tours.hauteur(u.pos);
-                cercle(ici(u.pos) + en_haut, if u.vehicule.is_some() { RAYON_VEHICULE * 1.7 } else { 1.3 });
+                let vehicule = || selection::rayon_vehicule(state.catalogue.as_ref(), u.genre) * 1.7;
+                cercle(ici(u.pos) + en_haut, if u.vehicule.is_some() { vehicule() } else { 1.3 });
             } else if let Some(a) = state.aeronefs.iter().find(|a| a.numero == *n) {
                 cercle(ici(a.pos) + h, RAYON_AERONEF * 1.4);
             } else if let Some(x) = state.navires.iter().find(|x| x.numero == *n) {

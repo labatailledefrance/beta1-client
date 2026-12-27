@@ -187,7 +187,7 @@ pub(crate) fn afficher_plateformes(
     for x in &descentes {
         let en_vol = x.en_vol;
         // Au cap qu'elle garde au sol, une fois construction.
-        let t = Transform::from_translation(crate::app::sol(v, Some(&terrain), x.pos) + Vec3::Z * x.hauteur)
+        let t = Transform::from_translation(crate::app::pied(v, Some(&terrain), x.pos) + Vec3::Z * x.hauteur)
             .with_rotation(Quat::from_rotation_z(cap_radians(x.cap)));
         match p.posees.get(&x.cle) {
             Some((racine, vol)) if *vol == en_vol => {

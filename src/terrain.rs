@@ -584,15 +584,15 @@ impl Terrain {
         creuse.trous.as_ref().is_some_and(|t| t.remuee(p.local))
     }
 
-    /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, si sa tile est chargée ; sur un pont du génie, celle
-    /// de son tablier.
+    /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, si sa tile est chargée ; sur un pont du génie, une
+    /// piste sommaire ou un emplacement d'avion, celle de son dessus.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         let trous = match self.tiles.get(&p.tile) {
             Some(Tuile::Prete { creuse, .. }) => creuse.trous.as_ref(),
             _ => None,
         };
-        let sol = self.altitude_d_avant(p)? + trous.map_or(0.0, |t| t.denivele(p.local));
-        Some(self.tabliers.altitude(p).map_or(sol, |t| t.max(sol)))
+        let avant = self.altitude_d_avant(p)?;
+        Some(self.tabliers.dessus(p, avant + trous.map_or(0.0, |t| t.denivele(p.local, avant))))
     }
 
     /// Altitude du sol (m) en `p` avant tout cratère ou terrassement : celle des constructions, qu'un cratère voisin ne

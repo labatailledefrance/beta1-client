@@ -271,8 +271,10 @@ fn section(p: &mut ChildSpawnerCommands, s: &Section) {
                 Some(_) => (format!("› {}", l.nom), AMI),
                 None => (l.nom.clone(), DOUX),
             };
+            // Le nom garde sa largeur, sauf s'il prend presque toute la ligne : c'est la valeur qui passe à la suite.
+            let au_nom = Node { flex_shrink: 0.0, max_width: percent(60), ..default() };
             let mut ligne =
-                c.spawn((noeud, children![texte(nom, 17.0, couleur), texte(l.valeur.clone(), 17.0, PAPIER)]));
+                c.spawn((noeud, children![(texte(nom, 17.0, couleur), au_nom), texte(l.valeur.clone(), 17.0, PAPIER)]));
             if let Some(e) = l.lien {
                 let cadre = (BackgroundColor(CADRE), BorderColor::all(TRAIT));
                 ligne.insert((Aller::Lien(e), RelativeCursorPosition::default(), cadre));

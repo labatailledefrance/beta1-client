@@ -125,6 +125,7 @@ pub mod sol;
 pub mod soutes;
 pub mod state;
 pub mod symboles;
+pub mod tabliers;
 pub mod tas;
 pub mod terrassements;
 pub mod territoires;

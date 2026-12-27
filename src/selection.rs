@@ -20,10 +20,12 @@ use beta1_common::protocol::{
 
 /// Rayon d'un aéronef pour le clic (m) : celui de son rotor.
 pub const RAYON_AERONEF: f32 = 8.0;
-/// Rayon d'un véhicule terrestre pour le clic (m).
+/// Rayon d'un véhicule terrestre dont on ne connaît pas le gabarit (m).
 pub const RAYON_VEHICULE: f32 = 4.0;
+/// Rayon d'un engin étroit (moto, robot), pour qu'on le vise encore (m).
+const ETROIT: f32 = 2.0;
 
-/// Ce qu'on peut choisir : numéro, position, rayon propre (m) ; un navire est allongé.
+/// Ce qu'on peut choisir : numéro, position, rayon propre (m) ; un navire ou un véhicule est allongé.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cible {
     /// Numéro (celui des ordres).
@@ -33,7 +35,7 @@ pub struct Cible {
     /// Rayon propre, ajouté à celui du clic.
     pub rayon: f32,
     /// Demi-axe (m) : la cible est à `rayon` du segment de `pos - axe` à `pos + axe`, la coque
-    /// d'un navire ; nul pour un disque.
+    /// d'un navire ou la caisse d'un véhicule ; nul pour un disque.
     pub axe: [f32; 2],
     /// Prioritaire quand le clic tombe dessus : un aéronef posé sur le pont d'un navire, plutôt
     /// que le navire.
@@ -50,14 +52,36 @@ impl Cible {
     }
 }
 
+/// Demi-axe (m) d'une cible allongée de cap `cap`, `demi` de son centre à chaque bout.
+fn demi_axe(cap: u8, demi: f32) -> [f32; 2] {
+    let (s, c) = cap_radians(cap).sin_cos();
+    [c * demi, s * demi]
+}
+
+/// Longueur et largeur d'un type de véhicule terrestre (m).
+fn gabarit(c: Option<&Catalogue>, genre: u16) -> (f32, f32) {
+    let vehicule = c.and_then(|c| c.unites().get(usize::from(genre))?.vehicule.as_ref());
+    vehicule.map_or((2.0 * RAYON_VEHICULE, 2.0 * RAYON_VEHICULE), |v| (v.longueur, v.largeur))
+}
+
+/// Rayon du cercle qui entoure un véhicule terrestre (m) : la moitié de sa longueur.
+pub fn rayon_vehicule(c: Option<&Catalogue>, genre: u16) -> f32 {
+    (gabarit(c, genre).0 / 2.0).max(ETROIT)
+}
+
+/// Le véhicule terrestre `u`, comme cible du clic : sa caisse.
+pub fn cible_vehicule(u: &UniteVue, c: Option<&Catalogue>) -> Cible {
+    let (longueur, largeur) = gabarit(c, u.genre);
+    let rayon = (largeur / 2.0).max(ETROIT);
+    let axe = demi_axe(u.cap, (longueur / 2.0 - rayon).max(0.0));
+    Cible { numero: u.numero, pos: u.pos, rayon, axe, priorite: false }
+}
+
 /// Unités et aéronefs, comme cibles du clic.
-pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue]) -> Vec<Cible> {
-    let u = unites.iter().map(|u| Cible {
-        numero: u.numero,
-        pos: u.pos,
-        rayon: if u.vehicule.is_some() { RAYON_VEHICULE } else { 0.0 },
-        axe: [0.0; 2],
-        priorite: false,
+pub fn cibles(unites: &[UniteVue], aeronefs: &[AeronefVue], c: Option<&Catalogue>) -> Vec<Cible> {
+    let u = unites.iter().map(|u| match u.vehicule {
+        Some(_) => cible_vehicule(u, c),
+        None => Cible { numero: u.numero, pos: u.pos, rayon: 0.0, axe: [0.0; 2], priorite: false },
     });
     u.chain(aeronefs.iter().map(|a| Cible {
         numero: a.numero,
@@ -106,10 +130,9 @@ pub fn cibles_navires(
         .map(|n| {
             let t = c.and_then(|c| c.navires().get(usize::from(n.genre)));
             let (longueur, largeur) = t.map_or((20.0, 20.0), |t| (t.longueur, t.largeur));
-            let (s, co) = cap_radians(n.cap).sin_cos();
-            let l = (longueur - largeur).max(0.0) / 2.0;
+            let axe = demi_axe(n.cap, (longueur - largeur).max(0.0) / 2.0);
             let pos = position(n.numero).unwrap_or(n.pos);
-            Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe: [co * l, s * l], priorite: false }
+            Cible { numero: n.numero, pos, rayon: largeur / 2.0, axe, priorite: false }
         })
         .collect()
 }
@@ -374,14 +397,14 @@ impl Selection {
         let (treuils, appareils): (Vec<&AeronefVue>, Vec<&AeronefVue>) =
             choisis.partition(|a| batiment.is_some() && chantier.is_none() && treuille(a, c));
         let numeros = |v: Vec<&AeronefVue>| -> Vec<u32> { v.into_iter().map(|a| a.numero).collect() };
-        let poses = aeronefs.iter().filter(|a| on_y_monte(c, a)).map(|a| (a.pos, RAYON_AERONEF, a.numero));
+        let poses = aeronefs.iter().filter(|a| on_y_monte(c, a));
         let arretes = unites
             .iter()
             .filter(|u| u.vehicule.is_some() && u.drapeaux & U_EN_MARCHE == 0 && a_des_places(c, u))
-            .map(|u| (u.pos, RAYON_VEHICULE, u.numero));
+            .map(|u| (cible_vehicule(u, c).distance(p), u.numero));
         let vise = poses
+            .map(|a| (a.pos.distance(p) - RAYON_AERONEF, a.numero))
             .chain(arretes)
-            .map(|(q, r, n)| (q.distance(p) - r, n))
             .filter(|(d, _)| *d <= rayon)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, n)| n);
@@ -590,6 +613,7 @@ pub(crate) mod tests {
         ClasseItineraire, Contenu, IdItineraire, Motorisation, Textes as Source, TypeAeronef, TypeUnite,
     };
     use beta1_common::geo::TileId;
+    use beta1_common::protocol::{Attelage, EtatVehicule};
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
 
@@ -609,6 +633,10 @@ pub(crate) mod tests {
             tache: Default::default(),
         }
     }
+
+    /// Un véhicule en état, vide.
+    const EN_ETAT: EtatVehicule =
+        EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre, sans_conducteur: false };
 
     fn catalogue() -> Catalogue {
         let unite = |id: &str| TypeUnite {
@@ -762,14 +790,7 @@ pub(crate) mod tests {
     #[test]
     fn clic_droit_sur_un_chantier() {
         use beta1_common::catalogue::{IdUnite, Terrassement, TypeConstruction};
-        use beta1_common::protocol::{Attelage, EtatVehicule};
-        let etat = Some(EtatVehicule {
-            carburant: 255,
-            passagers: 0,
-            perte: 0,
-            attelage: Attelage::Libre,
-            sans_conducteur: false,
-        });
+        let etat = Some(EN_ETAT);
         let base = catalogue_sanitaire();
         let mur = crate::constructions::tests::catalogue().constructions()[2].clone();
         let talus = TypeConstruction {
@@ -784,7 +805,7 @@ pub(crate) mod tests {
             UniteVue { vehicule: etat, ..u(2, 3, [60.0, 0.0]) },
         ];
         let mut s = Selection::default();
-        s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [61.0, 1.0], false);
+        s.rectangle(ecran(&cibles(&unites, &[], None)), [-1.0, -1.0], [61.0, 1.0], false);
         let p = BREST.offset([200.0, 0.0]);
         assert_eq!(
             s.clic_droit(&unites, &[], Some(&c), p, 1.0, Some(p), None, None),
@@ -794,14 +815,7 @@ pub(crate) mod tests {
 
     #[test]
     fn clic_droit_sur_un_site_de_traitement() {
-        use beta1_common::protocol::{Attelage, EtatVehicule};
-        let etat = Some(EtatVehicule {
-            carburant: 255,
-            passagers: 0,
-            perte: 0,
-            attelage: Attelage::Libre,
-            sans_conducteur: false,
-        });
+        let etat = Some(EN_ETAT);
         let unites = [
             u(0, 0, [0.0, 0.0]),
             u(1, 0, [2.0, 0.0]),
@@ -811,7 +825,7 @@ pub(crate) mod tests {
         ];
         let c = catalogue_sanitaire();
         let mut s = Selection::default();
-        s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [61.0, 1.0], false);
+        s.rectangle(ecran(&cibles(&unites, &[], None)), [-1.0, -1.0], [61.0, 1.0], false);
         let p = BREST.offset([200.0, 0.0]);
         // Les sanitaires et le camion à plateau s'y affectent ; le fusilier et le VBCI y vont.
         assert_eq!(
@@ -875,7 +889,7 @@ pub(crate) mod tests {
     #[test]
     fn clic_et_rectangle() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0]), u(3, 1, [50.0, 0.0])];
-        let unites = cibles(&unites, &[]);
+        let unites = cibles(&unites, &[], None);
         let mut s = Selection::default();
         s.cliquer(&unites, BREST.offset([1.8, 0.3]), 1.5, false);
         assert_eq!(s.numeros(), [1]);
@@ -890,17 +904,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn un_vehicule_se_choisit_sur_toute_sa_caisse() {
+        let camion = |numero, cap, pos| UniteVue { vehicule: Some(EN_ETAT), cap, ..u(numero, 2, pos) };
+        let mut x = catalogue().contenu().clone();
+        let v = x.unites[2].vehicule.as_mut().unwrap();
+        (v.longueur, v.largeur) = (16.0, 2.5);
+        let c = Catalogue::new(x).unwrap();
+        // Un semi-remorque vers l'est, un autre 5 m au nord de lui.
+        let unites = [camion(1, 0, [0.0, 0.0]), camion(2, 0, [0.0, 5.0])];
+        let choisi = |c: Option<&Catalogue>, d| plus_proche(&cibles(&unites, &[], c), BREST.offset(d), 1.0);
+        assert_eq!(choisi(Some(&c), [7.5, 0.5]), Some(1));
+        assert_eq!(choisi(Some(&c), [-7.5, 4.5]), Some(2));
+        assert_eq!(choisi(Some(&c), [10.0, 0.0]), None);
+        assert_eq!(choisi(Some(&c), [0.0, -3.5]), None, "à côté de la caisse");
+        // Sans catalogue : un disque.
+        assert_eq!(choisi(None, [7.5, 0.5]), None);
+        assert_eq!((rayon_vehicule(Some(&c), 2), rayon_vehicule(None, 2)), (8.0, RAYON_VEHICULE));
+        // Un clic droit au bout de la remorque y fait monter.
+        let mut x = c.contenu().clone();
+        x.unites[2].vehicule.as_mut().unwrap().places = 4;
+        let c = Catalogue::new(x).unwrap();
+        let tous = [u(0, 0, [30.0, 0.0]), unites[0]];
+        let o =
+            Selection([0].into()).clic_droit(&tous, &[], Some(&c), BREST.offset([-7.5, 0.0]), 1.0, None, None, None);
+        assert_eq!(o, [(vec![0], Consigne::Embarquer { vehicule: 1 })]);
+    }
+
+    #[test]
     fn aeronef_choisi_embarquer() {
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), u(2, 1, [4.0, 0.0])];
         let aeronefs = [nh90(8, [40.0, 0.0], PhaseVol::Pose), nh90(9, [200.0, 0.0], PhaseVol::Croisiere)];
         let c = catalogue();
         let mut s = Selection::default();
         // Le rotor compte : un clic à 6 m du centre choisit l'aéronef.
-        s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([46.0, 0.0]), 1.5, false);
+        s.cliquer(&cibles(&unites, &aeronefs, None), BREST.offset([46.0, 0.0]), 1.5, false);
         assert_eq!(s.numeros(), [8]);
         assert_eq!(s.contenants(&unites, &aeronefs), [8]);
         // Soldats choisis, clic droit sur l'aéronef posé : ils y embarquent.
-        s.rectangle(ecran(&cibles(&unites, &aeronefs)), [-1.0, -1.0], [5.0, 1.0], false);
+        s.rectangle(ecran(&cibles(&unites, &aeronefs, None)), [-1.0, -1.0], [5.0, 1.0], false);
         assert_eq!(s.numeros(), [0, 1, 2]);
         let o = s.clic_droit(&unites, &aeronefs, Some(&c), BREST.offset([43.0, 0.0]), 1.5, None, None, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Embarquer { vehicule: 8 })]);
@@ -920,7 +961,7 @@ pub(crate) mod tests {
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p })]);
         assert_eq!((etat_aeronef(&au_treuil, false), etat_aeronef(&charge, false)), ("au treuil", "dépose sa charge"));
         // Avec l'aéronef choisi aussi : il y va et s'y pose.
-        s.cliquer(&cibles(&unites, &aeronefs), BREST.offset([40.0, 0.0]), 1.5, true);
+        s.cliquer(&cibles(&unites, &aeronefs, None), BREST.offset([40.0, 0.0]), 1.5, true);
         let o = s.clic_droit(&unites, &aeronefs, Some(&c), p, 1.5, None, None, None);
         assert_eq!(o, [(vec![0, 1, 2], Consigne::Rejoindre { but: p }), (vec![8], Consigne::Rejoindre { but: p })]);
         // Sur un bâtiment : ils y entrent, lui se tient au-dessus ; avec une charge suspendue, il se pose à côté.
@@ -935,25 +976,19 @@ pub(crate) mod tests {
 
     #[test]
     fn vehicules_embarquer_rouler_debarquer() {
-        use beta1_common::protocol::{Attelage, EtatVehicule, U_EN_MARCHE};
-        let etat = Some(EtatVehicule {
-            carburant: 255,
-            passagers: 0,
-            perte: 0,
-            attelage: Attelage::Libre,
-            sans_conducteur: false,
-        });
+        use beta1_common::protocol::U_EN_MARCHE;
+        let etat = Some(EN_ETAT);
         let vbci = UniteVue { vehicule: etat, ..u(10, 3, [30.0, 0.0]) };
         let leclerc = UniteVue { vehicule: etat, ..u(11, 2, [60.0, 0.0]) };
         let unites = [u(0, 0, [0.0, 0.0]), u(1, 1, [2.0, 0.0]), vbci, leclerc];
         let c = catalogue();
         let mut s = Selection::default();
         // Le rayon du véhicule compte : un clic à 3 m de son centre le choisit.
-        s.cliquer(&cibles(&unites, &[]), BREST.offset([33.0, 0.0]), 1.0, false);
+        s.cliquer(&cibles(&unites, &[], None), BREST.offset([33.0, 0.0]), 1.0, false);
         assert_eq!(s.numeros(), [10]);
         assert_eq!(s.contenants(&unites, &[]), [10]);
         // Soldats et VBCI choisis, clic droit sur le VBCI : les soldats y montent, le VBCI reste.
-        s.rectangle(ecran(&cibles(&unites, &[])), [-1.0, -1.0], [31.0, 1.0], false);
+        s.rectangle(ecran(&cibles(&unites, &[], None)), [-1.0, -1.0], [31.0, 1.0], false);
         assert_eq!(s.numeros(), [0, 1, 10]);
         let o = s.clic_droit(&unites, &[], Some(&c), BREST.offset([31.0, 0.0]), 1.0, None, None, None);
         assert_eq!(o, [(vec![0, 1], Consigne::Embarquer { vehicule: 10 })]);

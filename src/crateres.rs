@@ -1,6 +1,7 @@
 //! Cratères des explosions au sol, vus du client (B-05), en logique pure : le trou creusé dans le
 //! relief proche, ce qu'on ne peut pas y bâtir ; et, dans le même relief, les fossés et les talus du
-//! génie ([`crate::terrassements`]).
+//! génie ([`crate::terrassements`]), et le sol aplani sous une piste sommaire ou un emplacement d'avion
+//! ([`Tablier::plafond`]).
 //!
 //! Le serveur n'envoie que le centre et le rayon de chaque cratère ; sa forme vient des règles du
 //! catalogue, par le même code que lui ([`beta1_common::crateres`]). Le relief est une grille de 4 m,
@@ -21,6 +22,7 @@ use beta1_common::protocol::CoupuresTile;
 use beta1_common::terrassement;
 
 use crate::relief::{self, COTE, Maillage, PAS, Sol, jupe, lineaire};
+use crate::tabliers::Tablier;
 use crate::terrassements::{self, Constructions};
 
 /// Cratères, ponts touchés et voies ferrées coupées reçus, par tile.
@@ -28,7 +30,7 @@ pub type Coupures = BTreeMap<TileId, CoupuresTile>;
 
 /// Demi-côté d'une tile (m).
 const DEMI: f32 = 500.0;
-/// Dénivelé (m) d'un terrassement au-delà duquel il ne reste que de la terre nue.
+/// Dénivelé (m) d'un terrassement, ou de ce qu'on a retiré sous une plaque, au-delà duquel il ne reste que de la terre nue.
 const NU: f32 = 0.25;
 
 /// Cratères des neuf tiles autour de `t` : centre et rayon (m).
@@ -72,15 +74,18 @@ pub struct Trous {
     types: BTreeMap<u16, TypeConstruction>,
     /// Terrassements : rang de leur type, et emprise.
     terres: Vec<(u16, Emprise)>,
+    /// Plaques sous lesquelles le sol est aplani.
+    plaques: Vec<Tablier>,
     /// Carreaux du relief touchés, et par quoi.
     carreaux: BTreeMap<Carreau, Parmi>,
 }
 
-/// Ce qui touche un carreau du relief : rangs des cratères, et des terrassements.
+/// Ce qui touche un carreau du relief : rangs des cratères, des terrassements, et des plaques.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Parmi {
     crateres: Vec<usize>,
     terres: Vec<usize>,
+    plaques: Vec<usize>,
 }
 
 /// Rang du carreau du relief où tombe la coordonnée locale `x`.
@@ -112,7 +117,7 @@ impl Trous {
     /// Une tile au relief intact.
     pub fn new(tile: TileId) -> Trous {
         let (types, carreaux) = (BTreeMap::new(), BTreeMap::new());
-        Trous { tile, regles: None, liste: Vec::new(), types, terres: Vec::new(), carreaux }
+        Trous { tile, regles: None, liste: Vec::new(), types, terres: Vec::new(), plaques: Vec::new(), carreaux }
     }
 
     /// Avec ses cratères, ceux des voisines qui débordent compris ; aucun si le catalogue ne dit pas leur
@@ -149,6 +154,29 @@ impl Trous {
         self
     }
 
+    /// Avec le relief `sol` aplani sous celles des `plaques` qu'il traverse : les seuls carreaux où il dépasse.
+    pub fn aplani(mut self, plaques: &[Tablier], sol: &Sol) -> Trous {
+        let pas = PAS / decoupe(0) as f32;
+        for x in plaques {
+            let Some((_, touches)) = self.touches(x.emprise.centre, x.etendue()) else { continue };
+            let depasse = |&(i, j): &Carreau| {
+                (0..=decoupe(0)).flat_map(|v| (0..=decoupe(0)).map(move |u| (u, v))).any(|(u, v)| {
+                    let l = [i as f32 * PAS - DEMI + u as f32 * pas, j as f32 * PAS - DEMI + v as f32 * pas];
+                    x.plafond(Pos { tile: self.tile, local: l }).is_some_and(|z| sol.altitude(l) > z)
+                })
+            };
+            let hauts: Vec<Carreau> = touches.into_iter().filter(depasse).collect();
+            if hauts.is_empty() {
+                continue;
+            }
+            for ij in hauts {
+                self.carreaux.entry(ij).or_default().plaques.push(self.plaques.len());
+            }
+            self.plaques.push(*x);
+        }
+        self
+    }
+
     /// `None` : rien ne touche la tile.
     pub fn utiles(self) -> Option<Trous> {
         (!self.carreaux.is_empty()).then_some(self)
@@ -165,9 +193,9 @@ impl Trous {
         Some((c, rangs(1).flat_map(|j| rangs(0).map(move |i| (i, j))).collect()))
     }
 
-    /// Dénivelé (m) au point local `l`.
-    pub fn denivele(&self, l: [f32; 2]) -> f32 {
-        self.carreaux.get(&(rang(l[0]), rang(l[1]))).map_or(0.0, |parmi| self.forme(l, parmi).0)
+    /// Dénivelé (m) au point local `l`, où le relief d'avant est à `sol` m.
+    pub fn denivele(&self, l: [f32; 2], sol: f32) -> f32 {
+        self.carreaux.get(&(rang(l[0]), rang(l[1]))).map_or(0.0, |parmi| self.forme(l, sol, parmi).0)
     }
 
     /// Un fossé ou un talus a remué la terre au point local `l`.
@@ -178,9 +206,10 @@ impl Trous {
             .any(|(genre, e)| self.types.get(genre).is_some_and(|t| terrassement::denivele(t, e, p) != 0.0))
     }
 
-    /// Dénivelé (m) au point local `l` sous ce qui le touche, `parmi`, et part de terre nue (0 à 1). Où deux se
-    /// chevauchent, le plus creux l'emporte sur l'autre et sur son bourrelet, un fossé sur un talus.
-    fn forme(&self, l: [f32; 2], parmi: &Parmi) -> (f32, f32) {
+    /// Dénivelé (m) au point local `l`, à `sol` m avant, sous ce qui le touche, `parmi`, et part de terre nue (0 à 1). Où
+    /// deux se chevauchent, le plus creux l'emporte sur l'autre et sur son bourrelet, un fossé sur un talus ; sous une
+    /// plaque, rien ne dépasse.
+    fn forme(&self, l: [f32; 2], sol: f32, parmi: &Parmi) -> (f32, f32) {
         let (mut creux, mut bosse, mut terre) = (0.0f32, 0.0f32, 0.0f32);
         let crateres = parmi.crateres.iter().filter_map(|&k| Some((self.liste.get(k)?, self.regles?)));
         for (&(c, rayon), r) in crateres {
@@ -196,7 +225,15 @@ impl Trous {
             (creux, bosse) = (creux.min(z), bosse.max(z));
             terre = terre.max((z.abs() / NU).min(1.0));
         }
-        (if creux < 0.0 { creux } else { bosse }, terre)
+        let mut z = if creux < 0.0 { creux } else { bosse };
+        for x in parmi.plaques.iter().filter_map(|&k| self.plaques.get(k)) {
+            let Some(trop) = x.plafond(Pos { tile: self.tile, local: l }).map(|haut| sol + z - haut) else { continue };
+            if trop > 0.0 {
+                z -= trop;
+                terre = terre.max((trop / NU).min(1.0));
+            }
+        }
+        (z, terre)
     }
 
     /// Ajoute à `m` les carreaux creusés du relief `sol`, avec des jupes de `hauteur` m au bord de la
@@ -207,7 +244,8 @@ impl Trous {
         for (&(i, j), parmi) in &self.carreaux {
             let base = m.positions.len() as u32;
             let coin = [i as f32 * PAS - DEMI, j as f32 * PAS - DEMI];
-            let z = |x: f32, y: f32| sol.altitude([x, y]) + self.forme([x, y], parmi).0;
+            let avant = |x: f32, y: f32| sol.altitude([x, y]);
+            let z = |x: f32, y: f32| avant(x, y) + self.forme([x, y], avant(x, y), parmi).0;
             let [r, g, b] = sol.couleurs[j * COTE + i].map(lineaire);
             for v in 0..=n {
                 for u in 0..=n {
@@ -217,7 +255,7 @@ impl Trous {
                     m.positions.push([x, y, z(x, y)]);
                     m.normales.push([-dx / l, -dy / l, 2.0 * pas / l]);
                     m.uv.push([x, y]);
-                    m.couleurs.push([r, g, b, 1.0 - self.forme([x, y], parmi).1]);
+                    m.couleurs.push([r, g, b, 1.0 - self.forme([x, y], avant(x, y), parmi).1]);
                 }
             }
             let k = |u: u32, v: u32| base + v * cote + u;
@@ -353,10 +391,10 @@ pub(crate) mod tests {
         let c = coupures(T, &[(0.0, 0.0, 4.0), (5.0, 0.0, 4.0)]);
         let trous = trous(T, &c).unwrap();
         // Au bord du second, dans le premier : le creux du premier, pas le bourrelet du second.
-        assert!(trous.denivele([1.0, 0.0]) < -1.5);
-        assert_eq!(trous.denivele([0.0, 0.0]), -2.0);
-        assert!(trous.denivele([-5.0, 0.0]) > 0.0, "le bourrelet");
-        assert_eq!(trous.denivele([-20.0, 0.0]), 0.0);
+        assert!(trous.denivele([1.0, 0.0], 10.0) < -1.5);
+        assert_eq!(trous.denivele([0.0, 0.0], 10.0), -2.0);
+        assert!(trous.denivele([-5.0, 0.0], 10.0) > 0.0, "le bourrelet");
+        assert_eq!(trous.denivele([-20.0, 0.0], 10.0), 0.0);
         assert!([1, 800, 801, 5000, 60_000].map(decoupe).is_sorted_by(|a, b| a >= b));
     }
 
@@ -378,14 +416,39 @@ pub(crate) mod tests {
             ([-40.0, 0.0], 2.0),
             ([-40.0, 1.5], 1.0),
         ] {
-            assert!((t.denivele(l) - z).abs() < 1e-3, "{l:?} : {} pour {z}", t.denivele(l));
+            assert!((t.denivele(l, 10.0) - z).abs() < 1e-3, "{l:?} : {} pour {z}", t.denivele(l, 10.0));
         }
         let sol = plat(10.0);
         let m = mailler(&sol, 0, 30.0, Some(&t));
         assert!((surface(&m) - 1e6).abs() < 1.0, "ni trou ni recouvrement : {}", surface(&m));
         // La ligne se prolonge dans la tile du nord, au même fond.
         let nord = faconne(TileId { ix: 146, iy: 6838 }).unwrap();
-        assert_eq!((nord.denivele([1.0, -500.0]), t.denivele([1.0, 500.0])), (-2.0, -2.0));
+        assert_eq!((nord.denivele([1.0, -500.0], 10.0), t.denivele([1.0, 500.0], 10.0)), (-2.0, -2.0));
         assert!(faconne(TileId { ix: 145, iy: 6837 }).is_none());
+    }
+
+    #[test]
+    fn aucune_bosse_ne_traverse_une_plaque() {
+        let ici = Pos { tile: T, local: [101.0, -57.0] };
+        // De biais, sur une bosse d'un mètre large de vingt, sous son milieu : ses coins sont sur le plat.
+        let emprise = Emprise::new(ici, 20, 60.0, 30.0);
+        let plaque = Tablier { emprise, base: 10.0, pente: 0.0, hauteur: 0.06, rampe: 0.0, au_sol: true };
+        let mut sol = plat(10.0);
+        for (k, z) in sol.alt.iter_mut().enumerate() {
+            let l = [(k % COTE) as f32 * PAS - DEMI, (k / COTE) as f32 * PAS - DEMI];
+            let d = (l[0] - ici.local[0]).hypot(l[1] - ici.local[1]);
+            *z += (1.0 - d / 20.0).max(0.0);
+        }
+        let trous = Trous::new(T).aplani(&[plaque], &sol).utiles().unwrap();
+        let m = mailler(&sol, 0, 30.0, Some(&trous));
+        assert!((surface(&m) - 1e6).abs() < 1.0, "ni trou ni recouvrement : {}", surface(&m));
+        let sous = |p: &[f32; 3]| emprise.contient(Pos { tile: T, local: [p[0], p[1]] }, 0.0);
+        // Les sommets dessinés : le relief garde ceux des carreaux qu'il a cédés, sans triangle.
+        let dessines = m.indices.iter().map(|&k| m.positions[k as usize]);
+        let haut = dessines.filter(sous).map(|p| p[2]).fold(f32::MIN, f32::max);
+        assert!((10.0..10.03).contains(&haut), "rien ne dépasse de l'épaisseur de la plaque : {haut}");
+        assert_eq!(trous.denivele([ici.local[0] + 200.0, ici.local[1]], 10.0), 0.0, "intact plus loin");
+        // Sur un sol plat, au niveau de la plaque ou plus bas, il n'y a rien à reprendre.
+        assert!([9.0, 10.0].into_iter().all(|z| Trous::new(T).aplani(&[plaque], &plat(z)).utiles().is_none()));
     }
 }

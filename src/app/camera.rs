@@ -239,7 +239,7 @@ pub(crate) fn appliquer_depart(v: &mut Vue, d: &str) {
     if n.len() < 2 {
         return;
     }
-    let local = |k: f64| if k.fract() == 0.0 { 0.0 } else { ((k - k.floor()) * 1000.0 - 500.0) as f32 };
+    let local = |k: f64| ((k - k.floor()) * 1000.0 - 500.0) as f32;
     let tile = TileId { ix: n[0].floor() as i32, iy: n[1].floor() as i32 };
     *v = Vue::new(Pos { tile, local: [local(n[0]), local(n[1])] });
     let n: Vec<f32> = n.iter().map(|&x| x as f32).collect();

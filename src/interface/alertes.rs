@@ -673,7 +673,10 @@ pub(super) fn liste(
                 },
                 BackgroundColor(CADRE),
                 BorderColor::all(alerte()),
-                children![texte(x.texte.clone(), 17.0, alerte()), texte(x.age.clone(), 17.0, DOUX)],
+                children![
+                    texte(x.texte.clone(), 17.0, alerte()),
+                    (texte(x.age.clone(), 17.0, DOUX), TextLayout::no_wrap())
+                ],
             ));
         }
         if voulues.1 > 0 {

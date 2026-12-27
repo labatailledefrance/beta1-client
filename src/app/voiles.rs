@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use beta1_common::geo::cap_radians;
 use beta1_common::protocol::{PlateformeVue, SousVoile};
 
-use super::{Extrapolees, sol};
+use super::{Extrapolees, pied, sol};
 use crate::constructions::PlateformesPosees;
 use crate::fantassins::{DEFAUT, FantassinsRes, Geste, PoseFantassin};
 use crate::state::ClientState;
@@ -43,7 +43,7 @@ pub(super) fn dessiner(
                 plateforme(p, bas, h, k, gizmos);
             }
             SousVoile::Parachutiste(_) | SousVoile::Ejecte(_) => {
-                let pieds = bas + Vec3::Z * h;
+                let pieds = pied(v, relief, p.pos) + Vec3::Z * h;
                 let (numero, modele) = match p.charge {
                     SousVoile::Parachutiste(unite) => (unite, None),
                     SousVoile::Ejecte(genre) => (p.numero, super::dessin::modele_unite(state, genre)),
