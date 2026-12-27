@@ -229,8 +229,8 @@ fn poser_relief(
         let centre = Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0]));
         let d = camera.distance(centre);
         let voulu = if visible { relief::niveau(d, *niveau) } else { *niveau };
-        // Au niveau fin, des cratères nouveaux ou comblés.
-        if voulu != *niveau || (creuse.a_refaire && voulu == Some(0)) {
+        // Au même niveau, des cratères nouveaux ou comblés, une plaque posée ou retirée.
+        if voulu != *niveau || creuse.a_refaire(voulu) {
             match voulu {
                 // L'ancien maillage reste affiché jusqu'au nouveau.
                 Some(n) => travaux.push((0, d, Travail::Relief(*id, n))),
@@ -281,8 +281,9 @@ fn faire_relief(
     else {
         return 0;
     };
-    let maillage = crate::crateres::mailler(sol, n, JUPE, creuse.trous.as_deref());
-    creuse.a_refaire &= n != 0;
+    let abaisse = crate::crateres::abaisser(id, sol, n, &creuse.plaques);
+    let maillage = crate::crateres::mailler(abaisse.as_ref().unwrap_or(sol), n, JUPE, creuse.trous.as_deref());
+    creuse.refait(n);
     let sommets = maillage.positions.len();
     let h = meshes.add(mesh(maillage));
     if let Some(old) = m.replace(h.clone()) {

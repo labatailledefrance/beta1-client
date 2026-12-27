@@ -225,7 +225,7 @@ pub(super) fn choisir(
         if fond.0 != f {
             fond.0 = f;
         }
-        *bord = BorderColor::all(t);
+        bord.set_if_neq(BorderColor::all(t));
     }
     for (b, r, mut fond, mut bord) in &mut cartes {
         if clic && r.cursor_over() {
@@ -239,7 +239,7 @@ pub(super) fn choisir(
         if fond.0 != f {
             fond.0 = f;
         }
-        *bord = BorderColor::all(t);
+        bord.set_if_neq(BorderColor::all(t));
     }
     // Rangée : refaite quand l'onglet ou le catalogue change, ou que l'affichage (les modèles)
     // arrive.
@@ -349,8 +349,8 @@ pub(super) fn outils(
         };
         if fond.0 != f {
             fond.0 = f;
-            *bord = BorderColor::all(t);
         }
+        bord.set_if_neq(BorderColor::all(t));
     }
 }
 
@@ -694,10 +694,7 @@ pub(super) fn etiquette(
         }
         return;
     };
-    n.display = Display::Flex;
-    let k = crate::accessibilite::echelle_ui();
-    n.left = px(curseur.x / k + 24.0);
-    n.top = px(curseur.y / k - 64.0);
+    crate::charte::placer(&mut n, curseur / crate::accessibilite::echelle_ui() + Vec2::new(24.0, -64.0));
     if faite.as_ref() == Some(&voulue) {
         return;
     }

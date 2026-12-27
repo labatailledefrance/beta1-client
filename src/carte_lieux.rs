@@ -46,6 +46,9 @@ const ANNEAU_CENTRALE: f32 = 2.3;
 const SURVOL: f32 = 10.0;
 /// Un port est autour d'une tile à moins de cela de son centre (m) : de quoi couvrir la tile et ses voisines.
 const AUTOUR: f32 = 2000.0;
+/// De combien un nom monte au plus, pour ne pas en couvrir un autre ou une icône (px d'interface) : plus haut, on ne
+/// saurait plus de quel lieu il est.
+const ECART_NOM: f32 = 80.0;
 
 #[derive(Clone, Copy)]
 struct Req;
@@ -365,7 +368,8 @@ impl Plugin for CarteLieuxPlugin {
                     dire_survole,
                 )
                     .chain()
-                    .after(crate::app::placer_camera),
+                    .after(crate::app::placer_camera)
+                    .after(crate::positions::calculer),
             );
     }
 }
@@ -559,7 +563,7 @@ fn dire_survole(
         texte.0 = voulu;
     }
     let echelle = crate::accessibilite::echelle_ui();
-    (noeud.left, noeud.top) = (px(ecran.x / echelle + 14.0), px(ecran.y / echelle + 10.0));
+    crate::charte::placer(&mut noeud, ecran / echelle + Vec2::new(14.0, 10.0));
     vis.set_if_neq(Visibility::Inherited);
 }
 
@@ -652,19 +656,31 @@ fn cliquer(
     }
 }
 
+/// Coin du nom d'un lieu qui est en `s` à l'écran, de `taille` (px d'interface) : à sa droite, ou au-dessus des icônes
+/// d'unités et des noms qui y sont déjà, sans trop s'en éloigner. Sa place est prise à son tour.
+fn placer_nom(pris: &mut Vec<Rect>, s: Vec2, taille: Vec2) -> Vec2 {
+    let coin = s + Vec2::new(8.0, -9.0);
+    let libre = crate::actions::degager(pris, coin, taille);
+    let coin = if coin.y - libre.y <= ECART_NOM { libre } else { coin };
+    pris.push(Rect::from_corners(coin, coin + taille));
+    coin
+}
+
 /// Symboles, anneaux de garnison et étiquettes : à plat dans le territoire de la caméra, ou sur le globe (face
 /// visible) ; note le lieu sous le curseur.
 #[allow(clippy::too_many_arguments)]
 fn dessiner(
     c: Res<CarteLieux>,
     state: Res<StateRes>,
+    // L'éditeur n'a pas d'icônes d'unités.
+    icones: Option<Res<crate::positions::IconesCarte>>,
     (interface, mut survole): (Res<SourisSurInterface>, ResMut<Survole>),
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
-    mut textes: Query<(&mut Node, &mut Visibility), With<Text>>,
+    mut textes: Query<(&mut Node, &mut Visibility, &ComputedNode), With<Text>>,
     mut gizmos: Gizmos,
 ) {
     survole.0 = None;
@@ -719,15 +735,16 @@ fn dessiner(
         }
     }
     survole.0 = dessous.map(|(_, k, e)| (k, e));
+    let mut pris: Vec<Rect> = icones.iter().flat_map(|i| &i.amas).map(crate::positions::Amas::cadre).collect();
     for &Etiquette { entite, lieu: k, .. } in &c.etiquettes {
-        let Ok((mut n, mut vis)) = textes.get_mut(entite) else { continue };
+        let Ok((mut n, mut vis, pose)) = textes.get_mut(entite) else { continue };
         // Pas de nom sur le globe entier : ils s'y recouvrent tous.
         let ecran = ou(k).filter(|_| v.echelle <= ECHELLE_NOMS).and_then(|p| cam.world_to_viewport(gt, p).ok());
         match ecran {
             Some(s) => {
-                let k = crate::accessibilite::echelle_ui();
-                n.left = px(s.x / k + 8.0);
-                n.top = px(s.y / k - 9.0);
+                let taille = pose.size() * pose.inverse_scale_factor();
+                let coin = placer_nom(&mut pris, s / crate::accessibilite::echelle_ui(), taille);
+                crate::charte::placer(&mut n, coin);
                 if *vis != Visibility::Inherited {
                     *vis = Visibility::Inherited;
                 }
@@ -746,6 +763,22 @@ pub(crate) mod tests {
     use super::*;
     use crate::garnisons::tests::{genre, lieu};
     use beta1_common::catalogue::{Contenu, Escale as TypeEscale};
+
+    #[test]
+    fn un_nom_se_pose_au_dessus_des_icones() {
+        let (lieu, taille) = (Vec2::new(200.0, 200.0), Vec2::new(90.0, 18.0));
+        let (seul, icone) = (lieu + Vec2::new(8.0, -9.0), Rect::new(205.0, 190.0, 259.0, 211.0));
+        assert_eq!(placer_nom(&mut Vec::new(), lieu, taille), seul);
+        // Une icône est là, puis le nom d'un lieu voisin.
+        let mut pris = vec![icone];
+        let premier = placer_nom(&mut pris, lieu, taille);
+        let second = placer_nom(&mut pris, lieu, taille);
+        assert_eq!((premier.x, second.x), (seul.x, seul.x));
+        assert!(premier.y + taille.y < icone.min.y && second.y + taille.y < premier.y, "{premier} {second}");
+        // Trop d'icônes : il reste près de son lieu.
+        let mut pile: Vec<Rect> = (0..6).map(|k| Rect::new(205.0, 190.0 - 21.0 * k as f32, 259.0, 211.0)).collect();
+        assert_eq!(placer_nom(&mut pile, lieu, taille), seul);
+    }
 
     /// Le contenu `x` où les gares prennent des trains à 300 m, et une carte qui a une gare en `gare` et un port en
     /// `port`.

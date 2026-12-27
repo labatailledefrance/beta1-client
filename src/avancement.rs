@@ -277,8 +277,10 @@ pub(crate) fn afficher(
             }
             continue;
         };
-        noeud.display = Display::Flex;
-        (noeud.left, noeud.bottom) = (px(b.place.x - LARGEUR * 2.0), px(taille.y - b.place.y));
+        let voulu = (Display::Flex, px(b.place.x - LARGEUR * 2.0), px(taille.y - b.place.y));
+        if (noeud.display, noeud.left, noeud.bottom) != voulu {
+            (noeud.display, noeud.left, noeud.bottom) = voulu;
+        }
         let [texte, cadre] = e[..] else { continue };
         if let Ok((mut t, mut visible)) = textes.get_mut(texte) {
             let voulu = b.texte();

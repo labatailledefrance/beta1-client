@@ -36,6 +36,7 @@ use beta1_common::emprise::CASE;
 use beta1_common::geo::TileId;
 use beta1_common::protocol::SouffleArbres;
 use beta1_common::tile::sections::{CELLS, GRID};
+use bevy::platform::collections::HashSet;
 
 use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::hacher;
@@ -183,7 +184,7 @@ pub struct Foret {
     pub brulees_vues: u32,
     /// Sens de la chute des arbres couchés, par rang.
     couches: Vec<Option<[f32; 2]>>,
-    /// Arbres couchés que le génie a dégagés, ou arrachés par ses terrassements, par rang.
+    /// Arbres couchés que le génie a dégagés, ou arrachés par ses terrassements et ses constructions, par rang.
     degages: Vec<bool>,
     /// Cases de la tile que barrent des arbres couchés (une par bit ; vide : aucune), et celles qu'ils
     /// barrent chez ses voisines ; le génie en a peut-être dégagé depuis.
@@ -317,6 +318,11 @@ impl Foret {
                 self.version += 1;
             }
         }
+    }
+
+    /// Retire ce qui pousse sur les `cases` : une construction y est bâtie.
+    pub fn defricher(&mut self, cases: &HashSet<u32>) {
+        self.arracher(|p| cases.contains(&case(p)));
     }
 
     /// Centre d'une case, de cette tile ou d'une voisine (m, repère de la tile).
@@ -712,6 +718,10 @@ pub(crate) mod tests {
         assert!(!f.presents(morceau(pied)).any(|k| k == 0));
         f.arracher(|p| p == pied);
         assert_eq!(f.version, 1, "une seule fois");
+        // Sous une construction, tous ceux de la case.
+        let autre = f.arbres[1].pos;
+        f.defricher(&HashSet::from_iter([case(autre)]));
+        assert!(f.degages[1] && f.version > 1);
     }
 
     #[test]

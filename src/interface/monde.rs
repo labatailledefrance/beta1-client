@@ -46,7 +46,7 @@ pub fn dessiner(
         poser_noeuds(&mut commands);
         return;
     }
-    let cacher = |n: &mut Node| {
+    let cacher = |n: &mut Mut<Node>| {
         if n.display != Display::None {
             n.display = Display::None;
         }
@@ -116,8 +116,7 @@ pub fn dessiner(
                 let dessus = e.y - ((haut.y - bas.y) / px_m / 2.0).min(200.0);
                 let coin = Vec2::new(e.x / k - SYMBOLE.x / 2.0, dessus / k - 18.0 - SYMBOLE.y);
                 let coin = crate::actions::degager(barres, coin, SYMBOLE);
-                (n.left, n.top) = (px(coin.x), px(coin.y));
-                n.display = Display::Flex;
+                crate::charte::placer(&mut n, coin);
                 if let Some(h) = symboles.0.get(&principal)
                     && img.image != *h
                 {
@@ -147,9 +146,7 @@ pub fn dessiner(
         match cam.world_to_viewport(gt, b + mat) {
             Ok(e) => {
                 let k = crate::accessibilite::echelle_ui();
-                n.left = px(e.x / k + 22.0);
-                n.top = px(e.y / k - 12.0);
-                n.display = Display::Flex;
+                crate::charte::placer(&mut n, e / k + Vec2::new(22.0, -12.0));
                 let t = format!("Arrivée · {}", commandement::trajet(distance, secondes, &route));
                 if let Some(&e) = enfants.first()
                     && let Ok(mut x) = textes.get_mut(e)

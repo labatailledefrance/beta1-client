@@ -87,6 +87,11 @@ const ALTITUDE_INCONNUE: f32 = -500.0;
 const PAS: f32 = 2.0;
 /// Le ruban au-dessus de son profil (m).
 const DESSUS: f32 = 0.05;
+/// L'accotement au-dessus du profil (m) : sous la surface des carrefours et sous toute chaussée, qui le recouvrent là
+/// où deux routes se rejoignent.
+const DESSUS_ACCOTEMENT: f32 = 0.0;
+/// Le gravier d'un chemin au-dessus du profil (m) : l'enrobé d'une route ou d'un carrefour le recouvre aussi.
+const DESSUS_CHEMIN: f32 = 0.01;
 /// La surface d'un carrefour au-dessus de son relief aplani (m) : sous les rubans.
 const DESSUS_CARREFOUR: f32 = 0.02;
 /// Le relief aplani sous le profil (m).
@@ -356,7 +361,7 @@ pub fn construire(
         ruban(&mut out.rubans, r, accotement);
     }
     for (contour, z) in &surfaces {
-        surface(&mut out.rubans, contour, *z);
+        surface(&mut out.rubans, contour, *z, chemins_seuls(contour, &rubans));
     }
     tetes_de_tunnel(&mut out.ouvrages, reseau, &rubans, m);
     out.ponts = ponts.iter().filter_map(|p| Some((p.id, pont(p, reglages, sol)?))).collect();
@@ -572,8 +577,16 @@ fn aplanir_carrefour(sol: &mut Sol, c: &Junction) -> Option<(Vec<[f32; 2]>, f32)
     Some((contour, z))
 }
 
-/// Surface plate d'un carrefour, en éventail depuis son centre.
-fn surface(m: &mut Maillage, contour: &[[f32; 2]], z: f32) {
+/// Seuls des chemins ont un bout dans le carrefour `contour`.
+fn chemins_seuls(contour: &[[f32; 2]], rubans: &[Ruban]) -> bool {
+    let au_sol = rubans.iter().filter(|r| r.au_sol && r.profil != profil::RAIL);
+    let y_aboutit = |r: &&Ruban| [r.pts.first(), r.pts.last()].into_iter().flatten().any(|p| dans_convexe(contour, *p));
+    let mut branches = au_sol.filter(y_aboutit).peekable();
+    branches.peek().is_some() && branches.all(|r| r.profil == profil::TERRE)
+}
+
+/// Surface plate d'un carrefour, en éventail depuis son centre : de gravier (`chemins`) ou d'enrobé.
+fn surface(m: &mut Maillage, contour: &[[f32; 2]], z: f32, chemins: bool) {
     let n = contour.len() as f32;
     let c = contour.iter().fold([0.0f32; 2], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
     let base = m.positions.len() as u32;
@@ -581,7 +594,7 @@ fn surface(m: &mut Maillage, contour: &[[f32; 2]], z: f32) {
         m.positions.push([p[0], p[1], z + DESSUS_CARREFOUR]);
         m.normales.push([0.0, 0.0, 1.0]);
         m.uv.push([0.0, 0.0]);
-        m.uv_b.push([profil::CARREFOUR, 0.0]);
+        m.uv_b.push([profil::CARREFOUR, f32::from(u8::from(chemins))]);
         m.couleurs.push([0.0; 4]);
     }
     let k = contour.len() as u32;
@@ -590,20 +603,32 @@ fn surface(m: &mut Maillage, contour: &[[f32; 2]], z: f32) {
     }
 }
 
-/// Le ruban d'une route : deux sommets (gauche, droite) par point de l'axe, accotements compris.
+/// Le ruban d'une route. Au sol, ses accotements sont une bande à part, plus bas que toute chaussée : à un carrefour,
+/// ceux de l'une ne dépassent pas sur l'autre. Sur un ouvrage, le tablier passe trop près : une seule bande.
 fn ruban(m: &mut Maillage, r: &Ruban, accotement: f32) {
+    let bord = r.demi + accotement;
+    if r.au_sol && r.profil != profil::RAIL {
+        bande(m, r, bord, DESSUS_ACCOTEMENT);
+        bande(m, r, r.demi, if r.profil == profil::TERRE { DESSUS_CHEMIN } else { DESSUS });
+    } else {
+        bande(m, r, bord, DESSUS);
+    }
+}
+
+/// Une bande le long d'un ruban, à `bord` m de part et d'autre de l'axe et à `dessus` m de son profil : deux sommets
+/// (gauche, droite) par point.
+fn bande(m: &mut Maillage, r: &Ruban, bord: f32, dessus: f32) {
     let n = r.pts.len();
     if n < 2 {
         return;
     }
     let base = m.positions.len() as u32;
-    let bord = r.demi + accotement;
     for i in 0..n {
         let (a, b) = (r.pts[i.saturating_sub(1)], r.pts[(i + 1).min(n - 1)]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let l = dx.hypot(dy).max(1e-6);
         let g = [-dy / l, dx / l];
-        let z = r.z[i] + DESSUS;
+        let z = r.z[i] + dessus;
         for cote in [1.0f32, -1.0] {
             m.positions.push([r.pts[i][0] + g[0] * bord * cote, r.pts[i][1] + g[1] * bord * cote, z]);
             m.normales.push([0.0, 0.0, 1.0]);
@@ -837,17 +862,21 @@ pub(crate) mod tests {
         let reseau = Network { roads: vec![r], railways: Vec::new() };
         let out = construire(&reseau, &[], &[], &Reglages::default(), None, &mut sol);
         let rb = &out.rubans;
-        assert_eq!(rb.positions.len(), 2 * 101, "un point tous les 2 m, deux sommets par point");
+        assert_eq!(rb.positions.len(), 2 * 2 * 101, "un point tous les 2 m, deux sommets par point et par bande");
         // Abscisse du tronçon : 100 m au début du morceau.
         assert!((rb.uv[0][0] - 100.0).abs() < 1e-3 && (rb.uv[200][0] - 300.0).abs() < 1e-3);
         // Longueur du tronçon, marge et marque de la fin, zone continue de 150 à 200 m.
         assert_eq!(rb.couleurs[0][0], 400.0);
         assert!((rb.couleurs[0][2] - (4.5 + 1000.0 * f32::from(MARK_GIVE_WAY))).abs() < 1e-3);
-        let axe: Vec<f32> = rb.couleurs.iter().step_by(2).map(|c| c[3]).collect();
+        let axe: Vec<f32> = rb.couleurs[202..].iter().step_by(2).map(|c| c[3]).collect();
         assert_eq!((axe[0], axe[30], axe[60]), (0.0, 1.0, 0.0));
         // Le relief aplani sous la chaussée, un peu dessous.
         assert!((sol.altitude([0.0, 0.0]) - (10.0 - DESSOUS)).abs() < 1e-3);
-        assert!((rb.positions[100][2] - (10.0 + DESSUS)).abs() < 1e-3);
+        // L'accotement déborde de la chaussée (6 m), et passe dessous.
+        let [accotement, chaussee] = [100, 302].map(|k: usize| rb.positions[k]);
+        assert!((accotement[1] - 3.8).abs() < 1e-3 && (chaussee[1] - 3.0).abs() < 1e-3, "{accotement:?} {chaussee:?}");
+        assert!((chaussee[2] - (10.0 + DESSUS)).abs() < 1e-3);
+        assert!(accotement[2] < 10.0 + DESSUS_CARREFOUR, "sous la surface d'un carrefour");
     }
 
     #[test]
@@ -919,6 +948,36 @@ pub(crate) mod tests {
         assert_eq!(sol.alt[125 * COTE + 125], SUR_LA_CARTE);
         assert_eq!(sol.alt[124 * COTE + 124], SUR_LA_CARTE, "un nœud de plus autour");
         assert_eq!(sol.alt[5 * COTE + 5], MER, "l'eau douce garde son relief");
+    }
+
+    #[test]
+    fn un_croisement_de_chemins_reste_en_gravier() {
+        let chemin = |vers: [f32; 2]| route(vec![[0.0, 0.0, 0.0], [vers[0], vers[1], 0.0]], 6, 0);
+        let croisement = |autres: Vec<Road>| {
+            let mut roads = vec![chemin([80.0, 0.0]), chemin([-80.0, 0.0])];
+            roads.extend(autres);
+            let j = Junction {
+                id: 1,
+                flags: 0,
+                level: 0,
+                outline: vec![[-5.0, -3.0], [5.0, -3.0], [5.0, 3.0], [-5.0, 3.0]],
+            };
+            let reseau = Network { roads, railways: Vec::new() };
+            let rb = construire(&reseau, &[], &[j], &Reglages::default(), None, &mut sol_plat(5.0)).rubans;
+            let surface = rb.uv_b.iter().position(|b| b[0] == profil::CARREFOUR).unwrap();
+            let plus_haut = |p: f32| {
+                let du_profil = rb.positions.iter().zip(&rb.uv_b).filter(|(_, b)| b[0] == p).map(|(q, _)| q[2]);
+                du_profil.fold(f32::MIN, f32::max)
+            };
+            (rb.uv_b[surface][1], rb.positions[surface][2], plus_haut(profil::TERRE), plus_haut(profil::ROUTE))
+        };
+        let (gravier, z, chemins, _) = croisement(vec![chemin([0.0, 80.0])]);
+        assert_eq!(gravier, 1.0);
+        assert!(chemins < z, "{chemins} sous {z}");
+        // Une route y passe : son enrobé recouvre le bout des chemins.
+        let (gravier, z, chemins, route) = croisement(vec![route(vec![[0.0, 0.0, 0.0], [0.0, 80.0, 0.0]], 2, 0)]);
+        assert_eq!(gravier, 0.0);
+        assert!(chemins < z && z < route, "{chemins}, {z}, {route}");
     }
 
     #[test]

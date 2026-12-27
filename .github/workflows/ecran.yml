@@ -99,7 +99,7 @@ jobs:
       - name: Écran virtuel, Vulkan logiciel et serveur web
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends xvfb xdotool mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 nginx-light
+          sudo apt-get install -y -q --no-install-recommends xvfb xdotool mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 nginx-light zstd b3sum
           sudo systemctl stop nginx || true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -117,7 +117,7 @@ jobs:
           LOT: ${{ matrix.lot }}
         run: |
           chmod +x client/labatailledefrance
-          essais/ecran/captures.sh client/labatailledefrance captures "$LOT" 8 | tee -a "$GITHUB_STEP_SUMMARY"
+          essais/ecran/captures.sh client/labatailledefrance ecran captures "$LOT" 8 | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
       - name: Journaux des serveurs
         if: always()

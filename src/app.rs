@@ -648,8 +648,9 @@ pub fn sous(
     }
 }
 
-/// Hauteur des tracés au-dessus du sol (m) : plus bas, le relief les couperait.
-pub const TRACES: f32 = 0.3;
+/// Hauteur des tracés au-dessus du sol (m) : au ras, pour qu'un cercle entoure les pieds et non les genoux. Leur caméra les
+/// dessine par-dessus le monde (`setup`) : le relief ne les coupe pas.
+pub const TRACES: f32 = 0.05;
 
 /// Point du rendu au niveau du sol, où se pose un modèle ; à 0 m tant que le relief n'est pas chargé.
 pub fn pied(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {

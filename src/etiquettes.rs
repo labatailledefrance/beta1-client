@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use beta1_common::geo::{Pos, TileId};
 
 use crate::app::{CameraPrincipale, GlobeRes, VueRes, sol};
-use crate::charte::{PANNEAU, PAPIER, Style};
+use crate::charte::{PANNEAU, PAPIER, Style, placer};
 use crate::terrain::Terrain;
 use crate::vue::Vue;
 
@@ -157,7 +157,7 @@ pub fn poser<S: Send + Sync + 'static, T>(
             }
             continue;
         };
-        (noeud.display, noeud.left, noeud.top) = (Display::Flex, px(place.x), px(place.y));
+        placer(&mut noeud, *place);
         let (voulu, teinte) = dire(x);
         if texte.0 != voulu {
             texte.0 = voulu;

@@ -345,7 +345,7 @@ mod tests {
         s.positions = [10, 20].map(|n| PositionVue::new(n, 0, Sorte::Unite, BREST)).to_vec();
         let t = crate::textes::Textes::default();
         let piece = t.nom_unite(s.catalogue.as_ref().unwrap(), 0);
-        assert_eq!(s.nom_de_formation(&t, 0, false), format!("Groupe 0 ({piece})"));
+        assert_eq!(s.nom_de_formation(&t, 0, false), format!("Groupe 0 · {piece}"));
         assert_eq!(s.nom_de_formation(&t, 1, false), "2e groupe");
         // Son premier membre n'est pas connu : son numéro seul.
         assert_eq!(s.nom_de_formation(&t, 3, false), "Groupe 3");

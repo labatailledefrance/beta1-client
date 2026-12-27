@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Une capture par vue de vues.txt, à tour de rôle entre <lots> machines.
-#   captures.sh <client> <dossier des captures> <lot> <lots>
+#   captures.sh <client> <dossier de preparer.sh> <dossier des captures> <lot> <lots>
 set -uo pipefail
 ICI=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(realpath "$1")
-mkdir -p "$2"
-SORTIE=$(realpath "$2")
-LOT=$3
-LOTS=$4
+ESSAI=$(realpath "$2")
+mkdir -p "$3"
+SORTIE=$(realpath "$3")
+LOT=$4
+LOTS=$5
 export DISPLAY=:77 WGPU_ADAPTER_NAME=llvmpipe LBDF_INTRO=0 LBDF_FENETRE=1920x1080
 export LBDF_SERVEUR=http://127.0.0.1:8080 LBDF_WS=ws://127.0.0.1:7425
 unset WAYLAND_DISPLAY
@@ -18,8 +19,27 @@ ecran=$!
 trap 'kill $ecran' EXIT
 sleep 2
 
+# Un appui ou un clic au centre de l'image.
+appuyer() {
+  local fenetre
+  fenetre=$(xdotool search --onlyvisible --name . | head -n 1)
+  xdotool windowfocus "$fenetre"
+  if [ "$1" = clic ]; then
+    xdotool mousemove 960 540
+    sleep 2
+    xdotool mousedown 1
+    sleep 1
+    xdotool mouseup 1
+  else
+    xdotool keydown "$1"
+    sleep 1
+    xdotool keyup "$1"
+  fi
+}
+
 n=0
 rate=0
+temps=calme
 while IFS='|' read -r nom attente touche variables; do
   case $nom in '' | '#'*) continue ;; esac
   nom=$(xargs <<< "$nom")
@@ -31,23 +51,27 @@ while IFS='|' read -r nom attente touche variables; do
   # Avec une touche : une première image, la touche, puis la capture gardée.
   image="$SORTIE/$nom.png,$attente"
   [ "$touche" = - ] || image="$image,2,10"
-  retirees=() vars=() arguments=()
+  retirees=() vars=() arguments=() voulu=calme
   for mot in $variables; do
     case $mot in
       -LBDF_*) retirees+=(-u "${mot#-}") ;;
       LBDF_*=*) vars+=("$mot") ;;
+      METEO=*) voulu=${mot#METEO=} ;;
       *) arguments+=("$mot") ;;
     esac
   done
+  if [ "$voulu" != "$temps" ]; then
+    "$ICI/meteo.py" "$voulu" "$ESSAI/meteo/meteo.bin" "$(cat "$ESSAI/depart")" || rate=1
+    temps=$voulu
+    # Le serveur relit le fichier toutes les 30 s et l'ingère à la minute.
+    sleep 95
+  fi
   env "${retirees[@]}" XDG_CONFIG_HOME="$SORTIE/reglages" LBDF_HEURE=11 LBDF_CAPTURE="$image" "${vars[@]}" \
     timeout 900 "$CLIENT" "${arguments[@]}" > "$SORTIE/$nom.log" 2>&1 < /dev/null &
   client=$!
   if [ "$touche" != - ]; then
     while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-01.png" ]; do sleep 1; done
-    fenetre=$(xdotool search --onlyvisible --name . | head -n 1)
-    xdotool windowfocus "$fenetre" keydown "$touche"
-    sleep 1
-    xdotool keyup "$touche"
+    appuyer "$touche"
   fi
   wait $client
   code=$?

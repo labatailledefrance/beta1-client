@@ -36,6 +36,9 @@ pub const HAUTEUR: f32 = 21.0;
 /// Deux icônes plus proches que cela à l'écran sont réunies (pixels) : un peu plus
 /// qu'une icône, elles ne se chevauchent pas.
 const REUNION: f32 = 32.0;
+/// Entre l'icône et le nombre à sa droite, et ce que prend un de ses chiffres, bords compris (px d'interface).
+const ECART_NOMBRE: f32 = 4.0;
+const CHIFFRE: f32 = 9.0;
 /// Icônes affichées au plus (les amas au-delà ne sont pas posés).
 const ICONES_MAX: usize = 2000;
 
@@ -50,6 +53,18 @@ pub struct Amas {
     pub symbole: Symbole,
     /// Au moins une unité mordue.
     pub mordue: bool,
+}
+
+impl Amas {
+    /// Ce que l'icône et le nombre à sa droite prennent à l'écran (px d'interface).
+    pub fn cadre(&self) -> Rect {
+        let coin = self.centre / crate::accessibilite::echelle_ui() - Vec2::new(LARGEUR, HAUTEUR) / 2.0;
+        let nombre = match self.numeros.len() {
+            0 | 1 => 0.0,
+            n => ECART_NOMBRE + CHIFFRE * (n.ilog10() + 1) as f32,
+        };
+        Rect::from_corners(coin, coin + Vec2::new(LARGEUR + nombre, HAUTEUR))
+    }
 }
 
 /// Icônes de la carte et du globe, recalculées à chaque image.
@@ -180,7 +195,7 @@ impl Plugin for PositionsPlugin {
 /// Amas de l'écran : chaque position, chaque navire en haute mer, sur la carte ou le globe ([`Planche`]) ; aucun
 /// sur le relief.
 #[allow(clippy::too_many_arguments)]
-fn calculer(
+pub fn calculer(
     state: Res<StateRes>,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
@@ -260,7 +275,7 @@ fn afficher(
                 texte("", 16.0, PAPIER),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(LARGEUR + 4.0),
+                    left: px(LARGEUR + ECART_NOMBRE),
                     top: px(0),
                     padding: UiRect::axes(px(2), px(0)),
                     ..default()
@@ -298,25 +313,24 @@ fn afficher(
         };
         let choisie = a.numeros.iter().any(|x| sel.selection.0.contains(x));
         let epaisseur = if choisie { 2.0 } else { 1.0 };
-        node.display = Display::Flex;
-        let k = crate::accessibilite::echelle_ui();
-        node.left = px(a.centre.x / k - LARGEUR / 2.0 - epaisseur);
-        node.top = px(a.centre.y / k - HAUTEUR / 2.0 - epaisseur);
-        node.width = px(LARGEUR + 2.0 * epaisseur);
-        node.height = px(HAUTEUR + 2.0 * epaisseur);
-        node.border = UiRect::all(px(epaisseur));
+        let taille = Vec2::new(LARGEUR, HAUTEUR) + 2.0 * epaisseur;
+        crate::charte::placer(&mut node, a.centre / crate::accessibilite::echelle_ui() - taille / 2.0);
+        let voulu = (px(taille.x), px(taille.y), UiRect::all(px(epaisseur)));
+        if (node.width, node.height, node.border) != voulu {
+            (node.width, node.height, node.border) = voulu;
+        }
         if let Some(h) = symboles.0.get(&a.symbole)
             && image.image != *h
         {
             image.image = h.clone();
         }
-        *bord = BorderColor::all(if choisie {
+        bord.set_if_neq(BorderColor::all(if choisie {
             PAPIER
         } else if a.mordue {
             CUIVRE
         } else {
             Color::WHITE
-        });
+        }));
         if let Ok((mut t, mut n)) = textes.get_mut(compte) {
             let v = if a.numeros.len() > 1 { a.numeros.len().to_string() } else { String::new() };
             let d = if v.is_empty() { Display::None } else { Display::Flex };
@@ -344,6 +358,19 @@ mod tests {
         assert_eq!(symbole(None, None, &PositionVue { sorte: Sorte::Aeronef, ..p }), Symbole::Helicoptere);
         assert_eq!(symbole(None, None, &PositionVue { sorte: Sorte::Navire, ..p }), Symbole::Navire);
         assert_eq!(symbole(None, None, &PositionVue { sorte: Sorte::Train, ..p }), Symbole::Train);
+    }
+
+    #[test]
+    fn le_cadre_d_un_amas_tient_son_nombre() {
+        let large = |n: u32| {
+            let numeros = (0..n).collect();
+            let centre = Vec2::new(100.0, 100.0);
+            let c = Amas { centre, numeros, symbole: Symbole::Infanterie, mordue: false }.cadre();
+            assert_eq!(c.min, centre - Vec2::new(LARGEUR, HAUTEUR) / 2.0);
+            c.width()
+        };
+        assert_eq!(large(1), LARGEUR);
+        assert_eq!([9, 10, 143].map(|n| large(n) - LARGEUR - ECART_NOMBRE), [1.0, 2.0, 3.0].map(|n| n * CHIFFRE));
     }
 
     #[test]

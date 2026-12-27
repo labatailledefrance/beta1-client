@@ -904,7 +904,7 @@ fn serveurs_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal, officiel: &str)
     };
     let rangees = menu.rangees(officiel);
     c.spawn(Node { height: px(70), ..default() });
-    c.spawn(cartouche(Node { width: px(1140), ..default() })).with_children(|p| {
+    c.spawn(cartouche(Node { width: px(1140), ..default() })).insert(BackgroundColor(ENCRE)).with_children(|p| {
         p.spawn(interieur(UiRect::axes(px(30), px(24)), FlexDirection::Column, 10.0)).with_children(|i| {
             i.spawn((titre(nom, 40.0), Node { align_self: AlignSelf::Center, ..default() }));
             i.spawn((texte(aide, 20.0, DOUX), Node { align_self: AlignSelf::Center, ..default() }));

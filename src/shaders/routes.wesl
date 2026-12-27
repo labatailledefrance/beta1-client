@@ -310,8 +310,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     } else if profil > BETON - 0.5 {
         c = vec3(0.42, 0.41, 0.39) * (0.85 + 0.3 * grain);
     } else if abs(profil - CARREFOUR) < 0.5 {
-        // Surface d'un carrefour : chaussée sans marquage.
-        c = vec3(0.075, 0.076, 0.08) * (0.8 + 0.4 * grain);
+        // Surface d'un carrefour : chaussée sans marquage, ou gravier au croisement de chemins (uv_b.y à 1).
+        c = select(vec3(0.075, 0.076, 0.08) * (0.8 + 0.4 * grain), vec3(0.30, 0.27, 0.22) * (0.75 + 0.5 * grain), in.uv_b.y > 0.5);
     } else {
         let asphalte = vec3(0.075, 0.076, 0.08) * (0.8 + 0.4 * grain);
         let gravier = vec3(0.30, 0.27, 0.22) * (0.75 + 0.5 * grain);

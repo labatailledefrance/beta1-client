@@ -52,6 +52,14 @@ impl Tablier {
         (talus <= TALUS).then(|| self.base + self.pente * long.clamp(-l, l) + JEU + talus)
     }
 
+    /// Plan sous lequel passe en `p` un relief trop lâche pour une berme (m) : la base de la plaque, prolongée à `marge` m
+    /// autour d'elle. `None` plus loin, et pour un pont.
+    pub fn plan(&self, p: Pos, marge: f32) -> Option<f32> {
+        let ([long, travers], [l, w]) = (self.emprise.repere(p), self.emprise.demi);
+        let dessous = self.au_sol && long.abs() <= l + marge && travers.abs() <= w + marge;
+        dessous.then_some(self.base + self.pente * long + JEU)
+    }
+
     /// Demi-étendue (m) de ce que [`plafond`](Self::plafond) couvre, le long de x et de y.
     pub fn etendue(&self) -> [f32; 2] {
         let ([ax, ay], [l, w]) = (self.emprise.axe.map(f32::abs), self.emprise.demi.map(|d| d + BERME + TALUS));

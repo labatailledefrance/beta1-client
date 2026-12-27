@@ -921,7 +921,7 @@ fn bandeau(
         Some((quand, _, false)) => format!("basse mer à {}", heure(quand)),
         None => String::new(),
     };
-    let maj = |t: &mut Text, v: String| {
+    let maj = |t: &mut Mut<Text>, v: String| {
         if t.0 != v {
             t.0 = v;
         }

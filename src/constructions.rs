@@ -1215,10 +1215,8 @@ pub(crate) fn pictogrammes(
         });
         match place {
             Some((ecran, cause)) => {
-                n.display = Display::Flex;
-                let k = crate::accessibilite::echelle_ui();
-                n.left = px(ecran.x / k - COTE_PICTOGRAMME / 2.0);
-                n.top = px(ecran.y / k - COTE_PICTOGRAMME);
+                let place = ecran / crate::accessibilite::echelle_ui();
+                crate::charte::placer(&mut n, place - Vec2::new(COTE_PICTOGRAMME / 2.0, COTE_PICTOGRAMME));
                 let voulue = crate::icones::Icone::de("chantiers", cause);
                 if let Some(&e) = enfants.first().filter(|e| icones.get(**e).is_ok_and(|i| *i != voulue)) {
                     commands.entity(e).insert(voulue);

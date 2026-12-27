@@ -177,7 +177,10 @@ pub(super) fn chargement(
         }
     }
     for mut n in &mut barre {
-        n.width = percent(100.0 * ch.part());
+        let voulue = percent(100.0 * ch.part());
+        if n.width != voulue {
+            n.width = voulue;
+        }
     }
     // Tout chargé, après l'écran d'ouverture : l'introduction prend la suite et fermera
     // l'écran (le jeu ne s'ouvre ni sous l'un ni sous l'autre).

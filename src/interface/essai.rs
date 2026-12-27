@@ -23,6 +23,7 @@ use crate::selection::tests::nh90;
 mod donnees;
 mod gestes;
 mod lieux;
+mod repos;
 
 /// Clics au plus dans une même situation : une liste qui se renouvelle n'en finirait pas.
 const CLICS: usize = 120;

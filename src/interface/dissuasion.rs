@@ -430,7 +430,7 @@ pub(super) fn panneaux(
     let ctm = s.dissuasion.ctm.and_then(|p| lieux.nom_en(s, p, |t| t.id == "ctm"));
     let dissuasion = lignes_dissuasion(s, ctm, c, scenario, &t);
     let votes = lignes_votes(s, c, scenario, &t);
-    let montrer = |n: &mut Node, oui: bool| {
+    let montrer = |n: &mut Mut<Node>, oui: bool| {
         let d = if oui { Display::Flex } else { Display::None };
         if n.display != d {
             n.display = d;
