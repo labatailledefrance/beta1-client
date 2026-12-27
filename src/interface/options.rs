@@ -29,7 +29,7 @@ use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
 use crate::options::reglages::{self, Regler, ReglerTouche};
 use crate::options::{
-    ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
+    ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, PAS_NUIT, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
 };
 use crate::prechargement::{Prechargement, PrechargementPlugin};
 use crate::reseau::Requetes;
@@ -217,6 +217,7 @@ enum Reglage {
     TaillePixel,
     Nuages,
     Fumees,
+    Nuit,
     Ombres,
     CarteOmbres,
     Cascades,
@@ -230,11 +231,12 @@ enum Reglage {
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 14] = [
+    const TOUS: [Reglage; 15] = [
         Reglage::Pixel,
         Reglage::TaillePixel,
         Reglage::Nuages,
         Reglage::Fumees,
+        Reglage::Nuit,
         Reglage::Ombres,
         Reglage::CarteOmbres,
         Reglage::Cascades,
@@ -253,6 +255,7 @@ impl Reglage {
             Reglage::TaillePixel => "Taille du pixel",
             Reglage::Nuages => "Nuages en volume",
             Reglage::Fumees => "Fumée des incendies en volume",
+            Reglage::Nuit => "Clarté de la nuit",
             Reglage::Ombres => "Ombres",
             Reglage::CarteOmbres => "Carte d'ombres",
             Reglage::Cascades => "Cascades d'ombres",
@@ -275,6 +278,7 @@ impl Reglage {
             Reglage::TaillePixel => format!("{} px", g.taille_pixel),
             Reglage::Nuages => oui(g.nuages),
             Reglage::Fumees => oui(g.fumees),
+            Reglage::Nuit => format!("{} %", g.nuit),
             Reglage::Ombres => oui(g.ombres),
             Reglage::CarteOmbres => format!("{} px", g.carte_ombres),
             Reglage::Cascades => g.cascades.to_string(),
@@ -298,6 +302,7 @@ impl Reglage {
             Reglage::TaillePixel => "plus gros : plus rétro, moins lisible",
             Reglage::Nuages if !g.nuages => "peints sur le ciel, sans ombre au sol",
             Reglage::Fumees if !g.fumees => "de près seulement",
+            Reglage::Nuit => "à l'écran : les unités n'y voient pas mieux",
             Reglage::CarteOmbres | Reglage::Cascades if !g.ombres => "sans effet : ombres coupées",
             Reglage::CarteOmbres => "plus grande : plus nettes, plus coûteuses",
             Reglage::Cascades => "plus : plus nettes de loin",
@@ -318,6 +323,7 @@ impl Reglage {
             Reglage::TaillePixel => g.taille_pixel = (i32::from(g.taille_pixel) + sens).max(1) as u8,
             Reglage::Nuages => g.nuages = !g.nuages,
             Reglage::Fumees => g.fumees = !g.fumees,
+            Reglage::Nuit => g.nuit = (i32::from(g.nuit) + sens * i32::from(PAS_NUIT)).clamp(0, 100) as u8,
             Reglage::Ombres => g.ombres = !g.ombres,
             Reglage::CarteOmbres => {
                 let rang = |t: usize| CARTES_OMBRES.iter().position(|&c| c == t);

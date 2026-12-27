@@ -545,6 +545,8 @@ pub struct Graphismes {
     pub nuages: bool,
     /// Fumée des grands incendies en volume (sinon, seulement celle des planches animées).
     pub fumees: bool,
+    /// Clarté de la nuit au sol (%, par pas de [`PAS_NUIT`]) : 0, la plus sombre ; 100, trois fois plus claire.
+    pub nuit: u8,
     /// Ombres du soleil et de la lune.
     pub ombres: bool,
     /// Taille d'une carte d'ombres (px, une des [`CARTES_OMBRES`]).
@@ -567,6 +569,8 @@ pub struct Graphismes {
     pub plein_ecran: bool,
 }
 
+/// Pas de la clarté de la nuit (%).
+pub const PAS_NUIT: u8 = 25;
 /// Pixel le plus gros de la passe pixel art (px).
 pub const TAILLE_PIXEL: u8 = 4;
 /// Distance du relief (km) : bornes, pas.
@@ -581,6 +585,7 @@ impl Default for Graphismes {
             taille_pixel: 1,
             nuages: true,
             fumees: true,
+            nuit: 50,
             ombres: true,
             carte_ombres: 2048,
             cascades: 4,
@@ -607,6 +612,7 @@ impl Graphismes {
         self.relief = pas(self.relief, RELIEF);
         self.arbres = pas(self.arbres, ARBRES);
         self.taille_pixel = self.taille_pixel.clamp(1, TAILLE_PIXEL);
+        self.nuit = self.nuit.min(100).next_multiple_of(PAS_NUIT);
         self.cascades = self.cascades.clamp(1, 4);
         self.batiments = self.batiments.clamp(1, 3);
         self.detail = self.detail.min(3);
@@ -620,11 +626,12 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
             oui(self.pixel),
             self.taille_pixel,
             oui(self.nuages),
             oui(self.fumees),
+            self.nuit,
             oui(self.ombres),
             self.carte_ombres,
             self.cascades,
@@ -655,6 +662,7 @@ impl Graphismes {
                 "taille-pixel" => g.taille_pixel = v.parse().unwrap_or(g.taille_pixel),
                 "nuages" => g.nuages = b.unwrap_or(g.nuages),
                 "fumees" => g.fumees = b.unwrap_or(g.fumees),
+                "nuit" => g.nuit = v.parse().unwrap_or(g.nuit),
                 "ombres" => g.ombres = b.unwrap_or(g.ombres),
                 "carte-ombres" => g.carte_ombres = v.parse().unwrap_or(g.carte_ombres),
                 "cascades" => g.cascades = v.parse().unwrap_or(g.cascades),
@@ -669,6 +677,11 @@ impl Graphismes {
             }
         }
         g.borne()
+    }
+
+    /// Ce qui multiplie la lumière de la nuit.
+    pub fn clarte_de_nuit(&self) -> f32 {
+        1.0 + f32::from(self.nuit) / 50.0
     }
 
     /// Distance de rendu des bâtiments (km), pour le menu.
@@ -912,6 +925,7 @@ mod tests {
             taille_pixel: 3,
             nuages: false,
             fumees: false,
+            nuit: 75,
             ombres: true,
             carte_ombres: 2048,
             cascades: 2,
@@ -929,6 +943,8 @@ mod tests {
             "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\npixel = peut-etre\ntaille-pixel = 12",
         );
         assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
+        let nuit = |v| Graphismes { nuit: v, ..g }.borne().clarte_de_nuit();
+        assert_eq!([0, 50, 100, 130].map(nuit), [1.0, 2.0, 3.0, 3.0]);
         // Une taille qui n'est plus au choix revient à celle par défaut.
         assert_eq!(Graphismes::lire("carte-ombres = 8192").carte_ombres, 2048);
         assert_eq!((b.pixel, b.taille_pixel), (true, TAILLE_PIXEL));

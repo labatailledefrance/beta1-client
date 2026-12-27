@@ -94,6 +94,16 @@ const ECLAIR_AMBIANTE: f32 = 2200.0;
 const ECLAIR_CIEL: [f32; 3] = [0.42, 0.46, 0.6];
 
 impl Eclairage {
+    /// Le même, la nuit `k` fois plus claire au sol, et le jour inchangé : la lune et l'ambiante éclairent plus ; le ciel, le
+    /// brouillard et les lumières du monde gardent leur teinte, qui dit qu'il fait nuit.
+    pub fn plus_clair_la_nuit(mut self, k: f32) -> Eclairage {
+        let k = 1.0 + (k - 1.0) * (1.0 - self.jour);
+        self.lux *= k;
+        self.ambiante *= k;
+        self.teinte_sol = self.teinte_sol.map(|c| (c * k).min(1.0));
+        self
+    }
+
     /// Le même, illuminé par un éclair d'éclat `k` (0 à 1) : une lumière froide, sans ombres, qui vient de tout le ciel.
     pub fn sous_un_eclair(mut self, k: f32) -> Eclairage {
         if k <= 0.0 {
@@ -349,6 +359,12 @@ mod tests {
         assert!(nuit.lux > 100.0 && nuit.lumiere[2] >= 0.59, "{nuit:?}");
         assert!(nuit.teinte_sol.iter().all(|&t| t < 0.5) && nuit.teinte_sol[2] > nuit.teinte_sol[0], "{nuit:?}");
         assert!(midi.teinte_sol.iter().all(|&t| t > 0.95), "{midi:?}");
+        // Plus claire au réglage du joueur, la nuit reste loin du jour, et le jour ne change pas.
+        let claire = nuit.plus_clair_la_nuit(3.0);
+        assert_eq!((claire.lux, claire.ambiante), (nuit.lux * 3.0, nuit.ambiante * 3.0));
+        assert_eq!((claire.zenith, claire.horizon), (nuit.zenith, nuit.horizon));
+        assert!(claire.teinte_sol[0] > 2.0 * nuit.teinte_sol[0] && claire.teinte_sol[0] < 0.6, "{claire:?}");
+        assert_eq!(midi.plus_clair_la_nuit(3.0), midi);
         // Coucher : lumière orangée, rasante.
         let soir = eclairage(ms(2026, 6, 21, 20, 0), 0, BREST, &calme);
         assert!(soir.couleur[2] < 0.6 && soir.soleil[2] < 0.15, "{soir:?}");
