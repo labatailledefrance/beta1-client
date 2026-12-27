@@ -709,6 +709,9 @@ impl Livre<'_> {
             s.ligne("Autonomie", duree(x.reservoir / x.consommation));
         }
         s.ligne("Bruit entendu à", distance(x.portee_bruit));
+        if let Some(v) = x.voilure_fixe.as_ref().filter(|v| v.portee_bruit > x.portee_bruit) {
+            s.ligne("Au décollage et à l'atterrissage", format!("entendu à {}", distance(v.portee_bruit)));
+        }
         if x.guidage > 0.0 {
             s.ligne("Guide les frappes à", format!("{}, en vol", distance(x.guidage)));
         }

@@ -1,6 +1,6 @@
 //! Ce que le serveur refuserait du scénario au démarrage, jugé dans l'éditeur pour le
 //! montrer avant l'enregistrement (G-06) : constructions sur l'eau, sans rien dessous ou
-//! sur l'emprise d'une autre, emplacements d'avion sans piste, avions sans emplacement
+//! sur l'emprise d'une autre, emplacements d'avion sur une piste ou sans piste, avions sans emplacement
 //! (logique pure ; le terrain vient de l'appelant) ; la flotte est jugée par [`super::flotte`].
 
 use std::collections::BTreeMap;
@@ -82,7 +82,7 @@ pub(super) fn avions_sans_emplacement(
 
 /// Pourquoi le serveur refuserait chaque construction du document au démarrage (comme
 /// `constructions::deployer`) : case occupée (eau, bâtiment), pont du génie sans appui, rien dessous, emprise prise,
-/// emplacement d'avion sans piste à portée (`pistes_autour` : celles en dur des 9 tiles autour d'un point, `None` tant
+/// emplacement d'avion sur une piste ou sans piste à portée (`pistes_autour` : celles en dur des 9 tiles autour d'un point, `None` tant
 /// qu'elles ne sont pas toutes chargées ; les pistes sommaires sont dans les `vues`). `dessous` : ce qu'il y a sous une
 /// case de 2 m (`None` : tile pas chargée).
 /// Chaque construction n'est comparée qu'à ses voisines assez proches pour la recouvrir ou
@@ -139,12 +139,13 @@ pub(super) fn refus(
             let avant: Vec<VueConstruction> = autres.iter().filter(|w| w.numero < v.numero).copied().collect();
             ponts::refus(p, &e, &ponts::modules(catalogue, &avant), &dessous)
         });
-        // Emplacement d'avion : une piste à portée (tiles pas chargées : on ne sait pas).
-        let sans_piste = type_de(v)
+        // Emplacement d'avion : à côté d'une piste à portée (tiles pas chargées : on ne sait pas).
+        let mal_place = type_de(v)
             .and_then(|t| t.emplacement)
-            .and_then(|e| pistes::sans_piste(pistes::autour(pistes_autour(v.pos), &sommaires, v.pos), v.pos, &e));
+            .zip(emprise(v))
+            .and_then(|(e, s)| pistes::refus(pistes::autour(pistes_autour(v.pos), &sommaires, v.pos), &s, &e));
         let raison =
-            raison.or(sans_appui).or(prise.then_some("Emprise prise par une autre construction")).or(sans_piste);
+            raison.or(sans_appui).or(prise.then_some("Emprise prise par une autre construction")).or(mal_place);
         if let Some(x) = raison {
             r.insert(*id, x);
         }
@@ -226,6 +227,7 @@ pub(in crate::editeur) mod tests {
                 roulage: 800.0,
                 virage: 0.2,
                 vitesse_roulage: 10.0,
+                portee_bruit: 8000.0,
                 gabarit,
                 embarque: false,
                 sommaire: false,
@@ -366,13 +368,19 @@ pub(in crate::editeur) mod tests {
         let c = catalogue();
         let vues = [vue(0, ICI, PLACE_CHASSEUR, 0)];
         // Une piste de 2 km, axe est-ouest, 250 m au nord de l'emplacement (portée 300 m).
-        let piste = Piste { centre: [0.0, 250.0], axe: [1.0, 0.0], longueur: 2000.0 };
+        let piste = Piste { centre: [0.0, 250.0], axe: [1.0, 0.0], longueur: 2000.0, largeur: 30.0 };
         let proche = |_: Pos| Some(vec![(RefPiste::dur(ICI.tile, 0), piste)]);
         assert!(refus(&c, &vues, partout, proche).is_empty());
         let loin = Piste { centre: [0.0, 400.0], ..piste };
         let loin = |_: Pos| Some(vec![(RefPiste::dur(ICI.tile, 0), loin)]);
         assert_eq!(refus(&c, &vues, partout, loin).values().collect::<Vec<_>>(), [&"Aucune piste en dur à portée"]);
         assert_eq!(refus(&c, &vues, partout, sans_piste).len(), 1);
+        // Une piste qui passe dessous.
+        let dessous = |_: Pos| Some(vec![(RefPiste::dur(ICI.tile, 0), Piste { centre: ICI.local, ..piste })]);
+        assert_eq!(
+            refus(&c, &vues, partout, dessous).values().collect::<Vec<_>>(),
+            [&"Sur une piste : à poser à côté"]
+        );
         // Tiles autour pas toutes chargées : on ne sait pas.
         assert!(refus(&c, &vues, partout, |_| None).is_empty());
     }

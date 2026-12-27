@@ -1112,6 +1112,7 @@ pub(crate) fn nom_refus(r: RefusChantier) -> &'static str {
         RefusChantier::Cratere => "cratère à combler d'abord",
         RefusChantier::Appui => "ni berge ni module avant lui",
         RefusChantier::Pente => "terrain trop en pente",
+        RefusChantier::SurPiste => "sur une piste",
     }
 }
 

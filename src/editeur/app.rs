@@ -645,10 +645,11 @@ fn construction_en_main(
         x.refus = Some("Sur l'eau, un bâtiment ou hors de la zone");
     }
     if x.refus.is_none()
-        && let Some(e) = c.constructions().get(usize::from(x.genre)).and_then(|t| t.emplacement)
+        && let Some(t) = c.constructions().get(usize::from(x.genre))
+        && let Some(e) = &t.emplacement
     {
         let autour = pistes::autour(terrain.pistes_autour(x.pos), &pistes::sommaires(c, &toutes), x.pos);
-        x.refus = pistes::sans_piste(autour, x.pos, &e);
+        x.refus = pistes::refus(autour, &Emprise::de(t, x.pos, x.cap), e);
     }
     Some(x)
 }
