@@ -45,8 +45,8 @@ const SOUS_MAILLAGES_MAX: u8 = 32;
 const TRIANGLES_MAX: u32 = 40_000;
 const TEXTURE_OCTETS_MAX: u32 = 16 << 20;
 const TEXTURE_COTE_MAX: usize = 4096;
-/// Demi-étendue d'un modèle (m) : un navire de 260 m, avec une marge.
-const ETENDUE_MAX: f32 = 200.0;
+/// Plus loin de son origine que va un modèle (m) : la tour Eiffel en fait 330 de haut.
+const ETENDUE_MAX: f32 = 400.0;
 /// Coordonnées de texture au plus (répétées : au-delà de 1).
 const UV_MAX: f32 = 1000.0;
 

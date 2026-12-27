@@ -96,6 +96,7 @@ pub mod mobilier;
 pub mod mobilisation;
 pub mod modeles_arbres;
 pub mod modeles_vehicules;
+pub mod monuments;
 mod naufrages;
 pub mod nombres;
 pub mod nuages;

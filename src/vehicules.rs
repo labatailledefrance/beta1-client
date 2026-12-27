@@ -225,7 +225,7 @@ impl ModelePret {
 /// Un sous-maillage envoyé au GPU et l'indice de son matériau.
 pub(crate) type MaillagePret = (Handle<Mesh>, usize);
 
-/// Un modèle au repos, vu de près, pour l'aperçu de l'interface : maillages et matériaux, et les
+/// Un modèle au repos, pour l'aperçu de l'interface ou un monument : maillages et matériaux, et les
 /// coins de sa boîte (m, repère du modèle).
 pub(crate) type AuRepos = (Vec<(Handle<Mesh>, Handle<StandardMaterial>)>, [Vec3; 2]);
 
@@ -414,10 +414,15 @@ impl VehiculesRes {
         self.prets.get(nom).map(|(_, g)| g.demi)
     }
 
-    /// Le modèle `nom` au repos, s'il est prêt.
+    /// Le modèle `nom` au repos, vu de près, s'il est prêt.
     pub(crate) fn au_repos(&self, nom: &str) -> Option<AuRepos> {
+        self.niveau(nom, 0)
+    }
+
+    /// Le modèle `nom` au repos, au niveau de détail `niveau`, s'il est prêt.
+    pub(crate) fn niveau(&self, nom: &str, niveau: usize) -> Option<AuRepos> {
         let (pret, g) = self.prets.get(nom)?;
-        let maillages = pret.meshes.iter().flat_map(|niveaux| &niveaux[0]);
+        let maillages = pret.meshes.iter().filter_map(|niveaux| niveaux.get(niveau)).flatten();
         let materiau = |k: usize| pret.materiaux.get(k).cloned().unwrap_or_default();
         Some((maillages.map(|(h, k)| (h.clone(), materiau(*k))).collect(), g.boite))
     }
@@ -435,6 +440,20 @@ impl VehiculesRes {
             m.insert(nom.to_owned());
         }
         false
+    }
+
+    /// Un modèle prêt sans fichier : un segment de `hauteur` m.
+    #[cfg(test)]
+    pub(crate) fn preter(&mut self, nom: &str, hauteur: f32) {
+        let s = SousMaillage { positions: vec![[0.0; 3], [0.0, 0.0, hauteur]], ..SousMaillage::default() };
+        let niveaux = [vec![s.clone()], vec![s]];
+        let piece = Piece { role: Role::Caisse, axe: 2, parent: None, pivot: [0.0; 3], sens: 1.0, niveaux };
+        let modele =
+            Modele { nom: nom.to_owned(), genre: Genre::Terrestre, materiaux: Vec::new(), pieces: vec![piece] };
+        let geometrie = Geometrie::de(&modele);
+        let meshes = vec![[0, 1].map(|_| vec![(Handle::default(), 0)])];
+        let pret = ModelePret { modele, meshes, materiaux: Vec::new(), noircis: Vec::new() };
+        self.prets.insert(nom.to_owned(), (pret, geometrie));
     }
 
     /// Modèles à demander au prochain passage de [`charger`].

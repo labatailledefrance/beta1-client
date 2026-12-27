@@ -34,7 +34,7 @@
 //! découverte la classe « sable ». La marée est prévisible : rien ne passe
 //! par le protocole, client et serveur la calculent chacun.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use beta1_common::affichage::Style;
@@ -290,6 +290,8 @@ pub struct Terrain {
     /// Réglages des routes (affichage du serveur ; ceux de P-28 avant de le connaître), pour les
     /// tiles à décoder.
     reglages_routes: Arc<crate::routes::Reglages>,
+    /// Bâtiments que les monuments de l'affichage habillent, pour les tiles à décoder (B-02).
+    habilles: Arc<BTreeSet<u64>>,
     /// Affichage (hash) dont ils viennent, et celui que montre le matériau des routes.
     affichage_appris: Option<[u8; 32]>,
     affichage_montre: Option<[u8; 32]>,

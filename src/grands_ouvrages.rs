@@ -478,14 +478,16 @@ impl Plugin for GrandsOuvragesPlugin {
     }
 }
 
+/// Position d'un point donné dans la projection de sa zone (cm).
+pub(crate) fn lieu(zone: u8, p: [i32; 2]) -> Option<Pos> {
+    let cote = TILE_SIZE as i32 * 100;
+    let tile = TileId::from_zone(zone, p[0].div_euclid(cote), p[1].div_euclid(cote))?;
+    Some(Pos { tile, local: p.map(|x| ms(x.rem_euclid(cote) - cote / 2)) })
+}
+
 /// Distance (m) d'un point au plus proche point de l'axe.
 fn distance(o: &GrandOuvrage, p: Pos) -> f32 {
-    let cote = TILE_SIZE as i32 * 100;
-    let point = |a: &[i32; 3]| {
-        let local = [0, 1].map(|k| ms(a[k].rem_euclid(cote) - cote / 2));
-        let tile = TileId::from_zone(o.zone, a[0].div_euclid(cote), a[1].div_euclid(cote))?;
-        Some(p.distance(Pos { tile, local }))
-    };
+    let point = |a: &[i32; 3]| Some(p.distance(lieu(o.zone, [a[0], a[1]])?));
     o.axe.iter().filter_map(point).fold(f32::INFINITY, f32::min)
 }
 

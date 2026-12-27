@@ -46,6 +46,7 @@ use crate::grands_ouvrages::GrandsOuvragesPlugin;
 use crate::lancement::{Etat, Lancement, Relance};
 use crate::maillage;
 use crate::mobilier::MobilierPlugin;
+use crate::monuments::MonumentsPlugin;
 use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatPlat, RenduPlugin};
@@ -310,7 +311,7 @@ pub fn application(mode: Mode) -> App {
             // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }),
         RenduPlugin,
-        (TerrainPlugin, GrandsOuvragesPlugin, MobilierPlugin, EpavesPlugin),
+        (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
         (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin),
         crate::constructions::ConstructionsPlugin,

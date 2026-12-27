@@ -2,6 +2,7 @@
 //! semis des arbres : quelques millisecondes par tile). [`decoder`] ne dépend que des octets de
 //! la tile : cases constructibles, estran et pistes y sont calculés comme au serveur.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use beta1_common::arbres::Arbre;
@@ -67,11 +68,13 @@ struct Contenu {
     epaves: Option<Arc<ReglesEpaves>>,
     /// Bâtiments retouchés.
     retouches: Arc<Retouches>,
+    /// Bâtiments habillés par un monument.
+    habilles: Arc<BTreeSet<u64>>,
 }
 
 /// Prend dans le catalogue, une fois reçu, ce dont le décodage a besoin : les surcharges des marées, pour
-/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, les épaves, les bâtiments retouchés, et les
-/// réglages des routes (mod `base`).
+/// que l'estran suive la même plus haute mer qu'au serveur, les arbres, les épaves, les bâtiments retouchés, les
+/// réglages des routes et les bâtiments que les monuments habillent (mod `base`).
 /// Les tiles déjà décodées gardent les leurs, sauf leurs bâtiments : le scénario peut n'être connu qu'après.
 pub(super) fn apprendre(
     etat: Res<StateRes>,
@@ -94,6 +97,7 @@ pub(super) fn apprendre(
     {
         t.affichage_appris = Some(a.hash());
         t.reglages_routes = Arc::new(Reglages::new(a));
+        t.habilles = Arc::new(a.monuments().iter().flat_map(|m| m.batiments.iter().copied()).collect());
     }
     if t.vegetation.is_none() {
         t.vegetation = Some(Arc::new(Vegetation::de(c)));
@@ -144,6 +148,7 @@ pub(super) fn lancer(t: &mut Terrain) {
             vegetation: t.vegetation.clone().unwrap_or_default(),
             epaves: t.regles_epaves.clone(),
             retouches: t.retouches.connues.clone().unwrap_or_default(),
+            habilles: t.habilles.clone(),
         };
         let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer, &contenu) });
         t.decodages.push((id, k, tache));
@@ -242,7 +247,7 @@ fn decoder(
     let occ = occupation.as_deref();
     let Some(mut sol) = Sol::new(&r, occ) else { return Ok(None) };
     let lieux = section(&t, SectionId::Places, sections::places).unwrap_or_default();
-    let bati = (!bats.is_empty()).then(|| Bati::new(bats).avec_mairies(&lieux));
+    let bati = (!bats.is_empty()).then(|| Bati::new(bats).avec_mairies(&lieux).avec_monuments(&contenu.habilles));
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
     // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
     let mut routes =

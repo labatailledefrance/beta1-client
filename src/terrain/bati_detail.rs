@@ -110,7 +110,7 @@ pub(super) fn choisir(
             if *n <= NIVEAU_BATI {
                 let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
                 let oeil = camera.translation - Vec3::new(c[0], c[1], 0.0);
-                let montrable = |i: u32| detail::montrable(pose.etat(i));
+                let montrable = |i: u32| detail::montrable(pose.etat(i)) && !bati.habille(i, pose.etat(i));
                 pose.details.candidats(*id, oeil, sol, bati, portee, montrable, &mut candidats);
             }
         }

@@ -39,7 +39,7 @@ mod trousse;
 mod usages;
 mod vegetation;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
 use beta1_common::batiment::emprise;
@@ -337,6 +337,8 @@ pub struct Bati {
     voisins: Vec<(u32, u32)>,
     /// Mairies de la tile.
     mairies: Vec<u32>,
+    /// Bâtiments habillés par un monument, croissants : son modèle les remplace tant qu'ils sont debout.
+    habilles: Vec<u32>,
 }
 
 /// Ce que montre un morceau.
@@ -362,7 +364,24 @@ impl Bati {
         }
         let portees: Vec<Portee> = bats.iter().map(|b| portee(b, &repli)).collect();
         let portee_max = portees.iter().map(|p| p.portee).fold(0.0, f32::max);
-        Bati { voisins: voisinage(&bats), bats, repli, morceaux, portees, portee_max, mairies: Vec::new() }
+        let (voisins, mairies, habilles) = (voisinage(&bats), Vec::new(), Vec::new());
+        Bati { bats, repli, morceaux, portees, portee_max, voisins, mairies, habilles }
+    }
+
+    /// Reconnaît les bâtiments qu'un monument habille (B-02), d'après leurs identifiants.
+    pub fn avec_monuments(mut self, ids: &BTreeSet<u64>) -> Bati {
+        self.habilles = (0u32..).zip(&self.bats).filter(|(_, b)| ids.contains(&b.id)).map(|(i, _)| i).collect();
+        self
+    }
+
+    /// Bâtiments habillés par un monument, croissants.
+    pub fn habilles(&self) -> &[u32] {
+        &self.habilles
+    }
+
+    /// Un monument se montre à la place du bâtiment `i`, dans cet état : effondré, il laisse ses gravats comme un autre.
+    pub fn habille(&self, i: u32, etat: u8) -> bool {
+        etat & 3 != BATIMENT_EFFONDRE && self.habilles.binary_search(&i).is_ok()
     }
 
     /// Reconnaît les mairies parmi les bâtiments, d'après les lieux de la tile.
@@ -403,6 +422,7 @@ impl Bati {
         let visibles = liste.iter().filter(|i| montre.sauf.binary_search(i).is_err());
         let visibles = visibles.filter(|i| !montre.loin || lointain(&self.bats[**i as usize], &self.repli));
         let etat = |i: u32| montre.etats.get(i as usize).copied().unwrap_or(0);
+        let visibles = visibles.filter(|i| !self.habille(**i, etat(**i)));
         let au_sol = |i: &u32| montre.gravats.is_some_and(|g| g.contains_key(i));
         let (ruines, debout): (Vec<u32>, Vec<u32>) = visibles.copied().partition(au_sol);
         let mut m = self.mailler_ces(debout.into_iter().map(|i| (i, etat(i))), sol, style);
@@ -460,6 +480,11 @@ pub(crate) mod tests {
 
     /// Le même, qui décrit ces catégories de lieux.
     pub fn avec_lieux(lieux: Vec<beta1_common::affichage::lieux::CategorieLieux>) -> Affichage {
+        Affichage::new(contenu(lieux)).unwrap_or_else(|_| panic!())
+    }
+
+    /// Le contenu de cet affichage.
+    pub fn contenu(lieux: Vec<beta1_common::affichage::lieux::CategorieLieux>) -> Contenu {
         let s = Style {
             id: DEFAUT.into(),
             departements: Vec::new(),
@@ -468,11 +493,12 @@ pub(crate) mod tests {
             facade: Default::default(),
             habitat: Default::default(),
         };
-        let contenu = Contenu {
+        Contenu {
             styles: vec![s],
             modeles: Vec::new(),
             marquage: Default::default(),
             grands_ouvrages: Vec::new(),
+            monuments: Vec::new(),
             mobilier: Vec::new(),
             civils: None,
             lieux,
@@ -480,8 +506,7 @@ pub(crate) mod tests {
             bruits: Vec::new(),
             saisons: Vec::new(),
             signes: Vec::new(),
-        };
-        Affichage::new(contenu).unwrap_or_else(|_| panic!())
+        }
     }
 
     pub(crate) fn style() -> Style {
@@ -595,6 +620,20 @@ pub(crate) mod tests {
         assert!(ouest(&maille(&eboulis).0) > 39.0);
         // Sans règle au catalogue : le tas de la ruine seul.
         assert!(ouest(&maille(&Eboulis::default()).0) >= -1e-3);
+    }
+
+    /// Un monument remplace le bâtiment qu'il habille ; effondré, ses gravats paraissent.
+    #[test]
+    fn batiment_habille_par_un_monument() {
+        let (sol, style) = (plat_a(1000), style());
+        let bats = || vec![bat(1, rect(0.0, 0.0, 20.0, 10.0)), bat(2, rect(40.0, 0.0, 20.0, 10.0))];
+        let bati = Bati::new(bats()).avec_monuments(&[1, 9].into());
+        assert_eq!(bati.habilles(), [0]);
+        let maille = |b: &Bati, etats: &[u8]| b.mailler(10, &sol, &style, &Montre { etats, ..Montre::default() });
+        let ouest = |m: &Maillage| m.positions.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+        assert!(ouest(&maille(&bati, &[])) > 39.0 && ouest(&maille(&bati, &[2, 0])) > 39.0);
+        let effondre = [BATIMENT_EFFONDRE | BRULE, 0];
+        assert_eq!(maille(&bati, &effondre).positions, maille(&Bati::new(bats()), &effondre).positions);
     }
 
     #[test]
