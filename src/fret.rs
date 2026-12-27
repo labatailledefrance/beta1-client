@@ -10,6 +10,7 @@ use beta1_common::catalogue::{Cargaison, Catalogue, Escale, IdRessource, TypeLie
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{CaleVue, Consigne, DepotVue, EtatFret, Liaison, LiaisonVue, MAX_LOTS, Port};
 
+use crate::cargaison::Contenu;
 use crate::nombres::{milliers, quantite};
 use crate::state::ClientState;
 use crate::territoires::NOMS;
@@ -34,7 +35,15 @@ pub struct Quai {
     /// Tenu d'office par ses habitants : un port d'outre-mer.
     pub d_office: bool,
     /// Ce qu'on peut y charger, par ressource ; `None` : il en reçoit, on n'en voit pas le stock d'ici.
-    pub stocks: BTreeMap<u16, Option<f32>>,
+    pub stocks: BTreeMap<u16, Option<Stock>>,
+}
+
+/// Ce qu'un port a d'une ressource : les citernes d'un pétrolier ne prennent que le vrac.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Stock {
+    pub vrac: f32,
+    /// En caisses, sur palettes, ou dans les conteneurs que lèvent ses grues.
+    pub emballe: f32,
 }
 
 impl Quai {
@@ -47,18 +56,30 @@ impl Quai {
         corps: Option<u16>,
     ) -> Quai {
         let recus = genre.arrivages.iter().filter(|_| d_office).flat_map(|a| &a.stocks);
-        let mut stocks: BTreeMap<u16, Option<f32>> = recus.map(|x| (x.0.0, None)).collect();
+        let mut stocks: BTreeMap<u16, Option<Stock>> = recus.map(|x| (x.0.0, None)).collect();
+        let mut ajouter = |r: u16, vrac: f32, emballe: f32| {
+            if vrac + emballe > 0.0 && Some(r) != corps {
+                let x = stocks.entry(r).or_default().get_or_insert_default();
+                *x = Stock { vrac: x.vrac + vrac, emballe: x.emballe + emballe };
+            }
+        };
+        let grue = genre.escale.is_some_and(|e| e.levage > 0.0);
         let ici = |d: &&DepotVue| !d.ferme && d.navire.is_none() && d.pos.distance(pos) <= d.rayon.max(genre.rayon);
         for d in depots.iter().filter(ici) {
             for &(r, q) in &d.stocks {
-                // Ce qui est sur palettes ou en caisses y reste.
                 let emballe = d.emballes.iter().find(|e| e.ressource == r).map_or(0.0, |e| e.caisses + e.palettes);
-                if q > emballe && Some(r) != corps {
-                    *stocks.entry(r).or_default().get_or_insert(0.0) += q - emballe;
-                }
+                ajouter(r, (q - emballe).max(0.0), emballe.min(q));
+            }
+            for k in d.conteneurs.iter().filter(|_| grue) {
+                k.contenu.iter().for_each(|&(r, q)| ajouter(r, 0.0, k.nombre as f32 * q));
             }
         }
         Quai { port, nom: nom.to_owned(), escale: genre.escale, pos, d_office, stocks }
+    }
+
+    /// Il n'a pas de quoi lever un conteneur.
+    fn sans_grue(&self) -> bool {
+        self.escale.is_some_and(|e| e.levage <= 0.0)
     }
 
     /// Une gare.
@@ -129,13 +150,9 @@ struct Suivi {
 pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>, t: &Textes, nom: impl Fn(Port) -> String) -> Option<Etat> {
     let (numeros, c) = (cargos(s, choisis), s.catalogue.as_ref()?);
     let place: f32 = numeros.iter().filter_map(|n| charge(s, c, *n)).sum();
-    let mut lots: BTreeMap<u16, f32> = BTreeMap::new();
-    let cales = numeros.iter().filter_map(|n| s.cales.get(n));
-    for &(r, q) in cales.clone().flat_map(|x| &x.lots) {
-        *lots.entry(r).or_default() += q;
-    }
+    let a_bord = Contenu::des_cales(&numeros, &s.cales);
     let masse = |r: u16, q: f32| c.ressource(IdRessource(r)).map_or(0.0, |t| t.masse * q);
-    let mut lots: Vec<(f32, u16, f32)> = lots.into_iter().map(|(r, q)| (masse(r, q), r, q)).collect();
+    let mut lots: Vec<(f32, u16, f32)> = a_bord.totaux().into_iter().map(|(r, q)| (masse(r, q), r, q)).collect();
     lots.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut mots: Vec<String> = lots.iter().take(NOMMEES).map(|x| t.compte(c, IdRessource(x.1), x.2)).collect();
     match lots.len().saturating_sub(NOMMEES) {
@@ -143,9 +160,10 @@ pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>, t: &Textes, nom: impl Fn(P
         1 => mots.push("et une autre ressource".to_owned()),
         n => mots.push(format!("et {n} autres ressources")),
     }
-    let liaison = cales.filter(|_| choisis.len() == 1).find_map(|x| x.liaison.as_ref()).map(|v| suivi(v, nom));
+    let seul = numeros.first().filter(|_| choisis.len() == 1).and_then(|n| s.cales.get(n));
+    let liaison = seul.and_then(|x| x.liaison.as_ref()).map(|v| suivi(v, nom));
     let tonnes = |kg: f32| milliers((kg / 1000.0).ceil() as u64);
-    let bord: f32 = lots.iter().map(|x| x.0).sum();
+    let bord = lots.iter().map(|x| x.0).sum::<f32>() + a_bord.tare(c);
     let ou = if numeros.first().is_some_and(|n| sur_rail(s, *n)) { "Wagons" } else { "Cales" };
     let cales = format!("{ou} : {} t sur {} t", tonnes(bord), tonnes(place));
     (!numeros.is_empty()).then(|| Etat { cales, contenu: mots.join(", "), liaison })
@@ -263,17 +281,22 @@ pub struct Ligne {
     pub choisie: bool,
 }
 
-/// L'un de ces navires prend-il une ressource comptée en `unite` ? Des trains n'ont pas de navire : tout.
-fn prennent(navires: &[&TypeNavire], unite: Option<UniteCompte>) -> bool {
-    navires.is_empty() || unite.is_some_and(|u| navires.iter().any(|n| n.cargaison.prend(u)))
+/// Ce que ces navires prennent du stock d'une ressource comptée en `unite` : `None`, rien ; `Some(None)`, on n'en voit
+/// pas le stock d'ici. Des trains n'ont pas de navire : tout.
+fn prennent(navires: &[&TypeNavire], unite: Option<UniteCompte>, stock: Option<Stock>) -> Option<Option<f32>> {
+    let un = |f: &dyn Fn(Cargaison) -> bool| navires.is_empty() || navires.iter().any(|n| f(n.cargaison));
+    let (vrac, emballe) = (un(&|c| unite.is_some_and(|u| c.prend(u))), un(&Cargaison::emballages));
+    let Some(x) = stock else { return vrac.then_some(None) };
+    let q = if vrac { x.vrac } else { 0.0 } + if emballe { x.emballe } else { 0.0 };
+    (q > 0.0).then_some(Some(q))
 }
 
 /// Ce que prennent des cales, en mots ; rien si elles prennent tout.
 pub fn nature(c: Cargaison) -> &'static str {
     match c {
         Cargaison::Mixte => "",
-        Cargaison::Liquide => "des liquides seulement",
-        Cargaison::Seche => "tout sauf des liquides",
+        Cargaison::Liquide => "des liquides en vrac seulement",
+        Cargaison::Seche => "tout sauf des liquides en vrac",
     }
 }
 
@@ -293,7 +316,11 @@ pub fn listes(
     let ligne = |q: &Quai, choix, choisi: Option<Port>| Ligne {
         choix,
         nom: q.nom.clone(),
-        detail: [Some(q.territoire()), reserve(q)].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+        detail: [Some(q.territoire()), q.sans_grue().then_some("sans grue"), reserve(q)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
         choisie: choisi == Some(q.port),
     };
     let quai = p.de.and_then(|d| quais.iter().find(|q| q.port == d));
@@ -310,22 +337,19 @@ pub fn listes(
         };
         ressources.push(tout);
         // Celles d'un ordre en cours restent, même si le port n'en a plus.
-        let mut liste = q.stocks.clone();
-        liste.retain(|r, _| prennent(navires, c.ressource(IdRessource(*r)).map(|x| x.unite)));
+        let unite = |r: u16| c.ressource(IdRessource(r)).map(|x| x.unite);
+        let prises = q.stocks.iter().filter_map(|(&r, &x)| Some((r, prennent(navires, unite(r), x)?)));
+        let mut liste: BTreeMap<u16, Option<f32>> = prises.collect();
         p.ressources.iter().for_each(|r| {
             liste.entry(*r).or_default();
         });
         let mut nommees: Vec<Ligne> = liste
             .into_iter()
-            .map(|(r, stock)| {
-                let id = IdRessource(r);
-                let unite = c.ressource(id).map(|x| x.unite);
-                Ligne {
-                    choix: Choix::Ressource(r),
-                    nom: t.nom_ressource(c, id),
-                    detail: stock.map_or_else(|| "stock inconnu d'ici".to_owned(), |x| quantite(x, unite)),
-                    choisie: p.ressources.contains(&r),
-                }
+            .map(|(r, stock)| Ligne {
+                choix: Choix::Ressource(r),
+                nom: t.nom_ressource(c, IdRessource(r)),
+                detail: stock.map_or_else(|| "stock inconnu d'ici".to_owned(), |x| quantite(x, unite(r))),
+                choisie: p.ressources.contains(&r),
             })
             .collect();
         nommees.sort_by(|a, b| a.nom.cmp(&b.nom));
@@ -343,7 +367,7 @@ mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_navires, n};
     use beta1_common::catalogue::{Arrivages, Contenu, TypeRessource};
-    use beta1_common::protocol::{EmballeVue, PositionVue, Sorte, TrainVue};
+    use beta1_common::protocol::{ConteneurVue, EmballeVue, PositionVue, Sorte, TrainVue};
 
     const A: Port = Port { categorie: 6, rang: 0 };
     const B: Port = Port { categorie: 6, rang: 3 };
@@ -396,6 +420,10 @@ mod tests {
         // Deux navires : leurs cales ensemble, l'ordre de chacun n'est pas celui des deux.
         let e = etat(&s, &choix(&[2, 3]), &Textes::default(), nom).unwrap();
         assert_eq!((e.cales.as_str(), e.ordre(None)), ("Cales : 1\u{202f}201 t sur 4\u{202f}000 t", None));
+        // Ce qui est en conteneurs compte, et leur tare quand on la connaît.
+        let conteneurs = vec![ConteneurVue { nombre: 2, contenu: vec![(0, 5.0)] }];
+        s.cales.insert(3, CaleVue { numero: 3, conteneurs, ..CaleVue::default() });
+        assert_eq!(etat(&s, &choix(&[3]), &Textes::default(), nom).unwrap().cales, "Cales : 10 t sur 2\u{202f}000 t");
         let e = etat(&s, &choix(&[2]), &Textes::default(), nom).unwrap();
         assert_eq!((e.cales.as_str(), e.contenu.as_str()), ("Cales : 0 t sur 2\u{202f}000 t", ""));
     }
@@ -452,7 +480,7 @@ mod tests {
             rayon: 50.0,
             stocks: vec![(1, 30.0), (2, 8.0)],
             emballes: vec![EmballeVue { ressource: 1, caisses: 0.0, palettes: 10.0 }],
-            conteneurs: vec![],
+            conteneurs: vec![ConteneurVue { nombre: 2, contenu: vec![(0, 3.0), (2, 1.0)] }],
             mairie: false,
             ferme: false,
             ruine: None,
@@ -463,9 +491,20 @@ mod tests {
             Quai::new((port, nom, BREST), &genre, d_office, std::slice::from_ref(&depot), Some(2))
         };
         let (outre_mer, repris) = (quai(A, "Jarry", true), quai(B, "Brest", false));
-        // L'acier arrive, on n'en voit pas ; dix unités de bois sont sur palettes ; les corps ne se chargent pas.
-        assert_eq!(outre_mer.stocks, [(0, None), (1, Some(20.0))].into());
-        assert_eq!(repris.stocks, [(1, Some(20.0))].into(), "les importations n'arrivent qu'en outre-mer");
+        // L'acier arrive, on n'en voit pas, et rien ne lève les conteneurs qui en ont ; dix unités de bois sont sur
+        // palettes ; les corps ne se chargent pas.
+        let bois = Some(Stock { vrac: 20.0, emballe: 10.0 });
+        assert_eq!(outre_mer.stocks, [(0, None), (1, bois)].into());
+        assert_eq!(repris.stocks, [(1, bois)].into(), "les importations n'arrivent qu'en outre-mer");
+        let escale = |levage| Some(Escale { levage, ..crate::bassins::tests::escale(None) });
+        let port = |levage| {
+            let genre = TypeLieu { escale: escale(levage), ..genre.clone() };
+            Quai::new((B, "Brest", BREST), &genre, false, std::slice::from_ref(&depot), Some(2))
+        };
+        let (petit, grand) = (port(0.0), port(10.0));
+        assert_eq!((petit.sans_grue(), &petit.stocks), (true, &repris.stocks));
+        let acier = Some(Stock { vrac: 0.0, emballe: 6.0 });
+        assert_eq!((grand.sans_grue(), grand.stocks), (false, [(0, acier), (1, bois)].into()));
         let loin = DepotVue { pos: BREST.offset([900.0, 0.0]), ..depot.clone() };
         assert!(Quai::new((B, "", BREST), &genre, false, &[loin], None).stocks.is_empty());
 
@@ -486,20 +525,25 @@ mod tests {
             [
                 (Choix::Tout, "", false),
                 (Choix::Ressource(0), "stock inconnu d'ici", false),
-                (Choix::Ressource(1), "20", true)
+                (Choix::Ressource(1), "30", true)
             ]
         );
-        // Un pétrolier n'y prend rien, un vraquier tout ; à eux deux, tout.
         let de = |cargaison| TypeNavire { cargaison, ..c.navires()[1].clone() };
+        // De ce qui est emballé, un pétrolier ne prend rien, un vraquier tout, même un liquide.
         let (liquide, sec) = (de(Cargaison::Liquide), de(Cargaison::Seche));
+        let litres = |n: &TypeNavire, stock| prennent(&[n], Some(UniteCompte::Litre), stock);
+        assert_eq!((litres(&liquide, bois), litres(&sec, bois)), (Some(Some(20.0)), Some(Some(10.0))));
+        assert_eq!((litres(&liquide, None), litres(&sec, None)), (Some(None), None), "ce qui arrive est en vrac");
+        assert_eq!(litres(&liquide, acier), None);
+        // Un pétrolier n'y prend rien, un vraquier tout ; à eux deux, tout.
         let vues = |navires: &[&TypeNavire]| {
             let [.., (_, l)] = listes(&p, &quais, (navires, |_| None), (&c, &Textes::default()));
             (l.len(), l[0].detail.clone())
         };
-        assert_eq!(vues(&[&sec]), (3, "tout sauf des liquides".to_owned()));
+        assert_eq!(vues(&[&sec]), (3, "tout sauf des liquides en vrac".to_owned()));
         assert_eq!(vues(&[&liquide, &sec]), (3, String::new()));
         p.choisir(Choix::Tout);
         let [.., (_, l)] = listes(&p, &quais, (&[&liquide], |_| None), (&c, &Textes::default()));
-        assert_eq!((l.len(), l[0].detail.as_str()), (1, "des liquides seulement"));
+        assert_eq!((l.len(), l[0].detail.as_str()), (1, "des liquides en vrac seulement"));
     }
 }

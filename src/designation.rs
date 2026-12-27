@@ -648,16 +648,16 @@ impl<'a> Contexte<'a> {
     }
 
     /// Un dépôt laissé sur une grève (G-06) : ni celui d'un lieu, ni une fosse, ni la soute d'un navire ; de quoi
-    /// charger hors des palettes ; et la mer à portée d'un engin échoué, ou un relief qu'on ne connaît pas encore : le
-    /// serveur en jugera.
+    /// charger hors des conteneurs et des corps ; et la mer à portée d'un engin échoué, ou un relief qu'on ne connaît pas
+    /// encore : le serveur en jugera.
     fn sur_une_greve(&self, d: &DepotVue) -> bool {
-        let palettes = |r| d.emballes.iter().find(|e| e.ressource == r).map_or(0.0, |e| e.palettes);
+        let corps = self.state.catalogue.as_ref().and_then(|c| c.sante()).map(|s| s.corps.0);
         !d.ferme
             && !d.mairie
             && d.navire.is_none()
             && d.fosse.is_none()
             && !self.lieux.is_some_and(|l| l.a_un_lieu(d))
-            && d.stocks.iter().any(|&(r, q)| q > palettes(r))
+            && d.stocks.iter().any(|&(r, q)| q > 0.0 && Some(r) != corps)
             && self.mer_autour(d.pos, [150.0, 300.0, 450.0, 600.0]).any(|mer| mer != Some(false))
     }
 
@@ -1196,7 +1196,7 @@ pub fn suivre_curseur(
 mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_cales, avec_heliportage, avec_navires, n, u};
-    use beta1_common::protocol::{Attelage, EmballeVue, EtatVehicule, PositionVue};
+    use beta1_common::protocol::{Attelage, ConteneurVue, EtatVehicule, PositionVue};
 
     /// Trois soldats (1 à 3), un VBCI à l'arrêt (4), un camion (5), deux navires (10 : engin,
     /// 11 : ferry plein) et un dépôt (0).
@@ -1391,12 +1391,13 @@ mod tests {
         let reprise = Some((vec![10], Consigne::Reprendre { navire: 11, depot: 0 }));
         assert_eq!(clic(&s, &[11]), (Geste::Reprendre, reprise.clone()), "le ferry envoie son engin");
         assert_eq!(clic(&s, &[10]), (Geste::Reprendre, reprise), "l'engin sert le ferry");
-        // Avec des soldats, on y va ; le dépôt d'une mairie, ou qui n'a que des palettes, reste où il est.
+        // Avec des soldats, on y va ; le dépôt d'une mairie, ou qui n'a que des conteneurs, reste où il est.
         assert_eq!(clic(&s, &[1, 11]).1, None);
         s.depots[0].mairie = true;
         assert_eq!(clic(&s, &[11]).1, None);
         s.depots[0].mairie = false;
-        s.depots[0].emballes = vec![EmballeVue { ressource: 0, caisses: 0.0, palettes: 500.0 }];
+        let contenu = std::mem::take(&mut s.depots[0].stocks);
+        s.depots[0].conteneurs = vec![ConteneurVue { nombre: 1, contenu }];
         assert_eq!(clic(&s, &[11]).1, None);
     }
 

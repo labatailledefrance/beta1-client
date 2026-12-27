@@ -1,5 +1,6 @@
 //! Couche « Ports » (C-02 ; LOCATIONS, ports) : ce que chaque port peut recevoir à cette heure. Sous chacun, son nom, s'il
-//! a sa garnison, combien de navires y sont arrêtés, la longueur de ses quais et l'eau qu'il y a, qui monte ou descend.
+//! a sa garnison, combien de navires y sont arrêtés, la longueur de ses quais, l'eau qu'il y a, qui monte ou descend, et
+//! s'il n'a pas de grue pour les conteneurs.
 //! Tout est en mots, sans la couleur (C-08). De loin, les ports tenus et les plus grands d'abord.
 
 use std::cmp::Ordering;
@@ -85,7 +86,8 @@ fn dire(e: &Escale, navires: usize, refugies: u32, eau: Option<Eau>) -> String {
         }
         _ => "navires de toute taille".to_owned(),
     };
-    format!("{} : {garde}{presents}{refugies}\n{quais}", e.nom)
+    let grue = if e.genre.levage > 0.0 { "" } else { ", sans grue" };
+    format!("{} : {garde}{presents}{refugies}\n{quais}{grue}", e.nom)
 }
 
 /// Place les étiquettes.
@@ -120,7 +122,7 @@ mod tests {
     use super::*;
     use crate::bassins::tests::{COURTS, escale};
     use crate::commandement::tests::{BREST, n};
-    use beta1_common::catalogue::Bassin;
+    use beta1_common::catalogue::{Bassin, Escale as TypeEscale};
 
     fn port(nom: &str, bassin: Option<Bassin>, tenu: bool) -> Escale<'_> {
         Escale { pos: BREST, nom, genre: escale(bassin), tenu }
@@ -139,6 +141,8 @@ mod tests {
             "Sète : tenu, 1 navire\nnavires de 120 m au plus, 4 m d'eau"
         );
         assert_eq!(dire(&port("Brest", None, true), 3, 0, None), "Brest : tenu, 3 navires\nnavires de toute taille");
+        let petit = Escale { genre: TypeEscale { levage: 0.0, ..escale(None) }, ..port("Le Conquet", None, true) };
+        assert_eq!(dire(&petit, 0, 0, None), "Le Conquet : tenu\nnavires de toute taille, sans grue");
         assert_eq!(
             dire(&port("Dégrad des Cannes", None, true), 0, 1_500_000, None),
             "Dégrad des Cannes : tenu, 1\u{202f}500\u{202f}000 réfugiés\nnavires de toute taille"

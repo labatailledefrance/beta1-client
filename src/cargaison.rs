@@ -1,6 +1,6 @@
 //! Cargaison en arbre repliable (D-05) : en tête, le total par ressource, conteneurs compris ; une ressource se déplie
-//! en ce qu'elle a en conteneurs, sur palettes, en caisses et en vrac ; les conteneurs pleins, un par un, en leurs
-//! palettes. Comme un dossier dont on voit d'abord la taille, puis ce qu'il contient. Rien à déballer pour regarder.
+//! en ce qu'elle a en conteneurs, sur palettes, en caisses et en vrac ; les conteneurs pleins, ceux qui sont identiques
+//! ensemble, en leurs palettes. Comme un dossier dont on voit d'abord la taille, puis ce qu'il contient. Rien à déballer pour regarder.
 //! Le dessin et le clic sont dans l'interface.
 
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ pub enum Noeud {
     Ressource(u16),
     /// Les conteneurs pleins.
     Conteneurs,
-    /// L'un d'eux, par son rang.
+    /// Ceux qui ont le même contenu, par leur rang.
     Conteneur(usize),
 }
 
@@ -96,6 +96,7 @@ pub struct Contenu {
     lots: BTreeMap<u16, f32>,
     /// Leur part en caisses et sur palettes.
     emballes: BTreeMap<u16, (f32, f32)>,
+    /// Conteneurs pleins, les identiques ensemble.
     conteneurs: Vec<ConteneurVue>,
 }
 
@@ -108,7 +109,12 @@ impl Contenu {
             let (caisses, palettes) = self.emballes.entry(e.ressource).or_default();
             (*caisses, *palettes) = (*caisses + e.caisses, *palettes + e.palettes);
         }
-        self.conteneurs.extend_from_slice(conteneurs);
+        for k in conteneurs {
+            match self.conteneurs.iter_mut().find(|x| x.contenu == k.contenu) {
+                Some(x) => x.nombre += k.nombre,
+                None => self.conteneurs.push(k.clone()),
+            }
+        }
     }
 
     /// Ce que contient ce dépôt.
@@ -130,17 +136,25 @@ impl Contenu {
     /// Cales des navires `numeros`, ou wagons de ces trains.
     pub fn des_cales(numeros: &[u32], cales: &BTreeMap<u32, CaleVue>) -> Contenu {
         let mut v = Contenu::default();
-        numeros.iter().filter_map(|n| cales.get(n)).for_each(|x| v.ajouter(&x.lots, &[], &[]));
+        numeros.iter().filter_map(|n| cales.get(n)).for_each(|x| v.ajouter(&x.lots, &x.emballes, &x.conteneurs));
         v
     }
 
     /// Total de chaque ressource, conteneurs compris.
-    fn totaux(&self) -> BTreeMap<u16, f32> {
+    pub fn totaux(&self) -> BTreeMap<u16, f32> {
         let mut v = self.lots.clone();
-        for &(r, q) in self.conteneurs.iter().flat_map(|k| &k.contenu) {
-            *v.entry(r).or_default() += q;
+        for k in &self.conteneurs {
+            for &(r, q) in &k.contenu {
+                *v.entry(r).or_default() += k.nombre as f32 * q;
+            }
         }
         v
+    }
+
+    /// Masse de ses conteneurs, vides (kg).
+    pub fn tare(&self, c: &Catalogue) -> f32 {
+        let vide = c.emballages().and_then(|e| e.conteneur).and_then(|x| c.ressource(x.vide));
+        emballage::nombre(&self.conteneurs) as f32 * vide.map_or(0.0, |t| t.masse)
     }
 
     /// Les ressources, dans l'ordre du catalogue ; `ouvert` : ce qui est déplié.
@@ -181,13 +195,13 @@ impl Contenu {
 
     /// Les conteneurs pleins : leur nombre et leur masse ; dépliés, chacun, puis ses palettes.
     pub fn pleins(&self, m: Mots, ouvert: &impl Fn(Noeud) -> bool) -> Vec<Ligne> {
-        let n = self.conteneurs.len();
+        let n = emballage::nombre(&self.conteneurs);
         if n == 0 {
             return Vec::new();
         }
-        let kilos = |k: &ConteneurVue| m.masse(&k.contenu);
-        // Le serveur n'en décrit pas davantage.
-        let plus = if n >= MAX_CONTENEURS_VUS { " au moins" } else { "" };
+        let kilos = |k: &ConteneurVue| k.nombre as f32 * m.masse(&k.contenu);
+        // Le serveur n'en décrit pas davantage de sortes.
+        let plus = if self.conteneurs.len() >= MAX_CONTENEURS_VUS { " au moins" } else { "" };
         let tous = Ligne {
             noeud: Some((Noeud::Conteneurs, ouvert(Noeud::Conteneurs))),
             ..Ligne::simple(
@@ -208,10 +222,14 @@ impl Contenu {
             v.push(Ligne {
                 niveau: 1,
                 noeud: Some((noeud, ouvert(noeud))),
-                ..Ligne::simple(format!("Conteneur {} : {quoi}", i + 1), format!("{} kg", arrondi(kilos(k))))
+                ..Ligne::simple(
+                    format!("{} conteneur{} : {quoi}", k.nombre, pluriel(k.nombre)),
+                    format!("{} kg", arrondi(kilos(k))),
+                )
             });
             if ouvert(noeud) {
                 v.extend(k.contenu.iter().map(|&(r, q)| {
+                    let q = k.nombre as f32 * q;
                     let palettes = m.catalogue.and_then(|c| emballage::compte(c, Colis::Palette, r, q));
                     let nom = palettes.map_or_else(|| m.nom(r), |p| format!("{} · {p}", m.nom(r)));
                     Ligne::simple(nom, m.quantite(r, q)).au_niveau(2)
@@ -239,7 +257,7 @@ pub fn detailler(lignes: &mut Vec<Ligne>, cales: &Contenu, m: Mots, ouvert: &imp
     }
 }
 
-fn pluriel(n: usize) -> &'static str {
+fn pluriel(n: u32) -> &'static str {
     if n > 1 { "s" } else { "" }
 }
 
@@ -248,15 +266,15 @@ mod tests {
     use super::*;
     use crate::emballage::tests::catalogue;
 
-    fn k(contenu: &[(u16, f32)]) -> ConteneurVue {
-        ConteneurVue { contenu: contenu.to_vec() }
+    fn k(nombre: u32, contenu: &[(u16, f32)]) -> ConteneurVue {
+        ConteneurVue { nombre, contenu: contenu.to_vec() }
     }
 
-    /// 2 000 rations dont 1 200 sur palettes et 30 en caisses, 4 murs, et deux conteneurs.
+    /// 2 000 rations dont 1 200 sur palettes et 30 en caisses, 4 murs, et trois conteneurs, dont deux identiques.
     fn contenu() -> Contenu {
         let mut v = Contenu::default();
         let emballes = [EmballeVue { ressource: 2, caisses: 30.0, palettes: 1200.0 }];
-        v.ajouter(&[(0, 4.0), (1, 0.0), (2, 2000.0)], &emballes, &[k(&[(2, 600.0)]), k(&[(0, 1.0), (2, 100.0)])]);
+        v.ajouter(&[(0, 4.0), (1, 0.0), (2, 2000.0)], &emballes, &[k(2, &[(2, 500.0)]), k(1, &[(0, 1.0), (2, 100.0)])]);
         v
     }
 
@@ -282,8 +300,8 @@ mod tests {
             lire(&v),
             [
                 format!("0+ {} · dans 1 conteneur = 5", m.nom(0)),
-                format!("0+ {} · dans 2 conteneurs, 3 palettes, 2 caisses = 2 700", m.nom(2)),
-                "0+ 2 conteneurs pleins = 4 900 kg".to_owned(),
+                format!("0+ {} · dans 3 conteneurs, 3 palettes, 2 caisses = 3 100", m.nom(2)),
+                "0+ 3 conteneurs pleins = 5 700 kg".to_owned(),
             ],
             "ce qui est en conteneurs est compté ; une ressource épuisée ne l'est pas"
         );
@@ -294,23 +312,24 @@ mod tests {
     fn deplie_chaque_forme_et_chaque_conteneur() {
         let (c, t) = (catalogue(), Textes::default());
         let m = Mots { catalogue: Some(&c), textes: &t };
-        let deplies = [Noeud::Ressource(2), Noeud::Conteneurs, Noeud::Conteneur(1)];
+        let deplies = [Noeud::Ressource(2), Noeud::Conteneurs, Noeud::Conteneur(0), Noeud::Conteneur(1)];
         let v = contenu().arbre(m, &|n| deplies.contains(&n));
         let attendu = [
             format!("0+ {} · dans 1 conteneur = 5", m.nom(0)),
-            format!("0– {} = 2 700", m.nom(2)),
-            "1  dans 2 conteneurs = 700".to_owned(),
+            format!("0– {} = 3 100", m.nom(2)),
+            "1  dans 3 conteneurs = 1 100".to_owned(),
             "1  3 palettes = 1 200".to_owned(),
             "1  2 caisses = 30".to_owned(),
             "1  en vrac = 770".to_owned(),
-            "0– 2 conteneurs pleins = 4 900 kg".to_owned(),
-            format!("1+ Conteneur 1 : {} = 1 200 kg", m.nom(2)),
-            "1– Conteneur 2 : 2 ressources = 3 700 kg".to_owned(),
+            "0– 3 conteneurs pleins = 5 700 kg".to_owned(),
+            format!("1– 2 conteneurs : {} = 2 000 kg", m.nom(2)),
+            format!("2  {} · 2 palettes = 1 000", m.nom(2)),
+            "1– 1 conteneur : 2 ressources = 3 700 kg".to_owned(),
             format!("2  {} = 1", m.nom(0)),
             format!("2  {} · 1 palette = 100", m.nom(2)),
         ];
         assert_eq!(lire(&v), attendu);
-        let plein = Contenu { conteneurs: vec![k(&[(2, 1.0)]); MAX_CONTENEURS_VUS], ..Contenu::default() };
+        let plein = Contenu { conteneurs: vec![k(1, &[(2, 1.0)]); MAX_CONTENEURS_VUS], ..Contenu::default() };
         assert_eq!(plein.pleins(m, &|_| false)[0].nom, "64 conteneurs pleins au moins");
     }
 
@@ -327,6 +346,11 @@ mod tests {
         cargaisons.insert(6, porte(6, vec![(0, 500.0)]));
         let v = Contenu::des_vehicules(&[2, 6, 7], &cargaisons).unwrap();
         assert_eq!(lire(&v.arbre(m, &|_| true)), ["0  ressource 0 = 4 500"]);
+
+        // Les conteneurs identiques de deux navires, ensemble.
+        let cale = |numero| CaleVue { numero, conteneurs: vec![k(2, &[(0, 5.0)])], ..CaleVue::default() };
+        let deux = Contenu::des_cales(&[1, 2], &[(1, cale(1)), (2, cale(2))].into());
+        assert_eq!((deux.conteneurs.as_slice(), &deux.totaux()[&0]), ([k(4, &[(0, 5.0)])].as_slice(), &20.0));
 
         // Un navire : la masse de ses stocks, puis ses cales.
         let cales = [(3, CaleVue { numero: 3, lots: vec![(0, 12.0)], ..CaleVue::default() })].into();
