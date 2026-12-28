@@ -90,7 +90,8 @@ fn repeinte<T: Copy + PartialEq>(on: bool, c: T, origine: Option<T>, voulue: imp
     }
 }
 
-/// Repeint un nœud ([`repeinte`]) et note sa couleur d'origine.
+/// Repeint un nœud ([`repeinte`]) et note sa couleur d'origine. L'interface a pu demander à le retirer pendant la même image
+/// (une fenêtre qui se refait) : il n'y a alors rien à noter.
 fn repeindre<T: Component<Mutability = bevy::ecs::component::Mutable> + Copy + PartialEq>(
     commands: &mut Commands,
     on: bool,
@@ -103,10 +104,10 @@ fn repeindre<T: Component<Mutability = bevy::ecs::component::Mutable> + Copy + P
     c.set_if_neq(couleur);
     match origine {
         Some(x) if avant != Some(x) => {
-            commands.entity(e).insert(Origine(x));
+            commands.entity(e).try_insert(Origine(x));
         }
         None if avant.is_some() => {
-            commands.entity(e).remove::<Origine<T>>();
+            commands.entity(e).try_remove::<Origine<T>>();
         }
         _ => {}
     }
@@ -154,10 +155,10 @@ pub fn contraster(
     for (e, contour) in &icones {
         match (on, contour) {
             (true, false) => {
-                commands.entity(e).insert((Outline::new(px(1), px(1), PAPIER), ContourAjoute));
+                commands.entity(e).try_insert((Outline::new(px(1), px(1), PAPIER), ContourAjoute));
             }
             (false, true) => {
-                commands.entity(e).remove::<(Outline, ContourAjoute)>();
+                commands.entity(e).try_remove::<(Outline, ContourAjoute)>();
             }
             _ => {}
         }
@@ -201,5 +202,34 @@ mod tests {
         app.world_mut().resource_mut::<Accessibilite>().contraste = false;
         app.update();
         assert_eq!(couleurs(&app), (PANNEAU, PAPIER, TRAIT));
+    }
+
+    /// Un nœud retiré pendant l'image même où le contraste le repeint, ou rend ses couleurs : rien à noter, et pas d'erreur.
+    #[test]
+    fn un_noeud_retire_dans_la_meme_image() {
+        fn retirer(mut commands: Commands, noeuds: Query<Entity, With<Node>>) {
+            noeuds.iter().for_each(|e| commands.entity(e).despawn());
+        }
+        for repeint in [false, true] {
+            let mut app = App::new();
+            app.insert_resource(Accessibilite { contraste: true, ..default() });
+            app.add_systems(Update, contraster).add_systems(PostUpdate, (retirer, contraster).chain_ignore_deferred());
+            let noeud = (
+                Node::default(),
+                BackgroundColor(PANNEAU),
+                TextColor(DOUX),
+                BorderColor::all(TRAIT),
+                Icone(String::new()),
+            );
+            if repeint {
+                app.world_mut().spawn(noeud);
+                app.world_mut().run_schedule(Update);
+                app.world_mut().resource_mut::<Accessibilite>().contraste = false;
+            } else {
+                app.world_mut().spawn(noeud);
+            }
+            app.world_mut().run_schedule(PostUpdate);
+            assert_eq!(app.world_mut().query::<&Node>().iter(app.world()).count(), 0);
+        }
     }
 }
