@@ -50,7 +50,9 @@ struct Memoire {
 fn elargir(c: &Cascade, texels: f32) -> Cascade {
     let monde_de_lumiere = Mat4 { w_axis: Vec4::W, ..c.world_from_cascade };
     let lumiere_de_monde = monde_de_lumiere.transpose();
-    let largeur = (2.0 / c.clip_from_cascade.x_axis.x * (1.0 + MARGE)).ceil();
+    // Bevy donne une largeur entière, que la division ne rend qu'à peu près.
+    let largeur = (2.0 / c.clip_from_cascade.x_axis.x).round();
+    let largeur = largeur + (largeur * MARGE).ceil();
     let (texel, marge) = (largeur / texels, largeur * MARGE);
     let profondeur = c.clip_from_cascade.z_axis.z.recip() + 2.0 * marge;
     let centre = lumiere_de_monde.transform_point3(c.world_from_cascade.w_axis.truncate());

@@ -118,7 +118,7 @@ pub(crate) fn avant_la_courbe(c: Vec3, e: Effets) -> Vec3 {
     }
     let film = (SORTIE_ACES.transpose().inverse() * c).clamp(Vec3::ZERO, Vec3::splat(0.98));
     let lumiere = film.map(|y| {
-        let (a, b, k) = (1.0 - 0.983729 * y, 0.0245786 - 0.4329510 * y, 0.000090537 + 0.238081 * y);
+        let (a, b, k) = (1.0 - 0.983729 * y, 0.0245786 - 0.432951 * y, 0.000090537 + 0.238081 * y);
         (-b + (b * b + 4.0 * a * k).sqrt()) / (2.0 * a)
     });
     (ENTREE_ACES.transpose().inverse() * lumiere).max(Vec3::ZERO)
@@ -160,7 +160,7 @@ mod tests {
             return c / (1.0 + c.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
         }
         let v = ENTREE_ACES.transpose() * c;
-        let film = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
+        let film = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081);
         SORTIE_ACES.transpose() * film
     }
 

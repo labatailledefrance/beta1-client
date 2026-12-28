@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn la_brume_efface_les_contours() {
         let visible = |p: &Pixel, d: f32| ((p.brume.y - d) / (p.brume.y - p.brume.x)).clamp(0.0, 1.0);
-        let vue = Mat4::perspective_infinite_reverse_rh(std::f32::consts::FRAC_PI_2, 2.0, 0.5);
+        let vue = bevy::math::proj::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 2.0, 0.5);
         let mut p = Pixel::retenu(0.5);
         assert_eq!(visible(&p, 2500.0), 1.0, "sans brume, ils restent");
         let falloff = FogFalloff::Linear { start: 100.0, end: 300.0 };
