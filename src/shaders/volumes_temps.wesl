@@ -15,6 +15,7 @@ struct Nuee {
     colonne: vec4<f32>,
     condensation: vec4<f32>,
     roule: vec4<f32>,
+    vent: vec4<f32>,
 }
 
 struct Volumes {

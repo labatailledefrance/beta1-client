@@ -54,6 +54,8 @@ pub struct Nuee {
     pub condensation: Vec4,
     /// Roulement du tore (angle, rad), passage au tore (0 à 1), poussière (0 à 1), émission du cœur.
     pub roule: Vec4,
+    /// De combien le vent a déporté sa tête (m, xy) ; z : ce qu'on voit de sa matière (1 : toute).
+    pub vent: Vec4,
 }
 
 impl Nuee {
@@ -65,6 +67,7 @@ impl Nuee {
         colonne: Vec4::ZERO,
         condensation: Vec4::ZERO,
         roule: Vec4::ZERO,
+        vent: Vec4::ZERO,
     };
 
     /// Son âge (s), s'il y a une explosion.
@@ -103,7 +106,7 @@ pub struct Volumes {
     /// Carte du relief et des feux autour du point zéro : demi-côté (m), feux (1 si la carte en
     /// porte), rayon de la fumée de l'éclair (m), âge de la carte (s).
     pub relief: Vec4,
-    /// Vent en altitude (m/s, repère du rendu) ; z : -, w : -.
+    /// Vent (m/s, repère du rendu) à la hauteur du nuage de la première explosion ; z : -, w : -.
     pub vent_haut: Vec4,
     /// Matrice monde → clip de l'image précédente (reprojection).
     pub clip_avant: Mat4,

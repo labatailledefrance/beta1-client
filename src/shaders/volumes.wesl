@@ -19,6 +19,7 @@ struct Nuee {
     colonne: vec4<f32>,
     condensation: vec4<f32>,
     roule: vec4<f32>,
+    vent: vec4<f32>,
 }
 
 struct Volumes {
@@ -56,8 +57,6 @@ const OPACITE_DU_PAS: f32 = 0.6;
 const PAS_FIN: f32 = 0.12;
 // Ce qui reste de la fumée des incendies, vue de dessus, au-dessus du point visé : un voile.
 const VOILE_DES_FUMEES: f32 = 0.06;
-// La même, d'un champignon, bien plus épais.
-const VOILE_DU_CHAMPIGNON: f32 = 0.015;
 // Extinction (1/m) pour une densité de 1.
 const SIGMA_TETE: f32 = 0.012;
 const SIGMA_BOULE: f32 = 0.05;
@@ -128,10 +127,10 @@ fn emission(k: f32) -> vec3<f32> {
     return corps_noir(k) * 200.0 * x * x * x * x * visible;
 }
 
-// Dérive du nuage avec l'altitude : le vent en altitude l'emporte, d'autant plus haut qu'il monte.
+// Dérive du nuage avec l'altitude : le vent qu'il a trouvé en haut l'emporte, d'autant plus qu'on monte.
 fn derive(e: Nuee, z: f32) -> vec2<f32> {
     let haut = max(e.tore.x + e.tore.z, e.condensation.w + 1.0);
-    return u.vent_haut.xy * e.pied.w * 0.6 * smoothstep(e.condensation.w * 0.5, haut, z);
+    return e.vent.xy * smoothstep(e.condensation.w * 0.5, haut, z);
 }
 
 // Tête du champignon (boule de feu, puis tore, chapeau, enclume) ; `q0` relatif au point zéro au sol.
@@ -242,6 +241,8 @@ fn fumee_eclair(q: vec3<f32>, h: f32) -> f32 {
 
 // Part de la couche et des fumées que voit ce rayon : vues de dessus, elles s'ouvrent autour du point visé.
 var<private> ouverte: f32 = 1.0;
+// De très haut, les fumées restent : elles disent où la région brûle, et ne cachent plus rien.
+var<private> degagee: f32 = 1.0;
 
 // Panaches des feux allumés par l'éclair : montent de la carte des feux, dérivent sous le vent.
 // Rend (densité, lueur des flammes à la base).
@@ -271,7 +272,7 @@ fn fumee(p: vec3<f32>, h: f32) -> vec2<f32> {
     let dens = sat(colonne * profil * (0.35 + 1.1 * n.r) - 0.08);
     // Lueur des flammes à la base : nette la nuit, discrète de jour.
     let lueur = sat(sf.y * 4.0) * exp(-max(h, 0.0) / 50.0) * smoothstep(0.0, 4.0, t) * (1.0 - 0.85 * u.soleil.w);
-    return vec2(dens * mix(VOILE_DES_FUMEES, 1.0, ouverte), lueur);
+    return vec2(dens * mix(VOILE_DES_FUMEES, 1.0, degagee), lueur);
 }
 
 fn condensation(e: Nuee, q: vec3<f32>) -> f32 {
@@ -432,7 +433,7 @@ fn incendie(p: vec3<f32>, detail: bool) -> vec3<f32> {
     if detail && dens > 0.0 {
         dens = sat(dens - (1.0 - b(q / 250.0 + vec3(0.1, 0.4, 0.2)).g) * 0.45 * (1.0 - dens));
     }
-    return vec3(dens * s.reste * smoothstep(20.0, 150.0, s.h) * loin * mix(VOILE_DES_FUMEES, 1.0, ouverte), condensee(s.h), lueur);
+    return vec3(dens * s.reste * smoothstep(20.0, 150.0, s.h) * loin * mix(VOILE_DES_FUMEES, 1.0, degagee), condensee(s.h), lueur);
 }
 
 // Un échantillon du volume.
@@ -458,8 +459,7 @@ fn ajouter(e: ptr<function, Ech>, albedo: vec3<f32>, x: f32) {
 
 // Tête, nuage de condensation et colonne d'une explosion ; `h` : hauteur au-dessus du sol local.
 fn champignon(e: ptr<function, Ech>, c: Nuee, q: vec3<f32>, h: f32, detail: bool) {
-    // Vu de dessus, il s'ouvre lui aussi autour du point visé, une fois le spectacle passé : il reste là une heure.
-    let vu = mix(1.0, mix(VOILE_DU_CHAMPIGNON, 1.0, ouverte), smoothstep(150.0, 400.0, c.pied.w));
+    let vu = c.vent.z;
     let td = tete(c, q, detail) * vec2(vu, 1.0);
     if td.x > 0.0 {
         // Brun-rouge du dioxyde d'azote, puis gris clair quand l'eau se condense.
@@ -586,7 +586,7 @@ fn dedans(i: vec2<f32>, t: f32) -> bool {
 // Intervalle du rayon dans le champignon d'une explosion : tête, colonne et nuage de condensation.
 fn etendue(o: vec3<f32>, d: vec3<f32>, c: Nuee) -> vec2<f32> {
     let tete_r = (c.tore.y * c.roule.y + mix(c.boule.y, c.tore.z, c.roule.y)) * (1.0 + 1.3 * c.tore.w) * 1.6;
-    let deriv = length(u.vent_haut.xy) * c.pied.w * 0.6;
+    let deriv = length(c.vent.xy);
     let r = max(tete_r + deriv, c.condensation.x + c.condensation.y) + 100.0;
     let haut = max(max(c.tore.x, c.boule.x) + 1.6 * max(c.tore.z, c.boule.y), c.condensation.w + c.condensation.x);
     return cylindre(o, d, c.pied.xy, r, c.pied.z - 100.0, c.pied.z + haut + 300.0);
@@ -640,6 +640,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         tranches[0] = etendue_au_sol(o, d);
     }
     ouverte = ouverture(d, cible);
+    degagee = max(ouverte, smoothstep(20000.0, 50000.0, u.foyer.z));
     if u.couche.w > 0.0 && ouverte > 0.01 {
         tranches[1] = dalle(o, d, u.couche.y, u.couche.z, 80000.0);
     }
