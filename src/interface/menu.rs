@@ -19,6 +19,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::options;
 use crate::app::{OuvertureRes, ServeurRes, au_menu};
+use crate::chargement::Etape;
 use crate::charte::*;
 use crate::lancement::{Etat, OFFICIEL, Relance};
 use crate::options::reglages::ReglerTouche;
@@ -212,6 +213,7 @@ impl Plugin for MenuPlugin {
                 (
                     sondes,
                     heure_du_fond,
+                    lever_le_voile.run_if(au_menu),
                     (catalogue_du_fond, jouer_la_scene).chain().run_if(au_menu),
                     jouer_essai.run_if(au_menu),
                     (clavier, cliquer).chain().run_if(au_menu).run_if(options::menu_ferme),
@@ -247,7 +249,7 @@ fn poser(mut commands: Commands) {
         super::Bloque,
         RelativeCursorPosition::default(),
         GlobalZIndex(1050),
-        BackgroundColor(ENCRE.with_alpha(0.35)),
+        BackgroundColor(ENCRE),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -258,6 +260,29 @@ fn poser(mut commands: Commands) {
             ..default()
         },
     ));
+}
+
+/// Ce qui reste du voile une fois levé : la scène se voit, les textes se lisent.
+const VOILE: f32 = 0.35;
+/// Temps que met le voile à se lever (s).
+const LEVEE: f32 = 1.5;
+
+/// Un voile opaque cache la scène tant que son relief ou ses matières manquent (au premier lancement, des dizaines de
+/// secondes) ; il se lève ensuite, une fois pour toutes.
+fn lever_le_voile(
+    chargement: Res<crate::app::ChargementRes>,
+    temps: Res<Time>,
+    mut leve: Local<f32>,
+    mut racine: Query<&mut BackgroundColor, With<RacineMenuPrincipal>>,
+) {
+    let prete = [Etape::ReliefDepart, Etape::Matieres].iter().all(|e| chargement.0.finie(*e));
+    if *leve >= 1.0 || !prete {
+        return;
+    }
+    *leve = (*leve + temps.delta_secs() / LEVEE).min(1.0);
+    for mut fond in &mut racine {
+        fond.0 = ENCRE.with_alpha(1.0 - (1.0 - VOILE) * *leve);
+    }
 }
 
 /// Racines de l'interface du jeu : celles qui ne restent pas au menu.
@@ -1121,4 +1146,4 @@ fn confirmation_(c: &mut ChildSpawnerCommands, x: &Serveur) {
 }
 
 #[cfg(test)]
-mod essai;
+pub(crate) mod essai;

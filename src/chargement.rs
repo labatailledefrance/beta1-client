@@ -25,10 +25,12 @@ pub enum Etape {
     CarteDepart,
     /// Tiles du relief autour de la caméra de départ.
     ReliefDepart,
+    /// Matières des murs, du sol et des routes : sans elles, rien de cela ne se dessine.
+    Matieres,
 }
 
 /// Toutes les étapes, dans l'ordre affiché.
-pub const ETAPES: [Etape; 7] = [
+pub const ETAPES: [Etape; 8] = [
     Etape::Serveur,
     Etape::Donnees,
     Etape::Globe,
@@ -36,6 +38,7 @@ pub const ETAPES: [Etape; 7] = [
     Etape::CarteNationale,
     Etape::CarteDepart,
     Etape::ReliefDepart,
+    Etape::Matieres,
 ];
 
 impl Etape {
@@ -53,6 +56,7 @@ impl Etape {
             Etape::CarteNationale => "Carte du pays",
             Etape::CarteDepart => "Carte du point de départ",
             Etape::ReliefDepart => "Relief du point de départ",
+            Etape::Matieres => "Matières du sol et des murs",
         }
     }
 }
@@ -180,7 +184,7 @@ mod tests {
         c.noter(Etape::Serveur, 1, 1);
         c.noter(Etape::Globe, 0, 0);
         assert!(c.finie(Etape::Serveur) && c.finie(Etape::Globe) && !c.finie(Etape::Donnees));
-        assert!((c.part() - 2.0 / 7.0).abs() < 1e-6);
+        assert!((c.part() - 2.0 / 8.0).abs() < 1e-6);
         c.noter(Etape::Lieux, 2, 4);
         assert!(c.lignes().iter().any(|l| l.starts_with("Lieux") && l.ends_with("2 / 4")));
         assert!(c.lignes().iter().any(|l| l.ends_with("rien à charger")));

@@ -827,7 +827,7 @@ pub(crate) fn charger(
         m.demandes = fichiers::a_demander(seuls);
         m.lus = vec![None; m.demandes.len()];
         for (k, chemin) in m.demandes.iter().enumerate() {
-            requetes.get_essentiel(ReqConstructions(k), &p.url_assets(chemin));
+            requetes.get_en_file(ReqConstructions(k), &p.url_assets(chemin));
         }
     }
     for (ReqConstructions(k), r) in requetes.drain() {

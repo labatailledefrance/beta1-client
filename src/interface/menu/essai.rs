@@ -15,6 +15,12 @@ fn retour_au_menu() -> Banc {
     b
 }
 
+/// Opacité du voile entre la scène et les boutons.
+pub(crate) fn voile(m: &World) -> f32 {
+    let mut q = m.try_query_filtered::<&BackgroundColor, With<RacineMenuPrincipal>>().expect("menu");
+    q.single(m).expect("un seul menu").0.alpha()
+}
+
 fn menu(b: &Banc) -> &MenuPrincipal {
     b.monde().resource()
 }

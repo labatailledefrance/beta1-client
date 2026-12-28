@@ -98,7 +98,7 @@ fn charger(
                 continue;
             }
             if sur(&icone.0) {
-                requetes.get_essentiel(ReqIcone(r.noms.len()), &p.url_assets(&format!("icones/{}.png", icone.0)));
+                requetes.get_en_file(ReqIcone(r.noms.len()), &p.url_assets(&format!("icones/{}.png", icone.0)));
                 r.noms.push(icone.0.clone());
             } else {
                 r.recues.insert(icone.0.clone(), None);

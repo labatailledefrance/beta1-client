@@ -279,7 +279,7 @@ fn charger(
                 continue;
             }
             if let Some(id) = IdAsset::lire(&nom) {
-                requetes.get_essentiel(ReqFantassin(f.noms.len()), &p.url_assets(&id.chemin(Place::Personnage)));
+                requetes.get_en_file(ReqFantassin(f.noms.len()), &p.url_assets(&id.chemin(Place::Personnage)));
                 f.noms.push(nom);
             } else {
                 warn!("personnage « {nom} » : nom refusé, en cercle");

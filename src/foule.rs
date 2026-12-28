@@ -383,7 +383,7 @@ fn charger(
         && let Some(p) = &donnees.0.publications
     {
         for (k, nom) in noms().enumerate() {
-            requetes.get_essentiel(ReqFoule(k), &p.url_assets(&format!("modeles/{nom}.vat")));
+            requetes.get_en_file(ReqFoule(k), &p.url_assets(&format!("modeles/{nom}.vat")));
         }
         f.demande = true;
     }

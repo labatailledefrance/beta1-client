@@ -18,7 +18,7 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bevy::log::{debug, warn};
@@ -261,6 +261,39 @@ pub fn reprise_dans() -> f64 {
 /// Essais au plus d'une requête indispensable refusée par la limite de débit.
 const ESSAIS: u32 = 12;
 
+/// File des fichiers nombreux ([`Requetes::get_en_file`]) : le serveur n'en sert que seize à la fois à une adresse, carte
+/// et relief compris, et refuse les autres. Des centaines de demandes d'un coup s'y épuiseraient en nouveaux essais.
+static FILE: File = File::new(8);
+
+/// Places d'une file d'attente.
+struct File {
+    libres: Mutex<usize>,
+    reveil: Condvar,
+}
+
+impl File {
+    const fn new(places: usize) -> File {
+        File { libres: Mutex::new(places), reveil: Condvar::new() }
+    }
+
+    /// Attend une place, tenue jusqu'à ce que ce qu'elle rend soit lâché.
+    fn entrer(&self) -> Place<'_> {
+        let libres = self.libres.lock().unwrap_or_else(|e| e.into_inner());
+        let mut libres = self.reveil.wait_while(libres, |n| *n == 0).unwrap_or_else(|e| e.into_inner());
+        *libres -= 1;
+        Place(self)
+    }
+}
+
+struct Place<'a>(&'a File);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        *self.0.libres.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.0.reveil.notify_one();
+    }
+}
+
 /// Corps d'une réponse, et décalage de son premier octet dans le fichier (0
 /// si le serveur a rendu le fichier entier au lieu de la plage demandée).
 pub struct Reponse {
@@ -295,7 +328,11 @@ fn agent(url: &str) -> Result<&'static ureq::Agent, String> {
         ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(120)))
+            // Un lien lent mais vivant finit toujours ; muet, il est coupé en une demi-minute.
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .timeout_global(Some(Duration::from_secs(1800)))
             .build()
             .into()
     }))
@@ -461,6 +498,33 @@ pub fn lire_morceaux(url: &str, (a, b): (u64, u64), morceaux: &[(u64, u64)]) -> 
     r
 }
 
+/// Un fichier entier, du cache ou du serveur, avec plusieurs essais (requête bloquante, dans un thread) ; `file` : celle où
+/// attendre avant de le demander.
+fn essentiel(url: &str, file: Option<&File>) -> Result<Reponse, Echec> {
+    if let Some(r) = asset_local(url) {
+        return r;
+    }
+    let entree = cache::fichier(url);
+    if let Some(octets) = entree.as_ref().and_then(disque::lire) {
+        return Ok(Reponse { debut: 0, octets });
+    }
+    let _place = file.map(File::entrer);
+    let mut r = Err(Echec::Sature);
+    for _ in 0..ESSAIS {
+        std::thread::sleep(Duration::from_secs_f64(reprise_dans().min(60.0)));
+        r = chercher(url, None);
+        if !matches!(r, Err(Echec::Sature)) {
+            break;
+        }
+    }
+    if let (Some(e), Ok(rep)) = (entree, &r)
+        && rep.debut == 0
+    {
+        disque::ecrire(e, &rep.octets);
+    }
+    r
+}
+
 /// Requêtes HTTP GET vers le serveur de données, réponses en octets, entières
 /// ou par plage ; une queue vidée à chaque frame.
 pub struct Requetes<K> {
@@ -485,29 +549,14 @@ impl<K: Copy + Send + 'static> Requetes<K> {
     /// de la pause et réessaie ([`ESSAIS`] fois au plus).
     pub fn get_essentiel(&self, cle: K, url: &str) {
         let url = url.to_owned();
-        lancer(&self.reponses, move || {
-            if let Some(r) = asset_local(&url) {
-                return (cle, r);
-            }
-            let entree = cache::fichier(&url);
-            if let Some(octets) = entree.as_ref().and_then(disque::lire) {
-                return (cle, Ok(Reponse { debut: 0, octets }));
-            }
-            let mut r = Err(Echec::Sature);
-            for _ in 0..ESSAIS {
-                std::thread::sleep(Duration::from_secs_f64(reprise_dans().min(60.0)));
-                r = chercher(&url, None);
-                if !matches!(r, Err(Echec::Sature)) {
-                    break;
-                }
-            }
-            if let (Some(e), Ok(rep)) = (entree, &r)
-                && rep.debut == 0
-            {
-                disque::ecrire(e, &rep.octets);
-            }
-            (cle, r)
-        });
+        lancer(&self.reponses, move || (cle, essentiel(&url, None)));
+    }
+
+    /// Comme [`Self::get_essentiel`], pour un fichier parmi beaucoup d'autres (modèles, sons, icônes) : ce qui n'est pas
+    /// dans le cache attend son tour dans la file.
+    pub fn get_en_file(&self, cle: K, url: &str) {
+        let url = url.to_owned();
+        lancer(&self.reponses, move || (cle, essentiel(&url, Some(&FILE))));
     }
 
     /// `GET url` pour les octets `[a, b[` ([`lire_plage`]), dans un thread.
@@ -550,6 +599,27 @@ pub(crate) mod tests {
             }
         }
         String::from_utf8_lossy(&requete).into_owned()
+    }
+
+    /// Vingt demandes pour trois places : jamais plus de trois à la fois, et toutes passent.
+    #[test]
+    fn une_file_ne_deborde_pas() {
+        use std::sync::atomic::AtomicUsize;
+        let (file, dedans, pire, passees) =
+            (File::new(3), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..20 {
+                s.spawn(|| {
+                    let _place = file.entrer();
+                    pire.fetch_max(dedans.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(2));
+                    dedans.fetch_sub(1, Ordering::SeqCst);
+                    passees.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(pire.into_inner() <= 3);
+        assert_eq!((passees.into_inner(), *file.libres.lock().unwrap()), (20, 3));
     }
 
     #[test]

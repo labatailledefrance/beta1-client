@@ -72,6 +72,7 @@ pub(super) fn demander(
     // Publication sans relief (pas de ligne `paquets`) : rien à attendre.
     if ouvert && d.departements.is_some() && d.empreinte_paquets.is_none() {
         signaler.write(Signaler::Etape(Etape::ReliefDepart, 0, 0));
+        signaler.write(Signaler::Etape(Etape::Matieres, 0, 0));
     }
     let (Some(p), Some(_)) = (&d.publications, &d.empreinte_paquets) else { return };
     let t = &mut *terrain;

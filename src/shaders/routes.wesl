@@ -360,8 +360,11 @@ fn chemin(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, t: f32) -> Texel {
 
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var in = vertex_output;
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    let in = vertex_output;
+    // Les couleurs des sommets sont les réglages du marquage : Bevy en teinterait l'occlusion ambiante.
+    var neutre = in;
+    neutre.color = vec4(BITUME, 1.0);
+    var pbr_input = pbr_input_from_standard_material(neutre, is_front);
     let s = in.uv.x;
     let t = in.uv.y;
     let profil = in.uv_b.x;
