@@ -417,7 +417,8 @@ mod tests {
         }
         assert!(mailler(&Tuile::vide(), 5, Coupe::default()).indices.is_empty());
         let s = mailler(&t, 5, Coupe::default());
-        assert!(s.normales.iter().all(|n| n[2] > 0.9) && s.normales.iter().any(|n| n[0] < -0.02));
+        // La falaise au bord de la mer monte de 500 m en deux cases : 0,88 à son coin.
+        assert!(s.normales.iter().all(|n| n[2] > 0.85) && s.normales.iter().any(|n| n[0] < -0.02));
         assert_eq!(s.positions.iter().map(|p| p[2]).fold(0.0, f32::max), 1000.0);
     }
 
