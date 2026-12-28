@@ -105,11 +105,17 @@ fn decoupe(carreaux: usize) -> usize {
     }
 }
 
-/// Relief du niveau `niveau`, avec des jupes de `hauteur` m ; au niveau fin, les `trous` y sont
-/// façonnés.
-pub fn mailler(sol: &Sol, niveau: u8, hauteur: f32, trous: Option<&Trous>) -> Maillage {
-    let Some(t) = trous.filter(|_| niveau == 0) else { return relief::mailler(sol, niveau, hauteur, |_| true) };
-    let mut m = relief::mailler(sol, niveau, hauteur, |c| !t.carreaux.contains_key(&c));
+/// Relief du niveau `niveau`, avec des jupes de `hauteur` m, sans les carreaux que `garde` écarte ; au niveau fin, les
+/// `trous` y sont façonnés.
+pub fn mailler(
+    sol: &Sol,
+    niveau: u8,
+    hauteur: f32,
+    trous: Option<&Trous>,
+    garde: impl Fn(Carreau) -> bool,
+) -> Maillage {
+    let Some(t) = trous.filter(|_| niveau == 0) else { return relief::mailler(sol, niveau, hauteur, garde) };
+    let mut m = relief::mailler(sol, niveau, hauteur, |c| garde(c) && !t.carreaux.contains_key(&c));
     t.creuser(&mut m, sol, hauteur);
     m
 }
@@ -372,7 +378,7 @@ pub(crate) mod tests {
         let c = coupures(T, &[(1.0, 2.0, 3.7)]);
         let trous = trous(T, &c).unwrap();
         let sol = plat(10.0);
-        let m = mailler(&sol, 0, 30.0, Some(&trous));
+        let m = mailler(&sol, 0, 30.0, Some(&trous), |_| true);
         assert!((surface(&m) - 1e6).abs() < 1.0, "{}", surface(&m));
         assert_eq!([m.normales.len(), m.uv.len(), m.couleurs.len()], [m.positions.len(); 3]);
         let dessus = || m.positions.iter().filter(|p| p[2] > -10.0);
@@ -385,7 +391,10 @@ pub(crate) mod tests {
         };
         assert_eq!((opacite(1.0, 2.0), opacite(8.0, 8.0), opacite(100.0, 100.0)), (0.0, 1.0, 1.0));
         // De loin, le relief reste celui de la tile.
-        assert_eq!(mailler(&sol, 1, 30.0, Some(&trous)).positions, mailler(&sol, 1, 30.0, None).positions);
+        assert_eq!(
+            mailler(&sol, 1, 30.0, Some(&trous), |_| true).positions,
+            mailler(&sol, 1, 30.0, None, |_| true).positions
+        );
     }
 
     #[test]
@@ -410,7 +419,7 @@ pub(crate) mod tests {
         let sol = plat(10.0);
         let bord = |t: TileId, x: f32| {
             let trous = trous(t, &c).unwrap();
-            let m = mailler(&sol, 0, 30.0, Some(&trous));
+            let m = mailler(&sol, 0, 30.0, Some(&trous), |_| true);
             assert!((surface(&m) - 1e6).abs() < 1.0);
             let mut v: Vec<[i32; 2]> = m
                 .positions
@@ -462,7 +471,7 @@ pub(crate) mod tests {
             assert!((t.denivele(l, 10.0) - z).abs() < 1e-3, "{l:?} : {} pour {z}", t.denivele(l, 10.0));
         }
         let sol = plat(10.0);
-        let m = mailler(&sol, 0, 30.0, Some(&t));
+        let m = mailler(&sol, 0, 30.0, Some(&t), |_| true);
         assert!((surface(&m) - 1e6).abs() < 1.0, "ni trou ni recouvrement : {}", surface(&m));
         // La ligne se prolonge dans la tile du nord, au même fond.
         let nord = faconne(TileId { ix: 146, iy: 6838 }).unwrap();
@@ -484,7 +493,7 @@ pub(crate) mod tests {
         assert_eq!(proches, [plaque]);
         for niveau in 1..4 {
             let abaisse = abaisser(T, &sol, niveau, &proches).unwrap();
-            let m = mailler(&abaisse, niveau, 30.0, None);
+            let m = mailler(&abaisse, niveau, 30.0, None, |_| true);
             // Chaque triangle, en quinze points.
             let p = |k: u32| Vec3::from(m.positions[k as usize]);
             for t in m.indices.chunks(3).map(|t| [p(t[0]), p(t[1]), p(t[2])]) {
@@ -520,7 +529,7 @@ pub(crate) mod tests {
             *z += (1.0 - d / 20.0).max(0.0);
         }
         let trous = Trous::new(T).aplani(&[plaque], &sol).utiles().unwrap();
-        let m = mailler(&sol, 0, 30.0, Some(&trous));
+        let m = mailler(&sol, 0, 30.0, Some(&trous), |_| true);
         assert!((surface(&m) - 1e6).abs() < 1.0, "ni trou ni recouvrement : {}", surface(&m));
         let sous = |p: &[f32; 3]| emprise.contient(Pos { tile: T, local: [p[0], p[1]] }, 0.0);
         // Les sommets dessinés : le relief garde ceux des carreaux qu'il a cédés, sans triangle.

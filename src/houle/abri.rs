@@ -1,22 +1,24 @@
 //! Houle de la mer dessinée (A-11) : à chaque image, ses vagues selon la météo locale, et la carte de ce qui les abrite
-//! autour de la caméra, tirée du relief ; l'une et l'autre pour [`crate::houle`] et les matériaux de la mer.
+//! autour de la caméra, tirée du relief ; l'une et l'autre pour [`Houle`] et les matériaux de la mer.
 
-use beta1_common::geo::TILE_SIZE;
+use beta1_common::geo::{Pos, TILE_SIZE, TileId};
+use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
-use super::*;
+use super::{Agitation, COTE, Houle, PAS};
 use crate::accessibilite::Accessibilite;
-use crate::houle::{Agitation, COTE, Houle, PAS, agitation, tampon};
+use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::effets;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
-use crate::terrain::PleineMer;
+use crate::terrain::{PleineMer, Terrain};
 
 /// Nœuds de la carte par côté d'une tile, et nœuds du relief entre deux.
 const PAR_TILE: i32 = (TILE_SIZE / PAS) as i32;
 const SAUT: usize = (PAS / crate::relief::PAS) as usize;
 /// La carte se refait quand la caméra s'éloigne de son milieu de plus de tant de nœuds.
 const ECART: i32 = 10;
-const _: () = assert!((COTE / 2) as f32 * PAS - ECART as f32 * PAS > crate::houle::EFFACEE[1]);
+const _: () = assert!((COTE / 2) as f32 * PAS - ECART as f32 * PAS > super::EFFACEE[1]);
 /// Tiles que touche la carte, par côté, au plus.
 const TILES: usize = COTE.div_ceil(PAR_TILE as usize) + 1;
 
@@ -72,6 +74,7 @@ pub(crate) fn agiter(
 ) {
     let (Some(v), Ok(oeil)) = (&vue.0, cameras.single()) else { return };
     let etait = houle.agitee();
+    let maree = houle.mettre_a_niveau(terrain.niveau_mer());
     if graphismes.effets.a(Effet::Houle) {
         let m = &state.0.meteo;
         houle.avancer(m.vagues_m(), m.vent_ms().into(), temps.delta_secs(), acces.epilepsie);
@@ -88,26 +91,26 @@ pub(crate) fn agiter(
         if *releve != nouveau {
             *releve = nouveau;
             let carte = relever(milieu, mers);
-            let _ = tampons.insert(agitation().id(), ShaderBuffer::from(carte.mots()));
+            let _ = tampons.insert(effets::agitation().id(), ShaderBuffer::from(carte.mots()));
             houle.abriter(carte);
         }
         houle.placer(v.monde(place(premier(milieu))).into(), oeil);
-    } else if !etait {
+    } else if !etait && !maree {
         return;
     }
-    let _ = tampons.insert(tampon().id(), ShaderBuffer::from(houle.tampon()));
+    let _ = tampons.insert(effets::houle().id(), ShaderBuffer::from(houle.tampon()));
 }
 
 /// Les tampons des matériaux de la mer, et la mer d'abord plate.
-pub(super) struct HoulePlugin;
+pub(crate) struct HoulePlugin;
 
 impl Plugin for HoulePlugin {
     fn build(&self, app: &mut App) {
         let plate = Houle::default();
         // Ils existent avant le premier matériau, qui les attendrait.
         let mut tampons = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
-        let _ = tampons.insert(tampon().id(), ShaderBuffer::from(plate.tampon()));
-        let _ = tampons.insert(agitation().id(), ShaderBuffer::from(Agitation::default().mots()));
+        let _ = tampons.insert(effets::houle().id(), ShaderBuffer::from(plate.tampon()));
+        let _ = tampons.insert(effets::agitation().id(), ShaderBuffer::from(Agitation::default().mots()));
         app.insert_resource(plate);
     }
 }
@@ -116,6 +119,7 @@ impl Plugin for HoulePlugin {
 mod tests {
     use super::*;
     use crate::commandement::tests::BREST;
+    use crate::vue::Vue;
 
     #[test]
     fn les_noeuds_suivent_les_tiles() {

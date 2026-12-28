@@ -278,12 +278,12 @@ fn chaque_bouton_se_clique_devant_une_vraie_unite() {
     use Affichage::{Commandement, Construction, Logistique};
     let voulus = &[
         ("a400m", Commandement),
-        ("caesar", Commandement),
         ("camion-citerne", Commandement),
         ("gbc-180", Commandement),
         ("gbc-180", Logistique),
-        ("griffon-vtt", Commandement),
+        ("griffon-epc", Commandement),
         ("nh90-caiman-tth", Commandement),
+        ("samp-t", Commandement),
         ("sapeur", Commandement),
         ("sapeur", Construction),
     ];

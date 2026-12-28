@@ -1,7 +1,7 @@
 //! Reflet du monde dans la mer : une seconde caméra, image de celle du joueur sous le plan de la mer, dessine ce que l'eau
 //! renvoie dans une petite image que lisent les matériaux de l'eau (`eau.wesl`).
 //!
-//! La mer se dessine à une altitude fixe, [`relief::MER`], où flottent les navires : la marée ne déplace pas le miroir. Il
+//! Le miroir est au niveau de la marée ([`Terrain::niveau_mer`]), sans la houle. Il
 //! coûte presque un second rendu du monde, d'où ses limites : 1024 × 576, des objets à moins de [`PORTEE`] m, ni ombre portée,
 //! ni prépasse, ni nuages volumétriques, rien de très haut, et la seule partie de l'écran où se voit la mer.
 
@@ -18,7 +18,6 @@ use crate::app::{CALQUE_MONDE, CameraPrincipale, VueRes};
 use crate::effets::{self, Refleter};
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
-use crate::relief;
 use crate::terrain::Terrain;
 
 /// Taille du reflet (pixels) : les vagues en brouillent les détails.
@@ -166,7 +165,7 @@ fn suivre(
         let Projection::Perspective(p) = p else { return None };
         let nappes = terrain.nappes(v.centre.tile).map(|(c, demi)| {
             let [x, y] = v.monde(c);
-            (Vec3::new(x, y, relief::MER), demi)
+            (Vec3::new(x, y, terrain.niveau_mer()), demi)
         });
         let eau = cadre(p.get_clip_from_view() * oeil.to_matrix().inverse(), nappes)?;
         Some((oeil, p, brouillard, eau))
@@ -176,7 +175,7 @@ fn suivre(
         refleter.write(Refleter(camera.is_active));
     }
     let Some((oeil, p, brouillard, eau)) = vu else { return };
-    let (sous, ecran) = renverser(oeil, p, relief::MER);
+    let (sous, ecran) = renverser(oeil, p, terrain.niveau_mer());
     let (partie, cadrage) = cadrer(eau);
     *place = sous;
     *projection = Projection::custom(Renversee { ecran, cadrage });

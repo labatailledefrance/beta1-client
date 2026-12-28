@@ -164,6 +164,13 @@ impl Sol {
     }
 }
 
+impl Sol {
+    /// Le carreau (colonne, ligne) d'un maillage dont un carreau fait `saut` nœuds de côté est tout entier au fond de la mer.
+    pub fn au_fond(&self, saut: usize, (i, j): (usize, usize)) -> bool {
+        [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].iter().all(|(i, j)| self.alt[(j * COTE + i) * saut] <= MER)
+    }
+}
+
 /// Maillage d'une tile : positions relatives au centre de la tile, normales, couleurs (linéaires), indices.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Maillage {

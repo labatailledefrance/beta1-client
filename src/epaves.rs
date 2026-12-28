@@ -57,7 +57,7 @@ impl Plugin for EpavesPlugin {
 }
 
 fn empreinte(terrain: &Terrain, t: TileId, echoues: &[Echoue]) -> Empreinte {
-    let altitude = |p: Pos| terrain.altitude(p).map_or(0, |z| (z * 10.0).round() as i32);
+    let altitude = |p: Pos| terrain.fond(p).map_or(0, |z| (z * 10.0).round() as i32);
     let greve = echoues.iter().map(|e| altitude(Pos { tile: t, local: e.pos })).collect();
     (terrain.epaves(t).map(|(rang, x)| (rang, altitude(x.pos))).collect(), greve)
 }
@@ -121,7 +121,7 @@ fn poser(
     let distances = absentes.map(|t| (origine(v, t).xy().distance(camera.translation.xy()), t));
     let Some((_, t)) = distances.filter(|x| x.0 < PORTEE).min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
     let racine = commands.spawn((Transform::from_translation(origine(v, t)), Visibility::Inherited)).id();
-    let greve = |local| terrain.altitude(Pos { tile: t, local });
+    let greve = |local| terrain.fond(Pos { tile: t, local });
     let sol = |local| greve(local).unwrap_or(0.0);
     for (_, x) in terrain.epaves(t) {
         if let Some((modele, place)) = assise(regles, x, sol) {

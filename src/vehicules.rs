@@ -658,6 +658,21 @@ fn poser_niveau(
         .collect()
 }
 
+/// Change de niveau de détail : les sous-maillages de chaque pièce sont reposés.
+fn changer_niveau(
+    commands: &mut Commands,
+    pret: &ModelePret,
+    (voiture, niveau): (u8, usize),
+    pieces: &mut [PiecePosee],
+) {
+    for (k, (e, sous)) in pieces.iter_mut().enumerate() {
+        for x in sous.drain(..) {
+            commands.entity(x).despawn();
+        }
+        *sous = poser_niveau(commands, pret, (voiture, k, niveau), *e);
+    }
+}
+
 /// Écart d'angle de `a` à `b`, dans ]-π, π].
 fn ecart_angle(a: f32, b: f32) -> f32 {
     let d = (b - a).rem_euclid(std::f32::consts::TAU);
@@ -706,6 +721,18 @@ impl Mobiles {
             Role::Train => return Some(jambe(piece.pivot, piece.axe, self.anim.repli)),
         };
         Some(autour(piece.pivot, piece.axe, angle))
+    }
+
+    /// Met les pièces du `modele`, affiché à ce `niveau`, à leur pose ; de loin, ses roues sont fondues dans sa caisse.
+    fn mouvoir(&self, (modele, niveau): (&Modele, usize), pieces: &[PiecePosee], places: &mut Places) {
+        let montrees = modele.pieces.iter().enumerate().filter(|(_, p)| niveau == 0 || p.role != Role::Roue);
+        for (k, piece) in montrees {
+            if let Some(pose) = self.pose(k, piece)
+                && let Ok(mut tr) = places.get_mut(pieces[k].0)
+            {
+                *tr = pose;
+            }
+        }
     }
 }
 
@@ -850,14 +877,8 @@ pub(crate) fn poser(
         if let Ok(mut tr) = places.get_mut(*racine) {
             *tr = racine_t;
         }
-        // Changement de niveau : les sous-maillages de chaque pièce sont reposés.
         if *affiche != niveau {
-            for (k, (e, sous)) in pieces.iter_mut().enumerate() {
-                for x in sous.drain(..) {
-                    commands.entity(x).despawn();
-                }
-                *sous = poser_niveau(&mut commands, pret, (p.voiture, k, niveau), *e);
-            }
+            changer_niveau(&mut commands, pret, (p.voiture, niveau), pieces);
             *affiche = niveau;
         }
         // Tourelle : son cap reçu, par rapport à la caisse ; canon : son site, par rapport à la pose du modèle.
@@ -877,17 +898,7 @@ pub(crate) fn poser(
         if niveau == 0 {
             defiler(pret, pieces, &mobiles.roulage, &mut maillages);
         }
-        for (k, piece) in modele.pieces.iter().enumerate() {
-            // De loin, ses roues sont fondues dans sa caisse.
-            if niveau > 0 && piece.role == Role::Roue {
-                continue;
-            }
-            if let Some(pose) = mobiles.pose(k, piece)
-                && let Ok(mut tr) = places.get_mut(pieces[k].0)
-            {
-                *tr = pose;
-            }
-        }
+        mobiles.mouvoir((modele, niveau), pieces, &mut places);
         if let Some(bouche) = geo.bouche {
             v.bouches.insert(p.numero, bout_du_tube(bouche, racine_t, (modele, pieces), &places));
         }

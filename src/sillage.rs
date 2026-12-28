@@ -138,7 +138,7 @@ pub struct SillagePlugin;
 
 impl Plugin for SillagePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Sillages>().add_systems(Update, poser.after(crate::app::agiter));
+        app.init_resource::<Sillages>().add_systems(Update, poser.after(crate::houle::agiter));
     }
 }
 

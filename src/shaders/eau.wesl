@@ -1,5 +1,5 @@
-// Surface de l'eau, la même pour les tiles (`sol.wesl`) et la mer au large (`mer.wesl`) : petites vagues qui creusent la
-// normale, houle (`houle.wesl`) et son écume, fond et caustiques là où l'eau est peu profonde, reflet du monde.
+// Surface de l'eau, douce (`sol.wesl`) ou salée (`mer.wesl`) : petites vagues qui creusent la normale, houle (`houle.wesl`) et
+// son écume, fond et caustiques là où l'eau est peu profonde, reflet du monde.
 
 import bevy_pbr::render::{
     mesh_view_bindings::{globals, view},
@@ -7,7 +7,7 @@ import bevy_pbr::render::{
 };
 import beta1_client::shaders::{
     effets::{bruit_du_monde, calme, force_des_caustiques, polir, reflets, relief},
-    houle::{Surface, surface},
+    houle::Surface,
 };
 
 // Ce que l'eau renvoie, dessiné par une caméra renversée (`crate::reflets`) : même place à l'écran que l'eau qui le montre.
@@ -28,13 +28,15 @@ fn heure() -> f32 {
     return globals.time * (1.0 - 0.6 * calme());
 }
 
-// Pente des petites vagues au point `p` : six, de 16 à 1 m, plus ou moins fortes d'une plage à l'autre.
-fn vagues(p: vec2<f32>, pas: f32) -> vec2<f32> {
+// Pente des petites vagues au point `lieu` : six, de 16 à 1 m, plus ou moins fortes d'une plage à l'autre. Un bruit large tord
+// leurs crêtes : droites, elles rayeraient toute une baie.
+fn vagues(lieu: vec2<f32>, pas: f32) -> vec2<f32> {
     let t = heure();
+    let p = lieu + 26.0 * vec2(bruit_du_monde(lieu, 50.0, 12), bruit_du_monde(lieu, 50.0, 13));
     let longues = vaguelette(p, vec2(37.0, 52.0), 0.05, t, pas) + vaguelette(p, vec2(-83.0, 61.0), 0.05, t, pas);
     let courtes = vaguelette(p, vec2(151.0, -97.0), 0.05, t, pas) + vaguelette(p, vec2(233.0, 201.0), 0.045, t, pas)
         + vaguelette(p, vec2(-407.0, 353.0), 0.04, t, pas) + vaguelette(p, vec2(689.0, -541.0), 0.03, t, pas);
-    return longues + courtes * (0.5 + bruit_du_monde(p, 40.0, 5));
+    return longues * (0.25 + 1.3 * bruit_du_monde(lieu, 125.0, 14)) + courtes * (0.5 + bruit_du_monde(lieu, 40.0, 5));
 }
 
 // Part d'écume au point `p` de la houle `s` : quand la mer est forte, les crêtes blanchissent, et la mousse qu'elles laissent
@@ -51,16 +53,25 @@ fn ecume(p: vec2<f32>, s: Surface, pas: f32) -> f32 {
     return mer * max(crete, 0.45 * plaque);
 }
 
-// Donne au matériau, pour la part `part` d'eau, la surface de l'eau au point `p` : `pas`, la taille d'un pixel (m). De loin,
-// les vagues qu'on ne voit plus une à une étalent l'éclat du soleil. Rend la part d'écume, qui ne reflète rien.
-fn mouiller(pbr: ptr<function, PbrInput>, p: vec2<f32>, pas: f32, part: f32) -> f32 {
+// Écume du rivage au point `p`, sous `profondeur` m d'eau : un liseré au bord, et des rides qui viennent y mourir.
+fn liseret(p: vec2<f32>, profondeur: f32, pas: f32) -> f32 {
+    let grain = mix(bruit_du_monde(p, 0.5, 9), 0.5, smoothstep(0.4, 2.0, pas));
+    let bord = (1.0 - smoothstep(0.0, 0.09, profondeur + 0.1 * (grain - 0.5))) * smoothstep(0.25, 0.7, grain);
+    let onde = sin(18.0 * profondeur + 0.9 * heure() + 9.0 * bruit_du_monde(p, 12.5, 11));
+    let ride = smoothstep(0.82, 1.0, onde) * (1.0 - smoothstep(0.1, 0.6, profondeur)) * smoothstep(0.35, 0.65, grain);
+    return max(0.75 * bord, 0.6 * ride);
+}
+
+// Donne au matériau, pour la part `part` d'eau, la surface de l'eau au point `p`, que porte la houle `s` : `pas`, la taille
+// d'un pixel (m) ; `bord` : son écume de rivage ; `ride` : force des petites vagues, moindre à l'abri. De loin, les vagues qu'on ne voit plus une à une étalent l'éclat du soleil.
+// Rend la part d'écume, qui ne reflète rien.
+fn mouiller(pbr: ptr<function, PbrInput>, p: vec2<f32>, pas: f32, part: f32, s: Surface, bord: f32, ride: f32) -> f32 {
     if part <= 0.0 {
         return 0.0;
     }
-    let s = surface(p, distance(view.world_position, (*pbr).world_position.xyz), pas);
-    let eau = normalize(vec3(-vagues(p, pas) * relief() - s.pente, 1.0));
+    let eau = normalize(vec3(-ride * vagues(p, pas) * relief() - s.pente, 1.0));
     (*pbr).N = normalize(mix((*pbr).N, eau, part * max(relief(), step(0.001, s.force))));
-    let blanc = part * ecume(p, s, pas);
+    let blanc = part * max(ecume(p, s, pas), bord);
     var lisse = *pbr;
     polir(&lisse, 0.16 + 0.3 * smoothstep(0.1, 3.0, pas) + 0.2 * calme(), 1.0);
     (*pbr).material.perceptual_roughness =

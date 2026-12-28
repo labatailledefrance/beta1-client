@@ -20,6 +20,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin, 
 use bevy::render::render_resource::ShaderType;
 
 use crate::brouillard::Brouillard;
+use crate::houle::Houle;
 use crate::options::Graphismes;
 use crate::plein_ecran::{self, PasseUnique};
 
@@ -29,13 +30,14 @@ use crate::plein_ecran::{self, PasseUnique};
 pub struct Pixel {
     /// Taille du pixel d'art, palette (0/1), contours (0..1), tramage (0..1).
     pub r: Vec4,
-    /// Plan proche de la caméra (profondeur → distance), nombre de couleurs, force de la palette.
+    /// Plan proche de la caméra (profondeur → distance), nombre de couleurs, force de la palette, niveau de la mer (m).
     pub s: Vec4,
     /// Palette en OKLab.
     pub lab: [Vec4; 64],
     /// Matrice clip → monde (repère du rendu).
     pub monde_de_clip: Mat4,
-    /// Brouillard de guerre : coin sud-ouest de ses tiles (m, repère du rendu), force (0..1).
+    /// Brouillard de guerre : coin sud-ouest de ses tiles (m, repère du rendu), force (0..1). Puis de combien la houle
+    /// monte et descend (m) : dans cette tranche, une vague devant une autre n'a pas de contour.
     pub voile: Vec4,
     /// Tiles sous le brouillard, un bit chacune, d'ouest en est puis du sud au nord.
     pub grisees: [UVec4; 8],
@@ -126,12 +128,13 @@ pub fn active() -> bool {
 /// plan proche (la profondeur s'y rapporte) et la matrice qui rend sa place à chaque pixel.
 fn suivre(
     g: Res<Graphismes>,
-    brouillard: Res<Brouillard>,
+    (brouillard, houle): (Res<Brouillard>, Res<Houle>),
     mut cameras: Query<(&mut Pixel, &Projection, &Transform, Option<&DistanceFog>)>,
 ) {
     for (mut p, projection, camera, brume) in &mut cameras {
         p.choisir(g.pixel, g.taille_pixel);
         (p.voile, p.grisees) = (brouillard.voile, brouillard.grisees);
+        [p.s.w, p.voile.w] = houle.tranche();
         let clip_de_vue = projection.get_clip_from_view();
         p.monde_de_clip = camera.to_matrix() * clip_de_vue.inverse();
         p.embrumer(brume, &clip_de_vue);

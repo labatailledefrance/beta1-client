@@ -1,4 +1,4 @@
-//! Houle (A-11, E-01), en logique pure : la surface de la mer monte et descend sous une somme de vagues que donnent la
+//! Houle (A-11, E-01) : la surface de la mer monte et descend sous une somme de vagues que donnent la
 //! hauteur et le vent de la météo locale, plus fortes au large qu'à l'abri. Le shader (`houle.wesl`) en dessine la surface,
 //! le processeur y fait flotter les navires : l'un et l'autre lisent les mêmes nombres, ceux de [`Houle::tampon`].
 //!
@@ -6,15 +6,19 @@
 //! 1 000 m est entier, comme celui des petites vagues d'`eau.wesl` : rien ne saute d'une tile à l'autre, ni quand l'origine
 //! du rendu se recale.
 //!
+//! Ici, la logique pure ; le système qui l'avance à chaque image est dans [`abri`].
+//!
 //! Analogie : un égaliseur dont les fréquences sont fixes, et dont la météo pousse les curseurs.
 
 use std::f32::consts::{PI, TAU};
 
-use bevy::asset::uuid_handle;
 use bevy::prelude::*;
-use bevy::render::storage::ShaderBuffer;
 
 use crate::vue::lisse;
+
+mod abri;
+
+pub(crate) use abri::{HoulePlugin, agiter};
 
 /// Longueurs (m) des vagues, des plus longues aux plus courtes.
 const LONGUEURS: [f32; 4] = [150.0, 95.0, 58.0, 34.0];
@@ -55,19 +59,6 @@ pub(crate) const EFFACEE: [f32; 2] = [1500.0, 2200.0];
 const LARGE: f32 = 14.0;
 /// Pente (m par m) d'un navire au plus.
 const PENTE_MAX: f32 = 0.35;
-
-/// Les vagues, pour les matériaux de la mer (`houle.wesl`).
-const TAMPON: Handle<ShaderBuffer> = uuid_handle!("2f3f1c0a-7f4e-4b0b-9a55-6e1d6c1b7a30");
-/// La carte de l'agitation, pour les mêmes.
-const AGITATION: Handle<ShaderBuffer> = uuid_handle!("a4d5b6f2-1f3e-4a86-8a0a-3c2f5d9e7b11");
-
-pub(crate) fn tampon() -> Handle<ShaderBuffer> {
-    TAMPON
-}
-
-pub(crate) fn agitation() -> Handle<ShaderBuffer> {
-    AGITATION
-}
 
 /// Une vague : `a cos(n · p − phase)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,6 +183,8 @@ impl Flottement {
 /// La mer autour de la caméra, à cette image.
 #[derive(Resource, Debug, Default)]
 pub(crate) struct Houle {
+    /// Niveau de la mer (m), que donne la marée.
+    niveau: f32,
     /// Hauteur des vagues (m) et vent (m/s), qui suivent ceux de la météo.
     hauteur: f32,
     vent: Vec2,
@@ -230,6 +223,11 @@ impl Houle {
         self.ondes.clear();
     }
 
+    /// Le niveau que donne la marée (m) ; rend s'il a changé.
+    pub(crate) fn mettre_a_niveau(&mut self, niveau: f32) -> bool {
+        std::mem::replace(&mut self.niveau, niveau) != niveau
+    }
+
     /// Où sont la carte de l'agitation et l'œil, dans le repère du rendu de cette image.
     pub(crate) fn placer(&mut self, coin: Vec2, oeil: Vec3) {
         (self.coin, self.oeil) = (coin, oeil);
@@ -240,27 +238,33 @@ impl Houle {
         self.agitation = agitation;
     }
 
+    /// Altitude de la mer au repos, et de combien elle monte ou descend au plus autour d'elle (m) : 0 si elle est plate.
+    pub(crate) fn tranche(&self) -> [f32; 2] {
+        [self.niveau, if self.agitee() { self.hauteur } else { 0.0 }]
+    }
+
     /// La surface bouge-t-elle ?
     pub(crate) fn agitee(&self) -> bool {
         !self.ondes.is_empty()
     }
 
     /// Ce que lit `houle.wesl` : premier nœud de la carte, nombre de vagues, hauteur de la mer ; réglages de leur forme ;
-    /// puis les vagues (nombre d'onde, amplitude, phase).
+    /// niveau de la mer ; puis les vagues (nombre d'onde, amplitude, phase).
     pub(crate) fn tampon(&self) -> Vec<[f32; 4]> {
         let h = self.hauteur.max(PLATE);
         let mut v = vec![
             [self.coin.x, self.coin.y, self.ondes.len() as f32, self.hauteur],
             [CRETE / h, h * h / 16.0, EFFACEE[0], EFFACEE[1]],
+            [self.niveau, 0.0, 0.0, 0.0],
         ];
         v.extend(self.ondes.iter().map(|o| [o.n.x, o.n.y, o.a, o.phase]));
-        v.resize(2 + ONDES, [0.0; 4]);
+        v.resize(3 + ONDES, [0.0; 4]);
         v
     }
 
     /// Part des vagues qui se voit au point `p` (repère du rendu), à cette distance de l'œil et de la côte.
     fn part(&self, p: Vec2) -> f32 {
-        let vue = 1.0 - lisse(EFFACEE[0], EFFACEE[1], self.oeil.distance(p.extend(crate::relief::MER)));
+        let vue = 1.0 - lisse(EFFACEE[0], EFFACEE[1], self.oeil.distance(p.extend(self.niveau)));
         if vue <= 0.0 { 0.0 } else { vue * self.agitation.en((p - self.coin) / PAS) }
     }
 

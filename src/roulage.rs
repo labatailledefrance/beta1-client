@@ -346,7 +346,12 @@ mod tests {
         let mut s = Suivi::new(CAMION, &e(0.0, 0.0));
         s.avancer(CAMION, &e(500.0, 80.0), DT);
         assert_eq!(s.roulage.avance, 0.0);
-        assert_eq!(s.roulage, Roulage::pose(CAMION, 80.0, [80.4, 80.4, 80.0, 80.0]));
+        // Reposé sur place, à l'arrondi près : le sol n'y est pas lu à la même altitude.
+        let pose = Roulage::pose(CAMION, 80.0, [80.4, 80.4, 80.0, 80.0]);
+        let ecarts = [0, 1].map(|k| s.roulage.pente[k] - pose.pente[k]);
+        let ecarts = [ecarts[0], ecarts[1], s.roulage.releve - pose.releve, s.roulage.gauchi - pose.gauchi];
+        assert!(ecarts.iter().all(|e| e.abs() < 1e-4), "{:?} au lieu de {pose:?}", s.roulage);
+        assert_eq!(s.roulage.ressorts, pose.ressorts);
         // Porté par un autre, ses roues ne tournent pas.
         s.avancer(CAMION, &Etape { porte: true, ..e(500.2, 80.0) }, DT);
         assert_eq!(s.roulage.avance, 0.0);

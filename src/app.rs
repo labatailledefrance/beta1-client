@@ -68,7 +68,6 @@ mod epaves;
 pub(crate) mod essai;
 mod fondu;
 mod gestes;
-mod houle;
 mod jets;
 mod liaison;
 mod occupants;
@@ -84,7 +83,6 @@ pub(crate) use camera::*;
 pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
-pub(crate) use houle::agiter;
 use liaison::*;
 pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande};
 pub(crate) use roulages::pose_au_sol;
@@ -342,7 +340,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
         (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin, crate::ports::PortsPlugin),
         crate::calques::CalquesPlugin { jeu },
         (
-            houle::HoulePlugin,
+            crate::houle::HoulePlugin,
             crate::mer::MerPlugin,
             crate::brouillard::BrouillardPlugin,
             crate::coupures::CoupuresPlugin,
@@ -402,7 +400,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
                 envoyer_suivies.run_if(en_jeu),
-                (placer_camera, agiter).chain(),
+                (placer_camera, crate::houle::agiter).chain(),
                 peindre_densites,
                 peindre_population,
                 carte_demander,

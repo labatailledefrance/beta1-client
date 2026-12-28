@@ -364,6 +364,51 @@ fn courroie(l: &mut Lecteur) -> Result<Courroie, String> {
     Ok(Courroie { maillon, ligne: v.as_chunks::<2>().0.to_vec() })
 }
 
+/// Un matériau du modèle `nom` : sa couleur, et sa texture s'il en a une.
+fn materiau(l: &mut Lecteur, nom: &str) -> Result<Materiau, String> {
+    let c = l.octets(3)?;
+    let couleur = [lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0];
+    let texture = match l.u32()? {
+        0 => None,
+        t if t > TEXTURE_OCTETS_MAX => return Err(format!("p24v : {nom}, texture de {t} octets")),
+        t => Some(decoder(l.octets(t as usize)?).map_err(|e| format!("{nom} : {e}"))?),
+    };
+    Ok(Materiau { couleur, texture })
+}
+
+/// La pièce du modèle `nom` qui suit celles déjà lues (`pieces`).
+fn piece(l: &mut Lecteur, nom: &str, pieces: &[Piece], materiaux: usize) -> Result<Piece, String> {
+    let k = pieces.len();
+    let role = match l.u8()? {
+        0 => Role::Caisse,
+        1 => Role::Tourelle,
+        2 => Role::Canon,
+        3 => Role::Rotor,
+        4 => Role::Train,
+        5 => Role::Roue,
+        6 => Role::Chenille,
+        r => return Err(format!("p24v : {nom}, rôle {r} inconnu")),
+    };
+    let axe = l.u8()?;
+    let parent = l.u8()?;
+    // La caisse d'abord, sans parent ; les autres pièces après leur parent.
+    let parent = match (k, parent) {
+        (0, 255) if role == Role::Caisse => None,
+        (k, p) if k > 0 && usize::from(p) < k => Some(usize::from(p)),
+        _ => return Err(format!("p24v : {nom}, pièce {k} : parent {parent} invalide")),
+    };
+    if axe > 2 {
+        return Err(format!("p24v : {nom}, axe {axe}"));
+    }
+    let pivot = l.point()?;
+    let roue = if role == Role::Roue { Some(roue(l, k, pieces)?) } else { None };
+    let courroie = if role == Role::Chenille { Some(courroie(l)?) } else { None };
+    let niveaux = [niveau(l, materiaux)?, niveau(l, materiaux)?];
+    let helice = role == Role::Rotor && axe == 0;
+    let sens = if helice { sens_d_helice(pivot, &niveaux[0]) } else { 1.0 };
+    Ok(Piece { role, axe, parent, pivot, sens, roue, courroie, niveaux })
+}
+
 impl Modeles {
     /// Lit un fichier `p24v` (version 2) et décode ses textures ; refuse tout fichier incohérent.
     pub fn lire(b: &[u8]) -> Result<Modeles, String> {
@@ -396,55 +441,14 @@ impl Modeles {
             if nm == 0 {
                 return Err(format!("p24v : {nom}, sans matériau"));
             }
-            let mut materiaux = Vec::with_capacity(usize::from(nm));
-            for _ in 0..nm {
-                let c = l.octets(3)?;
-                let couleur = [lineaire(c[0]), lineaire(c[1]), lineaire(c[2]), 1.0];
-                let t = l.u32()?;
-                if t > TEXTURE_OCTETS_MAX {
-                    return Err(format!("p24v : {nom}, texture de {t} octets"));
-                }
-                let texture = if t == 0 {
-                    None
-                } else {
-                    Some(decoder(l.octets(t as usize)?).map_err(|e| format!("{nom} : {e}"))?)
-                };
-                materiaux.push(Materiau { couleur, texture });
-            }
+            let materiaux = (0..nm).map(|_| materiau(&mut l, &nom)).collect::<Result<Vec<_>, _>>()?;
             let np = l.u8()?;
             if np == 0 || np > PIECES_MAX {
                 return Err(format!("p24v : {nom}, {np} pièces"));
             }
             let mut pieces = Vec::with_capacity(usize::from(np));
-            for k in 0..usize::from(np) {
-                let role = match l.u8()? {
-                    0 => Role::Caisse,
-                    1 => Role::Tourelle,
-                    2 => Role::Canon,
-                    3 => Role::Rotor,
-                    4 => Role::Train,
-                    5 => Role::Roue,
-                    6 => Role::Chenille,
-                    r => return Err(format!("p24v : {nom}, rôle {r} inconnu")),
-                };
-                let axe = l.u8()?;
-                let parent = l.u8()?;
-                // La caisse d'abord, sans parent ; les autres pièces après leur parent.
-                let parent = match (k, parent) {
-                    (0, 255) if role == Role::Caisse => None,
-                    (k, p) if k > 0 && usize::from(p) < k => Some(usize::from(p)),
-                    _ => return Err(format!("p24v : {nom}, pièce {k} : parent {parent} invalide")),
-                };
-                if axe > 2 {
-                    return Err(format!("p24v : {nom}, axe {axe}"));
-                }
-                let pivot = l.point()?;
-                let roue = if role == Role::Roue { Some(roue(&mut l, k, &pieces)?) } else { None };
-                let courroie = if role == Role::Chenille { Some(courroie(&mut l)?) } else { None };
-                let niveaux = [niveau(&mut l, materiaux.len())?, niveau(&mut l, materiaux.len())?];
-                let helice = role == Role::Rotor && axe == 0;
-                let sens = if helice { sens_d_helice(pivot, &niveaux[0]) } else { 1.0 };
-                pieces.push(Piece { role, axe, parent, pivot, sens, roue, courroie, niveaux });
+            for _ in 0..np {
+                pieces.push(piece(&mut l, &nom, &pieces, materiaux.len())?);
             }
             m.modeles.push(Modele { nom, genre, materiaux, pieces });
         }

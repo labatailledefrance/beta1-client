@@ -1,5 +1,5 @@
 // Houle (module `houle`) : la même surface que celle où flottent les navires. Ses nombres viennent du processeur ; ici, il
-// n'y a que leur somme. Le vertex shader de la mer (`houle_sommets.wesl`) la monte, `eau.wesl` en penche la normale et en
+// n'y a que leur somme. Le vertex shader de la mer (`mer_sommets.wesl`) la monte, `mer.wesl` en penche la normale et en
 // fait blanchir les crêtes.
 
 struct Houle {
@@ -7,6 +7,8 @@ struct Houle {
     cadre: vec4<f32>,
     // x : pointe des crêtes (par m) ; y : variance de la surface (m²) ; zw : distances (m) de l'œil où elle devient plate.
     forme: vec4<f32>,
+    // x : niveau de la mer (m), que donne la marée.
+    mer: vec4<f32>,
     // Par vague : nombre d'onde (rad par m), amplitude (m), phase (rad).
     ondes: array<vec4<f32>, 16>,
 }
@@ -19,6 +21,11 @@ const PAS: f32 = 20.0;
 const COTE: i32 = 288;
 // Au-delà des distances de `forme`, la lumière montre encore les vagues sur cette distance (m).
 const LUEUR: f32 = 500.0;
+
+// Niveau de la mer au repos (m), le même pour toute la vue.
+fn niveau_de_la_mer() -> f32 {
+    return houle.mer.x;
+}
 
 fn noeud(i: vec2<i32>) -> f32 {
     let k = u32(i.x + COTE * i.y);

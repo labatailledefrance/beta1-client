@@ -480,70 +480,57 @@ impl Touches {
     /// donnée deux fois ne reste qu'à la première action ; le reste est ignoré.
     pub fn lire(texte: &str) -> Touches {
         let mut t = Touches::default();
-        let mut lues = [[None; PAR_ACTION]; Action::TOUTES.len()];
-        let mut presentes = [false; Action::TOUTES.len()];
-        let mut ancien = true;
-        for ligne in texte.lines() {
-            let Some((cle, valeur)) = ligne.split_once('=') else { continue };
-            let (cle, valeur) = (cle.trim(), valeur.trim());
-            if cle == "format" {
-                ancien = false;
-                continue;
-            }
-            if let Some(c) = cle.strip_prefix('@') {
-                if let Some(k) = touche_de(c) {
-                    t.apprendre(k, valeur);
-                }
-                continue;
-            }
-            let Some(a) = Action::TOUTES.into_iter().find(|a| a.id() == cle) else { continue };
-            presentes[a.rang()] = true;
-            for (case, k) in valeur.split_whitespace().filter_map(touche_de).take(PAR_ACTION).enumerate() {
-                lues[a.rang()][case] = Some(k);
-            }
-        }
-        if ancien {
-            for a in laissees(&lues) {
-                presentes[a.rang()] = false;
-            }
-        }
-        for a in Action::TOUTES {
-            if presentes[a.rang()] {
-                t.liaisons[a.rang()] = [None; PAR_ACTION];
-            }
+        let lues = t.relever(texte);
+        for a in Action::TOUTES.into_iter().filter(|a| lues[a.rang()].is_some()) {
+            t.liaisons[a.rang()] = [None; PAR_ACTION];
         }
         // Dans l'ordre des actions du fichier : une touche déjà prise par l'une d'elles est ignorée.
-        for a in Action::TOUTES {
-            if !presentes[a.rang()] {
-                continue;
-            }
-            for (case, k) in lues[a.rang()].into_iter().enumerate() {
-                let prise = |k: KeyCode| {
-                    Action::TOUTES.into_iter().any(|b| presentes[b.rang()] && t.liaisons[b.rang()].contains(&Some(k)))
-                };
-                if let Some(k) = k
-                    && !prise(k)
-                {
-                    t.liaisons[a.rang()][case] = Some(k);
+        for (a, touches) in Action::TOUTES.into_iter().filter_map(|a| Some((a, lues[a.rang()]?))) {
+            for (case, k) in touches.into_iter().enumerate().filter(|x| x.1.is_some()) {
+                if !t.prise(&lues, k) {
+                    t.liaisons[a.rang()][case] = k;
                 }
             }
         }
         // Une action laissée par défaut ne garde pas une touche prise par une autre.
-        for a in Action::TOUTES {
-            if presentes[a.rang()] {
-                continue;
-            }
-            for case in 0..PAR_ACTION {
-                if let Some(k) = t.liaisons[a.rang()][case]
-                    && Action::TOUTES.into_iter().any(|b| b != a && presentes[b.rang()] && t.de(b).contains(&Some(k)))
-                {
-                    t.liaisons[a.rang()][case] = None;
-                }
-            }
+        for a in Action::TOUTES.into_iter().filter(|a| lues[a.rang()].is_none()) {
+            t.liaisons[a.rang()] = t.de(a).map(|k| k.filter(|_| !t.prise(&lues, k)));
         }
         t
     }
+
+    /// Les touches que donne un fichier ; les noms de touches qu'il porte sont appris.
+    fn relever(&mut self, texte: &str) -> Lues {
+        let mut lues: Lues = [None; Action::TOUTES.len()];
+        let mut ancien = true;
+        for (cle, valeur) in texte.lines().filter_map(|l| l.split_once('=')).map(|(c, v)| (c.trim(), v.trim())) {
+            if cle == "format" {
+                ancien = false;
+            } else if let Some(c) = cle.strip_prefix('@') {
+                if let Some(k) = touche_de(c) {
+                    self.apprendre(k, valeur);
+                }
+            } else if let Some(a) = Action::TOUTES.into_iter().find(|a| a.id() == cle) {
+                let mut codes = valeur.split_whitespace().filter_map(touche_de);
+                lues[a.rang()] = Some(std::array::from_fn(|_| codes.next()));
+            }
+        }
+        if ancien {
+            for a in laissees(&lues) {
+                lues[a.rang()] = None;
+            }
+        }
+        lues
+    }
+
+    /// Une action du fichier a-t-elle déjà la touche `k` ?
+    fn prise(&self, lues: &Lues, k: Option<KeyCode>) -> bool {
+        Action::TOUTES.into_iter().any(|b| lues[b.rang()].is_some() && self.de(b).contains(&k))
+    }
 }
+
+/// Touches que donne un fichier à chaque action ; `None` : elle n'y est pas.
+type Lues = [Option<[Option<KeyCode>; PAR_ACTION]>; Action::TOUTES.len()];
 
 /// Format du fichier des touches : seulement ce que le joueur a changé. Sans cette ligne, toutes les actions y étaient,
 /// changées ou non.
@@ -554,9 +541,11 @@ const ANCIENNES: [(Action, KeyCode); 2] = [(Action::Dissuasion, KeyCode::F5), (A
 
 /// Actions d'un fichier du premier format que le joueur avait laissées à leur ancienne touche, et dont la nouvelle est
 /// libre : elles la prennent.
-fn laissees(lues: &[[Option<KeyCode>; PAR_ACTION]; Action::TOUTES.len()]) -> Vec<Action> {
-    let intacte = |a: Action| ANCIENNES.iter().any(|&(b, k)| a == b && lues[a.rang()] == [Some(k), None]);
-    let libre = |k: KeyCode| Action::TOUTES.into_iter().all(|b| intacte(b) || !lues[b.rang()].contains(&Some(k)));
+fn laissees(lues: &Lues) -> Vec<Action> {
+    let intacte = |a: Action| ANCIENNES.iter().any(|&(b, k)| a == b && lues[a.rang()] == Some([Some(k), None]));
+    let libre = |k: KeyCode| {
+        Action::TOUTES.into_iter().all(|b| intacte(b) || lues[b.rang()].is_none_or(|v| !v.contains(&Some(k))))
+    };
     let anciennes = ANCIENNES.iter().map(|x| x.0);
     anciennes.filter(|&a| intacte(a) && a.defaut().into_iter().flatten().all(libre)).collect()
 }

@@ -7,9 +7,9 @@
 // Le repère (uv) est la position locale dans la tile (m) ; la carte des
 // classes a sa ligne 0 au sud, comme l'occupation.
 //
-// Bord de l'eau d'une tile côtière : là où la mer touche la terre, l'eau va
-// jusqu'où le relief passe sous la marée (courbe de niveau), au lieu de suivre
-// l'escalier des cases de 2 m.
+// La mer n'est pas ici : elle a sa surface (`mer.wesl`), que ce sol perce. Une case de mer en est le fond : du sable à
+// plat, de la roche dès qu'il penche ; ce qui vient d'en sortir est mouillé. L'eau douce, elle, est peinte, et
+// seulement à plat : sur une pente, ce serait sa berge.
 //
 // Opacité du sommet : ce qu'il reste du sol d'avant ; 0, la terre nue d'un cratère (B-05).
 //
@@ -20,8 +20,7 @@
 //
 // Relief de 1 m (B-01) : de près, les pentes qu'il ajoute au maillage de 4 m gravent la normale (`relief_fin`).
 //
-// Effets (`effets.wesl`, `eau.wesl`) : grandes plages d'une teinte, relief et rugosité des matières, vagues, et le fond
-// de l'eau peu profonde.
+// Effets (`effets.wesl`, `eau.wesl`) : grandes plages d'une teinte, relief et rugosité des matières, vagues.
 
 import bevy_pbr::render::{
     mesh_view_bindings::view,
@@ -40,12 +39,13 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import beta1_client::shaders::{
-    effets::{nuance, relief},
-    matieres::{ECHELLES, Texel, dessin, habiller, lire, poser, repete},
-    eau::{fond, mouiller, refleter, transparence},
+    effets::{bruit_du_monde, nuance, relief},
+    matieres::{ECHELLES, Texel, dessin, habiller, lire, poser},
+    eau::mouiller,
+    houle::{Surface, niveau_de_la_mer},
 };
 
-// x : 1 si un éclair a marqué la tile ; y : classe de la mer ; w : niveau de l'eau (m), marée sur une tile côtière, sinon très bas.
+// x : 1 si un éclair a marqué la tile ; y : classe de la mer.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reglage: vec4<f32>;
 // Par classe : teinte linéaire, force du dessin (0 : un aplat).
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> teintes: array<vec4<f32>, 16>;
@@ -54,8 +54,7 @@ import beta1_client::shaders::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var classes: texture_2d<u32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var trace: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107) var echantillon_trace: sampler;
-// x : pente (m par m) d'un texel plein, 0 sans la carte ; y, z : distances où la gravure s'efface, puis disparaît ;
-// w : altitude (m) du plancher de la mer des tiles, qui ne dit rien de sa profondeur.
+// x : pente (m par m) d'un texel plein, 0 sans la carte ; y, z : distances où la gravure s'efface, puis disparaît.
 @group(constants::MATERIAL_BIND_GROUP) @binding(108) var<uniform> fin: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109) var pentes: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var echantillon_pentes: sampler;
@@ -159,6 +158,11 @@ fn graver(n: vec3<f32>, p: vec2<f32>, d: f32, part: f32) -> vec3<f32> {
     return normalize(vec3(n.xy / max(n.z, 0.05) - pente * force, 1.0));
 }
 
+// Part de la classe `c` parmi les quatre cases `k`, de poids `w`.
+fn part_de(w: vec4<f32>, k: vec4<u32>, c: u32) -> f32 {
+    return dot(w, select(vec4(0.0), vec4(1.0), k == vec4(c)));
+}
+
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var in = vertex_output;
@@ -191,31 +195,25 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let haut = exp(4.0 * vec4(c00.m.creux, c10.m.creux, c01.m.creux, c11.m.creux));
     var w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) * haut;
     w /= dot(w, vec4(1.0));
-    let m = select(vec4(0.0), vec4(1.0), k == vec4(mer));
-    let wm = dot(w, m);
-    let bilin = ajouter(ajouter(c00, c10, w.x, w.y), ajouter(c01, c11, w.z, w.w), 1.0, 1.0);
-    // Bord de l'eau : la terre (cases qui ne sont pas de la mer) jusqu'au niveau de l'eau.
-    // Jamais nul tant qu'une case de terre est là.
-    let we = (w + 1e-6) * (vec4(1.0) - m);
-    let wt = we / max(dot(we, vec4(1.0)), 1e-6);
-    let terre = ajouter(ajouter(c00, c10, wt.x, wt.y), ajouter(c01, c11, wt.z, wt.w), 1.0, 1.0);
-    let eau = 1.0 - smoothstep(reglage.w - 0.04, reglage.w + 0.04, in.world_position.z);
-    // D'après les cases, pas les poids : leur somme arrondie n'est pas toujours 1 en pleine mer.
-    let bord = select(0.0, 1.0, reglage.w > -1000.0 && any(m > vec4(0.5)) && any(m < vec4(0.5)));
-    var sol = bilin;
-    if bord > 0.0 { sol = ajouter(terre, a_plat(matiere(mer, m2, dx, dy)), 1.0 - eau, eau); }
-    let salee = select(wm, eau, bord > 0.0);
-    // Peu profonde, la mer laisse voir son fond.
+    var sol = ajouter(ajouter(c00, c10, w.x, w.y), ajouter(c01, c11, w.z, w.w), 1.0, 1.0);
     let monde = in.world_position.xyz;
-    let profondeur = reglage.w - monde.z;
-    var vu = 0.0;
-    if reglage.w > -1000.0 { vu = salee * smoothstep(fin.w + 0.05, fin.w + 0.5, monde.z) * transparence(profondeur); }
-    if vu > 0.0 { sol.m.couleur = mix(sol.m.couleur, fond(matiere(SABLE, m2, dx, dy).couleur, monde.xy, profondeur), vu); }
-    let mouille = saturate(salee + dot(w, select(vec4(0.0), vec4(1.0), k == vec4(EAU))));
-    // Roche des fortes pentes : selon l'inclinaison (normale), continue.
     let n = normalize(in.world_normal);
-    let pente = 1.0 - smoothstep(0.55, 0.75, n.z);
+    // L'eau douce tient à plat ; ce qui penche est sa berge.
+    let douce = part_de(w, k, EAU);
+    let mouille = douce * smoothstep(0.90, 0.97, n.z);
+    if douce > mouille { sol = ajouter(sol, a_plat(matiere(TERRE, m2, dx, dy)), 1.0 - douce + mouille, douce - mouille); }
+    // Roche des fortes pentes, selon l'inclinaison (normale), continue. L'estran et le fond de la mer en sont faits dès qu'ils
+    // penchent d'un dixième environ, et là où ils dépassent les plus hautes eaux : une plage est presque plate.
+    let marin = part_de(w, k, mer);
+    let inegal = 1.0 - n.z + 0.012 * (bruit_du_monde(m2, 20.0, 15) + 0.5 * bruit_du_monde(m2, 5.0, 16) - 0.75);
+    let recif = (marin + part_de(w, k, SABLE)) * max(smoothstep(0.004, 0.02, inegal), smoothstep(4.0, 6.0, monde.z));
+    let pente = max(1.0 - smoothstep(0.55, 0.75, n.z), recif);
     if pente > 0.0 { sol = ajouter(sol, roche(q, n, dq_x, dq_y), 1.0 - pente, pente); }
+    // Ce que la mer vient de découvrir, ou qu'elle éclabousse.
+    let greve = marin + part_de(w, k, SABLE) + part_de(w, k, ROCHE);
+    let humide = greve * (1.0 - smoothstep(0.1, 0.7, monde.z - niveau_de_la_mer()));
+    sol.m.couleur *= 1.0 - 0.4 * humide;
+    sol.m.rugosite *= 1.0 - 0.45 * humide;
     // Roussi : la végétation partie en cendre, la terre cuite dessous.
     let part = textureSample(trace, echantillon_trace, (p + vec2(500.0)) / 1000.0).r * reglage.x;
     // Terre retournée, plus sombre que celle d'un chemin.
@@ -229,7 +227,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let bosse = mix(terre_nue.bosse, sol.bosse, reste) * (1.0 - mouille) * relief();
     pbr_input.N = normalize(pbr_input.N + bosse);
     poser(&pbr_input, mix(1.0, sol.m.rugosite, min(1.0 - part, reste)), mix(terre_nue.m.creux, sol.m.creux, reste));
-    let ecume = mouiller(&pbr_input, monde.xy, max(length(dx), length(dy)), mouille * (1.0 - pente));
+    _ = mouiller(&pbr_input, monde.xy, max(length(dx), length(dy)), mouille, Surface(vec2(0.0), 0.0, 0.0), 0.0, 0.4);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -243,7 +241,5 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     out.color = apply_pbr_lighting(pbr_input);
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-@if(!PREPASS_PIPELINE)
-    out.color = vec4(refleter(out.color.rgb, pbr_input, repete, salee * (1.0 - vu) * (1.0 - pente) * (1.0 - ecume)), out.color.a);
     return out;
 }

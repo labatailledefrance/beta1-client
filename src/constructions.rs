@@ -3,7 +3,7 @@
 //! construction qui porte un dépôt (plateforme de largage) prend le modèle
 //! `<modèle>-vide` quand son dépôt est vidé ; un dépôt au sol montre ses stocks en piles ([`piles`]) ;
 //! un chantier est un fantôme couleur papier. Un élément posé sur une pente
-//! repose sur un remblai de terre : un prisme entre le sol, aux quatre coins, et
+//! repose sur un [`remblai`] de terre, du sol, aux quatre coins, à
 //! sa base, à l'altitude du plus haut des coins (B-05). Un fossé ou un talus bâti n'a pas
 //! de modèle : il est dans le relief ([`crate::terrassements`]).
 //!
@@ -42,7 +42,7 @@ use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, StateRes, VueRes}
 use crate::charte::{AMI, PAPIER, ZOMBIE};
 use crate::interface::Affichage;
 use crate::modeles_vehicules::{self, Modeles};
-use crate::rendu::{MATIERE_PEINTE, MATIERE_TOILE, MatModele, mat_modele};
+use crate::rendu::{MATIERE_PEINTE, MATIERE_TERRE, MATIERE_TOILE, MatModele, mat_modele};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
 
@@ -60,6 +60,7 @@ pub(crate) mod pistes;
 pub(crate) mod plan;
 pub(crate) mod ponts;
 pub(crate) mod pose;
+mod remblai;
 pub(crate) mod sommets;
 
 pub use etat::Ouvrage;
@@ -896,7 +897,7 @@ pub(crate) fn charger(
             mat_modele(base, Vec4::ZERO)
         };
         let rgba = |c: Color, a: f32| c.with_alpha(a);
-        let terre = Color::srgb(0.54, 0.42, 0.31);
+        let terre = Color::srgb(0.40, 0.34, 0.25);
         info!("constructions : {} modèles", prets.len());
         m.prets = Some(Prets {
             modeles: prets,
@@ -915,34 +916,12 @@ pub(crate) fn charger(
             bleu: mats.add(translucide(rgba(AMI, 0.5))),
             rouge: mats.add(translucide(rgba(ZOMBIE, 0.55))),
             terre: mats.add(mat_modele(
-                StandardMaterial { base_color: terre, perceptual_roughness: 1.0, ..default() },
-                Vec4::ZERO,
+                StandardMaterial { base_color: terre, perceptual_roughness: 1.0, reflectance: 0.1, ..default() },
+                MATIERE_TERRE,
             )),
             terre_chantier: mats.add(translucide(rgba(terre, 0.7))),
         });
     }
-}
-
-/// Remblai, dans le repère de l'élément (base en z = 0) : prisme du sol aux coins jusqu'à la base.
-fn maillage_remblai(e: &Emprise, base: f32, sols: [f32; 4]) -> Mesh {
-    let [l, w] = e.demi;
-    let xy = [(l, -w), (l, w), (-l, w), (-l, -w)];
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(8);
-    for (k, &(x, y)) in xy.iter().enumerate() {
-        positions.push([x, y, (sols[k] - base).min(0.0)]);
-    }
-    for &(x, y) in &xy {
-        positions.push([x, y, 0.0]);
-    }
-    // Quatre flancs et le dessus (le dessous ne se voit pas).
-    let idx: Vec<u32> = vec![0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 4, 5, 6, 4, 6, 7];
-    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_indices(Indices::U32(idx));
-    m.compute_smooth_normals();
-    m.duplicate_vertices();
-    m.compute_flat_normals();
-    m
 }
 
 /// Forme d'un terrassement à faire ([`crate::terrassements::forme`]) ; `None` : ce n'en est pas un.
@@ -1012,7 +991,7 @@ fn poser_element(
     if remblaye(&cle, &sols) {
         let terre = if cle.teinte == BATI { prets.terre.clone() } else { prets.terre_chantier.clone() };
         commands.spawn((
-            Mesh3d(meshes.add(maillage_remblai(&e, cle.base, sols))),
+            Mesh3d(meshes.add(remblai::maillage(&e, cle.base, sols))),
             MeshMaterial3d(terre),
             Transform::IDENTITY,
             ChildOf(racine),

@@ -108,9 +108,6 @@ const RUMEUR: f32 = 90.0;
 /// Un obus siffle dans ses dernières secondes de vol, s'il tombe à moins de cette distance (m).
 const SIFFLEMENT: (f32, f32) = (3.0, 900.0);
 
-/// Altitude (m) sous laquelle un sol compte pour de la mer, marée moyenne.
-const NIVEAU_DE_LA_MER: f32 = 0.5;
-
 /// Volume sous lequel un son n'est pas joué.
 pub const SEUIL: f32 = 0.02;
 /// Voix ponctuelles en même temps au plus.
@@ -768,7 +765,7 @@ fn voulues<'a>(
     }];
     let (Some(v), Some(oeil)) = (vue, oeil) else { return voulues };
     let ici = |p: Pos, h: f32| ecouter(&oeil, crate::app::sol(v, Some(terrain), p) + Vec3::Z * h);
-    let rivage = rivage::chercher(v.centre, |p| terrain.altitude(p).map(|h| h <= NIVEAU_DE_LA_MER));
+    let rivage = rivage::chercher(v.centre, |p| terrain.en_mer(p));
     voulues.extend(rivage::voulues(&rivage, v.centre, etat.meteo.vagues_m(), |p| ici(p, 0.0)));
     // Pluie, selon son intensité ; oiseaux, par temps calme, près du sol, sur la terre.
     let pluie = etat.meteo.pluie_mmh();
