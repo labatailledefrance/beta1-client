@@ -39,6 +39,8 @@ pub(super) struct Defile {
     borne: Option<Borne>,
     rail: Entity,
     curseur: Entity,
+    /// Dans le menu des options : seule elle défile quand il est ouvert, et seulement alors.
+    options: bool,
 }
 
 /// Pose dans `p`, à l'intérieur de `panneau`, posé sur la barre du bas, une liste qui défile
@@ -49,21 +51,25 @@ pub(super) fn poser(p: &mut ChildSpawnerCommands, panneau: Entity, noeud: Node, 
 
 /// La même, dans un panneau que borne autre chose : une colonne de panneaux, un bas plus haut.
 pub(super) fn poser_dans(p: &mut ChildSpawnerCommands, souris: Entity, borne: Borne, noeud: Node, extra: impl Bundle) {
-    enveloppe(p, Some(souris), Some(borne), Node::default(), noeud, extra);
+    enveloppe(p, (Some(souris), Some(borne), false), Node::default(), noeud, extra);
 }
 
 /// Une liste qui prend la hauteur que son parent, une colonne, lui laisse.
 pub(super) fn poser_libre(p: &mut ChildSpawnerCommands, noeud: Node, extra: impl Bundle) {
     let cadre = Node { flex_grow: 1.0, flex_basis: px(0), min_height: px(0), ..default() };
-    enveloppe(p, None, None, cadre, noeud, extra);
+    enveloppe(p, (None, None, false), cadre, noeud, extra);
+}
+
+/// La liste du menu des options : sa hauteur, moindre quand son parent, une colonne, n'a pas la place.
+pub(super) fn poser_options(p: &mut ChildSpawnerCommands, noeud: Node, extra: impl Bundle) {
+    enveloppe(p, (None, None, true), Node { min_height: px(0), ..default() }, noeud, extra);
 }
 
 /// La liste et son ascenseur, côte à côte. La place de l'ascenseur est toujours prise : quand il
 /// paraît, la liste ne change pas de largeur.
 fn enveloppe(
     p: &mut ChildSpawnerCommands,
-    souris: Option<Entity>,
-    borne: Option<Borne>,
+    (souris, borne, options): (Option<Entity>, Option<Borne>, bool),
     cadre: Node,
     mut noeud: Node,
     extra: impl Bundle,
@@ -87,7 +93,7 @@ fn enveloppe(
             ))
             .add_child(curseur)
             .id();
-        c.commands().entity(liste).insert(Defile { souris, borne, rail, curseur });
+        c.commands().entity(liste).insert(Defile { souris, borne, rail, curseur, options });
     });
 }
 
@@ -122,7 +128,7 @@ fn tirer(vu: f32, contenu: f32, ou: f32) -> f32 {
 pub(super) fn ranger(
     fenetres: Query<&Window>,
     molette: Res<AccumulatedMouseScroll>,
-    bouton: Res<ButtonInput<MouseButton>>,
+    (bouton, menu): (Res<ButtonInput<MouseButton>>, Res<super::options::Menu>),
     bandeau: Query<&ComputedNode, With<Bandeau>>,
     cadres: Query<&ComputedNode>,
     curseurs: Query<&RelativeCursorPosition>,
@@ -131,7 +137,7 @@ pub(super) fn ranger(
     mut noeuds: Query<&mut Node, Without<Defile>>,
     mut tire: Local<Option<Entity>>,
 ) {
-    let (Ok(f), Ok(b)) = (fenetres.single(), bandeau.single()) else { return };
+    let Ok(f) = fenetres.single() else { return };
     let k = crate::accessibilite::echelle_ui();
     let delta = match molette.unit {
         MouseScrollUnit::Line => molette.delta.y * CRAN,
@@ -141,8 +147,13 @@ pub(super) fn ranger(
         *tire = None;
     }
     for (e, d, l, mut noeud, mut defilement) in &mut listes {
+        if d.options != menu.ouvert {
+            continue;
+        }
         let inv = l.inverse_scale_factor();
-        if let Some((b0, c)) = d.borne.and_then(|x| Some((x, cadres.get(x.cadre).ok()?))) {
+        if let Some((b0, c)) = d.borne.and_then(|x| Some((x, cadres.get(x.cadre).ok()?)))
+            && let Ok(b) = bandeau.single()
+        {
             let reste = (c.size().y - l.size().y) * inv;
             let haut = px(hauteur_permise(f.height() / k, super::dessous(b), b0.bas, reste));
             if noeud.max_height != haut {

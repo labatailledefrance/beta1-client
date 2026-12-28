@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::Mode;
-use crate::app::essai::{Banc, dans_un_fil};
+use crate::app::essai::{Banc, ECRAN, dans_un_fil};
 use crate::lancement::{Lancement, empreinte_locale};
 
 /// Le menu, au retour d'une partie perdue.
@@ -155,6 +155,28 @@ fn la_liste_des_serveurs_se_tient() {
     });
 }
 
+/// Dans une petite fenêtre, le panneau des options garde ses boutons à l'écran et ses réglages défilent (C-08).
+fn petit_ecran(b: &mut Banc) {
+    fn defile(b: &mut Banc) -> f32 {
+        let m = b.app.world_mut();
+        m.query_filtered::<&ScrollPosition, With<options::ContenuMenu>>().single(m).unwrap().y
+    }
+    let petit = Vec2::new(1280.0, 720.0);
+    b.redimensionner(petit, "petite fenêtre");
+    b.images(3, "petite fenêtre");
+    let m = b.app.world_mut();
+    let mut q = m.query_filtered::<(&UiGlobalTransform, &ComputedNode), With<options::BoutonsMenu>>();
+    let (t, n) = q.single(m).unwrap();
+    assert!(t.translation.y + n.size().y / 2.0 <= petit.y, "boutons hors de l'écran, en {}", t.translation);
+    b.pointer(petit / 2.0, "sur les réglages");
+    assert_eq!(defile(b), 0.0);
+    b.molette(-2.0, "réglages qui défilent");
+    assert!(defile(b) > 50.0, "{}", defile(b));
+    b.redimensionner(ECRAN, "grande fenêtre");
+    b.images(3, "grande fenêtre");
+    assert_eq!(defile(b), 0.0, "tout tient");
+}
+
 #[test]
 fn l_accueil_au_clavier_puis_jouer() {
     dans_un_fil(|| {
@@ -170,6 +192,7 @@ fn l_accueil_au_clavier_puis_jouer() {
         frapper(&mut b, KeyCode::Enter, Key::Enter);
         assert!(ouvertes(&b), "Entrée ouvre les options");
         b.dessiner(2, "options au menu");
+        petit_ecran(&mut b);
         frapper(&mut b, KeyCode::Escape, Key::Escape);
         assert!(!ouvertes(&b), "Échap les ferme");
         clic(&mut b, Clic::Accueil(4));

@@ -379,14 +379,17 @@ enum Clic {
 
 #[derive(Component)]
 struct RacineMenu;
+/// Onglets : hors de ce qui défile.
 #[derive(Component)]
-struct ContenuMenu;
+struct OngletsMenu;
+#[derive(Component)]
+pub(super) struct ContenuMenu;
 #[derive(Component)]
 struct MessageMenu;
 #[derive(Component)]
 struct TitreMenu;
 #[derive(Component)]
-struct BoutonsMenu;
+pub(super) struct BoutonsMenu;
 
 /// Bouton « Options » du bandeau.
 #[derive(Component)]
@@ -440,6 +443,11 @@ impl Plugin for OptionsPlugin {
 /// un nœud : sans elle, un clic dans le menu irait aussi au bouton du jeu dessous).
 pub fn menu_ferme(m: Res<Menu>) -> bool {
     !m.ouvert
+}
+
+/// Le menu est ouvert.
+pub fn menu_ouvert(m: Res<Menu>) -> bool {
+    m.ouvert
 }
 
 /// Touche d'une commande, dans le style des touches de l'interface, qui suit les réglages.
@@ -815,8 +823,9 @@ fn poser(mut commands: Commands) {
         ))
         .with_children(|r| {
             // Opaque : le monde ne transparaît pas sous les réglages.
-            r.spawn(cartouche(Node { width: px(1060), ..default() })).insert(BackgroundColor(ENCRE)).with_children(
-                |c| {
+            r.spawn(cartouche(Node { width: px(1060), max_height: percent(100), ..default() }))
+                .insert(BackgroundColor(ENCRE))
+                .with_children(|c| {
                     c.spawn((
                         Node {
                             width: percent(100),
@@ -830,18 +839,16 @@ fn poser(mut commands: Commands) {
                     ))
                     .with_children(|i| {
                         i.spawn((TitreMenu, titre("Options", 32.0)));
-                        i.spawn((
-                            ContenuMenu,
-                            Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() },
-                        ));
+                        i.spawn((OngletsMenu, Node { column_gap: px(8), flex_shrink: 0.0, ..default() }));
+                        let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() };
+                        super::defilement::poser_options(i, lignes, ContenuMenu);
                         i.spawn((MessageMenu, texte("", 18.0, AMI)));
                         i.spawn((
                             BoutonsMenu,
-                            Node { column_gap: px(10), align_items: AlignItems::Center, ..default() },
+                            Node { column_gap: px(10), align_items: AlignItems::Center, flex_shrink: 0.0, ..default() },
                         ));
                     });
-                },
-            );
+                });
         });
 }
 
@@ -856,7 +863,9 @@ fn dessiner(
     (touches, graphismes, credits): (Res<Touches>, Res<Graphismes>, Res<Credits>),
     (volumes, acces, polices): (Res<Volumes>, Res<Accessibilite>, Option<Res<Polices>>),
     mut racine: Query<&mut Node, With<RacineMenu>>,
-    (contenu, boutons): (Query<Entity, With<ContenuMenu>>, Query<Entity, With<BoutonsMenu>>),
+    mut contenu: Query<(Entity, &mut ScrollPosition), With<ContenuMenu>>,
+    (boutons, onglets): (Query<Entity, With<BoutonsMenu>>, Query<Entity, With<OngletsMenu>>),
+    mut montre: Local<Option<(Onglet, usize)>>,
     mut textes: Query<(&mut Text, Has<TitreMenu>), TexteMenu>,
     serveur: Res<ServeurRes>,
     (prechargement, ici): (Res<Prechargement>, super::telechargement::Ici),
@@ -891,7 +900,7 @@ fn dessiner(
         }
     }
     // Fermé, il ne garde rien : Bevy parcourt à chaque image les éléments cachés aussi.
-    for e in contenu.iter().chain(&boutons) {
+    for e in contenu.iter().map(|c| c.0).chain(&boutons).chain(&onglets) {
         commands.entity(e).despawn_children();
     }
     if !menu.ouvert {
@@ -915,37 +924,41 @@ fn dessiner(
             }
         });
     }
-    let Ok(c) = contenu.single() else { return };
-    commands.entity(c).with_children(|c| {
-        // Onglets des options ; les crédits n'en ont pas (ils ne s'ouvrent que du menu principal).
-        if !credits_seuls {
-            c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
-                for (onglet, nom) in [
-                    (Onglet::Graphismes, "Graphismes"),
-                    (Onglet::Effets, "Effets"),
-                    (Onglet::Son, "Son"),
-                    (Onglet::Accessibilite, "Accessibilité"),
-                    (Onglet::Touches, "Touches"),
-                    (Onglet::Donnees, "Données"),
-                ] {
-                    if onglet == Onglet::Donnees && serveur.au_menu() {
-                        continue;
-                    }
-                    o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
+    // Les crédits n'ont pas d'onglets (ils ne s'ouvrent que du menu principal).
+    if let Ok(o) = onglets.single()
+        && !credits_seuls
+    {
+        commands.entity(o).with_children(|o| {
+            for (onglet, nom) in [
+                (Onglet::Graphismes, "Graphismes"),
+                (Onglet::Effets, "Effets"),
+                (Onglet::Son, "Son"),
+                (Onglet::Accessibilite, "Accessibilité"),
+                (Onglet::Touches, "Touches"),
+                (Onglet::Donnees, "Données"),
+            ] {
+                if onglet == Onglet::Donnees && serveur.au_menu() {
+                    continue;
                 }
-            });
-        }
-        match menu.onglet {
-            Onglet::Graphismes => graphismes_(c, &graphismes),
-            Onglet::Effets => effets_(c, &graphismes, acces.epilepsie),
-            Onglet::Son => son_(c, &volumes),
-            Onglet::Accessibilite => {
-                acces_(c, &acces, polices.as_ref().is_some_and(|p| p.dyslexie_absente));
+                o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
             }
-            Onglet::Touches => touches_(c, &touches, menu.capture),
-            Onglet::Donnees => super::telechargement::onglet(c, &prechargement, &ici),
-            Onglet::Credits => credits_(c, &credits, menu.page),
+        });
+    }
+    let Ok((c, mut defilement)) = contenu.single_mut() else { return };
+    // Une autre page se lit du haut.
+    if montre.replace((menu.onglet, menu.page)) != Some((menu.onglet, menu.page)) {
+        defilement.y = 0.0;
+    }
+    commands.entity(c).with_children(|c| match menu.onglet {
+        Onglet::Graphismes => graphismes_(c, &graphismes),
+        Onglet::Effets => effets_(c, &graphismes, acces.epilepsie),
+        Onglet::Son => son_(c, &volumes),
+        Onglet::Accessibilite => {
+            acces_(c, &acces, polices.as_ref().is_some_and(|p| p.dyslexie_absente));
         }
+        Onglet::Touches => touches_(c, &touches, menu.capture),
+        Onglet::Donnees => super::telechargement::onglet(c, &prechargement, &ici),
+        Onglet::Credits => credits_(c, &credits, menu.page),
     });
 }
 
