@@ -4,6 +4,7 @@
 //! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
 //! - [`cache`] : cache persistant sur disque des fichiers immuables, clés et intégrité (logique pure) ;
 //! - [`ciel`] : jour et nuit, soleil, lune, nuages, brume, heure légale, résumé de la météo (logique pure) ;
+//! - [`atmosphere`] : couleur du ciel sans nuage, d'après la hauteur du soleil (logique pure) ;
 //! - [`ouverture`] : écran d'ouverture, organismes qui fournissent les données, en fondu (logique pure) ;
 //! - [`chargement`] : écran de chargement au démarrage, étapes et avancement (logique pure) ;
 //! - [`introduction`] : textes du scénario après le chargement, en fondu (logique pure) ;
@@ -24,6 +25,8 @@
 //! - [`arbres`] : arbres semés d'après l'occupation du sol, densité réaliste, posés par morceaux de 125 m (logique pure) ;
 //! - [`modeles_arbres`] : modèles d'arbres faits par le projet, trois niveaux de détail, version brûlée et silhouette (`arbres.p24a` v3, textures `arbres.p24t` ; logique pure) ;
 //! - [`saisons`] : feuillage des arbres selon le jour de l'année et les saisons du mod : couleurs d'automne, chute, repousse (logique pure) ;
+//! - [`ombres`] : ombres du soleil, les cascades lointaines gardées d'une image à l'autre ;
+//! - [`essayage`] : shaders relus pendant que le jeu tourne (`LBDF_SHADERS`) ;
 //! - [`batiments`] : bâtiments des tiles, hauteur, toit, maillage par morceaux de 250 m (logique pure) ;
 //! - [`sol`] : sol des tiles, une classe par case de 2 m (occupation, routes, bâti, pentes ; logique pure) ;
 //! - [`territoires`] : une vue par zone de projection, liste et cadrage (logique pure) ;
@@ -49,6 +52,7 @@ pub mod ambiance;
 pub mod annonces;
 pub mod annuaire;
 pub mod arbres;
+pub mod atmosphere;
 pub mod avancement;
 pub mod bassins;
 pub mod batiments;
@@ -76,6 +80,7 @@ pub mod editeur;
 pub mod emballage;
 pub mod energie;
 pub mod entretien;
+pub mod essayage;
 pub mod extrapolation;
 pub mod fond;
 pub mod fret;
@@ -101,6 +106,7 @@ pub mod monuments;
 mod naufrages;
 pub mod nombres;
 pub mod nuages;
+pub mod ombres;
 pub mod options;
 pub mod ordres;
 pub mod organigramme;
@@ -138,6 +144,8 @@ pub mod vue;
 /// Aperçus 3D de l'interface : le modèle d'un élément du jeu, qui tourne.
 mod apercus;
 mod app;
+/// Halo des lumières vives.
+mod bloom;
 /// Brouillard de guerre : les tiles inactives, ternies.
 mod brouillard;
 mod calques;
@@ -155,6 +163,8 @@ mod daltonisme;
 mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.
 mod dossiers;
+/// Effets du rendu, un à un.
+mod effets;
 mod emplacements;
 /// Encyclopédie : une fiche par élément du jeu, tirée du catalogue.
 mod encyclopedie;
@@ -203,6 +213,8 @@ mod positions;
 mod postes;
 pub mod prechargement;
 pub mod prevision;
+/// Reflet du monde dans la mer.
+mod reflets;
 mod remises;
 mod rendu;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.

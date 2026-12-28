@@ -56,8 +56,7 @@ pub mod classe {
     pub const ETRANGER: u8 = 12;
 }
 
-/// Rendu d'une classe : teinte sRGB, couche du grain, force du grain (0 à 1),
-/// taille réelle d'une répétition du grain (m).
+/// Rendu d'une classe : sa teinte, son grain, et ce que la lumière en fait.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rendu {
     /// Teinte sRGB.
@@ -68,28 +67,32 @@ pub struct Rendu {
     pub force: f32,
     /// Répétition du grain (m).
     pub echelle: f32,
+    /// Rugosité, de 0 (miroir) à 1 (mat).
+    pub rugosite: f32,
+    /// Hauteur (m) de ce que le grain dessine : brins, cailloux, joints.
+    pub hauteur: f32,
 }
 
-const fn r(teinte: [u8; 3], couche: u8, force: f32, echelle: f32) -> Rendu {
-    Rendu { teinte, couche, force, echelle }
+const fn r(teinte: [u8; 3], couche: u8, [force, echelle]: [f32; 2], [rugosite, hauteur]: [f32; 2]) -> Rendu {
+    Rendu { teinte, couche, force, echelle, rugosite, hauteur }
 }
 
 /// Rendu de chaque classe, dans l'ordre des codes de [`classe`] : teintes de la
 /// carte d'état-major (C-02), pour que le relief prolonge la carte de loin.
 pub const CLASSES: [Rendu; 13] = [
-    r([104, 118, 86], 0, 0.9, 3.0),
-    r([66, 88, 62], 2, 0.9, 4.0),
-    r([112, 112, 84], 3, 0.8, 12.0),
-    r([98, 116, 80], 3, 0.8, 8.0),
-    r([176, 164, 130], 4, 0.8, 8.0),
-    r([122, 118, 108], 5, 0.9, 6.0),
-    r([72, 74, 76], 6, 0.8, 4.0),
-    r([118, 114, 106], 7, 0.8, 3.0),
-    r([120, 104, 80], 1, 0.8, 3.0),
-    r([100, 94, 86], 5, 0.9, 2.0),
-    r([70, 96, 120], 1, 0.15, 8.0),
-    r([54, 70, 84], 1, 0.1, 8.0),
-    r([90, 90, 90], 1, 0.0, 8.0),
+    r([104, 118, 86], 0, [0.9, 3.0], [0.92, 0.03]),
+    r([66, 88, 62], 2, [0.9, 4.0], [0.95, 0.04]),
+    r([112, 112, 84], 3, [0.8, 12.0], [0.95, 0.05]),
+    r([98, 116, 80], 3, [0.8, 8.0], [0.92, 0.04]),
+    r([176, 164, 130], 4, [0.8, 8.0], [0.88, 0.02]),
+    r([122, 118, 108], 5, [0.9, 6.0], [0.85, 0.08]),
+    r([72, 74, 76], 6, [0.8, 4.0], [0.85, 0.006]),
+    r([118, 114, 106], 7, [0.8, 3.0], [0.78, 0.015]),
+    r([120, 104, 80], 1, [0.8, 3.0], [0.95, 0.02]),
+    r([100, 94, 86], 5, [0.9, 2.0], [0.95, 0.05]),
+    r([70, 96, 120], 1, [0.15, 8.0], [0.3, 0.0]),
+    r([54, 70, 84], 1, [0.1, 8.0], [0.3, 0.0]),
+    r([90, 90, 90], 1, [0.0, 8.0], [1.0, 0.0]),
 ];
 
 /// Classe d'une case d'occupation.

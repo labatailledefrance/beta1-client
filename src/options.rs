@@ -9,12 +9,15 @@
 //! AZERTY sont W, A, S, D en QWERTY. Leur nom à l'écran est celui que le clavier du
 //! joueur y imprime, appris quand il les presse ([`Touches::etiquette`]).
 
+pub mod effets;
 pub(crate) mod reglages;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::prelude::{ButtonInput, KeyCode, Resource};
+
+use effets::Effets;
 
 /// Une commande du clavier réattribuable. Échap, Entrée, Maj, Alt et la souris ne le sont pas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -567,6 +570,8 @@ pub struct Graphismes {
     pub vsync: bool,
     /// Plein écran (sinon fenêtré).
     pub plein_ecran: bool,
+    /// Effets du rendu (onglet « Effets »).
+    pub effets: Effets,
 }
 
 /// Pas de la clarté de la nuit (%).
@@ -596,6 +601,7 @@ impl Default for Graphismes {
             mobilier: 2,
             vsync: true,
             plein_ecran: false,
+            effets: Effets::default(),
         }
     }
 }
@@ -626,7 +632,7 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n",
+            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n{}",
             oui(self.pixel),
             self.taille_pixel,
             oui(self.nuages),
@@ -642,6 +648,7 @@ impl Graphismes {
             self.mobilier,
             oui(self.vsync),
             oui(self.plein_ecran),
+            self.effets.ecrire(),
         )
     }
 
@@ -673,7 +680,7 @@ impl Graphismes {
                 "mobilier" => g.mobilier = v.parse().unwrap_or(g.mobilier),
                 "vsync" => g.vsync = b.unwrap_or(g.vsync),
                 "plein-ecran" => g.plein_ecran = b.unwrap_or(g.plein_ecran),
-                _ => {}
+                _ => g.effets.lire(cle, b),
             }
         }
         g.borne()
@@ -920,6 +927,8 @@ mod tests {
 
     #[test]
     fn graphismes_aller_retour_et_bornes() {
+        let mut effets = Effets::default();
+        effets.mettre(effets::Effet::Occlusion, false);
         let g = Graphismes {
             pixel: false,
             taille_pixel: 3,
@@ -936,6 +945,7 @@ mod tests {
             mobilier: 0,
             vsync: false,
             plein_ecran: true,
+            effets,
         };
         assert_eq!(Graphismes::lire(&g.ecrire()), g);
         assert_eq!(Graphismes::lire(""), Graphismes::default());

@@ -17,6 +17,7 @@ use beta1_common::heure::{civil, decalage, jours};
 use beta1_common::protocol::MeteoLocale;
 use beta1_common::vue::Conditions;
 
+use crate::atmosphere::Ciel;
 use crate::vue::lisse;
 
 /// Éclairement du soleil haut, sans nuage (lux, réglage de P-24).
@@ -76,6 +77,8 @@ pub struct Eclairage {
     pub zenith: [f32; 3],
     /// Voir [`Eclairage::zenith`].
     pub horizon: [f32; 3],
+    /// Part du ciel que cachent les nuages ou un éclair : il n'y a plus que ces deux couleurs.
+    pub voile: f32,
     /// Teinte des nuages éclairés.
     pub nuages_couleur: [f32; 3],
     /// Couverture nuageuse (0 à 1).
@@ -115,6 +118,7 @@ impl Eclairage {
         self.couleur_ambiante = melange(self.couleur_ambiante, [0.8, 0.86, 1.0], part);
         self.zenith = ajoute(self.zenith, 1.0);
         self.horizon = ajoute(self.horizon, 0.7);
+        self.voile = self.voile.max(0.8 * k);
         self.nuages_couleur = ajoute(self.nuages_couleur, 1.2);
         self.teinte_sol = self.teinte_sol.map(|c| c + (1.0 - c) * 0.8 * k);
         self
@@ -171,16 +175,11 @@ pub fn eclairage(heure_ms: i64, zone: u8, g: Geo, m: &MeteoLocale) -> Eclairage 
     // Ambiante : plus forte sous un ciel couvert (lumière diffuse), bleutée la nuit.
     let ambiante = AMBIANTE_NUIT + (AMBIANTE_JOUR * (1.0 + 0.5 * nuages) * (1.0 - 0.35 * pluie) - AMBIANTE_NUIT) * jour;
     let couleur_ambiante = melange([0.5, 0.6, 0.9], [0.75, 0.8, 0.95], jour);
-    // Ciel : nuit, crépuscule (horizon orangé côté soleil, moyenné ici), jour ; puis gris des nuages.
-    let crepuscule = (1.0 - lisse(2.0, 15.0, h)) * lisse(-8.0, 0.0, h);
-    let zenith_jour = melange([0.06, 0.12, 0.30], [0.08, 0.22, 0.62], lisse(5.0, 35.0, h));
-    let horizon_jour = melange([0.55, 0.65, 0.80], [0.95, 0.5, 0.25], crepuscule);
-    let (zenith_nuit, horizon_nuit) = ([0.003, 0.005, 0.014], [0.012, 0.018, 0.035]);
-    let mut zenith = melange(zenith_nuit, zenith_jour, jour);
-    let mut horizon = melange(horizon_nuit, horizon_jour, lisse(-8.0, 2.0, h));
-    let couvert = fois([0.42, 0.44, 0.47], 0.15 + 0.85 * jour);
-    zenith = fois(melange(zenith, couvert, nuages * 0.85), 1.0 - 0.45 * pluie);
-    horizon = fois(melange(horizon, fois(couvert, 1.15), nuages * 0.8), 1.0 - 0.35 * pluie);
+    // Ciel : celui de l'air sous ce soleil, puis le gris des nuages.
+    let clair = Ciel::new(soleil[2]);
+    let couvert = fois([0.42, 0.44, 0.47], 0.05 + 0.95 * jour);
+    let zenith = fois(melange(clair.zenith(), couvert, nuages * 0.85), 1.0 - 0.45 * pluie);
+    let horizon = fois(melange(clair.horizon(), fois(couvert, 1.15), nuages * 0.8), 1.0 - 0.35 * pluie);
     let nuages_couleur = fois(
         melange([0.03, 0.035, 0.045], melange([1.0, 0.62, 0.42], [0.95, 0.95, 0.95], chaud), jour),
         1.0 - 0.5 * nuages.powf(2.0) - 0.3 * pluie,
@@ -196,6 +195,7 @@ pub fn eclairage(heure_ms: i64, zone: u8, g: Geo, m: &MeteoLocale) -> Eclairage 
         couleur_ambiante,
         zenith,
         horizon,
+        voile: nuages.powi(2) * 0.95,
         nuages_couleur,
         nuages,
         jour,

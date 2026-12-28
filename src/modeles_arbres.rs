@@ -51,6 +51,11 @@ pub struct Niveau {
     pub uv: Vec<[f32; 2]>,
     /// Couche de texture de chaque sommet (arbres).
     pub couches: Vec<u8>,
+    /// Demi-côté de la carte de feuillage de chaque sommet, posé en son centre ; 0 : le sommet est à sa place, sur le bois
+    /// ou une palme (arbres ; vide : aucune carte).
+    pub cartes: Vec<f32>,
+    /// Part de la lumière que le houppier prend à chaque sommet : le fond et le dessous sont sombres (arbres ; vide : aucune).
+    pub ombres: Vec<f32>,
     pub indices: Vec<u32>,
 }
 
@@ -58,6 +63,65 @@ impl Niveau {
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3
     }
+
+    /// Replie chaque carte de feuillage sur son centre : `arbres.wesl` la redresse face à la caméra, où qu'elle soit. Une
+    /// carte fixe se voyait de biais, en un trait. Une palme n'est pas une carte : elle garde sa forme.
+    fn replier(&mut self, genres: &[Genre]) {
+        let coins: Vec<usize> = {
+            let feuille = |k: usize| genres.get(usize::from(self.couches[k])) == Some(&Genre::Feuillage);
+            let carte = |k: usize| self.uv[k..k + 4] == COINS && (k..k + 4).all(feuille);
+            let mut k = 0;
+            std::iter::from_fn(|| {
+                while k + 4 <= self.uv.len() {
+                    let ici = k;
+                    k += if carte(ici) { 4 } else { 1 };
+                    if k == ici + 4 {
+                        return Some(ici);
+                    }
+                }
+                None
+            })
+            .collect()
+        };
+        if coins.len() < HOUPPIER {
+            return;
+        }
+        // La boîte du houppier, et deux sommets qu'aucun triangle ne lie : le maillage garde sa boîte, pour le tri par vue.
+        let feuilles = || coins.iter().flat_map(|&k| &self.positions[k..k + 4]);
+        let (bas, haut) = feuilles().fold(([f32::MAX; 3], [f32::MIN; 3]), |(b, h), p| {
+            ([0, 1, 2].map(|i| b[i].min(p[i])), [0, 1, 2].map(|i| h[i].max(p[i])))
+        });
+        self.cartes = vec![0.0; self.positions.len()];
+        for &k in &coins {
+            let [a, b, c] = [self.positions[k], self.positions[k + 1], self.positions[k + 2]];
+            let cote = [0, 1, 2].map(|i| (b[i] - a[i]).powi(2)).iter().sum::<f32>().sqrt();
+            self.positions[k..k + 4].fill([0, 1, 2].map(|i| (a[i] + c[i]) / 2.0));
+            self.cartes[k..k + 4].fill(cote / 2.0);
+        }
+        self.ombres = self.positions.iter().map(|&p| ombre(p, bas, haut)).collect();
+        for p in [bas, haut] {
+            self.positions.push(p);
+            self.normales.push([0.0, 0.0, 1.0]);
+            self.uv.push([0.0; 2]);
+            self.couches.push(0);
+            self.cartes.push(0.0);
+            self.ombres.push(0.0);
+        }
+    }
+}
+
+/// Repère des quatre coins d'une carte de feuillage, dans l'ordre de `blender/arbres.py`.
+const COINS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+/// Un houppier a au moins ce nombre de cartes ; en deçà, ce sont les éventails d'un palmier, qui tiennent à leur tige.
+const HOUPPIER: usize = 20;
+
+/// Part de la lumière que prend à un point le houppier de boîte `bas`, `haut` : rien à son bord, en haut ; presque tout au
+/// fond.
+fn ombre(p: [f32; 3], bas: [f32; 3], haut: [f32; 3]) -> f32 {
+    let d = [0, 1, 2].map(|i| (2.0 * p[i] - bas[i] - haut[i]) / (haut[i] - bas[i]).max(1e-3));
+    let bord = d.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let jour = ((bord - 0.3) / 0.6).clamp(0.0, 1.0);
+    (1.0 - 0.65 * jour - 0.35 * (d[2] * 0.5 + 0.5)).clamp(0.0, 1.0)
 }
 
 /// Codes de modèle d'`arbres.p24a` : les cinq essences du semis ([`Essence`]),
@@ -364,6 +428,7 @@ impl Modeles {
             }
             m.pools[code as usize].push(m.modeles.len() as u16);
             let silhouette = silhouette(&niveaux[0], &m.genres);
+            niveaux.iter_mut().for_each(|n| n.replier(&m.genres));
             m.modeles.push(Modele { code, nom, brule: (brule != SANS_BRULE).then_some(brule), niveaux, silhouette });
         }
         if l.i != b.len() {
@@ -495,6 +560,47 @@ pub mod tests {
         let sil = m.modeles[0].silhouette.unwrap();
         assert_eq!((sil.couche, sil.bas, sil.haut, sil.tronc), (1, 0.2, 1.0, None));
         assert!((sil.rayon - 0.2f32.hypot(0.25)).abs() < 1e-6);
+    }
+
+    /// Un houppier de `n` cartes d'un mètre, au bout d'un tronc d'un sommet, puis une palme.
+    fn houppier(n: usize) -> Niveau {
+        let mut v = Niveau { positions: vec![[0.0; 3]], uv: vec![[0.5, 0.0]], couches: vec![0], ..Default::default() };
+        for k in 0..n {
+            let (x, z) = (k as f32 * 0.1, 0.5 + k as f32 * 0.01);
+            v.positions.extend([[x, 0.0, z], [x + 1.0, 0.0, z], [x + 1.0, 0.0, z + 1.0], [x, 0.0, z + 1.0]]);
+            v.uv.extend(COINS);
+            v.couches.extend([1; 4]);
+        }
+        v.positions.extend([[9.0, 0.0, 1.0]; 3]);
+        v.uv.extend([[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]]);
+        v.couches.extend([1; 3]);
+        v.normales = vec![[0.0, 0.0, 1.0]; v.positions.len()];
+        v
+    }
+
+    #[test]
+    fn les_cartes_de_feuillage_se_replient_sur_leur_centre() {
+        let genres = [Genre::Ecorce, Genre::Feuillage];
+        let mut n = houppier(30);
+        n.replier(&genres);
+        assert_eq!(n.positions[1..5], [[0.5, 0.0, 1.0]; 4]);
+        assert_eq!((n.cartes[0], n.cartes[1], n.cartes[120]), (0.0, 0.5, 0.5));
+        assert_eq!((n.positions[121], n.cartes[121]), ([9.0, 0.0, 1.0], 0.0), "la palme reste");
+        assert_eq!(n.positions[124..], [[0.0, 0.0, 0.5], [3.9, 0.0, 1.79]], "la boîte d'avant");
+        let tailles = [n.normales.len(), n.uv.len(), n.couches.len(), n.cartes.len(), n.ombres.len()];
+        assert_eq!(tailles, [n.positions.len(); 5]);
+        // Trop peu de cartes : un palmier, laissé tel quel.
+        let mut palmier = houppier(14);
+        palmier.replier(&genres);
+        assert_eq!(palmier, houppier(14));
+    }
+
+    #[test]
+    fn le_fond_du_houppier_est_sombre() {
+        let o = |p| ombre(p, [-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]);
+        let (fond, cime, flanc, dessous) =
+            (o([0.0, 0.0, 1.0]), o([0.0, 0.0, 2.0]), o([1.0, 0.0, 1.0]), o([0.0, 0.0, 0.0]));
+        assert!(cime < 0.01 && cime < flanc && flanc < dessous && dessous < fond, "{cime} {flanc} {dessous} {fond}");
     }
 
     /// Le fichier `v2` au format v3 : deux couches d'hiver de plus, désignées par `hiver` pour le feuillage.

@@ -11,18 +11,23 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef, VertexAttributeDescriptor};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPipeline,
+    MaterialPipelineKey, MeshPipelineKey,
+};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use beta1_common::geo::TileId;
 
 use crate::batiments::ALLUMEES;
 use crate::batiments::textures::{self, Textures};
+use crate::effets;
 use crate::modeles_arbres::COUCHES_MAX;
 use crate::relief_fin;
 
@@ -157,6 +162,23 @@ fn couche(d: &mut RenderPipelineDescriptor, test: CompareFunction) {
     }
 }
 
+/// Passe principale du feuillage : la prépasse a déjà découpé ses cartes et retenu, en chaque point, la plus proche. Celle-là
+/// seule s'éclaire (même profondeur, au bit près : `arbres.wesl` rend des positions invariantes) ; sinon les parties
+/// transparentes des cartes de devant passeraient aussi, pour rien, et `DEJA_DECOUPE` dit au shader de ne plus les jeter.
+/// Sans prépasse (le reflet de la mer, les aperçus), rien ne change.
+fn deja_decoupe(d: &mut RenderPipelineDescriptor, cle: MeshPipelineKey) {
+    // Le nom dit la passe : le matériau standard y ajoute un préfixe.
+    let principale = d.label.as_deref().is_some_and(|n| n.ends_with("opaque_mesh_pipeline"));
+    if principale
+        && cle.contains(MeshPipelineKey::DEPTH_PREPASS)
+        && let (Some(s), Some(f)) = (d.depth_stencil.as_mut(), d.fragment.as_mut())
+    {
+        s.depth_compare = Some(CompareFunction::Equal);
+        s.depth_write_enabled = Some(false);
+        f.shader_defs.push("DEJA_DECOUPE".into());
+    }
+}
+
 /// Part de la lumière du plein jour que reçoit un effet sans éclairage propre (fumée, eau) ; la nuit, il en reste un peu.
 pub(crate) fn clarte(soleil: &Query<&DirectionalLight, With<crate::app::Soleil>>) -> f32 {
     let jour = soleil.iter().map(|l| l.illuminance).fold(0.0, f32::max);
@@ -269,6 +291,9 @@ pub struct Facade {
     #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     pub grain: Option<Handle<Image>>,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
 }
 
 impl Facade {
@@ -286,6 +311,7 @@ impl Facade {
             fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, ALLUMEES),
             volets,
             grain,
+            effets: effets::tampon(),
         }
     }
 }
@@ -320,7 +346,7 @@ pub struct SolExt {
     /// Par classe : teinte linéaire, force du grain.
     #[uniform(101)]
     pub teintes: [Vec4; 16],
-    /// Par classe : couche du grain, répétition (m).
+    /// Par classe : couche du grain, répétition (m), rugosité, hauteur (m) de ce que le grain dessine.
     #[uniform(102)]
     pub couches: [Vec4; 16],
     /// Carte des classes de la tile (`R8Uint`, 500 × 500, ligne 0 au sud).
@@ -335,13 +361,19 @@ pub struct SolExt {
     #[sampler(107)]
     pub trace: Option<Handle<Image>>,
     /// Relief de 1 m : pente d'un texel plein (0 sans la carte), distances (m) de l'œil où il commence à
-    /// s'effacer et où il a disparu.
+    /// s'effacer et où il a disparu ; puis l'altitude (m) du plancher de la mer ([`crate::relief::MER`]).
     #[uniform(108)]
     pub fin: Vec4,
     /// Carte de pentes du relief de 1 m ([`image_pentes`]).
     #[texture(109)]
     #[sampler(110)]
     pub pentes: Option<Handle<Image>>,
+    /// Reflet de la mer ([`crate::effets::miroir`]).
+    #[texture(122, visibility(fragment))]
+    pub miroir: Handle<Image>,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
 }
 
 /// Distances (m) de l'œil où le relief de 1 m commence à s'effacer, et où il a disparu.
@@ -363,7 +395,7 @@ impl SolExt {
         for (k, r) in crate::sol::CLASSES.iter().enumerate() {
             let c = Color::srgb_u8(r.teinte[0], r.teinte[1], r.teinte[2]).to_linear();
             teintes[k] = Vec4::new(c.red, c.green, c.blue, r.force);
-            couches[k] = Vec4::new(f32::from(r.couche), r.echelle, 0.0, 0.0);
+            couches[k] = Vec4::new(f32::from(r.couche), r.echelle, r.rugosite, r.hauteur);
         }
         SolExt {
             reglage: Vec4::new(
@@ -377,8 +409,10 @@ impl SolExt {
             classes,
             grain,
             trace: None,
-            fin: Vec4::new(0.0, FIN[0], FIN[1], 0.0),
+            fin: Vec4::new(0.0, FIN[0], FIN[1], crate::relief::MER),
             pentes: None,
+            miroir: effets::miroir(),
+            effets: effets::tampon(),
         }
     }
 
@@ -431,6 +465,9 @@ pub struct RouteExt {
     #[texture(105)]
     #[sampler(106)]
     pub trace: Option<Handle<Image>>,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
 }
 
 /// Trous des routes et des ponts, au plus : les plus proches du point visé.
@@ -454,6 +491,7 @@ impl RouteExt {
             rails: Vec4::new(v(m.ouvrages.rails[1]), 0.0, 0.0, 0.0),
             trous: [Vec4::ZERO; 2 * TROUS],
             trace: None,
+            effets: effets::tampon(),
         }
     }
 
@@ -523,6 +561,9 @@ pub struct DetailExt {
     /// Couleurs et découpe des matières ajourées.
     #[texture(103, dimension = "2d_array")]
     pub ajours: Handle<Image>,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for DetailExt {
@@ -545,6 +586,7 @@ pub fn mats_detail(t: Textures, images: &mut Assets<Image>, mats: &mut Assets<Ma
         couleurs: image(t.couleurs, textures::OPAQUES, TextureFormat::Bc1RgbaUnormSrgb),
         reliefs: image(t.reliefs, textures::OPAQUES, TextureFormat::Bc5RgUnorm),
         ajours: image(t.ajours, textures::AJOURS, TextureFormat::Bc3RgbaUnormSrgb),
+        effets: effets::tampon(),
     };
     let pleines = StandardMaterial::default();
     let ajourees = StandardMaterial {
@@ -570,6 +612,12 @@ pub struct MerExt {
     #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     pub grain: Option<Handle<Image>>,
+    /// Reflet du monde ([`crate::effets::miroir`]).
+    #[texture(122, visibility(fragment))]
+    pub miroir: Handle<Image>,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for MerExt {
@@ -587,7 +635,7 @@ pub type MatMer = ExtendedMaterial<StandardMaterial, MerExt>;
 /// texture de chaque sommet (écorce, feuillage découpé) ; la prépasse
 /// (`arbres_prepasse.wesl`) découpe le feuillage de la même façon, pour les ombres. Les deux
 /// donnent au feuillage la couleur de la saison, et font tomber ses feuilles.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Vent {
     /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : -. L'heure est celle du rendu : rien ne
     /// s'écrit ici à chaque image, sinon Bevy prépare de nouveau chaque arbre.
@@ -603,6 +651,22 @@ pub struct Vent {
     /// Saison de chaque couche de texture (`crate::saisons`).
     #[uniform(104)]
     pub saisons: Saisons,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
+}
+
+impl Default for Vent {
+    /// Sans vent, ni souffle, ni textures.
+    fn default() -> Self {
+        Vent {
+            vent: Vec4::ZERO,
+            textures: None,
+            souffle: Souffle::default(),
+            saisons: Saisons::default(),
+            effets: effets::tampon(),
+        }
+    }
 }
 
 /// Saisons des arbres pour leurs shaders : une ligne par couche de texture.
@@ -661,6 +725,15 @@ impl MaterialExtension for Vent {
     fn prepass_fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/arbres_prepasse.wesl".into()
     }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        cle: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        deja_decoupe(d, cle.mesh_key);
+        Ok(())
+    }
 }
 
 /// Matériau des arbres.
@@ -675,6 +748,12 @@ pub struct FouleExt {
     /// Une ligne par image, un texel (position, normale codée) par sommet.
     #[texture(100, sample_type = "float", filterable = false, visibility(vertex))]
     pub vat: Handle<Image>,
+    /// Voir [`ModeleExt::matiere`].
+    #[uniform(121)]
+    pub matiere: Vec4,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for FouleExt {
@@ -684,10 +763,55 @@ impl MaterialExtension for FouleExt {
     fn prepass_vertex_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/foule_ombre.wesl".into()
     }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/modele.wesl".into()
+    }
 }
 
-/// Matériau des zombies.
+/// Matériau des zombies et des fantassins.
 pub type MatFoule = ExtendedMaterial<StandardMaterial, FouleExt>;
+
+/// Matériau d'un personnage dont voici la texture d'animation.
+pub fn mat_foule(vat: Handle<Image>) -> MatFoule {
+    MatFoule {
+        base: StandardMaterial { perceptual_roughness: 0.95, reflectance: 0.15, cull_mode: None, ..default() },
+        extension: FouleExt { vat, matiere: MATIERE_CORPS, effets: effets::tampon() },
+    }
+}
+
+/// Véhicules, aéronefs, constructions et monuments : extension du matériau standard, dont le fragment shader
+/// (`modele.wesl`) ajoute ce que les effets font d'une matière.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct ModeleExt {
+    /// Force du liseré, débord de la lumière sur l'ombre propre, part de la lumière qui traverse, usure (0 à 1) : une des
+    /// [`MATIERE_PEINTE`], [`MATIERE_TOILE`], [`MATIERE_CORPS`].
+    #[uniform(121)]
+    pub matiere: Vec4,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
+}
+
+/// Tôle, bois ou béton : rien ne les traverse.
+pub const MATIERE_PEINTE: Vec4 = Vec4::new(0.5, 0.0, 0.0, 1.0);
+/// Toile d'une tente ou d'un parachute.
+pub const MATIERE_TOILE: Vec4 = Vec4::new(0.5, 0.3, 0.35, 0.3);
+/// Peau et vêtements.
+pub const MATIERE_CORPS: Vec4 = Vec4::new(0.8, 0.35, 0.12, 0.0);
+
+impl MaterialExtension for ModeleExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/modele.wesl".into()
+    }
+}
+
+/// Matériau des modèles.
+pub type MatModele = ExtendedMaterial<StandardMaterial, ModeleExt>;
+
+/// Matériau d'un modèle, d'une des matières de [`ModeleExt::matiere`].
+pub fn mat_modele(base: StandardMaterial, matiere: Vec4) -> MatModele {
+    MatModele { base, extension: ModeleExt { matiere, effets: effets::tampon() } }
+}
 
 /// Halos des lampadaires allumés (G-04, `halos.wesl`), ajoutés à l'image : un carré face à la caméra par lampe.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -746,6 +870,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/arbres_prepasse.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/modele.wesl");
         bevy::asset::embedded_asset!(app, "shaders/mer.wesl");
         bevy::asset::embedded_asset!(app, "shaders/halos.wesl");
         bevy::asset::embedded_asset!(app, "shaders/jets.wesl");
@@ -758,8 +883,48 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatRoute>::default(),
             MaterialPlugin::<MatArbre>::default(),
             MaterialPlugin::<MatFoule>::default(),
+            MaterialPlugin::<MatModele>::default(),
             MaterialPlugin::<MatMer>::default(),
             MaterialPlugin::<MatHalo>::default(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::render::render_resource::{DepthStencilState, FragmentState};
+
+    use super::*;
+
+    /// Le test de profondeur du pipeline `nom` après [`deja_decoupe`], et si le shader sait qu'il ne jette plus rien.
+    fn regle(nom: &'static str, cle: MeshPipelineKey) -> (CompareFunction, bool) {
+        let profondeur = DepthStencilState {
+            format: TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: default(),
+            bias: default(),
+        };
+        let mut d = RenderPipelineDescriptor {
+            label: Some(nom.into()),
+            depth_stencil: Some(profondeur),
+            fragment: Some(FragmentState::default()),
+            ..default()
+        };
+        deja_decoupe(&mut d, cle);
+        let (s, f) = (d.depth_stencil.unwrap(), d.fragment.unwrap());
+        assert_eq!(s.depth_write_enabled, Some(s.depth_compare != Some(CompareFunction::Equal)));
+        (s.depth_compare.unwrap(), f.shader_defs.contains(&"DEJA_DECOUPE".into()))
+    }
+
+    /// Seule la passe principale qui suit une prépasse se fie à la profondeur : ailleurs, le feuillage se découpe encore.
+    #[test]
+    fn le_feuillage_ne_s_eclaire_qu_une_fois() {
+        let prepasse = MeshPipelineKey::DEPTH_PREPASS;
+        assert_eq!(regle("pbr_opaque_mesh_pipeline", prepasse), (CompareFunction::Equal, true));
+        for (nom, cle) in [("pbr_opaque_mesh_pipeline", MeshPipelineKey::NONE), ("pbr_prepass_pipeline", prepasse)] {
+            assert_eq!(regle(nom, cle), (CompareFunction::GreaterEqual, false), "{nom}");
+        }
+        assert!(include_str!("shaders/arbres_plat.wesl").contains("@if(!DEJA_DECOUPE)"));
     }
 }

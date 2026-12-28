@@ -1,6 +1,7 @@
 // Bâtiments vus de près, prépasse (profondeur, ombres) : ferronneries et feuillages découpés
 // comme dans `detail.wesl`, sinon ils feraient des ombres pleines. Bevy ne fait tourner ce
-// fragment que pour le matériau en `AlphaMode::Mask` : les pièces pleines n'en ont pas besoin.
+// fragment que pour le matériau en `AlphaMode::Mask` : les pièces pleines n'en ont pas besoin, sauf pour les normales de
+// l'occlusion ambiante.
 
 import bevy_pbr::prepass::io::VertexOutput;
 @if(PREPASS_FRAGMENT)
@@ -11,10 +12,11 @@ import bevy_pbr::prepass::io::FragmentOutput;
 
 const AJOUREES: u32 = 32u;
 
-// Vrai si le fragment tombe dans un jour ; une couche pleine n'en a pas.
+// Vrai si le fragment tombe dans un jour ; une couche pleine n'en a pas. La texture se lit comme dans
+// `detail.wesl`, dérivées comprises : un fragment gardé ici et écarté là-bas laisserait un trou noir.
 fn jour(in: VertexOutput) -> bool {
     let couche = u32(round(in.uv_b.x)) & 63u;
-    let a = textureSample(ajours, echantillon, in.uv, max(couche, AJOUREES) - AJOUREES).a;
+    let a = textureSampleGrad(ajours, echantillon, in.uv, max(couche, AJOUREES) - AJOUREES, dpdx(in.uv), dpdy(in.uv)).a;
     return couche >= AJOUREES && a < 0.5;
 }
 

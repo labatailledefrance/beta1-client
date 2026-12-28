@@ -11,6 +11,7 @@
 
 pub(crate) mod brest;
 mod chrono;
+mod effets;
 mod nuit;
 pub(crate) mod partie;
 mod scene;

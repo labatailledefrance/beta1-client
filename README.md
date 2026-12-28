@@ -35,7 +35,7 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 
 ## Commandes en jeu
 
-Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran) et le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, halo des lumières, couleurs de cinéma) et de régler le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
 
 L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, daltonisme (protanopie, deutéranopie ou tritanopie : un filtre plein écran reporte les couleurs mal perçues sur celles qui le sont, interface et éditeur compris ; en plus, vue contrôle, alertes, densités et lieux en palette d'Okabe et Ito, avec hachures et formes), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
 
@@ -127,6 +127,8 @@ src/
   relief.rs, sol.rs, mer.rs,
   batiments.rs, arbres.rs,
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
+  effets.rs, bloom.rs,
+  reflets.rs                   effets du rendu : matières, occlusion ambiante, halo des lumières, reflets de la mer
   constructions.rs,
   constructions/               chantiers, élément ou plan à poser, démontage
   apercus.rs, exemples.rs      modèles 3D de l'interface, dessinés à part ; bâtiments types
@@ -160,6 +162,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (par exemple `https://essai.exemple.fr`) | `https://srv.labatailledefrance.fr` |
 | `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `editeur` sur celle de l'éditeur, `jouer` rejoint dès qu'il s'affiche ; au menu, `LBDF_DEPART` remplace la vue du fond (cadrage) | accueil |
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
+| `LBDF_EFFETS` | Les seuls effets du rendu allumés, séparés par des virgules (`bruit`, `relief`, `rugosite`, `ombres-douces`, `occlusion`, `liseres`, `diffusion`, `reflets`, `caustiques`, `bloom`, `aces`) ; vide : aucun | ceux des options |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
 | `LBDF_ORAGE` | Force de l'orage au point visé, de 0 à 1, côté client seulement | celle de la météo |
@@ -167,9 +170,10 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_VOL` | Secondes : passé ce délai depuis le lancement, la caméra avance comme la touche Z tenue (chargement en mouvement, avec `LBDF_DEPART` et `LBDF_MESURE`) | absente |
 | `LBDF_CAPTURE` | `fichier.png[,secondes[,nombre[,intervalle]]]` : capture d'écran après le chargement, puis sortie (`,@secondes` : depuis le lancement) ; avec `nombre`, une rafale `fichier-01.png`… espacée de `intervalle` secondes | 20 s |
 | `LBDF_MESURE` | Définie : toutes les 5 s, écrit dans le journal les images par seconde, le temps CPU du monde et du rendu, le temps GPU de l'image et de chaque passe, et ce qui est dessiné (entités, maillages visibles par matériau, éléments des phases de rendu) ; coupe la synchronisation verticale. `tout` : en plus, tous les diagnostics de Bevy | absente |
+| `LBDF_SHADERS` | Dossier (par exemple `src/shaders`) : remplace les shaders du jeu par ses fichiers du même nom, relus dès qu'ils changent, pour les régler sans recompiler | ceux du programme |
 | `LBDF_FENETRE` | `LxH` : fenêtre de cette taille (pixels), pas agrandie, pour comparer des mesures | agrandie |
 | `LBDF_AFFICHAGE` | `construction` ou `logistique` : ouvre cet affichage | Commandement |
-| `LBDF_OPTIONS` | `graphismes`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
+| `LBDF_OPTIONS` | `graphismes`, `effets`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
 | `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités en arrivant en partie et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
 | `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |

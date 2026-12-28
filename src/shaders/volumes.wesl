@@ -279,11 +279,16 @@ fn condensation(e: Nuee, q: vec3<f32>) -> f32 {
 // Densité de la couche nuageuse, sans détail ; `p` absolu (repère du rendu). Même code dans `volumes.wesl` et
 // `volumes_compose.wesl` : l'ombre au sol est celle du nuage qu'on voit.
 fn forme(p: vec3<f32>) -> f32 {
+    return clamp(masse(p) / 0.15, 0.0, 1.0);
+}
+
+// Ce que le nuage a de matière en `p` : négatif, il n'y en a pas.
+fn masse(p: vec3<f32>) -> f32 {
     let h = (p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0);
     let profil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, h));
     let q = (p + vec3(u.defile.xy, 0.0)) / vec3(9000.0, 9000.0, 3000.0);
     let n = textureSampleLevel(bruit, echant, q, 0.0).r;
-    return clamp((n * profil - u.couche.x) / 0.15, 0.0, 1.0);
+    return n * profil - u.couche.x;
 }
 
 // Part de la couche que voit ce rayon : vue de dessus, elle s'ouvre autour du point visé.
@@ -310,11 +315,19 @@ fn couche(p: vec3<f32>, detail: bool) -> f32 {
     }
     // Estompée au loin : pas de bord à la fin de la marche (80 km).
     let loin = 1.0 - smoothstep(40000.0, 80000.0, length(p.xy - u.camera.xy));
-    var dens = forme(p) * loin * ouverte;
-    if detail && dens > 0.0 {
-        let h2 = b((p + vec3(u.defile.xy, 0.0)) / 1100.0);
-        dens = sat(dens - (1.0 - h2.g) * 0.4 * (1.0 - dens));
+    var m = masse(p);
+    var dens = clamp(m / 0.15, 0.0, 1.0);
+    if detail && m > -0.12 {
+        // Le bord se gonfle en bourgeons, puis en volutes de près.
+        let q = p + vec3(u.defile.xy, 0.0);
+        let pres = 1.0 - smoothstep(5000.0, 14000.0, length(p - u.camera.xyz));
+        m += (b(q / 1500.0).g - 0.55) * 0.42;
+        if pres > 0.0 {
+            m += (b(q.zxy / 480.0).b - 0.5) * 0.16 * pres;
+        }
+        dens = clamp(m / 0.09, 0.0, 1.0);
     }
+    dens *= loin * ouverte;
     // Un champignon a percé la couche : trou autour de la colonne et de la tête.
     for (var k = 0u; k < nombre && dens > 0.0; k++) {
         let e = u.nuees[k];
@@ -657,7 +670,8 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         var suivant = fin;
         for (var k = 0u; k < DES_NUEES + nombre; k++) {
             if dedans(tranches[k], t) {
-                pas = min(pas, pas_de[k]);
+                // La couche se traverse jusqu'à l'horizon : un pas de plus en plus long, autant de pixels partout.
+                pas = min(pas, select(pas_de[k], clamp(0.026 * t, 60.0, 1800.0), k == 1u));
             } else if tranches[k].y > tranches[k].x && tranches[k].x > t {
                 suivant = min(suivant, tranches[k].x);
             }

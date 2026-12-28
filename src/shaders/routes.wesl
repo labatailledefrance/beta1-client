@@ -24,6 +24,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import beta1_client::shaders::effets::{bosseler, nuance, polir};
 
 // Modulations (trait, vide) en m, art. 113-1 B : T1 et T'1, T2 et T3, T'3 et T4, T'2 puis largeur
 // sans axe (art. 114) et retrait des rives.
@@ -277,8 +278,12 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         discard;
     }
     let p = in.world_position.xy;
-    let grain = 0.75 * bruit(p * 1.7) + 0.25 * bruit(p * 9.0);
+    let fin = bruit(p * 9.0);
+    let grain = 0.75 * bruit(p * 1.7) + 0.25 * fin;
     var c: vec3<f32>;
+    // Hauteur (m) des graviers, et rugosité : la peinture et l'acier sont plus lisses que ce qui les porte.
+    var gravillons = 0.004;
+    var rugosite = 0.88;
     if abs(profil - RAIL) < 0.5 {
         // Ballast, traverses de béton, rails d'acier ; voies centrées sur l'axe.
         let voies = round(u * 1000.0);
@@ -291,6 +296,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let bord = smoothstep(demi - aa, demi + aa, abs(t));
         c = mix(mix(ballast, traverse, sur_traverse), vec3(0.55, 0.55, 0.57), rail);
         c = mix(c, vec3(0.20, 0.21, 0.14) * (0.7 + 0.6 * grain), bord);
+        gravillons = 0.03 * (1.0 - rail) * (1.0 - 0.8 * sur_traverse);
+        rugosite = mix(0.95, 0.35, rail * (1.0 - bord));
     } else if profil > PISTE - 0.5 {
         // Aérodrome : un enrobé plus clair que celui des routes.
         let longueur = in.color.r;
@@ -303,6 +310,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             c *= (0.93 + 0.14 * hachage(vec2(floor(t / 5.0), 3.0))) * (1.0 - 0.45 * gomme * (0.6 + 0.4 * bruit(vec2(s * 0.05, t * 1.5))));
             let m = marquages_piste(d, x, demi, longueur, aa, aas);
             c = mix(c, vec3(0.78, 0.78, 0.74), m * (0.75 + 0.25 * grain));
+            rugosite = mix(rugosite, 0.65, m) - 0.15 * gomme;
         }
     } else if profil > PEINT - 0.5 {
         // Grand ouvrage : la teinte de la pièce, un peu salie.
@@ -322,11 +330,17 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let m = marquages(profil, s, t, demi, u, aa, aas, in.color.r, in.color.g, in.color.b, in.color.a);
         // Peinture un peu usée.
         c = mix(c, vec3(0.78, 0.78, 0.74), m * (0.75 + 0.25 * grain));
+        let brut = max(hors, select(0.0, 1.0, profil < TERRE + 0.5));
+        gravillons = mix(gravillons, 0.02, brut);
+        // L'enrobé se polit par plaques.
+        rugosite = mix(mix(0.86 - 0.12 * grain, 0.65, m), 0.97, brut);
     }
     // Bitume et peinture brûlés, sauf dans les ombres de l'éclair.
     c = mix(c, vec3(0.030, 0.026, 0.023) * (0.7 + 0.6 * grain), 0.8 * part);
-    pbr_input.material.base_color = vec4(c, 1.0);
+    pbr_input.material.base_color = vec4(c * nuance(p, 0.5), 1.0);
     pbr_input.material.perceptual_roughness = 0.92;
+    pbr_input.N = bosseler(pbr_input.N, in.world_position.xyz, gravillons * (0.6 * fin + 0.4 * bruit(p * 31.0)));
+    polir(&pbr_input, mix(rugosite, 1.0, part), 1.0);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

@@ -32,7 +32,7 @@ use crate::charte::TRAIT;
 use crate::constructions::ModelesConstructions;
 use crate::exemples;
 use crate::fantassins::{self, FantassinsRes};
-use crate::rendu::{MatDetail, MatFoule};
+use crate::rendu::{MatDetail, MatFoule, MatModele, mat_modele};
 use crate::terrain::Terrain;
 use crate::vehicules::VehiculesRes;
 
@@ -209,7 +209,7 @@ fn habiller(
 
 /// Matériau d'un maillage montré.
 enum Matiere {
-    Peinte(Handle<StandardMaterial>),
+    Peinte(Handle<MatModele>),
     Animee(Handle<MatFoule>),
     Batie(Handle<MatDetail>),
 }
@@ -233,7 +233,7 @@ type Batie = ([Option<Handle<Mesh>>; 2], [Vec3; 2]);
 struct Batis(HashMap<&'static str, Option<Batie>>);
 
 /// Une motte de terrain, et sa boîte.
-type Motte = (Handle<Mesh>, Handle<StandardMaterial>, [Vec3; 2]);
+type Motte = (Handle<Mesh>, Handle<MatModele>, [Vec3; 2]);
 
 /// Mottes déjà taillées, par type de terrassement.
 #[derive(Resource, Default)]
@@ -245,7 +245,7 @@ fn tailler(
     state: Res<StateRes>,
     mut mottes: ResMut<Mottes>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materiaux: ResMut<Assets<StandardMaterial>>,
+    mut materiaux: ResMut<Assets<MatModele>>,
 ) {
     let Some(c) = &state.0.catalogue else { return };
     for a in &apercus {
@@ -263,7 +263,7 @@ fn tailler(
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, m.teintes)
             .with_inserted_indices(Indices::U32(m.triangles));
         let terre = StandardMaterial { perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
-        mottes.0.insert(id.clone(), (meshes.add(maillage), materiaux.add(terre), boite));
+        mottes.0.insert(id.clone(), (meshes.add(maillage), materiaux.add(mat_modele(terre, Vec4::ZERO)), boite));
     }
 }
 

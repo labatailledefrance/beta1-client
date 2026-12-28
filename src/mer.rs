@@ -63,7 +63,8 @@ fn poser(
         let teinte = if grain.is_some() { teinte } else { teinte.with_w(0.0) };
         let base =
             StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
-        let m = mats.add(MatMer { base, extension: MerExt { teinte, reglage, grain } });
+        let (miroir, effets) = (crate::effets::miroir(), crate::effets::tampon());
+        let m = mats.add(MatMer { base, extension: MerExt { teinte, reglage, grain, miroir, effets } });
         let quad = meshes.add(Plane3d::new(Vec3::Z, Vec2::splat(0.5)));
         let e = commands.spawn((
             Mesh3d(quad),

@@ -29,6 +29,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import beta1_client::shaders::effets::{LUMINANCE, bosseler, polir};
 
 // Paramètres du style régional (un matériau par style, `rendu::Facade`).
 // x, y : début et fin du fondu (taille d'une cellule à l'écran, en pixels).
@@ -48,6 +49,11 @@ import bevy_pbr::render::{
 // Taille réelle (m) d'une répétition de chaque couche du grain : pierre, meulière,
 // enduit, briques, bois, tuiles, ardoises, tôle, béton.
 var<private> ECHELLES: array<f32, 9> = array<f32, 9>(2.5, 2.5, 2.2, 3.0, 2.0, 2.5, 2.5, 1.2, 4.0);
+
+// Rugosité des mêmes matériaux.
+var<private> RUGOSITES: array<f32, 9> = array<f32, 9>(0.9, 0.9, 0.92, 0.9, 0.8, 0.85, 0.6, 0.5, 0.88);
+// Hauteur (m) de ce que dessine leur grain : joints, tuiles, planches.
+const CREUX: f32 = 0.012;
 
 const FENETRES: u32 = 1u;
 const COMMERCE: u32 = 2u;
@@ -209,6 +215,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let texel = textureSample(grain, echantillon, metres / ECHELLES[min(couche, 8u)], couche).rgb / 0.4;
     let teinte = pbr_input.material.base_color.rgb * mix(vec3(1.0), texel, reglage.z * 0.85);
     pbr_input.material.base_color = vec4(teinte, 1.0);
+    let motif = mix(1.0, dot(texel, LUMINANCE), reglage.z);
+    let creusee = bosseler(pbr_input.N, in.world_position.xyz, motif * CREUX);
+    var verre = 0.0;
     let x = u32(round(in.uv_b.x));
     let y = u32(round(in.uv_b.y));
     let drapeaux = x >> 11u;
@@ -217,10 +226,14 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let f = facade(in.uv, d, graine, drapeaux, y, pbr_input.material.base_color.rgb);
         pbr_input.material.base_color = vec4(f.couleur, pbr_input.material.base_color.a);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.2, f.verre);
+        verre = f.verre;
         // Alpha nul : la lumière ne dépend pas de l'exposition.
         let force = f32(mesh_functions::get_tag(in.instance_index)) / FORCE_MAX;
         pbr_input.material.emissive = vec4(f.lampe * force, 0.0);
     }
+    // Une vitre est plane et lisse, le mur autour non.
+    pbr_input.N = normalize(mix(creusee, pbr_input.N, verre));
+    polir(&pbr_input, mix(RUGOSITES[min(couche, 8u)], 0.12, verre), mix(motif, 1.0, verre));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

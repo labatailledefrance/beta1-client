@@ -3,7 +3,7 @@
 //! de vue en cumulant densité et lumière. Deux passes, après le tonemapping et avant la passe
 //! pixel art (qui s'applique donc par-dessus) :
 //!
-//! 1. **Volume**, en résolution réduite (`LBDF_P27_RES`, 3 par défaut), un pixel sur quatre par
+//! 1. **Volume**, en résolution réduite (`LBDF_P27_RES`, 2 par défaut), un pixel sur quatre par
 //!    bloc de 2 × 2 (tour à tour) : lumière diffusée et émise (rgb), transmission (a), et distance
 //!    moyenne du volume (seconde cible), arrêtées à la profondeur de la scène ;
 //! 2. **Reprojection** : chaque pixel non recalculé reprend l'historique là où ce point du volume
@@ -190,10 +190,10 @@ impl Volumes {
     }
 }
 
-/// Facteur de résolution de la passe de volume (`LBDF_P27_RES`, 1 à 8 ; 3 par défaut).
+/// Facteur de résolution de la passe de volume (`LBDF_P27_RES`, 1 à 8 ; 2 par défaut).
 pub fn facteur() -> u32 {
     static F: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var("LBDF_P27_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(3).clamp(1, 8))
+    *F.get_or_init(|| std::env::var("LBDF_P27_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(2).clamp(1, 8))
 }
 
 pub struct VolumesPlugin;
@@ -457,25 +457,8 @@ fn textures(
 ) {
     let f = facteur();
     for (e, v, u) in &vues {
-        let taille = v.viewport.zw();
-        let mut texture = |label: &'static str, format: TextureFormat| {
-            cache.get(
-                &dev,
-                TextureDescriptor {
-                    label: Some(label),
-                    size: Extent3d {
-                        width: taille.x.div_ceil(f).max(1),
-                        height: taille.y.div_ceil(f).max(1),
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-            )
+        let mut texture = |nom: &'static str, format: TextureFormat| {
+            plein_ecran::texture(&mut cache, &dev, nom, (v.viewport.zw(), f), format)
         };
         let nouveau = (texture("volumes_nouveau", FORMAT), texture("volumes_nouveau_d", FORMAT_DISTANCE));
         let a = (texture("volumes_histoire_a", FORMAT), texture("volumes_histoire_a_d", FORMAT_DISTANCE));
@@ -728,7 +711,9 @@ mod tests {
         assert_eq!(bloc(volumes, "struct Nuee {"), bloc(compose, "struct Nuee {"));
         assert_eq!(bloc(volumes, "struct Nuee {"), bloc(temps, "struct Nuee {"));
         // Les nuages, les fumées et leurs ombres sont au même endroit.
-        for commun in ["fn forme(", "fn sat(", "fn feux_en(", "struct Panache {", "fn panache(", "fn condensee("] {
+        for commun in
+            ["fn forme(", "fn masse(", "fn sat(", "fn feux_en(", "struct Panache {", "fn panache(", "fn condensee("]
+        {
             assert_eq!(bloc(volumes, commun), bloc(compose, commun));
         }
         for sigma in ["const SIGMA_PANACHE", "const SIGMA_PYROCUMULUS"] {

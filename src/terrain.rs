@@ -68,6 +68,7 @@ mod bati_detail;
 mod boisement;
 mod crateres;
 mod decodage;
+mod eaux;
 mod epaves;
 #[cfg(test)]
 mod essais;
@@ -149,6 +150,8 @@ enum Tuile {
         pistes: Vec<Piste>,
         /// Estran de la tile (`passage::estran`) : (case, altitude en cm), par altitude.
         estran: Vec<(u32, i32)>,
+        /// Où la tile porte de la mer ([`eaux`]).
+        eaux: eaux::Eaux,
         /// Tile côtière posée : ses classes sans marée et le nombre de cases couvertes
         /// affichées (`usize::MAX` : pas encore calculé).
         maree: Option<(Box<[u8]>, usize)>,
@@ -177,6 +180,7 @@ impl Tuile {
     /// `paquets.bin`.
     fn prete(mut d: Decodee, departement: usize) -> Tuile {
         Tuile::Prete {
+            eaux: eaux::Eaux::new(&d.classes, &d.estran),
             sol: Arc::new(d.sol),
             niveau: None,
             entite: None,

@@ -2,7 +2,7 @@
 //! (images par seconde, image moyenne et la plus longue), le temps CPU du monde (les
 //! systèmes du jeu) et du rendu (préparation et envoi des commandes, attente de l'image
 //! de la fenêtre comprise : quand le GPU sature, il le suit), le temps GPU de l'image et
-//! de chacune de ses passes, sommées sur l'image (requêtes d'horodatage de Vulkan), et ce
+//! de chacune de ses passes, avec le détail par caméra ou par cascade d'ombre (requêtes d'horodatage de Vulkan), et ce
 //! qui est dessiné : entités, maillages visibles par matériau, éléments des phases de
 //! rendu (≈ appels de dessin). `LBDF_MESURE=tout` : en plus, tous les diagnostics de Bevy.
 //!
@@ -48,7 +48,7 @@ pub(crate) use chronometrer;
 /// Période du journal (s).
 const PERIODE: f32 = 5.0;
 /// Passes affichées au plus, les plus coûteuses d'abord.
-const PASSES: usize = 12;
+const PASSES: usize = 18;
 
 /// Les mesures sont-elles demandées (`LBDF_MESURE`) ?
 pub fn active() -> bool {
@@ -222,28 +222,42 @@ fn moyenne(store: &DiagnosticsStore, chemin: &str) -> Option<f64> {
     store.iter().find(|d| d.path().as_str() == chemin).and_then(|d| d.average())
 }
 
-/// Une passe peut revenir plusieurs fois dans une image (une par cascade d'ombre, une par
-/// caméra) : ses mesures d'une même image portent le même instant. Somme par image, en
-/// moyenne sur les images de l'historique, et nombre moyen d'occurrences par image.
-fn par_image<T: PartialEq + Copy>(mesures: impl Iterator<Item = (T, f64)>) -> (f64, f64) {
-    let mut images: Vec<(T, f64, u32)> = Vec::new();
+/// Une passe peut revenir plusieurs fois dans une image (une par caméra, une par cascade d'ombre), toujours dans le même
+/// ordre : ses mesures d'une même image portent le même instant. Moyenne de chaque occurrence, sur les images de
+/// l'historique ; la plus ancienne, dont l'historique a pu perdre le début, ne compte pas s'il y manque une occurrence.
+fn par_occurrence<T: PartialEq + Copy>(mesures: impl Iterator<Item = (T, f64)>) -> Vec<f64> {
+    let mut images: Vec<(T, Vec<f64>)> = Vec::new();
     for (t, v) in mesures {
         match images.last_mut() {
-            Some(i) if i.0 == t => {
-                i.1 += v;
-                i.2 += 1;
-            }
-            _ => images.push((t, v, 1)),
+            Some(i) if i.0 == t => i.1.push(v),
+            _ => images.push((t, vec![v])),
         }
     }
+    let fois = images.iter().map(|i| i.1.len()).max().unwrap_or(0);
+    if images.len() > 1 && images[0].1.len() < fois {
+        images.remove(0);
+    }
     let n = images.len().max(1) as f64;
-    (images.iter().map(|i| i.1).sum::<f64>() / n, images.iter().map(|i| f64::from(i.2)).sum::<f64>() / n)
+    (0..fois).map(|k| images.iter().filter_map(|i| i.1.get(k)).sum::<f64>() / n).collect()
+}
+
+/// Temps GPU d'une passe : le total, puis chaque occurrence s'il y en a plusieurs.
+fn detail(occurrences: &[f64]) -> String {
+    let total: f64 = occurrences.iter().sum();
+    match occurrences {
+        [] | [_] => format!("{total:.2} ms GPU"),
+        _ => {
+            let chacune: Vec<String> = occurrences.iter().map(|v| format!("{v:.2}")).collect();
+            format!("{total:.2} ms GPU ({})", chacune.join(" + "))
+        }
+    }
 }
 
 /// Maillages visibles par matériau.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Materiaux<'w, 's> {
     standard: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<StandardMaterial>>>,
+    modeles: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatModele>>>,
     batiments: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatBatiment>>>,
     sol: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatSol>>>,
     arbres: Query<'w, 's, &'static ViewVisibility, With<MeshMaterial3d<rendu::MatArbre>>>,
@@ -257,8 +271,9 @@ impl Materiaux<'_, '_> {
             q.iter().filter(|v| v.get()).count()
         }
         format!(
-            "standard {}, bâtiments {}, sol {}, arbres {}, zombies {}, couches {}",
+            "standard {}, modèles {}, bâtiments {}, sol {}, arbres {}, zombies {}, couches {}",
             n(&self.standard),
+            n(&self.modeles),
             n(&self.batiments),
             n(&self.sol),
             n(&self.arbres),
@@ -328,34 +343,28 @@ fn journal(
         ms(rendu_max),
         gpu.map_or("inconnu (pas d'horodatage)".to_owned(), |g| format!("{g:.2} ms")),
     );
-    // Passes, par image : temps GPU, temps CPU d'encodage, primitives après découpe, occurrences.
-    let mut passes: BTreeMap<String, [f64; 4]> = BTreeMap::new();
+    // Passes, par image : temps GPU de chaque occurrence, temps CPU d'encodage, primitives après découpe.
+    let mut passes: BTreeMap<&str, (Vec<f64>, [f64; 2])> = BTreeMap::new();
     for d in store.iter() {
-        let chemin = d.path().as_str();
         // Les passes encodées sur le thread de l'ordonnanceur sont rangées sous « image ».
-        let Some(reste) = chemin.strip_prefix("render/") else { continue };
-        let reste = reste.strip_prefix("image/").unwrap_or(reste);
-        let Some((passe, champ)) = reste.rsplit_once('/') else { continue };
-        let k = match champ {
-            "elapsed_gpu" => 0,
-            "elapsed_cpu" => 1,
-            "clipper_primitives_out" => 2,
-            _ => continue,
-        };
-        let (somme, fois) = par_image(d.measurements().map(|m| (m.time, m.value)));
-        let e = passes.entry(passe.to_owned()).or_default();
-        e[k] = somme;
-        e[3] = e[3].max(fois);
+        let Some(reste) = d.path().as_str().strip_prefix("render/") else { continue };
+        let Some((passe, champ)) = reste.strip_prefix("image/").unwrap_or(reste).rsplit_once('/') else { continue };
+        let occurrences = || par_occurrence(d.measurements().map(|m| (m.time, m.value)));
+        match champ {
+            "elapsed_gpu" => passes.entry(passe).or_default().0 = occurrences(),
+            "elapsed_cpu" => passes.entry(passe).or_default().1[0] = occurrences().iter().sum(),
+            "clipper_primitives_out" => passes.entry(passe).or_default().1[1] = occurrences().iter().sum(),
+            _ => {}
+        }
     }
-    let mut passes: Vec<(String, [f64; 4])> = passes.into_iter().collect();
-    passes.sort_by(|a, b| b.1[0].total_cmp(&a.1[0]));
+    let mut passes: Vec<_> = passes.into_iter().collect();
+    passes.sort_by(|a, b| b.1.0.iter().sum::<f64>().total_cmp(&a.1.0.iter().sum()));
     let lignes: Vec<String> = passes
         .iter()
         .take(PASSES)
-        .map(|(n, [g, c, prim, fois])| {
+        .map(|(n, (gpu, [cpu, prim]))| {
             let prim = if *prim > 0.0 { format!(", {:.0} k triangles", prim / 1000.0) } else { String::new() };
-            let fois = if *fois > 1.05 { format!(" (×{fois:.0})") } else { String::new() };
-            format!("{n}{fois} {g:.2} ms GPU / {c:.2} ms CPU{prim}")
+            format!("{n} {} / {cpu:.2} ms CPU{prim}", detail(gpu))
         })
         .collect();
     if !lignes.is_empty() {
@@ -364,8 +373,8 @@ fn journal(
     // `LBDF_MESURE=tout` : tous les diagnostics de Bevy, par image.
     if std::env::var("LBDF_MESURE").is_ok_and(|v| v == "tout") {
         for d in store.iter() {
-            let (somme, fois) = par_image(d.measurements().map(|m| (m.time, m.value)));
-            info!("mesure tout : {} = {somme:.3} (×{fois:.1})", d.path().as_str());
+            let o = par_occurrence(d.measurements().map(|m| (m.time, m.value)));
+            info!("mesure tout : {} = {:.3} (×{})", d.path().as_str(), o.iter().sum::<f64>(), o.len());
         }
     }
     // Ce qui est dessiné.
@@ -397,11 +406,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sommes_par_image() {
-        // Deux images : la première avec quatre cascades, la seconde avec deux.
-        let m = [(1, 1.0), (1, 2.0), (1, 3.0), (1, 4.0), (2, 1.0), (2, 1.0)];
-        assert_eq!(par_image(m.into_iter()), (6.0, 3.0));
-        assert_eq!(par_image(std::iter::empty::<(u8, f64)>()), (0.0, 0.0));
+    fn chaque_occurrence_a_sa_moyenne() {
+        // Le début de la première image est perdu ; deux entières, de trois cascades.
+        let m = [(1, 9.0), (2, 1.0), (2, 2.0), (2, 3.0), (3, 3.0), (3, 2.0), (3, 1.0)];
+        assert_eq!(par_occurrence(m.into_iter()), [2.0, 2.0, 2.0]);
+        assert_eq!(detail(&[2.0, 0.5]), "2.50 ms GPU (2.00 + 0.50)");
+        assert_eq!(detail(&par_occurrence([(1, 1.0), (2, 2.0)].into_iter())), "1.50 ms GPU");
+        assert!(par_occurrence(std::iter::empty::<(u8, f64)>()).is_empty());
     }
 
     #[test]

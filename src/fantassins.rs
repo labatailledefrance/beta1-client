@@ -26,7 +26,7 @@ use beta1_common::geo::cap_radians;
 
 use crate::app::{CameraPrincipale, DonneesRes};
 use crate::foule::Vat;
-use crate::rendu::{FouleExt, MatFoule};
+use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;
 
 /// Personnage d'un soldat dont le type n'en nomme pas.
@@ -292,15 +292,7 @@ fn charger(
         let pret = match r.map_err(|e| format!("{e:?}")).and_then(|rep| Vat::lire(&rep.octets)) {
             Ok(vat) => {
                 let texture = images.add(vat.texture());
-                let mat = mats.add(MatFoule {
-                    base: StandardMaterial {
-                        perceptual_roughness: 0.95,
-                        reflectance: 0.15,
-                        cull_mode: None,
-                        ..default()
-                    },
-                    extension: FouleExt { vat: texture },
-                });
+                let mat = mats.add(mat_foule(texture));
                 info!("personnage « {nom} » : {} animations", vat.animations.len());
                 Some(Pret { mesh: meshes.add(vat.maillage()), mat, vat })
             }

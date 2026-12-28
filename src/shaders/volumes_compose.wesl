@@ -53,11 +53,16 @@ struct Volumes {
 // Densité de la couche nuageuse, sans détail ; `p` absolu (repère du rendu). Même code dans `volumes.wesl` et
 // `volumes_compose.wesl` : l'ombre au sol est celle du nuage qu'on voit.
 fn forme(p: vec3<f32>) -> f32 {
+    return clamp(masse(p) / 0.15, 0.0, 1.0);
+}
+
+// Ce que le nuage a de matière en `p` : négatif, il n'y en a pas.
+fn masse(p: vec3<f32>) -> f32 {
     let h = (p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0);
     let profil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, h));
     let q = (p + vec3(u.defile.xy, 0.0)) / vec3(9000.0, 9000.0, 3000.0);
     let n = textureSampleLevel(bruit, echant, q, 0.0).r;
-    return clamp((n * profil - u.couche.x) / 0.15, 0.0, 1.0);
+    return n * profil - u.couche.x;
 }
 
 // Part de la lumière du soleil que la couche arrête au-dessus de ce point de la scène.

@@ -117,9 +117,11 @@ pub fn centre_morceau(k: usize) -> [f32; 2] {
 }
 
 /// Palier de rendu d'un morceau, selon sa distance à la caméra.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Palier {
     /// Instances des modèles : complet pour l'étage dominant, simplifié pour le sous-étage.
+    Proche,
+    /// Instances des modèles, tous simplifiés : quatre fois moins de cartes, deux fois plus grandes.
     Pres,
     /// Maillage fusionné : niveau 2 de l'étage dominant seul (le sous-étage, que la
     /// canopée cache, n'est dessiné que de près).
@@ -422,12 +424,11 @@ impl Foret {
         }
     }
 
-    /// Instances du morceau `k` (palier proche) : modèle complet pour l'étage
-    /// dominant, niveau 1 pour le sous-étage, que la canopée cache en partie.
-    pub fn instances(&self, k: usize, sol: &Sol, modeles: &Modeles) -> Vec<Instance> {
-        self.presents(k)
-            .map(|i| self.instance(i, sol, modeles, if self.arbres[i].sous_etage { 1 } else { 0 }))
-            .collect()
+    /// Instances du morceau `k` au palier `palier` (proche ou près) : au plus proche, modèle complet pour l'étage
+    /// dominant ; sinon, et pour le sous-étage que la canopée cache en partie, niveau 1.
+    pub fn instances(&self, k: usize, sol: &Sol, palier: Palier, modeles: &Modeles) -> Vec<Instance> {
+        let complet = |i: usize| palier == Palier::Proche && !self.arbres[i].sous_etage;
+        self.presents(k).map(|i| self.instance(i, sol, modeles, if complet(i) { 0 } else { 1 })).collect()
     }
 
     /// Arbres du morceau `k` à fusionner au palier `palier` (moyen, loin ou horizon), avec leur rendu.
@@ -479,7 +480,11 @@ impl Foret {
                 let (nx, ny, nz) = (n[0] * inv[0], n[1] * inv[1], n[2] * inv[2]);
                 let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
                 m.normales.push(bascule([(nx * c - ny * s) / l, (nx * s + ny * c) / l, nz / l]));
-                m.couleurs.push(couleur(tenue, niv.couches.get(k).copied().unwrap_or(0)));
+                let lire = |v: &[f32]| v.get(k).copied().unwrap_or(0.0);
+                // `arbres.wesl` ne connaît de la hauteur d'un arbre fusionné que ses mètres entiers.
+                let carte = lire(&niv.cartes) * inst.echelle[2] / inst.echelle[2].floor().max(1.0);
+                let couche = f32::from(niv.couches.get(k).copied().unwrap_or(0));
+                m.couleurs.push(couleur(tenue, couche, carte, lire(&niv.ombres)));
                 m.uv.push(niv.uv.get(k).copied().unwrap_or_default());
                 // P-27 : hauteur de l'arbre (m) dans la partie entière de la phase.
                 m.uv_b.push([p[2].clamp(0.0, 1.0) * souple, phase + inst.echelle[2].floor()]);
@@ -490,11 +495,20 @@ impl Foret {
     }
 }
 
-/// Couleur d'un sommet : la tenue de son essence (lue par `arbres.wesl`), et sa couche de texture en alpha
-/// (lue par `arbres_plat.wesl`).
-pub fn couleur([a, b, reponse]: Tenue, couche: u8) -> [f32; 4] {
-    [a, b, reponse, f32::from(couche)]
+/// Couleur d'un sommet, lue par `arbres.wesl` : la tenue de son essence et, en alpha, sa couche de texture (moins de 128),
+/// le demi-côté de sa carte de feuillage (part de la hauteur de l'arbre, 0 sans carte, sur 8 bits) et la part de lumière
+/// que lui prend le houppier (sur 5 bits). Un réel de 32 bits les porte exactement, quart de couche compris.
+pub fn couleur([a, b, reponse]: Tenue, couche: f32, carte: f32, ombre: f32) -> [f32; 4] {
+    let carte = (carte * CARTE).round().clamp(0.0, 255.0);
+    let ombre = (ombre * OMBRE).round().clamp(0.0, OMBRE);
+    [a, b, reponse, couche + 128.0 * (carte + 256.0 * ombre)]
 }
+
+/// Pas du demi-côté d'une carte et de la part de lumière prise, dans [`couleur`] ; les mêmes dans `arbres.wesl`.
+const CARTE: f32 = 340.0;
+const OMBRE: f32 = 31.0;
+/// Part de lumière prise en haut et en bas du houppier d'une silhouette, comme celui d'un modèle entier.
+const OMBRES_SILHOUETTE: [f32; 2] = [0.15, 0.8];
 
 /// S'ajoute à la couche du feuillage d'une silhouette : l'hiver, le shader y met une houppe nue entière et non les
 /// rameaux d'une carte de feuillage.
@@ -507,7 +521,7 @@ pub(crate) fn case(p: [f32; 2]) -> u32 {
 }
 
 /// Pose la silhouette `sil` de l'instance `inst` dans `m` : trois cartes
-/// verticales croisées à 60° et une horizontale à mi-houppe, à la texture du
+/// verticales croisées à 60° et une au cœur de la houppe, qui se tourne vers la caméra, à la texture du
 /// feuillage, normales tournées vers l'extérieur de la houppe (elle s'éclaire
 /// comme un volume) ; deux cartes croisées d'écorce pour le tronc d'une houppe
 /// haute. Poids de flexion et phase comme les maillages des modèles.
@@ -518,19 +532,27 @@ fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: 
     let pied = inst.pied;
     let bascule = basculer(inst.chute);
     let souple = if inst.chute.is_some() { 0.0 } else { 1.0 };
+    let ombre = |z: f32| {
+        let [dessus, dessous] = OMBRES_SILHOUETTE;
+        dessus + (dessous - dessus) * ((haut - z) / (haut - bas).max(1e-3)).clamp(0.0, 1.0)
+    };
     // Un quadrilatère : quatre coins (repère de l'arbre, pied à l'origine), couche ;
     // uv (0, 0) en haut à gauche de la couche.
-    let mut quad = |coins: [[f32; 3]; 4], couche: u8, normales: [[f32; 3]; 4]| {
+    // `demi` : demi-côté (m) d'une carte repliée sur son centre.
+    let mut quad = |coins: [[f32; 3]; 4], couche: u8, normales: [[f32; 3]; 4], demi: f32| {
         let base = m.positions.len() as u32;
-        let mut teinte = couleur(tenue, couche);
-        if couche == sil.couche {
-            teinte[3] += SILHOUETTE;
-        }
+        let feuillage = couche == sil.couche;
+        let couche = f32::from(couche) + if feuillage && demi == 0.0 { SILHOUETTE } else { 0.0 };
         for (k, (p, n)) in coins.iter().zip(normales).enumerate() {
             let d = bascule(*p);
             m.positions.push([pied[0] + d[0], pied[1] + d[1], pied[2] + d[2]]);
             m.normales.push(bascule(n));
-            m.couleurs.push(teinte);
+            m.couleurs.push(couleur(
+                tenue,
+                couche,
+                demi / ez.floor().max(1.0),
+                if feuillage { ombre(p[2]) } else { 0.0 },
+            ));
             m.uv.push([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]][k]);
             m.uv_b.push([(p[2] / ez.max(1e-3)).clamp(0.0, 1.0) * souple, phase + ez.floor()]);
         }
@@ -546,20 +568,18 @@ fn poser_silhouette(m: &mut Maillage, inst: &Instance, sil: &Silhouette, phase: 
         let a = inst.rotation + k as f32 * std::f32::consts::FRAC_PI_3;
         let (s, c) = a.sin_cos();
         let coins = [[-c * r, -s * r, bas], [c * r, s * r, bas], [c * r, s * r, haut], [-c * r, -s * r, haut]];
-        quad(coins, sil.couche, coins.map(normale));
+        quad(coins, sil.couche, coins.map(normale), 0.0);
     }
-    let z = centre + (haut - centre) * 0.3;
-    let (s, c) = inst.rotation.sin_cos();
-    let coin = |u: f32, v: f32| [(u * c - v * s) * r, (u * s + v * c) * r, z];
-    let dessus = [coin(-1.0, -1.0), coin(1.0, -1.0), coin(1.0, 1.0), coin(-1.0, 1.0)];
-    quad(dessus, sil.couche, dessus.map(|p| unitaire([p[0] * 0.4, p[1] * 0.4, r])));
+    // Vue de haut, une carte à plat ferait une assiette.
+    let coeur = [0.0, 0.0, centre + (haut - centre) * 0.25];
+    quad([coeur; 4], sil.couche, [[0.0, 0.0, 1.0]; 4], r * 0.9);
     if let Some(ecorce) = sil.tronc {
         let l = (0.035 * ez).max(0.15);
         for k in 0..2 {
             let a = inst.rotation + k as f32 * std::f32::consts::FRAC_PI_2;
             let (s, c) = a.sin_cos();
             let coins = [[-c * l, -s * l, 0.0], [c * l, s * l, 0.0], [c * l, s * l, bas], [-c * l, -s * l, bas]];
-            quad(coins, ecorce, coins.map(|p| unitaire([p[0], p[1], 0.0])));
+            quad(coins, ecorce, coins.map(|p| unitaire([p[0], p[1], 0.0])), 0.0);
         }
     }
 }
@@ -733,7 +753,7 @@ pub(crate) mod tests {
         let (a, k) = (f.arbres[i], morceau(f.arbres[i].pos));
         // Lui seul dans son morceau.
         f.morceaux[k] = vec![i as u32];
-        let c = f.instances(k, &sol, &modeles)[0].chute.unwrap();
+        let c = f.instances(k, &sol, Palier::Proche, &modeles)[0].chute.unwrap();
         let cime = basculer(Some(c))([0.0, 0.0, a.hauteur]);
         assert!(cime[2] < 0.2 * a.hauteur && cime[0] / cime[1] > 0.74 && cime[0] / cime[1] < 0.76, "{cime:?}");
         for palier in [Palier::Moyen, Palier::Loin] {
@@ -746,6 +766,21 @@ pub(crate) mod tests {
             assert!(m.couleurs.iter().all(|c| c[..3] == tenue));
         }
         assert!(!barrees(TILE, &a, c.sens, &e).is_empty());
+    }
+
+    /// Ce que relit `arbres.wesl` : la couche et son quart, la carte, l'ombre.
+    #[test]
+    fn la_couleur_porte_la_carte_et_son_ombre() {
+        let relire = |a: f32| {
+            let code = a as u32;
+            ((code & 127) as f32 + a.fract(), (code >> 7 & 255) as f32 / CARTE, (code >> 15) as f32 / OMBRE)
+        };
+        for (couche, carte, ombre) in [(0.0, 0.0, 0.0), (127.0 + SILHOUETTE, 0.75, 1.0), (48.0, 0.023, 0.3)] {
+            let (c, t, o) = relire(couleur([0.0; 3], couche, carte, ombre)[3]);
+            assert!(c == couche && (t - carte).abs() < 0.002 && (o - ombre).abs() < 0.02, "{c} {t} {o}");
+        }
+        let shader = include_str!("shaders/arbres.wesl");
+        assert!(shader.contains(&format!("/ {CARTE:.1}")) && shader.contains(&format!("/ {OMBRE:.1}")));
     }
 
     #[test]
@@ -762,7 +797,11 @@ pub(crate) mod tests {
         let n = f.morceaux[k].len();
         let dominants = f.morceaux[k].iter().filter(|&&i| !f.arbres[i as usize].sous_etage).count();
         // De près : une instance par arbre, modèle complet pour les dominants.
-        let inst = f.instances(k, &sol, &modeles);
+        let inst = f.instances(k, &sol, Palier::Proche, &modeles);
+        assert!(
+            f.instances(k, &sol, Palier::Pres, &modeles).iter().all(|i| i.niveau == 1),
+            "plus loin, tous simplifiés"
+        );
         assert_eq!(inst.len(), n);
         assert_eq!(inst.iter().filter(|i| i.niveau == 0).count(), dominants);
         assert!(inst.iter().all(|i| (i.pied[2] - 9.8).abs() < 1e-3 && i.echelle[2] >= 3.0));
@@ -792,7 +831,12 @@ pub(crate) mod tests {
         assert!(moyen.couleurs.iter().all(|c| c[3] == 0.0 || c[3] == 1.0));
         assert!(moyen.couleurs.iter().any(|c| c[3] == 1.0));
         // Un quart de plus au feuillage d'une silhouette : sa houppe nue l'hiver ; la même couche au shader.
-        assert!(loin.couleurs.iter().all(|c| c[3] == 1.0 + SILHOUETTE));
+        // Sa quatrième carte se tourne vers la caméra : c'est une carte de feuillage comme les autres, repliée sur son centre.
+        for q in loin.couleurs.as_chunks::<4>().0.chunks(4) {
+            let couches = [0, 1, 2, 3].map(|k| q[k][0][3] % 128.0);
+            assert_eq!(couches, [1.0 + SILHOUETTE, 1.0 + SILHOUETTE, 1.0 + SILHOUETTE, 1.0]);
+            assert!(q[2][0][3] % 32_768.0 < 128.0 && q[3][0][3] % 32_768.0 >= 128.0, "seule la quatrième a une taille");
+        }
         // Normales unitaires après échelle et rotation.
         assert!(moyen.normales.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
         assert!(moyen.indices.iter().all(|&i| (i as usize) < moyen.positions.len()));

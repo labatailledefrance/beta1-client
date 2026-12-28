@@ -1,4 +1,4 @@
-//! Menu d'options (Bevy UI) : graphismes, un réglage à la fois, volumes du son par
+//! Menu d'options (Bevy UI) : graphismes et effets du rendu, un réglage à la fois, volumes du son par
 //! catégorie, accessibilité ([`crate::accessibilite`], C-08) et touches du clavier
 //! réattribuables (clic sur une case, puis la touche voulue). Ouvert par le bouton
 //! « Options » du bandeau ou par Échap quand rien n'est en cours (sinon Échap annule
@@ -27,6 +27,7 @@ use crate::app::{Mode, ServeurRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
+use crate::options::effets::Effet;
 use crate::options::reglages::{self, Regler, ReglerTouche};
 use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, PAS_NUIT, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
@@ -73,6 +74,7 @@ struct ReqCredits;
 enum Onglet {
     #[default]
     Graphismes,
+    Effets,
     Son,
     Accessibilite,
     Touches,
@@ -202,10 +204,11 @@ impl ReglageAcces {
     }
 }
 
-/// Une ligne à curseur du menu : un réglage graphique, un volume, un réglage d'accessibilité.
+/// Une ligne à curseur du menu : un réglage graphique, un effet, un volume, un réglage d'accessibilité.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ligne {
     Graphisme(Reglage),
+    Effet(Effet),
     Son(Curseur),
     Acces(ReglageAcces),
 }
@@ -600,6 +603,11 @@ impl Reglages<'_> {
                 r.changer(&mut g, sens);
                 self.regler_graphismes.write(Regler(g));
             }
+            Ligne::Effet(e) => {
+                let mut g = *self.graphismes;
+                g.effets.mettre(e, !g.effets.a(e));
+                self.regler_graphismes.write(Regler(g));
+            }
             Ligne::Son(c) => {
                 let mut v = *self.volumes;
                 c.changer(&mut v, sens);
@@ -617,7 +625,12 @@ impl Reglages<'_> {
     fn par_defaut(&mut self, onglet: Onglet) {
         match onglet {
             Onglet::Graphismes => {
-                self.regler_graphismes.write(Regler(Graphismes::default()));
+                let effets = self.graphismes.effets;
+                self.regler_graphismes.write(Regler(Graphismes { effets, ..Graphismes::default() }));
+            }
+            Onglet::Effets => {
+                let effets = Graphismes::default().effets;
+                self.regler_graphismes.write(Regler(Graphismes { effets, ..*self.graphismes }));
             }
             Onglet::Son => {
                 self.regler_volumes.write(Regler(Volumes::default()));
@@ -746,11 +759,12 @@ pub(super) fn bouton(clic: impl Component, libelle: String, largeur: f32, actif:
     )
 }
 
-/// Essai (`LBDF_OPTIONS=graphismes`, `son`, `accessibilite`, `touches`, `donnees` ou `credits`) : le menu
+/// Essai (`LBDF_OPTIONS=graphismes`, `effets`, `son`, `accessibilite`, `touches`, `donnees` ou `credits`) : le menu
 /// ouvert dès le lancement, sur cet onglet.
 fn essai(mut menu: ResMut<Menu>, mut touches: MessageWriter<ReglerTouche>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
         Ok("graphismes") => Onglet::Graphismes,
+        Ok("effets") => Onglet::Effets,
         Ok("son") => Onglet::Son,
         Ok("accessibilite") => Onglet::Accessibilite,
         Ok("touches") => Onglet::Touches,
@@ -895,6 +909,7 @@ fn dessiner(
             c.spawn(Node { column_gap: px(8), ..default() }).with_children(|o| {
                 for (onglet, nom) in [
                     (Onglet::Graphismes, "Graphismes"),
+                    (Onglet::Effets, "Effets"),
                     (Onglet::Son, "Son"),
                     (Onglet::Accessibilite, "Accessibilité"),
                     (Onglet::Touches, "Touches"),
@@ -903,12 +918,13 @@ fn dessiner(
                     if onglet == Onglet::Donnees && serveur.au_menu() {
                         continue;
                     }
-                    o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 180.0, menu.onglet == onglet));
+                    o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
                 }
             });
         }
         match menu.onglet {
             Onglet::Graphismes => graphismes_(c, &graphismes),
+            Onglet::Effets => effets_(c, &graphismes, acces.epilepsie),
             Onglet::Son => son_(c, &volumes),
             Onglet::Accessibilite => {
                 acces_(c, &acces, polices.as_ref().is_some_and(|p| p.dyslexie_absente));
@@ -996,6 +1012,15 @@ fn graphismes_(c: &mut ChildSpawnerCommands, g: &Graphismes) {
     c.spawn(texte("Chaque réglage s'applique tout de suite et reste d'une partie à l'autre.", 18.0, DOUX));
     for r in Reglage::TOUS {
         ligne(c, r.nom(), r.valeur(g), r.note(g), Ligne::Graphisme(r));
+    }
+}
+
+/// Onglet Effets : un effet du rendu par ligne, allumé ou éteint.
+fn effets_(c: &mut ChildSpawnerCommands, g: &Graphismes, epilepsie: bool) {
+    c.spawn(texte("Chaque effet s'éteint à part : si le jeu ralentit, commencez par ceux qui coûtent.", 18.0, DOUX));
+    for e in Effet::TOUS {
+        let valeur = if g.effets.a(e) { "Oui" } else { "Non" }.to_owned();
+        ligne(c, e.nom(), valeur, e.note(g.ombres, epilepsie), Ligne::Effet(e));
     }
 }
 
