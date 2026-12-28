@@ -225,6 +225,7 @@ enum Reglage {
     CarteOmbres,
     Cascades,
     Relief,
+    Lointain,
     Batiments,
     Detail,
     Arbres,
@@ -235,7 +236,7 @@ enum Reglage {
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 16] = [
+    const TOUS: [Reglage; 17] = [
         Reglage::Pixel,
         Reglage::TaillePixel,
         Reglage::Nuages,
@@ -245,6 +246,7 @@ impl Reglage {
         Reglage::CarteOmbres,
         Reglage::Cascades,
         Reglage::Relief,
+        Reglage::Lointain,
         Reglage::Batiments,
         Reglage::Detail,
         Reglage::Arbres,
@@ -265,6 +267,7 @@ impl Reglage {
             Reglage::CarteOmbres => "Carte d'ombres",
             Reglage::Cascades => "Cascades d'ombres",
             Reglage::Relief => "Distance du relief",
+            Reglage::Lointain => "Relief lointain",
             Reglage::Batiments => "Bâtiments jusqu'à",
             Reglage::Detail => "Détail des bâtiments",
             Reglage::Arbres => "Distance des arbres",
@@ -289,6 +292,7 @@ impl Reglage {
             Reglage::CarteOmbres => format!("{} px", g.carte_ombres),
             Reglage::Cascades => g.cascades.to_string(),
             Reglage::Relief => km(g.relief),
+            Reglage::Lointain => oui(g.lointain),
             Reglage::Batiments => km(g.batiments_km()),
             Reglage::Detail if g.detail == 0 => oui(false),
             Reglage::Detail => format!("{} m", g.detail_m()),
@@ -313,7 +317,9 @@ impl Reglage {
             Reglage::CarteOmbres | Reglage::Cascades if !g.ombres => "sans effet : ombres coupées",
             Reglage::CarteOmbres => "plus grande : plus nettes, plus coûteuses",
             Reglage::Cascades => "plus : plus nettes de loin",
+            Reglage::Relief if g.lointain => "au-delà : le relief lointain",
             Reglage::Relief => "au-delà : la carte",
+            Reglage::Lointain => "montagnes et côtes jusqu'à 128 km, par temps clair",
             Reglage::Batiments => "au plus la distance du relief",
             Reglage::Detail => "au-delà : façades simplifiées",
             Reglage::Mobilier => "lampadaires, bancs, feux, panneaux",
@@ -340,6 +346,7 @@ impl Reglage {
             }
             Reglage::Cascades => g.cascades = (i32::from(g.cascades) + sens).clamp(1, 4) as u8,
             Reglage::Relief => g.relief = pas(g.relief, RELIEF),
+            Reglage::Lointain => g.lointain = !g.lointain,
             Reglage::Batiments => g.batiments = (i32::from(g.batiments) + sens).clamp(1, 3) as u8,
             Reglage::Detail => g.detail = (i32::from(g.detail) + sens).clamp(0, 3) as u8,
             Reglage::Arbres => g.arbres = pas(g.arbres, ARBRES),

@@ -5,7 +5,8 @@
 //! le serveur en envoie un seul. Les orages du reste du ciel ont les leurs, qu'on voit de loin illuminer leurs nuages.
 //!
 //! **Mode épilepsie** (C-08) : ni le ciel ni le sol ne s'éclairent ; le trait de l'éclair monte et s'éteint lentement. Sans
-//! lui, deux coups par éclair et un éclair toutes les [`ECART`] secondes au plus : sous trois éclats par seconde (WCAG 2.3.1).
+//! lui, deux coups par éclair, un seul au loin, et un éclair toutes les [`ECART`] secondes au plus : trois éclats par seconde
+//! au plus (WCAG 2.3.1). La foudre proche n'attend jamais celle du loin, qui se tait pour elle.
 
 use bevy::audio::{AddAudioSource, Volume};
 use bevy::prelude::*;
@@ -68,6 +69,8 @@ pub(crate) struct Foudre {
     /// Heure de la partie (s), avancée image par image et recalée sur celle du serveur.
     horloge: Option<f64>,
     dernier: Option<Chute>,
+    /// Le dernier éclair des autres orages du ciel, tant qu'il n'en est pas tombé un plus près.
+    au_loin: Option<Chute>,
     tonnerres: Vec<EnRoute>,
     /// Ce que l'éclair en cours ajoute à la lumière (0 à 1), lu par [`crate::ciel_rendu`].
     pub(crate) eclat: f32,
@@ -78,7 +81,7 @@ pub(crate) struct Foudre {
 impl Foudre {
     /// Pose l'éclair en cours dans les réglages `u` du moteur volumétrique, pour la vue `v`.
     pub(crate) fn poser(&self, u: &mut crate::volumes::Volumes, v: &crate::vue::Vue) {
-        let Some(c) = self.dernier else { return };
+        let Some(c) = self.au_loin.or(self.dernier) else { return };
         let [x, y] = v.monde(c.ou);
         u.foudre = Vec4::new(x, y, self.dans_le_nuage, u.foudre.w);
     }
@@ -208,17 +211,23 @@ pub(crate) fn suivre(
     f.horloge = Some(maintenant);
     // Un monde reparti de plus tôt oublie l'éclair d'avant.
     f.dernier = f.dernier.filter(|c| c.instant < maintenant + 60.0);
+    f.au_loin = f.au_loin.filter(|c| c.instant < maintenant + 60.0);
     if (avant..avant + 1.0).contains(&maintenant) {
         let ici = force(&state.0.meteo).map(|force| chutes(avant, maintenant, v.centre, force)).unwrap_or_default();
-        for c in ici.into_iter().chain(chutes_au_loin(avant, maintenant, v.centre, nuages.orages(v.centre))) {
+        for c in ici {
             if f.dernier.is_some_and(|d| c.instant - d.instant < ECART) {
                 continue;
             }
-            f.dernier = Some(c);
+            (f.dernier, f.au_loin) = (Some(c), None);
             let distance = oeil.translation.distance(crate::app::sol(v, Some(&terrain), c.ou));
             if distance < AUDIBLE {
                 let arrivee = c.instant + f64::from(distance / crate::sons::SON);
                 f.tonnerres.push(EnRoute { arrivee, distance, graine: c.graine });
+            }
+        }
+        for c in chutes_au_loin(avant, maintenant, v.centre, nuages.orages(v.centre)) {
+            if [f.dernier, f.au_loin].iter().flatten().all(|d| c.instant - d.instant >= ECART) {
+                f.au_loin = Some(c);
             }
         }
     }
@@ -227,9 +236,13 @@ pub(crate) fn suivre(
         eclat((maintenant - c.instant) as f32) / (1.0 + d * d)
     });
     // En mode épilepsie, une lueur qui monte et s'éteint lentement.
-    f.dans_le_nuage = f.dernier.map_or(0.0, |c| {
-        let (age, doux) = ((maintenant - c.instant) as f32, accessibilite::epilepsie());
-        if doux { 0.4 * trait_visible(age, true) } else { eclat(age.max(0.0)) }
+    f.dans_le_nuage = f.au_loin.or(f.dernier).map_or(0.0, |c| {
+        let age = ((maintenant - c.instant) as f32).max(0.0);
+        match accessibilite::epilepsie() {
+            true => 0.4 * trait_visible(age, true),
+            false if f.au_loin.is_some() => (-age / 0.15).exp(),
+            false => eclat(age),
+        }
     });
     let gain = volumes.as_deref().copied().unwrap_or_default().gain(Canal::Ambiance);
     f.tonnerres.retain(|t| {

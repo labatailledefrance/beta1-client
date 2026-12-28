@@ -98,6 +98,8 @@ pub(crate) struct CarteRes {
     /// Paquets entiers encore à demander (les plus grossiers à la fin, pris d'abord), et demandés.
     pub(super) a_precharger: Vec<(u32, i32, i32)>,
     pub(super) lances: u32,
+    /// Paquets plus fins demandés entiers, pour le relief lointain.
+    pub(super) demandes: BTreeSet<(u32, i32, i32)>,
     /// Tuiles prêtes sur les tuiles voulues, tant que l'écran de chargement est ouvert.
     pub(super) depart: Option<(u32, u32)>,
     /// Requêtes HTTP en vol (index de paquets et plages).
@@ -589,6 +591,26 @@ fn prete(
     paquets: &BTreeMap<(u32, i32, i32), IndexPaquet>,
 ) -> bool {
     tuiles.toucher(&k) || absentes.contains(&k) || matches!(source(k, existants, paquets), Source::Inexistante)
+}
+
+/// Demande le paquet entier de la tuile `k` s'il n'est pas là ; rend vrai quand on sait ce qu'il contient.
+pub(crate) fn demander_paquet(carte_res: &mut CarteRes, k: carte::Cle) -> bool {
+    let pq = carte::paquet(k);
+    let Some(existants) = &carte_res.existants else { return false };
+    if carte_res.complets.contains_key(&pq)
+        || !existants.contains(&pq)
+        || carte_res.paquets.get(&pq).is_some_and(|i| matches!(i, IndexPaquet::Absent))
+    {
+        return true;
+    }
+    if let Some((demandes, _)) = &mut carte_res.nationaux
+        && pq.0 < N_DRAPE
+        && carte_res.demandes.insert(pq)
+    {
+        *demandes += 1;
+        carte_res.a_precharger.push(pq);
+    }
+    false
 }
 
 /// Tuile de la carte du niveau `n` (32 km et plus : préchargée) qui contient la tile `t`, décodée.

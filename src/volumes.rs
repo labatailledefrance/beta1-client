@@ -190,7 +190,7 @@ impl Volumes {
             u.soleil = Vec3::from(e.soleil).extend(e.jour.max(0.02));
             u.lumiere = Vec3::from(e.nuages_couleur).extend(0.0);
             u.ciel = Vec3::from(e.zenith).lerp(Vec3::from(e.horizon), 0.5).extend(3.0 / e.visibilite.max(500.0));
-            u.foudre.w = 3.0 / portee_des_nuages(e.visibilite);
+            u.foudre.w = 3.0 / crate::ciel::portee(e.visibilite.max(500.0), crate::ciel::CLAIR_EN_HAUTEUR);
             u.horizon = Vec3::from(e.horizon).extend(u.horizon.w);
         }
         (u, clip_de_vue * monde_de_vue.inverse())
@@ -206,14 +206,6 @@ impl Volumes {
     pub fn actif(&self) -> bool {
         self.lumiere.w > 0.5
     }
-}
-
-/// D'aussi loin que l'on voit les nuages à travers la brume (m). La visibilité de la météo s'arrête à celle d'un air clair,
-/// où l'on voit en fait un orage à des centaines de kilomètres.
-fn portee_des_nuages(visibilite: f32) -> f32 {
-    let v = visibilite.max(500.0);
-    let clair = ((v / beta1_common::protocol::VISIBILITE_CLAIRE - 0.5) / 0.5).clamp(0.0, 1.0);
-    v * (1.0 + 9.0 * clair * clair)
 }
 
 /// Facteur de résolution de la passe de volume (`LBDF_P27_RES`, 1 à 8 ; 2 par défaut).

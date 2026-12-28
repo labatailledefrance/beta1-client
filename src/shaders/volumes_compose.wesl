@@ -86,14 +86,23 @@ fn masse(p: vec3<f32>) -> f32 {
     let large = textureSampleLevel(bruit, echant, vec3(q.xy / 33000.0, 0.37), 0.0);
     // Un orage : des tours, dans une couche, dont la tête s'étale ; leurs flancs bourgeonnent.
     var tours = 0.0;
-    if c.w > 0.0 {
+    var cime = 0.0;
+    // Le relief des flancs ne se lit que là où il peut changer quelque chose : ni loin d'une tour, ni dans son cœur.
+    let pied = 0.62 - 0.34 * c.w;
+    if c.w > 0.0 && large.r > pied - 0.37 {
         let flanc = textureSampleLevel(bruit, echant, vec3(q.yx / 11000.0, z / 9000.0), 0.0).g;
-        tours = tour(large.r + 0.22 * (flanc - 0.5), z, c.w);
+        var n = large.r + 0.22 * (flanc - 0.5);
+        if n > pied - 0.26 && n < pied + 0.32 {
+            n += 0.2 * (textureSampleLevel(bruit, echant, vec3(q.xy, z * 1.2) / 4300.0, 0.0).r - 0.5);
+        }
+        let t = tour(n, z, pied, c.w);
+        tours = t.x;
+        cime = t.y;
     }
     if z > c.z && tours <= 0.0 {
         return -1.0;
     }
-    let sommet = mix(c.z, 11500.0, tours);
+    let sommet = mix(c.z, cime, tours);
     let h = (z - c.y) / max(sommet - c.y, 1.0);
     let profil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, mix(h, 0.7 * h, tours)));
     let a = textureSampleLevel(bruit, echant, vec3(q.xy / 9000.0, z / 3000.0), 0.0).r;
@@ -104,11 +113,13 @@ fn masse(p: vec3<f32>) -> f32 {
     return n * profil - mix(c.x + banc, 0.12, tours) + 0.25 * tours * profil;
 }
 
-// Part de tour d'orage (0 à 1) là où le bruit large vaut `n`, à la hauteur `z`, sous un orage de force `force`.
-fn tour(n: f32, z: f32, force: f32) -> f32 {
+// Part de tour d'orage (0 à 1) là où le bruit large vaut `n`, à la hauteur `z`, sous un orage de force `force`, dont
+// le bruit passe `pied` au pied des tours ; puis la hauteur (m) où elle monte, moindre sur ses bords : une tête ronde.
+fn tour(n: f32, z: f32, pied: f32, force: f32) -> vec2<f32> {
     let enclume = 0.16 * smoothstep(7000.0, 9500.0, z);
-    let bord = 0.62 - 0.34 * force + 0.08 * smoothstep(1500.0, 6500.0, z) - enclume;
-    return smoothstep(bord, bord + 0.06, n) * smoothstep(0.0, 0.25, force);
+    let bord = pied + 0.08 * smoothstep(1500.0, 6500.0, z) - enclume;
+    let cime = 8000.0 + 3500.0 * sqrt(saturate((n - pied + 0.08) / 0.3));
+    return vec2(smoothstep(bord, bord + 0.06, n) * smoothstep(0.0, 0.25, force), cime);
 }
 
 // Part de la lumière du soleil que la couche arrête au-dessus de ce point de la scène.

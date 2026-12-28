@@ -343,6 +343,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
         (
             crate::houle::HoulePlugin,
             crate::mer::MerPlugin,
+            crate::lointain::LointainPlugin,
             crate::brouillard::BrouillardPlugin,
             crate::coupures::CoupuresPlugin,
         ),

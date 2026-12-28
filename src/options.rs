@@ -578,6 +578,8 @@ pub struct Graphismes {
     pub cascades: u8,
     /// Distance du relief maillé (km).
     pub relief: f32,
+    /// Montagnes et côtes au-delà, jusqu'à l'horizon.
+    pub lointain: bool,
     /// Bâtiments jusqu'au niveau de relief : 1 (3,5 km), 2 (7 km), 3 (la distance du relief).
     pub batiments: u8,
     /// Bâtiments proches en détail : 0 (aucun) à 3 ([`Graphismes::detail_m`]).
@@ -617,6 +619,7 @@ impl Default for Graphismes {
             carte_ombres: 2048,
             cascades: 4,
             relief: 12.0,
+            lointain: true,
             batiments: 3,
             detail: 2,
             arbres: 6.0,
@@ -656,7 +659,7 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\ntextures = {}\nvsync = {}\nplein-ecran = {}\n{}",
+            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nrelief-lointain = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\ntextures = {}\nvsync = {}\nplein-ecran = {}\n{}",
             oui(self.pixel),
             self.taille_pixel,
             oui(self.nuages),
@@ -666,6 +669,7 @@ impl Graphismes {
             self.carte_ombres,
             self.cascades,
             self.relief,
+            oui(self.lointain),
             self.batiments,
             self.detail,
             self.arbres,
@@ -698,6 +702,7 @@ impl Graphismes {
                 "ombres" => g.ombres = b.unwrap_or(g.ombres),
                 "carte-ombres" => g.carte_ombres = v.parse().unwrap_or(g.carte_ombres),
                 "cascades" => g.cascades = v.parse().unwrap_or(g.cascades),
+                "relief-lointain" => g.lointain = b.unwrap_or(g.lointain),
                 "relief" => g.relief = f.unwrap_or(g.relief),
                 "batiments" => g.batiments = v.parse().unwrap_or(g.batiments),
                 "detail-batiments" => g.detail = v.parse().unwrap_or(g.detail),
@@ -817,6 +822,8 @@ impl Volumes {
 
 /// Distances de rendu en cours, lues par le relief, le bâti et les arbres à chaque image.
 static RELIEF_M: AtomicU32 = AtomicU32::new(0);
+/// Un si le relief lointain est coupé.
+static SANS_LOINTAIN: AtomicU32 = AtomicU32::new(0);
 static ARBRES_M: AtomicU32 = AtomicU32::new(0);
 static BATIMENTS: AtomicU32 = AtomicU32::new(0);
 /// Réglage du détail plus un ; 0 : pas encore publié.
@@ -827,6 +834,7 @@ static REDUCTION: AtomicU32 = AtomicU32::new(0);
 /// Publie les distances de rendu des réglages.
 pub fn publier(g: &Graphismes) {
     RELIEF_M.store((g.relief * 1000.0).to_bits(), Ordering::Relaxed);
+    SANS_LOINTAIN.store(u32::from(!g.lointain), Ordering::Relaxed);
     ARBRES_M.store((g.arbres * 1000.0).to_bits(), Ordering::Relaxed);
     BATIMENTS.store(u32::from(g.batiments), Ordering::Relaxed);
     DETAIL.store(u32::from(g.detail) + 1, Ordering::Relaxed);
@@ -844,6 +852,11 @@ fn lue(a: &AtomicU32, defaut: f32) -> f32 {
 /// Distance du relief maillé (m).
 pub fn relief_m() -> f32 {
     lue(&RELIEF_M, Graphismes::default().relief * 1000.0)
+}
+
+/// Le relief va-t-il jusqu'à l'horizon ?
+pub fn lointain() -> bool {
+    SANS_LOINTAIN.load(Ordering::Relaxed) == 0
 }
 
 /// Distance des arbres (m).
@@ -1013,6 +1026,7 @@ mod tests {
             carte_ombres: 2048,
             cascades: 2,
             relief: 9.5,
+            lointain: false,
             batiments: 2,
             detail: 3,
             arbres: 3.0,
