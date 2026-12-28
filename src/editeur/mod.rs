@@ -45,6 +45,7 @@ mod jugement;
 mod monuments;
 mod palette;
 pub mod placement;
+pub mod places;
 mod plan;
 mod proprietes;
 mod types;

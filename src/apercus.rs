@@ -216,7 +216,7 @@ enum Matiere {
 
 /// Un modèle au repos : ses maillages, et sa boîte (coins, m ; +X avant, +Z haut).
 struct Montre {
-    maillages: Vec<(Handle<Mesh>, Matiere)>,
+    maillages: Vec<(Handle<Mesh>, Matiere, Transform)>,
     boite: [Vec3; 2],
 }
 
@@ -326,7 +326,7 @@ impl Sources<'_> {
             return None;
         }
         let peints = |(maillages, boite): crate::vehicules::AuRepos| Montre {
-            maillages: maillages.into_iter().map(|(h, m)| (h, Matiere::Peinte(m))).collect(),
+            maillages: maillages.into_iter().map(|(h, m, place)| (h, Matiere::Peinte(m), place)).collect(),
             boite,
         };
         let m = match s {
@@ -334,17 +334,19 @@ impl Sources<'_> {
             Sujet::Construction(n) => peints(self.constructions.au_repos(n)?),
             Sujet::Terrassement(id) => {
                 let (maillage, terre, boite) = self.mottes.0.get(id)?.clone();
-                Montre { maillages: vec![(maillage, Matiere::Peinte(terre))], boite }
+                Montre { maillages: vec![(maillage, Matiere::Peinte(terre), Transform::IDENTITY)], boite }
             }
             Sujet::Pile(f) => peints(self.constructions.au_repos(&self.constructions.pile(f)?)?),
             Sujet::Personnage(n) => {
                 let (maillage, mat, points) = self.fantassins.au_repos(n)?;
-                Montre { maillages: vec![(maillage, Matiere::Animee(mat))], boite: boite(points.iter()) }
+                let maillages = vec![(maillage, Matiere::Animee(mat), Transform::IDENTITY)];
+                Montre { maillages, boite: boite(points.iter()) }
             }
             Sujet::Batiment(id) => {
                 let (pieces, boite) = self.batis.0.get(id)?.as_ref()?;
                 let pieces = pieces.iter().zip(self.terrain.mats_detail()?);
-                let maillages = pieces.filter_map(|(h, m)| Some((h.clone()?, Matiere::Batie(m.clone()))));
+                let maillages =
+                    pieces.filter_map(|(h, m)| Some((h.clone()?, Matiere::Batie(m.clone()), Transform::IDENTITY)));
                 Montre { maillages: maillages.collect(), boite: *boite }
             }
         };
@@ -518,8 +520,8 @@ impl Studio {
         let Some(m) = sources.montre(&sujet) else { return };
         let racine = commands.spawn((Transform::default(), Visibility::Inherited)).id();
         let mut personnage = None;
-        for (maillage, matiere) in m.maillages {
-            let mut e = commands.spawn((Mesh3d(maillage), self.calque.clone(), ChildOf(racine)));
+        for (maillage, matiere, place) in m.maillages {
+            let mut e = commands.spawn((Mesh3d(maillage), place, self.calque.clone(), ChildOf(racine)));
             match matiere {
                 Matiere::Peinte(m) => e.insert(MeshMaterial3d(m)),
                 Matiere::Batie(m) => e.insert(MeshMaterial3d(m)),

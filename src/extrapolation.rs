@@ -8,11 +8,16 @@
 //! mouvement est lisse, virages compris, et rien n'est deviné. Si un état
 //! tarde, on prolonge le dernier mouvement ([`ESTIME_MAX`] au plus) ; un écart
 //! trop grand entre deux états (déploiement, débarquement) est un saut.
+//!
+//! Ce qui vole a de plus un cap et une allure sans marches ([`Suiveur`]) : le cap reçu, au 256e de tour, le ferait virer
+//! par saccades.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, PlateformeVue, TICKS_PER_SECOND, TrainVue, UniteVue};
+
+use crate::vol::Suiveur;
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
 pub const RETARD: f32 = 0.15;
@@ -28,6 +33,12 @@ pub const VITESSE_MAX_AERONEF: f32 = 700.0;
 pub const VITESSE_MAX_TRAIN: f32 = 100.0;
 /// États gardés par unité.
 const GARDES: usize = 4;
+/// Au-dessus de cette vitesse (m/s), ce qui vole va où il regarde : sa route, plus fine que son cap reçu, le donne, si elle
+/// n'en est pas à plus de cela (rad).
+const DANS_L_AXE: (f32, f32) = (15.0, 0.035);
+/// Vivacité du cap et de l'allure dessinés de ce qui vole (rad/s).
+const VIVACITE_CAP: f32 = 6.0;
+const VIVACITE_ALLURE: f32 = 3.0;
 
 /// Horloge du serveur vue du client : décalage entre l'heure locale et celle des
 /// ticks. Comme NTP, on retient le plus petit décalage observé (le paquet le moins
@@ -89,6 +100,8 @@ pub struct Mouvement {
     pub vz: f32,
     /// Taux de virage (rad/s, positif vers la gauche).
     pub virage: f32,
+    /// Accélération dans l'axe (m/s², négative quand il freine) de ce qui vole ; 0 pour le reste.
+    pub pousse: f32,
 }
 
 /// Ce qui est affiché d'une unité.
@@ -110,6 +123,13 @@ pub struct Bilan {
     pub figees: u32,
 }
 
+/// Le cap et la vitesse dessinés de ce qui vole.
+#[derive(Debug, Clone, Copy)]
+struct Souple {
+    cap: Suiveur,
+    vitesse: Suiveur,
+}
+
 /// Un attelage d'un train : le numéro du train, son rang depuis la tête.
 pub type Attelage = (u32, u8);
 
@@ -120,6 +140,10 @@ pub struct Extrapolation<K = u32> {
     affiches: BTreeMap<K, Affiche>,
     tick: Option<u64>,
     vitesse_max: f32,
+    /// Cap (rad) et vitesse (m/s) de ce qui vole, suivis d'une image à l'autre ; rien pour le reste.
+    souples: Option<BTreeMap<K, Souple>>,
+    /// Heure affichée à la dernière image (s du serveur).
+    affichee: f64,
     bilan: Bilan,
 }
 
@@ -131,22 +155,51 @@ impl<K> Default for Extrapolation<K> {
             affiches: BTreeMap::new(),
             tick: None,
             vitesse_max: VITESSE_MAX,
+            souples: None,
+            affichee: 0.0,
             bilan: Bilan::default(),
         }
     }
 }
 
+/// De l'angle `a` à l'angle `b`, par le plus court chemin.
+fn ecart_d_angle(a: f32, b: f32) -> f32 {
+    (b - a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
 /// Interpolation d'angle par le plus court chemin.
 fn entre_angles(a: f32, b: f32, k: f32) -> f32 {
-    let tau = std::f32::consts::TAU;
-    let d = (b - a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
-    a + d * k
+    a + ecart_d_angle(a, b) * k
+}
+
+/// Cap de ce qui vole de `avant` à `ici`, en `dt` s, son cap reçu étant `cap` : sa route si elle est dans l'axe.
+fn cap_de_la_route(avant: Pos, ici: Pos, dt: f32, cap: f32) -> f32 {
+    let v = avant.vector_to(ici);
+    let (vite, axe) = DANS_L_AXE;
+    let ecart = ecart_d_angle(cap, v[1].atan2(v[0]));
+    if v[0].hypot(v[1]) > vite * dt && ecart.abs() < axe { cap + ecart } else { cap }
+}
+
+/// Mouvement moyen sur les états gardés.
+fn moyen(file: &VecDeque<Etat>) -> Option<Mouvement> {
+    let (a, b) = (file.front()?, file.back()?);
+    let dt = (b.t - a.t) as f32;
+    if dt <= 0.0 {
+        return Some(Mouvement::default());
+    }
+    let v = a.pos.vector_to(b.pos);
+    Some(Mouvement {
+        vitesse: v[0].hypot(v[1]) / dt,
+        vz: (b.hauteur - a.hauteur) / dt,
+        virage: ecart_d_angle(a.cap, b.cap) / dt,
+        pousse: 0.0,
+    })
 }
 
 impl Extrapolation {
-    /// Pour les aéronefs : plus vite.
+    /// Pour les aéronefs : plus vite, et sans marches dans leur cap.
     pub fn aeronefs() -> Extrapolation {
-        Extrapolation { vitesse_max: VITESSE_MAX_AERONEF, ..Default::default() }
+        Extrapolation { vitesse_max: VITESSE_MAX_AERONEF, souples: Some(BTreeMap::new()), ..Default::default() }
     }
 
     /// Nouvel état des unités au `tick` ; les absentes sont oubliées.
@@ -219,7 +272,14 @@ impl<K: Ord + Copy> Extrapolation<K> {
             {
                 file.clear();
                 self.affiches.remove(&numero);
+                if let Some(s) = &mut self.souples {
+                    s.remove(&numero);
+                }
             }
+            let cap = match file.back() {
+                Some(d) if self.souples.is_some() => cap_de_la_route(d.pos, pos, (t - d.t) as f32, cap),
+                _ => cap,
+            };
             file.push_back(Etat { t, pos, cap, hauteur });
             while file.len() > GARDES {
                 file.pop_front();
@@ -227,7 +287,27 @@ impl<K: Ord + Copy> Extrapolation<K> {
             etats.insert(numero, file);
         }
         self.affiches.retain(|n, _| etats.contains_key(n));
+        if let Some(s) = &mut self.souples {
+            s.retain(|n, _| etats.contains_key(n));
+        }
         self.etats = etats;
+    }
+
+    /// Le cap et l'allure de ce qui vole rejoignent ceux des états, `dt` s après la dernière image.
+    fn assouplir(&mut self, dt: f32) {
+        let Some(souples) = &mut self.souples else { return };
+        for (n, a) in &mut self.affiches {
+            // Un seul état reçu ne dit pas encore son allure.
+            let Some(m) = self.etats.get(n).filter(|f| f.len() > 1).and_then(moyen) else { continue };
+            let Some(s) = souples.get_mut(n) else {
+                let cap = Suiveur { valeur: a.cap, taux: m.virage };
+                souples.insert(*n, Souple { cap, vitesse: Suiveur { valeur: m.vitesse, taux: 0.0 } });
+                continue;
+            };
+            s.cap.avancer(ecart_d_angle(s.cap.valeur, a.cap), VIVACITE_CAP, dt);
+            s.vitesse.avancer(m.vitesse - s.vitesse.valeur, VIVACITE_ALLURE, dt);
+            a.cap = s.cap.valeur;
+        }
     }
 
     /// Calcule l'affichage à l'heure du serveur `maintenant` (s) : `RETARD` plus tôt.
@@ -273,6 +353,8 @@ impl<K: Ord + Copy> Extrapolation<K> {
             self.affiches.insert(*n, a);
         }
         self.bilan = bilan;
+        self.assouplir((tr - self.affichee).clamp(0.0, 1.0) as f32);
+        self.affichee = tr;
     }
 
     /// Bilan de la dernière image.
@@ -302,18 +384,14 @@ impl<K: Ord + Copy> Extrapolation<K> {
 
     /// Mouvement récent de l'unité `numero` ; immobile avec un seul état.
     pub fn mouvement(&self, numero: K) -> Option<Mouvement> {
-        let file = self.etats.get(&numero)?;
-        let (Some(a), Some(b)) = (file.front(), file.back()) else { return None };
-        let dt = (b.t - a.t) as f32;
-        if dt <= 0.0 {
-            return Some(Mouvement::default());
-        }
-        let v = a.pos.vector_to(b.pos);
-        Some(Mouvement {
-            vitesse: v[0].hypot(v[1]) / dt,
-            vz: (b.hauteur - a.hauteur) / dt,
-            virage: (entre_angles(a.cap, b.cap, 1.0) - a.cap) / dt,
-        })
+        let m = moyen(self.etats.get(&numero)?)?;
+        let souple = self.souples.as_ref().and_then(|s| s.get(&numero));
+        Some(souple.map_or(m, |s| Mouvement {
+            vitesse: s.vitesse.valeur,
+            virage: s.cap.taux,
+            pousse: s.vitesse.taux,
+            ..m
+        }))
     }
 }
 
@@ -437,29 +515,7 @@ mod tests {
 
     #[test]
     fn hauteur_des_aeronefs() {
-        use beta1_common::protocol::PhaseVol;
-        let a = |hauteur| AeronefVue {
-            numero: 8,
-            genre: 0,
-            pos: BREST,
-            hauteur,
-            cap: 0,
-            phase: PhaseVol::Montee,
-            carburant: 0,
-            passagers: 0,
-            but: None,
-            patrouille: None,
-            emport: 0,
-            chargement: 0,
-            frappe: None,
-            emplacement: None,
-            pont: None,
-            munitions: 0,
-            potentiel: 255,
-            perte: 0,
-            fret: None,
-            charge: None,
-        };
+        let a = |hauteur| AeronefVue { numero: 8, hauteur, ..aeronef() };
         let mut e = Extrapolation::aeronefs();
         e.recevoir_aeronefs(20, &[a(100)]);
         e.recevoir_aeronefs(22, &[a(160)]);
@@ -468,16 +524,14 @@ mod tests {
         assert!((e.hauteur(8).unwrap() - 11.5).abs() < 1e-3);
     }
 
-    #[test]
-    fn avion_rapide_et_virage() {
-        use beta1_common::protocol::PhaseVol;
-        let a = |x: f32, cap: u8, hauteur: u16| AeronefVue {
+    fn aeronef() -> AeronefVue {
+        AeronefVue {
             numero: 9,
             genre: 0,
-            pos: BREST.offset([x, 0.0]),
-            hauteur,
-            cap,
-            phase: PhaseVol::Croisiere,
+            pos: BREST,
+            hauteur: 1000,
+            cap: 0,
+            phase: beta1_common::protocol::PhaseVol::Croisiere,
             carburant: 0,
             passagers: 0,
             but: None,
@@ -492,7 +546,12 @@ mod tests {
             perte: 0,
             fret: None,
             charge: None,
-        };
+        }
+    }
+
+    #[test]
+    fn avion_rapide_et_virage() {
+        let a = |x: f32, cap: u8, hauteur: u16| AeronefVue { pos: BREST.offset([x, 0.0]), hauteur, cap, ..aeronef() };
         // Rafale à 250 m/s, états tous les 0,1 s : interpolé, pas pris pour un saut.
         let mut e = Extrapolation::aeronefs();
         for k in 0..4u16 {
@@ -507,6 +566,34 @@ mod tests {
         assert!((m.vz - 20.0).abs() < 1e-2, "{m:?}");
         let attendu = 12.0 / 256.0 * std::f32::consts::TAU / 0.3;
         assert!((m.virage - attendu).abs() < 1e-3, "{m:?}");
+    }
+
+    #[test]
+    fn un_avion_vire_sans_marches() {
+        // 200 m/s et 4 degrés par seconde ; cap reçu au 256e de tour, une image toutes les 1/60 s.
+        let (v, taux) = (200.0f32, 4f32.to_radians());
+        let mut e = Extrapolation::aeronefs();
+        let (mut p, mut cap) = (BREST, 0.0f32);
+        let (mut avant, mut virages) = (None, Vec::new());
+        for k in 0..100u64 {
+            let recu = (cap / std::f32::consts::TAU * 256.0).round() as i32 as u8;
+            e.recevoir_aeronefs(100 + 2 * k, &[AeronefVue { pos: p, cap: recu, ..aeronef() }]);
+            for i in 0..6 {
+                e.avancer(secondes(100 + 2 * k) + f64::from(i) / 60.0);
+                let ici = e.cap(9).unwrap();
+                if k > 20 {
+                    virages.push(ecart_d_angle(avant.unwrap(), ici) * 60.0);
+                    assert!(e.mouvement(9).unwrap().pousse.abs() < 1.0);
+                }
+                avant = Some(ici);
+            }
+            for _ in 0..2 {
+                cap += taux / 20.0;
+                p = p.offset([v * cap.cos() / 20.0, v * cap.sin() / 20.0]);
+            }
+        }
+        assert!(virages.iter().all(|x| (x - taux).abs() < 0.15 * taux), "{virages:?}");
+        assert!((e.mouvement(9).unwrap().virage - taux).abs() < 0.1 * taux);
     }
 
     #[test]

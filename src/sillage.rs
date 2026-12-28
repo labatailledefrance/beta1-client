@@ -5,8 +5,8 @@
 //!
 //! Le client garde, par navire, les points de son chemin (un tous les [`PAS`] mètres),
 //! datés en temps de jeu ; chaque image, un seul maillage pour tous les sillages est
-//! refait, posé sur la mer dessinée. Comme une trace de traceroute : le chemin vient
-//! des positions déjà reçues, rien n'est demandé au serveur.
+//! refait, posé sur la mer dessinée, dont il suit la houle. Comme une trace de traceroute :
+//! le chemin vient des positions déjà reçues, rien n'est demandé au serveur.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -18,6 +18,7 @@ use bevy::prelude::*;
 use beta1_common::geo::Pos;
 
 use crate::app::{Extrapolees, GlobeRes, StateRes, VueRes};
+use crate::houle::Houle;
 use crate::terrain::Terrain;
 
 /// Distance entre deux points gardés du chemin (m).
@@ -32,6 +33,8 @@ const BRAS: f32 = 3.0;
 const ETALEMENT: f32 = 1.2;
 /// Au-dessus de la mer dessinée (m).
 const DESSUS: f32 = 0.15;
+/// Largeur d'une maille du sillage (m) sur une mer agitée, dont il suit la surface : celle du relief près de l'œil.
+const MAILLE: f32 = 8.0;
 
 /// Un sommet du sillage : position (m, repère du rendu, à plat) et opacité de l'écume.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,13 +45,14 @@ pub struct Sommet {
 
 /// Bandes d'un sillage, en triangles : traînée d'écume derrière la poupe, puis les deux
 /// bras du V depuis l'étrave. `chemin` : centres passés du navire, du plus récent au plus
-/// ancien, avec leur âge (s) ; `centre` et `avant` : le navire maintenant (avant unitaire).
+/// ancien, avec leur âge (s) ; `centre` et `avant` : le navire maintenant (avant unitaire) ; `maille` : largeur (m)
+/// d'une maille au plus.
 pub fn bandes(
     chemin: &[(Vec2, f32)],
     centre: Vec2,
     avant: Vec2,
-    longueur: f32,
-    largeur: f32,
+    [longueur, largeur]: [f32; 2],
+    maille: f32,
 ) -> (Vec<Sommet>, Vec<u32>) {
     // Points de la route, de l'étrave vers l'arrière : (position, distance à l'étrave, âge).
     let mut route: Vec<(Vec2, f32, f32)> =
@@ -73,13 +77,15 @@ pub fn bandes(
         Vec2::new(-d.y, d.x)
     };
     let mut bande = |points: Vec<(Vec2, Vec2, f32)>| {
-        // Chaque point : bord gauche, bord droit, opacité.
+        // Chaque point : bord gauche, bord droit, opacité ; entre eux, autant de mailles sur toute la bande.
+        let large = points.iter().map(|(g, d, _)| g.distance(*d)).fold(0.0, f32::max);
+        let mailles = (large / maille).ceil().max(1.0) as u32;
         for (k, &(g, d, alpha)) in points.iter().enumerate() {
             let n = sommets.len() as u32;
-            sommets.push(Sommet { pos: g, alpha });
-            sommets.push(Sommet { pos: d, alpha });
-            if k > 0 {
-                indices.extend([n - 2, n - 1, n, n, n - 1, n + 1]);
+            sommets.extend((0..=mailles).map(|i| Sommet { pos: g.lerp(d, i as f32 / mailles as f32), alpha }));
+            for i in (0..mailles).filter(|_| k > 0) {
+                let (b, a) = (n + i, n + i - mailles - 1);
+                indices.extend([a, a + 1, b, b, a + 1, b + 1]);
             }
         }
     };
@@ -132,7 +138,7 @@ pub struct SillagePlugin;
 
 impl Plugin for SillagePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Sillages>().add_systems(Update, poser.after(crate::app::placer_camera));
+        app.init_resource::<Sillages>().add_systems(Update, poser.after(crate::app::agiter));
     }
 }
 
@@ -143,7 +149,7 @@ fn poser(
     ex: Res<Extrapolees>,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
-    terrain: Res<Terrain>,
+    (terrain, houle): (Res<Terrain>, Res<Houle>),
     jeu: Res<crate::app::TempsDuJeu>,
     fenetres: Query<&Window>,
     mut sillages: ResMut<Sillages>,
@@ -180,7 +186,7 @@ fn poser(
             continue;
         };
         let t = s.catalogue.as_ref().and_then(|c| c.navires().get(usize::from(n.genre)));
-        let (longueur, largeur) = t.map_or((20.0, 6.0), |t| (t.longueur, t.largeur));
+        let coque = t.map_or([20.0, 6.0], |t| [t.longueur, t.largeur]);
         let m = v.monde(p);
         let centre = Vec2::new(m[0], m[1]);
         let z = crate::app::sol(v, Some(&*terrain), p).z + DESSUS;
@@ -191,10 +197,11 @@ fn poser(
                 (Vec2::new(w[0], w[1]), maintenant - t)
             })
             .collect();
-        let (sommets, idx) = bandes(&passe, centre, Vec2::new(cap.cos(), cap.sin()), longueur, largeur);
+        let maille = if houle.agitee() { MAILLE } else { f32::INFINITY };
+        let (sommets, idx) = bandes(&passe, centre, Vec2::new(cap.cos(), cap.sin()), coque, maille);
         let base = positions.len() as u32;
         for x in sommets {
-            positions.push([x.pos.x, x.pos.y, z]);
+            positions.push([x.pos.x, x.pos.y, z + houle.hauteur(x.pos)]);
             couleurs.push([0.93, 0.96, 0.98, x.alpha]);
         }
         indices.extend(idx.into_iter().map(|k| base + k));
@@ -258,7 +265,7 @@ pub(crate) mod tests {
     /// Un navire de 30 m sur 12 qui a filé vers l'est : un point tous les 4 m, 1 s chacun.
     fn sillage(points: usize) -> (Vec<Sommet>, Vec<u32>) {
         let chemin: Vec<(Vec2, f32)> = (1..=points).map(|k| (Vec2::new(-4.0 * k as f32, 0.0), k as f32)).collect();
-        bandes(&chemin, Vec2::ZERO, Vec2::X, 30.0, 12.0)
+        bandes(&chemin, Vec2::ZERO, Vec2::X, [30.0, 12.0], f32::INFINITY)
     }
 
     #[test]
@@ -281,7 +288,24 @@ pub(crate) mod tests {
         let (s, i) = sillage(0);
         assert!(s.is_empty() && i.is_empty());
         // Trop vieux : oublié.
-        let (s, _) = bandes(&[(Vec2::new(-10.0, 0.0), VIE + 1.0)], Vec2::ZERO, Vec2::X, 30.0, 12.0);
+        let vieux = [(Vec2::new(-10.0, 0.0), VIE + 1.0)];
+        let (s, _) = bandes(&vieux, Vec2::ZERO, Vec2::X, [30.0, 12.0], f32::INFINITY);
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn sur_une_mer_agitee_les_bandes_ont_plus_de_mailles() {
+        let chemin: Vec<(Vec2, f32)> = (1..=40).map(|k| (Vec2::new(-4.0 * k as f32, 0.0), k as f32)).collect();
+        let aire = |maille: f32| {
+            let (s, i) = bandes(&chemin, Vec2::ZERO, Vec2::X, [30.0, 12.0], maille);
+            let t = |t: &[u32; 3]| {
+                let [a, b, c] = t.map(|k| s[k as usize].pos);
+                (b - a).perp_dot(c - a).abs() / 2.0
+            };
+            (i.len(), i.as_chunks::<3>().0.iter().map(t).sum::<f32>())
+        };
+        let ((peu, plate), (plus, agitee)) = (aire(f32::INFINITY), aire(4.0));
+        assert!(plus > 2 * peu, "{plus} {peu}");
+        assert!((agitee / plate - 1.0).abs() < 0.01, "la même surface : {agitee} {plate}");
     }
 }

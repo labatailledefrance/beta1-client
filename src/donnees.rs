@@ -241,7 +241,7 @@ mod tests {
         assert!(a_une_carte("publication a\ncarte 1b192b38371751e7\n"));
         let a = "publication bf56\nversion 0.1.0\n660b  ATTRIBUTIONS.md\n44aa  modeles/arbre.glb\n";
         assert!(constructions(a).is_empty());
-        let mods = "aa  modeles/constructions.p24v\nbb  modeles/constructions/hesco.p24v\n\
+        let mods = "aa  modeles/constructions-projet.p24v\nbb  modeles/constructions/hesco.p24v\n\
                     cc  modeles/constructions/m/bunker.p24v\ndd  modeles/vehicules/m/leclerc.p24v\n";
         assert_eq!(
             constructions(&format!("{a}{mods}")),

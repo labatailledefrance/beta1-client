@@ -28,11 +28,13 @@ pub enum Effet {
     Aces,
     /// Hautes herbes près de la caméra.
     Herbes,
+    /// Mer qui monte et descend, et les navires avec elle.
+    Houle,
 }
 
 impl Effet {
     /// Tous, dans l'ordre du menu.
-    pub const TOUS: [Effet; 12] = [
+    pub const TOUS: [Effet; 13] = [
         Effet::Bruit,
         Effet::Relief,
         Effet::Rugosite,
@@ -42,6 +44,7 @@ impl Effet {
         Effet::Diffusion,
         Effet::Reflets,
         Effet::Caustiques,
+        Effet::Houle,
         Effet::Bloom,
         Effet::Aces,
         Effet::Herbes,
@@ -62,6 +65,7 @@ impl Effet {
             Effet::Bloom => "effet-bloom",
             Effet::Aces => "effet-aces",
             Effet::Herbes => "effet-herbes",
+            Effet::Houle => "effet-houle",
         }
     }
 
@@ -80,6 +84,7 @@ impl Effet {
             Effet::Bloom => "Halo des lumières",
             Effet::Aces => "Couleurs de cinéma (ACES)",
             Effet::Herbes => "Hautes herbes",
+            Effet::Houle => "Houle",
         }
     }
 
@@ -100,6 +105,8 @@ impl Effet {
             Effet::Bloom => "feux, fenêtres et lampes",
             Effet::Aces => "sinon, des teintes plus douces",
             Effet::Herbes => "de près, dans les prés et les landes ; plient au vent",
+            Effet::Houle if epilepsie => "la mer et les navires montent et descendent, lentement",
+            Effet::Houle => "la mer et les navires montent et descendent, selon la météo",
         }
     }
 }

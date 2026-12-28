@@ -1,6 +1,5 @@
 //! Constructions (CONSTRUCTIONS.md) : chantiers et constructions bâties reçus du
-//! serveur, posés sur le relief avec leur modèle (`modeles/constructions.p24v`, et
-//! `modeles/constructions-projet.p24v` pour ceux du projet) ; une
+//! serveur, posés sur le relief avec leur modèle (`modeles/constructions-projet.p24v`) ; une
 //! construction qui porte un dépôt (plateforme de largage) prend le modèle
 //! `<modèle>-vide` quand son dépôt est vidé ; un dépôt au sol montre ses stocks en piles ([`piles`]) ;
 //! un chantier est un fantôme couleur papier. Un élément posé sur une pente
@@ -711,7 +710,7 @@ fn portee(niveau: usize, lointain: bool, d: Distances) -> VisibilityRange {
 
 /// Longueur, largeur et hauteur d'un modèle posé sur son origine, d'après ses sommets.
 fn taille(x: &modeles_vehicules::Modele) -> Vec3 {
-    let demi = x.points(0).fold(Vec3::ZERO, |m, p| m.max(Vec3::from_array(*p).abs()));
+    let demi = x.points(0).fold(Vec3::ZERO, |m, p| m.max(Vec3::from_array(p).abs()));
     demi * Vec3::new(2.0, 2.0, 1.0)
 }
 
@@ -759,7 +758,10 @@ impl ModelesConstructions {
         let m = self.prets.as_ref()?.modeles.get(nom)?;
         let pres = m.maillages.iter().filter(|(_, _, portee)| portee.is_visible_at_all(0.0));
         let demi = (m.taille * 0.5).with_z(0.0);
-        Some((pres.map(|(h, mat, _)| (h.clone(), mat.clone())).collect(), [-demi, demi.with_z(m.taille.z)]))
+        Some((
+            pres.map(|(h, mat, _)| (h.clone(), mat.clone(), Transform::IDENTITY)).collect(),
+            [-demi, demi.with_z(m.taille.z)],
+        ))
     }
 }
 

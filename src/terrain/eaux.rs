@@ -3,6 +3,7 @@
 use beta1_common::geo::{Pos, TileId};
 
 use super::{Terrain, Tuile};
+use crate::relief::{self, MER, Sol};
 use crate::sol::classe;
 
 /// Blocs d'une tile par côté, et cases de 2 m d'un bloc par côté.
@@ -33,7 +34,51 @@ impl Eaux {
     }
 }
 
+/// La pleine mer d'une tile, plus basse que la pente de son rivage.
+#[derive(Clone, Copy)]
+pub(crate) enum PleineMer<'a> {
+    /// Sa tile n'est pas encore là.
+    Inconnue,
+    /// Aucune donnée : la mer partout.
+    Partout,
+    Selon(&'a Sol),
+}
+
+impl PleineMer<'_> {
+    /// Laquelle des trois.
+    pub(crate) fn genre(self) -> u8 {
+        match self {
+            PleineMer::Inconnue => 0,
+            PleineMer::Partout => 1,
+            PleineMer::Selon(_) => 2,
+        }
+    }
+
+    /// Au nœud (`i`, `j`) de la grille du relief, à [`relief::PAS`] m.
+    pub(crate) fn en(self, i: usize, j: usize) -> bool {
+        match self {
+            PleineMer::Inconnue => false,
+            PleineMer::Partout => true,
+            PleineMer::Selon(sol) => sol.alt[j * relief::COTE + i] <= MER,
+        }
+    }
+}
+
 impl Terrain {
+    /// Où la tile `t` est en pleine mer.
+    pub(crate) fn pleine_mer(&self, t: TileId) -> PleineMer<'_> {
+        match self.tiles.get(&t) {
+            Some(Tuile::Absente) => PleineMer::Partout,
+            Some(Tuile::Prete { sol, .. }) => PleineMer::Selon(sol),
+            Some(Tuile::Demandee) | None => PleineMer::Inconnue,
+        }
+    }
+
+    /// Le relief de la tile `t` est dessiné.
+    pub(crate) fn dessine(&self, t: TileId) -> bool {
+        matches!(self.tiles.get(&t), Some(Tuile::Prete { entite: Some(_), .. }))
+    }
+
     /// Nappes de mer autour de la tile `t` : centre, demi-côté (m).
     pub(crate) fn nappes(&self, t: TileId) -> impl Iterator<Item = (Pos, f32)> {
         let autour = move |n: i32| (-n..=n).flat_map(move |x| (-n..=n).map(move |y| (x, y)));

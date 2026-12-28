@@ -73,7 +73,13 @@ fn unites(types: &Types, filtre: &Filtre) -> [Rubrique; 2] {
 fn formations(types: &Types, filtre: &Filtre, echelon: Echelon) -> Vec<Modele> {
     let siennes = types.formations.iter().filter(|(id, t)| t.echelon == echelon && filtre.garde(id, &t.nom));
     let modele = |(id, t): (&String, &super::types::TypeFormation)| {
-        let detail = Detail::Formation { modele: id.clone(), regiment: None, rayon_degage: None, a_bord: None };
+        let detail = Detail::Formation {
+            modele: id.clone(),
+            regiment: None,
+            rayon_degage: None,
+            a_bord: None,
+            places: Vec::new(),
+        };
         Modele::new(detail, &t.nom, format!("{id} : {} unités", t.effectif()))
     };
     siennes.map(modele).collect()

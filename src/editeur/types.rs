@@ -27,8 +27,6 @@ pub(super) struct TypeUnite {
     /// Gabarit au sol (m) d'un véhicule.
     pub(super) gabarit: [f32; 2],
     pub(super) modele: Option<String>,
-    /// Pièce d'artillerie : canon relevé au-dessus de la cabine, comme en route au jeu.
-    pub(super) artillerie: bool,
 }
 
 /// Ce que l'éditeur sait d'un type d'aéronef.
@@ -151,7 +149,7 @@ impl Types {
     pub(super) fn du_catalogue(c: &Catalogue, modele: impl Fn(GenreModele, &str) -> Option<String>) -> Types {
         let mut types = Types { pret: true, ..Default::default() };
         let textes = Textes::new(c);
-        for (k, u) in c.unites().iter().enumerate() {
+        for u in c.unites() {
             let v = u.vehicule.as_ref();
             types.unites.insert(
                 u.id.clone(),
@@ -162,7 +160,6 @@ impl Types {
                     gabarit: v.map_or([0.6, 0.6], |v| [v.longueur, v.largeur]),
                     // Un fantassin nomme un personnage (`.vat`), pas un modèle de véhicule.
                     modele: v.and_then(|_| modele(GenreModele::Unite, &u.id)),
-                    artillerie: crate::state::artillerie(c, k as u16),
                 },
             );
         }
@@ -407,14 +404,8 @@ mod tests {
     use crate::editeur::document::Document;
 
     fn types() -> Types {
-        let unite = |nom: &str| TypeUnite {
-            nom: nom.into(),
-            vehicule: false,
-            ecart: 2.0,
-            gabarit: [0.6, 0.6],
-            modele: None,
-            artillerie: false,
-        };
+        let unite =
+            |nom: &str| TypeUnite { nom: nom.into(), vehicule: false, ecart: 2.0, gabarit: [0.6, 0.6], modele: None };
         Types {
             pret: true,
             unites: BTreeMap::from([("fusilier".into(), unite("Fusilier")), ("chef".into(), unite("Chef de groupe"))]),

@@ -249,7 +249,7 @@ fn montrer_chaque_fiche(scene: &'static str, au_moins: usize) {
 
 #[test]
 fn la_fiche_de_chaque_unite_tient_a_l_ecran() {
-    montrer_chaque_fiche("vitrine", 60);
+    montrer_chaque_fiche("base", 45);
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn chaque_bouton_se_clique_devant_une_vraie_unite() {
         ("sapeur", Commandement),
         ("sapeur", Construction),
     ];
-    cliquer_devant("vitrine", voulus);
+    cliquer_devant("base", voulus);
 }
 
 #[test]

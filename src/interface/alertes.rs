@@ -10,7 +10,7 @@
 //!
 //! **Journal des alertes** (accessibilité, C-08) : chaque alerte vue depuis l'arrivée dans
 //! la partie, avec son heure de début et de fin, à relire à son rythme (bouton « Journal »
-//! du bandeau ou F4), page par page ; comme le journal d'une console de supervision. Ouvert,
+//! de la barre du bas ou F5), page par page ; comme le journal d'une console de supervision. Ouvert,
 //! il prend la place de la liste des alertes en cours (il les montre aussi, « en cours »).
 //! Gardé en mémoire le temps de la partie.
 
@@ -499,7 +499,7 @@ fn heure_du_tick(s: &crate::state::ClientState, zone: u8, tick: u64) -> Option<S
     Some(format!("{}:{secondes:02}", crate::ciel::heure_locale(zone, ms).replace(" h ", ":")))
 }
 
-/// Journal des alertes : tenu à chaque image ; ouvert par F4 ou son bouton de la barre des affichages ; un
+/// Journal des alertes : tenu à chaque image ; ouvert par F5 ou son bouton de la barre des affichages ; un
 /// clic sur une entrée y porte la caméra (et suit l'unité), comme une alerte en cours.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn journal(

@@ -175,6 +175,8 @@ pub(crate) struct PoseFantassin {
     pub cap: f32,
     /// Pente sous lui, dans le sens de son cap (rad, positive s'il monte) : celle que suit un corps à terre.
     pub pente: f32,
+    /// Inclinaison de ce qui le porte (véhicule sur une pente, canot sur la houle), dans le repère du rendu.
+    pub penche: Quat,
     pub geste: Geste,
 }
 
@@ -355,7 +357,7 @@ pub(crate) fn poser(
         // Pas de teinte (bit 24 nul) : la tenue est celle du personnage.
         let tag = image(&pret.vat, geste, tenu, p.numero, t) & 0xffff;
         let cap = geste.cap().unwrap_or(p.cap);
-        let transform = Transform::from_translation(p.pieds).with_rotation(orientation(cap, p.pente));
+        let transform = Transform::from_translation(p.pieds).with_rotation(p.penche * orientation(cap, p.pente));
         let e = *vus.entry(cle).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => commands

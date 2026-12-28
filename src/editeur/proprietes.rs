@@ -64,8 +64,12 @@ pub(super) fn proprietes(
             let membres = groupe(ui, types, membres);
             a_bord | regiment | membres | rayon(ui, rayon_degage)
         }
-        Detail::Formation { modele, regiment, rayon_degage, a_bord } => {
+        Detail::Formation { modele, regiment, rayon_degage, a_bord, places } => {
             let modele = formation(ui, o, types, modele, actions);
+            if modele {
+                // Elles étaient à d'autres groupes.
+                places.clear();
+            }
             let a_bord = choisir_porteur(ui, doc, o, types, a_bord, "À terre");
             let regiment = choisir_regiment(ui, types, regiment);
             modele | a_bord | regiment | rayon(ui, rayon_degage)

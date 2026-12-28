@@ -1,16 +1,17 @@
 //! Modèles de véhicules, d'aéronefs et de navires (E-01) : un fichier par
-//! modèle, `modeles/vehicules/<nom>.p24v` de la publication d'assets, et
-//! `modeles/constructions.p24v` pour toutes les constructions, produits par
-//! `blender/militaires.py` (beta1-assets). Logique pure, testée en natif.
+//! modèle, `modeles/vehicules/<nom>.p24v` de la publication d'assets, et un
+//! fichier pour toutes les constructions, un pour la cargaison, un pour les
+//! épaves (format : `blender/glb.py`, beta1-assets). Logique pure, testée en natif.
 //!
 //! Maillages indexés, normales lissées, coordonnées de texture : un
 //! sous-maillage par matériau, texture peinte (JPEG, répétée) ou couleur unie
 //! (E-01 : jamais de formes à facettes). Repère du modèle en mètres, +X avant,
 //! +Y gauche, +Z haut ; origine au sol au centre de la caisse (véhicules,
 //! hélicoptères), au centre du modèle (avions), à la flottaison (navires). Un
-//! modèle est fait de pièces : la caisse, puis des tourelles, canons et rotors,
-//! chacun tournant autour de son pivot après ses parents. Deux niveaux de
-//! détail : 0 de près, 1 au loin.
+//! modèle est fait de pièces : la caisse, puis des tourelles, canons, rotors,
+//! roues et chenilles, chacun tournant autour de son pivot après ses parents.
+//! Deux niveaux de détail : 0 de près, 1 au loin, où roues et chenilles sont
+//! fondues dans leur parente.
 //!
 //! Les textures sont décodées ici, avec toute leur chaîne de mipmaps (sans
 //! elles, une texture vue de loin scintille) : la lecture est faite en tâche
@@ -25,10 +26,8 @@ use beta1_common::asset::{IdAsset, Place, modele_valide};
 
 use crate::relief::lineaire;
 
-/// Fichier des constructions (HESCO, mur Bremer, conteneurs), même format : grand côté sur X,
-/// origine au centre de l'emprise, au sol.
-pub const CHEMIN_CONSTRUCTIONS: &str = "modeles/constructions.p24v";
-/// Constructions modélisées par le projet (beta1-assets, `blender/constructions.py`), même format.
+/// Constructions (beta1-assets, `blender/constructions.py`), même format : grand côté sur X, origine au centre de
+/// l'emprise, au sol.
 pub const CHEMIN_CONSTRUCTIONS_PROJET: &str = "modeles/constructions-projet.p24v";
 /// Cargaison et piles des dépôts (beta1-assets, `blender/objets.py`), même format.
 pub const CHEMIN_OBJETS_PROJET: &str = "modeles/objets-projet.p24v";
@@ -40,13 +39,15 @@ pub const NIVEAUX: usize = 2;
 const VERSION: u32 = 2;
 /// Garde-fous d'un fichier venu du réseau.
 const MODELES_MAX: u32 = 64;
-const PIECES_MAX: u8 = 32;
+const PIECES_MAX: u8 = 96;
 const SOUS_MAILLAGES_MAX: u8 = 32;
 const TRIANGLES_MAX: u32 = 40_000;
 const TEXTURE_OCTETS_MAX: u32 = 16 << 20;
 const TEXTURE_COTE_MAX: usize = 4096;
 /// Plus loin de son origine que va un modèle (m) : la tour Eiffel en fait 330 de haut.
 const ETENDUE_MAX: f32 = 400.0;
+/// Points de la ligne d'une chenille.
+const LIGNE_MAX: u16 = 512;
 /// Coordonnées de texture au plus (répétées : au-delà de 1).
 const UV_MAX: f32 = 1000.0;
 
@@ -80,6 +81,10 @@ pub enum Role {
     /// Jambe de train ou son logement, repliée d'un quart de tour autour de son axe : vers l'arrière (axe Y)
     /// ou vers l'axe de l'avion (axe X).
     Train,
+    /// Roue, autour de Y : [`Piece::roue`].
+    Roue,
+    /// Chenille, qui tourne le long de sa ligne : [`Piece::courroie`].
+    Chenille,
 }
 
 /// Texture décodée : RGBA 8 bits sRGB, tous les niveaux de mipmaps à la suite
@@ -117,6 +122,23 @@ impl SousMaillage {
     }
 }
 
+/// Ce qui fait rouler une roue ; son maillage est autour de son pivot, qui est son moyeu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Roue {
+    pub rayon: f32,
+    /// Retournée d'un demi-tour autour de Z : le maillage de l'autre côté du véhicule.
+    pub retournee: bool,
+    /// La pièce dont elle reprend le maillage ; `None` : elle a le sien.
+    pub forme: Option<usize>,
+}
+
+/// La ligne d'une chenille (x, z), fermée, de tour direct vu avec +X à droite, et la longueur d'un maillon (m).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Courroie {
+    pub maillon: f32,
+    pub ligne: Vec<[f32; 2]>,
+}
+
 /// Une pièce : rôle, axe de rotation (0 X, 1 Y, 2 Z), parent, pivot, niveaux
 /// (aucun sous-maillage : une pièce vide, qui ne sert que de pivot à ses enfants).
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +150,8 @@ pub struct Piece {
     /// Sens dans lequel tourne une hélice d'avion, d'après le pas de ses pales ([`sens_d_helice`]) : 1 ou -1 autour de
     /// son axe ; 1 pour toute autre pièce.
     pub sens: f32,
+    pub roue: Option<Roue>,
+    pub courroie: Option<Courroie>,
     pub niveaux: [Vec<SousMaillage>; NIVEAUX],
 }
 
@@ -163,9 +187,14 @@ impl Modele {
         self.genre == Genre::Avion && self.pieces.iter().any(|p| p.role == Role::Rotor)
     }
 
-    /// Sommets du niveau `n`, toutes pièces confondues.
-    pub fn points(&self, n: usize) -> impl Iterator<Item = &[f32; 3]> {
-        self.pieces.iter().flat_map(move |p| p.niveaux[n].iter().flat_map(|s| s.positions.iter()))
+    /// Sommets du niveau `n`, toutes pièces confondues, chacune à sa place.
+    pub fn points(&self, n: usize) -> impl Iterator<Item = [f32; 3]> {
+        self.pieces.iter().flat_map(move |p| {
+            // Les sommets d'une roue sont autour de son moyeu.
+            let [x, y, z] = if p.roue.is_some() { p.pivot } else { [0.0; 3] };
+            let s = p.niveaux[n].iter().flat_map(|s| s.positions.iter());
+            s.map(move |q| [q[0] + x, q[1] + y, q[2] + z])
+        })
     }
 }
 
@@ -189,6 +218,10 @@ impl<'a> Lecteur<'a> {
     }
     fn u8(&mut self) -> Result<u8, String> {
         Ok(self.octets(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, String> {
+        let o = self.octets(2)?;
+        Ok(u16::from_le_bytes([o[0], o[1]]))
     }
     fn u32(&mut self) -> Result<u32, String> {
         let o = self.octets(4)?;
@@ -305,6 +338,32 @@ fn niveau(l: &mut Lecteur, materiaux: usize) -> Result<Vec<SousMaillage>, String
     (0..n).map(|_| sous_maillage(l, materiaux)).collect()
 }
 
+/// Ce qui suit le pivot de la roue `k` : son rayon, si elle est retournée, la roue dont elle reprend le maillage.
+fn roue(l: &mut Lecteur, k: usize, pieces: &[Piece]) -> Result<Roue, String> {
+    let rayon = l.flottants(1, ETENDUE_MAX)?[0];
+    let (retournee, forme) = (l.u8()? != 0, l.u8()?);
+    if rayon < 0.01 {
+        return Err(format!("p24v : roue de {rayon} m"));
+    }
+    let forme = (forme != u8::MAX).then_some(usize::from(forme));
+    // Une forme est une roue déjà lue, qui a son propre maillage.
+    if forme.is_some_and(|f| pieces.get(f).and_then(|p| p.roue).is_none_or(|r| r.forme.is_some())) {
+        return Err(format!("p24v : roue {k} : forme inconnue"));
+    }
+    Ok(Roue { rayon, retournee, forme })
+}
+
+/// Ce qui suit le pivot d'une chenille : la longueur d'un maillon et sa ligne.
+fn courroie(l: &mut Lecteur) -> Result<Courroie, String> {
+    let maillon = l.flottants(1, ETENDUE_MAX)?[0];
+    let n = l.u16()?;
+    if maillon < 0.01 || !(3..=LIGNE_MAX).contains(&n) {
+        return Err(format!("p24v : chenille de {n} points, maillon de {maillon} m"));
+    }
+    let v = l.flottants(usize::from(n) * 2, ETENDUE_MAX)?;
+    Ok(Courroie { maillon, ligne: v.as_chunks::<2>().0.to_vec() })
+}
+
 impl Modeles {
     /// Lit un fichier `p24v` (version 2) et décode ses textures ; refuse tout fichier incohérent.
     pub fn lire(b: &[u8]) -> Result<Modeles, String> {
@@ -364,6 +423,8 @@ impl Modeles {
                     2 => Role::Canon,
                     3 => Role::Rotor,
                     4 => Role::Train,
+                    5 => Role::Roue,
+                    6 => Role::Chenille,
                     r => return Err(format!("p24v : {nom}, rôle {r} inconnu")),
                 };
                 let axe = l.u8()?;
@@ -378,10 +439,12 @@ impl Modeles {
                     return Err(format!("p24v : {nom}, axe {axe}"));
                 }
                 let pivot = l.point()?;
+                let roue = if role == Role::Roue { Some(roue(&mut l, k, &pieces)?) } else { None };
+                let courroie = if role == Role::Chenille { Some(courroie(&mut l)?) } else { None };
                 let niveaux = [niveau(&mut l, materiaux.len())?, niveau(&mut l, materiaux.len())?];
                 let helice = role == Role::Rotor && axe == 0;
                 let sens = if helice { sens_d_helice(pivot, &niveaux[0]) } else { 1.0 };
-                pieces.push(Piece { role, axe, parent, pivot, sens, niveaux });
+                pieces.push(Piece { role, axe, parent, pivot, sens, roue, courroie, niveaux });
             }
             m.modeles.push(Modele { nom, genre, materiaux, pieces });
         }
@@ -478,9 +541,37 @@ pub mod tests {
         b
     }
 
+    /// Un véhicule sur deux roues d'un même maillage (tétraèdre), la seconde retournée, et une chenille.
+    pub fn roulant(nom: &str) -> Vec<u8> {
+        let mut b = fichier_de(nom, 0, &[(0, 2, 255, [0.0; 3], 0)]);
+        *b.get_mut(apres_materiaux(nom) - 1).unwrap() = 4;
+        let piece = |b: &mut Vec<u8>, role: u8, pivot: [f32; 3]| {
+            b.extend([role, 1, 0]);
+            b.extend(pivot.iter().flat_map(|x| x.to_le_bytes()));
+        };
+        for (y, retournee, forme) in [(1.0, 0, 255), (-1.0, 1, 1)] {
+            piece(&mut b, 5, [1.5, y, 0.5]);
+            b.extend(0.5f32.to_le_bytes());
+            b.extend([retournee, forme]);
+            if forme == 255 {
+                tetra(&mut b, [0.0; 3], 1);
+            } else {
+                b.push(0);
+            }
+            b.push(0);
+        }
+        piece(&mut b, 6, [0.0; 3]);
+        b.extend(0.2f32.to_le_bytes());
+        b.extend(3u16.to_le_bytes());
+        b.extend([0.0f32, 0.0, 2.0, 0.0, 1.0, 1.0].iter().flat_map(|x| x.to_le_bytes()));
+        tetra(&mut b, [0.0; 3], 1);
+        b.push(0);
+        b
+    }
+
     /// Position du premier octet après les matériaux (rôle de la caisse).
-    fn apres_materiaux() -> usize {
-        12 + 12 + 1 + 1 + 3 + 4 + CARRE.len() + 3 + 4 + 1
+    fn apres_materiaux(nom: &str) -> usize {
+        12 + 1 + nom.len() + 1 + 1 + 3 + 4 + CARRE.len() + 3 + 4 + 1
     }
 
     #[test]
@@ -507,6 +598,34 @@ pub mod tests {
         assert_eq!((s.materiau, s.triangles(), s.positions.len()), (1, 4, 4));
         assert_eq!(s.uv[0], [0.5, 2.5]);
         assert_eq!(h.points(0).count(), 8);
+    }
+
+    #[test]
+    fn roues_et_chenilles() {
+        let bon = roulant("camion");
+        let m = Modeles::lire(&bon).unwrap();
+        let c = m.modele("camion").unwrap();
+        let roue = |forme, retournee| Some(Roue { rayon: 0.5, retournee, forme });
+        assert_eq!(
+            c.pieces.iter().map(|p| p.roue).collect::<Vec<_>>(),
+            [None, roue(None, false), roue(Some(1), true), None]
+        );
+        assert!(c.pieces[2].niveaux[0].is_empty(), "elle reprend le maillage de l'autre");
+        let courroie = c.pieces[3].courroie.as_ref().unwrap();
+        assert_eq!((courroie.maillon, courroie.ligne.len()), (0.2, 3));
+        // Les sommets d'une roue se comptent à la place de son moyeu.
+        assert!(c.points(0).any(|p| p == [1.8, 1.0, 0.5]), "{:?}", c.points(0).collect::<Vec<_>>());
+        // Première roue : rôle, axe, parente, pivot, rayon, retournée, forme.
+        let r = apres_materiaux("camion") + 15 + 2 * (1 + 1 + 4 + 4 * 32 + 4 + 24);
+        assert_eq!(bon[r], 5);
+        let mut nul = bon.clone();
+        nul[r + 15..r + 19].copy_from_slice(&0f32.to_le_bytes());
+        assert!(Modeles::lire(&nul).is_err(), "rayon nul");
+        for forme in [0, 1, 9] {
+            let mut b = bon.clone();
+            b[r + 20] = forme;
+            assert!(Modeles::lire(&b).is_err(), "forme {forme}");
+        }
     }
 
     /// Une pale vers le haut dont le bord d'attaque, à l'avant, est du côté -Y : c'est là qu'elle va, et +Y vers +Z.
@@ -568,7 +687,7 @@ pub mod tests {
         let mut taille = bon.clone();
         taille[genre + 2 + 3..genre + 2 + 7].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(Modeles::lire(&taille).is_err(), "texture trop grande");
-        let p0 = apres_materiaux();
+        let p0 = apres_materiaux("nh90-caiman");
         let mut np = bon.clone();
         np[p0 - 1] = 0;
         assert!(Modeles::lire(&np).is_err(), "sans pièce");

@@ -1,5 +1,5 @@
-//! Un début de partie tel que le vrai serveur l'envoie : le catalogue du jeu, ses textes, la partie officielle ou la vitrine
-//! (un exemplaire de chaque unité). La CI de beta1-server l'enregistre (`examples/partie`) et le publie en release.
+//! Un début de partie tel que le vrai serveur l'envoie : le catalogue du jeu, ses textes, la partie officielle, vue de la
+//! base, de la flotte ou d'ailleurs. La CI de beta1-server l'enregistre (`examples/partie`) et le publie en release.
 
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use beta1_common::protocol::FINGERPRINT;
 /// Le scénario que joue la partie `scene`.
 pub(crate) fn scenario(scene: &str) -> &str {
     match scene {
-        "flotte" => "officiel",
+        "flotte" | "base" => "officiel",
         s => s,
     }
 }

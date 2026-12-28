@@ -7,10 +7,12 @@ use beta1_common::protocol::EpaveVue;
 
 use super::dessin::{Modeles, modele_de};
 use super::*;
-use crate::vehicules::EPAVE;
+use crate::vehicules::{EPAVE, PoseVehicule};
 
 /// Au-delà de cette distance (m) du point visé, une épave ne se dessine pas.
 const LOIN: f32 = 6_000.0;
+/// Ce dont elle repose sur le sol (m) : elle en suit la pente.
+const APPUI: [f32; 2] = [10.0, 5.0];
 
 /// Celles qu'on voit depuis `centre`.
 fn en_vue(epaves: &[EpaveVue], centre: Pos) -> impl Iterator<Item = &EpaveVue> {
@@ -27,18 +29,10 @@ pub(super) fn dessiner(v: &Vue, relief: Option<&Terrain>, state: &ClientState, m
         let id = types.get(usize::from(e.genre)).map(|t| t.id.as_str());
         let modele = modele_de(state, GenreModele::Aeronef, id).filter(|m| modeles.vehicules.a_modele(m));
         let Some(modele) = modele else { continue };
-        modeles.poses.push(crate::vehicules::PoseVehicule {
-            numero: e.numero,
-            voiture: EPAVE,
-            modele,
-            centre: pied(v, relief, e.pos),
-            cap: cap_radians(e.cap),
-            echelle: 1.0,
-            vol: None,
-            tourelle: None,
-            site: None,
-            orientation: None,
-        });
+        let cap = cap_radians(e.cap);
+        let (releve, penche) = pose_au_sol(relief, APPUI, e.pos, cap);
+        let centre = pied(v, relief, e.pos) + Vec3::Z * releve;
+        modeles.poses.push(PoseVehicule { voiture: EPAVE, penche, ..PoseVehicule::new(e.numero, modele, centre, cap) });
     }
 }
 

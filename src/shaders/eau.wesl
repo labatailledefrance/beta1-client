@@ -1,18 +1,21 @@
-// Surface de l'eau, la même pour les tiles (`sol.wesl`) et la mer au large (`mer.wesl`) : vagues qui creusent la normale,
-// fond et caustiques là où l'eau est peu profonde, reflet du monde.
+// Surface de l'eau, la même pour les tiles (`sol.wesl`) et la mer au large (`mer.wesl`) : petites vagues qui creusent la
+// normale, houle (`houle.wesl`) et son écume, fond et caustiques là où l'eau est peu profonde, reflet du monde.
 
 import bevy_pbr::render::{
     mesh_view_bindings::{globals, view},
     pbr_types::PbrInput,
 };
-import beta1_client::shaders::effets::{bruit_du_monde, calme, force_des_caustiques, polir, reflets, relief};
+import beta1_client::shaders::{
+    effets::{bruit_du_monde, calme, force_des_caustiques, polir, reflets, relief},
+    houle::{Surface, surface},
+};
 
 // Ce que l'eau renvoie, dessiné par une caméra renversée (`crate::reflets`) : même place à l'écran que l'eau qui le montre.
 @group(constants::MATERIAL_BIND_GROUP) @binding(122) var miroir: texture_2d<f32>;
 
-// Une houle au point `p` (m, repère du rendu) : sa pente (m par m). `tours` : ses crêtes sur 1 000 m, en nombres entiers,
+// Une petite vague au point `p` (m, repère du rendu) : sa pente (m par m). `tours` : ses crêtes sur 1 000 m, en nombres entiers,
 // pour qu'elle passe d'une tile à l'autre sans couture ; `pas` : taille (m) d'un pixel, où une vague trop courte s'efface.
-fn houle(p: vec2<f32>, tours: vec2<f32>, pente: f32, t: f32, pas: f32) -> vec2<f32> {
+fn vaguelette(p: vec2<f32>, tours: vec2<f32>, pente: f32, t: f32, pas: f32) -> vec2<f32> {
     let n = tours * 0.0062831853;
     let l = length(n);
     let vue = 1.0 - smoothstep(0.5, 1.8, pas * l);
@@ -25,28 +28,46 @@ fn heure() -> f32 {
     return globals.time * (1.0 - 0.6 * calme());
 }
 
-// Pente de la surface au point `p` : six houles de 16 à 1 m, plus ou moins fortes d'une plage à l'autre.
+// Pente des petites vagues au point `p` : six, de 16 à 1 m, plus ou moins fortes d'une plage à l'autre.
 fn vagues(p: vec2<f32>, pas: f32) -> vec2<f32> {
     let t = heure();
-    let longues = houle(p, vec2(37.0, 52.0), 0.05, t, pas) + houle(p, vec2(-83.0, 61.0), 0.05, t, pas);
-    let courtes = houle(p, vec2(151.0, -97.0), 0.05, t, pas) + houle(p, vec2(233.0, 201.0), 0.045, t, pas)
-        + houle(p, vec2(-407.0, 353.0), 0.04, t, pas) + houle(p, vec2(689.0, -541.0), 0.03, t, pas);
+    let longues = vaguelette(p, vec2(37.0, 52.0), 0.05, t, pas) + vaguelette(p, vec2(-83.0, 61.0), 0.05, t, pas);
+    let courtes = vaguelette(p, vec2(151.0, -97.0), 0.05, t, pas) + vaguelette(p, vec2(233.0, 201.0), 0.045, t, pas)
+        + vaguelette(p, vec2(-407.0, 353.0), 0.04, t, pas) + vaguelette(p, vec2(689.0, -541.0), 0.03, t, pas);
     return longues + courtes * (0.5 + bruit_du_monde(p, 40.0, 5));
 }
 
-// Donne au matériau, pour la part `part` d'eau, la surface de l'eau au point `p` : `pas`, la taille d'un pixel (m). De loin,
-// les vagues qu'on ne voit plus une à une étalent l'éclat du soleil.
-fn mouiller(pbr: ptr<function, PbrInput>, p: vec2<f32>, pas: f32, part: f32) {
-    if part <= 0.0 {
-        return;
+// Part d'écume au point `p` de la houle `s` : quand la mer est forte, les crêtes blanchissent, et la mousse qu'elles laissent
+// dérive en plaques. `pas` : taille (m) d'un pixel, où son grain se fond.
+fn ecume(p: vec2<f32>, s: Surface, pas: f32) -> f32 {
+    let mer = smoothstep(1.2, 4.0, s.force);
+    if mer <= 0.0 {
+        return 0.0;
     }
-    let eau = normalize(vec3(-vagues(p, pas), 1.0));
-    (*pbr).N = normalize(mix((*pbr).N, eau, part * relief()));
+    let fin = 0.6 * bruit_du_monde(p, 2.0, 8) + 0.4 * bruit_du_monde(p, 0.5, 9);
+    let grain = mix(fin, 0.5, smoothstep(0.4, 2.0, pas));
+    let crete = smoothstep(0.75, 1.35, s.crete + 1.4 * (grain - 0.5));
+    let plaque = smoothstep(0.55, 0.85, bruit_du_monde(p, 12.5, 10)) * smoothstep(0.5, 0.75, grain);
+    return mer * max(crete, 0.45 * plaque);
+}
+
+// Donne au matériau, pour la part `part` d'eau, la surface de l'eau au point `p` : `pas`, la taille d'un pixel (m). De loin,
+// les vagues qu'on ne voit plus une à une étalent l'éclat du soleil. Rend la part d'écume, qui ne reflète rien.
+fn mouiller(pbr: ptr<function, PbrInput>, p: vec2<f32>, pas: f32, part: f32) -> f32 {
+    if part <= 0.0 {
+        return 0.0;
+    }
+    let s = surface(p, distance(view.world_position, (*pbr).world_position.xyz), pas);
+    let eau = normalize(vec3(-vagues(p, pas) * relief() - s.pente, 1.0));
+    (*pbr).N = normalize(mix((*pbr).N, eau, part * max(relief(), step(0.001, s.force))));
+    let blanc = part * ecume(p, s, pas);
     var lisse = *pbr;
     polir(&lisse, 0.16 + 0.3 * smoothstep(0.1, 3.0, pas) + 0.2 * calme(), 1.0);
     (*pbr).material.perceptual_roughness =
-        mix((*pbr).material.perceptual_roughness, lisse.material.perceptual_roughness, part);
+        mix(mix((*pbr).material.perceptual_roughness, lisse.material.perceptual_roughness, part), 1.0, blanc);
     (*pbr).material.reflectance = mix((*pbr).material.reflectance, lisse.material.reflectance, part);
+    (*pbr).material.base_color = mix((*pbr).material.base_color, vec4(0.62, 0.68, 0.7, 1.0), 0.85 * blanc);
+    return blanc;
 }
 
 // Lumière que les vagues concentrent sur le fond, en filets qui bougent : 0 entre eux, 1 au plus vif.

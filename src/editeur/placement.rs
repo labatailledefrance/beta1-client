@@ -12,11 +12,12 @@
 use std::sync::OnceLock;
 
 use beta1_common::catalogue::{Catalogue, cap_scenario};
-use beta1_common::formation::{deploiement, groupes};
+use beta1_common::formation::{deploiement, espacees, groupes};
 use beta1_common::geo::Pos;
 
 use super::document::{Detail, Document, Id, Lieu, Objet, lieu_de, pos_de};
 use super::flotte::appontages;
+use super::places::{Place, vues_de};
 use super::types::Types;
 
 /// Côté d'une case du terrain (m).
@@ -38,36 +39,24 @@ fn ordre(cap: u8) -> &'static [(i32, i32)] {
     ORDRES[usize::from(cap)].get_or_init(|| beta1_common::formation::cases(cap, RAYON_DEPLOIEMENT).into_boxed_slice())
 }
 
-/// Places de `n` membres autour de `centre`, à `ecart` m au moins les unes des autres,
-/// la formation tournée du cap `cap` (1/256 de tour depuis l'est), comme le serveur sur un
-/// sol entièrement praticable ; dans la tile du centre.
-pub fn places(centre: Pos, n: usize, ecart: f32, cap: u8) -> Vec<Pos> {
-    let mut places: Vec<Pos> = Vec::with_capacity(n);
+/// Places de membres aux écarts `ecarts` (m) autour de `centre`, dans l'ordre, la formation tournée du cap `cap`
+/// (1/256 de tour depuis l'est), comme le serveur sur un sol entièrement praticable
+/// (`beta1_common::formation::espacees`) ; dans la tile du centre.
+pub fn places(centre: Pos, ecarts: &[f32], cap: u8) -> Vec<Pos> {
     let (i0, j0) = (((centre.local[0] + 500.0) / CASE) as i32, ((centre.local[1] + 500.0) / CASE) as i32);
-    for &(di, dj) in ordre(cap) {
-        let (i, j) = (i0 + di, j0 + dj);
-        if !(0..GRID).contains(&i) || !(0..GRID).contains(&j) {
-            continue;
-        }
-        let local = [(i as f32 + 0.5) * CASE - 500.0, (j as f32 + 0.5) * CASE - 500.0];
-        let q = Pos { tile: centre.tile, local };
-        if places.iter().any(|x| x.distance(q) < ecart) {
-            continue;
-        }
-        places.push(q);
-        if places.len() == n {
-            break;
-        }
-    }
-    while places.len() < n {
-        let k = places.len() as f32;
-        places.push(centre.offset([0.0, -k * CASE.max(ecart)]));
+    let dedans = |di: i32, dj: i32| (0..GRID).contains(&(i0 + di)) && (0..GRID).contains(&(j0 + dj));
+    let milieu = |k: i32| (k as f32 + 0.5) * CASE - 500.0;
+    let cases = espacees(ordre(cap), ecarts, dedans).into_iter();
+    let mut places: Vec<Pos> =
+        cases.map(|(di, dj)| Pos { tile: centre.tile, local: [milieu(i0 + di), milieu(j0 + dj)] }).collect();
+    for ecart in &ecarts[places.len()..] {
+        places.push(centre.offset([0.0, -(places.len() as f32) * CASE.max(*ecart)]));
     }
     places
 }
 
-/// Un membre posé : son type (identifiant d'un objet `unite`) et sa place.
-pub(super) type Membre<'a> = (&'a str, Pos);
+/// Un membre posé : son type (identifiant d'un objet `unite`), sa place et son cap (1/256 de tour depuis l'est).
+pub(super) type Membre<'a> = (&'a str, Pos, u8);
 
 /// Membres d'un groupe et leurs places autour de `centre`, comme le serveur sur un sol dégagé, tournés du cap `cap`
 /// (1/256 de tour depuis l'est).
@@ -77,9 +66,15 @@ pub(super) fn membres<'a>(
     membres: impl Iterator<Item = &'a str> + Clone,
     cap: u8,
 ) -> Vec<Membre<'a>> {
-    let ecart = membres.clone().map(|m| types.unites.get(m).map_or(ECART_FORMATION, |t| t.ecart)).fold(0.0, f32::max);
-    let places = places(centre, membres.clone().count(), ecart, cap);
-    membres.zip(places).collect()
+    let ecarts: Vec<f32> = membres.clone().map(|m| types.unites.get(m).map_or(ECART_FORMATION, |t| t.ecart)).collect();
+    let places = places(centre, &ecarts, cap);
+    membres.zip(places).map(|(m, p)| (m, p, cap)).collect()
+}
+
+/// Où est un groupe d'une formation posée en `centre`, et son cap, d'après la place que lui donne le scénario.
+fn a_sa_place(centre: Pos, p: &Place) -> Option<(Pos, u8)> {
+    let l = lieu_de(centre);
+    Some((pos_de(Lieu { x: l.x + p.ecart[0], y: l.y + p.ecart[1], ..l })?, cap_scenario(p.cap)))
 }
 
 /// Membres que pose un objet du document, et leurs places : ceux d'un groupe, ou de tous les groupes d'une
@@ -93,14 +88,14 @@ pub(super) fn troupes<'a>(
 ) -> Vec<Membre<'a>> {
     match detail {
         Detail::Groupe { membres: m, .. } => membres(types, centre, m.iter().map(String::as_str), cap),
-        Detail::Formation { modele, .. } => {
+        Detail::Formation { modele, places, .. } => {
             let Some((c, t)) = c.zip(types.formations.get(modele)) else { return Vec::new() };
-            groupes(c, t.indice, centre, cap)
-                .into_iter()
-                .flat_map(|(p, unites)| {
-                    membres(types, p, unites.iter().filter_map(|u| c.unite(*u)).map(|u| u.id.as_str()), cap)
-                })
-                .collect()
+            let mut v = Vec::new();
+            for (k, (p, unites)) in groupes(c, t.indice, centre, cap).into_iter().enumerate() {
+                let (p, cap) = places.get(k).and_then(|x| a_sa_place(centre, x)).unwrap_or((p, cap));
+                v.extend(membres(types, p, unites.iter().filter_map(|u| c.unite(*u)).map(|u| u.id.as_str()), cap));
+            }
+            v
         }
         _ => Vec::new(),
     }
@@ -117,7 +112,7 @@ pub(super) fn prises(doc: &Document, c: Option<&Catalogue>, types: &Types) -> Ve
         }
         let Some(p) = pos_de(o.lieu) else { continue };
         v.push((o.id, p));
-        v.extend(troupes(c, types, &o.detail, p, cap_scenario(o.cap)).into_iter().map(|(_, q)| (o.id, q)));
+        v.extend(troupes(c, types, &o.detail, p, cap_scenario(o.cap)).into_iter().map(|(_, q, _)| (o.id, q)));
     }
     v
 }
@@ -125,19 +120,36 @@ pub(super) fn prises(doc: &Document, c: Option<&Catalogue>, types: &Types) -> Ve
 /// Ce qui remplace une formation qu'on décompose : ses membres directs en un groupe, et chacune de ses subordonnées,
 /// à la place où la formation les posait ; `None` si elle n'a pas de subordonnées.
 pub(super) fn morceaux(c: &Catalogue, types: &Types, o: &Objet) -> Option<Vec<(Lieu, f64, Detail)>> {
-    let Detail::Formation { modele, regiment, rayon_degage, a_bord } = &o.detail else { return None };
+    let Detail::Formation { modele, regiment, rayon_degage, a_bord, places } = &o.detail else { return None };
     let t = types.formations.get(modele).filter(|t| t.decomposable)?;
-    let d = deploiement(c, t.indice, pos_de(o.lieu)?, cap_scenario(o.cap))?;
+    let cap = cap_scenario(o.cap);
+    let d = deploiement(c, t.indice, pos_de(o.lieu)?, cap)?;
     let (regiment, rayon_degage, a_bord) = (regiment.clone(), *rayon_degage, a_bord.clone());
+    // Les places que le scénario donne, dans l'ordre : le commandement prend la première, chacune les siennes.
+    let mut reste = places.as_slice();
+    let mut prendre = |n: usize| {
+        let (siennes, suite) = reste.split_at(n.min(reste.len()));
+        reste = suite;
+        siennes
+    };
+    let ailleurs = |ecart: [f64; 2]| Lieu { x: o.lieu.x + ecart[0], y: o.lieu.y + ecart[1], ..o.lieu };
     let mut v = Vec::with_capacity(d.subordonnees.len() + 1);
     if !d.membres.is_empty() {
         let membres = d.membres.iter().filter_map(|u| c.unite(*u)).map(|u| u.id.clone()).collect();
         let groupe = Detail::Groupe { membres, regiment: regiment.clone(), rayon_degage, a_bord: a_bord.clone() };
-        v.push((lieu_de(d.commandement), o.cap, groupe));
+        let place = prendre(1).first().map(|p| (ailleurs(p.ecart), p.cap));
+        let (lieu, cap) = place.unwrap_or((lieu_de(d.commandement), o.cap));
+        v.push((lieu, cap, groupe));
     }
     for (m, p) in d.subordonnees {
         let (modele, regiment, a_bord) = (c.formation(m)?.id.clone(), regiment.clone(), a_bord.clone());
-        v.push((lieu_de(p), o.cap, Detail::Formation { modele, regiment, rayon_degage, a_bord }));
+        let siens = groupes(c, m, p, cap).len();
+        let siennes = prendre(siens);
+        // Placée entière, elle est là où est son premier groupe ; sinon, à sa place du dispositif.
+        let premier = siennes.first().filter(|_| siennes.len() == siens).map(|p| ailleurs(p.ecart));
+        let lieu = premier.unwrap_or_else(|| lieu_de(p));
+        let places = vues_de(siennes, [lieu.x - o.lieu.x, lieu.y - o.lieu.y]);
+        v.push((lieu, o.cap, Detail::Formation { modele, regiment, rayon_degage, a_bord, places }));
     }
     Some(v)
 }
@@ -209,7 +221,7 @@ y = 6848500.0
         let cap = cap_scenario(o.cap);
         let v = troupes(Some(&c), &types, &o.detail, p, cap);
         assert_eq!(v.len(), 10);
-        assert_eq!(v.iter().filter(|(u, _)| *u == "fusilier").count(), 6);
+        assert_eq!(v.iter().filter(|(u, _, _)| *u == "fusilier").count(), 6);
         // Face à l'est : le chef derrière le premier rang, donc à l'ouest du point.
         assert_eq!(v[0].0, "chef-de-groupe");
         assert!(p.vector_to(v[0].1)[0] < -15.0, "{:?}", p.vector_to(v[0].1));
@@ -229,7 +241,7 @@ y = 6848500.0
             for o in doc.objets() {
                 let p = pos_de(o.lieu).unwrap();
                 let troupes = troupes(Some(&c), &types, &o.detail, p, cap_scenario(o.cap));
-                v.extend(troupes.into_iter().map(|(u, q)| (u.to_owned(), q.local.map(|x| x.round() as i32))));
+                v.extend(troupes.into_iter().map(|(u, q, _)| (u.to_owned(), q.local.map(|x| x.round() as i32))));
             }
             v.sort();
             v
@@ -251,13 +263,44 @@ y = 6848500.0
         assert_eq!(Document::lire(&t).unwrap().objets(), doc.objets());
     }
 
+    /// Une formation dont le scénario place les groupes un par un : chacun où il le dit, à son cap, avant comme
+    /// après l'avoir décomposée.
+    #[test]
+    fn une_formation_placee_groupe_par_groupe() {
+        let places = "places = [\n  { x = 5.0, y = 5.0, cap = 90.0, ordre = { batir = { x = 1.0, y = 2.0 } } },\n  \
+                      { x = 101.0, y = 1.0 },\n  { x = 201.0, y = 1.0, cap = 180.0 },\n  { x = 301.0, y = 1.0 },\n]\n";
+        let texte = SECTION.replacen("regiment = \"ri-126\"\n", &format!("regiment = \"ri-126\"\n{places}"), 1);
+        let c = catalogue();
+        let types = Types::du_catalogue(&c, |_, _| None);
+        let mut doc = Document::lire(&texte).unwrap();
+        let section = doc.objets()[0].clone();
+        // Les chefs des groupes : le premier homme de chacun est sur la case de sa place.
+        let chefs = |doc: &Document| {
+            let mut v: Vec<([i32; 2], u8)> = Vec::new();
+            for o in doc.objets().iter().filter(|o| o.lieu.x < 103_400.0) {
+                let troupes = troupes(Some(&c), &types, &o.detail, pos_de(o.lieu).unwrap(), cap_scenario(o.cap));
+                let chefs = troupes.into_iter().filter(|(u, _, _)| *u == "chef-de-groupe");
+                v.extend(chefs.map(|(_, q, cap)| (q.local.map(|x| x.floor() as i32), cap)));
+            }
+            v.sort_unstable();
+            v
+        };
+        let attendus = [([5, 5], 0), ([101, 1], NORD), ([201, 1], 192), ([301, 1], NORD)];
+        assert_eq!(chefs(&doc), attendus);
+        let m = morceaux(&c, &types, &section).unwrap();
+        doc.decomposer(section.id, &m).unwrap();
+        assert_eq!(chefs(&doc), attendus);
+        // L'ordre du commandement le suit.
+        assert_eq!(doc.texte().matches("ordre = { batir").count(), 1, "{}", doc.texte());
+    }
+
     fn centre() -> Pos {
         Pos { tile: TileId { ix: 102, iy: 6848 }, local: [-49.3, 10.2] }
     }
 
     #[test]
     fn soldats_en_anneaux_autour_de_la_case_du_centre() {
-        let p = places(centre(), 3, ECART_FORMATION, NORD);
+        let p = places(centre(), &[ECART_FORMATION; 3], NORD);
         // Case du centre : (225, 255), centre de case (-49, 11).
         assert_eq!(p[0].local, [-49.0, 11.0]);
         // Puis l'anneau 1 dans l'ordre du serveur, à 3 m au moins : (-1, -1) est à 2,8 m, refusé.
@@ -267,7 +310,7 @@ y = 6848500.0
 
     #[test]
     fn vehicules_a_leur_ecart() {
-        let p = places(centre(), 9, 12.0, NORD);
+        let p = places(centre(), &[12.0; 9], NORD);
         for (k, a) in p.iter().enumerate() {
             for b in &p[k + 1..] {
                 assert!(a.distance(*b) >= 12.0);
@@ -281,7 +324,7 @@ y = 6848500.0
     fn hors_de_la_tile_en_ligne_derriere() {
         // Au bord de la tile : les cases de la tile voisine ne comptent pas (comme au serveur).
         let bord = Pos { tile: TileId { ix: 0, iy: 0 }, local: [499.0, 499.0] };
-        let p = places(bord, 2, 0.0, NORD);
+        let p = places(bord, &[0.0; 2], NORD);
         assert_eq!(p[0].local, [499.0, 499.0]);
         assert_eq!(p.len(), 2);
     }
@@ -289,7 +332,8 @@ y = 6848500.0
     #[test]
     fn formation_tournee_avec_le_cap() {
         // Vers l'ouest (un quart de tour depuis le nord) : chaque place tournée autour de la case du centre.
-        let (nord, ouest) = (places(centre(), 6, ECART_FORMATION, NORD), places(centre(), 6, ECART_FORMATION, 128));
+        let six = [ECART_FORMATION; 6];
+        let (nord, ouest) = (places(centre(), &six, NORD), places(centre(), &six, 128));
         let c = nord[0];
         assert_eq!(ouest[0], c);
         for (a, b) in nord.iter().zip(&ouest) {

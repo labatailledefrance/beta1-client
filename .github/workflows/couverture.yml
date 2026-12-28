@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   couverture:
-    uses: labatailledefrance/.github/.github/workflows/couverture.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
+    uses: labatailledefrance/.github/.github/workflows/couverture.yml@dc429d22e45d06b72e8643a03884198235ed2d19 # v2.14.0
     with:
       # En-têtes d'ALSA, comme pour la CI.
       paquets: libasound2-dev
@@ -17,9 +17,9 @@ jobs:
       # Le jeu d'essai de la chaîne, et les parties enregistrées par la CI du serveur.
       donnees: |
         https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-71a8ea8afade/essai-brest.tar.zst
-        https://github.com/labatailledefrance/beta1-server/releases/download/partie-8b9bc5aa6931/essai-partie.tar.zst
+        https://github.com/labatailledefrance/beta1-server/releases/download/partie-4946376ca3ae/essai-partie.tar.zst
       donnees-sha256: |
         e097f05e094d22b943ab655b0028d6433cf46a0de1079bcae27ee3a8793af9b3
-        862a24ae8f74281de0257d1bf3cf5f10b79b8fafaa6415b2a42051176661f596
+        b5d082ef6aabc47e6bd7f513af018ff63df8a08923bde2b5af56e2abce60c10b
     permissions:
       contents: read

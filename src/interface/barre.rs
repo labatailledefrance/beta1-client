@@ -1,19 +1,17 @@
-//! Menus de la barre des affichages (D-04) : **Organigramme** ([`super::organigramme`]), **Encyclopédie**
-//! ([`super::encyclopedie`]),
-//! **Prévisions** (météo, marées et lune, [`super::previsions`]), **Territoires** (métropole et outre-mer : la caméra y vole) et **Filtres** (couches et
-//! catégories de lieux, C-02). Un menu s'ouvre au-dessus de son bouton, un seul à la fois ; il se
-//! ferme par le même bouton, Échap ou un clic ailleurs.
+//! Menus de la barre des affichages (D-04) : **Filtres** (couches et catégories de lieux, C-02), **Encyclopédie**
+//! ([`super::encyclopedie`]), **Prévisions** (météo, marées et lune, [`super::previsions`]), **Organigramme**
+//! ([`super::organigramme`]) et **Territoires** (métropole et outre-mer : la caméra y vole). Un menu s'ouvre au-dessus de
+//! son bouton, un seul à la fois ; il se ferme par le même bouton, Échap ou un clic ailleurs.
 //!
-//! Le contenu des deux derniers vient des autres modules, qui le posent dans [`Contenu`] : les
+//! Le contenu de Filtres et de Territoires vient des autres modules, qui le posent dans [`Contenu`] : les
 //! territoires de `app`, les couches de [`crate::calques`], les lieux de [`crate::carte_lieux`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::defilement::{self, MARGE};
-use super::{Affichage, BARRE, Encombre, panneau};
+use super::{A_DROITE, Affichage, BARRE, Encombre, panneau};
 use crate::charte::{interieur, titre};
-use crate::options::Action;
 
 /// Un menu de la barre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +93,7 @@ fn apres(ouvert: Option<MenuBarre>, geste: Geste) -> Option<MenuBarre> {
     }
 }
 
-/// Bouton, F6 (Filtres), F7 (Encyclopédie), F8 (Prévisions), F9 (Organigramme), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
+/// Bouton d'un menu, sa touche (F6 à F10), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
 pub(super) fn basculer(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
@@ -107,13 +105,7 @@ pub(super) fn basculer(
 ) {
     let clic = souris.just_pressed(MouseButton::Left);
     let bouton = boutons.iter().find(|(_, r)| clic && r.cursor_over).map(|(b, _)| b.0);
-    let raccourcis = [
-        (Action::Filtres, MenuBarre::Filtres),
-        (Action::Encyclopedie, MenuBarre::Encyclopedie),
-        (Action::Previsions, MenuBarre::Previsions),
-        (Action::Organigramme, MenuBarre::Organigramme),
-    ];
-    let touche = raccourcis.iter().find(|x| touches.juste(x.0, &clavier)).map(|x| x.1);
+    let touche = A_DROITE.iter().find(|x| touches.juste(x.3, &clavier)).and_then(|x| x.0);
     let geste = if let Some(m) = touche.or(bouton) {
         Geste::Bouton(m)
     } else {
@@ -206,6 +198,36 @@ mod tests {
             w.spawn((BoutonMenu(Territoires), dessus()));
         });
         assert_eq!(v, Some(Territoires));
+    }
+
+    /// Menu ouvert après avoir pressé la touche `k`, aucun ne l'étant.
+    fn touche(k: KeyCode) -> Option<MenuBarre> {
+        let mut w = World::new();
+        w.init_resource::<ButtonInput<KeyCode>>();
+        w.init_resource::<ButtonInput<MouseButton>>();
+        w.insert_resource(crate::options::Touches::default());
+        w.init_resource::<MenuOuvert>();
+        w.resource_mut::<ButtonInput<KeyCode>>().press(k);
+        w.run_system_once(basculer).unwrap();
+        w.resource::<MenuOuvert>().0
+    }
+
+    #[test]
+    fn la_barre_est_dans_l_ordre_de_ses_touches() {
+        use KeyCode::{F1, F2, F3, F4, F5, F6, F7, F8, F9, F10};
+        let gauche = Affichage::TOUS.map(|x| (x.2, x.3));
+        let droite = A_DROITE.map(|x| (x.2, x.3));
+        let boutons = gauche.into_iter().chain(droite);
+        let mut lus = 0;
+        for ((etiquette, action), k) in boutons.zip([F1, F2, F3, F4, F5, F6, F7, F8, F9, F10]) {
+            assert_eq!(action.defaut(), [Some(k), None], "{etiquette}");
+            assert_eq!(etiquette, format!("{k:?}"));
+            lus += 1;
+        }
+        assert_eq!(lus, 10);
+        for (menu, nom, _, action) in A_DROITE {
+            assert_eq!(action.defaut()[0].and_then(touche), menu, "{nom}");
+        }
     }
 
     #[test]

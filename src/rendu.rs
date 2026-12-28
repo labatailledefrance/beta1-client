@@ -27,6 +27,7 @@ use beta1_common::geo::TileId;
 
 use crate::batiments::ALLUMEES;
 use crate::effets;
+use crate::houle;
 use crate::matieres::{self, Matieres};
 use crate::modeles_arbres::COUCHES_MAX;
 use crate::relief_fin;
@@ -383,6 +384,11 @@ pub struct SolExt {
     /// Effets allumés ([`crate::effets::tampon`]).
     #[storage(120, read_only, visibility(fragment))]
     pub effets: Handle<ShaderBuffer>,
+    /// Vagues de la houle, et où elles s'abritent ([`crate::houle`]).
+    #[storage(123, read_only, visibility(vertex, fragment))]
+    pub houle: Handle<ShaderBuffer>,
+    #[storage(124, read_only, visibility(vertex, fragment))]
+    pub agitation: Handle<ShaderBuffer>,
 }
 
 /// Distances (m) de l'œil où le relief de 1 m commence à s'effacer, et où il a disparu.
@@ -419,6 +425,8 @@ impl SolExt {
             pentes: None,
             miroir: effets::miroir(),
             effets: effets::tampon(),
+            houle: houle::tampon(),
+            agitation: houle::agitation(),
         }
     }
 
@@ -436,6 +444,12 @@ impl SolExt {
 }
 
 impl MaterialExtension for SolExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/houle_sommets.wesl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/houle_sommets.wesl".into()
+    }
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/sol.wesl".into()
     }
@@ -652,9 +666,28 @@ pub struct MerExt {
     /// Effets allumés ([`crate::effets::tampon`]).
     #[storage(120, read_only, visibility(fragment))]
     pub effets: Handle<ShaderBuffer>,
+    /// Vagues de la houle, et où elles s'abritent ([`crate::houle`]).
+    #[storage(123, read_only, visibility(vertex, fragment))]
+    pub houle: Handle<ShaderBuffer>,
+    #[storage(124, read_only, visibility(vertex, fragment))]
+    pub agitation: Handle<ShaderBuffer>,
+}
+
+impl MerExt {
+    /// Mer de cette `teinte` linéaire.
+    pub fn new(teinte: Vec4) -> MerExt {
+        let (miroir, effets) = (effets::miroir(), effets::tampon());
+        MerExt { teinte, miroir, effets, houle: houle::tampon(), agitation: houle::agitation() }
+    }
 }
 
 impl MaterialExtension for MerExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/houle_sommets.wesl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/houle_sommets.wesl".into()
+    }
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/mer.wesl".into()
     }
@@ -937,6 +970,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/modele.wesl");
         bevy::asset::embedded_asset!(app, "shaders/mer.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/houle_sommets.wesl");
         bevy::asset::embedded_asset!(app, "shaders/halos.wesl");
         bevy::asset::embedded_asset!(app, "shaders/jets.wesl");
         app.add_plugins((

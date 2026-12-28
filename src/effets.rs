@@ -142,6 +142,7 @@ pub struct EffetsPlugin;
 impl Plugin for EffetsPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "shaders/effets.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/houle.wesl");
         bevy::shader::load_shader_library!(app, "shaders/eau.wesl");
         bevy::shader::load_shader_library!(app, "shaders/matieres.wesl");
         // Le tampon existe avant le premier matériau, qui l'attendrait.

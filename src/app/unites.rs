@@ -9,8 +9,9 @@ use beta1_common::affichage::GenreModele;
 use beta1_common::geo::cap_radians;
 use beta1_common::protocol::{U_MORDUE, UniteVue};
 
-use super::dessin::{ANNEAU_PIEDS, Modeles, dessiner_tirs, modele_de, modele_unite};
+use super::dessin::{ANNEAU_PIEDS, HAUTEUR_TOURELLE, Modeles, dessiner_tirs, modele_de, modele_unite};
 use super::gestes::Scene;
+use super::roulages::Roulages;
 use super::*;
 use crate::charte::{AMI, CUIVRE, PAPIER};
 use crate::extrapolation::Extrapolation;
@@ -18,7 +19,7 @@ use crate::fantassins::{DEFAUT, Geste, PoseFantassin};
 use crate::liseres;
 use crate::mesure::chronometrer;
 use crate::selection::{RAYON_VEHICULE, rayon_vehicule};
-use crate::vehicules::{PoseVehicule, SITE_ROUTE, SITE_TIR};
+use crate::vehicules::{PoseVehicule, SITE_TIR};
 
 /// Ce qu'il faut savoir pour dessiner les unités, le même pour toutes.
 pub(super) struct Unites<'a> {
@@ -28,6 +29,7 @@ pub(super) struct Unites<'a> {
     pub state: &'a ClientState,
     pub extrapolation: &'a Extrapolation,
     pub sel: &'a SelectionRes,
+    pub roulages: &'a Roulages,
     /// Anneaux sous celles qui ne sont pas choisies (calque).
     pub cercles: bool,
 }
@@ -38,8 +40,8 @@ impl Unites<'_> {
         let Unites { v, relief, state, .. } = *self;
         let pt = |p: Pos| pied(v, relief, p);
         let scene = chronometrer!("app::dessin : gestes", Scene::de(state, relief.is_some(), serveur));
-        // Où l'on tire baissé, et la hauteur du canon.
-        let mut baisses: Vec<(Pos, f32)> = Vec::new();
+        // Où l'on tire baissé ou d'un véhicule, et son canon au-dessus des pieds ou des roues.
+        let mut canons: Vec<(Pos, Vec3)> = Vec::new();
         let tours = crate::postes::Tours::vues(relief, state);
         for u in &state.unites {
             let hauteur = tours.hauteur(u.pos) + crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref());
@@ -51,17 +53,18 @@ impl Unites<'_> {
                     self.vers_le_but(u, pieds, gizmos);
                 }
             } else if u.vehicule.is_some() {
-                self.vehicule(u, pieds, modeles, gizmos);
+                let penche = self.vehicule(u, pieds, modeles, gizmos);
+                canons.push((u.pos, Vec3::Z * hauteur + penche * Vec3::Z * HAUTEUR_TOURELLE));
             } else {
                 let vitesse = self.extrapolation.mouvement(u.numero).map_or(0.0, |m| m.vitesse);
                 let types = state.catalogue.as_ref().map(|c| c.unites());
                 let infirmier = types.and_then(|t| t.get(usize::from(u.genre))).is_some_and(|t| t.infirmier);
                 let geste = scene.geste(u, vitesse, infirmier, hauteur > 0.0);
-                baisses.extend(geste.canon().map(|h| (u.pos, h)));
+                canons.extend(geste.canon().map(|h| (u.pos, Vec3::Z * h)));
                 self.soldat(u, pieds, geste, modeles, gizmos);
             }
         }
-        let d_ou = (&pt, &tours, &*baisses);
+        let d_ou = (&pt, &tours, &*canons);
         chronometrer!("app::dessin : tirs", dessiner_tirs(state, serveur, d_ou, modeles.jets, gizmos));
     }
 
@@ -74,10 +77,13 @@ impl Unites<'_> {
     }
 
     /// Le véhicule `u`, ses roues en `roues` : son modèle s'il est prêt (posé par `vehicules`), sinon un rectangle de 7 × 3 m et un trait
-    /// vers l'avant.
-    fn vehicule(&self, u: &UniteVue, roues: Vec3, modeles: &mut Modeles, gizmos: &mut Gizmos) {
+    /// vers l'avant. Il suit la pente sous ses roues, et rend son inclinaison.
+    fn vehicule(&self, u: &UniteVue, roues: Vec3, modeles: &mut Modeles, gizmos: &mut Gizmos) -> Quat {
         let state = self.state;
-        let c = roues + Vec3::Z * TRACES;
+        let roulage = self.roulages.de(u.numero).copied();
+        let roues = roues + Vec3::Z * roulage.map_or(0.0, |r| r.releve);
+        let penche = roulage.map_or(Quat::IDENTITY, |r| r.penche(self.cap(u)));
+        let c = roues + penche * Vec3::Z * TRACES;
         // De loin, une taille minimale à l'écran.
         let k = (PIXELS_VEHICULE * self.v.echelle / RAYON_VEHICULE).max(1.0);
         let cap = self.cap(u);
@@ -86,16 +92,12 @@ impl Unites<'_> {
             Some(modele) => {
                 let (tourelle, site) = self.pointage(u);
                 modeles.poses.push(PoseVehicule {
-                    numero: u.numero,
-                    voiture: 0,
-                    modele,
-                    centre: roues,
-                    cap,
                     echelle: k,
-                    vol: None,
                     tourelle,
                     site,
-                    orientation: None,
+                    penche,
+                    roulage,
+                    ..PoseVehicule::new(u.numero, modele, roues, cap)
                 })
             }
             None => {
@@ -106,25 +108,26 @@ impl Unites<'_> {
             }
         }
         let r = rayon_vehicule(state.catalogue.as_ref(), u.genre) * k;
+        let sol = Isometry3d::new(c, penche);
         if self.choisie(u) {
-            gizmos.circle(Isometry3d::from_translation(c), r * 1.3, PAPIER).resolution(20);
+            gizmos.circle(sol, r * 1.3, PAPIER).resolution(20);
             if let Some(b) = self.vers_le_but(u, c, gizmos) {
                 gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), PAPIER);
             }
         } else if self.cercles {
-            gizmos.circle(Isometry3d::from_translation(c), r * 1.15, AMI).resolution(20);
+            gizmos.circle(sol, r * 1.15, AMI).resolution(20);
         }
+        penche
     }
 
-    /// Cap de la tourelle du véhicule `u` et site de son canon (rad) : celui de l'artillerie est au-dessus de la cabine en
-    /// route, pointé vers le coup, haut, tant qu'elle tire.
+    /// Cap de la tourelle du véhicule `u` et site de son canon (rad) : celui de l'artillerie se pointe vers le coup, haut,
+    /// tant qu'elle tire ; en route, il reste à la pose du modèle.
     fn pointage(&self, u: &UniteVue) -> (Option<f32>, Option<f32>) {
         let tourelle = u.tourelle.map(cap_radians);
         let artillerie = self.state.catalogue.as_ref().is_some_and(|cat| crate::state::artillerie(cat, u.genre));
         match (artillerie, self.state.pointages.get(&u.numero)) {
             (true, Some(&(cap_tir, _))) => (Some(cap_tir), Some(SITE_TIR)),
-            (true, None) => (tourelle, Some(SITE_ROUTE)),
-            (false, _) => (tourelle, None),
+            _ => (tourelle, None),
         }
     }
 
@@ -139,7 +142,8 @@ impl Unites<'_> {
         if modeles.fantassins.a_modele(personnage) {
             let modele = personnage.to_owned();
             let pente = if geste.allonge() { self.pente(u.pos, geste.cap().unwrap_or(cap)) } else { 0.0 };
-            let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds, cap, pente, geste };
+            let penche = Quat::IDENTITY;
+            let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds, cap, pente, penche, geste };
             modeles.poses_fantassins.push(pose);
             if !self.cercles {
                 // Le personnage seul.

@@ -68,9 +68,11 @@ mod epaves;
 pub(crate) mod essai;
 mod fondu;
 mod gestes;
+mod houle;
 mod jets;
 mod liaison;
 mod occupants;
+mod roulages;
 mod souris;
 mod suspendu;
 mod trains;
@@ -82,8 +84,10 @@ pub(crate) use camera::*;
 pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
+pub(crate) use houle::agiter;
 use liaison::*;
 pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande};
+pub(crate) use roulages::pose_au_sol;
 pub(crate) use souris::*;
 
 /// Ce que lance l'application : le jeu, ou l'éditeur de scénario ([`crate::editeur`]).
@@ -272,6 +276,7 @@ fn ressources(app: &mut App) {
         .init_resource::<OuvertureRes>()
         .init_resource::<IntroductionRes>()
         .init_resource::<Extrapolees>()
+        .init_resource::<roulages::Roulages>()
         .init_resource::<TempsDuJeu>()
         .init_resource::<Designation>()
         .init_resource::<Eclats>()
@@ -336,7 +341,12 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
         (crate::foule::FoulePlugin, crate::fantassins::FantassinsPlugin, crate::icones::IconesPlugin),
         (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin, crate::ports::PortsPlugin),
         crate::calques::CalquesPlugin { jeu },
-        (crate::mer::MerPlugin, crate::brouillard::BrouillardPlugin, crate::coupures::CoupuresPlugin),
+        (
+            houle::HoulePlugin,
+            crate::mer::MerPlugin,
+            crate::brouillard::BrouillardPlugin,
+            crate::coupures::CoupuresPlugin,
+        ),
         (
             crate::ciel_rendu::CielPlugin,
             crate::ombres::OmbresPlugin,
@@ -373,7 +383,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
                 commandes.run_if(jeu_ouvert),
-                (avancer_temps_du_jeu, extrapoler).chain(),
+                (avancer_temps_du_jeu, extrapoler, roulages::suivre).chain(),
                 // Les visées et les vols demandés par les autres modules : la caméra seule écrit la vue.
                 (crate::interface::suivre, viser, demander_vol).chain(),
                 voler.run_if(hors_menu),
@@ -392,7 +402,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
                 envoyer_suivies.run_if(en_jeu),
-                placer_camera,
+                (placer_camera, agiter).chain(),
                 peindre_densites,
                 peindre_population,
                 carte_demander,

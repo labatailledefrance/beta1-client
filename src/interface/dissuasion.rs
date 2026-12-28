@@ -5,7 +5,7 @@
 //!   la soute du navire qui le porte. Le stock à portée de chacun est affiché.
 //! - **Frappe nucléaire** : un avion qui porte un ASMP-A a un bouton « Frappe nucléaire » ; un
 //!   clic dans le monde donne la cible, et la demande part au serveur, qui ouvre un vote.
-//! - **Dissuasion** (onglet de la barre des affichages, F5 ; panneau en haut à gauche) : le CTM,
+//! - **Dissuasion** (onglet de la barre des affichages, F4 ; panneau en haut à gauche) : le CTM,
 //!   les missiles de chaque SNLE, les tirs en cours ; « Tirer un M51 » attend une cible par tête
 //!   (dix clics), puis demande le vote. Retour arrière (ou clic droit) ôte la dernière cible ; Échap abandonne.
 //! - **Votes** (en haut, au milieu) : chaque vote ouvert, son compte, le temps qui reste, Pour et

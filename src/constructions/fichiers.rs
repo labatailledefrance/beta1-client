@@ -8,10 +8,9 @@ use beta1_common::asset::{Place, modele_du_chemin};
 
 use crate::modeles_vehicules::{self, Modele};
 
-/// Fichiers groupés, le premier prioritaire sur un même nom : tiers, puis du projet (une construction sans modèle est
-/// un pavé) ; puis la cargaison, et les épaves.
-const GROUPES: [&str; 4] = [
-    modeles_vehicules::CHEMIN_CONSTRUCTIONS,
+/// Fichiers groupés, le premier prioritaire sur un même nom : constructions (sans modèle, elle est un pavé), puis
+/// cargaison, et épaves.
+const GROUPES: [&str; 3] = [
     modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET,
     modeles_vehicules::CHEMIN_OBJETS_PROJET,
     modeles_vehicules::CHEMIN_EPAVES_PROJET,
@@ -88,12 +87,11 @@ mod tests {
     fn un_mod_ajoute_et_remplace() {
         let seuls = ["modeles/constructions/tas-obus.p24v", "modeles/constructions/m/bunker.p24v"].map(str::to_owned);
         let demandes = a_demander(&seuls);
-        assert_eq!(demandes[..4], GROUPES);
-        assert_eq!(demandes[4..], seuls);
+        assert_eq!(demandes[..3], GROUPES);
+        assert_eq!(demandes[3..], seuls);
         let lus = [
-            (GROUPES[0], vec![modele("hesco", Genre::Construction)]),
-            (GROUPES[1], vec![modele("hesco", Genre::Terrestre), modele("mirador", Genre::Construction)]),
-            (GROUPES[2], vec![modele("tas-obus", Genre::Construction)]),
+            (GROUPES[0], vec![modele("hesco", Genre::Construction), modele("mirador", Genre::Construction)]),
+            (GROUPES[1], vec![modele("hesco", Genre::Terrestre), modele("tas-obus", Genre::Construction)]),
             (&seuls[0], vec![modele("m:mes-obus", Genre::Terrestre)]),
             (&seuls[1], vec![modele("m:bunker", Genre::Construction)]),
             ("modeles/constructions/m/tas-sable.p24v", vec![modele("m:tas-sable", Genre::Construction)]),

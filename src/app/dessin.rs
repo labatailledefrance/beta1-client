@@ -2,11 +2,15 @@
 //! [`super::unites`].
 
 use beta1_common::geo::cap_radians;
+use beta1_common::protocol::Patrouille;
 
 #[allow(unused_imports)]
 use super::*;
+use crate::houle::{Flottement, Houle};
 use crate::liseres;
 use crate::mesure::chronometrer;
+use crate::vol::{self, Plafond};
+use crate::vue::lisse;
 
 /// Rayon de l'anneau aux pieds d'un zombie qui chasse, et d'un soldat qui n'est pas choisi (m).
 pub(super) const ANNEAU_PIEDS: f32 = 0.6;
@@ -122,11 +126,10 @@ pub(crate) fn extrapoler(
     aeronefs.0.extrapolation.avancer(serveur);
     trains.0.avancer(serveur);
     // Le serveur tient la hauteur au-dessus du sol : dessiné ainsi, un aéronef recopierait
-    // chaque bosse du relief. Il vole au-dessus d'une altitude de référence (son plafond),
-    // le relief le plus haut de sa route des secondes qui viennent, lissée : il monte avant
-    // une crête et redescend doucement après ; en patrouille, le point le plus haut du
-    // circuit (altitude fixe). Près du sol, la référence rejoint le sol sous lui : il se pose
-    // sur la piste. Munitions et plateformes partent du plafond de qui les lâche.
+    // chaque bosse du relief. Il vole au-dessus d'une altitude de référence (son plafond), qui
+    // monte avant une crête de sa route et redescend doucement après ; en patrouille, le point
+    // le plus haut du circuit (altitude fixe). Près du sol, elle rejoint le sol sous lui : il
+    // se pose sur la piste. Munitions et plateformes partent du plafond de qui les lâche.
     let dt = temps.delta_secs();
     let ex = &aeronefs.0.extrapolation;
     let mut vus = std::collections::BTreeSet::new();
@@ -141,23 +144,27 @@ pub(crate) fn extrapoler(
     for (numero, pos, voie, tireur) in aeronefs_vus.chain(munitions).collect::<Vec<_>>() {
         vus.insert(numero);
         let e = ex.position(numero).unwrap_or(pos);
-        let Some(ici) = terrain.altitude(e) else {
+        let altitude = |p: Pos| terrain.altitude(p);
+        let h = ex.hauteur(numero).unwrap_or(0.0);
+        let connu = altitude(e);
+        // Le relief sous lui n'est pas encore là, et rien ne le dit ailleurs : il vole au-dessus de la mer.
+        let Some(ici) = connu.or_else(|| plafonds.contains_key(&numero).then_some(0.0)) else {
             ecarts.insert(numero, 0.0);
             continue;
         };
-        let voulu = match voie {
-            Voie::Circuit(c) => (0..48).filter_map(|i| terrain.altitude(c.point(i as f32 / 48.0))).fold(ici, f32::max),
-            Voie::Devant => {
-                let cap = ex.cap(numero).unwrap_or(0.0);
-                let vitesse = ex.mouvement(numero).map_or(0.0, |m| m.vitesse);
-                crate::vol::devant(e, cap, vitesse, |p| terrain.altitude(p)).max(ici)
-            }
+        let (cap, m) = (ex.cap(numero).unwrap_or(0.0), ex.mouvement(numero).unwrap_or_default());
+        let haut = |c: Patrouille| (0..48).filter_map(|i| altitude(c.point(i as f32 / 48.0))).reduce(f32::max);
+        let lache = tireur.and_then(|t| plafonds.get(&t).copied());
+        let plafond = plafonds.entry(numero).or_insert_with(|| {
+            lache.unwrap_or_else(|| Plafond::a(vol::au_dessus(e, cap, m.vitesse, altitude).unwrap_or(ici)))
+        });
+        let voulue = match voie {
+            Voie::Circuit(c) => haut(c).map(|z| plafond.vers(z, vol::ANTICIPATION / 2.0)),
+            Voie::Devant => vol::montee(plafond, e, cap, m.vitesse, altitude),
         };
-        let depart = tireur.and_then(|t| plafonds.get(&t).copied()).unwrap_or(voulu);
-        let plafond = plafonds.entry(numero).or_insert(depart);
-        *plafond = crate::vol::lisser(*plafond, voulu, dt);
-        let h = ex.hauteur(numero).unwrap_or(0.0);
-        ecarts.insert(numero, crate::vol::ecart(*plafond, ici, h));
+        plafond.avancer(voulue.unwrap_or(0.0), dt);
+        let assise = connu.map_or(ici, |z| vol::assise(e, h, z, altitude));
+        ecarts.insert(numero, vol::ecart(plafond.altitude, (ici, assise), h));
     }
     // Plateformes sous voile : du plafond de l'avion le plus proche au sol.
     for p in &state.0.plateformes {
@@ -169,11 +176,12 @@ pub(crate) fn extrapoler(
             .iter()
             .filter(|a| a.pos.distance(p.pos) < 500.0)
             .min_by(|a, b| a.pos.distance(p.pos).total_cmp(&b.pos.distance(p.pos)))
-            .and_then(|a| plafonds.get(&a.numero).copied())
-            .unwrap_or(ici);
+            .and_then(|a| plafonds.get(&a.numero))
+            // Une charge ne part pas de sous le sol, et ne remonte jamais.
+            .map_or(Plafond::a(ici), |z| Plafond { altitude: z.altitude.max(ici), vz: z.vz.min(0.0) });
         let plafond = plafonds.entry(p.numero).or_insert(depart);
-        *plafond = crate::vol::lisser(*plafond, ici, dt);
-        ecarts.insert(p.numero, crate::vol::ecart(*plafond, ici, ex.hauteur(p.numero).unwrap_or(0.0)));
+        plafond.avancer(plafond.vers(ici, 0.0), dt);
+        ecarts.insert(p.numero, vol::ecart(plafond.altitude, (ici, ici), ex.hauteur(p.numero).unwrap_or(0.0)));
     }
     ecarts.retain(|n, _| vus.contains(n));
     plafonds.retain(|n, _| vus.contains(n));
@@ -183,7 +191,7 @@ pub(crate) fn extrapoler(
 #[derive(Clone, Copy)]
 pub(super) enum Voie {
     /// Le circuit d'une patrouille, en entier.
-    Circuit(beta1_common::protocol::Patrouille),
+    Circuit(Patrouille),
     /// Devant lui, sur sa route des secondes qui viennent.
     Devant,
 }
@@ -216,11 +224,11 @@ pub(super) fn dessiner(
     sel: Res<SelectionRes>,
     (fenetres, cameras): (Query<&Window>, Regard),
     (temps, jeu): (Res<Time>, Res<TempsDuJeu>),
-    terrain: Res<Terrain>,
+    (terrain, houle): (Res<Terrain>, Res<Houle>),
     mut horloge: Local<HorlogeZombies>,
     ex: Res<Extrapolees>,
     vehicules: Res<crate::vehicules::VehiculesRes>,
-    mut poses: ResMut<crate::vehicules::PosesVehicules>,
+    (mut poses, roulages): (ResMut<crate::vehicules::PosesVehicules>, Res<roulages::Roulages>),
     (foule, mut zombies3d): (Res<crate::foule::FouleRes>, ResMut<crate::foule::PosesZombies>),
     (mut gizmos, mut jets): (Gizmos, ResMut<jets::Jets>),
     (mode, calques, sommets, plateformes): (
@@ -281,20 +289,20 @@ pub(super) fn dessiner(
         state: &state.0,
         extrapolation: &unites.extrapolation,
         sel: &sel,
+        roulages: &roulages,
         cercles: calques.montre(crate::calques::Couche::Cercles),
     };
     chronometrer!("app::dessin : unités", a_terre.dessiner(serveur, &mut modeles, &mut gizmos));
-    dessiner_navires(v, relief, &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
+    dessiner_navires((v, relief, &houle), &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
     super::epaves::dessiner(v, relief, &state.0, &mut modeles);
     let hauteurs = |n: u32| ex.hauteur(n);
     dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
     modeles.jets.retomber(jeu.0, &|p| sol(v, relief, p));
     dessiner_aeronefs(
-        v,
-        relief,
+        (v, relief, &houle),
         &state.0,
-        &aeronefs.0.extrapolation,
-        &hauteurs,
+        (&aeronefs.0.extrapolation, &unites.extrapolation),
+        &ex,
         &sel,
         maintenant,
         modeles,
@@ -330,11 +338,12 @@ pub(super) fn dessiner(
 /// l'œil ; roquettes et missiles laissent une traînée de fumée ; l'eau d'une lance, au bout de ses tuyaux, et le
 /// carburant d'un lance-flammes coulent en jets ([`jets`]). Le tir indirect n'en a pas : ses obus en vol sont dessinés
 /// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
-/// `baisses` : d'où l'on tire baissé, et la hauteur du canon (m) ; `serveur` : l'heure du serveur (s).
+/// `canons` : d'où l'on tire baissé ou d'un véhicule, et le canon au-dessus des pieds ou des roues (m) ; `serveur` :
+/// l'heure du serveur (s).
 pub(super) fn dessiner_tirs(
     state: &ClientState,
     serveur: f64,
-    (pt, tours, baisses): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[(Pos, f32)]),
+    (pt, tours, canons): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[(Pos, Vec3)]),
     jets: &mut jets::Jets,
     gizmos: &mut Gizmos,
 ) {
@@ -342,16 +351,15 @@ pub(super) fn dessiner_tirs(
     // La bouche de l'arme qui tire `t` vers `vers` ; `haute` : sur un véhicule, ou à l'épaule.
     let bouche = |t: &beta1_common::protocol::TirVue, vers: Vec3, haute: bool| {
         let de = pt(t.de);
+        let canon = || canons.iter().find(|(p, _)| p.distance(t.de) < 0.5).map(|(_, h)| de + *h);
         if t.hauteur > 0 {
             // Arme de bord d'un navire ou d'un aéronef (de sa porte), du bord où elle tire.
             let affut = crate::soutes::affut(state, t).unwrap_or(PORTE);
             let bord = (vers - de).truncate().normalize_or_zero() * affut.x;
             de + bord.extend(f32::from(t.hauteur) + affut.y)
-        } else if haute {
-            de + Vec3::Z * (tours.hauteur(t.de) + 2.2)
         } else {
-            let baisse = baisses.iter().find(|(p, _)| p.distance(t.de) < 0.5);
-            de + Vec3::Z * baisse.map_or_else(|| tours.hauteur(t.de) + HAUTEUR_EPAULE, |(_, h)| *h)
+            let hauteur = if haute { HAUTEUR_TOURELLE } else { HAUTEUR_EPAULE };
+            canon().unwrap_or_else(|| de + Vec3::Z * (tours.hauteur(t.de) + hauteur))
         }
     };
     jets::tuyaux(state, &|p| pt(p) + Vec3::Z * TRACES, gizmos);
@@ -391,6 +399,9 @@ pub(super) fn dessiner_tirs(
 /// Durée dont un traceur montre le chemin derrière lui (s) : la trace d'un projectile à l'œil.
 pub(super) const TRAINEE: f32 = 0.025;
 
+/// Hauteur d'où tire un véhicule (m) : son arme de bord.
+pub(super) const HAUTEUR_TOURELLE: f32 = 2.2;
+
 /// Hauteur d'où tire un fantassin (m) : l'épaule.
 pub(super) const HAUTEUR_EPAULE: f32 = 1.4;
 
@@ -415,8 +426,8 @@ pub(crate) struct Extrapolees {
     /// Écart dessiné des aéronefs, des munitions et des plateformes à leur hauteur au-dessus du
     /// sol (m) : ils volent au-dessus de leur plafond, pas du sol sous eux ([`crate::vol`]).
     pub(super) ecarts: BTreeMap<u32, f32>,
-    /// Plafond lissé de chacun (altitude de référence, m).
-    pub(super) plafonds: BTreeMap<u32, f32>,
+    /// Plafond de chacun.
+    pub(super) plafonds: BTreeMap<u32, Plafond>,
 }
 
 impl Extrapolees {
@@ -450,6 +461,15 @@ impl Extrapolees {
     pub(crate) fn hauteur(&self, numero: u32) -> Option<f32> {
         let h = self.aeronefs.0.extrapolation.hauteur(numero)?;
         Some(h + self.ecarts.get(&numero).copied().unwrap_or(0.0))
+    }
+
+    /// Mouvement dessiné d'un aéronef : il monte et descend aussi avec son plafond.
+    fn vol(&self, numero: u32) -> crate::extrapolation::Mouvement {
+        let ex = &self.aeronefs.0.extrapolation;
+        let mut m = ex.mouvement(numero).unwrap_or_default();
+        let part = vol::raccord(ex.hauteur(numero).unwrap_or(0.0));
+        m.vz += self.plafonds.get(&numero).map_or(0.0, |p| p.vz * part);
+        m
     }
 }
 
@@ -490,11 +510,10 @@ pub(super) fn modele_unite(state: &ClientState, genre: u16) -> Option<&str> {
 }
 
 /// Navires : leur modèle sur l'eau s'il est prêt (posé par `vehicules`), sinon une coque en
-/// traits à leurs dimensions ; sur la carte, la coque à plat. Choisis : un cercle, le trait
-/// vers leur but ; échoués, une coque cuivre.
+/// traits à leurs dimensions ; sur la carte, la coque à plat. Ils montent et penchent avec la
+/// houle. Choisis : un cercle, le trait vers leur but ; échoués, une coque cuivre.
 pub(super) fn dessiner_navires(
-    v: &Vue,
-    relief: Option<&Terrain>,
+    (v, relief, houle): (&Vue, Option<&Terrain>, &Houle),
     state: &ClientState,
     extrapolation: &crate::extrapolation::Extrapolation,
     sel: &SelectionRes,
@@ -505,25 +524,22 @@ pub(super) fn dessiner_navires(
     for n in &state.navires {
         let p = extrapolation.position(n.numero).unwrap_or(n.pos);
         let cap = extrapolation.cap(n.numero).unwrap_or(cap_radians(n.cap));
-        // À flot : au niveau de la mer dessinée, ou sur l'estran couvert où il est.
-        let c = sol(v, relief, p);
         let type_ = state.catalogue.as_ref().and_then(|cat| cat.navires().get(usize::from(n.genre)));
         let (longueur, largeur) = type_.map_or((20.0, 6.0), |t| (t.longueur, t.largeur));
+        // À flot : au niveau de la mer dessinée, ou sur l'estran couvert où il est.
+        let pied = pied(v, relief, p);
+        let flot = match relief {
+            Some(_) => houle.flotter(pied.truncate(), cap, [longueur, largeur]),
+            None => Flottement::PLAT,
+        };
+        let c = sol(v, relief, p) + Vec3::Z * flot.monte;
         let modele = modele_de(state, beta1_common::affichage::GenreModele::Navire, type_.map(|t| t.id.as_str()))
             .filter(|m| relief.is_some() && modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
-            let gite = type_.and_then(|t| crate::coques::gite(t, n.perte));
+            let gite = type_.and_then(|t| crate::coques::gite(t, n.perte)).unwrap_or(0.0);
             modeles.poses.push(crate::vehicules::PoseVehicule {
-                numero: n.numero,
-                voiture: 0,
-                modele,
-                centre: pied(v, relief, p),
-                cap,
-                echelle: 1.0,
-                vol: None,
-                tourelle: None,
-                site: None,
-                orientation: gite.map(|x| Quat::from_rotation_z(cap) * Quat::from_rotation_x(x)),
+                penche: flot.penche * Quat::from_axis_angle(Vec3::new(cap.cos(), cap.sin(), 0.0), gite),
+                ..crate::vehicules::PoseVehicule::new(n.numero, modele, pied + Vec3::Z * flot.monte, cap)
             });
         } else {
             let coque = crate::coques::trace(c, cap, [longueur / 2.0, largeur / 2.0]);
@@ -624,17 +640,43 @@ fn aeronef_choisi(
     }
 }
 
+/// Au-dessus du pont d'un navire, hauteur (m) où un aéronef cesse de bouger avec lui.
+const QUITTE_LE_PONT: f32 = 15.0;
+
+/// Où la houle porte l'aéronef `a`, en `p` à `h` m de la mer, posé sur le pont d'un navire ou juste au-dessus, et son
+/// inclinaison ; `navires` : où ils sont.
+fn sur_le_pont(
+    (v, relief, houle): (&Vue, Option<&Terrain>, &Houle),
+    (state, navires): (&ClientState, &crate::extrapolation::Extrapolation),
+    a: &beta1_common::protocol::AeronefVue,
+    (p, h): (Vec3, f32),
+) -> Option<(Vec3, Quat)> {
+    use beta1_common::protocol::PhaseVol;
+    let n = a.pont.and_then(|n| state.navires.iter().find(|x| x.numero == n))?;
+    let t = state.catalogue.as_ref()?.navires().get(usize::from(n.genre))?;
+    let milieu = pied(v, relief, navires.position(n.numero).unwrap_or(n.pos));
+    if p.distance(milieu) > t.longueur {
+        return None;
+    }
+    let part = match a.phase {
+        PhaseVol::Pose | PhaseVol::Roulage | PhaseVol::Taxi => 1.0,
+        _ => 1.0 - lisse(0.0, QUITTE_LE_PONT, h - t.pont.as_ref()?.hauteur),
+    };
+    let cap = navires.cap(n.numero).unwrap_or(cap_radians(n.cap));
+    Some(houle.flotter(milieu.truncate(), cap, [t.longueur, t.largeur]).emporter(milieu, p, part))
+}
+
 /// Aéronefs : sur le relief, leur modèle s'il est prêt (posé par `vehicules`) ;
 /// sinon en traits : un avion à voilure fixe en aile delta ; un hélicoptère en
 /// fuselage, poutre de queue et rotor qui tourne en vol. En vol,
-/// leur ombre au sol et un trait jusqu'à elle ; choisis, leur point de poser.
+/// leur ombre au sol et un trait jusqu'à elle ; choisis, leur point de poser. `navires` : où
+/// sont ceux dont le pont les porte.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dessiner_aeronefs(
-    v: &Vue,
-    relief: Option<&Terrain>,
+    (v, relief, houle): (&Vue, Option<&Terrain>, &Houle),
     state: &ClientState,
-    extrapolation: &crate::extrapolation::Extrapolation,
-    hauteurs: &dyn Fn(u32) -> Option<f32>,
+    (extrapolation, navires): (&crate::extrapolation::Extrapolation, &crate::extrapolation::Extrapolation),
+    ex: &Extrapolees,
     sel: &SelectionRes,
     temps: f32,
     mut modeles: Modeles,
@@ -655,8 +697,11 @@ pub(super) fn dessiner_aeronefs(
             }
             continue;
         }
-        let h = hauteurs(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0);
-        let (roues, c) = (pied(v, relief, p) + Vec3::Z * h, bas + Vec3::Z * h);
+        let h = ex.hauteur(a.numero).unwrap_or(f32::from(a.hauteur) / 10.0);
+        let roues = pied(v, relief, p) + Vec3::Z * h;
+        let (roues, penche) =
+            sur_le_pont((v, relief, houle), (state, navires), a, (roues, h)).unwrap_or((roues, Quat::IDENTITY));
+        let c = roues + Vec3::Z * TRACES;
         let cap = extrapolation.cap(a.numero).unwrap_or(cap_radians(a.cap));
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::rayon_aeronef(state.catalogue.as_ref(), a.genre) * k;
@@ -665,20 +710,10 @@ pub(super) fn dessiner_aeronefs(
             .filter(|m| modeles.vehicules.a_modele(m));
         if let Some(modele) = modele {
             modeles.poses.push(crate::vehicules::PoseVehicule {
-                numero: a.numero,
-                voiture: 0,
-                modele,
-                centre: roues,
-                cap,
                 echelle: k,
-                vol: Some(crate::vehicules::Vol {
-                    phase: a.phase,
-                    mouvement: extrapolation.mouvement(a.numero).unwrap_or_default(),
-                    hauteur: h,
-                }),
-                tourelle: None,
-                site: None,
-                orientation: None,
+                penche,
+                vol: Some(crate::vehicules::Vol { phase: a.phase, mouvement: ex.vol(a.numero), hauteur: h }),
+                ..crate::vehicules::PoseVehicule::new(a.numero, modele, roues, cap)
             });
         } else {
             let en_panne = a.phase == PhaseVol::Panne || crate::cellules::avarie(a);
@@ -777,16 +812,9 @@ pub(super) fn dessiner_munitions(
             (Some(e), _) if relief.is_some() => modeles.jets.larguer(m, c, h, &e),
             (Some(e), _) => jets::rideau(gizmos, c, (avant, cote), &e.extinction, v.echelle),
             (None, Some(modele)) => modeles.poses.push(crate::vehicules::PoseVehicule {
-                numero: m.numero,
-                voiture: 0,
-                modele,
-                centre: c,
-                cap,
                 echelle: k,
-                vol: None,
-                tourelle: None,
-                site: None,
                 orientation: Some(Quat::from_mat3(&Mat3::from_cols(avant, cote, dessus))),
+                ..crate::vehicules::PoseVehicule::new(m.numero, modele, c, cap)
             }),
             (None, None) => {
                 let (nez, queue) = (c + avant * 1.8 * k, c - avant * 1.5 * k);
@@ -819,7 +847,7 @@ mod tests {
 
     #[test]
     fn munition_dans_l_axe_de_sa_trajectoire() {
-        let m = |vitesse, vz| crate::extrapolation::Mouvement { vitesse, vz, virage: 0.0 };
+        let m = |vitesse, vz| crate::extrapolation::Mouvement { vitesse, vz, ..default() };
         // Vers le nord : un obus part nez haut à 45°, puis retombe nez bas.
         let nord = std::f32::consts::FRAC_PI_2;
         let monte = axe_munition(nord, m(200.0, 200.0)).unwrap();

@@ -229,7 +229,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let bosse = mix(terre_nue.bosse, sol.bosse, reste) * (1.0 - mouille) * relief();
     pbr_input.N = normalize(pbr_input.N + bosse);
     poser(&pbr_input, mix(1.0, sol.m.rugosite, min(1.0 - part, reste)), mix(terre_nue.m.creux, sol.m.creux, reste));
-    mouiller(&pbr_input, monde.xy, max(length(dx), length(dy)), mouille * (1.0 - pente));
+    let ecume = mouiller(&pbr_input, monde.xy, max(length(dx), length(dy)), mouille * (1.0 - pente));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -244,6 +244,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 @if(!PREPASS_PIPELINE)
-    out.color = vec4(refleter(out.color.rgb, pbr_input, repete, salee * (1.0 - vu) * (1.0 - pente)), out.color.a);
+    out.color = vec4(refleter(out.color.rgb, pbr_input, repete, salee * (1.0 - vu) * (1.0 - pente) * (1.0 - ecume)), out.color.a);
     return out;
 }

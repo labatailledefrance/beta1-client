@@ -87,6 +87,7 @@ use bati::BatiPose;
 pub(crate) use bati_detail::modele;
 use crateres::{Creuse, Tranchees};
 use decodage::{Decodage, Decodee};
+pub(crate) use eaux::PleineMer;
 pub(crate) use maillage::mesh;
 pub(crate) use retouches::{MontrerMonuments, Retoucher};
 
@@ -593,7 +594,7 @@ impl Terrain {
                 let avant = sol.altitude(p.local);
                 avant + creuse.trous.as_ref().map_or(0.0, |t| t.denivele(p.local, avant))
             }
-            Tuile::Absente => 0.0,
+            Tuile::Absente => crate::relief::MER,
             _ => return None,
         };
         Some(self.tabliers.dessus(p, sol))
@@ -604,7 +605,7 @@ impl Terrain {
     pub fn altitude_d_avant(&self, p: Pos) -> Option<f32> {
         match self.tiles.get(&p.tile) {
             Some(Tuile::Prete { sol, .. }) => Some(sol.altitude(p.local)),
-            Some(Tuile::Absente) => Some(0.0),
+            Some(Tuile::Absente) => Some(crate::relief::MER),
             _ => None,
         }
     }
@@ -717,7 +718,7 @@ mod tests {
         let t = terrain();
         let (prete, absente, inconnue) = (tile_en(147), tile_en(148), tile_en(149));
         assert_eq!(t.altitude(a(prete, 100.0, 0.0)), Some(10.0));
-        assert_eq!((t.altitude(centre(absente)), t.altitude(centre(inconnue))), (Some(0.0), None));
+        assert_eq!((t.altitude(centre(absente)), t.altitude(centre(inconnue))), (Some(crate::relief::MER), None));
         assert!(t.sol(prete).is_some() && t.sol(absente).is_none());
         // Case constructible : la terre, pas la mer ; hors des données, jamais.
         let case = |i: usize, j: usize| j * 500 + i;

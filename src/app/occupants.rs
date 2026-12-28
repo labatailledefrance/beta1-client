@@ -22,10 +22,10 @@ fn occupees(sieges: &[Siege], equipage: bool, passagers: usize) -> impl Iterator
     equipage.chain(assis)
 }
 
-/// Où est une place du véhicule posé en `centre` au cap `cap` (rad), et vers où elle regarde.
-fn placer(centre: Vec3, cap: f32, s: &Siege) -> (Vec3, f32) {
+/// Où est une place du véhicule `p`, et vers où elle regarde (cap, rad) avant qu'il ne penche.
+fn placer(p: &PoseVehicule, s: &Siege) -> (Vec3, f32) {
     let ici = Vec3::from(s.position.map(|x| f32::from(x) / 100.0));
-    (centre + Quat::from_rotation_z(cap) * ici, cap - f32::from(s.cap).to_radians())
+    (p.centre + p.rotation() * ici, p.cap - f32::from(s.cap).to_radians())
 }
 
 /// Assoit les occupants des véhicules et des canots posés à cette image (après `dessiner`, avant les fantassins).
@@ -65,9 +65,10 @@ pub(super) fn asseoir(
             let sien = genre.and_then(|g| modele_unite(state, g)).filter(|m| fantassins.monte(m));
             let modele = sien.unwrap_or(&s.personnage);
             if fantassins.monte(modele) {
-                let (pieds, cap) = placer(p.centre, p.cap, s);
+                let (pieds, cap) = placer(p, s);
                 let geste = Geste::ABord(s.posture);
-                poses.0.push(PoseFantassin { numero, place, modele: modele.to_owned(), pieds, cap, pente: 0.0, geste });
+                let (modele, penche) = (modele.to_owned(), p.penche);
+                poses.0.push(PoseFantassin { numero, place, modele, pieds, cap, pente: 0.0, penche, geste });
             }
         }
     }
@@ -96,9 +97,14 @@ mod tests {
     fn la_place_tourne_avec_le_vehicule() {
         // Cap au nord : l'avant du modèle vers +Y, sa gauche vers -X.
         let nord = std::f32::consts::FRAC_PI_2;
-        let (p, cap) = placer(Vec3::new(10.0, 20.0, 5.0), nord, &siege(false, [100, 50, 80], 90));
+        let vehicule = PoseVehicule::new(1, String::new(), Vec3::new(10.0, 20.0, 5.0), nord);
+        let (p, cap) = placer(&vehicule, &siege(false, [100, 50, 80], 90));
         assert!(p.distance(Vec3::new(9.5, 21.0, 5.8)) < 1e-4, "{p}");
         // Tourné d'un quart vers sa droite : il regarde vers l'est.
         assert!(cap.abs() < 1e-5, "{cap}");
+        // Le véhicule penche d'un quart de tour vers l'est : ce qui était en haut est à l'est.
+        let penche = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let (p, _) = placer(&PoseVehicule { penche, ..vehicule }, &siege(false, [0, 0, 80], 0));
+        assert!(p.distance(Vec3::new(10.8, 20.0, 5.0)) < 1e-4, "{p}");
     }
 }

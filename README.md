@@ -35,7 +35,7 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 
 ## Commandes en jeu
 
-Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, halo des lumières, couleurs de cinéma, hautes herbes) et de régler le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, houle, halo des lumières, couleurs de cinéma, hautes herbes) et de régler le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
 
 L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, daltonisme (protanopie, deutéranopie ou tritanopie : un filtre plein écran reporte les couleurs mal perçues sur celles qui le sont, interface et éditeur compris ; en plus, vue contrôle, alertes, densités et lieux en palette d'Okabe et Ito, avec hachures et formes), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
 
@@ -60,14 +60,15 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | C, ou boutons Charger et Fret (navires à cales) | Le fret d'un navire : le port où charger, celui où décharger, tout ou des ressources choisies, une fois ou en navette ; son panneau dit ce qu'il a dans ses cales et ce qui le retient au port |
 | X (fantassins) | Décontaminer : clic au centre de la zone ; ils y ramassent les corps et les mettent en tas au centre |
 | U | Sécuriser une commune : clic dedans ; la formation choisie y cherche les zombies jusqu'au dernier, chaque groupe les siens, laisse les hordes trop nombreuses pour elle, puis garde la commune |
-| F1 · F2 · F3 | Affichages Commandement, Construction, Logistique |
+| F1 · F2 · F3 · F4 | Affichages Commandement, Construction, Logistique, Dissuasion |
 | En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément ou le plan choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
-| F4 | Ouvrir ou fermer le journal des alertes (aussi le bouton « Journal » de la barre du bas) |
-| F5 · F6 | Affichage Dissuasion · menu Filtres : couches et catégories de lieux de la carte |
+| F5 | Ouvrir ou fermer le journal des alertes |
+| F6 | Menu Filtres : couches et catégories de lieux de la carte |
 | F7 | Encyclopédie : une fiche par unité, arme, munition, construction, ressource, formation, bâtiment, lieu et ordre, avec son modèle qui tourne ; un nom précédé de « › » mène à sa fiche |
 | F8 | Prévisions : la météo des deux prochains jours au centre de la vue, les marées de la côte la plus proche et la lune sur deux semaines |
 | F9 | Organigramme : les formations, à terre et à bord de chaque navire ; un clic sur un nom choisit la formation entière (encore à bord, elle fera son ordre à terre), « Voir » y porte la caméra ; la sélection s'y détache ou s'y rattache |
+| F10 | Menu Territoires : la caméra vole vers celui qu'on y choisit |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
 
@@ -127,6 +128,8 @@ src/
   relief.rs, sol.rs, mer.rs,
   batiments.rs, arbres.rs,
   vehicules.rs, foule.rs, …    rendu du monde : terrain, bâtiments, arbres, véhicules, zombies, feu, ciel
+  roues.rs, roulage.rs         roues qui tournent et braquent, assiette des véhicules sur le relief
+  houle.rs                     houle de la mer, la même au processeur et au shader
   effets.rs, bloom.rs,
   reflets.rs                   effets du rendu : matières, occlusion ambiante, halo des lumières, reflets de la mer
   constructions.rs,
@@ -162,7 +165,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (par exemple `https://essai.exemple.fr`) | `https://srv.labatailledefrance.fr` |
 | `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `editeur` sur celle de l'éditeur, `jouer` rejoint dès qu'il s'affiche ; au menu, `LBDF_DEPART` remplace la vue du fond (cadrage) | accueil |
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
-| `LBDF_EFFETS` | Les seuls effets du rendu allumés, séparés par des virgules (`bruit`, `relief`, `rugosite`, `ombres-douces`, `occlusion`, `liseres`, `diffusion`, `reflets`, `caustiques`, `bloom`, `aces`) ; vide : aucun | ceux des options |
+| `LBDF_EFFETS` | Les seuls effets du rendu allumés, séparés par des virgules (`bruit`, `relief`, `rugosite`, `ombres-douces`, `occlusion`, `liseres`, `diffusion`, `reflets`, `caustiques`, `houle`, `bloom`, `aces`, `herbes`) ; vide : aucun | ceux des options |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
 | `LBDF_ORAGE` | Force de l'orage au point visé, de 0 à 1, côté client seulement | celle de la météo |
