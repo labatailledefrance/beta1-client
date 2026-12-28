@@ -3,7 +3,7 @@
 //! sentiers de la tile ; rien n'est stocké.
 //!
 //! Le shader (`sol.wesl`) lit la classe des quatre cases voisines et mélange
-//! leurs teintes et leurs grains (`modeles/sol.p24t`, publication d'assets) :
+//! leurs teintes et leurs matières ([`crate::matieres`]) :
 //! comme un éditeur de carte qui peint par calques, l'occupation d'abord, puis
 //! le sol urbain et les sentiers par-dessus ; la roche des pentes vient de
 //! l'inclinaison de la surface, dans le shader. Les routes et les voies ferrées
@@ -13,11 +13,9 @@ use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, O
 use beta1_common::tile::sections::{Bitmap, Building, Network};
 use beta1_common::voies::{sous_route, sous_voie_ferree};
 
-/// Chemin du tableau de grain dans la publication d'assets.
-pub const CHEMIN: &str = "modeles/sol.p24t";
-/// Couches attendues : 0 herbe, 1 terre, 2 sous-bois, 3 lande, 4 sable,
-/// 5 roche, 6 asphalte, 7 pavés.
-pub const COUCHES: u32 = 8;
+use crate::batiments::matiere::Mat;
+use crate::matieres::sols;
+
 /// Cases par côté (2 m).
 pub const COTE: usize = 500;
 /// Pas d'une case (m).
@@ -56,47 +54,49 @@ pub mod classe {
     pub const ETRANGER: u8 = 12;
 }
 
-/// Rendu d'une classe : sa teinte, son grain, et ce que la lumière en fait.
+/// Rendu d'une classe : sa teinte, et sa matière ou un aplat.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rendu {
     /// Teinte sRGB.
     pub teinte: [u8; 3],
-    /// Couche de `sol.p24t`.
+    /// Couche de sa matière.
     pub couche: u8,
-    /// Force du grain.
+    /// Force de son dessin ; nulle, la classe est un aplat.
     pub force: f32,
-    /// Répétition du grain (m).
-    pub echelle: f32,
-    /// Rugosité, de 0 (miroir) à 1 (mat).
+    /// Rugosité d'un aplat, de 0 (miroir) à 1 (mat).
     pub rugosite: f32,
-    /// Hauteur (m) de ce que le grain dessine : brins, cailloux, joints.
-    pub hauteur: f32,
+    /// Motifs appareillés, comme des pavés : ils se répètent sans décalage.
+    pub appareil: bool,
 }
 
-const fn r(teinte: [u8; 3], couche: u8, [force, echelle]: [f32; 2], [rugosite, hauteur]: [f32; 2]) -> Rendu {
-    Rendu { teinte, couche, force, echelle, rugosite, hauteur }
+const fn matiere(teinte: [u8; 3], couche: u8, force: f32) -> Rendu {
+    Rendu { teinte, couche, force, rugosite: 1.0, appareil: couche == Mat::Pave as u8 }
+}
+
+const fn aplat(teinte: [u8; 3], rugosite: f32) -> Rendu {
+    Rendu { teinte, couche: sols::TERRE, force: 0.0, rugosite, appareil: false }
 }
 
 /// Rendu de chaque classe, dans l'ordre des codes de [`classe`] : teintes de la
 /// carte d'état-major (C-02), pour que le relief prolonge la carte de loin.
 pub const CLASSES: [Rendu; 13] = [
-    r([104, 118, 86], 0, [0.9, 3.0], [0.92, 0.03]),
-    r([66, 88, 62], 2, [0.9, 4.0], [0.95, 0.04]),
-    r([112, 112, 84], 3, [0.8, 12.0], [0.95, 0.05]),
-    r([98, 116, 80], 3, [0.8, 8.0], [0.92, 0.04]),
-    r([176, 164, 130], 4, [0.8, 8.0], [0.88, 0.02]),
-    r([122, 118, 108], 5, [0.9, 6.0], [0.85, 0.08]),
-    r([72, 74, 76], 6, [0.8, 4.0], [0.85, 0.006]),
-    r([118, 114, 106], 7, [0.8, 3.0], [0.78, 0.015]),
-    r([120, 104, 80], 1, [0.8, 3.0], [0.95, 0.02]),
-    r([100, 94, 86], 5, [0.9, 2.0], [0.95, 0.05]),
-    r([70, 96, 120], 1, [0.15, 8.0], [0.3, 0.0]),
-    r([54, 70, 84], 1, [0.1, 8.0], [0.3, 0.0]),
-    r([90, 90, 90], 1, [0.0, 8.0], [1.0, 0.0]),
+    matiere([104, 118, 86], sols::HERBE, 0.9),
+    matiere([74, 84, 60], sols::SOUS_BOIS, 0.9),
+    matiere([112, 112, 84], sols::LANDE, 0.9),
+    matiere([98, 116, 80], sols::HERBE, 0.9),
+    matiere([176, 164, 130], sols::SABLE, 1.0),
+    matiere([122, 118, 108], sols::ROCHE, 1.0),
+    matiere([86, 87, 88], sols::ENROBE, 1.0),
+    matiere([118, 114, 106], Mat::Pave as u8, 0.9),
+    matiere([120, 104, 80], sols::TERRE, 1.0),
+    matiere([100, 94, 86], sols::BALLAST, 1.0),
+    aplat([70, 96, 120], 0.3),
+    aplat([54, 70, 84], 0.3),
+    aplat([90, 90, 90], 1.0),
 ];
 
 /// Classe d'une case d'occupation.
-fn de_occupation(o: u8) -> u8 {
+pub fn de_occupation(o: u8) -> u8 {
     if o & (OCC_SEA | OCC_SALT) != 0 {
         classe::MER
     } else if o & OCC_FORESHORE != 0 {

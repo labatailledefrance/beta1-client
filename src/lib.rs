@@ -1,7 +1,9 @@
 //! La Bataille de France, beta 1 : client natif (Linux, Windows, macOS). Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
-//! - [`grain`] : grain des matériaux des bâtiments, tableau `batiments.p24t` (logique pure) ;
+//! - [`grain`] : tableaux de textures en RGBA (arbres, effets), niveaux réduits (logique pure) ;
+//! - [`herbes`] : hautes herbes près de la caméra, semis et maillage (logique pure) ;
+//! - [`matieres`] : matières des murs, des toits, du sol et des chaussées, `surfaces.p24s` (logique pure) ;
 //! - [`cache`] : cache persistant sur disque des fichiers immuables, clés et intégrité (logique pure) ;
 //! - [`ciel`] : jour et nuit, soleil, lune, nuages, brume, heure légale, résumé de la météo (logique pure) ;
 //! - [`atmosphere`] : couleur du ciel sans nuage, d'après la hauteur du soleil (logique pure) ;
@@ -90,6 +92,7 @@ pub mod globe;
 pub mod grain;
 pub mod grands_ouvrages;
 pub mod haute_mer;
+pub mod herbes;
 pub mod instruction;
 pub mod introduction;
 pub mod inventaire;
@@ -98,6 +101,7 @@ pub mod lancement;
 pub mod lieux;
 mod liseres;
 pub mod maillage;
+pub mod matieres;
 pub mod mobilier;
 pub mod mobilisation;
 pub mod modeles_arbres;

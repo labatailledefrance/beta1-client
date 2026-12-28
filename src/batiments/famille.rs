@@ -10,7 +10,7 @@ use super::matiere::{Fini, Mat, fini};
 use super::ouvertures::{Etat, Fen, Ouv, Pan, etat, hauteur, marches, pan, socle, travees};
 use super::toits::{Aile, Plan, Rect, Toiture};
 use super::trousse::{P2, Trousse, aretes};
-use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, facade, teinte, varier};
+use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, facade, hacher, teinte, varier};
 
 /// Modèle d'un bâtiment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -233,6 +233,8 @@ impl Teintes {
             (Famille::Habitat(MEULIERE), 0..=2) => Mat::Meuliere,
             (Famille::Habitat(ATLANTIQUE | CREOLE), 0) => Mat::Bardage,
             (Famille::Habitat(k), 3) if k > ATLANTIQUE => Mat::BetonLisse,
+            // Une maison enduite sur quatre n'a pas été ravalée depuis longtemps.
+            (Famille::Habitat(_), _) if hacher(g ^ 23).is_multiple_of(4) => Mat::EnduitUse,
             (Famille::Habitat(_), _) => Mat::Enduit,
             (Famille::Mairie | Famille::Chateau, 0..=2) => Mat::Taille,
             (Famille::Eglise | Famille::Chapelle | Famille::Tour, _) => pierre,

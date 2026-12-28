@@ -53,6 +53,17 @@ pub(super) struct Creuse {
 }
 
 impl Creuse {
+    /// Versions de ce qui façonne la tile : au même état, rien n'y a changé.
+    pub fn version(&self) -> Option<(u64, u64, u64)> {
+        self.version
+    }
+
+    /// Rien ne pousse plus sur la case `k` de centre `p` : une construction la couvre, ou un cratère, un fossé ou un talus
+    /// l'a remuée.
+    pub fn nue(&self, k: u32, p: [f32; 2]) -> bool {
+        self.couvertes.contains(&k) || self.trous.as_ref().is_some_and(|t| t.remuee(p))
+    }
+
     /// Le relief du niveau `niveau` ne montre pas encore ce qui le façonne.
     pub fn a_refaire(&self, niveau: Option<u8>) -> bool {
         niveau.is_some_and(|n| if n == 0 { self.a_refaire } else { self.a_refaire_de_loin })

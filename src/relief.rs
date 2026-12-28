@@ -165,7 +165,7 @@ impl Sol {
 }
 
 /// Maillage d'une tile : positions relatives au centre de la tile, normales, couleurs (linéaires), indices.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Maillage {
     /// Positions (m).
     pub positions: Vec<[f32; 3]>,

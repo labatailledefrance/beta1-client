@@ -9,11 +9,10 @@ use super::matiere::{Fini, Mat, fini};
 use super::natures::{Clocher, POSE_DES_AILES, ailes, fut_de_moulin};
 use super::trousse::{P2, P3, aretes, dist};
 use super::{BRULE, ENFOUI, ETAGE, facade};
-use crate::grain;
 use crate::relief::Maillage;
 use std::f32::consts::TAU;
 
-/// Teinte d'un sommet : couleur linéaire, couche du grain en alpha (`grain::alpha`).
+/// Teinte d'un sommet : couleur linéaire, matière en alpha ([`alpha`]).
 pub type Couleur = [f32; 4];
 
 /// Repère de façade d'un mur, lu par le shader.
@@ -29,7 +28,7 @@ pub struct Travees {
 
 impl Maillage {
     /// Polygone convexe plan, normale vers le haut (`dessous` : vers le bas) ; `uv` en mètres, pour
-    /// le grain.
+    /// la matière.
     pub fn face(&mut self, pts: &[P3], uv: &[P2], c: Couleur) {
         let a = pts[0];
         let mut n = [0.0f32; 3];
@@ -134,24 +133,16 @@ fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-/// Assombrit une couleur (suie), alpha (couche du grain) gardé.
+/// Assombrit une couleur (suie), alpha (matière) gardé.
 pub fn suie(c: Couleur, k: f32) -> Couleur {
     [c[0] * k, c[1] * k, c[2] * k, c[3]]
 }
 
-/// Couche du grain (`batiments.p24t`) la plus proche d'une matière.
-fn couche(mat: Mat) -> u8 {
-    match mat {
-        Mat::Granite | Mat::Moellon => 0,
-        Mat::Meuliere => 1,
-        Mat::Brique => 3,
-        Mat::Bardage | Mat::Planches | Mat::PlanchesPeintes => 4,
-        Mat::Canal | Mat::Plate | Mat::Mecanique => 5,
-        Mat::Ardoise => 6,
-        Mat::Zinc | Mat::Tole | Mat::ToleRouille | Mat::Bac => 7,
-        Mat::Beton | Mat::BetonLisse | Mat::Parpaing | Mat::Gravier => 8,
-        _ => 2,
-    }
+/// Matière d'un sommet, portée par l'alpha de sa couleur : sa couche, et 64 pour un toit. Le shader la relit
+/// (`floor(alpha × 128)`) puis remet l'alpha à 1. Une pièce ajourée ou vitrée se voit de loin comme une peinture unie.
+pub fn alpha(mat: Mat, toit: bool) -> f32 {
+    let mat = if mat as u8 >= Mat::Vitre as u8 { Mat::Uni } else { mat };
+    (f32::from(mat as u8) + if toit { 64.0 } else { 0.0 } + 0.5) / 128.0
 }
 
 /// Teinte moyenne d'un toit vieilli, telle que `detail.wesl` la donne de près : terre cuite
@@ -172,13 +163,13 @@ fn vieilli(f: Fini) -> [f32; 3] {
     [r, v, b].map(|x| 0.92 * (gris + (x - gris) * 0.84))
 }
 
-/// Couleur d'une matière, de loin ; `toit` : son grain se lit en mètres, dans le plan de la face.
+/// Couleur d'une matière, de loin ; `toit` : son dessin se lit en mètres, dans le plan de la face.
 pub fn couleur(f: Fini, toit: bool) -> Couleur {
     let c = if toit { vieilli(f) } else { f.c };
     // Comme `passer` dans `detail.wesl`.
     let vif = c[0].max(c[1]).max(c[2]);
     let c = c.map(|x| vif + (x - vif) * 0.86);
-    [c[0], c[1], c[2], grain::alpha(couche(f.mat), toit)]
+    [c[0], c[1], c[2], alpha(f.mat, toit)]
 }
 
 /// Ce que le shader dessine sur les murs : fenêtres, vitrines, vitres soufflées.
@@ -266,7 +257,7 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
     if e.t.est_plate() {
         let c = match e.f {
             Famille::Fort | Famille::Arc | Famille::Arene | Famille::Monument | Famille::Tour => {
-                [mur[0], mur[1], mur[2], grain::alpha(8, true)]
+                [mur[0], mur[1], mur[2], alpha(Mat::Beton, true)]
             }
             Famille::Annexe => toit,
             Famille::Legere => noir(couleur(fini(Mat::ToleRouille, 0x80583a), true)),
@@ -276,7 +267,7 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
             m.face(&t.map(|p| poser(b, p, e.t.z0)), &t, c);
         }
     }
-    let verriere = noir([0.05, 0.06, 0.065, grain::alpha(7, true)]);
+    let verriere = noir([0.05, 0.06, 0.065, alpha(Mat::Verre, true)]);
     for f in e.t.faces() {
         let plan = &e.t.ailes[f.aile].plans[f.plan];
         let pts = f.points();
@@ -366,7 +357,7 @@ fn clocher(m: &mut Maillage, e: &Etude<'_>, c: &Clocher, mur: Couleur, toit: Cou
     let fleche = match e.p.mur.mat {
         _ if bas => toit,
         Mat::Granite => mur,
-        _ => [0.107, 0.122, 0.156, grain::alpha(6, true)],
+        _ => [0.107, 0.122, 0.156, alpha(Mat::Ardoise, true)],
     };
     for (p, q) in aretes(&c.p) {
         let t = Travees { u: [0.0, dist(p, q) / 2.5], niveaux: [rdc, ETAGE], code: [0.0; 2] };

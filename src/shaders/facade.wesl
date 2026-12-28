@@ -1,7 +1,7 @@
 // Façades des bâtiments (B-02) : fenêtres, portes et vitrines dessinées ici,
-// sans géométrie ni texture par bâtiment. Extension du matériau standard :
-// seule la couleur de base change, la lumière, les ombres et le brouillard
-// restent ceux de Bevy.
+// sans géométrie par bâtiment, sur les matières que montrent aussi les bâtiments
+// vus de près (`matieres.wesl`). Extension du matériau standard : la lumière, les
+// ombres et le brouillard restent ceux de Bevy.
 //
 // Chaque mur porte un repère (uv) : x en travées (nombre entier par mur),
 // y en niveaux de 3 m depuis le rez-de-chaussée ; et un code (uv_b) : graine
@@ -29,10 +29,10 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import beta1_client::shaders::effets::{LUMINANCE, bosseler, polir};
+import beta1_client::shaders::matieres::{ECHELLES, creuser, lire, poser};
 
 // Paramètres du style régional (un matériau par style, `rendu::Facade`).
-// x, y : début et fin du fondu (taille d'une cellule à l'écran, en pixels).
+// x, y : début et fin du fondu (taille d'une cellule à l'écran, en pixels) ; z : largeur d'une travée (m).
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reglage: vec4<f32>;
 // Parts : volets fermés, vitres brisées, fenêtres murées, bâtiments à balcons filants.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> parts: vec4<f32>;
@@ -41,20 +41,6 @@ import beta1_client::shaders::effets::{LUMINANCE, bosseler, polir};
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> fenetre: vec4<f32>;
 // Couleurs des volets (linéaires).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> volets: array<vec4<f32>, 4>;
-// Grain des matériaux (`batiments.p24t`) : texel ≈ 0,4 × (texel / moyenne) ;
-// reglage.z = 1 s'il est chargé, reglage.w = largeur d'une travée (m).
-@group(constants::MATERIAL_BIND_GROUP) @binding(104) var grain: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(105) var echantillon: sampler;
-
-// Taille réelle (m) d'une répétition de chaque couche du grain : pierre, meulière,
-// enduit, briques, bois, tuiles, ardoises, tôle, béton.
-var<private> ECHELLES: array<f32, 9> = array<f32, 9>(2.5, 2.5, 2.2, 3.0, 2.0, 2.5, 2.5, 1.2, 4.0);
-
-// Rugosité des mêmes matériaux.
-var<private> RUGOSITES: array<f32, 9> = array<f32, 9>(0.9, 0.9, 0.92, 0.9, 0.8, 0.85, 0.6, 0.5, 0.88);
-// Hauteur (m) de ce que dessine leur grain : joints, tuiles, planches.
-const CREUX: f32 = 0.012;
-
 const FENETRES: u32 = 1u;
 const COMMERCE: u32 = 2u;
 const PORTE: u32 = 4u;
@@ -205,18 +191,18 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let d = fwidth(in.uv);
-    // Grain : couche et genre (mur, toit) dans l'alpha de la couleur du sommet
-    // (`grain::alpha`) ; repère en mètres : travées et niveaux sur un mur, la
-    // tile sur un toit. Échantillonné hors de toute branche (dérivées).
-    let code = u32(floor(in.color.a * 32.0));
-    let couche = code & 15u;
-    let toit = code >= 16u;
-    let metres = select(vec2(in.uv.x * reglage.w, in.uv.y * 3.0), in.uv, toit);
-    let texel = textureSample(grain, echantillon, metres / ECHELLES[min(couche, 8u)], couche).rgb / 0.4;
-    let teinte = pbr_input.material.base_color.rgb * mix(vec3(1.0), texel, reglage.z * 0.85);
-    pbr_input.material.base_color = vec4(teinte, 1.0);
-    let motif = mix(1.0, dot(texel, LUMINANCE), reglage.z);
-    let creusee = bosseler(pbr_input.N, in.world_position.xyz, motif * CREUX);
+    // Matière et genre (mur, toit) dans l'alpha de la couleur du sommet
+    // (`masse::alpha`) ; repère en mètres : travées et niveaux sur un mur, le plan
+    // de la face sur un toit. Le haut de l'image est en haut du mur, au faîte du toit.
+    let code = u32(floor(in.color.a * 128.0));
+    let couche = min(code & 63u, 39u);
+    let toit = code >= 64u;
+    let metres = select(vec2(in.uv.x * reglage.z, -in.uv.y * 3.0), in.uv, toit) / ECHELLES[couche];
+    let dx = dpdx(metres);
+    let dy = dpdy(metres);
+    let m = lire(couche, metres, dx, dy);
+    pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * m.couleur, 1.0);
+    let creusee = creuser(pbr_input.N, m.relief, dpdx(in.world_position.xyz), dpdy(in.world_position.xyz), dx, dy);
     var verre = 0.0;
     let x = u32(round(in.uv_b.x));
     let y = u32(round(in.uv_b.y));
@@ -226,6 +212,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let f = facade(in.uv, d, graine, drapeaux, y, pbr_input.material.base_color.rgb);
         pbr_input.material.base_color = vec4(f.couleur, pbr_input.material.base_color.a);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.2, f.verre);
+        // Vitres, volets, portes : devant le mur, sans son relief.
         verre = f.verre;
         // Alpha nul : la lumière ne dépend pas de l'exposition.
         let force = f32(mesh_functions::get_tag(in.instance_index)) / FORCE_MAX;
@@ -233,7 +220,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
     // Une vitre est plane et lisse, le mur autour non.
     pbr_input.N = normalize(mix(creusee, pbr_input.N, verre));
-    polir(&pbr_input, mix(RUGOSITES[min(couche, 8u)], 0.12, verre), mix(motif, 1.0, verre));
+    poser(&pbr_input, mix(m.rugosite, 0.12, verre), mix(m.creux, 1.0, verre));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

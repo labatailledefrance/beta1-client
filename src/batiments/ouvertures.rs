@@ -795,7 +795,7 @@ fn banne(m: &mut Trousse, [a, b]: P2, z: f32, teinte: u32) {
     m.sale = Some(0.0);
     for i in 0..k {
         let (u, v) = (a + (b - a) * i as f32 / k as f32, a + (b - a) * (i + 1) as f32 / k as f32);
-        let c = fini(Mat::EnduitUse, if i % 2 == 0 { teinte } else { 0xd9d2c0 });
+        let c = fini(Mat::Uni, if i % 2 == 0 { teinte } else { 0xd9d2c0 });
         let f = 0.05 * (i as f32 * 0.7).sin();
         m.deux_faces(&[[u, -d, z - 0.62], [v, -d, z - 0.62], [v, -0.12, z], [u, -0.12, z]], c, c.fonce(0.7));
         m.plaque(&[[u, z - 0.84 + f], [v, z - 0.84 - f], [v, z - 0.62], [u, z - 0.62]], -d, c);

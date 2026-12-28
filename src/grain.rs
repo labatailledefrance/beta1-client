@@ -1,24 +1,11 @@
-//! Grain des matériaux des bâtiments vus de loin (B-02, E-01), en logique pure : lecture
-//! du tableau `batiments.p24t` de la publication d'assets (`beta1-assets`).
+//! Tableaux de textures en RGBA (arbres, planches d'effets), en logique pure : lecture du format P24T de la publication
+//! d'assets (`beta1-assets`), et niveaux réduits d'une image.
 //!
-//! Format (petit-boutien) : `"P24T"`, u32 côté, u32 nombre de couches, puis
-//! pour chaque couche ses mipmaps RGBA 8 bits (sRGB), du côté à 1 px. Chaque
-//! texel vaut environ 0,4 × (texel / moyenne de la couche) : le shader divise
-//! par 0,4 et multiplie la teinte du style, qui reste maîtresse de la couleur.
+//! Format (petit-boutien) : `"P24T"`, u32 côté, u32 nombre de couches, puis pour chaque couche ses mipmaps RGBA 8 bits
+//! (sRGB), du côté à 1 px.
 
-/// Chemin du tableau dans la publication d'assets.
-pub const CHEMIN: &str = "modeles/batiments.p24t";
-/// Couches attendues : 0 pierre, 1 meulière, 2 enduit, 3 briques, 4 bois,
-/// 5 tuiles, 6 ardoises, 7 tôle et zinc, 8 béton (toit-terrasse).
-pub const COUCHES: u32 = 9;
 /// Côté maximal accepté (px) : borne contre un fichier hostile.
 const COTE_MAX: u32 = 2048;
-
-/// Code d'un sommet, porté par l'alpha de sa couleur : couche, et 16 pour un toit.
-/// Le shader le relit (`floor(alpha × 32)`) puis remet l'alpha à 1.
-pub fn alpha(couche: u8, toit: bool) -> f32 {
-    (f32::from(couche) + if toit { 16.0 } else { 0.0 } + 0.5) / 32.0
-}
 
 /// Tableau décodé : côté, nombre de couches, niveaux de mipmaps, octets (couche par couche, mipmaps compris).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +21,6 @@ pub struct Tableau {
 }
 
 /// Décode un tableau P24T de `attendues` couches ; `None` s'il est mal formé.
-/// Sert aussi au sol (`sol::CHEMIN`).
 pub fn decoder(b: &[u8], attendues: u32) -> Option<Tableau> {
     let u32_a = |i: usize| b.get(i..i + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
     if b.get(..4)? != b"P24T" {
@@ -94,23 +80,15 @@ pub(crate) mod tests {
 
     #[test]
     fn lecture() {
-        let t = decoder(&fichier(8, COUCHES), COUCHES).unwrap_or_else(|| panic!());
+        let t = decoder(&fichier(8, 9), 9).unwrap_or_else(|| panic!());
         assert_eq!((t.cote, t.couches, t.niveaux), (8, 9, 4));
         assert_eq!(t.octets.len(), (64 + 16 + 4 + 1) * 4 * 9);
-        assert_eq!(decoder(&fichier(8, 12), COUCHES), None);
+        assert_eq!(decoder(&fichier(8, 12), 9), None);
         assert!(decoder(&fichier(8, 8), 8).is_some());
-        assert_eq!(decoder(&fichier(6, COUCHES), COUCHES), None);
-        let mut b = fichier(8, COUCHES);
+        assert_eq!(decoder(&fichier(6, 9), 9), None);
+        let mut b = fichier(8, 9);
         b.pop();
-        assert_eq!(decoder(&b, COUCHES), None);
-        assert_eq!(decoder(b"P24", COUCHES), None);
-    }
-
-    #[test]
-    fn codes() {
-        for (c, t) in [(0u8, false), (8, true), (15, true)] {
-            let code = (alpha(c, t) * 32.0).floor() as u8;
-            assert_eq!((code & 15, code >= 16), (c, t));
-        }
+        assert_eq!(decoder(&b, 9), None);
+        assert_eq!(decoder(b"P24", 9), None);
     }
 }

@@ -96,12 +96,6 @@ pub(super) fn mailler(
     let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
     let cadre = Cadre { v, visible, camera: cam.translation };
     let t = &mut *terrain;
-    if let Some(recu) = t.grain_sol_recu.take() {
-        t.grain_sol = Some(recu.map(|g| images.add(image_grain(g))));
-    }
-    if let Some(recu) = t.grain_recu.take() {
-        t.grain = Some(recu.map(|g| images.add(image_grain(g))));
-    }
     oublier(&mut commands, t, v.centre, &mut meshes, &mut mats_sol, &mut images);
     habiller(t, &mut mats_sol, &mut images);
     creuser(t, &etat.0);
@@ -195,10 +189,8 @@ fn oublier(
     }
 }
 
-/// Matériau du sol des tiles qui viennent d'arriver, une fois le grain connu (reçu ou absent) ;
-/// une tile côtière y prend sa marée.
+/// Matériau du sol des tiles qui viennent d'arriver ; une tile côtière y prend sa marée.
 fn habiller(t: &mut Terrain, mats_sol: &mut Assets<MatSol>, images: &mut Assets<Image>) {
-    let Some(grain_sol) = &t.grain_sol else { return };
     for tuile in t.tiles.values_mut() {
         let Tuile::Prete { classes, mat_sol: mat_sol @ None, estran, maree, .. } = tuile else { continue };
         let Some(cl) = classes.take() else { continue };
@@ -208,7 +200,7 @@ fn habiller(t: &mut Terrain, mats_sol: &mut Assets<MatSol>, images: &mut Assets<
         let i = images.add(image_classes(cl));
         let base =
             StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
-        *mat_sol = Some((mats_sol.add(MatSol { base, extension: SolExt::new(i.clone(), grain_sol.clone()) }), i));
+        *mat_sol = Some((mats_sol.add(MatSol { base, extension: SolExt::new(i.clone()) }), i));
     }
 }
 
@@ -422,14 +414,10 @@ mod tests {
     }
 
     #[test]
-    fn tile_maillee_une_fois_le_grain_connu_puis_oubliee_au_loin() {
+    fn tile_maillee_puis_oubliee_au_loin() {
         AsyncComputeTaskPool::get_or_init(TaskPool::new);
         let mut w = monde();
-        w.run_system_once(mailler).unwrap();
-        assert_eq!(poses(&mut w), (0, 0, 0), "le sol attend son grain");
-        // Grains absents de la publication : teintes unies. Le relief, puis le bâtiment.
-        let mut t = w.resource_mut::<Terrain>();
-        (t.grain_sol_recu, t.grain_recu) = (Some(None), Some(None));
+        // Le relief, puis le bâtiment.
         w.run_system_once(mailler).unwrap();
         assert_eq!(poses(&mut w), (1, 1, 1));
         attendre(&mut w, 2);

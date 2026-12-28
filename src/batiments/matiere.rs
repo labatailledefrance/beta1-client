@@ -1,9 +1,10 @@
-//! Matières des bâtiments vus de près (B-02, E-01) : couches de `modeles/matieres.p24m` (dépôt
-//! beta1-assets, `conversion::matieres`), taille réelle d'une répétition, part de salissure.
+//! Matières des bâtiments (B-02, E-01) : couches de `modeles/surfaces.p24s` ([`crate::matieres`]),
+//! taille réelle d'une répétition, part de salissure.
 //!
 //! Une pièce porte un [`Fini`] : une matière et sa teinte. La texture ne donne que le détail
 //! autour de sa moyenne ; la teinte vient du style régional ou de la famille.
 
+use crate::matieres::ECHELLES;
 use crate::relief::lineaire;
 
 /// Couleur linéaire.
@@ -28,7 +29,7 @@ pub enum Mat {
     Brique,
     /// Enduit.
     Enduit,
-    /// Enduit usé, toile.
+    /// Enduit usé : fendu, moisi, tombé par endroits.
     EnduitUse,
     /// Béton brut.
     Beton,
@@ -108,38 +109,9 @@ impl Mat {
         self as u8 >= AJOUREES
     }
 
-    /// Taille réelle (m) d'une répétition, en largeur.
+    /// Taille réelle (m) d'une répétition.
     pub const fn echelle(self) -> f32 {
-        match self {
-            Mat::Granite | Mat::Meuliere | Mat::Moellon | Mat::Beton | Mat::Planches | Mat::Bac | Mat::Parpaing => 2.0,
-            Mat::Taille => 2.4,
-            Mat::Brique => 1.4,
-            Mat::Enduit => 4.0,
-            Mat::EnduitUse => 3.6,
-            Mat::BetonLisse => 2.7,
-            Mat::Bardage => 1.57,
-            Mat::PlanchesPeintes | Mat::ToleRouille => 1.8,
-            Mat::Canal | Mat::Pave => 2.5,
-            Mat::Plate | Mat::Zinc => 2.6,
-            Mat::Mecanique => 3.5,
-            Mat::Ardoise | Mat::Verre => 3.0,
-            Mat::Tole => 1.12,
-            Mat::Gravier => 2.1,
-            Mat::Persienne => 0.5,
-            Mat::Panneau => 2.0,
-            Mat::Patine => 1.5,
-            _ => 1.0,
-        }
-    }
-
-    /// Hauteur d'une répétition, en part de sa largeur : les photos d'ardoises et de tuiles
-    /// mécaniques sont coupées à un nombre entier de rangs.
-    pub const fn hauteur(self) -> f32 {
-        match self {
-            Mat::Ardoise => 0.863_281_25,
-            Mat::Mecanique => 0.885_742_2,
-            _ => 1.0,
-        }
+        if (self as usize) < Mat::Vitre as usize { ECHELLES[self as usize] } else { 1.0 }
     }
 
     /// Part de salissure (pied humide, coulures sous l'égout).
@@ -254,6 +226,7 @@ pub mod textes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matieres;
 
     #[test]
     fn couches_dans_l_ordre_du_fichier() {
@@ -262,6 +235,9 @@ mod tests {
         assert_eq!(Mat::Vitre as u8, 30);
         assert_eq!((Mat::Ferronnerie as u8, Mat::Texte2 as u8), (32, 42));
         assert!(Mat::Touffe.ajouree() && !Mat::Vitre.ajouree());
+        // La vitre n'a pas de texture : sa place est au premier des sols.
+        assert_eq!(Mat::Vitre as u8, matieres::sols::HERBE);
+        assert_eq!(u32::from(Mat::Texte2 as u8 + 1 - AJOUREES), matieres::AJOURS);
     }
 
     #[test]

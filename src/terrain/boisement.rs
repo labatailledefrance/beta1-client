@@ -352,12 +352,17 @@ pub(super) fn faire_arbres(
     cout
 }
 
+/// Vent du centre de la vue, dans le repère du rendu (xy, m/s, sens où va l'air), et ses rafales (z).
+#[derive(Resource, Default)]
+pub(super) struct VentDuRendu(pub Vec4);
+
 /// Vent des arbres : celui du centre de la vue, tourné dans le repère du rendu. Le nord y tourne à peine quand la caméra
 /// avance : le matériau ne change que si le vent se voit autrement.
 pub(super) fn souffler(
     etat: Res<StateRes>,
     vue: Res<VueRes>,
     terrain: Res<Terrain>,
+    mut souffle: ResMut<VentDuRendu>,
     mut mats: ResMut<Assets<MatArbre>>,
 ) {
     let (Some(v), Some(h)) = (&vue.0, &terrain.mat_arbres) else { return };
@@ -366,6 +371,7 @@ pub(super) fn souffler(
     let m = etat.0.meteo;
     let [u, w] = m.vent_ms();
     let vent = Vec4::new(u * est[0] + w * nord[0], u * est[1] + w * nord[1], m.rafales_ms(), 0.0);
+    souffle.0 = vent;
     if let Some(mut mat) = mats.get_mut(h)
         && mat.extension.vent.distance(vent) > ECART_VENT
     {

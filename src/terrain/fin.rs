@@ -177,7 +177,7 @@ mod tests {
         let mut w = World::new();
         w.init_resource::<Assets<Image>>();
         w.init_resource::<Assets<MatSol>>();
-        let extension = SolExt::new(Handle::default(), None);
+        let extension = SolExt::new(Handle::default());
         let sol = w.resource_mut::<Assets<MatSol>>().add(MatSol { base: StandardMaterial::default(), extension });
         let bloc = tile::pack_of(id.zone_ix(), id.iy);
         let paquets = Paquets::new(BTreeMap::from([("D029".to_owned(), vec![bloc])])).unwrap();

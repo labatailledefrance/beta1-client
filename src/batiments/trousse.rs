@@ -248,7 +248,7 @@ impl Trousse {
         }
         let p: Vec<P3> = q.iter().map(|&k| pts[k]).collect();
         let Some(n) = normale(&p) else { return };
-        let (e, h) = (fi.mat.echelle(), fi.mat.hauteur());
+        let e = fi.mat.echelle();
         // Une vitre n'a pas de salissure : elle dit à la place si sa pièce s'allume la nuit (G-04).
         let sale = match fi.mat {
             Mat::Vitre if fi.c == VITRE && allumee(self.repere.point(p[0])) => 15.0,
@@ -265,7 +265,7 @@ impl Trousse {
             m.normales.push(r.sens(normales.map_or(n, |v| v[k])));
             m.couleurs.push([fi.c[0], fi.c[1], fi.c[2], r.o[2] + l[2]]);
             let c = uv.map_or_else(|| [dot(l, t) / e, dot(l, b) / e], |v| v[k]);
-            m.uv.push([c[0], -c[1] / h]);
+            m.uv.push([c[0], -c[1]]);
             m.uv_b.push([couche, (egout - l[2]).min(50.0)]);
         }
         if convexe(&p, n) {

@@ -143,6 +143,7 @@ impl Plugin for EffetsPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "shaders/effets.wesl");
         bevy::shader::load_shader_library!(app, "shaders/eau.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/matieres.wesl");
         // Le tampon existe avant le premier matériau, qui l'attendrait.
         let neutre = ShaderBuffer::from(valeurs(Effets::default(), Miroir(false), false).to_vec());
         let _ = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(TAMPON.id(), neutre);

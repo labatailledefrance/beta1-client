@@ -26,11 +26,13 @@ pub enum Effet {
     Bloom,
     /// Couleurs rendues comme un film (ACES).
     Aces,
+    /// Hautes herbes près de la caméra.
+    Herbes,
 }
 
 impl Effet {
     /// Tous, dans l'ordre du menu.
-    pub const TOUS: [Effet; 11] = [
+    pub const TOUS: [Effet; 12] = [
         Effet::Bruit,
         Effet::Relief,
         Effet::Rugosite,
@@ -42,6 +44,7 @@ impl Effet {
         Effet::Caustiques,
         Effet::Bloom,
         Effet::Aces,
+        Effet::Herbes,
     ];
 
     /// Clé du fichier des réglages.
@@ -58,6 +61,7 @@ impl Effet {
             Effet::Caustiques => "effet-caustiques",
             Effet::Bloom => "effet-bloom",
             Effet::Aces => "effet-aces",
+            Effet::Herbes => "effet-herbes",
         }
     }
 
@@ -75,6 +79,7 @@ impl Effet {
             Effet::Caustiques => "Fond de l'eau et caustiques",
             Effet::Bloom => "Halo des lumières",
             Effet::Aces => "Couleurs de cinéma (ACES)",
+            Effet::Herbes => "Hautes herbes",
         }
     }
 
@@ -94,6 +99,7 @@ impl Effet {
             Effet::Bloom if epilepsie => "coupé par le mode épilepsie",
             Effet::Bloom => "feux, fenêtres et lampes",
             Effet::Aces => "sinon, des teintes plus douces",
+            Effet::Herbes => "de près, dans les prés et les landes ; plient au vent",
         }
     }
 }

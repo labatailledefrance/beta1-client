@@ -3,11 +3,10 @@
 
 use super::corps::{Corps, PARTI, Parti};
 use super::etude::Etude;
-use super::masse::{Couleur, couleur, drapeaux, emprise, murs, poser, suie};
+use super::masse::{Couleur, alpha, couleur, drapeaux, emprise, murs, poser, suie};
 use super::matiere::Mat;
 use super::trousse::{P2, P3, dist};
 use super::{BRULE, hacher};
-use crate::grain;
 use crate::relief::Maillage;
 
 /// Tirage dans [0, 1[ pour un bâtiment et un point : le même pour deux murs qui partagent un coin.
@@ -48,7 +47,7 @@ pub(super) fn gravats(e: &Etude<'_>, etat: u8) -> Couleur {
 fn eventrer(m: &mut Maillage, e: &Etude<'_>, mur: Couleur, etat: u8) {
     let b = &e.b;
     let mut charbon = suie(mur, 0.2);
-    charbon[3] = grain::alpha(8, true);
+    charbon[3] = alpha(Mat::Beton, true);
     murs(m, e, mur, drapeaux(e, etat), |p, q| e.t.profil(p, q), Some(charbon));
     let z = (b.h - 2.5).max(0.3);
     for t in emprise(b) {
