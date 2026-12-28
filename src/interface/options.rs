@@ -229,12 +229,13 @@ enum Reglage {
     Detail,
     Arbres,
     Mobilier,
+    Textures,
     Vsync,
     PleinEcran,
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 15] = [
+    const TOUS: [Reglage; 16] = [
         Reglage::Pixel,
         Reglage::TaillePixel,
         Reglage::Nuages,
@@ -248,6 +249,7 @@ impl Reglage {
         Reglage::Detail,
         Reglage::Arbres,
         Reglage::Mobilier,
+        Reglage::Textures,
         Reglage::Vsync,
         Reglage::PleinEcran,
     ];
@@ -267,6 +269,7 @@ impl Reglage {
             Reglage::Detail => "Détail des bâtiments",
             Reglage::Arbres => "Distance des arbres",
             Reglage::Mobilier => "Mobilier des rues",
+            Reglage::Textures => "Textures des modèles",
             Reglage::Vsync => "Synchronisation verticale",
             Reglage::PleinEcran => "Plein écran",
         }
@@ -292,6 +295,7 @@ impl Reglage {
             Reglage::Arbres => km(g.arbres),
             Reglage::Mobilier if g.mobilier == 0 => oui(false),
             Reglage::Mobilier => format!("{} m", g.mobilier_m()),
+            Reglage::Textures => ["Quart", "Moitié", "Entières"][usize::from(g.textures.min(2))].to_owned(),
             Reglage::Vsync => oui(g.vsync),
             Reglage::PleinEcran => oui(g.plein_ecran),
         }
@@ -313,6 +317,7 @@ impl Reglage {
             Reglage::Batiments => "au plus la distance du relief",
             Reglage::Detail => "au-delà : façades simplifiées",
             Reglage::Mobilier => "lampadaires, bancs, feux, panneaux",
+            Reglage::Textures => "moins : pour une carte de 4 à 6 Go ; au prochain lancement",
             Reglage::Vsync if crate::mesure::active() => "coupée par LBDF_MESURE",
             _ => "",
         }
@@ -339,6 +344,7 @@ impl Reglage {
             Reglage::Detail => g.detail = (i32::from(g.detail) + sens).clamp(0, 3) as u8,
             Reglage::Arbres => g.arbres = pas(g.arbres, ARBRES),
             Reglage::Mobilier => g.mobilier = (i32::from(g.mobilier) + sens).clamp(0, 3) as u8,
+            Reglage::Textures => g.textures = (i32::from(g.textures) + sens).clamp(0, 2) as u8,
             Reglage::Vsync => g.vsync = !g.vsync,
             Reglage::PleinEcran => g.plein_ecran = !g.plein_ecran,
         }

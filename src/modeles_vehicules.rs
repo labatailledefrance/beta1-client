@@ -87,13 +87,14 @@ pub enum Role {
     Chenille,
 }
 
-/// Texture décodée : RGBA 8 bits sRGB, tous les niveaux de mipmaps à la suite
-/// (du plus grand au 1 × 1).
+/// Texture décodée : sRGB, tous les niveaux de mipmaps à la suite (du plus grand au 1 × 1), en RGBA 8 bits ou en
+/// BC1 ([`Texture::compresser`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Texture {
     pub largeur: u32,
     pub hauteur: u32,
     pub niveaux: u32,
+    pub bc1: bool,
     pub octets: Vec<u8>,
 }
 
@@ -297,7 +298,45 @@ pub fn mipmaps(l: usize, h: usize, px: Vec<u8>) -> Texture {
         (w, hh) = (w2, h2);
         niveaux += 1;
     }
-    Texture { largeur: l as u32, hauteur: h as u32, niveaux, octets }
+    Texture { largeur: l as u32, hauteur: h as u32, niveaux, bc1: false, octets }
+}
+
+/// Côté d'un bloc BC1 (pixels).
+const BLOC: u32 = 4;
+/// Une texture n'est pas réduite en dessous de ce côté (pixels) : les petites ne pèsent rien et se verraient.
+const REDUITE_MIN: u32 = 256;
+
+impl Texture {
+    /// Retire `crans` niveaux du haut : la moitié de la résolution, puis le quart ([`crate::options::reduction_textures`]).
+    fn reduire(mut self, crans: u32) -> Texture {
+        for _ in 0..crans {
+            if self.largeur.min(self.hauteur) / 2 < REDUITE_MIN {
+                break;
+            }
+            self.octets.drain(..self.largeur as usize * self.hauteur as usize * 4);
+            (self.largeur, self.hauteur, self.niveaux) = (self.largeur / 2, self.hauteur / 2, self.niveaux - 1);
+        }
+        self
+    }
+
+    /// La même en BC1, huit fois plus petite sur la carte graphique : sans cela, les grands atlas des modèles la
+    /// remplissent. Un côté qui n'est pas un multiple de quatre, que ce format n'admet pas, la laisse telle quelle.
+    fn compresser(self) -> Texture {
+        if self.bc1 || !self.largeur.is_multiple_of(BLOC) || !self.hauteur.is_multiple_of(BLOC) {
+            return self;
+        }
+        let reglage = texpresso::Params { algorithm: texpresso::Algorithm::RangeFit, ..Default::default() };
+        let (mut l, mut h, mut debut) = (self.largeur as usize, self.hauteur as usize, 0);
+        let mut octets = Vec::with_capacity(self.octets.len() / 7);
+        for _ in 0..self.niveaux {
+            let fin = debut + l * h * 4;
+            let place = octets.len();
+            octets.resize(place + texpresso::Format::Bc1.compressed_size(l, h), 0);
+            texpresso::Format::Bc1.compress(&self.octets[debut..fin], l, h, reglage, &mut octets[place..]);
+            (l, h, debut) = ((l / 2).max(1), (h / 2).max(1), fin);
+        }
+        Texture { bc1: true, octets, ..self }
+    }
 }
 
 fn sous_maillage(l: &mut Lecteur, materiaux: usize) -> Result<SousMaillage, String> {
@@ -371,7 +410,10 @@ fn materiau(l: &mut Lecteur, nom: &str) -> Result<Materiau, String> {
     let texture = match l.u32()? {
         0 => None,
         t if t > TEXTURE_OCTETS_MAX => return Err(format!("p24v : {nom}, texture de {t} octets")),
-        t => Some(decoder(l.octets(t as usize)?).map_err(|e| format!("{nom} : {e}"))?),
+        t => {
+            let lue = decoder(l.octets(t as usize)?).map_err(|e| format!("{nom} : {e}"))?;
+            Some(lue.reduire(crate::options::reduction_textures()).compresser())
+        }
     };
     Ok(Materiau { couleur, texture })
 }
@@ -644,6 +686,31 @@ pub mod tests {
         let pivot = [2.0, 0.0, 1.0];
         assert_eq!(sens_d_helice(pivot, &[pale(-0.1)]), 1.0);
         assert_eq!(sens_d_helice(pivot, &[pale(0.1)]), -1.0);
+    }
+
+    #[test]
+    fn textures_reduites_puis_compressees() {
+        // Rouge à gauche, bleu à droite : les couleurs restent, dans huit fois moins de place.
+        let px = |l: usize, h: usize| -> Vec<u8> {
+            (0..l * h).flat_map(|k| if k % l < l / 2 { [200, 30, 20, 255] } else { [20, 40, 180, 255] }).collect()
+        };
+        let t = mipmaps(1024, 512, px(1024, 512));
+        assert_eq!(t.clone().reduire(0), t);
+        // Un cran, puis plus rien : 256 pixels de haut au moins.
+        let r = t.clone().reduire(2);
+        assert_eq!((r.largeur, r.hauteur, r.niveaux), (512, 256, t.niveaux - 1));
+        assert_eq!(r.octets, mipmaps(512, 256, px(512, 256)).octets);
+        let c = r.clone().compresser();
+        assert!(c.bc1 && c.octets.len() < r.octets.len() / 7, "{} pour {}", c.octets.len(), r.octets.len());
+        let blocs: usize =
+            (0..c.niveaux).map(|n| (512usize >> n).div_ceil(4) * (256usize >> n).max(1).div_ceil(4)).sum();
+        assert_eq!(c.octets.len(), blocs * 8);
+        let mut lu = vec![0; 512 * 256 * 4];
+        texpresso::Format::Bc1.decompress(&c.octets[..512 * 256 / 2], 512, 256, &mut lu);
+        assert!(lu.iter().zip(&r.octets).all(|(a, b)| a.abs_diff(*b) <= 8));
+        // Un côté hors des blocs de 4 : laissée telle quelle.
+        let impaire = mipmaps(6, 4, px(6, 4));
+        assert_eq!(impaire.clone().compresser(), impaire);
     }
 
     #[test]

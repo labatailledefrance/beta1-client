@@ -20,7 +20,7 @@ import bevy_pbr::render::{
 import beta1_client::shaders::{
     effets::nuance,
     eau::{fond, liseret, mouiller, refleter, transparence},
-    houle::surface,
+    houle::{hauteur_de_la_mer, surface},
 };
 
 // Teinte linéaire de l'eau (rgb).
@@ -49,6 +49,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var bord = 0.0;
     if profondeur < 0.6 { bord = liseret(p, profondeur, pas); }
     let ecume = mouiller(&pbr_input, p, pas, 1.0, s, bord, 1.0);
+    // Ses vagues, trop petites ou trop loin pour qu'on les voie, l'empêchent encore de luire comme une vitre.
+    let houle = hauteur_de_la_mer(p);
+    pbr_input.material.perceptual_roughness = max(pbr_input.material.perceptual_roughness, 0.62 * smoothstep(0.1, 2.0, houle));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -63,6 +66,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 @if(!PREPASS_PIPELINE)
-    out.color = vec4(refleter(out.color.rgb, pbr_input, echantillon, (1.0 - ecume) * (1.0 - vu)), out.color.a);
+    out.color = vec4(refleter(out.color.rgb, pbr_input, echantillon, (1.0 - ecume) * (1.0 - vu), houle), out.color.a);
     return out;
 }

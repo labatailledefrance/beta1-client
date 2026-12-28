@@ -111,12 +111,12 @@ fn panache(p: vec3<f32>, trouble: vec2<f32>) -> Panache {
     if s.h < 0.0 {
         return s;
     }
-    let source = p.xy - u.vent_feux.xy * (s.h / u.vent_feux.z) + trouble * (60.0 + 0.22 * s.h);
+    let source = p.xy - u.vent_feux.xy * (s.h / u.vent_feux.z) + trouble * (150.0 + 0.22 * s.h);
     let ici = feux_en(source);
     s.feu = ici.r;
     // Près du sol, la fumée de chaque foyer ; plus haut, une seule masse, qui s'évase.
     let r = s.h / max(ici.b, 1.0);
-    let f = mix(ici.r, ici.g, smoothstep(0.0, 900.0, s.h));
+    let f = mix(ici.r, ici.g, smoothstep(-400.0, 900.0, s.h));
     s.forme = sat(f * (5.0 + 22.0 * sat(r))) * (1.0 - smoothstep(0.8, 1.12, r));
     // Traîne : ce qui a fini de monter plus tôt, en amont, glisse à la hauteur atteinte.
     let pas = u.vent_feux.xy / max(length(u.vent_feux.xy), 0.1) * u.feux.w / 5.0;
@@ -200,11 +200,24 @@ fn compresser(c: vec3<f32>) -> vec3<f32> {
     return mix(c * k, vec3(1.0), clamp((m - 1.0) / 12.0, 0.0, 1.0));
 }
 
+// Le volume à ce pixel. Sur le ciel, la moyenne de ce qui l'entoure : le grain du tirage du pas s'y fond ; sur un objet,
+// non, le ciel derrière lui en baverait.
+fn volume(uv: vec2<f32>, pixel: vec2<i32>) -> vec4<f32> {
+    if textureLoad(prof, pixel, 0) > 1e-7 {
+        return textureSampleLevel(vol, lisse, uv, 0.0);
+    }
+    let d = 1.0 / vec2<f32>(textureDimensions(vol));
+    return 0.25 * (textureSampleLevel(vol, lisse, uv + d * vec2(0.4, 1.0), 0.0)
+        + textureSampleLevel(vol, lisse, uv + d * vec2(-1.0, 0.4), 0.0)
+        + textureSampleLevel(vol, lisse, uv + d * vec2(-0.4, -1.0), 0.0)
+        + textureSampleLevel(vol, lisse, uv + d * vec2(1.0, -0.4), 0.0));
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(ecran));
     let scene = textureLoad(ecran, vec2<i32>(in.position.xy), 0).rgb;
-    let v = textureSampleLevel(vol, lisse, in.uv, 0.0);
+    let v = volume(in.uv, vec2<i32>(in.position.xy));
     // Exposition (x) : la scène s'assombrit quand l'œil s'adapte à la boule de feu ; le volume
     // l'a déjà appliquée à sa lumière diffusée, pas à l'émission de la boule.
     let sol = scene * eclaire(vec2<i32>(in.position.xy), in.uv, scene);
@@ -218,5 +231,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     // Léger tramage : pas d'anneaux dans les dégradés (halo, ciel) après la palette.
     let tr = fract(52.9829189 * fract(dot(in.position.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
-    return vec4(clamp(c + vec3(tr * 3.0 / 255.0), vec3(0.0), vec3(1.0)), 1.0);
+    // L'alpha dit à la passe pixel art ce que ce pixel montre encore de la scène.
+    return vec4(clamp(c + vec3(tr * 3.0 / 255.0), vec3(0.0), vec3(1.0)), v.a);
 }

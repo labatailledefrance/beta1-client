@@ -144,7 +144,10 @@ fn fragment(e: Sortie) -> @location(0) vec4<f32> {
         // de panneaux, ferait un voile), puis ajoutée à l'image.
         let a = clamp((c.a - 0.08) / 0.92, 0.0, 1.0) * alpha;
         if a <= 0.004 { discard; }
-        return vec4(c.rgb * a * 1.6 * lumiere.w, a);
+        // Le cœur de la planche est blanc : doré et moins vif, il reste du feu une fois l'image comprimée, et à travers la
+        // fumée, qui griserait ce blanc.
+        let coeur = smoothstep(0.05, 0.6, c.b);
+        return vec4(c.rgb * mix(vec3(1.6), vec3(1.15, 0.52, 0.1), coeur) * a * lumiere.w, a);
     }
     // Fumée : bord doux (la planche touche le cadre), teinte gris-brun, éclairée par le jour.
     let q = vec2(e.coin.x, e.coin.y * 2.0 - 1.0);

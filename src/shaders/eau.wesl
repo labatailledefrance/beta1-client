@@ -102,11 +102,13 @@ fn fond(c: vec3<f32>, p: vec2<f32>, profondeur: f32) -> vec3<f32> {
 }
 
 // Couleur affichée `c` d'un point d'eau, le monde reflété par-dessus pour la part `part`. Une eau vue de haut renvoie peu,
-// vue de près de l'horizon presque tout ; ses vagues brouillent ce qu'elle renvoie. `s` : un échantillonneur du matériau,
-// lissé (Metal n'en permet que seize par shader).
-fn refleter(c: vec3<f32>, pbr: PbrInput, s: sampler, part: f32) -> vec3<f32> {
+// vue de près de l'horizon davantage ; ses vagues brouillent ce qu'elle renvoie. Une mer formée (`houle` : hauteur de ses
+// vagues, m) n'est pas un miroir : au ras de l'eau, on en voit les faces tournées vers soi, qui montrent sa propre couleur.
+// `s` : un échantillonneur du matériau, lissé (Metal n'en permet que seize par shader).
+fn refleter(c: vec3<f32>, pbr: PbrInput, s: sampler, part: f32, houle: f32) -> vec3<f32> {
     let vue = 1.0 - saturate(dot(pbr.V, mix(vec3(0.0, 0.0, 1.0), pbr.N, 0.5)));
-    let force = part * reflets() * (0.12 + 0.68 * pow(vue, 2.5));
+    let formee = smoothstep(0.1, 2.0, houle);
+    let force = part * reflets() * (mix(0.1, 0.05, formee) + mix(0.5, 0.22, formee) * pow(vue, 2.5));
     let penche = (view.view_from_world * vec4(pbr.N.xy, 0.0, 0.0)).xy;
     let ecran = (pbr.frag_coord.xy - view.viewport.xy) / view.viewport.zw + vec2(penche.x, -penche.y) * 0.25;
     let reflet = textureSampleLevel(miroir, s, clamp(ecran, vec2(0.002), vec2(0.998)), 0.0).rgb;
