@@ -20,7 +20,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::app::{CameraPrincipale, CarteRes, GlobeRes, VueRes, demander_paquet, tuile_prechargee};
+use crate::app::{CameraPrincipale, CarteRes, GlobeRes, PaquetVoulu, VueRes, paquet_connu, tuile_prechargee};
 use crate::carte::{Cle, centre};
 use crate::relief::{VISIBLE, niveaux};
 use crate::sol::{CLASSES, classe};
@@ -231,6 +231,7 @@ struct Atelier<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     images: ResMut<'w, Assets<Image>>,
     mats: ResMut<'w, Assets<StandardMaterial>>,
+    paquets: MessageWriter<'w, PaquetVoulu>,
     poses: Query<'w, 's, (&'static mut Transform, &'static mut Visibility), Without<CameraPrincipale>>,
 }
 
@@ -294,13 +295,17 @@ impl Lointain {
     }
 
     /// Décode les premières des tuiles `voulues` qui manquent et dont le paquet est là.
-    fn decoder(&mut self, a: &mut Atelier, carte_res: &mut CarteRes, voulues: &[(f32, Cle)]) {
+    fn decoder(&mut self, a: &mut Atelier, carte_res: &CarteRes, voulues: &[(f32, Cle)]) {
         let mut reste = DECODEES;
         for &(_, k) in voulues {
             if reste == 0 {
                 return;
             }
-            if self.morceaux.contains_key(&k) || self.vides.contains(&k) || !demander_paquet(carte_res, k) {
+            if self.morceaux.contains_key(&k) || self.vides.contains(&k) {
+                continue;
+            }
+            if !paquet_connu(carte_res, k) {
+                a.paquets.write(PaquetVoulu(k));
                 continue;
             }
             reste -= 1;
@@ -329,7 +334,7 @@ fn poser(
     (vue, globe): (Res<VueRes>, Res<GlobeRes>),
     fenetres: Query<&Window>,
     cameras: Query<&Transform, With<CameraPrincipale>>,
-    mut carte_res: ResMut<CarteRes>,
+    carte_res: Res<CarteRes>,
     mut lointain: ResMut<Lointain>,
     mut atelier: Atelier,
 ) {
@@ -339,7 +344,7 @@ fn poser(
     }
     let voulues: Vec<(f32, Cle)> = NIVEAUX.iter().flat_map(|&(n, portee)| voulues(v, n, portee)).collect();
     lointain.oublier(&mut atelier, &voulues);
-    lointain.decoder(&mut atelier, &mut carte_res, &voulues);
+    lointain.decoder(&mut atelier, &carte_res, &voulues);
     // Le disque que couvre le relief des tiles, vu de l'œil.
     let oeil = camera.translation;
     let rayon = (niveaux()[3].powi(2) - oeil.z.powi(2)).max(0.0).sqrt() - RECOUVREMENT;

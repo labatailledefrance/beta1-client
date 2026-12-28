@@ -260,6 +260,7 @@ fn ressources(app: &mut App) {
         .add_message::<OrdrePerdu>()
         .add_message::<Choisir>()
         .add_message::<Signaler>()
+        .add_message::<PaquetVoulu>()
         .add_message::<crate::actions::BarresPlacees>()
         .init_resource::<StateRes>()
         .init_resource::<DonneesRes>()
@@ -410,7 +411,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 peindre_densites,
                 peindre_population,
                 carte_demander,
-                (carte_recevoir, peindre_controle).chain(),
+                (demander_paquets, carte_recevoir, peindre_controle).chain(),
                 // Boutons des territoires : au jeu seulement (l'éditeur a ses panneaux).
                 liste_territoires.run_if(en_jeu),
                 choisir_territoire.run_if(jeu_ouvert).in_set(CommandesDuJeu),
