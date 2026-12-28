@@ -1,7 +1,7 @@
 // Passe pixel art (E-01, portée de P-24), adaptée de pixelart-gaussiansplat (Mert Cobanov, MIT) aux
 // maillages : grille fixe à l'écran, vote de palette sur 4 échantillons par
-// pixel d'art (un seul pour un pixel d'art de 1), contours d'après la profondeur ; puis le voile du
-// brouillard de guerre (A-01).
+// pixel d'art (un seul pour un pixel d'art de 1), contours d'après la profondeur, que la brume efface ;
+// puis le voile du brouillard de guerre (A-01).
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 @group(0) @binding(0) var ecran: texture_2d<f32>;
@@ -18,6 +18,8 @@ struct Reglages {
     voile: vec4<f32>,
     // tiles sous le brouillard : 32 × 32 bits, d'ouest en est puis du sud au nord
     grisees: array<vec4<u32>, 8>,
+    // brume de la caméra : début et fin (m) ; puis demi-largeur et demi-hauteur de la vue à 1 m
+    brume: vec4<f32>,
 }
 @group(0) @binding(2) var<uniform> u: Reglages;
 
@@ -44,6 +46,13 @@ fn dist(p: vec2<i32>) -> f32 {
     let t = vec2<i32>(textureDimensions(prof)) - 1;
     return u.s.x / max(textureLoad(prof, clamp(p, vec2(0), t), 0), 1e-6);
 }
+// Ce que la brume laisse voir (1 : tout, 0 : rien) au pixel `p`, à `d` m le long de l'axe de la vue. La
+// même droite que le brouillard linéaire de Bevy, qui compte la distance à l'œil et non la profondeur.
+fn visible(p: vec2<i32>, d: f32) -> f32 {
+    let coin = (vec2<f32>(p) + 0.5) / vec2<f32>(textureDimensions(prof)) * 2.0 - 1.0;
+    let loin = d * length(vec3(coin * u.brume.zw, 1.0));
+    return clamp((u.brume.y - loin) / max(u.brume.y - u.brume.x, 1e-3), 0.0, 1.0);
+}
 
 // La tile `t` du carré est sous le brouillard (0 ou 1) ; au-delà du carré, comme à son bord.
 fn grisee(t: vec2<i32>) -> f32 {
@@ -52,7 +61,7 @@ fn grisee(t: vec2<i32>) -> f32 {
     return f32((u.grisees[k / 128u][(k / 32u) % 4u] >> (k % 32u)) & 1u);
 }
 // Force du brouillard (0..1) au point que montre le pixel `p`, fondue sur 300 m entre deux tiles ;
-// aucune sur le ciel.
+// aucune sur le ciel, ni sur ce que la brume lui a rendu semblable.
 fn brouillard(p: vec2<i32>) -> f32 {
     if u.voile.z <= 0.0 { return 0.0; }
     let taille = vec2<i32>(textureDimensions(prof));
@@ -66,7 +75,7 @@ fn brouillard(p: vec2<i32>) -> f32 {
     let f = smoothstep(vec2(0.35), vec2(0.65), fract(c));
     let sud = mix(grisee(t), grisee(t + vec2(1, 0)), f.x);
     let nord = mix(grisee(t + vec2(0, 1)), grisee(t + vec2(1, 1)), f.x);
-    return u.voile.z * mix(sud, nord, f.y);
+    return u.voile.z * mix(sud, nord, f.y) * visible(q, u.s.x / z);
 }
 
 @fragment
@@ -123,7 +132,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             // Courbure : une pente régulière ne fait pas de contour.
             saut = max(saut, min(a - d, a + b - 2.0 * d));
         }
-        let bord = smoothstep(0.012, 0.03, saut / d) * step(d, 2500.0);
+        // La brume efface le contour avec ce qu'il entoure : il la recouvrirait, tracé après elle.
+        let bord = smoothstep(0.012, 0.03, saut / d) * step(d, 2500.0) * visible(ce, d);
         c = vec3(c.x * (1.0 - 0.34 * bord * u.r.z), c.yz);
     }
     // Brouillard de guerre : presque sans couleur, et un peu plus sombre (il se voit sans les couleurs).

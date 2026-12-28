@@ -108,6 +108,34 @@ pub(crate) fn tonemapping(e: Effets) -> Tonemapping {
     if e.a(Effet::Aces) { Tonemapping::AcesFitted } else { Tonemapping::ReinhardLuminance }
 }
 
+/// Couleur linéaire qui s'affiche `c` une fois passée par la courbe de la caméra ([`tonemapping`]) : une brume de la couleur
+/// du ciel, que la courbe ne touche pas. Les deux courbes sont celles de Bevy (`tonemapping.wesl`), à l'envers.
+pub(crate) fn avant_la_courbe(c: Vec3, e: Effets) -> Vec3 {
+    let c = c.clamp(Vec3::ZERO, Vec3::splat(0.95));
+    if !e.a(Effet::Aces) {
+        let l = c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        return c / (1.0 - l);
+    }
+    let film = (SORTIE_ACES.transpose().inverse() * c).clamp(Vec3::ZERO, Vec3::splat(0.98));
+    let lumiere = film.map(|y| {
+        let (a, b, k) = (1.0 - 0.983729 * y, 0.0245786 - 0.4329510 * y, 0.000090537 + 0.238081 * y);
+        (-b + (b * b + 4.0 * a * k).sqrt()) / (2.0 * a)
+    });
+    (ENTREE_ACES.transpose().inverse() * lumiere).max(Vec3::ZERO)
+}
+
+/// Matrices de la courbe ACES, une ligne par canal.
+const ENTREE_ACES: Mat3 = Mat3::from_cols(
+    Vec3::new(0.59719, 0.35458, 0.04823),
+    Vec3::new(0.07600, 0.90834, 0.01566),
+    Vec3::new(0.02840, 0.13383, 0.83777),
+);
+const SORTIE_ACES: Mat3 = Mat3::from_cols(
+    Vec3::new(1.60475, -0.53108, -0.07367),
+    Vec3::new(-0.10208, 1.10813, -0.00605),
+    Vec3::new(-0.00327, -0.07276, 1.07602),
+);
+
 /// Effets des matières et de la caméra du monde.
 pub struct EffetsPlugin;
 
@@ -125,6 +153,29 @@ impl Plugin for EffetsPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Les deux courbes de Bevy (`tonemapping.wesl`).
+    fn courbe(c: Vec3, e: Effets) -> Vec3 {
+        if !e.a(Effet::Aces) {
+            return c / (1.0 + c.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+        }
+        let v = ENTREE_ACES.transpose() * c;
+        let film = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
+        SORTIE_ACES.transpose() * film
+    }
+
+    #[test]
+    fn la_brume_a_la_couleur_du_ciel_apres_la_courbe() {
+        let mut sans = Effets::default();
+        sans.mettre(Effet::Aces, false);
+        for e in [Effets::default(), sans] {
+            for c in [[0.53, 0.72, 0.80], [0.67, 0.46, 0.34], [0.014, 0.022, 0.042]].map(Vec3::from) {
+                let vue = courbe(avant_la_courbe(c, e), e);
+                assert!((vue - c).abs().max_element() < 0.01, "{c} devient {vue}");
+            }
+        }
+        assert!(avant_la_courbe(Vec3::ONE, Effets::default()).is_finite());
+    }
 
     #[test]
     fn un_effet_eteint_vaut_zero() {

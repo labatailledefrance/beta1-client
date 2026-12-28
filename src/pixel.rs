@@ -1,7 +1,7 @@
 //! Passe pixel art plein écran (E-01), portée de P-24, adoucie : pixel de 1 (réglable),
 //! palette de 57 couleurs écrites à la main appliquée à 30 % (le reste garde
 //! ses nuances : à 60 %, l'herbe et les dégradés se tachaient), contours
-//! d'après la profondeur assombris de 17 %, sans tramage. Shader `pixel.wesl`, adapté de
+//! d'après la profondeur assombris de 17 % et effacés par la brume, sans tramage. Shader `pixel.wesl`, adapté de
 //! pixelart-gaussiansplat (Mert Cobanov, MIT).
 //!
 //! Elle porte aussi le voile du brouillard de guerre ([`crate::brouillard`], A-01) : elle a déjà la
@@ -39,6 +39,9 @@ pub struct Pixel {
     pub voile: Vec4,
     /// Tiles sous le brouillard, un bit chacune, d'ouest en est puis du sud au nord.
     pub grisees: [UVec4; 8],
+    /// Brume de la caméra : début et fin (m), qui efface les contours ; puis demi-largeur et demi-hauteur de ce
+    /// que la caméra voit à 1 m.
+    pub brume: Vec4,
 }
 
 impl PasseUnique for Pixel {
@@ -94,7 +97,9 @@ impl Pixel {
             monde_de_clip: Mat4::IDENTITY,
             voile: Vec4::ZERO,
             grisees: [UVec4::ZERO; 8],
+            brume: Vec4::ZERO,
         };
+        p.embrumer(None, &Mat4::IDENTITY);
         p.choisir(true, 1);
         p
     }
@@ -104,6 +109,12 @@ impl Pixel {
     fn choisir(&mut self, art: bool, taille: u8) {
         (self.r.x, self.r.y, self.r.z) = if art { (f32::from(taille.max(1)), 1.0, 0.5) } else { (1.0, 0.0, 0.0) };
     }
+
+    /// La brume de la caméra, de projection `clip_de_vue` : les contours s'effacent avec ce qu'elle cache.
+    fn embrumer(&mut self, brume: Option<&DistanceFog>, clip_de_vue: &Mat4) {
+        let (debut, fin) = crate::lumieres::brume(brume);
+        self.brume = Vec4::new(debut, fin, clip_de_vue.x_axis.x.recip(), clip_de_vue.y_axis.y.recip());
+    }
 }
 
 /// La passe est-elle voulue (`LBDF_PIXEL=0` la coupe) ?
@@ -111,13 +122,19 @@ pub fn active() -> bool {
     std::env::var("LBDF_PIXEL").map_or(true, |v| v != "0")
 }
 
-/// À chaque image, une fois la caméra placée : l'option du joueur, le brouillard de guerre, le plan
-/// proche (la profondeur s'y rapporte) et la matrice qui rend sa place à chaque pixel.
-fn suivre(g: Res<Graphismes>, brouillard: Res<Brouillard>, mut cameras: Query<(&mut Pixel, &Projection, &Transform)>) {
-    for (mut p, projection, camera) in &mut cameras {
+/// À chaque image, une fois la caméra placée : l'option du joueur, le brouillard de guerre, la brume, le
+/// plan proche (la profondeur s'y rapporte) et la matrice qui rend sa place à chaque pixel.
+fn suivre(
+    g: Res<Graphismes>,
+    brouillard: Res<Brouillard>,
+    mut cameras: Query<(&mut Pixel, &Projection, &Transform, Option<&DistanceFog>)>,
+) {
+    for (mut p, projection, camera, brume) in &mut cameras {
         p.choisir(g.pixel, g.taille_pixel);
         (p.voile, p.grisees) = (brouillard.voile, brouillard.grisees);
-        p.monde_de_clip = camera.to_matrix() * projection.get_clip_from_view().inverse();
+        let clip_de_vue = projection.get_clip_from_view();
+        p.monde_de_clip = camera.to_matrix() * clip_de_vue.inverse();
+        p.embrumer(brume, &clip_de_vue);
         if let Projection::Perspective(pp) = projection {
             p.s.x = pp.near;
         }
@@ -180,5 +197,19 @@ mod tests {
         // Coupée, elle rend l'image telle quelle : ses gros pixels aussi s'en vont.
         p.choisir(false, 3);
         assert_eq!((p.r, p.voile.z), (Vec4::X, 1.0));
+    }
+
+    /// Ce que laisse voir la brume, comme `visible` du shader : le contour s'efface avec ce qu'il entoure.
+    #[test]
+    fn la_brume_efface_les_contours() {
+        let visible = |p: &Pixel, d: f32| ((p.brume.y - d) / (p.brume.y - p.brume.x)).clamp(0.0, 1.0);
+        let vue = Mat4::perspective_infinite_reverse_rh(std::f32::consts::FRAC_PI_2, 2.0, 0.5);
+        let mut p = Pixel::retenu(0.5);
+        assert_eq!(visible(&p, 2500.0), 1.0, "sans brume, ils restent");
+        let falloff = FogFalloff::Linear { start: 100.0, end: 300.0 };
+        p.embrumer(Some(&DistanceFog { falloff, ..default() }), &vue);
+        assert_eq!([50.0, 200.0, 400.0].map(|d| visible(&p, d)), [1.0, 0.5, 0.0]);
+        // Champ de 90° en hauteur, image deux fois plus large que haute.
+        assert!((p.brume.z - 2.0).abs() < 1e-5 && (p.brume.w - 1.0).abs() < 1e-5, "{:?}", p.brume);
     }
 }

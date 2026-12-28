@@ -170,6 +170,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_VOL` | Secondes : passé ce délai depuis le lancement, la caméra avance comme la touche Z tenue (chargement en mouvement, avec `LBDF_DEPART` et `LBDF_MESURE`) | absente |
 | `LBDF_CAPTURE` | `fichier.png[,secondes[,nombre[,intervalle]]]` : capture d'écran après le chargement, puis sortie (`,@secondes` : depuis le lancement) ; avec `nombre`, une rafale `fichier-01.png`… espacée de `intervalle` secondes | 20 s |
 | `LBDF_MESURE` | Définie : toutes les 5 s, écrit dans le journal les images par seconde, le temps CPU du monde et du rendu, le temps GPU de l'image et de chaque passe, et ce qui est dessiné (entités, maillages visibles par matériau, éléments des phases de rendu) ; coupe la synchronisation verticale. `tout` : en plus, tous les diagnostics de Bevy | absente |
+| `LBDF_SHADERS` | Dossier (par exemple `src/shaders`) : remplace les shaders du jeu par ses fichiers du même nom, relus dès qu'ils changent, pour les régler sans recompiler | ceux du programme |
 | `LBDF_FENETRE` | `LxH` : fenêtre de cette taille (pixels), pas agrandie, pour comparer des mesures | agrandie |
 | `LBDF_AFFICHAGE` | `construction` ou `logistique` : ouvre cet affichage | Commandement |
 | `LBDF_OPTIONS` | `graphismes`, `effets`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |

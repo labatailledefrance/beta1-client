@@ -7,7 +7,8 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_functions::apply_pbr_lighting,
     pbr_types::PbrInput,
-    shadows::fetch_directional_shadow,
+    shadow_sampling::sample_shadow_map_hardware,
+    shadows::{get_cascade_index, world_to_directional_light_local},
 };
 
 struct Effets {
@@ -127,22 +128,43 @@ struct Matiere {
     epaisseur: f32,
 }
 
-// Ombre d'une lumière directionnelle au point du matériau, avancé de `epaisseur` m vers elle.
+// Ombre d'une lumière directionnelle au point du matériau, avancé de `epaisseur` m vers elle : une seule lecture, sans
+// pénombre. Celle de Bevy en fait des dizaines, qui ne se verraient pas dans une lumière diffuse.
 fn ombre(i: u32, pbr: PbrInput, vers: vec3<f32>, epaisseur: f32) -> f32 {
     let portee = (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
     if !portee || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
         return 1.0;
     }
-    let p = vec4(pbr.world_position.xyz + vers * epaisseur, 1.0);
     let v = view.view_from_world;
-    let z = dot(vec4(v[0].z, v[1].z, v[2].z, v[3].z), p);
-    return fetch_directional_shadow(i, p, vers, z, pbr.frag_coord.xy);
+    let k = get_cascade_index(i, dot(vec4(v[0].z, v[1].z, v[2].z, v[3].z), vec4(pbr.world_position.xyz, 1.0)));
+    if k >= lights.directional_lights[i].num_cascades {
+        return 1.0;
+    }
+    let bord = lights.directional_lights[i].shadow_normal_bias * lights.directional_lights[i].cascades[k].texel_size;
+    let recul = lights.directional_lights[i].shadow_depth_bias + epaisseur;
+    let lu = world_to_directional_light_local(i, k, vec4(pbr.world_position.xyz + pbr.N * bord + vers * recul, 1.0));
+    if lu.w == 0.0 {
+        return 1.0;
+    }
+    return sample_shadow_map_hardware(lu.xy, lu.z, i32(lights.directional_lights[i].depth_texture_base_index + k));
 }
 
 // Lumière de Bevy, plus le liseré des contours et la lumière qui entre dans la matière. La caméra regarde de haut : le
 // contre-jour compte dès que le soleil est devant elle, sans qu'elle ait à le viser.
 fn eclairer(pbr: PbrInput, m: Matiere) -> vec4<f32> {
-    let lumiere = apply_pbr_lighting(pbr);
+    return completer(pbr, m, apply_pbr_lighting(pbr), 0.0);
+}
+
+// La même, pour un feuillage : il couvre l'écran de bien des couches, et son ombre se lit une fois pour toutes, sans
+// pénombre. La lumière de Bevy arrive sans ombre, on en ôte ce que l'ombre cache.
+fn eclairer_feuillage(pbr: PbrInput, m: Matiere) -> vec4<f32> {
+    var clair = pbr;
+    clair.flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT;
+    return completer(pbr, m, apply_pbr_lighting(clair), 1.0);
+}
+
+// Ajoute à `lumiere` ce que la matière en fait ; `ombrer` : 1 si les ombres y manquent encore.
+fn completer(pbr: PbrInput, m: Matiere, lumiere: vec4<f32>, ombrer: f32) -> vec4<f32> {
     let diffusion = effets.lumieres.x;
     let contour = pow(1.0 - saturate(dot(pbr.N, pbr.V)), 4.0) * m.lisere * effets.surfaces.w;
     var ajout = 0.3 * contour * lights.ambient_color.rgb * pbr.diffuse_occlusion;
@@ -153,9 +175,11 @@ fn eclairer(pbr: PbrInput, m: Matiere) -> vec4<f32> {
         let debord = max(saturate((face + m.debord) / (1.0 + m.debord)) - saturate(face), 0.0);
         let entree = vec3(debord) + m.traverse * (0.35 * saturate(-face) + 0.65 * contre);
         let part = vec3(contour * contre * saturate(face + 0.4)) + diffusion * pbr.material.base_color.rgb * entree;
-        if max(part.r, max(part.g, part.b)) > 0.002 {
-            ajout += part * lights.directional_lights[i].color.rgb * ombre(i, pbr, vers, m.epaisseur) * 0.318;
+        let directe = ombrer * saturate(face) * pbr.material.base_color.rgb;
+        if max(max(part.r, max(part.g, part.b)), directe.g) > 0.002 {
+            let jour = ombre(i, pbr, vers, m.epaisseur);
+            ajout += (part * jour - directe * (1.0 - jour)) * lights.directional_lights[i].color.rgb * 0.318;
         }
     }
-    return vec4(lumiere.rgb + ajout * view.exposure, lumiere.a);
+    return vec4(max(lumiere.rgb + ajout * view.exposure, vec3(0.0)), lumiere.a);
 }

@@ -23,8 +23,10 @@ use crate::rendu::{MatArbre, Saison, Saisons, Vent};
 use crate::saisons;
 use crate::vue::Vue;
 
-/// Arbres en instances des modèles sous cette distance de la caméra au centre
+/// Arbres en instances des modèles complets sous cette distance de la caméra au centre
 /// du morceau (m), et retour plus loin (hystérésis).
+const ARBRES_PROCHE: (f32, f32) = (130.0, 155.0);
+/// En instances des modèles simplifiés sous cette distance (m).
 const ARBRES_PRES: (f32, f32) = (220.0, 270.0);
 /// Niveau 2 des modèles pour l'étage dominant seul sous cette distance (m) :
 /// environ 60 000 sommets par morceau de forêt fermée, le palier le plus lourd.
@@ -181,14 +183,17 @@ fn pose(i: &Instance, part: f32) -> Transform {
 }
 
 /// Maillage d'un niveau d'un modèle d'arbre (instances) : pied à l'origine,
-/// hauteur 1 ; tenue de son essence dans sa couleur, couche de texture en alpha ; poids de flexion
+/// hauteur 1 ; tenue de son essence, couche de texture et carte dans sa couleur ([`arbres::couleur`]) ; poids de flexion
 /// (uv_b.x) = hauteur du sommet, phase (uv_b.y) nulle (le shader la tire de la
 /// position de l'instance).
 fn mesh_modele(n: &modeles_arbres::Niveau, tenue: Tenue) -> Mesh {
+    let lire = |v: &[f32], k: usize| v.get(k).copied().unwrap_or(0.0);
     mesh(relief::Maillage {
         positions: n.positions.clone(),
         normales: n.normales.clone(),
-        couleurs: n.couches.iter().map(|&c| arbres::couleur(tenue, c)).collect(),
+        couleurs: (n.couches.iter().enumerate())
+            .map(|(k, &c)| arbres::couleur(tenue, f32::from(c), lire(&n.cartes, k), lire(&n.ombres, k)))
+            .collect(),
         uv: n.uv.clone(),
         uv_b: n.positions.iter().map(|p| [p[2].clamp(0.0, 1.0), 0.0]).collect(),
         indices: n.indices.clone(),
@@ -200,13 +205,16 @@ fn mesh_modele(n: &modeles_arbres::Niveau, tenue: Tenue) -> Mesh {
 fn palier(d: f32, present: Option<Palier>) -> Option<Palier> {
     let horizon = crate::options::arbres_m();
     let loin = (ARBRES_LOIN.0.min(horizon), ARBRES_LOIN.1.min(horizon + RETOUR_HORIZON / 2.0));
-    let garde = |p: Palier, (entree, sortie): (f32, f32)| d < entree || (present == Some(p) && d < sortie);
-    if garde(Palier::Pres, ARBRES_PRES) {
-        Some(Palier::Pres)
-    } else if garde(Palier::Moyen, ARBRES_MOYEN) || (present == Some(Palier::Pres) && d < ARBRES_MOYEN.1) {
-        Some(Palier::Moyen)
-    } else if garde(Palier::Loin, loin) || (matches!(present, Some(Palier::Pres | Palier::Moyen)) && d < loin.1) {
-        Some(Palier::Loin)
+    let paliers = [
+        (Palier::Proche, ARBRES_PROCHE),
+        (Palier::Pres, ARBRES_PRES),
+        (Palier::Moyen, ARBRES_MOYEN),
+        (Palier::Loin, loin),
+    ];
+    let garde =
+        |&&(p, (entree, sortie)): &&(Palier, (f32, f32))| d < entree || (d < sortie && present.is_some_and(|x| x <= p));
+    if let Some(&(p, _)) = paliers.iter().find(garde) {
+        Some(p)
     } else if d < horizon || (present.is_some() && d < horizon + RETOUR_HORIZON) {
         Some(Palier::Horizon)
     } else {
@@ -301,8 +309,8 @@ pub(super) fn faire_arbres(
     // Instances du palier précédent : remplacées en même temps que le maillage.
     commands.entity(e).despawn_related::<Children>();
     let mut cout = 0;
-    let nouveau = if palier == Palier::Pres {
-        let inst = foret.instances(k, sol, &modeles.modeles);
+    let nouveau = if palier <= Palier::Pres {
+        let inst = foret.instances(k, sol, palier, &modeles.modeles);
         cout = inst.len() * COUT_INSTANCE;
         commands.entity(e).remove::<Mesh3d>().with_children(|parent| {
             for i in inst {
@@ -407,7 +415,10 @@ mod tests {
 
     #[test]
     fn paliers_avec_hysteresis() {
-        assert_eq!(palier(100.0, None), Some(Palier::Pres));
+        assert_eq!(palier(100.0, None), Some(Palier::Proche));
+        assert_eq!(palier(150.0, Some(Palier::Proche)), Some(Palier::Proche));
+        assert_eq!(palier(150.0, None), Some(Palier::Pres));
+        assert_eq!(palier(240.0, Some(Palier::Proche)), Some(Palier::Pres));
         // Entre l'entrée et la sortie d'un palier, on garde le palier présent.
         assert_eq!(palier(240.0, None), Some(Palier::Moyen));
         assert_eq!(palier(240.0, Some(Palier::Pres)), Some(Palier::Pres));

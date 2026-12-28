@@ -13,6 +13,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::image::ImageSampler;
 use bevy::light::{
     CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver,
 };
@@ -20,7 +21,8 @@ use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, CompareFunction, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, Extent3d, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TextureDimension, TextureFormat,
 };
 use bevy::shader::ShaderRef;
 
@@ -29,8 +31,9 @@ use beta1_common::geodesie::geo_de;
 use beta1_common::heure::a_l_heure;
 
 use crate::app::{CALQUE_SANS_REFLET, CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
+use crate::atmosphere;
 use crate::ciel::{self, Eclairage};
-use crate::options::effets::Effet;
+use crate::options::effets::{Effet, Effets};
 use crate::orages::Foudre;
 
 /// Particules de pluie ou de neige au plus.
@@ -63,6 +66,11 @@ impl Default for LumiereCarte {
     }
 }
 
+/// L'ambiante monte d'autant sous ACES, dont la courbe noircit les ombres.
+const AMBIANTE_ACES: f32 = 1.7;
+/// Le ciel se repeint quand la hauteur du soleil change d'autant (sinus, un dixième de degré).
+const PAS_SOLEIL: f32 = 0.0017;
+
 /// Dôme du ciel.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct MatCiel {
@@ -78,6 +86,10 @@ pub struct MatCiel {
     nuages: Vec4,
     #[uniform(5)]
     defile: Vec4,
+    /// Couleur du ciel sans nuage ([`atmosphere::Ciel::carte`]).
+    #[texture(6)]
+    #[sampler(7)]
+    carte: Option<Handle<Image>>,
 }
 
 impl Material for MatCiel {
@@ -230,8 +242,41 @@ impl Plugin for CielPlugin {
             .add_systems(Startup, creer)
             .add_systems(
                 Update,
-                appliquer.after(crate::app::placer_camera).after(crate::nuages::suivre).after(crate::orages::suivre),
+                (
+                    appliquer
+                        .after(crate::app::placer_camera)
+                        .after(crate::nuages::suivre)
+                        .after(crate::orages::suivre),
+                    peindre.after(appliquer),
+                ),
             );
+    }
+}
+
+/// Peint le ciel sans nuage quand le soleil a bougé.
+fn peindre(
+    ciels: Query<&MeshMaterial3d<MatCiel>, With<Ciel>>,
+    mut mats: ResMut<Assets<MatCiel>>,
+    mut images: ResMut<Assets<Image>>,
+    mut peint: Local<Option<f32>>,
+) {
+    let Some(ciel) = ciels.iter().next() else { return };
+    let Some(soleil) = mats.get(&ciel.0).filter(|m| m.soleil != Vec4::ZERO).map(|m| m.soleil.z) else { return };
+    if peint.is_some_and(|p| (p - soleil).abs() < PAS_SOLEIL) {
+        return;
+    }
+    *peint = Some(soleil);
+    let [width, height] = atmosphere::CARTE.map(|n| n as u32);
+    let mut image = Image::new(
+        Extent3d { width, height, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        atmosphere::Ciel::new(soleil).carte(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    if let Some(mut m) = mats.get_mut(&ciel.0) {
+        m.carte = Some(images.add(image));
     }
 }
 
@@ -385,7 +430,7 @@ pub(crate) fn appliquer(
             commands.entity(ent).insert(c);
         }
     }
-    ambiante.brightness = e.ambiante;
+    ambiante.brightness = e.ambiante * if reglages.effets.a(Effet::Aces) { AMBIANTE_ACES } else { 1.0 };
     ambiante.color = Color::linear_rgb(e.couleur_ambiante[0], e.couleur_ambiante[1], e.couleur_ambiante[2]);
 
     // Brouillard de la couleur de l'horizon : visibilité du jour, et fin du rendu cachée.
@@ -395,17 +440,9 @@ pub(crate) fn appliquer(
             _ => 60_000.0,
         };
         let voulue = if au_sol {
-            // Visibilité météo à partir d'un peu avant le point visé ; la fin du rendu s'y fond.
-            let (debut, fin) = ciel::brouillard(e.visibilite, dist, far);
-            commands.entity(cam).insert(DistanceFog {
-                color: Color::linear_rgb(e.horizon[0], e.horizon[1], e.horizon[2]),
-                falloff: FogFalloff::Linear { start: debut, end: fin },
-                ..default()
-            });
-            // Carte de fond : au-delà du relief maillé, vers la fin du rendu.
-            let loin = crate::relief::niveaux()[3];
-            let part = ((loin - debut) / (fin - debut).max(1.0)).clamp(0.0, 1.0);
-            LumiereCarte { teinte: v4(e.teinte_sol, 1.0), brume: v4(e.horizon, part) }
+            let (brume, carte) = embrumer(&e, reglages.effets, dist, far);
+            commands.entity(cam).insert(brume);
+            carte
         } else {
             commands.entity(cam).remove::<DistanceFog>();
             LumiereCarte::default()
@@ -419,14 +456,12 @@ pub(crate) fn appliquer(
         for (mut t, mut vis, mat) in &mut ciels {
             t.translation = ct.translation;
             let voulue = if au_sol { Visibility::Inherited } else { Visibility::Hidden };
-            if *vis != voulue {
-                *vis = voulue;
-            }
+            vis.set_if_neq(voulue);
             if let Some(mut mc) = mats_ciel.get_mut(&mat.0) {
                 mc.soleil = v4(e.soleil, e.jour);
                 mc.lune = v4(e.lune, e.lune_eclairee);
                 mc.zenith = v4(e.zenith, (1.0 - e.jour) * (1.0 - e.nuages));
-                mc.horizon = v4(e.horizon, 1.0);
+                mc.horizon = v4(e.horizon, e.voile);
                 mc.nuages = v4(e.nuages_couleur, volume.sur_le_dome(&m));
                 mc.defile = Vec4::new(phases.nuages.x, phases.nuages.y, 0.0, 0.0);
             }
@@ -438,9 +473,7 @@ pub(crate) fn appliquer(
     let intensite = (pluie / 6.0).max(neige / 1.5).min(1.0);
     for (mut vis, mat) in &mut pluies {
         let voulue = if au_sol && dist < PRES && intensite > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
-        if *vis != voulue {
-            *vis = voulue;
-        }
+        vis.set_if_neq(voulue);
         if voulue == Visibility::Hidden {
             continue;
         }
@@ -448,6 +481,23 @@ pub(crate) fn appliquer(
             precipiter(&mut mp, neige > pluie, intensite, vent, phases.pluie, e.jour);
         }
     }
+}
+
+/// La brume du jour, à la couleur de l'horizon, et ce qu'en reçoit la carte de fond ; `dist` : distance au point visé (m),
+/// `far` : fin du rendu (m).
+fn embrumer(e: &Eclairage, effets: Effets, dist: f32, far: f32) -> (DistanceFog, LumiereCarte) {
+    // Visibilité météo à partir d'un peu avant le point visé ; la fin du rendu s'y fond.
+    let (debut, fin) = ciel::brouillard(e.visibilite, dist, far);
+    let couleur = crate::effets::avant_la_courbe(Vec3::from(e.horizon), effets);
+    let brume = DistanceFog {
+        color: Color::LinearRgba(LinearRgba::from_vec3(couleur)),
+        falloff: FogFalloff::Linear { start: debut, end: fin },
+        ..default()
+    };
+    // Carte de fond : au-delà du relief maillé, vers la fin du rendu.
+    let loin = crate::relief::niveaux()[3];
+    let part = ((loin - debut) / (fin - debut).max(1.0)).clamp(0.0, 1.0);
+    (brume, LumiereCarte { teinte: v4(e.teinte_sol, 1.0), brume: v4(e.horizon, part) })
 }
 
 /// Règle ce qui tombe : pluie ou neige, son intensité (0 à 1), le vent (m/s) qui la pousse, le temps de sa chute (s) et la

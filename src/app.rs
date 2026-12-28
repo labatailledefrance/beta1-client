@@ -337,11 +337,16 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
         (crate::carte_lieux::CarteLieuxPlugin, crate::accostages::AccostagesPlugin, crate::ports::PortsPlugin),
         crate::calques::CalquesPlugin { jeu },
         (crate::mer::MerPlugin, crate::brouillard::BrouillardPlugin, crate::coupures::CoupuresPlugin),
-        (crate::ciel_rendu::CielPlugin, crate::nuages::NuagesPlugin, crate::orages::OragesPlugin),
+        (
+            crate::ciel_rendu::CielPlugin,
+            crate::ombres::OmbresPlugin,
+            crate::nuages::NuagesPlugin,
+            crate::orages::OragesPlugin,
+        ),
         (crate::pixel::PixelPlugin, crate::volumes::VolumesPlugin, crate::nucleaire::NucleairePlugin),
         crate::daltonisme::DaltonismePlugin,
         crate::interface::InterfacePlugin { jeu },
-        crate::mesure::MesurePlugin,
+        (crate::mesure::MesurePlugin, crate::essayage::EssayagePlugin),
     ))
     // Outils de tournage (mode cinéma, captures, trajectoires de caméra) : au jeu seulement.
     .add_plugins(crate::cinema::CinemaPlugin)

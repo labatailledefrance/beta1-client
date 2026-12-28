@@ -12,10 +12,11 @@ import bevy_pbr::prepass::io::FragmentOutput;
 
 const AJOUREES: u32 = 32u;
 
-// Vrai si le fragment tombe dans un jour ; une couche pleine n'en a pas.
+// Vrai si le fragment tombe dans un jour ; une couche pleine n'en a pas. La texture se lit comme dans
+// `detail.wesl`, dérivées comprises : un fragment gardé ici et écarté là-bas laisserait un trou noir.
 fn jour(in: VertexOutput) -> bool {
     let couche = u32(round(in.uv_b.x)) & 63u;
-    let a = textureSample(ajours, echantillon, in.uv, max(couche, AJOUREES) - AJOUREES).a;
+    let a = textureSampleGrad(ajours, echantillon, in.uv, max(couche, AJOUREES) - AJOUREES, dpdx(in.uv), dpdy(in.uv)).a;
     return couche >= AJOUREES && a < 0.5;
 }
 

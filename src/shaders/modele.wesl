@@ -34,7 +34,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         vec4(user(peinte.rgb, 0.25 * usure), peinte.a)
     );
     pbr_input.N = bosseler(pbr_input.N, in.world_position.xyz, 0.003 * matiere.w * fin);
-    polir(&pbr_input, pbr_input.material.perceptual_roughness - (0.22 + 0.3 * usure) * matiere.w, 1.0);
+    polir(&pbr_input, pbr_input.material.perceptual_roughness - (0.05 + 0.25 * usure) * matiere.w, 1.0);
     // La peau, plus rouge que la toile, rougit la lumière qui en sort.
     let c = pbr_input.material.base_color.rgb;
     let chair = saturate(3.0 * (c.r - c.g) / (c.r + 0.01));

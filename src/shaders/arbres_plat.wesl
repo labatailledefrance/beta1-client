@@ -18,7 +18,7 @@ import bevy_pbr::render::{
     pbr_functions::main_pass_post_lighting_processing,
 };
 @if(!PREPASS_PIPELINE)
-import beta1_client::shaders::effets::{Matiere, eclairer};
+import beta1_client::shaders::effets::{Matiere, eclairer_feuillage};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var textures: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var echantillon: sampler;
@@ -64,13 +64,29 @@ fn feuillage(uv: vec2<f32>, couche: f32, alea: f32) -> vec4<f32> {
     return vec4(mix(texel.rgb, automne, smoothstep(0.0, 0.6, prises * 1.6 - hiver.g)), texel.a);
 }
 
-// Ce qu'un point de l'arbre fait de la lumière : une feuille, verte ou d'une essence qui perd les siennes, en laisse passer,
-// l'écorce non.
-@if(!PREPASS_PIPELINE)
-fn matiere(couche: f32, c: vec3<f32>) -> Matiere {
+// Teinte d'une feuille par rapport à sa texture, verte et jaune : un feuillage est sombre.
+const VERT: vec3<f32> = vec3(0.46, 0.60, 0.46);
+// Clarté du fond du houppier.
+const FOND: f32 = 0.22;
+
+// Part de feuille (0 : écorce) d'un point : une feuille est verte, ou d'une essence qui perd les siennes.
+fn feuille(couche: f32, c: vec3<f32>) -> f32 {
     let caduque = saisons.couches[clamp(i32(couche + 0.5), 0, 127)].chute.y >= 0.0;
-    let feuille = select(smoothstep(0.0, 0.03, c.g - c.r), 1.0, caduque);
-    return Matiere(0.6 * (0.3 + 0.7 * feuille), vec3(1.1, 1.3, 0.35) * feuille, 0.35 * feuille, 1.5);
+    return select(smoothstep(0.0, 0.03, c.g - c.r), 1.0, caduque);
+}
+
+// Couleur du point : `ombre`, la lumière que lui prend le houppier ; `carte` (-1 à 1) et `alea` (0 à 1), les tirages de sa
+// carte et de son arbre, qui n'ont pas tous le même vert.
+fn teindre(c: vec3<f32>, f: f32, ombre: f32, carte: f32, alea: f32) -> vec3<f32> {
+    let arbre = (alea - 0.5) * f;
+    let vert = mix(vec3(1.0), VERT, f) * vec3(1.0 + 0.35 * arbre, 1.0 + 0.1 * arbre, 1.0 - 0.2 * arbre);
+    return c * vert * (1.0 + 0.12 * carte * f) * mix(1.0, FOND, ombre);
+}
+
+// Ce qu'un point de l'arbre fait de la lumière : une feuille en laisse passer, l'écorce non ; ni l'une ni l'autre ne brille.
+@if(!PREPASS_PIPELINE)
+fn matiere(f: f32) -> Matiere {
+    return Matiere(mix(0.18, 0.05, f), vec3(0.45, 0.6, 0.14) * f, 0.25 * f, 1.5);
 }
 
 @fragment
@@ -80,17 +96,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VERTEX_UVS_B)
     alea = in.uv_b.y;
     let texel = feuillage(in.uv, in.color.a, alea);
+    // Après une prépasse, seuls arrivent ici les points qu'elle a gardés (`rendu::deja_decoupe`) : en jeter encore
+    // obligerait la carte graphique à calculer avant de trier.
+@if(!DEJA_DECOUPE)
     if texel.a < 0.5 {
         discard;
     }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    pbr_input.material.base_color = vec4(texel.rgb, 1.0);
+    // Ombre du houppier et tirage de la carte, posés par `arbres.wesl`.
+    let f = feuille(in.color.a, texel.rgb);
+    pbr_input.material.base_color = vec4(teindre(texel.rgb, f, in.color.r, in.color.g, alea), 1.0);
 @if(PREPASS_PIPELINE)
     let out = deferred_output(in, pbr_input);
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
-    out.color = eclairer(pbr_input, matiere(in.color.a, texel.rgb));
+    out.color = eclairer_feuillage(pbr_input, matiere(f));
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

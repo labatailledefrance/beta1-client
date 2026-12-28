@@ -11,7 +11,10 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef, VertexAttributeDescriptor};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPipeline,
+    MaterialPipelineKey, MeshPipelineKey,
+};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
@@ -156,6 +159,23 @@ fn couche(d: &mut RenderPipelineDescriptor, test: CompareFunction) {
         s.depth_compare = Some(test);
         s.depth_write_enabled = Some(false);
         s.bias.constant = 0;
+    }
+}
+
+/// Passe principale du feuillage : la prépasse a déjà découpé ses cartes et retenu, en chaque point, la plus proche. Celle-là
+/// seule s'éclaire (même profondeur, au bit près : `arbres.wesl` rend des positions invariantes) ; sinon les parties
+/// transparentes des cartes de devant passeraient aussi, pour rien, et `DEJA_DECOUPE` dit au shader de ne plus les jeter.
+/// Sans prépasse (le reflet de la mer, les aperçus), rien ne change.
+fn deja_decoupe(d: &mut RenderPipelineDescriptor, cle: MeshPipelineKey) {
+    // Le nom dit la passe : le matériau standard y ajoute un préfixe.
+    let principale = d.label.as_deref().is_some_and(|n| n.ends_with("opaque_mesh_pipeline"));
+    if principale
+        && cle.contains(MeshPipelineKey::DEPTH_PREPASS)
+        && let (Some(s), Some(f)) = (d.depth_stencil.as_mut(), d.fragment.as_mut())
+    {
+        s.depth_compare = Some(CompareFunction::Equal);
+        s.depth_write_enabled = Some(false);
+        f.shader_defs.push("DEJA_DECOUPE".into());
     }
 }
 
@@ -705,6 +725,15 @@ impl MaterialExtension for Vent {
     fn prepass_fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/arbres_prepasse.wesl".into()
     }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        cle: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        deja_decoupe(d, cle.mesh_key);
+        Ok(())
+    }
 }
 
 /// Matériau des arbres.
@@ -858,5 +887,44 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatMer>::default(),
             MaterialPlugin::<MatHalo>::default(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::render::render_resource::{DepthStencilState, FragmentState};
+
+    use super::*;
+
+    /// Le test de profondeur du pipeline `nom` après [`deja_decoupe`], et si le shader sait qu'il ne jette plus rien.
+    fn regle(nom: &'static str, cle: MeshPipelineKey) -> (CompareFunction, bool) {
+        let profondeur = DepthStencilState {
+            format: TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: default(),
+            bias: default(),
+        };
+        let mut d = RenderPipelineDescriptor {
+            label: Some(nom.into()),
+            depth_stencil: Some(profondeur),
+            fragment: Some(FragmentState::default()),
+            ..default()
+        };
+        deja_decoupe(&mut d, cle);
+        let (s, f) = (d.depth_stencil.unwrap(), d.fragment.unwrap());
+        assert_eq!(s.depth_write_enabled, Some(s.depth_compare != Some(CompareFunction::Equal)));
+        (s.depth_compare.unwrap(), f.shader_defs.contains(&"DEJA_DECOUPE".into()))
+    }
+
+    /// Seule la passe principale qui suit une prépasse se fie à la profondeur : ailleurs, le feuillage se découpe encore.
+    #[test]
+    fn le_feuillage_ne_s_eclaire_qu_une_fois() {
+        let prepasse = MeshPipelineKey::DEPTH_PREPASS;
+        assert_eq!(regle("pbr_opaque_mesh_pipeline", prepasse), (CompareFunction::Equal, true));
+        for (nom, cle) in [("pbr_opaque_mesh_pipeline", MeshPipelineKey::NONE), ("pbr_prepass_pipeline", prepasse)] {
+            assert_eq!(regle(nom, cle), (CompareFunction::GreaterEqual, false), "{nom}");
+        }
+        assert!(include_str!("shaders/arbres_plat.wesl").contains("@if(!DEJA_DECOUPE)"));
     }
 }
