@@ -25,7 +25,9 @@ use bevy::core_pipeline::prepass::Opaque3dPrepass;
 use bevy::diagnostic::{DiagnosticsStore, EntityCountDiagnosticsPlugin};
 use bevy::pbr::Shadow;
 use bevy::prelude::*;
-use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics, RenderDiagnosticsPlugin, resolve_encoder};
+use bevy::render::diagnostic::{
+    DiagnosticsRecorder, MeshAllocatorDiagnosticPlugin, RecordDiagnostics, RenderDiagnosticsPlugin, resolve_encoder,
+};
 use bevy::render::render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases, ViewSortedRenderPhases};
 use bevy::render::render_resource::{CommandEncoder, CommandEncoderDescriptor};
 use bevy::render::renderer::{PendingCommandBuffers, RenderDevice, RenderGraph, RenderGraphSystems};
@@ -120,11 +122,15 @@ impl Plugin for MesurePlugin {
             return;
         }
         let partage = Partage::default();
-        app.add_plugins((EntityCountDiagnosticsPlugin::default(), RenderDiagnosticsPlugin))
-            .init_resource::<Debut>()
-            .insert_resource(partage.clone())
-            .add_systems(First, debut_monde)
-            .add_systems(Last, journal);
+        app.add_plugins((
+            EntityCountDiagnosticsPlugin::default(),
+            RenderDiagnosticsPlugin,
+            MeshAllocatorDiagnosticPlugin,
+        ))
+        .init_resource::<Debut>()
+        .insert_resource(partage.clone())
+        .add_systems(First, debut_monde)
+        .add_systems(Last, journal);
         let Some(r) = app.get_sub_app_mut(RenderApp) else { return };
         r.insert_resource(partage)
             .init_resource::<Debut>()
