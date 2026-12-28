@@ -1,5 +1,5 @@
-//! Les effets du rendu devant le port de Brest (E-01) : chacun s'éteint seul, puis tous, puis la passe pixel art avec eux, et
-//! se rallument. Un pipeline refusé dans une seule de ces images arrêterait l'essai.
+//! Les effets du rendu devant le port de Lampaul (E-01) : chacun s'éteint seul, puis tous, puis la passe pixel art avec
+//! eux, et se rallument. Un pipeline refusé dans une seule de ces images arrêterait l'essai.
 
 use bevy::core_pipeline::prepass::NormalPrepass;
 
@@ -8,8 +8,8 @@ use crate::effets::Miroir;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
 
-/// Le port de commerce : des quais, des navires, la mer.
-const PORT: Pos = Pos { tile: TileId { ix: 146, iy: 6836 }, local: [0.0, 400.0] };
+/// Le port de Lampaul, à Ouessant : une jetée, des maisons, la mer au milieu de l'écran.
+const PORT: Pos = Pos { tile: TileId { ix: 102, iy: 6847 }, local: [-136.0, 300.0] };
 
 /// Dessine le port avec les graphismes que `changer` en a faits.
 fn dessiner(b: &mut Banc, quand: &str, changer: impl Fn(&mut Graphismes)) {
@@ -31,6 +31,9 @@ fn chaque_effet_s_eteint_a_part_devant_le_port() {
         b.app.world_mut().insert_resource(Graphismes::default());
         b.derouler(messages.into_iter().take(60), "le combat");
         b.regarder(PORT, 0.2, "tous les effets");
+        // Le reflet attend que la tile du port dise où est la mer.
+        b.attendre("la mer du port", |m| m.resource::<Miroir>().0);
+        b.dessiner(3, "tous les effets");
         assert_eq!(poses(&b), (true, true), "tous les effets");
         for e in Effet::TOUS {
             dessiner(&mut b, &format!("{e:?} éteint"), |g| g.effets.mettre(e, false));
