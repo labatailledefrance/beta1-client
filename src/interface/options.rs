@@ -317,7 +317,7 @@ impl Reglage {
             Reglage::Batiments => "au plus la distance du relief",
             Reglage::Detail => "au-delà : façades simplifiées",
             Reglage::Mobilier => "lampadaires, bancs, feux, panneaux",
-            Reglage::Textures => "moins : pour une carte de 4 à 6 Go ; au prochain lancement",
+            Reglage::Textures => "moins : moins de mémoire graphique ; au prochain lancement",
             Reglage::Vsync if crate::mesure::active() => "coupée par LBDF_MESURE",
             _ => "",
         }

@@ -629,10 +629,14 @@ pub mod tests {
         let t = h.materiaux[0].texture.as_ref().unwrap();
         // 8 × 8 et ses mipmaps jusqu'à 1 × 1 : 4 niveaux.
         assert_eq!((t.largeur, t.hauteur, t.niveaux), (8, 8, 4));
-        assert_eq!(t.octets.len(), (64 + 16 + 4 + 1) * 4);
+        // Compressés, en blocs de 4 × 4 pixels et de huit octets : quatre, puis un par niveau.
+        assert!(t.bc1);
+        assert_eq!(t.octets.len(), (4 + 1 + 1 + 1) * 8);
+        let mut lu = [0; 8 * 8 * 4];
+        texpresso::Format::Bc1.decompress(&t.octets[..4 * 8], 8, 8, &mut lu);
         // À gauche bleu, à droite rouge.
-        assert!(t.octets[2] > 150 && t.octets[0] < 80, "{:?}", &t.octets[..4]);
-        assert!(t.octets[7 * 4] > 150 && t.octets[7 * 4 + 2] < 80);
+        assert!(lu[2] > 150 && lu[0] < 80, "{:?}", &lu[..4]);
+        assert!(lu[7 * 4] > 150 && lu[7 * 4 + 2] < 80);
         assert!(h.materiaux[1].texture.is_none());
         assert!(h.materiaux[1].couleur[2] > h.materiaux[1].couleur[0]);
         assert_eq!(h.pieces.len(), 2);
