@@ -42,6 +42,8 @@ struct Volumes {
     panache: vec4<f32>,
     volutes: vec4<f32>,
     vent_feux: vec4<f32>,
+    champ: vec4<f32>,
+    foudre: vec4<f32>,
 }
 
 @group(0) @binding(0) var prof: texture_depth_2d;
@@ -50,6 +52,7 @@ struct Volumes {
 @group(0) @binding(3) var<uniform> u: Volumes;
 @group(0) @binding(4) var carte: texture_2d<f32>;
 @group(0) @binding(5) var carte_feux: texture_2d<f32>;
+@group(0) @binding(6) var carte_nuages: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 // Épaisseur optique qu'un pas ne dépasse guère, et part d'un grand pas que fait au moins un petit.
@@ -57,6 +60,8 @@ const OPACITE_DU_PAS: f32 = 0.6;
 const PAS_FIN: f32 = 0.12;
 // Ce qui reste de la fumée des incendies, vue de dessus, au-dessus du point visé : un voile.
 const VOILE_DES_FUMEES: f32 = 0.06;
+// Jusqu'où se voient les nuages (m) : dans le champ (`crate::nuages::champ`), d'où que l'on regarde.
+const LOIN: f32 = 320000.0;
 // Extinction (1/m) pour une densité de 1.
 const SIGMA_TETE: f32 = 0.012;
 const SIGMA_BOULE: f32 = 0.05;
@@ -295,13 +300,66 @@ fn forme(p: vec3<f32>) -> f32 {
     return clamp(masse(p) / 0.15, 0.0, 1.0);
 }
 
-// Ce que le nuage a de matière en `p` : négatif, il n'y en a pas.
+// Hauteur au-dessus du sol de la vue : la Terre est ronde, ce qui est loin s'enfonce sous l'horizon (rayon un peu
+// agrandi, l'air courbe la lumière).
+fn hauteur(p: vec3<f32>) -> f32 {
+    let r = p.xy - u.camera.xy;
+    return p.z - u.champ.w + dot(r, r) / 14.8e6;
+}
+
+// Le temps qu'il fait en `xy` (`crate::nuages::champ`) : seuil du bruit, base et sommet des nuages au-dessus du sol (m),
+// force de l'orage.
+fn temps_en(xy: vec2<f32>) -> vec4<f32> {
+    let uv = (xy - u.champ.xy) / (2.0 * u.champ.z) + 0.5;
+    return textureSampleLevel(carte_nuages, echant, clamp(uv, vec2(0.01), vec2(0.99)), 0.0);
+}
+
+// Ce que le nuage a de matière en `p` : négatif, il n'y en a pas. Le motif change de maille en maille : deux bruits de
+// périodes différentes, choisis par un troisième, bien plus large, qui fait aussi des bancs et des trouées.
 fn masse(p: vec3<f32>) -> f32 {
-    let h = (p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0);
-    let profil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, h));
-    let q = (p + vec3(u.defile.xy, 0.0)) / vec3(9000.0, 9000.0, 3000.0);
-    let n = textureSampleLevel(bruit, echant, q, 0.0).r;
-    return n * profil - u.couche.x;
+    let c = temps_en(p.xy);
+    let z = hauteur(p);
+    if c.x > 0.8 || z < c.y || z > max(c.z, 11500.0 * ceil(c.w)) {
+        return -1.0;
+    }
+    let q = p + vec3(u.defile.xy, 0.0);
+    let large = textureSampleLevel(bruit, echant, vec3(q.xy / 33000.0, 0.37), 0.0);
+    // Un orage : des tours, dans une couche, dont la tête s'étale ; leurs flancs bourgeonnent.
+    var tours = 0.0;
+    var cime = 0.0;
+    // Le relief des flancs ne se lit que là où il peut changer quelque chose : ni loin d'une tour, ni dans son cœur.
+    let pied = 0.62 - 0.34 * c.w;
+    if c.w > 0.0 && large.r > pied - 0.37 {
+        let flanc = textureSampleLevel(bruit, echant, vec3(q.yx / 11000.0, z / 9000.0), 0.0).g;
+        var n = large.r + 0.22 * (flanc - 0.5);
+        if n > pied - 0.26 && n < pied + 0.32 {
+            n += 0.2 * (textureSampleLevel(bruit, echant, vec3(q.xy, z * 1.2) / 4300.0, 0.0).r - 0.5);
+        }
+        let t = tour(n, z, pied, c.w);
+        tours = t.x;
+        cime = t.y;
+    }
+    if z > c.z && tours <= 0.0 {
+        return -1.0;
+    }
+    let sommet = mix(c.z, cime, tours);
+    let h = (z - c.y) / max(sommet - c.y, 1.0);
+    let profil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, mix(h, 0.7 * h, tours)));
+    let a = textureSampleLevel(bruit, echant, vec3(q.xy / 9000.0, z / 3000.0), 0.0).r;
+    let b = textureSampleLevel(bruit, echant, vec3(q.yx / 11000.0, z / 3000.0 + 0.5), 0.0).r;
+    let n = mix(a, b, smoothstep(0.4, 0.6, large.g));
+    let couvert = clamp((0.45 - c.x) / 0.45, 0.0, 1.0);
+    let banc = (0.5 - large.b) * 0.5 * couvert * (1.0 - couvert);
+    return n * profil - mix(c.x + banc, 0.12, tours) + 0.25 * tours * profil;
+}
+
+// Part de tour d'orage (0 à 1) là où le bruit large vaut `n`, à la hauteur `z`, sous un orage de force `force`, dont
+// le bruit passe `pied` au pied des tours ; puis la hauteur (m) où elle monte, moindre sur ses bords : une tête ronde.
+fn tour(n: f32, z: f32, pied: f32, force: f32) -> vec2<f32> {
+    let enclume = 0.16 * smoothstep(7000.0, 9500.0, z);
+    let bord = pied + 0.08 * smoothstep(1500.0, 6500.0, z) - enclume;
+    let cime = 8000.0 + 3500.0 * sqrt(saturate((n - pied + 0.08) / 0.3));
+    return vec2(smoothstep(bord, bord + 0.06, n) * smoothstep(0.0, 0.25, force), cime);
 }
 
 // Explosions à dessiner : les premières de `u.nuees`.
@@ -321,11 +379,11 @@ fn ouverture(d: vec3<f32>, cible: vec3<f32>) -> f32 {
 
 // Couche nuageuse de la météo ; `p` absolu (repère du rendu).
 fn couche(p: vec3<f32>, detail: bool) -> f32 {
-    if u.couche.w <= 0.0 || p.z < u.couche.y || p.z > u.couche.z {
+    if u.couche.w <= 0.0 {
         return 0.0;
     }
-    // Estompée au loin : pas de bord à la fin de la marche (80 km).
-    let loin = 1.0 - smoothstep(40000.0, 80000.0, length(p.xy - u.camera.xy));
+    // Estompée au loin : pas de bord à la fin de la marche.
+    let loin = 1.0 - smoothstep(0.75 * LOIN, LOIN, length(p.xy - u.camera.xy));
     var m = masse(p);
     var dens = clamp(m / 0.15, 0.0, 1.0);
     if detail && m > -0.12 {
@@ -567,16 +625,38 @@ fn cylindre(o: vec3<f32>, d: vec3<f32>, c: vec2<f32>, r: f32, z0: f32, z1: f32) 
     return vec2(max(t0, 0.0), t1);
 }
 
-fn dalle(o: vec3<f32>, d: vec3<f32>, z0: f32, z1: f32, loin: f32) -> vec2<f32> {
-    if abs(d.z) < 1e-5 {
-        if o.z < z0 || o.z > z1 {
+// Distance où un rayon, qui part à la hauteur `h` et monte de `m` par mètre, passe la hauteur `z` au-dessus de la Terre
+// ronde (`k` : sa courbure) : la première fois en descendant, ou la dernière en montant ; -1 : jamais.
+fn passage(h: f32, m: f32, k: f32, z: f32, montant: bool) -> f32 {
+    let disc = m * m + 4.0 * k * (z - h);
+    if disc < 0.0 {
+        return -1.0;
+    }
+    let s = sqrt(disc);
+    if montant {
+        return select((s - m) / (2.0 * k), 2.0 * (z - h) / (m + s), m > 0.0);
+    }
+    return select(-1.0, 2.0 * (h - z) / (s - m), m < 0.0);
+}
+
+// Intervalle du rayon entre les altitudes `z0` et `z1`, jusqu'à la fin du ciel ou jusqu'au sol sous l'horizon.
+fn calotte(o: vec3<f32>, d: vec3<f32>, z0: f32, z1: f32) -> vec2<f32> {
+    let k = max(dot(d.xy, d.xy), 1e-4) / 14.8e6;
+    var i = vec2(0.0, LOIN);
+    if o.z < z0 {
+        i.x = passage(o.z, d.z, k, z0, true);
+    } else if o.z > z1 {
+        i.x = passage(o.z, d.z, k, z1, false);
+        if i.x < 0.0 {
             return vec2(1.0, -1.0);
         }
-        return vec2(0.0, loin);
     }
-    let a0 = (z0 - o.z) / d.z;
-    let a1 = (z1 - o.z) / d.z;
-    return vec2(max(min(a0, a1), 0.0), min(max(a0, a1), loin));
+    i.y = min(LOIN, passage(o.z, d.z, k, z1, true));
+    let sol = passage(o.z, d.z, k, u.champ.w, false);
+    if sol > 0.0 {
+        i.y = min(i.y, sol);
+    }
+    return i;
 }
 
 fn dedans(i: vec2<f32>, t: f32) -> bool {
@@ -642,7 +722,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     ouverte = ouverture(d, cible);
     degagee = max(ouverte, smoothstep(20000.0, 50000.0, u.foyer.z));
     if u.couche.w > 0.0 && ouverte > 0.01 {
-        tranches[1] = dalle(o, d, u.couche.y, u.couche.z, 80000.0);
+        tranches[1] = calotte(o, d, u.couche.y, u.couche.z);
     }
     if u.feux.w > 0.0 {
         tranches[2] = cylindre(o, d, u.panache.xy, u.panache.z, u.vent_feux.w, u.panache.w);
@@ -694,7 +774,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         for (var k = 0u; k < DES_NUEES + nombre; k++) {
             if dedans(tranches[k], t) {
                 // La couche et les fumées se traversent jusqu'à l'horizon : un pas de plus en plus long, autant de pixels partout.
-                pas = min(pas, select(pas_de[k], clamp(0.026 * t, 60.0, 1800.0), k == 1u || (k == 2u && pas_de[k] > 60.0)));
+                pas = min(pas, select(pas_de[k], clamp(0.026 * t + 0.03 * max(t - 40000.0, 0.0), 60.0, select(1800.0, 9000.0, k == 1u)), k == 1u || (k == 2u && pas_de[k] > 60.0)));
             } else if tranches[k].y > tranches[k].x && tranches[k].x > t {
                 suivant = min(suivant, tranches[k].x);
             }
@@ -733,7 +813,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
                 // Un nuage est blanc : la lumière y rebondit, de plus en plus loin et de plus en plus faible, et son dessous
                 // garde le modelé de ce qu'il a au-dessus de lui.
                 let rebonds = 0.75 * ts * phase + 0.38 * exp(-od * 0.22) + 0.2 * exp(-od * 0.05);
-                let haut = sat((p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0));
+                let haut = sat((hauteur(p) - 600.0) / 2500.0);
                 part = mix(part, rebonds, ech.nuage);
                 du_ciel = mix(du_ciel, 0.2 + 0.3 * haut, ech.nuage);
             }
@@ -746,11 +826,16 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
                 src += emission(ech.kelvins) * ech.eclat;
             }
             src += vec3(1.0, 0.36, 0.08) * ech.lueur * 1.2;
+            if u.foudre.z > 0.0 {
+                // Un éclair illumine son nuage de l'intérieur.
+                let r = (p.xy - u.foudre.xy) / 7000.0;
+                src += vec3(2.4, 2.6, 3.2) * u.foudre.z * ech.nuage * exp(-dot(r, r));
+            }
             // Brume entre la caméra et l'échantillon : son épaisseur décroît avec l'altitude
             // (hauteur d'échelle de 1,5 km) ; un regard qui monte vers la tête en sort vite.
             let dz = p.z - o.z;
             let epais = select(t * 1500.0 / dz * (1.0 - exp(-dz / 1500.0)), t, abs(dz) < 1.0) * exp(-max(o.z, 0.0) / 1500.0);
-            let fb = exp(-u.ciel.w * max(epais, 0.0));
+            let fb = exp(-mix(u.ciel.w, u.foudre.w, ech.nuage) * max(epais, 0.0));
             let a = 1.0 - exp(-ech.ext * pas);
             lum += tr * a * (src * fb + u.horizon.rgb * (1.0 - fb) * u.eclair.x);
             dist_moy += tr * a * t;

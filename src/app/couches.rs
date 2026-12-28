@@ -98,6 +98,8 @@ pub(crate) struct CarteRes {
     /// Paquets entiers encore à demander (les plus grossiers à la fin, pris d'abord), et demandés.
     pub(super) a_precharger: Vec<(u32, i32, i32)>,
     pub(super) lances: u32,
+    /// Paquets plus fins demandés entiers, pour le relief lointain.
+    pub(super) demandes: BTreeSet<(u32, i32, i32)>,
     /// Tuiles prêtes sur les tuiles voulues, tant que l'écran de chargement est ouvert.
     pub(super) depart: Option<(u32, u32)>,
     /// Requêtes HTTP en vol (index de paquets et plages).
@@ -589,6 +591,32 @@ fn prete(
     paquets: &BTreeMap<(u32, i32, i32), IndexPaquet>,
 ) -> bool {
     tuiles.toucher(&k) || absentes.contains(&k) || matches!(source(k, existants, paquets), Source::Inexistante)
+}
+
+/// Paquet entier voulu pour ses tuiles : celui de la tuile donnée. La carte le demande une fois.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct PaquetVoulu(pub(crate) carte::Cle);
+
+/// Vrai quand on sait ce que contient le paquet entier de la tuile `k` : il est là, ou il n'existe pas.
+pub(crate) fn paquet_connu(carte_res: &CarteRes, k: carte::Cle) -> bool {
+    let pq = carte::paquet(k);
+    let absent = || matches!(carte_res.paquets.get(&pq), Some(IndexPaquet::Absent));
+    let existants = carte_res.existants.as_ref();
+    existants.is_some_and(|e| carte_res.complets.contains_key(&pq) || !e.contains(&pq) || absent())
+}
+
+/// Ajoute les paquets voulus à ceux à demander.
+pub(super) fn demander_paquets(mut voulus: MessageReader<PaquetVoulu>, mut carte_res: ResMut<CarteRes>) {
+    for &PaquetVoulu(k) in voulus.read() {
+        let (pq, c) = (carte::paquet(k), &mut *carte_res);
+        if let Some((demandes, _)) = &mut c.nationaux
+            && pq.0 < N_DRAPE
+            && c.demandes.insert(pq)
+        {
+            *demandes += 1;
+            c.a_precharger.push(pq);
+        }
+    }
 }
 
 /// Tuile de la carte du niveau `n` (32 km et plus : préchargée) qui contient la tile `t`, décodée.

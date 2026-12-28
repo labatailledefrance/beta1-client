@@ -98,7 +98,7 @@ pub struct Volumes {
     /// Exposition de la scène (1 normale ; l'œil adapté à la boule de feu : bien moins), halo (0 à 1),
     /// position de la boule à l'écran (uv).
     pub eclair: Vec4,
-    /// Couche nuageuse : seuil du bruit (0 à 1), base, sommet (m), 1 s'il y en a une.
+    /// Couche nuageuse : x : -, altitudes de la base la plus basse et du sommet le plus haut (m), 1 s'il y en a une.
     pub couche: Vec4,
     /// Du repère du rendu à celui du bruit des nuages (m) ; z : part de la lumière du sol que retire l'ombre d'une
     /// fumée d'incendie ; w : -.
@@ -124,6 +124,11 @@ pub struct Volumes {
     pub volutes: Vec4,
     /// Vent qui la penche (xy, m/s), vitesse à laquelle elle monte (m/s), altitude du sol le plus bas (m).
     pub vent_feux: Vec4,
+    /// Champ des nuages (`crate::nuages::champ`) : son milieu (xy, repère du rendu), son demi-côté (m), altitude du sol (m).
+    pub champ: Vec4,
+    /// Éclair en cours : où il tombe (xy, repère du rendu), son éclat (0 à 1) ; w : densité de la brume devant les nuages
+    /// (1/m).
+    pub foudre: Vec4,
 }
 
 /// Carte du relief et des feux autour du point zéro (`crate::nucleaire`) : r altitude (m),
@@ -140,6 +145,15 @@ pub const RELIEF: u32 = 256;
 #[derive(Resource, Clone, bevy::render::extract_resource::ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct FeuxVolumes(pub Handle<Image>);
+
+/// Le temps qu'il fait autour de la vue (`crate::nuages::champ`) : seuil du bruit, base et sommet des nuages au-dessus du
+/// sol (m), force de l'orage ; `Rgba16Float`, filtrée par le matériel.
+#[derive(Resource, Clone, bevy::render::extract_resource::ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct NuagesVolumes(pub Handle<Image>);
+
+/// Côté du champ des nuages (mailles).
+pub const NUAGES: u32 = 64;
 
 /// Côté de la carte des feux (mailles de 250 m).
 pub const FEUX: u32 = 64;
@@ -176,6 +190,7 @@ impl Volumes {
             u.soleil = Vec3::from(e.soleil).extend(e.jour.max(0.02));
             u.lumiere = Vec3::from(e.nuages_couleur).extend(0.0);
             u.ciel = Vec3::from(e.zenith).lerp(Vec3::from(e.horizon), 0.5).extend(3.0 / e.visibilite.max(500.0));
+            u.foudre.w = 3.0 / crate::ciel::portee(e.visibilite.max(500.0), crate::ciel::CLAIR_EN_HAUTEUR);
             u.horizon = Vec3::from(e.horizon).extend(u.horizon.w);
         }
         (u, clip_de_vue * monde_de_vue.inverse())
@@ -211,6 +226,7 @@ impl Plugin for VolumesPlugin {
             UniformComponentPlugin::<Volumes>::default(),
             bevy::render::extract_resource::ExtractResourcePlugin::<ReliefVolumes>::default(),
             bevy::render::extract_resource::ExtractResourcePlugin::<FeuxVolumes>::default(),
+            bevy::render::extract_resource::ExtractResourcePlugin::<NuagesVolumes>::default(),
         ))
         .add_message::<Dessiner>()
         .add_systems(Startup, creer_cartes)
@@ -266,6 +282,7 @@ fn creer_cartes(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     };
     commands.insert_resource(ReliefVolumes(carte(RELIEF)));
     commands.insert_resource(FeuxVolumes(carte(FEUX)));
+    commands.insert_resource(NuagesVolumes(carte(NUAGES)));
 }
 
 #[derive(Resource)]
@@ -313,6 +330,7 @@ fn pipeline(
                 uniform_buffer::<Volumes>(true),
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -354,6 +372,7 @@ fn pipeline(
                 texture_depth_2d(),
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
+                texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
@@ -488,13 +507,14 @@ pub(crate) fn passe(
     cache: Res<PipelineCache>,
     uni: Res<ComponentUniforms<Volumes>>,
     dev: Res<RenderDevice>,
-    (relief, feux): (Option<Res<ReliefVolumes>>, Option<Res<FeuxVolumes>>),
+    (relief, feux, nuages): (Option<Res<ReliefVolumes>>, Option<Res<FeuxVolumes>>, Option<Res<NuagesVolumes>>),
     images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
     mut ctx: RenderContext,
 ) {
     let (cible, ev, reglages, idx, pre, tex) = vue.into_inner();
     let Some(carte) = relief.as_ref().and_then(|r| images.get(&r.0)) else { return };
     let Some(carte_feux) = feux.as_ref().and_then(|f| images.get(&f.0)) else { return };
+    let Some(carte_nuages) = nuages.as_ref().and_then(|n| images.get(&n.0)) else { return };
     if !reglages.actif() {
         return;
     }
@@ -519,6 +539,7 @@ pub(crate) fn passe(
             u.clone(),
             &carte.texture_view,
             &carte_feux.texture_view,
+            &carte_nuages.texture_view,
         )),
     );
     let cibles = [effacer(&tex.nouveau.0.default_view), effacer(&tex.nouveau.1.default_view)];
@@ -552,6 +573,7 @@ pub(crate) fn passe(
             &p.bruit,
             &p.lineaire,
             &carte_feux.texture_view,
+            &carte_nuages.texture_view,
         )),
     );
     dessiner(&mut ctx, "volumes_compose", &[effacer(post.destination)], pl_compose, (&bg, idx.index()));
@@ -715,9 +737,18 @@ mod tests {
         assert_eq!(bloc(volumes, "struct Nuee {"), bloc(compose, "struct Nuee {"));
         assert_eq!(bloc(volumes, "struct Nuee {"), bloc(temps, "struct Nuee {"));
         // Les nuages, les fumées et leurs ombres sont au même endroit.
-        for commun in
-            ["fn forme(", "fn masse(", "fn sat(", "fn feux_en(", "struct Panache {", "fn panache(", "fn condensee("]
-        {
+        for commun in [
+            "fn forme(",
+            "fn hauteur(",
+            "fn temps_en(",
+            "fn masse(",
+            "fn tour(",
+            "fn sat(",
+            "fn feux_en(",
+            "struct Panache {",
+            "fn panache(",
+            "fn condensee(",
+        ] {
             assert_eq!(bloc(volumes, commun), bloc(compose, commun));
         }
         for sigma in ["const SIGMA_PANACHE", "const SIGMA_PYROCUMULUS"] {
@@ -760,19 +791,31 @@ mod tests {
             t * t * (3.0 - 2.0 * t)
         };
         const PAS: usize = 32;
-        let bouche = |x: usize, y: usize| {
+        // Au point le plus proche, le bruit répété ; `p` : en périodes.
+        let lire = |p: [f32; 3], canal: usize| {
+            let [x, y, z] = p.map(|x| (x.rem_euclid(1.0) * n as f32) as usize % n);
+            f32::from(bruit[((z * n + y) * n + x) * 4 + canal]) / 255.0
+        };
+        let couvert = ((0.45 - seuil) / 0.45).clamp(0.0, 1.0);
+        let bouche = |x: f32, y: f32| {
+            let large = |canal| lire([x / 33_000.0, y / 33_000.0, 0.37], canal);
+            let (choix, banc) = (lisse(0.4, 0.6, large(1)), (0.5 - large(2)) * 0.5 * couvert * (1.0 - couvert));
             let opacite: f32 = (0..PAS)
                 .map(|k| {
                     let h = (k as f32 + 0.5) / PAS as f32;
-                    let z = ((1000.0 + h * epaisseur) / 3000.0 * n as f32) as usize % n;
-                    let r = f32::from(bruit[(z * n * n + y * n + x) * 4]) / 255.0;
+                    let z = (1000.0 + h * epaisseur) / 3000.0;
+                    let a = lire([x / 9000.0, y / 9000.0, z], 0);
+                    let b = lire([y / 11_000.0, x / 11_000.0, z + 0.5], 0);
                     let profil = lisse(0.0, 0.12, h) * (1.0 - lisse(0.55, 1.0, h));
-                    ((r * profil - seuil) / 0.15).clamp(0.0, 1.0)
+                    (((a + (b - a) * choix) * profil - seuil - banc) / 0.15).clamp(0.0, 1.0)
                 })
                 .sum();
             opacite * epaisseur / PAS as f32 * 0.015 > 0.7
         };
-        (0..n * n).filter(|i| bouche(i % n, i / n)).count() as f32 / (n * n) as f32
+        // Toute la répétition du motif : 99 km.
+        const COTE: usize = 100;
+        let bouches = (0..COTE * COTE).filter(|i| bouche((i % COTE) as f32 * 991.0, (i / COTE) as f32 * 991.0));
+        bouches.count() as f32 / (COTE * COTE) as f32
     }
 
     #[test]

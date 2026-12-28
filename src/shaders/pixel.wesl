@@ -62,10 +62,10 @@ fn visible(p: vec2<i32>, d: f32) -> f32 {
     return clamp((u.brume.y - loin) / max(u.brume.y - u.brume.x, 1e-3), 0.0, 1.0);
 }
 
-// La tile `t` du carré est sous le brouillard (0 ou 1) ; au-delà du carré, comme à son bord.
-fn grisee(t: vec2<i32>) -> f32 {
-    let p = clamp(t, vec2(0), vec2(31));
-    let k = u32(p.y * 32 + p.x);
+// La tile `t` du carré est sous le brouillard (0 ou 1) ; au-delà du carré, personne n'y voit : `terre`, 1 sauf en mer.
+fn grisee(t: vec2<i32>, terre: f32) -> f32 {
+    if any(t < vec2(0)) || any(t > vec2(31)) { return terre; }
+    let k = u32(t.y * 32 + t.x);
     return f32((u.grisees[k / 128u][(k / 32u) % 4u] >> (k % 32u)) & 1u);
 }
 // Force du brouillard (0..1) au point que montre le pixel `p`, fondue sur 300 m entre deux tiles ;
@@ -81,8 +81,9 @@ fn brouillard(p: vec2<i32>) -> f32 {
     let c = (m.xy / m.w - u.voile.xy) / 1000.0 - 0.5;
     let t = vec2<i32>(floor(c));
     let f = smoothstep(vec2(0.35), vec2(0.65), fract(c));
-    let sud = mix(grisee(t), grisee(t + vec2(1, 0)), f.x);
-    let nord = mix(grisee(t + vec2(0, 1)), grisee(t + vec2(1, 1)), f.x);
+    let terre = smoothstep(1.0, 6.0, m.z / m.w - u.s.w);
+    let sud = mix(grisee(t, terre), grisee(t + vec2(1, 0), terre), f.x);
+    let nord = mix(grisee(t + vec2(0, 1), terre), grisee(t + vec2(1, 1), terre), f.x);
     return u.voile.z * mix(sud, nord, f.y) * visible(q, u.s.x / z);
 }
 

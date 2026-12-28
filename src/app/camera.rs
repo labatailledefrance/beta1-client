@@ -554,7 +554,7 @@ pub(crate) fn placer_camera(
         if let Projection::Perspective(p) = &mut *p {
             p.near = (dist * 0.01).clamp(0.1, 50_000.0);
             // Au sol, au moins jusqu'à l'horizon (relief lointain) ; au-dessus, selon la distance.
-            let horizon = if dist <= crate::relief::VISIBLE { crate::relief::horizon() } else { 0.0 };
+            let horizon = if dist <= crate::relief::VISIBLE { crate::lointain::fin() } else { 0.0 };
             p.far = (dist * 1.6).max(horizon) + if actif { 2.0e7 } else { 0.0 };
         }
     }

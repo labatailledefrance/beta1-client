@@ -826,6 +826,7 @@ fn animer(
     let (mut u, clip_de_monde) = Volumes::du_ciel(ct, proj, temps.elapsed_secs_wrapped(), e.as_ref());
     let lux_soleil = e.map_or(10_000.0, |e| e.lux);
     nuages.poser(&mut u, v, e.as_ref().map_or(0.0, |e| e.jour));
+    foudre.poser(&mut u, v);
 
     let camera = ct.translation;
     let volume = volumes_son.as_deref().copied().unwrap_or_default().gain(crate::options::Canal::Effets);

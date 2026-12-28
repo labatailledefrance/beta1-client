@@ -38,6 +38,8 @@ struct Volumes {
     panache: vec4<f32>,
     volutes: vec4<f32>,
     vent_feux: vec4<f32>,
+    champ: vec4<f32>,
+    foudre: vec4<f32>,
 }
 
 @group(0) @binding(0) var nouveau: texture_2d<f32>;

@@ -14,7 +14,7 @@ use beta1_common::astres;
 use beta1_common::catalogue::TypeZombie;
 use beta1_common::geodesie::{self, Geo};
 use beta1_common::heure::{civil, decalage, jours};
-use beta1_common::protocol::MeteoLocale;
+use beta1_common::protocol::{MeteoLocale, VISIBILITE_CLAIRE};
 use beta1_common::vue::Conditions;
 
 use crate::atmosphere::Ciel;
@@ -131,13 +131,24 @@ fn eclairement(ambiante: f32, couleur_ambiante: [f32; 3], lux: f32, couleur: [f3
     std::array::from_fn(|k| ambiante * couleur_ambiante[k] + direct * couleur[k])
 }
 
+/// De combien un air clair porte plus loin que [`VISIBILITE_CLAIRE`] : au ras du sol, et vers les nuages.
+const CLAIR_AU_SOL: f32 = 4.5;
+pub const CLAIR_EN_HAUTEUR: f32 = 10.0;
+
+/// Jusqu'où l'on voit dans l'air (m). La visibilité de la météo s'arrête à [`VISIBILITE_CLAIRE`] : par temps clair, on voit
+/// en fait des montagnes `fois` plus loin.
+pub fn portee(visibilite: f32, fois: f32) -> f32 {
+    let clair = ((visibilite / VISIBILITE_CLAIRE - 0.5) / 0.5).clamp(0.0, 1.0);
+    visibilite * (1.0 + (fois - 1.0) * clair * clair)
+}
+
 /// Brouillard linéaire (début, fin, en m de l'œil) : la visibilité météo
 /// commence un peu avant le point visé, à `distance` m de l'œil, pour que la
 /// zone commandée reste lisible ; il cache toujours la fin du rendu (`far`).
 pub fn brouillard(visibilite: f32, distance: f32, far: f32) -> (f32, f32) {
     let fin_max = (far * 0.9).max(2500.0);
     let debut = (distance * 0.75).min(fin_max * 0.5);
-    let fin = (debut + visibilite.max(150.0)).min(fin_max);
+    let fin = (debut + portee(visibilite.max(150.0), CLAIR_AU_SOL)).min(fin_max);
     (debut, fin)
 }
 

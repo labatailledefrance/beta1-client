@@ -282,7 +282,7 @@ fn poser(
     let au_centre = |t: TileId| Transform::from_translation(centre(t));
     // La nappe : centrée sous le point visé, assez grande pour couvrir l'écran jusqu'au plan lointain.
     let c = v.monde(v.centre);
-    let cote = DEMI.max(distance * 3.0) / 500.0;
+    let cote = DEMI.max(distance * 3.0).max(crate::lointain::fin()) / 500.0;
     let etalee = Transform::from_xyz(c[0], c[1], 0.0).with_scale(Vec3::new(cote, cote, 1.0));
     atelier.placer(nappe, !globe.actif(), etalee);
     let ici = v.position([oeil.x, oeil.y]).tile;

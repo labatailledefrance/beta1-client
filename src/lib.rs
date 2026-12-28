@@ -199,6 +199,8 @@ pub mod importance;
 /// Couche des constructions utiles, partout, sur la carte.
 mod installations;
 mod interface;
+/// Montagnes et côtes au-delà du relief des tiles, jusqu'à l'horizon.
+mod lointain;
 /// Projecteurs des bases et fusées éclairantes : ce qui éclaire de loin.
 mod lueurs;
 /// Lumières de la nuit, là où la région a le courant.

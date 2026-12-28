@@ -2,10 +2,11 @@
 //! tonnerre suit à la vitesse du son. Affichage seul : la foudre ne touche ni n'allume rien.
 //!
 //! Où et quand elle tombe se tire de l'heure de la partie et du lieu : tous les joueurs voient les mêmes éclairs, sans que
-//! le serveur en envoie un seul.
+//! le serveur en envoie un seul. Les orages du reste du ciel ont les leurs, qu'on voit de loin illuminer leurs nuages.
 //!
 //! **Mode épilepsie** (C-08) : ni le ciel ni le sol ne s'éclairent ; le trait de l'éclair monte et s'éteint lentement. Sans
-//! lui, deux coups par éclair et un éclair toutes les [`ECART`] secondes au plus : sous trois éclats par seconde (WCAG 2.3.1).
+//! lui, deux coups par éclair, un seul au loin, et un éclair toutes les [`ECART`] secondes au plus : trois éclats par seconde
+//! au plus (WCAG 2.3.1). La foudre proche n'attend jamais celle du loin, qui se tait pour elle.
 
 use bevy::audio::{AddAudioSource, Volume};
 use bevy::prelude::*;
@@ -22,6 +23,8 @@ use crate::terrain::Terrain;
 /// Côté des mailles où la foudre se tire (tiles), et mailles tirées de part et d'autre de celle du point visé.
 const MAILLE: i32 = 8;
 const MAILLES: i32 = 2;
+/// Au-delà, les éclairs sont ceux des autres orages du ciel (m) : le tirage des mailles s'arrête avant.
+const AU_LOIN: f32 = 30_000.0;
 /// Durée d'un tirage (s) : au plus un éclair par maille.
 const CRENEAU: f64 = 10.0;
 /// Chance qu'une maille ait un éclair pendant un tirage : sous un orage faible, et ce qu'y ajoute le plus violent. Sur les
@@ -66,9 +69,22 @@ pub(crate) struct Foudre {
     /// Heure de la partie (s), avancée image par image et recalée sur celle du serveur.
     horloge: Option<f64>,
     dernier: Option<Chute>,
+    /// Le dernier éclair des autres orages du ciel, tant qu'il n'en est pas tombé un plus près.
+    au_loin: Option<Chute>,
     tonnerres: Vec<EnRoute>,
     /// Ce que l'éclair en cours ajoute à la lumière (0 à 1), lu par [`crate::ciel_rendu`].
     pub(crate) eclat: f32,
+    /// Ce que l'éclair en cours donne à son nuage (0 à 1).
+    dans_le_nuage: f32,
+}
+
+impl Foudre {
+    /// Pose l'éclair en cours dans les réglages `u` du moteur volumétrique, pour la vue `v`.
+    pub(crate) fn poser(&self, u: &mut crate::volumes::Volumes, v: &crate::vue::Vue) {
+        let Some(c) = self.au_loin.or(self.dernier) else { return };
+        let [x, y] = v.monde(c.ou);
+        u.foudre = Vec4::new(x, y, self.dans_le_nuage, u.foudre.w);
+    }
 }
 
 /// Le trait d'un éclair, plus épais que les autres.
@@ -80,10 +96,10 @@ pub(crate) struct OragesPlugin;
 impl Plugin for OragesPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<Tonnerre>();
-        app.init_gizmo_group::<TraitFoudre>()
-            .init_resource::<Foudre>()
-            .add_systems(Startup, epaissir)
-            .add_systems(Update, (suivre, dessiner).chain().after(crate::app::placer_camera));
+        app.init_gizmo_group::<TraitFoudre>().init_resource::<Foudre>().add_systems(Startup, epaissir).add_systems(
+            Update,
+            (suivre, dessiner).chain().after(crate::app::placer_camera).after(crate::nuages::suivre),
+        );
     }
 }
 
@@ -131,6 +147,27 @@ fn chutes(avant: f64, apres: f64, centre: Pos, force: f32) -> Vec<Chute> {
     v
 }
 
+/// Éclairs tombés après `avant` et jusqu'à `apres` (s) dans les orages `orages` (lieu, force), à plus de [`AU_LOIN`] de
+/// `centre`, dans l'ordre.
+fn chutes_au_loin(avant: f64, apres: f64, centre: Pos, orages: impl Iterator<Item = (Pos, f32)>) -> Vec<Chute> {
+    let creneau = |t: f64| (t / CRENEAU).floor() as i64;
+    let mut v = Vec::new();
+    for (lieu, force) in orages.filter(|(p, _)| p.distance(centre) > AU_LOIN) {
+        for k in creneau(avant)..=creneau(apres) {
+            let ou = u64::from(lieu.tile.ix as u32) << 32 | u64::from(lieu.tile.iy as u32);
+            let graine = hacher(hacher(k as u64) ^ ou);
+            let tirage = |n: u64| part(graine.wrapping_add(n));
+            let instant = (k as f64 + f64::from(tirage(1))) * CRENEAU;
+            if tirage(0) < CHANCE.0 + CHANCE.1 * force && instant > avant && instant <= apres {
+                let ecart = [2, 3].map(|n| (tirage(n) - 0.5) * 8000.0);
+                v.push(Chute { instant, ou: lieu.offset(ecart), graine });
+            }
+        }
+    }
+    v.sort_by(|a, b| a.instant.total_cmp(&b.instant));
+    v
+}
+
 /// Ce qu'un éclair d'âge `age` (s) donne de lumière, de 0 à 1 : deux coups, le second plus faible et plus long.
 fn eclat(age: f32) -> f32 {
     let coup = |t: f32, duree: f32| if t < 0.0 { 0.0 } else { (-t / duree).exp() };
@@ -156,7 +193,7 @@ pub(crate) fn suivre(
     mut commands: Commands,
     mut f: ResMut<Foudre>,
     (state, vue, globe, terrain): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
-    temps: Res<Time>,
+    (temps, nuages): (Res<Time>, Res<crate::nuages::Nuages>),
     cameras: Query<&Transform, With<CameraPrincipale>>,
     mut sons: ResMut<Assets<Tonnerre>>,
     volumes: Option<Res<Volumes>>,
@@ -174,22 +211,38 @@ pub(crate) fn suivre(
     f.horloge = Some(maintenant);
     // Un monde reparti de plus tôt oublie l'éclair d'avant.
     f.dernier = f.dernier.filter(|c| c.instant < maintenant + 60.0);
-    if let Some(force) = force(&state.0.meteo).filter(|_| (avant..avant + 1.0).contains(&maintenant)) {
-        for c in chutes(avant, maintenant, v.centre, force) {
+    f.au_loin = f.au_loin.filter(|c| c.instant < maintenant + 60.0);
+    if (avant..avant + 1.0).contains(&maintenant) {
+        let ici = force(&state.0.meteo).map(|force| chutes(avant, maintenant, v.centre, force)).unwrap_or_default();
+        for c in ici {
             if f.dernier.is_some_and(|d| c.instant - d.instant < ECART) {
                 continue;
             }
-            f.dernier = Some(c);
+            (f.dernier, f.au_loin) = (Some(c), None);
             let distance = oeil.translation.distance(crate::app::sol(v, Some(&terrain), c.ou));
             if distance < AUDIBLE {
                 let arrivee = c.instant + f64::from(distance / crate::sons::SON);
                 f.tonnerres.push(EnRoute { arrivee, distance, graine: c.graine });
             }
         }
+        for c in chutes_au_loin(avant, maintenant, v.centre, nuages.orages(v.centre)) {
+            if [f.dernier, f.au_loin].iter().flatten().all(|d| c.instant - d.instant >= ECART) {
+                f.au_loin = Some(c);
+            }
+        }
     }
     f.eclat = f.dernier.filter(|_| !accessibilite::epilepsie()).map_or(0.0, |c| {
         let d = v.centre.distance(c.ou) / PORTEE_LUMIERE;
         eclat((maintenant - c.instant) as f32) / (1.0 + d * d)
+    });
+    // En mode épilepsie, une lueur qui monte et s'éteint lentement.
+    f.dans_le_nuage = f.au_loin.or(f.dernier).map_or(0.0, |c| {
+        let age = ((maintenant - c.instant) as f32).max(0.0);
+        match accessibilite::epilepsie() {
+            true => 0.4 * trait_visible(age, true),
+            false if f.au_loin.is_some() => (-age / 0.15).exp(),
+            false => eclat(age),
+        }
     });
     let gain = volumes.as_deref().copied().unwrap_or_default().gain(Canal::Ambiance);
     f.tonnerres.retain(|t| {
@@ -321,5 +374,18 @@ pub(crate) mod tests {
         assert_eq!((t.len(), t.first(), t.last()), (33, Some(&haut), Some(&bas)));
         assert!(t.windows(2).all(|x| x[1].z < x[0].z), "il descend toujours");
         assert_ne!(t, trace(haut, bas, 8, 5));
+    }
+
+    #[test]
+    fn les_orages_lointains_ont_leurs_eclairs() {
+        let ici = Pos { tile: TileId { ix: 417, iy: 6421 }, local: [0.0; 2] };
+        let orages = [ici.offset([5_000.0, 0.0]), ici.offset([0.0, 150_000.0])].map(|p| (p, 1.0));
+        let v = chutes_au_loin(0.0, 3600.0, ici, orages.into_iter());
+        assert!((8..=32).contains(&v.len()), "{}", v.len());
+        assert!(v.iter().all(|c| c.ou.distance(orages[1].0) < 6_000.0), "celui d'ici a déjà les siens");
+        // En deux fois, les mêmes.
+        let mut deux = chutes_au_loin(0.0, 1234.5, ici, orages.into_iter());
+        deux.extend(chutes_au_loin(1234.5, 3600.0, ici, orages.into_iter()));
+        assert_eq!(v, deux);
     }
 }
