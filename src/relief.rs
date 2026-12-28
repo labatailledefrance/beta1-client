@@ -206,7 +206,8 @@ const PASSES: usize = 32;
 /// données du RGE ALTI ; au-delà de la bande, la mer reste à `MER`.
 ///
 /// Le bord d'une tile est aussi celui de sa voisine, qui ne voit pas la même côte : la pente s'y calcule d'après lui seul,
-/// donc de même des deux côtés. Sans cela, le fond casserait tout droit d'une tile à l'autre.
+/// donc de même des deux côtés. Sans cela, le fond casserait tout droit d'une tile à l'autre. Un coin est commun à deux
+/// bords et à quatre tiles : en mer, il reste à `MER`, et la pente de chaque bord s'y éteint.
 fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
     let n = COTE;
     // Distance (en nœuds, 4-voisins) de chaque nœud vide à la côte, jusqu'à BANDE.
@@ -221,11 +222,13 @@ fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
     // Les quatre bords : premier nœud, et pas de l'un au suivant.
     for (premier, pas) in [(0, 1), (0, n), (n - 1, n), (n * (n - 1), 1)] {
         let noeud = |m: usize| premier + m * pas;
+        let coins = [0, n - 1].map(|c| vide[noeud(c)].then_some(c));
         for m in (0..n).filter(|m| vide[noeud(*m)]) {
             let proches = (m.saturating_sub(BANDE)..=(m + BANDE).min(n - 1)).filter(|c| !vide[noeud(*c)]);
             if let Some(c) = proches.min_by_key(|c| m.abs_diff(*c)) {
-                let part = m.abs_diff(c) as f32 / (BANDE + 1) as f32;
-                alt[noeud(m)] = (MER + (alt[noeud(c)] - MER) * (1.0 - part)).max(MER);
+                let au_coin = coins.iter().flatten().map(|c| m.abs_diff(*c)).min().unwrap_or(n);
+                let part = (BANDE + 1 - m.abs_diff(c)).min(au_coin) as f32 / (BANDE + 1) as f32;
+                alt[noeud(m)] = (MER + (alt[noeud(c)] - MER) * part).max(MER);
             }
         }
     }
