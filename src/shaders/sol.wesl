@@ -195,10 +195,13 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let wm = dot(w, m);
     let bilin = ajouter(ajouter(c00, c10, w.x, w.y), ajouter(c01, c11, w.z, w.w), 1.0, 1.0);
     // Bord de l'eau : la terre (cases qui ne sont pas de la mer) jusqu'au niveau de l'eau.
-    let wt = w * (vec4(1.0) - m) / max(dot(w, vec4(1.0) - m), 1e-4);
+    // Jamais nul tant qu'une case de terre est là.
+    let we = (w + 1e-6) * (vec4(1.0) - m);
+    let wt = we / max(dot(we, vec4(1.0)), 1e-6);
     let terre = ajouter(ajouter(c00, c10, wt.x, wt.y), ajouter(c01, c11, wt.z, wt.w), 1.0, 1.0);
     let eau = 1.0 - smoothstep(reglage.w - 0.04, reglage.w + 0.04, in.world_position.z);
-    let bord = select(0.0, 1.0, reglage.w > -1000.0 && wm > 0.0 && wm < 1.0);
+    // D'après les cases, pas les poids : leur somme arrondie n'est pas toujours 1 en pleine mer.
+    let bord = select(0.0, 1.0, reglage.w > -1000.0 && any(m > vec4(0.5)) && any(m < vec4(0.5)));
     var sol = bilin;
     if bord > 0.0 { sol = ajouter(terre, a_plat(matiere(mer, m2, dx, dy)), 1.0 - eau, eau); }
     let salee = select(wm, eau, bord > 0.0);

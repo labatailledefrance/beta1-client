@@ -20,8 +20,9 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use super::bati::NIVEAU_BATI;
 use super::maillage::mesh;
 use super::{Terrain, Tuile, distance};
-use crate::app::{CameraPrincipale, GlobeRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, Signaler, VueRes};
 use crate::batiments::{self, Bati, MORCEAUX, detail};
+use crate::chargement::Etape;
 use crate::point_zero::Traces;
 use crate::relief::{self, Maillage, Sol};
 use crate::rendu::{Eclairable, MatDetail};
@@ -41,13 +42,14 @@ const PRIORITE: f32 = 0.87;
 /// Triangles supposés d'un bâtiment jamais détaillé.
 const TRIANGLES: u32 = 6_000;
 
-/// Pose les matières reçues ; sans elles, ou si la carte graphique ne lit pas les textures BC, murs, sols et routes sont
-/// unis, et les bâtiments gardent leur aspect lointain.
+/// Pose les matières reçues, que l'écran de chargement attend ; sans elles, ou si la carte graphique ne lit pas les
+/// textures BC, murs, sols et routes sont unis, et les bâtiments gardent leur aspect lointain.
 pub(super) fn habiller(
     mut terrain: ResMut<Terrain>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut images: ResMut<Assets<Image>>,
     mut materiaux: ResMut<Assets<MatDetail>>,
+    mut signaler: MessageWriter<Signaler>,
 ) {
     if terrain.matieres_recues.is_none() {
         return;
@@ -59,6 +61,7 @@ pub(super) fn habiller(
     }
     let ajours = crate::rendu::poser_matieres(recues.filter(|_| bc), &mut images);
     terrain.mats_detail = ajours.map(|a| crate::rendu::mats_detail(a, &mut materiaux));
+    signaler.write(Signaler::Etape(Etape::Matieres, 1, 1));
 }
 
 /// Un bâtiment qui pourrait se montrer en détail.

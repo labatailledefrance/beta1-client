@@ -47,6 +47,7 @@ use beta1_common::protocol::{
 
 use super::*;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
+use crate::interface::menu::essai::voile;
 use crate::options::{Action, Touches};
 use crate::selection::tests::{EN_ETAT, nh90};
 use crate::state::sans_feu;
@@ -646,6 +647,7 @@ fn le_menu_principal_tourne() {
         let mut b = Banc::new(Mode::Jeu, Lancement::Menu { ouverture: true, message: None }, |_| {});
         b.images(20, "menu");
         b.dessiner(5, "menu");
+        assert_eq!(voile(b.monde()), 1.0, "sans données, rien à montrer derrière le menu");
     });
 }
 
@@ -665,6 +667,7 @@ fn le_menu_joue_sa_scene() {
         b.attendre("la batterie tire", |m| matches!(etat(m), (4, 1..)));
         let (x, y) = crate::fond::PIECES[0];
         b.attendre("le relief sous elle", |m| m.resource::<Terrain>().altitude(crate::fond::pos(x, y)).is_some());
+        b.attendre("le voile se lève", |m| voile(m) < 0.5);
         b.images(40, "la scène du menu");
         b.dessiner(5, "la scène du menu");
         assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0, "messages de la scène refusés");

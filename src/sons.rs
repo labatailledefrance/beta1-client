@@ -369,7 +369,7 @@ fn charger(
     let Some(p) = &donnees.0.publications else { return };
     if !s.demande {
         for (k, nom) in FICHIERS.iter().chain([&VAGUES]).enumerate() {
-            requetes.get_essentiel(ReqSon(k), &p.url_assets(&format!("sons/{nom}")));
+            requetes.get_en_file(ReqSon(k), &p.url_assets(&format!("sons/{nom}")));
         }
         s.sons = vec![None; FICHIERS.len() + 1];
         s.demande = true;
@@ -377,7 +377,7 @@ fn charger(
     }
     for nom in std::mem::take(&mut s.a_demander) {
         if nom_sur(&nom) {
-            nommes.get_essentiel(ReqNomme(s.noms.len()), &p.url_assets(&format!("sons/{nom}.wav")));
+            nommes.get_en_file(ReqNomme(s.noms.len()), &p.url_assets(&format!("sons/{nom}.wav")));
             s.noms.push(nom);
         } else {
             s.nommes.insert(nom, Nomme::Absent);

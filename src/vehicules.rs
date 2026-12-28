@@ -515,7 +515,7 @@ fn charger(
             }
             match (modeles_vehicules::chemin(&nom), u16::try_from(v.noms.len())) {
                 (Some(c), Ok(k)) => {
-                    requetes.get_essentiel(ReqVehicules(k), &p.url_assets(&c));
+                    requetes.get_en_file(ReqVehicules(k), &p.url_assets(&c));
                     v.noms.push(nom);
                 }
                 _ => warn!("modèle « {nom} » : nom refusé, en traits"),
