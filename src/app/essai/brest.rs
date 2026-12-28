@@ -13,7 +13,7 @@ use bevy::image::{Image, ImageFormat};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::reseau::tests::{recue, reponse};
-use crate::{batiments, feux, fond, foule, grain, modeles_arbres, modeles_vehicules, sol, sons};
+use crate::{feux, fond, foule, grain, matieres, modeles_arbres, modeles_vehicules, sons};
 
 /// Identifiant de la publication de tiles (hexadécimal, comme les vrais), que le serveur de jeu annonce aussi.
 pub const PUBLICATION: &str = "b2e57";
@@ -125,10 +125,8 @@ fn asset(chemin: &str) -> Option<Vec<u8>> {
     Some(match (chemin, extension) {
         ("MANIFESTE", _) => "publication essai\nversion 0\naa  modeles/vehicules/griffon.p24v\n".into(),
         (crate::credits::CHEMIN, _) => "# Attributions\n".into(),
-        (grain::CHEMIN, _) => grain::tests::fichier(8, grain::COUCHES),
-        (sol::CHEMIN, _) => grain::tests::fichier(8, sol::COUCHES),
         (feux::CHEMIN, _) => grain::tests::fichier(8, feux::COUCHES_EXPLOSIONS),
-        (batiments::textures::CHEMIN, _) => batiments::textures::tests::fichier(8, batiments::textures::OPAQUES),
+        (matieres::CHEMIN, _) => matieres::tests::fichier(8, matieres::OPAQUES),
         (modeles_arbres::CHEMIN, _) => {
             let essences = [(0, "chene"), (1, "sapin"), (4, "noisetier")];
             modeles_arbres::tests::en_v3(&modeles_arbres::tests::fichier_noms(&essences), [2, 3])

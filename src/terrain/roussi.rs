@@ -141,7 +141,7 @@ mod tests {
         w.init_resource::<Assets<Image>>();
         w.init_resource::<Assets<MatSol>>();
         w.init_resource::<Assets<MatRoute>>();
-        let extension = SolExt::new(Handle::default(), None);
+        let extension = SolExt::new(Handle::default());
         let sol = w.resource_mut::<Assets<MatSol>>().add(MatSol { base: StandardMaterial::default(), extension });
         let routes = w.resource_mut::<Assets<MatRoute>>().add(mat_route(&Default::default()));
         let mut t = Terrain { mat_routes: Some(routes.clone()), ..Terrain::default() };

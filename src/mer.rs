@@ -1,7 +1,7 @@
 //! Mer au large (E-01) : une nappe d'eau sous le relief, au niveau des cases de
 //! mer des tiles ([`crate::relief::MER`]), qui prolonge l'eau côtière là où il
-//! n'y a ni tile ni carte (pleine mer hors des données). Même teinte, même grain
-//! et mêmes réglages de matériau que la classe « mer » du sol : lumière du soleil
+//! n'y a ni tile ni carte (pleine mer hors des données). Même teinte et
+//! mêmes réglages de matériau que la classe « mer » du sol : lumière du soleil
 //! ou de la lune, reflets, ombres et brouillard de Bevy, comme le sol. Le relief
 //! la cache là où il existe ; la carte à plat écarte ses pixels de mer hors du
 //! globe (`plat.wesl`), pour que la nappe prenne le relais sans couture.
@@ -14,7 +14,6 @@ use bevy::prelude::*;
 
 use crate::app::{GlobeRes, VueRes};
 use crate::rendu::{MatMer, MerExt};
-use crate::terrain::Terrain;
 
 /// Sous les cases de mer des tiles (−3 m) : le relief la cache, sans se disputer les pixels.
 const PROFONDEUR: f32 = 0.3;
@@ -35,21 +34,19 @@ impl Plugin for MerPlugin {
     }
 }
 
-/// Rendu de la classe « mer » du sol : teinte linéaire et force du grain, couche, répétition.
-fn reglages() -> (Vec4, Vec4) {
-    let r = &crate::sol::CLASSES[usize::from(crate::sol::classe::MER)];
-    let c = Color::srgb_u8(r.teinte[0], r.teinte[1], r.teinte[2]).to_linear();
-    (Vec4::new(c.red, c.green, c.blue, r.force), Vec4::new(f32::from(r.couche), r.echelle, 0.0, 0.0))
+/// Teinte linéaire de la classe « mer » du sol.
+fn teinte() -> Vec4 {
+    let [r, v, b] = crate::sol::CLASSES[usize::from(crate::sol::classe::MER)].teinte;
+    let c = Color::srgb_u8(r, v, b).to_linear();
+    Vec4::new(c.red, c.green, c.blue, 1.0)
 }
 
-/// Crée la nappe quand le grain du sol est connu (reçu ou absent), puis la garde
-/// sous la caméra ; cachée sur le globe.
+/// Crée la nappe, puis la garde sous la caméra ; cachée sur le globe.
 #[allow(clippy::too_many_arguments)]
 fn poser(
     mut commands: Commands,
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
-    terrain: Res<Terrain>,
     fenetres: Query<&Window>,
     mut nappe: ResMut<Nappe>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -58,13 +55,10 @@ fn poser(
 ) {
     let Some(v) = &vue.0 else { return };
     if nappe.entite.is_none() {
-        let Some(grain) = terrain.grain_sol() else { return };
-        let (teinte, reglage) = reglages();
-        let teinte = if grain.is_some() { teinte } else { teinte.with_w(0.0) };
         let base =
             StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
         let (miroir, effets) = (crate::effets::miroir(), crate::effets::tampon());
-        let m = mats.add(MatMer { base, extension: MerExt { teinte, reglage, grain, miroir, effets } });
+        let m = mats.add(MatMer { base, extension: MerExt { teinte: teinte(), miroir, effets } });
         let quad = meshes.add(Plane3d::new(Vec3::Z, Vec2::splat(0.5)));
         let e = commands.spawn((
             Mesh3d(quad),
@@ -97,10 +91,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rendu_de_la_mer_du_sol() {
-        let (teinte, reglage) = reglages();
-        let r = &crate::sol::CLASSES[usize::from(crate::sol::classe::MER)];
-        assert_eq!((reglage.x, reglage.y, teinte.w), (f32::from(r.couche), r.echelle, r.force));
-        assert!(teinte.x < teinte.z, "une eau bleue, sombre");
+    fn une_eau_bleue_et_sombre() {
+        let t = teinte();
+        assert!(t.x < t.z && t.z < 0.2, "{t}");
     }
 }

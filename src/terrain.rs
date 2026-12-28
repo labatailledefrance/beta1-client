@@ -54,8 +54,8 @@ use bevy::prelude::*;
 
 use crate::arbres::{self, Foret, Palier, Tenue, Vegetation};
 use crate::batiments::Bati;
-use crate::batiments::textures::Textures;
 use crate::grain;
+use crate::matieres::Matieres;
 use crate::modeles_arbres::Modeles;
 use crate::relief::Sol;
 use crate::rendu::{MatArbre, MatBatiment, MatDetail, MatRoute, MatSol};
@@ -73,6 +73,7 @@ mod epaves;
 #[cfg(test)]
 mod essais;
 mod fin;
+mod herbage;
 mod maillage;
 mod maree;
 mod reception;
@@ -148,6 +149,8 @@ enum Tuile {
         voies: Box<Bitmap>,
         /// Pistes en dur rangées dans la tile, dans l'ordre de leur rang (`piste::pistes`).
         pistes: Vec<Piste>,
+        /// Cases de 2 m où pousse l'herbe ([`crate::herbes`]) ; leur classe se relit dans `occupation`.
+        herbeuses: Option<Box<Bitmap>>,
         /// Estran de la tile (`passage::estran`) : (case, altitude en cm), par altitude.
         estran: Vec<(u32, i32)>,
         /// Où la tile porte de la mer ([`eaux`]).
@@ -181,6 +184,7 @@ impl Tuile {
     fn prete(mut d: Decodee, departement: usize) -> Tuile {
         Tuile::Prete {
             eaux: eaux::Eaux::new(&d.classes, &d.estran),
+            herbeuses: herbage::herbeuses(&d.classes),
             sol: Arc::new(d.sol),
             niveau: None,
             entite: None,
@@ -250,7 +254,7 @@ impl Communes10m {
 /// Relief : liste des paquets, index des paquets, tiles.
 #[derive(Resource, Default)]
 pub struct Terrain {
-    /// Fichiers de la publication demandés (paquets, marées, grains, arbres).
+    /// Fichiers de la publication demandés (paquets, marées, matières, arbres).
     fichiers_demandes: bool,
     paquets: Option<Paquets>,
     index: BTreeMap<(u16, i32, i32), Index>,
@@ -268,18 +272,10 @@ pub struct Terrain {
     prochaine: u32,
     /// Styles des bâtiments et leurs matériaux (façades dessinées par le shader).
     materiaux_bati: BTreeMap<String, (Arc<Style>, Handle<MatBatiment>)>,
-    /// Matières des bâtiments vus de près reçues, à poser (il faut `Assets<Image>`) ;
-    /// `Some(None)` : absentes.
-    matieres_recues: Option<Option<Textures>>,
+    /// Matières reçues, à poser (il faut `Assets<Image>`) ; `Some(None)` : absentes.
+    matieres_recues: Option<Option<Matieres>>,
     /// Matériaux du détail, une fois les matières posées ; sans eux, pas de détail.
     mats_detail: Option<bati_detail::Materiaux>,
-    /// Grain des matériaux : prêt (`Some`) ou absent (`Some(None)` : teintes unies).
-    grain: Option<Option<Handle<Image>>>,
-    /// Tableau reçu, à poser comme image (il faut `Assets<Image>`).
-    grain_recu: Option<Option<grain::Tableau>>,
-    /// Grain du sol : comme celui des bâtiments.
-    grain_sol: Option<Option<Handle<Image>>>,
-    grain_sol_recu: Option<Option<grain::Tableau>>,
     /// Matériau des arbres (un seul : le vent est le même pour tous).
     pub(crate) mat_arbres: Option<Handle<MatArbre>>,
     /// Modèles d'arbres reçus, à poser (il faut `Assets<Mesh>`) ; `Some(None)` : absents.
@@ -340,11 +336,6 @@ impl Terrain {
     /// Matériaux des bâtiments vus de près (pleins, ajourés), une fois leurs textures posées.
     pub(crate) fn mats_detail(&self) -> Option<&[Handle<MatDetail>; 2]> {
         self.mats_detail.as_ref()
-    }
-
-    /// Grain du sol, une fois connu : `Some(None)` si le fichier est absent ou illisible.
-    pub(crate) fn grain_sol(&self) -> Option<Option<Handle<Image>>> {
-        self.grain_sol.clone()
     }
 
     /// Chemins des paquets de tiles du département `d` (`D029`) dans la publication ; vide s'il n'en a pas,
@@ -632,6 +623,8 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Terrain>()
+            .init_resource::<herbage::Herbage>()
+            .init_resource::<boisement::VentDuRendu>()
             .add_message::<tabliers::TabliersReleves>()
             .add_message::<Retoucher>()
             .add_message::<MontrerMonuments>()
@@ -653,7 +646,7 @@ impl Plugin for TerrainPlugin {
                     (maillage::mailler, tarmac::poser).chain(),
                     (fin::demander, fin::poser).chain(),
                     maree::maree,
-                    boisement::souffler,
+                    (boisement::souffler, herbage::semer, herbage::souffler).chain(),
                     boisement::saisonner,
                     boisement::tomber,
                     bati::animer_chutes,

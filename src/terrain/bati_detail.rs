@@ -41,8 +41,8 @@ const PRIORITE: f32 = 0.87;
 /// Triangles supposés d'un bâtiment jamais détaillé.
 const TRIANGLES: u32 = 6_000;
 
-/// Pose les textures des matières reçues ; sans elles, ou si la carte graphique ne lit pas les
-/// textures BC, pas de détail : les bâtiments gardent leur aspect lointain.
+/// Pose les matières reçues ; sans elles, ou si la carte graphique ne lit pas les textures BC, murs, sols et routes sont
+/// unis, et les bâtiments gardent leur aspect lointain.
 pub(super) fn habiller(
     mut terrain: ResMut<Terrain>,
     formats: Option<Res<CompressedImageFormatSupport>>,
@@ -55,10 +55,10 @@ pub(super) fn habiller(
     let recues = terrain.matieres_recues.take().flatten();
     let bc = formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC));
     if recues.is_some() && !bc {
-        warn!("textures BC non prises en charge : bâtiments sans détail");
+        warn!("textures BC non prises en charge : ni matières, ni bâtiments en détail");
     }
-    let poser = |t| crate::rendu::mats_detail(t, &mut images, &mut materiaux);
-    terrain.mats_detail = recues.filter(|_| bc).map(poser);
+    let ajours = crate::rendu::poser_matieres(recues.filter(|_| bc), &mut images);
+    terrain.mats_detail = ajours.map(|a| crate::rendu::mats_detail(a, &mut materiaux));
 }
 
 /// Un bâtiment qui pourrait se montrer en détail.

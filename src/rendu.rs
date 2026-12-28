@@ -26,8 +26,8 @@ use bevy::shader::ShaderRef;
 use beta1_common::geo::TileId;
 
 use crate::batiments::ALLUMEES;
-use crate::batiments::textures::{self, Textures};
 use crate::effets;
+use crate::matieres::{self, Matieres};
 use crate::modeles_arbres::COUCHES_MAX;
 use crate::relief_fin;
 
@@ -274,7 +274,7 @@ impl Material for MatGlobe {
 /// par style régional : ses paramètres de façade sont des uniformes.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Facade {
-    /// x, y : fondu entre ces tailles d'une case à l'écran (pixels).
+    /// x, y : fondu entre ces tailles d'une case à l'écran (pixels) ; z : largeur d'une travée (m).
     #[uniform(100)]
     pub reglage: Vec4,
     /// Parts : volets fermés, vitres brisées, fenêtres murées, bâtiments à balcons.
@@ -287,18 +287,22 @@ pub struct Facade {
     /// Couleurs des volets (linéaires).
     #[uniform(103)]
     pub volets: [Vec4; 4],
-    /// Grain des matériaux (`batiments.p24t`) ; absent : teintes unies (reglage.z = 0).
-    #[texture(104, dimension = "2d_array")]
-    #[sampler(105)]
-    pub grain: Option<Handle<Image>>,
+    /// Matières ([`crate::matieres`]) : couleurs, reliefs, rugosités et creux.
+    #[texture(112, dimension = "2d_array")]
+    #[sampler(113)]
+    pub couleurs: Handle<Image>,
+    #[texture(114, dimension = "2d_array")]
+    pub reliefs: Handle<Image>,
+    #[texture(115, dimension = "2d_array")]
+    pub surfaces: Handle<Image>,
     /// Effets allumés ([`crate::effets::tampon`]).
     #[storage(120, read_only, visibility(fragment))]
     pub effets: Handle<ShaderBuffer>,
 }
 
 impl Facade {
-    /// Matériau d'un style : fondu entre 4 et 10 pixels par case ; `grain` : tableau du grain.
-    pub fn new(f: &beta1_common::affichage::Facade, grain: Option<Handle<Image>>) -> Facade {
+    /// Matériau d'un style : fondu entre 4 et 10 pixels par case.
+    pub fn new(f: &beta1_common::affichage::Facade) -> Facade {
         let pc = |v: u8| f32::from(v) / 100.0;
         let mut volets = [Vec4::ONE; 4];
         for (v, t) in volets.iter_mut().zip(&f.volets) {
@@ -306,11 +310,13 @@ impl Facade {
             *v = Vec4::new(c.red, c.green, c.blue, 1.0);
         }
         Facade {
-            reglage: Vec4::new(4.0, 10.0, if grain.is_some() { 1.0 } else { 0.0 }, f32::from(f.travee_dm) / 10.0),
+            reglage: Vec4::new(4.0, 10.0, f32::from(f.travee_dm) / 10.0, 0.0),
             parts: Vec4::new(pc(f.volets_fermes), pc(f.vitres_brisees), pc(f.fenetres_murees), pc(f.balcons)),
             fenetre: Vec4::new(pc(f.fenetre_largeur), pc(f.fenetre_hauteur), f.volets.len().max(1) as f32, ALLUMEES),
             volets,
-            grain,
+            couleurs: matieres::couleurs(),
+            reliefs: matieres::reliefs(),
+            surfaces: matieres::surfaces(),
             effets: effets::tampon(),
         }
     }
@@ -339,23 +345,26 @@ pub type MatBatiment = ExtendedMaterial<StandardMaterial, Facade>;
 /// voisines (`sol::classes`). Un matériau par tile : sa carte des classes.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct SolExt {
-    /// x : 1 si un éclair a marqué la tile ; y : classe de la mer ; z : force du grain (0 sans le
-    /// tableau) ; w : niveau de l'eau (m) d'une tile côtière, [`SANS_MAREE`] sinon.
+    /// x : 1 si un éclair a marqué la tile ; y : classe de la mer ; w : niveau de l'eau (m) d'une tile côtière, [`SANS_MAREE`] sinon.
     #[uniform(100)]
     pub reglage: Vec4,
-    /// Par classe : teinte linéaire, force du grain.
+    /// Par classe : teinte linéaire, force du dessin de sa matière.
     #[uniform(101)]
     pub teintes: [Vec4; 16],
-    /// Par classe : couche du grain, répétition (m), rugosité, hauteur (m) de ce que le grain dessine.
+    /// Par classe : couche de sa matière, rugosité d'un aplat, 1 si ses motifs sont appareillés.
     #[uniform(102)]
     pub couches: [Vec4; 16],
     /// Carte des classes de la tile (`R8Uint`, 500 × 500, ligne 0 au sud).
     #[texture(103, sample_type = "u_int")]
     pub classes: Handle<Image>,
-    /// Grain du sol (`sol.p24t`).
-    #[texture(104, dimension = "2d_array")]
-    #[sampler(105)]
-    pub grain: Option<Handle<Image>>,
+    /// Matières ([`crate::matieres`]) : couleurs, reliefs, rugosités et creux.
+    #[texture(112, dimension = "2d_array")]
+    #[sampler(113)]
+    pub couleurs: Handle<Image>,
+    #[texture(114, dimension = "2d_array")]
+    pub reliefs: Handle<Image>,
+    #[texture(115, dimension = "2d_array")]
+    pub surfaces: Handle<Image>,
     /// Trace de l'éclair ([`image_trace`]).
     #[texture(106)]
     #[sampler(107)]
@@ -390,24 +399,21 @@ impl SolExt {
     }
 
     /// Sol d'une tile.
-    pub fn new(classes: Handle<Image>, grain: Option<Handle<Image>>) -> SolExt {
+    pub fn new(classes: Handle<Image>) -> SolExt {
         let (mut teintes, mut couches) = ([Vec4::ZERO; 16], [Vec4::ONE; 16]);
         for (k, r) in crate::sol::CLASSES.iter().enumerate() {
             let c = Color::srgb_u8(r.teinte[0], r.teinte[1], r.teinte[2]).to_linear();
             teintes[k] = Vec4::new(c.red, c.green, c.blue, r.force);
-            couches[k] = Vec4::new(f32::from(r.couche), r.echelle, r.rugosite, r.hauteur);
+            couches[k] = Vec4::new(f32::from(r.couche), r.rugosite, f32::from(r.appareil), 0.0);
         }
         SolExt {
-            reglage: Vec4::new(
-                0.0,
-                f32::from(crate::sol::classe::MER),
-                if grain.is_some() { 1.0 } else { 0.0 },
-                SANS_MAREE,
-            ),
+            reglage: Vec4::new(0.0, f32::from(crate::sol::classe::MER), 0.0, SANS_MAREE),
             teintes,
             couches,
             classes,
-            grain,
+            couleurs: matieres::couleurs(),
+            reliefs: matieres::reliefs(),
+            surfaces: matieres::surfaces(),
             trace: None,
             fin: Vec4::new(0.0, FIN[0], FIN[1], crate::relief::MER),
             pentes: None,
@@ -465,6 +471,14 @@ pub struct RouteExt {
     #[texture(105)]
     #[sampler(106)]
     pub trace: Option<Handle<Image>>,
+    /// Matières ([`crate::matieres`]) : couleurs, reliefs, rugosités et creux.
+    #[texture(112, dimension = "2d_array")]
+    #[sampler(113)]
+    pub couleurs: Handle<Image>,
+    #[texture(114, dimension = "2d_array")]
+    pub reliefs: Handle<Image>,
+    #[texture(115, dimension = "2d_array")]
+    pub surfaces: Handle<Image>,
     /// Effets allumés ([`crate::effets::tampon`]).
     #[storage(120, read_only, visibility(fragment))]
     pub effets: Handle<ShaderBuffer>,
@@ -491,6 +505,9 @@ impl RouteExt {
             rails: Vec4::new(v(m.ouvrages.rails[1]), 0.0, 0.0, 0.0),
             trous: [Vec4::ZERO; 2 * TROUS],
             trace: None,
+            couleurs: matieres::couleurs(),
+            reliefs: matieres::reliefs(),
+            surfaces: matieres::surfaces(),
             effets: effets::tampon(),
         }
     }
@@ -551,13 +568,14 @@ pub fn mat_route(m: &beta1_common::affichage::Marquage) -> MatRoute {
 /// mêmes textures servent à tous les styles.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct DetailExt {
-    /// Couleurs des matières opaques.
-    #[texture(100, dimension = "2d_array")]
-    #[sampler(101)]
+    /// Matières ([`crate::matieres`]) : couleurs, reliefs, rugosités et creux.
+    #[texture(112, dimension = "2d_array")]
+    #[sampler(113)]
     pub couleurs: Handle<Image>,
-    /// Reliefs des matières opaques (normales, x et y).
-    #[texture(102, dimension = "2d_array")]
+    #[texture(114, dimension = "2d_array")]
     pub reliefs: Handle<Image>,
+    #[texture(115, dimension = "2d_array")]
+    pub surfaces: Handle<Image>,
     /// Couleurs et découpe des matières ajourées.
     #[texture(103, dimension = "2d_array")]
     pub ajours: Handle<Image>,
@@ -578,14 +596,37 @@ impl MaterialExtension for DetailExt {
 /// Matériau des bâtiments vus de près.
 pub type MatDetail = ExtendedMaterial<StandardMaterial, DetailExt>;
 
-/// Matériaux des pièces pleines et des pièces ajourées (découpées, vues des deux faces).
-pub fn mats_detail(t: Textures, images: &mut Assets<Image>, mats: &mut Assets<MatDetail>) -> [Handle<MatDetail>; 2] {
-    let niveaux = t.cote.trailing_zeros() + 1;
-    let mut image = |octets, couches, format| images.add(tableau([t.cote, couches, niveaux], octets, format, repete()));
+/// Pose les matières reçues, que tous les matériaux attendent ; rend leurs couches ajourées. Sans elles, tout est uni.
+pub fn poser_matieres(m: Option<Matieres>, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    let mut poser = |h: Handle<Image>, taille, octets, format| {
+        let _ = images.insert(h.id(), tableau(taille, octets, format, repete()));
+    };
+    let Some(m) = m else {
+        let uni = |px: [u8; 4]| px.repeat(matieres::OPAQUES as usize);
+        let taille = [1, matieres::OPAQUES, 1];
+        // 0,4 en sRGB : la teinte seule ; à plat ; mat, ouvert au ciel.
+        poser(matieres::couleurs(), taille, uni([170, 170, 170, 255]), TextureFormat::Rgba8UnormSrgb);
+        poser(matieres::reliefs(), taille, uni([128, 128, 0, 255]), TextureFormat::Rgba8Unorm);
+        poser(matieres::surfaces(), taille, uni([230, 255, 0, 255]), TextureFormat::Rgba8Unorm);
+        return None;
+    };
+    let niveaux = m.cote.trailing_zeros() + 1;
+    let taille = [m.cote, matieres::OPAQUES, niveaux];
+    poser(matieres::couleurs(), taille, m.couleurs, TextureFormat::Bc1RgbaUnormSrgb);
+    poser(matieres::reliefs(), taille, m.reliefs, TextureFormat::Bc5RgUnorm);
+    poser(matieres::surfaces(), taille, m.surfaces, TextureFormat::Bc5RgUnorm);
+    let taille = [m.cote, matieres::AJOURS, niveaux];
+    Some(images.add(tableau(taille, m.ajours, TextureFormat::Bc3RgbaUnormSrgb, repete())))
+}
+
+/// Matériaux des pièces pleines et des pièces ajourées (découpées, vues des deux faces) ; `ajours` : couches ajourées
+/// que rend [`poser_matieres`].
+pub fn mats_detail(ajours: Handle<Image>, mats: &mut Assets<MatDetail>) -> [Handle<MatDetail>; 2] {
     let extension = DetailExt {
-        couleurs: image(t.couleurs, textures::OPAQUES, TextureFormat::Bc1RgbaUnormSrgb),
-        reliefs: image(t.reliefs, textures::OPAQUES, TextureFormat::Bc5RgUnorm),
-        ajours: image(t.ajours, textures::AJOURS, TextureFormat::Bc3RgbaUnormSrgb),
+        couleurs: matieres::couleurs(),
+        reliefs: matieres::reliefs(),
+        surfaces: matieres::surfaces(),
+        ajours,
         effets: effets::tampon(),
     };
     let pleines = StandardMaterial::default();
@@ -598,22 +639,15 @@ pub fn mats_detail(t: Textures, images: &mut Assets<Image>, mats: &mut Assets<Ma
     [pleines, ajourees].map(|base| mats.add(MatDetail { base, extension: extension.clone() }))
 }
 
-/// Mer au large (module `mer`) : teinte et grain de la classe « mer » du sol, dans le
-/// repère du monde (`mer.wesl`).
+/// Mer au large (module `mer`) : teinte de la classe « mer » du sol (`mer.wesl`).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct MerExt {
-    /// Teinte linéaire (rgb), force du grain (a ; 0 sans le tableau).
+    /// Teinte linéaire (rgb).
     #[uniform(100)]
     pub teinte: Vec4,
-    /// x : couche du grain ; y : répétition (m).
-    #[uniform(101)]
-    pub reglage: Vec4,
-    /// Grain du sol (`sol.p24t`).
-    #[texture(104, dimension = "2d_array")]
-    #[sampler(105)]
-    pub grain: Option<Handle<Image>>,
     /// Reflet du monde ([`crate::effets::miroir`]).
     #[texture(122, visibility(fragment))]
+    #[sampler(105)]
     pub miroir: Handle<Image>,
     /// Effets allumés ([`crate::effets::tampon`]).
     #[storage(120, read_only, visibility(fragment))]
@@ -738,6 +772,36 @@ impl MaterialExtension for Vent {
 
 /// Matériau des arbres.
 pub type MatArbre = ExtendedMaterial<StandardMaterial, Vent>;
+
+/// Hautes herbes ([`crate::herbes`]) : extension du matériau standard dont le vertex shader (`herbes.wesl`) donne leur
+/// largeur aux brins et les plie sous le vent. Ni prépasse ni ombre portée : elles sont trop fines pour l'une et l'autre.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct HerbeExt {
+    /// xy : vent (m/s, repère du rendu, sens où va l'air) ; z : rafales (m/s) ; w : distance (m) où l'herbe disparaît.
+    #[uniform(100)]
+    pub vent: Vec4,
+    /// Effets allumés ([`crate::effets::tampon`]).
+    #[storage(120, read_only, visibility(fragment))]
+    pub effets: Handle<ShaderBuffer>,
+}
+
+impl MaterialExtension for HerbeExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/herbes.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/herbes.wesl".into()
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
+/// Matériau des hautes herbes.
+pub type MatHerbe = ExtendedMaterial<StandardMaterial, HerbeExt>;
 
 /// Zombies animés (`crate::foule`) : extension du matériau standard dont le vertex
 /// shader (`foule.wesl`, `foule_ombre.wesl` pour les ombres) lit la position et la
@@ -868,6 +932,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/arbres.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_plat.wesl");
         bevy::asset::embedded_asset!(app, "shaders/arbres_prepasse.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/herbes.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule.wesl");
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/modele.wesl");
@@ -882,6 +947,7 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatSol>::default(),
             MaterialPlugin::<MatRoute>::default(),
             MaterialPlugin::<MatArbre>::default(),
+            MaterialPlugin::<MatHerbe>::default(),
             MaterialPlugin::<MatFoule>::default(),
             MaterialPlugin::<MatModele>::default(),
             MaterialPlugin::<MatMer>::default(),

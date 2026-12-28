@@ -339,8 +339,8 @@ struct Lieu<'a> {
 
 /// Bâtiments : tiles qui en portent à moins de 12 km (niveau de relief voulu), rendus plus loin,
 /// posés comme le relief, cachés sur la carte et le globe. Lance les maillages qui manquent ; les
-/// tiles qui en ont à poser vont dans `travaux`. Sans affichage du serveur, ni grain (reçu ou
-/// absent), rien n'est maillé.
+/// tiles qui en ont à poser vont dans `travaux`. Sans affichage du serveur, rien
+/// n'est maillé.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn batir(
     commands: &mut Commands,
@@ -354,7 +354,7 @@ pub(super) fn batir(
 ) {
     let Cadre { v, visible, camera } = cadre;
     let jusqu_a = crate::options::niveau_batiments();
-    let Terrain { tiles, paquets, materiaux_bati, grain, .. } = t;
+    let Terrain { tiles, paquets, materiaux_bati, .. } = t;
     let mut file: Vec<(f32, TileId, usize, Contenu)> = Vec::new();
     let mut en_vol = 0;
     for (id, tuile) in tiles.iter_mut() {
@@ -369,10 +369,10 @@ pub(super) fn batir(
         };
         let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
         pose.placer(Some(Vec3::new(c[0], c[1], 0.0)), poses);
-        let (Some(affichage), Some(grain)) = (affichage, &*grain) else { continue };
+        let Some(affichage) = affichage else { continue };
         if pose.tenue.is_none() {
             let style = affichage.style(nom(paquets.as_ref(), *departement));
-            pose.tenue = Some(tenue(style, grain, materiaux_bati, mats_bati));
+            pose.tenue = Some(tenue(style, materiaux_bati, mats_bati));
         }
         let taches = pose.morceaux.iter().map(|m| m.tache.as_ref().map(|(c, _)| c));
         let attendus: Vec<Option<&Contenu>> = taches.collect();
@@ -406,14 +406,13 @@ fn nom(paquets: Option<&Paquets>, k: usize) -> &str {
 /// Un style et son matériau de façades, le même pour toutes les tiles.
 fn tenue(
     style: &Style,
-    grain: &Option<Handle<Image>>,
     materiaux: &mut BTreeMap<String, (Arc<Style>, Handle<MatBatiment>)>,
     mats: &mut Assets<MatBatiment>,
 ) -> (Arc<Style>, Handle<MatBatiment>) {
     let nouveau = || {
         let base =
             StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
-        let m = MatBatiment { base, extension: Facade::new(&style.facade, grain.clone()) };
+        let m = MatBatiment { base, extension: Facade::new(&style.facade) };
         (Arc::new(style.clone()), mats.add(m))
     };
     materiaux.entry(style.id.clone()).or_insert_with(nouveau).clone()

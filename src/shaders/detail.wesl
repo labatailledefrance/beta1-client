@@ -4,7 +4,7 @@
 // Couleur du sommet : teinte linéaire, et en alpha la hauteur (m) au-dessus du rez-de-chaussée.
 // uv : répétitions de la texture, v vers le bas ; uv_b : couche (`batiments::matiere::Mat`) plus
 // 64 fois la part de salissure sur 15 (pour une vitre : sa pièce s'allume la nuit), et distance (m) sous l'égout.
-// La texture ne porte que le dessin (texel ≈ 0,4 × texel / moyenne). Le temps s'y ajoute, au
+// La matière (`matieres.wesl`) ne porte que le dessin, le relief et la rugosité. Le temps s'y ajoute, au
 // mètre près et sans texture : nuances larges, pied des murs verdi, coulures sous l'égout,
 // mousses des toits.
 
@@ -25,12 +25,11 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import beta1_client::shaders::effets::{LUMINANCE, grain, lisser, relief};
+import beta1_client::shaders::{
+    effets::{grain, lisser, relief},
+    matieres::{Texel, creuser, lire, repete},
+};
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var couleurs: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var echantillon: sampler;
-// Normales des matières opaques : x et y, +y vers le haut de la texture.
-@group(constants::MATERIAL_BIND_GROUP) @binding(102) var reliefs: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var ajours: texture_2d_array<f32>;
 
 // Couches (`batiments::matiere::Mat`).
@@ -46,40 +45,23 @@ const TOUFFE: u32 = 39u;
 const LAMPE: vec3<f32> = vec3(0.95, 0.60, 0.26);
 const FORCE_MAX: f32 = 15.0;
 
-// Rugosité, métal, force du relief, part de mousses, par couche opaque.
-var<private> SURFACES: array<vec4<f32>, 31> = array<vec4<f32>, 31>(
-    vec4(0.90, 0.0, 1.2, 0.0),   // granite
-    vec4(0.90, 0.0, 1.0, 0.0),   // pierre de taille
-    vec4(0.90, 0.0, 1.3, 0.0),   // meulière
-    vec4(0.90, 0.0, 1.2, 0.0),   // moellon
-    vec4(0.90, 0.0, 1.0, 0.0),   // brique
-    vec4(0.90, 0.0, 0.8, 0.0),   // enduit
-    vec4(0.90, 0.0, 0.8, 0.0),   // enduit usé
-    vec4(0.90, 0.0, 0.8, 0.0),   // béton
-    vec4(0.90, 0.0, 0.8, 0.0),   // béton lisse
-    vec4(0.90, 0.0, 0.8, 0.0),   // bardage
-    vec4(0.90, 0.0, 0.8, 0.0),   // planches
-    vec4(0.90, 0.0, 0.8, 0.0),   // planches peintes
-    vec4(0.85, 0.0, 1.3, 0.35),  // tuile canal
-    vec4(0.85, 0.0, 1.2, 0.5),   // tuile plate
-    vec4(0.80, 0.0, 1.2, 0.5),   // tuile mécanique
-    vec4(0.55, 0.0, 1.1, 0.35),  // ardoise
-    vec4(0.45, 0.3, 0.8, 0.0),   // tôle
-    vec4(0.80, 0.0, 0.8, 0.15),  // tôle rouillée
-    vec4(0.50, 0.25, 0.8, 0.0),  // bac acier
-    vec4(0.90, 0.0, 0.8, 0.35),  // gravier
-    vec4(0.90, 0.0, 0.8, 0.0),   // pavés
-    vec4(0.90, 0.0, 0.8, 0.0),   // parpaing
-    vec4(0.42, 0.3, 0.8, 0.0),   // zinc
-    vec4(0.90, 0.0, 0.8, 0.0),   // persienne
-    vec4(0.50, 0.3, 0.8, 0.0),   // rideau de fer
-    vec4(0.50, 0.0, 0.8, 0.0),   // panneau
-    vec4(0.55, 0.0, 0.8, 0.0),   // uni
-    vec4(0.60, 0.0, 0.8, 0.0),   // bronze patiné
-    vec4(0.08, 0.0, 0.8, 0.0),   // verre sale
-    vec4(0.25, 0.0, 0.8, 0.0),   // vitrail
-    vec4(0.08, 0.0, 0.0, 0.0),   // vitre
-);
+// Part de métal des tôles et du zinc, part de mousses des toits.
+fn metal(couche: u32) -> f32 {
+    switch couche {
+        case 16u, 22u, 24u: { return 0.3; }
+        case 18u: { return 0.25; }
+        default: { return 0.0; }
+    }
+}
+
+fn mousses(couche: u32) -> f32 {
+    switch couche {
+        case 13u, 14u: { return 0.4; }
+        case 12u, 15u, 19u: { return 0.3; }
+        case 17u: { return 0.15; }
+        default: { return 0.0; }
+    }
+}
 
 // Bruit de `n` octaves, dans [0, 1], centré sur 0,5.
 fn bruit(p: vec3<f32>, n: i32) -> f32 {
@@ -131,20 +113,6 @@ fn patine(c: vec3<f32>, couche: u32, mousses: f32, p: vec3<f32>, h: f32, egout: 
     return out;
 }
 
-// Normale `n` creusée par le relief `r` (x, y de la texture), dans le repère que donnent les
-// dérivées de la position et de l'uv : pas de tangente à ranger par sommet.
-fn creuser(n: vec3<f32>, r: vec2<f32>, force: f32, dpx: vec3<f32>, dpy: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
-    let px = cross(n, dpx);
-    let py = cross(dpy, n);
-    let sens = sign(dot(dpx, py));
-    let t = (py * dx.x + px * dy.x) * sens;
-    let b = (py * dx.y + px * dy.y) * sens;
-    let k = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
-    let z = mix(1.0, sqrt(saturate(1.0 - dot(r, r))), saturate(force));
-    // v descend quand on monte : +y de la texture est à l'opposé de b.
-    return normalize((t * r.x - b * r.y) * k * force + n * z);
-}
-
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var in = vertex_output;
@@ -163,26 +131,27 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var c = pbr_input.material.base_color.rgb;
     var alpha = 1.0;
     var reflet = 0.25;
-    var motif = 1.0;
     if couche >= AJOUREES {
-        let texel = textureSampleGrad(ajours, echantillon, in.uv, couche - AJOUREES, dx, dy);
+        let texel = textureSampleGrad(ajours, repete, in.uv, couche - AJOUREES, dx, dy);
         c *= texel.rgb / 0.4;
         alpha = texel.a;
         pbr_input.material.perceptual_roughness = 0.8;
         reflet = select(0.25, 0.1, couche >= LIERRE && couche <= TOUFFE);
     } else {
-        let s = SURFACES[min(couche, VITRE)];
+        // Une vitre n'a pas de texture.
+        var m = Texel(vec3(1.0), vec2(0.0), 0.08, 1.0);
         if couche < VITRE {
-            let texel = textureSampleGrad(couleurs, echantillon, in.uv, couche, dx, dy).rgb / 0.4;
-            c *= texel;
-            motif = dot(texel, LUMINANCE);
-            let r = textureSampleGrad(reliefs, echantillon, in.uv, couche, dx, dy).rg * 2.0 - 1.0;
-            pbr_input.N = creuser(pbr_input.N, r * relief(), s.z * relief(), dpx, dpy, dx, dy);
+            m = lire(couche, in.uv, dx, dy);
+            m.creux = mix(1.0, m.creux, relief());
+            c *= m.couleur * mix(1.0, m.creux, 0.5);
+            pbr_input.N = creuser(pbr_input.N, m.relief, dpx, dpy, dx, dy);
+            pbr_input.diffuse_occlusion *= m.creux;
+            pbr_input.specular_occlusion *= m.creux;
         }
         if couche < VITRAIL {
             // Repère de la tile : le même quand l'origine du rendu est recalée.
             let p = in.world_position.xyz - mesh_functions::get_world_from_local(in.instance_index)[3].xyz;
-            c = patine(c, couche, s.w, p, hauteur, in.uv_b.y, sale);
+            c = patine(c, couche, mousses(couche), p, hauteur, in.uv_b.y, sale);
         } else {
             reflet = 0.6;
         }
@@ -192,8 +161,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             pbr_input.material.emissive = vec4(LAMPE * sale * force * 0.8, 0.0);
         }
         // Les vitres gardent leur éclat ; le reste, mat sans les cartes de rugosité.
-        pbr_input.material.perceptual_roughness = lisser(select(0.9, s.x, couche >= VITRAIL), s.x, motif);
-        pbr_input.material.metallic = s.y;
+        pbr_input.material.perceptual_roughness = lisser(select(0.9, m.rugosite, couche >= VITRAIL), m.rugosite, 1.0);
+        pbr_input.material.metallic = metal(couche);
     }
     c = passer(c);
     pbr_input.material.reflectance = vec3(reflet);

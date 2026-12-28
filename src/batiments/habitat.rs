@@ -1396,7 +1396,7 @@ fn barre(m: &mut Trousse, q: &Projet<'_>) {
                 for (k, t) in palette.iter().enumerate() {
                     let x = c.l * 0.3 + 1.3 * k as f32;
                     let haut = b.h - 1.2 - k as f32 * b.h * 0.2;
-                    m.carre([x, x + 1.1], -0.012, [1.4, haut], fini(Mat::EnduitUse, *t));
+                    m.carre([x, x + 1.1], -0.012, [1.4, haut], fini(Mat::Uni, *t));
                 }
             }
             for o in ouvs.iter().filter(|o| o.genre == 'p') {

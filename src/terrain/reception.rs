@@ -1,4 +1,4 @@
-//! Requêtes du relief : fichiers de la publication (paquets, marées, grains, modèles d'arbres),
+//! Requêtes du relief : fichiers de la publication (paquets, marées, matières, modèles d'arbres),
 //! index des paquets, puis plages de tiles autour du point visé. Ce qui arrive est rangé dans
 //! [`Terrain`] ; les tiles reçues partent au décodage ([`super::decodage`]).
 //!
@@ -15,13 +15,13 @@ use bevy::prelude::*;
 
 use super::{Index, Morceaux, Terrain, Tuile, attendue, decodage, distance, fin};
 use crate::app::{ChargementRes, DonneesRes, GlobeRes, Signaler, VueRes};
-use crate::batiments::textures::{self, Textures};
 use crate::chargement::Etape;
 use crate::donnees::{self, Publications};
+use crate::matieres::{self, Matieres};
 use crate::modeles_arbres::{self, Modeles};
 use crate::plages::{self, Plage};
 use crate::reseau::{Echec, Reponse, Requetes, permises};
-use crate::{grain, relief, sol};
+use crate::{grain, relief};
 
 /// Requêtes du relief.
 #[derive(Clone, Copy)]
@@ -29,11 +29,7 @@ pub(super) enum Req {
     Paquets,
     /// Marées des tiles côtières (`marees.bin`, publication des tiles).
     Marees,
-    /// Grain du sol (`sol.p24t`, publication d'assets).
-    GrainSol,
-    /// Grain des matériaux des bâtiments (`batiments.p24t`, publication d'assets).
-    Grain,
-    /// Matières des bâtiments vus de près (`matieres.p24m`, publication d'assets).
+    /// Matières des murs, du sol et des routes (`surfaces.p24s`, publication d'assets).
     Matieres,
     /// Modèles d'arbres (`arbres.p24a`, publication d'assets).
     Arbres,
@@ -108,9 +104,7 @@ fn demander_fichiers(t: &mut Terrain, p: &Publications, marees: bool, requetes: 
     if std::mem::replace(&mut t.fichiers_demandes, true) {
         return;
     }
-    requetes.get_essentiel(Req::Grain, &p.url_assets(grain::CHEMIN));
-    requetes.get_essentiel(Req::GrainSol, &p.url_assets(sol::CHEMIN));
-    requetes.get_essentiel(Req::Matieres, &p.url_assets(textures::CHEMIN));
+    requetes.get_essentiel(Req::Matieres, &p.url_assets(matieres::CHEMIN));
     requetes.get_essentiel(Req::Arbres, &p.url_assets(modeles_arbres::CHEMIN));
     requetes.get_essentiel(Req::TexturesArbres, &p.url_assets(modeles_arbres::CHEMIN_TEXTURES));
     if marees {
@@ -260,8 +254,6 @@ pub(super) fn recevoir(
                         }
                     });
             }
-            Req::Grain => t.grain_recu = Some(lire_grain(r, grain::CHEMIN, grain::COUCHES, "bâtiments sans grain")),
-            Req::GrainSol => t.grain_sol_recu = Some(lire_grain(r, sol::CHEMIN, sol::COUCHES, "sol sans grain")),
             Req::Matieres => t.matieres_recues = Some(lire_matieres(r)),
             Req::Arbres => t.arbres_recus = Some(lire_modeles(r)),
             Req::TexturesArbres => t.textures_arbres_recues = Some(lire_textures(r)),
@@ -283,11 +275,11 @@ fn lire_grain(r: Recu, chemin: &str, couches: u32, sans: &str) -> Option<grain::
     tableau
 }
 
-/// Matières des bâtiments reçues.
-fn lire_matieres(r: Recu) -> Option<Textures> {
-    let t = r.ok().and_then(|rep| textures::decoder(&rep.octets));
+/// Matières reçues.
+fn lire_matieres(r: Recu) -> Option<Matieres> {
+    let t = r.ok().and_then(|rep| matieres::decoder(&rep.octets));
     if t.is_none() {
-        warn!("{} absent ou illisible : bâtiments sans détail", textures::CHEMIN);
+        warn!("{} absent ou illisible : murs, sols et routes unis, bâtiments sans détail", matieres::CHEMIN);
     }
     t
 }
@@ -468,6 +460,6 @@ mod tests {
         assert_eq!(lire_textures(recu(p24t.clone())).map(|t| (t.cote, t.couches)), Some((1, 1)));
         assert!(lire_grain(recu(p24t), "x.p24t", 2, "sans grain").is_none(), "une couche au lieu de deux");
         assert!(lire_textures(recu(b"P24T".to_vec())).is_none(), "tronqué");
-        assert!(lire_matieres(recu(b"P24M".to_vec())).is_none(), "tronqué");
+        assert!(lire_matieres(recu(b"P24S".to_vec())).is_none(), "tronqué");
     }
 }

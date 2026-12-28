@@ -7,7 +7,7 @@ import bevy_pbr::prepass::io::VertexOutput;
 @if(PREPASS_FRAGMENT)
 import bevy_pbr::prepass::io::FragmentOutput;
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var echantillon: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var repete: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var ajours: texture_2d_array<f32>;
 
 const AJOUREES: u32 = 32u;
@@ -16,7 +16,7 @@ const AJOUREES: u32 = 32u;
 // `detail.wesl`, dérivées comprises : un fragment gardé ici et écarté là-bas laisserait un trou noir.
 fn jour(in: VertexOutput) -> bool {
     let couche = u32(round(in.uv_b.x)) & 63u;
-    let a = textureSampleGrad(ajours, echantillon, in.uv, max(couche, AJOUREES) - AJOUREES, dpdx(in.uv), dpdy(in.uv)).a;
+    let a = textureSampleGrad(ajours, repete, in.uv, max(couche, AJOUREES) - AJOUREES, dpdx(in.uv), dpdy(in.uv)).a;
     return couche >= AJOUREES && a < 0.5;
 }
 

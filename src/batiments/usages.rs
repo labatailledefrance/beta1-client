@@ -65,7 +65,7 @@ pub(super) fn boule(m: &mut Trousse, [x, y, z]: P3, r: f32, fi: Fini, n: usize, 
 
 /// Balle ronde de paille, couchée, axe à l'angle `cap`.
 fn botte(m: &mut Trousse, [x, y, z]: P3, r: f32, cap: f32) {
-    let paille = fini(Mat::EnduitUse, 0xb89a5c);
+    let paille = fini(Mat::Uni, 0xb89a5c);
     m.en([x, y, z + r * 0.97], cap, |m| {
         m.fut([-0.6, 0.0, 0.0], [0.6, 0.0, 0.0], [r; 2], paille, 14, true);
         for s in [-1.0, 1.0] {
