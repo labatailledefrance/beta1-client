@@ -93,10 +93,18 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let base = cel * n;
     let q = max(n / 4, 0);
     let lim = vec2<i32>(textureDimensions(ecran)) - 1;
-    let voile = brouillard(base + vec2(n / 2));
+    let centre = textureLoad(ecran, min(base + vec2(n / 2), lim), 0);
+    // Ce que les nuages et les fumées laissent voir de la scène ici (alpha de `volumes_compose.wesl` ; 1 sans eux) : le
+    // brouillard de guerre et les contours sont ceux du sol, ils ne se dessinent pas sur ce qui passe devant lui.
+    let clair = saturate(centre.a);
+    // Un feu se voit de loin : ses flammes gardent leur couleur sous le brouillard.
+    // Orange, ou presque blanches là où elles se superposent.
+    let ecart = centre.r - centre.b;
+    let flamme = max(smoothstep(0.25, 0.6, ecart), smoothstep(0.65, 0.9, centre.r) * smoothstep(0.01, 0.08, ecart));
+    let voile = brouillard(base + vec2(n / 2)) * clair * (1.0 - flamme);
     // Ni palette, ni contours, ni brouillard : l'image telle quelle.
     if u.r.y < 0.5 && u.r.z <= 0.0 && voile <= 0.0 {
-        return textureLoad(ecran, min(base, lim), 0);
+        return vec4(textureLoad(ecran, min(base, lim), 0).rgb, 1.0);
     }
     // Échantillons distincts : un seul quand le pixel d'art fait un pixel (réglage retenu),
     // les quatre tomberaient sur le même (couleur et vote de palette faits quatre fois).
@@ -146,7 +154,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         var bord = smoothstep(0.012, 0.03, saut / d) * step(d, 2500.0) * visible(ce, d);
         // La crête d'une vague devant la suivante : de l'eau devant de l'eau.
         if bord > 0.0 && u.voile.w > 0.0 && vague(ce) && vague(ce + derriere) { bord = 0.0; }
-        c = vec3(c.x * (1.0 - 0.34 * bord * u.r.z), c.yz);
+        c = vec3(c.x * (1.0 - 0.34 * bord * clair * u.r.z), c.yz);
     }
     // Brouillard de guerre : presque sans couleur, et un peu plus sombre (il se voit sans les couleurs).
     c = vec3(c.x * (1.0 - 0.15 * voile), c.yz * (1.0 - 0.75 * voile));

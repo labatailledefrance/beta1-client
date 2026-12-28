@@ -19,6 +19,7 @@ struct Nuee {
     colonne: vec4<f32>,
     condensation: vec4<f32>,
     roule: vec4<f32>,
+    vent: vec4<f32>,
 }
 
 struct Volumes {
@@ -51,6 +52,11 @@ struct Volumes {
 @group(0) @binding(5) var carte_feux: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
+// Épaisseur optique qu'un pas ne dépasse guère, et part d'un grand pas que fait au moins un petit.
+const OPACITE_DU_PAS: f32 = 0.6;
+const PAS_FIN: f32 = 0.12;
+// Ce qui reste de la fumée des incendies, vue de dessus, au-dessus du point visé : un voile.
+const VOILE_DES_FUMEES: f32 = 0.06;
 // Extinction (1/m) pour une densité de 1.
 const SIGMA_TETE: f32 = 0.012;
 const SIGMA_BOULE: f32 = 0.05;
@@ -121,10 +127,10 @@ fn emission(k: f32) -> vec3<f32> {
     return corps_noir(k) * 200.0 * x * x * x * x * visible;
 }
 
-// Dérive du nuage avec l'altitude : le vent en altitude l'emporte, d'autant plus haut qu'il monte.
+// Dérive du nuage avec l'altitude : le vent qu'il a trouvé en haut l'emporte, d'autant plus qu'on monte.
 fn derive(e: Nuee, z: f32) -> vec2<f32> {
     let haut = max(e.tore.x + e.tore.z, e.condensation.w + 1.0);
-    return u.vent_haut.xy * e.pied.w * 0.6 * smoothstep(e.condensation.w * 0.5, haut, z);
+    return e.vent.xy * smoothstep(e.condensation.w * 0.5, haut, z);
 }
 
 // Tête du champignon (boule de feu, puis tore, chapeau, enclume) ; `q0` relatif au point zéro au sol.
@@ -233,6 +239,11 @@ fn fumee_eclair(q: vec3<f32>, h: f32) -> f32 {
     return sat((n.r - 0.62) * 3.0) * dens * 0.35 * apparition;
 }
 
+// Part de la couche et des fumées que voit ce rayon : vues de dessus, elles s'ouvrent autour du point visé.
+var<private> ouverte: f32 = 1.0;
+// De très haut, les fumées restent : elles disent où la région brûle, et ne cachent plus rien.
+var<private> degagee: f32 = 1.0;
+
 // Panaches des feux allumés par l'éclair : montent de la carte des feux, dérivent sous le vent.
 // Rend (densité, lueur des flammes à la base).
 fn fumee(p: vec3<f32>, h: f32) -> vec2<f32> {
@@ -240,7 +251,9 @@ fn fumee(p: vec3<f32>, h: f32) -> vec2<f32> {
     if u.relief.y < 0.5 || t <= 0.0 || h < -30.0 {
         return vec2(0.0);
     }
-    let hmax = min(4500.0, 9.0 * t);
+    // Son sommet est fait de bosses, qui montent avec elle.
+    let bosses = b(vec3(p.xy, p.z - 4.0 * t) / vec3(2400.0, 2400.0, 3600.0) + vec3(0.2, 0.5, 0.7)).g;
+    let hmax = min(4500.0, 9.0 * t) * (0.45 + 0.55 * bosses);
     if h > hmax + 400.0 {
         return vec2(0.0);
     }
@@ -259,7 +272,7 @@ fn fumee(p: vec3<f32>, h: f32) -> vec2<f32> {
     let dens = sat(colonne * profil * (0.35 + 1.1 * n.r) - 0.08);
     // Lueur des flammes à la base : nette la nuit, discrète de jour.
     let lueur = sat(sf.y * 4.0) * exp(-max(h, 0.0) / 50.0) * smoothstep(0.0, 4.0, t) * (1.0 - 0.85 * u.soleil.w);
-    return vec2(dens, lueur);
+    return vec2(dens * mix(VOILE_DES_FUMEES, 1.0, degagee), lueur);
 }
 
 fn condensation(e: Nuee, q: vec3<f32>) -> f32 {
@@ -291,8 +304,6 @@ fn masse(p: vec3<f32>) -> f32 {
     return n * profil - u.couche.x;
 }
 
-// Part de la couche que voit ce rayon : vue de dessus, elle s'ouvre autour du point visé.
-var<private> ouverte: f32 = 1.0;
 // Explosions à dessiner : les premières de `u.nuees`.
 var<private> nombre: u32 = 0u;
 // Intervalles [entrée, sortie] du rayon (m) dans chaque volume : effets au sol, couche nuageuse, fumée des
@@ -323,7 +334,7 @@ fn couche(p: vec3<f32>, detail: bool) -> f32 {
         let pres = 1.0 - smoothstep(5000.0, 14000.0, length(p - u.camera.xyz));
         m += (b(q / 1500.0).g - 0.55) * 0.42;
         if pres > 0.0 {
-            m += (b(q.zxy / 480.0).b - 0.5) * 0.16 * pres;
+            m += (b(q.zxy / 500.0).b - 0.5) * 0.16 * pres;
         }
         dens = clamp(m / 0.09, 0.0, 1.0);
     }
@@ -365,12 +376,12 @@ fn panache(p: vec3<f32>, trouble: vec2<f32>) -> Panache {
     if s.h < 0.0 {
         return s;
     }
-    let source = p.xy - u.vent_feux.xy * (s.h / u.vent_feux.z) + trouble * (60.0 + 0.22 * s.h);
+    let source = p.xy - u.vent_feux.xy * (s.h / u.vent_feux.z) + trouble * (150.0 + 0.22 * s.h);
     let ici = feux_en(source);
     s.feu = ici.r;
     // Près du sol, la fumée de chaque foyer ; plus haut, une seule masse, qui s'évase.
     let r = s.h / max(ici.b, 1.0);
-    let f = mix(ici.r, ici.g, smoothstep(0.0, 900.0, s.h));
+    let f = mix(ici.r, ici.g, smoothstep(-400.0, 900.0, s.h));
     s.forme = sat(f * (5.0 + 22.0 * sat(r))) * (1.0 - smoothstep(0.8, 1.12, r));
     // Traîne : ce qui a fini de monter plus tôt, en amont, glisse à la hauteur atteinte.
     let pas = u.vent_feux.xy / max(length(u.vent_feux.xy), 0.1) * u.feux.w / 5.0;
@@ -395,6 +406,12 @@ fn dans_les_fumees(p: vec3<f32>) -> bool {
     return u.feux.w > 0.0 && p.z > u.vent_feux.w && p.z < u.panache.w && distance(p.xy, u.panache.xy) < u.panache.z;
 }
 
+// Le même point, plus haut dans la colonne là où elle se creuse : le sommet d'une fumée est fait de bosses.
+fn bosseler(p: vec3<f32>) -> vec3<f32> {
+    let creux = 1.0 - b((p + u.volutes.xyz) / vec3(2000.0, 2000.0, 3000.0) + vec3(0.2, 0.5, 0.7)).g;
+    return p + vec3(0.0, 0.0, 0.5 * creux * max(p.z - u.vent_feux.w, 0.0));
+}
+
 // Fumée des grands incendies : densité, part condensée, lueur des flammes à la base. Elle s'efface à l'approche : de
 // près, les planches animées prennent le relais, et rien ne cache ce que l'on commande.
 fn incendie(p: vec3<f32>, detail: bool) -> vec3<f32> {
@@ -404,7 +421,7 @@ fn incendie(p: vec3<f32>, detail: bool) -> vec3<f32> {
     }
     let q = p + u.volutes.xyz;
     let trouble = vec2(b(q / 2000.0 + vec3(0.13, 0.71, 0.29)).r, b(q / 2000.0 + vec3(0.61, 0.07, 0.83)).r) - 0.4;
-    let s = panache(p, 2.0 * trouble);
+    let s = panache(bosseler(p), 2.0 * trouble);
     // Lueur des flammes sous la fumée : la nuit surtout.
     let lueur = sat(s.feu * 4.0) * exp(-max(s.h, 0.0) / 120.0) * (1.0 - 0.85 * u.soleil.w) * loin;
     if s.forme <= 0.0 {
@@ -416,7 +433,7 @@ fn incendie(p: vec3<f32>, detail: bool) -> vec3<f32> {
     if detail && dens > 0.0 {
         dens = sat(dens - (1.0 - b(q / 250.0 + vec3(0.1, 0.4, 0.2)).g) * 0.45 * (1.0 - dens));
     }
-    return vec3(dens * s.reste * smoothstep(20.0, 150.0, s.h) * loin, condensee(s.h), lueur);
+    return vec3(dens * s.reste * smoothstep(20.0, 150.0, s.h) * loin * mix(VOILE_DES_FUMEES, 1.0, degagee), condensee(s.h), lueur);
 }
 
 // Un échantillon du volume.
@@ -428,6 +445,8 @@ struct Ech {
     kelvins: f32,
     eclat: f32,
     lueur: f32,
+    // Part de l'extinction qui vient de la couche nuageuse.
+    nuage: f32,
 }
 
 // Ajoute à `e` une matière de couleur `albedo`, d'extinction `x` (1/m).
@@ -440,7 +459,8 @@ fn ajouter(e: ptr<function, Ech>, albedo: vec3<f32>, x: f32) {
 
 // Tête, nuage de condensation et colonne d'une explosion ; `h` : hauteur au-dessus du sol local.
 fn champignon(e: ptr<function, Ech>, c: Nuee, q: vec3<f32>, h: f32, detail: bool) {
-    let td = tete(c, q, detail);
+    let vu = c.vent.z;
+    let td = tete(c, q, detail) * vec2(vu, 1.0);
     if td.x > 0.0 {
         // Brun-rouge du dioxyde d'azote, puis gris clair quand l'eau se condense.
         let haut = sat((q.z - (c.tore.x - c.tore.z)) / max(2.0 * c.tore.z, 1.0));
@@ -453,7 +473,7 @@ fn champignon(e: ptr<function, Ech>, c: Nuee, q: vec3<f32>, h: f32, detail: bool
         }
     }
     ajouter(e, vec3(0.95), condensation(c, q) * SIGMA_CONDENSATION);
-    ajouter(e, vec3(0.42, 0.36, 0.3), colonne(c, q, h) * SIGMA_COLONNE * 1.6);
+    ajouter(e, vec3(0.42, 0.36, 0.3), colonne(c, q, h) * vu * SIGMA_COLONNE * 1.6);
 }
 
 // Ce qu'il y a en `p`, à `t` m de la caméra.
@@ -487,9 +507,11 @@ fn echantillon(p: vec3<f32>, t: f32, detail: bool) -> Ech {
     // Brun sombre à la base, plus claire à mesure qu'elle se dilue, blanche où elle se condense.
     let brune = vec3(0.17, 0.145, 0.125) * (1.0 + 1.1 * smoothstep(0.0, 2500.0, p.z - u.vent_feux.w));
     ajouter(&e, mix(brune, vec3(0.9, 0.9, 0.92), i.y), i.x * mix(SIGMA_PANACHE, SIGMA_PYROCUMULUS, i.y));
-    ajouter(&e, vec3(0.92, 0.92, 0.94), couche(p, detail) * SIGMA_COUCHE);
+    let nuage = couche(p, detail) * SIGMA_COUCHE;
+    ajouter(&e, vec3(0.92, 0.92, 0.94), nuage);
     if e.ext > 0.0 {
         e.albedo /= e.ext;
+        e.nuage = nuage / e.ext;
     }
     return e;
 }
@@ -503,7 +525,7 @@ fn ext_ombre(p: vec3<f32>) -> f32 {
         x += tete(c, p - c.pied.xyz, false).x * mix(SIGMA_BOULE, SIGMA_TETE, c.roule.y);
     }
     if dans_les_fumees(p) {
-        let s = panache(p, vec2(0.0));
+        let s = panache(bosseler(p), vec2(0.0));
         x += s.forme * s.reste * 0.6 * mix(SIGMA_PANACHE, SIGMA_PYROCUMULUS, condensee(s.h));
     }
     return x + couche(p, false) * SIGMA_COUCHE;
@@ -564,7 +586,7 @@ fn dedans(i: vec2<f32>, t: f32) -> bool {
 // Intervalle du rayon dans le champignon d'une explosion : tête, colonne et nuage de condensation.
 fn etendue(o: vec3<f32>, d: vec3<f32>, c: Nuee) -> vec2<f32> {
     let tete_r = (c.tore.y * c.roule.y + mix(c.boule.y, c.tore.z, c.roule.y)) * (1.0 + 1.3 * c.tore.w) * 1.6;
-    let deriv = length(u.vent_haut.xy) * c.pied.w * 0.6;
+    let deriv = length(c.vent.xy);
     let r = max(tete_r + deriv, c.condensation.x + c.condensation.y) + 100.0;
     let haut = max(max(c.tore.x, c.boule.x) + 1.6 * max(c.tore.z, c.boule.y), c.condensation.w + c.condensation.x);
     return cylindre(o, d, c.pied.xy, r, c.pied.z - 100.0, c.pied.z + haut + 300.0);
@@ -590,18 +612,15 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     var vide: Sortie;
     vide.couleur = vec4(0.0, 0.0, 0.0, 1.0);
     vide.distance = vec4(1.0e6);
-    // Un pixel sur quatre par bloc de 2 × 2, tour à tour (sauf quand tout est à recalculer).
+    // Cette image a un pixel par bloc de 2 × 2 de l'historique : l'un des quatre, tour à tour. (Les sauter dans une image
+    // entière ne coûterait pas moins : la carte graphique calcule les pixels par blocs de 2 × 2.)
     var decalages = array<vec2<u32>, 4>(vec2(0u, 0u), vec2(1u, 1u), vec2(1u, 0u), vec2(0u, 1u));
-    let decalage = decalages[u32(u.image.y) & 3u];
-    let px = vec2<u32>(in.position.xy);
-    if u.image.z < 0.5 && any((px & vec2(1u)) != decalage) {
-        return vide;
-    }
+    let place = vec2<f32>(vec2<u32>(in.position.xy) * 2u + decalages[u32(u.image.y) & 3u]) + 0.5;
     let f = u.horizon.w;
-    let pix = vec2<i32>(in.position.xy * f);
-    let dims = vec2<i32>(textureDimensions(prof)) - 1;
-    let profondeur = textureLoad(prof, clamp(pix, vec2(0), dims), 0);
-    let ndc = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let entiere = vec2<f32>(textureDimensions(prof));
+    let uv = place / ceil(entiere / f);
+    let profondeur = textureLoad(prof, clamp(vec2<i32>(place * f), vec2(0), vec2<i32>(entiere) - 1), 0);
+    let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let w = u.monde_de_clip * vec4(ndc, max(profondeur, 1e-7), 1.0);
     let cible = w.xyz / w.w;
     let o = u.camera.xyz;
@@ -621,6 +640,7 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
         tranches[0] = etendue_au_sol(o, d);
     }
     ouverte = ouverture(d, cible);
+    degagee = max(ouverte, smoothstep(20000.0, 50000.0, u.foyer.z));
     if u.couche.w > 0.0 && ouverte > 0.01 {
         tranches[1] = dalle(o, d, u.couche.y, u.couche.z, 80000.0);
     }
@@ -663,15 +683,18 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     var tr = 1.0;
     var dist_moy = 0.0;
     var t = debut;
-    let pas_max = 200 + 24 * i32(max(nombre, 1u) - 1u);
+    let pas_max = 280 + 24 * i32(max(nombre, 1u) - 1u);
+    // Pas (m) que permet la matière du dernier échantillon : à grands pas, un seul traverserait un nuage, tantôt par sa
+    // face éclairée, tantôt par son cœur, et ce qui se superpose ne serait que du grain.
+    var permis = 1e9;
     for (var n = 0; n < pas_max && t < fin && tr >= 0.02; n++) {
         // Le pas du volume le plus fin où l'on est, sinon un saut vers le prochain.
         var pas = 1e9;
         var suivant = fin;
         for (var k = 0u; k < DES_NUEES + nombre; k++) {
             if dedans(tranches[k], t) {
-                // La couche se traverse jusqu'à l'horizon : un pas de plus en plus long, autant de pixels partout.
-                pas = min(pas, select(pas_de[k], clamp(0.026 * t, 60.0, 1800.0), k == 1u));
+                // La couche et les fumées se traversent jusqu'à l'horizon : un pas de plus en plus long, autant de pixels partout.
+                pas = min(pas, select(pas_de[k], clamp(0.026 * t, 60.0, 1800.0), k == 1u || (k == 2u && pas_de[k] > 60.0)));
             } else if tranches[k].y > tranches[k].x && tranches[k].x > t {
                 suivant = min(suivant, tranches[k].x);
             }
@@ -681,8 +704,17 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
             continue;
         }
         pas = min(pas, suivant - t + 0.01);
+        let grand = pas;
+        pas = clamp(permis, grand * PAS_FIN, grand);
         let p = o + d * (t + pas * jitter);
         let ech = echantillon(p, t, true);
+        let voulu = max(OPACITE_DU_PAS / max(ech.ext, 1e-6), grand * PAS_FIN);
+        if pas > 2.0 * voulu {
+            // La matière commence dans ce grand pas : on le refait en petits.
+            permis = voulu;
+            continue;
+        }
+        permis = max(voulu, 1.5 * pas);
         if ech.ext > 1e-6 {
             // Lumière du soleil à travers le volume (quatre pas vers lui).
             var od = 0.0;
@@ -695,8 +727,18 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
             }
             let ts = exp(-od);
             // Diffusion multiple, grossièrement : une part de la lumière passe quand même.
-            let direct = u.lumiere.rgb * u.soleil.w * (1.25 * ts * phase + 0.12 * exp(-od * 0.3));
-            let ambiant = u.ciel.rgb * (0.22 + 0.18 * sat((p.z - u.nuees[0].pied.z) / 8000.0));
+            var part = 1.25 * ts * phase + 0.12 * exp(-od * 0.3);
+            var du_ciel = 0.22 + 0.18 * sat((p.z - u.nuees[0].pied.z) / 8000.0);
+            if ech.nuage > 0.0 {
+                // Un nuage est blanc : la lumière y rebondit, de plus en plus loin et de plus en plus faible, et son dessous
+                // garde le modelé de ce qu'il a au-dessus de lui.
+                let rebonds = 0.75 * ts * phase + 0.38 * exp(-od * 0.22) + 0.2 * exp(-od * 0.05);
+                let haut = sat((p.z - u.couche.y) / max(u.couche.z - u.couche.y, 1.0));
+                part = mix(part, rebonds, ech.nuage);
+                du_ciel = mix(du_ciel, 0.2 + 0.3 * haut, ech.nuage);
+            }
+            let direct = u.lumiere.rgb * u.soleil.w * part;
+            let ambiant = u.ciel.rgb * du_ciel;
             // Lumière diffusée à l'exposition de la scène (l'œil adapté à la boule de feu) ;
             // émission et lueur des feux non.
             var src = ech.albedo * (direct + ambiant) * u.eclair.x;

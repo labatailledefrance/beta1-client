@@ -586,6 +586,8 @@ pub struct Graphismes {
     pub arbres: f32,
     /// Mobilier et panneaux des rues : 0 (aucun) à 3 ([`Graphismes::mobilier_m`]).
     pub mobilier: u8,
+    /// Résolution des textures des modèles : 0 (le quart), 1 (la moitié) ou 2 (entières), lue à leur chargement.
+    pub textures: u8,
     /// Synchronisation verticale.
     pub vsync: bool,
     /// Plein écran (sinon fenêtré).
@@ -619,6 +621,7 @@ impl Default for Graphismes {
             detail: 2,
             arbres: 6.0,
             mobilier: 2,
+            textures: 2,
             vsync: true,
             plein_ecran: false,
             effets: Effets::default(),
@@ -643,6 +646,7 @@ impl Graphismes {
         self.batiments = self.batiments.clamp(1, 3);
         self.detail = self.detail.min(3);
         self.mobilier = self.mobilier.min(3);
+        self.textures = self.textures.min(2);
         if !CARTES_OMBRES.contains(&self.carte_ombres) {
             self.carte_ombres = Graphismes::default().carte_ombres;
         }
@@ -652,7 +656,7 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\nvsync = {}\nplein-ecran = {}\n{}",
+            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\ntextures = {}\nvsync = {}\nplein-ecran = {}\n{}",
             oui(self.pixel),
             self.taille_pixel,
             oui(self.nuages),
@@ -666,6 +670,7 @@ impl Graphismes {
             self.detail,
             self.arbres,
             self.mobilier,
+            self.textures,
             oui(self.vsync),
             oui(self.plein_ecran),
             self.effets.ecrire(),
@@ -698,6 +703,7 @@ impl Graphismes {
                 "detail-batiments" => g.detail = v.parse().unwrap_or(g.detail),
                 "arbres" => g.arbres = f.unwrap_or(g.arbres),
                 "mobilier" => g.mobilier = v.parse().unwrap_or(g.mobilier),
+                "textures" => g.textures = v.parse().unwrap_or(g.textures),
                 "vsync" => g.vsync = b.unwrap_or(g.vsync),
                 "plein-ecran" => g.plein_ecran = b.unwrap_or(g.plein_ecran),
                 _ => g.effets.lire(cle, b),
@@ -815,6 +821,8 @@ static ARBRES_M: AtomicU32 = AtomicU32::new(0);
 static BATIMENTS: AtomicU32 = AtomicU32::new(0);
 /// Réglage du détail plus un ; 0 : pas encore publié.
 static DETAIL: AtomicU32 = AtomicU32::new(0);
+/// Niveaux de mipmaps retirés aux textures des modèles.
+static REDUCTION: AtomicU32 = AtomicU32::new(0);
 
 /// Publie les distances de rendu des réglages.
 pub fn publier(g: &Graphismes) {
@@ -822,6 +830,7 @@ pub fn publier(g: &Graphismes) {
     ARBRES_M.store((g.arbres * 1000.0).to_bits(), Ordering::Relaxed);
     BATIMENTS.store(u32::from(g.batiments), Ordering::Relaxed);
     DETAIL.store(u32::from(g.detail) + 1, Ordering::Relaxed);
+    REDUCTION.store(2 - u32::from(g.textures.min(2)), Ordering::Relaxed);
 }
 
 /// Lit une distance publiée, sinon celle des réglages par défaut.
@@ -854,6 +863,11 @@ pub fn niveau_batiments() -> u8 {
 pub fn detail_batiments() -> (f32, usize) {
     let n = DETAIL.load(Ordering::Relaxed).checked_sub(1).unwrap_or(u32::from(Graphismes::default().detail));
     DETAILS[n.min(3) as usize]
+}
+
+/// Niveaux de mipmaps à retirer du haut d'une texture de modèle : 0 (entière) à 2 (le quart de la résolution).
+pub fn reduction_textures() -> u32 {
+    REDUCTION.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -1003,6 +1017,7 @@ mod tests {
             detail: 3,
             arbres: 3.0,
             mobilier: 0,
+            textures: 1,
             vsync: false,
             plein_ecran: true,
             effets,
@@ -1010,7 +1025,7 @@ mod tests {
         assert_eq!(Graphismes::lire(&g.ecrire()), g);
         assert_eq!(Graphismes::lire(""), Graphismes::default());
         let b = Graphismes::lire(
-            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\npixel = peut-etre\ntaille-pixel = 12",
+            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\ntextures = 5\npixel = peut-etre\ntaille-pixel = 12",
         );
         assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
         let nuit = |v| Graphismes { nuit: v, ..g }.borne().clarte_de_nuit();
@@ -1021,6 +1036,7 @@ mod tests {
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
         assert_eq!((b.detail, b.detail_m(), Graphismes::default().detail_m()), (3, 500, 300));
         assert_eq!((b.mobilier, b.mobilier_m(), g.mobilier_m()), (3, 600, 0));
+        assert_eq!((b.textures, Graphismes::default().textures), (2, 2));
         assert_eq!(g.batiments_km(), 7.0);
         assert_eq!(Graphismes { batiments: 3, ..g }.batiments_km(), 9.5);
     }

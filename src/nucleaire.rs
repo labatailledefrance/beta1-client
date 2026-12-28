@@ -62,6 +62,15 @@ use crate::vue::lisse;
 const VIE: f32 = 3600.0;
 /// Âge où le nuage a fini de monter (s) : le vent de cette hauteur le déporte.
 const STABILISE: f32 = 900.0;
+/// Temps (s) de ce vent que la tête parcourt au plus : elle penche, puis reste au-dessus de sa ville. Emportée sans fin,
+/// elle finirait à soixante kilomètres de là.
+const DERIVE: f32 = 300.0;
+/// Part du vent que la tête prend au début.
+const PRISE: f32 = 0.6;
+/// La météo reçue est celle du centre de la vue : à moins de cette distance (m) d'une explosion, c'est aussi la sienne.
+const MEME_VENT: f32 = 10_000.0;
+/// Ce qui reste d'un champignon vu de dessus, quand on vise ce qu'il cache.
+const VOILE: f32 = 0.015;
 /// Surpression de crête (psi) que porte la table du souffle, au plus : bien plus qu'il n'en faut pour
 /// abattre tous les arbres (`arbres.wesl`).
 const PSI_MAX: f32 = 32.0;
@@ -200,6 +209,9 @@ pub struct Detonation {
     pub tick: Option<u64>,
     /// Son grondement est arrivé à la caméra.
     entendue: bool,
+    /// Vent (m/s, repère de la grille) à la hauteur de son nuage, et à quelle distance d'elle (m) il a été relevé.
+    vent: Vec2,
+    releve: f32,
 }
 
 impl Detonation {
@@ -221,8 +233,44 @@ impl Detonation {
         if feux.is_some() {
             info!("P-27 : carte des feux chargée");
         }
-        Detonation { lois, pied, debut, poussiere: a, feux: feux.map(std::sync::Arc::new), tick: None, entendue: false }
+        Detonation {
+            lois,
+            pied,
+            debut,
+            poussiere: a,
+            feux: feux.map(std::sync::Arc::new),
+            tick: None,
+            entendue: false,
+            vent: Vec2::ZERO,
+            releve: f32::INFINITY,
+        }
     }
+
+    /// Relève son vent quand la vue, à `distance` m d'elle, n'en a jamais été aussi près : sans cela, déplacer la carte
+    /// changerait le vent, et le nuage suivrait la vue.
+    fn relever(&mut self, distance: f32, vent: Vec2) {
+        if distance <= self.releve.max(MEME_VENT) || self.vent == Vec2::ZERO {
+            (self.vent, self.releve) = (vent, distance);
+        }
+    }
+
+    /// De combien ce vent a déporté sa tête, à l'âge `age` (m).
+    fn derive(&self, age: f32) -> Vec2 {
+        self.vent * DERIVE * (1.0 - (-PRISE * age / DERIVE).exp())
+    }
+}
+
+/// Ce qu'on voit de la matière du champignon `q` (0 à 1) : une fois le spectacle passé, il s'efface tout entier quand on
+/// vise d'en haut ce qu'il cache (`foyer` : le point visé, puis sa distance à la caméra) ; de très haut, il ne cache
+/// presque rien et reste.
+fn montree(q: &Nuee, camera: Vec3, foyer: Vec4) -> f32 {
+    let distance = foyer.z.max(1.0);
+    let rayon = (q.tore.y + q.tore.z) * (1.0 + 0.6 * q.tore.w);
+    let ecart = (q.pied.xy() + q.vent.xy()).distance(foyer.xy()).min(q.pied.xy().distance(foyer.xy()));
+    let dessous = 1.0 - lisse(0.8, 1.6, ecart / rayon.max(1.0));
+    let plongee = lisse(0.4, 0.8, (camera.z - q.pied.z) / distance);
+    let grand = lisse(0.08, 0.2, rayon / distance);
+    1.0 - (1.0 - VOILE) * dessous * plongee * grand * lisse(150.0, 400.0, q.pied.w)
 }
 
 /// Explosions de l'essai et horloge.
@@ -568,6 +616,7 @@ fn former(d: &Detonation, age: f32, pied: Vec3, humidite: f32, eclat: f32) -> Nu
         colonne: Vec4::new(nuage.colonne, nuage.rayon_colonne, jupe, 80.0 + 0.06 * jupe),
         condensation: Vec4::new(front_libre, 0.12 * front_libre, condensation * 0.9, l.hauteur),
         roule: Vec4::new(roule, tore, poussiere, 1.0),
+        vent: d.derive(age).extend(1.0).extend(0.0),
     }
 }
 
@@ -781,6 +830,12 @@ fn animer(
     let camera = ct.translation;
     let volume = volumes_son.as_deref().copied().unwrap_or_default().gain(crate::options::Canal::Effets);
     entendre(&mut commands, &mut grondements, n, v, camera, volume);
+    // Le vent là où leur nuage se stabilise.
+    let (est, nord) = crate::ciel::repere(zone, g);
+    for d in &mut n.detonations {
+        let [ve, vn] = m.vent_a(d.lois.nuage(STABILISE).centre);
+        d.relever(v.centre.distance(d.pied), Vec2::from(est) * ve + Vec2::from(nord) * vn);
+    }
     // Les explosions dessinées, et la plus éclatante vue d'ici.
     let dets = dessinees(&n.detonations, n.horloge, n.centre);
     let mut boule: Option<Boule> = None;
@@ -789,6 +844,7 @@ fn animer(
         let pied = Vec2::from(v.monde(d.pied)).extend(terrain.altitude(d.pied).unwrap_or(0.0));
         let eclat = crate::accessibilite::eclat(age, crate::accessibilite::epilepsie());
         *q = former(d, age, pied, f32::from(m.humidite) / 100.0, eclat);
+        q.vent.z = montree(q, camera, u.foyer);
         let b = Boule::new(&d.lois, q, camera);
         if boule.as_ref().is_none_or(|x| x.eclairement < b.eclairement) {
             boule = Some(b);
@@ -806,10 +862,7 @@ fn animer(
         }
         let visibilite = e.map_or(20_000.0, |e| e.visibilite);
         u.relief = Vec4::new(demi, if d.feux.is_some() { 1.0 } else { 0.0 }, rayon_fumant(l, visibilite), 0.0);
-        // Le vent là où le nuage se stabilise.
-        let (est, nord) = crate::ciel::repere(zone, g);
-        let [ve, vn] = m.vent_a(l.nuage(STABILISE).centre);
-        u.vent_haut = (Vec2::from(est) * ve + Vec2::from(nord) * vn).extend(0.0).extend(0.0);
+        u.vent_haut = d.vent.extend(0.0).extend(0.0);
         souffle = souffle_sur_les_arbres(l, pied.truncate(), pied.w);
     }
     let vue_de = boule.map(|b| eblouir(&b, v, &terrain, (camera, clip_de_monde), lux_soleil));
@@ -990,6 +1043,44 @@ mod tests {
         }
         assert_eq!(roule(STABILISE), roule(3000.0));
         assert_eq!(former(&d, 30.0, Vec3::new(1.0, 2.0, 3.0), 0.5, 1.0).pied, Vec4::new(1.0, 2.0, 3.0, 30.0));
+    }
+
+    #[test]
+    fn le_champignon_reste_au_dessus_de_sa_ville_ou_que_l_on_regarde() {
+        let brest = Pos { tile: TileId { ix: 147, iy: 6838 }, local: [0.0; 2] };
+        let mut d = Detonation::new(Explosion::new(300.0, 1500.0), brest, 0.0);
+        // Pas encore vue de près : le vent d'où l'on est, faute de mieux ; puis le sien, que la suite ne change plus.
+        d.relever(300_000.0, Vec2::new(0.0, 40.0));
+        d.relever(3_000.0, Vec2::new(25.0, 0.0));
+        let pres = d.derive(600.0);
+        for loin in [15_000.0, 80_000.0, 400_000.0] {
+            d.relever(loin, Vec2::new(-30.0, 10.0));
+        }
+        assert_eq!(d.derive(600.0), pres);
+        // La tête penche, de plus en plus lentement, et ne va jamais loin.
+        let derives = [1.0, 60.0, 600.0, VIE].map(|age| d.derive(age).x);
+        assert!((derives[0] - 15.0).abs() < 0.5 && derives.is_sorted(), "{derives:?}");
+        assert!(derives[3] <= 25.0 * DERIVE);
+    }
+
+    #[test]
+    fn vu_de_dessus_le_champignon_s_efface_d_un_bloc() {
+        let d = Detonation::new(
+            Explosion::new(300.0, 1500.0),
+            Pos { tile: TileId { ix: 147, iy: 6838 }, local: [0.0; 2] },
+            0.0,
+        );
+        let vu = |age: f32, camera: [f32; 3], vise: [f32; 2]| {
+            let (camera, vise) = (Vec3::from(camera), Vec2::from(vise));
+            let foyer = vise.extend(camera.distance(vise.extend(0.0))).extend(0.0);
+            montree(&former(&d, age, Vec3::ZERO, 0.5, 1.0), camera, foyer)
+        };
+        let haut = 18_000.0;
+        assert!(vu(2000.0, [0.0, 0.0, haut], [0.0; 2]) < 0.02, "d'aplomb au-dessus de la ville");
+        assert_eq!(vu(20.0, [0.0, 0.0, haut], [0.0; 2]), 1.0, "le spectacle d'abord");
+        assert_eq!(vu(2000.0, [60_000.0, 0.0, haut], [60_000.0, 0.0]), 1.0, "la vue est ailleurs");
+        assert_eq!(vu(2000.0, [0.0, 0.0, 400_000.0], [0.0; 2]), 1.0, "de très haut, il ne cache rien");
+        assert_eq!(vu(2000.0, [-20_000.0, 0.0, 2_000.0], [0.0; 2]), 1.0, "de côté");
     }
 
     #[test]

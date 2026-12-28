@@ -3,12 +3,12 @@
 //! de vue en cumulant densité et lumière. Deux passes, après le tonemapping et avant la passe
 //! pixel art (qui s'applique donc par-dessus) :
 //!
-//! 1. **Volume**, en résolution réduite (`LBDF_P27_RES`, 2 par défaut), un pixel sur quatre par
-//!    bloc de 2 × 2 (tour à tour) : lumière diffusée et émise (rgb), transmission (a), et distance
+//! 1. **Volume**, en résolution réduite (`LBDF_P27_RES`, 2 par défaut), un pixel par bloc de 2 × 2
+//!    (l'un des quatre, tour à tour) : lumière diffusée et émise (rgb), transmission (a), et distance
 //!    moyenne du volume (seconde cible), arrêtées à la profondeur de la scène ;
-//! 2. **Reprojection** : chaque pixel non recalculé reprend l'historique là où ce point du volume
+//! 2. **Reprojection** : chaque pixel non calculé reprend l'historique là où ce point du volume
 //!    était à l'image précédente (borné par ses voisins frais : pas de traînée), sinon son voisin
-//!    frais ; tout est recalculé quand l'image change d'un coup (éclair, saut de caméra) ;
+//!    frais ; sans l'historique quand l'image change d'un coup (éclair, saut de caméra) ;
 //! 3. **Composition**, en pleine résolution : scène × ombre des nuages et des fumées au sol × transmission + lumière, puis
 //!    le halo de la boule de feu.
 //!
@@ -54,6 +54,8 @@ pub struct Nuee {
     pub condensation: Vec4,
     /// Roulement du tore (angle, rad), passage au tore (0 à 1), poussière (0 à 1), émission du cœur.
     pub roule: Vec4,
+    /// De combien le vent a déporté sa tête (m, xy) ; z : ce qu'on voit de sa matière (1 : toute).
+    pub vent: Vec4,
 }
 
 impl Nuee {
@@ -65,6 +67,7 @@ impl Nuee {
         colonne: Vec4::ZERO,
         condensation: Vec4::ZERO,
         roule: Vec4::ZERO,
+        vent: Vec4::ZERO,
     };
 
     /// Son âge (s), s'il y a une explosion.
@@ -103,11 +106,11 @@ pub struct Volumes {
     /// Carte du relief et des feux autour du point zéro : demi-côté (m), feux (1 si la carte en
     /// porte), rayon de la fumée de l'éclair (m), âge de la carte (s).
     pub relief: Vec4,
-    /// Vent en altitude (m/s, repère du rendu) ; z : -, w : -.
+    /// Vent (m/s, repère du rendu) à la hauteur du nuage de la première explosion ; z : -, w : -.
     pub vent_haut: Vec4,
     /// Matrice monde → clip de l'image précédente (reprojection).
     pub clip_avant: Mat4,
-    /// Image : parité (x), pixel recalculé du bloc 2 × 2 (y, 0 à 3), tout recalculer (z), -.
+    /// Image : parité (x), pixel calculé du bloc 2 × 2 (y, 0 à 3), sans l'historique (z), rang (w).
     pub image: Vec4,
     /// Point visé (xy, repère du rendu) et sa distance à la caméra (m) : la couche s'ouvre autour de lui, vue de
     /// dessus ; w : part de la lumière du sol que retire l'ombre d'un nuage.
@@ -457,12 +460,13 @@ fn textures(
 ) {
     let f = facteur();
     for (e, v, u) in &vues {
-        let mut texture = |nom: &'static str, format: TextureFormat| {
-            plein_ecran::texture(&mut cache, &dev, nom, (v.viewport.zw(), f), format)
+        let mut texture = |nom: &'static str, format: TextureFormat, part: u32| {
+            plein_ecran::texture(&mut cache, &dev, nom, (v.viewport.zw(), part), format)
         };
-        let nouveau = (texture("volumes_nouveau", FORMAT), texture("volumes_nouveau_d", FORMAT_DISTANCE));
-        let a = (texture("volumes_histoire_a", FORMAT), texture("volumes_histoire_a_d", FORMAT_DISTANCE));
-        let b = (texture("volumes_histoire_b", FORMAT), texture("volumes_histoire_b_d", FORMAT_DISTANCE));
+        // Un pixel calculé par bloc de 2 × 2 de l'historique.
+        let nouveau = (texture("volumes_nouveau", FORMAT, 2 * f), texture("volumes_nouveau_d", FORMAT_DISTANCE, 2 * f));
+        let a = (texture("volumes_histoire_a", FORMAT, f), texture("volumes_histoire_a_d", FORMAT_DISTANCE, f));
+        let b = (texture("volumes_histoire_b", FORMAT, f), texture("volumes_histoire_b_d", FORMAT_DISTANCE, f));
         let (courant, avant) = if u.image.x < 0.5 { (a, b) } else { (b, a) };
         commands.entity(e).insert(TextureVolume { nouveau, courant, avant });
     }

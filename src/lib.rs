@@ -203,6 +203,8 @@ mod interface;
 mod lueurs;
 /// Lumières de la nuit, là où la région a le courant.
 mod lumieres;
+/// Tampons et blocs de mémoire de la carte graphique, bornés.
+mod memoire_graphique;
 mod mer;
 /// Mesures d'essai (`LBDF_MESURE`) : fluidité, CPU, GPU par passe, ce qui est dessiné.
 mod mesure;

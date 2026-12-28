@@ -58,8 +58,8 @@ const VENT_TRAINE: f32 = 8.0;
 const SUIVI: f32 = 20.0;
 /// Part de la lumière du sol que retire l'ombre d'une fumée épaisse, par ciel clair.
 const OMBRE: f32 = 0.55;
-/// Le bruit de la fumée se répète à cette distance (m) : multiple de ses périodes dans `volumes.wesl` (2 000, 1 500,
-/// 1 000 et 250 m).
+/// Le bruit de la fumée se répète à cette distance (m) : multiple de ses périodes dans `volumes.wesl` (3 000, 2 000,
+/// 1 500, 1 000 et 250 m).
 const REPETITION: i64 = 6000;
 
 /// La fumée au-dessus d'une maille.
@@ -187,8 +187,10 @@ impl Panaches {
     /// Fait vivre les fumées pendant `dt` s : `feux`, les cases en feu de chaque tile et si son incendie est ancien.
     fn avancer(&mut self, feux: &BTreeMap<TileId, (Comptes, bool)>, dt: f32) {
         let (mut voulues, mut entieres) = (vec![0.0f32; COTE * COTE], vec![0.0f32; COTE * COTE]);
+        // On arrive sur un incendie ancien : tout ce qui y brûle a sa colonne, sans marche d'une tile à l'autre.
+        let arrivee = self.connues.is_empty() && feux.values().any(|(_, ancien)| *ancien);
         for (t, (cases, ancien)) in feux {
-            let decouvert = *ancien && !self.connues.contains(t);
+            let decouvert = (*ancien || arrivee) && !self.connues.contains(t);
             for (k, n) in cases.iter().enumerate().filter(|(_, n)| **n > 0) {
                 if let Some(c) = self.maille(*t, k) {
                     voulues[c] = (*n as f32 / CASES).min(1.0);

@@ -33,8 +33,8 @@ const SUIVI: f32 = 5.0;
 const SAUT: f32 = 20_000.0;
 /// Couverture sous laquelle il n'y a rien à dessiner.
 const CLAIR: f32 = 0.02;
-/// Le bruit des nuages se répète à cette distance (m) : multiple de ses périodes dans `volumes.wesl` (9 000 et 1 100 m)
-/// et du côté d'une tile.
+/// Le bruit des nuages se répète à cette distance (m) : multiple de ses périodes dans `volumes.wesl` (9 000, 1 500 et
+/// 500 m) et du côté d'une tile.
 const REPETITION: i64 = 99_000;
 /// Part de la lumière du sol que retire l'ombre d'un nuage, par une journée claire.
 const OMBRE: f32 = 0.5;
@@ -105,16 +105,18 @@ impl Nuages {
 
     /// Pose la couche dans les réglages `u` du moteur volumétrique, pour la vue `v` ; `jour` : part du jour (0 à 1).
     pub fn poser(&self, u: &mut Volumes, v: &Vue, jour: f32) {
+        // Le point visé, même sans nuage : les fumées et les champignons s'ouvrent aussi autour de lui.
+        let [x, y] = v.monde(v.centre);
+        let sol = self.lieu.map_or(0.0, |(_, sol)| sol);
+        let distance = u.camera.xyz().distance(Vec3::new(x, y, sol));
+        u.foyer = Vec4::new(x, y, distance.max(1.0), 0.0);
         let Some(c) = self.couche.filter(|c| c.couverture >= CLAIR) else { return };
         u.couche = Vec4::new(seuil(c.couverture), c.base, c.sommet, 1.0);
         u.defile = self.decalage(v).extend(u.defile.z).extend(0.0);
-        let [x, y] = v.monde(v.centre);
         // Sous un ciel bouché, plus de soleil à cacher : tout est déjà à l'ombre.
         let ombre = OMBRE * jour * (1.0 - c.couverture * c.couverture);
-        let sol = self.lieu.map_or(0.0, |(_, sol)| sol);
-        let distance = u.camera.xyz().distance(Vec3::new(x, y, sol));
         // La carte, elle, est toujours au clair (C-02).
-        u.foyer = Vec4::new(x, y, distance.max(1.0), ombre * (1.0 - part_de_carte(distance)));
+        u.foyer.w = ombre * (1.0 - part_de_carte(distance));
     }
 
     /// Ce qui passe du repère du rendu à celui du bruit (m, dans [0, [`REPETITION`][) : le bruit tient au sol.
@@ -210,12 +212,15 @@ mod tests {
             (Vec2::from(v.monde(p)) + n.decalage(&v)).map(|x| x.rem_euclid(REPETITION as f32))
         };
         assert!(bruit(p.tile).distance(bruit(TileId { ix: 147, iy: 6845 })) < 0.05);
-        assert_eq!((REPETITION % 9000, REPETITION % 1100, REPETITION % TILE_SIZE as i64), (0, 0, 0));
+        assert_eq!([9000, 1500, 500, TILE_SIZE as i64].map(|periode| REPETITION % periode), [0; 4]);
     }
 
     #[test]
     fn rien_a_dessiner_par_ciel_clair_ni_d_ombre_par_ciel_bouche() {
         let p = Pos { tile: TileId { ix: 152, iy: 6839 }, local: [0.0, 0.0] };
+        let mut u = Volumes::default();
+        Nuages::default().poser(&mut u, &Vue::new(p), 1.0);
+        assert!(u.couche.w == 0.0 && u.foyer.z >= 1.0, "le point visé est connu même sans nuage");
         let poses = |basse: u8, jour: f32| {
             let couche = Some(Couche::de(&meteo([basse, 0, 0], 50), 0.0));
             let mut u = Volumes::default();

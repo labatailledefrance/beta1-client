@@ -1,9 +1,9 @@
-// Moteur volumétrique (P-27), reprojection temporelle : la passe de volume n'a recalculé qu'un
-// pixel sur quatre par bloc de 2 × 2 ; les autres reprennent l'historique, là où ce point du
+// Moteur volumétrique (P-27), reprojection temporelle : la passe de volume n'a calculé qu'un
+// pixel sur quatre, par bloc de 2 × 2 (son image a un pixel par bloc) ; les autres reprennent l'historique, là où ce point du
 // volume (à sa distance moyenne) était à l'image précédente, borné par les voisins frais (pas de
-// traînée quand le nuage change) ; sinon, le voisin frais. Les pixels frais se mêlent à moitié à
-// l'historique (le grain du tirage du pas se moyenne). Quand tout est recalculé (éclair, saut de
-// caméra), l'image passe telle quelle.
+// traînée quand le nuage change) ; sinon, le voisin frais. Les pixels frais se mêlent peu à peu à
+// l'historique (le grain du tirage du pas se moyenne). Quand tout change d'un coup (éclair, saut de
+// caméra), l'image nouvelle passe seule, agrandie.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 const NUEES: u32 = 10u;
@@ -15,6 +15,7 @@ struct Nuee {
     colonne: vec4<f32>,
     condensation: vec4<f32>,
     roule: vec4<f32>,
+    vent: vec4<f32>,
 }
 
 struct Volumes {
@@ -61,41 +62,39 @@ fn sortie(c: vec4<f32>, d: f32) -> Sortie {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> Sortie {
     let px = vec2<i32>(in.position.xy);
-    let dims = vec2<i32>(textureDimensions(nouveau));
+    let dims = vec2<i32>(textureDimensions(avant));
     let m = dims - vec2(1);
+    // Le bloc de 2 × 2 de ce pixel : un pixel de l'image nouvelle, calculé à l'une de ses quatre places.
+    let petite = vec2<i32>(textureDimensions(nouveau)) - vec2(1);
+    let bloc = px / 2;
     if u.image.z > 0.5 {
-        return sortie(textureLoad(nouveau, px, 0), textureLoad(nouveau_d, px, 0).x);
+        let uv = in.position.xy * 0.5 / vec2<f32>(petite + 1);
+        return sortie(textureSampleLevel(nouveau, echant, uv, 0.0), textureLoad(nouveau_d, bloc, 0).x);
     }
     var decalages = array<vec2<i32>, 4>(vec2(0, 0), vec2(1, 1), vec2(1, 0), vec2(0, 1));
-    let o = decalages[u32(u.image.y) & 3u];
-    let bloc = px & vec2(~1);
-    let calcule = (px & vec2(1)) == o;
-    let frais = all(calcule);
+    let ecart = (px & vec2(1)) - decalages[u32(u.image.y) & 3u];
+    let frais = all(ecart == vec2(0));
     // Les pixels frais qui entourent celui-ci, de tous les côtés : bornes.
     var mini = vec4(1.0e9);
     var maxi = vec4(-1.0e9);
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
-            // Sur une ligne ou une colonne recalculée, les frais sont à deux pixels ; sinon, de part et d'autre.
-            if (i == 0 && !calcule.x) || (j == 0 && !calcule.y) {
+            // Hors de sa ligne ou de sa colonne, les frais sont d'un côté dans ce bloc, de l'autre dans le voisin.
+            if (ecart.x != 0 && i == -ecart.x) || (ecart.y != 0 && j == -ecart.y) {
                 continue;
             }
-            let ecart = vec2(i, j) * select(vec2(1), vec2(2), calcule);
-            let c = textureLoad(nouveau, clamp(px + ecart, vec2(0), m), 0);
+            let c = textureLoad(nouveau, clamp(bloc + vec2(i, j), vec2(0), petite), 0);
             mini = min(mini, c);
             maxi = max(maxi, c);
         }
     }
-    let q0 = clamp(bloc + o, vec2(0), m);
-    let c_frais = textureLoad(nouveau, q0, 0);
-    let d_frais = textureLoad(nouveau_d, q0, 0).x;
-    let c_ici = textureLoad(nouveau, px, 0);
-    let d_ici = textureLoad(nouveau_d, px, 0).x;
+    let c_ici = textureLoad(nouveau, bloc, 0);
+    let d_ici = textureLoad(nouveau_d, bloc, 0).x;
     // Le point du volume vu par ce pixel, à sa distance moyenne, à l'image précédente.
     let ndc = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let w = u.monde_de_clip * vec4(ndc, 0.5, 1.0);
     let dir = normalize(w.xyz / w.w - u.camera.xyz);
-    let d = min(select(d_frais, d_ici, frais), 200000.0);
+    let d = min(d_ici, 200000.0);
     let c = u.clip_avant * vec4(u.camera.xyz + dir * d, 1.0);
     var ok = false;
     var hist = vec4(0.0);
@@ -114,10 +113,10 @@ fn fragment(in: FullscreenVertexOutput) -> Sortie {
     let marge = (maxi - mini) * 0.1 + maxi * 0.02;
     hist = clamp(hist, mini - marge, maxi + marge);
     if frais {
-        return sortie(select(c_ici, mix(hist, c_ici, 0.5), ok), d_ici);
+        return sortie(select(c_ici, mix(hist, c_ici, 0.12), ok), d_ici);
     }
     if ok {
         return sortie(hist, d_hist);
     }
-    return sortie(c_frais, d_frais);
+    return sortie(c_ici, d_ici);
 }

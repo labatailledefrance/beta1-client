@@ -45,6 +45,13 @@ fn agitee(p: vec2<f32>) -> f32 {
     return mix(bas, haut, f.y);
 }
 
+// Hauteur de la mer (m) au point `p`, même là où la distance efface ses vagues ; hors de la carte, celle du large.
+fn hauteur_de_la_mer(p: vec2<f32>) -> f32 {
+    let q = p - houle.cadre.xy;
+    let bord = min(q, vec2(PAS * f32(COTE - 1)) - q);
+    return houle.cadre.w * mix(1.0, agitee(p), smoothstep(0.0, 600.0, min(bord.x, bord.y)));
+}
+
 // De combien monte la surface (m) au point `p`, vu à la distance `d` (m).
 fn monter(p: vec2<f32>, d: f32) -> f32 {
     if houle.cadre.z < 1.0 || d >= houle.forme.w {

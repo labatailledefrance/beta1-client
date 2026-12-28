@@ -309,6 +309,7 @@ fn moteur(mode: Mode) -> PluginGroupBuilder {
         // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
         // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
         .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
+        .set(crate::memoire_graphique::moteur())
 }
 
 /// Assemble le client : les plugins de Bevy (`moteur`), les nôtres, et la connexion au serveur.
@@ -354,7 +355,11 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
         (crate::pixel::PixelPlugin, crate::volumes::VolumesPlugin, crate::nucleaire::NucleairePlugin),
         crate::daltonisme::DaltonismePlugin,
         crate::interface::InterfacePlugin { jeu },
-        (crate::mesure::MesurePlugin, crate::essayage::EssayagePlugin),
+        (
+            crate::memoire_graphique::MemoireGraphiquePlugin,
+            crate::mesure::MesurePlugin,
+            crate::essayage::EssayagePlugin,
+        ),
     ))
     // Outils de tournage (mode cinéma, captures, trajectoires de caméra) : au jeu seulement.
     .add_plugins(crate::cinema::CinemaPlugin)

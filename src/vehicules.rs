@@ -338,7 +338,7 @@ fn image(t: Texture) -> Image {
     let mut image = Image::new_uninit(
         Extent3d { width: t.largeur, height: t.hauteur, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
+        if t.bc1 { TextureFormat::Bc1RgbaUnormSrgb } else { TextureFormat::Rgba8UnormSrgb },
         RenderAssetUsages::RENDER_WORLD,
     );
     image.data = Some(t.octets);
