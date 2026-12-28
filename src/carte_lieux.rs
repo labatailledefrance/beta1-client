@@ -158,19 +158,19 @@ impl CarteLieux {
         Some(self.garde(s, k)?.tenu() && self.courant(s, k)? != Courant::Sans)
     }
 
-    /// Ce que dit la bulle du lieu `k`, gardé par `g`, de sa production, ou de ses arrivages (G-03).
+    /// Ce que dit la bulle du lieu `k`, gardé par `g`, de sa production et de ses arrivages (G-03) : une raffinerie
+    /// d'outre-mer reçoit son pétrole et le raffine.
     fn dire_production(&self, s: &ClientState, k: usize, g: &Garde, c: &Catalogue, t: &Textes) -> Option<String> {
-        if g.il_faut == 0 && g.genre.arrivages.is_some() {
-            return crate::production::prochain_arrivage(g.genre, s.tick?);
-        }
-        if !g.tenu() || g.genre.recettes.is_empty() {
-            return None;
-        }
-        let v = s.productions.get(&self.lieux.as_ref()?.rang(k)?);
-        Some(v.map_or_else(
-            || "ne produit rien : à choisir dans l'affichage Logistique".to_owned(),
-            |v| crate::production::phrase(v, c, t),
-        ))
+        let arrivage = s.tick.filter(|_| g.il_faut == 0).and_then(|n| crate::production::prochain_arrivage(g.genre, n));
+        let produit = (g.tenu() && !g.genre.recettes.is_empty()).then_some(());
+        let produit = produit.and_then(|()| self.lieux.as_ref()?.rang(k)).map(|cle| {
+            s.productions.get(&cle).map_or_else(
+                || "ne produit rien : à choisir dans l'affichage Logistique".to_owned(),
+                |v| crate::production::phrase(v, c, t),
+            )
+        });
+        let dit: Vec<String> = produit.into_iter().chain(arrivage).collect();
+        (!dit.is_empty()).then(|| dit.join(" · "))
     }
 
     /// Usines et raffineries tenues (A-09).

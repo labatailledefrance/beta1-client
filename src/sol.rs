@@ -90,18 +90,18 @@ pub const CLASSES: [Rendu; 13] = [
     matiere([118, 114, 106], Mat::Pave as u8, 0.9),
     matiere([120, 104, 80], sols::TERRE, 1.0),
     matiere([100, 94, 86], sols::BALLAST, 1.0),
-    aplat([70, 96, 120], 0.3),
+    aplat([56, 72, 78], 0.3),
     aplat([54, 70, 84], 0.3),
     aplat([90, 90, 90], 1.0),
 ];
 
 /// Classe d'une case d'occupation.
 pub fn de_occupation(o: u8) -> u8 {
-    if o & (OCC_SEA | OCC_SALT) != 0 {
+    if o & OCC_SEA != 0 {
         classe::MER
     } else if o & OCC_FORESHORE != 0 {
         classe::SABLE
-    } else if o & OCC_WATER != 0 {
+    } else if o & (OCC_WATER | OCC_SALT) != 0 {
         classe::EAU
     } else {
         match o & 15 {

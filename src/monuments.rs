@@ -193,8 +193,8 @@ fn placer(m: &Monument, pos: Pos, v: &crate::vue::Vue) -> Transform {
 fn dresser(commands: &mut Commands, vehicules: &VehiculesRes, m: &Monument, niveau: usize) -> Option<Pose> {
     let (maillages, boite) = vehicules.a_modele(&m.modele).then(|| vehicules.niveau(&m.modele, niveau))??;
     let entite = commands.spawn_empty().id();
-    for (maillage, materiau) in maillages {
-        let mut e = commands.spawn((Mesh3d(maillage), MeshMaterial3d(materiau), ChildOf(entite)));
+    for (maillage, materiau, place) in maillages {
+        let mut e = commands.spawn((Mesh3d(maillage), MeshMaterial3d(materiau), place, ChildOf(entite)));
         if niveau > 0 {
             e.insert(NotShadowCaster);
         }

@@ -179,7 +179,7 @@ nom = "Musée des phares"
 fn contenu() -> Catalogue {
     let mut c: Contenu = catalogue().contenu().clone();
     c.formations = placement::tests::catalogue().formations().to_vec();
-    c.regiments = vec![Regiment { id: "rima-2".into(), moral: 1.0, debandade: 1.0 }];
+    c.regiments = vec![Regiment { id: "rima-2".into(), moral: 1.0, debandade: 1.0, commandement: None }];
     let ferry = c.navires.iter_mut().find(|n| n.id == "ferry").unwrap();
     ferry.embarcations = 1;
     ferry.charge = 2_000_000.0;

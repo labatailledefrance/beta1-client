@@ -19,6 +19,7 @@ use beta1_common::geo::ZONES;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use super::batiments::{self, Batiment};
+use super::places::{self, Place};
 
 /// Genre d'objet posé par le scénario : un tableau de `[scenario]`. Rangés comme dans [`Genre::TOUS`] : les objets du
 /// document le sont par `Id`.
@@ -198,6 +199,8 @@ pub enum Detail {
         rayon_degage: Option<f64>,
         /// À bord de ce navire (son nom) au départ.
         a_bord: Option<String>,
+        /// Places que le scénario donne à ses groupes ([`places`]) ; ceux qui n'y sont pas gardent celle du dispositif.
+        places: Vec<Place>,
     },
     Aeronef {
         /// Type (identifiant d'un objet `aeronef`).
@@ -485,9 +488,18 @@ impl Document {
         self.aligner_a_bord()
     }
 
-    /// Tourne un objet (degrés, 0 = nord, sens horaire), ramené dans [0, 360[ ; un cap nul
-    /// n'est pas écrit (c'est celui par défaut).
+    /// Tourne un objet jusqu'à ce cap ([`Document::poser_au_cap`]), une formation avec les places de ses groupes.
     pub fn tourner(&mut self, id: Id, cap: f64) -> Result<(), String> {
+        if id.genre == Genre::Formation {
+            let avant = self.objet(id).map_or(cap, |o| o.cap);
+            places::tourner(self.table_mut(id)?, cap - avant)?;
+        }
+        self.poser_au_cap(id, cap)
+    }
+
+    /// Donne son cap à un objet qu'on vient de poser (degrés, 0 = nord, sens horaire), ramené dans [0, 360[ ; un cap
+    /// nul n'est pas écrit (c'est celui par défaut).
+    pub fn poser_au_cap(&mut self, id: Id, cap: f64) -> Result<(), String> {
         if !id.genre.a_un_cap() {
             return Err("cet objet n'a pas de cap".to_owned());
         }
@@ -541,7 +553,8 @@ impl Document {
     }
 
     /// Remplace la formation `id` par ces objets : des formations plus petites, à son rang (elles débarquent d'un
-    /// navire dans l'ordre du fichier), et des groupes, à la fin des leurs. Son commentaire reste devant la première.
+    /// navire dans l'ordre du fichier), et des groupes, à la fin des leurs. Son commentaire reste devant la première, et
+    /// son ordre du départ est donné à chacun, sauf à qui a le sien.
     /// Rend les nouveaux.
     pub fn decomposer(&mut self, id: Id, objets: &[(Lieu, f64, Detail)]) -> Result<Vec<Id>, String> {
         let ancienne = self.table_mut(id)?.clone();
@@ -571,8 +584,12 @@ impl Document {
                 }
                 _ => self.ajouter(*lieu, detail)?,
             };
+            let sien = (place.genre == Genre::Groupe).then(|| places::ordre_du_commandement(&ancienne)).flatten();
+            if let Some(ordre) = sien.or_else(|| ancienne.get("ordre").cloned()) {
+                self.table_mut(place)?.insert("ordre", ordre);
+            }
             if place.genre.a_un_cap() && *cap != 0.0 {
-                self.tourner(place, *cap)?;
+                self.poser_au_cap(place, *cap)?;
             }
             ids.push(place);
         }
@@ -739,6 +756,7 @@ fn lire_detail(genre: Genre, t: &Table) -> Result<Detail, String> {
             regiment: texte(t, "regiment")?,
             rayon_degage: nombre(t.get("rayon_degage")),
             a_bord: texte(t, "a_bord")?,
+            places: places::lire(t)?,
         },
         Genre::Aeronef => Detail::Aeronef {
             genre: t.get("type").and_then(Item::as_str).ok_or("type manquant")?.to_owned(),
@@ -864,7 +882,7 @@ pub(super) fn remplacer(t: &mut dyn TableLike, cle: &str, mut v: Value) {
     }
 }
 
-fn arrondi(x: f64) -> f64 {
+pub(super) fn arrondi(x: f64) -> f64 {
     (x * ARRONDI).round() / ARRONDI
 }
 
@@ -960,11 +978,12 @@ fn ecrire_detail(t: &mut Table, detail: &Detail) {
             ecrire_texte(t, "regiment", regiment.as_deref());
             ecrire_texte(t, "a_bord", a_bord.as_deref());
         }
-        Detail::Formation { modele, regiment, rayon_degage, a_bord } => {
+        Detail::Formation { modele, regiment, rayon_degage, a_bord, places } => {
             ecrire_type(t, "formation", modele);
             ecrire_optionnel(t, "rayon_degage", *rayon_degage);
             ecrire_texte(t, "regiment", regiment.as_deref());
             ecrire_texte(t, "a_bord", a_bord.as_deref());
+            places::ecrire(t, places);
         }
         Detail::Navire { genre, nom, a_bord, cale } => {
             ecrire_type(t, "type", genre);
@@ -1355,6 +1374,7 @@ a_bord = "pha"
             regiment: Some("rima-2".into()),
             rayon_degage: None,
             a_bord: Some("pha".into()),
+            places: Vec::new(),
         };
         assert_eq!(d.objet(regiment).unwrap().detail, detail);
         assert!(d.porteur(d.objet(Id { genre: Genre::Groupe, rang: 1 }).unwrap()).is_none());
@@ -1432,6 +1452,7 @@ a_bord = "pha"
             regiment: None,
             rayon_degage: Some(200.0),
             a_bord: a_bord.map(str::to_owned),
+            places: Vec::new(),
         };
         let terre = Lieu { zone: 0, x: 141_100.0, y: 6_829_100.0 };
         let seconde = d.ajouter(terre, &f("compagnie-infanterie", None)).unwrap();

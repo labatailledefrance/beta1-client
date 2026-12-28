@@ -1,20 +1,21 @@
 //! Arbre de l'organigramme (D-01) : les rangées du menu **Organigramme**, et à qui s'adressent les ordres Détacher et
 //! Rattacher. Logique pure, testée en natif ; le menu est dans `interface::organigramme`.
 //!
-//! Les formations au sommet sont rangées par lieu : à terre, les groupes navals, les patrouilles d'aéronefs, puis à bord
-//! de chaque navire (G-06), les plus grandes d'abord. Un navire ou un aéronef peut n'être d'aucune formation : on en fait
-//! un groupe naval ou une patrouille en les détachant ensemble. Une formation encore à bord se choisit et se commande comme une autre : elle fera, une fois à terre, ce
-//! qu'on lui a dit.
+//! Les formations au sommet sont rangées par commandement : sous les brigades, divisions et armées dont leur régiment
+//! dépend, telles que le catalogue les décrit ; ou par lieu : à terre, les groupes navals, les patrouilles d'aéronefs,
+//! puis à bord de chaque navire (G-06), les plus grandes d'abord. Un commandement range, il ne se commande pas. Un navire
+//! ou un aéronef peut n'être d'aucune formation : on en fait un groupe naval ou une patrouille en les détachant ensemble.
+//! Une formation encore à bord se choisit et se commande comme une autre : elle fera, une fois à terre, ce qu'on lui a dit.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use beta1_common::catalogue::Echelon;
+use beta1_common::catalogue::{Catalogue, Commandement, Echelon, IdCommandement};
 use beta1_common::protocol::{
     CONSIGNE_APPROVISIONNER, CONSIGNE_BATIR, CONSIGNE_DECONTAMINER, CONSIGNE_ENTRER, CONSIGNE_ETEINDRE, CONSIGNE_FRET,
     CONSIGNE_NAVETTE, CONSIGNE_NAVETTE_LARGAGE, CONSIGNE_PARCOURIR, CONSIGNE_PATROUILLER, CONSIGNE_POSTER,
     CONSIGNE_RAVITAILLER, CONSIGNE_REJOINDRE, CONSIGNE_REMBARQUER, CONSIGNE_SECURISER, CONSIGNE_TENIR,
-    CONSIGNE_TRAITER_CORPS, CONSIGNE_TRANSBORDER, MAX_UNITES_ORDRE,
+    CONSIGNE_TRAITER_CORPS, CONSIGNE_TRANSBORDER, FormationVue, MAX_UNITES_ORDRE,
 };
 
 use super::Organigramme;
@@ -46,12 +47,50 @@ enum Lieu {
     ABord(u32),
 }
 
+/// Comment le menu range les formations au sommet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Rangement {
+    #[default]
+    ParCommandement,
+    ParLieu,
+}
+
+/// Ce qui se déplie dans l'arbre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Noeud {
+    /// Indice dans le catalogue.
+    Commandement(u16),
+    Formation(u32),
+}
+
+/// Ce que le joueur a fait de l'arbre.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Vu {
+    pub rangement: Rangement,
+    /// Ce dont les subordonnées se montrent.
+    pub deplies: BTreeSet<Noeud>,
+    /// La sélection attend la formation où se rattacher.
+    pub rattacher: bool,
+}
+
 /// Une rangée du menu.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rangee {
-    /// Où est ce qui suit.
+    /// Où est ce qui suit, ou de qui.
     Lieu(String),
+    Commandement(Grade),
     Formation(Ligne),
+}
+
+/// Un commandement du menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grade {
+    pub commandement: u16,
+    pub nom: String,
+    pub profondeur: u8,
+    /// Unités de ses régiments et de ceux de ses subordonnés.
+    pub effectif: u32,
+    pub depliee: bool,
 }
 
 /// Une formation du menu.
@@ -59,6 +98,8 @@ pub enum Rangee {
 pub struct Ligne {
     pub formation: u32,
     pub nom: String,
+    /// Le navire qui la porte ; vide : à terre, ou déjà dit au-dessus.
+    pub a_bord: String,
     /// Échelons au-dessus d'elle, dans l'arbre.
     pub profondeur: u8,
     /// Unités, subordonnées comprises.
@@ -73,10 +114,17 @@ pub struct Ligne {
     pub accueille: bool,
 }
 
-/// Noms que prend le menu : d'une formation (vrai : le nom complet, avec son régiment), d'un navire.
+/// Noms que prend le menu : d'une formation (vrai : le nom complet, avec son régiment), d'un navire, d'un commandement.
 pub struct Noms<'a> {
     pub formation: &'a dyn Fn(u32, bool) -> String,
     pub navire: &'a dyn Fn(u32) -> String,
+    pub commandement: &'a dyn Fn(&Commandement) -> String,
+}
+
+/// Commandement au-dessus d'un régiment, et ceux au-dessus de lui, du plus proche au plus haut.
+fn superieurs(c: &Catalogue, regiment: Option<u16>) -> Vec<IdCommandement> {
+    let premier = regiment.and_then(|r| c.regiments().get(usize::from(r))?.commandement);
+    std::iter::successors(premier, |x| c.commandement(*x)?.parent).collect()
 }
 
 /// Nom d'un ordre qui dure, d'après le genre de sa consigne.
@@ -181,61 +229,141 @@ impl Organigramme {
         unites.iter().any(|u| self.formation_de(*u) != Some(a)).then_some(Cible::Unites(unites))
     }
 
-    /// Rangées du menu : les formations au sommet par lieu, et sous chacune de celles de `deplies` ses subordonnées.
-    /// `rattacher` : on cherche où rattacher la sélection.
-    pub fn rangees(&self, deplies: &BTreeSet<u32>, choix: &Choix, rattacher: bool, noms: &Noms) -> Vec<Rangee> {
-        // Une formation dont la supérieure n'est pas connue est au sommet, en attendant.
-        let sommet = |p: Option<u32>| p.is_none_or(|p| !self.formations.contains_key(&p));
-        let mut lieux: BTreeMap<Lieu, Vec<u32>> = BTreeMap::new();
-        for f in self.formations.values().filter(|f| sommet(f.parent)) {
+    /// Formations qu'aucune autre connue ne commande : une dont la supérieure n'est pas encore reçue en est, en attendant.
+    fn sommets(&self) -> impl Iterator<Item = &FormationVue> {
+        self.formations.values().filter(|f| f.parent.is_none_or(|p| !self.formations.contains_key(&p)))
+    }
+
+    /// Ce qu'il faut déplier pour voir la formation `f` : ses supérieures, et les commandements de son régiment.
+    pub fn au_dessus(&self, f: u32, c: Option<&Catalogue>) -> Vec<Noeud> {
+        let chaine = self.chaine(f);
+        let regiment = chaine.last().and_then(|x| self.formations.get(x)?.regiment);
+        let commandements = c.map_or(Vec::new(), |c| superieurs(c, regiment));
+        let hauts = commandements.into_iter().map(|x| Noeud::Commandement(x.0));
+        chaine.into_iter().skip(1).map(Noeud::Formation).chain(hauts).collect()
+    }
+
+    /// Rangées du menu : les formations au sommet, rangées, et sous chaque nœud déplié ses subordonnées. Sans commandement
+    /// au catalogue, par lieu.
+    pub fn rangees(&self, vu: &Vu, choix: &Choix, c: Option<&Catalogue>, noms: &Noms) -> Vec<Rangee> {
+        // Lues une fois : la sélection peut compter tout un régiment.
+        let (choisie, unites) = (self.choisie(choix.tous), self.rangs(choix));
+        let page = Page { o: self, vu, choix, choisie, unites, noms };
+        match c.filter(|c| vu.rangement == Rangement::ParCommandement && !c.commandements().is_empty()) {
+            Some(c) => page.par_commandement(c),
+            None => page.par_lieu(),
+        }
+    }
+}
+
+/// Le menu qui s'écrit.
+struct Page<'a> {
+    o: &'a Organigramme,
+    vu: &'a Vu,
+    choix: &'a Choix<'a>,
+    /// La formation qu'est toute la sélection, et ses unités.
+    choisie: Option<u32>,
+    unites: Option<Vec<u32>>,
+    noms: &'a Noms<'a>,
+}
+
+impl Page<'_> {
+    /// Chaque commandement, ses subordonnés dans l'ordre du catalogue, puis ses régiments ; à la fin, les formations sans
+    /// régiment.
+    fn par_commandement(&self, c: &Catalogue) -> Vec<Rangee> {
+        let mut siennes: BTreeMap<Option<IdCommandement>, Vec<&FormationVue>> = BTreeMap::new();
+        let mut effectifs: BTreeMap<IdCommandement, u32> = BTreeMap::new();
+        for f in self.o.sommets() {
+            let hauts = superieurs(c, f.regiment);
+            siennes.entry(hauts.first().copied()).or_default().push(f);
+            let effectif = self.o.effectif(f.numero);
+            hauts.into_iter().for_each(|x| *effectifs.entry(x).or_default() += effectif);
+        }
+        let sous = |x: Option<IdCommandement>| {
+            let tous = (0..).map(IdCommandement).zip(c.commandements());
+            let mut v: Vec<_> = tous.filter(|(id, y)| y.parent == x && effectifs.contains_key(id)).collect();
+            v.sort_by_key(|(_, y)| y.rang);
+            v
+        };
+        let mut v = Vec::new();
+        let mut pile: Vec<(IdCommandement, &Commandement, u8)> =
+            sous(None).into_iter().rev().map(|(id, x)| (id, x, 0)).collect();
+        while let Some((id, x, profondeur)) = pile.pop() {
+            let depliee = self.vu.deplies.contains(&Noeud::Commandement(id.0));
+            let effectif = effectifs.get(&id).copied().unwrap_or(0);
+            let nom = (self.noms.commandement)(x);
+            v.push(Rangee::Commandement(Grade { commandement: id.0, nom, profondeur, effectif, depliee }));
+            if depliee {
+                // Ses régiments d'abord : ils se lisent sous lui, avant qu'un autre commandement s'ouvre.
+                self.formations(siennes.remove(&Some(id)).unwrap_or_default(), profondeur + 1, true, &mut v);
+                pile.extend(sous(Some(id)).into_iter().rev().map(|(id, x)| (id, x, profondeur + 1)));
+            }
+        }
+        if let Some(seules) = siennes.remove(&None) {
+            v.push(Rangee::Lieu("Sans régiment".to_owned()));
+            self.formations(seules, 0, true, &mut v);
+        }
+        v
+    }
+
+    fn par_lieu(&self) -> Vec<Rangee> {
+        let mut lieux: BTreeMap<Lieu, Vec<&FormationVue>> = BTreeMap::new();
+        for f in self.o.sommets() {
             let lieu = match (f.echelon, f.navire) {
                 (Echelon::GroupeNaval, _) => Lieu::EnMer,
                 (Echelon::Patrouille, _) => Lieu::Aeronefs,
                 (_, Some(n)) => Lieu::ABord(n),
                 (_, None) => Lieu::ATerre,
             };
-            lieux.entry(lieu).or_default().push(f.numero);
+            lieux.entry(lieu).or_default().push(f);
         }
-        // Lue une fois : elle peut compter tout un régiment.
-        let (choisie, unites) = (self.choisie(choix.tous), self.rangs(choix));
         let mut v = Vec::new();
-        for (lieu, mut hautes) in lieux {
+        for (lieu, hautes) in lieux {
             v.push(Rangee::Lieu(match lieu {
                 Lieu::ATerre => "À terre".to_owned(),
                 Lieu::EnMer => "En mer".to_owned(),
                 Lieu::Aeronefs => "Aéronefs".to_owned(),
-                Lieu::ABord(n) => format!("À bord : {}", (noms.navire)(n)),
+                Lieu::ABord(n) => format!("À bord : {}", (self.noms.navire)(n)),
             }));
-            hautes.sort_by_key(|f| (self.formations.get(f).map(|x| Reverse(x.echelon)), *f));
-            // En profondeur d'abord : la dernière empilée se montre la première.
-            let mut pile: Vec<(u32, u8)> = hautes.into_iter().rev().map(|f| (f, 0)).collect();
-            while let Some((f, profondeur)) = pile.pop() {
-                let Some(x) = self.formations.get(&f) else { continue };
-                let sous = self.subordonnees(f);
-                let depliee = (!sous.is_empty()).then(|| deplies.contains(&f));
-                v.push(Rangee::Formation(Ligne {
-                    formation: f,
-                    nom: (noms.formation)(f, profondeur == 0),
-                    profondeur,
-                    effectif: self.effectif(f),
-                    depliee,
-                    ordre: ordre(x.consigne),
-                    choisie: choisie == Some(f),
-                    accueille: rattacher && self.accueil(choix, choisie, unites.as_deref(), f).is_some(),
-                }));
-                // Un cycle (impossible, le serveur le refuse) ne bouclerait pas.
-                if depliee == Some(true) && profondeur < 8 {
-                    pile.extend(sous.into_iter().rev().map(|f| (f, profondeur + 1)));
-                }
-            }
+            self.formations(hautes, 0, false, &mut v);
         }
         v
+    }
+
+    /// Les formations `hautes`, les plus grandes d'abord, et ce qui est déplié sous elles ; `ou` : dire à bord de quel
+    /// navire elles sont.
+    fn formations(&self, mut hautes: Vec<&FormationVue>, profondeur: u8, ou: bool, v: &mut Vec<Rangee>) {
+        hautes.sort_by_key(|f| (Reverse(f.echelon), f.regiment, f.numero));
+        // En profondeur d'abord : la dernière empilée se montre la première.
+        let mut pile: Vec<(u32, u8)> = hautes.into_iter().rev().map(|f| (f.numero, 0)).collect();
+        while let Some((f, sous_le_sommet)) = pile.pop() {
+            let Some(x) = self.o.formations.get(&f) else { continue };
+            let sous = self.o.subordonnees(f);
+            let depliee = (!sous.is_empty()).then(|| self.vu.deplies.contains(&Noeud::Formation(f)));
+            let sommet = sous_le_sommet == 0;
+            let (choix, unites) = (self.choix, self.unites.as_deref());
+            v.push(Rangee::Formation(Ligne {
+                formation: f,
+                nom: (self.noms.formation)(f, sommet),
+                a_bord: x.navire.filter(|_| ou && sommet).map_or_else(String::new, self.noms.navire),
+                profondeur: profondeur + sous_le_sommet,
+                effectif: self.o.effectif(f),
+                depliee,
+                ordre: ordre(x.consigne),
+                choisie: self.choisie == Some(f),
+                accueille: self.vu.rattacher && self.o.accueil(choix, self.choisie, unites, f).is_some(),
+            }));
+            // Un cycle (impossible, le serveur le refuse) ne bouclerait pas.
+            if depliee == Some(true) && sous_le_sommet < 8 {
+                pile.extend(sous.into_iter().rev().map(|f| (f, sous_le_sommet + 1)));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use beta1_common::catalogue::Echelon;
+    use beta1_common::catalogue::{Contenu, Regiment};
 
     use super::super::tests::{f, organigramme};
     use super::*;
@@ -259,18 +387,30 @@ mod tests {
     }
 
     /// Le menu en lignes : « 0 formation 1 (2) + Tenir », ou un lieu ; `*` : choisie, `<` : accueille.
-    fn menu(o: &Organigramme, deplies: &[u32], choisies: &[u32], rattacher: bool) -> Vec<String> {
+    fn lignes(o: &Organigramme, vu: &Vu, choisies: &[u32], c: Option<&Catalogue>) -> Vec<String> {
         let formation = |f: u32, complet: bool| format!("{f}{}", if complet { "!" } else { "" });
-        let noms = Noms { formation: &formation, navire: &|n| format!("navire {n}") };
+        let noms = Noms { formation: &formation, navire: &|n| format!("navire {n}"), commandement: &|c| c.id.clone() };
         let ligne = |r| match r {
             Rangee::Lieu(l) => l,
+            Rangee::Commandement(g) => {
+                let signe = if g.depliee { "-" } else { "+" };
+                format!("{}{signe}{} ({})", " ".repeat(g.profondeur.into()), g.nom, g.effectif)
+            }
             Rangee::Formation(l) => {
                 let signe = l.depliee.map_or("", |d| if d { "-" } else { "+" });
                 let marques = format!("{}{}", if l.choisie { "*" } else { "" }, if l.accueille { "<" } else { "" });
-                format!("{}{signe}{} ({}) {}{marques}", " ".repeat(l.profondeur.into()), l.nom, l.effectif, l.ordre)
+                let ou = if l.a_bord.is_empty() { String::new() } else { format!(" à bord de {}", l.a_bord) };
+                let retrait = " ".repeat(l.profondeur.into());
+                format!("{retrait}{signe}{} ({}) {}{marques}{ou}", l.nom, l.effectif, l.ordre)
             }
         };
-        o.rangees(&ens(deplies), &choix(&ens(choisies)), rattacher, &noms).into_iter().map(ligne).collect()
+        o.rangees(vu, &choix(&ens(choisies)), c, &noms).into_iter().map(ligne).collect()
+    }
+
+    /// Le menu rangé par lieu, ces formations dépliées.
+    fn menu(o: &Organigramme, deplies: &[u32], choisies: &[u32], rattacher: bool) -> Vec<String> {
+        let deplies = deplies.iter().copied().map(Noeud::Formation).collect();
+        lignes(o, &Vu { rangement: Rangement::ParLieu, deplies, rattacher }, choisies, None)
     }
 
     #[test]
@@ -287,6 +427,53 @@ mod tests {
         let v = menu(&o, &[], &[], false);
         assert_eq!(v, ["À terre", "+0! (8) Tenir", "5! (1) Tenir", "À bord : navire 90", "6! (10) Rejoindre"]);
         assert_eq!(o.embarquees(&ens(&[10, 200, 201, 999])), [(200, 90), (201, 90)].into());
+    }
+
+    #[test]
+    fn par_commandement_l_armee_se_deplie_de_l_etat_major_au_groupe() {
+        let haut = |id: &str, parent: Option<u16>, rang| Commandement {
+            id: id.to_owned(),
+            parent: parent.map(IdCommandement),
+            rang,
+        };
+        let regiment = |id: &str, x: u16| Regiment {
+            id: id.to_owned(),
+            moral: 1.0,
+            debandade: 1.0,
+            commandement: Some(IdCommandement(x)),
+        };
+        let contenu = Contenu {
+            commandements: vec![haut("armees", None, 0), haut("brigade", Some(0), 2), haut("marine", Some(0), 1)],
+            regiments: vec![regiment("convoi", 2), regiment("regiment", 1)],
+            ..Contenu::default()
+        };
+        let c = Catalogue::new(contenu).unwrap();
+        let mut o = organigramme();
+        o.recevoir(vec![
+            FormationVue { regiment: Some(1), navire: Some(90), ..f(0, Echelon::Compagnie, None, 2, &[(100, 102)]) },
+            FormationVue { regiment: Some(0), ..f(6, Echelon::GroupeNaval, None, 0, &[(90, 92)]) },
+        ]);
+        let vu = |deplies: Vec<Noeud>| Vu { deplies: deplies.into_iter().collect(), ..Vu::default() };
+        assert_eq!(lignes(&o, &vu(Vec::new()), &[], Some(&c)), ["+armees (10)", "Sans régiment", "5! (1) Tenir"]);
+        // Tout ce qu'il faut pour voir un groupe : ses supérieures, puis la brigade et l'état-major ; la marine d'abord.
+        let au_dessus = o.au_dessus(4, Some(&c));
+        let [f3, f0] = [3, 0].map(Noeud::Formation);
+        assert_eq!(au_dessus, [f3, f0, Noeud::Commandement(1), Noeud::Commandement(0)]);
+        let v = lignes(&o, &vu(au_dessus), &[20, 21, 22], Some(&c));
+        let attendu = [
+            "-armees (10)",
+            " +marine (2)",
+            " -brigade (8)",
+            "  -0! (8) Tenir à bord de navire 90",
+            "   +1 (3) Tenir",
+            "   -3 (3) Tenir*",
+            "    4 (3) Tenir",
+            "Sans régiment",
+            "5! (1) Tenir",
+        ];
+        assert_eq!(v, attendu);
+        // Sans commandement au catalogue, par lieu.
+        assert_eq!(lignes(&o, &vu(Vec::new()), &[], None)[0], "À terre");
     }
 
     #[test]

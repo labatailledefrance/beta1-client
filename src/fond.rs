@@ -15,10 +15,10 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{Attelage, Ecarts, EtatVehicule, FeuTile, Plages, ServerMessage, TirVue, UniteVue};
 use beta1_common::tile::sections::GRID;
 
-/// Pièces de la batterie, Lambert-93 (m) : celles du scénario `roscanvel`.
+/// Pièces de la batterie, Lambert-93 (m).
 pub const PIECES: [(f64, f64); 4] =
     [(106_900.0, 6_848_370.0), (106_930.0, 6_848_330.0), (106_960.0, 6_848_290.0), (106_990.0, 6_848_250.0)];
-/// Cap des pièces (degrés, 0 = nord, sens horaire), celui du scénario : vers Roscanvel.
+/// Cap des pièces (degrés, 0 = nord, sens horaire) : vers Roscanvel.
 pub const CAP: f64 = 120.0;
 /// Temps entre deux salves (s).
 pub const SALVE: f32 = 9.0;

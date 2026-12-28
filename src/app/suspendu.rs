@@ -47,17 +47,9 @@ pub(super) fn dessiner(
     let modele = modele_de(state, GenreModele::Unite, unite.map(|u| u.id.as_str()));
     match modele.filter(|m| modeles.vehicules.a_modele(m)) {
         Some(modele) => modeles.poses.push(crate::vehicules::PoseVehicule {
-            numero: a.numero,
             // Une seconde pièce de l'hélicoptère, comme la voiture d'un train.
             voiture: 1,
-            modele,
-            centre,
-            cap,
-            echelle: 1.0,
-            vol: None,
-            tourelle: None,
-            site: None,
-            orientation: None,
+            ..crate::vehicules::PoseVehicule::new(a.numero, modele, centre, cap)
         }),
         None => gizmos.linestrip(coins.into_iter().chain([coins[0]]), crate::charte::AMI),
     }

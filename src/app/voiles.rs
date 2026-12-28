@@ -61,6 +61,7 @@ pub(super) fn dessiner(
                         pieds,
                         cap,
                         pente: 0.0,
+                        penche: Quat::IDENTITY,
                         geste,
                     });
                 }

@@ -32,6 +32,20 @@ pub(crate) fn miroir() -> Handle<Image> {
     MIROIR
 }
 
+/// Les vagues de la mer et la carte de ce qui les abrite, que lisent ses matériaux et que remplit [`crate::houle`].
+const HOULE: Handle<ShaderBuffer> = uuid_handle!("2f3f1c0a-7f4e-4b0b-9a55-6e1d6c1b7a30");
+const AGITATION: Handle<ShaderBuffer> = uuid_handle!("a4d5b6f2-1f3e-4a86-8a0a-3c2f5d9e7b11");
+
+/// Les vagues, pour un matériau de la mer.
+pub(crate) fn houle() -> Handle<ShaderBuffer> {
+    HOULE
+}
+
+/// La carte de l'agitation, pour les mêmes.
+pub(crate) fn agitation() -> Handle<ShaderBuffer> {
+    AGITATION
+}
+
 /// Le reflet de la mer est dessiné à cette image : sinon, l'eau montrerait un vieux reflet.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Miroir(pub bool);
@@ -142,6 +156,7 @@ pub struct EffetsPlugin;
 impl Plugin for EffetsPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "shaders/effets.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/houle.wesl");
         bevy::shader::load_shader_library!(app, "shaders/eau.wesl");
         bevy::shader::load_shader_library!(app, "shaders/matieres.wesl");
         // Le tampon existe avant le premier matériau, qui l'attendrait.

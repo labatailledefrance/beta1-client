@@ -1,7 +1,8 @@
 //! Interface du jeu (Bevy UI) : bandeau du haut (heure, météo, serveur),
-//! barre des affichages en bas (Commandement F1, Construction F2, Logistique
-//! F3, Dissuasion F5 ; à droite, le journal des alertes F4, l'encyclopédie F7
-//! ([`encyclopedie`]) et deux menus, Territoires et Filtres F6 : [`barre`]),
+//! barre des affichages en bas, dans l'ordre de leurs touches (Commandement F1,
+//! Construction F2, Logistique F3, Dissuasion F4 ; à droite, le journal des
+//! alertes F5 et les menus Filtres F6, Encyclopédie F7, Prévisions F8,
+//! Organigramme F9 et Territoires F10 : [`barre`]),
 //! panneaux de l'affichage courant, confirmation des ordres,
 //! retours dans le monde ([`monde`]). La logique pure est dans
 //! [`crate::commandement`].
@@ -81,19 +82,25 @@ impl Affichage {
         (Affichage::Commandement, "Commandement", "F1", Action::Commandement),
         (Affichage::Construction, "Construction", "F2", Action::Construction),
         (Affichage::Logistique, "Logistique", "F3", Action::Logistique),
-        (Affichage::Dissuasion, "Dissuasion", "F5", Action::Dissuasion),
+        (Affichage::Dissuasion, "Dissuasion", "F4", Action::Dissuasion),
     ];
 }
 
-/// Bouton de la barre des affichages : son nom et sa touche ; un onglet, ou une bascule à droite
-/// (journal des alertes, filtres d'affichage).
-fn bouton_barre(nom: &str, action: Action, touche: &str) -> impl Bundle {
-    (cadre_barre(), children![titre(nom, 24.0), options::touche_action(action, touche)])
-}
+/// À droite de la barre, dans l'ordre des touches : ce qui s'ouvre par-dessus le reste, un menu ou le journal des alertes
+/// (`None`).
+const A_DROITE: [(Option<barre::MenuBarre>, &str, &str, Action); 6] = [
+    (None, "Journal", "F5", Action::JournalAlertes),
+    (Some(barre::MenuBarre::Filtres), "Filtres", "F6", Action::Filtres),
+    (Some(barre::MenuBarre::Encyclopedie), "Encyclopédie", "F7", Action::Encyclopedie),
+    (Some(barre::MenuBarre::Previsions), "Prévisions", "F8", Action::Previsions),
+    (Some(barre::MenuBarre::Organigramme), "Organigramme", "F9", Action::Organigramme),
+    (Some(barre::MenuBarre::Territoires), "Territoires", "F10", Action::Territoires),
+];
 
-/// Bouton de la barre des affichages, vide. Barre trop étroite (petit écran, grande échelle de
-/// l'interface) : les boutons se resserrent et leur touche est rognée, aucun ne sort de l'écran.
-fn cadre_barre() -> impl Bundle {
+/// Bouton de la barre des affichages : son nom et sa touche ; un onglet, ou une bascule à droite
+/// (journal des alertes, menus). Barre trop étroite (petit écran, grande échelle de l'interface) : les
+/// boutons se resserrent et leur touche est rognée, aucun ne sort de l'écran.
+fn bouton_barre(nom: &str, action: Action, touche: &str) -> impl Bundle {
     (
         RelativeCursorPosition::default(),
         Node {
@@ -108,6 +115,7 @@ fn cadre_barre() -> impl Bundle {
         },
         BackgroundColor(CADRE),
         BorderColor::all(TRAIT),
+        children![titre(nom, 24.0), options::touche_action(action, touche)],
     )
 }
 
@@ -618,20 +626,14 @@ fn poser_barre(commands: &mut Commands) {
             for (a, nom, t, action) in Affichage::TOUS {
                 b.spawn((Onglet(a), bouton_barre(nom, action, t)));
             }
-            // À droite : le journal des alertes et les menus, qui s'ouvrent par-dessus. Chaque
-            // territoire a sa touche, montrée dans le menu.
             b.spawn(Node { flex_grow: 1.0, ..default() });
-            let organigramme = bouton_barre("Organigramme", Action::Organigramme, "F9");
-            b.spawn((barre::BoutonMenu(barre::MenuBarre::Organigramme), organigramme));
-            b.spawn((alertes::BoutonJournal, bouton_barre("Journal", Action::JournalAlertes, "F4")));
-            let encyclopedie = bouton_barre("Encyclopédie", Action::Encyclopedie, "F7");
-            b.spawn((barre::BoutonMenu(barre::MenuBarre::Encyclopedie), encyclopedie));
-            let previsions = bouton_barre("Prévisions", Action::Previsions, "F8");
-            b.spawn((barre::BoutonMenu(barre::MenuBarre::Previsions), previsions));
-            let territoires = (cadre_barre(), children![titre("Territoires", 24.0)]);
-            b.spawn((barre::BoutonMenu(barre::MenuBarre::Territoires), territoires));
-            let filtres = bouton_barre("Filtres", Action::Filtres, "F6");
-            b.spawn((barre::BoutonMenu(barre::MenuBarre::Filtres), filtres));
+            for (menu, nom, t, action) in A_DROITE {
+                let bouton = bouton_barre(nom, action, t);
+                match menu {
+                    Some(m) => b.spawn((barre::BoutonMenu(m), bouton)),
+                    None => b.spawn((alertes::BoutonJournal, bouton)),
+                };
+            }
         });
 }
 

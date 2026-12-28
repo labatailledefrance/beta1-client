@@ -640,7 +640,7 @@ impl<'a> Contexte<'a> {
     fn mer_autour<const N: usize>(&self, p: Pos, distances: [f32; N]) -> impl Iterator<Item = Option<bool>> {
         let directions = (0..16).map(|k| (k as f32 * std::f32::consts::TAU / 16.0).sin_cos());
         let autour = directions.flat_map(move |(y, x)| distances.map(|r| [x * r, y * r]));
-        autour.chain([[0.0; 2]]).map(move |d| self.terrain.altitude(p.offset(d)).map(|h| h <= 0.5))
+        autour.chain([[0.0; 2]]).map(move |d| self.terrain.en_mer(p.offset(d)))
     }
 
     /// Que de la mer à un kilomètre à la ronde ; faux tant que le relief n'est pas connu.

@@ -1,4 +1,4 @@
-//! Bruits de fond sans boucle audible : le vent, fabriqué en continu, et les nappes (vagues,
+//! Bruits de fond sans boucle audible : le vent, fabriqué en continu, et les nappes (ressac, houle,
 //! pluie, oiseaux, foule, incendie), un enregistrement court dont on enchaîne des morceaux pris
 //! au hasard, en fondu. Relire un fichier de quelques secondes bout à bout s'entend : le
 //! raccord claque et l'oreille reconnaît le motif.

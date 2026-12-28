@@ -46,16 +46,9 @@ fn dessiner(
             let modele = genre.and_then(|g| g.voitures.get(k)).map(|x| x.modele.as_str());
             if let Some(modele) = modele.filter(|m| relief.is_some() && vehicules.a_modele(m)) {
                 poses.0.push(PoseVehicule {
-                    numero: t.numero,
                     voiture: k as u8,
-                    modele: modele.to_owned(),
-                    centre,
-                    cap: 0.0,
-                    echelle: 1.0,
-                    vol: None,
-                    tourelle: None,
-                    site: None,
                     orientation: Some(orientation),
+                    ..PoseVehicule::new(t.numero, modele.to_owned(), centre, 0.0)
                 });
             } else {
                 gizmos.linestrip(contour(paire, 0.0), trait_);

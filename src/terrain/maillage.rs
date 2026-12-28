@@ -189,14 +189,11 @@ fn oublier(
     }
 }
 
-/// Matériau du sol des tiles qui viennent d'arriver ; une tile côtière y prend sa marée.
+/// Matériau du sol des tiles qui viennent d'arriver.
 fn habiller(t: &mut Terrain, mats_sol: &mut Assets<MatSol>, images: &mut Assets<Image>) {
     for tuile in t.tiles.values_mut() {
-        let Tuile::Prete { classes, mat_sol: mat_sol @ None, estran, maree, .. } = tuile else { continue };
+        let Tuile::Prete { classes, mat_sol: mat_sol @ None, .. } = tuile else { continue };
         let Some(cl) = classes.take() else { continue };
-        if !estran.is_empty() {
-            *maree = Some((cl.clone().into_boxed_slice(), usize::MAX));
-        }
         let i = images.add(image_classes(cl));
         let base =
             StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.1, ..default() };
@@ -268,13 +265,18 @@ fn faire_relief(
         routes_maillees,
         creuse,
         roussi,
+        etendue,
         ..
     }) = t.tiles.get_mut(&id)
     else {
         return 0;
     };
     let abaisse = crate::crateres::abaisser(id, sol, n, &creuse.plaques);
-    let maillage = crate::crateres::mailler(abaisse.as_ref().unwrap_or(sol), n, JUPE, creuse.trous.as_deref());
+    // Au large, la surface de la mer suffit : son fond, sous les creux de la houle, la percerait.
+    let sol = abaisse.as_ref().unwrap_or(sol);
+    let saut = relief::saut(n);
+    let large = |c: (usize, usize)| etendue.as_ref().is_some_and(|e| e.couvre(saut, c)) && sol.au_fond(saut, c);
+    let maillage = crate::crateres::mailler(sol, n, JUPE, creuse.trous.as_deref(), |c| !large(c));
     creuse.refait(n);
     let sommets = maillage.positions.len();
     let h = meshes.add(mesh(maillage));
@@ -337,7 +339,7 @@ pub(super) fn image_grain(g: grain::Tableau) -> Image {
 }
 
 /// Image de la carte des classes du sol : `R8Uint`, lue texel par texel.
-pub(super) fn image_classes(classes: Vec<u8>) -> Image {
+fn image_classes(classes: Vec<u8>) -> Image {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let c = sol::COTE as u32;
     Image::new(
@@ -424,9 +426,8 @@ mod tests {
         assert_eq!(poses(&mut w), (2, 2, 1));
         w.run_system_once(mailler).unwrap();
         assert_eq!(poses(&mut w), (2, 2, 1), "rien à refaire");
-        // Une tile côtière attend sa marée.
-        let t = w.resource::<Terrain>();
-        assert!(matches!(t.tiles.get(&tile_en(146)), Some(Tuile::Prete { maree: Some((_, usize::MAX)), .. })));
+        // La mer y vient : elle est de celles que la mer couvrira.
+        assert_eq!(w.resource::<Terrain>().cotieres().map(|c| c.tile).collect::<Vec<_>>(), [tile_en(146)]);
         // Le point visé part au loin : données, entités, maillages et images rendus.
         w.resource_mut::<VueRes>().0 = Some(Vue::new(centre(tile_en(400))));
         w.run_system_once(mailler).unwrap();

@@ -276,7 +276,7 @@ impl Edition {
             for (lieu, cap, d) in objets {
                 let id = doc.ajouter(*lieu, d)?;
                 if id.genre.a_un_cap() && *cap != 0.0 {
-                    doc.tourner(id, *cap)?;
+                    doc.poser_au_cap(id, *cap)?;
                 }
                 ids.push(id);
             }

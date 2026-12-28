@@ -16,7 +16,7 @@ use super::placement::troupes;
 use super::types::Types;
 use crate::app::{TRACES, pied, sol};
 use crate::terrain::Terrain;
-use crate::vehicules::{PoseVehicule, SITE_ROUTE, VehiculesRes, Vol};
+use crate::vehicules::{PoseVehicule, VehiculesRes, Vol};
 
 /// Rayon dégagé de zombies au départ autour d'un groupe quand le fichier n'en donne pas (m), comme au serveur.
 pub(super) const RAYON_DEGAGE: f64 = 50.0;
@@ -84,8 +84,8 @@ impl Dessin<'_, '_, '_, '_> {
         match detail {
             Detail::Groupe { rayon_degage, .. } | Detail::Formation { rayon_degage, .. } => {
                 let troupes = troupes(self.catalogue, self.types, detail, p, cap);
-                for (k, (unite, q)) in troupes.iter().enumerate() {
-                    self.membre(&(cle, k), unite, *q, radians, couleur);
+                for (k, (unite, q, cap)) in troupes.iter().enumerate() {
+                    self.membre(&(cle, k), unite, *q, cap_radians(*cap), couleur);
                 }
                 // Le point de l'objet : une croix ; choisi, son enveloppe et ce qu'il dégage de zombies.
                 let r = (4.0 * px).max(1.0);
@@ -93,7 +93,7 @@ impl Dessin<'_, '_, '_, '_> {
                 self.gizmos.line(c - Vec3::Y * r, c + Vec3::Y * r, couleur);
                 if choisi {
                     self.liens(p, cap, detail, couleur.with_alpha(0.5));
-                    let enveloppe = troupes.iter().map(|(_, q)| q.distance(p)).fold(0.0f32, f32::max);
+                    let enveloppe = troupes.iter().map(|(_, q, _)| q.distance(p)).fold(0.0f32, f32::max);
                     let degage = rayon_degage.unwrap_or(RAYON_DEGAGE) as f32;
                     // Le rayon part de chaque groupe : celui d'une formation déborde d'autant son enveloppe.
                     let degage = if matches!(detail, Detail::Formation { .. }) { enveloppe + degage } else { degage };
@@ -123,18 +123,8 @@ impl Dessin<'_, '_, '_, '_> {
                 let t = self.types.navires.get(genre);
                 let (longueur, largeur) = t.map_or((20.0, 6.0), |t| (t.longueur, t.largeur));
                 if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
-                    self.poses.push(PoseVehicule {
-                        numero: numero((cle, &modele)),
-                        voiture: 0,
-                        modele,
-                        centre: self.pied(p),
-                        cap: radians,
-                        echelle: 1.0,
-                        vol: None,
-                        tourelle: None,
-                        site: None,
-                        orientation: None,
-                    });
+                    let centre = self.pied(p);
+                    self.poses.push(PoseVehicule::new(numero((cle, &modele)), modele, centre, radians));
                 }
                 let (l, b) = ((longueur / 2.0).max(4.0 * px), (largeur / 2.0).max(2.0 * px));
                 let coque = [(l, 0.0), (l * 0.7, b), (-l, b), (-l, -b), (l * 0.7, -b), (l, 0.0)];
@@ -215,18 +205,8 @@ impl Dessin<'_, '_, '_, '_> {
         let (px, c) = (self.v.echelle, pied + Vec3::Z * TRACES);
         let t = self.types.aeronefs.get(genre);
         if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
-            self.poses.push(PoseVehicule {
-                numero: numero((cle, &modele)),
-                voiture: 0,
-                modele,
-                centre: pied,
-                cap: radians,
-                echelle: 1.0,
-                vol: Some(Vol::POSE),
-                tourelle: None,
-                site: None,
-                orientation: None,
-            });
+            let pose = PoseVehicule::new(numero((cle, &modele)), modele, pied, radians);
+            self.poses.push(PoseVehicule { vol: Some(Vol::POSE), ..pose });
         } else {
             let r = (6.0 * px).max(7.0);
             self.gizmos.circle(Isometry3d::from_translation(c), r, couleur).resolution(24);
@@ -248,18 +228,11 @@ impl Dessin<'_, '_, '_, '_> {
         let (px, c) = (self.v.echelle, self.sol(p));
         let t = self.types.unites.get(unite);
         if let Some(modele) = self.modele(t.and_then(|t| t.modele.as_ref())) {
-            self.poses.push(PoseVehicule {
-                numero: numero((cle, &modele)),
-                voiture: 0,
-                modele,
-                centre: self.pied(p),
-                cap: radians,
-                echelle: 1.0,
-                vol: None,
-                tourelle: None,
-                site: t.filter(|t| t.artillerie).map(|_| SITE_ROUTE),
-                orientation: None,
-            });
+            let sur_la_pente = |g| crate::app::pose_au_sol(self.relief, g, p, radians);
+            let (releve, penche) = t.filter(|t| t.vehicule).map_or((0.0, Quat::IDENTITY), |t| sur_la_pente(t.gabarit));
+            let centre = self.pied(p) + Vec3::Z * releve;
+            let pose = PoseVehicule::new(numero((cle, &modele)), modele, centre, radians);
+            self.poses.push(PoseVehicule { penche, ..pose });
         } else if let Some(t) = t.filter(|t| t.vehicule) {
             // Gabarit au sol, au cap du groupe (comme au déploiement).
             let [l, w] = t.gabarit.map(|x| x.max(4.0 * px) / 2.0);
@@ -273,7 +246,11 @@ impl Dessin<'_, '_, '_, '_> {
 
     /// Traits du commandement d'une formation à chacune de ses subordonnées : qui dépend de qui.
     fn liens(&mut self, p: Pos, cap: u8, detail: &Detail, couleur: Color) {
-        let Detail::Formation { modele, .. } = detail else { return };
+        // Ses groupes placés un par un, le dispositif ne dit plus rien.
+        let Detail::Formation { modele, places, .. } = detail else { return };
+        if !places.is_empty() {
+            return;
+        }
         let Some((c, t)) = self.catalogue.zip(self.types.formations.get(modele)) else { return };
         let Some(d) = deploiement(c, t.indice, p, cap) else { return };
         let chef = self.sol(d.commandement) + Vec3::Z * 0.5;

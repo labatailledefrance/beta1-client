@@ -7,6 +7,9 @@
 //! (`Affichage::modele`). Sans modèle (fichier absent, type sans modèle) ou
 //! sur la carte, les traits de `dessiner` restent.
 //!
+//! Un véhicule épouse le sol, et ses roues et ses chenilles tournent de ce qu'il avance ([`crate::roulage`],
+//! [`crate::roues`]).
+//!
 //! Aéronefs animés d'après leur mouvement récent ([`Mouvement`]) : roulis en
 //! virage (inclinaison d'un virage coordonné, tan φ = v ω / g), tangage (piqué
 //! d'un hélicoptère qui avance, assiette d'un avion qui monte ou descend),
@@ -30,6 +33,8 @@ use crate::extrapolation::Mouvement;
 use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMaillage, Texture};
 use crate::rendu::{MATIERE_PEINTE, MatModele, mat_modele};
 use crate::reseau::Requetes;
+use crate::roues::{Essieux, derouler, forme, phase};
+use crate::roulage::Roulage;
 
 /// Niveau lointain au-delà de cette distance de la caméra (m, à l'échelle du modèle)…
 pub(crate) const LOIN: f32 = 350.0;
@@ -42,7 +47,7 @@ const VITESSE_QUEUE: f32 = 27.0;
 const MISE_EN_REGIME: f32 = 4.0;
 const RALENTI: f32 = 12.0;
 /// Constante de temps du lissage du roulis et du tangage (s).
-const LISSAGE: f32 = 0.6;
+const LISSAGE: f32 = 0.35;
 /// Roulis au plus (rad) : avion, hélicoptère.
 const ROULIS_AVION: f32 = 1.05;
 const ROULIS_HELICO: f32 = 0.45;
@@ -51,6 +56,8 @@ const PIQUE_PAR_MS: f32 = 0.0025;
 const PIQUE_MAX: f32 = 0.2;
 /// Assiette d'un avion au plus (rad).
 const ASSIETTE_MAX: f32 = 0.45;
+/// Un hélicoptère pique du nez pour prendre de la vitesse, et se cabre pour freiner, au plus (rad).
+const CABRE_MAX: f32 = 0.3;
 /// Postcombustion : pendant le roulage au décollage et le début de la montée (s).
 const POSTCOMBUSTION: f32 = 20.0;
 /// Train : sorti sous cette hauteur au-dessus du sol ou de la mer (m), et durée de la manœuvre (s).
@@ -84,8 +91,11 @@ pub struct Vol {
 
 impl Vol {
     /// Un aéronef posé, immobile.
-    pub const POSE: Vol =
-        Vol { phase: PhaseVol::Pose, mouvement: Mouvement { vitesse: 0.0, vz: 0.0, virage: 0.0 }, hauteur: 0.0 };
+    pub const POSE: Vol = Vol {
+        phase: PhaseVol::Pose,
+        mouvement: Mouvement { vitesse: 0.0, vz: 0.0, virage: 0.0, pousse: 0.0 },
+        hauteur: 0.0,
+    };
 
     /// Posé, ou sur la piste.
     fn au_sol(&self) -> bool {
@@ -113,12 +123,41 @@ pub struct PoseVehicule {
     pub vol: Option<Vol>,
     /// Cap de la tourelle (rad, repère de la carte), si le véhicule en a une.
     pub tourelle: Option<f32>,
-    /// Hausse du canon (rad, au-dessus de l'horizontale de la caisse) ; `None` : la pose du
-    /// modèle. Une pièce d'artillerie : [`SITE_ROUTE`] en route, [`SITE_TIR`] en batterie.
+    /// Site du canon (rad, au-dessus de l'horizontale de la caisse) : [`SITE_TIR`] pour une pièce d'artillerie qui tire ;
+    /// `None` : la pose du modèle.
     pub site: Option<f32>,
-    /// Orientation imposée (munition en vol, sur sa trajectoire ; navire qui gîte), au lieu du cap ; le modèle
-    /// est alors posé par son centre, sans être relevé sur des roues.
+    /// Orientation imposée (munition en vol, sur sa trajectoire), au lieu du cap ; le modèle est alors posé par son centre,
+    /// sans être relevé sur des roues.
     pub orientation: Option<Quat>,
+    /// Inclinaison de ce qui le porte, dans le repère du rendu : la pente du sol, le pont d'un navire, la houle.
+    pub penche: Quat,
+    /// Véhicule qui roule : ce qu'ont fait ses roues et ses chenilles.
+    pub roulage: Option<Roulage>,
+}
+
+impl PoseVehicule {
+    /// D'un seul tenant, au repos, à sa taille et à plat.
+    pub fn new(numero: u32, modele: String, centre: Vec3, cap: f32) -> PoseVehicule {
+        PoseVehicule {
+            numero,
+            voiture: 0,
+            modele,
+            centre,
+            cap,
+            echelle: 1.0,
+            vol: None,
+            tourelle: None,
+            site: None,
+            orientation: None,
+            penche: Quat::IDENTITY,
+            roulage: None,
+        }
+    }
+
+    /// Orientation de sa caisse (+X avant, +Y gauche).
+    pub(crate) fn rotation(&self) -> Quat {
+        self.orientation.unwrap_or_else(|| self.penche * Quat::from_rotation_z(self.cap))
+    }
 }
 
 /// Rang de l'épave d'un aéronef : noircie, affaissée sur le flanc (G-05).
@@ -130,10 +169,7 @@ const AFFAISSEE: f32 = 0.7;
 /// Couleur de la suie, sur les matériaux d'une épave.
 const SUIE: [f32; 3] = [0.13, 0.12, 0.11];
 
-/// Hausse du canon d'une pièce d'artillerie en route : le tube passe au-dessus de la cabine
-/// (CAESAR : 16° au moins).
-pub const SITE_ROUTE: f32 = 17.0 * std::f32::consts::PI / 180.0;
-/// Hausse du canon d'une pièce d'artillerie qui tire.
+/// Site du canon d'une pièce d'artillerie qui tire.
 pub const SITE_TIR: f32 = 45.0 * std::f32::consts::PI / 180.0;
 
 /// Animation d'un aéronef, d'une image à l'autre.
@@ -184,7 +220,12 @@ impl Anim {
                     incline.clamp(-ROULIS_AVION, ROULIS_AVION),
                     m.vz.atan2(m.vitesse.max(1.0)).clamp(-ASSIETTE_MAX, ASSIETTE_MAX),
                 ),
-                _ => (incline.clamp(-ROULIS_HELICO, ROULIS_HELICO), -(m.vitesse * PIQUE_PAR_MS).min(PIQUE_MAX)),
+                _ => {
+                    // En palier, le rotor pousse de g : l'accélération est la pente de son disque.
+                    let elan = (m.pousse / G).atan().clamp(-CABRE_MAX, CABRE_MAX);
+                    let pique = (m.vitesse * PIQUE_PAR_MS).min(PIQUE_MAX) + elan;
+                    (incline.clamp(-ROULIS_HELICO, ROULIS_HELICO), -pique)
+                }
             }
         };
         let k = 1.0 - (-dt / LISSAGE).exp();
@@ -216,6 +257,8 @@ pub(crate) struct ModelePret {
     pub materiaux: Vec<Handle<MatModele>>,
     /// Les mêmes, couverts de suie, pour l'épave d'un aéronef ; vide : il n'en laisse pas.
     noircis: Vec<Handle<MatModele>>,
+    /// Pour chaque chenille, son rang parmi les pièces, et ses maillages de près à chaque phase.
+    chenilles: Vec<(usize, Vec<Vec<MaillagePret>>)>,
 }
 
 impl ModelePret {
@@ -229,11 +272,24 @@ impl ModelePret {
 /// Un sous-maillage envoyé au GPU et l'indice de son matériau.
 pub(crate) type MaillagePret = (Handle<Mesh>, usize);
 
-/// Un modèle au repos, pour l'aperçu de l'interface ou un monument : maillages et matériaux, et les
-/// coins de sa boîte (m, repère du modèle).
-pub(crate) type AuRepos = (Vec<(Handle<Mesh>, Handle<MatModele>)>, [Vec3; 2]);
+/// Un modèle au repos, pour l'aperçu de l'interface ou un monument : maillages, matériaux et places, et les coins de sa
+/// boîte (m, repère du modèle).
+pub(crate) type AuRepos = (Vec<(Handle<Mesh>, Handle<MatModele>, Transform)>, [Vec3; 2]);
 
-/// Envoie au GPU les maillages et les textures d'un modèle lu.
+/// Chenilles d'un modèle : rang parmi ses pièces, et maillages de près à chaque phase ([`derouler`]).
+type Deroulees = Vec<(usize, Vec<Vec<SousMaillage>>)>;
+
+fn deroulees(m: &Modele) -> Deroulees {
+    let chenilles = m.pieces.iter().enumerate().filter_map(|(k, p)| Some((k, p, p.courroie.as_ref()?)));
+    chenilles.map(|(k, p, c)| (k, derouler(c, &p.niveaux[0]))).collect()
+}
+
+/// Envoie au GPU les maillages d'un niveau.
+fn envoyer(niveau: &[SousMaillage], meshes: &mut Assets<Mesh>) -> Vec<MaillagePret> {
+    niveau.iter().map(|s| (meshes.add(maillage(s)), s.materiau)).collect()
+}
+
+/// Envoie au GPU les maillages et les textures d'un modèle lu, sans le défilement de ses chenilles.
 pub(crate) fn preparer(
     mut modele: Modele,
     meshes: &mut Assets<Mesh>,
@@ -266,12 +322,13 @@ pub(crate) fn preparer(
             mats.add(mat_modele(materiau, MATIERE_PEINTE))
         })
         .collect();
-    let maillages = modele
-        .pieces
-        .iter()
-        .map(|p| [0, 1].map(|n| p.niveaux[n].iter().map(|s| (meshes.add(maillage(s)), s.materiau)).collect()))
-        .collect();
-    ModelePret { modele, meshes: maillages, materiaux, noircis }
+    let mut maillages: Vec<[Vec<MaillagePret>; 2]> = Vec::with_capacity(modele.pieces.len());
+    for (k, p) in modele.pieces.iter().enumerate() {
+        // Des roues d'une même forme se partagent un maillage : elles se dessinent ensemble.
+        let deja = maillages.get(forme(p, k)).cloned();
+        maillages.push(deja.unwrap_or_else(|| [0, 1].map(|n| envoyer(&p.niveaux[n], meshes))));
+    }
+    ModelePret { modele, meshes: maillages, materiaux, noircis, chenilles: Vec::new() }
 }
 
 /// Texture d'un modèle : répétée (chenilles, grilles), mipmaps et filtrage anisotrope.
@@ -321,12 +378,15 @@ struct Geometrie {
     boite: [Vec3; 2],
     /// Moitié de sa longueur (m).
     demi: f32,
-    /// Tuyères : centre de l'arrière du modèle (m) et écart entre les deux (m).
+    /// Tuyères : centre de l'arrière du modèle (m), et de combien chacune s'en écarte (m) ; 0 : une seule, dans l'axe.
     tuyeres: [f32; 3],
     ecart: f32,
-    /// Bouche du canon : la première pièce de rôle canon, et le bout de son tube sur son axe
-    /// (sommet le plus en avant, à la hauteur du pivot ; repère du modèle).
+    /// Bouche du canon : la première pièce de rôle canon, et le bout de son tube (repère du modèle).
     bouche: Option<(usize, [f32; 3])>,
+    /// Site de ce tube dans la pose du modèle (rad).
+    repos: f32,
+    /// Ses essieux, s'il a des roues mobiles.
+    essieux: Option<Essieux>,
 }
 
 impl Geometrie {
@@ -338,43 +398,53 @@ impl Geometrie {
     fn de(m: &Modele) -> Geometrie {
         let points = || m.points(0);
         let bas = points().map(|p| p[2]).fold(f32::MAX, f32::min);
-        let boite = points().map(|p| Vec3::from(*p)).fold([Vec3::MAX, Vec3::MIN], |[a, b], p| [a.min(p), b.max(p)]);
+        let boite = points().map(Vec3::from).fold([Vec3::MAX, Vec3::MIN], |[a, b], p| [a.min(p), b.max(p)]);
         let (derriere, devant) = points().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
         // Fuselage : les points proches de l'axe (ni ailes ni empennages latéraux) et
         // dans la moitié basse de cette tranche (pas la dérive, qui recule plus loin
         // que les tuyères sur un Rafale).
-        let axe: Vec<&[f32; 3]> = points().filter(|p| p[1].abs() < AXE).collect();
+        let axe: Vec<[f32; 3]> = points().filter(|p| p[1].abs() < AXE).collect();
         let zb = axe.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
         let zh = axe.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
-        let fuselage: Vec<&[f32; 3]> = axe.into_iter().filter(|p| p[2] <= zb + (zh - zb) * 0.5).collect();
+        let fuselage: Vec<[f32; 3]> = axe.into_iter().filter(|p| p[2] <= zb + (zh - zb) * 0.5).collect();
         let arriere = fuselage.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
         // Tuyères : centre des points du fuselage à moins de 50 cm de son extrémité arrière.
-        let fond: Vec<&&[f32; 3]> = fuselage.iter().filter(|p| p[0] < arriere + 0.5).collect();
+        let fond: Vec<&[f32; 3]> = fuselage.iter().filter(|p| p[0] < arriere + 0.5).collect();
         let n = fond.len().max(1) as f32;
         let y = fond.iter().map(|p| p[1]).sum::<f32>() / n;
         let z = fond.iter().map(|p| p[2]).sum::<f32>() / n;
         let large = fond.iter().map(|p| (p[1] - y).abs()).fold(0.0, f32::max);
         let fini = |x: f32| if x.is_finite() { x } else { 0.0 };
-        let bouche = m.pieces.iter().enumerate().find(|(_, p)| p.role == Role::Canon && !p.niveaux[0].is_empty()).map(
-            |(k, p)| {
-                let bout =
-                    p.niveaux[0].iter().flat_map(|s| s.positions.iter()).map(|q| q[0]).fold(p.pivot[0], f32::max);
-                (k, [bout, p.pivot[1], p.pivot[2]])
-            },
-        );
+        let canon = m.pieces.iter().enumerate().find(|(_, p)| p.role == Role::Canon && !p.niveaux[0].is_empty());
+        let bouche = canon.map(|(k, p)| (k, bout(p)));
+        let repos = canon.zip(bouche).map_or(0.0, |((_, p), (_, b))| (b[2] - p.pivot[2]).atan2(b[0] - p.pivot[0]));
         Geometrie {
             bas: fini(bas),
             boite,
             demi: fini((devant - derriere) * 0.5),
             tuyeres: [fini(arriere), fini(y), fini(z)],
-            ecart: (large * 0.5).clamp(0.3, 0.8),
+            ecart: if large < UNE_TUYERE { 0.0 } else { (large * 0.5).min(0.8) },
             bouche,
+            repos,
+            essieux: Essieux::de(m),
         }
     }
 }
 
 /// Demi-largeur de la tranche du fuselage autour de l'axe (m).
 const AXE: f32 = 1.2;
+/// Un arrière de fuselage de moins de cette demi-largeur (m) n'a qu'une tuyère.
+const UNE_TUYERE: f32 = 0.75;
+/// Longueur du tube (m), au bout, dont le milieu est la bouche.
+const BOUCHE: f32 = 0.15;
+
+/// Bout du tube du canon `p` : le milieu de ses points les plus en avant.
+fn bout(p: &Piece) -> [f32; 3] {
+    let points = || p.niveaux[0].iter().flat_map(|s| &s.positions).map(|q| Vec3::from(*q));
+    let avant = points().map(|q| q.x).fold(f32::MIN, f32::max);
+    let (somme, n) = points().filter(|q| q.x > avant - BOUCHE).fold((Vec3::ZERO, 0.0), |(s, n), q| (s + q, n + 1.0));
+    (somme / f32::max(n, 1.0)).into()
+}
 
 /// Une pièce posée : son entité (qui tourne autour du pivot), et les entités de
 /// ses sous-maillages du niveau affiché.
@@ -382,8 +452,8 @@ type PiecePosee = (Entity, Vec<Entity>);
 /// Un véhicule posé : racine, pièces, niveau affiché.
 type Pose = (Entity, Vec<PiecePosee>, usize);
 
-/// Lecture d'un fichier de modèle, en tâche de fond : nom demandé, modèles lus.
-type Lecture = Task<(String, Result<Modeles, String>)>;
+/// Lecture d'un fichier de modèle, en tâche de fond : nom demandé, le modèle de ce nom s'il y est.
+type Lecture = Task<(String, Result<Option<(Modele, Deroulees)>, String>)>;
 
 #[derive(Resource, Default)]
 pub struct VehiculesRes {
@@ -401,15 +471,15 @@ pub struct VehiculesRes {
     anims: HashMap<u32, Anim>,
     /// Angle dessiné de la tourelle par rapport à la caisse (rad), lissé.
     tourelles: HashMap<u32, f32>,
-    /// Hausse dessinée du canon (rad), lissée.
+    /// De combien le canon est dessiné levé au-dessus de la pose du modèle (rad), lissé.
     sites: HashMap<u32, f32>,
-    /// Bouche du canon des véhicules qui ont une hausse (repère du rendu), à cette image.
+    /// Bouche du canon des véhicules posés (repère du rendu), à cette image.
     bouches: HashMap<u32, Vec3>,
     flammes: HashMap<u32, Entity>,
 }
 
 impl VehiculesRes {
-    /// Bouche du canon d'un véhicule posé avec une hausse (repère du rendu) : là où part le coup.
+    /// Bouche du canon d'un véhicule posé (repère du rendu) : là où part le coup.
     pub(crate) fn bouche(&self, numero: u32) -> Option<Vec3> {
         self.bouches.get(&numero).copied()
     }
@@ -432,9 +502,14 @@ impl VehiculesRes {
     /// Le modèle `nom` au repos, au niveau de détail `niveau`, s'il est prêt.
     pub(crate) fn niveau(&self, nom: &str, niveau: usize) -> Option<AuRepos> {
         let (pret, g) = self.prets.get(nom)?;
-        let maillages = pret.meshes.iter().filter_map(|niveaux| niveaux.get(niveau)).flatten();
         let materiau = |k: usize| pret.materiaux.get(k).cloned().unwrap_or_default();
-        Some((maillages.map(|(h, k)| (h.clone(), materiau(*k))).collect(), g.boite))
+        let place = |p: &Piece| p.roue.zip(g.essieux).map(|(r, e)| e.poser(p.pivot, r, &Roulage::default()));
+        let mut maillages = Vec::new();
+        for (p, niveaux) in pret.modele.pieces.iter().zip(&pret.meshes) {
+            let place = place(p).unwrap_or_default();
+            maillages.extend(niveaux.get(niveau)?.iter().map(|(h, k)| (h.clone(), materiau(*k), place)));
+        }
+        Some((maillages, g.boite))
     }
 
     /// Le modèle `nom` est-il prêt à être affiché ? S'il ne l'est pas, il est
@@ -457,12 +532,21 @@ impl VehiculesRes {
     pub(crate) fn preter(&mut self, nom: &str, hauteur: f32) {
         let s = SousMaillage { positions: vec![[0.0; 3], [0.0, 0.0, hauteur]], ..SousMaillage::default() };
         let niveaux = [vec![s.clone()], vec![s]];
-        let piece = Piece { role: Role::Caisse, axe: 2, parent: None, pivot: [0.0; 3], sens: 1.0, niveaux };
+        let piece = Piece {
+            role: Role::Caisse,
+            axe: 2,
+            parent: None,
+            pivot: [0.0; 3],
+            sens: 1.0,
+            roue: None,
+            courroie: None,
+            niveaux,
+        };
         let modele =
             Modele { nom: nom.to_owned(), genre: Genre::Terrestre, materiaux: Vec::new(), pieces: vec![piece] };
         let geometrie = Geometrie::de(&modele);
         let meshes = vec![[0, 1].map(|_| vec![(Handle::default(), 0)])];
-        let pret = ModelePret { modele, meshes, materiaux: Vec::new(), noircis: Vec::new() };
+        let pret = ModelePret { modele, meshes, materiaux: Vec::new(), noircis: Vec::new(), chenilles: Vec::new() };
         self.prets.insert(nom.to_owned(), (pret, geometrie));
     }
 
@@ -529,7 +613,8 @@ fn charger(
                 let octets = rep.octets;
                 let tache = AsyncComputeTaskPool::get().spawn(async move {
                     let lu = Modeles::lire(&octets);
-                    (nom, lu)
+                    let lu = lu.map(|m| m.modeles.into_iter().find(|m| m.nom == nom));
+                    (nom, lu.map(|m| m.map(|m| (deroulees(&m), m)).map(|(d, m)| (m, d))))
                 });
                 v.lectures.push(tache);
             }
@@ -543,11 +628,13 @@ fn charger(
             continue;
         };
         drop(v.lectures.swap_remove(i));
-        match lu.map(|m| m.modeles.into_iter().find(|m| m.nom == nom)) {
-            Ok(Some(m)) => {
+        match lu {
+            Ok(Some((m, chenilles))) => {
                 let geometrie = Geometrie::de(&m);
                 info!("modèle « {nom} » : {} pièces, {} matériaux", m.pieces.len(), m.materiaux.len());
-                let pret = preparer(m, &mut meshes, &mut images, &mut mats);
+                let mut pret = preparer(m, &mut meshes, &mut images, &mut mats);
+                let mut phases = |x: Vec<Vec<SousMaillage>>| x.iter().map(|n| envoyer(n, &mut meshes)).collect();
+                pret.chenilles = chenilles.into_iter().map(|(k, x)| (k, phases(x))).collect();
                 v.prets.insert(nom, (pret, geometrie));
             }
             Ok(None) => warn!("modèle « {nom} » absent de son fichier : en traits"),
@@ -569,6 +656,21 @@ fn poser_niveau(
             commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(pret.materiau(voiture, *m)), ChildOf(piece))).id()
         })
         .collect()
+}
+
+/// Change de niveau de détail : les sous-maillages de chaque pièce sont reposés.
+fn changer_niveau(
+    commands: &mut Commands,
+    pret: &ModelePret,
+    (voiture, niveau): (u8, usize),
+    pieces: &mut [PiecePosee],
+) {
+    for (k, (e, sous)) in pieces.iter_mut().enumerate() {
+        for x in sous.drain(..) {
+            commands.entity(x).despawn();
+        }
+        *sous = poser_niveau(commands, pret, (voiture, k, niveau), *e);
+    }
 }
 
 /// Écart d'angle de `a` à `b`, dans ]-π, π].
@@ -596,16 +698,19 @@ fn jambe(pivot: [f32; 3], axe: u8, repli: f32) -> Transform {
 struct Mobiles {
     /// Cap de la tourelle par rapport à la caisse (rad).
     tourelle: Option<f32>,
-    /// Hausse du canon (rad).
+    /// De combien le canon se lève au-dessus de la pose du modèle (rad).
     site: Option<f32>,
     anim: Anim,
+    roulage: Roulage,
+    essieux: Option<Essieux>,
 }
 
 impl Mobiles {
     /// Pose de la pièce `k` dans le repère de sa parente ; `None` : elle garde la sienne.
     fn pose(&self, k: usize, piece: &Piece) -> Option<Transform> {
         let angle = match piece.role {
-            Role::Caisse => return None,
+            Role::Caisse | Role::Chenille => return None,
+            Role::Roue => return Some(self.essieux?.poser(piece.pivot, piece.roue?, &self.roulage)),
             Role::Tourelle => self.tourelle?,
             // Axe Y, vers la gauche : un angle négatif lève la bouche.
             Role::Canon => -self.site?,
@@ -617,22 +722,33 @@ impl Mobiles {
         };
         Some(autour(piece.pivot, piece.axe, angle))
     }
+
+    /// Met les pièces du `modele`, affiché à ce `niveau`, à leur pose ; de loin, ses roues sont fondues dans sa caisse.
+    fn mouvoir(&self, (modele, niveau): (&Modele, usize), pieces: &[PiecePosee], places: &mut Places) {
+        let montrees = modele.pieces.iter().enumerate().filter(|(_, p)| niveau == 0 || p.role != Role::Roue);
+        for (k, piece) in montrees {
+            if let Some(pose) = self.pose(k, piece)
+                && let Ok(mut tr) = places.get_mut(pieces[k].0)
+            {
+                *tr = pose;
+            }
+        }
+    }
 }
 
 /// Où est la racine d'un modèle dont le point le plus bas est à `bas` : son centre, relevé sur ses roues si c'est un avion,
 /// qui a son origine au centre (pas une munition en vol), et son orientation ; une épave est affaissée sur le flanc.
 fn pose_racine(p: &PoseVehicule, genre: Genre, bas: f32, anim: Option<Anim>) -> Transform {
     let epave = p.voiture == EPAVE;
-    let rotation = match (p.orientation, anim) {
-        (Some(q), _) => q,
-        (None, Some(a)) => a.rotation(p.cap),
-        (None, None) if epave => {
+    let rotation = match anim {
+        Some(a) if p.orientation.is_none() => p.penche * a.rotation(p.cap),
+        _ if epave => {
             // D'un côté ou de l'autre, toujours le même.
             let cote = if p.numero.is_multiple_of(2) { 1.0 } else { -1.0 };
             let [gite, pique] = COUCHEE;
-            Quat::from_rotation_z(p.cap) * Quat::from_rotation_y(pique) * Quat::from_rotation_x(cote * gite)
+            p.rotation() * Quat::from_rotation_y(pique) * Quat::from_rotation_x(cote * gite)
         }
-        (None, None) => Quat::from_rotation_z(p.cap),
+        _ => p.rotation(),
     };
     let releve = if genre == Genre::Avion && p.orientation.is_none() { -bas * p.echelle } else { 0.0 };
     let releve = if epave { releve * AFFAISSEE } else { releve };
@@ -685,11 +801,26 @@ fn bout_du_tube(
     (racine.to_matrix() * m).transform_point3(Vec3::from(bout))
 }
 
-/// Postcombustion : deux flammes, à l'arrière d'un avion à réaction, filles de sa `racine`.
+/// Fait défiler les chenilles d'un véhicule dessiné de près : leurs maillages à cette phase.
+fn defiler(pret: &ModelePret, pieces: &[PiecePosee], roulage: &Roulage, maillages: &mut Query<&mut Mesh3d>) {
+    for (k, phases) in &pret.chenilles {
+        let Some(c) = pret.modele.pieces[*k].courroie.as_ref() else { continue };
+        for (e, (h, _)) in pieces[*k].1.iter().zip(&phases[phase(c.maillon, roulage.defile)]) {
+            if let Ok(mut m) = maillages.get_mut(*e)
+                && m.0 != *h
+            {
+                m.0 = h.clone();
+            }
+        }
+    }
+}
+
+/// Postcombustion : une flamme par tuyère, à l'arrière d'un avion à réaction, filles de sa `racine`.
 fn allumer(commands: &mut Commands, communs: &Communs, racine: Entity, g: &Geometrie) -> Entity {
     let place = Transform::from_translation(Vec3::from(g.tuyeres));
     let flammes = commands.spawn((place, Visibility::Inherited, ChildOf(racine))).id();
-    for y in [-g.ecart, g.ecart] {
+    let tuyeres: &[f32] = if g.ecart > 0.0 { &[-1.0, 1.0] } else { &[0.0] };
+    for y in tuyeres.iter().map(|cote| cote * g.ecart) {
         commands.spawn((
             Mesh3d(communs.flamme.0.clone()),
             MeshMaterial3d(communs.flamme.1.clone()),
@@ -709,6 +840,7 @@ pub(crate) fn poser(
     cameras: Query<&Transform, (With<Camera3d>, With<CameraPrincipale>)>,
     mut v: ResMut<VehiculesRes>,
     mut places: Places,
+    mut maillages: Query<&mut Mesh3d>,
 ) {
     let v = &mut *v;
     v.oublier(&poses.0, &mut commands);
@@ -745,33 +877,29 @@ pub(crate) fn poser(
         if let Ok(mut tr) = places.get_mut(*racine) {
             *tr = racine_t;
         }
-        // Changement de niveau : les sous-maillages de chaque pièce sont reposés.
         if *affiche != niveau {
-            for (k, (e, sous)) in pieces.iter_mut().enumerate() {
-                for x in sous.drain(..) {
-                    commands.entity(x).despawn();
-                }
-                *sous = poser_niveau(&mut commands, pret, (p.voiture, k, niveau), *e);
-            }
+            changer_niveau(&mut commands, pret, (p.voiture, niveau), pieces);
             *affiche = niveau;
         }
-        // Tourelle : son cap reçu, par rapport à la caisse ; canon : sa hausse.
+        // Tourelle : son cap reçu, par rapport à la caisse ; canon : son site, par rapport à la pose du modèle.
         let mobiles = Mobiles {
             tourelle: p.tourelle.map(|cap| {
                 let voulu = ecart_angle(p.cap, cap);
                 suivre(v.tourelles.entry(p.numero).or_insert(voulu), voulu, 8.0, dt)
             }),
-            site: p.site.map(|site| suivre(v.sites.entry(p.numero).or_insert(site), site, 3.0, dt)),
+            site: geo.bouche.map(|_| {
+                let voulu = p.site.map_or(0.0, |site| site - geo.repos);
+                suivre(v.sites.entry(p.numero).or_insert(voulu), voulu, 3.0, dt)
+            }),
             anim: anim.map_or_else(Anim::default, |(a, _)| a),
+            roulage: p.roulage.unwrap_or_default(),
+            essieux: geo.essieux,
         };
-        for (k, piece) in modele.pieces.iter().enumerate() {
-            if let Some(pose) = mobiles.pose(k, piece)
-                && let Ok(mut tr) = places.get_mut(pieces[k].0)
-            {
-                *tr = pose;
-            }
+        if niveau == 0 {
+            defiler(pret, pieces, &mobiles.roulage, &mut maillages);
         }
-        if let Some(bouche) = geo.bouche.filter(|_| p.site.is_some()) {
+        mobiles.mouvoir((modele, niveau), pieces, &mut places);
+        if let Some(bouche) = geo.bouche {
             v.bouches.insert(p.numero, bout_du_tube(bouche, racine_t, (modele, pieces), &places));
         }
         // Les flammes d'un avion à réaction qui décolle vacillent.
@@ -793,7 +921,7 @@ mod tests {
     use super::*;
 
     fn croisiere(vitesse: f32, virage: f32, vz: f32) -> Mouvement {
-        Mouvement { vitesse, vz, virage }
+        Mouvement { vitesse, vz, virage, pousse: 0.0 }
     }
 
     /// Avance l'animation `n` secondes, par pas de 1/60 s.
@@ -803,13 +931,17 @@ mod tests {
         }
     }
 
+    fn sans_maillage(role: Role, axe: u8, parent: Option<usize>, pivot: [f32; 3]) -> Piece {
+        Piece { role, axe, parent, pivot, sens: 1.0, roue: None, courroie: None, niveaux: Default::default() }
+    }
+
     /// Un modèle prêt, de ces pièces (rôle, parent, pivot, bout d'un segment sur l'axe X) ; de loin, la première seule.
     fn preter(v: &mut VehiculesRes, nom: &str, genre: Genre, pieces: &[(Role, Option<usize>, [f32; 3], f32)]) {
         let piece = |&(role, parent, pivot, bout): &(Role, Option<usize>, [f32; 3], f32)| {
             let positions = vec![pivot, [bout, pivot[1], pivot[2]]];
             let s = SousMaillage { positions, ..SousMaillage::default() };
             let axe = if role == Role::Canon { 1 } else { 2 };
-            Piece { role, axe, parent, pivot, sens: 1.0, niveaux: [vec![s.clone()], vec![s]] }
+            Piece { niveaux: [vec![s.clone()], vec![s]], ..sans_maillage(role, axe, parent, pivot) }
         };
         let pieces: Vec<Piece> = pieces.iter().map(piece).collect();
         let meshes = (0..pieces.len())
@@ -817,7 +949,7 @@ mod tests {
         let meshes = meshes.collect();
         let modele = Modele { nom: nom.to_owned(), genre, materiaux: Vec::new(), pieces };
         let geometrie = Geometrie::de(&modele);
-        let pret = ModelePret { modele, meshes, materiaux: Vec::new(), noircis: Vec::new() };
+        let pret = ModelePret { modele, meshes, materiaux: Vec::new(), noircis: Vec::new(), chenilles: Vec::new() };
         v.prets.insert(nom.to_owned(), (pret, geometrie));
     }
 
@@ -850,38 +982,64 @@ mod tests {
             w.query::<&Mesh3d>().iter(w).count()
         };
         let base = PoseVehicule {
-            numero: 1,
-            voiture: 0,
-            modele: "char".to_owned(),
-            centre: Vec3::ZERO,
-            cap: 0.0,
-            echelle: 1.0,
-            vol: None,
             tourelle: Some(std::f32::consts::FRAC_PI_2),
             site: Some(0.0),
-            orientation: None,
+            ..PoseVehicule::new(1, "char".to_owned(), Vec3::ZERO, 0.0)
         };
         // La tourelle vers la gauche : la bouche est à gauche, à la hauteur du tube.
         assert_eq!(montrer(&mut w, std::slice::from_ref(&base)), 3);
         let bouche = w.resource::<VehiculesRes>().bouche(1).unwrap();
         assert!(bouche.distance(Vec3::new(0.0, 5.0, 2.0)) < 1e-3, "{bouche}");
+        // Le nez levé de 30° par la pente : la bouche, à gauche, recule avec le haut de la caisse.
+        let monte = PoseVehicule { penche: Quat::from_rotation_y(-std::f32::consts::FRAC_PI_6), ..base.clone() };
+        montrer(&mut w, &[monte]);
+        let bouche = w.resource::<VehiculesRes>().bouche(1).unwrap();
+        assert!(bouche.distance(Vec3::new(-1.0, 5.0, 3f32.sqrt())) < 1e-3, "{bouche}");
         // De loin, le niveau grossier ; un navire de 200 m garde le sien bien au-delà.
         let a = |modele: &str, x: f32| PoseVehicule { modele: modele.to_owned(), centre: Vec3::X * x, ..base.clone() };
         assert_eq!(montrer(&mut w, &[a("char", LOIN + 50.0)]), 1);
         assert_eq!(montrer(&mut w, &[]), 0);
         assert_eq!(montrer(&mut w, &[a("navire", LOIN + 50.0)]), 2);
         assert_eq!(montrer(&mut w, &[a("navire", 200.0 * LONGUEURS + 50.0)]), 1);
-        // Un avion à réaction : deux flammes quand il décolle, plus aucune en croisière.
+        // Un avion à un réacteur : une flamme quand il décolle, plus aucune en croisière.
         let avion = |phase| {
             let vol = Some(Vol { phase, ..Vol::POSE });
             PoseVehicule { numero: 2, modele: "chasseur".to_owned(), vol, tourelle: None, site: None, ..base.clone() }
         };
         assert_eq!(montrer(&mut w, &[avion(PhaseVol::Pose)]), 1, "le char est parti");
         assert!(w.resource::<VehiculesRes>().bouche(1).is_none());
-        assert_eq!(montrer(&mut w, &[avion(PhaseVol::Roulage)]), 3);
+        assert_eq!(montrer(&mut w, &[avion(PhaseVol::Roulage)]), 2);
         assert_eq!(montrer(&mut w, &[avion(PhaseVol::Croisiere)]), 1);
         assert_eq!(montrer(&mut w, &[]), 0);
         assert_eq!(w.query::<&Transform>().iter(&w).count(), 0, "rien ne reste");
+    }
+
+    #[test]
+    fn la_forme_dit_les_tuyeres_et_le_tube() {
+        // Un disque de tuyère de rayon `r`, à `y` de l'axe, au bout d'un fuselage de 14 m.
+        let avion = |tuyeres: &[(f32, f32)]| {
+            let anneau = |&(y, r): &(f32, f32)| {
+                (0..12).map(move |k| {
+                    let (s, c) = (k as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+                    [-7.0, y + r * c, r * s]
+                })
+            };
+            let positions = tuyeres.iter().flat_map(anneau).chain([[7.0, 0.0, 0.0], [0.0, 0.0, 3.0]]).collect();
+            let s = SousMaillage { positions, ..SousMaillage::default() };
+            let caisse = Piece { niveaux: [vec![s], Vec::new()], ..sans_maillage(Role::Caisse, 2, None, [0.0; 3]) };
+            let m = Modele { nom: String::new(), genre: Genre::Avion, materiaux: Vec::new(), pieces: vec![caisse] };
+            Geometrie::de(&m)
+        };
+        let (un, deux) = (avion(&[(0.0, 0.55)]), avion(&[(-0.5, 0.45), (0.5, 0.45)]));
+        assert_eq!((un.ecart, un.tuyeres[0]), (0.0, -7.0));
+        assert!((deux.ecart - 0.475).abs() < 1e-3, "{deux:?}");
+        // Un tube levé de 45° dans la pose du modèle : à 45°, il ne bouge pas.
+        let s = SousMaillage { positions: vec![[0.0, 0.0, 2.0], [4.0, 0.1, 6.0], [4.0, -0.1, 6.0]], ..default() };
+        let tube = Piece { niveaux: [vec![s], Vec::new()], ..sans_maillage(Role::Canon, 1, None, [0.0, 0.0, 2.0]) };
+        let m = Modele { nom: String::new(), genre: Genre::Terrestre, materiaux: Vec::new(), pieces: vec![tube] };
+        let g = Geometrie::de(&m);
+        assert_eq!(g.bouche, Some((0, [4.0, 0.0, 6.0])));
+        assert!((g.repos - SITE_TIR).abs() < 1e-5, "{}", g.repos);
     }
 
     #[test]
@@ -915,6 +1073,15 @@ mod tests {
         // Nez bas d'environ 10°.
         assert!((a.tangage + 70.0 * PIQUE_PAR_MS).abs() < 1e-2, "{a:?}");
         assert!((a.rotation(0.0) * Vec3::X).z < -0.1);
+        // Il freine : il se cabre.
+        pendant(
+            &mut a,
+            Genre::Helicoptere,
+            PhaseVol::Croisiere,
+            Mouvement { pousse: -3.0, ..croisiere(20.0, 0.0, 0.0) },
+            5.0,
+        );
+        assert!((0.2..CABRE_MAX).contains(&a.tangage), "{a:?}");
         // Posé : à plat, le rotor ralentit en RALENTI.
         pendant(&mut a, Genre::Helicoptere, PhaseVol::Pose, Mouvement::default(), RALENTI / 2.0);
         assert!(a.tangage.abs() < 1e-3 && (a.regime - 0.5).abs() < 0.02, "{a:?}");
@@ -956,11 +1123,12 @@ mod tests {
     #[test]
     fn pieces_mobiles_selon_leur_role() {
         let pivot = [1.0, 0.0, 2.0];
-        let piece = |role, axe| Piece { role, axe, parent: Some(0), pivot, sens: 1.0, niveaux: Default::default() };
+        let piece = |role, axe| sans_maillage(role, axe, Some(0), pivot);
         let tourne = |m: &Mobiles, k, role, axe, v: Vec3| m.pose(k, &piece(role, axe)).map(|t| t.rotation * v);
         let proche = |a: Option<Vec3>, b: Vec3| a.is_some_and(|a| a.distance(b) < 1e-4);
         let quart = std::f32::consts::FRAC_PI_2;
-        let immobile = Mobiles { tourelle: None, site: None, anim: Anim::default() };
+        let immobile =
+            Mobiles { tourelle: None, site: None, anim: Anim::default(), roulage: Roulage::default(), essieux: None };
         assert!(immobile.pose(0, &piece(Role::Caisse, 2)).is_none());
         assert!(immobile.pose(1, &piece(Role::Tourelle, 2)).is_none());
         assert!(immobile.pose(2, &piece(Role::Canon, 1)).is_none());
@@ -970,7 +1138,7 @@ mod tests {
         assert!(proche(tourne(&immobile, 1, Role::Train, 1, Vec3::X), Vec3::X));
         // Tourelle vers la gauche, bouche levée, rotor principal d'un quart de tour.
         let anim = Anim { regime: 1.0, rotor: quart, ..Anim::default() };
-        let m = Mobiles { tourelle: Some(quart), site: Some(quart), anim };
+        let m = Mobiles { tourelle: Some(quart), site: Some(quart), anim, ..immobile };
         assert!(proche(tourne(&m, 1, Role::Tourelle, 2, Vec3::X), Vec3::Y));
         assert!(proche(tourne(&m, 2, Role::Canon, 1, Vec3::X), Vec3::Z));
         assert!(proche(tourne(&m, 1, Role::Rotor, 2, Vec3::X), Vec3::Y));

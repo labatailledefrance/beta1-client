@@ -129,6 +129,7 @@ mod tests {
             regiment: Some("ri-126".into()),
             rayon_degage: None,
             a_bord: Some("pha".into()),
+            places: Vec::new(),
         };
         let o = Objet { detail, id: Id { genre: Genre::Formation, rang: 0 }, ..objet(0, 1.0, 2.0, 90.0, 0) };
         let collees = coller(&copier(&[&o]), Lieu { zone: 0, x: 10.0, y: 20.0 });

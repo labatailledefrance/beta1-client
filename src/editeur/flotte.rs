@@ -240,14 +240,8 @@ mod tests {
             vide: None,
             appontage,
         };
-        let unite = |vehicule| TypeUnite {
-            nom: String::new(),
-            vehicule,
-            ecart: 3.0,
-            gabarit: [1.0, 1.0],
-            modele: None,
-            artillerie: false,
-        };
+        let unite =
+            |vehicule| TypeUnite { nom: String::new(), vehicule, ecart: 3.0, gabarit: [1.0, 1.0], modele: None };
         Types {
             pret: true,
             unites: BTreeMap::from([("fusilier".to_owned(), unite(false)), ("vbci".to_owned(), unite(true))]),

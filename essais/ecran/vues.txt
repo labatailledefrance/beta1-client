@@ -43,7 +43,8 @@ previsions       | 30 | F8 | LBDF_DEPART=147.450,6840.650,0.08,35,0
 filtres          | 30 | F6 | LBDF_DEPART=146.500,6838.500,14,90,0
 encyclopedie     | 30 | F7 | LBDF_DEPART=148.610,6840.880,0.13,50,0
 organigramme     | 30 | F9 | LBDF_DEPART=147.450,6840.650,0.08,35,0
-journal          | 30 | F4 | LBDF_DEPART=147.450,6840.650,0.08,35,0
+territoires      | 30 | F10 | LBDF_DEPART=147.450,6840.650,0.08,35,0
+journal          | 30 | F5 | LBDF_DEPART=147.450,6840.650,0.08,35,0
 graphismes       | 30 | -  | LBDF_OPTIONS=graphismes
 effets           | 30 | -  | LBDF_OPTIONS=effets
 son              | 30 | -  | LBDF_OPTIONS=son
@@ -52,19 +53,19 @@ touches          | 30 | -  | LBDF_OPTIONS=touches
 accessibilite    | 30 | -  | LBDF_OPTIONS=accessibilite
 credits          | 30 | -  | LBDF_OPTIONS=credits
 ouessant         | 45 | -  | LBDF_DEPART=102.900,6847.700,5,60,0 LBDF_WS=ws://127.0.0.1:7426
-base             | 45 | -  | LBDF_DEPART=104.500,6848.450,0.8,45,0 LBDF_WS=ws://127.0.0.1:7426
-base-helico      | 45 | -  | LBDF_DEPART=105.329,6848.624,0.08,30,30 LBDF_WS=ws://127.0.0.1:7426
-base-avions      | 45 | -  | LBDF_DEPART=104.985,6848.400,0.09,35,0 LBDF_WS=ws://127.0.0.1:7426
-base-parc        | 45 | -  | LBDF_DEPART=103.112,6847.970,0.12,40,0 LBDF_WS=ws://127.0.0.1:7426
-base-camp        | 45 | -  | LBDF_DEPART=104.030,6848.290,0.12,40,20 LBDF_WS=ws://127.0.0.1:7426
-flotte           | 45 | -  | LBDF_DEPART=124.700,6826.500,1.6,25,60 LBDF_WS=ws://127.0.0.1:7426
-pha              | 45 | -  | LBDF_DEPART=125.100,6826.500,0.2,22,50 LBDF_WS=ws://127.0.0.1:7426
-pha-choisi       | 45 | clic | LBDF_DEPART=125.100,6826.500,0.2,22,50 LBDF_WS=ws://127.0.0.1:7426
-tempete          | 45 | -  | LBDF_DEPART=125.100,6826.500,0.2,12,50 LBDF_WS=ws://127.0.0.1:7426 METEO=tempete
-porte-avions     | 45 | -  | LBDF_DEPART=116.500,6825.000,0.25,25,40 LBDF_WS=ws://127.0.0.1:7426
+base             | 45 | -  | LBDF_DEPART=102.451,6847.997,0.4,45,0 LBDF_WS=ws://127.0.0.1:7426
+base-helico      | 45 | -  | LBDF_DEPART=104.450,6848.620,0.1,35,30 LBDF_WS=ws://127.0.0.1:7426
+base-avions      | 45 | -  | LBDF_DEPART=105.090,6848.650,0.12,35,0 LBDF_WS=ws://127.0.0.1:7426
+base-port        | 45 | -  | LBDF_DEPART=105.165,6848.960,0.15,40,60 LBDF_WS=ws://127.0.0.1:7426
+base-camp        | 45 | -  | LBDF_DEPART=103.850,6848.110,0.15,40,20 LBDF_WS=ws://127.0.0.1:7426
+flotte           | 45 | -  | LBDF_DEPART=125.200,6826.500,1.6,25,60 LBDF_WS=ws://127.0.0.1:7426
+pha              | 45 | -  | LBDF_DEPART=124.980,6826.480,0.2,22,50 LBDF_WS=ws://127.0.0.1:7426
+pha-choisi       | 45 | clic | LBDF_DEPART=124.980,6826.480,0.2,22,50 LBDF_WS=ws://127.0.0.1:7426
+tempete          | 45 | -  | LBDF_DEPART=124.980,6826.480,0.2,12,50 LBDF_WS=ws://127.0.0.1:7426 METEO=tempete
+porte-avions     | 45 | -  | LBDF_DEPART=116.200,6825.300,0.25,25,40 LBDF_WS=ws://127.0.0.1:7426
 roscanvel        | 45 | -  | LBDF_DEPART=144.585,6827.407,0.15,35,0 LBDF_WS=ws://127.0.0.1:7426
 carte-iroise     | 45 | -  | LBDF_DEPART=115.500,6838.500,45,90,0 LBDF_WS=ws://127.0.0.1:7426
-base-nuit        | 45 | -  | LBDF_DEPART=104.500,6848.450,0.25,35,0 LBDF_HEURE=0 LBDF_WS=ws://127.0.0.1:7426
+base-nuit        | 45 | -  | LBDF_DEPART=102.451,6847.997,0.25,35,0 LBDF_HEURE=0 LBDF_WS=ws://127.0.0.1:7426
 ruines           | 45 | -  | LBDF_DEPART=146.232,6838.686,0.09,35,20
 ruines-pres      | 45 | -  | LBDF_DEPART=146.246,6838.678,0.03,20,0
 menu             | @45 | - | -LBDF_SERVEUR -LBDF_WS LBDF_OFFICIEL=http://127.0.0.1:8080

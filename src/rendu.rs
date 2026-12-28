@@ -370,34 +370,25 @@ pub struct SolExt {
     #[sampler(107)]
     pub trace: Option<Handle<Image>>,
     /// Relief de 1 m : pente d'un texel plein (0 sans la carte), distances (m) de l'œil où il commence à
-    /// s'effacer et où il a disparu ; puis l'altitude (m) du plancher de la mer ([`crate::relief::MER`]).
+    /// s'effacer et où il a disparu.
     #[uniform(108)]
     pub fin: Vec4,
     /// Carte de pentes du relief de 1 m ([`image_pentes`]).
     #[texture(109)]
     #[sampler(110)]
     pub pentes: Option<Handle<Image>>,
-    /// Reflet de la mer ([`crate::effets::miroir`]).
-    #[texture(122, visibility(fragment))]
-    pub miroir: Handle<Image>,
     /// Effets allumés ([`crate::effets::tampon`]).
     #[storage(120, read_only, visibility(fragment))]
     pub effets: Handle<ShaderBuffer>,
+    /// Niveau de la mer, qui mouille le bas des grèves ([`crate::houle`]).
+    #[storage(123, read_only, visibility(fragment))]
+    pub houle: Handle<ShaderBuffer>,
 }
 
 /// Distances (m) de l'œil où le relief de 1 m commence à s'effacer, et où il a disparu.
 pub const FIN: [f32; 2] = [600.0, 900.0];
 
-/// Niveau de l'eau d'une tile sans marée : le bord de l'eau suit les cases de 2 m.
-pub const SANS_MAREE: f32 = -1.0e4;
-
 impl SolExt {
-    /// Niveau de l'eau dessiné sur une tile côtière à la marée `h` (m) : jamais sous la mer
-    /// des tiles ([`crate::relief::MER`]), qui reste toujours dans l'eau.
-    pub fn niveau(h: f32) -> f32 {
-        h.max(crate::relief::MER + 0.1)
-    }
-
     /// Sol d'une tile.
     pub fn new(classes: Handle<Image>) -> SolExt {
         let (mut teintes, mut couches) = ([Vec4::ZERO; 16], [Vec4::ONE; 16]);
@@ -406,8 +397,11 @@ impl SolExt {
             teintes[k] = Vec4::new(c.red, c.green, c.blue, r.force);
             couches[k] = Vec4::new(f32::from(r.couche), r.rugosite, f32::from(r.appareil), 0.0);
         }
+        // La mer a sa surface ([`crate::mer`]) : ici, c'est son fond, du sable.
+        let [mer, sable] = [crate::sol::classe::MER, crate::sol::classe::SABLE].map(usize::from);
+        (teintes[mer], couches[mer]) = (teintes[sable], couches[sable]);
         SolExt {
-            reglage: Vec4::new(0.0, f32::from(crate::sol::classe::MER), 0.0, SANS_MAREE),
+            reglage: Vec4::new(0.0, mer as f32, 0.0, 0.0),
             teintes,
             couches,
             classes,
@@ -415,10 +409,10 @@ impl SolExt {
             reliefs: matieres::reliefs(),
             surfaces: matieres::surfaces(),
             trace: None,
-            fin: Vec4::new(0.0, FIN[0], FIN[1], crate::relief::MER),
+            fin: Vec4::new(0.0, FIN[0], FIN[1], 0.0),
             pentes: None,
-            miroir: effets::miroir(),
             effets: effets::tampon(),
+            houle: effets::houle(),
         }
     }
 
@@ -639,22 +633,50 @@ pub fn mats_detail(ajours: Handle<Image>, mats: &mut Assets<MatDetail>) -> [Hand
     [pleines, ajourees].map(|base| mats.add(MatDetail { base, extension: extension.clone() }))
 }
 
-/// Mer au large (module `mer`) : teinte de la classe « mer » du sol (`mer.wesl`).
+/// Mer (module `mer`, `mer.wesl`).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct MerExt {
-    /// Teinte linéaire (rgb).
+    /// Teinte linéaire de l'eau (rgb) ; w : 1 pour la nappe, qui cède devant ce qui est plus haut que le fond au large.
     #[uniform(100)]
     pub teinte: Vec4,
+    /// Teinte linéaire de son fond, là où il se voit (rgb) ; w : altitude (m) du fond au large, pour la nappe.
+    #[uniform(101)]
+    pub fond: Vec4,
     /// Reflet du monde ([`crate::effets::miroir`]).
     #[texture(122, visibility(fragment))]
     #[sampler(105)]
     pub miroir: Handle<Image>,
     /// Effets allumés ([`crate::effets::tampon`]).
-    #[storage(120, read_only, visibility(fragment))]
+    #[storage(120, read_only, visibility(vertex, fragment))]
     pub effets: Handle<ShaderBuffer>,
+    /// Vagues de la houle, et où elles s'abritent ([`crate::houle`]).
+    #[storage(123, read_only, visibility(vertex, fragment))]
+    pub houle: Handle<ShaderBuffer>,
+    #[storage(124, read_only, visibility(vertex, fragment))]
+    pub agitation: Handle<ShaderBuffer>,
+}
+
+impl MerExt {
+    /// Mer de ces teintes linéaires, eau et sable ; `nappe` : l'altitude (m) du fond au large, si c'est elle.
+    pub fn new(eau: Vec3, sable: Vec3, nappe: Option<f32>) -> MerExt {
+        MerExt {
+            teinte: eau.extend(if nappe.is_some() { 1.0 } else { 0.0 }),
+            fond: sable.extend(nappe.unwrap_or(0.0)),
+            miroir: effets::miroir(),
+            effets: effets::tampon(),
+            houle: effets::houle(),
+            agitation: effets::agitation(),
+        }
+    }
 }
 
 impl MaterialExtension for MerExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/mer_sommets.wesl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://beta1_client/shaders/mer_sommets.wesl".into()
+    }
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/mer.wesl".into()
     }
@@ -848,7 +870,7 @@ pub fn mat_foule(vat: Handle<Image>) -> MatFoule {
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct ModeleExt {
     /// Force du liseré, débord de la lumière sur l'ombre propre, part de la lumière qui traverse, usure (0 à 1) : une des
-    /// [`MATIERE_PEINTE`], [`MATIERE_TOILE`], [`MATIERE_CORPS`].
+    /// [`MATIERE_PEINTE`], [`MATIERE_TERRE`], [`MATIERE_TOILE`], [`MATIERE_CORPS`].
     #[uniform(121)]
     pub matiere: Vec4,
     /// Effets allumés ([`crate::effets::tampon`]).
@@ -858,6 +880,8 @@ pub struct ModeleExt {
 
 /// Tôle, bois ou béton : rien ne les traverse.
 pub const MATIERE_PEINTE: Vec4 = Vec4::new(0.5, 0.0, 0.0, 1.0);
+/// Terre tassée : son grain, sans liseré.
+pub const MATIERE_TERRE: Vec4 = Vec4::new(0.0, 0.0, 0.0, 1.0);
 /// Toile d'une tente ou d'un parachute.
 pub const MATIERE_TOILE: Vec4 = Vec4::new(0.5, 0.3, 0.35, 0.3);
 /// Peau et vêtements.
@@ -937,6 +961,7 @@ impl Plugin for RenduPlugin {
         bevy::asset::embedded_asset!(app, "shaders/foule_ombre.wesl");
         bevy::asset::embedded_asset!(app, "shaders/modele.wesl");
         bevy::asset::embedded_asset!(app, "shaders/mer.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/mer_sommets.wesl");
         bevy::asset::embedded_asset!(app, "shaders/halos.wesl");
         bevy::asset::embedded_asset!(app, "shaders/jets.wesl");
         app.add_plugins((

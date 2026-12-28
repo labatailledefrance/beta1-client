@@ -87,6 +87,7 @@ use bati::BatiPose;
 pub(crate) use bati_detail::modele;
 use crateres::{Creuse, Tranchees};
 use decodage::{Decodage, Decodee};
+pub(crate) use eaux::{Cotiere, Etendue, PleineMer};
 pub(crate) use maillage::mesh;
 pub(crate) use retouches::{MontrerMonuments, Retoucher};
 
@@ -153,11 +154,9 @@ enum Tuile {
         herbeuses: Option<Box<Bitmap>>,
         /// Estran de la tile (`passage::estran`) : (case, altitude en cm), par altitude.
         estran: Vec<(u32, i32)>,
-        /// Où la tile porte de la mer ([`eaux`]).
+        /// Où la tile porte de la mer ([`eaux`]) : ses blocs de 100 m, et ses carreaux, si elle y vient.
         eaux: eaux::Eaux,
-        /// Tile côtière posée : ses classes sans marée et le nombre de cases couvertes
-        /// affichées (`usize::MAX` : pas encore calculé).
-        maree: Option<(Box<[u8]>, usize)>,
+        etendue: Option<Arc<Etendue>>,
         /// Commune de chaque case de 10 m (absente : la tile n'a pas de carte des communes).
         communes: Option<Box<Communes10m>>,
         /// Occupation du sol à 2 m (P-27 : la prévision de l'allumage nucléaire en tire le
@@ -183,7 +182,8 @@ impl Tuile {
     /// `paquets.bin`.
     fn prete(mut d: Decodee, departement: usize) -> Tuile {
         Tuile::Prete {
-            eaux: eaux::Eaux::new(&d.classes, &d.estran),
+            eaux: eaux::Eaux::new(d.occupation.as_deref(), &d.estran),
+            etendue: eaux::etendue(d.occupation.as_deref(), &d.estran),
             herbeuses: herbage::herbeuses(&d.classes),
             sol: Arc::new(d.sol),
             niveau: None,
@@ -202,7 +202,6 @@ impl Tuile {
             voies: Box::new(d.voies),
             pistes: d.pistes,
             estran: d.estran,
-            maree: None,
             communes: d.communes.map(Box::new),
             occupation: d.occupation.map(std::sync::Arc::new),
             mobilier: d.routes.as_mut().map(|r| std::mem::take(&mut r.mobilier)).unwrap_or_default(),
@@ -298,8 +297,9 @@ pub struct Terrain {
     retouches: retouches::Apprises,
     /// Temps passé au menu principal sans catalogue (s).
     attente_au_menu: f32,
-    /// Minute de jeu de la dernière marée affichée.
-    minute_maree: Option<i64>,
+    /// Niveau de la mer dessinée (m), et la côte dont il suit la marée ([`maree`]).
+    niveau_mer: f32,
+    cote: Option<maree::Cote>,
     /// Réglages des routes (affichage du serveur ; ceux de P-28 avant de le connaître), pour les
     /// tiles à décoder.
     reglages_routes: Arc<crate::routes::Reglages>,
@@ -585,18 +585,24 @@ impl Terrain {
         creuse.trous.as_ref().is_some_and(|t| t.remuee(p.local))
     }
 
-    /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, si sa tile est chargée ; sur un pont du génie, une
-    /// piste sommaire ou un emplacement d'avion, celle de son dessus.
+    /// Altitude (m) de ce qui porte en `p`, si sa tile est chargée : le sol, la surface de la mer là où elle le couvre, ou le
+    /// dessus d'un pont du génie, d'une piste sommaire ou d'un emplacement d'avion.
     pub fn altitude(&self, p: Pos) -> Option<f32> {
-        let sol = match self.tiles.get(&p.tile)? {
+        let sol = if self.en_mer(p)? { self.niveau_mer } else { self.fond(p)? };
+        Some(self.tabliers.dessus(p, sol))
+    }
+
+    /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, sous l'eau comme à l'air ; en pleine mer, celle du fond
+    /// que dessinent les tiles.
+    pub(crate) fn fond(&self, p: Pos) -> Option<f32> {
+        match self.tiles.get(&p.tile)? {
             Tuile::Prete { sol, creuse, .. } => {
                 let avant = sol.altitude(p.local);
-                avant + creuse.trous.as_ref().map_or(0.0, |t| t.denivele(p.local, avant))
+                Some(avant + creuse.trous.as_ref().map_or(0.0, |t| t.denivele(p.local, avant)))
             }
-            Tuile::Absente => 0.0,
-            _ => return None,
-        };
-        Some(self.tabliers.dessus(p, sol))
+            Tuile::Absente => Some(crate::relief::MER),
+            Tuile::Demandee => None,
+        }
     }
 
     /// Altitude du sol (m) en `p` avant tout cratère ou terrassement : celle des constructions, qu'un cratère voisin ne
@@ -604,7 +610,7 @@ impl Terrain {
     pub fn altitude_d_avant(&self, p: Pos) -> Option<f32> {
         match self.tiles.get(&p.tile) {
             Some(Tuile::Prete { sol, .. }) => Some(sol.altitude(p.local)),
-            Some(Tuile::Absente) => Some(0.0),
+            Some(Tuile::Absente) => Some(crate::relief::MER),
             _ => None,
         }
     }
@@ -717,7 +723,10 @@ mod tests {
         let t = terrain();
         let (prete, absente, inconnue) = (tile_en(147), tile_en(148), tile_en(149));
         assert_eq!(t.altitude(a(prete, 100.0, 0.0)), Some(10.0));
+        // En pleine mer, la surface ; le fond est dessous.
         assert_eq!((t.altitude(centre(absente)), t.altitude(centre(inconnue))), (Some(0.0), None));
+        assert_eq!((t.fond(centre(absente)), t.fond(centre(inconnue))), (Some(crate::relief::MER), None));
+        assert_eq!([prete, absente, inconnue].map(|x| t.en_mer(a(x, 100.0, 0.0))), [Some(false), Some(true), None]);
         assert!(t.sol(prete).is_some() && t.sol(absente).is_none());
         // Case constructible : la terre, pas la mer ; hors des données, jamais.
         let case = |i: usize, j: usize| j * 500 + i;

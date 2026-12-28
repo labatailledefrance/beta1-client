@@ -164,6 +164,13 @@ impl Sol {
     }
 }
 
+impl Sol {
+    /// Le carreau (colonne, ligne) d'un maillage dont un carreau fait `saut` nœuds de côté est tout entier au fond de la mer.
+    pub fn au_fond(&self, saut: usize, (i, j): (usize, usize)) -> bool {
+        [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].iter().all(|(i, j)| self.alt[(j * COTE + i) * saut] <= MER)
+    }
+}
+
 /// Maillage d'une tile : positions relatives au centre de la tile, normales, couleurs (linéaires), indices.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Maillage {
@@ -197,6 +204,10 @@ const PASSES: usize = 32;
 /// (relaxation de Gauss-Seidel, comme une membrane tendue entre les deux bords). Le bord de
 /// l'eau, là où le relief passe sous la marée, suit alors une courbe et non l'escalier des
 /// données du RGE ALTI ; au-delà de la bande, la mer reste à `MER`.
+///
+/// Le bord d'une tile est aussi celui de sa voisine, qui ne voit pas la même côte : la pente s'y calcule d'après lui seul,
+/// donc de même des deux côtés. Sans cela, le fond casserait tout droit d'une tile à l'autre. Un coin est commun à deux
+/// bords et à quatre tiles : en mer, il reste à `MER`, et la pente de chaque bord s'y éteint.
 fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
     let n = COTE;
     // Distance (en nœuds, 4-voisins) de chaque nœud vide à la côte, jusqu'à BANDE.
@@ -207,6 +218,19 @@ fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
     }
     for &k in &front {
         dist[k] = 0;
+    }
+    // Les quatre bords : premier nœud, et pas de l'un au suivant.
+    for (premier, pas) in [(0, 1), (0, n), (n - 1, n), (n * (n - 1), 1)] {
+        let noeud = |m: usize| premier + m * pas;
+        let coins = [0, n - 1].map(|c| vide[noeud(c)].then_some(c));
+        for m in (0..n).filter(|m| vide[noeud(*m)]) {
+            let proches = (m.saturating_sub(BANDE)..=(m + BANDE).min(n - 1)).filter(|c| !vide[noeud(*c)]);
+            if let Some(c) = proches.min_by_key(|c| m.abs_diff(*c)) {
+                let au_coin = coins.iter().flatten().map(|c| m.abs_diff(*c)).min().unwrap_or(n);
+                let part = (BANDE + 1 - m.abs_diff(c)).min(au_coin) as f32 / (BANDE + 1) as f32;
+                alt[noeud(m)] = (MER + (alt[noeud(c)] - MER) * part).max(MER);
+            }
+        }
     }
     let voisins = |k: usize| {
         let (i, j) = (k % n, k / n);
@@ -226,7 +250,8 @@ fn remplir_mer(alt: &mut [f32], vide: &[bool]) {
         bande.extend(suivant.iter().copied());
         front = suivant;
     }
-    // Relaxation, bords fixes : la terre, et MER au-delà de la bande. La bande est rangée de
+    bande.retain(|k| voisins(*k).iter().all(Option::is_some));
+    // Relaxation, bords fixes : la terre, ceux de la tile, et MER au-delà de la bande. La bande est rangée de
     // la côte vers le large : chaque passe porte l'altitude de la côte jusqu'au bout.
     for _ in 0..PASSES {
         for &k in &bande {
@@ -383,6 +408,29 @@ mod tests {
         // Sans aucune donnée (pleine mer) : tout à MER.
         let large = Sol::new(&Nodes::new(2), None).unwrap_or_else(|| panic!());
         assert!(large.alt.iter().all(|&z| z == MER));
+    }
+
+    /// Deux tiles voisines ont le même fond le long de leur bord commun, même si une seule voit la côte.
+    #[test]
+    fn meme_fond_des_deux_cotes_d_un_bord() {
+        let sol = |terre: &dyn Fn(usize, usize) -> bool| {
+            let mut r = Nodes::new(2);
+            for (k, z) in r.cm.iter_mut().enumerate() {
+                *z = if terre(k % 501, k / 501) { 100 } else { NONE };
+            }
+            Sol::new(&r, None).unwrap_or_else(|| panic!())
+        };
+        let bords = |a: &Sol, b: &Sol| -> Vec<[f32; 2]> {
+            (0..COTE).map(|j| [a.alt[j * COTE + COTE - 1], b.alt[j * COTE]]).collect()
+        };
+        // Une côte longe le bord, à 16 m ; la voisine de l'est n'a que la mer.
+        let longe = bords(&sol(&|i, _| i < 492), &sol(&|_, _| false));
+        assert!(longe.iter().all(|[a, b]| a == b && *a == MER));
+        // Une côte coupe le bord, et s'arrête juste après.
+        let coupe = bords(&sol(&|_, j| j < 200), &sol(&|i, j| j < 200 && i < 20));
+        assert!(coupe.iter().all(|[a, b]| a == b));
+        let pente: Vec<f32> = coupe[99..112].iter().map(|b| b[0]).collect();
+        assert!(pente.is_sorted_by(|a, b| a >= b) && pente[0] == 1.0 && pente[12] == MER, "{pente:?}");
     }
 
     #[test]

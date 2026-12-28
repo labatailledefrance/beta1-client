@@ -132,8 +132,7 @@ fn asset(chemin: &str) -> Option<Vec<u8>> {
             modeles_arbres::tests::en_v3(&modeles_arbres::tests::fichier_noms(&essences), [2, 3])
         }
         (modeles_arbres::CHEMIN_TEXTURES, _) => grain::tests::fichier(4, 4),
-        // Fichiers groupés : un modèle de construction dans chacun des deux premiers.
-        (modeles_vehicules::CHEMIN_CONSTRUCTIONS, _) => modeles_vehicules::tests::fichier("hesco"),
+        // Fichier groupé : un modèle de construction.
         (modeles_vehicules::CHEMIN_CONSTRUCTIONS_PROJET, _) => modeles_vehicules::tests::fichier("conteneur"),
         (_, "p24v") if nom == "leclerc" => modeles_vehicules::tests::blinde(nom),
         (_, "p24v") => modeles_vehicules::tests::fichier(nom),

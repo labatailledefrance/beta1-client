@@ -139,7 +139,16 @@ fn montrer(
             }
             let pieds = pied(v, Some(&*regard.terrain), pos);
             let (numero, modele) = (p.numero | POSE, modele.to_owned());
-            poses.0.push(PoseFantassin { numero, place: 0, modele, pieds, cap, pente: 0.0, geste: Geste::Marche });
+            poses.0.push(PoseFantassin {
+                numero,
+                place: 0,
+                modele,
+                pieds,
+                cap,
+                pente: 0.0,
+                penche: Quat::IDENTITY,
+                geste: Geste::Marche,
+            });
             let ecart = curseur.zip(regard.place(pieds + Vec3::Z * CORPS)).map(|(c, e)| c.distance(e));
             if let Some(d) = ecart.filter(|d| *d < SURVOL && dessous.is_none_or(|x| *d < x.0))
                 && let Some(e) = regard.place(pieds + Vec3::Z * BULLE)

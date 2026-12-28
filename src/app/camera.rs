@@ -514,7 +514,7 @@ pub(crate) fn placer_camera(
     vue: Res<VueRes>,
     mut globe: ResMut<GlobeRes>,
     fenetres: Query<&Window>,
-    terrain: Res<Terrain>,
+    (terrain, houle): (Res<Terrain>, Res<crate::houle::Houle>),
     temps: Res<Time>,
     mut z: Local<f32>,
     mut fond: ResMut<ClearColor>,
@@ -541,11 +541,11 @@ pub(crate) fn placer_camera(
     }
     for (mut t, mut p) in &mut cameras {
         let mut o = v.oeil(dist, *z);
-        // De près, l'œil reste au-dessus du relief qu'il survole (une pente derrière lui).
+        // De près, l'œil reste au-dessus du relief qu'il survole (une pente derrière lui), et des vagues.
         if dist <= crate::relief::VISIBLE
             && let Some(h) = terrain.altitude(v.position([o[0], o[1]]))
         {
-            o[2] = o[2].max(h + crate::vue::OEIL_SOL);
+            o[2] = o[2].max(h + houle.hauteur(Vec2::new(o[0], o[1])) + crate::vue::OEIL_SOL);
         }
         *t = Transform::from_xyz(o[0], o[1], o[2]).looking_at(Vec3::new(c[0], c[1], *z), Vec3::Z);
         oeil.0 = Some((v.position([o[0], o[1]]), o[2]));

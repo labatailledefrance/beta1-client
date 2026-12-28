@@ -9,12 +9,12 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 struct Reglages {
     // taille du pixel d'art, palette (0/1), contours (0..1), tramage (0..1)
     r: vec4<f32>,
-    // proche, nombre de couleurs, force de la palette, -
+    // proche, nombre de couleurs, force de la palette, niveau de la mer (m)
     s: vec4<f32>,
     lab: array<vec4<f32>, 64>,
     // clip → monde (repère du rendu)
     monde_de_clip: mat4x4<f32>,
-    // brouillard de guerre : coin sud-ouest de ses tiles (m), force (0..1), -
+    // brouillard de guerre : coin sud-ouest de ses tiles (m), force (0..1) ; hauteur de la houle (m), 0 si la mer est plate
     voile: vec4<f32>,
     // tiles sous le brouillard : 32 × 32 bits, d'ouest en est puis du sud au nord
     grisees: array<vec4<u32>, 8>,
@@ -45,6 +45,14 @@ fn proches(c: vec3<f32>) -> vec4<f32> {
 fn dist(p: vec2<i32>) -> f32 {
     let t = vec2<i32>(textureDimensions(prof)) - 1;
     return u.s.x / max(textureLoad(prof, clamp(p, vec2(0), t), 0), 1e-6);
+}
+// Ce que montre le pixel `p` est à la hauteur des vagues.
+fn vague(p: vec2<i32>) -> bool {
+    let taille = vec2<i32>(textureDimensions(prof));
+    let q = clamp(p, vec2(0), taille - 1);
+    let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(taille);
+    let m = u.monde_de_clip * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(textureLoad(prof, q, 0), 1e-6), 1.0);
+    return abs(m.z / m.w - u.s.w) < u.voile.w;
 }
 // Ce que la brume laisse voir (1 : tout, 0 : rien) au pixel `p`, à `d` m le long de l'axe de la vue. La
 // même droite que le brouillard linéaire de Bevy, qui compte la distance à l'œil et non la profondeur.
@@ -126,14 +134,18 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let ce = base + vec2(n / 2);
         let d = dist(ce);
         var saut = 0.0;
+        var derriere = vec2(0);
         for (var i = 0; i < 4; i++) {
             let s = vec2(select(0, select(-n, n, i == 0), i < 2), select(0, select(-n, n, i == 2), i >= 2));
             let a = dist(ce + s); let b = dist(ce - s);
             // Courbure : une pente régulière ne fait pas de contour.
-            saut = max(saut, min(a - d, a + b - 2.0 * d));
+            let ici = min(a - d, a + b - 2.0 * d);
+            if ici > saut { saut = ici; derriere = s; }
         }
         // La brume efface le contour avec ce qu'il entoure : il la recouvrirait, tracé après elle.
-        let bord = smoothstep(0.012, 0.03, saut / d) * step(d, 2500.0) * visible(ce, d);
+        var bord = smoothstep(0.012, 0.03, saut / d) * step(d, 2500.0) * visible(ce, d);
+        // La crête d'une vague devant la suivante : de l'eau devant de l'eau.
+        if bord > 0.0 && u.voile.w > 0.0 && vague(ce) && vague(ce + derriere) { bord = 0.0; }
         c = vec3(c.x * (1.0 - 0.34 * bord * u.r.z), c.yz);
     }
     // Brouillard de guerre : presque sans couleur, et un peu plus sombre (il se voit sans les couleurs).

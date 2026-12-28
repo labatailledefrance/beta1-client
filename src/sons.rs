@@ -8,14 +8,14 @@
 //! bombe à 3 km s'entend presque 9 s après l'éclair.
 //!
 //! - Ponctuels : tirs (le son de l'arme, proche ou lointain), explosions (selon leur
-//!   souffle), sifflement des obus qui arrivent, effondrements, cris des zombies proches ; ordre donné,
-//!   nouvelle alerte, vote ouvert, clic sur l'interface ; [`VOIX`] à la fois au plus, les plus
+//!   souffle), sifflement des obus qui arrivent, effondrements, cris des zombies proches ; ordre donné et sa réponse
+//!   ([`radio`]), nouvelle alerte, vote ouvert, clic sur l'interface ; [`VOIX`] à la fois au plus, les plus
 //!   proches d'abord.
 //! - En boucle : rotors des hélicoptères (au régime de leurs rotors), réacteurs des
 //!   avions (postcombustion à la montée) et turbopropulseurs, moteurs des véhicules en
 //!   marche (chenillés, camions, autres) et des navires, les plus proches de chaque
 //!   sorte ; rumeur et course des zombies proches ; incendies, lances et largages d'eau, chantiers, rues désertes
-//!   ([`alentours`]) ; vent selon la météo, pluie, oiseaux, vagues près de la mer ; musique au menu principal. Les bruits de
+//!   ([`alentours`]) ; vent selon la météo, pluie, oiseaux, ressac et houle ([`rivage`]) ; musique au menu principal. Les bruits de
 //!   fond n'ont pas de raccord audible ([`crate::ambiance`]).
 //!
 //! Sons nommés : ceux d'une arme, d'une munition ou d'un moteur sont dans les données du jeu
@@ -55,6 +55,8 @@ use crate::terrain::{Effondrement, Terrain};
 
 mod alentours;
 mod cote;
+mod radio;
+mod rivage;
 
 use alentours::Lances;
 use cote::{Ecoute, ecouter};
@@ -84,8 +86,6 @@ pub const FICHIERS: [&str; 22] = [
     "reacteur.wav",
     "rotor.wav",
 ];
-/// Vagues, à part : le tableau ci-dessus garde les rangs des sons de bataille.
-const VAGUES: &str = "vagues.ogg";
 
 const FUSILS: [usize; 3] = [0, 1, 2];
 const MITRAILLEUSES: [usize; 2] = [3, 4];
@@ -97,9 +97,8 @@ const ZOMBIES: std::ops::Range<usize> = 9..19;
 const MOTEUR: usize = 19;
 const REACTEUR: usize = 20;
 const ROTOR: usize = 21;
-const RANG_VAGUES: usize = FICHIERS.len();
 
-/// Ordres envoyés (`interface::envoyer`) : chaque nouvel ordre joue `interface-ordre`.
+/// Ordres envoyés (`interface::envoyer`) : chaque nouvel ordre s'entend à la radio ([`radio`]).
 pub static ORDRES_ENVOYES: AtomicU64 = AtomicU64::new(0);
 /// Distance (m) au-delà de laquelle un tir s'entend lointain, puis une explosion.
 const LOINTAIN_TIR: f32 = 300.0;
@@ -147,16 +146,9 @@ pub fn volume(p: Portee, d: f32) -> f32 {
 }
 
 /// Le fichier est-il un son que le décodeur lira sans paniquer ? WAV : RIFF/WAVE,
-/// bloc `fmt ` en PCM 16 bits mono ou stéréo, bloc `data` dans le fichier ;
-/// OGG : signature et en-tête Vorbis. Taille bornée.
-pub fn valide(nom: &str, o: &[u8]) -> bool {
-    if o.len() > TAILLE_MAX {
-        return false;
-    }
-    if nom.ends_with(".ogg") {
-        return o.len() > 64 && &o[..4] == b"OggS" && o.windows(7).take(64).any(|w| w == b"\x01vorbis");
-    }
-    if o.len() < 12 || &o[..4] != b"RIFF" || &o[8..12] != b"WAVE" {
+/// bloc `fmt ` en PCM 16 bits mono ou stéréo, bloc `data` dans le fichier. Taille bornée.
+pub fn valide(o: &[u8]) -> bool {
+    if o.len() > TAILLE_MAX || o.len() < 12 || &o[..4] != b"RIFF" || &o[8..12] != b"WAVE" {
         return false;
     }
     let u16_ = |i: usize| u16::from_le_bytes([o[i], o[i + 1]]);
@@ -219,6 +211,7 @@ enum Boucle {
     Train(u32),
     Vent,
     Vagues,
+    Houle,
     Pluie,
     Oiseaux,
     Foule,
@@ -237,14 +230,14 @@ impl Boucle {
     /// Un moteur ou un rotor, lui, a sa période dans son fichier.
     fn nappe(self) -> bool {
         use Boucle::*;
-        matches!(self, Vagues | Pluie | Oiseaux | Foule | Incendie | Lance | Largage | Ville | Navire(_))
+        matches!(self, Vagues | Houle | Pluie | Oiseaux | Foule | Incendie | Lance | Largage | Ville | Navire(_))
     }
 
     /// Catégorie du son, pour son volume.
     fn canal(self) -> Canal {
         use Boucle::*;
         match self {
-            Vent | Vagues | Pluie | Oiseaux | Incendie | Ville | Musique => Canal::Ambiance,
+            Vent | Vagues | Houle | Pluie | Oiseaux | Incendie | Ville | Musique => Canal::Ambiance,
             Rotor(_) | Reacteur(_) | Moteur(_) | Navire(_) | Train(_) | Engin(_) | Chantier(_) => Canal::Effets,
             Foule | Course | Lance | Largage => Canal::Effets,
         }
@@ -316,6 +309,7 @@ struct SonsRes {
     lancees: HashSet<u32>,
     siffles: HashSet<u32>,
     ordres: u64,
+    radio: radio::Radio,
     choix: u64,
     alerte: Option<u64>,
     /// Dernier vote ouvert annoncé.
@@ -368,12 +362,16 @@ fn charger(
 ) {
     let Some(p) = &donnees.0.publications else { return };
     if !s.demande {
-        for (k, nom) in FICHIERS.iter().chain([&VAGUES]).enumerate() {
+        for (k, nom) in FICHIERS.iter().enumerate() {
             requetes.get_en_file(ReqSon(k), &p.url_assets(&format!("sons/{nom}")));
         }
-        s.sons = vec![None; FICHIERS.len() + 1];
+        s.sons = vec![None; FICHIERS.len()];
         s.demande = true;
         s.alea = 0x9E37_79B9_7F4A_7C15;
+        // Reçus avant le premier ordre.
+        for nom in radio::bruits() {
+            s.nomme(&nom);
+        }
     }
     for nom in std::mem::take(&mut s.a_demander) {
         if nom_sur(&nom) {
@@ -384,9 +382,9 @@ fn charger(
         }
     }
     for (ReqSon(k), r) in requetes.drain() {
-        let nom = FICHIERS.get(k).copied().unwrap_or(VAGUES);
+        let nom = FICHIERS[k];
         match r {
-            Ok(rep) if valide(nom, &rep.octets) => {
+            Ok(rep) if valide(&rep.octets) => {
                 s.sons[k] = Some(sources.add(AudioSource { bytes: Arc::from(rep.octets) }));
             }
             Ok(_) => warn!("sons/{nom} refusé (format inattendu) : pas de son"),
@@ -396,9 +394,7 @@ fn charger(
     for (ReqNomme(k), r) in nommes.drain() {
         let Some(nom) = s.noms.get(k).cloned() else { continue };
         let etat = match r {
-            Ok(rep) if valide("x.wav", &rep.octets) => {
-                Nomme::Recu(sources.add(AudioSource { bytes: Arc::from(rep.octets) }))
-            }
+            Ok(rep) if valide(&rep.octets) => Nomme::Recu(sources.add(AudioSource { bytes: Arc::from(rep.octets) })),
             Ok(_) => {
                 warn!("sons/{nom}.wav refusé (format inattendu) : son générique");
                 Nomme::Absent
@@ -445,9 +441,9 @@ pub fn son_explosion(rayon: u16, incendiaire: bool, loin: bool) -> Vec<String> {
     if loin { vec![format!("{proche}-lointaine"), proche] } else { vec![proche] }
 }
 
-/// Sons de l'interface depuis l'image d'avant : `clic` sur un panneau ou un bouton, choix dans le monde, ordre donné, nouvelle
-/// alerte, vote ouvert.
-fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool) -> Vec<&'static str> {
+/// Sons de l'interface depuis l'image d'avant : `clic` sur un panneau ou un bouton, choix dans le monde, ordre donné ou sa
+/// réponse, nouvelle alerte, vote ouvert ; mis en attente à l'instant `maintenant` (s).
+fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool, maintenant: f32) {
     let mut sons = Vec::new();
     let choix = crate::designation::CHOIX.load(Ordering::Relaxed);
     if clic {
@@ -458,10 +454,10 @@ fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool) -> V
         sons.push("interface-clic");
     }
     let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
-    if ordres != s.ordres {
-        s.ordres = ordres;
-        sons.push("interface-ordre");
-    }
+    let ordre = ordres != s.ordres;
+    s.ordres = ordres;
+    let tirage = s.tirer();
+    let radio = s.radio.dire(maintenant, ordre, tirage);
     let derniere = etat.alertes.iter().map(|a| a.depuis).max();
     if derniere > s.alerte && s.alerte.is_some() {
         sons.push("interface-alerte");
@@ -474,7 +470,19 @@ fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool) -> V
     }
     // Une autre partie reprend ses votes au début.
     s.vote = if etat.votes.is_empty() { None } else { s.vote.max(ouvert) };
-    sons
+    let sons = sons.into_iter().map(|n| (vec![n.to_owned()], 0.5));
+    for (noms, volume) in sons.chain(radio.map(|r| (r, radio::VOLUME))) {
+        s.choisir(&noms, None);
+        s.attente.push(Attente {
+            t: maintenant,
+            noms,
+            rang: None,
+            volume,
+            vitesse: 1.0,
+            canal: Canal::Interface,
+            cote: None,
+        });
+    }
 }
 
 /// Tirs, explosions, sifflements, cris et sons de l'interface : mis en attente selon leur
@@ -501,19 +509,7 @@ fn ponctuels(
     let affichage = etat.affichage.as_ref();
     s.lances.fermer(maintenant);
     let clic = souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over());
-    for nom in interface(s, etat, clic) {
-        let noms = vec![nom.to_owned()];
-        s.choisir(&noms, None);
-        s.attente.push(Attente {
-            t: maintenant,
-            noms,
-            rang: None,
-            volume: 0.5,
-            vitesse: 1.0,
-            canal: Canal::Interface,
-            cote: None,
-        });
-    }
+    interface(s, etat, clic, maintenant);
     let (Some(v), Some((camera, oeil))) = (&vue.0, oreille(&cameras, &globe)) else {
         s.vu = etat.tick_unites;
         s.attente.retain(|a| a.rang.is_none());
@@ -769,20 +765,14 @@ fn voulues<'a>(
     }];
     let (Some(v), Some(oeil)) = (vue, oeil) else { return voulues };
     let ici = |p: Pos, h: f32| ecouter(&oeil, crate::app::sol(v, Some(terrain), p) + Vec3::Z * h);
-    // Vagues : part de la mer autour du point visé, atténuée par la hauteur de l'œil.
-    let autour = (0..8).map(|k| {
-        let a = k as f32 * std::f32::consts::FRAC_PI_4;
-        v.centre.offset([400.0 * a.cos(), 400.0 * a.sin()])
-    });
-    let mer = autour.chain([v.centre]).filter(|p| terrain.altitude(*p).is_some_and(|h| h <= 0.5)).count();
-    let vagues = mer as f32 / 9.0 * volume(Portee { reference: 300.0, gain: 0.5 }, ici(v.centre, 0.0).distance);
-    voulues.push(Voulue { boucle: Boucle::Vagues, volume: vagues, vitesse: 1.0, nom: None, cote: None });
+    let rivage = rivage::chercher(v.centre, |p| terrain.en_mer(p));
+    voulues.extend(rivage::voulues(&rivage, v.centre, etat.meteo.vagues_m(), |p| ici(p, 0.0)));
     // Pluie, selon son intensité ; oiseaux, par temps calme, près du sol, sur la terre.
     let pluie = etat.meteo.pluie_mmh();
     let bas = 1.0 - (hauteur / 600.0).clamp(0.0, 1.0);
     if pluie > 0.0 {
         voulues.push(Voulue::fond(Boucle::Pluie, (0.05 + pluie / 25.0).min(0.25) * (0.4 + 0.6 * bas), "pluie"));
-    } else if force < 0.5 && mer < 5 {
+    } else if force < 0.5 && rivage.part < 0.55 {
         voulues.push(Voulue::fond(Boucle::Oiseaux, 0.05 * bas, "oiseaux"));
     }
     voulues.extend(alentours::voulues(etat, lances, (v, terrain), &ici, bas));
@@ -881,7 +871,6 @@ fn boucles(
                     Boucle::Rotor(_) => Some(ROTOR),
                     Boucle::Reacteur(_) => Some(REACTEUR),
                     Boucle::Moteur(_) => Some(MOTEUR),
-                    Boucle::Vagues => Some(RANG_VAGUES),
                     _ => None,
                 };
                 let reglages = PlaybackSettings { speed: vitesse, ..default() };
@@ -982,24 +971,18 @@ pub(crate) mod tests {
     #[test]
     fn fichiers_valides_ou_refuses() {
         let bon = wav(100);
-        assert!(valide("a.wav", &bon));
+        assert!(valide(&bon));
         // Tronqué : le bloc data déborde.
-        assert!(!valide("a.wav", &bon[..bon.len() - 10]));
+        assert!(!valide(&bon[..bon.len() - 10]));
         // Pas du PCM 16 bits.
         let mut flottant = bon.clone();
         flottant[20] = 3;
-        assert!(!valide("a.wav", &flottant));
+        assert!(!valide(&flottant));
         // Taille de bloc démesurée (débordement).
         let mut enorme = bon.clone();
         enorme[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(!valide("a.wav", &enorme));
-        assert!(!valide("a.wav", b"RIFF"));
-        assert!(!valide("a.ogg", &bon));
-        let mut ogg = b"OggS".to_vec();
-        ogg.extend([0u8; 24]);
-        ogg.extend(b"\x01vorbis");
-        ogg.extend([0u8; 64]);
-        assert!(valide("a.ogg", &ogg));
+        assert!(!valide(&enorme));
+        assert!(!valide(b"RIFF"));
     }
 
     #[test]

@@ -151,6 +151,12 @@ impl Organigramme {
         if x.ordinal > 0 {
             return ordinal(x.echelon, x.ordinal);
         }
+        // Un convoi, une patrouille du scénario : le nom de son régiment, ou son rang parmi celles qu'il a.
+        if let Some(r) = regiment.filter(|_| x.modele.is_none() && !x.echelon.a_terre()) {
+            let siennes = || self.formations.values().filter(|y| (y.regiment, y.echelon) == (x.regiment, x.echelon));
+            let rang = siennes().filter(|y| y.numero <= f).count();
+            return if siennes().count() > 1 { ordinal(x.echelon, rang.min(255) as u8) } else { r };
+        }
         match x.modele.and_then(|m| c.and_then(|c| c.formations().get(usize::from(m)))) {
             Some(t) => textes.texte(&format!("formation-{}", t.id)),
             None => format!("{} {f}", majuscule(echelon(x.echelon))),
@@ -166,7 +172,10 @@ impl Organigramme {
         if let Some(s) = sommet.filter(|s| s.echelon != Echelon::Regiment)
             && let Some(r) = s.regiment.and_then(|r| c.and_then(|c| c.regiments().get(usize::from(r))))
         {
-            parties.push(textes.texte(&format!("regiment-{}", r.id)));
+            let regiment = textes.texte(&format!("regiment-{}", r.id));
+            if parties.last() != Some(&regiment) {
+                parties.push(regiment);
+            }
         }
         majuscule(&parties.join(", "))
     }
@@ -294,6 +303,22 @@ mod tests {
         o.recevoir(vec![d]);
         assert!(!o.formations.contains_key(&5));
         assert_eq!(o.formation_de(30), None);
+    }
+
+    #[test]
+    fn un_convoi_porte_le_nom_de_son_regiment() {
+        use beta1_common::catalogue::{Contenu, Regiment};
+        let regiment = Regiment { id: "rhc-3".into(), moral: 1.0, debandade: 1.0, commandement: None };
+        let c = Catalogue::new(Contenu { regiments: vec![regiment], ..Contenu::default() }).unwrap();
+        let t = Textes::default();
+        let nom = t.texte("regiment-rhc-3");
+        let patrouille = |n| FormationVue { regiment: Some(0), ..f(n, Echelon::Patrouille, None, 0, &[(n, n + 2)]) };
+        let mut o = Organigramme::default();
+        o.recevoir(vec![patrouille(90)]);
+        assert_eq!(o.nom(90, Some(&c), &t), majuscule(&nom));
+        // Deux patrouilles du même : chacune son rang.
+        o.recevoir(vec![patrouille(95)]);
+        assert_eq!(o.nom(95, Some(&c), &t), format!("2e patrouille, {nom}"));
     }
 
     #[test]

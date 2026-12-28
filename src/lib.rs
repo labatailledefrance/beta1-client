@@ -38,6 +38,8 @@
 //! - [`garnisons`] : qui doit tenir un lieu, et où il en est (logique pure) ;
 //! - [`designation`] : ce que fera le prochain clic : surbrillance, choix possibles, éclat ;
 //!   [`curseurs`] en fait un curseur ;
+//! - [`roulage`] : assiette et suspension des véhicules, chemin de leurs roues ; [`roues`] : les roues et les chenilles des
+//!   modèles, qui tournent et braquent (logique pure) ;
 //! - [`avancement`] : barres de progression des actions en cours ; [`actions`] : leur nom, ce
 //!   qu'en dit le panneau de sélection et leur place à l'écran (logique pure) ;
 //! - [`ambiance`] : vent sans fin et bruits de fond sans raccord ;
@@ -127,6 +129,8 @@ pub mod recherche;
 pub mod relief;
 pub mod relief_fin;
 pub mod repli;
+pub mod roues;
+pub mod roulage;
 pub mod routes;
 pub mod saisons;
 pub mod selection;
@@ -187,6 +191,8 @@ mod foule;
 /// Obus éclairants et leurs fusées ouvertes.
 mod fusees;
 pub mod grondement;
+/// Houle : la surface de la mer, au processeur et au shader.
+mod houle;
 /// Icônes de l'interface, depuis la publication d'assets.
 mod icones;
 pub mod importance;
