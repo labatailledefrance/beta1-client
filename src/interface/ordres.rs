@@ -152,7 +152,7 @@ fn montrer(voulu: Option<String>, (n, enfants): (&mut Mut<Node>, &Children), tex
 pub(super) fn ordres(
     connection: Option<NonSend<Connection>>,
     (state, accostages): (Res<StateRes>, Res<Accostages>),
-    (sel, mut saisie): (Res<SelectionRes>, ResMut<SaisieOrdre>),
+    (sel, mut saisie, tir): (Res<SelectionRes>, ResMut<SaisieOrdre>, Res<super::tir::ReglageTir>),
     souris: Res<ButtonInput<MouseButton>>,
     mut toast: ResMut<Toast>,
     mut patrouillage: ResMut<Patrouillage>,
@@ -191,7 +191,8 @@ pub(super) fn ordres(
     }
     if let Ok((mut n, enfants)) = bulle.single_mut() {
         let voulu = survol.filter(|_| *a == Affichage::Commandement);
-        montrer(voulu.map(|(o, ok)| bulle_ordre(o, ok, choix.largage)), (&mut n, enfants), &mut textes);
+        let voulu = voulu.map(|(o, ok)| bulle_ordre(o, ok, choix.largage)).or_else(|| tir.bulle.map(str::to_owned));
+        montrer(voulu, (&mut n, enfants), &mut textes);
     }
     if !souris.just_pressed(MouseButton::Left) {
         return;

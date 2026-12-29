@@ -37,7 +37,7 @@ use bevy::window::{PrimaryWindow, WindowEvent, WindowResized};
 use bevy::winit::WinitPlugin;
 
 use beta1_common::affichage::{Affichage, Contenu as Presentation, GenreModele, Modele as ModeleDeType};
-use beta1_common::catalogue::{Catalogue, Contenu, TypeUnite};
+use beta1_common::catalogue::{Catalogue, Contenu, Dotation, IdArme, TypeArme, TypeUnite};
 use beta1_common::messages::{SERVEUR, rang};
 use beta1_common::protocol::{
     AeronefVue, BATIE, BATIMENT_EFFONDRE, BATIMENT_EN_FEU, ClientMessage, ConstructionVue, ConstructionsTile,
@@ -588,7 +588,15 @@ pub(crate) fn un_endroit(t: &Terrain, centre: Pos, libre: bool, rayon: i32) -> P
 /// Le catalogue du serveur : des unités, un hélicoptère, des navires et des constructions.
 pub(crate) fn catalogue() -> Catalogue {
     let constructions = crate::constructions::tests::types();
-    Catalogue::new(Contenu { constructions, ..avec_navires().contenu().clone() }).unwrap()
+    let mut c = Contenu { constructions, ..avec_navires().contenu().clone() };
+    // Ceux à pied ont un fusil, de 300 m, qui ne va pas chercher les zombies qui errent.
+    let mut fusil = crate::pompiers::tests::lance_incendie();
+    fusil.munitions[0].extinction = None;
+    c.armes = vec![TypeArme { id: "fusil".into(), portee: 300.0, ..fusil }];
+    for u in c.unites.iter_mut().filter(|u| u.vehicule.is_none()) {
+        u.armes = vec![Dotation { arme: IdArme(0), coups: [120, 0, 0, 0], a_passer: false }];
+    }
+    Catalogue::new(c).unwrap()
 }
 
 /// Fait `essai` dans un fil à la pile du jeu, et rend son échec tel quel.

@@ -17,9 +17,9 @@ jobs:
       # Le jeu d'essai de la chaîne, et les parties enregistrées par la CI du serveur.
       donnees: |
         https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-71a8ea8afade/essai-brest.tar.zst
-        https://github.com/labatailledefrance/beta1-server/releases/download/partie-4946376ca3ae/essai-partie.tar.zst
+        https://github.com/labatailledefrance/beta1-server/releases/download/partie-7f3ab9b2fdd1/essai-partie.tar.zst
       donnees-sha256: |
         e097f05e094d22b943ab655b0028d6433cf46a0de1079bcae27ee3a8793af9b3
-        b5d082ef6aabc47e6bd7f513af018ff63df8a08923bde2b5af56e2abce60c10b
+        b2fb4b0e7e2676592f61c37bd8d440eb75a46b29ba8d350acb33918d7c99d49e
     permissions:
       contents: read
