@@ -355,7 +355,7 @@ impl Plugin for InterfacePlugin {
                     .run_if(options::menu_ferme),
                 (
                     sous_bandeau,
-                    defilement::ranger.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    defilement::ranger.run_if(jeu_ouvert.or_eager(options::menu_ouvert)),
                     alertes::ranger.run_if(jeu_ouvert),
                     alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     alertes::journal.run_if(jeu_ouvert),
