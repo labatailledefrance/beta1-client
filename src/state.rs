@@ -10,10 +10,10 @@ use beta1_common::catalogue::{Catalogue, Echelon, IdUnite, Scenario, TypeConstru
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
-    ClientMessage, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose, EpaveVue, Estime,
-    ExplosionVue, FINGERPRINT, FeuTile, FormationVue, InstallationVue, MeteoLocale, MunitionVue, NiveauLiaison,
-    Passant, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte, SouffleArbres,
-    TICKS_PER_SECOND, TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
+    ClientMessage, ConsigneTir, ConsigneTirVue, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose,
+    EpaveVue, Estime, ExplosionVue, FINGERPRINT, FeuTile, FormationVue, InstallationVue, MeteoLocale, MunitionVue,
+    NiveauLiaison, Passant, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte,
+    SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -237,6 +237,8 @@ pub struct ClientState {
     pub installations: Vec<InstallationVue>,
     /// Épaves d'aéronefs (G-05), partout.
     pub epaves: Vec<EpaveVue>,
+    /// Consignes de tir (D-02) autres que celle par défaut, partout.
+    pub consignes_tir: Vec<ConsigneTirVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
     pub trouvailles: Option<Trouvailles>,
     /// Transports du monde (D-03), derniers reçus : le serveur ne les dit qu'à qui les regarde ([`crate::transports`]).
@@ -349,6 +351,7 @@ impl Default for ClientState {
             carte_meteo: None,
             installations: Vec::new(),
             epaves: Vec::new(),
+            consignes_tir: Vec::new(),
             trouvailles: None,
             transports: None,
             liaison: NiveauLiaison::Libre,
@@ -510,6 +513,7 @@ impl ClientState {
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
             ServerMessage::Epaves { epaves } => self.epaves = epaves,
+            ServerMessage::ConsignesTir { groupes } => self.consignes_tir = groupes,
             ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
             ServerMessage::Transports { transports, .. } => self.transports = Some(transports),
             ServerMessage::Liaison { niveau } => self.liaison = niveau,
@@ -610,6 +614,11 @@ impl ClientState {
         let en_vue = self.navires.iter().find(|n| n.numero == numero).map(|n| n.genre);
         let au_loin = || self.genre_au_loin(Sorte::Navire, numero);
         en_vue.or_else(au_loin).or_else(|| self.haute_mer.traversee(numero).map(|t| t.genre))
+    }
+
+    /// Consigne de tir de l'unité, de l'aéronef ou du navire `numero` (D-02).
+    pub fn consigne_tir(&self, numero: u32) -> ConsigneTir {
+        self.consignes_tir.iter().find(|g| g.unites.contient(numero)).map(|g| g.consigne).unwrap_or_default()
     }
 
     /// Trains parmi ces numéros, en vue ou non : ils ne vont que d'une gare à l'autre (D-03).
@@ -787,6 +796,7 @@ impl ClientState {
                     | ServerMessage::CarteMeteo { .. }
                     | ServerMessage::Installations { .. }
                     | ServerMessage::Epaves { .. }
+                    | ServerMessage::ConsignesTir { .. }
                     | ServerMessage::Trouvailles { .. }
                     | ServerMessage::Transports { .. }
                     | ServerMessage::Liaison { .. }),

@@ -4,11 +4,13 @@
 use beta1_common::catalogue::Echelon;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    CONSIGNE_TENIR, DepotVue, Destination, FormationVue, Plages, PositionVue, Sorte, UniteVue,
+    CONSIGNE_TENIR, ConsigneTir, ConsigneTirVue, DepotVue, Destination, FormationVue, ModeTir, Plages, PositionVue,
+    Sorte, UniteVue,
 };
 
 use super::*;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
+use crate::interface::tir::BoutonTir;
 use crate::positions::{Amas, IconesCarte};
 
 /// Écart toléré entre le point voulu et celui de l'ordre (m).
@@ -263,7 +265,7 @@ fn un_clic_donne_a_l_ordre_sa_cible() {
         let parti = donner(&mut b, &[1, 2, 3, 4], touche, sol(), "décontaminer");
         verifier(&parti, &[1, 2, 4], |c| matches!(c, Consigne::Decontaminer { zone } if ici(sol())(zone)));
 
-        // Personne n'est armé : la touche dit pourquoi elle ne fait rien.
+        // Personne n'est armé pour chercher des zombies : la touche dit pourquoi elle ne fait rien.
         situer(&mut b, Affichage::Commandement, &[1, 2, 3], "sécuriser");
         presser_touche(&mut b, Action::Securiser, "sécuriser");
         assert!(!saisie(&b).en_saisie() && annonce(&b).starts_with("Aucune unité choisie n'est armée"));
@@ -363,5 +365,48 @@ fn un_navire_puis_une_greve_font_une_navette() {
         presser_touche(&mut b, Action::Debarquer, "débarquer");
         verifier(&donnes(&b), &[ferry], |c| *c == Consigne::Debarquer);
         assert_eq!(saisie(&b).transborder, Transbordement::Non);
+    });
+}
+
+/// Consigne de tir (D-02) : un clic en change le mode, la portée se règle d'un glisser et part au relâcher, une seule fois ;
+/// l'un ne touche pas à l'autre, et chaque unité garde ce qu'on ne règle pas.
+#[test]
+fn la_consigne_de_tir_se_regle_sans_ordre() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let mode = |b: &mut Banc, m| b.presser::<BoutonTir>(|x| *x == BoutonTir::Mode(m), "consigne de tir");
+        let tir = |mode, portee| Consigne::Tirer(ConsigneTir { mode, portee });
+        let quand = "consigne de tir";
+        situer(&mut b, Affichage::Commandement, &[1, 2], quand);
+        b.ordres();
+        mode(&mut b, ModeTir::CessezLeFeu);
+        assert_eq!(donnes(&b), [(vec![1, 2], tir(ModeTir::CessezLeFeu, None))]);
+
+        // Le serveur le confirme pour l'une : la portée réglée ensuite laisse à chacune son mode.
+        let groupes = vec![ConsigneTirVue {
+            consigne: ConsigneTir { mode: ModeTir::CessezLeFeu, portee: None },
+            unites: Plages::depuis([1]),
+        }];
+        b.envoyer(&ServerMessage::ConsignesTir { groupes });
+        b.attendre(quand, |w| !w.resource::<StateRes>().0.consignes_tir.is_empty());
+        let mut q = b.app.world_mut().query::<(&BoutonTir, &UiGlobalTransform, &ComputedNode)>();
+        let piste = q.iter(b.app.world()).find(|x| *x.0 == BoutonTir::Piste).unwrap();
+        let (milieu, large) = (piste.1.translation, piste.2.size().x);
+        let en = |x: f32| milieu + Vec2::new((x - 0.5) * large, 0.0);
+        b.glisser(MouseButton::Left, [en(0.9), en(0.5)], quand);
+        b.images(2, quand);
+        let parti = donnes(&b);
+        let [(a, Consigne::Tirer(libre)), (c, Consigne::Tirer(cessez))] = &parti[..] else { panic!("{parti:?}") };
+        assert_eq!(
+            (&a[..], libre.mode, &c[..], cessez.mode),
+            (&[2][..], ModeTir::Libre, &[1][..], ModeTir::CessezLeFeu)
+        );
+        assert!(libre.portee == cessez.portee && libre.portee.is_some_and(|p| (20..400).contains(&p)), "{parti:?}");
+
+        // Lâché hors de la piste, tout à droite : automatique.
+        b.glisser(MouseButton::Left, [en(0.5), en(1.4)], quand);
+        b.images(2, quand);
+        assert_eq!(donnes(&b), [(vec![2], tir(ModeTir::Libre, None)), (vec![1], tir(ModeTir::CessezLeFeu, None))]);
+        assert_eq!(choisies(&b), [1, 2], "le glisser ne va pas au monde");
     });
 }

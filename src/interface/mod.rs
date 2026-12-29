@@ -36,6 +36,7 @@ mod recherche;
 pub(crate) mod saisie;
 mod selection;
 mod telechargement;
+mod tir;
 mod transports;
 mod traversees;
 use selection::*;
@@ -49,7 +50,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
-use beta1_common::protocol::{Consigne, Largage, NavireVue, NiveauLiaison, TICKS_PER_SECOND};
+use beta1_common::protocol::{Consigne, ConsigneTir, Largage, ModeTir, NavireVue, NiveauLiaison, TICKS_PER_SECOND};
 
 use crate::accostages::Accostages;
 use crate::annonces::{Annonce, Annoncer};
@@ -274,6 +275,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<Suivi>()
             .init_resource::<HauteurVisee>()
             .init_resource::<patrouille::Patrouillage>()
+            .init_resource::<tir::ReglageTir>()
             .init_resource::<parcours::Trace>()
             .init_resource::<alertes::Journal>()
             .init_resource::<alertes::Place>()
@@ -339,7 +341,7 @@ impl Plugin for InterfacePlugin {
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
-                ordres::ordres.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (tir::regler, ordres::ordres).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 patrouille::poser.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (construction::choisir, construction::outils).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 construction::fiche,
@@ -365,7 +367,7 @@ impl Plugin for InterfacePlugin {
                 logistique::dessiner,
                 (annoncer, toast).chain(),
                 monde::dessiner.after(crate::app::EtapeImage::Barres),
-                (monde::apercu_patrouille, parcours::dessiner, traversees::dessiner).chain(),
+                (monde::apercu_patrouille, tir::dessiner, parcours::dessiner, traversees::dessiner).chain(),
                 essai,
             )
                 .chain(),
@@ -440,6 +442,8 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Produire { recette: None, .. } => "Arrêter la production",
         Consigne::Instruire { .. } => "S'instruire",
         Consigne::Securiser { .. } => "Sécuriser",
+        Consigne::Tirer(ConsigneTir { portee: Some(_), mode: ModeTir::Libre }) => "Portée de tir",
+        Consigne::Tirer(c) => tir::nom(c.mode),
     }
 }
 
@@ -716,6 +720,8 @@ fn poser_commandement(commands: &mut Commands) {
                             ));
                         });
                     }
+                    // Les deux cases que laissent quatorze ordres sur quatre colonnes.
+                    tir::poser(g, 2.0 * LARGEUR_ORDRE + 8.0);
                 },
             );
         });
