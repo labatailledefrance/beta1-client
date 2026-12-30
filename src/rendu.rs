@@ -25,11 +25,11 @@ use bevy::shader::ShaderRef;
 
 use beta1_common::geo::TileId;
 
-use crate::allegement::unir;
 use crate::batiments::ALLUMEES;
 use crate::effets;
 use crate::matieres::{self, Matieres};
 use crate::modeles_arbres::COUCHES_MAX;
+use crate::options::unir;
 use crate::relief_fin;
 
 /// Échantillonnage d'une texture répétée, anisotrope : le grain reste net en vue rasante.

@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::prelude::{ButtonInput, KeyCode, Resource};
+use bevy::render::render_resource::RenderPipelineDescriptor;
 
 use effets::{Effet, Effets};
 
@@ -932,6 +933,15 @@ pub fn niveau_batiments() -> u8 {
 pub fn detail_batiments() -> (f32, usize) {
     let n = DETAIL.load(Ordering::Relaxed).checked_sub(1).unwrap_or(u32::from(Graphismes::default().detail));
     DETAILS[n.min(3) as usize]
+}
+
+/// Compile les shaders d'un matériau pour des surfaces unies, si le joueur en veut.
+pub(crate) fn unir(d: &mut RenderPipelineDescriptor) {
+    if surfaces_unies()
+        && let Some(f) = d.fragment.as_mut()
+    {
+        f.shader_defs.push("UNIES".into());
+    }
 }
 
 /// Part de sa distance ordinaire où un modèle quitte son maillage de près.

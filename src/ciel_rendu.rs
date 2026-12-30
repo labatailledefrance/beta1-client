@@ -113,7 +113,7 @@ impl Material for MatCiel {
     ) -> Result<(), SpecializedMeshPipelineError> {
         d.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)])?];
         d.primitive.cull_mode = None;
-        crate::allegement::unir(d);
+        crate::options::unir(d);
         // Au plan lointain, sans écrire la profondeur : visible là où rien n'est dessiné.
         if let Some(s) = d.depth_stencil.as_mut() {
             s.depth_compare = Some(CompareFunction::GreaterEqual);

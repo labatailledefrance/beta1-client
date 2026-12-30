@@ -1,7 +1,7 @@
 //! Rendu allégé, pour une machine sans carte graphique : ce que les options « Matières des surfaces » et « Résolution du
 //! monde » changent hors des shaders.
 //!
-//! - **Surfaces unies** ([`unir`]) : les shaders des matériaux se compilent avec `UNIES`. Une teinte par surface, aucune
+//! - **Surfaces unies** ([`crate::options::unir`]) : les shaders des matériaux se compilent avec `UNIES`. Une teinte par surface, aucune
 //!   texture de matière, une lumière simple (`effets.wesl`).
 //! - **Résolution du monde** ([`Echelle`]) : le monde se dessine dans le coin de l'image, et la passe pixel art
 //!   ([`crate::pixel`]) l'étend à tout l'écran. L'interface vient après, à la résolution de l'écran.
@@ -13,21 +13,12 @@ use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_resource::{RenderPipelineDescriptor, TextureUsages};
+use bevy::render::render_resource::TextureUsages;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::app::CameraPrincipale;
 use crate::options::effets::Effet;
 use crate::options::{Graphismes, surfaces_unies};
-
-/// Compile les shaders d'un matériau pour des surfaces unies, si le joueur en veut.
-pub(crate) fn unir(d: &mut RenderPipelineDescriptor) {
-    if surfaces_unies()
-        && let Some(f) = d.fragment.as_mut()
-    {
-        f.shader_defs.push("UNIES".into());
-    }
-}
 
 /// Résolution du monde sur la caméra principale (% de celle de l'écran).
 #[derive(Component, Clone, Copy, PartialEq, ExtractComponent)]

@@ -354,13 +354,8 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
             crate::nuages::NuagesPlugin,
             crate::orages::OragesPlugin,
         ),
-        (
-            crate::pixel::PixelPlugin,
-            crate::allegement::AllegementPlugin,
-            crate::volumes::VolumesPlugin,
-            crate::nucleaire::NucleairePlugin,
-        ),
-        crate::daltonisme::DaltonismePlugin,
+        (crate::pixel::PixelPlugin, crate::volumes::VolumesPlugin, crate::nucleaire::NucleairePlugin),
+        (crate::daltonisme::DaltonismePlugin, crate::allegement::AllegementPlugin),
         crate::interface::InterfacePlugin { jeu },
         (
             crate::memoire_graphique::MemoireGraphiquePlugin,
