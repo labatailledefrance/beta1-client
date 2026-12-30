@@ -18,7 +18,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import beta1_client::shaders::{
-    effets::nuance,
+    effets::{montrer_unie, nuance},
     eau::{fond, liseret, mouiller, refleter, transparence},
     houle::{hauteur_de_la_mer, surface},
 };
@@ -32,6 +32,18 @@ import beta1_client::shaders::{
 // Altitude du fond des tiles (`relief::MER`), qui ne dit rien de sa profondeur.
 const PLANCHER: f32 = -3.0;
 
+// Eau unie, plus claire où elle est peu profonde.
+@if(UNIES)
+@fragment
+fn fragment(in: VertexOutput) -> FragmentOutput {
+    let profondeur = max(in.world_position.z - in.uv.x, 0.0);
+    let vu = 0.6 * exp(-1.1 * profondeur) * smoothstep(PLANCHER + 0.05, PLANCHER + 0.5, in.uv.x);
+    var out: FragmentOutput;
+    out.color = montrer_unie(mix(teinte.rgb, sable.rgb, vu), vec3(0.0, 0.0, 1.0), in.world_position, in.position);
+    return out;
+}
+
+@if(!UNIES)
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var in = vertex_output;

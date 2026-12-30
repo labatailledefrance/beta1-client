@@ -1,4 +1,5 @@
-//! Écran d'ouverture, avant l'écran de chargement : les organismes dont le jeu
+//! Écran d'ouverture, avant l'écran de chargement : d'abord l'avis ([`AVIS`]), posé d'un
+//! coup, sans fondu ; puis les organismes dont le jeu
 //! utilise les données, par leur nom, en fondu (apparition, tenue, disparition) ;
 //! sous chaque groupe, les données qu'il fournit. Une touche ou un clic le
 //! passe. Logique pure, testée en natif ; l'écran est posé par `app`.
@@ -7,6 +8,15 @@
 //! avant tout le reste du chargement (le reste attend la publication, que
 //! `app` ne rend qu'avec elles), et ni lui ni l'écran de chargement ne
 //! s'affichent jamais dans une autre police.
+
+/// Avis du lancement : son titre, puis ses paragraphes.
+pub const TITRE_AVIS: &str = "Version BETA";
+pub const AVIS: [&str; 2] = [
+    "La Bataille de France est en plein développement : vous y rencontrerez des bugs.",
+    "Des assets générés par IA sont utilisés, le temps de trouver des artistes capables de les faire.",
+];
+/// Temps où l'avis reste (s), sauf si le joueur le passe : de quoi le lire sans se presser.
+pub const TENUE_AVIS: f32 = 8.0;
 
 /// Une source : ses organismes et les données qu'ils fournissent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

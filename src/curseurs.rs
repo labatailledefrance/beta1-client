@@ -1,5 +1,5 @@
 //! Curseurs du jeu : chacun dit ce que fera le prochain clic ([`crate::designation`]). Dessinés
-//! ici en pixels, donc les mêmes sous Linux, Windows et macOS : la flèche, et à côté d'elle le
+//! ici en pixels, donc les mêmes sous Linux et Windows : la flèche, et à côté d'elle le
 //! dessin de l'ordre ; un viseur pour une zone ou un axe. La forme suffit à les distinguer, la
 //! couleur ne fait que l'appuyer (C-08). Sans ordre à donner, le curseur du système.
 
@@ -341,10 +341,8 @@ pub fn preparer(mut commands: Commands) {
     commands.init_resource::<Curseurs>();
 }
 
-/// Échelle des curseurs : celle de l'interface, et celle de l'écran là où le système ne
-/// l'applique pas lui-même.
+/// Échelle des curseurs : celle de l'interface, et celle de l'écran.
 fn echelle(ecran: f32) -> usize {
-    let ecran = if cfg!(target_os = "macos") { 1.0 } else { ecran };
     ((ecran * crate::accessibilite::echelle_ui()).round() as usize).clamp(1, 4)
 }
 

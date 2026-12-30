@@ -30,7 +30,8 @@ use crate::credits::{self, Oeuvre};
 use crate::options::effets::Effet;
 use crate::options::reglages::{self, Regler, ReglerTouche};
 use crate::options::{
-    ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, PAS_NUIT, RELIEF, Touches, VOLUME_PAS, Volumes, attribuable,
+    ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, PAS_ECHELLE, PAS_NUIT, RELIEF, Touches, VOLUME_PAS, Volumes,
+    attribuable,
 };
 use crate::prechargement::{Prechargement, PrechargementPlugin};
 use crate::reseau::Requetes;
@@ -216,6 +217,8 @@ enum Ligne {
 /// Un réglage graphique du menu.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reglage {
+    Echelle,
+    Matieres,
     Pixel,
     TaillePixel,
     Nuages,
@@ -225,18 +228,22 @@ enum Reglage {
     CarteOmbres,
     Cascades,
     Relief,
+    Finesse,
     Lointain,
     Batiments,
     Detail,
     Arbres,
     Mobilier,
+    Modeles,
     Textures,
     Vsync,
     PleinEcran,
 }
 
 impl Reglage {
-    const TOUS: [Reglage; 17] = [
+    const TOUS: [Reglage; 21] = [
+        Reglage::Echelle,
+        Reglage::Matieres,
         Reglage::Pixel,
         Reglage::TaillePixel,
         Reglage::Nuages,
@@ -246,11 +253,13 @@ impl Reglage {
         Reglage::CarteOmbres,
         Reglage::Cascades,
         Reglage::Relief,
+        Reglage::Finesse,
         Reglage::Lointain,
         Reglage::Batiments,
         Reglage::Detail,
         Reglage::Arbres,
         Reglage::Mobilier,
+        Reglage::Modeles,
         Reglage::Textures,
         Reglage::Vsync,
         Reglage::PleinEcran,
@@ -258,6 +267,9 @@ impl Reglage {
 
     fn nom(self) -> &'static str {
         match self {
+            Reglage::Echelle => "Résolution du monde",
+            Reglage::Matieres => "Matières des surfaces",
+            Reglage::Finesse => "Finesse du relief",
             Reglage::Pixel => "Passe pixel art",
             Reglage::TaillePixel => "Taille du pixel",
             Reglage::Nuages => "Nuages en volume",
@@ -272,6 +284,7 @@ impl Reglage {
             Reglage::Detail => "Détail des bâtiments",
             Reglage::Arbres => "Distance des arbres",
             Reglage::Mobilier => "Mobilier des rues",
+            Reglage::Modeles => "Détail des modèles",
             Reglage::Textures => "Textures des modèles",
             Reglage::Vsync => "Synchronisation verticale",
             Reglage::PleinEcran => "Plein écran",
@@ -283,6 +296,9 @@ impl Reglage {
         let oui = |b: bool| if b { "Oui" } else { "Non" }.to_owned();
         let km = |x: f32| format!("{} km", x.to_string().replace('.', ","));
         match self {
+            Reglage::Echelle => format!("{} %", g.echelle),
+            Reglage::Matieres => if g.matieres { "Détaillées" } else { "Unies" }.to_owned(),
+            Reglage::Finesse => ["Grossière", "Moyenne", "Fine"][usize::from(g.finesse.min(2))].to_owned(),
             Reglage::Pixel => oui(g.pixel),
             Reglage::TaillePixel => format!("{} px", g.taille_pixel),
             Reglage::Nuages => oui(g.nuages),
@@ -299,6 +315,7 @@ impl Reglage {
             Reglage::Arbres => km(g.arbres),
             Reglage::Mobilier if g.mobilier == 0 => oui(false),
             Reglage::Mobilier => format!("{} m", g.mobilier_m()),
+            Reglage::Modeles => ["Simplifiés", "Réduits", "Détaillés"][usize::from(g.modeles.min(2))].to_owned(),
             Reglage::Textures => ["Quart", "Moitié", "Entières"][usize::from(g.textures.min(2))].to_owned(),
             Reglage::Vsync => oui(g.vsync),
             Reglage::PleinEcran => oui(g.plein_ecran),
@@ -308,6 +325,12 @@ impl Reglage {
     /// Note à côté du réglage : ce qui le coupe, ou ce qu'il coûte.
     fn note(self, g: &Graphismes) -> &'static str {
         match self {
+            Reglage::Echelle if g.echelle < 100 && g.echelle_du_monde() == 100 => {
+                "sans effet avec nuages, fumée, occlusion ou halo"
+            }
+            Reglage::Echelle => "moins : bien plus rapide, plus gros pixels ; textes nets",
+            Reglage::Matieres => "unies : sans texture, bien plus rapide ; au prochain lancement",
+            Reglage::Finesse => "moins : plus rapide, sol moins juste sous les unités",
             Reglage::Pixel if !crate::pixel::active() => "coupée par LBDF_PIXEL",
             Reglage::TaillePixel if !g.pixel => "sans effet : passe coupée",
             Reglage::TaillePixel => "plus gros : plus rétro, moins lisible",
@@ -323,6 +346,7 @@ impl Reglage {
             Reglage::Batiments => "au plus la distance du relief",
             Reglage::Detail => "au-delà : façades simplifiées",
             Reglage::Mobilier => "lampadaires, bancs, feux, panneaux",
+            Reglage::Modeles => "véhicules, soldats, zombies, arbres ; constructions au prochain lancement",
             Reglage::Textures => "moins : moins de mémoire graphique ; au prochain lancement",
             Reglage::Vsync if crate::mesure::active() => "coupée par LBDF_MESURE",
             _ => "",
@@ -333,6 +357,9 @@ impl Reglage {
     fn changer(self, g: &mut Graphismes, sens: i32) {
         let pas = |v: f32, (_, _, p): (f32, f32, f32)| v + p * sens as f32;
         match self {
+            Reglage::Echelle => g.echelle = (i32::from(g.echelle) + sens * i32::from(PAS_ECHELLE)).clamp(0, 100) as u8,
+            Reglage::Matieres => g.matieres = !g.matieres,
+            Reglage::Finesse => g.finesse = (i32::from(g.finesse) + sens).clamp(0, 2) as u8,
             Reglage::Pixel => g.pixel = !g.pixel,
             Reglage::TaillePixel => g.taille_pixel = (i32::from(g.taille_pixel) + sens).max(1) as u8,
             Reglage::Nuages => g.nuages = !g.nuages,
@@ -351,6 +378,7 @@ impl Reglage {
             Reglage::Detail => g.detail = (i32::from(g.detail) + sens).clamp(0, 3) as u8,
             Reglage::Arbres => g.arbres = pas(g.arbres, ARBRES),
             Reglage::Mobilier => g.mobilier = (i32::from(g.mobilier) + sens).clamp(0, 3) as u8,
+            Reglage::Modeles => g.modeles = (i32::from(g.modeles) + sens).clamp(0, 2) as u8,
             Reglage::Textures => g.textures = (i32::from(g.textures) + sens).clamp(0, 2) as u8,
             Reglage::Vsync => g.vsync = !g.vsync,
             Reglage::PleinEcran => g.plein_ecran = !g.plein_ecran,
@@ -840,7 +868,7 @@ fn poser(mut commands: Commands) {
                     .with_children(|i| {
                         i.spawn((TitreMenu, titre("Options", 32.0)));
                         i.spawn((OngletsMenu, Node { column_gap: px(8), flex_shrink: 0.0, ..default() }));
-                        let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() };
+                        let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(7), ..default() };
                         super::defilement::poser_options(i, lignes, ContenuMenu);
                         i.spawn((MessageMenu, texte("", 18.0, AMI)));
                         i.spawn((

@@ -1,4 +1,4 @@
-//! La Bataille de France : client natif (Linux, Windows, macOS).
+//! La Bataille de France : client natif (Linux, Windows).
 //!
 //!     labatailledefrance [--editeur [scenario.toml]]
 //!

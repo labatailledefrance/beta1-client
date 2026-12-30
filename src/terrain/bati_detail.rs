@@ -59,7 +59,7 @@ pub(super) fn habiller(
     if recues.is_some() && !bc {
         warn!("textures BC non prises en charge : ni matières, ni bâtiments en détail");
     }
-    let ajours = crate::rendu::poser_matieres(recues.filter(|_| bc), &mut images);
+    let ajours = crate::rendu::poser_matieres(recues.filter(|_| bc && !crate::options::surfaces_unies()), &mut images);
     terrain.mats_detail = ajours.map(|a| crate::rendu::mats_detail(a, &mut materiaux));
     signaler.write(Signaler::Etape(Etape::Matieres, 1, 1));
 }

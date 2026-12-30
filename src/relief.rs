@@ -30,7 +30,7 @@ const _: () = assert!(COTE == 251 && 250 % SAUT[1] == 0 && 250 % SAUT[2] == 0 &&
 /// niveau ; le brouillard fond la fin du rendu avant lui.
 pub const HORIZON: f32 = 14_000.0;
 /// Marge avant de passer à un niveau moins fin (part de la distance).
-const HYSTERESIS: f32 = 1.12;
+pub const HYSTERESIS: f32 = 1.12;
 /// Altitude (m) donnée aux nœuds sans relief (mer) : sous la carte à plat.
 pub const MER: f32 = -3.0;
 /// Au-delà de cette distance de la caméra au point visé (m), pas de relief :
@@ -63,12 +63,15 @@ pub fn chemin_paquet(departement: &str, (bx, by): (i32, i32)) -> String {
     format!("departements/{departement}/paquets/bloc_x{bx}_y{by}.p07")
 }
 
-/// Distances des niveaux en cours : la dernière est la distance du relief des réglages
-/// (menu d'options), au-delà du niveau précédent.
+/// Distances des niveaux pour un relief qui s'arrête à `fin` m : aucun ne va plus loin.
+fn limiter(fin: f32) -> [f32; 4] {
+    let [a, b, c, _] = NIVEAUX;
+    [a.min(fin), b.min(fin), c.min(fin), fin]
+}
+
+/// Distances des niveaux en cours : la dernière est la distance du relief des réglages (menu d'options).
 pub fn niveaux() -> [f32; 4] {
-    let mut n = NIVEAUX;
-    n[3] = crate::options::relief_m().max(n[2] + 500.0);
-    n
+    limiter(crate::options::relief_m())
 }
 
 /// Horizon en cours (m) : au moins [`HORIZON`], et au-delà du dernier niveau.
@@ -81,11 +84,16 @@ pub fn saut(niveau: u8) -> usize {
     SAUT[usize::from(niveau).min(SAUT.len() - 1)]
 }
 
+/// Niveau le plus fin que les réglages laissent mailler.
+pub fn plus_fin() -> u8 {
+    2 - crate::options::finesse_relief().min(2)
+}
+
 /// Niveau voulu à `distance` m de l'œil, sachant le niveau `actuel` (hystérésis) ; `None` au-delà.
 pub fn niveau(distance: f32, actuel: Option<u8>) -> Option<u8> {
     let n = niveaux();
     let marge = |k: usize| if actuel.is_some_and(|a| usize::from(a) <= k) { n[k] * HYSTERESIS } else { n[k] };
-    (0..n.len()).find(|&k| distance < marge(k)).map(|k| k as u8)
+    (0..n.len()).find(|&k| distance < marge(k)).map(|k| (k as u8).max(plus_fin()))
 }
 
 /// Couleur (sRGB) d'une case d'occupation, dans la palette d'état-major.
@@ -478,6 +486,9 @@ mod tests {
         assert_eq!(niveau(5000.0, None), Some(2));
         assert_eq!(niveau(9000.0, None), Some(3));
         assert_eq!(niveau(13_500.0, None), None);
+        // Un relief court arrête tous les niveaux avec lui.
+        assert_eq!(limiter(2000.0), [1000.0, 2000.0, 2000.0, 2000.0]);
+        assert_eq!(limiter(16_000.0), [1000.0, 3500.0, 7000.0, 16_000.0]);
         let brest = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
         let v = autour(brest, 1500.0);
         assert_eq!(v[0], brest.tile);

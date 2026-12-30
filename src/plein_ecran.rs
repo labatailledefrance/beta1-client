@@ -15,7 +15,7 @@ use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d,
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 /// Une passe qui réécrit toute l'image, faite d'un seul shader. Il lit l'image (0), la profondeur s'il la demande, puis
@@ -25,8 +25,16 @@ pub(crate) trait PasseUnique: Component + ShaderType {
     const NOM: &'static str;
     /// Son shader, embarqué par son plugin.
     const SHADER: &'static str;
-    /// Elle lit la profondeur : la caméra a un `DepthPrepass`.
+    /// Elle lit la profondeur : celle de la prépasse ou, sans elle, celle de la passe principale, que la caméra laisse alors
+    /// lire ([`crate::allegement`]).
     const PROFONDEUR: bool;
+    /// Ses fonctions d'entrée, compilées d'avance : une pour chaque façon de la dessiner.
+    const ENTREES: &'static [&'static str] = &["fragment"];
+
+    /// Rang, dans [`PasseUnique::ENTREES`], de celle que demandent ses réglages.
+    fn entree(&self) -> usize {
+        0
+    }
 }
 
 /// Prépare la passe `R` dans l'application du rendu ; son plugin la place dans l'image ([`passe`]).
@@ -40,7 +48,8 @@ pub(crate) fn brancher<R: PasseUnique>(app: &mut App) {
 #[derive(Resource)]
 pub(crate) struct Passe<R> {
     layout: BindGroupLayoutDescriptor,
-    pipelines: ParFormat,
+    /// Un par entrée ([`PasseUnique::ENTREES`]).
+    pipelines: Vec<ParFormat>,
     de: PhantomData<fn() -> R>,
 }
 
@@ -53,7 +62,14 @@ fn creer<R: PasseUnique>(mut commands: Commands, assets: Res<AssetServer>, plein
     } else {
         BindGroupLayoutDescriptor::new(R::NOM, &BindGroupLayoutEntries::sequential(etape, (image, uniformes)))
     };
-    let pipelines = ParFormat::new(description(R::NOM, assets.load(R::SHADER), &layout, &plein));
+    let par_entree = |entree: &&'static str| {
+        let mut d = description(R::NOM, assets.load(R::SHADER), &layout, &plein);
+        if let Some(f) = d.fragment.as_mut() {
+            f.entry_point = Some((*entree).into());
+        }
+        ParFormat::new(d)
+    };
+    let pipelines = R::ENTREES.iter().map(par_entree).collect();
     commands.insert_resource(Passe::<R> { layout, pipelines, de: PhantomData });
 }
 
@@ -63,7 +79,7 @@ fn preparer<R: PasseUnique>(
     vues: Query<&ExtractedView, With<R>>,
 ) {
     if let Some(mut p) = p {
-        p.pipelines.preparer(&cache, vues.iter());
+        p.pipelines.iter_mut().for_each(|e| e.preparer(&cache, vues.iter()));
     }
 }
 
@@ -75,17 +91,31 @@ pub(crate) type Portee<R> = (With<DynamicUniformIndex<R>>, With<R>);
 /// La passe `R` sur la vue en cours.
 #[allow(clippy::type_complexity)]
 pub(crate) fn passe<R: PasseUnique>(
-    vue: ViewQuery<(&ViewTarget, &ExtractedView, &DynamicUniformIndex<R>, Option<&ViewPrepassTextures>), Portee<R>>,
+    vue: ViewQuery<
+        (
+            &ViewTarget,
+            &ExtractedView,
+            (&R, &DynamicUniformIndex<R>),
+            Option<&ViewPrepassTextures>,
+            Option<&ViewDepthStencilTexture>,
+        ),
+        Portee<R>,
+    >,
     p: Option<Res<Passe<R>>>,
     cache: Res<PipelineCache>,
     uni: Res<ComponentUniforms<R>>,
     dev: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (cible, ev, idx, prepasse) = vue.into_inner();
+    let (cible, ev, (reglages, idx), prepasse, principale) = vue.into_inner();
     let Some(p) = p else { return };
-    let (Some(pl), Some(u)) = (p.pipelines.pret(&cache, ev), uni.uniforms().binding()) else { return };
-    let profondeur = prepasse.filter(|_| R::PROFONDEUR).and_then(ViewPrepassTextures::depth_only_view);
+    let pipeline = p.pipelines.get(reglages.entree()).and_then(|e| e.pret(&cache, ev));
+    let (Some(pl), Some(u)) = (pipeline, uni.uniforms().binding()) else { return };
+    let lisible = |t: &&ViewDepthStencilTexture| t.texture().usage().contains(TextureUsages::TEXTURE_BINDING);
+    let profondeur = prepasse
+        .and_then(ViewPrepassTextures::depth_only_view)
+        .or_else(|| principale.filter(lisible).map(|t| &t.attachment.texture.default_view))
+        .filter(|_| R::PROFONDEUR);
     if R::PROFONDEUR && profondeur.is_none() {
         return;
     }

@@ -205,10 +205,12 @@ fn mesh_modele(n: &modeles_arbres::Niveau, tenue: Tenue) -> Mesh {
 fn palier(d: f32, present: Option<Palier>) -> Option<Palier> {
     let horizon = crate::options::arbres_m();
     let loin = (ARBRES_LOIN.0.min(horizon), ARBRES_LOIN.1.min(horizon + RETOUR_HORIZON / 2.0));
+    let part = crate::options::part_des_modeles();
+    let reduit = |(entree, sortie): (f32, f32)| (entree * part, sortie * part);
     let paliers = [
-        (Palier::Proche, ARBRES_PROCHE),
-        (Palier::Pres, ARBRES_PRES),
-        (Palier::Moyen, ARBRES_MOYEN),
+        (Palier::Proche, reduit(ARBRES_PROCHE)),
+        (Palier::Pres, reduit(ARBRES_PRES)),
+        (Palier::Moyen, reduit(ARBRES_MOYEN)),
         (Palier::Loin, loin),
     ];
     let garde =

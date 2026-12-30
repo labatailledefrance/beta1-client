@@ -16,7 +16,9 @@ pub(crate) struct OuvertureRes {
     pub(super) polices: u8,
     /// Poignées des polices, réservées à la demande, remplies à la réception.
     pub(super) poignees: Option<[Handle<Font>; POLICES as usize]>,
-    /// Instant de l'ouverture, recalé quand le joueur passe l'écran.
+    /// Instant où l'avis s'est affiché, avant les organismes.
+    pub(super) avis: Option<f32>,
+    /// Instant de l'ouverture des organismes, recalé quand le joueur passe l'écran.
     pub(super) debut: Option<f32>,
     /// Écran fermé, une fois pour toutes : l'écran de chargement prend la suite.
     pub(crate) fini: bool,
@@ -350,13 +352,12 @@ pub(super) fn ouverture(
     let Some(debut) = ouv.debut else {
         // L'éditeur, et le retour au menu d'une partie, passent l'écran dès les polices reçues.
         let sans = *mode == Mode::Editeur || matches!(serveur.lancement, Lancement::Menu { ouverture: false, .. });
-        if erreur || maintenant > ATTENTE_MAX || (sans && ouv.pret()) {
+        if erreur || (ouv.avis.is_none() && maintenant > ATTENTE_MAX) || (sans && ouv.pret()) {
             fermer(&mut commands, &mut ouv);
         } else if ouv.pret()
             && let Ok(r) = racine.single()
         {
-            poser_ouverture(&mut commands, r);
-            ouv.debut = Some(maintenant);
+            avancer(&mut commands, &mut ouv, r, (maintenant, passer_demande(&clavier, &souris)));
         }
         return;
     };
@@ -401,6 +402,36 @@ pub(super) fn passer_demande(clavier: &ButtonInput<KeyCode>, souris: &ButtonInpu
         )
     };
     clavier.get_just_pressed().any(|k| !modification(&k)) || souris.get_just_pressed().next().is_some()
+}
+
+/// L'avis d'abord, tout de suite entier ; une fois lu ou passé, les organismes prennent sa place.
+fn avancer(commands: &mut Commands, ouv: &mut OuvertureRes, racine: Entity, (maintenant, passe): (f32, bool)) {
+    match ouv.avis {
+        None => {
+            poser_avis(commands, racine);
+            ouv.avis = Some(maintenant);
+        }
+        Some(depuis) if passe || maintenant - depuis >= crate::ouverture::TENUE_AVIS => {
+            commands.entity(racine).despawn_children();
+            poser_ouverture(commands, racine);
+            ouv.debut = Some(maintenant);
+        }
+        Some(_) => {}
+    }
+}
+
+/// L'avis du lancement : version de travail, assets faits par IA.
+fn poser_avis(commands: &mut Commands, racine: Entity) {
+    use crate::charte::{DOUX, PAPIER, texte, titre};
+    use crate::ouverture::{AVIS, TITRE_AVIS};
+    commands.entity(racine).with_children(|r| {
+        r.spawn(titre(TITRE_AVIS, 56.0));
+        for paragraphe in AVIS {
+            let bloc = Node { max_width: px(900), ..default() };
+            r.spawn((texte(paragraphe, 26.0, PAPIER), TextLayout::justify(bevy::text::Justify::Center), bloc));
+        }
+        r.spawn(texte("Une touche ou un clic pour continuer", 20.0, DOUX));
+    });
 }
 
 /// Contenu de l'écran d'ouverture : une ligne d'en-tête, puis chaque source, ses
@@ -460,6 +491,30 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+
+    /// L'avis s'affiche entier dès la première image, reste, puis laisse la place aux organismes ; une touche le passe.
+    #[test]
+    fn l_avis_passe_avant_les_organismes() {
+        let textes = |w: &mut World| w.query::<&Text>().iter(w).map(|t| t.0.clone()).collect::<Vec<_>>();
+        let mut w = World::new();
+        let racine = w.spawn((Ouverture, Node::default())).id();
+        let mut ouv = OuvertureRes::default();
+        let a = |w: &mut World, ouv: &mut OuvertureRes, quand: f32, passe: bool| {
+            avancer(&mut w.commands(), ouv, racine, (quand, passe));
+            w.flush();
+        };
+        a(&mut w, &mut ouv, 1.0, false);
+        assert!(crate::ouverture::AVIS.iter().all(|p| textes(&mut w).iter().any(|t| t == p)), "{:?}", textes(&mut w));
+        assert!(w.query::<&TextColor>().iter(&w).all(|c| c.0.alpha() == 1.0), "sans fondu");
+        a(&mut w, &mut ouv, 1.0 + crate::ouverture::TENUE_AVIS - 0.1, false);
+        assert!(ouv.debut.is_none());
+        a(&mut w, &mut ouv, 1.0 + crate::ouverture::TENUE_AVIS, false);
+        assert!(ouv.debut.is_some() && !textes(&mut w).iter().any(|t| crate::ouverture::AVIS.contains(&t.as_str())));
+        assert!(textes(&mut w).iter().any(|t| t == "IGN"));
+        let mut ouv = OuvertureRes { avis: Some(1.0), ..default() };
+        a(&mut w, &mut ouv, 1.5, true);
+        assert_eq!(ouv.debut, Some(1.5), "une touche le passe");
+    }
 
     #[test]
     fn chargement_signale_par_les_modules() {

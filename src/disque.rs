@@ -1,5 +1,5 @@
 //! Cache sur disque des fichiers immuables, permanent : `cache/` à côté de
-//! l'exécutable (sinon, et toujours sous macOS, dans le dossier de cache de
+//! l'exécutable (sinon, dans le dossier de cache de
 //! l'utilisateur, voir [`crate::dossiers`]). Clés, intégrité et ménage dans
 //! [`crate::cache`]. Au mieux : une erreur d'écriture coupe le cache, le
 //! client lit le réseau comme avant.
@@ -28,8 +28,7 @@ const SERVEUR: &str = "serveur.txt";
 static DOSSIER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Dossier du cache : `cache/` à côté de l'exécutable (le jeu se déplace avec
-/// ses données) ; s'il n'est pas inscriptible (installation système), et
-/// toujours sous macOS (application scellée), `cache/` dans le dossier de cache
+/// ses données) ; s'il n'est pas inscriptible (installation système), `cache/` dans le dossier de cache
 /// de l'utilisateur ([`dossiers::cache`]).
 fn racine() -> Option<&'static PathBuf> {
     static R: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -40,10 +39,7 @@ fn racine() -> Option<&'static PathBuf> {
             let _ = std::fs::remove_file(&essai);
             ok
         };
-        let pres = std::env::current_exe()
-            .ok()
-            .filter(|_| dossiers::CACHE_PRES_DE_L_EXECUTABLE)
-            .and_then(|e| Some(e.parent()?.join(cache::RACINE)));
+        let pres = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(cache::RACINE)));
         if let Some(d) = pres.filter(inscriptible) {
             info!("cache : {}", d.display());
             return Some(d);

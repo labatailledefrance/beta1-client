@@ -129,7 +129,7 @@ pub(crate) fn poser_monde(
 /// Vitesse de déplacement au clavier (pixels par seconde).
 pub(crate) const VITESSE_CLAVIER: f32 = 600.0;
 
-/// Défilement fin (pavé tactile, souris de macOS) : pixels qui valent un cran de molette.
+/// Défilement fin (pavé tactile) : pixels qui valent un cran de molette.
 pub(crate) const PIXELS_PAR_CRAN: f32 = 100.0;
 
 /// Crans de zoom au plus par image : l'inertie d'un pavé tactile ne fait pas tout sauter.

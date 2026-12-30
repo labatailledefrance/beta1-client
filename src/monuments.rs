@@ -82,7 +82,7 @@ fn retenir(mut lus: MessageReader<MontrerMonuments>, mut poses: ResMut<Poses>) {
 
 /// Niveau de détail à `distance` m de l'œil, sachant celui qu'il montre.
 fn niveau(distance: f32, montre: Option<usize>) -> usize {
-    let limite = if montre == Some(0) { PRES * MARGES.0 } else { PRES };
+    let limite = crate::options::part_des_modeles() * if montre == Some(0) { PRES * MARGES.0 } else { PRES };
     usize::from(distance > limite)
 }
 

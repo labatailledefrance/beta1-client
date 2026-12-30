@@ -355,7 +355,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
             crate::orages::OragesPlugin,
         ),
         (crate::pixel::PixelPlugin, crate::volumes::VolumesPlugin, crate::nucleaire::NucleairePlugin),
-        crate::daltonisme::DaltonismePlugin,
+        (crate::daltonisme::DaltonismePlugin, crate::allegement::AllegementPlugin),
         crate::interface::InterfacePlugin { jeu },
         (
             crate::memoire_graphique::MemoireGraphiquePlugin,
@@ -518,7 +518,11 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         Projection::Perspective(PerspectiveProjection { fov: crate::vue::FOV, near: 0.5, far: 60_000.0, ..default() });
     let t = Transform::from_xyz(0.0, 0.0, 1000.0).looking_at(Vec3::ZERO, Vec3::Y);
     let calques = bevy::camera::visibility::RenderLayers::from_layers(&[CALQUE_MONDE, CALQUE_SANS_REFLET]);
-    crate::pixel::poser(&mut commands.spawn((Camera3d::default(), projection.clone(), t, CameraPrincipale, calques)));
+    // Ce qu'elle dessine reste dans l'image de travail, que la caméra des traits complète puis porte à l'écran : le faire
+    // deux fois ne se verrait pas.
+    let camera = Camera { output_mode: bevy::camera::CameraOutputMode::Skip, ..default() };
+    let monde = (Camera3d::default(), camera, projection.clone(), t, CameraPrincipale, calques);
+    crate::pixel::poser(&mut commands.spawn(monde));
     // Traits par-dessus le monde : une seconde caméra, même vue, dessinée après la
     // première sans effacer l'image (les couches plates ignorent la profondeur).
     // L'interface est la sienne : dessinée après les traits, elle reste au-dessus

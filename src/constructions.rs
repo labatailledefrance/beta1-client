@@ -870,6 +870,7 @@ pub(crate) fn charger(
         for (nom, (x, distances)) in tous {
             // Le parachute d'une personne se voit de loin, comme les voiles d'une plateforme.
             let distances = if nom == largage::PARACHUTE { fichiers::D_CONSTRUCTION } else { distances };
+            let distances = Distances { loin: distances.loin * crate::options::part_des_modeles(), ..distances };
             let taille = taille(&x);
             let p = crate::vehicules::preparer(x, &mut meshes, &mut images, &mut mats);
             entoiler(&nom, &p.materiaux, &mut mats);

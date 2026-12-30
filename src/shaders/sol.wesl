@@ -39,7 +39,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import beta1_client::shaders::{
-    effets::{bruit_du_monde, nuance, relief},
+    effets::{bruit_du_monde, montrer_unie, nuance, relief},
     matieres::{ECHELLES, Texel, dessin, habiller, lire, poser},
     eau::mouiller,
     houle::{Surface, niveau_de_la_mer},
@@ -163,6 +163,28 @@ fn part_de(w: vec4<f32>, k: vec4<u32>, c: u32) -> f32 {
     return dot(w, select(vec4(0.0), vec4(1.0), k == vec4(c)));
 }
 
+// Sol uni : la teinte des quatre cases voisines, la roche des fortes pentes, la terre des cratères et les traces d'un éclair.
+@if(UNIES)
+@fragment
+fn fragment(in: VertexOutput) -> FragmentOutput {
+    let g = (in.uv + vec2(500.0)) / 2.0 - vec2(0.5);
+    let i = vec2<i32>(floor(g));
+    let f = fract(g);
+    let sud = mix(teintes[classe(i)].rgb, teintes[classe(i + vec2(1, 0))].rgb, f.x);
+    let nord = mix(teintes[classe(i + vec2(0, 1))].rgb, teintes[classe(i + vec2(1, 1))].rgb, f.x);
+    let n = normalize(in.world_normal);
+    var c = mix(teintes[ROCHE].rgb, mix(sud, nord, f.y), smoothstep(0.55, 0.75, n.z));
+    c = mix(teintes[TERRE].rgb * 0.6, c, in.color.a);
+    if reglage.x > 0.0 {
+        let part = textureSampleLevel(trace, echantillon_trace, (in.uv + vec2(500.0)) / 1000.0, 0.0).r;
+        c = mix(c, c * 0.12 + teintes[TERRE].rgb * vec3(0.24, 0.17, 0.13), part);
+    }
+    var out: FragmentOutput;
+    out.color = montrer_unie(c, n, in.world_position, in.position);
+    return out;
+}
+
+@if(!UNIES)
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var in = vertex_output;
