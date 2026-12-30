@@ -13,11 +13,12 @@ pub mod effets;
 pub(crate) mod reglages;
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::prelude::{ButtonInput, KeyCode, Resource};
 
-use effets::Effets;
+use effets::{Effet, Effets};
 
 /// Une commande du clavier réattribuable. Échap, Entrée, Maj, Alt et la souris ne le sont pas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -560,6 +561,11 @@ pub const CARTES_OMBRES: [usize; 3] = [1024, 2048, 4096];
 /// Réglages graphiques, chacun réglé à part.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct Graphismes {
+    /// Résolution du monde (% de celle de l'écran, par pas de [`PAS_ECHELLE`]) ; l'interface garde la sienne.
+    pub echelle: u8,
+    /// Matières lues dans leurs textures et lumière complète ; sinon, une teinte par surface et une lumière simple. Lu au
+    /// lancement.
+    pub matieres: bool,
     /// Passe pixel art plein écran.
     pub pixel: bool,
     /// Côté d'un pixel de cette passe, en pixels de l'écran (1 à [`TAILLE_PIXEL`]).
@@ -578,6 +584,8 @@ pub struct Graphismes {
     pub cascades: u8,
     /// Distance du relief maillé (km).
     pub relief: f32,
+    /// Finesse du relief maillé : 0 (un point tous les 20 m), 1 (8 m) ou 2 (4 m près de l'œil).
+    pub finesse: u8,
     /// Montagnes et côtes au-delà, jusqu'à l'horizon.
     pub lointain: bool,
     /// Bâtiments jusqu'au niveau de relief : 1 (3,5 km), 2 (7 km), 3 (la distance du relief).
@@ -588,6 +596,8 @@ pub struct Graphismes {
     pub arbres: f32,
     /// Mobilier et panneaux des rues : 0 (aucun) à 3 ([`Graphismes::mobilier_m`]).
     pub mobilier: u8,
+    /// Détail des modèles 3D : 0 (simplifiés dès le premier mètre), 1 (de plus près) ou 2 (à leur distance).
+    pub modeles: u8,
     /// Résolution des textures des modèles : 0 (le quart), 1 (la moitié) ou 2 (entières), lue à leur chargement.
     pub textures: u8,
     /// Synchronisation verticale.
@@ -598,18 +608,22 @@ pub struct Graphismes {
     pub effets: Effets,
 }
 
+/// Pas de la résolution du monde (%), qui en est aussi le minimum.
+pub const PAS_ECHELLE: u8 = 25;
 /// Pas de la clarté de la nuit (%).
 pub const PAS_NUIT: u8 = 25;
 /// Pixel le plus gros de la passe pixel art (px).
 pub const TAILLE_PIXEL: u8 = 4;
 /// Distance du relief (km) : bornes, pas.
-pub const RELIEF: (f32, f32, f32) = (7.5, 16.0, 0.5);
+pub const RELIEF: (f32, f32, f32) = (2.0, 16.0, 0.5);
 /// Distance des arbres (km) : bornes, pas.
 pub const ARBRES: (f32, f32, f32) = (1.0, 8.0, 0.5);
 
 impl Default for Graphismes {
     fn default() -> Self {
         Graphismes {
+            echelle: 100,
+            matieres: true,
             pixel: true,
             taille_pixel: 1,
             nuages: true,
@@ -619,11 +633,13 @@ impl Default for Graphismes {
             carte_ombres: 2048,
             cascades: 4,
             relief: 12.0,
+            finesse: 2,
             lointain: true,
             batiments: 3,
             detail: 2,
             arbres: 6.0,
             mobilier: 2,
+            modeles: 2,
             textures: 2,
             vsync: true,
             plein_ecran: false,
@@ -643,12 +659,15 @@ impl Graphismes {
         let pas = |v: f32, (min, max, p): (f32, f32, f32)| ((v.clamp(min, max) / p).round() * p).clamp(min, max);
         self.relief = pas(self.relief, RELIEF);
         self.arbres = pas(self.arbres, ARBRES);
+        self.echelle = self.echelle.clamp(PAS_ECHELLE, 100).next_multiple_of(PAS_ECHELLE);
+        self.finesse = self.finesse.min(2);
         self.taille_pixel = self.taille_pixel.clamp(1, TAILLE_PIXEL);
         self.nuit = self.nuit.min(100).next_multiple_of(PAS_NUIT);
         self.cascades = self.cascades.clamp(1, 4);
         self.batiments = self.batiments.clamp(1, 3);
         self.detail = self.detail.min(3);
         self.mobilier = self.mobilier.min(3);
+        self.modeles = self.modeles.min(2);
         self.textures = self.textures.min(2);
         if !CARTES_OMBRES.contains(&self.carte_ombres) {
             self.carte_ombres = Graphismes::default().carte_ombres;
@@ -659,7 +678,9 @@ impl Graphismes {
     /// Fichier de préférences : `cle = valeur`, une ligne par réglage.
     pub fn ecrire(&self) -> String {
         format!(
-            "pixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nrelief-lointain = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\ntextures = {}\nvsync = {}\nplein-ecran = {}\n{}",
+            "echelle = {}\nmatieres = {}\npixel = {}\ntaille-pixel = {}\nnuages = {}\nfumees = {}\nnuit = {}\nombres = {}\ncarte-ombres = {}\ncascades = {}\nrelief = {}\nfinesse-relief = {}\nrelief-lointain = {}\nbatiments = {}\ndetail-batiments = {}\narbres = {}\nmobilier = {}\ndetail-modeles = {}\ntextures = {}\nvsync = {}\nplein-ecran = {}\n{}",
+            self.echelle,
+            oui(self.matieres),
             oui(self.pixel),
             self.taille_pixel,
             oui(self.nuages),
@@ -669,11 +690,13 @@ impl Graphismes {
             self.carte_ombres,
             self.cascades,
             self.relief,
+            self.finesse,
             oui(self.lointain),
             self.batiments,
             self.detail,
             self.arbres,
             self.mobilier,
+            self.modeles,
             self.textures,
             oui(self.vsync),
             oui(self.plein_ecran),
@@ -694,6 +717,9 @@ impl Graphismes {
             };
             let f = v.parse::<f32>().ok().filter(|x| x.is_finite());
             match cle {
+                "echelle" => g.echelle = v.parse().unwrap_or(g.echelle),
+                "matieres" => g.matieres = b.unwrap_or(g.matieres),
+                "finesse-relief" => g.finesse = v.parse().unwrap_or(g.finesse),
                 "pixel" => g.pixel = b.unwrap_or(g.pixel),
                 "taille-pixel" => g.taille_pixel = v.parse().unwrap_or(g.taille_pixel),
                 "nuages" => g.nuages = b.unwrap_or(g.nuages),
@@ -708,6 +734,7 @@ impl Graphismes {
                 "detail-batiments" => g.detail = v.parse().unwrap_or(g.detail),
                 "arbres" => g.arbres = f.unwrap_or(g.arbres),
                 "mobilier" => g.mobilier = v.parse().unwrap_or(g.mobilier),
+                "detail-modeles" => g.modeles = v.parse().unwrap_or(g.modeles),
                 "textures" => g.textures = v.parse().unwrap_or(g.textures),
                 "vsync" => g.vsync = b.unwrap_or(g.vsync),
                 "plein-ecran" => g.plein_ecran = b.unwrap_or(g.plein_ecran),
@@ -715,6 +742,13 @@ impl Graphismes {
             }
         }
         g.borne()
+    }
+
+    /// Résolution à laquelle le monde se dessine (%) : les passes qui relisent toute l'image (nuages et fumées en volume,
+    /// occlusion ambiante, halo des lumières) la veulent entière.
+    pub fn echelle_du_monde(&self) -> u8 {
+        let entiere = self.nuages || self.fumees || self.effets.a(Effet::Occlusion) || self.effets.a(Effet::Bloom);
+        if entiere { 100 } else { self.echelle }
     }
 
     /// Ce qui multiplie la lumière de la nuit.
@@ -725,8 +759,8 @@ impl Graphismes {
     /// Distance de rendu des bâtiments (km), pour le menu.
     pub fn batiments_km(&self) -> f32 {
         match self.batiments {
-            1 => 3.5,
-            2 => 7.0,
+            1 => self.relief.min(3.5),
+            2 => self.relief.min(7.0),
             _ => self.relief,
         }
     }
@@ -824,20 +858,29 @@ impl Volumes {
 static RELIEF_M: AtomicU32 = AtomicU32::new(0);
 /// Un si le relief lointain est coupé.
 static SANS_LOINTAIN: AtomicU32 = AtomicU32::new(0);
+/// Finesse du relief plus un ; 0 : pas encore publiée.
+static FINESSE: AtomicU32 = AtomicU32::new(0);
+/// Les matières se lisent dans leurs textures : figé au lancement, les pipelines déjà préparés ne changent plus.
+static MATIERES: OnceLock<bool> = OnceLock::new();
 static ARBRES_M: AtomicU32 = AtomicU32::new(0);
 static BATIMENTS: AtomicU32 = AtomicU32::new(0);
 /// Réglage du détail plus un ; 0 : pas encore publié.
 static DETAIL: AtomicU32 = AtomicU32::new(0);
+/// Détail des modèles plus un ; 0 : pas encore publié.
+static MODELES: AtomicU32 = AtomicU32::new(0);
 /// Niveaux de mipmaps retirés aux textures des modèles.
 static REDUCTION: AtomicU32 = AtomicU32::new(0);
 
 /// Publie les distances de rendu des réglages.
 pub fn publier(g: &Graphismes) {
     RELIEF_M.store((g.relief * 1000.0).to_bits(), Ordering::Relaxed);
+    FINESSE.store(u32::from(g.finesse) + 1, Ordering::Relaxed);
+    MATIERES.get_or_init(|| g.matieres);
     SANS_LOINTAIN.store(u32::from(!g.lointain), Ordering::Relaxed);
     ARBRES_M.store((g.arbres * 1000.0).to_bits(), Ordering::Relaxed);
     BATIMENTS.store(u32::from(g.batiments), Ordering::Relaxed);
     DETAIL.store(u32::from(g.detail) + 1, Ordering::Relaxed);
+    MODELES.store(u32::from(g.modeles) + 1, Ordering::Relaxed);
     REDUCTION.store(2 - u32::from(g.textures.min(2)), Ordering::Relaxed);
 }
 
@@ -852,6 +895,19 @@ fn lue(a: &AtomicU32, defaut: f32) -> f32 {
 /// Distance du relief maillé (m).
 pub fn relief_m() -> f32 {
     lue(&RELIEF_M, Graphismes::default().relief * 1000.0)
+}
+
+/// Finesse du relief maillé (0 à 2).
+pub fn finesse_relief() -> u8 {
+    match FINESSE.load(Ordering::Relaxed) {
+        0 => Graphismes::default().finesse,
+        n => (n - 1).min(2) as u8,
+    }
+}
+
+/// Chaque surface a-t-elle une seule teinte, sans texture, sous une lumière simple ?
+pub fn surfaces_unies() -> bool {
+    MATIERES.get().is_some_and(|m| !m)
 }
 
 /// Le relief va-t-il jusqu'à l'horizon ?
@@ -876,6 +932,12 @@ pub fn niveau_batiments() -> u8 {
 pub fn detail_batiments() -> (f32, usize) {
     let n = DETAIL.load(Ordering::Relaxed).checked_sub(1).unwrap_or(u32::from(Graphismes::default().detail));
     DETAILS[n.min(3) as usize]
+}
+
+/// Part de sa distance ordinaire où un modèle quitte son maillage de près.
+pub fn part_des_modeles() -> f32 {
+    let n = MODELES.load(Ordering::Relaxed).checked_sub(1).unwrap_or(u32::from(Graphismes::default().modeles));
+    [0.0, 0.4, 1.0][n.min(2) as usize]
 }
 
 /// Niveaux de mipmaps à retirer du haut d'une texture de modèle : 0 (entière) à 2 (le quart de la résolution).
@@ -1015,8 +1077,10 @@ mod tests {
     #[test]
     fn graphismes_aller_retour_et_bornes() {
         let mut effets = Effets::default();
-        effets.mettre(effets::Effet::Occlusion, false);
+        effets.mettre(Effet::Occlusion, false);
         let g = Graphismes {
+            echelle: 50,
+            matieres: false,
             pixel: false,
             taille_pixel: 3,
             nuages: false,
@@ -1026,11 +1090,13 @@ mod tests {
             carte_ombres: 2048,
             cascades: 2,
             relief: 9.5,
+            finesse: 1,
             lointain: false,
             batiments: 2,
             detail: 3,
             arbres: 3.0,
             mobilier: 0,
+            modeles: 1,
             textures: 1,
             vsync: false,
             plein_ecran: true,
@@ -1039,9 +1105,18 @@ mod tests {
         assert_eq!(Graphismes::lire(&g.ecrire()), g);
         assert_eq!(Graphismes::lire(""), Graphismes::default());
         let b = Graphismes::lire(
-            "relief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\ntextures = 5\npixel = peut-etre\ntaille-pixel = 12",
+            "echelle = 3\nfinesse-relief = 7\nrelief = 99\narbres = -3\ncascades = 9\ncarte-ombres = 3000\nbatiments = 0\ndetail-batiments = 9\nmobilier = 7\ndetail-modeles = 8\ntextures = 5\npixel = peut-etre\ntaille-pixel = 12",
         );
         assert_eq!((b.relief, b.arbres, b.cascades, b.carte_ombres, b.batiments), (16.0, 1.0, 4, 2048, 1));
+        assert_eq!((b.echelle, b.finesse, b.matieres), (25, 2, true));
+        assert_eq!([0, 60, 100, 200].map(|echelle| Graphismes { echelle, ..g }.borne().echelle), [25, 75, 100, 100]);
+        // Une passe qui relit toute l'image la veut entière.
+        let mut seule = g;
+        Effet::TOUS.into_iter().for_each(|e| seule.effets.mettre(e, false));
+        assert_eq!(seule.echelle_du_monde(), 50);
+        assert_eq!(Graphismes { nuages: true, ..seule }.echelle_du_monde(), 100);
+        seule.effets.mettre(Effet::Bloom, true);
+        assert_eq!(seule.echelle_du_monde(), 100);
         let nuit = |v| Graphismes { nuit: v, ..g }.borne().clarte_de_nuit();
         assert_eq!([0, 50, 100, 130].map(nuit), [1.0, 2.0, 3.0, 3.0]);
         // Une taille qui n'est plus au choix revient à celle par défaut.
@@ -1050,9 +1125,11 @@ mod tests {
         assert_eq!(Graphismes { relief: 12.26, ..g }.borne().relief, 12.5);
         assert_eq!((b.detail, b.detail_m(), Graphismes::default().detail_m()), (3, 500, 300));
         assert_eq!((b.mobilier, b.mobilier_m(), g.mobilier_m()), (3, 600, 0));
+        assert_eq!((b.modeles, Graphismes::lire("detail-modeles = 0").modeles), (2, 0));
         assert_eq!((b.textures, Graphismes::default().textures), (2, 2));
         assert_eq!(g.batiments_km(), 7.0);
         assert_eq!(Graphismes { batiments: 3, ..g }.batiments_km(), 9.5);
+        assert_eq!(Graphismes { relief: 3.0, ..g }.batiments_km(), 3.0, "pas au-delà du relief");
     }
 
     #[test]

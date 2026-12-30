@@ -118,6 +118,16 @@ fn voie_lactee(d: vec3<f32>) -> vec3<f32> {
     return vec3(0.8, 0.85, 1.0) * 0.035 * exp(-pow(l / 0.2, 2.0)) * smoothstep(0.25, 0.85, taches);
 }
 
+// Ciel uni : un dégradé, que les nuages couvrent d'une seule teinte.
+@if(UNIES)
+@fragment
+fn fragment(e: Sortie) -> @location(0) vec4<f32> {
+    let h = normalize(e.direction).z;
+    let c = mix(horizon.rgb, zenith.rgb, sqrt(saturate(h)));
+    return vec4(mix(c, nuages.rgb, 0.6 * nuages.w * smoothstep(0.0, 0.3, h)), 1.0);
+}
+
+@if(!UNIES)
 @fragment
 fn fragment(e: Sortie) -> @location(0) vec4<f32> {
     let d = normalize(e.direction);

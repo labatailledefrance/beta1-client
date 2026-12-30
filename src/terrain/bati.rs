@@ -26,7 +26,7 @@ use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
 use crate::nucleaire::{Detonation, Nucleaire};
 use crate::point_zero::Traces;
-use crate::relief::Sol;
+use crate::relief::{self, Sol};
 use crate::rendu::{Eclairable, Facade, MatBatiment};
 use crate::vue::Vue;
 
@@ -354,6 +354,8 @@ pub(super) fn batir(
 ) {
     let Cadre { v, visible, camera } = cadre;
     let jusqu_a = crate::options::niveau_batiments();
+    let fin = relief::niveaux()[usize::from(jusqu_a)] * relief::HYSTERESIS;
+    let de_pres = relief::niveaux()[usize::from(NIVEAU_BATI.min(jusqu_a))] * relief::HYSTERESIS;
     let Terrain { tiles, paquets, materiaux_bati, .. } = t;
     let mut file: Vec<(f32, TileId, usize, Contenu)> = Vec::new();
     let mut en_vol = 0;
@@ -363,11 +365,14 @@ pub(super) fn batir(
             pose.placer(None, poses);
             continue;
         }
-        let Some(n) = niveau.filter(|n| *n <= jusqu_a) else {
+        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
+        let d = camera.distance(Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0])));
+        // Un relief grossier donne le même niveau à toutes les distances : elles comptent alors seules.
+        let porte = |n: u8| if n > relief::plus_fin() { n <= jusqu_a } else { d < fin };
+        let Some(n) = niveau.filter(|n| porte(*n)) else {
             pose.rendre(commands, meshes);
             continue;
         };
-        let c = v.monde(Pos { tile: *id, local: [0.0, 0.0] });
         pose.placer(Some(Vec3::new(c[0], c[1], 0.0)), poses);
         let Some(affichage) = affichage else { continue };
         if pose.tenue.is_none() {
@@ -379,11 +384,10 @@ pub(super) fn batir(
         en_vol += attendus.iter().flatten().count();
         let attendu = |k: usize, i: u32| attendus[k].is_some_and(|c| c.caches.binary_search(&i).is_ok());
         pose.details.nettoyer(commands, meshes, bati, attendu);
-        let d = camera.distance(Vec3::new(c[0], c[1], sol.altitude([0.0, 0.0])));
         if pose.fini() {
             travaux.push((1, d, Travail::Bati(*id)));
         }
-        let loin = n > NIVEAU_BATI.min(jusqu_a);
+        let loin = if n > relief::plus_fin() { n > NIVEAU_BATI.min(jusqu_a) } else { d > de_pres };
         file.extend(pose.a_refaire(bati, loin).into_iter().map(|(k, contenu)| (d, *id, k, contenu)));
     }
     file.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));

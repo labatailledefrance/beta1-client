@@ -150,6 +150,7 @@ pub mod vol;
 pub mod vue;
 
 /// Aperçus 3D de l'interface : le modèle d'un élément du jeu, qui tourne.
+mod allegement;
 mod apercus;
 mod app;
 /// Halo des lumières vives.

@@ -20,6 +20,8 @@ struct Reglages {
     grisees: array<vec4<u32>, 8>,
     // brume de la caméra : début et fin (m) ; puis demi-largeur et demi-hauteur de la vue à 1 m
     brume: vec4<f32>,
+    // résolution du monde (% de celle de l'image, dont il occupe le coin)
+    echelle: vec4<f32>,
 }
 @group(0) @binding(2) var<uniform> u: Reglages;
 
@@ -42,13 +44,17 @@ fn proches(c: vec3<f32>) -> vec4<f32> {
     }
     return vec4(f32(b1), f32(b2), sqrt(d1), sqrt(d2));
 }
+// Taille (px) du monde dans l'image.
+fn monde() -> vec2<i32> {
+    return max(vec2<i32>(textureDimensions(ecran)) * i32(u.echelle.x) / 100, vec2(1));
+}
 fn dist(p: vec2<i32>) -> f32 {
-    let t = vec2<i32>(textureDimensions(prof)) - 1;
+    let t = monde() - 1;
     return u.s.x / max(textureLoad(prof, clamp(p, vec2(0), t), 0), 1e-6);
 }
 // Ce que montre le pixel `p` est à la hauteur des vagues.
 fn vague(p: vec2<i32>) -> bool {
-    let taille = vec2<i32>(textureDimensions(prof));
+    let taille = monde();
     let q = clamp(p, vec2(0), taille - 1);
     let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(taille);
     let m = u.monde_de_clip * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(textureLoad(prof, q, 0), 1e-6), 1.0);
@@ -57,7 +63,7 @@ fn vague(p: vec2<i32>) -> bool {
 // Ce que la brume laisse voir (1 : tout, 0 : rien) au pixel `p`, à `d` m le long de l'axe de la vue. La
 // même droite que le brouillard linéaire de Bevy, qui compte la distance à l'œil et non la profondeur.
 fn visible(p: vec2<i32>, d: f32) -> f32 {
-    let coin = (vec2<f32>(p) + 0.5) / vec2<f32>(textureDimensions(prof)) * 2.0 - 1.0;
+    let coin = (vec2<f32>(p) + 0.5) / vec2<f32>(monde()) * 2.0 - 1.0;
     let loin = d * length(vec3(coin * u.brume.zw, 1.0));
     return clamp((u.brume.y - loin) / max(u.brume.y - u.brume.x, 1e-3), 0.0, 1.0);
 }
@@ -72,7 +78,7 @@ fn grisee(t: vec2<i32>, terre: f32) -> f32 {
 // aucune sur le ciel, ni sur ce que la brume lui a rendu semblable.
 fn brouillard(p: vec2<i32>) -> f32 {
     if u.voile.z <= 0.0 { return 0.0; }
-    let taille = vec2<i32>(textureDimensions(prof));
+    let taille = monde();
     let q = clamp(p, vec2(0), taille - 1);
     let z = textureLoad(prof, q, 0);
     if z <= 0.0 { return 0.0; }
@@ -87,26 +93,37 @@ fn brouillard(p: vec2<i32>) -> f32 {
     return u.voile.z * mix(sud, nord, f.y) * visible(q, u.s.x / z);
 }
 
-@fragment
-fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let n = i32(u.r.x);
-    let cel = vec2<i32>(in.position.xy) / n;
-    let base = cel * n;
-    let q = max(n / 4, 0);
-    let lim = vec2<i32>(textureDimensions(ecran)) - 1;
-    let centre = textureLoad(ecran, min(base + vec2(n / 2), lim), 0);
-    // Ce que les nuages et les fumées laissent voir de la scène ici (alpha de `volumes_compose.wesl` ; 1 sans eux) : le
-    // brouillard de guerre et les contours sont ceux du sol, ils ne se dessinent pas sur ce qui passe devant lui.
-    let clair = saturate(centre.a);
+// Force du brouillard sur ce que montre le pixel `p`, de couleur `centre`.
+fn voiler(centre: vec4<f32>, p: vec2<i32>) -> f32 {
     // Un feu se voit de loin : ses flammes gardent leur couleur sous le brouillard.
     // Orange, ou presque blanches là où elles se superposent.
     let ecart = centre.r - centre.b;
     let flamme = max(smoothstep(0.25, 0.6, ecart), smoothstep(0.65, 0.9, centre.r) * smoothstep(0.01, 0.08, ecart));
-    let voile = brouillard(base + vec2(n / 2)) * clair * (1.0 - flamme);
-    // Ni palette, ni contours, ni brouillard : l'image telle quelle.
-    if u.r.y < 0.5 && u.r.z <= 0.0 && voile <= 0.0 {
-        return vec4(textureLoad(ecran, min(base, lim), 0).rgb, 1.0);
-    }
+    return brouillard(p) * saturate(centre.a) * (1.0 - flamme);
+}
+
+// Ni palette ni contours : l'image telle quelle, sous le brouillard de guerre (le même qu'en OKLab, à peu de chose près).
+@fragment
+fn nue(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let p = min(vec2<i32>(in.position.xy) * i32(u.echelle.x) / 100, monde() - 1);
+    let c = textureLoad(ecran, p, 0);
+    let voile = voiler(c, p);
+    let gris = vec3(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)));
+    return vec4(mix(c.rgb, gris, 0.75 * voile) * (1.0 - 0.39 * voile), 1.0);
+}
+
+@fragment
+fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let n = i32(u.r.x);
+    let cel = vec2<i32>(in.position.xy) * i32(u.echelle.x) / 100 / n;
+    let base = cel * n;
+    let q = max(n / 4, 0);
+    let lim = monde() - 1;
+    let centre = textureLoad(ecran, min(base + vec2(n / 2), lim), 0);
+    // Ce que les nuages et les fumées laissent voir de la scène ici (alpha de `volumes_compose.wesl` ; 1 sans eux) : le
+    // brouillard de guerre et les contours sont ceux du sol, ils ne se dessinent pas sur ce qui passe devant lui.
+    let clair = saturate(centre.a);
+    let voile = voiler(centre, base + vec2(n / 2));
     // Échantillons distincts : un seul quand le pixel d'art fait un pixel (réglage retenu),
     // les quatre tomberaient sur le même (couleur et vote de palette faits quatre fois).
     let m = select(4, 1, n == 1);

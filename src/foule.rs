@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
-use bevy::platform::collections::{HashMap, hash_map::Entry};
+use bevy::platform::collections::{HashMap, HashSet, hash_map::Entry};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -170,6 +170,50 @@ impl Vat {
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, (0..n).map(|k| [k as f32, 0.0]).collect::<Vec<_>>())
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.couleurs.clone())
             .with_inserted_indices(Indices::U32(self.indices.clone()))
+    }
+
+    /// Le même vu de loin : les sommets d'un même cube de `cote` m se confondent en un seul, et les triangles qui s'y
+    /// aplatissent s'en vont. La texture d'animation reste la même : chaque sommet gardé y a toujours son rang (uv).
+    pub(crate) fn maillage_reduit(&self, cote: f32) -> Mesh {
+        let cube = |p: &[f32; 3]| p.map(|x| (x / cote).floor() as i32);
+        let mut rangs: HashMap<[i32; 3], u32> = HashMap::default();
+        let mut gardes: Vec<usize> = Vec::new();
+        let nouveaux: Vec<u32> = self
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                *rangs.entry(cube(p)).or_insert_with(|| {
+                    gardes.push(k);
+                    gardes.len() as u32 - 1
+                })
+            })
+            .collect();
+        let mut vus: HashSet<[u32; 3]> = HashSet::default();
+        let triangles = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| nouveaux[i as usize]));
+        let indices: Vec<u32> = triangles
+            .filter(|&[a, b, c]| {
+                let mut trie = [a, b, c];
+                trie.sort_unstable();
+                a != b && b != c && c != a && vus.insert(trie)
+            })
+            .flatten()
+            .collect();
+        if indices.is_empty() {
+            return self.maillage();
+        }
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                gardes.iter().map(|&k| self.positions[k]).collect::<Vec<_>>(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; gardes.len()])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, gardes.iter().map(|&k| [k as f32, 0.0]).collect::<Vec<_>>())
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_COLOR,
+                gardes.iter().map(|&k| self.couleurs[k]).collect::<Vec<_>>(),
+            )
+            .with_inserted_indices(Indices::U32(indices))
     }
 
     /// Texture d'animation : une ligne par image, un texel par sommet.
@@ -496,7 +540,7 @@ impl Figurants<'_, '_> {
 impl Variante {
     /// Son modèle vu de la `camera`.
     fn niveau(&self, pieds: Vec3, camera: Vec3) -> &Niveau {
-        &self.niveaux[usize::from(pieds.distance(camera) > LOIN)]
+        &self.niveaux[usize::from(pieds.distance(camera) > LOIN * crate::options::part_des_modeles())]
     }
 }
 
@@ -637,6 +681,24 @@ pub(crate) mod tests {
             }
         }
         b
+    }
+
+    #[test]
+    fn de_loin_les_sommets_voisins_se_confondent() {
+        // Deux triangles qui se touchent, dont l'un tient dans un seul cube.
+        let mut v = Vat::lire(&fichier(6)).unwrap();
+        v.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.01, 0.01, 0.0], [0.02, 0.0, 0.01]];
+        v.couleurs = vec![[1.0; 4]; 5];
+        v.indices = vec![0, 1, 2, 0, 3, 4, 3, 1, 2];
+        let m = v.maillage_reduit(0.1);
+        assert_eq!((m.count_vertices(), m.indices().map(Indices::len)), (3, Some(3)));
+        // Un sommet gardé lit toujours sa colonne de la texture d'animation.
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) = m.attribute(Mesh::ATTRIBUTE_UV_0) else {
+            panic!()
+        };
+        assert_eq!(uv, &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]);
+        // Tout dans un cube : il resterait un point, on garde le maillage entier.
+        assert_eq!(v.maillage_reduit(10.0).count_vertices(), 5);
     }
 
     #[test]

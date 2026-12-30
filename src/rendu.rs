@@ -25,6 +25,7 @@ use bevy::shader::ShaderRef;
 
 use beta1_common::geo::TileId;
 
+use crate::allegement::unir;
 use crate::batiments::ALLUMEES;
 use crate::effets;
 use crate::matieres::{self, Matieres};
@@ -326,6 +327,15 @@ impl MaterialExtension for Facade {
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/facade.wesl".into()
     }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
+    }
 }
 
 /// Bâtiments d'une tile, dont des fenêtres s'allument la nuit (G-04) : leur [`MeshTag`] dit aux shaders la force de
@@ -432,6 +442,15 @@ impl SolExt {
 impl MaterialExtension for SolExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/sol.wesl".into()
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
     }
 }
 
@@ -544,6 +563,15 @@ impl MaterialExtension for RouteExt {
     fn prepass_fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/routes_prepasse.wesl".into()
     }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
+    }
 }
 
 /// Matériau des routes et des ponts.
@@ -584,6 +612,15 @@ impl MaterialExtension for DetailExt {
     }
     fn prepass_fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/detail_prepasse.wesl".into()
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
     }
 }
 
@@ -679,6 +716,15 @@ impl MaterialExtension for MerExt {
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/mer.wesl".into()
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
     }
 }
 
@@ -788,6 +834,7 @@ impl MaterialExtension for Vent {
         cle: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         deja_decoupe(d, cle.mesh_key);
+        unir(d);
         Ok(())
     }
 }
@@ -820,6 +867,15 @@ impl MaterialExtension for HerbeExt {
     fn enable_shadows() -> bool {
         false
     }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
+    }
 }
 
 /// Matériau des hautes herbes.
@@ -851,6 +907,15 @@ impl MaterialExtension for FouleExt {
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/modele.wesl".into()
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
     }
 }
 
@@ -890,6 +955,15 @@ pub const MATIERE_CORPS: Vec4 = Vec4::new(0.8, 0.35, 0.12, 0.0);
 impl MaterialExtension for ModeleExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://beta1_client/shaders/modele.wesl".into()
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        d: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        unir(d);
+        Ok(())
     }
 }
 

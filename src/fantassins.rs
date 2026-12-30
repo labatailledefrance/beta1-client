@@ -25,7 +25,7 @@ use beta1_common::asset::{IdAsset, Place};
 use beta1_common::geo::cap_radians;
 
 use crate::app::{CameraPrincipale, DonneesRes};
-use crate::foule::Vat;
+use crate::foule::{LOIN, Vat};
 use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;
 
@@ -183,9 +183,15 @@ pub(crate) struct PoseFantassin {
 #[derive(Resource, Default)]
 pub(crate) struct PosesFantassins(pub Vec<PoseFantassin>);
 
+/// Côté (m) des cubes où se confondent les sommets d'un personnage vu de loin : quelques centaines de triangles au lieu de
+/// milliers, pour une silhouette haute de quelques pixels.
+const CUBE: f32 = 0.09;
+
 /// Un personnage prêt : maillage, matériau, animation.
 struct Pret {
     mesh: Handle<Mesh>,
+    /// Le même, vu de loin ([`LOIN`]).
+    loin: Handle<Mesh>,
     mat: Handle<MatFoule>,
     vat: Vat,
 }
@@ -296,7 +302,8 @@ fn charger(
                 let texture = images.add(vat.texture());
                 let mat = mats.add(mat_foule(texture));
                 info!("personnage « {nom} » : {} animations", vat.animations.len());
-                Some(Pret { mesh: meshes.add(vat.maillage()), mat, vat })
+                let [mesh, loin] = [vat.maillage(), vat.maillage_reduit(CUBE)].map(|m| meshes.add(m));
+                Some(Pret { mesh, loin, mat, vat })
             }
             Err(e) => {
                 warn!("personnage « {nom} » absent ou illisible ({e}) : en cercle");
@@ -328,6 +335,7 @@ pub(crate) fn poser(
     poses: Res<PosesFantassins>,
     temps: Res<Time>,
     mut f: ResMut<FantassinsRes>,
+    cameras: Query<&Transform, (With<CameraPrincipale>, Without<Fantassin3d>)>,
     mut q: Query<
         (&mut Transform, &mut Visibility, &mut MeshTag, &mut Mesh3d, &mut MeshMaterial3d<MatFoule>),
         (With<Fantassin3d>, Without<CameraPrincipale>),
@@ -335,6 +343,8 @@ pub(crate) fn poser(
 ) {
     let FantassinsRes { prets, vus, libres, coups, .. } = &mut *f;
     let t = temps.elapsed_secs();
+    let oeil = cameras.single().ok().map(|c| c.translation);
+    let loin = LOIN * crate::options::part_des_modeles();
     let presents: HashSet<(u32, u8)> = poses.0.iter().map(|p| (p.numero, p.place)).collect();
     vus.retain(|n, e| {
         let garde = presents.contains(n);
@@ -358,11 +368,12 @@ pub(crate) fn poser(
         let tag = image(&pret.vat, geste, tenu, p.numero, t) & 0xffff;
         let cap = geste.cap().unwrap_or(p.cap);
         let transform = Transform::from_translation(p.pieds).with_rotation(p.penche * orientation(cap, p.pente));
+        let mesh = if oeil.is_some_and(|o| o.distance(p.pieds) > loin) { &pret.loin } else { &pret.mesh };
         let e = *vus.entry(cle).or_insert_with(|| match libres.pop() {
             Some(e) => e,
             None => commands
                 .spawn((
-                    Mesh3d(pret.mesh.clone()),
+                    Mesh3d(mesh.clone()),
                     MeshMaterial3d(pret.mat.clone()),
                     MeshTag::new(tag),
                     transform,
@@ -375,8 +386,8 @@ pub(crate) fn poser(
         tr.set_if_neq(transform);
         mt.set_if_neq(MeshTag::new(tag));
         vis.set_if_neq(Visibility::Inherited);
-        if m3.0 != pret.mesh {
-            m3.0 = pret.mesh.clone();
+        if m3.0 != *mesh {
+            m3.0 = mesh.clone();
             mm.0 = pret.mat.clone();
         }
     }

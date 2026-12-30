@@ -1,12 +1,15 @@
 // Effets du rendu, chacun allumé ou éteint au menu « Effets » (`crate::effets`), que partagent les shaders des matériaux.
 // Un effet éteint vaut zéro et rend la matière telle qu'elle lui arrive.
+//
+// Avec `UNIES` (`crate::allegement`), les matières n'ont ni grain ni relief, et la lumière est simple : ce qu'il faut à une
+// machine sans carte graphique.
 
 import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
-    pbr_functions::apply_pbr_lighting,
-    pbr_types::PbrInput,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT, pbr_input_new},
     shadow_sampling::sample_shadow_map_hardware,
     shadows::{get_cascade_index, world_to_directional_light_local},
 };
@@ -41,6 +44,8 @@ fn noeud(p: vec3<i32>) -> f32 {
 
 // Bruit de valeur, lissé entre les nœuds.
 fn grain(p: vec3<f32>) -> f32 {
+@if(UNIES)
+    return 0.5;
     let i = vec3<i32>(floor(p));
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
@@ -74,6 +79,8 @@ fn bruit_du_monde(p: vec2<f32>, maille: f32, rang: i32) -> f32 {
 // Ce qui multiplie la teinte d'un sol au point `p` (m, repère du rendu) : de grandes plages, plus claires et plus sèches ou
 // plus sombres, et des taches. `force` : 1 pour une prairie.
 fn nuance(p: vec2<f32>, force: f32) -> vec3<f32> {
+@if(UNIES)
+    return vec3(1.0);
     let f = force * effets.surfaces.x;
     if f <= 0.0 {
         return vec3(1.0);
@@ -91,6 +98,8 @@ fn user(c: vec3<f32>, usure: f32) -> vec3<f32> {
 // Normale `n` du point `p` (m) creusée par la hauteur `h` (m), dont la pente se lit d'un pixel à l'autre : ni tangente, ni
 // texture de relief. Hors de toute branche (dérivées). Un détail plus fin qu'un pixel ne creuse plus rien.
 fn bosseler(n: vec3<f32>, p: vec3<f32>, h: f32) -> vec3<f32> {
+@if(UNIES)
+    return n;
     let dx = dpdx(p);
     let dy = dpdy(p);
     let ax = cross(dy, n);
@@ -131,33 +140,76 @@ struct Matiere {
 // Ombre d'une lumière directionnelle au point du matériau, avancé de `epaisseur` m vers elle : une seule lecture, sans
 // pénombre. Celle de Bevy en fait des dizaines, qui ne se verraient pas dans une lumière diffuse.
 fn ombre(i: u32, pbr: PbrInput, vers: vec3<f32>, epaisseur: f32) -> f32 {
-    let portee = (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-    if !portee || (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
+    if (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
+        return 1.0;
+    }
+    return ombre_au_point(i, pbr.world_position.xyz, pbr.N, vers, epaisseur);
+}
+
+// La même, au point `p` d'une surface de normale `n`.
+fn ombre_au_point(i: u32, p: vec3<f32>, n: vec3<f32>, vers: vec3<f32>, epaisseur: f32) -> f32 {
+    if (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
         return 1.0;
     }
     let v = view.view_from_world;
-    let k = get_cascade_index(i, dot(vec4(v[0].z, v[1].z, v[2].z, v[3].z), vec4(pbr.world_position.xyz, 1.0)));
+    let k = get_cascade_index(i, dot(vec4(v[0].z, v[1].z, v[2].z, v[3].z), vec4(p, 1.0)));
     if k >= lights.directional_lights[i].num_cascades {
         return 1.0;
     }
     let bord = lights.directional_lights[i].shadow_normal_bias * lights.directional_lights[i].cascades[k].texel_size;
     let recul = lights.directional_lights[i].shadow_depth_bias + epaisseur;
-    let lu = world_to_directional_light_local(i, k, vec4(pbr.world_position.xyz + pbr.N * bord + vers * recul, 1.0));
+    let lu = world_to_directional_light_local(i, k, vec4(p + n * bord + vers * recul, 1.0));
     if lu.w == 0.0 {
         return 1.0;
     }
     return sample_shadow_map_hardware(lu.xy, lu.z, i32(lights.directional_lights[i].depth_texture_base_index + k));
 }
 
+// Lumière d'une surface unie de teinte `c` et de normale `n`, au point `p` : le ciel et le soleil, rien d'autre.
+fn lumiere_unie(c: vec3<f32>, n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    var recue = lights.ambient_color.rgb;
+    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        let vers = lights.directional_lights[i].direction_to_light.xyz;
+        let face = saturate(dot(n, vers));
+        if face > 0.0 {
+            recue += lights.directional_lights[i].color.rgb * (0.318 * face * ombre_au_point(i, p, n, vers, 0.0));
+        }
+    }
+    return c * recue * view.exposure;
+}
+
+// Ce que montre une surface unie, brume et courbe de la caméra comprises ; `ecran` : sa place à l'image.
+fn montrer_unie(c: vec3<f32>, n: vec3<f32>, p: vec4<f32>, ecran: vec4<f32>) -> vec4<f32> {
+    var pbr = pbr_input_new();
+    pbr.world_position = p;
+    pbr.frag_coord = ecran;
+    pbr.material.flags |= STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+    return main_pass_post_lighting_processing(pbr, vec4(lumiere_unie(c, n, p.xyz), 1.0));
+}
+
+// Lumière d'un matériau : celle de Bevy, ou la simple. Une lampe s'ajoute telle quelle.
+fn lumiere(pbr: PbrInput) -> vec4<f32> {
+@if(UNIES) {
+    let c = pbr.material.base_color;
+    return vec4(lumiere_unie(c.rgb * pbr.diffuse_occlusion, pbr.N, pbr.world_position.xyz) + pbr.material.emissive.rgb, c.a);
+}
+@if(!UNIES)
+    return apply_pbr_lighting(pbr);
+}
+
 // Lumière de Bevy, plus le liseré des contours et la lumière qui entre dans la matière. La caméra regarde de haut : le
 // contre-jour compte dès que le soleil est devant elle, sans qu'elle ait à le viser.
 fn eclairer(pbr: PbrInput, m: Matiere) -> vec4<f32> {
+@if(UNIES)
+    return lumiere(pbr);
     return completer(pbr, m, apply_pbr_lighting(pbr), 0.0);
 }
 
 // La même, pour un feuillage : il couvre l'écran de bien des couches, et son ombre se lit une fois pour toutes, sans
 // pénombre. La lumière de Bevy arrive sans ombre, on en ôte ce que l'ombre cache.
 fn eclairer_feuillage(pbr: PbrInput, m: Matiere) -> vec4<f32> {
+@if(UNIES)
+    return lumiere(pbr);
     var clair = pbr;
     clair.flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT;
     return completer(pbr, m, apply_pbr_lighting(clair), 1.0);

@@ -41,7 +41,7 @@ pub(super) fn asseoir(
     let camera = cameras.single().map_or(Vec3::ZERO, |t| t.translation);
     // Ni une charge à l'élingue, ni un modèle grossi pour être vu de loin.
     let seul = |p: &&PoseVehicule| p.voiture == 0 && p.vol.is_none() && p.orientation.is_none() && p.echelle <= 1.0;
-    let pres = |p: &&PoseVehicule| p.centre.distance(camera) < LOIN;
+    let pres = |p: &&PoseVehicule| p.centre.distance(camera) < LOIN * crate::options::part_des_modeles();
     let poses_pres: HashMap<u32, &PoseVehicule> =
         vehicules.0.iter().filter(seul).filter(pres).map(|p| (p.numero, p)).collect();
     if poses_pres.is_empty() {

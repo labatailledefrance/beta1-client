@@ -80,8 +80,8 @@ pub(super) fn demander(
     let (Some(v), Some(_)) = (&vue.0, &t.paquets) else { return };
     let visible = !globe.actif() && distance(v, &fenetres) <= relief::VISIBLE;
     if ouvert {
-        // Tiles décodées (ou sans relief) à moins de 3 km du départ.
-        let (pretes, total) = if visible { pretes(t, v.centre, relief::NIVEAUX[1]) } else { (0, 0) };
+        // Tiles décodées (ou sans relief) à moins de 3,5 km du départ, ou jusqu'où va le relief : au-delà, aucune ne vient.
+        let (pretes, total) = if visible { pretes(t, v.centre, relief::niveaux()[1]) } else { (0, 0) };
         signaler.write(Signaler::Etape(Etape::ReliefDepart, pretes, total));
     }
     // Pause du repli (429) : rien de nouveau sur le réseau.

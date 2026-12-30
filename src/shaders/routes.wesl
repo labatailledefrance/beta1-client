@@ -23,10 +23,10 @@ import bevy_pbr::{
 @else
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::main_pass_post_lighting_processing,
 };
 import beta1_client::shaders::{
-    effets::{bosseler, bruit_du_monde, nuance, relief},
+    effets::{bosseler, bruit_du_monde, lumiere, nuance, relief},
     matieres::{BALLAST, BETON, DALLE, ECHELLES, ENROBE, ENROBE_USE, GRAVIER, HERBE, TERRE as SOL_NU, Texel, lire, lire_au_sol, meler, poser},
 };
 
@@ -491,7 +491,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
-    out.color = apply_pbr_lighting(pbr_input);
+    out.color = lumiere(pbr_input);
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

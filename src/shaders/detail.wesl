@@ -23,10 +23,10 @@ import bevy_pbr::{
 @else
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::main_pass_post_lighting_processing,
 };
 import beta1_client::shaders::{
-    effets::{grain, lisser, relief},
+    effets::{grain, lisser, lumiere, relief},
     matieres::{Texel, creuser, lire, repete},
 };
 
@@ -176,7 +176,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
-    out.color = apply_pbr_lighting(pbr_input);
+    out.color = lumiere(pbr_input);
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

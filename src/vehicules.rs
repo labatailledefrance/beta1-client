@@ -392,7 +392,7 @@ struct Geometrie {
 impl Geometrie {
     /// Distance au-delà de laquelle il se montre à son niveau lointain (m).
     fn loin(&self) -> f32 {
-        LOIN.max(2.0 * self.demi * LONGUEURS)
+        crate::options::part_des_modeles() * LOIN.max(2.0 * self.demi * LONGUEURS)
     }
 
     fn de(m: &Modele) -> Geometrie {

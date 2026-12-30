@@ -110,7 +110,7 @@ fn refleter(c: vec3<f32>, pbr: PbrInput, s: sampler, part: f32, houle: f32) -> v
     let formee = smoothstep(0.1, 2.0, houle);
     let force = part * reflets() * (mix(0.1, 0.05, formee) + mix(0.5, 0.22, formee) * pow(vue, 2.5));
     let penche = (view.view_from_world * vec4(pbr.N.xy, 0.0, 0.0)).xy;
-    let ecran = (pbr.frag_coord.xy - view.viewport.xy) / view.viewport.zw + vec2(penche.x, -penche.y) * 0.25;
+    let ecran = (pbr.frag_coord.xy - view.main_pass_viewport.xy) / view.main_pass_viewport.zw + vec2(penche.x, -penche.y) * 0.25;
     let reflet = textureSampleLevel(miroir, s, clamp(ecran, vec2(0.002), vec2(0.998)), 0.0).rgb;
     return mix(c, reflet, force);
 }

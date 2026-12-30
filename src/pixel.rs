@@ -44,12 +44,21 @@ pub struct Pixel {
     /// Brume de la caméra : début et fin (m), qui efface les contours ; puis demi-largeur et demi-hauteur de ce
     /// que la caméra voit à 1 m.
     pub brume: Vec4,
+    /// Résolution du monde (%), le reste nul ([`crate::allegement`]).
+    pub echelle: Vec4,
 }
 
 impl PasseUnique for Pixel {
     const NOM: &'static str = "pixel";
     const SHADER: &'static str = "embedded://beta1_client/shaders/pixel.wesl";
     const PROFONDEUR: bool = true;
+    const ENTREES: &'static [&'static str] = &["fragment", "nue"];
+
+    /// Sans palette ni contours, `nue` : un processeur qui fait office de carte graphique calcule toutes les branches d'un
+    /// shader, prises ou non.
+    fn entree(&self) -> usize {
+        usize::from(self.r.y < 0.5 && self.r.z <= 0.0)
+    }
 }
 
 /// Palette écrite à la main (sRGB) : pierre, ardoise, sable, herbe, mer,
@@ -100,6 +109,7 @@ impl Pixel {
             voile: Vec4::ZERO,
             grisees: [UVec4::ZERO; 8],
             brume: Vec4::ZERO,
+            echelle: Vec4::X * 100.0,
         };
         p.embrumer(None, &Mat4::IDENTITY);
         p.choisir(true, 1);
@@ -133,6 +143,7 @@ fn suivre(
 ) {
     for (mut p, projection, camera, brume) in &mut cameras {
         p.choisir(g.pixel, g.taille_pixel);
+        p.echelle.x = f32::from(g.echelle_du_monde());
         (p.voile, p.grisees) = (brouillard.voile, brouillard.grisees);
         [p.s.w, p.voile.w] = houle.tranche();
         let clip_de_vue = projection.get_clip_from_view();
@@ -193,13 +204,13 @@ mod tests {
     #[test]
     fn l_option_ne_coupe_que_la_palette_et_les_contours() {
         let mut p = Pixel::retenu(0.5);
-        assert_eq!((p.r.y, p.r.z), (1.0, 0.5));
+        assert_eq!((p.r.y, p.r.z, p.entree()), (1.0, 0.5, 0));
         p.voile.z = 1.0;
         p.choisir(true, 3);
         assert_eq!(p.r, Vec4::new(3.0, 1.0, 0.5, 0.0));
         // Coupée, elle rend l'image telle quelle : ses gros pixels aussi s'en vont.
         p.choisir(false, 3);
-        assert_eq!((p.r, p.voile.z), (Vec4::X, 1.0));
+        assert_eq!((p.r, p.voile.z, p.entree()), (Vec4::X, 1.0, 1));
     }
 
     /// Ce que laisse voir la brume, comme `visible` du shader : le contour s'efface avec ce qu'il entoure.

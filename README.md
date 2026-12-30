@@ -35,7 +35,40 @@ Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienn
 
 ## Commandes en jeu
 
-Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances du relief, des bâtiments et des arbres, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, houle, halo des lumières, couleurs de cinéma, hautes herbes) et de régler le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (résolution du monde, matières des surfaces, passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances et finesse du relief, distances des bâtiments et des arbres, détail des modèles, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, houle, halo des lumières, couleurs de cinéma, hautes herbes) et de régler le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+
+Sur une machine **sans carte graphique**, le processeur dessine tout (llvmpipe sous Linux) : le jeu reste jouable avec les réglages les plus légers. Dans le fichier `graphismes` (voir `XDG_CONFIG_HOME` plus bas) :
+
+```
+echelle = 50
+matieres = non
+pixel = non
+nuages = non
+fumees = non
+ombres = non
+relief = 3
+finesse-relief = 1
+relief-lointain = non
+batiments = 1
+detail-batiments = 0
+arbres = 1
+mobilier = 0
+detail-modeles = 0
+textures = 0
+effet-bruit = non
+effet-relief = non
+effet-rugosite = non
+effet-ombres-douces = non
+effet-occlusion = non
+effet-liseres = non
+effet-diffusion = non
+effet-reflets = non
+effet-caustiques = non
+effet-houle = non
+effet-bloom = non
+effet-aces = non
+effet-herbes = non
+```
 
 L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, daltonisme (protanopie, deutéranopie ou tritanopie : un filtre plein écran reporte les couleurs mal perçues sur celles qui le sont, interface et éditeur compris ; en plus, vue contrôle, alertes, densités et lieux en palette d'Okabe et Ito, avec hachures et formes), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
 
@@ -132,6 +165,7 @@ src/
   houle.rs                     houle de la mer, la même au processeur et au shader
   effets.rs, bloom.rs,
   reflets.rs                   effets du rendu : matières, occlusion ambiante, halo des lumières, reflets de la mer
+  allegement.rs                rendu allégé : surfaces unies, monde en résolution réduite, sans prépasse
   constructions.rs,
   constructions/               chantiers, élément ou plan à poser, démontage
   apercus.rs, exemples.rs      modèles 3D de l'interface, dessinés à part ; bâtiments types
