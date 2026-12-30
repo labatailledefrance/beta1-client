@@ -4,7 +4,7 @@ version = "0.59.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
-description = "La Bataille de France, beta 1 : client natif pour Linux, Windows et macOS (Bevy)."
+description = "La Bataille de France, beta 1 : client natif pour Linux et Windows (Bevy)."
 repository = "https://github.com/labatailledefrance/beta1-client"
 publish = false
 
@@ -14,8 +14,8 @@ publish = false
 beta1-common = { version = "=0.173.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.173.0" }
 # Empreinte de l'index national, vérifiée contre le MANIFESTE (même version que beta1-common).
 blake3 = "=1.8.9"
-# Client natif (F-04 : le navigateur est abandonné ; Linux, Windows et macOS) :
-# rendu Vulkan (Metal sous macOS, DirectX 12 ou Vulkan sous Windows), plusieurs
+# Client natif (F-04 : le navigateur est abandonné ; Linux et Windows) :
+# rendu Vulkan (DirectX 12 ou Vulkan sous Windows), plusieurs
 # threads ; audio (WAV, OGG Vorbis) par ALSA sous Linux, dont les en-têtes
 # (libasound2-dev) sont nécessaires à la compilation. Pas de manettes. Les
 # fonctions wayland et x11 ne servent que sous Linux.

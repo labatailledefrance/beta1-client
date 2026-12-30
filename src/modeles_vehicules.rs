@@ -41,7 +41,8 @@ const VERSION: u32 = 2;
 const MODELES_MAX: u32 = 64;
 const PIECES_MAX: u8 = 96;
 const SOUS_MAILLAGES_MAX: u8 = 32;
-const TRIANGLES_MAX: u32 = 40_000;
+/// Triangles d'un maillage : le plus lourd du jeu, le Charles de Gaulle, en a 41 205.
+const TRIANGLES_MAX: u32 = 65_536;
 const TEXTURE_OCTETS_MAX: u32 = 16 << 20;
 const TEXTURE_COTE_MAX: usize = 4096;
 /// Plus loin de son origine que va un modèle (m) : la tour Eiffel en fait 330 de haut.
@@ -618,6 +619,21 @@ pub mod tests {
     /// Position du premier octet après les matériaux (rôle de la caisse).
     fn apres_materiaux(nom: &str) -> usize {
         12 + 1 + nom.len() + 1 + 1 + 3 + 4 + CARRE.len() + 3 + 4 + 1
+    }
+
+    /// Un grand navire tient dans les bornes ; un fichier qui les dépasse est refusé.
+    #[test]
+    fn un_grand_navire_se_lit() {
+        let de = |triangles: u32| {
+            let mut b = fichier("porte-avions");
+            // Le premier maillage : rôle, axe, parente et pivot de sa pièce, ses 4 sommets, puis ses indices.
+            let n = apres_materiaux("porte-avions") + 15 + 6 + 4 * 32;
+            assert_eq!(b[n..n + 4], 12u32.to_le_bytes());
+            b.splice(n..n + 4 + 24, (triangles * 3).to_le_bytes().into_iter().chain([0; 6].repeat(triangles as usize)));
+            Modeles::lire(&b)
+        };
+        assert!(de(41_205).is_ok(), "{:?}", de(41_205).err());
+        assert!(de(TRIANGLES_MAX).is_ok() && de(TRIANGLES_MAX + 1).is_err());
     }
 
     #[test]

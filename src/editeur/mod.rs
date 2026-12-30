@@ -114,7 +114,7 @@ fn vers_menu(message: Option<String>) -> ExitCode {
 
 /// Fichier du scénario choisi dans le sélecteur du système : un scénario existant, sinon
 /// (Annuler) le fichier d'un nouveau ; `None` si les deux sont annulés. Appelé avant que
-/// Bevy ouvre sa fenêtre (winit accepte l'application macOS déjà créée par le sélecteur).
+/// Bevy ouvre sa fenêtre.
 fn choisir() -> Option<PathBuf> {
     let dialogue = || rfd::FileDialog::new().add_filter("Scénario (TOML)", &["toml"]);
     dialogue()

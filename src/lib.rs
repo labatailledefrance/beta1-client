@@ -1,4 +1,4 @@
-//! La Bataille de France, beta 1 : client natif (Linux, Windows, macOS). Il affiche l'état reçu
+//! La Bataille de France, beta 1 : client natif (Linux, Windows). Il affiche l'état reçu
 //! du serveur et envoie des ordres ; il ne simule rien (F-01).
 //!
 //! - [`grain`] : tableaux de textures en RGBA (arbres, effets), niveaux réduits (logique pure) ;

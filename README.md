@@ -1,14 +1,13 @@
 # beta1-client
 
-Client de **La Bataille de France**, jeu open source de reconquête de la France face aux zombies en 2030 : une application native pour Linux, Windows et macOS (Bevy ; rendu Vulkan, Metal sous macOS), dont le binaire s'appelle `labatailledefrance`. Il affiche le monde que simule le serveur ([beta1-server](https://github.com/labatailledefrance/beta1-server)) et lui envoie les ordres des joueurs ; il ne simule rien lui-même. Relief, carte, modèles et sons sont téléchargés à la demande depuis le serveur, puis gardés en cache dans `cache/`, un dossier par serveur (`<hôte>-<scénario>-<publication des tiles>`), à côté de l'exécutable (sous macOS, dans `~/Library/Caches/labatailledefrance/`). Code partagé avec le serveur : [beta1-common](https://github.com/labatailledefrance/beta1-common).
+Client de **La Bataille de France**, jeu open source de reconquête de la France face aux zombies en 2030 : une application native pour Linux et Windows (Bevy ; rendu Vulkan), dont le binaire s'appelle `labatailledefrance`. Il affiche le monde que simule le serveur ([beta1-server](https://github.com/labatailledefrance/beta1-server)) et lui envoie les ordres des joueurs ; il ne simule rien lui-même. Relief, carte, modèles et sons sont téléchargés à la demande depuis le serveur, puis gardés en cache dans `cache/`, un dossier par serveur (`<hôte>-<scénario>-<publication des tiles>`), à côté de l'exécutable. Code partagé avec le serveur : [beta1-common](https://github.com/labatailledefrance/beta1-common).
 
 ## Jouer
 
 Il faut l'un de ces systèmes :
 
 - **Linux** x86_64, avec un pilote Vulkan, un bureau Wayland ou X11 et ALSA (`libasound.so.2`, présent sur tout Linux de bureau) ;
-- **Windows** 10 ou 11, x86_64 ;
-- **macOS** 11 ou plus récent, sur Apple Silicon (M1 et suivants).
+- **Windows** 10 ou 11, x86_64.
 
 Télécharger, dans la [dernière release](https://github.com/labatailledefrance/beta1-client/releases/latest), l'archive de son système et sa signature (le fichier du même nom suivi de `.sigstore.json`) :
 
@@ -16,9 +15,8 @@ Télécharger, dans la [dernière release](https://github.com/labatailledefrance
 |---|---|
 | Linux | `labatailledefrance-<version>-linux-x86_64.tar.gz` |
 | Windows | `labatailledefrance-<version>-windows-x86_64.zip` |
-| macOS | `labatailledefrance-<version>-macos-aarch64.zip` |
 
-`<version>` est le tag de la release (`v0.15.0`, par exemple). Vérifier la signature ([cosign](https://docs.sigstore.dev/cosign/system_config/installation/)) et la provenance (attestation SLSA, avec [gh](https://cli.github.com)) ; les commandes sont les mêmes sur les trois systèmes, `<archive>` étant le fichier téléchargé :
+`<version>` est le tag de la release (`v0.15.0`, par exemple). Vérifier la signature ([cosign](https://docs.sigstore.dev/cosign/system_config/installation/)) et la provenance (attestation SLSA, avec [gh](https://cli.github.com)) ; les commandes sont les mêmes sur les deux systèmes, `<archive>` étant le fichier téléchargé :
 
 ```
 cosign verify-blob <archive> --bundle <archive>.sigstore.json --certificate-identity-regexp '^https://github\.com/labatailledefrance/\.github/\.github/workflows/binaire\.yml@.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -29,9 +27,8 @@ Puis décompresser et lancer :
 
 - **Linux** : `tar xzf <archive>`, puis `./labatailledefrance/labatailledefrance`.
 - **Windows** : extraire le zip, puis lancer `labatailledefrance\labatailledefrance.exe`. L'exécutable n'a pas de signature reconnue par Windows : SmartScreen affiche « Windows a protégé votre ordinateur » ; cliquer sur « Informations complémentaires », puis sur « Exécuter quand même ».
-- **macOS** : décompresser le zip, puis ouvrir l'application « La Bataille de France » (on peut la glisser dans Applications). Elle n'est pas notarisée par Apple : au premier lancement, macOS refuse de l'ouvrir. Dans Réglages Système, Confidentialité et sécurité, cliquer sur « Ouvrir quand même », puis confirmer. Ou, dans un terminal, après la vérification ci-dessus : `xattr -dr com.apple.quarantine "La Bataille de France.app"`.
 
-Sous Linux et Windows, une nouvelle version se décompresse par-dessus l'ancienne et garde le cache ; sous macOS, elle remplace l'application, le cache étant ailleurs. Le client s'ouvre sur un menu : **Jouer** rejoint la partie officielle, **Serveur personnalisé** une liste de serveurs que l'on tient soi-même (ajouter, modifier, supprimer, connexion directe ; HTTPS obligatoire), **Éditeur de scénario** ouvre l'[éditeur](#éditeur-de-scénario) sur le contenu d'un serveur, puis Options, Crédits et Quitter. Quand un serveur passe à une version plus récente du jeu, le menu le dit (sous Jouer, ou « version différente » dans la liste) : il suffit de télécharger la nouvelle release. En partie, le menu d'options a « Quitter vers le menu ».
+Une nouvelle version se décompresse par-dessus l'ancienne et garde le cache. Le client s'ouvre sur un menu : **Jouer** rejoint la partie officielle, **Serveur personnalisé** une liste de serveurs que l'on tient soi-même (ajouter, modifier, supprimer, connexion directe ; HTTPS obligatoire), **Éditeur de scénario** ouvre l'[éditeur](#éditeur-de-scénario) sur le contenu d'un serveur, puis Options, Crédits et Quitter. Quand un serveur passe à une version plus récente du jeu, le menu le dit (sous Jouer, ou « version différente » dans la liste) : il suffit de télécharger la nouvelle release. En partie, le menu d'options a « Quitter vers le menu ».
 
 ## Commandes en jeu
 
@@ -75,7 +72,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | Commande | Effet |
 |---|---|
 | Flèches ou ZQSD (WASD en QWERTY), clic gauche glissé | Déplacer la caméra (sauf en Construction, un élément en main : le glisser trace une ligne) |
-| Molette ou pavé tactile (deux doigts) · bouton du milieu glissé, ou Alt + clic gauche glissé (Option sur Mac) | Zoomer vers le curseur (de très loin : le globe) · tourner autour du point visé, de près ; au plus bas, continuer vers le bas lève le regard vers le ciel |
+| Molette ou pavé tactile (deux doigts) · bouton du milieu glissé, ou Alt + clic gauche glissé | Zoomer vers le curseur (de très loin : le globe) · tourner autour du point visé, de près ; au plus bas, continuer vers le bas lève le regard vers le ciel |
 | 1 à 6 | Voler vers un territoire du menu Territoires de la barre du bas (métropole, Antilles, Guyane, La Réunion, Mayotte, Saint-Pierre-et-Miquelon) |
 | Clic · Maj + clic · Maj + glisser | Choisir une unité · en ajouter ou en retirer une · choisir celles du rectangle |
 | Clic droit | La sélection y va ; sur un véhicule arrêté, un aéronef posé ou un hélicoptère au treuil, les soldats choisis embarquent, et un véhicule léger s'accroche sous un hélicoptère posé qui a une élingue ; sur un chantier, les bâtisseurs choisis vont bâtir sa zone et les véhicules de fret choisis l'approvisionnent (ils y portent ce qui manque aux chantiers de la zone, du dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque) ; un avion se pose sur la piste la plus proche, s'il y reste un emplacement libre de son gabarit ; sur un navire qui a un pont d'envol (PHA), les hélicoptères choisis vont s'y poser et s'y ravitailler, sur un bâtiment ceux qui ont un treuil se tiennent au-dessus du toit, et sur un porte-avions les avions embarqués (Rafale M) aussi ; les engins de débarquement choisis en commencent la navette : un clic sur la grève, et ils y débarquent ses formations puis ses stocks, jusqu'à l'avoir vidé (un navire choisi, sur un engin : de même) |
@@ -137,7 +134,7 @@ Des constructions choisies ensemble s'enregistrent en **plan de pose** (panneau 
 | Maj+clic, Maj+glisser, Ctrl+A | ajouter ou retirer un objet de la sélection, choisir ceux d'un rectangle, tout choisir |
 | R, Maj+R | tourner l'objet choisi (plusieurs : le bloc, autour de son centre), ou celui qu'on pose, d'un seizième de tour |
 | Alt en posant une construction | la poser sans l'accrocher à ses voisines |
-| Glisser ailleurs, molette ou pavé tactile, bouton du milieu ou Alt + glisser ailleurs (Option sur Mac), ZQSD | la caméra (déplacer, zoomer, tourner) |
+| Glisser ailleurs, molette ou pavé tactile, bouton du milieu ou Alt + glisser ailleurs, ZQSD | la caméra (déplacer, zoomer, tourner) |
 | Suppr, Ctrl+D | supprimer, dupliquer la sélection |
 | Ctrl+C, Ctrl+X, Ctrl+V | copier, couper la sélection ; la coller sous le curseur, disposition gardée |
 | Ctrl+Z, Ctrl+Maj+Z, Ctrl+S | annuler, rétablir, enregistrer |
@@ -213,13 +210,13 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_OPTIONS` | `graphismes`, `effets`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
 | `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités en arrivant en partie et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
-| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` ; sous macOS : `~/Library/Caches` (toujours) et `~/Library/Application Support` | `~/.cache`, `~/.config` |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
 | `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
 
 ## Compilation
 
-Il faut Rust, installé par [rustup](https://rustup.rs) : la version est fixée par [`rust-toolchain.toml`](rust-toolchain.toml), et `rustup toolchain install`, lancé dans le dépôt, l'installe. Sous Windows, rustup demande les outils de compilation C++ de Visual Studio (éditeur de liens MSVC) ; sous macOS, les outils en ligne de commande de Xcode (`xcode-select --install`). Sous Debian ou Ubuntu, il faut aussi un compilateur C, pkg-config et les en-têtes d'ALSA, que l'audio de Bevy lie à la compilation (libwayland est chargée à l'exécution, sans en-têtes) :
+Il faut Rust, installé par [rustup](https://rustup.rs) : la version est fixée par [`rust-toolchain.toml`](rust-toolchain.toml), et `rustup toolchain install`, lancé dans le dépôt, l'installe. Sous Windows, rustup demande les outils de compilation C++ de Visual Studio (éditeur de liens MSVC). Sous Debian ou Ubuntu, il faut aussi un compilateur C, pkg-config et les en-têtes d'ALSA, que l'audio de Bevy lie à la compilation (libwayland est chargée à l'exécution, sans en-têtes) :
 
 ```
 sudo apt install build-essential pkg-config libasound2-dev
