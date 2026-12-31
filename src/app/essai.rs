@@ -724,6 +724,10 @@ fn une_partie_tourne_et_toutes_ses_touches_repondent() {
                     if a == Action::Cinema {
                         b.touche(k, quand);
                     }
+                    // Le champ qu'elle ouvre garderait les suivantes.
+                    if a == Action::Signaler {
+                        b.touche(KeyCode::Escape, quand);
+                    }
                 }
             }
             b.dessiner(3, quand);

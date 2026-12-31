@@ -91,17 +91,20 @@ enum Curseur {
     Effets,
     Ambiance,
     Interface,
+    Alertes,
 }
 
 impl Curseur {
-    const TOUS: [Curseur; 4] = [Curseur::General, Curseur::Effets, Curseur::Ambiance, Curseur::Interface];
+    const TOUS: [Curseur; 5] =
+        [Curseur::General, Curseur::Effets, Curseur::Ambiance, Curseur::Interface, Curseur::Alertes];
 
     fn nom(self) -> &'static str {
         match self {
             Curseur::General => "Volume général",
             Curseur::Effets => "Effets",
             Curseur::Ambiance => "Ambiance",
-            Curseur::Interface => "Alertes et interface",
+            Curseur::Interface => "Interface",
+            Curseur::Alertes => "Alertes",
         }
     }
 
@@ -111,7 +114,8 @@ impl Curseur {
             Curseur::General => "à zéro : tout le son coupé",
             Curseur::Effets => "tirs, explosions, zombies, moteurs",
             Curseur::Ambiance => "vent, mer, pluie, oiseaux, incendies, musique",
-            Curseur::Interface => "clics, ordres donnés, nouvelles alertes",
+            Curseur::Interface => "clics, ordres donnés, discussion",
+            Curseur::Alertes => "nouvelles alertes, votes, signaux des joueurs",
         }
     }
 
@@ -121,6 +125,7 @@ impl Curseur {
             Curseur::Effets => &mut v.effets,
             Curseur::Ambiance => &mut v.ambiance,
             Curseur::Interface => &mut v.interface,
+            Curseur::Alertes => &mut v.alertes,
         }
     }
 

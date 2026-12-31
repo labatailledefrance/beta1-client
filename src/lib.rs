@@ -81,6 +81,7 @@ pub mod densite;
 pub mod depannage;
 pub mod departements;
 pub mod designation;
+pub mod discussion;
 pub mod donnees;
 pub mod editeur;
 pub mod emballage;

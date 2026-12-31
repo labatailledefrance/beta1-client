@@ -19,6 +19,7 @@ mod construction;
 mod contenu;
 mod coupe;
 mod defilement;
+mod discussion;
 pub(crate) mod dispositions;
 pub(crate) mod dissuasion;
 mod encyclopedie;
@@ -294,6 +295,8 @@ impl Plugin for InterfacePlugin {
             .init_resource::<production::Deplie>()
             .init_resource::<organigramme::Arbre>()
             .init_resource::<recherche::Recherche>()
+            .init_resource::<discussion::Saisie>()
+            .insert_resource(crate::discussion::Pseudo::charger())
             .init_resource::<transports::Volet>()
             .init_resource::<cargaison::Deplies>()
             .init_resource::<Symboles>()
@@ -306,7 +309,18 @@ impl Plugin for InterfacePlugin {
         let consulter = renvois::consulter.after(couvrir).run_if(jeu_ouvert).run_if(options::menu_ferme);
         app.add_systems(PreUpdate, consulter);
         // Avant toute touche du jeu, Échap compris.
-        app.add_systems(PreUpdate, recherche::clavier.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
+        let claviers = (recherche::clavier, discussion::clavier).chain();
+        app.add_systems(PreUpdate, claviers.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
+            .add_systems(
+                Update,
+                (
+                    discussion::cliquer.run_if(options::menu_ferme),
+                    discussion::montrer,
+                    discussion::dessiner.after(crate::app::placer_camera),
+                )
+                    .chain()
+                    .run_if(jeu_ouvert),
+            )
             .add_systems(
                 Update,
                 (
@@ -561,6 +575,7 @@ fn poser(mut commands: Commands) {
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
     encyclopedie::poser(&mut commands);
+    discussion::poser(&mut commands);
 
     // Confirmation des ordres.
     commands

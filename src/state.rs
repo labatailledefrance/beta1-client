@@ -12,8 +12,8 @@ use beta1_common::protocol::{
     ActivesVues, AeronefVue, AlerteVue, BATIMENT_EFFONDRE, BATIMENT_SANS_FEU, BatimentVue, CargaisonVue, CarteMeteo,
     ClientMessage, ConsigneTir, ConsigneTirVue, ConstructionVue, Correction, DegatsTile, Depart, DepotVue, ElementPose,
     EpaveVue, Estime, ExplosionVue, FINGERPRINT, FeuTile, FormationVue, InstallationVue, MeteoLocale, MunitionVue,
-    NiveauLiaison, Passant, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RejectReason, ServerMessage, Sorte,
-    SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
+    NiveauLiaison, Passant, PisteVue, Plages, PocheVue, Pose, PositionVue, PrevisionVue, RefusVol, RejectReason,
+    ServerMessage, Sorte, SouffleArbres, TICKS_PER_SECOND, TirVue, TrainVue, TransportsVus, Trouvailles, UniteVue,
 };
 
 use crate::extrapolation::secondes;
@@ -237,6 +237,10 @@ pub struct ClientState {
     pub installations: Vec<InstallationVue>,
     /// Épaves d'aéronefs (G-05), partout.
     pub epaves: Vec<EpaveVue>,
+    /// Pistes en service (B-07), partout, références croissantes.
+    pub pistes: Vec<PisteVue>,
+    /// Ce que les joueurs se disent (H-03).
+    pub discussion: crate::discussion::Discussion,
     /// Consignes de tir (D-02) autres que celle par défaut, partout.
     pub consignes_tir: Vec<ConsigneTirVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
@@ -264,6 +268,8 @@ pub struct ClientState {
     pub reponses: Vec<Result<u32, beta1_common::protocol::RefusDemande>>,
     /// Pourquoi un ordre de ce client s'est perdu (H-02), pas encore dit au joueur.
     pub ordre_perdu: Option<beta1_common::protocol::RaisonPerdu>,
+    /// Aéronefs qui n'exécutent pas un ordre de ce client, et pourquoi (B-07), pas encore dit au joueur.
+    pub vols_refuses: Vec<(u32, RefusVol)>,
     /// Messages invalides reçus (ignorés).
     pub invalid: u64,
     /// Joueurs connectés, au dernier état reçu.
@@ -351,6 +357,8 @@ impl Default for ClientState {
             carte_meteo: None,
             installations: Vec::new(),
             epaves: Vec::new(),
+            pistes: Vec::new(),
+            discussion: crate::discussion::Discussion::default(),
             consignes_tir: Vec::new(),
             trouvailles: None,
             transports: None,
@@ -365,6 +373,7 @@ impl Default for ClientState {
             dissuasion: Default::default(),
             reponses: Vec::new(),
             ordre_perdu: None,
+            vols_refuses: Vec::new(),
             invalid: 0,
             joueurs: None,
             itineraires: BTreeMap::new(),
@@ -513,6 +522,7 @@ impl ClientState {
             ServerMessage::CarteMeteo { tick, carte } => self.carte_meteo = Some((tick, carte)),
             ServerMessage::Installations { installations, .. } => self.installations = installations,
             ServerMessage::Epaves { epaves } => self.epaves = epaves,
+            ServerMessage::Pistes { pistes } => self.pistes = pistes,
             ServerMessage::ConsignesTir { groupes } => self.consignes_tir = groupes,
             ServerMessage::Trouvailles { trouvailles, .. } => self.trouvailles = Some(trouvailles),
             ServerMessage::Transports { transports, .. } => self.transports = Some(transports),
@@ -832,6 +842,7 @@ impl ClientState {
                     | ServerMessage::CarteMeteo { .. }
                     | ServerMessage::Installations { .. }
                     | ServerMessage::Epaves { .. }
+                    | ServerMessage::Pistes { .. }
                     | ServerMessage::ConsignesTir { .. }
                     | ServerMessage::Trouvailles { .. }
                     | ServerMessage::Transports { .. }
@@ -841,6 +852,10 @@ impl ClientState {
             ) => self.garder_pays(m),
             (Ok(ServerMessage::AccuseDemande { reponse }), ConnectionStatus::Connected) => self.reponses.push(reponse),
             (Ok(ServerMessage::OrdrePerdu { raison }), ConnectionStatus::Connected) => self.ordre_perdu = Some(raison),
+            (Ok(ServerMessage::VolRefuse { aeronef, refus }), ConnectionStatus::Connected) => {
+                self.vols_refuses.push((aeronef, refus))
+            }
+            (Ok(ServerMessage::Paroles { paroles }), ConnectionStatus::Connected) => self.discussion.recevoir(paroles),
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
                 tiles.into_iter().for_each(|t| self.recevoir_degats(t));
             }

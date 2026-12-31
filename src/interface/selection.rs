@@ -86,6 +86,9 @@ pub(super) enum BoutonFiche {
     Mobiliser(u16),
 }
 
+/// Bouton de la fiche d'un chantier : il disparaît aussitôt, et rend ce qu'il a reçu.
+const SUPPRIMER: &str = "Supprimer le chantier";
+
 /// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
 pub(super) const FORMATIONS_A_BORD: usize = 8;
 
@@ -739,6 +742,12 @@ fn ecrire_edifice(p: &mut ChildSpawnerCommands, d: &Description) {
                     });
                 }
             });
+            if let Some(numero) = d.chantier {
+                let quoi = Consigne::Demonter { constructions: vec![numero], annuler: false };
+                c.spawn(Node::default()).with_children(|l| {
+                    bouton_fiche(l, SUPPRIMER, BoutonFiche::Ordres(vec![(Vec::new(), quoi)], SUPPRIMER));
+                });
+            }
             if d.entree.is_some() {
                 c.spawn(texte("Alt + clic : l'encyclopédie", 15.0, DOUX));
             }
@@ -844,7 +853,11 @@ pub(super) fn fiche_cliquee(
             let Some(c) = &connection else { return };
             let n: usize = ordres.iter().map(|(u, _)| u.len()).sum();
             envoyer(c, ordres, None, &mut toast);
-            toast.montrer(format!("{nom} — {}", if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() }));
+            toast.montrer(match n {
+                0 => nom.to_owned(),
+                1 => format!("{nom} — 1 unité"),
+                _ => format!("{nom} — {n} unités"),
+            });
         }
         None => {}
     }

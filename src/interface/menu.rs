@@ -5,6 +5,8 @@
 //! Options, Crédits, Quitter. Aucune partie n'est ouverte avant le choix d'un serveur ;
 //! changer de serveur de données, ou ouvrir l'éditeur, relance le client ([`crate::lancement`]).
 //!
+//! Un pseudo se choisit en rejoignant une partie, celui de la dernière fois proposé (H-02) : Entrée suffit.
+//!
 //! L'interface du jeu est cachée tant que le menu est là ; les panneaux marqués [`AuMenu`]
 //! (ouverture, chargement, options, ce menu) restent.
 
@@ -17,10 +19,13 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use beta1_common::protocol::MAX_PSEUDO;
+
 use super::options;
 use crate::app::{OuvertureRes, ServeurRes, au_menu};
 use crate::chargement::Etape;
 use crate::charte::*;
+use crate::discussion::Pseudo;
 use crate::lancement::{Etat, OFFICIEL, Relance};
 use crate::options::reglages::ReglerTouche;
 use crate::serveurs::{self, NOM_PAR_DEFAUT, Serveur};
@@ -106,6 +111,33 @@ struct Saisie {
     erreur: Option<String>,
 }
 
+/// Fenêtre du pseudo, avant de rejoindre un serveur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChoixPseudo {
+    texte: String,
+    /// Encore celui qu'on propose : la première lettre tapée le remplace.
+    propose: bool,
+    /// Serveur à rejoindre ensuite.
+    adresse: String,
+}
+
+impl ChoixPseudo {
+    /// Le texte, à compléter ; ce qui était proposé s'efface d'abord.
+    fn ouvrir(&mut self) -> &mut String {
+        if std::mem::take(&mut self.propose) {
+            self.texte.clear();
+        }
+        &mut self.texte
+    }
+
+    /// Ajoute ce qu'on tape, jusqu'à [`MAX_PSEUDO`] caractères.
+    fn taper(&mut self, c: &str) {
+        let t = self.ouvrir();
+        let place = MAX_PSEUDO.saturating_sub(t.chars().count());
+        t.extend(c.chars().filter(|x| !x.is_control()).take(place));
+    }
+}
+
 /// État du menu.
 #[derive(Resource, Default)]
 struct MenuPrincipal {
@@ -121,6 +153,7 @@ struct MenuPrincipal {
     defile: usize,
     etats: BTreeMap<String, Sonde>,
     saisie: Option<Saisie>,
+    pseudo: Option<ChoixPseudo>,
     /// Confirmation de la suppression de la rangée choisie.
     supprimer: bool,
     /// Message (retour d'une partie, refus).
@@ -187,6 +220,8 @@ enum Clic {
     Champ(Champ),
     SaisieOk,
     SaisieAnnuler,
+    PseudoOk,
+    PseudoAnnuler,
     SupprimerOk,
     SupprimerAnnuler,
 }
@@ -460,15 +495,13 @@ fn rafraichir(menu: &mut MenuPrincipal, s: &Sondes, serveur: &ServeurRes) {
     }
 }
 
-/// Rejoint un serveur : celui de ce processus (ses données sont déjà là) sans relance, un
-/// autre en relançant le client ; ou, pour l'éditeur, relance le client en éditeur sur le
-/// contenu de ce serveur. Un serveur d'une autre version est refusé ici.
+/// Demande son pseudo au joueur qui veut rejoindre un serveur ([`partir`] ensuite) ; pour l'éditeur, relance le client en
+/// éditeur sur le contenu de ce serveur. Un serveur d'une autre version est refusé ici.
 fn rejoindre(
     adresse: &str,
     etat: Option<&Sonde>,
     serveur: &ServeurRes,
     menu: &mut MenuPrincipal,
-    commands: &mut Commands,
     sortie: &mut MessageWriter<AppExit>,
 ) {
     if let Some(Sonde::Pret(e, _)) = etat
@@ -482,11 +515,29 @@ fn rejoindre(
         info!("éditeur sur le contenu de {adresse} : relance du client");
         let r = Relance::vers_editeur((adresse != serveur.adresse).then_some(adresse));
         crate::app::relancer(&r, sortie);
-    } else if adresse == serveur.adresse {
+    } else {
+        let texte = Pseudo::charger().0;
+        menu.pseudo = Some(ChoixPseudo { texte, propose: true, adresse: adresse.to_owned() });
+    }
+}
+
+/// Le pseudo choisi, rejoint le serveur : celui de ce processus (ses données sont déjà là) sans relance, un autre en
+/// relançant le client, qui relira le pseudo dans les préférences.
+fn partir(
+    menu: &mut MenuPrincipal,
+    serveur: &ServeurRes,
+    commands: &mut Commands,
+    sortie: &mut MessageWriter<AppExit>,
+) {
+    let Some(ChoixPseudo { texte, adresse, .. }) = menu.pseudo.take() else { return };
+    let pseudo = Pseudo::saisi(&texte);
+    pseudo.garder();
+    commands.insert_resource(pseudo);
+    if adresse == serveur.adresse {
         commands.queue(crate::app::ouvrir_partie);
     } else {
         info!("serveur {adresse} : relance du client");
-        crate::app::relancer(&Relance::vers_serveur(adresse), sortie);
+        crate::app::relancer(&Relance::vers_serveur(&adresse), sortie);
     }
 }
 
@@ -498,13 +549,7 @@ fn garder(menu: &MenuPrincipal) {
 }
 
 /// Valide la saisie : ajoute, modifie ou rejoint.
-fn valider(
-    menu: &mut MenuPrincipal,
-    s: &Sondes,
-    serveur: &ServeurRes,
-    commands: &mut Commands,
-    sortie: &mut MessageWriter<AppExit>,
-) {
+fn valider(menu: &mut MenuPrincipal, s: &Sondes, serveur: &ServeurRes, sortie: &mut MessageWriter<AppExit>) {
     let Some(saisie) = menu.saisie.clone() else { return };
     let x = match Serveur::saisi(&saisie.nom, &saisie.adresse) {
         Ok(x) => x,
@@ -519,7 +564,7 @@ fn valider(
     match saisie.mode {
         ModeSaisie::Direct => {
             let etat = menu.etats.get(&x.adresse).cloned();
-            rejoindre(&x.adresse, etat.as_ref(), serveur, menu, commands, sortie);
+            rejoindre(&x.adresse, etat.as_ref(), serveur, menu, sortie);
             return;
         }
         ModeSaisie::Ajouter if menu.liste.len() < serveurs::MAX_SERVEURS => {
@@ -556,14 +601,12 @@ fn supprimer(menu: &mut MenuPrincipal, serveur: &ServeurRes) {
 }
 
 /// Fait l'action d'un bouton de l'accueil.
-#[allow(clippy::too_many_arguments)]
 fn accueil(
     a: Accueil,
     menu: &mut MenuPrincipal,
     s: &Sondes,
     serveur: &ServeurRes,
     (opt, touches): (&mut options::Menu, &mut MessageWriter<ReglerTouche>),
-    commands: &mut Commands,
     sortie: &mut MessageWriter<AppExit>,
 ) {
     match a {
@@ -573,7 +616,7 @@ fn accueil(
                 _ => None,
             };
             let adresse = serveur.adresse.clone();
-            rejoindre(&adresse, etat.as_ref(), serveur, menu, commands, sortie);
+            rejoindre(&adresse, etat.as_ref(), serveur, menu, sortie);
         }
         Accueil::Serveurs => menu.ouvrir_liste(But::Jouer, s, serveur),
         Accueil::Editeur => menu.ouvrir_liste(But::Editer, s, serveur),
@@ -603,6 +646,19 @@ fn clavier(
     }
     let menu = &mut *menu;
     for e in pressees {
+        if let Some(p) = menu.pseudo.as_mut() {
+            match &e.logical_key {
+                Key::Escape => menu.pseudo = None,
+                Key::Enter => partir(menu, &serveur, &mut commands, &mut sortie),
+                Key::Backspace => {
+                    p.ouvrir().pop();
+                }
+                Key::Space => p.taper(" "),
+                Key::Character(c) => p.taper(c),
+                _ => {}
+            }
+            continue;
+        }
         if let Some(saisie) = menu.saisie.as_mut() {
             let champ = match saisie.champ {
                 Champ::Nom => &mut saisie.nom,
@@ -610,7 +666,7 @@ fn clavier(
             };
             match &e.logical_key {
                 Key::Escape => menu.saisie = None,
-                Key::Enter => valider(menu, &s, &serveur, &mut commands, &mut sortie),
+                Key::Enter => valider(menu, &s, &serveur, &mut sortie),
                 Key::Tab if saisie.mode != ModeSaisie::Direct => {
                     saisie.champ = if saisie.champ == Champ::Nom { Champ::Adresse } else { Champ::Nom };
                 }
@@ -640,7 +696,7 @@ fn clavier(
             (Ecran::Accueil, Key::ArrowUp) => menu.choix = (menu.choix + ACCUEIL.len() - 1) % ACCUEIL.len(),
             (Ecran::Accueil, Key::Enter) => {
                 let a = ACCUEIL[menu.choix].0;
-                accueil(a, menu, &s, &serveur, (&mut opt, &mut touches), &mut commands, &mut sortie);
+                accueil(a, menu, &s, &serveur, (&mut opt, &mut touches), &mut sortie);
             }
             (Ecran::Serveurs, Key::Escape) => menu.ecran = Ecran::Accueil,
             (Ecran::Serveurs, Key::ArrowDown) if rangees > 0 => {
@@ -654,7 +710,7 @@ fn clavier(
             (Ecran::Serveurs, Key::Enter) => {
                 if let Some(x) = menu.serveur_choisi(&serveur.adresse) {
                     let etat = menu.etats.get(&x.adresse).cloned();
-                    rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut commands, &mut sortie);
+                    rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut sortie);
                 }
             }
             (Ecran::Serveurs, Key::Delete) if menu.choisi.is_some() && menu.but == But::Jouer => {
@@ -675,12 +731,20 @@ fn choisir_rangee(menu: &mut MenuPrincipal, k: usize) {
     }
 }
 
-/// Ce qui se clique : sous une fenêtre ouverte (saisie, confirmation), rien d'autre qu'elle, les rangées et les boutons
+/// Ce qui se clique : sous une fenêtre ouverte (saisie, pseudo, confirmation), rien d'autre qu'elle, les rangées et les boutons
 /// qu'elle recouvre étant toujours sous la souris.
 fn devant(menu: &MenuPrincipal, c: Clic) -> bool {
-    let de_la_fenetre =
-        matches!(c, Clic::Champ(_) | Clic::SaisieOk | Clic::SaisieAnnuler | Clic::SupprimerOk | Clic::SupprimerAnnuler);
-    de_la_fenetre || (menu.saisie.is_none() && !menu.supprimer)
+    let de_la_fenetre = matches!(
+        c,
+        Clic::Champ(_)
+            | Clic::SaisieOk
+            | Clic::SaisieAnnuler
+            | Clic::PseudoOk
+            | Clic::PseudoAnnuler
+            | Clic::SupprimerOk
+            | Clic::SupprimerAnnuler
+    );
+    de_la_fenetre || (menu.saisie.is_none() && menu.pseudo.is_none() && !menu.supprimer)
 }
 
 /// Souris : survol des boutons de l'accueil, clics, molette dans la liste.
@@ -711,7 +775,7 @@ fn cliquer(
     {
         menu.choix = k;
     }
-    if menu.ecran == Ecran::Serveurs && molette.delta.y != 0.0 && menu.saisie.is_none() {
+    if menu.ecran == Ecran::Serveurs && molette.delta.y != 0.0 && menu.saisie.is_none() && menu.pseudo.is_none() {
         let max = menu.rangees(&serveur.adresse).len().saturating_sub(RANGEES);
         let defile = if molette.delta.y < 0.0 { (menu.defile + 1).min(max) } else { menu.defile.saturating_sub(1) };
         if defile != menu.defile {
@@ -727,7 +791,7 @@ fn cliquer(
     match clic {
         Clic::Accueil(k) => {
             let a = ACCUEIL[k].0;
-            accueil(a, menu, &s, &serveur, (&mut opt, &mut touches), &mut commands, &mut sortie);
+            accueil(a, menu, &s, &serveur, (&mut opt, &mut touches), &mut sortie);
         }
         Clic::Rangee(k) => {
             let maintenant = temps.elapsed_secs();
@@ -736,13 +800,13 @@ fn cliquer(
             menu.choisi = Some(k);
             if double && let Some(x) = menu.rangees(&serveur.adresse).get(k).cloned() {
                 let etat = menu.etats.get(&x.adresse).cloned();
-                rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut commands, &mut sortie);
+                rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut sortie);
             }
         }
         Clic::Rejoindre => {
             if let Some(x) = choisi {
                 let etat = menu.etats.get(&x.adresse).cloned();
-                rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut commands, &mut sortie);
+                rejoindre(&x.adresse, etat.as_ref(), &serveur, menu, &mut sortie);
             }
         }
         Clic::Direct | Clic::Ajouter => {
@@ -776,8 +840,10 @@ fn cliquer(
                 x.champ = c;
             }
         }
-        Clic::SaisieOk => valider(menu, &s, &serveur, &mut commands, &mut sortie),
+        Clic::SaisieOk => valider(menu, &s, &serveur, &mut sortie),
         Clic::SaisieAnnuler => menu.saisie = None,
+        Clic::PseudoOk => partir(menu, &serveur, &mut commands, &mut sortie),
+        Clic::PseudoAnnuler => menu.pseudo = None,
         Clic::SupprimerOk => supprimer(menu, &serveur),
         Clic::SupprimerAnnuler => menu.supprimer = false,
     }
@@ -811,7 +877,9 @@ fn dessiner(
         Ecran::Accueil => accueil_(c, &menu, &serveur),
         Ecran::Serveurs => serveurs_(c, &menu, &serveur.adresse),
     });
-    if let Some(s) = &menu.saisie {
+    if let Some(p) = &menu.pseudo {
+        commands.entity(r).with_children(|c| pseudo_(c, p));
+    } else if let Some(s) = &menu.saisie {
         commands.entity(r).with_children(|c| saisie_(c, s));
     } else if menu.supprimer
         && let Some(x) = menu.choisi.and_then(|k| menu.liste.get(k))
@@ -1127,6 +1195,32 @@ fn saisie_(c: &mut ChildSpawnerCommands, s: &Saisie) {
             b.spawn(bouton(Clic::SaisieAnnuler, "Annuler", (280.0, 48.0, 26.0), true, false));
         });
         f.spawn(texte("Tab : changer de champ · Entrée : valider · Échap : annuler", 18.0, DOUX));
+    });
+}
+
+/// Fenêtre du pseudo.
+fn pseudo_(c: &mut ChildSpawnerCommands, p: &ChoixPseudo) {
+    fenetre(c, 660.0, |f| {
+        f.spawn((
+            titre("Votre pseudo", 32.0),
+            Node { align_self: AlignSelf::Center, margin: UiRect::bottom(px(8)), ..default() },
+        ));
+        f.spawn((
+            Node { padding: UiRect::axes(px(10), px(6)), border: UiRect::all(px(1)), ..default() },
+            BackgroundColor(ENCRE),
+            BorderColor::all(AMI),
+            children![texte(format!("{}_", p.texte), 26.0, if p.propose { DOUX } else { PAPIER })],
+        ));
+        f.spawn(texte(
+            "C'est lui que les autres joueurs voient dans la discussion. Il n'est pas réservé : un autre peut avoir le même.",
+            18.0,
+            DOUX,
+        ));
+        f.spawn(Node { column_gap: px(12), justify_content: JustifyContent::Center, ..default() }).with_children(|b| {
+            b.spawn(bouton(Clic::PseudoOk, "Rejoindre", (280.0, 48.0, 26.0), true, false));
+            b.spawn(bouton(Clic::PseudoAnnuler, "Annuler", (280.0, 48.0, 26.0), true, false));
+        });
+        f.spawn(texte("Entrée : rejoindre · Échap : annuler", 18.0, DOUX));
     });
 }
 

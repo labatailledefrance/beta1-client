@@ -567,6 +567,24 @@ fn un_clic_sur_une_construction_ouvre_sa_fiche() {
     });
 }
 
+/// La fiche d'un chantier le supprime d'un clic, sans personne pour le faire ; celle d'une construction bâtie, non.
+#[test]
+fn un_chantier_se_supprime_depuis_sa_fiche() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let bati = conteneur(&mut b);
+        let quand = "un chantier";
+        situer(&mut b, Affichage::Commandement, &[], quand);
+        cliquer_en(&mut b, MouseButton::Left, bati, quand);
+        assert!(!affiche(&mut b, "Supprimer le chantier"));
+        cliquer_en(&mut b, MouseButton::Left, BREST.offset([30.0, -40.0]), quand);
+        assert_eq!(b.monde().resource::<SelectionRes>().edifice, Some(Edifice::Construction(BREST.tile, 3)));
+        let ordres = cliquer(&mut b, "Supprimer le chantier", quand);
+        assert_eq!(ordres, [(vec![], Consigne::Demonter { constructions: vec![3], annuler: false })]);
+        assert_eq!(annonce(&b), "Supprimer le chantier");
+    });
+}
+
 /// Alt + clic (D-04) ouvre l'encyclopédie à la fiche de ce qui est sous la souris, dans le monde et dans les panneaux ; il
 /// ne choisit rien et n'ordonne rien.
 #[test]
