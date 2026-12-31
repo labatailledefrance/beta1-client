@@ -492,10 +492,11 @@ pub fn touche_action(a: Action, t: &str) -> impl Bundle {
     )
 }
 
-/// Action de la touche d'un ordre (Rejoindre et Embarquer : le clic droit).
+/// Action de la touche d'un ordre (Rejoindre, Embarquer ou Se poser : le clic droit).
 pub fn action_ordre(o: Ordre) -> Option<Action> {
     match o {
         Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Transborder => None,
+        Ordre::Decoller | Ordre::SePoser => None,
         Ordre::Tenir => Some(Action::Tenir),
         Ordre::Monter => Some(Action::Monter),
         Ordre::Debarquer => Some(Action::Debarquer),

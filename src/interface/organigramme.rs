@@ -20,6 +20,7 @@ use crate::encyclopedie::{Rubrique, entree};
 use crate::organigramme::arbre::{Cible, Grade, Ligne, Noeud, Noms, Rangee, Rangement, Vu};
 use crate::reseau::Connection;
 use crate::state::ClientState;
+use crate::textes::Textes;
 
 /// Largeur du menu, retrait d'un échelon, place du signe qui déplie et de l'ordre en cours (px).
 pub(super) const LARGEUR: f32 = 660.0;
@@ -163,6 +164,12 @@ fn nom_de_la_selection(s: &ClientState, sel: &SelectionRes) -> Option<String> {
     (!dit.is_empty()).then(|| dit.join(", "))
 }
 
+/// Nom d'un commandement et son sigle : « 9e brigade d'infanterie de marine (9e BIMa) ».
+pub(super) fn nom_du_commandement(textes: &Textes, c: &Commandement) -> String {
+    let nom = textes.texte(&format!("commandement-{}", c.id));
+    format!("{nom} ({})", textes.texte(&format!("commandement-{}-sigle", c.id)))
+}
+
 /// Ce que doit montrer le menu.
 fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu) -> Montre {
     let (o, choisies) = (&s.organigramme, &sel.selection.0);
@@ -175,10 +182,7 @@ fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu) -> Montre {
         detacher: o.detachement(&choix).map(|_| if o.sans_formation(&choix) { "Grouper" } else { "Détacher" }),
         rattacher: vu.rattacher,
     });
-    let commandement = |c: &Commandement| {
-        let nom = textes.texte(&format!("commandement-{}", c.id));
-        format!("{nom} ({})", textes.texte(&format!("commandement-{}-sigle", c.id)))
-    };
+    let commandement = |c: &Commandement| nom_du_commandement(&textes, c);
     let noms = Noms { formation: &formation, navire: &navire, commandement: &commandement };
     (tete, o.rangees(vu, &choix, s.catalogue.as_ref(), &noms))
 }

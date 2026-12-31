@@ -23,7 +23,7 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::catalogue::TypeLieu;
 use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{AlerteVue, EpaveVue, GenreAlerte, Priorite, RaisonPerdu, TICKS_PER_SECOND};
+use beta1_common::protocol::{AlerteVue, EpaveVue, GenreAlerte, Priorite, RaisonPerdu, RefusVol, TICKS_PER_SECOND};
 
 use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
@@ -335,6 +335,35 @@ pub(super) fn dire_perdu(mut lus: MessageReader<crate::app::OrdrePerdu>, mut toa
         RaisonPerdu::Charge => "Ordre refusé : le serveur en reçoit trop, réessayez dans quelques secondes",
     };
     toast.montrer(texte.to_owned());
+}
+
+/// Temps pendant lequel les refus d'un même ordre se réunissent en une annonce (s) : ils n'arrivent pas tous du même coup.
+const REUNION: f32 = 2.0;
+
+/// Dit au joueur quels aéronefs n'exécutent pas son ordre, et pourquoi (B-07).
+pub(super) fn dire_vols(
+    mut lus: MessageReader<crate::app::VolsRefuses>,
+    (state, sel, temps): (Res<StateRes>, Res<SelectionRes>, Res<Time>),
+    mut recents: Local<Vec<(f32, (u32, RefusVol))>>,
+    mut toast: ResMut<Toast>,
+) {
+    if lus.is_empty() {
+        return;
+    }
+    let maintenant = temps.elapsed_secs();
+    recents.retain(|x| maintenant - x.0 < REUNION);
+    recents.extend(lus.read().flat_map(|m| m.0.iter().map(move |x| (maintenant, *x))));
+    let s = &state.0;
+    let (textes, aeronefs) = (sel.textes.clone().unwrap_or_default(), sel.connues.aeronefs(&s.aeronefs));
+    let en_vue = |n: u32| aeronefs.iter().find(|a| a.numero == n).zip(s.catalogue.as_ref());
+    let nom = |n: u32| {
+        let de_pres = en_vue(n).map(|(a, c)| textes.nom_aeronef(c, a.genre));
+        de_pres.or_else(|| s.nom_de(&textes, n)).unwrap_or_else(|| format!("aéronef {n}"))
+    };
+    let refus: Vec<(u32, RefusVol)> = recents.iter().map(|x| x.1).collect();
+    if let Some(texte) = crate::pistes::dire_refus(&refus, nom) {
+        toast.montrer(texte);
+    }
 }
 
 /// Âge en mots : « à l'instant », « 40 s », « 3 min », « 2 h ».

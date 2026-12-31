@@ -225,6 +225,8 @@ pub struct ClientState {
     /// Toutes les unités et tous les aéronefs du monde (C-02), dernière liste reçue :
     /// (tile, numéro) croissants ; la carte et le globe les montrent toutes.
     pub positions: Vec<PositionVue>,
+    /// Change avec elles.
+    pub version_positions: u64,
     /// Heure UTC (ms) d'un tick connu : (tick, heure), donnée au `Welcome`.
     pub horloge: Option<(u64, i64)>,
     /// Météo au centre de la vue (dernière reçue ; calme avant).
@@ -351,6 +353,7 @@ impl Default for ClientState {
             communes: BTreeMap::new(),
             version_communes: 0,
             positions: Vec::new(),
+            version_positions: 0,
             horloge: None,
             meteo: MeteoLocale::CALME,
             prevision: PrevisionVue::AUCUNE,
@@ -497,6 +500,7 @@ impl ClientState {
         match m {
             ServerMessage::Positions { positions, .. } => {
                 self.positions = positions;
+                self.version_positions += 1;
                 self.haute_mer.positions_recues();
             }
             ServerMessage::Traversees { tick, navires } => self.haute_mer.recevoir(tick, navires),

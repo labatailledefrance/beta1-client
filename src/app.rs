@@ -84,7 +84,7 @@ pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
 use liaison::*;
-pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande};
+pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande, VolsRefuses};
 pub(crate) use roulages::pose_au_sol;
 pub(crate) use souris::*;
 
@@ -258,6 +258,7 @@ fn ressources(app: &mut App) {
         .add_message::<ModifierEtat>()
         .add_message::<ReponseDemande>()
         .add_message::<OrdrePerdu>()
+        .add_message::<VolsRefuses>()
         .add_message::<Choisir>()
         .add_message::<Signaler>()
         .add_message::<PaquetVoulu>()

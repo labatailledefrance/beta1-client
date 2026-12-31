@@ -1554,6 +1554,12 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
         Ordre::Debarquer => {
             "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent. D'un hélicoptère au treuil, ils descendent à la corde, un par un, dans le bâtiment s'il est au-dessus d'un toit."
         }
+        Ordre::Decoller => {
+            "les avions posés décollent et tournent en cercle, jusqu'à la réserve de carburant ou un autre ordre : ce bouton, puis un clic sur la piste autour de laquelle tourner, en surbrillance dans le monde, sur la carte et sur le globe ; ou ce bouton deux fois, et chacun tourne autour de la sienne. Sans assez de carburant, un avion reste à terre et le jeu le dit. Un hélicoptère décolle de lui-même au premier ordre de vol."
+        }
+        Ordre::SePoser => {
+            "ce bouton montre toutes les pistes en service, dans le monde, sur la carte et sur le globe : d'un trait plein celles où les avions choisis peuvent se poser, en pointillés les autres, et le curseur dit pourquoi (trop courte ou entamée par un cratère, base sans garnison, aucun emplacement libre à leur gabarit). Un clic sur l'une les y envoie ; un clic droit près d'elle aussi. Un avion embarqué se pose sur un porte-avions, un hélicoptère sur tout pont d'envol, ou au sol, là où l'on clique."
+        }
         Ordre::Charger => {
             "choisir un lot dans un dépôt : les véhicules et les avions choisis vont en faire le plein et le gardent à bord, jusqu'à l'ordre Décharger, ou Larguer pour un avion. En navette, un clic de plus dit où livrer, et ils recommencent sans fin. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette ; un train qui a des wagons, de même, de gare en gare. Ce qui est emballé le reste, et va plus vite ; les conteneurs pleins ne se lèvent qu'aux grues d'un port ou d'une gare : là où il n'y en a pas, ils restent à quai, et ceux qui sont à bord sont ouverts."
         }

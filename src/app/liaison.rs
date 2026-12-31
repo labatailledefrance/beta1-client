@@ -30,6 +30,10 @@ pub(crate) struct ReponseDemande(pub Result<u32, beta1_common::protocol::RefusDe
 #[derive(Message, Debug, Clone)]
 pub(crate) struct OrdrePerdu(pub beta1_common::protocol::RaisonPerdu);
 
+/// Des aéronefs n'exécutent pas un ordre du joueur (B-07), et pourquoi : l'interface le lui dit.
+#[derive(Message, Debug, Clone)]
+pub(crate) struct VolsRefuses(pub Vec<(u32, beta1_common::protocol::RefusVol)>);
+
 /// Applique les changements demandés à l'état reçu, dans l'ordre.
 pub(super) fn modifier_etat(mut lus: MessageReader<ModifierEtat>, mut state: ResMut<StateRes>) {
     if lus.is_empty() {
@@ -70,12 +74,15 @@ pub(super) fn transmettre_reponses(
     mut state: ResMut<StateRes>,
     mut sortie: MessageWriter<ReponseDemande>,
     mut perdus: MessageWriter<OrdrePerdu>,
+    mut vols: MessageWriter<VolsRefuses>,
 ) {
-    if state.0.reponses.is_empty() && state.0.ordre_perdu.is_none() {
+    if state.0.reponses.is_empty() && state.0.ordre_perdu.is_none() && state.0.vols_refuses.is_empty() {
         return;
     }
     sortie.write_batch(std::mem::take(&mut state.0.reponses).into_iter().map(ReponseDemande));
     perdus.write_batch(state.0.ordre_perdu.take().map(OrdrePerdu));
+    let refuses = std::mem::take(&mut state.0.vols_refuses);
+    vols.write_batch((!refuses.is_empty()).then_some(VolsRefuses(refuses)));
 }
 
 /// Polices de l'interface, depuis la publication d'assets, réservées puis remplies ici à la

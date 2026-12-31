@@ -4,8 +4,8 @@
 use beta1_common::catalogue::Echelon;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    CONSIGNE_TENIR, ConsigneTir, ConsigneTirVue, DepotVue, Destination, Disposition, FormationVue, ModeTir, Plages,
-    PositionVue, Sorte, UniteVue,
+    CONSIGNE_TENIR, ConsigneTir, ConsigneTirVue, DepotVue, Destination, Disposition, FormationVue, ModeTir, PisteVue,
+    Plages, PositionVue, RefusVol, Sorte, UniteVue,
 };
 
 use super::*;
@@ -15,6 +15,7 @@ use crate::interface::dispositions::BoutonDisposition;
 use crate::interface::encyclopedie::Page;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::interface::tir::BoutonTir;
+use crate::pistes::{self, tests::avion};
 use crate::positions::{Amas, IconesCarte};
 
 /// Écart toléré entre le point voulu et celui de l'ordre (m).
@@ -454,6 +455,113 @@ fn un_navire_puis_une_greve_font_une_navette() {
         presser_touche(&mut b, Action::Debarquer, "débarquer");
         verifier(&donnes(&b), &[ferry], |c| *c == Consigne::Debarquer);
         assert_eq!(saisie(&b).transborder, Transbordement::Non);
+    });
+}
+
+/// Un chasseur (21) et un gros porteur (22) posés à côté du groupe et de l'hélicoptère (20) ; deux pistes en service à leur
+/// nord : l'une pour des chasseurs, l'autre dont la base n'est pas tenue.
+fn aerodrome() -> (Banc, [PisteVue; 2]) {
+    let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
+    b.ouvrir(&pistes::tests::avec_avions(catalogue().contenu().clone()));
+    b.etat(1002, &groupe());
+    b.envoyer(&ServerMessage::Unites {
+        tick: 1004,
+        unites: Ecarts::entiers(&groupe()),
+        aeronefs: Ecarts::entiers(&[nh90(20, [60.0, 40.0], PhaseVol::Pose), avion(21, 1, 100.0), avion(22, 2, 160.0)]),
+        navires: Ecarts::default(),
+        trains: Ecarts::default(),
+        tirs: vec![],
+        explosions: vec![],
+        munitions: vec![],
+        plateformes: vec![],
+        batiments: None,
+    });
+    let mut deux = [pistes::tests::piste(0, 400.0), PisteVue { tenue: false, ..pistes::tests::piste(0, 4_400.0) }];
+    deux.sort_by_key(|x| x.reference);
+    b.envoyer(&ServerMessage::Pistes { pistes: deux.to_vec() });
+    b.attendre("aérodrome", |w| w.resource::<StateRes>().0.pistes.len() == 2);
+    assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0);
+    b.images(10, "aérodrome");
+    deux.sort_by_key(|x| !x.tenue);
+    (b, deux)
+}
+
+/// Se poser et Décoller (B-07) : les pistes se montrent et se visent de près, sur la carte et sur le globe.
+#[test]
+fn un_avion_se_pose_et_decolle_d_une_piste_en_surbrillance() {
+    dans_un_fil(|| {
+        let (mut b, [piste, sans_garnison]) = aerodrome();
+        let milieu = piste.milieu();
+        // `o` armé et la piste cliquée en `ou` : ce qui part.
+        let viser = |b: &mut Banc, choix: &[u32], o: Ordre, ou: Vec2, quand: &str| {
+            situer(b, Affichage::Commandement, choix, quand);
+            b.ordres();
+            ordonner(b, o);
+            let montrees = b.traits(quand);
+            // Échap y renonce, le curseur toujours sur le bouton : les pistes seules s'effacent.
+            b.touche(KeyCode::Escape, quand);
+            b.images(2, quand);
+            assert!(!saisie(b).en_saisie() && montrees > b.traits(quand), "{quand} : aucune piste en surbrillance");
+            ordonner(b, o);
+            assert!(donnes(b).is_empty(), "{quand} : rien ne part avant sa cible");
+            cliquer_la(b, MouseButton::Left, ou, quand);
+            donnes(b)
+        };
+        let s_y_pose = |c: &Consigne| matches!(c, Consigne::Rejoindre { but } if but.distance(milieu) < PRES);
+        let y_tourne = |c: &Consigne| matches!(c, Consigne::Patrouiller(p) if p.centre.distance(milieu) < PRES);
+
+        for (echelle, a_cote, quand) in [(2.0, 10.0, "de près"), (40.0, 500.0, "sur la carte")] {
+            b.regarder(milieu, echelle, quand);
+            let ou = b.a_l_ecran(milieu.offset([0.0, a_cote]));
+            verifier(&viser(&mut b, &[21], Ordre::SePoser, ou, quand), &[21], s_y_pose);
+            verifier(&viser(&mut b, &[21], Ordre::Decoller, ou, quand), &[21], y_tourne);
+            assert!(!saisie(&b).en_saisie());
+            // Aucun emplacement à son gabarit : le jeu le dit, et l'ordre attend une autre piste.
+            assert!(viser(&mut b, &[22], Ordre::SePoser, ou, quand).is_empty());
+            let dit = pistes::sur_place(RefusVol::Emplacement);
+            assert!(annonce(&b).starts_with(dit), "{quand} : {}", annonce(&b));
+            assert_eq!(saisie(&b).viser, Some(Ordre::SePoser));
+        }
+        let ou = b.a_l_ecran(sans_garnison.milieu());
+        assert!(viser(&mut b, &[21], Ordre::SePoser, ou, "sans garnison").is_empty());
+        assert!(annonce(&b).starts_with(pistes::sur_place(RefusVol::Garnison)), "{}", annonce(&b));
+
+        // Un hélicoptère se pose où l'on clique.
+        b.regarder(BREST, 0.5, "un hélicoptère");
+        let la = BREST.offset([0.0, 60.0]);
+        let parti = donner(&mut b, &[20], |b| ordonner(b, Ordre::SePoser), la, "un hélicoptère");
+        verifier(&parti, &[20], |c| matches!(c, Consigne::Rejoindre { but } if but.distance(la) < PRES));
+
+        // Le bouton deux fois : chacun autour de sa piste, sans rien viser.
+        situer(&mut b, Affichage::Commandement, &[20, 21, 22], "deux clics");
+        b.ordres();
+        ordonner(&mut b, Ordre::Decoller);
+        ordonner(&mut b, Ordre::Decoller);
+        verifier(&donnes(&b), &[21, 22], y_tourne);
+        assert!(!saisie(&b).en_saisie());
+
+        b.envoyer(&ServerMessage::Pistes { pistes: vec![piste] });
+        b.regarder(milieu, 12_000.0, "sur le globe");
+        let parti = viser(&mut b, &[21], Ordre::SePoser, ECRAN / 2.0, "sur le globe");
+        verifier(&parti, &[21], s_y_pose);
+    });
+}
+
+/// Ce que le serveur refuse à des aéronefs se dit d'une seule annonce.
+#[test]
+fn les_vols_refuses_se_disent() {
+    dans_un_fil(|| {
+        let (mut b, _) = aerodrome();
+        for aeronef in [21, 22] {
+            b.envoyer(&ServerMessage::VolRefuse { aeronef, refus: RefusVol::Emplacement });
+        }
+        // Tous deux nommés, la raison une fois.
+        let noms = ["aeronef-rafale-m", "aeronef-transall"];
+        b.attendre("vols refusés", |w| noms.iter().all(|n| w.resource::<Toast>().texte.contains(n)));
+        let raison = pistes::en_clair(RefusVol::Emplacement);
+        let dit = annonce(&b);
+        assert!(dit.starts_with("Ordre refusé — ") && dit.matches(raison).count() == 1, "{dit}");
+        b.images(2, "vols refusés");
     });
 }
 

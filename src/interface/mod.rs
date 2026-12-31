@@ -22,6 +22,7 @@ mod defilement;
 mod discussion;
 pub(crate) mod dispositions;
 pub(crate) mod dissuasion;
+pub(crate) mod echelons;
 mod encyclopedie;
 mod fret;
 mod logistique;
@@ -32,6 +33,7 @@ mod ordres;
 mod organigramme;
 pub(crate) mod parcours;
 pub mod patrouille;
+mod pistes;
 mod plans;
 mod previsions;
 mod production;
@@ -295,6 +297,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<production::Deplie>()
             .init_resource::<organigramme::Arbre>()
             .init_resource::<recherche::Recherche>()
+            .init_resource::<echelons::Cran>()
             .init_resource::<discussion::Saisie>()
             .insert_resource(crate::discussion::Pseudo::charger())
             .init_resource::<transports::Volet>()
@@ -332,6 +335,13 @@ impl Plugin for InterfacePlugin {
                     .before(logistique::liste)
                     .run_if(jeu_ouvert),
             );
+        app.add_systems(
+            Update,
+            (echelons::regler.run_if(options::menu_ferme), echelons::montrer, echelons::ranger)
+                .chain()
+                .before(crate::positions::calculer)
+                .run_if(jeu_ouvert),
+        );
         app.init_resource::<dissuasion::Ciblage>().add_systems(
             Update,
             (
@@ -393,12 +403,14 @@ impl Plugin for InterfacePlugin {
                     alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     alertes::journal.run_if(jeu_ouvert),
                     alertes::dire_perdu,
+                    alertes::dire_vols,
                 )
                     .chain(),
                 logistique::dessiner,
                 (annoncer, toast).chain(),
                 monde::dessiner.after(crate::app::EtapeImage::Barres),
-                (monde::apercu_patrouille, tir::dessiner, parcours::dessiner, traversees::dessiner).chain(),
+                (monde::apercu_patrouille, tir::dessiner, parcours::dessiner, traversees::dessiner, pistes::dessiner)
+                    .chain(),
                 essai,
             )
                 .chain(),
@@ -421,6 +433,8 @@ pub(crate) fn viser(saisie: &mut saisie::SaisieOrdre, o: Ordre, toast: &mut impl
         Ordre::Approvisionner => "clic sur un chantier",
         Ordre::Securiser => "clic dans la commune",
         Ordre::Decharger => "clic sur un dépôt ou au sol",
+        Ordre::SePoser => "clic sur une piste en surbrillance ou un pont d'envol, ou au sol pour un hélicoptère",
+        Ordre::Decoller => "clic sur la piste où tourner, ou encore ce bouton, chacun autour de la sienne",
         _ => return,
     };
     toast.montrer(format!("{} : {quoi} (Échap : annuler)", o.nom()));
@@ -572,6 +586,7 @@ fn poser(mut commands: Commands) {
     fret::poser(&mut commands);
     contenu::poser(&mut commands);
     dissuasion::poser(&mut commands);
+    echelons::poser(&mut commands);
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
     encyclopedie::poser(&mut commands);
@@ -704,7 +719,7 @@ fn poser_commandement(commands: &mut Commands) {
             bottom: px(BARRE + 12.0),
             // Sur un petit écran, moins de colonnes ([`ordres::ranger`]).
             right: px(12),
-            max_width: px(ordres::largeur(6)),
+            max_width: px(ordres::largeur(ordres::COLONNES)),
             ..default()
         },
         (PanneauOrdres, PanneauDe(Affichage::Commandement)),
@@ -759,7 +774,7 @@ fn poser_commandement(commands: &mut Commands) {
                             ));
                         });
                     }
-                    // Les deux cases que laissent seize ordres sur six colonnes.
+                    // Deux cases, à la suite des ordres.
                     tir::poser(g, 2.0 * LARGEUR_ORDRE + 8.0);
                 },
             );
@@ -1043,7 +1058,7 @@ fn liaison_en_clair(niveau: NiveauLiaison) -> Option<&'static str> {
 
 /// Largeur d'un bouton d'ordre (px) : le plus long nom (« Approvisionner ») y tient, en
 /// OpenDyslexic aussi.
-const LARGEUR_ORDRE: f32 = 148.0;
+const LARGEUR_ORDRE: f32 = 134.0;
 
 /// Où sont les unités `numeros` sur la carte et le globe, dans le territoire de la première.
 fn positions_de(positions: &[beta1_common::protocol::PositionVue], numeros: &[u32]) -> Vec<beta1_common::geo::Pos> {
