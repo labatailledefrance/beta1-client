@@ -1,6 +1,6 @@
 //! Outil Démonter de l'affichage Construction (F2) : un clic sur une construction, bâtie ou en
 //! chantier, la fait démonter avec ce qui est empilé dessus ; avec Maj, l'élément du haut de la
-//! pile seulement. Un clic sur une construction à démonter y renonce. Les bâtisseurs choisis y
+//! pile seulement. Un chantier disparaît aussitôt, et rend ce qu'il a reçu. Un clic sur une construction à démonter y renonce. Les bâtisseurs choisis y
 //! vont ; sans eux, elle attend qu'on en envoie. Elle rend une part de ses matériaux, au sol.
 
 use bevy::prelude::*;
@@ -59,10 +59,11 @@ pub(crate) fn refus(c: Option<&Catalogue>, v: &Vue) -> Option<&'static str> {
     (v.batie() && !t.demontable()).then_some("On ne rouvre pas une fosse commune")
 }
 
-/// Annonce d'un ordre donné : `n` éléments, `batisseurs` envoyés.
-fn annonce(nom: &str, n: usize, annuler: bool, batisseurs: usize) -> String {
+/// Annonce d'un ordre donné : `n` éléments, bâtis ou non, `batisseurs` envoyés.
+fn annonce(nom: &str, n: usize, batie: bool, annuler: bool, batisseurs: usize) -> String {
     let quoi = if n > 1 { format!("{n} × {nom}") } else { nom.to_owned() };
     match (annuler, batisseurs) {
+        (false, _) if !batie => format!("Chantier supprimé : {quoi}"),
         (true, _) => format!("Démontage annulé : {quoi}"),
         (false, 0) => format!("À démonter : {quoi} — sans bâtisseur"),
         (false, 1) => format!("À démonter : {quoi} — 1 bâtisseur"),
@@ -121,14 +122,14 @@ pub(crate) fn demonter(
         let u = state.0.unites.iter().find(|u| u.numero == *n);
         u.is_some_and(|u| state.0.sait_batir(t, u))
     };
-    let mut unites: Vec<u32> = sel.selection.0.iter().copied().filter(|n| !annuler && sait(n)).collect();
+    let mut unites: Vec<u32> = sel.selection.0.iter().copied().filter(|n| !annuler && x.batie() && sait(n)).collect();
     unites.sort_unstable();
     unites.truncate(MAX_UNITES_ORDRE);
     let batisseurs = unites.len();
     let consigne = Consigne::Demonter { constructions: vec![x.numero], annuler };
     if connexion.send(&ClientMessage::Ordre { unites, consigne }.encode()) {
         let nom = sel.textes.as_ref().map_or_else(|| t.id.clone(), |s| s.nom_construction(catalogue, x.genre));
-        toast.montrer(annonce(&nom, n, annuler, batisseurs));
+        toast.montrer(annonce(&nom, n, x.batie(), annuler, batisseurs));
     }
 }
 
@@ -178,8 +179,9 @@ pub(crate) mod tests {
 
     #[test]
     fn annonces_du_demontage() {
-        assert_eq!(annonce("HESCO", 2, false, 0), "À démonter : 2 × HESCO — sans bâtisseur");
-        assert_eq!(annonce("HESCO", 1, false, 1), "À démonter : HESCO — 1 bâtisseur");
-        assert_eq!(annonce("HESCO", 1, true, 0), "Démontage annulé : HESCO");
+        assert_eq!(annonce("HESCO", 2, true, false, 0), "À démonter : 2 × HESCO — sans bâtisseur");
+        assert_eq!(annonce("HESCO", 1, true, false, 1), "À démonter : HESCO — 1 bâtisseur");
+        assert_eq!(annonce("HESCO", 1, true, true, 0), "Démontage annulé : HESCO");
+        assert_eq!(annonce("HESCO", 1, false, false, 0), "Chantier supprimé : HESCO");
     }
 }

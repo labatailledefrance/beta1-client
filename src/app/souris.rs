@@ -331,46 +331,37 @@ pub(crate) fn souris_unites(
         saisir.write(Saisir::Transborder(n));
         return;
     }
-    let ordres = juger(ordres, (&state.0, &sel), (&terrain, &lieux), disposition.0, &mut toast);
+    let (ordres, refus) = juger(ordres, (&state.0, &sel), &lieux, disposition.0);
     transmettre(&connection, (&state.0, &sel), ordres, &mut toast);
+    // Après la confirmation de ce qui part, qui la cacherait.
+    if let Some(pourquoi) = refus {
+        toast.montrer(pourquoi);
+    }
 }
 
-/// Ce qui part de ces ordres : on n'envoie personne se poser, s'entretenir ou naviguer où c'est impossible (`toast` dit
-/// pourquoi), et ceux qui vont au même point s'y rangent en `disposition` (D-01).
+/// Ce qui part de ces ordres : on n'envoie personne se poser, s'entretenir ou naviguer où c'est impossible, et ceux qui vont
+/// au même point s'y rangent en `disposition` (D-01). Rend aussi pourquoi certains ne partent pas.
 fn juger(
     mut ordres: crate::ordres::Ordres,
     (s, sel): (&crate::state::ClientState, &SelectionRes),
-    (terrain, lieux): (&Terrain, &CarteLieux),
+    lieux: &CarteLieux,
     disposition: beta1_common::protocol::Disposition,
-    toast: &mut impl Annoncer,
-) -> crate::ordres::Ordres {
-    // Avions : pas d'ordre de se poser vers une piste sans emplacement libre.
-    if let Some(c) = &s.catalogue
-        && let Some(raison) = crate::emplacements::filtrer(&mut ordres, c, &s.aeronefs, |voilure, p| {
-            let vues = crate::constructions::vues(s, p, beta1_common::piste::RAYON_DESIGNATION + 2_000.0);
-            let sommaires = crate::constructions::pistes::sommaires(c, &vues);
-            let autour = |q| crate::constructions::pistes::autour(terrain.pistes_autour(q), &sommaires, q);
-            let pistes = autour(p)?;
-            let e = crate::emplacements::emplacements(c, &vues, autour);
-            let pris = crate::emplacements::pris(&s.aeronefs);
-            let bande = c.crateres().map_or(0.0, |r| r.bande);
-            let pistes = crate::emplacements::entamees(pistes, &s.coupures, bande);
-            let tenue = |p| lieux.base_tenue(s, p);
-            crate::emplacements::refus_poser(voilure, p, tenue, &pistes, &e, &pris)
-        })
-    {
-        toast.montrer(format!("Se poser : {raison}"));
+) -> (crate::ordres::Ordres, Option<String>) {
+    if ordres.is_empty() {
+        return (ordres, None);
     }
+    // Avions : pas d'ordre de se poser vers une piste trop courte ou sans emplacement libre, qu'on les voie ou non.
+    let vols = crate::pistes::choisis(s, &sel.selection.0, &sel.connues.aeronefs(&s.aeronefs));
+    let sans_piste = crate::pistes::filtrer(&mut ordres, &vols, &s.pistes);
     let au_sol = crate::entretien::filtrer(&mut ordres, &s.aeronefs, |p| lieux.entretient(s, p));
-    if let Some(x) = au_sol.or(crate::coques::filtrer(&mut ordres, &s.navires)) {
-        toast.montrer(x.to_owned());
-    }
+    let refus = au_sol.or(crate::coques::filtrer(&mut ordres, &s.navires)).map(str::to_owned);
+    let refus = refus.or_else(|| sans_piste.map(|r| format!("Se poser : {}", crate::pistes::en_clair(r))));
     ordres.retain(|(n, c)| !n.is_empty() || c.sans_unite());
     if !ordres.is_empty() {
         let autres = hors_sol(s, sel);
         crate::interface::dispositions::donner(&mut ordres, disposition, |n| autres.contains(&n));
     }
-    ordres
+    (ordres, refus)
 }
 
 /// Ce qui vole, flotte ou roule sur des rails, parmi ce qui est choisi et connu : cela ne se range pas à terre.
@@ -402,7 +393,10 @@ fn transmettre(
         crate::interface::envoyer(connection, engins, None, toast);
     }
     if !ordres.is_empty() {
-        crate::interface::envoyer(connection, ordres, crate::interface::formation_choisie(state, sel), toast);
+        // Décoller ne va qu'aux avions posés : à leur formation seulement si ce sont tous les siens.
+        let partiel = matches!(&ordres[..], [(n, Consigne::Patrouiller(_)), ..] if n.len() < sel.selection.0.len());
+        let formation = if partiel { None } else { crate::interface::formation_choisie(state, sel) };
+        crate::interface::envoyer(connection, ordres, formation, toast);
     }
 }
 
@@ -627,6 +621,8 @@ fn a_la_cible(r: &Regard, sel: &SelectionRes, ctx: &Contexte, p: Pos) -> (crate:
     {
         navette = Some(Saisir::Rembarquer(n));
         Vec::new()
+    } else if let Some(vols) = ctx.ordres_de_vol(p) {
+        vols
     } else {
         // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
         ctx.droit(p)

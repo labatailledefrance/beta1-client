@@ -384,6 +384,7 @@ fn lignes_demontage() -> Vec<Ligne> {
         l("Maj + clic", "l'élément du haut seulement"),
         l("Sur une construction à démonter", "y renoncer"),
         l("Matériaux", "une part, laissée au sol"),
+        l("Un chantier", "supprimé aussitôt"),
         l("Échap", "ranger l'outil"),
     ]
 }

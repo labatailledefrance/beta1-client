@@ -41,6 +41,11 @@ impl GlobeRes {
 #[derive(Resource, Default)]
 pub(crate) struct Oeil(pub Option<(Pos, f32)>);
 
+/// La vue vient de sauter ailleurs ([`Viser::coupe`]) : la caméra prend d'un coup l'altitude du nouveau point visé, au lieu
+/// d'y glisser.
+#[derive(Resource, Default)]
+pub(crate) struct Coupe(pub bool);
+
 /// Hauteur de la fenêtre (pixels logiques).
 pub(crate) fn hauteur(fenetres: &Query<&Window>) -> f32 {
     fenetres.single().map_or(720.0, |f| f.height())
@@ -59,12 +64,14 @@ pub struct Viser {
     pub cap: Option<f32>,
     /// Inclinaison (radians).
     pub inclinaison: Option<f32>,
+    /// D'un plan à un autre, comme au montage : rien ne glisse.
+    pub coupe: bool,
 }
 
 impl Viser {
     /// Viser `centre`, le reste de la vue gardé.
     pub fn centre(centre: Pos) -> Viser {
-        Viser { centre, echelle: None, cap: None, inclinaison: None }
+        Viser { centre, echelle: None, cap: None, inclinaison: None, coupe: false }
     }
 
     /// La même visée, à l'échelle `echelle` (m/px).
@@ -82,7 +89,7 @@ pub struct Voler(pub Option<Vol>);
 pub struct MondeRecu(pub beta1_common::monde::Monde);
 
 /// Applique les visées demandées, dans l'ordre : la dernière l'emporte.
-pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>) {
+pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>, mut coupe: ResMut<Coupe>) {
     if lus.is_empty() {
         return;
     }
@@ -101,6 +108,7 @@ pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>) {
         if let Some(i) = m.inclinaison {
             v.inclinaison = i;
         }
+        coupe.0 |= m.coupe;
         v.recaler();
     }
 }
@@ -515,8 +523,8 @@ pub(crate) fn placer_camera(
     mut globe: ResMut<GlobeRes>,
     fenetres: Query<&Window>,
     (terrain, houle): (Res<Terrain>, Res<crate::houle::Houle>),
-    temps: Res<Time>,
-    mut z: Local<f32>,
+    (temps, secousse): (Res<Time>, Res<super::secousse::Secousse>),
+    (mut z, mut coupe): (Local<f32>, ResMut<Coupe>),
     mut fond: ResMut<ClearColor>,
     mut cameras: Query<(&mut Transform, &mut Projection), CamerasDuMonde>,
     visee: Res<crate::interface::HauteurVisee>,
@@ -533,7 +541,8 @@ pub(crate) fn placer_camera(
         *z = 0.0;
         0.0
     };
-    *z += (voulu - *z) * (1.0 - (-temps.delta_secs() * 8.0).exp());
+    let part = if std::mem::take(&mut coupe.0) { 1.0 } else { 1.0 - (-temps.delta_secs() * 8.0).exp() };
+    *z += (voulu - *z) * part;
     let c = v.monde(v.centre);
     let actif = globe.actif();
     if let Some(g) = &mut globe.globe {
@@ -551,6 +560,7 @@ pub(crate) fn placer_camera(
         oeil.0 = Some((v.position([o[0], o[1]]), o[2]));
         // Sous l'orbite la plus basse : on lève la tête vers le ciel.
         t.rotate_local_x(v.regard(dist));
+        t.rotation *= secousse.tourne;
         if let Projection::Perspective(p) = &mut *p {
             p.near = (dist * 0.01).clamp(0.1, 50_000.0);
             // Au sol, au moins jusqu'à l'horizon (relief lointain) ; au-dessus, selon la distance.

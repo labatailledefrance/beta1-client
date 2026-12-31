@@ -709,6 +709,10 @@ pub enum Ordre {
     /// Chacun dans un véhicule de sa formation.
     Monter,
     Debarquer,
+    /// Des avions posés partent tourner autour d'une piste (B-07).
+    Decoller,
+    /// Des avions sur une piste en service, ou des aéronefs sur un pont d'envol (B-07).
+    SePoser,
     Patrouiller,
     Frapper,
     MissionDeFeu,
@@ -723,12 +727,14 @@ pub enum Ordre {
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 16] = [
+    pub const TOUS: [Ordre; 18] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
         Ordre::Monter,
         Ordre::Debarquer,
+        Ordre::Decoller,
+        Ordre::SePoser,
         Ordre::Patrouiller,
         Ordre::Frapper,
         Ordre::MissionDeFeu,
@@ -749,6 +755,8 @@ impl Ordre {
             Ordre::Embarquer => "Embarquer",
             Ordre::Monter => "Monter",
             Ordre::Debarquer => "Débarquer",
+            Ordre::Decoller => "Décoller",
+            Ordre::SePoser => "Se poser",
             Ordre::Patrouiller => "Patrouiller",
             Ordre::Frapper => "Frapper",
             Ordre::MissionDeFeu => "Mission de feu",
@@ -770,6 +778,8 @@ impl Ordre {
             Ordre::Tenir => "tenir",
             Ordre::Embarquer | Ordre::Monter => "embarquer",
             Ordre::Debarquer => "debarquer",
+            Ordre::Decoller => "vol-stationnaire",
+            Ordre::SePoser => "se-poser",
             Ordre::Patrouiller => "patrouille-cercle",
             Ordre::Frapper => "axe-de-frappe",
             Ordre::MissionDeFeu => "mission-de-feu",
@@ -787,7 +797,10 @@ impl Ordre {
     /// Touche ou geste.
     pub fn touche(self) -> &'static str {
         match self {
-            Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Transborder => "clic dr.",
+            Ordre::Rejoindre | Ordre::Embarquer | Ordre::SePoser | Ordre::Approvisionner | Ordre::Transborder => {
+                "clic dr."
+            }
+            Ordre::Decoller => "2 clics",
             Ordre::Tenir => "T",
             Ordre::Monter => "I",
             Ordre::Debarquer => "B",
@@ -909,6 +922,17 @@ pub fn possible(
             choisies().any(|u| u.vehicule.is_none()),
             "Personne à pied dans la sélection : seuls des hommes à pied montent dans leurs véhicules.",
         ),
+        Ordre::SePoser => {
+            exiger(choisis().next().is_some(), "Aucun aéronef choisi : seuls des avions et des hélicoptères se posent.")
+        }
+        Ordre::Decoller => {
+            let avions = || choisis().filter(|a| crate::selection::avion(c, a.genre));
+            exiger(
+                avions().next().is_some(),
+                "Aucun avion choisi : un hélicoptère décolle de lui-même au premier ordre de vol.",
+            )?;
+            exiger(avions().any(|a| a.phase == PhaseVol::Pose), "Les avions choisis volent déjà.")
+        }
         Ordre::Patrouiller => exiger(
             choisis().next().is_some(),
             "Un circuit, pour les aéronefs. Au sol et en mer : Maj + clic droit à chaque point, puis sur le premier.",

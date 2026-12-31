@@ -23,6 +23,10 @@ use crate::fantassins::Geste;
 
 /// Un tir parti à moins de cela d'un soldat est le sien (m).
 const TIREUR: f32 = 2.0;
+/// Un tir parti à moins de cela de lui (m) le secoue, pendant tant (s) ; son épaule revient avec cette constante de temps.
+const A_SON_EPAULE: f32 = 0.5;
+const RECUL: f32 = 0.35;
+const RETOUR: f32 = 0.08;
 /// Un bâtisseur est à pied d'œuvre à moins de cela de l'emprise du chantier (m), comme au serveur.
 const A_PIED_D_OEUVRE: f32 = 4.0;
 /// Un infirmier est au chevet d'un blessé à moins de cela (m).
@@ -50,6 +54,8 @@ enum Tir {
 pub(super) struct Scene<'a> {
     /// D'où partent les tirs de la dernière seconde.
     tirs: Vec<(Pos, Tir)>,
+    /// D'où partent ceux des dernières [`RECUL`] secondes, et depuis quand (s) ; pas l'eau.
+    departs: Vec<(Pos, f32)>,
     /// Les seconds des tireurs couchés, et ce qu'ils font près d'eux.
     seconds: HashMap<u32, Geste>,
     /// Ceux qui rechargent, et où ils en sont, en 1/256.
@@ -82,7 +88,10 @@ impl<'a> Scene<'a> {
                 Some((Emprise::de(t, Pos { tile: *tile, local: x.local }, x.cap), crate::constructions::de_terre(t)))
             })
         });
+        let age = |recu: u64| (serveur - crate::extrapolation::secondes(recu)) as f32;
+        let departs = state.tirs.iter().filter(|(t, recu)| (0.0..RECUL).contains(&age(*recu)) && tir(t) != Tir::Eau);
         let mut scene = Scene {
+            departs: departs.map(|(t, recu)| (t.de, age(*recu))).collect(),
             tirs: state.tirs.iter().filter(|(_, recu)| recent(*recu)).map(|(t, _)| (t.de, tir(t))).collect(),
             seconds: HashMap::new(),
             rechargent: state.chargeurs.rechargent(c, serveur),
@@ -130,6 +139,12 @@ impl<'a> Scene<'a> {
             _ if infirmier && au_chevet() => Geste::AGenoux,
             _ => Geste::Attente,
         }
+    }
+
+    /// Ce que le tireur en `p` encaisse de son arme, de 0 à 1 : tout quand le coup part, puis son épaule revient.
+    pub(super) fn recul(&self, p: Pos) -> f32 {
+        let siens = self.departs.iter().filter(|(de, _)| de.distance(p) < A_SON_EPAULE);
+        siens.map(|(_, age)| (-age / RETOUR).exp()).sum::<f32>().min(1.0)
     }
 
     /// Ce que fait le bâtisseur `u` sur son chantier.
@@ -213,6 +228,21 @@ mod tests {
         assert_eq!(s.geste(&u(3, 0, [0.0; 2]), 0.0, false, true), Geste::Tir, "en haut d'une tour, il voit debout");
         assert_eq!(s.geste(&u(3, 0, [50.0, 0.0]), 0.0, false, false), Geste::Lance);
         assert_eq!(s.geste(&u(3, 0, [20.0, 0.0]), 0.0, false, false), Geste::Attente);
+    }
+
+    #[test]
+    fn son_arme_le_repousse_puis_il_revient() {
+        use crate::chargeurs::tests::{FUSIL, armes, coup};
+        let tirs = vec![(coup(BREST, 60.0, FUSIL), 20)];
+        let s = ClientState { catalogue: Some(armes()), tirs, tick_unites: 20, ..ClientState::default() };
+        let recul = |serveur, x| Scene::de(&s, true, serveur).recul(BREST.offset([x, 0.0]));
+        assert_eq!(recul(1.0, 0.0), 1.0);
+        assert!((0.2..0.4).contains(&recul(1.1, 0.0)));
+        assert_eq!(
+            [recul(1.5, 0.0), recul(0.9, 0.0), recul(1.0, 1.0)],
+            [0.0; 3],
+            "revenu, pas encore parti, un voisin"
+        );
     }
 
     #[test]

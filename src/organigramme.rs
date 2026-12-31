@@ -28,6 +28,8 @@ pub struct Organigramme {
     par_unite: BTreeMap<u32, u32>,
     /// Subordonnées de chaque formation, numéros croissants.
     enfants: BTreeMap<u32, Vec<u32>>,
+    /// Envois du serveur reçus.
+    version: u64,
 }
 
 impl Organigramme {
@@ -41,6 +43,7 @@ impl Organigramme {
                 self.formations.insert(f.numero, f);
             }
         }
+        self.version += 1;
         self.par_unite.clear();
         self.enfants.clear();
         for f in self.formations.values() {
@@ -49,6 +52,11 @@ impl Organigramme {
                 self.enfants.entry(p).or_default().push(f.numero);
             }
         }
+    }
+
+    /// Change à chaque envoi du serveur : qui en tire autre chose sait quand le refaire.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Formation dont l'unité est membre directe.
@@ -214,6 +222,7 @@ pub(crate) fn majuscule(s: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use beta1_common::catalogue::{Commandement, Contenu, IdCommandement, Regiment};
     use beta1_common::protocol::{CONSIGNE_TENIR, Plages};
 
     pub(super) fn f(
@@ -252,6 +261,33 @@ pub(crate) mod tests {
             f(5, Echelon::Groupe, None, 0, &[(30, 31)]),
         ]);
         o
+    }
+
+    /// La même compagnie, d'un régiment d'une brigade (1), encore à bord du navire 90 ; et un groupe naval (6 : 90-91) de
+    /// la marine (2). La brigade et la marine dépendent de l'état-major (0) ; le groupe ad hoc, de personne.
+    pub(crate) fn armee() -> (Catalogue, Organigramme) {
+        let haut = |id: &str, parent: Option<u16>, rang| Commandement {
+            id: id.to_owned(),
+            parent: parent.map(IdCommandement),
+            rang,
+        };
+        let regiment = |id: &str, x: u16| Regiment {
+            id: id.to_owned(),
+            moral: 1.0,
+            debandade: 1.0,
+            commandement: Some(IdCommandement(x)),
+        };
+        let contenu = Contenu {
+            commandements: vec![haut("armees", None, 0), haut("brigade", Some(0), 2), haut("marine", Some(0), 1)],
+            regiments: vec![regiment("convoi", 2), regiment("regiment", 1)],
+            ..Contenu::default()
+        };
+        let mut o = organigramme();
+        o.recevoir(vec![
+            FormationVue { regiment: Some(1), navire: Some(90), ..f(0, Echelon::Compagnie, None, 2, &[(100, 102)]) },
+            FormationVue { regiment: Some(0), ..f(6, Echelon::GroupeNaval, None, 0, &[(90, 92)]) },
+        ]);
+        (Catalogue::new(contenu).unwrap(), o)
     }
 
     fn ens(v: &[u32]) -> BTreeSet<u32> {
@@ -307,7 +343,6 @@ pub(crate) mod tests {
 
     #[test]
     fn un_convoi_porte_le_nom_de_son_regiment() {
-        use beta1_common::catalogue::{Contenu, Regiment};
         let regiment = Regiment { id: "rhc-3".into(), moral: 1.0, debandade: 1.0, commandement: None };
         let c = Catalogue::new(Contenu { regiments: vec![regiment], ..Contenu::default() }).unwrap();
         let t = Textes::default();

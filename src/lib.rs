@@ -81,6 +81,7 @@ pub mod densite;
 pub mod depannage;
 pub mod departements;
 pub mod designation;
+pub mod discussion;
 pub mod donnees;
 pub mod editeur;
 pub mod emballage;
@@ -180,7 +181,6 @@ mod dossiers;
 /// Bâtiments et constructions qu'on désigne d'un clic, et ce qu'en dit leur fiche.
 mod edifice;
 mod effets;
-mod emplacements;
 /// Encyclopédie : une fiche par élément du jeu, tirée du catalogue.
 mod encyclopedie;
 /// Épaves des routes.
@@ -224,6 +224,8 @@ pub mod nucleaire;
 mod occupes;
 /// Foudre et tonnerre.
 mod orages;
+/// Pistes en service, et ce que les aéronefs choisis peuvent en faire.
+mod pistes;
 mod pixel;
 /// Places libres au-dessus des véhicules, tant qu'on choisit où embarquer.
 mod places;

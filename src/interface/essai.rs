@@ -21,7 +21,9 @@ use crate::edifice::Edifice;
 use crate::lancement::Lancement;
 use crate::selection::tests::nh90;
 
+mod discussion;
 mod donnees;
+mod echelons;
 mod gestes;
 mod lieux;
 mod repos;

@@ -115,6 +115,10 @@ fn la_liste_des_serveurs_se_tient() {
         b.dessiner(2, "serveur d'une autre version");
         clic(&mut b, Clic::Rangee(0));
         clic(&mut b, Clic::Rejoindre);
+        assert_eq!(menu(&b).pseudo.as_ref().map(|p| p.adresse.as_str()), Some("club-0.exemple.fr"));
+        b.dessiner(2, "pseudo");
+        clic(&mut b, Clic::PseudoAnnuler);
+        assert_eq!(menu(&b).pseudo, None);
 
         // La sixième rangée est sous les cinq autres : la molette et les flèches y mènent.
         b.molette(-1.0, "molette");
@@ -200,7 +204,12 @@ fn l_accueil_au_clavier_puis_jouer() {
         frapper(&mut b, KeyCode::Escape, Key::Escape);
 
         clic(&mut b, Clic::Accueil(0));
-        assert!(!b.monde().resource::<ServeurRes>().au_menu(), "Jouer ouvre la partie");
+        assert!(b.monde().resource::<ServeurRes>().au_menu(), "le pseudo d'abord");
+        b.dessiner(2, "pseudo proposé");
+        b.taper("Le Breton", "pseudo");
+        frapper(&mut b, KeyCode::Enter, Key::Enter);
+        assert_eq!(b.monde().resource::<Pseudo>().0, "Le Breton");
+        assert!(!b.monde().resource::<ServeurRes>().au_menu(), "puis la partie s'ouvre");
         let monde = b.app.world_mut();
         let mut racine = monde.query_filtered::<&Node, With<RacineMenuPrincipal>>();
         assert_eq!(racine.single(monde).unwrap().display, Display::None);

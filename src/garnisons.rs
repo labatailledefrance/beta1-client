@@ -41,16 +41,6 @@ impl Types {
         Some(Garde { genre, la, il_faut })
     }
 
-    /// La base aérienne où est `p` : la plus proche dont l'emprise le couvre, comme le serveur la choisit.
-    pub fn base<'a>(&self, c: &'a Catalogue, lieux: &Lieux, presents: &Presents, p: Pos) -> Option<Garde<'a>> {
-        let aerien = CATEGORIES.iter().position(|c| *c == "aerien")? as u8;
-        let ici = crate::lieux::de(lieux, aerien).filter_map(|(k, l)| {
-            let (g, d) = (self.garde(c, lieux, presents, k)?, l.pos.distance(p));
-            (d <= g.genre.rayon).then_some((d, g))
-        });
-        ici.min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
-    }
-
     /// On entretient les aéronefs en `p` : dans l'emprise d'une base tenue qui le fait, comme le serveur en juge.
     pub fn entretient(&self, c: &Catalogue, lieux: &Lieux, presents: &Presents, p: Pos) -> bool {
         self.ceux(c, |t| t.entretien).into_iter().any(|k| {
@@ -181,9 +171,6 @@ pub(crate) mod tests {
         let g = types.garde(&c, &lieux, &presents, k("Aéroport")).unwrap();
         assert_eq!((g.il_faut, g.tenu(), g.part()), (0, true, 1.0), "outre-mer, tenu d'office");
         assert_eq!(types.garde(&c, &lieux, &presents, k("Gare")), None);
-        // La base d'un point : la plus proche dont l'emprise le couvre.
-        let base = |x: f32| types.base(&c, &lieux, &presents, BREST.offset([x, 0.0])).map(|g| g.il_faut);
-        assert_eq!((base(100.0), base(400.0), base(1200.0)), (Some(10), Some(100), None));
         // On n'entretient les aéronefs qu'à l'aérodrome, dont la garnison est là ; pas à l'aéroport, sans la sienne.
         let entretient = |x: f32| types.entretient(&c, &lieux, &presents, BREST.offset([x, 0.0]));
         assert_eq!((entretient(100.0), entretient(1000.0)), (true, false));

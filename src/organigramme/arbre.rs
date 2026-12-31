@@ -124,7 +124,7 @@ pub struct Noms<'a> {
 }
 
 /// Commandement au-dessus d'un régiment, et ceux au-dessus de lui, du plus proche au plus haut.
-fn superieurs(c: &Catalogue, regiment: Option<u16>) -> Vec<IdCommandement> {
+pub(crate) fn superieurs(c: &Catalogue, regiment: Option<u16>) -> Vec<IdCommandement> {
     let premier = regiment.and_then(|r| c.regiments().get(usize::from(r))?.commandement);
     std::iter::successors(premier, |x| c.commandement(*x)?.parent).collect()
 }
@@ -243,6 +243,31 @@ impl Organigramme {
         let commandements = c.map_or(Vec::new(), |c| superieurs(c, regiment));
         let hauts = commandements.into_iter().map(|x| Noeud::Commandement(x.0));
         chaine.into_iter().skip(1).map(Noeud::Formation).chain(hauts).collect()
+    }
+
+    /// Ce qui commande toute la sélection `unites`, du plus proche au sommet : ce qui est au-dessus de la formation
+    /// `choisie`, si elle en est une ; sinon le premier échelon commun à toutes ses unités, formation ou commandement, et ce
+    /// qui est au-dessus de lui. Vide : rien ne les commande toutes, ou l'une n'est d'aucune formation.
+    pub fn hierarchie(&self, unites: &BTreeSet<u32>, choisie: Option<u32>, c: Option<&Catalogue>) -> Vec<Noeud> {
+        if let Some(f) = choisie {
+            return self.au_dessus(f, c);
+        }
+        let formations: Option<BTreeSet<u32>> = unites.iter().map(|u| self.formation_de(*u)).collect();
+        let siens = |f: u32| -> Vec<Noeud> {
+            let elle = std::iter::once(Noeud::Formation(f));
+            elle.chain(self.au_dessus(f, c)).collect()
+        };
+        let mut chaines = formations.into_iter().flatten().map(siens);
+        let mut communs = chaines.next().unwrap_or_default();
+        for autre in chaines {
+            // Ce qui est au-dessus d'un échelon commun l'est aussi.
+            let debut = communs.iter().position(|n| autre.contains(n)).unwrap_or(communs.len());
+            communs.drain(..debut);
+            if communs.is_empty() {
+                break;
+            }
+        }
+        communs
     }
 
     /// Rangées du menu : les formations au sommet, rangées, et sous chaque nœud déplié ses subordonnées. Sans commandement
@@ -366,9 +391,7 @@ impl Page<'_> {
 
 #[cfg(test)]
 mod tests {
-    use beta1_common::catalogue::{Contenu, Regiment};
-
-    use super::super::tests::{f, organigramme};
+    use super::super::tests::{armee, f, organigramme};
     use super::*;
 
     fn ens(n: &[u32]) -> BTreeSet<u32> {
@@ -434,28 +457,7 @@ mod tests {
 
     #[test]
     fn par_commandement_l_armee_se_deplie_de_l_etat_major_au_groupe() {
-        let haut = |id: &str, parent: Option<u16>, rang| Commandement {
-            id: id.to_owned(),
-            parent: parent.map(IdCommandement),
-            rang,
-        };
-        let regiment = |id: &str, x: u16| Regiment {
-            id: id.to_owned(),
-            moral: 1.0,
-            debandade: 1.0,
-            commandement: Some(IdCommandement(x)),
-        };
-        let contenu = Contenu {
-            commandements: vec![haut("armees", None, 0), haut("brigade", Some(0), 2), haut("marine", Some(0), 1)],
-            regiments: vec![regiment("convoi", 2), regiment("regiment", 1)],
-            ..Contenu::default()
-        };
-        let c = Catalogue::new(contenu).unwrap();
-        let mut o = organigramme();
-        o.recevoir(vec![
-            FormationVue { regiment: Some(1), navire: Some(90), ..f(0, Echelon::Compagnie, None, 2, &[(100, 102)]) },
-            FormationVue { regiment: Some(0), ..f(6, Echelon::GroupeNaval, None, 0, &[(90, 92)]) },
-        ]);
+        let (c, o) = armee();
         let vu = |deplies: Vec<Noeud>| Vu { deplies: deplies.into_iter().collect(), ..Vu::default() };
         assert_eq!(lignes(&o, &vu(Vec::new()), &[], Some(&c)), ["+armees (10)", "Sans régiment", "5! (1) Tenir"]);
         // Tout ce qu'il faut pour voir un groupe : ses supérieures, puis la brigade et l'état-major ; la marine d'abord.
@@ -477,6 +479,28 @@ mod tests {
         assert_eq!(v, attendu);
         // Sans commandement au catalogue, par lieu.
         assert_eq!(lignes(&o, &vu(Vec::new()), &[], None)[0], "À terre");
+    }
+
+    #[test]
+    fn la_hierarchie_va_du_premier_echelon_commun_au_sommet() {
+        let (c, o) = armee();
+        let hierarchie = |n: &[u32]| o.hierarchie(&ens(n), o.choisie(&ens(n)), Some(&c));
+        let [f0, f1, f2, f3] = [0, 1, 2, 3].map(Noeud::Formation);
+        let [armees, brigade] = [0, 1].map(Noeud::Commandement);
+        // Un homme : son groupe d'abord. Le groupe entier est aussi toute sa section : ce qui est au-dessus d'elle.
+        assert_eq!(hierarchie(&[11]), [f2, f1, f0, brigade, armees]);
+        assert_eq!(hierarchie(&[10, 11, 12]), [f0, brigade, armees]);
+        assert_eq!(hierarchie(&[20]), [Noeud::Formation(4), f3, f0, brigade, armees]);
+        // De deux sections : leur compagnie ; toute la compagnie : sa brigade ; un homme et un navire : l'état-major.
+        assert_eq!(hierarchie(&[10, 21]), [f0, brigade, armees]);
+        assert_eq!(hierarchie(&[10, 11, 12, 20, 21, 22, 100, 101]), [brigade, armees]);
+        assert_eq!(hierarchie(&[10, 90]), [armees]);
+        // Le groupe ad hoc n'est à personne ; une unité sans formation, une sélection vide non plus.
+        for n in [&[30][..], &[10, 30], &[10, 999], &[]] {
+            assert!(hierarchie(n).is_empty(), "{n:?}");
+        }
+        // Sans catalogue, jusqu'à la formation au sommet.
+        assert_eq!(o.hierarchie(&ens(&[10, 21]), None, None), [f0]);
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub enum Action {
     EchelonSuperieur,
     Monter,
     Decharger,
+    Signaler,
+    CameraDeCombat,
 }
 
 /// Touches d'une action au plus.
@@ -71,7 +73,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 40] = [
+    pub const TOUTES: [Action; 42] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -100,6 +102,7 @@ impl Action {
         Action::Securiser,
         Action::EchelonSuperieur,
         Action::Tourner,
+        Action::Signaler,
         Action::JournalAlertes,
         Action::Filtres,
         Action::Encyclopedie,
@@ -107,6 +110,7 @@ impl Action {
         Action::Organigramme,
         Action::Territoires,
         Action::Cinema,
+        Action::CameraDeCombat,
         Action::Capture,
         Action::SuivreUnite,
         Action::PointCle,
@@ -157,6 +161,8 @@ impl Action {
             Action::Trajectoire => "trajectoire",
             Action::EffacerTrajectoire => "effacer-trajectoire",
             Action::EchelonSuperieur => "echelon-superieur",
+            Action::Signaler => "signaler",
+            Action::CameraDeCombat => "camera-de-combat",
         }
     }
 
@@ -203,6 +209,8 @@ impl Action {
             Action::Trajectoire => "Caméra : jouer la trajectoire",
             Action::EffacerTrajectoire => "Caméra : effacer la trajectoire",
             Action::EchelonSuperieur => "Choisir l'échelon supérieur (groupe, section, compagnie…)",
+            Action::Signaler => "Signaler un lieu aux autres joueurs",
+            Action::CameraDeCombat => "Caméra : filmer le combat le plus vif",
         }
     }
 
@@ -250,6 +258,8 @@ impl Action {
             Action::Trajectoire => (KeyY, None),
             Action::EffacerTrajectoire => (KeyN, None),
             Action::EchelonSuperieur => (KeyE, None),
+            Action::Signaler => (KeyQ, None),
+            Action::CameraDeCombat => (KeyZ, None),
         };
         [Some(a), b]
     }
@@ -798,8 +808,10 @@ pub enum Canal {
     Effets,
     /// Vent, mer, pluie, oiseaux, incendies, musique du menu.
     Ambiance,
-    /// Clics, ordres donnés, nouvelles alertes.
+    /// Clics, ordres donnés et leur réponse à la radio, paroles.
     Interface,
+    /// Nouvelles alertes, votes ouverts, signaux des autres joueurs.
+    Alertes,
 }
 
 /// Pas des curseurs de volume (%).
@@ -812,18 +824,20 @@ pub struct Volumes {
     pub effets: u8,
     pub ambiance: u8,
     pub interface: u8,
+    pub alertes: u8,
 }
 
 impl Default for Volumes {
     fn default() -> Self {
-        Volumes { general: 100, effets: 100, ambiance: 100, interface: 100 }
+        Volumes { general: 100, effets: 100, ambiance: 100, interface: 100, alertes: 100 }
     }
 }
 
 impl Volumes {
     /// Ramenés entre 0 et 100, au pas.
     pub fn borne(mut self) -> Volumes {
-        for v in [&mut self.general, &mut self.effets, &mut self.ambiance, &mut self.interface] {
+        let Volumes { general, effets, ambiance, interface, alertes } = &mut self;
+        for v in [general, effets, ambiance, interface, alertes] {
             *v = ((*v).min(100) + VOLUME_PAS / 2) / VOLUME_PAS * VOLUME_PAS;
         }
         self
@@ -835,6 +849,7 @@ impl Volumes {
             Canal::Effets => self.effets,
             Canal::Ambiance => self.ambiance,
             Canal::Interface => self.interface,
+            Canal::Alertes => self.alertes,
         };
         f32::from(self.general) / 100.0 * f32::from(canal) / 100.0
     }
@@ -842,14 +857,16 @@ impl Volumes {
     /// Fichier de préférences (`sons`) : `cle = valeur`, une ligne par curseur.
     pub fn ecrire(&self) -> String {
         format!(
-            "general = {}\neffets = {}\nambiance = {}\ninterface = {}\n",
-            self.general, self.effets, self.ambiance, self.interface
+            "general = {}\neffets = {}\nambiance = {}\ninterface = {}\nalertes = {}\n",
+            self.general, self.effets, self.ambiance, self.interface, self.alertes
         )
     }
 
-    /// Lit le fichier : un curseur absent ou illisible garde sa valeur par défaut.
+    /// Lit le fichier : un curseur absent ou illisible garde sa valeur par défaut. Les alertes suivaient l'interface avant
+    /// d'avoir le leur : absentes, elles gardent son volume.
     pub fn lire(texte: &str) -> Volumes {
         let mut v = Volumes::default();
+        let mut alertes = None;
         for ligne in texte.lines() {
             let Some((cle, x)) = ligne.split_once('=') else { continue };
             let Ok(x) = x.trim().parse::<u8>() else { continue };
@@ -858,9 +875,11 @@ impl Volumes {
                 "effets" => v.effets = x,
                 "ambiance" => v.ambiance = x,
                 "interface" => v.interface = x,
+                "alertes" => alertes = Some(x),
                 _ => {}
             }
         }
+        v.alertes = alertes.unwrap_or(v.interface);
         v.borne()
     }
 }
@@ -1157,11 +1176,12 @@ mod tests {
 
     #[test]
     fn volumes_aller_retour_et_gains() {
-        let v = Volumes { general: 50, effets: 30, ambiance: 0, interface: 100 };
+        let v = Volumes { general: 50, effets: 30, ambiance: 0, interface: 100, alertes: 20 };
         assert_eq!(Volumes::lire(&v.ecrire()), v);
         assert_eq!(Volumes::lire(""), Volumes::default());
         let b = Volumes::lire("general = 255\neffets = 44\nambiance = -3\ninterface = 6");
-        assert_eq!((b.general, b.effets, b.ambiance, b.interface), (100, 40, 100, 10));
+        assert_eq!((b.general, b.effets, b.ambiance, b.interface, b.alertes), (100, 40, 100, 10, 10));
+        assert!((v.gain(Canal::Alertes) - 0.1).abs() < 1e-6 && (v.gain(Canal::Interface) - 0.5).abs() < 1e-6);
         assert!((v.gain(Canal::Effets) - 0.15).abs() < 1e-6);
         assert_eq!(v.gain(Canal::Ambiance), 0.0);
         assert_eq!(Volumes { general: 0, ..v }.gain(Canal::Interface), 0.0, "le général à zéro coupe tout");

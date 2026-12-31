@@ -327,12 +327,6 @@ impl CarteLieux {
         self.camps.iter().filter_map(|&k| Some((l.lieux().get(k)?, self.garde(s, k)?))).collect()
     }
 
-    /// La base aérienne où est `p` a sa garnison ; vrai aussi hors de toute base.
-    pub(crate) fn base_tenue(&self, s: &ClientState, p: Pos) -> bool {
-        let (Some(c), Some(l)) = (&s.catalogue, &self.lieux) else { return true };
-        self.types.base(c, l, &s.garnisons, p).is_none_or(|g| g.tenu())
-    }
-
     /// On entretient les aéronefs en `p` ; vrai aussi tant qu'on ne connaît pas les lieux.
     pub(crate) fn entretient(&self, s: &ClientState, p: Pos) -> bool {
         let (Some(c), Some(l)) = (&s.catalogue, &self.lieux) else { return true };

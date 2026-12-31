@@ -11,6 +11,7 @@ use beta1_common::geo::{Pos, TileId};
 
 use crate::app::{CameraPrincipale, GlobeRes, VueRes, sol};
 use crate::charte::{PANNEAU, PAPIER, Style, cacher, placer};
+use crate::positions::Planche;
 use crate::terrain::Terrain;
 use crate::vue::Vue;
 
@@ -106,6 +107,16 @@ impl Regard<'_, '_> {
     pub fn de_pres(&self, portee: f32) -> Option<&Vue> {
         let (v, f) = (self.vue.0.as_ref()?, self.fenetres.single().ok()?);
         (!self.globe.actif() && v.distance(f.height()) <= portee).then_some(v)
+    }
+
+    /// Où se dessine ce lieu, sur le relief, la carte ou le globe ; `None` : loin de la vue, ou de l'autre côté du globe.
+    pub fn point(&self, p: Pos) -> Option<Vec3> {
+        let (v, f) = (self.vue.0.as_ref()?, self.fenetres.single().ok()?);
+        if self.de_pres(crate::relief::VISIBLE).is_some() {
+            return (p.tile.zone() == v.zone()).then(|| sol(v, Some(&*self.terrain), p));
+        }
+        let oeil = self.cameras.single().ok()?.1.translation();
+        Planche::new(v, &self.globe, oeil).pos(p, f.width().max(f.height()) * v.echelle * 2.0)
     }
 
     /// Où ce point du rendu se voit à l'écran (px d'interface).

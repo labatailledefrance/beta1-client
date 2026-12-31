@@ -25,6 +25,7 @@ use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
 use crate::app::Polices;
 use crate::app::{Mode, ServeurRes, jeu_ouvert};
 use crate::charte::*;
+use crate::cinema::Cinema;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
 use crate::options::effets::Effet;
@@ -91,17 +92,20 @@ enum Curseur {
     Effets,
     Ambiance,
     Interface,
+    Alertes,
 }
 
 impl Curseur {
-    const TOUS: [Curseur; 4] = [Curseur::General, Curseur::Effets, Curseur::Ambiance, Curseur::Interface];
+    const TOUS: [Curseur; 5] =
+        [Curseur::General, Curseur::Effets, Curseur::Ambiance, Curseur::Interface, Curseur::Alertes];
 
     fn nom(self) -> &'static str {
         match self {
             Curseur::General => "Volume général",
             Curseur::Effets => "Effets",
             Curseur::Ambiance => "Ambiance",
-            Curseur::Interface => "Alertes et interface",
+            Curseur::Interface => "Interface",
+            Curseur::Alertes => "Alertes",
         }
     }
 
@@ -111,7 +115,8 @@ impl Curseur {
             Curseur::General => "à zéro : tout le son coupé",
             Curseur::Effets => "tirs, explosions, zombies, moteurs",
             Curseur::Ambiance => "vent, mer, pluie, oiseaux, incendies, musique",
-            Curseur::Interface => "clics, ordres donnés, nouvelles alertes",
+            Curseur::Interface => "clics, ordres donnés, discussion",
+            Curseur::Alertes => "nouvelles alertes, votes, signaux des joueurs",
         }
     }
 
@@ -121,6 +126,7 @@ impl Curseur {
             Curseur::Effets => &mut v.effets,
             Curseur::Ambiance => &mut v.ambiance,
             Curseur::Interface => &mut v.interface,
+            Curseur::Alertes => &mut v.alertes,
         }
     }
 
@@ -487,10 +493,11 @@ pub fn touche_action(a: Action, t: &str) -> impl Bundle {
     )
 }
 
-/// Action de la touche d'un ordre (Rejoindre et Embarquer : le clic droit).
+/// Action de la touche d'un ordre (Rejoindre, Embarquer ou Se poser : le clic droit).
 pub fn action_ordre(o: Ordre) -> Option<Action> {
     match o {
         Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Transborder => None,
+        Ordre::Decoller | Ordre::SePoser => None,
         Ordre::Tenir => Some(Action::Tenir),
         Ordre::Monter => Some(Action::Monter),
         Ordre::Debarquer => Some(Action::Debarquer),
@@ -565,7 +572,8 @@ fn appliquer(
 }
 
 /// Échap : annule la touche attendue, ferme le menu, ou l'ouvre quand rien n'est en cours
-/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, menu de la barre : Échap les annule d'abord).
+/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, combat filmé, menu de la barre : Échap les annule
+/// d'abord).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn echap(
     clavier: Res<ButtonInput<KeyCode>>,
@@ -574,7 +582,7 @@ pub(super) fn echap(
     saisie: Res<crate::interface::saisie::SaisieOrdre>,
     pose: Res<crate::constructions::Pose>,
     (patrouillage, trace): (Res<Patrouillage>, Res<super::parcours::Trace>),
-    suivi: Res<Suivi>,
+    (suivi, cinema): (Res<Suivi>, Res<Cinema>),
     barre: Res<super::barre::MenuOuvert>,
     serveur: Res<ServeurRes>,
 ) {
@@ -600,6 +608,7 @@ pub(super) fn echap(
             || patrouillage.actif
             || trace.en_cours()
             || suivi.0.is_some()
+            || cinema.combat
             || barre.0.is_some();
         if !en_cours {
             ouvrir(&mut menu, &mut touches);

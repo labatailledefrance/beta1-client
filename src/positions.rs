@@ -8,9 +8,10 @@
 //!
 //! Des icônes qui se chevauchent à l'écran sont **réunies** en une seule ([`Amas`]) :
 //! celle de l'unité la plus marquante (navire, puis avion, hélicoptère, blindé…), avec
-//! le nombre d'unités réunies ; un clic les choisit toutes. Rien sur le relief, où les
-//! unités proches ont leurs modèles. Logique pure ([`regrouper`], [`sous`]) testée en
-//! natif.
+//! le nombre d'unités réunies ; un clic les choisit toutes. Avant cela, le curseur d'échelon
+//! ([`echelons`]) peut n'en montrer qu'une par formation ou par commandement, avec son nom.
+//! Rien sur le relief, où les unités proches ont leurs modèles. Logique pure ([`regrouper`],
+//! [`sous`]) testée en natif.
 
 use std::collections::HashMap;
 
@@ -26,8 +27,11 @@ use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes
 use crate::charte::{CUIVRE, PAPIER, texte};
 use crate::globe::Globe;
 use crate::interface::Symboles;
+use crate::interface::echelons::Cran;
 use crate::symboles::Symbole;
 use crate::vue::Vue;
+
+pub mod echelons;
 
 /// Taille d'une icône à l'écran (pixels logiques) : le symbole du panneau (40 × 28), réduit.
 pub const LARGEUR: f32 = 30.0;
@@ -36,9 +40,11 @@ pub const HAUTEUR: f32 = 21.0;
 /// Deux icônes plus proches que cela à l'écran sont réunies (pixels) : un peu plus
 /// qu'une icône, elles ne se chevauchent pas.
 const REUNION: f32 = 32.0;
-/// Entre l'icône et le nombre à sa droite, et ce que prend un de ses chiffres, bords compris (px d'interface).
+/// Entre l'icône et ce qui se lit à sa droite, et ce que prend un chiffre d'un nombre seul, bords compris, ou une lettre
+/// d'un nom (px d'interface).
 const ECART_NOMBRE: f32 = 4.0;
 const CHIFFRE: f32 = 9.0;
+const LETTRE: f32 = 7.0;
 /// Icônes affichées au plus (les amas au-delà ne sont pas posés).
 const ICONES_MAX: usize = 2000;
 
@@ -53,13 +59,26 @@ pub struct Amas {
     pub symbole: Symbole,
     /// Au moins une unité mordue.
     pub mordue: bool,
+    /// Nom de la formation ou du commandement qu'elle montre ([`echelons`]) ; vide : des unités.
+    pub nom: String,
 }
 
 impl Amas {
-    /// Ce que l'icône et le nombre à sa droite prennent à l'écran (px d'interface).
+    /// Ce qui se lit à droite de l'icône : le nom et l'effectif de ce qu'elle montre, ou le nombre d'unités réunies ;
+    /// vide : une seule.
+    pub fn etiquette(&self) -> String {
+        match (self.nom.as_str(), self.numeros.len()) {
+            ("", 0 | 1) => String::new(),
+            ("", n) => n.to_string(),
+            (nom, n) => format!("{nom} · {}", crate::nombres::milliers(n as u64)),
+        }
+    }
+
+    /// Ce que l'icône et son étiquette prennent à l'écran (px d'interface).
     pub fn cadre(&self) -> Rect {
         let coin = self.centre / crate::accessibilite::echelle_ui() - Vec2::new(LARGEUR, HAUTEUR) / 2.0;
         let nombre = match self.numeros.len() {
+            _ if !self.nom.is_empty() => ECART_NOMBRE + LETTRE * self.etiquette().chars().count() as f32,
             0 | 1 => 0.0,
             n => ECART_NOMBRE + CHIFFRE * (n.ilog10() + 1) as f32,
         };
@@ -131,7 +150,7 @@ pub fn regrouper(points: &mut [(u32, Vec2, Symbole, bool)], reunion: f32) -> Vec
             }
             None => {
                 grille.entry((cx, cy)).or_default().push(amas.len());
-                amas.push(Amas { centre: p, numeros: vec![numero], symbole: s, mordue });
+                amas.push(Amas { centre: p, numeros: vec![numero], symbole: s, mordue, nom: String::new() });
             }
         }
     }
@@ -185,15 +204,15 @@ pub struct PositionsPlugin;
 
 impl Plugin for PositionsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<IconesCarte>().add_systems(
+        app.init_resource::<IconesCarte>().init_resource::<echelons::Echelons>().add_systems(
             Update,
             (calculer, afficher).chain().after(crate::app::placer_camera).run_if(crate::app::jeu_ouvert),
         );
     }
 }
 
-/// Amas de l'écran : chaque position, chaque navire en haute mer, sur la carte ou le globe ([`Planche`]) ; aucun
-/// sur le relief.
+/// Amas de l'écran : chaque position, chaque navire en haute mer, ou ce que le curseur d'échelon en réunit, sur la carte
+/// ou le globe ([`Planche`]) ; aucun sur le relief.
 #[allow(clippy::too_many_arguments)]
 pub fn calculer(
     state: Res<StateRes>,
@@ -202,6 +221,8 @@ pub fn calculer(
     ex: Res<Extrapolees>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
+    (sel, cran, temps): (Res<SelectionRes>, Res<Cran>, Res<Time>),
+    mut echelons: ResMut<echelons::Echelons>,
     mut icones: ResMut<IconesCarte>,
 ) {
     let (Some(v), Ok(f), Ok((cam, gt))) = (&vue.0, fenetres.single(), cameras.single()) else {
@@ -224,6 +245,22 @@ pub fn calculer(
         dedans.then_some(e)
     };
     let tick = s.tick.unwrap_or_default();
+    let reunion = REUNION * crate::accessibilite::echelle_ui();
+    echelons.tenir(s, sel.textes.as_ref(), cran.0, temps.elapsed_secs());
+    if echelons.reunissent() {
+        let ou = |a: &echelons::Ancre| {
+            a_l_ecran(match *a {
+                echelons::Ancre::Position(p) => planche.pos(ex.position(p.numero).unwrap_or(p.pos()), portee)?,
+                echelons::Ancre::AuLarge(n) => {
+                    planche.geo(s.haute_mer.avancee(s.haute_mer.traversee(n)?, tick).pos, portee)?
+                }
+            })
+        };
+        let mordues: Vec<u32> = s.unites.iter().filter(|u| u.drapeaux & U_MORDUE != 0).map(|u| u.numero).collect();
+        let mordue = |v: &[u32]| mordues.iter().any(|n| v.binary_search(n).is_ok());
+        icones.amas = echelons.amas(ou, mordue, reunion);
+        return;
+    }
     let au_large = s.haute_mer.au_large().filter_map(|t| {
         let ecran = a_l_ecran(planche.geo(s.haute_mer.avancee(t, tick).pos, portee)?)?;
         Some((t.numero, ecran, Symbole::Navire, false))
@@ -240,7 +277,7 @@ pub fn calculer(
                 .is_ok_and(|i| s.unites[i].drapeaux & U_MORDUE != 0);
         points.push((p.numero, ecran, symbole(s.catalogue.as_ref(), s.affichage.as_ref(), p), mordue));
     }
-    icones.amas = regrouper(&mut points, REUNION * crate::accessibilite::echelle_ui());
+    icones.amas = regrouper(&mut points, reunion);
 }
 
 /// Une icône posée à l'écran (rang dans la réserve) et son compte.
@@ -254,7 +291,7 @@ struct Compte;
 struct Reserve(Vec<(Entity, Entity)>);
 
 /// Pose les icônes des amas : symbole, cadre blanc (cuivre si une unité est mordue, papier
-/// épais si l'une est choisie), nombre d'unités réunies. Sous les panneaux, sans bloquer
+/// épais si l'une est choisie), nom ou nombre d'unités réunies. Sous les panneaux, sans bloquer
 /// le clic (le monde le reçoit, et vise l'amas).
 #[allow(clippy::type_complexity)]
 fn afficher(
@@ -268,11 +305,12 @@ fn afficher(
 ) {
     let n = icones.amas.len().min(ICONES_MAX);
     while reserve.0.len() < n {
-        // Le nombre d'unités réunies, à droite de l'icône, sur un fond sombre.
+        // Le nombre d'unités réunies, ou leur nom, à droite de l'icône, sur un fond sombre.
         let compte = commands
             .spawn((
                 Compte,
                 texte("", 16.0, PAPIER),
+                TextLayout::no_wrap(),
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(LARGEUR + ECART_NOMBRE),
@@ -330,7 +368,7 @@ fn afficher(
             Color::WHITE
         }));
         if let Ok((mut t, mut n)) = textes.get_mut(compte) {
-            let v = if a.numeros.len() > 1 { a.numeros.len().to_string() } else { String::new() };
+            let v = a.etiquette();
             let d = if v.is_empty() { Display::None } else { Display::Flex };
             if t.0 != v {
                 t.0 = v;
@@ -363,8 +401,11 @@ mod tests {
         let large = |n: u32| {
             let numeros = (0..n).collect();
             let centre = Vec2::new(100.0, 100.0);
-            let c = Amas { centre, numeros, symbole: Symbole::Infanterie, mordue: false }.cadre();
+            let mut a = Amas { centre, numeros, symbole: Symbole::Infanterie, mordue: false, nom: String::new() };
+            let c = a.cadre();
             assert_eq!(c.min, centre - Vec2::new(LARGEUR, HAUTEUR) / 2.0);
+            a.nom = "9e BIMa".to_owned();
+            assert!(a.etiquette().starts_with("9e BIMa · ") && a.cadre().width() > c.width() + 60.0);
             c.width()
         };
         assert_eq!(large(1), LARGEUR);

@@ -72,6 +72,7 @@ mod jets;
 mod liaison;
 mod occupants;
 mod roulages;
+mod secousse;
 mod souris;
 mod suspendu;
 mod trains;
@@ -84,7 +85,7 @@ pub(crate) use couches::*;
 pub use dessin::*;
 pub(crate) use ecrans::*;
 use liaison::*;
-pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande};
+pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande, VolsRefuses};
 pub(crate) use roulages::pose_au_sol;
 pub(crate) use souris::*;
 
@@ -258,6 +259,7 @@ fn ressources(app: &mut App) {
         .add_message::<ModifierEtat>()
         .add_message::<ReponseDemande>()
         .add_message::<OrdrePerdu>()
+        .add_message::<VolsRefuses>()
         .add_message::<Choisir>()
         .add_message::<Signaler>()
         .add_message::<PaquetVoulu>()
@@ -266,6 +268,8 @@ fn ressources(app: &mut App) {
         .init_resource::<DonneesRes>()
         .init_resource::<VueRes>()
         .init_resource::<Oeil>()
+        .init_resource::<Coupe>()
+        .init_resource::<secousse::Secousse>()
         .init_resource::<GlobeRes>()
         .init_resource::<Couches>()
         .init_resource::<CouchesPopulation>()
@@ -407,7 +411,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
                 envoyer_suivies.run_if(en_jeu),
-                (placer_camera, crate::houle::agiter).chain(),
+                (secousse::ressentir, placer_camera, crate::houle::agiter).chain(),
                 peindre_densites,
                 peindre_population,
                 carte_demander,

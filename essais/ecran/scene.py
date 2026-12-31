@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Mod d'essai « ecran » : un exemplaire de chaque unité, de chaque aéronef à voilure tournante et de chaque construction
 du mod `base`, posés dans les terrains dégagés du jeu d'essai de Brest, une compagnie à la lisière de la ville et une rue
-en ruine ; et le scénario officiel sans l'outre-mer (« metropole »), dont le jeu d'essai n'a pas les tiles.
+en ruine ; un combat dans Brest (« combat ») ; et le scénario officiel sans l'outre-mer (« metropole »), dont le jeu
+d'essai n'a pas les tiles.
 
     scene.py <mods/base du serveur> <dossier du mod à écrire>
 
@@ -24,6 +25,14 @@ RUINES = {
     0.3: [317327992, 317327997, 317328043, 317328046],
     0.7: [317327993, 317327996, 317327999, 317328044, 317328132],
     1.0: [317327994, 317327998, 317328045, 317328131],
+}
+
+
+# Les compagnies du combat, d'où elles partent et où elles vont, à travers les zombies (m, Lambert-93) : celles du banc du
+# serveur.
+COMBAT = {
+    "compagnie-griffon": ((147450.0, 6840650.0), (146600.0, 6837800.0)),
+    "compagnie-infanterie": ((148450.0, 6840600.0), (148500.0, 6839800.0)),
 }
 
 
@@ -63,15 +72,31 @@ def metropole(base: Path) -> str:
     return "".join(e for e in entrees if not re.search(r'(?m)^zone = "(?!LAMB93")', e))
 
 
-def main():
-    base, mod = map(Path, sys.argv[1:3])
-    lignes = [
+def brest() -> list[str]:
+    """Brest entière, un zombie par habitant."""
+    return [
         "[scenario]",
         "graine = 2030",
         "densite_zombies = 1.0",
         'type_zombie = "ordinaire"',
         'zones_peuplees = ["LAMB93"]',
         'tiles_actives = [{ zone = "LAMB93", x = [144, 148], y = [6836, 6840] }]',
+    ]
+
+
+def combat() -> str:
+    lignes = brest()
+    for formation, ((x, y), (vx, vy)) in COMBAT.items():
+        ordre = f"ordre = {{ rejoindre = {{ x = {vx}, y = {vy} }} }}"
+        lieu = ['zone = "LAMB93"', f"x = {x}", f"y = {y}", "cap = 180.0"]
+        lignes.extend(["", "[[scenario.formations]]", f'formation = "{formation}"', *lieu, ordre])
+    return "\n".join(lignes) + "\n"
+
+
+def main():
+    base, mod = map(Path, sys.argv[1:3])
+    lignes = [
+        *brest(),
         'sans_zombie = [{ zone = "LAMB93", x = [147, 148], y = [6840, 6840] }, { zone = "LAMB93", x = [144, 144], y = [6839, 6840] }]',
     ]
 
@@ -102,8 +127,10 @@ def main():
     (mod / "locales/fr").mkdir(parents=True, exist_ok=True)
     (mod / "mod.toml").write_text('id = "ecran"\nversion = "0.1.0"\ndependances = ["base"]\n')
     (mod / "scenarios/ecran.toml").write_text("\n".join(lignes) + "\n")
+    (mod / "scenarios/combat.toml").write_text(combat())
     (mod / "scenarios/metropole.toml").write_text(metropole(base))
-    noms = "scenario-ecran = Essai à l'écran, Brest\nscenario-metropole = Essai à l'écran, partie officielle\n"
+    titres = {"ecran": "Brest", "combat": "combat dans Brest", "metropole": "partie officielle"}
+    noms = "".join(f"scenario-{s} = Essai à l'écran, {t}\n" for s, t in titres.items())
     (mod / "locales/fr/ecran.ftl").write_text(noms)
 
 

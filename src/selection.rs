@@ -15,7 +15,8 @@ use beta1_common::catalogue::{Catalogue, TypeAeronef};
 
 use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, EtapeFret, MunitionVue, NavireVue, PhaseVol, TrainVue, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, EtapeFret, MunitionVue, NavireVue, PhaseVol, PositionVue, Sorte, TrainVue, U_EN_MARCHE,
+    UniteVue,
 };
 
 /// Rayon d'un aéronef dont on ne connaît pas le gabarit (m) : celui du rotor d'un NH90.
@@ -144,51 +145,47 @@ pub fn cibles_navires(
         .collect()
 }
 
-/// Navire à pont d'envol sous le point `p` (`rayon` : celui du clic), s'il y en a un : sa coque,
-/// élargie de la hauteur du pont, plus haut que le point visé sur la mer.
+/// Hauteurs, de la flottaison au pont, où l'on cherche si le rayon de l'œil touche la coque.
+const PALIERS: u8 = 8;
+
+/// Navire à pont d'envol sous le point `p` (`rayon` : celui du clic), s'il y en a un : sa coque, si on le voit, ou l'icône
+/// d'un navire `loin`, connu par sa seule position. Le pont est plus haut que la mer que l'on vise à travers lui : on suit
+/// le rayon de l'œil (sa position au sol et son altitude, m) de la flottaison au pont ; sans lui, la coque est élargie
+/// d'autant.
 pub fn pont_sous(
     p: Pos,
-    navires: &[NavireVue],
+    (navires, loin): (&[NavireVue], &[PositionVue]),
     c: Option<&Catalogue>,
     rayon: f32,
+    oeil: Option<(Pos, f32)>,
     position: impl Fn(u32) -> Option<Pos>,
 ) -> Option<u32> {
     let hauteur = |genre: u16| Some(c?.navires().get(usize::from(genre))?.pont.as_ref()?.hauteur);
     let vus: Vec<NavireVue> = navires.iter().filter(|n| hauteur(n.genre).is_some()).copied().collect();
-    cibles_navires(&vus, c, position)
-        .iter()
-        .zip(&vus)
-        .map(|(x, n)| (x.distance(p) - hauteur(n.genre).unwrap_or(0.0), n.numero))
+    let coques = cibles_navires(&vus, c, position).into_iter().zip(vus.iter().map(|n| n.genre));
+    let au_loin = loin.iter().filter(|x| x.sorte == Sorte::Navire && navires.iter().all(|n| n.numero != x.numero));
+    // Une icône est plus large que le curseur : on la vise d'aussi loin qu'elle se voit.
+    let icones = au_loin.map(|x| {
+        let large = rayon_navire(c, x.genre) + rayon;
+        (Cible { numero: x.numero, pos: x.pos(), rayon: large, axe: [0.0; 2], priorite: false }, x.genre)
+    });
+    let distance = |x: &Cible, h: f32| match oeil {
+        Some((oeil, z)) => {
+            let v = p.vector_to(oeil);
+            let a_la_hauteur = |k: u8| {
+                let t = (h * f32::from(k) / f32::from(PALIERS) / z.max(1.0)).min(1.0);
+                x.distance(p.offset([v[0] * t, v[1] * t]))
+            };
+            (0..=PALIERS).map(a_la_hauteur).fold(f32::INFINITY, f32::min)
+        }
+        None => x.distance(p) - h,
+    };
+    coques
+        .chain(icones)
+        .filter_map(|(x, genre)| Some((distance(&x, hauteur(genre)?), x.numero)))
         .filter(|(d, _)| *d <= rayon)
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
         .map(|x| x.1)
-}
-
-/// Clic droit sur un navire qui a un pont d'envol : les hélicoptères de ces ordres vont se
-/// poser sur son pont au lieu de rejoindre le point ; les autres gardent le leur.
-pub fn apponter(
-    ordres: &mut Vec<(Vec<u32>, Consigne)>,
-    aeronefs: &[AeronefVue],
-    c: Option<&Catalogue>,
-    navire: u32,
-    avions: bool,
-) {
-    // Un hélicoptère, ou un avion embarqué sur un porte-avions (`avions`).
-    let embarque = |genre: u16| {
-        c.and_then(|c| c.aeronefs().get(usize::from(genre)))
-            .and_then(|t| t.voilure_fixe.as_ref())
-            .is_some_and(|f| f.embarque)
-    };
-    let helico =
-        |n: &u32| aeronefs.iter().any(|a| a.numero == *n && (!avion(c, a.genre) || avions && embarque(a.genre)));
-    let mut a_poser = Vec::new();
-    for (numeros, _) in ordres.iter_mut().filter(|(_, o)| matches!(o, Consigne::Rejoindre { .. })) {
-        a_poser.extend(numeros.extract_if(.., |n| helico(n)));
-    }
-    if !a_poser.is_empty() {
-        a_poser.sort_unstable();
-        ordres.push((a_poser, Consigne::Embarquer { vehicule: navire }));
-    }
 }
 
 /// Rayon d'un navire pour le dessin de la sélection et la navette (m) : la moitié de sa longueur, 10 m au moins.
@@ -298,7 +295,7 @@ pub fn etat_aeronef(a: &AeronefVue, avion: bool) -> &'static str {
         Some(EtapeFret::Dechargement) => return "décharge",
         _ => {}
     }
-    if crate::emplacements::bloque(a, avion) {
+    if crate::pistes::bloque(a, avion) {
         "bloque la piste"
     } else if avion && a.phase == PhaseVol::Pose && a.emplacement.is_some() && ordre_de_vol {
         "attend la piste"
@@ -1059,10 +1056,9 @@ pub(crate) mod tests {
         assert_eq!(s.numeros(), [8, 20]);
     }
 
-    /// Clic droit sur un PHA : les hélicoptères choisis vont sur son pont, le reste garde son
-    /// ordre ; un navire sans pont n'en reçoit pas.
+    /// Un pont d'envol se vise en vue ou au loin, sa hauteur comptée ; un navire sans pont, jamais.
     #[test]
-    fn clic_droit_sur_un_pont_d_envol() {
+    fn le_pont_d_envol_sous_le_curseur() {
         use beta1_common::catalogue::{Contenu, PontEnvol, TypeNavire};
         let navire = |id: &str, pont| TypeNavire {
             id: id.into(),
@@ -1113,20 +1109,28 @@ pub(crate) mod tests {
             perte: 0,
         };
         let vus = [n(1, 1, 0.0), n(2, 0, 300.0)];
-        let sous = |x: f32, y: f32| pont_sous(BREST.offset([x, y]), &vus, Some(&c), 2.0, |_| None);
+        let vise = |oeil: Option<[f32; 2]>, loin: &[PositionVue], x: f32, y: f32| {
+            let oeil = oeil.map(|d| (BREST.offset(d), 500.0));
+            pont_sous(BREST.offset([x, y]), (&vus, loin), Some(&c), 2.0, oeil, |_| None)
+        };
+        let sous = |x: f32, y: f32| vise(None, &[], x, y);
         // Cap au nord : 32 m de large, 200 m de long, et la hauteur du pont autour.
         assert_eq!(
             [sous(0.0, 90.0), sous(30.0, 0.0), sous(60.0, 0.0), sous(300.0, 0.0)],
             [Some(1), Some(1), None, None]
         );
-        let but = Consigne::Rejoindre { but: BREST };
-        let aeronefs = [nh90(8, [0.0, 0.0], PhaseVol::Pose), nh90(9, [0.0, 0.0], PhaseVol::Croisiere)];
-        let mut ordres = vec![(vec![3, 4], but.clone()), (vec![8, 9], but.clone())];
-        apponter(&mut ordres, &aeronefs, Some(&c), 1, false);
-        ordres.retain(|(n, _)| !n.is_empty());
-        assert_eq!(ordres, [(vec![3, 4], but), (vec![8, 9], Consigne::Embarquer { vehicule: 1 })]);
+        // De biais, vu de l'ouest : le pont cache la mer à l'est du navire, pas à l'ouest.
+        let de_l_ouest = |x: f32| vise(Some([-1000.0, 0.0]), &[], x, 0.0);
+        assert_eq!([de_l_ouest(0.0), de_l_ouest(40.0), de_l_ouest(-25.0)], [Some(1), Some(1), None]);
+        assert_eq!([vise(Some([0.0, 0.0]), &[], 0.0, 0.0), vise(Some([0.0, 0.0]), &[], 25.0, 0.0)], [Some(1), None]);
+        // Au loin, le navire n'est qu'une icône ; un navire sans pont, rien du tout.
+        let loin = [(1, 1, 0.0), (3, 1, 9_000.0), (4, 0, 12_000.0)];
+        let loin = loin.map(|(k, genre, x)| PositionVue::new(k, genre, Sorte::Navire, BREST.offset([x, 0.0])));
+        let au_loin = |x: f32| vise(None, &loin, x, 0.0);
+        assert_eq!([au_loin(9_050.0), au_loin(9_500.0), au_loin(12_000.0)], [Some(3), None, None]);
+        assert_eq!(au_loin(60.0), None, "en vue, sa coque seule compte");
         // Posé sur le pont, ou en route vers lui : l'état le dit.
-        let a = AeronefVue { pont: Some(1), ..aeronefs[0] };
+        let a = AeronefVue { pont: Some(1), ..nh90(8, [0.0, 0.0], PhaseVol::Pose) };
         assert_eq!(etat_aeronef(&a, false), "posé sur le pont");
         assert_eq!(etat_aeronef(&AeronefVue { phase: PhaseVol::Croisiere, ..a }, false), "va se poser sur le pont");
     }

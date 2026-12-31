@@ -32,7 +32,7 @@ Une nouvelle version se décompresse par-dessus l'ancienne et garde le cache. Le
 
 ## Commandes en jeu
 
-Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (résolution du monde, matières des surfaces, passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances et finesse du relief, distances des bâtiments et des arbres, détail des modèles, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, houle, halo des lumières, couleurs de cinéma, hautes herbes) et de régler le son (volume général, effets, ambiance, alertes et interface ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
+Les touches ci-dessous sont celles par défaut : le menu d'options (Échap, ou le bouton « Options » en haut à droite) permet de changer chacune d'elles, de régler les graphismes un par un (résolution du monde, matières des surfaces, passe pixel art, nuages et fumées en volume, clarté de la nuit, ombres, distances et finesse du relief, distances des bâtiments et des arbres, détail des modèles, synchronisation verticale, plein écran), d'allumer ou d'éteindre chaque effet du rendu (nuances et relief des surfaces, matières lisses ou mates, ombres douces, occlusion ambiante, liserés de lumière, lumière à travers les feuilles, reflets sur la mer, fond de l'eau et caustiques, houle, halo des lumières, couleurs de cinéma, hautes herbes, secousses de la caméra, sang) et de régler le son (volume général, effets, ambiance, interface, alertes ; le général à zéro coupe tout). Les réglages s'appliquent tout de suite et sont gardés d'une partie à l'autre. Échap, Entrée, Maj, Alt et la souris ne se changent pas.
 
 Sur une machine **sans carte graphique**, le processeur dessine tout (llvmpipe sous Linux) : le jeu reste jouable avec les réglages les plus légers. Dans le fichier `graphismes` (voir `XDG_CONFIG_HOME` plus bas) :
 
@@ -65,6 +65,8 @@ effet-houle = non
 effet-bloom = non
 effet-aces = non
 effet-herbes = non
+effet-secousses = non
+effet-sang = non
 ```
 
 L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, daltonisme (protanopie, deutéranopie ou tritanopie : un filtre plein écran reporte les couleurs mal perçues sur celles qui le sont, interface et éditeur compris ; en plus, vue contrôle, alertes, densités et lieux en palette d'Okabe et Ito, avec hachures et formes), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
@@ -75,7 +77,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | Molette ou pavé tactile (deux doigts) · bouton du milieu glissé, ou Alt + clic gauche glissé | Zoomer vers le curseur (de très loin : le globe) · tourner autour du point visé, de près ; au plus bas, continuer vers le bas lève le regard vers le ciel |
 | 1 à 6 | Voler vers un territoire du menu Territoires de la barre du bas (métropole, Antilles, Guyane, La Réunion, Mayotte, Saint-Pierre-et-Miquelon) |
 | Clic · Maj + clic · Maj + glisser | Choisir une unité · en ajouter ou en retirer une · choisir celles du rectangle |
-| Clic sur un bâtiment ou une construction | Sa fiche : ce que c'est, dans quel état, qui y est et ce qu'il y a dedans (occupants, blessés, avions, stocks) |
+| Clic sur un bâtiment ou une construction | Sa fiche : ce que c'est, dans quel état, qui y est et ce qu'il y a dedans (occupants, blessés, avions, stocks) ; un chantier s'y supprime |
 | Alt + clic | Ouvrir l'encyclopédie à la fiche de ce qui est sous la souris : une unité, un bâtiment ou un lieu dans le monde, une munition, une carte ou un ordre dans un panneau ; le clic ne choisit et n'ordonne rien |
 | Clic droit | La sélection y va ; sur un véhicule arrêté, un aéronef posé ou un hélicoptère au treuil, les soldats choisis embarquent, et un véhicule léger s'accroche sous un hélicoptère posé qui a une élingue ; sur un chantier, les bâtisseurs choisis vont bâtir sa zone et les véhicules de fret choisis l'approvisionnent (ils y portent ce qui manque aux chantiers de la zone, du dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque) ; un avion se pose sur la piste la plus proche, s'il y reste un emplacement libre de son gabarit ; sur un navire qui a un pont d'envol (PHA), les hélicoptères choisis vont s'y poser et s'y ravitailler, sur un bâtiment ceux qui ont un treuil se tiennent au-dessus du toit, et sur un porte-avions les avions embarqués (Rafale M) aussi ; les engins de débarquement choisis en commencent la navette : un clic sur la grève, et ils y débarquent ses formations puis ses stocks, jusqu'à l'avoir vidé (un navire choisi, sur un engin : de même) |
 | Maj + clic droit | Points de passage : un clic par point, puis relâcher Maj ; les unités au sol et les navires choisis les rejoignent l'un après l'autre. Un clic sur le premier point referme le parcours : ils y patrouillent sans fin |
@@ -98,6 +100,8 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F1 · F2 · F3 · F4 | Affichages Commandement, Construction, Logistique, Dissuasion |
 | En Construction : R, Maj + R · Alt · clic · glisser · Maj | Tourner l'élément ou le plan choisi · le poser sans l'accrocher aux voisins · poser le chantier · tracer une ligne d'éléments accrochés bout à bout (ou flanc contre flanc en travers), posée d'un seul ordre · poser au niveau du dessus (un élément qui s'empile) |
 | Échap | Annuler l'ordre en cours de saisie, lâcher l'élément, ne plus suivre les unités ; quand rien n'est en cours, ouvrir ou fermer le menu d'options |
+| Entrée | Discuter avec les autres joueurs, sous le pseudo choisi en rejoignant la partie (ni compte ni réservation) : Entrée envoie, Échap ferme |
+| Q (A sur un clavier AZERTY) | Signaler le lieu sous le curseur à tous les joueurs, avec un mot si l'on veut : il se voit une minute, sur le relief, la carte et le globe ; un clic sur sa ligne, dans la discussion, y mène |
 | F5 | Ouvrir ou fermer le journal des alertes |
 | F6 | Menu Filtres : couches et catégories de lieux de la carte |
 | F7 | Encyclopédie : une fiche par unité, arme, munition, construction, ressource, formation, bâtiment, lieu et ordre, avec son modèle qui tourne ; un nom précédé de « › » mène à sa fiche |
@@ -105,6 +109,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F9 | Organigramme : les formations, à terre et à bord de chaque navire ; un clic sur un nom choisit la formation entière (encore à bord, elle fera son ordre à terre), « Voir » y porte la caméra ; la sélection s'y détache ou s'y rattache |
 | F10 | Menu Territoires : la caméra vole vers celui qu'on y choisit |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
+| W (Z en QWERTY) | Filmer le combat le plus vif : la caméra le trouve et enchaîne les plans, sans l'interface ; la même touche, Échap ou un déplacement rendent la main |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
 
 Sur un pavé tactile, le clic droit est le clic à deux doigts. Chaque ordre a aussi son bouton dans la barre du bas, grisé avec la raison quand il est impossible. Un clic sur une carte de la sélection fait suivre ces unités par la caméra (Maj + clic : ne garder que ce type) ; un clic sur une alerte choisit l'unité concernée (un chantier bloqué : la vue y va). Le journal des alertes garde chacune depuis l'arrivée dans la partie, avec ses heures de début et de fin, page par page ; un clic y mène aussi. L'affichage Construction liste les chantiers à moins de 2 km, les bloqués d'abord, et le total de ce qui leur manque ; au-dessus d'un chantier bloqué, un pictogramme dit pourquoi (matériaux, bâtisseurs, emprise occupée). Entassés au pied d'une construction, les zombies montent dessus : sa fiche dit combien il en faut. Les chantiers qu'un serveur refuse sont annoncés en haut de l'écran. Sur le relief, un anneau au sol repère les unités dans une scène chargée : bleu sous nos soldats et véhicules, orangé sous les zombies qui chassent ; une unité choisie a l'anneau clair de la sélection. L'interrupteur « Cercles », en bas à droite avec ceux des autres couches de la carte, les éteint (sauf celui de la sélection). Ce que désigne le curseur est cerné d'un trait plein, et le curseur dit ce que fera le clic (choisir, y aller, embarquer, bâtir, livrer, débarquer, impossible) ; tant qu'un ordre attend sa cible, les choix possibles sont cernés de pointillés. Une barre de progression suit chaque action en cours (chargement, plein, munitions, tir, soins, corps, largage, navette, chantier), sans rien choisir ; l'interrupteur « Avancement » les éteint. Là où personne n'est assez près pour voir les zombies, le terrain est terni (brouillard de guerre) : il peut y en avoir sans qu'on les voie ; l'interrupteur « Brouillard » l'éteint. Le panneau de sélection nomme la formation choisie (« 1er groupe, 2e section, 1re compagnie »), et celles que porte un navire choisi, avec son carburant, ses obus et les munitions de ses armes de bord, qui tirent seules sur les zombies à leur portée ; il montre aussi la santé des personnes choisies : moral, fatigue, faim, soif, usure et expérience moyens, et les blessés, malades et hommes en débandade. Une touche ou un clic passe l'écran d'ouverture et les textes de l'introduction ; Entrée (indiqué à l'écran) ou Échap passe toute l'introduction.
@@ -174,6 +179,7 @@ src/
   encyclopedie.rs              fiches de l'encyclopédie, tirées du catalogue du serveur
   selection.rs, commandement.rs,
   organigramme.rs,
+  discussion.rs                ce que les joueurs se disent, signaux sur la carte, pseudo
   interface/                   menu principal, sélection, ordres, bandeau, alertes et leur journal,
                                affichages Construction et Logistique, encyclopédie, menu d'options
                                et crédits,
@@ -201,7 +207,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_OFFICIEL` | Essais du menu : le serveur de Jouer, à la place de la partie officielle (par exemple `https://essai.exemple.fr`) | `https://srv.labatailledefrance.fr` |
 | `LBDF_MENU` | Essais du menu : `serveurs` l'ouvre sur la liste des serveurs, `editeur` sur celle de l'éditeur, `jouer` rejoint dès qu'il s'affiche ; au menu, `LBDF_DEPART` remplace la vue du fond (cadrage) | accueil |
 | `LBDF_PIXEL` | `0` coupe la passe pixel art | active |
-| `LBDF_EFFETS` | Les seuls effets du rendu allumés, séparés par des virgules (`bruit`, `relief`, `rugosite`, `ombres-douces`, `occlusion`, `liseres`, `diffusion`, `reflets`, `caustiques`, `houle`, `bloom`, `aces`, `herbes`) ; vide : aucun | ceux des options |
+| `LBDF_EFFETS` | Les seuls effets du rendu allumés, séparés par des virgules (`bruit`, `relief`, `rugosite`, `ombres-douces`, `occlusion`, `liseres`, `diffusion`, `reflets`, `caustiques`, `houle`, `bloom`, `aces`, `herbes`, `secousses`, `sang`) ; vide : aucun | ceux des options |
 | `LBDF_INTRO` | `0` saute l'introduction | affichée |
 | `LBDF_HEURE` | Heure UTC du ciel, en heures, côté client seulement | heure du serveur |
 | `LBDF_ORAGE` | Force de l'orage au point visé, de 0 à 1, côté client seulement | celle de la météo |
@@ -215,7 +221,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_OPTIONS` | `graphismes`, `effets`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
 | `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités en arrivant en partie et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
-| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` | `~/.cache`, `~/.config` |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, `pseudo`, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
 | `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
 

@@ -17,6 +17,7 @@ use crate::accostages::Accostages;
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
+use crate::pistes::{self, Choisi};
 use crate::reseau::Connection;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::transport::ALarguer;
@@ -25,6 +26,9 @@ use crate::transport::ALarguer;
 const A_BORD: &str = "À bord d'un véhicule : les débarquer d'abord, ou choisir toute leur formation (E).";
 /// Pourquoi des porteurs ne déchargent rien.
 const VIDES: &str = "Rien à décharger : aucun des porteurs choisis n'a de cargaison.";
+
+/// Colonnes du panneau des ordres sur un écran large : trois rangées, les commandes de tir comprises.
+pub(super) const COLONNES: u8 = 7;
 
 /// Largeur du panneau des ordres (px) pour `colonnes` boutons : eux, leurs écarts, ses marges et ses filets.
 pub(super) fn largeur(colonnes: u8) -> f32 {
@@ -78,6 +82,8 @@ struct Choix<'a> {
     a_bord: Vec<u32>,
     /// Un porteur de fret choisi a quelque chose à décharger.
     charge: bool,
+    /// Aéronefs choisis, vus ou non : ils se posent, et les avions posés décollent.
+    volants: Vec<Choisi<'a>>,
 }
 
 impl<'a> Choix<'a> {
@@ -110,6 +116,7 @@ impl<'a> Choix<'a> {
                 let vues = s.cargaisons.get(n);
                 vues.is_some_and(|x| !x.conteneurs.is_empty() || x.lots.iter().any(|(_, q)| *q > 0.0))
             }),
+            volants: pistes::choisis(s, choisis, &aeronefs),
             s,
             sel,
             unites,
@@ -129,6 +136,8 @@ impl<'a> Choix<'a> {
                 !self.navires.is_empty() || !self.trains.is_empty() || !self.dans_les_vehicules.is_empty()
             }
             Ordre::Monter => self.lointaines,
+            Ordre::SePoser => !self.volants.is_empty(),
+            Ordre::Decoller => !pistes::a_terre(self.volants.clone()).is_empty(),
             Ordre::Patrouiller => !self.navires.is_empty(),
             Ordre::Transborder => self.engins || self.porteur.is_some(),
             Ordre::Charger => self.cargo,
@@ -264,9 +273,23 @@ fn commander(
 ) {
     let (s, sel) = (choix.s, choix.sel);
     match o {
-        Ordre::Rejoindre | Ordre::Embarquer | Ordre::Decharger | Ordre::Approvisionner | Ordre::Securiser => {
-            viser(saisie, o, toast);
+        // Un second clic sur le bouton : chacun autour de sa piste.
+        Ordre::Decoller if saisie.viser == Some(o) => {
+            let Some(connection) = connection.filter(|_| s.status == ConnectionStatus::Connected) else { return };
+            let avions = pistes::a_terre(choix.volants.clone());
+            // Ceux qui volent déjà gardent leur ordre : à leur formation seulement s'ils sont tous à terre.
+            let tous = avions.len() == sel.selection.0.len();
+            let formation = if tous { formation_choisie(s, sel) } else { None };
+            saisie.abandonner();
+            envoyer(connection, pistes::decoller(&avions, &s.pistes, None), formation, toast);
         }
+        Ordre::Rejoindre
+        | Ordre::Embarquer
+        | Ordre::Decoller
+        | Ordre::SePoser
+        | Ordre::Decharger
+        | Ordre::Approvisionner
+        | Ordre::Securiser => viser(saisie, o, toast),
         Ordre::Decontaminer => decontaminer(saisie, toast),
         Ordre::Transborder => navette(sel, saisie, s, (choix.porteur, choix.largage), toast),
         Ordre::Charger if choix.cargo => fret::ouvrir(saisie, s, sel, toast),
@@ -298,7 +321,7 @@ mod tests {
     #[test]
     fn les_ordres_laissent_sa_place_a_la_minicarte() {
         for ecran in [1536.0, 1920.0, 3440.0] {
-            let droite = (GAUCHE + largeur(6)).min(ecran - a_droite(ecran));
+            let droite = (GAUCHE + largeur(COLONNES)).min(ecran - a_droite(ecran));
             assert!(droite <= ecran - 12.0 - MINICARTE && droite - GAUCHE >= largeur(4), "{ecran} : {droite}");
         }
         // Trop étroit pour les deux : les ordres d'abord.

@@ -364,6 +364,7 @@ pub(super) fn dessiner_tirs(
     };
     jets::tuyaux(state, &|p| pt(p) + Vec3::Z * TRACES, gizmos);
     jets.couler(state, serveur, |t, vers| bouche(t, vers, false), pt);
+    let avant = jets.relever(state.tick_unites);
     for (t, recu) in &state.tirs {
         let Some(c) = state.catalogue.as_ref() else { break };
         let (Some(arme), Some(m)) = (c.armes().get(usize::from(t.arme)), crate::state::munition_tir(c, t)) else {
@@ -378,6 +379,10 @@ pub(super) fn dessiner_tirs(
         let longueur = depart.distance(vers);
         if longueur < 0.5 {
             continue;
+        }
+        if *recu > avant {
+            let (bouche, touche) = (depart - pt(t.de), vers - pt(t.vers()));
+            jets.tirer(jets::Tire { tir: t, arme, munition: m, bouche, touche }, serveur, pt);
         }
         let dir = (vers - depart) / longueur;
         // Chemin parcouru depuis le départ du coup, à l'heure du serveur.

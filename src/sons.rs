@@ -25,7 +25,7 @@
 //!
 //! Volumes par catégorie (onglet « Son » des options, [`crate::options::Volumes`]) : le
 //! général, puis les effets (bataille, machines, zombies), l'ambiance (vent, mer, pluie,
-//! oiseaux, incendies, musique) et les alertes et l'interface ; le général à zéro coupe tout
+//! oiseaux, incendies, musique), l'interface et les alertes ; le général à zéro coupe tout
 //! le son. Sur la carte et le globe, seul le vent reste.
 //!
 //! Bevy décode un son avec un `unwrap()` : un fichier corrompu ferait tomber le
@@ -98,6 +98,8 @@ const MOTEUR: usize = 19;
 const REACTEUR: usize = 20;
 const ROTOR: usize = 21;
 
+/// Une parole plus vieille ne sonne pas (s) : le joueur vient d'arriver.
+const FRAICHE: u64 = 3;
 /// Ordres envoyés (`interface::envoyer`) : chaque nouvel ordre s'entend à la radio ([`radio`]).
 pub static ORDRES_ENVOYES: AtomicU64 = AtomicU64::new(0);
 /// Distance (m) au-delà de laquelle un tir s'entend lointain, puis une explosion.
@@ -314,6 +316,8 @@ struct SonsRes {
     alerte: Option<u64>,
     /// Dernier vote ouvert annoncé.
     vote: Option<u32>,
+    /// Dernière parole reçue.
+    parole: Option<u32>,
     /// Zombies proches et ceux qui chassent, au dernier état reçu (tick).
     rumeur: (u64, [usize; 2]),
     lances: Lances,
@@ -442,16 +446,16 @@ pub fn son_explosion(rayon: u16, incendiaire: bool, loin: bool) -> Vec<String> {
 }
 
 /// Sons de l'interface depuis l'image d'avant : `clic` sur un panneau ou un bouton, choix dans le monde, ordre donné ou sa
-/// réponse, nouvelle alerte, vote ouvert ; mis en attente à l'instant `maintenant` (s).
+/// réponse, parole d'un joueur, nouvelle alerte, vote ouvert, signal ; mis en attente à l'instant `maintenant` (s).
 fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool, maintenant: f32) {
     let mut sons = Vec::new();
     let choix = crate::designation::CHOIX.load(Ordering::Relaxed);
     if clic {
-        sons.push("interface-clic");
+        sons.push(("interface-clic", Canal::Interface));
     }
     if choix != s.choix {
         s.choix = choix;
-        sons.push("interface-clic");
+        sons.push(("interface-clic", Canal::Interface));
     }
     let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
     let ordre = ordres != s.ordres;
@@ -460,28 +464,31 @@ fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool, main
     let radio = s.radio.dire(maintenant, ordre, tirage);
     let derniere = etat.alertes.iter().map(|a| a.depuis).max();
     if derniere > s.alerte && s.alerte.is_some() {
-        sons.push("interface-alerte");
+        sons.push(("interface-alerte", Canal::Alertes));
     }
     // Celles d'avant l'arrivée du joueur ne sonnent pas.
     s.alerte = s.alerte.max(derniere).or(Some(0));
     let ouvert = etat.votes.iter().filter(|v| v.etat == EtatVote::EnCours).map(|v| v.numero).max();
     if ouvert > s.vote {
-        sons.push("interface-vote");
+        sons.push(("interface-vote", Canal::Alertes));
     }
     // Une autre partie reprend ses votes au début.
     s.vote = if etat.votes.is_empty() { None } else { s.vote.max(ouvert) };
-    let sons = sons.into_iter().map(|n| (vec![n.to_owned()], 0.5));
-    for (noms, volume) in sons.chain(radio.map(|r| (r, radio::VOLUME))) {
+    // Dites avant l'arrivée du joueur, elles ne sonnent pas non plus.
+    let tick = etat.tick.unwrap_or_default();
+    let dites = etat.discussion.recentes(tick, FRAICHE).filter(|p| s.parole.is_none_or(|n| p.numero > n));
+    let (paroles, signaux) = dites.fold((0, 0), |(p, s), x| if x.lieu.is_some() { (p, s + 1) } else { (p + 1, s) });
+    if paroles > 0 {
+        sons.push(("interface-clic", Canal::Interface));
+    }
+    if signaux > 0 {
+        sons.push(("interface-vote", Canal::Alertes));
+    }
+    s.parole = etat.discussion.0.last().map(|p| p.numero);
+    let sons = sons.into_iter().map(|(n, canal)| (vec![n.to_owned()], 0.5, canal));
+    for (noms, volume, canal) in sons.chain(radio.map(|r| (r, radio::VOLUME, Canal::Interface))) {
         s.choisir(&noms, None);
-        s.attente.push(Attente {
-            t: maintenant,
-            noms,
-            rang: None,
-            volume,
-            vitesse: 1.0,
-            canal: Canal::Interface,
-            cote: None,
-        });
+        s.attente.push(Attente { t: maintenant, noms, rang: None, volume, vitesse: 1.0, canal, cote: None });
     }
 }
 

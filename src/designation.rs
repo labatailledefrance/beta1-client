@@ -33,6 +33,8 @@ use crate::terrain::Terrain;
 use crate::textes::minuscule;
 use crate::vue::Vue;
 
+mod vols;
+
 /// Clics qui ont choisi quelque chose dans le monde, sans donner d'ordre : chacun a son son.
 pub static CHOIX: AtomicU64 = AtomicU64::new(0);
 
@@ -69,6 +71,10 @@ pub enum Geste {
     Embarquer,
     /// Se poser sur un pont d'envol.
     Apponter,
+    /// Se poser sur cette piste, ou là pour un hélicoptère (B-07).
+    SePoser,
+    /// Décoller et tourner autour de cette piste (B-07).
+    Decoller,
     /// Entrer dans un bâtiment.
     Entrer,
     /// Se tenir au treuil au-dessus d'un bâtiment (D-03).
@@ -159,6 +165,8 @@ impl Geste {
             Geste::Consulter => "Encyclopédie",
             Geste::Embarquer => "Embarquer",
             Geste::Apponter => "Se poser sur le pont",
+            Geste::SePoser => "Se poser ici",
+            Geste::Decoller => "Décoller et tourner ici",
             Geste::Entrer => "Entrer",
             Geste::Treuiller => "Se tenir au-dessus du toit",
             Geste::Poster => "Se poster en haut",
@@ -456,17 +464,12 @@ impl<'a> Contexte<'a> {
                 .map(|(v, _)| v.numero),
         );
         // Sur un navire à pont d'envol, les hélicoptères choisis vont s'y poser, et les avions
-        // embarqués sur un porte-avions.
-        if let Some(n) = selection::pont_sous(p, &self.state.navires, c, self.rayon, |n| self.ex.position(n)) {
-            let avions = self
-                .state
-                .navires
-                .iter()
-                .find(|x| x.numero == n)
-                .and_then(|x| c?.navires().get(usize::from(x.genre))?.pont.as_ref())
-                .is_some_and(|p| p.avions);
-            selection::apponter(&mut o, &self.aeronefs, c, n, avions);
+        // embarqués sur un porte-avions ; ceux qu'on ne voit que de loin aussi.
+        let volants = self.volants_de_loin();
+        if !volants.is_empty() {
+            o.push((volants.clone(), Consigne::Rejoindre { but: p }));
         }
+        self.apponter(&mut o, p);
         // Sur un navire ou un train à quai, les unités au sol montent à bord ; sur un autre, elles restent où elles
         // sont.
         match bord {
@@ -489,7 +492,7 @@ impl<'a> Contexte<'a> {
         // les unités choisies de loin, ou encore à bord ; pas les engins de débarquement que la haute mer en sépare.
         let retenus: Vec<u32> = self.separes(p).into_iter().filter(|x| x.1).map(|x| x.0).collect();
         for mut n in [self.navires_choisis(), self.lointaines(), self.embarquees()] {
-            n.retain(|x| !retenus.contains(x));
+            n.retain(|x| !retenus.contains(x) && !volants.contains(x));
             o.push((n, Consigne::Rejoindre { but: p }));
         }
         // Les trains choisis vont à la gare d'ici ; ailleurs, ils restent sur leurs voies.
@@ -605,13 +608,12 @@ impl<'a> Contexte<'a> {
     fn special(&self, p: Pos) -> Option<(Geste, Objet)> {
         let ordres = self.droit(p);
         let chantier = || crate::constructions::chantier_sous(self.state, p);
-        let volent = |qui: &[u32]| self.aeronefs.iter().any(|a| qui.contains(&a.numero));
         ordres.iter().find_map(|(qui, o)| match *o {
             Consigne::Embarquer { vehicule } => {
-                Some((if volent(qui) { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
+                Some((if self.volent(qui) { Geste::Apponter } else { Geste::Embarquer }, Objet::Numero(vehicule)))
             }
             Consigne::Entrer { tile, batiment } => {
-                let geste = if volent(qui) { Geste::Treuiller } else { Geste::Entrer };
+                let geste = if self.volent(qui) { Geste::Treuiller } else { Geste::Entrer };
                 Some((geste, Objet::Contour(self.terrain.contour(tile, batiment)?)))
             }
             Consigne::Poster { .. } => Some((Geste::Poster, self.emprise(&crate::postes::tour_sous(self.state, p)?))),
@@ -747,6 +749,9 @@ impl<'a> Contexte<'a> {
                 _ => Objet::Sol(p),
             };
             return Prevision::gauche(Geste::Decharger, objet);
+        }
+        if let Some(vol) = self.prevoir_vol(p) {
+            return vol;
         }
         let special = self.special(p);
         match saisie.viser {
@@ -1032,6 +1037,9 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
                 g.linestrip(crate::trains::contour(&bouts, au_moins.max(1.5) * marge), couleur);
             } else if let Some(m) = state.munitions.iter().find(|m| m.numero == *n) {
                 cercle(ici(m.pos) + h, selection::RAYON_MUNITION / 2.0);
+            } else if let Some(x) = state.positions.iter().find(|x| x.numero == *n) {
+                // Au loin : son icône.
+                cercle(ici(x.pos()), PIXELS * 2.0 * v.echelle);
             }
         }
         Objet::Depot(n) => {

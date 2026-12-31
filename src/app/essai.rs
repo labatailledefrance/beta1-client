@@ -46,6 +46,8 @@ use beta1_common::protocol::{
 };
 
 use super::*;
+use crate::cinema::Cinema;
+use crate::cinema::realisateur::Realisateur;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
 use crate::interface::menu::essai::voile;
 use crate::options::{Action, Touches};
@@ -522,7 +524,10 @@ impl Banc {
 
     /// Le jeu s'ouvre sans rien attendre des données.
     fn commencer(&mut self) {
-        self.app.world_mut().resource_mut::<ChargementRes>().0.ferme = true;
+        let monde = self.app.world_mut();
+        monde.resource_mut::<ChargementRes>().0.ferme = true;
+        // L'écran du chargement a coupé les traits ; la fin de l'introduction, passée ici, les rend.
+        monde.resource_mut::<GizmoConfigStore>().config_mut::<DefaultGizmoConfigGroup>().0.enabled = true;
         self.passer_les_ecrans();
     }
 
@@ -720,9 +725,13 @@ fn une_partie_tourne_et_toutes_ses_touches_repondent() {
                     b.app.world_mut().write_message(Choisir { unites, oublier_edifice: true });
                     b.touche(k, quand);
                     b.images(2, quand);
-                    // Le mode cinéma cache l'interface : une autre pression la rend.
-                    if a == Action::Cinema {
+                    // Le mode cinéma cache l'interface, la caméra de combat aussi : une autre pression la rend.
+                    if b.monde().resource::<Cinema>().actif {
                         b.touche(k, quand);
+                    }
+                    // Le champ qu'elle ouvre garderait les suivantes.
+                    if a == Action::Signaler {
+                        b.touche(KeyCode::Escape, quand);
                     }
                 }
             }
@@ -914,6 +923,39 @@ fn un_combat_dans_brest_se_rejoue() {
         let refaits = scene::refaits(&b);
         assert!(refaits.is_empty(), "préparés de nouveau à chaque image : {refaits:?}");
         assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
+    });
+}
+
+/// La caméra de combat : une touche, et le combat de Brest se filme plan après plan, sans l'interface ; Échap rend la main.
+#[test]
+fn le_combat_de_brest_se_filme() {
+    let (Some(tiles), Some(messages)) = (brest::publication(), partie::messages("combat")) else { return };
+    dans_un_fil(move || {
+        let (mut b, _donnees, messages) = combat(tiles, messages);
+        let plan = |b: &Banc| b.monde().resource::<Realisateur>().plan();
+        let touche = b.monde().resource::<Touches>().de(Action::CameraDeCombat)[0].unwrap();
+        let mut plans = Vec::new();
+        for (k, lot) in messages.chunks(messages.len().div_ceil(24)).enumerate() {
+            let quand = format!("combat filmé, {k} sur 24");
+            b.derouler(lot.iter().cloned(), &quand);
+            if plan(&b).is_none() {
+                b.touche(touche, &quand);
+            }
+            let Some(debut) = plan(&b) else { continue };
+            assert!(b.monde().resource::<Cinema>().actif, "{quand} : l'interface reste");
+            let v = b.monde().resource::<VueRes>().0.as_ref().unwrap();
+            assert!(v.distance(ECRAN.y) < 400.0, "{quand} : la caméra est restée au loin");
+            b.dessiner(1, &quand);
+            if plans.last() != Some(&debut) {
+                plans.push(debut);
+            }
+        }
+        assert!(plans.len() >= 4, "le combat ne se filme pas : {plans:?}");
+        if plan(&b).is_some() {
+            b.touche(KeyCode::Escape, "la main rendue");
+            b.images(2, "la main rendue");
+        }
+        assert!(plan(&b).is_none() && !b.monde().resource::<Cinema>().actif && !b.menu_ouvert());
     });
 }
 

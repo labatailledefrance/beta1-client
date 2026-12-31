@@ -70,6 +70,8 @@ pub(crate) struct Description {
     /// Ce qu'il est : (quoi, combien).
     pub lignes: Vec<(&'static str, String)>,
     pub stocks: Vec<Stocks>,
+    /// Son numéro, si c'est un chantier : il se supprime.
+    pub chantier: Option<u32>,
 }
 
 /// Ce qu'il y a dans un dépôt de l'édifice.
@@ -303,6 +305,7 @@ fn de_la_construction(
         nom: m.textes.nom_construction(c, v.genre),
         entree: Some(entree(Rubrique::Constructions, v.genre)),
         modele: Sujet::construction(c, s.affichage.as_ref(), v.genre),
+        chantier: (!vue.batie()).then_some(v.numero),
         ..Description::default()
     };
     if Ouvrage::de(v).is_some() {

@@ -15,8 +15,10 @@ use crate::communes::CommunesRes;
 use crate::edifice::{self, Description, Edifice};
 use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::fumee::Foyers;
+use crate::organigramme::arbre::Noeud;
 use crate::renvois;
 use crate::terrain::Terrain;
+use beta1_common::catalogue::IdCommandement;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Tache, UniteVue};
 
@@ -42,6 +44,8 @@ pub(super) struct ModeleSelection {
     pub(super) ordre: Option<&'static str>,
     /// Nom de la formation choisie, si la sélection en est une (D-01).
     pub(super) formation: Option<String>,
+    /// Ce qui commande les choisies, du plus proche au sommet (D-01).
+    pub(super) hierarchie: Vec<Superieur>,
     /// Formations à bord des navires choisis (G-06).
     pub(super) a_bord: Option<String>,
     /// Colons des navires choisis (A-15).
@@ -66,6 +70,14 @@ pub(super) struct ModeleSelection {
     pub(super) levables: Vec<crate::mobilisation::Levable>,
 }
 
+/// Un échelon au-dessus de la sélection : son nom, et la formation qu'un clic choisit ; `None` : un commandement, qui range
+/// sans se commander.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Superieur {
+    nom: String,
+    formation: Option<u32>,
+}
+
 /// Lignes au plus de la fiche d'un contenant.
 pub(super) const FICHE_LIGNES: usize = 12;
 
@@ -76,6 +88,8 @@ pub(super) enum BoutonFiche {
     Ordres(Vec<(Vec<u32>, Consigne)>, &'static str),
     /// Choisit cette unité (occupant d'un bâtiment : elle est dans le monde, à sa porte).
     Choisir(u32),
+    /// Choisit cette formation entière, au-dessus de la sélection.
+    Formation(u32),
     /// Commence l'ordre d'installer les colons des navires choisis, ou d'aller en chercher (A-15).
     Installer,
     /// Ouvre le panneau de fret des navires choisis (D-03).
@@ -85,6 +99,9 @@ pub(super) enum BoutonFiche {
     /// Commence l'ordre de lever cette formation parmi les colons des environs (A-18).
     Mobiliser(u16),
 }
+
+/// Bouton de la fiche d'un chantier : il disparaît aussitôt, et rend ce qu'il a reçu.
+const SUPPRIMER: &str = "Supprimer le chantier";
 
 /// Formations à bord d'un navire nommées dans le panneau ; les autres sont comptées.
 pub(super) const FORMATIONS_A_BORD: usize = 8;
@@ -182,6 +199,7 @@ pub(super) fn selection(
         }
         let des_armes = |nom: &str| renvois::de_l_arme(s.catalogue.as_ref()?, sel.textes.as_ref()?, nom);
         en_tete(p, &m, &symboles, &des_armes);
+        hierarchie(p, &m.hierarchie);
         etat(p, &m);
         if let Some((nom, detail)) = ordre {
             en_cours(p, nom, detail);
@@ -240,6 +258,35 @@ fn en_tete(p: &mut ChildSpawnerCommands, m: &ModeleSelection, symboles: &Symbole
                 jauge(a, &nom, p, des_armes(&nom));
             }
         });
+    });
+}
+
+/// Ce qui commande les choisies, jusqu'au sommet : un bouton par formation, un simple nom par commandement ; la suite passe
+/// à la ligne.
+fn hierarchie(p: &mut ChildSpawnerCommands, superieurs: &[Superieur]) {
+    if superieurs.is_empty() {
+        return;
+    }
+    let rangee = Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: px(6),
+        row_gap: px(3),
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    p.spawn(rangee).with_children(|l| {
+        l.spawn(texte("Relève de :", 17.0, DOUX));
+        for (k, x) in superieurs.iter().enumerate() {
+            if k > 0 {
+                l.spawn(texte("›", 17.0, DOUX));
+            }
+            match x.formation {
+                Some(f) => bouton_fiche(l, &x.nom, BoutonFiche::Formation(f)),
+                None => {
+                    l.spawn(texte(x.nom.clone(), 17.0, PAPIER));
+                }
+            }
+        }
     });
 }
 
@@ -349,6 +396,27 @@ fn sante(p: &mut ChildSpawnerCommands, x: Option<&commandement::ResumeSante>, fu
     }
 }
 
+/// Ce qui commande la sélection ([`crate::organigramme::Organigramme::hierarchie`]) ; `choisie` : la formation qu'elle est
+/// toute.
+fn superieurs(
+    s: &crate::state::ClientState,
+    sel: &SelectionRes,
+    textes: &crate::textes::Textes,
+    choisie: Option<u32>,
+) -> Vec<Superieur> {
+    let c = s.catalogue.as_ref();
+    let superieur = |n: Noeud| {
+        Some(match n {
+            Noeud::Formation(f) => Superieur { nom: s.nom_de_formation(textes, f, false), formation: Some(f) },
+            Noeud::Commandement(k) => {
+                let x = c?.commandement(IdCommandement(k))?;
+                Superieur { nom: organigramme::nom_du_commandement(textes, x), formation: None }
+            }
+        })
+    };
+    s.organigramme.hierarchie(&sel.selection.0, choisie, c).into_iter().filter_map(superieur).collect()
+}
+
 /// Modèle du panneau pour la sélection `sel`, et le nom et le détail de son ordre en cours.
 fn modele(
     s: &crate::state::ClientState,
@@ -394,6 +462,7 @@ fn modele(
         Edifice::Batiment(t, id) => Some((t, id)),
         Edifice::Construction(..) => None,
     });
+    let (choisie, formation) = formation_choisie(s, sel).unzip();
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, (c, s.affichage.as_ref()), &textes);
@@ -442,7 +511,8 @@ fn modele(
         vehicules: crate::depannage::etat(&sel.selection, &unites, c),
         instruction: crate::instruction::etat(&sel.selection, &unites, &lieux.camps(s), c, &textes),
         ordre: ordre.as_ref().map(|o| o.0),
-        formation: formation_choisie(s, sel).map(|(_, nom)| nom),
+        formation,
+        hierarchie: superieurs(s, sel, &textes, choisie),
         a_bord: commandement::navires::formations_a_bord(
             &sel.selection,
             &s.organigramme,
@@ -739,6 +809,12 @@ fn ecrire_edifice(p: &mut ChildSpawnerCommands, d: &Description) {
                     });
                 }
             });
+            if let Some(numero) = d.chantier {
+                let quoi = Consigne::Demonter { constructions: vec![numero], annuler: false };
+                c.spawn(Node::default()).with_children(|l| {
+                    bouton_fiche(l, SUPPRIMER, BoutonFiche::Ordres(vec![(Vec::new(), quoi)], SUPPRIMER));
+                });
+            }
             if d.entree.is_some() {
                 c.spawn(texte("Alt + clic : l'encyclopédie", 15.0, DOUX));
             }
@@ -804,13 +880,13 @@ pub(super) fn bouton_fiche(p: &mut ChildSpawnerCommands, nom: &str, action: Bout
     ));
 }
 
-/// Clic sur un bouton de la fiche : choisir un occupant, ou en faire sortir.
+/// Clic sur un bouton de la fiche : choisir un occupant ou une formation, ou en faire sortir.
 pub(super) fn fiche_cliquee(
     connection: Option<NonSend<Connection>>,
-    souris: Res<ButtonInput<MouseButton>>,
+    (souris, state): (Res<ButtonInput<MouseButton>>, Res<StateRes>),
     mut choisir: MessageWriter<crate::app::Choisir>,
     mut saisir: MessageWriter<saisie::Saisir>,
-    mut toast: ResMut<Toast>,
+    (mut toast, mut suivi): (ResMut<Toast>, ResMut<Suivi>),
     mut boutons: Query<(&BoutonFiche, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
     let mut clic = None;
@@ -828,6 +904,11 @@ pub(super) fn fiche_cliquee(
         Some(BoutonFiche::Choisir(n)) => {
             choisir.write(crate::app::Choisir { unites: std::iter::once(n).collect(), oublier_edifice: true });
         }
+        Some(BoutonFiche::Formation(f)) => {
+            suivi.0 = None;
+            choisir.write(crate::app::Choisir { unites: state.0.organigramme.unites(f), oublier_edifice: true });
+            crate::designation::choix_fait();
+        }
         Some(BoutonFiche::Fret) => {
             saisir.write(saisie::Saisir::Fret);
         }
@@ -844,7 +925,11 @@ pub(super) fn fiche_cliquee(
             let Some(c) = &connection else { return };
             let n: usize = ordres.iter().map(|(u, _)| u.len()).sum();
             envoyer(c, ordres, None, &mut toast);
-            toast.montrer(format!("{nom} — {}", if n > 1 { format!("{n} unités") } else { "1 unité".to_owned() }));
+            toast.montrer(match n {
+                0 => nom.to_owned(),
+                1 => format!("{nom} — 1 unité"),
+                _ => format!("{nom} — {n} unités"),
+            });
         }
         None => {}
     }
