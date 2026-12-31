@@ -474,7 +474,7 @@ fn connecter(app: &mut App, jeu: bool, partie: bool) {
             crate::communes::CommunesPlugin,
             crate::controle::ControlePlugin,
             (crate::colons::ColonsPlugin, crate::passants::PassantsPlugin),
-            (crate::occupes::OccupesPlugin, crate::soutien::SoutienPlugin),
+            (crate::occupes::OccupesPlugin, crate::soutien::SoutienPlugin, crate::places::PlacesPlugin),
             crate::lueurs::LueursPlugin,
             (crate::meteo_carte::MeteoCartePlugin, crate::installations::InstallationsPlugin),
             crate::apercus::ApercusPlugin,

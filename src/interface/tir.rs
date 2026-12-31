@@ -330,7 +330,7 @@ pub(super) fn regler(
     let armes = tireurs(s, &sel);
     let max = armes.values().map(|x| x.1).fold(0.0, f32::max);
     // La liste des lots couvre la barre : ni survol ni clic au travers.
-    let survol = noeuds.survole().filter(|_| !(saisie.choisir_lot || saisie.fret.is_some()));
+    let survol = noeuds.survole().filter(|_| !saisie.couvre_les_ordres());
     r.bulle = survol.map(|(b, _)| aide(b));
     let clic = survol.filter(|_| souris.just_pressed(MouseButton::Left) && max > 0.0).map(|(b, _)| b);
     if clic == Some(BoutonTir::Piste) {

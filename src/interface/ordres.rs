@@ -21,6 +21,11 @@ use crate::reseau::Connection;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::transport::ALarguer;
 
+/// Pourquoi des hommes à bord ne suivent pas cet ordre.
+const A_BORD: &str = "À bord d'un véhicule : les débarquer d'abord, ou choisir toute leur formation (E).";
+/// Pourquoi des porteurs ne déchargent rien.
+const VIDES: &str = "Rien à décharger : aucun des porteurs choisis n'a de cargaison.";
+
 /// Ce qui est choisi, vu ou non, et ce que la barre peut en faire.
 struct Choix<'a> {
     s: &'a ClientState,
@@ -45,6 +50,12 @@ struct Choix<'a> {
     embarque: bool,
     /// Un navire choisi a un canon.
     canon: bool,
+    /// Des choisies sont à bord d'un véhicule ou d'un aéronef.
+    dans_les_vehicules: Vec<u32>,
+    /// Celles qui sont à bord, si toute la sélection est une formation : elles font son ordre.
+    a_bord: Vec<u32>,
+    /// Un porteur de fret choisi a quelque chose à décharger.
+    charge: bool,
 }
 
 impl<'a> Choix<'a> {
@@ -71,6 +82,12 @@ impl<'a> Choix<'a> {
             cargo: !crate::fret::cargos(s, choisis).is_empty(),
             embarque: a_quai || crate::transport::a_portee(s, &sel.selection, &unites),
             canon: c.is_some_and(|c| !crate::soutes::canons(c, &flotte, choisis).is_empty()),
+            dans_les_vehicules: s.a_bord_de_vehicules(choisis),
+            a_bord: s.a_bord_en_formation(choisis),
+            charge: commandement::porteurs_fret(&sel.selection, &unites, &aeronefs, c).iter().any(|n| {
+                let vues = s.cargaisons.get(n);
+                vues.is_some_and(|x| !x.conteneurs.is_empty() || x.lots.iter().any(|(_, q)| *q > 0.0))
+            }),
             s,
             sel,
             unites,
@@ -83,18 +100,32 @@ impl<'a> Choix<'a> {
     /// Cet ordre leur est possible, ou pourquoi il ne l'est pas.
     fn possible(&self, o: Ordre) -> Result<(), &'static str> {
         let autrement = match o {
-            Ordre::Rejoindre | Ordre::Tenir => !self.navires.is_empty() || !self.trains.is_empty() || self.lointaines,
-            Ordre::Debarquer => !self.navires.is_empty() || !self.trains.is_empty(),
+            Ordre::Rejoindre | Ordre::Tenir => {
+                !self.navires.is_empty() || !self.trains.is_empty() || self.lointaines || !self.a_bord.is_empty()
+            }
+            Ordre::Debarquer => {
+                !self.navires.is_empty() || !self.trains.is_empty() || !self.dans_les_vehicules.is_empty()
+            }
+            Ordre::Monter => self.lointaines,
             Ordre::Patrouiller => !self.navires.is_empty(),
             Ordre::Transborder => self.engins || self.porteur.is_some(),
             Ordre::Charger => self.cargo,
             Ordre::Embarquer => self.embarque,
             Ordre::MissionDeFeu => self.canon,
-            Ordre::Securiser => self.lointaines,
+            Ordre::Securiser => self.lointaines || !self.a_bord.is_empty(),
             _ => false,
         };
         if autrement {
             return Ok(());
+        }
+        if self.sel.selection.0.iter().all(|n| self.dans_les_vehicules.contains(n))
+            && !self.dans_les_vehicules.is_empty()
+        {
+            return Err(A_BORD);
+        }
+        if o == Ordre::Decharger && !self.charge {
+            commandement::possible(o, &self.sel.selection, &self.unites, &self.aeronefs, self.s.catalogue.as_ref())?;
+            return Err(VIDES);
         }
         commandement::possible(o, &self.sel.selection, &self.unites, &self.aeronefs, self.s.catalogue.as_ref())
     }
@@ -102,7 +133,7 @@ impl<'a> Choix<'a> {
     /// Ceux à qui s'adresse l'ordre Débarquer.
     fn contenants(&self) -> Vec<u32> {
         let mut n = self.sel.selection.contenants(&self.unites, &self.aeronefs);
-        n.extend(self.navires.iter().chain(&self.trains).copied());
+        n.extend(self.navires.iter().chain(&self.trains).chain(&self.dans_les_vehicules).copied());
         n.sort_unstable();
         n
     }
@@ -164,8 +195,7 @@ pub(super) fn ordres(
 ) {
     let choix = Choix::de(&state.0, &sel, &accostages);
     let mut survol = None;
-    // La liste des lots couvre la barre : ni survol ni clic au travers.
-    let couverte = saisie.choisir_lot || saisie.fret.is_some();
+    let couverte = saisie.couvre_les_ordres();
     for (b, r, mut fond, mut bord) in &mut boutons {
         let dessus = r.cursor_over() && !couverte;
         let ok = choix.possible(b.0);
@@ -212,7 +242,9 @@ fn commander(
 ) {
     let (s, sel) = (choix.s, choix.sel);
     match o {
-        Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Securiser => viser(saisie, o, toast),
+        Ordre::Rejoindre | Ordre::Embarquer | Ordre::Decharger | Ordre::Approvisionner | Ordre::Securiser => {
+            viser(saisie, o, toast);
+        }
         Ordre::Decontaminer => decontaminer(saisie, toast),
         Ordre::Transborder => navette(sel, saisie, s, (choix.porteur, choix.largage), toast),
         Ordre::Charger if choix.cargo => fret::ouvrir(saisie, s, sel, toast),
@@ -222,13 +254,14 @@ fn commander(
         Ordre::Frapper => patrouillage.commencer_frappe(toast),
         Ordre::Larguer => patrouillage.commencer_largage(&ALarguer::de(s, sel), toast),
         Ordre::MissionDeFeu => patrouillage.commencer_feu(toast),
-        Ordre::Tenir | Ordre::Debarquer => {
+        Ordre::Tenir | Ordre::Debarquer | Ordre::Monter => {
             let Some(connection) = connection.filter(|_| s.status == ConnectionStatus::Connected) else { return };
             if o == Ordre::Debarquer && debarquer_navire(sel, saisie, (s, accostages), toast) {
                 return;
             }
             let ordre = match o {
                 Ordre::Tenir => (sel.selection.numeros(), Consigne::Tenir),
+                Ordre::Monter => (sel.selection.numeros(), Consigne::Monter),
                 _ => (choix.contenants(), Consigne::Debarquer),
             };
             envoyer(connection, vec![ordre], formation_choisie(s, sel), toast);

@@ -163,6 +163,8 @@ mod charte;
 mod ciel_rendu;
 /// Constructions : chantiers et constructions bâties, fantôme de l'affichage Construction.
 mod constructions;
+// L'interface seule le montre.
+mod contenu;
 /// Vue contrôle par commune et totaux du bandeau.
 mod controle;
 /// Couche des ponts touchés, des cratères et des épaves qui coupent une route.
@@ -219,6 +221,8 @@ mod occupes;
 /// Foudre et tonnerre.
 mod orages;
 mod pixel;
+/// Places libres au-dessus des véhicules, tant qu'on choisit où embarquer.
+mod places;
 mod plein_ecran;
 /// Ce que chaque port peut recevoir, sur la carte.
 mod ports;

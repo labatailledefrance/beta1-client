@@ -92,6 +92,8 @@ pub enum Geste {
     Enterrer,
     /// Livrer le lot choisi.
     Livrer,
+    /// Y décharger toute la cargaison.
+    Decharger,
     /// Tenir ce groupe ravitaillé.
     Ravitailler,
     /// Passer la cargaison à ce véhicule.
@@ -165,6 +167,7 @@ impl Geste {
             Geste::Incinerer => "S'affecter à l'incinérateur",
             Geste::Enterrer => "S'affecter à la fosse commune",
             Geste::Livrer => "Livrer ici",
+            Geste::Decharger => "Décharger ici",
             Geste::Ravitailler => "Ravitailler ce groupe",
             Geste::Transvaser => "Lui passer la cargaison",
             Geste::Depanner => "Dépanner",
@@ -377,14 +380,15 @@ impl<'a> Contexte<'a> {
         selection::lointaines(&self.sel.selection, proches, &self.state.de_loin())
     }
 
-    /// Unités choisies encore à bord d'un navire (G-06), si toute la sélection est une formation : elle fera son ordre
-    /// une fois à terre. Des hommes pris un par un, eux, ne le recevraient pas.
+    /// Unités choisies à bord d'un navire (G-06), d'un véhicule ou d'un aéronef, si toute la sélection est une formation :
+    /// elle fera son ordre avec les autres, ou une fois à terre.
     pub fn embarquees(&self) -> Vec<u32> {
-        let a_bord = self.state.embarquees(&self.sel.selection.0);
-        if a_bord.is_empty() || self.state.organigramme.choisie(&self.sel.selection.0).is_none() {
-            return Vec::new();
-        }
-        a_bord.into_values().flatten().collect()
+        self.state.a_bord_en_formation(&self.sel.selection.0)
+    }
+
+    /// Où déchargent les porteurs choisis, d'un clic en `p` : un dépôt, ou le sol.
+    pub fn ou_decharger(&self, p: Pos) -> Destination {
+        commandement::destination(p, &self.state.depots, &[], self.rayon)
     }
 
     /// Navires choisis que la haute mer sépare de `p` (G-01), à flot ou déjà au large : leur numéro, et s'ils sont
@@ -733,6 +737,13 @@ impl<'a> Contexte<'a> {
                 None => Prevision::gauche(Geste::Mobiliser, self.logements(p)),
             };
         }
+        if saisie.viser == Some(Ordre::Decharger) {
+            let objet = match self.ou_decharger(p) {
+                Destination::Depot(n) => Objet::Depot(n),
+                _ => Objet::Sol(p),
+            };
+            return Prevision::gauche(Geste::Decharger, objet);
+        }
         let special = self.special(p);
         match saisie.viser {
             Some(Ordre::Embarquer) => {
@@ -905,7 +916,7 @@ impl<'a> Contexte<'a> {
             unites(&mut v, &commandement::vehicules_fret(&sel.selection, &self.unites, c));
         } else if saisie.transvaser {
             v.extend(self.receveurs().into_iter().map(|(n, q)| (q.distance(p), Objet::Numero(n))));
-        } else if saisie.choisir_lot {
+        } else if saisie.choisir_lot || saisie.viser == Some(Ordre::Decharger) {
             depots(&mut v);
         } else if saisie.transborder == Transbordement::Navire {
             let par_les_airs = self.par_les_airs();

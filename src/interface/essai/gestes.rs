@@ -4,11 +4,12 @@
 use beta1_common::catalogue::Echelon;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    CONSIGNE_TENIR, ConsigneTir, ConsigneTirVue, DepotVue, Destination, FormationVue, ModeTir, Plages, PositionVue,
-    Sorte, UniteVue,
+    CONSIGNE_TENIR, ConsigneTir, ConsigneTirVue, DepotVue, Destination, Disposition, FormationVue, ModeTir, Plages,
+    PositionVue, Sorte, UniteVue,
 };
 
 use super::*;
+use crate::interface::dispositions::BoutonDisposition;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::interface::tir::BoutonTir;
 use crate::positions::{Amas, IconesCarte};
@@ -196,7 +197,11 @@ fn l_echelon_superieur_se_choisit_d_une_touche() {
             }
         };
         let partis: Vec<(u32, Consigne)> = b.ordres().into_iter().filter_map(ordre).collect();
-        let au_groupe = matches!(&partis[..], [(1, Consigne::Rejoindre { but })] if but.distance(sol()) < PRES);
+        let serres = Disposition::Groupee;
+        let au_groupe = matches!(
+            &partis[..],
+            [(1, Consigne::Former { but, disposition })] if *disposition == serres && but.distance(sol()) < PRES
+        );
         assert!(au_groupe, "{partis:?}");
 
         presser_touche(&mut b, Action::EchelonSuperieur, quand);
@@ -245,10 +250,39 @@ fn un_clic_donne_a_l_ordre_sa_cible() {
     dans_un_fil(|| {
         let mut b = devant_brest();
         let ici = |voulu: Pos| move |p: &Pos| p.distance(voulu) < PRES;
-        let parti = donner(&mut b, &[1, 2, 3], |b| ordonner(b, Ordre::Rejoindre), sol(), "rejoindre");
-        verifier(&parti, &[1, 2, 3], |c| matches!(c, Consigne::Rejoindre { but } if ici(sol())(but)));
+        // Au-dessus du menu des dispositions (D-01) ; celle qu'on y choisit reste pour les ordres suivants.
+        let la = BREST.offset([10.0, 20.0]);
+        let en_cercle = |b: &mut Banc| {
+            ordonner(b, Ordre::Rejoindre);
+            b.presser::<BoutonDisposition>(|x| x.0 == Disposition::Cercle, "en cercle");
+        };
+        let rejoindre = |b: &mut Banc| ordonner(b, Ordre::Rejoindre);
+        let facons: [(&str, Geste); 2] = [("en cercle", &en_cercle), ("de même", &rejoindre)];
+        for (quand, armer) in facons {
+            let parti = donner(&mut b, &[1, 2, 3], armer, la, quand);
+            verifier(
+                &parti,
+                &[1, 2, 3],
+                |c| matches!(c, Consigne::Former { but, disposition: Disposition::Cercle } if ici(la)(but)),
+            );
+        }
+        let parti = donner(&mut b, &[1], rejoindre, la, "seule");
+        verifier(&parti, &[1], |c| matches!(c, Consigne::Rejoindre { but } if ici(la)(but)));
+        // Chacun dans son véhicule : rien à viser.
+        situer(&mut b, Affichage::Commandement, &[1, 2], "monter");
+        b.ordres();
+        ordonner(&mut b, Ordre::Monter);
+        verifier(&donnes(&b), &[1, 2], |c| *c == Consigne::Monter);
+        assert!(!saisie(&b).en_saisie());
 
-        let parti = donner(&mut b, &[1, 2], |b| ordonner(b, Ordre::Embarquer), sol(), "embarquer");
+        let places = |b: &mut Banc| vus::<With<Text>>(b).into_iter().any(|x| x.0 == "9 places");
+        assert!(!places(&mut b), "les places ne se disent que pour embarquer");
+        let embarquer = |b: &mut Banc| {
+            ordonner(b, Ordre::Embarquer);
+            b.images(3, "embarquer");
+            assert!(places(b), "celles du véhicule de combat");
+        };
+        let parti = donner(&mut b, &[1, 2], embarquer, sol(), "embarquer");
         assert_eq!((parti.len(), saisie(&b).viser), (0, Some(Ordre::Embarquer)), "rien où monter : il attend encore");
         cliquer_en(&mut b, MouseButton::Left, unite(5), "embarquer");
         verifier(&donnes(&b), &[1, 2], |c| *c == Consigne::Embarquer { vehicule: 5 });
@@ -284,25 +318,48 @@ fn un_clic_donne_a_l_ordre_sa_cible() {
     });
 }
 
-/// Un lot se choisit dans la liste, son dépôt d'un clic dans le monde ; reste à dire où il va.
+/// Un lot se choisit dans la liste, son dépôt d'un clic dans le monde : chargé, il reste à bord. Décharger est un autre
+/// ordre ; seule la navette, qui recommence sans fin, demande aussitôt où livrer.
 #[test]
-fn un_lot_se_choisit_puis_se_livre() {
+fn un_lot_se_charge_puis_se_decharge() {
     dans_un_fil(|| {
         let mut b = devant_brest();
-        let charger = |b: &mut Banc| {
+        let ouvrir = |b: &mut Banc| {
             ordonner(b, Ordre::Charger);
             cliquer_en(b, MouseButton::Left, depot(), "le dépôt");
             assert_eq!(saisie(b).depot_ouvert, Some(DEPOT));
+        };
+        situer(&mut b, Affichage::Commandement, &[6], "charger");
+        b.ordres();
+        ouvrir(&mut b);
+        ligne(&mut b, |_| true, "le lot");
+        let a_bord = |c: &Consigne| {
+            matches!(c, Consigne::Charger { depot: DEPOT, ressource: 0, vers: Destination::ABord, navette: false, .. })
+        };
+        verifier(&donnes(&b), &[6], a_bord);
+        assert!(!saisie(&b).en_saisie() && !saisie(&b).choisir_lot, "rien d'autre à dire");
+
+        let navette = |b: &mut Banc| {
+            ouvrir(b);
+            ligne(b, |dit| dit.contains("Navette"), "en navette");
             ligne(b, |_| true, "le lot");
         };
         let livre = |c: &Consigne| match *c {
-            Consigne::Charger { depot: DEPOT, ressource: 0, vers, navette: false, .. } => Some(vers),
+            Consigne::Charger { depot: DEPOT, ressource: 0, vers, navette: true, .. } => Some(vers),
             _ => None,
         };
-        let parti = donner(&mut b, &[6], charger, unite(1), "livrer à une unité");
+        let parti = donner(&mut b, &[6], navette, unite(1), "livrer à une unité");
         verifier(&parti, &[6], |c| livre(c) == Some(Destination::Unite(1)));
-        let parti = donner(&mut b, &[6], charger, sol(), "livrer au sol");
+        let parti = donner(&mut b, &[6], navette, sol(), "livrer au sol");
         verifier(&parti, &[6], |c| matches!(livre(c), Some(Destination::Point(p)) if p.distance(sol()) < PRES));
+
+        let decharger = |b: &mut Banc| presser_touche(b, Action::Decharger, "décharger");
+        let parti = donner(&mut b, &[6], decharger, depot(), "décharger au dépôt");
+        verifier(&parti, &[6], |c| *c == Consigne::Decharger { vers: Destination::Depot(DEPOT) });
+        let parti = donner(&mut b, &[6], decharger, sol(), "décharger au sol");
+        let au_sol =
+            |c: &Consigne| matches!(c, Consigne::Decharger { vers: Destination::Point(p) } if p.distance(sol()) < PRES);
+        verifier(&parti, &[6], au_sol);
 
         let passer = |b: &mut Banc| {
             ordonner(b, Ordre::Charger);

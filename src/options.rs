@@ -62,6 +62,8 @@ pub enum Action {
     Trajectoire,
     EffacerTrajectoire,
     EchelonSuperieur,
+    Monter,
+    Decharger,
 }
 
 /// Touches d'une action au plus.
@@ -69,7 +71,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 38] = [
+    pub const TOUTES: [Action; 40] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -85,12 +87,14 @@ impl Action {
         Action::Logistique,
         Action::Dissuasion,
         Action::Tenir,
+        Action::Monter,
         Action::Debarquer,
         Action::Patrouiller,
         Action::Frapper,
         Action::MissionDeFeu,
         Action::Larguer,
         Action::Charger,
+        Action::Decharger,
         Action::Ravitailler,
         Action::Decontaminer,
         Action::Securiser,
@@ -128,12 +132,14 @@ impl Action {
             Action::Logistique => "affichage-logistique",
             Action::Dissuasion => "affichage-dissuasion",
             Action::Tenir => "tenir",
+            Action::Monter => "monter",
             Action::Debarquer => "debarquer",
             Action::Patrouiller => "patrouiller",
             Action::Frapper => "frapper",
             Action::MissionDeFeu => "mission-de-feu",
             Action::Larguer => "larguer",
             Action::Charger => "charger",
+            Action::Decharger => "decharger",
             Action::Ravitailler => "ravitailler",
             Action::Decontaminer => "decontaminer",
             Action::Securiser => "securiser",
@@ -172,12 +178,14 @@ impl Action {
             Action::Logistique => "Affichage Logistique",
             Action::Dissuasion => "Affichage Dissuasion",
             Action::Tenir => "Tenir",
+            Action::Monter => "Monter dans ses véhicules",
             Action::Debarquer => "Débarquer",
             Action::Patrouiller => "Patrouiller",
             Action::Frapper => "Frapper",
             Action::MissionDeFeu => "Mission de feu",
             Action::Larguer => "Larguer",
             Action::Charger => "Charger",
+            Action::Decharger => "Décharger",
             Action::Ravitailler => "Ravitailler",
             Action::Decontaminer => "Décontaminer",
             Action::Securiser => "Sécuriser une commune",
@@ -217,12 +225,14 @@ impl Action {
             Action::Logistique => (F3, None),
             Action::Dissuasion => (F4, None),
             Action::Tenir => (KeyT, None),
+            Action::Monter => (KeyI, None),
             Action::Debarquer => (KeyB, None),
             Action::Patrouiller => (KeyP, None),
             Action::Frapper => (KeyF, None),
             Action::MissionDeFeu => (KeyG, None),
             Action::Larguer => (KeyL, None),
             Action::Charger => (KeyC, None),
+            Action::Decharger => (KeyO, None),
             Action::Ravitailler => (KeyV, None),
             Action::Decontaminer => (KeyX, None),
             Action::Securiser => (KeyU, None),
@@ -1014,7 +1024,9 @@ mod tests {
             let codes: Vec<_> = t.de(a).into_iter().flatten().filter_map(code).collect();
             format!("{} = {}\n", a.id(), codes.join(" "))
         };
-        let garde = |a: &Action| *a != Action::Territoires && !changees.lines().any(|l| l.starts_with(a.id()));
+        // Venues après lui, il ne les a pas.
+        let recentes = [Action::Territoires, Action::Monter, Action::Decharger];
+        let garde = |a: &Action| !recentes.contains(a) && !changees.lines().any(|l| l.starts_with(a.id()));
         Action::TOUTES.into_iter().filter(garde).map(ligne).chain([changees.to_owned()]).collect()
     }
 
@@ -1032,6 +1044,7 @@ mod tests {
         let t = Touches::lire(&premier_format("journal-alertes = KeyO\n"));
         assert_eq!(t.de(Action::Dissuasion), [Some(KeyCode::F4), None]);
         assert_eq!(t.de(Action::JournalAlertes), [Some(KeyCode::KeyO), None]);
+        assert_eq!(t.de(Action::Decharger), [None, None], "un ordre nouveau ne prend pas la touche du joueur");
         // Une touche de plus au journal, F10 au mode cinéma : personne ne perd ce qu'il avait.
         let t = Touches::lire(&premier_format("journal-alertes = F4 KeyO\ncinema = F10\n"));
         assert_eq!(t.de(Action::Dissuasion), [Some(KeyCode::F5), None]);

@@ -127,6 +127,15 @@ pub fn cartes_embarquees(par_navire: &BTreeMap<u32, Vec<u32>>, nom: impl Fn(u32)
     par_navire.iter().enumerate().map(carte).collect()
 }
 
+/// Carte des unités choisies à bord d'un véhicule ou d'un aéronef ; `None` : il n'y en a pas.
+pub fn carte_dans_les_vehicules(unites: &[u32]) -> Option<Carte> {
+    unites.first()?;
+    let nom = "Dans des véhicules".to_owned();
+    let mut c = Carte::new((CLE_A_BORD, u16::MAX), nom, Symbole::Infanterie, Etat::Vol("à bord"));
+    unites.iter().for_each(|u| c.compter(*u, false));
+    Some(c)
+}
+
 /// Soute d'aviation d'un navire choisi seul, ressource par ressource, pour sa carte.
 pub fn soute_aviation(numeros: &[u32], soutes: &[DepotVue], c: Option<&Catalogue>, textes: &Textes) -> Vec<Ligne> {
     let [numero] = numeros else { return Vec::new() };

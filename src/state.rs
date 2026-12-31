@@ -547,6 +547,42 @@ impl ClientState {
         par
     }
 
+    /// Unités parmi `choisies` à bord d'un véhicule ou d'un aéronef : de même, l'organigramme seul les connaît ; il oublie
+    /// les morts.
+    pub fn a_bord_de_vehicules(&self, choisies: &BTreeSet<u32>) -> Vec<u32> {
+        let mut dedans: BTreeSet<u32> =
+            choisies.iter().copied().filter(|u| self.organigramme.formation_de(*u).is_some()).collect();
+        if dedans.is_empty() {
+            return Vec::new();
+        }
+        let proches = self.unites.iter().map(|u| u.numero).chain(self.aeronefs.iter().map(|a| a.numero));
+        let proches = proches.chain(self.navires.iter().map(|n| n.numero)).chain(self.trains.iter().map(|t| t.numero));
+        proches.for_each(|n| {
+            dedans.remove(&n);
+        });
+        for n in self.organigramme.embarquees(choisies).into_keys() {
+            dedans.remove(&n);
+        }
+        // Le plus souvent, on les connaît tous : la carte entière ne se parcourt pas à chaque image.
+        if !dedans.is_empty() {
+            for n in self.positions.iter().map(|p| p.numero).chain(self.haute_mer.numeros()) {
+                dedans.remove(&n);
+            }
+        }
+        dedans.into_iter().collect()
+    }
+
+    /// Unités choisies à bord d'un navire, d'un véhicule ou d'un aéronef, si toute la sélection est une formation (D-01) :
+    /// elles font son ordre. Des hommes pris un par un, eux, ne le recevraient pas.
+    pub fn a_bord_en_formation(&self, choisies: &BTreeSet<u32>) -> Vec<u32> {
+        let mut v: Vec<u32> = self.embarquees(choisies).into_values().flatten().collect();
+        v.extend(self.a_bord_de_vehicules(choisies));
+        if v.is_empty() || self.organigramme.choisie(choisies).is_none() {
+            return Vec::new();
+        }
+        v
+    }
+
     /// Le scénario que joue le serveur, une fois connus le catalogue et l'état du serveur.
     pub fn scenario(&self) -> Option<&Scenario> {
         self.catalogue.as_ref()?.contenu().scenarios.get(self.rang_scenario?)
