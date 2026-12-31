@@ -281,6 +281,9 @@ pub(super) fn dessiner(
         poses_fantassins: &mut poses_fantassins.0,
         jets: &mut jets,
     };
+    // En mode cinéma, rien ne dit ce qui est choisi.
+    let vide = SelectionRes::default();
+    let sel = if calques.film() { &vide } else { &*sel };
     // Heure du serveur (s), sans la gigue du réseau : les projectiles avancent image par image.
     let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(crate::extrapolation::secondes(state.0.tick_unites));
     let a_terre = super::unites::Unites {
@@ -288,22 +291,22 @@ pub(super) fn dessiner(
         relief,
         state: &state.0,
         extrapolation: &unites.extrapolation,
-        sel: &sel,
+        sel,
         roulages: &roulages,
         cercles: calques.montre(crate::calques::Couche::Cercles),
     };
     chronometrer!("app::dessin : unités", a_terre.dessiner(serveur, &mut modeles, &mut gizmos));
-    dessiner_navires((v, relief, &houle), &state.0, &unites.extrapolation, &sel, &mut modeles, &mut gizmos);
+    dessiner_navires((v, relief, &houle), &state.0, &unites.extrapolation, sel, &mut modeles, &mut gizmos);
     super::epaves::dessiner(v, relief, &state.0, &mut modeles);
     let hauteurs = |n: u32| ex.hauteur(n);
-    dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, &sel, &mut modeles, &mut gizmos);
+    dessiner_munitions(v, relief, &state.0, &aeronefs.0.extrapolation, &hauteurs, sel, &mut modeles, &mut gizmos);
     modeles.jets.retomber(jeu.0, &|p| sol(v, relief, p));
     dessiner_aeronefs(
         (v, relief, &houle),
         &state.0,
         (&aeronefs.0.extrapolation, &unites.extrapolation),
         &ex,
-        &sel,
+        sel,
         maintenant,
         modeles,
         &mut gizmos,

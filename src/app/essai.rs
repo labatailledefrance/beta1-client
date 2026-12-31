@@ -46,6 +46,7 @@ use beta1_common::protocol::{
 };
 
 use super::*;
+use crate::calques::{Calques, Couche};
 use crate::cinema::Cinema;
 use crate::cinema::realisateur::Realisateur;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
@@ -941,16 +942,20 @@ fn le_combat_de_brest_se_filme() {
             if plan(&b).is_none() {
                 b.touche(touche, &quand);
             }
-            let Some(debut) = plan(&b) else { continue };
+            let Some(filme) = plan(&b) else { continue };
             assert!(b.monde().resource::<Cinema>().actif, "{quand} : l'interface reste");
             let v = b.monde().resource::<VueRes>().0.as_ref().unwrap();
             assert!(v.distance(ECRAN.y) < 400.0, "{quand} : la caméra est restée au loin");
             b.dessiner(1, &quand);
-            if plans.last() != Some(&debut) {
-                plans.push(debut);
+            assert!(!b.monde().resource::<Calques>().montre(Couche::Cercles), "{quand} : les anneaux restent");
+            if plans.last() != Some(&filme) {
+                println!("{quand} : {}", filme.2);
+                plans.push(filme);
             }
         }
-        assert!(plans.len() >= 4, "le combat ne se filme pas : {plans:?}");
+        // De près et sur quelqu'un, le plus souvent.
+        let pres = plans.iter().filter(|p| p.1).count();
+        assert!(plans.len() >= 4 && 2 * pres >= plans.len(), "le combat ne se filme pas : {plans:?}");
         if plan(&b).is_some() {
             b.touche(KeyCode::Escape, "la main rendue");
             b.images(2, "la main rendue");

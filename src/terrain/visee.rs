@@ -127,6 +127,16 @@ impl Terrain {
         premier.or_else(sous)
     }
 
+    /// Un arbre debout cache à l'œil (où il est, à quelle hauteur au-dessus du sol) quelqu'un qui se tient en `p`.
+    pub(crate) fn arbre_devant(&self, (oeil, haut): (Pos, f32), p: Pos) -> bool {
+        const POITRINE: f32 = 1.2;
+        let autre = (oeil.tile != p.tile).then_some(oeil.tile);
+        [Some(p.tile), autre].into_iter().flatten().any(|t| {
+            let coin = Pos { tile: t, local: [0.0; 2] };
+            self.foret(t).is_some_and(|f| f.cache((coin.vector_to(oeil), haut), (coin.vector_to(p), POITRINE)))
+        })
+    }
+
     /// Le bâtiment `id` de la tile `t`, si elle est chargée ; `a` : l'affichage du serveur, pour le style du pays.
     pub(crate) fn batiment_connu(&self, t: TileId, id: u64, a: Option<&Affichage>) -> Option<Connu<'_>> {
         let Some(Tuile::Prete { sol, bati: Some(bati), departement, .. }) = self.tiles.get(&t) else { return None };
