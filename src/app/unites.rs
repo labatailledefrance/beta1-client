@@ -131,7 +131,8 @@ impl Unites<'_> {
         }
     }
 
-    /// Le soldat `u`, ses pieds en `pieds`, que son arme repousse de `recul` (0 à 1) : son personnage s'il est prêt (posé par `fantassins`), sinon un cercle et son cap.
+    /// Le soldat `u`, ses pieds en `pieds`, que son arme repousse de `recul` (0 à 1) : son personnage s'il est prêt (posé par
+    /// `fantassins`), sinon un cercle et son cap.
     fn soldat(
         &self,
         u: &UniteVue,

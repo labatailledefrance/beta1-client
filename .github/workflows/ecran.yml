@@ -14,6 +14,9 @@ on:
       assets:
         description: Étiquette de l'image de beta1-assets
         default: main
+      vues:
+        description: Motif des seules vues à prendre, sur une machine (« ^combat ») ; vide, toutes
+        default: ''
 
 permissions: {}
 
@@ -91,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lot: [0, 1, 2, 3, 4, 5, 6, 7]
+        lot: ${{ fromJSON(inputs.vues && '[0]' || '[0, 1, 2, 3, 4, 5, 6, 7]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,9 +118,11 @@ jobs:
       - name: Captures
         env:
           LOT: ${{ matrix.lot }}
+          LOTS: ${{ inputs.vues && 1 || 8 }}
+          VUES: ${{ inputs.vues }}
         run: |
           chmod +x client/labatailledefrance
-          essais/ecran/captures.sh client/labatailledefrance ecran captures "$LOT" 8 | tee -a "$GITHUB_STEP_SUMMARY"
+          essais/ecran/captures.sh client/labatailledefrance ecran captures "$LOT" "$LOTS" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
       - name: Journaux des serveurs
         if: always()
@@ -125,7 +130,7 @@ jobs:
           LOT: ${{ matrix.lot }}
         run: |
           mkdir -p captures
-          for s in scene officiel; do docker logs "$s" > "captures/serveur-$s-$LOT.log" 2>&1 || true; done
+          for s in scene officiel combat; do docker logs "$s" > "captures/serveur-$s-$LOT.log" 2>&1 || true; done
           cp ecran/scene.txt captures/ || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

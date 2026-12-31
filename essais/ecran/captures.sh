@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Une capture par vue de vues.txt, à tour de rôle entre <lots> machines.
 #   captures.sh <client> <dossier de preparer.sh> <dossier des captures> <lot> <lots>
+# VUES : motif (expression régulière) des seules vues à prendre ; vide : toutes.
 set -uo pipefail
 ICI=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(realpath "$1")
@@ -43,6 +44,7 @@ temps=calme
 while IFS='|' read -r nom attente touche variables; do
   case $nom in '' | '#'*) continue ;; esac
   nom=$(xargs <<< "$nom")
+  [[ -z ${VUES:-} || $nom =~ $VUES ]] || continue
   n=$((n + 1))
   [ $((n % LOTS)) = "$LOT" ] || continue
   attente=$(xargs <<< "$attente")
@@ -51,12 +53,13 @@ while IFS='|' read -r nom attente touche variables; do
   # Avec une touche : une première image, la touche, puis la capture gardée.
   image="$SORTIE/$nom.png,$attente"
   [ "$touche" = - ] || image="$image,2,10"
-  retirees=() vars=() arguments=() voulu=calme
+  retirees=() vars=() arguments=() voulu=calme combat=
   for mot in $variables; do
     case $mot in
       -LBDF_*) retirees+=(-u "${mot#-}") ;;
       LBDF_*=*) vars+=("$mot") ;;
       METEO=*) voulu=${mot#METEO=} ;;
+      COMBAT=*) combat=${mot#COMBAT=} ;;
       *) arguments+=("$mot") ;;
     esac
   done
@@ -65,6 +68,12 @@ while IFS='|' read -r nom attente touche variables; do
     temps=$voulu
     # Le serveur relit le fichier toutes les 30 s et l'ingère à la minute.
     sleep 95
+  fi
+  if [ -n "$combat" ]; then
+    docker restart -t 5 combat > /dev/null
+    until curl -fs http://127.0.0.1:7427/etat > /dev/null || [ $((SECONDS - debut)) -gt 120 ]; do sleep 2; done
+    vars+=(LBDF_WS=ws://127.0.0.1:7427)
+    image="$SORTIE/$nom.png,$attente,$combat,3"
   fi
   env "${retirees[@]}" XDG_CONFIG_HOME="$SORTIE/reglages" LBDF_HEURE=11 LBDF_CAPTURE="$image" "${vars[@]}" \
     timeout 900 "$CLIENT" "${arguments[@]}" > "$SORTIE/$nom.log" 2>&1 < /dev/null &
@@ -75,8 +84,15 @@ while IFS='|' read -r nom attente touche variables; do
   fi
   wait $client
   code=$?
-  [ ! -e "$SORTIE/$nom-02.png" ] || { mv "$SORTIE/$nom-02.png" "$SORTIE/$nom.png"; rm -f "$SORTIE/$nom-01.png"; }
-  if [ -e "$SORTIE/$nom.png" ] && [ $code = 0 ]; then etat=faite; else etat="ÉCHEC (code $code)"; rate=1; fi
+  faite="$SORTIE/$nom.png"
+  if [ -n "$combat" ]; then
+    docker stop -t 5 combat > /dev/null
+    faite="$SORTIE/$nom-02.png"
+  elif [ -e "$SORTIE/$nom-02.png" ]; then
+    mv "$SORTIE/$nom-02.png" "$faite"
+    rm -f "$SORTIE/$nom-01.png"
+  fi
+  if [ -e "$faite" ] && [ $code = 0 ]; then etat=faite; else etat="ÉCHEC (code $code)"; rate=1; fi
   echo "$nom : $etat, $((SECONDS - debut)) s, $(grep -c ' WARN ' "$SORTIE/$nom.log") avertissements, $(grep -c 'ERROR\|panicked' "$SORTIE/$nom.log") erreurs"
 done < "$ICI/vues.txt"
 rm -rf "$SORTIE/reglages" "$SORTIE/asound.conf"

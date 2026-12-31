@@ -60,3 +60,6 @@ servir() {
 }
 servir scene 7425 base,ecran ecran
 servir officiel 7426 base,ecran metropole
+# Le combat attend sa vue, qui le relance de son début (captures.sh).
+servir combat 7427 base,ecran combat
+docker stop -t 5 combat
