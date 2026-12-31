@@ -28,7 +28,7 @@ impl Vue {
     }
 
     /// Dans la même pile : même type, même cap, même centre.
-    fn empilee_avec(&self, o: &Vue) -> bool {
+    pub(crate) fn empilee_avec(&self, o: &Vue) -> bool {
         o.genre == self.genre && o.cap == self.cap && o.pos.distance(self.pos) < EMPILE
     }
 }

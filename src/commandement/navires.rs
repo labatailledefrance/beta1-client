@@ -7,7 +7,7 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{AeronefVue, DepotVue, EtapeConvoi, NavireVue, PhaseVol, TraverseeVue};
 
 use super::{Carte, Etat, OrdreEnCours};
-use crate::cargaison::Ligne;
+use crate::cargaison::{Chose, Ligne};
 use crate::itineraires::{ItineraireRecu, Route};
 use crate::nombres::{milliers, quantite};
 use crate::selection::Selection;
@@ -145,7 +145,8 @@ pub fn soute_aviation(numeros: &[u32], soutes: &[DepotVue], c: Option<&Catalogue
         .map(|&(r, q)| {
             let id = IdRessource(r);
             let nom = c.map_or_else(|| format!("ressource {r}"), |c| textes.nom_ressource(c, id));
-            Ligne::simple(format!("Pont : {nom}"), quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite)))
+            let quantite = quantite(q, c.and_then(|c| c.ressource(id)).map(|t| t.unite));
+            Ligne::simple(format!("Pont : {nom}"), quantite).nommant(Chose::Ressource(r))
         })
         .collect()
 }

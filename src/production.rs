@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use beta1_common::catalogue::{Catalogue, Engin, EnginNeuf, IdMetier, IdRecette, IdRessource, Recette, TypeLieu};
 use beta1_common::geo::Pos;
 use beta1_common::lieux::Lieu;
-use beta1_common::protocol::{Consigne, EtatProduction, ProductionVue, TICKS_PER_SECOND};
+use beta1_common::protocol::{Consigne, EtatProduction, ProductionVue, Sorte, TICKS_PER_SECOND};
 
+use crate::cargaison::Chose;
 use crate::nombres::duree;
 use crate::textes::Textes;
 
@@ -41,6 +42,16 @@ fn engin(e: &EnginNeuf, c: &Catalogue, t: &Textes) -> String {
         Engin::Navire(x) => t.nom_navire(c, x.0),
     };
     format!("1 {nom}, avec un équipage de {}", e.equipage)
+}
+
+/// L'engin que donne un lot, ou sa première ressource.
+fn produit(r: &Recette) -> Option<Chose> {
+    let engin = r.engin.map(|e| match e.quoi {
+        Engin::Unite(x) => Chose::Type(Sorte::Unite, x.0),
+        Engin::Aeronef(x) => Chose::Type(Sorte::Aeronef, x.0),
+        Engin::Navire(x) => Chose::Type(Sorte::Navire, x.0),
+    });
+    engin.or_else(|| r.produits.first().map(|p| Chose::Ressource(p.0.0)))
 }
 
 /// Ce que prend un lot, ce qu'il donne, et en combien de temps.
@@ -137,6 +148,8 @@ pub struct Choix {
     pub nom: String,
     /// Ce qu'un lot prend, donne et dure.
     pub detail: String,
+    /// L'engin, ou la ressource, qu'il donne d'abord.
+    pub produit: Option<Chose>,
 }
 
 /// Un site tenu, tel que le panneau Logistique le montre.
@@ -161,7 +174,7 @@ impl Site {
     pub fn new(cle: Cle, l: &Lieu, genre: &TypeLieu, vue: Option<&ProductionVue>, c: &Catalogue, t: &Textes) -> Site {
         let choix = genre.recettes.iter().filter_map(|&k| {
             let r = c.recette(k)?;
-            Some(Choix { recette: k.0, nom: nom(c, t, k.0), detail: detail(r, c, t) })
+            Some(Choix { recette: k.0, nom: nom(c, t, k.0), detail: detail(r, c, t), produit: produit(r) })
         });
         let mut choix: Vec<Choix> = choix.collect();
         choix.sort_by(|a, b| a.nom.cmp(&b.nom));

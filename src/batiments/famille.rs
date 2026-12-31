@@ -128,6 +128,42 @@ impl Famille {
         usize::from(nature).checked_sub(2).and_then(|k| NATURES.get(k)).copied()
     }
 
+    /// Son nom, et le bâtiment type de l'encyclopédie ([`crate::exemples`]) qui lui ressemble le plus.
+    pub fn fiche(self) -> (&'static str, &'static str) {
+        match self {
+            Famille::Habitat(RAPPORT) => ("Immeuble", "immeuble"),
+            Famille::Habitat(k) if k > ATLANTIQUE => ("Barre d'immeubles", "barre"),
+            Famille::Habitat(RANGEE) => ("Maison de ville", "maison-du-nord"),
+            Famille::Habitat(MAS | TOULOUSAINE) => ("Maison du Midi", "maison-provencale"),
+            Famille::Habitat(COLOMBAGES) => ("Maison à colombages", "maison-alsacienne"),
+            Famille::Habitat(CHALET) => ("Chalet", "chalet"),
+            Famille::Habitat(CREOLE) => ("Case créole", "case-creole"),
+            Famille::Habitat(PIERRE) => ("Maison de pierre", "maison-bretonne"),
+            Famille::Habitat(ATLANTIQUE) => ("Maison", "maison-bretonne"),
+            Famille::Habitat(_) => ("Pavillon", "pavillon"),
+            Famille::Commerce => ("Commerce", "supermarche"),
+            Famille::Industriel => ("Usine ou entrepôt", "usine"),
+            Famille::Agricole => ("Bâtiment agricole", "ferme"),
+            Famille::Sportif => ("Équipement sportif", "gymnase"),
+            Famille::Annexe => ("Garage ou remise", "pavillon"),
+            Famille::Legere => ("Hangar ouvert", "ferme"),
+            Famille::Serre => ("Serre", "serre"),
+            Famille::Silo => ("Silo", "silo"),
+            Famille::Tribune => ("Tribune", "gymnase"),
+            Famille::Mairie => ("Mairie", "mairie"),
+            Famille::Eglise => ("Église", "eglise"),
+            Famille::Chapelle => ("Chapelle", "chapelle"),
+            Famille::Monument => ("Monument", "arc-de-triomphe"),
+            Famille::Chateau => ("Château", "chateau"),
+            Famille::Tour => ("Tour", "chateau"),
+            Famille::Moulin => ("Moulin à vent", "moulin"),
+            Famille::Fort => ("Fort", "fort"),
+            Famille::Arc => ("Arc de triomphe", "arc-de-triomphe"),
+            Famille::Arene => ("Arènes", "arc-de-triomphe"),
+            Famille::Phare => ("Phare", "phare"),
+        }
+    }
+
     /// Bâtiment d'activité, bâti autrement que les maisons d'à côté.
     pub fn activite(self) -> bool {
         matches!(self, Famille::Commerce | Famille::Industriel | Famille::Agricole | Famille::Sportif | Famille::Legere)
@@ -661,6 +697,17 @@ pub(super) mod tests {
     use super::super::corps::tests::{sol_plat, style};
     use super::super::corps::{Releve, Voisin};
     use super::*;
+
+    #[test]
+    fn chaque_famille_mene_a_un_batiment_type() {
+        use Famille::{Agricole, Annexe, Commerce, Habitat, Industriel, Legere, Mairie, Sportif};
+        let activites = [Commerce, Industriel, Agricole, Sportif, Annexe, Legere, Mairie];
+        let habitats = (0..HABITATS.len() as u8).map(Habitat);
+        for f in NATURES.into_iter().chain(activites).chain(habitats) {
+            let (nom, id) = f.fiche();
+            assert!(!nom.is_empty() && crate::exemples::BATIMENTS.iter().any(|b| b.id == id), "{f:?} : « {id} »");
+        }
+    }
 
     /// Corps d'essai : rectangle `l` × `w`, haut de `h`, porte au milieu de la façade.
     pub fn corps<'a>(sol: &'a crate::relief::Sol, st: &'a Style, [l, w, h]: [f32; 3], n: u32) -> Corps<'a> {

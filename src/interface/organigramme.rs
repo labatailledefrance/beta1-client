@@ -12,9 +12,11 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::barre::{Contenu, MenuBarre, MenuOuvert};
+use super::renvois::mener;
 use super::{Suivi, Toast};
 use crate::app::{Choisir, SelectionRes, StateRes, Viser};
 use crate::charte::*;
+use crate::encyclopedie::{Rubrique, entree};
 use crate::organigramme::arbre::{Cible, Grade, Ligne, Noeud, Noms, Rangee, Rangement, Vu};
 use crate::reseau::Connection;
 use crate::state::ClientState;
@@ -123,7 +125,7 @@ pub(super) fn cliquer(
         }
         Some(BoutonArbre::Formation(f)) => {
             suivi.0 = None;
-            choisir.write(Choisir { unites: o.unites(f), oublier_batiment: true });
+            choisir.write(Choisir { unites: o.unites(f), oublier_edifice: true });
             crate::designation::choix_fait();
         }
         Some(BoutonArbre::Voir(f)) => match ou_est(s, f) {
@@ -299,7 +301,9 @@ fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool) {
         Rangee::Commandement(g) => return grade(p, g),
         Rangee::Formation(l) => l,
     };
-    p.spawn(retrait(l.profondeur)).with_children(|n| {
+    let mut e = p.spawn(retrait(l.profondeur));
+    mener(&mut e, l.modele.map(|m| entree(Rubrique::Formations, m)));
+    e.with_children(|n| {
         match l.depliee {
             Some(d) => signe(n, Noeud::Formation(l.formation), d),
             None => {

@@ -12,6 +12,7 @@ use beta1_common::affichage::lieux::{self as aff, CategorieLieux};
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::lieux::{CATEGORIES, Lieu, Lieux};
+use beta1_common::piste::tiles_autour;
 use beta1_common::protocol::{DepotVue, Garde};
 
 /// Forme du symbole d'une catégorie, au centre de son cercle.
@@ -118,25 +119,32 @@ pub fn de(lieux: &Lieux, categorie: u8) -> impl Iterator<Item = (usize, &Lieu)> 
     lieux.lieux().iter().enumerate().skip(debut).take_while(move |(_, l)| l.categorie == categorie)
 }
 
-/// Lieu de la catégorie `categorie` le plus proche de `pos`, à moins de `portee` (un kilomètre au plus) ; les
-/// lieux sont triés par catégorie puis par tile.
-fn proche(lieux: &Lieux, categorie: u8, pos: Pos, portee: f32) -> Option<usize> {
+/// Lieux de la catégorie `categorie` dans la tile `t` et ses voisines, avec leur rang ; ils sont triés par catégorie puis
+/// par tile.
+fn autour(lieux: &Lieux, categorie: u8, t: TileId) -> impl Iterator<Item = (usize, &Lieu)> {
     let l = lieux.lieux();
-    let mut proche: Option<(f32, usize)> = None;
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            let t = TileId { ix: pos.tile.ix + dx, iy: pos.tile.iy + dy };
-            let debut = l.partition_point(|x| (x.categorie, x.pos.tile) < (categorie, t));
-            let ici = l.iter().enumerate().skip(debut);
-            for (k, x) in ici.take_while(|(_, x)| (x.categorie, x.pos.tile) == (categorie, t)) {
-                let d = x.pos.distance(pos);
-                if d <= portee && proche.is_none_or(|(e, _)| d < e) {
-                    proche = Some((d, k));
-                }
-            }
-        }
-    }
-    proche.map(|(_, k)| k)
+    tiles_autour(t).flat_map(move |t| {
+        let debut = l.partition_point(|x| (x.categorie, x.pos.tile) < (categorie, t));
+        let ici = l.iter().enumerate().skip(debut);
+        ici.take_while(move |(_, x)| (x.categorie, x.pos.tile) == (categorie, t))
+    })
+}
+
+/// Lieu de la catégorie `categorie` le plus proche de `pos`, à moins de `portee` (un kilomètre au plus).
+fn proche(lieux: &Lieux, categorie: u8, pos: Pos, portee: f32) -> Option<usize> {
+    let a_portee = autour(lieux, categorie, pos.tile).map(|(k, x)| (x.pos.distance(pos), k)).filter(|x| x.0 <= portee);
+    a_portee.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, k)| k)
+}
+
+/// Premier lieu, dans la tile `t` ou ses voisines, dont la place est dans une emprise (`contient`).
+pub fn dans(lieux: &Lieux, t: TileId, contient: impl Fn(Pos) -> bool) -> Option<usize> {
+    let derniere = lieux.lieux().last()?.categorie;
+    (0..=derniere).find_map(|c| autour(lieux, c, t).find(|(_, x)| contient(x.pos)).map(|(k, _)| k))
+}
+
+/// La mairie dont l'hôtel de ville est en `pos`.
+pub fn mairie_en(lieux: &Lieux, pos: Pos) -> Option<usize> {
+    lieu_des_stocks(lieux, Garde::Mairie(0), pos)
 }
 
 /// Nom du lieu posé en `pos`, d'une de ces `categories` ; `None` : aucun, ou sans nom.

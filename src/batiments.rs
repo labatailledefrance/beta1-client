@@ -226,7 +226,7 @@ impl Repli {
 }
 
 /// Matériaux (murs, toit) que la BD TOPO donne au bâtiment lui-même.
-fn materiaux_connus(b: &Building) -> (Option<u8>, Option<u8>) {
+pub(crate) fn materiaux_connus(b: &Building) -> (Option<u8>, Option<u8>) {
     b.materials.map_or((None, None), |(m, t)| {
         (principal(m).filter(|m| usize::from(*m) < MURS.len()), principal(t).filter(|t| usize::from(*t) < TOITS.len()))
     })
@@ -405,6 +405,16 @@ impl Bati {
         };
         let taille = |k: &usize| emprise(&self.bats[*k]);
         (0..self.bats.len()).filter(|k| dans(*k)).max_by(|a, b| taille(a).total_cmp(&taille(b))).map(|k| k as u32)
+    }
+
+    /// Ce qu'est le bâtiment `i` : son nom, et le bâtiment type de l'encyclopédie qui lui ressemble ([`Famille::fiche`]).
+    pub fn genre(&self, i: u32, sol: &Sol, style: &Style) -> Option<(&'static str, &'static str)> {
+        self.etudier(i, sol, style).first().map(|e| e.f.fiche())
+    }
+
+    /// Le bâtiment `i` est une mairie.
+    pub fn est_mairie(&self, i: u32) -> bool {
+        self.mairies.contains(&i)
     }
 
     /// Étude du bâtiment `i`, une par emprise.

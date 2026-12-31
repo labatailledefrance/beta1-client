@@ -24,11 +24,13 @@ use beta1_common::protocol::{
 };
 
 use super::defilement::{self, Borne, MARGE};
+use super::renvois::mener;
 use super::{Affichage, BARRE, PanneauDe, SousBandeau, Toast, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
+use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::reseau::Connection;
 use crate::terrain::Terrain;
 use crate::textes::Textes;
@@ -146,11 +148,12 @@ pub(super) fn poser(commands: &mut Commands) {
 /// Largeur du modèle au début d'une ligne (px).
 const VIGNETTE: f32 = 96.0;
 
-/// Une ligne d'un panneau : modèle éventuel, texte, couleur, boutons (leur action et s'ils sont
-/// actifs).
+/// Une ligne d'un panneau : modèle et fiche de l'encyclopédie éventuels, texte, couleur, boutons (leur action et s'ils
+/// sont actifs).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Ligne {
     apercu: Option<Sujet>,
+    fiche: Option<Entree>,
     texte: String,
     taille: f32,
     couleur: Color,
@@ -158,7 +161,7 @@ pub(super) struct Ligne {
 }
 
 fn ligne(texte: impl Into<String>, taille: f32, couleur: Color) -> Ligne {
-    Ligne { apercu: None, texte: texte.into(), taille, couleur, boutons: Vec::new() }
+    Ligne { apercu: None, fiche: None, texte: texte.into(), taille, couleur, boutons: Vec::new() }
 }
 
 /// Stock de la munition `r` à portée de l'avion : la soute du navire qui le porte, ou les dépôts
@@ -192,6 +195,7 @@ fn ligne_transport(a: &AeronefVue, k: u8, nom: &str) -> Ligne {
 fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue, t: &Textes) -> Vec<Ligne> {
     let Some(ty) = c.aeronefs().get(usize::from(a.genre)) else { return Vec::new() };
     let mut v = vec![ligne(format!("Armement · {}", t.nom_aeronef(c, a.genre)), 22.0, PAPIER)];
+    v[0].fiche = Some(entree(Rubrique::Aeronefs, a.genre));
     let pose = a.phase == PhaseVol::Pose;
     for (k, ch) in ty.chargements.iter().enumerate() {
         let k = k as u8;
@@ -224,6 +228,7 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
         };
         let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
         l.apercu = Sujet::bombe(c, bombe);
+        l.fiche = Some(entree(Rubrique::Munitions, bombe.0));
         if actif {
             l.boutons.push(("Prendre".into(), Bouton::Armer(a.numero, k), true));
         }
@@ -278,6 +283,7 @@ fn lignes_dissuasion(
         let nom = t.nom_bombe(c, x.missile.0);
         let mut l = ligne(format!("{} : {reste} {nom}", x.nom), 18.0, PAPIER);
         l.apercu = Sujet::bombe(c, x.missile);
+        l.fiche = Some(entree(Rubrique::Munitions, x.missile.0));
         if reste > 0 {
             l.boutons.push((format!("Tirer ({tetes} cibles)…"), Bouton::Tirer(k as u8, tetes), true));
         }
@@ -374,7 +380,9 @@ fn refaire(commands: &mut Commands, racine: Entity, lignes: &[Ligne]) {
             // Le modèle tourne quand le curseur est sur la ligne.
             let rangee =
                 Node { column_gap: px(8), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, ..default() };
-            p.spawn((rangee, RelativeCursorPosition::default())).with_children(|r| {
+            let mut e = p.spawn((rangee, RelativeCursorPosition::default()));
+            mener(&mut e, l.fiche);
+            e.with_children(|r| {
                 if let Some(s) = &l.apercu {
                     r.spawn(vignette(s.clone(), VIGNETTE));
                 }

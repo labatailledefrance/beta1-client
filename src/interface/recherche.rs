@@ -18,9 +18,11 @@ use super::Affichage;
 use super::alertes::{Aller, Vers};
 use super::logistique::ListeDepots;
 use super::production::ListeSites;
+use super::renvois::Renvoi;
 use super::transports::ListeTransports;
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
+use crate::encyclopedie::{Rubrique, entree};
 use crate::recherche::{Abonnement, Ligne, MAX_LETTRES, Resultat, proposees, resultat};
 use crate::reseau::Connection;
 use crate::state::ConnectionStatus;
@@ -174,8 +176,8 @@ pub(super) fn demander(
 pub(super) struct Contenu {
     /// Ressources proposées, et leur nom ; `None` : rien n'est tapé.
     proposees: Option<Vec<(IdRessource, String)>>,
-    /// Nom de la ressource cherchée, et ce qu'il en reste une fois que le serveur l'a dit.
-    cherchee: Option<(String, Option<Resultat>)>,
+    /// La ressource cherchée, son nom, et ce qu'il en reste une fois que le serveur l'a dit.
+    cherchee: Option<(IdRessource, String, Option<Resultat>)>,
 }
 
 /// Noms des endroits trouvés : trouver un lieu d'après sa place est long, et ils sont jusqu'à soixante-quatre.
@@ -239,7 +241,7 @@ pub(super) fn montrer(
     };
     let voulu = Contenu {
         proposees: tape.map(|t| proposees(c, textes, t).into_iter().map(nommer).collect()),
-        cherchee: recherche.ressource.map(|r| (nommer(r).1, trouvailles(r))),
+        cherchee: recherche.ressource.map(|r| (r, nommer(r).1, trouvailles(r))),
     };
     if *faite == voulu {
         return;
@@ -258,13 +260,13 @@ pub(super) fn montrer(
 /// Refait la liste.
 fn remplir(l: &mut ChildSpawnerCommands, x: &Contenu) {
     for (r, nom) in x.proposees.iter().flatten() {
-        l.spawn(bouton(BoutonRecherche::Chercher(*r), nom.clone(), String::new()));
+        l.spawn((bouton(BoutonRecherche::Chercher(*r), nom.clone(), String::new()), fiche(*r)));
     }
     if x.proposees.as_ref().is_some_and(Vec::is_empty) {
         l.spawn(texte("Aucune ressource de ce nom.", 17.0, DOUX));
     }
-    let Some((nom, resultat)) = &x.cherchee else { return };
-    l.spawn(bouton(BoutonRecherche::Fermer, nom.clone(), "Fermer".to_owned()));
+    let Some((r, nom, resultat)) = &x.cherchee else { return };
+    l.spawn((bouton(BoutonRecherche::Fermer, nom.clone(), "Fermer".to_owned()), fiche(*r)));
     let Some(r) = resultat else {
         l.spawn(texte("Recherche en cours…", 17.0, DOUX));
         return;
@@ -281,6 +283,11 @@ fn remplir(l: &mut ChildSpawnerCommands, x: &Contenu) {
     if let Some(autres) = &r.autres {
         l.spawn(texte(autres.clone(), 17.0, DOUX));
     }
+}
+
+/// Alt + clic mène à la fiche de cette ressource.
+fn fiche(r: IdRessource) -> Renvoi {
+    Renvoi(entree(Rubrique::Ressources, r.0))
 }
 
 /// Une ligne : son nom à gauche, son détail à droite.

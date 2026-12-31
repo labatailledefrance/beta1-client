@@ -7,15 +7,17 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Bout, EndroitVu, Garde, Moyen, TICKS_PER_SECOND, TransportsVus};
+use beta1_common::protocol::{Bout, EndroitVu, Garde, Moyen, Sorte, TICKS_PER_SECOND, TransportsVus};
 
 use super::Affichage;
 use super::alertes::{Aller, Vers};
 use super::recherche::rangee;
+use super::renvois::Renvoi;
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::recherche::ou;
+use crate::renvois::du_type;
 use crate::reseau::Connection;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::textes::Textes;
@@ -204,11 +206,15 @@ fn remplir(l: &mut ChildSpawnerCommands, x: &Contenu) {
     l.spawn((BoutonTransports::Deplier, RelativeCursorPosition::default(), rangee(x.tete.clone(), mot.to_owned())));
     let Some(Detail { parcs, flux, autres }) = &x.detail else { return };
     for p in parcs {
-        let r = rangee(p.nom.clone(), p.detail.clone());
+        let sorte = match p.moyen {
+            Moyen::Vehicule => Sorte::Unite,
+            Moyen::Aeronef => Sorte::Aeronef,
+            Moyen::Navire => Sorte::Navire,
+            Moyen::Train => Sorte::Train,
+        };
+        let mut e = l.spawn((rangee(p.nom.clone(), p.detail.clone()), Renvoi(du_type((sorte, p.genre)))));
         if p.attend {
-            l.spawn((BoutonTransports::Libre(p.moyen, p.genre), RelativeCursorPosition::default(), r));
-        } else {
-            l.spawn(r);
+            e.insert(BoutonTransports::Libre(p.moyen, p.genre));
         }
     }
     for (f, but) in flux {

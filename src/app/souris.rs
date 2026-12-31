@@ -5,7 +5,9 @@ use super::*;
 use crate::accostages::Accostages;
 use crate::annonces::Annoncer;
 use crate::carte_lieux::CarteLieux;
+use crate::edifice;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
+use crate::renvois::{self, Consulter};
 
 /// Rayon de clic sur une unité (pixels).
 pub(crate) const PIXELS_CLIC: f32 = 10.0;
@@ -20,6 +22,19 @@ pub(super) const PIXELS_AERONEF: f32 = 6.0;
 
 /// Taille minimale d'un véhicule à l'écran (pixels de rayon).
 pub(super) const PIXELS_VEHICULE: f32 = 5.0;
+
+/// Alt + clic (D-04) : ce que vise la souris et qui a une fiche, demandée au clic (`demandes`).
+fn viser_fiche(
+    ctx: &Contexte,
+    (amas, lieu, sol): (Option<&crate::positions::Amas>, Option<(usize, Vec2)>, Option<Pos>),
+    demandes: Option<&mut MessageWriter<Consulter>>,
+) -> Prevision {
+    let vise = renvois::sous(ctx, amas, lieu, sol);
+    if let Some(d) = demandes {
+        d.write(Consulter(vise.as_ref().map(|v| v.0)));
+    }
+    vise.map_or_else(|| Prevision::seul(Geste::Rien), |(_, objet)| Prevision::gauche(Geste::Consulter, objet))
+}
 
 /// Prévoit le prochain clic (surbrillance, curseur), et illumine ce qu'un clic vient de viser.
 /// Avant [`souris_unites`], qui exécute le clic avec les mêmes règles.
@@ -39,14 +54,16 @@ pub(super) fn designer(
         Res<crate::constructions::Pose>,
         Res<crate::interface::parcours::Trace>,
     ),
-    (ex, icones, accostages, lieux): (
+    (ex, icones, accostages, lieux, survole): (
         Res<Extrapolees>,
         Res<crate::positions::IconesCarte>,
         Res<Accostages>,
         Res<CarteLieux>,
+        Res<crate::carte_lieux::Survole>,
     ),
     (temps, cinema, oeil): (Res<Time>, Res<crate::cinema::Cinema>, Res<Oeil>),
-    mut appui: Local<Option<Vec2>>,
+    (ciblage, mut consulter): (Res<crate::interface::dissuasion::Ciblage>, MessageWriter<Consulter>),
+    mut appui: Local<Option<(Vec2, bool)>>,
     mut d: ResMut<Designation>,
     mut eclats: ResMut<Eclats>,
 ) {
@@ -68,16 +85,20 @@ pub(super) fn designer(
     use crate::constructions::Outil;
     let outil = (*affichage == crate::interface::Affichage::Construction).then_some(pose.outil);
     let ouvrage = matches!(outil, Some(Outil::Demonter | Outil::Deplacer));
-    if !ouvrage && *affichage != crate::interface::Affichage::Commandement {
+    // Alt : un clic mène à l'encyclopédie, dans tous les affichages, sauf un outil ou un tir en main.
+    let alt = !ouvrage && !ciblage.actif() && renvois::alt(&clavier);
+    if !ouvrage && !alt && *affichage != crate::interface::Affichage::Commandement {
         return;
     }
     let maintenant = temps.elapsed_secs();
     // Un clic : bouton gauche relâché là où il a été pressé (sinon, la caméra glisse).
     if boutons.just_pressed(MouseButton::Left) {
-        *appui = Some(curseur);
+        *appui = Some((curseur, alt));
     }
-    let glisse = boutons.pressed(MouseButton::Left) && appui.is_some_and(|a| a.distance(curseur) > 4.0);
-    let clic = boutons.just_released(MouseButton::Left) && appui.take().is_some_and(|a| a.distance(curseur) <= 4.0);
+    let glisse = boutons.pressed(MouseButton::Left) && appui.is_some_and(|a| a.0.distance(curseur) > 4.0);
+    let relache = if boutons.just_released(MouseButton::Left) { appui.take() } else { None };
+    let relache = relache.filter(|a| a.0.distance(curseur) <= 4.0);
+    let (clic, consulte) = (relache.is_some(), relache.is_some_and(|a| a.1));
     if glisse {
         return;
     }
@@ -95,8 +116,13 @@ pub(super) fn designer(
     }
     let mut ctx = Contexte::new(&state.0, &sel, &saisie, &ex, &terrain, (PIXELS_CLIC * v.echelle).max(1.5));
     (ctx.oeil, ctx.accostages, ctx.lieux) = (oeil.0, Some(&*accostages), Some(&*lieux));
+    let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives);
+    if alt || consulte {
+        d.prevision = viser_fiche(&ctx, (amas, survole.lieu(), sol), consulte.then_some(&mut consulter));
+        return;
+    }
     // Une icône de la carte ou du globe passe avant le sol, sauf quand un ordre attend sa cible.
-    let amas = crate::positions::sous(&icones.amas, curseur).filter(|_| icones.actives && !saisie.en_saisie());
+    let amas = amas.filter(|_| !saisie.en_saisie());
     d.prevision = match (amas, sol) {
         (Some(a), _) => Prevision::gauche(Geste::Choisir, Objet::Icone(a.centre)),
         (None, Some(p)) => ctx.prevoir(p),
@@ -154,9 +180,9 @@ pub(super) fn designer_dessin(
     let tours = crate::postes::Tours::vues(relief, &state.0);
     let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex, tours };
     designation::dessiner(&scene, &d, &mut eclats, temps.elapsed_secs(), &mut designes, &mut possibles);
-    // Le bâtiment dont la fiche est ouverte, tant que rien n'est choisi.
-    if let Some(contour) = sel.batiment.filter(|_| sel.selection.0.is_empty()).and_then(|(t, b)| terrain.contour(t, b))
-    {
+    // Le bâtiment ou la construction dont la fiche est ouverte, tant que rien n'est choisi.
+    let ouvert = sel.edifice.filter(|_| sel.selection.0.is_empty());
+    if let Some(contour) = ouvert.and_then(|e| edifice::contour(&state.0, &terrain, e)) {
         designation::cerner_fiche(&scene, &mut designes, contour);
     }
 }
@@ -247,16 +273,17 @@ pub(crate) fn souris_unites(
     if state.is_changed() || sel.is_changed() {
         retenir(&mut sel, &state.0, v.centre);
     }
-    // Un clic sur un panneau ne va pas au monde.
+    // Un clic sur un panneau ne va pas au monde ; avec Alt, il va à l'encyclopédie ([`designer`]).
     if boutons.just_pressed(MouseButton::Left)
         && let Some(c) = r.curseur
         && !interface.0
+        && !renvois::alt(&clavier)
     {
         *appui = Some((c, false));
     }
     if clavier.just_pressed(KeyCode::Escape) {
         saisir.write(Saisir::Abandonner);
-        sel.batiment = None;
+        sel.edifice = None;
     }
     if let Some(unites) = raccourcis(&sel, &mut saisir, &state.0, (&clavier, &touches), &mut toast) {
         sel.selection.0 = unites;
@@ -475,7 +502,7 @@ fn raccourcis(
 }
 
 /// Clic gauche relâché, appuyé en `debut` (`bouge` : glissé) : la cible d'un ordre en attente
-/// (rendue), un dépôt de la liste des lots, une icône, une unité, un bâtiment, ou le
+/// (rendue), un dépôt de la liste des lots, une icône, une unité, un bâtiment ou une construction, ou le
 /// rectangle d'un glisser avec Maj.
 fn relacher(
     r: &Regard,
@@ -508,12 +535,13 @@ fn relacher(
                 Some(p) => {
                     sel.selection.cliquer(&unites, p, rayon, maj);
                     let unite = crate::selection::plus_proche(&unites, p, rayon);
-                    // Sans unité dessous : la fiche du bâtiment, qui est dedans.
-                    let batiment = if unite.is_none() && !maj { r.terrain.batiment_sous(p) } else { None };
-                    if sel.batiment != batiment {
-                        sel.batiment = batiment;
+                    // Sans unité dessous : la fiche du bâtiment ou de la construction.
+                    let sous = || edifice::sous(r.state, r.terrain, r.oeil, p);
+                    let edifice = if unite.is_none() && !maj { sous() } else { None };
+                    if sel.edifice != edifice {
+                        sel.edifice = edifice;
                     }
-                    if unite.is_some() || batiment.is_some() {
+                    if unite.is_some() || edifice.is_some() {
                         designation::choix_fait();
                     }
                 }

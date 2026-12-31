@@ -1,18 +1,21 @@
 //! Fenêtre de l'encyclopédie (D-04), ouverte par son bouton de la barre des affichages ou sa
 //! touche (F7) : les rubriques en onglets, les entrées de la rubrique à gauche, la fiche de
 //! l'entrée choisie à droite, avec son modèle qui tourne. Un nom précédé de « › » mène à sa
-//! fiche ; « Retour » en revient. Le contenu des fiches est dans [`crate::encyclopedie`].
+//! fiche ; « Retour » en revient. Alt + clic, partout ailleurs, y ouvre la fiche de ce qui est sous la souris
+//! ([`crate::renvois`]). Le contenu des fiches est dans [`crate::encyclopedie`].
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::barre::{MenuBarre, MenuOuvert, PanneauMenu};
 use super::defilement::{self, MARGE};
-use super::{BARRE, SousBandeau, panneau};
+use super::renvois::Renvoi;
+use super::{BARRE, SousBandeau, Toast, panneau};
 use crate::apercus::grande_vue;
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::encyclopedie::{Entree, Fiche, Image, Livre, Rubrique, Section};
+use crate::renvois::Consulter;
 
 /// Largeurs de la fenêtre, de la liste des entrées et de la grande vue (px).
 pub(super) const LARGEUR: f32 = 1040.0;
@@ -24,7 +27,7 @@ const VUE: f32 = 416.0;
 pub(super) struct Page {
     rubrique: Rubrique,
     /// Entrée choisie ; `None` : la première de la rubrique.
-    entree: Option<Entree>,
+    pub(super) entree: Option<Entree>,
     /// D'où l'on vient, par les liens des fiches.
     avant: Vec<Entree>,
 }
@@ -125,6 +128,29 @@ fn bouton(a: Aller, nom: &str, taille: f32) -> impl Bundle {
     )
 }
 
+/// Alt + clic : ouvre la fenêtre à la fiche demandée ; déjà ouverte, « Retour » revient à celle qu'on lisait.
+pub(super) fn consulter(
+    mut demandes: MessageReader<Consulter>,
+    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    (mut page, mut ouvert): (ResMut<Page>, ResMut<MenuOuvert>),
+    mut toast: ResMut<Toast>,
+) {
+    let Some(Consulter(demandee)) = demandes.read().last().copied() else { return };
+    let (Some(c), Some(textes)) = (&state.0.catalogue, &sel.textes) else { return };
+    let livre = Livre { c, affichage: state.0.affichage.as_ref(), textes };
+    let Some(e) = demandee.filter(|e| livre.fiche(*e).is_some()) else {
+        toast.montrer("Pas de fiche dans l'encyclopédie.".to_owned());
+        return;
+    };
+    let lue = ouvert.0 == Some(MenuBarre::Encyclopedie);
+    if !lue {
+        page.aller(Aller::Entree(e));
+        ouvert.0 = Some(MenuBarre::Encyclopedie);
+    } else if page.entree != Some(e) {
+        page.aller(Aller::Lien(e));
+    }
+}
+
 /// Clics dans la fenêtre, et allure de ses boutons.
 pub(super) fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
@@ -192,7 +218,7 @@ pub(super) fn montrer(
             haut.y = 0.0;
             commands.entity(e).despawn_children().with_children(|l| {
                 for (e, nom) in &voulue {
-                    l.spawn(bouton(Aller::Entree(*e), nom, 17.0));
+                    l.spawn((bouton(Aller::Entree(*e), nom, 17.0), Renvoi(*e)));
                 }
             });
         }
@@ -278,7 +304,7 @@ fn section(p: &mut ChildSpawnerCommands, s: &Section) {
                 c.spawn((noeud, children![(texte(nom, 17.0, couleur), au_nom), texte(l.valeur.clone(), 17.0, PAPIER)]));
             if let Some(e) = l.lien {
                 let cadre = (BackgroundColor(CADRE), BorderColor::all(TRAIT));
-                ligne.insert((Aller::Lien(e), RelativeCursorPosition::default(), cadre));
+                ligne.insert((Aller::Lien(e), Renvoi(e), cadre));
             }
         }
     });

@@ -112,6 +112,37 @@ impl CarteLieux {
         crate::lieux::nom_depot(d, self.lieux.as_ref())
     }
 
+    /// Rang du lieu qu'est un bâtiment : celui dont la place est dans son emprise (`contient`), ou sa mairie, pour un hôtel
+    /// de ville (`mairie`) ; `centre` : le sien.
+    pub(crate) fn du_batiment(&self, centre: Pos, mairie: bool, contient: impl Fn(Pos) -> bool) -> Option<usize> {
+        let l = self.lieux.as_ref()?;
+        let hotel_de_ville = mairie.then(|| crate::lieux::mairie_en(l, centre)).flatten();
+        hotel_de_ville.or_else(|| crate::lieux::dans(l, centre.tile, contient))
+    }
+
+    /// Code de la catégorie du lieu `k`.
+    pub(crate) fn categorie(&self, k: usize) -> Option<u8> {
+        self.lieux.as_ref()?.lieux().get(k).map(|l| l.categorie)
+    }
+
+    /// Ce qu'on dit du lieu `k` : son nom, ce qu'il est, où en sont sa garnison, son courant et sa production.
+    pub(crate) fn decrire(&self, s: &ClientState, textes: Option<&Textes>, k: usize) -> Option<Dit> {
+        let lieu = self.lieux.as_ref()?.lieux().get(k)?;
+        let categorie = self.categories.as_ref().and_then(|x| x.get(lieu.categorie)).zip(textes);
+        let categorie = categorie.map(|(x, t)| t.nom_categorie(&x.id)).unwrap_or_default();
+        let garde = self.garde(s, k).zip(s.catalogue.as_ref()).zip(textes);
+        let dessous = garde.map(|((g, catalogue), t)| {
+            let courant = self.dire_courant(s, k, &g, catalogue, t);
+            courant.into_iter().chain(self.dire_production(s, k, &g, catalogue, t)).collect()
+        });
+        Some(Dit {
+            nom: lieu.nom.clone(),
+            genre: garde.map_or(categorie, |((g, _), t)| t.texte(&format!("lieu-{}", g.genre.id))),
+            garnison: garde.map(|((g, catalogue), t)| g.phrase(catalogue, t)),
+            dessous: dessous.unwrap_or_default(),
+        })
+    }
+
     /// Ce dépôt porte les stocks d'un lieu de la carte.
     pub(crate) fn a_un_lieu(&self, d: &DepotVue) -> bool {
         self.lieux.as_ref().is_some_and(|l| crate::lieux::lieu_du_depot(l, d).is_some())
@@ -322,11 +353,29 @@ impl CarteLieux {
     }
 }
 
+/// Ce qu'on dit d'un lieu ([`CarteLieux::decrire`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Dit {
+    /// Son nom ; vide : il n'en a pas.
+    pub nom: String,
+    /// Ce qu'il est.
+    pub genre: String,
+    /// Où en est sa garnison.
+    pub garnison: Option<String>,
+    /// Son courant et ce qu'il produit, une ligne chacun.
+    pub dessous: Vec<String>,
+}
+
 /// Lieu sous le curseur (son rang), et où il est à l'écran (pixels).
 #[derive(Resource, Default)]
 pub(crate) struct Survole(Option<(usize, Vec2)>);
 
 impl Survole {
+    /// Le lieu : son rang, et où il est à l'écran.
+    pub(crate) fn lieu(&self) -> Option<(usize, Vec2)> {
+        self.0
+    }
+
     /// Le curseur est sur un lieu : sa bulle est à l'écran.
     pub(crate) fn montre(&self) -> bool {
         self.0.is_some()
@@ -541,24 +590,12 @@ fn dire_survole(
     mut bulles: Query<(&mut Text, &mut Node, &mut Visibility), With<Bulle>>,
 ) {
     let Ok((mut texte, mut noeud, mut vis)) = bulles.single_mut() else { return };
-    let lieu = survole.0.and_then(|(k, ecran)| Some((k, c.lieux.as_ref()?.lieux().get(k)?, ecran)));
-    let Some((k, lieu, ecran)) = lieu else {
+    let dit = survole.0.and_then(|(k, ecran)| Some((c.decrire(&state.0, sel.textes.as_ref(), k)?, ecran)));
+    let Some((dit, ecran)) = dit else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    let categorie = c.categories.as_ref().and_then(|x| x.get(lieu.categorie)).zip(sel.textes.as_ref());
-    let categorie = categorie.map(|(x, t)| t.nom_categorie(&x.id)).unwrap_or_default();
-    let garde = c.garde(&state.0, k).zip(state.0.catalogue.as_ref()).zip(sel.textes.as_ref());
-    let dessous = garde.map(|((g, catalogue), t)| {
-        let courant = c.dire_courant(&state.0, k, &g, catalogue, t);
-        courant.into_iter().chain(c.dire_production(&state.0, k, &g, catalogue, t)).collect::<Vec<String>>()
-    });
-    let voulu = crate::lieux::bulle(
-        &lieu.nom,
-        &garde.map_or(categorie, |((g, _), t)| t.texte(&format!("lieu-{}", g.genre.id))),
-        garde.map(|((g, catalogue), t)| g.phrase(catalogue, t)),
-        &dessous.unwrap_or_default(),
-    );
+    let voulu = crate::lieux::bulle(&dit.nom, &dit.genre, dit.garnison, &dit.dessous);
     if texte.0 != voulu {
         texte.0 = voulu;
     }

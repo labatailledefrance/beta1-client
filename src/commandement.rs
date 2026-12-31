@@ -12,7 +12,8 @@ use beta1_common::affichage::Affichage;
 use beta1_common::catalogue::{Catalogue, TypeArme};
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{
-    AeronefVue, DepotVue, Destination, Forme, MunitionVue, PhaseVol, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE, UniteVue,
+    AeronefVue, DepotVue, Destination, Forme, MunitionVue, PhaseVol, Sorte, TICKS_PER_SECOND, U_EN_MARCHE, U_MORDUE,
+    UniteVue,
 };
 
 use crate::cargaison::Ligne;
@@ -182,7 +183,6 @@ pub fn cartes_lointaines(
     (c, a): (Option<&Catalogue>, Option<&Affichage>),
     textes: &Textes,
 ) -> Vec<Carte> {
-    use beta1_common::protocol::Sorte;
     let mut par: BTreeMap<(u8, u16), Carte> = BTreeMap::new();
     for p in positions.iter().filter(|p| lointaines.binary_search(&p.numero).is_ok()) {
         let cle = (4 + p.sorte as u8, p.genre);
@@ -418,6 +418,9 @@ pub enum Contenant {
     Batiment,
     /// Un véhicule ou un aéronef (son numéro) : ses passagers en débarquent.
     Vehicule(u32),
+    /// Une construction : on se tient autour, dessus ou dessous, sans y entrer. `quoi` : ce qu'elle en fait ; `places` :
+    /// combien au plus, 0 sans limite.
+    Construction { quoi: &'static str, places: u16 },
 }
 
 /// Un occupant, sur une ligne de la fiche.
@@ -425,6 +428,8 @@ pub enum Contenant {
 pub struct Occupant {
     /// Numéro (celui des ordres).
     pub numero: u32,
+    /// Sa sorte, et son type dans le catalogue.
+    pub genre: (Sorte, u16),
     /// Nom de son type.
     pub nom: String,
     /// États de santé en clair ; vide s'il va bien.
@@ -467,6 +472,7 @@ pub fn fiche_batiment(
         .filter_map(|n| unites.iter().find(|u| u.numero == *n))
         .map(|u| Occupant {
             numero: u.numero,
+            genre: (Sorte::Unite, u.genre),
             nom: c.map_or_else(|| "Unité".to_owned(), |c| textes.nom_unite(c, u.genre)),
             etat: u.sante.map(|s| etat_sante(s.etat)).unwrap_or_default(),
         })
@@ -518,6 +524,7 @@ pub fn fiche_vehicule(
         .iter()
         .map(|p| Occupant {
             numero: p.numero,
+            genre: (Sorte::Unite, p.genre),
             nom: c.map_or_else(|| "Unité".to_owned(), |c| textes.nom_unite(c, p.genre)),
             etat: etat_sante(p.etat),
         })

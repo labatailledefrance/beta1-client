@@ -30,6 +30,7 @@ enum Dessin {
     Loger,
     Enterrer,
     Viser,
+    Lire,
     Interdit,
 }
 
@@ -52,6 +53,7 @@ fn dessin(g: Geste) -> Option<Dessin> {
         Geste::Installer | Geste::Mobiliser => Dessin::Loger,
         Geste::Enterrer => Dessin::Enterrer,
         Geste::Decontaminer | Geste::Securiser | Geste::Tracer => Dessin::Viser,
+        Geste::Consulter => Dessin::Lire,
         Geste::Refus(_) | Geste::Bloque => Dessin::Interdit,
     })
 }
@@ -89,6 +91,21 @@ const MAISON: &[&str] = &[
     " ######### ",
 ];
 
+/// Un point d'interrogation.
+const QUESTION: &[&str] = &[
+    "  ######  ",
+    " ######## ",
+    "###    ###",
+    "       ###",
+    "      ### ",
+    "    ####  ",
+    "    ###   ",
+    "    ###   ",
+    "          ",
+    "    ###   ",
+    "    ###   ",
+];
+
 /// Viseur, dessiné seul : le point visé est son centre.
 const VISEUR: &[&str] = &[
     "          ###          ",
@@ -117,7 +134,7 @@ const VISEUR: &[&str] = &[
 ];
 
 impl Dessin {
-    const TOUS: [Dessin; 12] = [
+    const TOUS: [Dessin; 13] = [
         Dessin::Choisir,
         Dessin::Aller,
         Dessin::Entrer,
@@ -129,6 +146,7 @@ impl Dessin {
         Dessin::Loger,
         Dessin::Enterrer,
         Dessin::Viser,
+        Dessin::Lire,
         Dessin::Interdit,
     ];
 
@@ -259,6 +277,7 @@ impl Dessin {
                 "     #     ",
             ],
             Dessin::Viser => VISEUR,
+            Dessin::Lire => QUESTION,
             // Un rond barré.
             Dessin::Interdit => &[
                 "   #####   ",
@@ -279,7 +298,7 @@ impl Dessin {
     fn couleur(self) -> Color {
         match self {
             Dessin::Interdit => KO,
-            Dessin::Choisir | Dessin::Viser => PAPIER,
+            Dessin::Choisir | Dessin::Viser | Dessin::Lire => PAPIER,
             _ => AMI,
         }
     }

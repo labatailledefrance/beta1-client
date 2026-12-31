@@ -97,6 +97,8 @@ pub struct Grade {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ligne {
     pub formation: u32,
+    /// Son modèle au catalogue ; `None` : un groupe ad hoc.
+    pub modele: Option<u16>,
     pub nom: String,
     /// Le navire qui la porte ; vide : à terre, ou déjà dit au-dessus.
     pub a_bord: String,
@@ -344,6 +346,7 @@ impl Page<'_> {
             let (choix, unites) = (self.choix, self.unites.as_deref());
             v.push(Rangee::Formation(Ligne {
                 formation: f,
+                modele: x.modele,
                 nom: (self.noms.formation)(f, sommet),
                 a_bord: x.navire.filter(|_| ou && sommet).map_or_else(String::new, self.noms.navire),
                 profondeur: profondeur + sous_le_sommet,

@@ -7,8 +7,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use super::renvois::mener;
 use crate::cargaison::{Ligne, Noeud, Porteur};
 use crate::charte::*;
+use crate::renvois::de_la_chose;
 
 /// Retrait d'un niveau (px) ; place du signe d'une ligne qui se déplie.
 const RETRAIT: f32 = 12.0;
@@ -25,9 +27,14 @@ impl Deplies {
         }
     }
 
+    /// Ce nœud de ce porteur est déplié.
+    pub(super) fn ouvert(&self, porteur: Porteur, noeud: Noeud) -> bool {
+        self.0.contains(&(porteur, noeud))
+    }
+
     /// Les nœuds dépliés de ce porteur.
     pub(super) fn de(&self, porteur: Porteur) -> impl Fn(Noeud) -> bool + '_ {
-        move |noeud| self.0.contains(&(porteur, noeud))
+        move |noeud| self.ouvert(porteur, noeud)
     }
 }
 
@@ -94,6 +101,7 @@ pub(super) fn arbre(p: &mut ChildSpawnerCommands, porteur: Porteur, lignes: &[Li
         if let Some(b) = bouton(porteur, l) {
             e.insert(b);
         }
+        mener(&mut e, l.chose.map(de_la_chose));
         e.with_children(|r| {
             r.spawn(Node { flex_shrink: 1.0, ..default() }).with_children(|n| {
                 n.spawn(Node { width: px(RETRAIT), flex_shrink: 0.0, ..default() }).with_child(texte(

@@ -103,7 +103,8 @@ pub(super) fn basculer(
     choix: Query<&RelativeCursorPosition, With<FermeLeMenu>>,
     mut ouvert: ResMut<MenuOuvert>,
 ) {
-    let clic = souris.just_pressed(MouseButton::Left);
+    // Alt + clic consulte l'encyclopédie : il n'ouvre ni ne ferme rien.
+    let clic = souris.just_pressed(MouseButton::Left) && !crate::renvois::alt(&clavier);
     let bouton = boutons.iter().find(|(_, r)| clic && r.cursor_over).map(|(b, _)| b.0);
     let touche = A_DROITE.iter().find(|x| touches.juste(x.3, &clavier)).and_then(|x| x.0);
     let geste = if let Some(m) = touche.or(bouton) {
