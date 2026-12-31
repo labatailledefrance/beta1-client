@@ -106,6 +106,17 @@ impl Geste {
         }
     }
 
+    /// Ce que le départ d'un coup lui fait : de combien il bascule en arrière (rad) et recule (m), au plus fort.
+    pub fn recul(self) -> (f32, f32) {
+        match self {
+            Geste::Tir => (0.055, 0.03),
+            Geste::TirAGenou => (0.045, 0.02),
+            Geste::TirALEpaule => (0.10, 0.05),
+            Geste::TirCouche => (0.0, 0.03),
+            _ => (0.0, 0.0),
+        }
+    }
+
     /// Le corps à terre de tout son long : il suit la pente du sol.
     pub fn allonge(self) -> bool {
         matches!(self, Geste::TirCouche | Geste::Bande(_) | Geste::Jumelles | Geste::Etendu)
@@ -155,6 +166,17 @@ fn montrer(geste: Geste, coup: Option<&(Geste, f32)>, t: f32) -> (Geste, bool) {
         Some(&(joue, depuis)) if geste == Geste::Attente && t - depuis < joue.garde() => (joue, true),
         _ => (geste, false),
     }
+}
+
+/// De combien se tourne (rad) le tireur `numero`, resté en joue depuis `depuis` s : il cherche devant lui, chacun à son
+/// rythme ; pas à plat ventre.
+fn balayage(geste: Geste, numero: u32, depuis: f32) -> f32 {
+    if geste.allonge() {
+        return 0.0;
+    }
+    let phase = (numero % 97) as f32;
+    let cherche = 0.10 * (0.45 * depuis + phase).sin() + 0.04 * (1.3 * depuis + 2.0 * phase).sin();
+    cherche * (depuis / 0.6).clamp(0.0, 1.0)
 }
 
 /// Tourné vers `cap` (rad), penché en arrière de `pente` (rad) : +X devant, +Z au-dessus.
@@ -366,7 +388,9 @@ pub(crate) fn poser(
         let (geste, tenu) = montrer(p.geste, coups.get(&cle), t);
         // Pas de teinte (bit 24 nul) : la tenue est celle du personnage.
         let tag = image(&pret.vat, geste, tenu, p.numero, t) & 0xffff;
-        let cap = geste.cap().unwrap_or(p.cap);
+        let depuis = coups.get(&cle).map_or(0.0, |(_, quand)| t - quand);
+        let cherche = if tenu { balayage(geste, p.numero, depuis) } else { 0.0 };
+        let cap = geste.cap().unwrap_or(p.cap) + cherche;
         let transform = Transform::from_translation(p.pieds).with_rotation(p.penche * orientation(cap, p.pente));
         let mesh = if oeil.is_some_and(|o| o.distance(p.pieds) > loin) { &pret.loin } else { &pret.mesh };
         let e = *vus.entry(cle).or_insert_with(|| match libres.pop() {
@@ -422,6 +446,15 @@ mod tests {
         let (geste, tenu) = montrer(Geste::Attente, Some(&bande), 18.0);
         assert!(tenu && geste.cap().is_some_and(|c| (c - std::f32::consts::FRAC_PI_2).abs() < 1e-3), "{geste:?}");
         assert_eq!(Geste::TirCouche.cap(), None);
+    }
+
+    #[test]
+    fn en_joue_il_cherche_devant_lui() {
+        let a = |g, n: u32, t| balayage(g, n, t);
+        assert_eq!([a(Geste::Tir, 3, 0.0), a(Geste::TirCouche, 3, 2.0)], [0.0; 2], "il part de là où il visait");
+        let vus: Vec<f32> = (0..300).map(|k| a(Geste::Tir, 3, k as f32 * 0.01)).collect();
+        assert!(vus.iter().all(|x| x.abs() < 0.141) && vus.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01));
+        assert_ne!(a(Geste::Tir, 3, 2.0), a(Geste::Tir, 4, 2.0), "chacun à son rythme");
     }
 
     #[test]

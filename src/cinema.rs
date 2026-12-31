@@ -234,6 +234,7 @@ fn jouer(
                 echelle: Some(p.echelle),
                 cap: Some(p.cap),
                 inclinaison: Some(p.inclinaison),
+                coupe: false,
             });
             trajectoire.lecture = Some(s);
         }

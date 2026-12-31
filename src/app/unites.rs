@@ -61,7 +61,7 @@ impl Unites<'_> {
                 let infirmier = types.and_then(|t| t.get(usize::from(u.genre))).is_some_and(|t| t.infirmier);
                 let geste = scene.geste(u, vitesse, infirmier, hauteur > 0.0);
                 canons.extend(geste.canon().map(|h| (u.pos, Vec3::Z * h)));
-                self.soldat(u, pieds, geste, modeles, gizmos);
+                self.soldat(u, pieds, (geste, scene.recul(u.pos)), modeles, gizmos);
             }
         }
         let d_ou = (&pt, &tours, &*canons);
@@ -131,8 +131,15 @@ impl Unites<'_> {
         }
     }
 
-    /// Le soldat `u`, ses pieds en `pieds` : son personnage s'il est prêt (posé par `fantassins`), sinon un cercle et son cap.
-    fn soldat(&self, u: &UniteVue, pieds: Vec3, geste: Geste, modeles: &mut Modeles, gizmos: &mut Gizmos) {
+    /// Le soldat `u`, ses pieds en `pieds`, que son arme repousse de `recul` (0 à 1) : son personnage s'il est prêt (posé par `fantassins`), sinon un cercle et son cap.
+    fn soldat(
+        &self,
+        u: &UniteVue,
+        pieds: Vec3,
+        (geste, recul): (Geste, f32),
+        modeles: &mut Modeles,
+        gizmos: &mut Gizmos,
+    ) {
         let c = pieds + Vec3::Z * TRACES;
         let rayon = RAYON_UNITE.max(PIXELS_UNITE * self.v.echelle);
         let mordue = u.drapeaux & U_MORDUE != 0;
@@ -142,6 +149,9 @@ impl Unites<'_> {
         if modeles.fantassins.a_modele(personnage) {
             let modele = personnage.to_owned();
             let pente = if geste.allonge() { self.pente(u.pos, geste.cap().unwrap_or(cap)) } else { 0.0 };
+            let (bascule, repousse) = geste.recul();
+            let (pente, pieds) =
+                (pente + bascule * recul, pieds - Vec2::from_angle(cap).extend(0.0) * repousse * recul);
             let penche = Quat::IDENTITY;
             let pose = PoseFantassin { numero: u.numero, place: 0, modele, pieds, cap, pente, penche, geste };
             modeles.poses_fantassins.push(pose);

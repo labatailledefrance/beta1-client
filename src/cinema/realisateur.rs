@@ -19,7 +19,7 @@ use beta1_common::protocol::{GenreAlerte, TirVue};
 
 use super::{Cinema, glisser};
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{Coupe, Extrapolees, StateRes, Viser, VueRes};
+use crate::app::{Extrapolees, StateRes, Viser, VueRes};
 use crate::interface::ChangerSuivi;
 use crate::options::{Action, Touches};
 use crate::state::ClientState;
@@ -329,7 +329,7 @@ pub(super) fn realiser(
     (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<Touches>),
     (etat, ex, terrain): (Res<StateRes>, Res<Extrapolees>, Res<Terrain>),
     (temps, fenetres, vue): (Res<Time>, Query<&Window>, Res<VueRes>),
-    (mut cinema, mut r, mut coupe): (ResMut<Cinema>, ResMut<Realisateur>, ResMut<Coupe>),
+    (mut cinema, mut r): (ResMut<Cinema>, ResMut<Realisateur>),
     (mut viser, mut suivi, mut toast): (MessageWriter<Viser>, MessageWriter<ChangerSuivi>, MessageWriter<Annonce>),
     mut commands: Commands,
     bandes: Query<Entity, With<Bande>>,
@@ -364,7 +364,6 @@ pub(super) fn realiser(
         commands.spawn(bande(true));
         commands.spawn(bande(false));
     }
-    coupe.0 |= avant.is_none_or(|a| a.debut != s.debut);
     if let Some(p) = s.sujet.numero.and_then(|n| ex.position(n)) {
         s.sujet.ou = glisser(s.sujet.ou, p, temps.delta_secs());
     }
@@ -374,6 +373,7 @@ pub(super) fn realiser(
         echelle: Some(Vue::echelle_de(c.distance, crate::app::hauteur(&fenetres))),
         cap: Some(c.cap),
         inclinaison: Some(c.inclinaison),
+        coupe: avant.is_none_or(|a| a.debut != s.debut),
     });
 }
 

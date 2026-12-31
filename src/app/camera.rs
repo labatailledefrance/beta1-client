@@ -41,8 +41,8 @@ impl GlobeRes {
 #[derive(Resource, Default)]
 pub(crate) struct Oeil(pub Option<(Pos, f32)>);
 
-/// La vue vient de sauter d'un plan à un autre ([`crate::cinema::realisateur`]) : la caméra prend d'un coup l'altitude du
-/// nouveau point visé, au lieu d'y glisser.
+/// La vue vient de sauter ailleurs ([`Viser::coupe`]) : la caméra prend d'un coup l'altitude du nouveau point visé, au lieu
+/// d'y glisser.
 #[derive(Resource, Default)]
 pub(crate) struct Coupe(pub bool);
 
@@ -64,12 +64,14 @@ pub struct Viser {
     pub cap: Option<f32>,
     /// Inclinaison (radians).
     pub inclinaison: Option<f32>,
+    /// D'un plan à un autre, comme au montage : rien ne glisse.
+    pub coupe: bool,
 }
 
 impl Viser {
     /// Viser `centre`, le reste de la vue gardé.
     pub fn centre(centre: Pos) -> Viser {
-        Viser { centre, echelle: None, cap: None, inclinaison: None }
+        Viser { centre, echelle: None, cap: None, inclinaison: None, coupe: false }
     }
 
     /// La même visée, à l'échelle `echelle` (m/px).
@@ -87,7 +89,7 @@ pub struct Voler(pub Option<Vol>);
 pub struct MondeRecu(pub beta1_common::monde::Monde);
 
 /// Applique les visées demandées, dans l'ordre : la dernière l'emporte.
-pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>) {
+pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>, mut coupe: ResMut<Coupe>) {
     if lus.is_empty() {
         return;
     }
@@ -106,6 +108,7 @@ pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>) {
         if let Some(i) = m.inclinaison {
             v.inclinaison = i;
         }
+        coupe.0 |= m.coupe;
         v.recaler();
     }
 }
