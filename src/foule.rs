@@ -18,9 +18,9 @@
 //! seulement : sur la carte, les zombies restent des points (`dessiner`). Fichier absent ou
 //! illisible : des points aussi.
 //!
-//! **Corps** : un tir qui abat (`TirVue::abat`) fait tomber un corps là où le
-//! zombie a été touché, dos au tireur ; il reste au sol (affichage seulement, comme
-//! le veut ASSETS.md), [`MAX_CORPS`] au plus, les plus anciens retirés.
+//! **Corps** : un tir qui abat (`TirVue::abat`) fait tomber le zombie touché, là où il
+//! était et dans son élan ; un souffle le jette ([`chutes`]). Il reste au sol (affichage
+//! seulement, comme le veut ASSETS.md), [`MAX_CORPS`] au plus, les plus anciens retirés.
 
 use std::collections::VecDeque;
 
@@ -33,9 +33,13 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
 
-use crate::app::{CameraPrincipale, DonneesRes, StateRes};
+use crate::app::{CameraPrincipale, DonneesRes, EtapeImage, StateRes, VueRes};
 use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;
+
+mod chutes;
+
+use chutes::{Chute, Pris};
 
 /// Variantes de zombie (tenues), dans l'ordre des fichiers.
 pub const VARIANTES: [&str; 6] = ["casual", "worker", "farmer", "adv", "femme_1", "femme_2"];
@@ -228,6 +232,15 @@ impl Vat {
     }
 }
 
+/// Graine du zombie de numéro court `n` : sa variante, sa teinte, sa taille, sa phase ; la même debout et à terre.
+fn graine(n: u16) -> u32 {
+    u32::from(n).wrapping_mul(2_654_435_761) >> 12
+}
+
+fn taille(graine: u32) -> Vec3 {
+    Vec3::splat(0.92 + (graine % 17) as f32 * 0.011)
+}
+
 /// Un zombie qui va à `vitesse` (m/s) est à l'arrêt.
 pub fn a_l_arret(vitesse: f32) -> bool {
     vitesse <= MARCHE
@@ -328,12 +341,12 @@ impl Tas {
     }
 }
 
-/// Un corps au sol : où, cap de sa chute (rad), heure locale de sa chute (s),
+/// Un corps au sol : où il est mort, comment il est tombé, heure locale de sa chute (s),
 /// graine ; son entité, une fois posé.
 struct Corps {
     id: u64,
     pos: Pos,
-    cap: f32,
+    chute: Chute,
     depuis: f32,
     graine: u32,
     e: Option<Entity>,
@@ -362,6 +375,8 @@ pub(crate) struct FouleRes {
     /// Corps, du plus ancien au plus récent (identifiants consécutifs) ; entités à retirer.
     corps: VecDeque<Corps>,
     prochain_corps: u64,
+    /// Zombies qu'un souffle vient de prendre.
+    pris: Vec<Pris>,
     retires: Vec<Entity>,
     /// Tick du dernier état d'unités dont les tirs ont été lus.
     tick_tirs: u64,
@@ -373,17 +388,29 @@ impl FouleRes {
         !self.variantes.is_empty()
     }
 
-    /// Corps au sol : identifiant et position.
+    /// Corps au sol : identifiant, et où il est mort, comme le serveur le compte.
     pub(crate) fn corps(&self) -> impl Iterator<Item = (u64, Pos)> + '_ {
         self.corps.iter().map(|c| (c.id, c.pos))
     }
 
+    /// Les mêmes, là où leur chute les a portés à l'instant `t` (s) : identifiant, position, hauteur au-dessus du sol (m).
+    pub(crate) fn tombes(&self, t: f32) -> impl Iterator<Item = (u64, Pos, f32)> + '_ {
+        self.corps.iter().map(move |c| {
+            let e = c.chute.ecart(t - c.depuis);
+            (c.id, c.pos.offset([e.x, e.y]), e.z)
+        })
+    }
+
+    /// Graine d'un corps dont on n'a pas vu le zombie.
+    fn graine_suivante(&self) -> u32 {
+        graine(self.prochain_corps as u16)
+    }
+
     /// Ajoute un corps ; au-delà de [`MAX_CORPS`], le plus ancien part.
-    fn tomber(&mut self, pos: Pos, cap: f32, depuis: f32) {
+    fn tomber(&mut self, pos: Pos, graine: u32, chute: Chute, depuis: f32) {
         let id = self.prochain_corps;
         self.prochain_corps += 1;
-        let graine = (id as u32).wrapping_mul(2_654_435_761) >> 12;
-        self.corps.push_back(Corps { id, pos, cap, depuis, graine, e: None });
+        self.corps.push_back(Corps { id, pos, chute, depuis, graine, e: None });
         while self.corps.len() > MAX_CORPS {
             if let Some(Corps { e: Some(e), .. }) = self.corps.pop_front() {
                 self.retires.push(e);
@@ -407,7 +434,7 @@ impl Plugin for FoulePlugin {
         app.init_resource::<FouleRes>()
             .init_resource::<PosesZombies>()
             .insert_non_send(Requetes::<ReqFoule>::new())
-            .add_systems(Update, (charger, abattus));
+            .add_systems(Update, (charger, abattus.before(EtapeImage::Dessin)));
     }
 }
 
@@ -466,24 +493,39 @@ fn charger(
     info!("zombies : {} variantes en 3D{}", f.variantes.len(), if f.en_feu.is_some() { ", et en feu" } else { "" });
 }
 
-/// Tirs qui abattent, à chaque nouvel état d'unités : un corps chacun, quand la balle arrive
-/// (le serveur retire alors le zombie).
-fn abattus(state: Res<StateRes>, temps: Res<Time>, mut f: ResMut<FouleRes>) {
-    let tick = state.0.tick_unites;
-    if tick == f.tick_tirs || !f.prete() {
-        return;
-    }
-    let avant = std::mem::replace(&mut f.tick_tirs, tick);
-    let t = temps.elapsed_secs();
-    let catalogue = state.0.catalogue.as_ref();
-    for (tir, recu) in &state.0.tirs {
-        let arrivee = recu + catalogue.map_or(0, |c| crate::state::ticks_de_vol(c, tir));
-        if tir.abat && arrivee > avant && arrivee <= tick {
-            let vers = tir.vers();
-            let d = tir.de.vector_to(vers);
-            f.tomber(vers, d[1].atan2(d[0]), t);
+/// Tirs qui abattent et explosions, à chaque nouvel état d'unités : ceux qu'ils tuent tombent quand la balle ou le souffle
+/// arrive (le serveur retire alors le zombie). `poses` : les zombies de l'image d'avant, où les morts sont encore debout.
+fn abattus(
+    state: Res<StateRes>,
+    temps: Res<Time>,
+    vue: Res<VueRes>,
+    poses: Res<PosesZombies>,
+    mut f: ResMut<FouleRes>,
+) {
+    let (s, tick, t) = (&state.0, state.0.tick_unites, temps.elapsed_secs());
+    let Some(v) = vue.0.as_ref().filter(|_| f.prete()) else { return };
+    if tick != f.tick_tirs {
+        let avant = std::mem::replace(&mut f.tick_tirs, tick);
+        let debout = (v, &*poses.zombies);
+        for (x, _) in s.explosions.iter().filter(|(_, recu)| *recu > avant) {
+            f.souffler((x.pos, f32::from(x.rayon)), debout, t);
+        }
+        for (tir, recu) in &s.tirs {
+            let Some(c) = &s.catalogue else { break };
+            let arrivee = recu + crate::state::ticks_de_vol(c, tir);
+            if arrivee <= avant || arrivee > tick {
+                continue;
+            }
+            let (arme, rayon) = (c.armes().get(usize::from(tir.arme)), crate::state::rayon_tir(c, tir));
+            // Les obus d'artillerie, eux, sont des explosions.
+            if rayon > 0.0 && arme.is_some_and(|a| a.indirect.is_none()) {
+                f.souffler((tir.vers(), rayon), debout, t);
+            } else if tir.abat {
+                f.abattre(arme, (tir.de, tir.vers()), debout, t);
+            }
         }
     }
+    f.jeter(s, t);
 }
 
 /// Une entité de la foule : place, visibilité, image de l'animation, modèle.
@@ -582,8 +624,7 @@ impl FouleRes {
             garde
         });
         for p in zombies {
-            // Graine du zombie : sa variante, sa teinte, sa taille, sa phase.
-            let graine = u32::from(p.n).wrapping_mul(2_654_435_761) >> 12;
+            let graine = graine(p.n);
             let variante = match en_feu {
                 Some(v) if p.feu => v,
                 _ => &variantes[graine as usize % variantes.len()],
@@ -593,7 +634,7 @@ impl FouleRes {
             let image = niveau.2.image(animation(p), t * rythme + f32::from(p.n) * 0.377, false);
             let place = Transform::from_translation(p.pieds)
                 .with_rotation(Quat::from_rotation_z(p.cap))
-                .with_scale(Vec3::splat(0.92 + (graine % 17) as f32 * 0.011));
+                .with_scale(taille(graine));
             let vu = Vu { niveau, etiquette: etiquette(image, graine), place };
             match vus.entry(p.n) {
                 Entry::Occupied(e) => {
@@ -620,8 +661,11 @@ impl FouleRes {
             montres[k] = true;
             let c = &mut self.corps[k];
             let niveau = self.variantes[c.graine as usize % self.variantes.len()].niveau(p.pieds, camera);
-            let image = niveau.2.image(Animation::Mort, t - c.depuis, true);
-            let place = Transform::from_translation(p.pieds).with_rotation(Quat::from_rotation_z(c.cap));
+            let age = t - c.depuis;
+            let image = niveau.2.image(Animation::Mort, age * c.chute.rythme, true);
+            let (rotation, pieds) = c.chute.pose(age);
+            let place =
+                Transform::from_translation(p.pieds + pieds).with_rotation(rotation).with_scale(taille(c.graine));
             c.e = Some(figurants.montrer(c.e, Vu { niveau, etiquette: etiquette(image, c.graine), place }));
         }
         let caches = self.corps.iter().zip(montres).filter(|(_, montre)| !montre).filter_map(|(c, _)| c.e);
@@ -803,14 +847,18 @@ pub(crate) mod tests {
     fn corps_bornes_les_plus_anciens_partent() {
         let mut f = FouleRes::default();
         let p = Pos { tile: beta1_common::geo::TileId { ix: 146, iy: 6837 }, local: [0.0, 0.0] };
+        let chute = Chute { cap: 0.0, rythme: 1.0, elan: Vec2::X, vol: 0.0, tours: 0.0 };
         for k in 0..MAX_CORPS + 5 {
-            f.tomber(p.offset([k as f32, 0.0]), 0.0, 0.0);
+            f.tomber(p.offset([k as f32, 0.0]), 0, chute, 0.0);
         }
         f.corps[0].e = Some(Entity::PLACEHOLDER);
-        f.tomber(p, 0.0, 1.0);
+        f.tomber(p, 0, chute, 1.0);
         assert_eq!(f.corps.len(), MAX_CORPS);
         let ids: Vec<u64> = f.corps().map(|(id, _)| id).collect();
         assert_eq!((ids[0], *ids.last().unwrap()), (6, MAX_CORPS as u64 + 5));
+        // Sa chute l'écarte d'où il est mort, ce que le serveur ne sait pas.
+        let ((_, mort), (_, tombe, h)) = (f.corps().last().unwrap(), f.tombes(9.0).last().unwrap());
+        assert!((mort.distance(tombe) - 1.0).abs() < 1e-3 && h == 0.0);
         // Le corps posé qui part laisse son entité à retirer.
         assert_eq!(f.retires, [Entity::PLACEHOLDER]);
     }

@@ -496,9 +496,9 @@ mod tests {
             parent: parent.map(IdCommandement),
             rang: 0,
         };
-        let commandements = vec![sous("corps", None), sous("division", Some(0)), sous("brigade", Some(1))];
+        let commandements = vec![sous("brigade", Some(2)), sous("corps", None), sous("division", Some(1))];
         let c = Catalogue::new(Contenu { commandements, ..Contenu::default() }).unwrap();
-        assert_eq!(crans(&c), [7, 6, 5]);
+        assert_eq!(crans(&c), [5, 7, 6]);
         assert_eq!(nom_du_cran(7, Some(&c), Some(&t)), "commandement-corps");
     }
 

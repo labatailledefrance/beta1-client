@@ -50,7 +50,8 @@ impl Zombies<'_> {
         // En chasse : plus vif.
         let (rouge, orange) = (crate::charte::ZOMBIE, crate::charte::CHASSE);
         if self.relief.is_some() && self.foule.prete() {
-            let corps = self.foule.corps().map(|(id, p)| PoseCorps { id, pieds: pied(self.v, self.relief, p) });
+            let corps = self.foule.tombes(maintenant);
+            let corps = corps.map(|(id, p, h)| PoseCorps { id, pieds: pied(self.v, self.relief, p) + Vec3::Z * h });
             poses.corps.extend(corps);
             poses.tas.montrer(maintenant, self.v.origine, || self.tas());
             let pose = |&(n, p, e): &(u16, Pos, &Estime)| self.pose(n, p, e);

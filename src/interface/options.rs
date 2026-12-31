@@ -25,6 +25,7 @@ use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
 use crate::app::Polices;
 use crate::app::{Mode, ServeurRes, jeu_ouvert};
 use crate::charte::*;
+use crate::cinema::Cinema;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
 use crate::options::effets::Effet;
@@ -571,7 +572,8 @@ fn appliquer(
 }
 
 /// Échap : annule la touche attendue, ferme le menu, ou l'ouvre quand rien n'est en cours
-/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, menu de la barre : Échap les annule d'abord).
+/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, combat filmé, menu de la barre : Échap les annule
+/// d'abord).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn echap(
     clavier: Res<ButtonInput<KeyCode>>,
@@ -580,7 +582,7 @@ pub(super) fn echap(
     saisie: Res<crate::interface::saisie::SaisieOrdre>,
     pose: Res<crate::constructions::Pose>,
     (patrouillage, trace): (Res<Patrouillage>, Res<super::parcours::Trace>),
-    suivi: Res<Suivi>,
+    (suivi, cinema): (Res<Suivi>, Res<Cinema>),
     barre: Res<super::barre::MenuOuvert>,
     serveur: Res<ServeurRes>,
 ) {
@@ -606,6 +608,7 @@ pub(super) fn echap(
             || patrouillage.actif
             || trace.en_cours()
             || suivi.0.is_some()
+            || cinema.combat
             || barre.0.is_some();
         if !en_cours {
             ouvrir(&mut menu, &mut touches);

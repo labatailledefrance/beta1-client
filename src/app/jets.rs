@@ -1,4 +1,5 @@
-//! L'eau des pompiers et le jet d'un lance-flammes à l'écran (A-06), et la poussière d'un effondrement ([`poussiere`]).
+//! L'eau des pompiers et le jet d'un lance-flammes à l'écran (A-06), la poussière d'un effondrement ([`poussiere`]) et ce
+//! qu'un coup de feu montre de près ([`coups`]).
 //!
 //! - **Jet** : un ruban en cloche, de la lance au point visé. Le serveur n'envoie qu'un tir par giclée : le jet coule
 //!   jusqu'à la suivante, et son bout balaie jusqu'au nouveau point. Coupé, il finit sa course.
@@ -12,9 +13,11 @@ use beta1_common::protocol::{MunitionVue, TirVue};
 
 use super::*;
 
+mod coups;
 mod poussiere;
 mod rendu;
 
+pub(super) use coups::Tire;
 pub(super) use rendu::JetsPlugin;
 
 /// Flèche d'un jet, en part de sa longueur.
@@ -50,9 +53,21 @@ enum Matiere {
     Retardant,
     Feu,
     Poussiere,
+    /// D'un coup de feu.
+    Eclair,
+    Fumee,
+    Laiton,
+    Terre,
+    Suie,
+    Sang,
 }
 
 impl Matiere {
+    /// Elle éclaire : la nuit ne l'assombrit pas.
+    fn luit(self) -> bool {
+        matches!(self, Matiere::Feu | Matiere::Eclair)
+    }
+
     fn de(e: &Extinction) -> Matiere {
         if e.retardant { Matiere::Retardant } else { Matiere::Eau }
     }
@@ -73,6 +88,18 @@ enum Forme {
     Voile { bas: Vec3, demi: Vec2, chute: f32, graine: f32 },
     /// Des gouttes, ou de la poussière, en l'air : leur centre, leurs demi-axes (m), leur âge de 0 à 1.
     Nuage { centre: Vec3, demi: Vec2, age: f32, graine: f32 },
+    /// Un motif face à la caméra : son centre, ses demi-axes (m), son âge de 0 à 1.
+    Motif { motif: Motif, centre: Vec3, demi: Vec2, age: f32, graine: f32 },
+    /// Une flaque posée au sol ; `age` : ce qui s'en est effacé, de 0 à 1.
+    Flaque { centre: Vec3, normale: Vec3, rayon: f32, age: f32, graine: f32 },
+}
+
+/// Ce que montre un panneau ; le nombre est son genre dans le shader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motif {
+    Eclair = 4,
+    Gouttes = 5,
+    Plein = 6,
 }
 
 /// Un jet : le dernier tir de sa lance, et le point que visait celui d'avant. Heures du serveur (s).
@@ -137,6 +164,7 @@ pub(super) struct Jets {
     en_vol: BTreeMap<u32, Part>,
     /// Parts tombées, et quand (s de jeu).
     tombees: Vec<(Part, f32)>,
+    coups: coups::Coups,
     pieces: Vec<Piece>,
 }
 

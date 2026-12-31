@@ -10,6 +10,7 @@
 //!   N l'efface.
 //! - **Caméra libre lissée** : en mode cinéma, la caméra prend de l'élan au clavier et
 //!   s'arrête en glissant ([`INERTIE`]), et la molette zoome en douceur vers le centre.
+//! - **Caméra de combat** (Z) : elle trouve le combat le plus vif et le filme ([`realisateur`]).
 
 use bevy::prelude::*;
 
@@ -19,6 +20,8 @@ use crate::annonces::{Annonce, Annoncer};
 use crate::app::{SelectionRes, VueRes};
 use crate::interface::ChangerSuivi;
 use crate::options::{Action, Touches};
+
+pub(crate) mod realisateur;
 
 /// Durée d'un segment de trajectoire (s).
 pub const DUREE_SEGMENT: f32 = 6.0;
@@ -38,6 +41,8 @@ pub fn lisser(actuel: Vec2, voulu: Vec2, dt: f32, tau: f32) -> Vec2 {
 #[derive(Resource, Default)]
 pub struct Cinema {
     pub actif: bool,
+    /// La caméra de combat filme ([`realisateur`]).
+    pub combat: bool,
     /// Nœuds d'interface masqués par le mode cinéma, à remontrer.
     masques: Vec<Entity>,
 }
@@ -64,9 +69,10 @@ pub struct CinemaPlugin;
 
 impl Plugin for CinemaPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Cinema>().init_resource::<Trajectoire>().add_systems(
+        app.init_resource::<Cinema>().init_resource::<Trajectoire>().init_resource::<realisateur::Realisateur>();
+        app.add_systems(
             Update,
-            (touches, masquer, jouer)
+            (touches, realisateur::ecouter, realisateur::realiser, masquer, jouer)
                 .chain()
                 .after(crate::interface::suivre)
                 .before(crate::app::viser)
@@ -187,9 +193,11 @@ fn touches(
     }
 }
 
+/// Un nœud d'interface de premier niveau, sauf les bandes noires de la caméra de combat.
+type Racine = (With<Node>, Without<ChildOf>, Without<realisateur::Bande>);
+
 /// Mode cinéma : masque les nœuds d'interface de premier niveau, et les remontre en sortant.
-#[allow(clippy::type_complexity)]
-fn masquer(mut cinema: ResMut<Cinema>, mut racines: Query<(Entity, &mut Visibility), (With<Node>, Without<ChildOf>)>) {
+fn masquer(mut cinema: ResMut<Cinema>, mut racines: Query<(Entity, &mut Visibility), Racine>) {
     if cinema.actif {
         for (e, mut v) in &mut racines {
             if *v != Visibility::Hidden {

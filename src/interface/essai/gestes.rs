@@ -501,7 +501,9 @@ fn un_avion_se_pose_et_decolle_d_une_piste_en_surbrillance() {
             // Échap y renonce, le curseur toujours sur le bouton : les pistes seules s'effacent.
             b.touche(KeyCode::Escape, quand);
             b.images(2, quand);
-            assert!(!saisie(b).en_saisie() && montrees > b.traits(quand), "{quand} : aucune piste en surbrillance");
+            assert!(!saisie(b).en_saisie(), "{quand} : Échap n'y renonce pas");
+            let restent = b.traits(quand);
+            assert!(montrees > restent, "{quand} : aucune piste en surbrillance, {montrees} traits puis {restent}");
             ordonner(b, o);
             assert!(donnes(b).is_empty(), "{quand} : rien ne part avant sa cible");
             cliquer_la(b, MouseButton::Left, ou, quand);

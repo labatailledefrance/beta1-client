@@ -34,6 +34,12 @@ pub(super) fn teinte(m: Matiere) -> Color {
         Matiere::Retardant => Color::srgba(0.72, 0.15, 0.09, 0.85),
         Matiere::Feu => Color::srgba(1.0, 0.5, 0.15, 0.9),
         Matiere::Poussiere => Color::srgba(0.73, 0.68, 0.6, 0.8),
+        Matiere::Eclair => Color::WHITE,
+        Matiere::Fumee => Color::srgba(0.8, 0.79, 0.76, 0.3),
+        Matiere::Laiton => Color::srgb(0.82, 0.64, 0.27),
+        Matiere::Terre => Color::srgba(0.45, 0.38, 0.29, 0.75),
+        Matiere::Suie => Color::srgba(0.24, 0.22, 0.2, 0.7),
+        Matiere::Sang => Color::srgba(0.3, 0.025, 0.02, 0.9),
     }
 }
 
@@ -76,7 +82,7 @@ impl Material for MatJet {
     }
 }
 
-/// Jets d'eau et de flammes, largages, poussière.
+/// Jets d'eau et de flammes, largages, poussière, coups de feu.
 pub(in crate::app) struct JetsPlugin;
 
 impl Plugin for JetsPlugin {
@@ -84,7 +90,13 @@ impl Plugin for JetsPlugin {
         app.add_plugins(MaterialPlugin::<MatJet>::default())
             .init_resource::<Jets>()
             .init_resource::<poussiere::Poussieres>()
-            .add_systems(Update, (poussiere::lever, poser).chain().after(EtapeImage::Dessin).after(placer_camera));
+            .add_systems(
+                Update,
+                (poussiere::lever, coups::lever, (poser, coups::eclairer))
+                    .chain()
+                    .after(EtapeImage::Dessin)
+                    .after(placer_camera),
+            );
     }
 }
 
@@ -112,12 +124,12 @@ impl Sommets {
         let centre = pieces.first().map_or(Vec3::ZERO, |p| match p.forme {
             Forme::Jet { vers, .. } => vers,
             Forme::Voile { bas, .. } => bas,
-            Forme::Nuage { centre, .. } => centre,
+            Forme::Nuage { centre, .. } | Forme::Motif { centre, .. } | Forme::Flaque { centre, .. } => centre,
         });
         let mut s = Sommets { centre, ..Sommets::default() };
         for p in pieces {
             let mut t = teinte(p.matiere).to_linear();
-            if p.matiere != Matiere::Feu {
+            if !p.matiere.luit() {
                 t = LinearRgba { alpha: t.alpha, ..t * clarte };
             }
             let t = t.to_f32_array();
@@ -128,6 +140,15 @@ impl Sommets {
                     s.panneau(bas + oeil.haut * 0.7 * demi.y, demi, [chute, 2.0, graine], oeil, t);
                 }
                 Forme::Nuage { centre, demi, age, graine } => s.panneau(centre, demi, [age, 3.0, graine], oeil, t),
+                Forme::Motif { motif, centre, demi, age, graine } => {
+                    s.panneau(centre, demi, [age, f32::from(motif as u8), graine], oeil, t);
+                }
+                Forme::Flaque { centre, normale, rayon, age, graine } => {
+                    // À plat sur la pente : les axes du sol, au lieu de ceux de l'image.
+                    let droite = normale.any_orthonormal_vector();
+                    let sol = Regard { droite, haut: normale.cross(droite), ..*oeil };
+                    s.panneau(centre, Vec2::splat(rayon), [age, 7.0, graine], &sol, t);
+                }
             }
         }
         s

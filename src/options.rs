@@ -65,6 +65,7 @@ pub enum Action {
     Monter,
     Decharger,
     Signaler,
+    CameraDeCombat,
 }
 
 /// Touches d'une action au plus.
@@ -72,7 +73,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 41] = [
+    pub const TOUTES: [Action; 42] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -109,6 +110,7 @@ impl Action {
         Action::Organigramme,
         Action::Territoires,
         Action::Cinema,
+        Action::CameraDeCombat,
         Action::Capture,
         Action::SuivreUnite,
         Action::PointCle,
@@ -160,6 +162,7 @@ impl Action {
             Action::EffacerTrajectoire => "effacer-trajectoire",
             Action::EchelonSuperieur => "echelon-superieur",
             Action::Signaler => "signaler",
+            Action::CameraDeCombat => "camera-de-combat",
         }
     }
 
@@ -207,6 +210,7 @@ impl Action {
             Action::EffacerTrajectoire => "Caméra : effacer la trajectoire",
             Action::EchelonSuperieur => "Choisir l'échelon supérieur (groupe, section, compagnie…)",
             Action::Signaler => "Signaler un lieu aux autres joueurs",
+            Action::CameraDeCombat => "Caméra : filmer le combat le plus vif",
         }
     }
 
@@ -255,6 +259,7 @@ impl Action {
             Action::EffacerTrajectoire => (KeyN, None),
             Action::EchelonSuperieur => (KeyE, None),
             Action::Signaler => (KeyQ, None),
+            Action::CameraDeCombat => (KeyZ, None),
         };
         [Some(a), b]
     }

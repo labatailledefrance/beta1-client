@@ -72,6 +72,7 @@ mod jets;
 mod liaison;
 mod occupants;
 mod roulages;
+mod secousse;
 mod souris;
 mod suspendu;
 mod trains;
@@ -267,6 +268,8 @@ fn ressources(app: &mut App) {
         .init_resource::<DonneesRes>()
         .init_resource::<VueRes>()
         .init_resource::<Oeil>()
+        .init_resource::<Coupe>()
+        .init_resource::<secousse::Secousse>()
         .init_resource::<GlobeRes>()
         .init_resource::<Couches>()
         .init_resource::<CouchesPopulation>()
@@ -408,7 +411,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu),
                 envoyer_suivies.run_if(en_jeu),
-                (placer_camera, crate::houle::agiter).chain(),
+                (secousse::ressentir, placer_camera, crate::houle::agiter).chain(),
                 peindre_densites,
                 peindre_population,
                 carte_demander,

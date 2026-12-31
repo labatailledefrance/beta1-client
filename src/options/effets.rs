@@ -30,11 +30,15 @@ pub enum Effet {
     Herbes,
     /// Mer qui monte et descend, et les navires avec elle.
     Houle,
+    /// Caméra qui tremble au souffle d'une explosion, au départ d'un gros calibre.
+    Secousses,
+    /// Éclaboussures et flaques de ceux qu'on abat.
+    Sang,
 }
 
 impl Effet {
     /// Tous, dans l'ordre du menu.
-    pub const TOUS: [Effet; 13] = [
+    pub const TOUS: [Effet; 15] = [
         Effet::Bruit,
         Effet::Relief,
         Effet::Rugosite,
@@ -48,6 +52,8 @@ impl Effet {
         Effet::Bloom,
         Effet::Aces,
         Effet::Herbes,
+        Effet::Secousses,
+        Effet::Sang,
     ];
 
     /// Clé du fichier des réglages.
@@ -66,6 +72,8 @@ impl Effet {
             Effet::Aces => "effet-aces",
             Effet::Herbes => "effet-herbes",
             Effet::Houle => "effet-houle",
+            Effet::Secousses => "effet-secousses",
+            Effet::Sang => "effet-sang",
         }
     }
 
@@ -85,6 +93,8 @@ impl Effet {
             Effet::Aces => "Couleurs de cinéma (ACES)",
             Effet::Herbes => "Hautes herbes",
             Effet::Houle => "Houle",
+            Effet::Secousses => "Secousses de la caméra",
+            Effet::Sang => "Sang",
         }
     }
 
@@ -107,6 +117,9 @@ impl Effet {
             Effet::Herbes => "de près, dans les prés et les landes ; plient au vent",
             Effet::Houle if epilepsie => "la mer et les navires montent et descendent, lentement",
             Effet::Houle => "la mer et les navires montent et descendent, selon la météo",
+            Effet::Secousses if epilepsie => "coupées par le mode épilepsie",
+            Effet::Secousses => "explosions et gros calibres, de près",
+            Effet::Sang => "éclaboussures et flaques des zombies abattus, de près",
         }
     }
 }
