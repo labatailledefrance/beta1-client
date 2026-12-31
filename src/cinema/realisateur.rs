@@ -2,20 +2,22 @@
 //! le filme plan après plan, bandes noires et interface masquée, tant qu'on ne reprend pas la main.
 //!
 //! - **Le combat** : les coups des [`MEMOIRE`] dernières secondes. Celui qu'entourent le plus de coups, de morts et d'obus en
-//!   est le foyer ; un tireur proche de lui est le sujet du plan.
-//! - **Les plans** ([`Plan`]) : vue d'ensemble, par-dessus l'épaule, au ras du sol face à la horde, travelling le long de la
-//!   ligne, face au tireur ; une explosion proche coupe le plan en cours. Pas de plan derrière un mur, ni du même tireur s'il
-//!   s'est tu.
+//!   est le foyer.
+//! - **Le sujet** : quelqu'un, toujours. Un tireur du foyer, de préférence celui dont la cible est la plus proche ; si
+//!   personne ne tire à cet instant, une unité attaquée, puis la plus proche, tournée vers le zombie le plus près d'elle.
+//! - **Les plans** ([`Plan`]) : vue d'ensemble, par-dessus l'épaule, du côté de la horde, au ras du sol, travelling le long
+//!   de la ligne, face au tireur ; une explosion proche coupe le plan en cours. Pas de plan derrière un mur : si aucun ne
+//!   montre le sujet, on le prend d'en haut, du côté dégagé. Ni du même tireur s'il s'est tu.
 //! - La même touche, celle du mode cinéma, Échap ou un déplacement de la caméra rendent la main.
 
 use std::collections::VecDeque;
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::Catalogue;
-use beta1_common::geo::Pos;
-use beta1_common::protocol::{GenreAlerte, TirVue};
+use beta1_common::catalogue::{Catalogue, IdUnite};
+use beta1_common::geo::{Pos, cap_radians};
+use beta1_common::protocol::{GenreAlerte, TirVue, UniteVue};
 
 use super::{Cinema, glisser};
 use crate::annonces::{Annonce, Annoncer};
@@ -32,6 +34,12 @@ const COUPS_MAX: usize = 256;
 /// Des coups à moins de cela l'un de l'autre (m) sont du même combat ; à moins de cela de son foyer, il dure.
 const AUTOUR: f32 = 60.0;
 const ALENTOUR: f32 = 160.0;
+/// Une cible à cette distance (m) rend un tireur deux fois moins intéressant : on veut voir la horde avec lui.
+const CIBLE: f32 = 25.0;
+/// Les plans passent de l'un à l'autre de ces meilleurs tireurs.
+const VEDETTES: usize = 6;
+/// Une unité est au contact si un zombie est à moins de cela d'elle (m).
+const CONTACT: f32 = 90.0;
 /// À cette distance de la vue (m), un combat attire deux fois moins la caméra.
 const PRES: f32 = 400.0;
 /// Le tireur filmé s'est tu : le plan est coupé après ce temps (s), s'il a duré assez pour se lire.
@@ -90,6 +98,17 @@ struct Sujet {
     ou: Pos,
     axe: f32,
     gros: bool,
+    /// Distance de ce qu'il vise (m).
+    portee: f32,
+    /// On l'a vu tirer : s'il se tait, on coupe.
+    tire: bool,
+}
+
+impl Sujet {
+    /// Un lieu, sans personne.
+    fn lieu(ou: Pos, axe: f32) -> Sujet {
+        Sujet { numero: None, ou, axe, gros: false, portee: AUTOUR, tire: false }
+    }
 }
 
 /// Où est l'œil et ce qu'il regarde.
@@ -99,6 +118,8 @@ enum Plan {
     Ensemble,
     /// Derrière le tireur, par-dessus son épaule.
     Epaule,
+    /// Du côté de la horde, qui court vers lui.
+    Horde,
     /// À côté de lui, au ras du sol, face à la horde.
     RasDuSol,
     /// Le long de sa ligne, de côté.
@@ -107,18 +128,20 @@ enum Plan {
     Face,
     /// Une explosion, du côté des nôtres ; son rayon (m).
     Explosion(u16),
+    /// D'en haut, quand des murs cachent le sujet : de quel côté, en huitièmes de tour depuis sa ligne de tir.
+    Plongee(u8),
 }
 
 impl Plan {
     /// Ordre où ils s'enchaînent.
-    const SUITE: [Plan; 5] = [Plan::Ensemble, Plan::Epaule, Plan::RasDuSol, Plan::Travelling, Plan::Face];
+    const SUITE: [Plan; 6] = [Plan::Ensemble, Plan::Epaule, Plan::Horde, Plan::RasDuSol, Plan::Face, Plan::Travelling];
 
     /// Sa durée (s).
     fn duree(self) -> f32 {
         match self {
-            Plan::Ensemble | Plan::RasDuSol | Plan::Explosion(_) => 5.0,
-            Plan::Epaule | Plan::Travelling => 6.0,
-            Plan::Face => 4.0,
+            Plan::Ensemble | Plan::Face => 3.5,
+            Plan::Horde | Plan::RasDuSol | Plan::Plongee(_) => 4.5,
+            Plan::Epaule | Plan::Travelling | Plan::Explosion(_) => 5.0,
         }
     }
 
@@ -127,10 +150,15 @@ impl Plan {
         let k = if s.gros { RECUL } else { 1.0 };
         match self {
             Plan::Ensemble => {
-                let distance = if s.gros { 120.0 } else { 80.0 } * (1.0 - 0.02 * t);
+                let distance = if s.gros { 60.0 } else { 26.0 } * (1.0 - 0.02 * t);
                 Cadre { centre: s.ou, distance, cap: s.axe + PI + cote * (0.7 + 0.035 * t), inclinaison: 0.32 }
             }
             Plan::Epaule => Cadre::depuis(s, Vec2::new(-3.2 * k, cote * (0.8 * k + 0.04 * t)), 1.9 * k, 0.0, 0.05),
+            Plan::Horde => {
+                let place = Vec2::new((s.portee + 3.0).clamp(9.0 * k, 20.0 * k), cote * 1.6);
+                let vers_lui = (-place.y).atan2(-place.x);
+                Cadre::depuis(s, place, 1.5, vers_lui, 0.02)
+            }
             Plan::RasDuSol => Cadre::depuis(s, Vec2::new(1.2 * k, cote * 1.7 * k), 1.0, -0.12 * cote, -0.02),
             Plan::Travelling => {
                 let place = Vec2::new(k * (1.1 * t - 4.0), cote * 11.0 * k);
@@ -144,6 +172,11 @@ impl Plan {
             Plan::Explosion(rayon) => {
                 let distance = (5.0 * f32::from(rayon)).clamp(50.0, 220.0);
                 Cadre { centre: s.ou, distance, cap: s.axe + PI, inclinaison: 0.14 }
+            }
+            Plan::Plongee(huitieme) => {
+                let distance = if s.gros { 55.0 } else { 24.0 } * (1.0 - 0.02 * t);
+                let cap = s.axe + PI + f32::from(huitieme) * FRAC_PI_4 + 0.03 * cote * t;
+                Cadre { centre: s.ou, distance, cap, inclinaison: 0.75 }
             }
         }
     }
@@ -221,11 +254,33 @@ struct Monde<'a> {
     t: f32,
 }
 
+impl Monde<'_> {
+    /// Quelqu'un du combat de `foyer` qui ne tire pas à cet instant : une unité attaquée, à défaut la plus proche ; tourné
+    /// vers le zombie le plus près de lui.
+    fn present(&self, foyer: Pos, rang: usize) -> Option<Sujet> {
+        let unites = &self.etat.unites;
+        let ici = |u: &&UniteVue| u.pos.distance(foyer) < AUTOUR;
+        let attaquees = self.etat.alertes.iter().filter(|a| a.genre == GenreAlerte::Attaquee);
+        let attaquees = attaquees.filter_map(|a| unites.iter().find(|u| u.numero == a.unite)).filter(ici);
+        let attaquees: Vec<&UniteVue> = attaquees.collect();
+        let proche =
+            || unites.iter().filter(ici).min_by(|a, b| a.pos.distance(foyer).total_cmp(&b.pos.distance(foyer)));
+        let u = attaquees.get(rang % attaquees.len().max(1)).copied().or_else(proche)?;
+        let zombies = self.etat.zombies.estimes.values().map(|z| Vec2::from(u.pos.vector_to(z.pos)));
+        let menace = zombies.min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        let menace = menace.filter(|d| d.length() < CONTACT);
+        let (axe, portee) = menace.map_or((cap_radians(u.cap), AUTOUR), |d| (d.to_angle(), d.length()));
+        let gros = self.etat.catalogue.as_ref().is_some_and(|c| c.est_vehicule(IdUnite(u.genre)));
+        Some(Sujet { numero: Some(u.numero), ou: u.pos, axe, gros, portee, tire: false })
+    }
+}
+
 impl Realisateur {
-    /// Quand a commencé le plan qu'il filme (s) ; `None` : il ne filme pas.
+    /// Quand a commencé le plan qu'il filme (s), s'il montre quelqu'un de près, et ce qu'il est ; `None` : il ne filme pas.
     #[cfg(test)]
-    pub(crate) fn plan(&self) -> Option<f32> {
-        self.scene.map(|s| s.debut)
+    pub(crate) fn plan(&self) -> Option<(f32, bool, String)> {
+        let pres = |s: Scene| s.sujet.numero.is_some() && !matches!(s.plan, Plan::Ensemble | Plan::Plongee(_));
+        self.scene.map(|s| (s.debut, pres(s), format!("{:?} de {:?}", s.plan, s.sujet.numero)))
     }
 
     /// Le plus fort combat d'ici ; à défaut, l'alerte de combat la plus proche dans cette projection. `loin` : pas celui-là.
@@ -237,31 +292,48 @@ impl Realisateur {
         foyer(&self.coups, ici).filter(ailleurs).or_else(alerte)
     }
 
-    /// Un tireur du combat de `foyer`, le `rang`-ième ; à défaut, le lieu lui-même.
+    /// Un tireur du combat de `foyer`, l'un des meilleurs, selon `rang` ; à défaut, quelqu'un qui y est ; à défaut, le lieu.
     fn sujet(&self, m: &Monde, foyer: Pos, rang: usize) -> Sujet {
-        let tireurs = || self.coups.iter().filter(|c| c.au_sol && c.de.distance(foyer) < AUTOUR);
-        let n = tireurs().count().max(1);
-        let Some(c) = tireurs().nth(rang.wrapping_mul(31) % n) else {
-            return Sujet { numero: None, ou: foyer, axe: 0.7, gros: false };
-        };
-        let ecart = |p: Pos| p.distance(c.de);
-        let unite = m.etat.unites.iter().filter(|u| ecart(u.pos) < 6.0);
-        let numero = unite.min_by(|a, b| ecart(a.pos).total_cmp(&ecart(b.pos))).map(|u| u.numero);
-        let d = c.de.vector_to(c.vers);
-        Sujet { numero, ou: c.de, axe: d[1].atan2(d[0]), gros: c.gros }
+        // Un coup part à quelques mètres au plus de celui qui tire.
+        const SIEN: f32 = 6.0;
+        let ici: Vec<&UniteVue> = m.etat.unites.iter().filter(|u| u.pos.distance(foyer) < AUTOUR + SIEN).collect();
+        let mut tireurs: Vec<(f32, &Coup, u32)> = Vec::new();
+        for c in self.coups.iter().rev().filter(|c| c.au_sol && c.de.distance(foyer) < AUTOUR) {
+            let ecarts = ici.iter().map(|u| (u.pos.distance(c.de), u.numero)).filter(|x| x.0 < SIEN);
+            let Some((_, n)) = ecarts.min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+            if tireurs.iter().all(|x| x.2 != n) {
+                tireurs.push((c.poids / (1.0 + c.de.distance(c.vers) / CIBLE), c, n));
+            }
+        }
+        tireurs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if let Some((_, c, n)) = tireurs.get(rang % tireurs.len().clamp(1, VEDETTES)) {
+            let d = Vec2::from(c.de.vector_to(c.vers));
+            return Sujet {
+                numero: Some(*n),
+                ou: c.de,
+                axe: d.to_angle(),
+                gros: c.gros,
+                portee: d.length(),
+                tire: true,
+            };
+        }
+        m.present(foyer, rang).unwrap_or(Sujet::lieu(foyer, 0.7))
     }
 
-    /// Coupe : le plan suivant sur le combat de `foyer`, le premier dont un mur ne cache pas le sujet.
+    /// Coupe : le plan suivant sur le combat de `foyer`, le premier dont un mur ne cache pas le sujet ; à défaut, d'en haut.
     fn couper(&self, m: &Monde, foyer: Pos, rang: usize, feu: f32) -> Scene {
         let sujet = self.sujet(m, foyer, rang);
-        let scene = |plan, cote| Scene { foyer, sujet, plan, cote, debut: m.t, feu, rang };
-        let vus = (0..Plan::SUITE.len()).map(|k| Plan::SUITE[(rang + k) % Plan::SUITE.len()]);
-        // Sans tireur à montrer, le lieu seul.
-        let vus = vus.filter(|p| *p == Plan::Ensemble || sujet.numero.is_some());
+        let scene = |rang, plan, cote| Scene { foyer, sujet, plan, cote, debut: m.t, feu, rang };
+        // Un plan sauté l'est pour de bon : le suivant ne le reprend pas.
+        let vus = (rang..rang + Plan::SUITE.len()).map(|r| (r, Plan::SUITE[r % Plan::SUITE.len()]));
+        // Sans personne à montrer, le lieu seul.
+        let vus = vus.filter(|(_, p)| *p == Plan::Ensemble || sujet.numero.is_some());
         let cotes = if rang.is_multiple_of(2) { [1.0, -1.0] } else { [-1.0, 1.0] };
-        vus.flat_map(|p| cotes.map(|c| scene(p, c)))
+        let hauts = (0..8).map(|k| scene(rang, Plan::Plongee(k), cotes[0]));
+        vus.flat_map(|(r, p)| cotes.map(|c| scene(r, p, c)))
+            .chain(hauts)
             .find(|s| s.plan.cadre(&sujet, s.cote, 0.0).degage(m.terrain, m.etat, sujet.ou))
-            .unwrap_or(scene(Plan::Ensemble, cotes[0]))
+            .unwrap_or(scene(rang, Plan::Plongee(0), cotes[0]))
     }
 
     /// Le plan sur une explosion proche du combat filmé, si celui en cours s'est assez lu.
@@ -271,7 +343,7 @@ impl Realisateur {
             return None;
         }
         let d = s.foyer.vector_to(ou);
-        let sujet = Sujet { numero: None, ou, axe: d[1].atan2(d[0]), gros: false };
+        let sujet = Sujet::lieu(ou, d[1].atan2(d[0]));
         Some(Scene { sujet, plan: Plan::Explosion(rayon), debut: t, ..*s })
     }
 
@@ -280,7 +352,7 @@ impl Realisateur {
         let dernier = |p: Pos, r: f32| self.coups.iter().rev().find(|c| c.de.distance(p) < r).map(|c| c.quand);
         s.feu = dernier(s.foyer, ALENTOUR).unwrap_or(s.feu);
         let age = m.t - s.debut;
-        let muet = s.sujet.numero.is_some() && dernier(s.sujet.ou, 8.0).is_none_or(|q| m.t - q > TU);
+        let muet = s.sujet.tire && dernier(s.sujet.ou, 8.0).is_none_or(|q| m.t - q > TU);
         let (silence, fini) = (m.t - s.feu, age > s.plan.duree() || (muet && age > PLAN_MIN));
         if let Some(x) = self.souffle(&s, m.t) {
             return Some(x);
@@ -393,6 +465,8 @@ fn bande(haut: bool) -> impl Bundle {
 
 #[cfg(test)]
 mod tests {
+    use beta1_common::protocol::Estime;
+
     use super::*;
     use crate::commandement::tests::{BREST, u};
 
@@ -402,7 +476,7 @@ mod tests {
     }
 
     /// Un tireur en BREST, qui tire vers le nord.
-    const TIREUR: Sujet = Sujet { numero: Some(1), ou: BREST, axe: FRAC_PI_2, gros: false };
+    const TIREUR: Sujet = Sujet { numero: Some(1), ou: BREST, axe: FRAC_PI_2, gros: false, portee: 12.0, tire: true };
 
     #[test]
     fn le_combat_le_plus_vif_l_emporte() {
@@ -437,7 +511,26 @@ mod tests {
             let (devant, gauche, _, regard) = oeil(Plan::Face, cote);
             let vers_lui = Vec2::new(gauche, -devant).normalize();
             assert!(devant > 5.0 && regard.dot(vers_lui) > 0.999, "{regard} {vers_lui}");
+            // Derrière ce qu'il vise, à 12 m, tourné vers lui.
+            let (devant, gauche, _, regard) = oeil(Plan::Horde, cote);
+            assert!(devant > 14.0 && regard.dot(Vec2::new(gauche, -devant).normalize()) > 0.999, "{devant} {regard}");
         }
+    }
+
+    #[test]
+    fn sans_tireur_quelqu_un_reste_a_l_image() {
+        let mut etat =
+            ClientState { unites: vec![u(1, 0, [30.0, 0.0]), u(2, 0, [5.0, 0.0])], ..ClientState::default() };
+        etat.zombies.estimes = [(7, Estime { pos: BREST.offset([5.0, 20.0]), tick: 0, cap: 0, ve: 0 })].into();
+        let terrain = Terrain::default();
+        let (m, r) = (Monde { etat: &etat, terrain: &terrain, t: 0.0 }, Realisateur::default());
+        // Le plus proche, tourné vers le zombie qui le menace.
+        let s = r.couper(&m, BREST, 1, 0.0);
+        assert_eq!((s.plan, s.sujet.numero, s.sujet.tire), (Plan::Epaule, Some(2), false));
+        assert!((s.sujet.axe - FRAC_PI_2).abs() < 1e-3 && (s.sujet.portee - 20.0).abs() < 1e-3, "{:?}", s.sujet);
+        // Personne : le lieu, de loin.
+        let s = r.couper(&m, BREST.offset([900.0, 0.0]), 1, 0.0);
+        assert_eq!((s.plan, s.sujet.numero), (Plan::Ensemble, None));
     }
 
     #[test]

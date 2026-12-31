@@ -2,13 +2,11 @@
 # Prépare l'essai à l'écran dans <dossier> : tiles de Brest et d'Ouessant, assets, scène, puis lance le serveur de données et
 # deux serveurs du jeu, la scène (port 7425) et la partie officielle (port 7426).
 #   preparer.sh <dossier> <image du serveur>
-# <dossier>/modeles : assets convertis par l'image de beta1-assets ; ceux qui manquent (sources sous compte) viennent de
-# la partie officielle, comme pour un joueur.
+# <dossier>/modeles : les assets (modeles.sh).
 set -euo pipefail
 ICI=$(cd "$(dirname "$0")" && pwd)
 D=$(realpath "$1")
 IMAGE=$2
-OFFICIEL=https://srv.labatailledefrance.fr
 TILES=https://github.com/labatailledefrance/beta1-datachain/releases/download/essai-brest-71a8ea8afade/essai-brest.tar.zst
 TILES_SHA256=e097f05e094d22b943ab655b0028d6433cf46a0de1079bcae27ee3a8793af9b3
 
@@ -17,19 +15,13 @@ curl -fsSL --retry 3 -o "$D/tiles.tar.zst" "$TILES"
 echo "$TILES_SHA256  $D/tiles.tar.zst" | sha256sum -c -
 tar --zstd -xf "$D/tiles.tar.zst" -C "$D/tiles"
 
-# Assets de la partie officielle, au rythme d'un joueur, puis ceux de cette version par-dessus.
-publication=$(curl -fsS "$OFFICIEL/publications.json" | jq -r .assets)
-curl -fsS "$OFFICIEL${publication}MANIFESTE" | awk 'NR > 2 { print $2 }' > "$D/fichiers"
-(cd "$D/assets" && while read -r f; do
-  [ -e "$D/modeles/$f" ] || printf 'url = "%s%s%s"\noutput = "%s"\n' "$OFFICIEL" "$publication" "$f" "$f"
-done < "$D/fichiers" > "$D/a-prendre" && curl -fsS --retry 5 --create-dirs --rate 10/s -K "$D/a-prendre")
-[ ! -d "$D/modeles" ] || cp -r "$D/modeles/." "$D/assets/"
+cp -r "$D/modeles/." "$D/assets/"
 {
   printf 'publication e55a1\nversion 0.0.0\n'
   (cd "$D/assets" && find . -type f ! -name MANIFESTE -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum)
 } > "$D/MANIFESTE"
 mv "$D/MANIFESTE" "$D/assets/MANIFESTE"
-echo "assets : $(wc -l < "$D/a-prendre") lignes prises à la partie officielle, $(wc -l < "$D/assets/MANIFESTE") fichiers"
+echo "assets : $(wc -l < "$D/assets/MANIFESTE") fichiers"
 
 # La scène se compose du contenu de l'image elle-même.
 conteneur=$(docker create "$IMAGE")

@@ -67,9 +67,16 @@ def en_rayons(tailles, terrain, marge=4.0):
 
 
 def metropole(base: Path) -> str:
-    """Le scénario officiel, sans ses entrées d'outre-mer : le serveur y refuserait des constructions."""
+    """Le scénario officiel, sans ses entrées d'outre-mer, dont le serveur refuserait des constructions, ni les groupes navals
+    et les patrouilles qui n'y ont plus personne."""
     entrees = re.split(r"(?m)^(?=\[)", (base / "scenarios/officiel.toml").read_text())
-    return "".join(e for e in entrees if not re.search(r'(?m)^zone = "(?!LAMB93")', e))
+    entrees = [e for e in entrees if not re.search(r'(?m)^zone = "(?!LAMB93")', e)]
+    membres = {n for e in entrees for n in re.findall(r'(?m)^(?:groupe|patrouille) = "(.+)"', e)}
+
+    def deserte(e):
+        return e.startswith("[[scenario.constitues]]") and re.search(r'(?m)^nom = "(.+)"', e)[1] not in membres
+
+    return "".join(e for e in entrees if not deserte(e))
 
 
 def brest() -> list[str]:

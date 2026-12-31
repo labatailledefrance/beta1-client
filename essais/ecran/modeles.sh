@@ -1,26 +1,24 @@
 #!/usr/bin/env bash
-# Assets faits par le projet (modèles, arbres, effets, icônes, sons), convertis par l'image de beta1-assets.
-#   modeles.sh <dossier> <image>   → <dossier>/modeles, rangé comme une publication
-# Les modèles tirés de sources sous compte (Sketchfab) ou refusées aux machines de la CI n'y sont pas.
+# Assets du jeu pour l'essai, rangés comme une publication dans <dossier>/modeles.
+#   modeles.sh <dossier>           ceux de la partie officielle, au rythme d'un joueur
+#   modeles.sh <dossier> <image>   ceux de cette image de beta1-assets, téléchargés et convertis sur place (long : tous les
+#                                  rendus Blender)
 set -euo pipefail
+mkdir -p "$1"/{racine,modeles}
 D=$(realpath "$1")
-export D IMAGE=$2
-SCRIPTS="effets flotte terrestres civils constructions objets monuments helicos avions trains armement munitions
-  arbres rafale a400m pha-mistral ferry roulier eda-r eda-s ctm"
-mkdir -p "$D"/{racine,modeles/modeles}
-chmod -R a+rwX "$D/racine" "$D/modeles"
-assets() { docker run --rm -v "$D/racine:/racine" -v "$D/modeles:/sortie" "$IMAGE" "$@"; }
-assets telecharger --racine /racine --sans-modeles > "$D/telechargement.log" || { tail -n 20 "$D/telechargement.log"; exit 1; }
-assets convertir --racine /racine --sortie /sortie --sans-blender
-rendre() {
-  local debut=$SECONDS
-  docker run --rm --entrypoint /opt/blender/blender -v "$D/racine:/racine:ro" -v "$D/modeles:/sortie" "$IMAGE" \
-    -b --factory-startup --python-exit-code 1 -P "/opt/assets/blender/$1.py" -- /racine /sortie/modeles > "$D/$1.log" 2>&1 \
-    || { echo "$1 : ÉCHEC"; tail -n 15 "$D/$1.log"; return 1; }
-  echo "$1 : $((SECONDS - debut)) s"
-}
-export -f rendre
-# Le plus long d'abord ; un modèle qui échoue n'empêche pas de voir les autres.
-xargs -n 1 -P "$(nproc)" bash -c 'rendre "$0"' <<< "$SCRIPTS" || echo "des modèles manquent"
+IMAGE=${2:-}
+if [ -z "$IMAGE" ]; then
+  OFFICIEL=https://srv.labatailledefrance.fr
+  publication=$(curl -fsS "$OFFICIEL/publications.json" | jq -r .assets)
+  curl -fsS "$OFFICIEL${publication}MANIFESTE" | awk 'NR > 2 { print $2 }' | while read -r f; do
+    printf 'url = "%s%s%s"\noutput = "%s"\n' "$OFFICIEL" "$publication" "$f" "$f"
+  done > "$D/a-prendre"
+  (cd "$D/modeles" && curl -fsS --retry 5 --create-dirs --rate 10/s -K "$D/a-prendre")
+else
+  chmod -R a+rwX "$D/racine" "$D/modeles"
+  assets() { docker run --rm -v "$D/racine:/racine" -v "$D/modeles:/sortie" "$IMAGE" "$@"; }
+  assets telecharger --racine /racine > "$D/telechargement.log" || { tail -n 20 "$D/telechargement.log"; exit 1; }
+  assets convertir --racine /racine --sortie /sortie --blender /opt/blender/blender --scripts /opt/assets/blender
+fi
 find "$D/modeles" -type f | wc -l
 du -sh "$D/modeles"

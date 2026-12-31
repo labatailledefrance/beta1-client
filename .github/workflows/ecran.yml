@@ -12,8 +12,8 @@ on:
         description: Étiquette de l'image de beta1-server (même protocole que ce client)
         default: main
       assets:
-        description: Étiquette de l'image de beta1-assets
-        default: main
+        description: Étiquette de l'image de beta1-assets, dont les modèles sont refaits ; vide, ceux de la partie officielle
+        default: ''
       vues:
         description: Motif des seules vues à prendre, sur une machine (« ^combat ») ; vide, toutes
         default: ''
@@ -22,7 +22,7 @@ permissions: {}
 
 env:
   SERVEUR: ghcr.io/labatailledefrance/beta1-server:${{ inputs.serveur || 'main' }}
-  ASSETS: ghcr.io/labatailledefrance/beta1-assets:${{ inputs.assets || 'main' }}
+  ASSETS: ${{ inputs.assets && format('ghcr.io/labatailledefrance/beta1-assets:{0}', inputs.assets) || '' }}
 
 jobs:
   client:
@@ -51,8 +51,7 @@ jobs:
           path: target/release/labatailledefrance
           retention-days: 3
 
-  # Modèles du projet, refaits seulement quand l'image des assets change. En cache et non en artefact : les textures
-  # viennent de sources tierces, que le projet ne redistribue pas.
+  # Pris une fois pour toutes les machines, puis gardés en cache tant que la publication ou l'image ne change pas.
   modeles:
     name: modèles
     runs-on: ubuntu-24.04
@@ -65,19 +64,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Image des assets
+      - name: Version des assets
         id: image
         run: |
-          docker pull -q "$ASSETS"
-          echo "cle=ecran-modeles-$(docker inspect --format '{{index .RepoDigests 0}}' "$ASSETS" | sed 's/.*://' | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          if [ -n "$ASSETS" ]; then
+            docker pull -q "$ASSETS"
+            version=$(docker inspect --format '{{index .RepoDigests 0}}' "$ASSETS" | sed 's/.*://' | cut -c1-16)
+          else
+            version=$(curl -fsS https://srv.labatailledefrance.fr/publications.json | jq -r .assets | cut -d/ -f3)
+          fi
+          echo "cle=ecran-modeles-$version" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ecran/modeles
           key: ${{ steps.image.outputs.cle }}
-      - name: Conversion
+      - name: Assets
         if: steps.cache.outputs.cache-hit != 'true'
-        run: mkdir -p ecran && essais/ecran/modeles.sh ecran "$ASSETS"
+        run: essais/ecran/modeles.sh ecran "$ASSETS"
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

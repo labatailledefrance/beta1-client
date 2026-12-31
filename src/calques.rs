@@ -30,6 +30,7 @@ use beta1_common::geo::Pos;
 
 use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
 use crate::charte::{AMI, DOUX, PAPIER, TRAIT, alerte, case, interrupteur, ligne, texte};
+use crate::cinema::Cinema;
 use crate::interface::barre::{Contenu, MenuBarre};
 use crate::interface::{BARRE, Bloque, ChangerSuivi, MINICARTE};
 use crate::population::Etendue;
@@ -75,6 +76,14 @@ pub enum Couche {
     Ports,
 }
 
+impl Couche {
+    /// Elle pose des repères dans le monde, sur ce qu'on y voit.
+    fn repere(self) -> bool {
+        use Couche::*;
+        matches!(self, Depots | Alertes | Cercles | Avancement | Coupures | Colons | Installations | Ports)
+    }
+}
+
 /// Une couche : elle, son nom, l'icône de son bouton (`icones/<categorie>/<id>.png` de la publication d'assets), et si
 /// elle est allumée par défaut.
 type Bouton = (Couche, &'static str, Option<(&'static str, &'static str)>, bool);
@@ -99,7 +108,11 @@ const BOUTONS: [Bouton; 14] = [
 
 /// Couches allumées, dans l'ordre de [`Couche`].
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Calques([bool; BOUTONS.len()]);
+pub struct Calques {
+    allumees: [bool; BOUTONS.len()],
+    /// Mode cinéma : l'image du monde seule, sans ses repères.
+    film: bool,
+}
 
 /// Couche qui peint la carte commune par commune.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,25 +125,30 @@ pub enum ParCommune {
 
 impl Default for Calques {
     fn default() -> Calques {
-        Calques(BOUTONS.map(|(.., allumee)| allumee))
+        Calques { allumees: BOUTONS.map(|(.., allumee)| allumee), film: false }
     }
 }
 
 impl Calques {
-    /// La couche est allumée.
+    /// La couche est allumée ; en mode cinéma, celles qui posent des repères dans le monde ne se montrent pas.
     pub fn montre(self, c: Couche) -> bool {
-        self.0[c as usize]
+        self.allumees[c as usize] && !(self.film && c.repere())
+    }
+
+    /// L'image du monde seule : ni anneau ni itinéraire, même de ce qui est choisi.
+    pub fn film(self) -> bool {
+        self.film
     }
 
     /// Allume ou éteint une couche ; des deux qui peignent les communes, une seule reste allumée.
     fn basculer(&mut self, c: Couche) {
-        self.0[c as usize] = !self.montre(c);
+        self.allumees[c as usize] ^= true;
         let autre = match c {
             Couche::Controle => Couche::Electricite,
             Couche::Electricite => Couche::Controle,
             _ => return,
         };
-        self.0[autre as usize] &= !self.montre(c);
+        self.allumees[autre as usize] &= !self.allumees[c as usize];
     }
 
     /// Couche qui peint les communes, s'il y en a une d'allumée.
@@ -150,7 +168,7 @@ impl Calques {
             return Calques::default();
         }
         let mut c = Calques::default();
-        for (allumee, o) in c.0.iter_mut().zip(b) {
+        for (allumee, o) in c.allumees.iter_mut().zip(b) {
             *allumee = *o == b'1';
         }
         c
@@ -158,7 +176,7 @@ impl Calques {
 
     /// Texte à garder.
     pub fn ecrire(self) -> String {
-        self.0.map(|x| if x { '1' } else { '0' }).iter().collect()
+        self.allumees.map(|x| if x { '1' } else { '0' }).iter().collect()
     }
 }
 
@@ -190,7 +208,8 @@ pub struct CalquesPlugin {
 impl Plugin for CalquesPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(crate::dossiers::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
-            .init_resource::<Mini>();
+            .init_resource::<Mini>()
+            .add_systems(PreUpdate, filmer);
         if !self.jeu {
             app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
             return;
@@ -262,6 +281,14 @@ pub fn peindre_interrupteur(allume: bool, ligne: Entity, enfants: &Children, fon
         {
             x.0 = f;
         }
+    }
+}
+
+/// Le mode cinéma ôte les repères du monde, et les rend.
+fn filmer(cinema: Option<Res<Cinema>>, mut c: ResMut<Calques>) {
+    let film = cinema.is_some_and(|x| x.actif);
+    if c.film != film {
+        c.film = film;
     }
 }
 
@@ -506,6 +533,21 @@ pub(crate) mod tests {
         assert_eq!(dedans(230.0, 60.0, 240.0), [200.0, 40.0], "coupé au bord");
         assert_eq!(dedans(200.0, 2_000.0, 240.0), [0.0, 240.0], "tout le territoire est à l'écran");
         assert_eq!([dedans(-50.0, 20.0, 240.0), dedans(900.0, 20.0, 240.0)], [[0.0, 4.0], [236.0, 4.0]], "au-delà");
+    }
+
+    #[test]
+    fn le_mode_cinema_ote_les_reperes_et_les_rend() {
+        let mut w = World::new();
+        w.insert_resource(Calques::default());
+        w.init_resource::<Cinema>();
+        let montre = |w: &mut World, actif| {
+            w.resource_mut::<Cinema>().actif = actif;
+            w.run_system_once(filmer).unwrap();
+            let c = *w.resource::<Calques>();
+            [Couche::Cercles, Couche::Alertes, Couche::Brouillard].map(|x| c.montre(x))
+        };
+        assert_eq!([montre(&mut w, true), montre(&mut w, false)], [[false, false, true], [true; 3]]);
+        assert_eq!(w.resource::<Calques>().ecrire(), Calques::default().ecrire(), "la préférence ne bouge pas");
     }
 
     #[test]
