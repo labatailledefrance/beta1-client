@@ -1540,7 +1540,7 @@ fn train(x: &TypeTrain) -> Section {
 pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
     match o {
         Ordre::Rejoindre => {
-            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe ; s'il n'a pas de quoi traverser, il attend un plein, dans un port tenu ou d'un ravitailleur à sa portée, et part seul. Un train va d'une gare à l'autre : clic droit sur la gare ; il lui faut quelqu'un à bord, du courant et une voie sans coupure, sinon il attend et part seul."
+            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Le bouton ouvre le choix de la disposition à l'arrivée (groupée, en ligne, en colonne, en cercle, étendue), gardée ensuite, clic droit compris. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe ; s'il n'a pas de quoi traverser, il attend un plein, dans un port tenu ou d'un ravitailleur à sa portée, et part seul. Un train va d'une gare à l'autre : clic droit sur la gare ; il lui faut quelqu'un à bord, du courant et une voie sans coupure, sinon il attend et part seul."
         }
         Ordre::Tenir => {
             "les unités s'arrêtent où elles sont, tiennent leur position et se défendent. Jusqu'où et sur quoi elles tirent se règle à part, à la suite des ordres : feu libre, riposte (seulement sur ce qui charge), cessez-le-feu (seulement au contact), et la portée au plus."
@@ -1548,11 +1548,17 @@ pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
         Ordre::Embarquer => {
             "clic droit sur un véhicule ou un aéronef à l'arrêt (la soute d'un avion de transport prend aussi des véhicules, par la rampe, et certains hélicoptères en accrochent un léger sous eux), ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; loin de tout port, clic droit sur un navire au mouillage puis un clic sur la grève : ses engins de débarquement, ou ceux choisis avec les unités, viennent les y prendre par formations entières, de même que des hélicoptères de transport choisis avec elles s'il a un pont d'envol ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui. Au-dessus d'un toit ou sans place où se poser, un hélicoptère fait monter au treuil, un par un : clic droit sur un bâtiment pour l'y envoyer."
         }
+        Ordre::Monter => {
+            "les hommes à pied vont chacun à une place libre d'un véhicule de leur formation, qui s'arrête et les attend : celui de leur groupe d'abord, puis de leur section, puis de leur compagnie. Choisir la formation entière (E) les fait tous monter d'un coup."
+        }
         Ordre::Debarquer => {
             "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent. D'un hélicoptère au treuil, ils descendent à la corde, un par un, dans le bâtiment s'il est au-dessus d'un toit."
         }
         Ordre::Charger => {
-            "choisir un lot dans un dépôt, puis un clic sur la destination : un dépôt, une unité à ravitailler ou le sol. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette ; un train qui a des wagons, de même, de gare en gare. Ce qui est emballé le reste, et va plus vite ; les conteneurs pleins ne se lèvent qu'aux grues d'un port ou d'une gare : là où il n'y en a pas, ils restent à quai, et ceux qui sont à bord sont ouverts."
+            "choisir un lot dans un dépôt : les véhicules et les avions choisis vont en faire le plein et le gardent à bord, jusqu'à l'ordre Décharger, ou Larguer pour un avion. En navette, un clic de plus dit où livrer, et ils recommencent sans fin. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette ; un train qui a des wagons, de même, de gare en gare. Ce qui est emballé le reste, et va plus vite ; les conteneurs pleins ne se lèvent qu'aux grues d'un port ou d'une gare : là où il n'y en a pas, ils restent à quai, et ceux qui sont à bord sont ouverts."
+        }
+        Ordre::Decharger => {
+            "ce bouton, puis un clic : dans un dépôt, ou au sol, où un dépôt naît. Toute la cargaison y passe ; un avion va s'y poser d'abord. Pour la donner à des unités, la laisser à bord : elles se servent d'elles-mêmes dans un véhicule logistique tout proche."
         }
         Ordre::Ravitailler => {
             "choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."

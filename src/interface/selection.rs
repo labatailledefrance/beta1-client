@@ -49,6 +49,8 @@ pub(super) struct ModeleSelection {
     pub(super) expose: Option<&'static str>,
     /// Carburant et obus des navires choisis (G-01).
     pub(super) soutes: Option<crate::soutes::Etat>,
+    /// Le seul choisi, s'il a un contenu à montrer ([`crate::contenu`]).
+    pub(super) porteur: Option<u32>,
     /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
     pub(super) fiche: Option<commandement::Fiche>,
     /// Qui vit dans le bâtiment ouvert, en mots : ses colons, ou les survivants qui s'y tiennent ; vide : personne.
@@ -71,6 +73,8 @@ pub(super) enum BoutonFiche {
     Installer,
     /// Ouvre le panneau de fret des navires choisis (D-03).
     Fret,
+    /// Ouvre le panneau de ce que ce porteur a à bord.
+    Contenu(u32),
     /// Commence l'ordre de lever cette formation parmi les colons des environs (A-18).
     Mobiliser(u16),
 }
@@ -178,6 +182,9 @@ pub(super) fn selection(
                 }
             },
         );
+        if let Some(n) = m.porteur {
+            p.spawn(Node::default()).with_children(|l| bouton_fiche(l, "Contenu", BoutonFiche::Contenu(n)));
+        }
         // Le seul véhicule ou aéronef choisi : qui est à bord.
         if let Some(f) = &m.fiche {
             fiche(p, f, &s.unites, &m.habitants);
@@ -406,6 +413,7 @@ fn modele(
             k.extend(commandement::cartes_lointaines(&lointaines, &s.positions, (c, s.affichage.as_ref()), &textes));
             let a_bord = s.embarquees(&sel.selection.0);
             k.extend(commandement::navires::cartes_embarquees(&a_bord, |n| s.nom_de(&textes, n)));
+            k.extend(commandement::navires::carte_dans_les_vehicules(&s.a_bord_de_vehicules(&sel.selection.0)));
             k.extend(commandement::cartes_munitions(&sel.selection, &s.munitions, c, &textes));
             k
         },
@@ -428,6 +436,7 @@ fn modele(
         quai: seule(&sel.selection.0).and_then(|n| accostages.phrase(n)),
         expose: seule(&sel.selection.0).and_then(|n| accostages.expose(s.navires.iter().find(|x| x.numero == n)?)),
         soutes,
+        porteur: crate::contenu::choisi(s, sel),
         habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
         levables: ouvert
             .filter(|b| crate::colons::presents(&s.habitants, *b) > 0)
@@ -722,6 +731,9 @@ pub(super) fn fiche_cliquee(
         }
         Some(BoutonFiche::Fret) => {
             saisir.write(saisie::Saisir::Fret);
+        }
+        Some(BoutonFiche::Contenu(n)) => {
+            saisir.write(saisie::Saisir::Contenu(n));
         }
         Some(BoutonFiche::Installer) => {
             saisir.write(saisie::Saisir::Installer);

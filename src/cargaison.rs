@@ -19,6 +19,8 @@ pub enum Porteur {
     Carte(u8, u16),
     /// Un dépôt, par son numéro.
     Depot(u32),
+    /// Tout ce qu'un véhicule, un aéronef, un navire ou un train a à bord ([`crate::contenu`]), par son numéro.
+    Bord(u32),
 }
 
 /// Ce qui se déplie dans une cargaison.
@@ -32,6 +34,8 @@ pub enum Noeud {
     Conteneurs,
     /// Ceux qui ont le même contenu, par leur rang.
     Conteneur(usize),
+    /// Une formation qui a du monde à bord ([`crate::contenu`]) ; `None` : ceux qui n'en ont pas.
+    Formation(Option<u32>),
 }
 
 /// Une ligne de l'arbre.
@@ -74,6 +78,11 @@ pub struct Mots<'a> {
 impl Mots<'_> {
     fn nom(&self, r: u16) -> String {
         self.catalogue.map_or_else(|| format!("ressource {r}"), |c| self.textes.nom_ressource(c, IdRessource(r)))
+    }
+
+    /// Une ressource et sa quantité, sans rien dessous.
+    pub fn simple(&self, r: u16, q: f32) -> Ligne {
+        Ligne::simple(self.nom(r), self.quantite(r, q))
     }
 
     fn quantite(&self, r: u16, q: f32) -> String {

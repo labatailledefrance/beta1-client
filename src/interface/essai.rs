@@ -439,6 +439,15 @@ fn on_fait_sortir_les_occupants() {
         let debarquer = |n| vec![(vec![n], Consigne::Debarquer)];
         assert_eq!(cliquer(&mut b, "Débarquer", "un hélicoptère posé"), debarquer(41));
         assert_eq!(cliquer(&mut b, "Tout débarquer", "un hélicoptère posé"), debarquer(20));
+        // Tout son contenu, dans un panneau qui se ferme avec la sélection.
+        let contenu = |b: &mut Banc| vus::<With<contenu::PanneauContenu>>(b).pop().map(|x| x.0);
+        assert_eq!(contenu(&mut b), None);
+        assert_eq!(cliquer(&mut b, "Contenu", "un hélicoptère posé"), []);
+        let dit = contenu(&mut b).unwrap();
+        assert!(["2 personnes à bord pour 20 places", "Sans formation", "×2"].iter().all(|x| dit.contains(x)), "{dit}");
+        situer(&mut b, Affichage::Commandement, &[1], "un autre choix");
+        assert_eq!(contenu(&mut b), None);
+        situer(&mut b, Affichage::Commandement, &[20], "un hélicoptère posé");
         // En vol, personne ne descend.
         b.envoyer(&etat(PhaseVol::Croisiere, None));
         b.images(3, "en vol");

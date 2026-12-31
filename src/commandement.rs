@@ -574,7 +574,11 @@ fn travail(a: &AeronefVue) -> Option<(&'static str, &'static str)> {
     }
     let f = a.fret?;
     let navette = f.tournee == Tournee::Largage;
-    let nom = if navette { "Navette de largage" } else { "Charger" };
+    let nom = match f.etape {
+        _ if navette => "Navette de largage",
+        EtapeFret::VersDepot | EtapeFret::Chargement => "Charger",
+        EtapeFret::VersDestination | EtapeFret::Dechargement => "Décharger",
+    };
     let quoi = match (f.etape, navette) {
         (EtapeFret::VersDepot, _) => "va au dépôt",
         (EtapeFret::Chargement, _) => "charge au dépôt",
@@ -695,12 +699,15 @@ pub enum Ordre {
     Rejoindre,
     Tenir,
     Embarquer,
+    /// Chacun dans un véhicule de sa formation.
+    Monter,
     Debarquer,
     Patrouiller,
     Frapper,
     MissionDeFeu,
     Larguer,
     Charger,
+    Decharger,
     Ravitailler,
     Approvisionner,
     Decontaminer,
@@ -709,16 +716,18 @@ pub enum Ordre {
 }
 
 impl Ordre {
-    pub const TOUS: [Ordre; 14] = [
+    pub const TOUS: [Ordre; 16] = [
         Ordre::Rejoindre,
         Ordre::Tenir,
         Ordre::Embarquer,
+        Ordre::Monter,
         Ordre::Debarquer,
         Ordre::Patrouiller,
         Ordre::Frapper,
         Ordre::MissionDeFeu,
         Ordre::Larguer,
         Ordre::Charger,
+        Ordre::Decharger,
         Ordre::Ravitailler,
         Ordre::Approvisionner,
         Ordre::Decontaminer,
@@ -731,12 +740,14 @@ impl Ordre {
             Ordre::Rejoindre => "Rejoindre",
             Ordre::Tenir => "Tenir",
             Ordre::Embarquer => "Embarquer",
+            Ordre::Monter => "Monter",
             Ordre::Debarquer => "Débarquer",
             Ordre::Patrouiller => "Patrouiller",
             Ordre::Frapper => "Frapper",
             Ordre::MissionDeFeu => "Mission de feu",
             Ordre::Larguer => "Larguer",
             Ordre::Charger => "Charger",
+            Ordre::Decharger => "Décharger",
             Ordre::Ravitailler => "Ravitailler",
             Ordre::Approvisionner => "Approvisionner",
             Ordre::Decontaminer => "Décontaminer",
@@ -750,13 +761,14 @@ impl Ordre {
         match self {
             Ordre::Rejoindre => "deplacer",
             Ordre::Tenir => "tenir",
-            Ordre::Embarquer => "embarquer",
+            Ordre::Embarquer | Ordre::Monter => "embarquer",
             Ordre::Debarquer => "debarquer",
             Ordre::Patrouiller => "patrouille-cercle",
             Ordre::Frapper => "axe-de-frappe",
             Ordre::MissionDeFeu => "mission-de-feu",
             Ordre::Larguer => "axe-de-largage",
             Ordre::Charger => "charger",
+            Ordre::Decharger => "decharger",
             Ordre::Ravitailler => "ravitailler-groupe",
             Ordre::Approvisionner => "approvisionner-chantiers",
             Ordre::Decontaminer => "decontaminer",
@@ -770,12 +782,14 @@ impl Ordre {
         match self {
             Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Transborder => "clic dr.",
             Ordre::Tenir => "T",
+            Ordre::Monter => "I",
             Ordre::Debarquer => "B",
             Ordre::Patrouiller => "P",
             Ordre::Frapper => "F",
             Ordre::MissionDeFeu => "G",
             Ordre::Larguer => "L",
             Ordre::Charger => "C",
+            Ordre::Decharger => "O",
             Ordre::Ravitailler => "V",
             Ordre::Decontaminer => "X",
             Ordre::Securiser => "U",
@@ -884,6 +898,10 @@ pub fn possible(
     match o {
         Ordre::Rejoindre | Ordre::Tenir => Ok(()),
         Ordre::Embarquer => embarquement_possible(sel, unites, aeronefs, c),
+        Ordre::Monter => exiger(
+            choisies().any(|u| u.vehicule.is_none()),
+            "Personne à pied dans la sélection : seuls des hommes à pied montent dans leurs véhicules.",
+        ),
         Ordre::Patrouiller => exiger(
             choisis().next().is_some(),
             "Un circuit, pour les aéronefs. Au sol et en mer : Maj + clic droit à chaque point, puis sur le premier.",
@@ -891,6 +909,10 @@ pub fn possible(
         Ordre::Charger => exiger(
             !porteurs_fret(sel, unites, aeronefs, c).is_empty(),
             "Aucun véhicule logistique ni avion de transport choisi : seuls eux chargent du fret.",
+        ),
+        Ordre::Decharger => exiger(
+            !porteurs_fret(sel, unites, aeronefs, c).is_empty(),
+            "Aucun véhicule logistique ni avion de transport choisi : seuls eux portent du fret.",
         ),
         Ordre::Decontaminer => exiger(
             choisies().any(|u| u.vehicule.is_none()),

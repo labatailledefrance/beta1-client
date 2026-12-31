@@ -492,12 +492,14 @@ pub fn action_ordre(o: Ordre) -> Option<Action> {
     match o {
         Ordre::Rejoindre | Ordre::Embarquer | Ordre::Approvisionner | Ordre::Transborder => None,
         Ordre::Tenir => Some(Action::Tenir),
+        Ordre::Monter => Some(Action::Monter),
         Ordre::Debarquer => Some(Action::Debarquer),
         Ordre::Patrouiller => Some(Action::Patrouiller),
         Ordre::Frapper => Some(Action::Frapper),
         Ordre::MissionDeFeu => Some(Action::MissionDeFeu),
         Ordre::Larguer => Some(Action::Larguer),
         Ordre::Charger => Some(Action::Charger),
+        Ordre::Decharger => Some(Action::Decharger),
         Ordre::Ravitailler => Some(Action::Ravitailler),
         Ordre::Decontaminer => Some(Action::Decontaminer),
         Ordre::Securiser => Some(Action::Securiser),
@@ -592,6 +594,7 @@ pub(super) fn echap(
         let en_cours = saisie.en_saisie()
             || saisie.choisir_lot
             || saisie.fret.is_some()
+            || saisie.contenu.is_some()
             || saisie.choisir_depot
             || pose.outil != crate::constructions::Outil::Aucun
             || patrouillage.actif

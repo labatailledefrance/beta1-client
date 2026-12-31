@@ -1,7 +1,7 @@
 //! Aperçus 3D de l'interface (D-04) : un nœud [`Apercu`] montre le modèle d'un élément du jeu dans
 //! une petite image, sur les cartes des panneaux ([`vignette`]) et dans l'encyclopédie
 //! ([`grande_vue`]). Une vignette est immobile et tourne quand le curseur est sur elle ou sur la
-//! carte qui la porte ; la grande vue tourne toujours.
+//! carte qui la porte ; la grande vue tourne toujours, et chaque ligne d'une liste à choisir ([`tournante`]) aussi.
 //!
 //! Chaque image est rendue par un **studio** : une caméra, sa lumière et un modèle, sur un calque
 //! que la caméra du monde ne voit pas. Trois studios suffisent, quel que soit le nombre
@@ -11,6 +11,9 @@
 //!
 //! La caméra tourne autour du modèle, pas l'inverse : le shader des bâtiments place leurs
 //! salissures d'après la position dans l'entité et le monde.
+//!
+//! Le [`manege`] rend les listes : tous leurs modèles côte à côte dans une seule image, dont chaque ligne montre une case.
+//! Une caméra et un rendu, quel qu'en soit le nombre.
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -35,6 +38,9 @@ use crate::fantassins::{self, FantassinsRes};
 use crate::rendu::{MatDetail, MatFoule, MatModele, mat_modele};
 use crate::terrain::Terrain;
 use crate::vehicules::VehiculesRes;
+
+mod manege;
+pub(crate) use manege::tournante;
 
 /// Largeur d'un aperçu, rapportée à sa hauteur.
 const ASPECT: f32 = 1.6;
@@ -149,7 +155,18 @@ impl Sujet {
 #[require(RelativeCursorPosition)]
 pub(crate) struct Apercu {
     sujet: Sujet,
-    grande: bool,
+    genre: Genre,
+}
+
+/// Qui rend un aperçu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Genre {
+    /// L'atelier, ou le studio du survol.
+    Vignette,
+    /// Le studio de la grande vue.
+    Grande,
+    /// Le [`manege`].
+    Tournante,
 }
 
 /// Nœud de `largeur` pixels, aux proportions d'un aperçu.
@@ -160,12 +177,12 @@ fn cadre(largeur: f32) -> Node {
 /// Vignette d'une carte, sur `largeur` pixels : elle tourne quand le curseur est sur elle ou sur
 /// son parent, s'il suit le curseur.
 pub(crate) fn vignette(sujet: Sujet, largeur: f32) -> impl Bundle {
-    (Apercu { sujet, grande: false }, cadre(largeur))
+    (Apercu { sujet, genre: Genre::Vignette }, cadre(largeur))
 }
 
 /// Grande vue de l'encyclopédie, sur `largeur` pixels : elle tourne toujours. Une seule à la fois.
 pub(crate) fn grande_vue(sujet: Sujet, largeur: f32) -> impl Bundle {
-    (Apercu { sujet, grande: true }, cadre(largeur))
+    (Apercu { sujet, genre: Genre::Grande }, cadre(largeur))
 }
 
 /// Une vignette : son image, ses passages à l'atelier et l'heure du prochain (s).
@@ -182,6 +199,28 @@ struct Images {
     grande: Option<Handle<Image>>,
 }
 
+/// Pose ces maillages sous `racine`, sur ce calque ; rend celui d'un personnage.
+fn monter(
+    commands: &mut Commands,
+    racine: Entity,
+    calque: &RenderLayers,
+    maillages: Vec<(Handle<Mesh>, Matiere, Transform)>,
+) -> Option<Entity> {
+    let mut personnage = None;
+    for (maillage, matiere, place) in maillages {
+        let mut e = commands.spawn((Mesh3d(maillage), place, calque.clone(), ChildOf(racine)));
+        match matiere {
+            Matiere::Peinte(m) => e.insert(MeshMaterial3d(m)),
+            Matiere::Batie(m) => e.insert(MeshMaterial3d(m)),
+            Matiere::Animee(m) => {
+                personnage = Some(e.id());
+                e.insert((MeshMaterial3d(m), MeshTag::new(0)))
+            }
+        };
+    }
+    personnage
+}
+
 /// Image vide où un studio dessine.
 fn toile(hauteur: u32) -> Image {
     let largeur = (hauteur as f32 * ASPECT).round() as u32;
@@ -193,16 +232,25 @@ fn toile(hauteur: u32) -> Image {
 fn habiller(
     ajout: On<Add<Apercu>>,
     apercus: Query<&Apercu>,
+    manege: Option<Res<manege::Manege>>,
     mut images: ResMut<Images>,
     mut toiles: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
     let Ok(a) = apercus.get(ajout.entity) else { return };
-    let image = if a.grande {
-        images.grande.get_or_insert_with(|| toiles.add(toile(HAUTEUR_GRANDE))).clone()
-    } else {
-        let neuve = || Vignette { image: toiles.add(toile(HAUTEUR_VIGNETTE)), passages: 0, prochain: 0.0 };
-        images.vignettes.entry(a.sujet.clone()).or_insert_with(neuve).image.clone()
+    let image = match a.genre {
+        // Le manège pose la sienne quand le modèle est en place ; il l'est déjà si la liste est refaite.
+        Genre::Tournante => {
+            if let Some(image) = manege.as_ref().and_then(|m| m.image(&a.sujet)) {
+                commands.entity(ajout.entity).try_insert(image);
+            }
+            return;
+        }
+        Genre::Grande => images.grande.get_or_insert_with(|| toiles.add(toile(HAUTEUR_GRANDE))).clone(),
+        Genre::Vignette => {
+            let neuve = || Vignette { image: toiles.add(toile(HAUTEUR_VIGNETTE)), passages: 0, prochain: 0.0 };
+            images.vignettes.entry(a.sujet.clone()).or_insert_with(neuve).image.clone()
+        }
     };
     commands.entity(ajout.entity).try_insert(ImageNode::new(image));
 }
@@ -519,18 +567,7 @@ impl Studio {
     fn placer(&mut self, commands: &mut Commands, sujet: Sujet, sources: &Sources) {
         let Some(m) = sources.montre(&sujet) else { return };
         let racine = commands.spawn((Transform::default(), Visibility::Inherited)).id();
-        let mut personnage = None;
-        for (maillage, matiere, place) in m.maillages {
-            let mut e = commands.spawn((Mesh3d(maillage), place, self.calque.clone(), ChildOf(racine)));
-            match matiere {
-                Matiere::Peinte(m) => e.insert(MeshMaterial3d(m)),
-                Matiere::Batie(m) => e.insert(MeshMaterial3d(m)),
-                Matiere::Animee(m) => {
-                    personnage = Some(e.id());
-                    e.insert((MeshMaterial3d(m), MeshTag::new(0)))
-                }
-            };
-        }
+        let personnage = monter(commands, racine, &self.calque, m.maillages);
         let site = site(m.boite);
         self.azimut = REPOS;
         self.pose = Some(Pose {
@@ -623,9 +660,13 @@ fn tourner(
         if !visible.get() || noeud.size().x <= 0.0 {
             continue;
         }
-        if a.grande {
-            demande.grande = Some(a.sujet.clone());
-            continue;
+        match a.genre {
+            Genre::Grande => {
+                demande.grande = Some(a.sujet.clone());
+                continue;
+            }
+            Genre::Tournante => continue,
+            Genre::Vignette => {}
         }
         let carte = parent.and_then(|p| curseurs.get(p.parent()).ok());
         if curseur.cursor_over || carte.is_some_and(|c| c.cursor_over) {
@@ -680,8 +721,8 @@ impl Plugin for ApercusPlugin {
             .init_resource::<Batis>()
             .init_resource::<Mottes>()
             .add_observer(habiller)
-            .add_systems(Startup, poser)
-            .add_systems(Update, (batir, tailler, tourner).chain());
+            .add_systems(Startup, (poser, manege::poser))
+            .add_systems(Update, (batir, tailler, tourner, manege::tourner).chain());
     }
 }
 

@@ -189,7 +189,12 @@ pub(crate) fn souris_unites(
     (terrain, lieux, accostages): (Res<Terrain>, Res<CarteLieux>, Res<Accostages>),
     (clavier, touches): (Res<ButtonInput<KeyCode>>, Res<crate::options::Touches>),
     boutons: Res<ButtonInput<MouseButton>>,
-    (mut sel, saisie, mut saisir): (ResMut<SelectionRes>, Res<SaisieOrdre>, MessageWriter<Saisir>),
+    (mut sel, saisie, mut saisir, disposition): (
+        ResMut<SelectionRes>,
+        Res<SaisieOrdre>,
+        MessageWriter<Saisir>,
+        Res<crate::interface::dispositions::Choisie>,
+    ),
     mut appui: Local<Option<(Vec2, bool)>>,
     interface: Res<crate::interface::SourisSurInterface>,
     affichage: Res<crate::interface::Affichage>,
@@ -215,6 +220,7 @@ pub(crate) fn souris_unites(
             || saisie.transvaser
             || saisie.installer
             || saisie.mobiliser.is_some()
+            || saisie.contenu.is_some()
             || saisie.transborder != Transbordement::Non
         {
             saisir.write(Saisir::QuitterCommandement);
@@ -298,30 +304,57 @@ pub(crate) fn souris_unites(
         saisir.write(Saisir::Transborder(n));
         return;
     }
-    let mut ordres = ordres;
+    let ordres = juger(ordres, (&state.0, &sel), (&terrain, &lieux), disposition.0, &mut toast);
+    transmettre(&connection, (&state.0, &sel), ordres, &mut toast);
+}
+
+/// Ce qui part de ces ordres : on n'envoie personne se poser, s'entretenir ou naviguer où c'est impossible (`toast` dit
+/// pourquoi), et ceux qui vont au même point s'y rangent en `disposition` (D-01).
+fn juger(
+    mut ordres: crate::ordres::Ordres,
+    (s, sel): (&crate::state::ClientState, &SelectionRes),
+    (terrain, lieux): (&Terrain, &CarteLieux),
+    disposition: beta1_common::protocol::Disposition,
+    toast: &mut impl Annoncer,
+) -> crate::ordres::Ordres {
     // Avions : pas d'ordre de se poser vers une piste sans emplacement libre.
-    if let Some(c) = &state.0.catalogue
-        && let Some(raison) = crate::emplacements::filtrer(&mut ordres, c, &state.0.aeronefs, |voilure, p| {
-            let vues = crate::constructions::vues(&state.0, p, beta1_common::piste::RAYON_DESIGNATION + 2_000.0);
+    if let Some(c) = &s.catalogue
+        && let Some(raison) = crate::emplacements::filtrer(&mut ordres, c, &s.aeronefs, |voilure, p| {
+            let vues = crate::constructions::vues(s, p, beta1_common::piste::RAYON_DESIGNATION + 2_000.0);
             let sommaires = crate::constructions::pistes::sommaires(c, &vues);
             let autour = |q| crate::constructions::pistes::autour(terrain.pistes_autour(q), &sommaires, q);
             let pistes = autour(p)?;
             let e = crate::emplacements::emplacements(c, &vues, autour);
-            let pris = crate::emplacements::pris(&state.0.aeronefs);
+            let pris = crate::emplacements::pris(&s.aeronefs);
             let bande = c.crateres().map_or(0.0, |r| r.bande);
-            let pistes = crate::emplacements::entamees(pistes, &state.0.coupures, bande);
-            let tenue = |p| lieux.base_tenue(&state.0, p);
+            let pistes = crate::emplacements::entamees(pistes, &s.coupures, bande);
+            let tenue = |p| lieux.base_tenue(s, p);
             crate::emplacements::refus_poser(voilure, p, tenue, &pistes, &e, &pris)
         })
     {
         toast.montrer(format!("Se poser : {raison}"));
     }
-    let au_sol = crate::entretien::filtrer(&mut ordres, &state.0.aeronefs, |p| lieux.entretient(&state.0, p));
-    if let Some(x) = au_sol.or(crate::coques::filtrer(&mut ordres, &state.0.navires)) {
+    let au_sol = crate::entretien::filtrer(&mut ordres, &s.aeronefs, |p| lieux.entretient(s, p));
+    if let Some(x) = au_sol.or(crate::coques::filtrer(&mut ordres, &s.navires)) {
         toast.montrer(x.to_owned());
     }
-    let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();
-    transmettre(&connection, (&state.0, &sel), ordres, &mut toast);
+    ordres.retain(|(n, c)| !n.is_empty() || c.sans_unite());
+    if !ordres.is_empty() {
+        let autres = hors_sol(s, sel);
+        crate::interface::dispositions::donner(&mut ordres, disposition, |n| autres.contains(&n));
+    }
+    ordres
+}
+
+/// Ce qui vole, flotte ou roule sur des rails, parmi ce qui est choisi et connu : cela ne se range pas à terre.
+fn hors_sol(s: &crate::state::ClientState, sel: &SelectionRes) -> BTreeSet<u32> {
+    use beta1_common::protocol::Sorte;
+    let loin = s.positions.iter().filter(|p| p.sorte != Sorte::Unite).map(|p| p.numero);
+    let mut v: BTreeSet<u32> = loin.chain(s.haute_mer.numeros()).collect();
+    v.extend(sel.connues.aeronefs(&s.aeronefs).iter().map(|a| a.numero));
+    v.extend(sel.connues.navires(&s.navires).iter().map(|n| n.numero));
+    v.extend(s.trains_parmi(&sel.selection.0));
+    v
 }
 
 /// Envoie les ordres d'un clic : à la formation choisie, s'il y en a une ; les engins qui viennent la chercher, ou que le
@@ -355,7 +388,10 @@ fn retenir(sel: &mut SelectionRes, s: &crate::state::ClientState, vue: Pos) {
         navires: &s.navires,
         trains: &s.trains,
         de_loin: s.de_loin(),
-        embarquees: s.organigramme.embarquees(&sel.selection.0).into_keys().collect(),
+        embarquees: {
+            let a_bord = s.organigramme.embarquees(&sel.selection.0).into_keys();
+            a_bord.chain(s.a_bord_de_vehicules(&sel.selection.0)).collect()
+        },
         au_large: s.haute_mer.au_large().map(|t| t.numero).collect(),
     };
     sel.connues.retenir(&mut sel.selection, &recu, vue);
@@ -395,7 +431,7 @@ impl Regard<'_, '_, '_> {
     }
 }
 
-/// Raccourcis de la sélection : décontaminer une zone, sécuriser une commune, choisir l'échelon supérieur (D-01).
+/// Raccourcis de la sélection : décontaminer une zone, sécuriser une commune, décharger, choisir l'échelon supérieur (D-01).
 fn raccourcis(
     sel: &SelectionRes,
     saisir: &mut MessageWriter<Saisir>,
@@ -407,6 +443,7 @@ fn raccourcis(
     let vises = [
         (Action::Decontaminer, Ordre::Decontaminer, Saisir::Decontaminer),
         (Action::Securiser, Ordre::Securiser, Saisir::Securiser),
+        (Action::Decharger, Ordre::Decharger, Saisir::Decharger),
     ];
     for (_, ordre, saisie) in vises.into_iter().filter(|x| touches.juste(x.0, clavier)) {
         // Choisies vues ou non (la sélection survit au dézoom).
@@ -423,7 +460,10 @@ fn raccourcis(
         return None;
     }
     let o = &s.organigramme;
-    let Some(f) = o.superieure(&sel.selection.0) else {
+    // Un véhicule d'aucune formation : celle de ses passagers.
+    let porte = || s.passagers.get(sel.selection.0.first().filter(|_| sel.selection.0.len() == 1)?);
+    let passagers = || o.commune(&porte()?.iter().map(|p| p.numero).collect());
+    let Some(f) = o.superieure(&sel.selection.0).or_else(passagers) else {
         if !sel.selection.0.is_empty() {
             toast.montrer("Aucun échelon au-dessus".to_owned());
         }
@@ -509,11 +549,66 @@ fn relacher(
 }
 
 /// Ordres d'un clic (unités, consigne), navette dont il désigne le navire, refus à montrer.
-type OrdresDuClic = (Vec<(Vec<u32>, beta1_common::protocol::Consigne)>, Option<Saisir>, Option<String>);
+type OrdresDuClic = (crate::ordres::Ordres, Option<Saisir>, Option<String>);
+
+/// Ordres que donne le point `p`, cible de l'ordre en attente, et la saisie qui le suit s'il en faut un second.
+fn a_la_cible(r: &Regard, sel: &SelectionRes, ctx: &Contexte, p: Pos) -> (crate::ordres::Ordres, Option<Saisir>) {
+    use beta1_common::protocol::Consigne;
+    let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
+    let c = r.state.catalogue.as_ref();
+    let mut navette = None;
+    let ordres = if let Some((depot, ressource)) = r.saisie.lot {
+        let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
+        let vers = crate::commandement::destination(p, &r.state.depots, &ctx.ravitaillables(&fret), rayon);
+        vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: r.saisie.navette })]
+    } else if let Some(depot) = r.saisie.ravitailler {
+        let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
+        match crate::commandement::destination(p, &[], &ctx.ravitaillables(&fret), rayon) {
+            beta1_common::protocol::Destination::Unite(unite) => {
+                vec![(fret, Consigne::Ravitailler { unite, depot })]
+            }
+            _ => Vec::new(),
+        }
+    } else if r.saisie.transvaser {
+        let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
+        ctx.receveur(p).map(|vers| (fret, Consigne::Transvaser { vers })).into_iter().collect()
+    } else if let Transbordement::Plage(navire) = r.saisie.transborder {
+        vec![(r.saisie.engins.clone(), Consigne::Transborder { navire, plage: p })]
+    } else if let Transbordement::Greve(navire) = r.saisie.transborder {
+        let consigne = Consigne::Rembarquer { navire, plage: p };
+        vec![(r.saisie.engins.clone(), consigne.clone()), (ctx.au_sol(), consigne)]
+    } else if r.saisie.transborder == Transbordement::Navire {
+        navette = ctx.a_vider(p).map(Saisir::Transborder);
+        Vec::new()
+    } else if r.saisie.decontaminer {
+        let a_pied = ctx.unites.iter().filter(|u| u.vehicule.is_none()).map(|u| u.numero);
+        let mut fantassins: Vec<u32> = a_pied.filter(|n| sel.selection.0.contains(n)).collect();
+        fantassins.sort_unstable();
+        vec![(fantassins, Consigne::Decontaminer { zone: p })]
+    } else if r.saisie.installer {
+        vec![crate::colons::ordre(&ctx.navires, c, |n| sel.selection.0.contains(&n), p)]
+    } else if let Some(modele) = r.saisie.mobiliser {
+        vec![crate::mobilisation::ordre(modele, p)]
+    } else if r.saisie.viser == Some(crate::commandement::Ordre::Securiser) {
+        vec![(ctx.au_sol(), Consigne::Securiser { zone: p })]
+    } else if r.saisie.viser == Some(crate::commandement::Ordre::Decharger) {
+        let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
+        vec![(fret, Consigne::Decharger { vers: ctx.ou_decharger(p) })]
+    } else if r.saisie.viser == Some(crate::commandement::Ordre::Embarquer)
+        && let Some(n) = ctx.rembarque_sous(p)
+    {
+        navette = Some(Saisir::Rembarquer(n));
+        Vec::new()
+    } else {
+        // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
+        ctx.droit(p)
+    };
+    (ordres, navette)
+}
 
 /// Ordres que vaut ce clic, comme la prévision les annonce ([`crate::designation`]) : la
 /// `cible` d'un ordre en attente, le point du clic `droit`, ou un raccourci (Tenir,
-/// Débarquer) ; et le navire d'une navette ou d'un rembarquement, le refus à montrer.
+/// Débarquer, Monter) ; et le navire d'une navette ou d'un rembarquement, le refus à montrer.
 fn ordres_du_clic(
     r: &Regard,
     sel: &SelectionRes,
@@ -523,9 +618,7 @@ fn ordres_du_clic(
     touches: &crate::options::Touches,
 ) -> OrdresDuClic {
     use beta1_common::protocol::Consigne;
-    let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
     let ctx = r.contexte(sel);
-    let c = r.state.catalogue.as_ref();
     let refus = |p: Pos| match ctx.prevoir(p).geste {
         Geste::Refus(pourquoi) => Some(format!("{pourquoi} (Échap : annuler)")),
         _ => None,
@@ -535,48 +628,10 @@ fn ordres_du_clic(
         message = refus(p);
         if message.is_some() {
             Vec::new()
-        } else if let Some((depot, ressource)) = r.saisie.lot {
-            let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
-            let vers = crate::commandement::destination(p, &r.state.depots, &ctx.ravitaillables(&fret), rayon);
-            vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: r.saisie.navette })]
-        } else if let Some(depot) = r.saisie.ravitailler {
-            let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
-            match crate::commandement::destination(p, &[], &ctx.ravitaillables(&fret), rayon) {
-                beta1_common::protocol::Destination::Unite(unite) => {
-                    vec![(fret, Consigne::Ravitailler { unite, depot })]
-                }
-                _ => Vec::new(),
-            }
-        } else if r.saisie.transvaser {
-            let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
-            ctx.receveur(p).map(|vers| (fret, Consigne::Transvaser { vers })).into_iter().collect()
-        } else if let Transbordement::Plage(navire) = r.saisie.transborder {
-            vec![(r.saisie.engins.clone(), Consigne::Transborder { navire, plage: p })]
-        } else if let Transbordement::Greve(navire) = r.saisie.transborder {
-            let consigne = Consigne::Rembarquer { navire, plage: p };
-            vec![(r.saisie.engins.clone(), consigne.clone()), (ctx.au_sol(), consigne)]
-        } else if r.saisie.transborder == Transbordement::Navire {
-            navette = ctx.a_vider(p).map(Saisir::Transborder);
-            Vec::new()
-        } else if r.saisie.decontaminer {
-            let a_pied = ctx.unites.iter().filter(|u| u.vehicule.is_none()).map(|u| u.numero);
-            let mut fantassins: Vec<u32> = a_pied.filter(|n| sel.selection.0.contains(n)).collect();
-            fantassins.sort_unstable();
-            vec![(fantassins, Consigne::Decontaminer { zone: p })]
-        } else if r.saisie.installer {
-            vec![crate::colons::ordre(&ctx.navires, c, |n| sel.selection.0.contains(&n), p)]
-        } else if let Some(modele) = r.saisie.mobiliser {
-            vec![crate::mobilisation::ordre(modele, p)]
-        } else if r.saisie.viser == Some(crate::commandement::Ordre::Securiser) {
-            vec![(ctx.au_sol(), Consigne::Securiser { zone: p })]
-        } else if r.saisie.viser == Some(crate::commandement::Ordre::Embarquer)
-            && let Some(n) = ctx.rembarque_sous(p)
-        {
-            navette = Some(Saisir::Rembarquer(n));
-            Vec::new()
         } else {
-            // Rejoindre, Embarquer, Approvisionner : comme un clic droit.
-            ctx.droit(p)
+            let (ordres, suite) = a_la_cible(r, sel, &ctx, p);
+            navette = suite;
+            ordres
         }
     } else if let Some(p) = droit {
         let vider = || ctx.navette_sous(p).map(|(navire, _)| Saisir::Transborder(navire));
@@ -605,8 +660,13 @@ fn ordres_du_clic(
         let mut n = sel.selection.contenants(&ctx.unites, &ctx.aeronefs);
         n.extend(ctx.navires_choisis());
         n.extend(ctx.trains_choisis());
+        n.extend(r.state.a_bord_de_vehicules(&sel.selection.0));
         n.sort_unstable();
         vec![(n, Consigne::Debarquer)]
+    } else if touches.juste(crate::options::Action::Monter, clavier) {
+        let mut n = ctx.au_sol();
+        n.extend(ctx.embarquees());
+        vec![(n, Consigne::Monter)]
     } else {
         Vec::new()
     };

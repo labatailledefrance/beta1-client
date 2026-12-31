@@ -16,8 +16,10 @@ pub mod barre;
 mod cargaison;
 pub(crate) mod chargement;
 mod construction;
+mod contenu;
 mod coupe;
 mod defilement;
+pub(crate) mod dispositions;
 pub(crate) mod dissuasion;
 mod encyclopedie;
 mod fret;
@@ -276,6 +278,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<HauteurVisee>()
             .init_resource::<patrouille::Patrouillage>()
             .init_resource::<tir::ReglageTir>()
+            .init_resource::<dispositions::Choisie>()
             .init_resource::<parcours::Trace>()
             .init_resource::<alertes::Journal>()
             .init_resource::<alertes::Place>()
@@ -341,7 +344,10 @@ impl Plugin for InterfacePlugin {
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
-                (tir::regler, ordres::ordres).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (tir::regler, dispositions::choisir, ordres::ordres)
+                    .chain()
+                    .run_if(jeu_ouvert)
+                    .run_if(options::menu_ferme),
                 patrouille::poser.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (construction::choisir, construction::outils).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
                 construction::fiche,
@@ -351,7 +357,7 @@ impl Plugin for InterfacePlugin {
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
-                (chargement::choisir, fret::cliquer, fret::montrer)
+                (chargement::choisir, fret::cliquer, fret::montrer, contenu::cliquer, contenu::montrer)
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
@@ -389,6 +395,7 @@ pub(crate) fn viser(saisie: &mut saisie::SaisieOrdre, o: Ordre, toast: &mut impl
     let quoi = match o {
         Ordre::Approvisionner => "clic sur un chantier",
         Ordre::Securiser => "clic dans la commune",
+        Ordre::Decharger => "clic sur un dépôt ou au sol",
         _ => return,
     };
     toast.montrer(format!("{} : {quoi} (Échap : annuler)", o.nom()));
@@ -398,7 +405,8 @@ pub(crate) fn viser(saisie: &mut saisie::SaisieOrdre, o: Ordre, toast: &mut impl
 fn nom_consigne(c: &Consigne) -> &'static str {
     match c {
         Consigne::Tenir => "Tenir",
-        Consigne::Rejoindre { .. } => "Rejoindre",
+        Consigne::Rejoindre { .. } | Consigne::Former { .. } => "Rejoindre",
+        Consigne::Monter => "Monter",
         Consigne::Embarquer { .. } => "Embarquer",
         Consigne::Rembarquer { .. } => "Rembarquer",
         Consigne::Reprendre { .. } => "Reprendre des stocks",
@@ -414,6 +422,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Demonter { .. } => "Démonter",
         Consigne::Charger { navette: false, .. } => "Charger",
         Consigne::Charger { navette: true, .. } => "Navette",
+        Consigne::Decharger { .. } => "Décharger",
         Consigne::Fret(l) if l.navette => "Navette de fret",
         Consigne::Fret(_) => "Fret",
         Consigne::Ravitailler { .. } => "Ravitailler",
@@ -536,6 +545,7 @@ fn poser(mut commands: Commands) {
     logistique::poser(&mut commands);
     chargement::poser(&mut commands);
     fret::poser(&mut commands);
+    contenu::poser(&mut commands);
     dissuasion::poser(&mut commands);
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
@@ -666,7 +676,9 @@ fn poser_commandement(commands: &mut Commands) {
             position_type: PositionType::Absolute,
             left: px(628),
             bottom: px(BARRE + 12.0),
-            width: px(LARGEUR_ORDRES),
+            // Sur un petit écran, moins de colonnes.
+            right: px(12),
+            max_width: px(LARGEUR_ORDRES),
             ..default()
         },
         (PanneauOrdres, PanneauDe(Affichage::Commandement)),
@@ -674,6 +686,7 @@ fn poser_commandement(commands: &mut Commands) {
     commands.entity(ord).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {
             i.spawn(titre("Ordres", 22.0));
+            dispositions::poser(i);
             i.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
                 |g| {
                     for o in Ordre::TOUS {
@@ -720,29 +733,30 @@ fn poser_commandement(commands: &mut Commands) {
                             ));
                         });
                     }
-                    // Les deux cases que laissent quatorze ordres sur quatre colonnes.
+                    // Les deux cases que laissent seize ordres sur six colonnes.
                     tir::poser(g, 2.0 * LARGEUR_ORDRE + 8.0);
                 },
             );
         });
+        // Au-dessus du panneau, quelle que soit sa hauteur : elle ne couvre aucun bouton.
+        p.spawn((
+            Bulle,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                bottom: percent(100),
+                width: percent(100),
+                padding: UiRect::axes(px(10), px(6)),
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(ENCRE),
+            BorderColor::all(TOUCHE),
+            GlobalZIndex(10),
+            children![texte("", 18.0, DOUX)],
+        ));
     });
-    commands.spawn((
-        Bulle,
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(628),
-            bottom: px(BARRE + 12.0 + 190.0),
-            width: px(LARGEUR_ORDRES),
-            padding: UiRect::axes(px(10), px(6)),
-            border: UiRect::all(px(1)),
-            display: Display::None,
-            ..default()
-        },
-        BackgroundColor(ENCRE),
-        BorderColor::all(TOUCHE),
-        GlobalZIndex(10),
-        children![texte("", 18.0, DOUX)],
-    ));
     commands.spawn((
         Aide,
         PanneauDe(Affichage::Commandement),
@@ -1004,8 +1018,8 @@ fn liaison_en_clair(niveau: NiveauLiaison) -> Option<&'static str> {
 /// Largeur d'un bouton d'ordre (px) : le plus long nom (« Approvisionner ») y tient, en
 /// OpenDyslexic aussi.
 const LARGEUR_ORDRE: f32 = 148.0;
-/// Largeur du panneau des ordres (px) : quatre boutons, leurs écarts, ses marges et ses filets.
-const LARGEUR_ORDRES: f32 = 4.0 * LARGEUR_ORDRE + 3.0 * 8.0 + 32.0;
+/// Largeur du panneau des ordres (px) : six boutons, leurs écarts, ses marges et ses filets.
+const LARGEUR_ORDRES: f32 = 6.0 * LARGEUR_ORDRE + 5.0 * 8.0 + 32.0;
 
 /// Où sont les unités `numeros` sur la carte et le globe, dans le territoire de la première.
 fn positions_de(positions: &[beta1_common::protocol::PositionVue], numeros: &[u32]) -> Vec<beta1_common::geo::Pos> {
