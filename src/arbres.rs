@@ -36,6 +36,7 @@ use beta1_common::emprise::CASE;
 use beta1_common::geo::TileId;
 use beta1_common::protocol::SouffleArbres;
 use beta1_common::tile::sections::{CELLS, GRID};
+use bevy::math::Vec2;
 use bevy::platform::collections::HashSet;
 
 use crate::batiments::gravats::{CaseTile, Eboulis};
@@ -348,6 +349,26 @@ impl Foret {
     pub fn grands(&self) -> impl Iterator<Item = (&Arbre, Option<[f32; 2]>)> {
         let vus = self.arbres.iter().zip(&self.couches).zip(&self.degages);
         vus.filter(|((a, _), degage)| !a.sous_etage && !**degage).map(|((a, couche), _)| (a, *couche))
+    }
+
+    /// Un arbre debout cache un point `a` à un œil en `de` (repère de la tile), à `bas` et `haut` mètres du sol : son tronc,
+    /// ou son feuillage à la hauteur où passe le regard, à la louche (chaque modèle a le sien).
+    pub fn cache(&self, (de, haut): ([f32; 2], f32), (a, bas): ([f32; 2], f32)) -> bool {
+        /// Rayon d'un tronc (m), rayon du houppier et hauteur du fût, en parts de la hauteur de l'arbre.
+        const TRONC: f32 = 0.4;
+        const HOUPPIER: f32 = 0.22;
+        const FUT: f32 = 0.35;
+        let (oeil, d) = (Vec2::from(de), Vec2::from(a) - Vec2::from(de));
+        let masque = |x: &Arbre| {
+            let p = Vec2::from(x.pos) - oeil;
+            let s = (p.dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            let (ecart, h) = ((p - d * s).length(), haut + (bas - haut) * s);
+            let fut = if x.sous_etage || x.essence == Essence::Buisson { 0.0 } else { FUT * x.hauteur };
+            ecart < TRONC || ecart < HOUPPIER * x.hauteur && (fut..x.hauteur).contains(&h)
+        };
+        let (k, autre) = (morceau(de), morceau(a));
+        let ici = self.presents(k).chain(self.presents(autre).filter(|_| autre != k));
+        ici.filter(|&i| self.couches[i].is_none()).any(|i| masque(&self.arbres[i]))
     }
 
     /// Le morceau `k` est dessiné : ses arbres abattus sont au sol.
@@ -726,6 +747,33 @@ pub(crate) mod tests {
         f.degager(&eboulis(&cases), &e);
         assert!(f.degages[i] && f.version > version && f.sales[morceau(f.arbres[i].pos)]);
         assert!(!f.presents(morceau(f.arbres[i].pos)).any(|k| k == i));
+    }
+
+    #[test]
+    fn un_arbre_cache_ce_qui_est_derriere() {
+        let arbre = |x, hauteur, essence, sous_etage| Arbre {
+            pos: [x, 0.0],
+            essence,
+            hauteur,
+            rotation: 0.0,
+            graine: 1,
+            sous_etage,
+        };
+        let seul = |a| Foret::new(TILE, vec![a], Region::Atlantique);
+        let vu = |f: &Foret, y: f32, haut: f32| !f.cache(([0.0, y], haut), ([20.0, y], 1.2));
+        // Un grand arbre : son tronc, et son houppier vu de haut ; dessous, on passe à côté du tronc.
+        let grand = seul(arbre(10.0, 20.0, Essence::Feuillu, false));
+        assert_eq!(
+            [(0.0, 1.5), (2.0, 1.5), (2.0, 16.0), (6.0, 16.0)].map(|(y, h)| vu(&grand, y, h)),
+            [false, true, false, true]
+        );
+        // Un buisson cache dès le sol, mais pas ce qui est devant lui.
+        let buisson = seul(arbre(10.0, 4.0, Essence::Buisson, false));
+        assert!(!vu(&buisson, 0.6, 1.5) && !buisson.cache(([0.0, 0.6], 1.5), ([8.0, 0.6], 1.2)));
+        // Couché, il ne cache plus rien.
+        let mut couche = grand;
+        couche.couches[0] = Some([1.0, 0.0]);
+        assert!(vu(&couche, 0.0, 1.5));
     }
 
     #[test]

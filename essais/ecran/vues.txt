@@ -73,6 +73,6 @@ menu             | @45 | - | -LBDF_SERVEUR -LBDF_WS LBDF_OFFICIEL=http://127.0.0
 menu-serveurs    | @45 | - | -LBDF_SERVEUR -LBDF_WS LBDF_OFFICIEL=http://127.0.0.1:8080 LBDF_MENU=serveurs
 editeur          | 45 | -  | LBDF_DEPART=147.250,6840.895,0.09,45,0 --editeur ecran/ecran/scenarios/ecran.toml
 editeur-base     | 45 | -  | LBDF_DEPART=104.500,6848.450,0.4,45,0 LBDF_WS=ws://127.0.0.1:7426 --editeur ecran/ecran/scenarios/metropole.toml
-combat-lisiere   | 60 | z  | LBDF_DEPART=148.480,6840.300,0.12,30,270 COMBAT=12
-combat-ville     | 60 | z  | LBDF_DEPART=147.450,6840.550,0.12,30,270 COMBAT=12
+combat-lisiere   | 60 | z  | LBDF_DEPART=148.480,6840.300,0.12,30,270 COMBAT=9
+combat-ville     | 60 | z  | LBDF_DEPART=147.450,6840.550,0.12,30,270 COMBAT=9
 combat-nuit      | 60 | z  | LBDF_DEPART=147.450,6840.550,0.12,30,270 COMBAT=8 LBDF_HEURE=0
