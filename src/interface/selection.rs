@@ -119,14 +119,15 @@ pub(super) fn selection(
     sel: Res<SelectionRes>,
     (symboles, lieux, accostages): (Res<Symboles>, Res<crate::carte_lieux::CarteLieux>, Res<Accostages>),
     (terrain, foyers, communes): (Res<Terrain>, Res<Foyers>, Option<Res<CommunesRes>>),
-    deplies: Res<Deplies>,
+    (deplies, saisie): (Res<Deplies>, Res<saisie::SaisieOrdre>),
     mut avant: Local<ModeleSelection>,
     contenu: Query<Entity, With<ContenuSelection>>,
     mut panneaux: Query<(&mut Node, Has<PanneauOrdres>), Or<(With<PanneauSelection>, With<PanneauOrdres>)>>,
     mut aide: Query<&mut Node, (With<Aide>, Without<PanneauSelection>, Without<PanneauOrdres>)>,
     mut detail: Query<&mut Text, With<OrdreDetail>>,
 ) {
-    if !state.is_changed() && !sel.is_changed() && !accostages.is_changed() && !deplies.is_changed() {
+    let change = state.is_changed() || sel.is_changed() || accostages.is_changed() || deplies.is_changed();
+    if !change && !saisie.is_changed() {
         return;
     }
     let s = &state.0;
@@ -136,9 +137,10 @@ pub(super) fn selection(
     };
     let (m, ordre) = modele(s, &sel, (&lieux, &accostages, &foyers, &deplies), commune);
     let vide = m.cartes.is_empty() && m.fiche.is_none();
+    // Un bâtiment seul : pas d'ordres, rien n'est choisi. Couverts par une liste, ils se verraient au travers.
+    let ordres_vus = !m.cartes.is_empty() && !saisie.couvre_les_ordres();
     for (mut n, ordres) in &mut panneaux {
-        // Un bâtiment seul : pas d'ordres, rien n'est choisi.
-        montrer(&mut n, !(vide || ordres && m.cartes.is_empty()));
+        montrer(&mut n, if ordres { ordres_vus } else { !vide });
     }
     for mut n in &mut aide {
         montrer(&mut n, vide);

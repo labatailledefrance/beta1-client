@@ -393,9 +393,9 @@ pub(crate) fn commandes(
         MouseScrollUnit::Pixel => molette.delta.y / PIXELS_PAR_CRAN,
     }
     .clamp(-CRANS_MAX, CRANS_MAX);
-    // Pose d'une mission de feu : la molette règle les coups, pas le zoom.
-    let crans =
-        if patrouillage.actif && patrouillage.pose == crate::interface::patrouille::Pose::Feu { 0.0 } else { crans };
+    // Curseur sur un panneau : la molette est à lui, qu'il défile ou non. Pose d'une mission de feu : elle règle les coups.
+    let mission = patrouillage.actif && patrouillage.pose == crate::interface::patrouille::Pose::Feu;
+    let crans = if interface.0 || mission { 0.0 } else { crans };
     // Mode cinéma : les crans s'accumulent et s'appliquent en douceur, vers le centre.
     let (crans, curseur) = if cinema {
         *zoom += crans;

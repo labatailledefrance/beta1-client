@@ -378,6 +378,35 @@ fn un_lot_se_charge_puis_se_decharge() {
     });
 }
 
+/// Une liste ouverte cache les ordres qu'elle couvre, qui se verraient au travers ; la molette y est à elle, jamais au
+/// zoom de la carte.
+#[test]
+fn une_liste_ouverte_cache_les_ordres_et_garde_la_molette() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let echelle = |b: &Banc| b.monde().resource::<VueRes>().0.as_ref().unwrap().echelle;
+        let ordres = |b: &mut Banc| vus::<With<PanneauOrdres>>(b).len();
+        situer(&mut b, Affichage::Commandement, &[6], "une liste");
+        assert_eq!(ordres(&mut b), 1);
+        ordonner(&mut b, Ordre::Charger);
+        assert_eq!(ordres(&mut b), 0, "sous la liste");
+
+        let lignes = vus::<With<chargement::BoutonLot>>(&mut b);
+        let avant = echelle(&b);
+        b.pointer(lignes[0].1.center(), "sur la liste");
+        b.molette(-1.0, "sur la liste");
+        assert_eq!(echelle(&b), avant, "la carte ne bouge pas");
+        let ou = b.a_l_ecran(depot());
+        b.pointer(ou, "dans le monde");
+        b.molette(-1.0, "dans le monde");
+        assert!(echelle(&b) > avant, "la carte recule");
+
+        b.annuler_tout("fermée");
+        b.images(2, "fermée");
+        assert_eq!(ordres(&mut b), 1, "de retour");
+    });
+}
+
 /// Navette, rembarquement, colons (G-06, A-15) : le navire se désigne du bouton ou d'un clic droit, puis la grève.
 #[test]
 fn un_navire_puis_une_greve_font_une_navette() {

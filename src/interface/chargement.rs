@@ -28,7 +28,7 @@ use beta1_common::protocol::{Consigne, DepotVue, Destination};
 
 use super::defilement::{self, MARGE};
 use super::patrouille::Patrouillage;
-use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
+use super::{Affichage, BARRE, GAUCHE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::apercus::{Sujet, tournante};
 use crate::app::{SelectionRes, StateRes};
@@ -41,8 +41,6 @@ use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
 const MAX_DEPOTS: usize = 4;
-/// Bord gauche du panneau (px).
-const GAUCHE: f32 = 628.0;
 /// Largeur du panneau, sur une et sur deux colonnes (px).
 const LARGEUR: f32 = 380.0;
 const LARGEUR_DOUBLE: f32 = 720.0;

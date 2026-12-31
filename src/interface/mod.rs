@@ -68,6 +68,10 @@ use crate::symboles::Symbole;
 pub const BARRE: f32 = 52.0;
 /// Hauteur du bandeau du haut (px).
 pub const BANDEAU: f32 = 36.0;
+/// Côté le plus long de la minicarte, en bas à droite (px).
+pub const MINICARTE: f32 = 240.0;
+/// Bord gauche de ce qui se pose à côté de la sélection : les ordres, et les listes qui les couvrent (px).
+const GAUCHE: f32 = 628.0;
 
 /// Affichage courant : ce que les panneaux montrent et ce que font les clics.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -344,7 +348,7 @@ impl Plugin for InterfacePlugin {
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
-                (tir::regler, dispositions::choisir, ordres::ordres)
+                (ordres::ranger, tir::regler, dispositions::choisir, ordres::ordres)
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
@@ -674,11 +678,11 @@ fn poser_commandement(commands: &mut Commands) {
         commands,
         Node {
             position_type: PositionType::Absolute,
-            left: px(628),
+            left: px(GAUCHE),
             bottom: px(BARRE + 12.0),
-            // Sur un petit écran, moins de colonnes.
+            // Sur un petit écran, moins de colonnes ([`ordres::ranger`]).
             right: px(12),
-            max_width: px(LARGEUR_ORDRES),
+            max_width: px(ordres::largeur(6)),
             ..default()
         },
         (PanneauOrdres, PanneauDe(Affichage::Commandement)),
@@ -1018,8 +1022,6 @@ fn liaison_en_clair(niveau: NiveauLiaison) -> Option<&'static str> {
 /// Largeur d'un bouton d'ordre (px) : le plus long nom (« Approvisionner ») y tient, en
 /// OpenDyslexic aussi.
 const LARGEUR_ORDRE: f32 = 148.0;
-/// Largeur du panneau des ordres (px) : six boutons, leurs écarts, ses marges et ses filets.
-const LARGEUR_ORDRES: f32 = 6.0 * LARGEUR_ORDRE + 5.0 * 8.0 + 32.0;
 
 /// Où sont les unités `numeros` sur la carte et le globe, dans le territoire de la première.
 fn positions_de(positions: &[beta1_common::protocol::PositionVue], numeros: &[u32]) -> Vec<beta1_common::geo::Pos> {

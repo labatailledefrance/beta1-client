@@ -31,7 +31,7 @@ use beta1_common::geo::Pos;
 use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
 use crate::charte::{AMI, DOUX, PAPIER, TRAIT, alerte, case, interrupteur, ligne, texte};
 use crate::interface::barre::{Contenu, MenuBarre};
-use crate::interface::{BARRE, Bloque, ChangerSuivi};
+use crate::interface::{BARRE, Bloque, ChangerSuivi, MINICARTE};
 use crate::population::Etendue;
 use crate::terrain::Terrain;
 
@@ -39,8 +39,6 @@ use crate::terrain::Terrain;
 const CLE: &str = "couches.boutons";
 /// Couches de la plus ancienne préférence gardée.
 const ANCIENNES: usize = 4;
-/// Côté le plus long de la minicarte (pixels).
-const MINI: f32 = 240.0;
 /// Repeinte de la minicarte au plus toutes les … (s) : les comptes changent souvent.
 const REPEINTE: f32 = 4.0;
 /// Rayon de l'anneau d'une unité en alerte (pixels).
@@ -423,7 +421,7 @@ fn minicarte(
     if image.image != h {
         image.image = h;
     }
-    let k = MINI / e.taille[0].max(e.taille[1]) as f32;
+    let k = MINICARTE / e.taille[0].max(e.taille[1]) as f32;
     let (l, ht) = (e.taille[0] as f32 * k, e.taille[1] as f32 * k);
     if n.width != px(l) || n.height != px(ht) {
         n.width = px(l);

@@ -10,8 +10,8 @@ use beta1_common::protocol::{AeronefVue, Consigne, NavireVue, UniteVue};
 use super::patrouille::{Patrouillage, Pose};
 use super::saisie::{SaisieOrdre, Transbordement};
 use super::{
-    Affichage, BoutonOrdre, Bulle, TexteOrdre, Toast, chargement, debarquer_navire, decontaminer, envoyer,
-    formation_choisie, fret, navette, viser,
+    Affichage, BoutonOrdre, Bulle, GAUCHE, LARGEUR_ORDRE, MINICARTE, PanneauOrdres, TexteOrdre, Toast, chargement,
+    debarquer_navire, decontaminer, envoyer, formation_choisie, fret, navette, viser,
 };
 use crate::accostages::Accostages;
 use crate::app::{SelectionRes, StateRes};
@@ -25,6 +25,28 @@ use crate::transport::ALarguer;
 const A_BORD: &str = "À bord d'un véhicule : les débarquer d'abord, ou choisir toute leur formation (E).";
 /// Pourquoi des porteurs ne déchargent rien.
 const VIDES: &str = "Rien à décharger : aucun des porteurs choisis n'a de cargaison.";
+
+/// Largeur du panneau des ordres (px) pour `colonnes` boutons : eux, leurs écarts, ses marges et ses filets.
+pub(super) fn largeur(colonnes: u8) -> f32 {
+    let n = f32::from(colonnes);
+    n * LARGEUR_ORDRE + (n - 1.0) * 8.0 + 32.0
+}
+
+/// Ce que le panneau des ordres laisse à sa droite sur un écran large de `ecran` px d'interface : la minicarte, si quatre
+/// colonnes tiennent à côté d'elle ; sinon la seule marge, et il passe dessous.
+fn a_droite(ecran: f32) -> f32 {
+    let minicarte = 12.0 + MINICARTE + 8.0;
+    if ecran - GAUCHE - minicarte >= largeur(4) { minicarte } else { 12.0 }
+}
+
+/// Range le panneau des ordres à côté de la minicarte.
+pub(super) fn ranger(fenetres: Query<&Window>, mut panneau: Query<&mut Node, With<PanneauOrdres>>) {
+    let (Ok(f), Ok(mut n)) = (fenetres.single(), panneau.single_mut()) else { return };
+    let right = px(a_droite(f.width() / crate::accessibilite::echelle_ui()));
+    if n.right != right {
+        n.right = right;
+    }
+}
 
 /// Ce qui est choisi, vu ou non, et ce que la barre peut en faire.
 struct Choix<'a> {
@@ -266,5 +288,20 @@ fn commander(
             };
             envoyer(connection, vec![ordre], formation_choisie(s, sel), toast);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_ordres_laissent_sa_place_a_la_minicarte() {
+        for ecran in [1536.0, 1920.0, 3440.0] {
+            let droite = (GAUCHE + largeur(6)).min(ecran - a_droite(ecran));
+            assert!(droite <= ecran - 12.0 - MINICARTE && droite - GAUCHE >= largeur(4), "{ecran} : {droite}");
+        }
+        // Trop étroit pour les deux : les ordres d'abord.
+        assert_eq!(a_droite(1366.0), 12.0);
     }
 }
