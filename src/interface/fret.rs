@@ -7,7 +7,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::defilement::{self, MARGE};
 use super::saisie::SaisieOrdre;
-use super::{Affichage, BARRE, PanneauDe, Toast, panneau};
+use super::{Affichage, BARRE, GAUCHE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
 use crate::bassins::{self, Mer};
@@ -19,8 +19,6 @@ use crate::reseau::Connection;
 use crate::state::ClientState;
 use crate::terrain::Terrain;
 
-/// Bord gauche du panneau (px), celui de la liste des lots.
-const GAUCHE: f32 = 628.0;
 /// Largeur du panneau, les ports en deux colonnes ou en une seule (px).
 const LARGEUR: f32 = 720.0;
 const LARGEUR_ETROITE: f32 = 380.0;

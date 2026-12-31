@@ -8,14 +8,13 @@ use bevy::ui::RelativeCursorPosition;
 use super::cargaison::{Deplies, arbre};
 use super::defilement::{self, MARGE};
 use super::saisie::SaisieOrdre;
-use super::{Affichage, BARRE, PanneauDe, panneau};
+use super::{Affichage, BARRE, GAUCHE, PanneauDe, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::cargaison::Porteur;
 use crate::charte::*;
 use crate::contenu::{self, Page};
 
-/// Bord gauche du panneau (px), celui des ordres, et sa largeur.
-const GAUCHE: f32 = 628.0;
+/// Largeur du panneau (px).
 const LARGEUR: f32 = 520.0;
 
 /// Le panneau.
