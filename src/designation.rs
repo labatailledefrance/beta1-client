@@ -25,6 +25,7 @@ use crate::carte_lieux::CarteLieux;
 use crate::charte::{KO, PAPIER, alerte};
 use crate::commandement::{self, Ordre};
 use crate::constructions::Ouvrage;
+use crate::edifice;
 use crate::interface::saisie::{SaisieOrdre, Transbordement};
 use crate::selection;
 use crate::state::ClientState;
@@ -136,8 +137,10 @@ pub enum Geste {
     Bloque,
     /// Tracer un circuit, un axe, une zone de tir.
     Tracer,
-    /// Ouvrir la fiche d'un bâtiment : qui est dedans.
+    /// Ouvrir la fiche d'un bâtiment ou d'une construction : ce que c'est, qui et quoi est dedans.
     Fiche,
+    /// Lire dans l'encyclopédie la fiche de ce qui est là (Alt + clic).
+    Consulter,
     /// Rien n'est possible ici, et pourquoi.
     Refus(&'static str),
 }
@@ -152,7 +155,8 @@ impl Geste {
             Geste::Passage => "Point de passage",
             Geste::Boucler => "Tourner en boucle",
             Geste::Puiser => "Ouvrir ce dépôt",
-            Geste::Fiche => "Voir qui est dedans",
+            Geste::Fiche => "Voir ce qu'il y a dedans",
+            Geste::Consulter => "Encyclopédie",
             Geste::Embarquer => "Embarquer",
             Geste::Apponter => "Se poser sur le pont",
             Geste::Entrer => "Entrer",
@@ -800,9 +804,10 @@ impl<'a> Contexte<'a> {
         if let Some(n) = selection::plus_proche(&self.cibles(), p, self.rayon) {
             return Prevision::gauche(Geste::Choisir, Objet::Numero(n));
         }
-        // Rien de choisi : un clic sur un bâtiment ouvre sa fiche.
+        // Rien de choisi : un clic sur un bâtiment ou une construction ouvre sa fiche.
+        let edifice = || edifice::sous(self.state, self.terrain, self.oeil, p);
         if sel.selection.0.is_empty()
-            && let Some(contour) = self.terrain.batiment_sous(p).and_then(|(t, b)| self.terrain.contour(t, b))
+            && let Some(contour) = edifice().and_then(|e| edifice::contour(self.state, self.terrain, e))
         {
             return Prevision::gauche(Geste::Fiche, Objet::Contour(contour));
         }
@@ -1055,7 +1060,7 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
     }
 }
 
-/// Cerne le bâtiment dont la fiche est ouverte (en couleur amie, sous la surbrillance).
+/// Cerne le bâtiment ou la construction dont la fiche est ouverte (en couleur amie, sous la surbrillance).
 pub(crate) fn cerner_fiche(s: &Scene, g: &mut Gizmos<TraitsDesignes>, contour: Vec<Pos>) {
     cerner(g, s, &Objet::Contour(contour), 1.0, crate::charte::AMI);
 }

@@ -28,6 +28,7 @@ use beta1_common::protocol::{Consigne, DepotVue, Destination};
 
 use super::defilement::{self, MARGE};
 use super::patrouille::Patrouillage;
+use super::renvois::mener;
 use super::{Affichage, BARRE, GAUCHE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::apercus::{Sujet, tournante};
@@ -35,6 +36,7 @@ use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
 use crate::emballage::{self, Travail};
+use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::arrondi;
 use crate::reseau::Connection;
 use crate::textes::Textes;
@@ -467,7 +469,7 @@ fn remplir(
         }
         for x in lignes {
             let (fond, bord) = if x.choisie { (AMI_FOND, AMI) } else { (CADRE, TRAIT) };
-            l.spawn((
+            let mut lot = l.spawn((
                 BoutonLot(x.depot, x.ressource),
                 RelativeCursorPosition::default(),
                 Node {
@@ -480,8 +482,9 @@ fn remplir(
                 },
                 BackgroundColor(fond),
                 BorderColor::all(bord),
-            ))
-            .with_children(|b| {
+            ));
+            mener(&mut lot, (x.ressource < TRAVAUX).then(|| entree(Rubrique::Ressources, x.ressource)));
+            lot.with_children(|b| {
                 if let Some(m) = modele(x.ressource).filter(|_| x.ressource < TRAVAUX) {
                     b.spawn(tournante(m, MODELE));
                 }

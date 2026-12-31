@@ -17,6 +17,7 @@ use super::*;
 use crate::app::essai::{self, Banc, ECRAN, catalogue, dans_un_fil, groupe, quartier, zombies};
 use crate::app::{Choisir, Mode};
 use crate::commandement::tests::BREST;
+use crate::edifice::Edifice;
 use crate::lancement::Lancement;
 use crate::selection::tests::nh90;
 
@@ -66,7 +67,7 @@ fn remettre(b: &mut Banc, affichage: Affichage, choix: &[u32], quand: &str) {
     let unites: BTreeSet<u32> = choix.iter().copied().collect();
     let change = w.resource_mut::<Affichage>().set_if_neq(affichage);
     if change || w.resource::<SelectionRes>().selection.0 != unites {
-        w.write_message(Choisir { unites, oublier_batiment: true });
+        w.write_message(Choisir { unites, oublier_edifice: true });
         b.images(2, quand);
     }
 }
@@ -458,7 +459,7 @@ fn on_fait_sortir_les_occupants() {
         let batiment = BatimentVue { tile: BREST.tile, batiment: 7, occupants: vec![1, 2], zombies: 3 };
         b.envoyer(&etat(PhaseVol::Pose, Some(vec![batiment])));
         situer(&mut b, Affichage::Commandement, &[], "un bâtiment");
-        b.app.world_mut().resource_mut::<SelectionRes>().batiment = Some((BREST.tile, 7));
+        b.app.world_mut().resource_mut::<SelectionRes>().edifice = Some(Edifice::Batiment(BREST.tile, 7));
         b.images(3, "un bâtiment");
         let dit = vus::<With<Bloque>>(&mut b).into_iter().any(|x| x.0.contains("3 zombies entrés"));
         assert!(dit, "les zombies entrés se disent");

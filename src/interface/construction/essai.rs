@@ -12,6 +12,10 @@ use super::*;
 use crate::app::essai::{Banc, brest, catalogue, dans_un_fil, groupe, un_endroit};
 use crate::app::{ChargementRes, Choisir, Mode};
 use crate::commandement::tests::BREST;
+use crate::edifice::Edifice;
+use crate::encyclopedie::Rubrique;
+use crate::interface::barre::{MenuBarre, MenuOuvert};
+use crate::interface::encyclopedie::Page;
 use crate::lancement::Lancement;
 use crate::terrain::Terrain;
 
@@ -86,7 +90,7 @@ fn on_batit_deplace_et_demonte_a_la_souris() {
         assert_eq!(*b.monde().resource::<Affichage>(), Affichage::Construction);
 
         // Le premier du groupe sait bâtir : l'ordre part avec lui.
-        b.app.world_mut().write_message(Choisir { unites: BTreeSet::from([1]), oublier_batiment: true });
+        b.app.world_mut().write_message(Choisir { unites: BTreeSet::from([1]), oublier_edifice: true });
         b.presser(|c: &BoutonElement| c.0 == Outil::Element(HESCO), "carte");
         assert_eq!(pose(&b).outil, Outil::Element(HESCO));
         b.pointer(ou, "fantôme");
@@ -149,5 +153,42 @@ fn on_batit_deplace_et_demonte_a_la_souris() {
         b.touche(KeyCode::Escape, "ranger l'outil");
         assert_eq!(pose(&b).outil, Outil::Aucun);
         assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
+    });
+}
+
+/// Un vrai bâtiment de Brest (B-02, D-04) : un clic ouvre sa fiche, Alt + clic celle de l'encyclopédie.
+#[test]
+fn un_clic_sur_un_batiment_ouvre_sa_fiche() {
+    let Some(tiles) = brest::publication() else { return };
+    dans_un_fil(move || {
+        let donnees = brest::Donnees::servir(tiles);
+        crate::reseau::tests::servir_depuis(&donnees.url);
+        let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
+        b.accueillir(brest::PUBLICATION, &contenu());
+        b.attendre("chargement", |m| m.resource::<ChargementRes>().0.ferme);
+        b.etat(1002, &groupe());
+        let quand = "un bâtiment";
+        let la = un_endroit(b.monde().resource::<Terrain>(), BREST, false, 2);
+        let ou = montrer(&mut b, la, quand);
+        b.clic(MouseButton::Left, ou, quand);
+        b.images(3, quand);
+        let ouvert = b.monde().resource::<SelectionRes>().edifice;
+        let Some(Edifice::Batiment(tile, id)) = ouvert else { panic!("{ouvert:?}") };
+        let connu = b.monde().resource::<Terrain>().batiment_connu(tile, id, None);
+        assert!(connu.is_some_and(|x| x.hauteur > 0.0));
+        let mut q = b.app.world_mut().query::<(&Text, &InheritedVisibility)>();
+        let textes: Vec<String> = q.iter(b.app.world()).filter(|x| x.1.get()).map(|x| x.0.0.clone()).collect();
+        for voulu in ["Hauteur", "Au sol"] {
+            assert!(textes.iter().any(|t| t == voulu), "« {voulu} » manque : {textes:?}");
+        }
+
+        b.tenir((KeyCode::AltLeft, bevy::input::keyboard::Key::Alt), quand, |b| {
+            b.clic(MouseButton::Left, ou, quand);
+        });
+        b.images(3, quand);
+        assert_eq!(b.monde().resource::<MenuOuvert>().0, Some(MenuBarre::Encyclopedie));
+        let lue = b.monde().resource::<Page>().entree.map(|e| e.rubrique);
+        assert!(matches!(lue, Some(Rubrique::Batiments | Rubrique::Lieux)), "{lue:?}");
+        assert_eq!(ordres(&b), []);
     });
 }

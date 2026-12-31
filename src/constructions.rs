@@ -313,7 +313,7 @@ pub struct Vue {
 }
 
 impl Vue {
-    fn de(tile: beta1_common::geo::TileId, c: &ConstructionVue) -> Vue {
+    pub(crate) fn de(tile: beta1_common::geo::TileId, c: &ConstructionVue) -> Vue {
         Vue {
             numero: c.numero,
             pos: Pos { tile, local: c.local },

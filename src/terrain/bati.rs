@@ -403,7 +403,7 @@ pub(super) fn batir(
 }
 
 /// Code du département de rang `k` dans `paquets.bin`.
-fn nom(paquets: Option<&Paquets>, k: usize) -> &str {
+pub(super) fn nom(paquets: Option<&Paquets>, k: usize) -> &str {
     paquets.and_then(|p| p.departements().get(k)).map_or("", |(d, _)| d.as_str())
 }
 

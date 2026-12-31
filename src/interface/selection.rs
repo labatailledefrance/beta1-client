@@ -1,6 +1,8 @@
-//! Panneau de sélection : cartes des unités choisies, santé, ordre en cours, fiches des contenants (qui est dedans).
+//! Panneau de sélection : cartes des unités choisies, santé, ordre en cours, fiches des contenants (qui est dedans) ;
+//! rien de choisi, celle du bâtiment ou de la construction qu'on a cliqué ([`crate::edifice`]).
 
 use super::cargaison::{Deplies, Noeuds, arbre};
+use super::renvois::mener;
 #[allow(unused_imports)]
 use super::*;
 use crate::apercus::{Sujet, vignette};
@@ -10,7 +12,10 @@ use crate::commandement::Contenant;
 use crate::commandement::navires::{Bord, cartes_navires};
 use crate::commandement::trains::cartes_trains;
 use crate::communes::CommunesRes;
+use crate::edifice::{self, Description, Edifice};
+use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::fumee::Foyers;
+use crate::renvois;
 use crate::terrain::Terrain;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Tache, UniteVue};
@@ -51,7 +56,9 @@ pub(super) struct ModeleSelection {
     pub(super) soutes: Option<crate::soutes::Etat>,
     /// Le seul choisi, s'il a un contenu à montrer ([`crate::contenu`]).
     pub(super) porteur: Option<u32>,
-    /// Fiche du bâtiment ouvert, ou du seul véhicule ou aéronef choisi : qui est dedans.
+    /// Ce qu'on dit du bâtiment ou de la construction qu'on a ouvert, rien d'autre n'étant choisi.
+    pub(super) edifice: Option<Description>,
+    /// Qui y est, ou à bord du seul véhicule ou aéronef choisi.
     pub(super) fiche: Option<commandement::Fiche>,
     /// Qui vit dans le bâtiment ouvert, en mots : ses colons, ou les survivants qui s'y tiennent ; vide : personne.
     pub(super) habitants: String,
@@ -135,8 +142,8 @@ pub(super) fn selection(
         let nom = communes.as_ref()?.lues()?.commune(terrain.commune(p)??)?.nom.clone();
         Some(nom)
     };
-    let (m, ordre) = modele(s, &sel, (&lieux, &accostages, &foyers, &deplies), commune);
-    let vide = m.cartes.is_empty() && m.fiche.is_none();
+    let (m, ordre) = modele(s, &sel, (&lieux, &accostages, &foyers, &deplies), &terrain, commune);
+    let vide = m.cartes.is_empty() && m.edifice.is_none();
     // Un bâtiment seul : pas d'ordres, rien n'est choisi. Couverts par une liste, ils se verraient au travers.
     let ordres_vus = !m.cartes.is_empty() && !saisie.couvre_les_ordres();
     for (mut n, ordres) in &mut panneaux {
@@ -161,17 +168,20 @@ pub(super) fn selection(
         return;
     }
     commands.entity(racine).with_children(|p| {
-        // Un bâtiment, rien de choisi : sa fiche seule.
-        if m.cartes.is_empty() {
+        // Un bâtiment ou une construction, rien de choisi : sa fiche seule.
+        if let Some(d) = &m.edifice {
+            ecrire_edifice(p, d);
             if let Some(f) = &m.fiche {
                 fiche(p, f, &s.unites, &m.habitants);
             }
             if !m.levables.is_empty() {
                 lever(p, &m.levables);
             }
+            d.stocks.iter().for_each(|x| stocks(p, x));
             return;
         }
-        en_tete(p, &m, &symboles);
+        let des_armes = |nom: &str| renvois::de_l_arme(s.catalogue.as_ref()?, sel.textes.as_ref()?, nom);
+        en_tete(p, &m, &symboles, &des_armes);
         etat(p, &m);
         if let Some((nom, detail)) = ordre {
             en_cours(p, nom, detail);
@@ -180,7 +190,7 @@ pub(super) fn selection(
         p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
             |g| {
                 for k in &m.cartes {
-                    carte(g, k, &symboles, sujet(k, s));
+                    carte(g, k, &symboles, (sujet(k, s), &des_armes));
                 }
             },
         );
@@ -204,7 +214,7 @@ fn montrer(n: &mut Mut<Node>, visible: bool) {
 }
 
 /// En-tête : le symbole du plus grand nombre, la formation choisie, combien elles sont, leurs munitions.
-fn en_tete(p: &mut ChildSpawnerCommands, m: &ModeleSelection, symboles: &Symboles) {
+fn en_tete(p: &mut ChildSpawnerCommands, m: &ModeleSelection, symboles: &Symboles, des_armes: DesArmes) {
     let total: usize = m.cartes.iter().map(|k| k.nombre).sum();
     let mordues: usize = m.cartes.iter().map(|k| k.mordues).sum();
     let principal = m.cartes.iter().max_by_key(|k| k.nombre).map(|k| k.symbole).unwrap_or(Symbole::Infanterie);
@@ -227,7 +237,7 @@ fn en_tete(p: &mut ChildSpawnerCommands, m: &ModeleSelection, symboles: &Symbole
         e.spawn(Node { flex_grow: 1.0, ..default() });
         e.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() }).with_children(|a| {
             for (nom, p) in commandement::munitions(&m.cartes) {
-                jauge(a, &nom, p);
+                jauge(a, &nom, p, des_armes(&nom));
             }
         });
     });
@@ -344,6 +354,7 @@ fn modele(
     s: &crate::state::ClientState,
     sel: &SelectionRes,
     (lieux, accostages, foyers, deplies): (&crate::carte_lieux::CarteLieux, &Accostages, &Foyers, &Deplies),
+    terrain: &Terrain,
     commune: impl FnOnce(Pos) -> Option<String>,
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
     let textes = sel.textes.clone().unwrap_or_default();
@@ -375,8 +386,14 @@ fn modele(
     // Un navire en liaison (D-03) : ce qu'il va faire au port, pas la seule route.
     let fret = crate::fret::etat(s, &sel.selection.0, &textes, |p| lieux.nom_port(p));
     let ordre = fret.as_ref().and_then(|f| f.ordre(ordre.as_ref())).or(ordre);
-    // Un bâtiment, rien de choisi : sa fiche.
-    let ouvert = sel.batiment.filter(|_| sel.selection.0.is_empty());
+    // Un bâtiment ou une construction, rien de choisi : sa fiche.
+    let monde = edifice::Monde { s, terrain, lieux, textes: &textes };
+    let ouvert = sel.edifice.filter(|_| sel.selection.0.is_empty());
+    let decrit = ouvert.and_then(|e| edifice::decrire(monde, e, |porteur, noeud| deplies.ouvert(porteur, noeud)));
+    let batiment = ouvert.and_then(|e| match e {
+        Edifice::Batiment(t, id) => Some((t, id)),
+        Edifice::Construction(..) => None,
+    });
     let m = ModeleSelection {
         cartes: {
             let mut k = commandement::cartes(&sel.selection, &unites, &aeronefs, (c, s.affichage.as_ref()), &textes);
@@ -439,16 +456,17 @@ fn modele(
         expose: seule(&sel.selection.0).and_then(|n| accostages.expose(s.navires.iter().find(|x| x.numero == n)?)),
         soutes,
         porteur: crate::contenu::choisi(s, sel),
-        habitants: ouvert.and_then(|b| habitants(s, b)).unwrap_or_default(),
-        levables: ouvert
+        habitants: batiment.and_then(|b| habitants(s, b)).unwrap_or_default(),
+        levables: batiment
             .filter(|b| crate::colons::presents(&s.habitants, *b) > 0)
             .and(c)
             .map(|c| crate::mobilisation::levables(c, &textes))
             .unwrap_or_default(),
         fiche: match ouvert {
-            Some(b) => Some(commandement::fiche_batiment(b, &s.batiments, &s.unites, c, &textes)),
+            Some(e) => edifice::qui(monde, e),
             None => commandement::fiche_vehicule(&sel.selection, &unites, &aeronefs, &s.passagers, c, &textes),
         },
+        edifice: decrit,
     };
     (m, ordre)
 }
@@ -488,10 +506,26 @@ fn sujet(k: &Carte, s: &crate::state::ClientState) -> Option<Sujet> {
     }
 }
 
+/// Fiche de l'encyclopédie de ce que montre une carte, d'après sa clé, comme [`sujet`].
+fn fiche_de_carte(k: &Carte) -> Option<Entree> {
+    let genre = k.cle.1;
+    Some(match k.cle.0 {
+        3 if k.symbole == Symbole::Munition => entree(Rubrique::Munitions, genre),
+        0 | 1 | 4 => entree(Rubrique::Unites, genre),
+        2 | 5 => entree(Rubrique::Aeronefs, genre),
+        7 | crate::commandement::trains::CLE => entree(Rubrique::Trains, genre),
+        commandement::navires::CLE_A_BORD => return None,
+        _ => entree(Rubrique::Navires, genre),
+    })
+}
+
+/// La fiche de l'encyclopédie d'une arme, par le nom qu'en donnent les jauges.
+type DesArmes<'a> = &'a dyn Fn(&str) -> Option<Entree>;
+
 /// Carte d'un type d'unité choisi : modèle, symbole, nombre, nom, état, armes, cargaison, membres.
-fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: Option<Sujet>) {
+fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, (modele, des_armes): (Option<Sujet>, DesArmes)) {
     let alerte = k.mordues > 0;
-    g.spawn((
+    let mut e = g.spawn((
         CarteSel(k.numeros.clone()),
         RelativeCursorPosition::default(),
         Node {
@@ -504,8 +538,9 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: O
         },
         BackgroundColor(CADRE),
         BorderColor::all(if alerte { CUIVRE } else { TRAIT }),
-    ))
-    .with_children(|c| {
+    ));
+    mener(&mut e, fiche_de_carte(k));
+    e.with_children(|c| {
         c.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
             if let Some(m) = modele {
                 l.spawn(vignette(m, VIGNETTE));
@@ -536,7 +571,7 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, modele: O
         };
         c.spawn(texte(etat, 18.0, couleur));
         for (nom, p) in &k.armes {
-            jauge(c, nom, *p);
+            jauge(c, nom, *p, des_armes(nom));
         }
         if let Some(detail) = k.detail() {
             c.spawn(texte(detail, 17.0, DOUX));
@@ -583,20 +618,17 @@ fn sortir(contenant: Contenant, numeros: Vec<u32>, unites: &[UniteVue]) -> Optio
             Some(vec![(numeros, Consigne::Rejoindre { but })])
         }
         Contenant::Vehicule(_) => Some(vec![(numeros, Consigne::Debarquer)]),
+        // On n'y est pas entré.
+        Contenant::Construction { .. } => None,
     }
 }
 
 /// Fiche d'un contenant : qui est dedans, un bouton pour faire sortir chacun, ou tous ; `habitants` : les
 /// colons qui y vivent.
 pub(super) fn fiche(p: &mut ChildSpawnerCommands, f: &commandement::Fiche, unites: &[UniteVue], habitants: &str) {
-    let batiment = f.contenant == Contenant::Batiment;
     p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(|b| {
-        b.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-            if batiment {
-                l.spawn(titre(&f.nom, 26.0));
-            }
-            combien(l, f, unites, habitants);
-        });
+        b.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() })
+            .with_children(|l| combien(l, f, unites, habitants));
         if f.nombre > 0 && !habitants.is_empty() {
             b.spawn(texte(habitants, 17.0, DOUX));
         }
@@ -637,6 +669,14 @@ fn combien(l: &mut ChildSpawnerCommands, f: &commandement::Fiche, unites: &[Unit
             let compte = if f.nombre == 0 { "Personne à bord".to_owned() } else { format!("À bord : {}", f.nombre) };
             (compte, PAPIER, "Tout débarquer", sortir(f.contenant, vec![v], unites))
         }
+        Contenant::Construction { quoi, places } => {
+            let compte = match (f.nombre, places) {
+                (0, 0) => "Libre".to_owned(),
+                (n, 0) => format!("{quoi} : {n}"),
+                (n, places) => format!("{quoi} : {n} sur {places}"),
+            };
+            (compte, PAPIER, "", None)
+        }
     };
     l.spawn(texte(compte, 19.0, couleur));
     l.spawn(Node { flex_grow: 1.0, ..default() });
@@ -647,14 +687,16 @@ fn combien(l: &mut ChildSpawnerCommands, f: &commandement::Fiche, unites: &[Unit
 
 /// Ligne d'un occupant : son nom, son état, et le bouton qui le fait sortir.
 fn occupant(p: &mut ChildSpawnerCommands, f: &commandement::Fiche, o: &commandement::Occupant, unites: &[UniteVue]) {
-    p.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
-        // L'occupant d'un bâtiment est dans le monde : un clic sur son nom le choisit.
-        let action = if f.contenant == Contenant::Batiment {
-            bouton_fiche(l, &o.nom, BoutonFiche::Choisir(o.numero));
-            "Sortir"
-        } else {
+    let mut e = p.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() });
+    mener(&mut e, Some(renvois::du_type(o.genre)));
+    e.with_children(|l| {
+        // Hors d'un véhicule, il est dans le monde : un clic sur son nom le choisit.
+        let action = if matches!(f.contenant, Contenant::Vehicule(_)) {
             l.spawn(texte(o.nom.clone(), 18.0, PAPIER));
             "Débarquer"
+        } else {
+            bouton_fiche(l, &o.nom, BoutonFiche::Choisir(o.numero));
+            "Sortir"
         };
         if !o.etat.is_empty() {
             l.spawn(texte(o.etat.clone(), 17.0, CUIVRE));
@@ -663,6 +705,61 @@ fn occupant(p: &mut ChildSpawnerCommands, f: &commandement::Fiche, o: &commandem
         if let Some(ordres) = sortir(f.contenant, vec![o.numero], unites).filter(|_| f.bloque.is_none()) {
             bouton_fiche(l, action, BoutonFiche::Ordres(ordres, action));
         }
+    });
+}
+
+/// Un bâtiment ou une construction : ce que c'est, où il en est, ce qu'on en sait.
+fn ecrire_edifice(p: &mut ChildSpawnerCommands, d: &Description) {
+    let mut e = p.spawn((Node { column_gap: px(12), ..default() }, RelativeCursorPosition::default()));
+    mener(&mut e, d.entree);
+    e.with_children(|l| {
+        // Il tourne quand le curseur est sur la fiche.
+        if let Some(m) = &d.modele {
+            l.spawn(vignette(m.clone(), VIGNETTE));
+        }
+        let colonne = Node {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            min_width: px(0),
+            row_gap: px(4),
+            ..default()
+        };
+        l.spawn(colonne).with_children(|c| {
+            c.spawn(titre(&d.nom, 26.0));
+            for (t, mal) in &d.etat {
+                c.spawn(texte(t.clone(), 17.0, if *mal { CUIVRE } else { PAPIER }));
+            }
+            let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(16), row_gap: px(2), ..default() };
+            c.spawn(rangee).with_children(|r| {
+                for (nom, valeur) in &d.lignes {
+                    r.spawn(Node { column_gap: px(6), ..default() }).with_children(|x| {
+                        x.spawn((texte(*nom, 17.0, DOUX), Node { flex_shrink: 0.0, ..default() }));
+                        x.spawn(texte(valeur.clone(), 17.0, PAPIER));
+                    });
+                }
+            });
+            if d.entree.is_some() {
+                c.spawn(texte("Alt + clic : l'encyclopédie", 15.0, DOUX));
+            }
+        });
+    });
+}
+
+/// Ce qu'il y a dans un de ses dépôts.
+fn stocks(p: &mut ChildSpawnerCommands, x: &edifice::Stocks) {
+    p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() }).with_children(|b| {
+        let nom = x.nom.as_ref().map_or_else(|| "Stocks".to_owned(), |n| format!("Stocks : {n}"));
+        b.spawn(texte(nom, 19.0, TOUCHE));
+        if let Some(f) = &x.ferme {
+            b.spawn(texte(f.clone(), 17.0, CUIVRE));
+        }
+        if let Some(f) = &x.fosse {
+            b.spawn(texte(f.clone(), 17.0, PAPIER));
+        } else if x.lignes.is_empty() {
+            b.spawn(texte("vide", 17.0, DOUX));
+        }
+        arbre(b, cargaison::Porteur::Depot(x.depot), &x.lignes);
     });
 }
 
@@ -729,7 +826,7 @@ pub(super) fn fiche_cliquee(
     }
     match clic {
         Some(BoutonFiche::Choisir(n)) => {
-            choisir.write(crate::app::Choisir { unites: std::iter::once(n).collect(), oublier_batiment: true });
+            choisir.write(crate::app::Choisir { unites: std::iter::once(n).collect(), oublier_edifice: true });
         }
         Some(BoutonFiche::Fret) => {
             saisir.write(saisie::Saisir::Fret);
@@ -753,11 +850,13 @@ pub(super) fn fiche_cliquee(
     }
 }
 
-/// Munitions d'une arme : « HK416F ▬▬▬ 76 % », en cuivre sous le seuil.
-pub(super) fn jauge(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8) {
+/// Munitions d'une arme : « HK416F ▬▬▬ 76 % », en cuivre sous le seuil ; `arme` : sa fiche.
+pub(super) fn jauge(p: &mut ChildSpawnerCommands, nom: &str, pourcent: u8, arme: Option<Entree>) {
     let bas = pourcent < commandement::MUNITIONS_BASSES;
     let couleur = if bas { CUIVRE } else { TOUCHE };
-    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+    let mut e = p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() });
+    mener(&mut e, arme);
+    e.with_children(|l| {
         l.spawn(texte(nom.to_owned(), 17.0, DOUX));
         l.spawn((Node { width: px(54), height: px(7), ..default() }, BackgroundColor(TRAIT))).with_child((
             Node { width: percent(f32::from(pourcent.min(100))), height: percent(100), ..default() },
@@ -800,7 +899,7 @@ pub(super) fn choisir_carte(
     }
     if let Some((c, _)) = cartes.iter().find(|(_, r)| r.cursor_over()) {
         if clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-            choisir.write(crate::app::Choisir { unites: c.0.iter().copied().collect(), oublier_batiment: false });
+            choisir.write(crate::app::Choisir { unites: c.0.iter().copied().collect(), oublier_edifice: false });
         } else {
             suivi.0 = Some(c.0.clone());
         }

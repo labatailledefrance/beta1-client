@@ -717,7 +717,7 @@ fn une_partie_tourne_et_toutes_ses_touches_repondent() {
                 let touches = b.app.world().resource::<Touches>().de(a);
                 for k in touches.into_iter().flatten() {
                     let unites = choix.iter().copied().collect();
-                    b.app.world_mut().write_message(Choisir { unites, oublier_batiment: true });
+                    b.app.world_mut().write_message(Choisir { unites, oublier_edifice: true });
                     b.touche(k, quand);
                     b.images(2, quand);
                     // Le mode cinéma cache l'interface : une autre pression la rend.
@@ -856,7 +856,7 @@ fn une_partie_dans_brest() {
         // Un groupe choisi, un clic droit sur le sol : il y va.
         b.regarder(BREST, 0.5, "avant l'ordre");
         b.ordres();
-        b.app.world_mut().write_message(Choisir { unites: BTreeSet::from([1, 2, 4]), oublier_batiment: true });
+        b.app.world_mut().write_message(Choisir { unites: BTreeSet::from([1, 2, 4]), oublier_edifice: true });
         b.clic(MouseButton::Right, ECRAN / 2.0 + Vec2::new(0.0, 80.0), "ordre");
         let ordres = b.ordres();
         let donne = |m: &ClientMessage| matches!(m, ClientMessage::Ordre { unites, .. } if unites == &[1, 2, 4]);

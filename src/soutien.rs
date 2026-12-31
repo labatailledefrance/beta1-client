@@ -23,7 +23,7 @@ use crate::state::ClientState;
 const TETE: Vec3 = Vec3::new(0.7, 0.0, 6.6);
 
 /// Ce que fait une installation, en mots, et si quelque chose lui manque ; rien quand elle n'a rien à faire.
-fn dire(e: Electrique, drapeaux: u8) -> Option<(&'static str, bool)> {
+pub(crate) fn dire(e: Electrique, drapeaux: u8) -> Option<(&'static str, bool)> {
     Some(match (drapeaux & C_INSTALLATION, e) {
         (C_EN_SERVICE, Electrique::Groupe(_)) => ("En marche", false),
         (C_EN_SERVICE, Electrique::Eclairage(_)) => ("Allumé", false),

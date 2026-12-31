@@ -216,9 +216,9 @@ pub(crate) struct SelectionRes {
     pub(crate) connues: crate::selection::Connues,
     /// Coins (pixels de l'écran) du rectangle de sélection en cours.
     pub(crate) rectangle: Option<(Vec2, Vec2)>,
-    /// Bâtiment dont la fiche est ouverte (sa tile, son identifiant) : un clic dessus, sans
-    /// unité dessous ; la fiche se montre tant que rien n'est choisi.
-    pub(crate) batiment: Option<(beta1_common::geo::TileId, u64)>,
+    /// Bâtiment ou construction dont la fiche est ouverte : un clic dessus, sans unité dessous ; la
+    /// fiche se montre tant que rien n'est choisi.
+    pub(crate) edifice: Option<crate::edifice::Edifice>,
 }
 
 /// L'interface change les unités choisies (carte, fiche, alerte, essai) : la souris seule écrit
@@ -227,8 +227,8 @@ pub(crate) struct SelectionRes {
 pub(crate) struct Choisir {
     /// Unités choisies.
     pub unites: std::collections::BTreeSet<u32>,
-    /// La fiche du bâtiment ouverte se ferme aussi.
-    pub oublier_batiment: bool,
+    /// La fiche ouverte d'un bâtiment ou d'une construction se ferme aussi.
+    pub oublier_edifice: bool,
 }
 
 /// Applique les choix de l'interface, dans l'ordre.
@@ -238,8 +238,8 @@ pub(crate) fn choisir(mut lus: MessageReader<Choisir>, mut sel: ResMut<Selection
     }
     for c in lus.read() {
         sel.selection.0.clone_from(&c.unites);
-        if c.oublier_batiment {
-            sel.batiment = None;
+        if c.oublier_edifice {
+            sel.edifice = None;
         }
     }
 }

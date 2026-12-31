@@ -14,11 +14,13 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
 use super::defilement::{self, Borne, MARGE};
+use super::renvois::mener;
 use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, coupe, panneau, plans};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
 use crate::constructions::{Accroche, Onglet, Outil, Pose, Prendre, face_aux_zombies};
+use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::nombre;
 use crate::textes::{Textes, minuscule};
 
@@ -263,7 +265,11 @@ fn carte(
     image: impl FnOnce(&mut ChildSpawnerCommands),
     (nom, detail): (String, String),
 ) {
-    g.spawn((
+    let fiche = match outil {
+        Outil::Element(k) => Some(entree(Rubrique::Constructions, k)),
+        _ => None,
+    };
+    let mut e = g.spawn((
         BoutonElement(outil),
         RelativeCursorPosition::default(),
         // Hauteur minimale seulement : un nom ou un coût sur deux lignes (police, échelle)
@@ -280,8 +286,9 @@ fn carte(
         },
         BackgroundColor(CADRE),
         BorderColor::all(TRAIT),
-    ))
-    .with_children(|b| {
+    ));
+    mener(&mut e, fiche);
+    e.with_children(|b| {
         image(b);
         b.spawn(texte(nom, 19.0, PAPIER));
         b.spawn(texte(detail, 15.0, DOUX));

@@ -85,7 +85,7 @@ pub struct Entree {
     pub rang: u16,
 }
 
-fn entree(rubrique: Rubrique, rang: u16) -> Entree {
+pub(crate) fn entree(rubrique: Rubrique, rang: u16) -> Entree {
     Entree { rubrique, rang }
 }
 

@@ -14,7 +14,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, IdRessource, Remise};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{DepotVue, FosseVue};
+use beta1_common::protocol::DepotVue;
 
 use super::cargaison::{Deplies, Noeuds, arbre, bouton, signe};
 use super::defilement::{self, MARGE};
@@ -65,16 +65,6 @@ pub(super) fn distance(d: f32) -> String {
     if d < 50.0 { "ici".to_owned() } else { format!("à {}", crate::commandement::distance(d)) }
 }
 
-/// Remplissage d'une fosse commune : « 312 corps sur 500 », « 500 corps : pleine ».
-fn fosse(f: FosseVue) -> String {
-    let corps = arrondi(f.corps as f32);
-    if f.corps >= f.capacite {
-        format!("{corps} corps : pleine")
-    } else {
-        format!("{corps} corps sur {}", arrondi(f.capacite as f32))
-    }
-}
-
 /// Lignes de la liste : les dépôts les plus proches de `centre` d'abord, stocks
 /// dans l'ordre du catalogue, vides omis, conteneurs compris. `decrire` : le nom d'un dépôt, et pourquoi il est fermé.
 pub(super) fn lignes(
@@ -97,7 +87,7 @@ pub(super) fn lignes(
                 pos: depot.pos,
                 titre: format!("{nom} · {} · rayon {} m", distance(d), arrondi(depot.rayon)),
                 ferme,
-                fosse: depot.fosse.map(fosse),
+                fosse: depot.fosse.map(crate::edifice::remplissage),
                 ruine: depot.ruine,
                 stocks: contenu.ressources(m, &ouvert),
                 conteneurs: contenu.pleins(m, &ouvert),
@@ -285,6 +275,7 @@ fn stock(
     if let Some(b) = bouton(porteur, tete) {
         e.insert(b);
     }
+    super::renvois::mener(&mut e, tete.chose.map(crate::renvois::de_la_chose));
     e.with_children(|r| {
         if let Some(s) = Sujet::ressource(c, affichage, id) {
             r.spawn(vignette(s, VIGNETTE));
@@ -349,12 +340,6 @@ pub(super) fn dessiner(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn remplissage_d_une_fosse() {
-        assert_eq!(fosse(FosseVue { corps: 312, capacite: 500 }), "312 corps sur 500");
-        assert_eq!(fosse(FosseVue { corps: 500, capacite: 500 }), "500 corps : pleine");
-    }
 
     #[test]
     fn distances() {

@@ -99,7 +99,7 @@ impl Aller<'_> {
             }
             Vers::Lieu(_) => {}
             Vers::Unite(n) => {
-                self.choisir.write(crate::app::Choisir { unites: [n].into(), oublier_batiment: false });
+                self.choisir.write(crate::app::Choisir { unites: [n].into(), oublier_edifice: false });
                 self.suivi.0 = Some(vec![n]);
             }
         }
@@ -544,7 +544,7 @@ pub(super) fn journal(
                 if let Some(e) = j.entrees.get(k) {
                     // L'unité, si elle est encore là ; sinon le lieu de l'alerte.
                     if e.genre.d_unite() && s.unites.iter().any(|u| u.numero == e.unite) {
-                        choisir.write(crate::app::Choisir { unites: [e.unite].into(), oublier_batiment: false });
+                        choisir.write(crate::app::Choisir { unites: [e.unite].into(), oublier_edifice: false });
                         suivi.0 = Some(vec![e.unite]);
                     } else if vue.0.is_some() {
                         suivi.0 = None;

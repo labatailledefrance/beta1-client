@@ -5,10 +5,12 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use super::renvois::mener;
 use super::{Affichage, Suivi, Toast};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
 use crate::production::{Choix, Cle, Site, arret, ordre, part};
+use crate::renvois::de_la_chose;
 use crate::reseau::Connection;
 
 /// Contenu de la liste.
@@ -148,14 +150,15 @@ fn site(l: &mut ChildSpawnerCommands, (s, distance, ouvert): &Ligne) {
 
 /// Une recette qu'on peut choisir : son nom, à cliquer, et ce qu'un lot prend et donne.
 fn recette(b: &mut ChildSpawnerCommands, cle: Cle, x: &Choix) {
-    bouton(b, BoutonSite::Produire(cle, Some(x.recette)), &x.nom, 17.0);
+    let mut e = bouton(b, BoutonSite::Produire(cle, Some(x.recette)), &x.nom, 17.0);
+    mener(&mut e, x.produit.map(de_la_chose));
     b.spawn((
         texte(x.detail.clone(), 17.0, DOUX),
         Node { margin: UiRect::left(px(10)), max_width: percent(96), ..default() },
     ));
 }
 
-fn bouton(p: &mut ChildSpawnerCommands, action: BoutonSite, nom: &str, taille: f32) {
+fn bouton<'a>(p: &'a mut ChildSpawnerCommands, action: BoutonSite, nom: &str, taille: f32) -> EntityCommands<'a> {
     p.spawn((
         action,
         RelativeCursorPosition::default(),
@@ -163,5 +166,5 @@ fn bouton(p: &mut ChildSpawnerCommands, action: BoutonSite, nom: &str, taille: f
         BackgroundColor(CADRE),
         BorderColor::all(TRAIT),
         children![texte(nom.to_owned(), taille, PAPIER)],
-    ));
+    ))
 }

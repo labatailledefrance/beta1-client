@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
-use beta1_common::protocol::{CaleVue, CargaisonVue, ConteneurVue, DepotVue, EmballeVue, MAX_CONTENEURS_VUS};
+use beta1_common::protocol::{CaleVue, CargaisonVue, ConteneurVue, DepotVue, EmballeVue, MAX_CONTENEURS_VUS, Sorte};
 
 use crate::emballage;
 use crate::nombres::{arrondi, quantite};
@@ -38,6 +38,13 @@ pub enum Noeud {
     Formation(Option<u32>),
 }
 
+/// L'objet du jeu que nomme une ligne : Alt + clic en ouvre la fiche ([`crate::renvois`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chose {
+    Ressource(u16),
+    Type(Sorte, u16),
+}
+
 /// Une ligne de l'arbre.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ligne {
@@ -47,12 +54,13 @@ pub struct Ligne {
     pub quantite: String,
     /// Ce qu'un clic déplie, et s'il l'est déjà ; `None` : rien dessous.
     pub noeud: Option<(Noeud, bool)>,
+    pub chose: Option<Chose>,
 }
 
 impl Ligne {
     /// Une ligne sans rien dessous.
     pub fn simple(nom: impl Into<String>, quantite: impl Into<String>) -> Ligne {
-        Ligne { niveau: 0, nom: nom.into(), quantite: quantite.into(), noeud: None }
+        Ligne { niveau: 0, nom: nom.into(), quantite: quantite.into(), noeud: None, chose: None }
     }
 
     /// La masse des stocks d'un navire ou d'un train, que [`detailler`] déplie.
@@ -60,8 +68,9 @@ impl Ligne {
         Ligne { noeud: Some((Noeud::Stocks, false)), ..Ligne::simple(nom, quantite) }
     }
 
-    fn au_niveau(self, niveau: u8) -> Ligne {
-        Ligne { niveau, ..self }
+    /// La même, qui nomme `chose`.
+    pub fn nommant(self, chose: Chose) -> Ligne {
+        Ligne { chose: Some(chose), ..self }
     }
 }
 
@@ -82,7 +91,7 @@ impl Mots<'_> {
 
     /// Une ressource et sa quantité, sans rien dessous.
     pub fn simple(&self, r: u16, q: f32) -> Ligne {
-        Ligne::simple(self.nom(r), self.quantite(r, q))
+        Ligne::simple(self.nom(r), self.quantite(r, q)).nommant(Chose::Ressource(r))
     }
 
     fn quantite(&self, r: u16, q: f32) -> String {
@@ -184,7 +193,7 @@ impl Contenu {
         .into_iter()
         .flatten()
         .collect();
-        let tete = Ligne::simple(m.nom(r), m.quantite(r, total));
+        let tete = m.simple(r, total);
         if formes.is_empty() {
             return vec![tete];
         }
@@ -198,7 +207,7 @@ impl Contenu {
         let vrac = (vrac > total * 1e-5).then(|| ("en vrac".to_owned(), vrac));
         let dessous = formes.into_iter().chain(vrac);
         std::iter::once(Ligne { noeud, ..tete })
-            .chain(dessous.map(|(nom, q)| Ligne::simple(nom, m.quantite(r, q)).au_niveau(1)))
+            .chain(dessous.map(|(nom, q)| Ligne { niveau: 1, nom, ..m.simple(r, q) }))
             .collect()
     }
 
@@ -241,7 +250,7 @@ impl Contenu {
                     let q = k.nombre as f32 * q;
                     let palettes = m.catalogue.and_then(|c| emballage::compte(c, Colis::Palette, r, q));
                     let nom = palettes.map_or_else(|| m.nom(r), |p| format!("{} · {p}", m.nom(r)));
-                    Ligne::simple(nom, m.quantite(r, q)).au_niveau(2)
+                    Ligne { niveau: 2, nom, ..m.simple(r, q) }
                 }));
             }
         }

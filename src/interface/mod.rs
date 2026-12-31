@@ -35,6 +35,7 @@ mod plans;
 mod previsions;
 mod production;
 mod recherche;
+mod renvois;
 pub(crate) mod saisie;
 mod selection;
 mod telechargement;
@@ -59,6 +60,7 @@ use crate::annonces::{Annonce, Annoncer};
 use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours};
+use crate::encyclopedie::{Rubrique, entree};
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::{ConnectionStatus, ordre};
@@ -276,6 +278,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<SourisSurInterface>()
             .init_resource::<InterfaceExterne>()
             .add_message::<Occuper>()
+            .add_message::<crate::renvois::Consulter>()
             .add_systems(PreUpdate, occuper)
             .init_resource::<Toast>()
             .init_resource::<Suivi>()
@@ -299,6 +302,9 @@ impl Plugin for InterfacePlugin {
             app.add_systems(Update, souris_sur_interface);
             return;
         }
+        // Alt + clic consulte : avant tout bouton, une fois le curseur ôté à ce que couvre un panneau.
+        let consulter = renvois::consulter.after(couvrir).run_if(jeu_ouvert).run_if(options::menu_ferme);
+        app.add_systems(PreUpdate, consulter);
         // Avant toute touche du jeu, Échap compris.
         app.add_systems(PreUpdate, recherche::clavier.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
             .add_systems(
@@ -333,6 +339,7 @@ impl Plugin for InterfacePlugin {
                 (
                     barre::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     barre::montrer,
+                    encyclopedie::consulter.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::montrer,
                     previsions::montrer,
@@ -693,10 +700,10 @@ fn poser_commandement(commands: &mut Commands) {
             dispositions::poser(i);
             i.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
                 |g| {
-                    for o in Ordre::TOUS {
+                    for (k, o) in Ordre::TOUS.into_iter().enumerate() {
                         g.spawn((
                             BoutonOrdre(o),
-                            RelativeCursorPosition::default(),
+                            renvois::Renvoi(entree(Rubrique::Ordres, k as u16)),
                             Node {
                                 width: px(LARGEUR_ORDRE),
                                 height: px(60),
@@ -773,7 +780,7 @@ fn poser_commandement(commands: &mut Commands) {
         },
         // Lisible sur l'herbe comme de nuit.
         BackgroundColor(PANNEAU),
-        children![texte("Clic : choisir une unité · Maj + glisser : plusieurs · clic droit : y aller · Maj + clic droit : points de passage", 18.0, DOUX)],
+        children![texte("Clic : choisir, ouvrir un bâtiment · Maj + glisser : plusieurs · clic droit : y aller · Maj + clic droit : points de passage · Alt + clic : encyclopédie", 18.0, DOUX)],
     ));
 }
 
@@ -1359,7 +1366,7 @@ fn essai(
             choisie.selection.0 = state.0.organigramme.unites(f);
         }
     }
-    choisir.write(crate::app::Choisir { unites: choisie.selection.0.clone(), oublier_batiment: false });
+    choisir.write(crate::app::Choisir { unites: choisie.selection.0.clone(), oublier_edifice: false });
     fait.1 = true;
     let d: Vec<f32> =
         std::env::var("LBDF_REJOINDRE").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();

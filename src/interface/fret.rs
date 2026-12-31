@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::defilement::{self, MARGE};
+use super::renvois::mener;
 use super::saisie::SaisieOrdre;
 use super::{Affichage, BARRE, GAUCHE, PanneauDe, Toast, panneau};
 use crate::annonces::Annoncer;
@@ -13,6 +14,7 @@ use crate::app::{SelectionRes, StateRes};
 use crate::bassins::{self, Mer};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
+use crate::encyclopedie::{Rubrique, entree};
 use crate::fret::{Choix, Ligne, Projet, Quai, cargos, listes, sur_rail, types};
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
@@ -196,7 +198,11 @@ fn remplir(l: &mut ChildSpawnerCommands, (listes, p, mise): &Contenu) {
 /// Une ligne à cliquer ; retenue, elle porte une marque, pas seulement une couleur (C-08).
 fn ligne(b: &mut ChildSpawnerCommands, x: &Ligne, largeur: f32) {
     let nom = if x.choisie { format!("» {}", x.nom) } else { x.nom.clone() };
-    b.spawn((
+    let fiche = match x.choix {
+        Choix::Ressource(r) => Some(entree(Rubrique::Ressources, r)),
+        _ => None,
+    };
+    let mut e = b.spawn((
         BoutonFret::Choisir(x.choix),
         RelativeCursorPosition::default(),
         Node {
@@ -211,6 +217,7 @@ fn ligne(b: &mut ChildSpawnerCommands, x: &Ligne, largeur: f32) {
         BorderColor::all(TRAIT),
         children![texte(nom, 17.0, PAPIER), texte(x.detail.clone(), 17.0, DOUX)],
     ));
+    mener(&mut e, fiche);
 }
 
 fn bouton(b: &mut ChildSpawnerCommands, action: BoutonFret, nom: &str) {

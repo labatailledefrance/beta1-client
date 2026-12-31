@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beta1_common::protocol::PassagerVue;
+use beta1_common::protocol::{PassagerVue, Sorte};
 
 use crate::app::SelectionRes;
-use crate::cargaison::{Contenu, Ligne, Mots, Noeud};
+use crate::cargaison::{Chose, Contenu, Ligne, Mots, Noeud};
 use crate::nombres::milliers;
 use crate::organigramme::Organigramme;
 use crate::state::ClientState;
@@ -86,7 +86,8 @@ pub fn page(s: &ClientState, sel: &SelectionRes, n: u32, deplie: impl Fn(Noeud) 
     for a in s.aeronefs.iter().filter(|a| a.pont == Some(n)) {
         *sur_le_pont.entry(a.genre).or_default() += 1;
     }
-    let sur_le_pont = sur_le_pont.into_iter().map(|(g, k)| compte(textes.nom_aeronef(c, g), k, 0)).collect();
+    let aeronef = |(g, k)| compte(textes.nom_aeronef(c, g), k, 0).nommant(Chose::Type(Sorte::Aeronef, g));
+    let sur_le_pont = sur_le_pont.into_iter().map(aeronef).collect();
     let mut stocks = Contenu::des_vehicules(&[n], &s.cargaisons).map(|x| x.arbre(mots, &ouvert)).unwrap_or_default();
     stocks.extend(Contenu::des_cales(&[n], &s.cales).arbre(mots, &ouvert));
     let soute = s.soutes.iter().find(|d| d.navire == Some(n)).map(|d| d.stocks.as_slice()).unwrap_or_default();
@@ -194,7 +195,9 @@ impl Rangs {
     /// Les unités de cette formation elle-même, par type.
     fn types(&self, f: Option<u32>, noms: &Noms, niveau: u8) -> Vec<Ligne> {
         let genres = self.directes.get(&f).into_iter().flatten();
-        genres.map(|(g, n)| compte((noms.unite)(*g), *n, niveau)).collect()
+        let unite =
+            |(g, n): (&u16, &usize)| compte((noms.unite)(*g), *n, niveau).nommant(Chose::Type(Sorte::Unite, *g));
+        genres.map(unite).collect()
     }
 }
 

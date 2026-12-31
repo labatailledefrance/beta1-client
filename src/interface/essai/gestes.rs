@@ -9,7 +9,10 @@ use beta1_common::protocol::{
 };
 
 use super::*;
+use crate::encyclopedie::{Entree, Rubrique, entree};
+use crate::interface::barre::{MenuBarre, MenuOuvert};
 use crate::interface::dispositions::BoutonDisposition;
+use crate::interface::encyclopedie::Page;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::interface::tir::BoutonTir;
 use crate::positions::{Amas, IconesCarte};
@@ -494,5 +497,114 @@ fn la_consigne_de_tir_se_regle_sans_ordre() {
         b.images(2, quand);
         assert_eq!(donnes(&b), [(vec![2], tir(ModeTir::Libre, None)), (vec![1], tir(ModeTir::CessezLeFeu, None))]);
         assert_eq!(choisies(&b), [1, 2], "le glisser ne va pas au monde");
+    });
+}
+
+/// Ce que dit le panneau de sélection, ou un autre.
+fn affiche(b: &mut Banc, voulu: &str) -> bool {
+    vus::<With<Bloque>>(b).iter().any(|x| x.0.contains(voulu))
+}
+
+/// La fiche où l'encyclopédie est ouverte.
+fn lue(b: &Banc) -> Option<Entree> {
+    let ouverte = b.monde().resource::<MenuOuvert>().0 == Some(MenuBarre::Encyclopedie);
+    b.monde().resource::<Page>().entree.filter(|_| ouverte)
+}
+
+/// Fait `geste` la touche Alt enfoncée.
+fn avec_alt(b: &mut Banc, quand: &str, geste: impl FnOnce(&mut Banc)) {
+    b.tenir((KeyCode::AltLeft, Key::Alt), quand, geste);
+    b.images(2, quand);
+}
+
+/// La construction 1 du [`quartier`], un conteneur, avec le dépôt en son centre.
+fn conteneur(b: &mut Banc) -> Pos {
+    let pos = BREST.offset([0.0, -40.0]);
+    let stock = DepotVue {
+        numero: DEPOT,
+        pos,
+        rayon: 50.0,
+        stocks: vec![(0, 5000.0)],
+        emballes: vec![],
+        conteneurs: vec![],
+        mairie: false,
+        ferme: false,
+        ruine: None,
+        navire: None,
+        fosse: None,
+    };
+    b.envoyer(&ServerMessage::Depots { tick: 1005, depots: vec![stock] });
+    // À droite des panneaux.
+    b.regarder(BREST.offset([-30.0, -20.0]), 0.2, "le quartier");
+    pos
+}
+
+/// Un clic sur une construction ouvre sa fiche (D-04) : ce qu'elle est et ce qu'elle garde ; un clic à côté la ferme.
+#[test]
+fn un_clic_sur_une_construction_ouvre_sa_fiche() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let pos = conteneur(&mut b);
+        let quand = "une construction";
+        situer(&mut b, Affichage::Commandement, &[], quand);
+        b.ordres();
+        cliquer_en(&mut b, MouseButton::Left, pos, quand);
+        let ouverte = Some(Edifice::Construction(BREST.tile, 1));
+        assert_eq!(b.monde().resource::<SelectionRes>().edifice, ouverte);
+        let sel = b.monde().resource::<SelectionRes>();
+        let c = b.monde().resource::<StateRes>().0.catalogue.as_ref().unwrap();
+        let nom = sel.textes.as_ref().unwrap().nom_construction(c, 0);
+        let titre = nom.to_uppercase();
+        assert!(affiche(&mut b, &nom) || affiche(&mut b, &titre), "son nom : {nom}");
+        for voulu in ["Emprise", "Stocks"] {
+            assert!(affiche(&mut b, voulu), "« {voulu} » manque");
+        }
+        assert!(donnes(&b).is_empty() && choisies(&b).is_empty());
+
+        cliquer_en(&mut b, MouseButton::Left, sol(), quand);
+        assert_eq!(b.monde().resource::<SelectionRes>().edifice, None, "un clic à côté la ferme");
+        assert!(!affiche(&mut b, "Emprise"));
+    });
+}
+
+/// Alt + clic (D-04) ouvre l'encyclopédie à la fiche de ce qui est sous la souris, dans le monde et dans les panneaux ; il
+/// ne choisit rien et n'ordonne rien.
+#[test]
+fn alt_et_un_clic_ouvrent_l_encyclopedie() {
+    dans_un_fil(|| {
+        let mut b = devant_brest();
+        let pos = conteneur(&mut b);
+        let consulter = |b: &mut Banc, choix: &[u32], quand: &str, geste: Geste| {
+            situer(b, Affichage::Commandement, choix, quand);
+            assert_eq!(lue(b), None, "{quand} : encore ouverte");
+            b.ordres();
+            avec_alt(b, quand, |b| geste(b));
+            assert!(donnes(b).is_empty(), "{quand} : un ordre est parti");
+            assert_eq!(choisies(b), choix, "{quand} : la sélection a changé");
+            assert_eq!(b.monde().resource::<SelectionRes>().edifice, None, "{quand}");
+            lue(b)
+        };
+        let clic = |p: Pos| move |b: &mut Banc| cliquer_en(b, MouseButton::Left, p, "Alt + clic");
+        assert_eq!(consulter(&mut b, &[], "une construction", &clic(pos)), Some(entree(Rubrique::Constructions, 0)));
+        assert_eq!(consulter(&mut b, &[1, 2], "une unité", &clic(unite(2))), Some(entree(Rubrique::Unites, 1)));
+        assert_eq!(consulter(&mut b, &[1], "le sol", &clic(sol())), None);
+        assert!(annonce(&b).contains("Pas de fiche"), "{}", annonce(&b));
+
+        let rang = Ordre::TOUS.iter().position(|o| *o == Ordre::Tenir).unwrap() as u16;
+        let bouton = |b: &mut Banc| ordonner(b, Ordre::Tenir);
+        assert_eq!(consulter(&mut b, &[1, 2], "un ordre", &bouton), Some(entree(Rubrique::Ordres, rang)));
+        let carte = |b: &mut Banc| b.presser::<CarteSel>(|c| c.0 == [3], "une carte");
+        assert_eq!(consulter(&mut b, &[3], "une carte", &carte), Some(entree(Rubrique::Unites, 2)));
+
+        // Un lot de la liste : il ne se charge pas, et la liste reste ouverte.
+        let quand = "un lot";
+        situer(&mut b, Affichage::Commandement, &[6], quand);
+        b.ordres();
+        ordonner(&mut b, Ordre::Charger);
+        cliquer_en(&mut b, MouseButton::Left, pos, quand);
+        assert_eq!(saisie(&b).depot_ouvert, Some(DEPOT));
+        avec_alt(&mut b, quand, |b| ligne(b, |_| true, quand));
+        assert_eq!(lue(&b), Some(entree(Rubrique::Ressources, 0)));
+        assert!(donnes(&b).is_empty() && saisie(&b).choisir_lot);
     });
 }

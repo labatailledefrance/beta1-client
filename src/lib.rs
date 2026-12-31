@@ -36,6 +36,8 @@
 //! - [`maillage`] : morceaux du globe, rectangles drapés sur l'ellipsoïde (logique pure) ;
 //! - [`lieux`] : lieux d'intérêt, boutons par catégorie (logique pure) ;
 //! - [`garnisons`] : qui doit tenir un lieu, et où il en est (logique pure) ;
+//! - `edifice` : bâtiments et constructions qu'on désigne d'un clic, ce qu'en dit leur fiche ; `renvois` : la fiche de
+//!   l'encyclopédie de ce qui est sous la souris (Alt + clic ; logique pure) ;
 //! - [`designation`] : ce que fera le prochain clic : surbrillance, choix possibles, éclat ;
 //!   [`curseurs`] en fait un curseur ;
 //! - [`roulage`] : assiette et suspension des véhicules, chemin de leurs roues ; [`roues`] : les roues et les chenilles des
@@ -175,6 +177,8 @@ mod disque;
 /// Dossiers de l'utilisateur (cache, préférences) selon le système.
 mod dossiers;
 /// Effets du rendu, un à un.
+/// Bâtiments et constructions qu'on désigne d'un clic, et ce qu'en dit leur fiche.
+mod edifice;
 mod effets;
 mod emplacements;
 /// Encyclopédie : une fiche par élément du jeu, tirée du catalogue.
@@ -236,6 +240,8 @@ pub mod prevision;
 mod reflets;
 mod remises;
 mod rendu;
+/// Alt + clic : la fiche de l'encyclopédie de ce qui est sous la souris.
+mod renvois;
 /// Réseau : WebSocket (tungstenite) et requêtes HTTP (ureq), en threads.
 mod reseau;
 mod securite;

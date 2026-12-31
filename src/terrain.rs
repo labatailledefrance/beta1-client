@@ -82,6 +82,7 @@ mod roussi;
 mod routes;
 pub(crate) mod tabliers;
 mod tarmac;
+mod visee;
 
 use bati::BatiPose;
 pub(crate) use bati_detail::modele;
@@ -90,6 +91,7 @@ use decodage::{Decodage, Decodee};
 pub(crate) use eaux::{Cotiere, Etendue, PleineMer};
 pub(crate) use maillage::mesh;
 pub(crate) use retouches::{MontrerMonuments, Retoucher};
+pub(crate) use visee::Connu;
 
 /// Tiles d'une plage : (tile, décalage, taille).
 type Morceaux = Vec<(TileId, u64, u64)>;
