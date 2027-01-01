@@ -78,7 +78,7 @@ pub(super) fn poser(l: &mut ChildSpawnerCommands, navette: bool) {
             .with_child((
                 RempliDose,
                 Node { width: percent(100), height: percent(100), ..default() },
-                BackgroundColor(ACTIF),
+                BackgroundColor(AMI),
             ));
             bouton(r, BoutonDose::Pas(1.0), "+");
             bouton(r, BoutonDose::Charger, if navette { "Où livrer" } else { "Charger" });

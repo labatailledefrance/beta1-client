@@ -145,7 +145,7 @@ pub(super) fn poser(g: &mut ChildSpawnerCommands, large: f32) {
             .with_child((
                 Rempli,
                 Node { width: percent(100), height: percent(100), ..default() },
-                BackgroundColor(ACTIF),
+                BackgroundColor(AMI),
             ));
             l.spawn(bouton(BoutonTir::Auto, AUTO, "Auto"));
         });
