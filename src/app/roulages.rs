@@ -11,6 +11,8 @@ use crate::roulage::{Etape, Gabarit, Roulage, Suivi, appuis};
 
 /// Au-delà de cette distance (m) du point visé, un véhicule se dessine à plat.
 const LOIN: f32 = 3_000.0;
+/// Entre le centre et une roue (m), au bord d'un pont : au-delà, elle n'est pas sur la même chaussée.
+const MARCHE: f32 = 1.5;
 
 /// Les véhicules suivis d'une image à l'autre.
 #[derive(Resource, Default)]
@@ -30,6 +32,18 @@ fn gabarit(c: Option<&Catalogue>, genre: u16) -> Option<Gabarit> {
 /// Altitudes sous un véhicule en `p` tourné vers `cap` ; `None` : le relief n'est pas là.
 fn sous(terrain: &Terrain, g: Gabarit, p: Pos, cap: f32) -> Option<(f32, [f32; 4])> {
     appuis(g, cap, |d| terrain.altitude(p.offset(d)))
+}
+
+/// Les mêmes, sur un pont s'il y roule : une roue au-delà du garde-corps reste à hauteur du tablier.
+fn sous_ou_pont(terrain: &Terrain, g: Gabarit, p: Pos, cap: f32) -> Option<(f32, [f32; 4])> {
+    let dessus = |q: Pos| Some((terrain.altitude(q)?, terrain.tablier(q, Some(cap))));
+    let (sol, pont) = dessus(p)?;
+    let centre = sol + pont;
+    appuis(g, cap, |d| {
+        let (sol, ici) = dessus(p.offset(d))?;
+        let z = sol + ici;
+        Some(if pont.max(ici) > 0.0 && (z - centre).abs() > MARCHE { centre } else { z })
+    })
 }
 
 /// Un véhicule qui ne roule pas (éditeur) ou une épave : posé sur la pente ; de combien il est au-dessus du sol sous son
@@ -62,7 +76,7 @@ pub(super) fn suivre(
             pos,
             cap,
             mouvement: ex.mouvement(u.numero).unwrap_or_default(),
-            sol: sous(&terrain, g, pos, cap)?,
+            sol: sous_ou_pont(&terrain, g, pos, cap)?,
             porte: crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref()) > 0.0,
         };
         let suivi = avant.get(&u.numero).map(|s| {

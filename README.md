@@ -1,6 +1,6 @@
 # beta1-client
 
-Client de **La Bataille de France**, jeu open source de reconquête de la France face aux zombies en 2030 : une application native pour Linux et Windows (Bevy ; rendu Vulkan), dont le binaire s'appelle `labatailledefrance`. Il affiche le monde que simule le serveur ([beta1-server](https://github.com/labatailledefrance/beta1-server)) et lui envoie les ordres des joueurs ; il ne simule rien lui-même. Relief, carte, modèles et sons sont téléchargés à la demande depuis le serveur, puis gardés en cache dans `cache/`, un dossier par serveur (`<hôte>-<scénario>-<publication des tiles>`), à côté de l'exécutable. Code partagé avec le serveur : [beta1-common](https://github.com/labatailledefrance/beta1-common).
+Client de **La Bataille de France**, jeu open source de reconquête de la France face aux zombies en 2030 : une application native pour Linux et Windows (Bevy ; rendu Vulkan), dont le binaire s'appelle `labatailledefrance`. Il affiche le monde que simule le serveur ([beta1-server](https://github.com/labatailledefrance/beta1-server)) et lui envoie les ordres des joueurs ; il ne simule rien lui-même. Relief, carte, modèles et sons sont téléchargés à la demande depuis le serveur, puis gardés en cache dans `cache/`, un dossier par serveur (`<hôte>-<scénario>-<publication des tiles>`), à côté de l'exécutable. Son journal est au même endroit : `journal.txt`, et `journal.precedent.txt` quand il a grossi (2 Mio au plus chacun), sans adresse IP, pseudo ni discussion ; là où ce dossier n'est pas inscriptible, tous deux vont dans le dossier de cache de l'utilisateur. Si la connexion se perd en partie, le client cherche trente secondes à la rejoindre et s'y relance à la même vue, sinon il revient au menu. Code partagé avec le serveur : [beta1-common](https://github.com/labatailledefrance/beta1-common).
 
 ## Jouer
 
@@ -87,7 +87,8 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | T · I · B | Tenir la position · monter, chacun dans un véhicule de sa formation · débarquer les passagers |
 | Bouton Embarquer | Les places libres se lisent au-dessus de chaque véhicule, aéronef, navire ou train où l'on peut monter |
 | Bouton Contenu (véhicules, aéronefs, navires, trains) | Un panneau dit qui est à bord, formation par formation, et ce qu'il porte |
-| E | Choisir l'échelon au-dessus de la sélection : son groupe, puis sa section, sa compagnie, son régiment ; une sélection qui est exactement une formation reçoit ses ordres en formation, et son chef les décompose |
+| Clic sur la boussole | En vue directe, remet le nord en haut de l'écran ; son aiguille le montre |
+| E | Choisir l'échelon au-dessus de la sélection : son groupe, puis sa section, sa compagnie, son régiment ; d'un membre d'un commandement (un infirmier de la compagnie), d'abord ce groupe de commandement ; une sélection qui est exactement une formation reçoit ses ordres en formation, et son chef les décompose |
 | P · F (aéronefs) | Patrouiller : clic au centre, glisser pour le rayon, R alterne cercle et huit · frapper (avions qui ont des bombes) : clic sur le premier point, glisser jusqu'au dernier |
 | G (artillerie, frégates) · L (avions de transport) | Mission de feu : clic au centre de la zone, glisser jusqu'au rayon, molette pour les coups par pièce (la portée des pièces est tracée) · larguer la cargaison en plateformes sous voile, ou les passagers en parachute (R passe de l'un à l'autre) : clic sur le début de l'axe, glisser dans son sens |
 | C · O (véhicules de fret, avions de transport) · V (véhicules de fret) | Charger un lot d'un dépôt proche, qui reste à bord (avec Navette : cliquer aussi où le livrer, sans fin) · décharger toute la cargaison dans un dépôt ou au sol (un avion se pose à côté) · tenir ravitaillé, depuis un dépôt, le groupe d'une unité |
@@ -226,7 +227,7 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
 | `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `interface`, `accessibilite` et `touches` du menu d'options, `pseudo`, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
-| `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
+| `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) ; `journal.txt` s'arrête à `info` | `info` |
 
 ## Compilation
 

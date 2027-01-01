@@ -33,6 +33,8 @@ pub enum Element {
     Minicarte,
     /// Curseur d'échelon, au bord de l'écran.
     Echelons,
+    /// Boussole de la vue directe.
+    Boussole,
     Selection,
     Ordres,
     /// Listes qu'ouvre un ordre ou un clic : fret, chargement, contenu d'un véhicule.
@@ -85,11 +87,12 @@ pub enum Masquage {
 
 impl Element {
     /// Tous, dans l'ordre de l'onglet : le numéro de chacun est sa place ici.
-    pub const TOUS: [Element; 27] = [
+    pub const TOUS: [Element; 28] = [
         Element::Bandeau,
         Element::Barre,
         Element::Minicarte,
         Element::Echelons,
+        Element::Boussole,
         Element::Selection,
         Element::Ordres,
         Element::Listes,
@@ -122,6 +125,7 @@ impl Element {
             Element::Barre => "barre",
             Element::Minicarte => "minicarte",
             Element::Echelons => "echelons",
+            Element::Boussole => "boussole",
             Element::Selection => "selection",
             Element::Ordres => "ordres",
             Element::Listes => "listes",
@@ -155,6 +159,7 @@ impl Element {
             Element::Barre => "Barre du bas",
             Element::Minicarte => "Minicarte",
             Element::Echelons => "Curseur d'échelon",
+            Element::Boussole => "Boussole",
             Element::Selection => "Sélection",
             Element::Ordres => "Ordres",
             Element::Listes => "Listes de chargement",
@@ -187,6 +192,7 @@ impl Element {
             Element::Bandeau
             | Element::Barre
             | Element::Echelons
+            | Element::Boussole
             | Element::Selection
             | Element::Ordres
             | Element::Armement

@@ -482,6 +482,12 @@ fn raccourcis(
         return None;
     }
     let o = &s.organigramme;
+    let textes = sel.textes.clone().unwrap_or_default();
+    // D'abord ceux qui commandent, sans leurs subordonnés.
+    if let Some((f, eux)) = o.commandement_autour(&sel.selection.0) {
+        toast.montrer(format!("Choisi : groupe de commandement, {}", o.nom(f, s.catalogue.as_ref(), &textes)));
+        return Some(eux);
+    }
     // Un véhicule d'aucune formation : celle de ses passagers.
     let porte = || s.passagers.get(sel.selection.0.first().filter(|_| sel.selection.0.len() == 1)?);
     let passagers = || o.commune(&porte()?.iter().map(|p| p.numero).collect());
@@ -491,7 +497,6 @@ fn raccourcis(
         }
         return None;
     };
-    let textes = sel.textes.clone().unwrap_or_default();
     toast.montrer(format!("Choisie : {}", o.nom(f, s.catalogue.as_ref(), &textes)));
     Some(o.unites(f))
 }
@@ -554,6 +559,7 @@ fn relacher(
                 // Une coque, une voiture : la cible y est déjà.
                 let p = if u.axe == [0.0; 2] { r.ex.position(u.numero).unwrap_or(u.pos) } else { u.pos };
                 let h = relief.and(r.ex.hauteur(u.numero)).unwrap_or(0.0).max(tours.hauteur(p));
+                let h = h.max(relief.map_or(0.0, |t| t.tablier(p, None)));
                 let e = cam.world_to_viewport(gt, sol(r.v, relief, p) + Vec3::Z * h).ok()?;
                 Some((u.numero, e.to_array()))
             });

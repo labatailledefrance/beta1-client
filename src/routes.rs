@@ -26,6 +26,7 @@ use beta1_common::tile::sections::{Bridge, Deck, Geometry, Junction, Network, Ra
 
 use crate::relief::{COTE, MER, Maillage, Sol};
 
+pub mod dessus;
 pub mod mobilier;
 
 /// Profils de marquage (`uv_b.x`), lus par le shader.
@@ -113,6 +114,8 @@ pub struct Routes {
     pub ouvrages: Maillage,
     /// Ponts entiers, par identifiant : chacun dessiné une fois, par une seule tile.
     pub ponts: Vec<(u64, Maillage)>,
+    /// Leurs tabliers, pour y poser ce qui les passe.
+    pub dessus: Vec<dessus::Dessus>,
     /// Mobilier et panneaux au bord des rues.
     pub mobilier: Vec<mobilier::Pose>,
 }
@@ -365,6 +368,7 @@ pub fn construire(
     }
     tetes_de_tunnel(&mut out.ouvrages, reseau, &rubans, m);
     out.ponts = ponts.iter().filter_map(|p| Some((p.id, pont(p, reglages, sol)?))).collect();
+    out.dessus = dessus::relever(ponts, reglages);
     out.mobilier = mobilier::semer(&routes, &rubans, &reglages.mobilier, metres(m.passage[0]), sol);
     out
 }
@@ -900,6 +904,10 @@ pub(crate) mod tests {
         // Le pont entier, même hors de la tile (jusqu'à x = 700) ; ses piles descendent sous la mer.
         assert!(m.positions.iter().any(|q| q[0] > 650.0));
         assert!(m.positions.iter().any(|q| q[2] < MER - 1.0));
+        // On s'y tient sur toute sa longueur, et le sol dessous reste le sol.
+        let porte = |x: f32| dessus::porte(&out.dessus, [x, 2.0], None, || false);
+        assert!([-199.0, 0.0, 499.0].iter().all(|&x| porte(x) == Some(20.0 + DESSUS)) && porte(-210.0).is_none());
+        assert!(sol.altitude([0.0, 0.0]) <= 0.0);
         // La rampe monte au tablier.
         let z_bout = out.rubans.positions[out.rubans.positions.len() - 1][2];
         assert!((z_bout - (20.0 + DESSUS)).abs() < 1e-3, "{z_bout}");

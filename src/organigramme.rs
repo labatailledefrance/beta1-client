@@ -143,6 +143,15 @@ impl Organigramme {
         }
     }
 
+    /// Échelon intermédiaire : la sélection est une part des membres directs d'une formation qui a des subordonnées
+    /// (l'infirmier du commandant d'unité). Rend cette formation et tous ses membres directs, son groupe de commandement.
+    pub fn commandement_autour(&self, selection: &BTreeSet<u32>) -> Option<(u32, BTreeSet<u32>)> {
+        let f = self.commune(selection)?;
+        let eux: BTreeSet<u32> = self.formations.get(&f)?.membres.cases().collect();
+        let commande = self.formations.values().any(|x| x.parent == Some(f));
+        (commande && selection.len() < eux.len() && selection.is_subset(&eux)).then_some((f, eux))
+    }
+
     /// Nom court : « 2e section », « 1er groupe », le régiment pour un régiment, le modèle
     /// pour une formation sans numéro, « Groupe 12 » pour un groupe ad hoc.
     pub fn nom_court(&self, f: u32, c: Option<&Catalogue>, textes: &Textes) -> String {
@@ -315,6 +324,19 @@ pub(crate) mod tests {
         o.recevoir(vec![compagnie]);
         assert_eq!((o.regiment_de(11), o.regiment_de(100)), (Some(IdRegiment(3)), Some(IdRegiment(3))));
         assert_eq!((o.regiment_de(30), o.regiment_de(99)), (None, None));
+    }
+
+    #[test]
+    fn le_groupe_de_commandement_passe_avant_la_compagnie() {
+        let o = organigramme();
+        // L'infirmier du commandant d'unité : tout son groupe, et ensuite seulement la compagnie.
+        assert_eq!(o.commandement_autour(&ens(&[101])), Some((0, ens(&[100, 101]))));
+        assert_eq!(o.commandement_autour(&ens(&[100, 101])), None);
+        assert_eq!(o.superieure(&ens(&[100, 101])), Some(0));
+        // Un homme d'un groupe sans subordonnées, un groupe entier, un mélange, un isolé, personne.
+        for choix in [&[11][..], &[10, 11, 12], &[11, 101], &[30], &[99], &[]] {
+            assert_eq!(o.commandement_autour(&ens(choix)), None, "{choix:?}");
+        }
     }
 
     #[test]

@@ -209,6 +209,8 @@ pub mod importance;
 /// Couche des constructions utiles, partout, sur la carte.
 mod installations;
 mod interface;
+/// Journal du client sur le disque.
+mod journal;
 /// Montagnes et côtes au-delà du relief des tiles, jusqu'à l'horizon.
 mod lointain;
 /// Projecteurs des bases et fusées éclairantes : ce qui éclaire de loin.
@@ -272,7 +274,7 @@ const USAGE: &str = "usage : labatailledefrance [--editeur [scenario.toml]]";
 /// parfois au lancement d'une application).
 pub fn lancer() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
-    match args.next() {
+    let code = match args.next() {
         Some(a) if a == editeur::ARGUMENT => editeur::lancer(args.next().map(std::path::PathBuf::from)),
         Some(a) if a == "-h" || a == "--help" || a == "--aide" => {
             println!("{USAGE}");
@@ -282,5 +284,7 @@ pub fn lancer() -> std::process::ExitCode {
             app::run();
             std::process::ExitCode::SUCCESS
         }
-    }
+    };
+    journal::vider();
+    code
 }

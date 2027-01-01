@@ -31,7 +31,36 @@ pub enum ConnectionStatus {
     /// Rejeté par le serveur.
     Rejected(RejectReason),
     /// Connexion fermée.
-    Closed,
+    Closed(Rupture),
+}
+
+/// Qui a mis fin à une connexion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rupture {
+    /// Le serveur l'a fermée, en le disant.
+    Serveur,
+    /// Le réseau l'a coupée, ou l'un des deux bouts s'est tu : le client n'en sait pas plus.
+    Coupure,
+}
+
+impl Rupture {
+    /// En clair, pour le joueur.
+    pub fn texte(self) -> &'static str {
+        match self {
+            Rupture::Serveur => "Le serveur a fermé la connexion (mise à jour, arrêt ou panne).",
+            Rupture::Coupure => "Connexion perdue.",
+        }
+    }
+}
+
+/// Pourquoi le serveur refuse ce client, en clair, pour le joueur.
+pub fn refus(r: RejectReason) -> &'static str {
+    match r {
+        RejectReason::Version => "Nouvelle version du jeu : téléchargez-la sur labatailledefrance.fr.",
+        RejectReason::Full => "Serveur plein.",
+        RejectReason::Invalid => "Refusé par le serveur.",
+        RejectReason::Exclu => "Exclusion décidée par l'administrateur. Réessayez plus tard.",
+    }
 }
 
 /// Zombies suivis, à l'estime : le serveur n'envoie que les retraits, les
@@ -93,6 +122,8 @@ impl ZombiesSuivis {
 pub struct ClientState {
     /// Statut de la connexion.
     pub status: ConnectionStatus,
+    /// Connexion fermée, et le client cherche à rejoindre la partie.
+    pub reconnexion: bool,
     /// Dernier tick reçu.
     pub tick: Option<u64>,
     /// Caméra de départ donnée par le serveur.
@@ -295,6 +326,7 @@ impl Default for ClientState {
     fn default() -> Self {
         ClientState {
             status: ConnectionStatus::Connecting,
+            reconnexion: false,
             tick: None,
             camera: None,
             depart: None,
@@ -960,10 +992,10 @@ impl ClientState {
         z.positions(0.0).map(|p| centre.distance(p)).fold(0.0, f32::max)
     }
 
-    /// Connexion fermée.
-    pub fn close(&mut self) {
+    /// Connexion fermée ; un refus, que le serveur fait suivre d'une fermeture, garde sa raison.
+    pub fn close(&mut self, r: Rupture) {
         if !matches!(self.status, ConnectionStatus::Rejected(_)) {
-            self.status = ConnectionStatus::Closed;
+            self.status = ConnectionStatus::Closed(r);
         }
     }
     /// Ligne d'état affichée au joueur.
@@ -990,15 +1022,9 @@ impl ClientState {
                 }
                 None => "Connecté".to_owned(),
             },
-            ConnectionStatus::Rejected(RejectReason::Version) => {
-                "Nouvelle version du jeu : téléchargez-la sur labatailledefrance.fr.".to_owned()
-            }
-            ConnectionStatus::Rejected(RejectReason::Full) => "Serveur plein.".to_owned(),
-            ConnectionStatus::Rejected(RejectReason::Invalid) => "Refusé par le serveur.".to_owned(),
-            ConnectionStatus::Rejected(RejectReason::Exclu) => {
-                "Exclusion décidée par l'administrateur. Réessayez plus tard.".to_owned()
-            }
-            ConnectionStatus::Closed => "Connexion perdue.".to_owned(),
+            ConnectionStatus::Rejected(r) => refus(r).to_owned(),
+            ConnectionStatus::Closed(_) if self.reconnexion => "Connexion perdue, reconnexion…".to_owned(),
+            ConnectionStatus::Closed(r) => r.texte().to_owned(),
         }
     }
 }
@@ -1736,9 +1762,21 @@ pub(crate) mod tests {
     fn rejet_de_version_garde_son_message() {
         let mut s = ClientState::default();
         s.receive(&ServerMessage::Rejected { reason: RejectReason::Version }.encode());
-        s.close();
+        s.close(Rupture::Serveur);
         assert_eq!(s.status, ConnectionStatus::Rejected(RejectReason::Version));
         assert!(s.status_line().contains("téléchargez"));
+    }
+
+    #[test]
+    fn une_coupure_n_est_pas_une_fermeture_du_serveur() {
+        let dit = |r, reconnexion| {
+            let mut s = ClientState { reconnexion, ..Default::default() };
+            s.close(r);
+            s.status_line()
+        };
+        assert!(dit(Rupture::Serveur, false).contains("Le serveur a fermé la connexion"));
+        assert_eq!(dit(Rupture::Coupure, false), "Connexion perdue.");
+        assert_eq!(dit(Rupture::Coupure, true), "Connexion perdue, reconnexion…");
     }
 
     #[test]

@@ -209,6 +209,9 @@ pub(crate) fn camera_de_depart(
         Some(c) => {
             let mut v = Vue::new(c);
             depart_essai(&mut v);
+            if let Lancement::Reprise(ou) = &serveur.lancement {
+                appliquer_depart(&mut v, ou);
+            }
             v
         }
         None if serveur.au_menu() => {
@@ -260,6 +263,14 @@ pub(crate) fn appliquer_depart(v: &mut Vue, d: &str) {
     if let Some(c) = n.get(4) {
         v.cap = c.to_radians();
     }
+}
+
+/// La vue `v`, telle que la lit [`appliquer_depart`].
+pub(crate) fn depart_de(v: &Vue) -> String {
+    let km = |i: i32, m: f32| f64::from(i) + (f64::from(m) + 500.0) / 1000.0;
+    let (c, l) = (v.centre.tile, v.centre.local);
+    let (x, y) = (km(c.ix, l[0]), km(c.iy, l[1]));
+    format!("{x:.4},{y:.4},{},{},{}", v.echelle, v.inclinaison.to_degrees(), v.cap.to_degrees())
 }
 
 /// Essais : `LBDF_CAPTURE=fichier.png[,secondes[,nombre[,intervalle]]]` enregistre une capture

@@ -226,7 +226,7 @@ fn tout_cacher_n_enferme_personne() {
         assert!(cadre(&mut b, Element::Votes).is_some(), "un vote engage toute la partie");
 
         // Plus de serveur : le bandeau le dit.
-        b.app.world_mut().resource_mut::<StateRes>().0.close();
+        b.app.world_mut().resource_mut::<StateRes>().0.close(crate::state::Rupture::Coupure);
         b.images(3, "sans connexion");
         assert!(cadre(&mut b, Element::Bandeau).is_some(), "la connexion est perdue, et rien ne le dit");
     });

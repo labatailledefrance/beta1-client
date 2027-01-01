@@ -266,19 +266,25 @@ pub(super) fn pointilles(
         }
         let u = w[0].vector_to(w[1]);
         let a = |t: f32| sol(v, relief, w[0].offset([u[0] * t / l, u[1] * t / l]));
-        // Premier bord de trait ou de blanc après s0 sur ce segment.
-        let mut t = 0.0;
-        while t < l {
-            let rang = ((s0 + t) / pas).floor();
-            // Toujours en avant, même quand l'arrondi ramène le bord sur t.
-            let fin = ((rang + 1.0) * pas - s0).max(t + 1e-3).min(l);
-            if rang as i64 % 2 == 0 {
-                liseres::trait_(gizmos, v, a(t), a(fin), couleur);
-            }
-            t = fin;
+        for (t, fin) in traits(s0, f64::from(l), f64::from(pas)) {
+            liseres::trait_(gizmos, v, a(t), a(fin), couleur);
         }
-        s0 += l;
+        s0 += f64::from(l);
     }
+}
+
+/// Traits (début, fin, en m) des pointillés de `pas` m sur un segment de `l` m qui commence à l'abscisse `s0` de sa ligne.
+/// Comptés d'avance, [`MAX_TRAITS`] au plus : quels que soient l'arrondi et la longueur, le tracé s'arrête. En double
+/// précision, pour qu'ils restent justes à des centaines de kilomètres.
+fn traits(s0: f64, l: f64, pas: f64) -> impl Iterator<Item = (f32, f32)> {
+    // Un trait sur deux rangs, à partir du premier rang pair qui touche le segment.
+    let premier = (s0 / pas / 2.0).floor() * 2.0;
+    let n = ((((s0 + l) / pas - premier) / 2.0).ceil()).clamp(0.0, f64::from(MAX_TRAITS) + 1.0) as u32;
+    (0..n).filter_map(move |k| {
+        let debut = (premier + 2.0 * f64::from(k)) * pas - s0;
+        let (a, b) = (debut.max(0.0), (debut + pas).min(l));
+        (a < b).then_some((a as f32, b as f32))
+    })
 }
 
 /// Circuit de patrouille en pointillés au sol, 96 morceaux sur deux.
@@ -405,6 +411,25 @@ mod tests {
                 longueur / (2.0 * pas) <= MAX_TRAITS * 1.001 && longueur + pas > longueur,
                 "{longueur} m : {pas} m"
             );
+        }
+    }
+
+    /// D'une île sans chemin vers le continent, le but se dit d'un seul trait de centaines de kilomètres : il se dessine
+    /// jusqu'au bout, en un nombre borné de traits, où que commence le segment.
+    #[test]
+    fn un_segment_de_200_km_se_dessine_jusqu_au_bout() {
+        for (s0, l) in [(0.0, 300.0), (0.0, 33_000.0), (0.0, 200_000.0), (480_000.0, 75_000.0), (12e6, 9e6)] {
+            for voulu in [0.05, 0.3, 8.0] {
+                let pas = f64::from(pas_de_trait(voulu, (s0 + l) as f32));
+                let v: Vec<(f32, f32)> = traits(s0, l, pas).collect();
+                assert!(!v.is_empty() && v.len() <= MAX_TRAITS as usize + 1, "{l} m : {} traits", v.len());
+                assert!(v.iter().all(|(a, b)| a < b) && v.windows(2).all(|w| w[0].1 < w[1].0), "{l} m");
+                assert!(v[0].0 <= 2.0 * pas as f32 && v[v.len() - 1].1 >= (l - 1.01 * pas) as f32, "{l} m : {v:?}");
+            }
+        }
+        // Un pas absurde ne boucle pas non plus.
+        for pas in [1e-9, 0.0, f64::NAN, f64::INFINITY] {
+            assert!(traits(0.0, 200_000.0, pas).count() <= MAX_TRAITS as usize + 1);
         }
     }
 }

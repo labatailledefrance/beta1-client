@@ -35,6 +35,8 @@ pub const RECALAGE: f32 = 5000.0;
 pub const FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
 /// Cap de départ : la caméra au sud du point visé, qui regarde le nord.
 pub const CAP_NORD: f32 = -std::f32::consts::FRAC_PI_2;
+/// Distance (m) à partir de laquelle le nord est toujours en haut, comme sur une carte.
+pub const NORD_EN_HAUT: f32 = 7000.0;
 /// Inclinaison de départ (radians au-dessus de l'horizon).
 pub const INCLINAISON_DEPART: f32 = 0.9;
 /// Inclinaison d'aplomb (un peu moins que π/2 : `looking_at` garde un haut défini).
@@ -45,6 +47,13 @@ pub const ORBITE_MIN: f32 = 0.2;
 /// Regard levé au plus (radians) : le centre de l'écran à 52° au-dessus de l'horizon, le haut
 /// de l'écran à 72° (champ de 40°).
 pub const REGARD_MAX: f32 = 1.1;
+/// Ce que suit un rayon vers le sol ([`Vue::contact`]) : altitudes du plus haut sommet et du point le plus bas, portée
+/// d'un rayon qui ne descend pas, altitude de l'œil d'où le relief ne cache plus rien (m), et nombre de pas au plus.
+const SOMMET: f32 = 4900.0;
+const FOND: f32 = -100.0;
+const HORIZON: f32 = 20_000.0;
+const VUE_DE_HAUT: f32 = 12_000.0;
+const PAS_DU_RAYON: usize = 1000;
 
 /// Interpolation douce de 0 (x ≤ a) à 1 (x ≥ b).
 pub fn lisse(a: f32, b: f32, x: f32) -> f32 {
@@ -119,7 +128,7 @@ impl Vue {
         } else if d < -std::f32::consts::PI {
             d += std::f32::consts::TAU;
         }
-        (self.cap + d * lisse(2500.0, 7000.0, distance), p)
+        (self.cap + d * lisse(2500.0, NORD_EN_HAUT, distance), p)
     }
 
     /// Regard levé (radians) au-dessus de la visée vers le point, à `distance` m : ce que
@@ -181,6 +190,49 @@ impl Vue {
         }
         let t = origine[2] / -direction[2];
         Some(self.position([origine[0] + direction[0] * t, origine[1] + direction[1] * t]))
+    }
+
+    /// Point du sol que rencontre d'abord un rayon du rendu (sa direction de longueur 1), sur un relief dont on donne
+    /// l'altitude, prise à 0 m là où elle n'est pas connue. Le rayon est suivi depuis l'œil, pour qu'une colline cache ce
+    /// qui est derrière elle : par pas courts près de l'œil et du sol, longs ailleurs, [`PAS_DU_RAYON`] au plus.
+    pub fn contact(&self, o: [f32; 3], d: [f32; 3], altitude: impl Fn(Pos) -> Option<f32>) -> Option<Pos> {
+        let point = |t: f32| self.position([o[0] + d[0] * t, o[1] + d[1] * t]);
+        let hauteur = |t: f32| o[2] + d[2] * t - altitude(point(t)).unwrap_or(0.0);
+        let descend = d[2] <= -1e-4;
+        if o[2] < VUE_DE_HAUT {
+            // Rien au-dessus du plus haut sommet, ni au-dessous du point le plus bas.
+            let a = |z: f32| (o[2] - z) / -d[2];
+            let (mut t, fin) = if descend { (a(SOMMET).max(0.0), a(FOND)) } else { (0.0, HORIZON) };
+            // Dernier endroit où le rayon était au-dessus du sol : un œil dans le relief commence par en sortir.
+            let mut dehors = None;
+            for k in 0..PAS_DU_RAYON {
+                let h = hauteur(t);
+                match dehors {
+                    _ if h > 0.0 => dehors = Some(t),
+                    Some(dessus) => {
+                        let (mut dessus, mut dessous) = (dessus, t);
+                        for _ in 0..20 {
+                            let milieu = (dessus + dessous) / 2.0;
+                            if hauteur(milieu) > 0.0 { dessus = milieu } else { dessous = milieu }
+                        }
+                        return Some(point(dessous));
+                    }
+                    None => {}
+                }
+                if t >= fin {
+                    break;
+                }
+                // Près du sol, environ un pixel, pour ne pas sauter le bord d'une falaise ; un rayon rasant allonge le pas.
+                let court = (t / 1000.0).max(0.25) * (1.0 + k as f32 / 50.0);
+                t = (t + court.max(h / 2.0)).min(fin);
+            }
+        }
+        // De très haut, aucune colline n'en cache une autre : un plan à l'altitude du sol trouvé, quatre fois.
+        let mut p = self.sol(o, d)?;
+        for _ in 0..4 {
+            p = self.sol([o[0], o[1], o[2] - altitude(p).unwrap_or(0.0)], d)?;
+        }
+        Some(p)
     }
 
     /// Zone de projection de la caméra.
@@ -320,5 +372,55 @@ mod tests {
         assert!(v.recaler());
         assert_eq!(v.origine, TileId { ix: 152, iy: 6839 });
         assert!(v.monde(v.centre)[0].abs() < 500.0);
+    }
+
+    /// Un rayon part de `o` vers `but` ; rend où il touche ce relief (m du rendu).
+    fn touche(o: [f32; 3], but: [f32; 3], relief: impl Fn([f32; 2]) -> Option<f32>) -> Option<[f32; 2]> {
+        let v = Vue::new(Pos { tile: BREST.tile, local: [0.0, 0.0] });
+        let e: [f32; 3] = std::array::from_fn(|k| but[k] - o[k]);
+        let l = e.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.contact(o, e.map(|x| x / l), |p| relief(v.monde(p))).map(|p| v.monde(p))
+    }
+
+    fn pres(a: Option<[f32; 2]>, b: [f32; 2], marge: f32) {
+        assert!(a.is_some_and(|a| (a[0] - b[0]).hypot(a[1] - b[1]) < marge), "{a:?} au lieu de {b:?}");
+    }
+
+    #[test]
+    fn le_plateau_cache_le_creux_de_derriere() {
+        // Un plateau à 176 m jusqu'à x = 50, puis une falaise et un creux à 0 m.
+        let falaise = |m: [f32; 2]| Some(if m[0] < 50.0 { 176.0 } else { 0.0 });
+        for recul in [20.0, 200.0, 1500.0] {
+            let o = [-recul, 0.0, 176.0 + recul * 0.9];
+            pres(touche(o, [0.0, 3.0, 176.0], falaise), [0.0, 3.0], 0.05);
+            pres(touche(o, [45.0, 0.0, 176.0], falaise), [45.0, 0.0], 0.05);
+        }
+        // Par-dessus le bord, c'est bien le creux.
+        pres(touche([-20.0, 0.0, 300.0], [200.0, 0.0, 0.0], falaise), [200.0, 0.0], 0.05);
+        // D'en bas, la paroi, même d'un regard qui monte.
+        pres(touche([300.0, 0.0, 20.0], [50.0, 0.0, 100.0], falaise), [50.0, 0.0], 0.1);
+    }
+
+    #[test]
+    fn un_sol_plat_ou_pas_encore_la() {
+        for z in [Some(0.0), None, Some(120.0), Some(-3.0)] {
+            let sol = z.unwrap_or(0.0);
+            for (oeil, loin) in [(2.0, 30.0), (80.0, 100.0), (900.0, 9000.0), (11_000.0, 2000.0)] {
+                pres(touche([0.0, 0.0, sol + oeil], [loin, 5.0, sol], |_| z), [loin, 5.0], 0.02 + loin * 1e-3);
+            }
+            // De très haut, comme sur la carte.
+            pres(touche([0.0, 0.0, 5e5], [3000.0, 0.0, sol], |_| z), [3000.0, 0.0], 1.0);
+            assert_eq!(touche([0.0, 0.0, sol + 10.0], [100.0, 0.0, sol + 20.0], |_| z), None, "le ciel");
+        }
+    }
+
+    #[test]
+    fn un_rayon_rasant_reste_borne() {
+        let appels = std::cell::Cell::new(0);
+        touche([0.0, 0.0, 2.0], [15_000.0, 0.0, 0.0], |_| {
+            appels.set(appels.get() + 1);
+            Some(0.0)
+        });
+        assert!(appels.get() <= PAS_DU_RAYON + 30, "{}", appels.get());
     }
 }

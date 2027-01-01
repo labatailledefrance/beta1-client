@@ -9,7 +9,7 @@ use beta1_common::affichage::GenreModele;
 use beta1_common::geo::cap_radians;
 use beta1_common::protocol::{U_MORDUE, UniteVue};
 
-use super::dessin::{ANNEAU_PIEDS, HAUTEUR_TOURELLE, Modeles, dessiner_tirs, modele_de, modele_unite};
+use super::dessin::{ANNEAU_PIEDS, HAUTEUR_EPAULE, HAUTEUR_TOURELLE, Modeles, dessiner_tirs, modele_de, modele_unite};
 use super::gestes::Scene;
 use super::roulages::Roulages;
 use super::*;
@@ -40,12 +40,14 @@ impl Unites<'_> {
         let Unites { v, relief, state, .. } = *self;
         let pt = |p: Pos| pied(v, relief, p);
         let scene = chronometrer!("app::dessin : gestes", Scene::de(state, relief.is_some(), serveur));
-        // Où l'on tire baissé ou d'un véhicule, et son canon au-dessus des pieds ou des roues.
+        // Où l'on tire baissé, sur un pont ou d'un véhicule, et son canon au-dessus des pieds ou des roues.
         let mut canons: Vec<(Pos, Vec3)> = Vec::new();
         let tours = crate::postes::Tours::vues(relief, state);
         for u in &state.unites {
             let hauteur = tours.hauteur(u.pos) + crate::depannage::hauteur(u, &state.unites, state.catalogue.as_ref());
-            let pieds = pt(self.extrapolation.position(u.numero).unwrap_or(u.pos)) + Vec3::Z * hauteur;
+            let ici = self.extrapolation.position(u.numero).unwrap_or(u.pos);
+            let pont = relief.map_or(0.0, |t| t.tablier(ici, Some(self.cap(u))));
+            let pieds = pt(ici) + Vec3::Z * (hauteur + pont);
             if relief.is_none() {
                 // Sur la carte, le symbole (taille fixe à l'écran) vient de `positions` : ici, le
                 // seul trait vers le but d'une unité choisie.
@@ -54,13 +56,14 @@ impl Unites<'_> {
                 }
             } else if u.vehicule.is_some() {
                 let penche = self.vehicule(u, pieds, modeles, gizmos);
-                canons.push((u.pos, Vec3::Z * hauteur + penche * Vec3::Z * HAUTEUR_TOURELLE));
+                canons.push((u.pos, Vec3::Z * (hauteur + pont) + penche * Vec3::Z * HAUTEUR_TOURELLE));
             } else {
                 let vitesse = self.extrapolation.mouvement(u.numero).map_or(0.0, |m| m.vitesse);
                 let types = state.catalogue.as_ref().map(|c| c.unites());
                 let infirmier = types.and_then(|t| t.get(usize::from(u.genre))).is_some_and(|t| t.infirmier);
                 let geste = scene.geste(u, vitesse, infirmier, hauteur > 0.0);
-                canons.extend(geste.canon().map(|h| (u.pos, Vec3::Z * h)));
+                let debout = (pont > 0.0).then_some(HAUTEUR_EPAULE);
+                canons.extend(geste.canon().or(debout).map(|h| (u.pos, Vec3::Z * (h + pont))));
                 self.soldat(u, pieds, (geste, scene.recul(u.pos)), modeles, gizmos);
             }
         }
