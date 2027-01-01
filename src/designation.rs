@@ -881,11 +881,20 @@ impl<'a> Contexte<'a> {
         self.bord_sous(p).map(|b| b.0).filter(|n| self.vient_les_chercher(*n))
     }
 
+    /// De combien (m) un pont de la carte porte l'unité à terre `n`, en `p`.
+    fn sur_un_pont(&self, n: u32, p: Pos) -> f32 {
+        if self.terrain.tablier(p, None) <= 0.0 {
+            return 0.0;
+        }
+        let unite = self.state.unites.iter().find(|u| u.numero == n);
+        unite.map_or(0.0, |u| self.terrain.tablier(p, Some(cap_radians(u.cap))))
+    }
+
     /// Tout ce qu'un clic peut choisir.
     pub fn cibles(&self) -> Vec<selection::Cible> {
         let c = self.state.catalogue.as_ref();
         let mut v = selection::cibles(&self.state.unites, &self.state.aeronefs, c);
-        // Un aéronef sur un pont est au-dessus de la mer, un tireur sur sa tour au-dessus du sol : on les vise là où le
+        // Un aéronef sur un pont est au-dessus de la mer, un tireur sur sa tour ou un pont au-dessus du sol : on les vise là où le
         // rayon de l'œil qui passe par eux touche la mer, ou le sol.
         if let Some((oeil, z)) = self.oeil {
             let tours = crate::postes::Tours::de(self.state);
@@ -893,7 +902,10 @@ impl<'a> Contexte<'a> {
                 let sur_le_pont = || self.state.aeronefs.iter().find(|a| a.numero == c.numero);
                 let (h, z) = match sur_le_pont().filter(|_| c.priorite) {
                     Some(a) => (f32::from(a.hauteur) / 10.0, z),
-                    None => (tours.hauteur(c.pos), z - self.terrain.altitude(c.pos).unwrap_or(0.0)),
+                    None => (
+                        tours.hauteur(c.pos) + self.sur_un_pont(c.numero, c.pos),
+                        z - self.terrain.altitude(c.pos).unwrap_or(0.0),
+                    ),
                 };
                 if h > 0.0 && z > h + 1.0 {
                     let d = oeil.vector_to(c.pos);
@@ -1021,7 +1033,9 @@ fn cerner<G: GizmoConfigGroup>(g: &mut Gizmos<G>, s: &Scene, objet: &Objet, marg
             let ici = |p: Pos| pt(s.ex.position(*n).unwrap_or(p));
             let h = Vec3::Z * if s.relief.is_some() { s.ex.hauteur(*n).unwrap_or(0.0) } else { 0.0 };
             if let Some(u) = state.unites.iter().find(|u| u.numero == *n) {
-                let en_haut = Vec3::Z * s.tours.hauteur(u.pos);
+                let cap = s.ex.cap(*n).unwrap_or(cap_radians(u.cap));
+                let pont = s.relief.map_or(0.0, |t| t.tablier(s.ex.position(*n).unwrap_or(u.pos), Some(cap)));
+                let en_haut = Vec3::Z * (s.tours.hauteur(u.pos) + pont);
                 let vehicule = || selection::rayon_vehicule(state.catalogue.as_ref(), u.genre) * 1.7;
                 cercle(ici(u.pos) + en_haut, if u.vehicule.is_some() { vehicule() } else { 1.3 });
             } else if let Some(a) = state.aeronefs.iter().find(|a| a.numero == *n) {

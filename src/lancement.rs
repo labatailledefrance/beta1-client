@@ -15,6 +15,10 @@ use serde::Deserialize;
 pub const OFFICIEL: &str = "srv.labatailledefrance.fr";
 /// Variable de la relance vers le menu : sa valeur est le message à y montrer (vide : aucun).
 pub const RETOUR_MENU: &str = "LBDF_RETOUR_MENU";
+/// Variable de la relance dans une partie dont la connexion s'est perdue : sa valeur est la vue à reprendre.
+pub const REPRISE: &str = "LBDF_REPRISE";
+/// Valeur de [`REPRISE`] sans vue à reprendre : celle que donne le serveur.
+const SANS_VUE: &str = "depart";
 /// Taille au plus d'une réponse de `GET /etat` (octets).
 pub const MAX_ETAT: usize = 4096;
 
@@ -27,13 +31,16 @@ pub enum Lancement {
     Menu { ouverture: bool, message: Option<String> },
     /// Une partie rejointe directement, sans menu : `LBDF_SERVEUR` ou `LBDF_WS`.
     Direct,
+    /// La même, rejointe après une coupure : sans écran des sources ni introduction, à la vue quittée (comme
+    /// `LBDF_DEPART`).
+    Reprise(String),
 }
 
 impl Lancement {
     /// D'après les variables d'environnement (`var` : leur lecture).
     pub fn de(var: impl Fn(&str) -> Option<String>) -> Lancement {
         if var("LBDF_SERVEUR").is_some() || var("LBDF_WS").is_some() {
-            return Lancement::Direct;
+            return var(REPRISE).map_or(Lancement::Direct, Lancement::Reprise);
         }
         match var(RETOUR_MENU) {
             Some(m) => Lancement::Menu { ouverture: false, message: Some(m).filter(|m| !m.trim().is_empty()) },
@@ -62,7 +69,7 @@ impl Relance {
     pub fn vers_serveur(adresse: &str) -> Relance {
         Relance {
             poser: vec![("LBDF_SERVEUR", format!("https://{adresse}"))],
-            retirer: vec!["LBDF_WS", RETOUR_MENU],
+            retirer: vec!["LBDF_WS", RETOUR_MENU, REPRISE],
             editeur: false,
         }
     }
@@ -72,7 +79,7 @@ impl Relance {
     pub fn vers_editeur(adresse: Option<&str>) -> Relance {
         let r = match adresse {
             Some(a) => Relance::vers_serveur(a),
-            None => Relance { poser: Vec::new(), retirer: vec![RETOUR_MENU], editeur: false },
+            None => Relance { poser: Vec::new(), retirer: vec![RETOUR_MENU, REPRISE], editeur: false },
         };
         Relance { editeur: true, ..r }
     }
@@ -81,7 +88,17 @@ impl Relance {
     pub fn vers_menu(message: Option<&str>) -> Relance {
         Relance {
             poser: vec![(RETOUR_MENU, message.unwrap_or_default().to_owned())],
-            retirer: vec!["LBDF_SERVEUR", "LBDF_WS"],
+            retirer: vec!["LBDF_SERVEUR", "LBDF_WS", REPRISE],
+            editeur: false,
+        }
+    }
+
+    /// Dans la partie que ce processus vient de perdre, sur le serveur de données `base`, à la vue `vue` ; un
+    /// `LBDF_WS` d'essai reste.
+    pub fn vers_reprise(base: &str, vue: Option<&str>) -> Relance {
+        Relance {
+            poser: vec![("LBDF_SERVEUR", base.to_owned()), (REPRISE, vue.unwrap_or(SANS_VUE).to_owned())],
+            retirer: vec![RETOUR_MENU],
             editeur: false,
         }
     }
@@ -301,7 +318,20 @@ mod tests {
         let e = Relance::vers_editeur(Some("bataille.exemple.fr"));
         assert!(e.editeur && e.poser == [("LBDF_SERVEUR", "https://bataille.exemple.fr".to_owned())]);
         let e = Relance::vers_editeur(None);
-        assert!(e.editeur && e.poser.is_empty() && e.retirer == [RETOUR_MENU]);
+        assert!(e.editeur && e.poser.is_empty() && e.retirer == [RETOUR_MENU, REPRISE]);
+    }
+
+    #[test]
+    fn une_partie_perdue_se_rejoint_a_la_meme_vue() {
+        let r = Relance::vers_reprise("https://bataille.exemple.fr", Some("145.5,6836.2,2.5,45,90"));
+        let suivant = |r: &Relance| Lancement::de(|k| r.poser.iter().find(|x| x.0 == k).map(|x| x.1.clone()));
+        assert_eq!(suivant(&r), Lancement::Reprise("145.5,6836.2,2.5,45,90".into()));
+        assert!(!suivant(&r).menu() && r.retirer == [RETOUR_MENU]);
+        assert!(matches!(suivant(&Relance::vers_reprise("https://a.fr", None)), Lancement::Reprise(_)));
+        // La reprise ne passe pas à la partie suivante, ni au menu.
+        for r in [Relance::vers_menu(None), Relance::vers_serveur("a.fr"), Relance::vers_editeur(None)] {
+            assert!(r.retirer.contains(&REPRISE));
+        }
     }
 
     #[test]

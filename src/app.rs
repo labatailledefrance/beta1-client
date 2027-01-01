@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use bevy::app::PluginGroupBuilder;
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
 use bevy::image::ImageSampler;
+use bevy::log::LogPlugin;
 use bevy::math::DVec3;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -72,6 +73,7 @@ mod gestes;
 mod jets;
 mod liaison;
 mod occupants;
+mod reconnexion;
 mod roulages;
 mod secousse;
 mod souris;
@@ -266,6 +268,7 @@ fn ressources(app: &mut App) {
         .add_message::<PaquetVoulu>()
         .add_message::<crate::actions::BarresPlacees>()
         .init_resource::<StateRes>()
+        .init_resource::<reconnexion::Reconnexion>()
         .init_resource::<DonneesRes>()
         .init_resource::<VueRes>()
         .init_resource::<Oeil>()
@@ -315,6 +318,7 @@ fn moteur(mode: Mode) -> PluginGroupBuilder {
         // Aucun fichier lu par l'AssetServer de Bevy sur le réseau : tout passe par nos
         // requêtes (bornées, réessayées après un 429, cache disque). Pas de fichiers .meta.
         .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
+        .set(LogPlugin { custom_layer: crate::journal::couche, ..default() })
         .set(crate::memoire_graphique::moteur())
 }
 
@@ -430,7 +434,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
             (modifier_etat, transmettre_reponses).chain().after(poll_network).before(camera_de_depart),
             choisir_cache.after(poll_requetes),
             ouverture.after(choisir_cache),
-            deconnexion,
+            reconnexion::deconnexion.after(poll_network),
             (noter_chargement, chargement).chain().after(dessiner).after(ouverture),
             introduction.after(chargement),
             crate::vehicules::poser.in_set(EtapeImage::Modeles),
@@ -670,16 +674,7 @@ pub fn sous(
     let r = cam.viewport_to_world(gt, curseur).ok()?;
     match &globe.globe {
         Some(g) if g.actif => g.sous(r.origin.as_dvec3(), r.direction.as_dvec3()).map(Sous::Globe),
-        _ => {
-            // Plan à l'altitude du sol trouvé, quatre fois : assez pour un relief doux.
-            let (o, d) = (r.origin.to_array(), r.direction.to_array());
-            let mut p = vue.sol(o, d)?;
-            for _ in 0..4 {
-                let h = terrain.altitude(p).unwrap_or(0.0);
-                p = vue.sol([o[0], o[1], o[2] - h], d)?;
-            }
-            Some(Sous::Sol(p))
-        }
+        _ => vue.contact(r.origin.to_array(), r.direction.to_array(), |p| terrain.altitude(p)).map(Sous::Sol),
     }
 }
 
@@ -691,6 +686,11 @@ pub const TRACES: f32 = 0.05;
 pub fn pied(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
     Vec3::new(m[0], m[1], terrain.and_then(|t| t.altitude(p)).unwrap_or(0.0))
+}
+
+/// Comme [`pied`], pour qui se tient en `p`, tourné vers `cap` : sur le pont, s'il y en a un.
+pub fn pied_porte(v: &Vue, terrain: Option<&Terrain>, p: Pos, cap: Option<f32>) -> Vec3 {
+    pied(v, terrain, p) + Vec3::Z * terrain.map_or(0.0, |t| t.tablier(p, cap))
 }
 
 /// Point du rendu d'un tracé au sol : à [`TRACES`] du relief, s'il est chargé.

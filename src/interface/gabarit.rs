@@ -137,6 +137,7 @@ impl Gabarit {
         self.tenir(r, Element::Listes, haut.min(reste / LISTE));
         self.tenir(r, Element::Armement, haut.min(reste / LISTE));
         self.tenir(r, Element::Echelons, haut.min(reste / MINICARTE));
+        self.tenir(r, Element::Boussole, haut.min(reste / MINICARTE));
         // Les panneaux des autres affichages.
         self.tenir(r, Element::Construction, haut.min(sans_alertes / CONSTRUCTION));
         self.tenir(r, Element::Logistique, haut.min(sans_alertes / LOGISTIQUE));

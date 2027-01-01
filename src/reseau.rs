@@ -19,15 +19,16 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bevy::log::{debug, warn};
+use bevy::log::debug;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::cache;
 use crate::disque;
 use crate::repli::{self, Repli};
+use crate::state::Rupture;
 
 /// Serveur par défaut.
 const SERVEUR: &str = "https://srv.labatailledefrance.fr";
@@ -51,8 +52,35 @@ pub(crate) fn base() -> &'static str {
 pub enum NetEvent {
     /// Message binaire reçu.
     Message(Vec<u8>),
-    /// Connexion fermée.
-    Closed,
+    /// Connexion fermée, ou jamais ouverte.
+    Closed(Fin),
+}
+
+/// Comment une connexion a fini.
+pub struct Fin {
+    pub rupture: Rupture,
+    /// Ce qu'en dit le réseau, pour le journal.
+    pub cause: String,
+    /// Temps passé depuis son ouverture ; `None` si elle ne s'est pas ouverte.
+    pub duree: Option<Duration>,
+}
+
+impl Fin {
+    fn coupure(cause: &str, e: &tungstenite::Error) -> Fin {
+        Fin { rupture: Rupture::Coupure, cause: format!("{cause} : {e}"), duree: None }
+    }
+
+    /// L'erreur d'une lecture : la fin d'une fermeture en règle, ou une coupure.
+    fn de_lecture(e: &tungstenite::Error) -> Fin {
+        match e {
+            tungstenite::Error::ConnectionClosed => Fin::du_serveur("fermée par le serveur"),
+            e => Fin::coupure("erreur de lecture", e),
+        }
+    }
+
+    fn du_serveur(cause: &str) -> Fin {
+        Fin { rupture: Rupture::Serveur, cause: cause.to_owned(), duree: None }
+    }
 }
 
 /// Connexion au serveur.
@@ -113,45 +141,47 @@ impl Connection {
                 let mut ws = match ouvrir(&url) {
                     Ok(ws) => ws,
                     Err(e) => {
-                        warn!("WebSocket {url} : {e}");
-                        let _ = tx_recus.send(NetEvent::Closed);
+                        let cause = format!("{url} ne s'ouvre pas : {e}");
+                        let _ = tx_recus.send(NetEvent::Closed(Fin { rupture: Rupture::Coupure, cause, duree: None }));
                         return;
                     }
                 };
                 borner(&ws);
-                if ws.send(Message::Binary(hello.into())).is_err() {
-                    let _ = tx_recus.send(NetEvent::Closed);
+                let ouverte = Instant::now();
+                if let Err(e) = ws.send(Message::Binary(hello.into())) {
+                    let _ = tx_recus.send(NetEvent::Closed(Fin::coupure("erreur d'envoi du handshake", &e)));
                     return;
                 }
                 o.store(true, Ordering::Relaxed);
-                'boucle: loop {
+                let fin = 'boucle: loop {
                     while let Ok(b) = rx_envois.try_recv() {
                         if let Err(e) = ws.send(Message::Binary(b.into()))
                             && !attente(&e)
                         {
-                            break 'boucle;
+                            break 'boucle Fin::coupure("erreur d'envoi", &e);
                         }
                     }
                     match ws.read() {
                         Ok(Message::Binary(b)) => {
                             if tx_recus.send(NetEvent::Message(b.to_vec())).is_err() {
-                                break;
+                                // Le client se ferme : plus personne n'écoute.
+                                return;
                             }
                         }
-                        Ok(Message::Close(_)) => break,
+                        Ok(Message::Close(c)) => {
+                            let code = c.map_or_else(|| "sans code".to_owned(), |c| format!("code {}", c.code));
+                            break Fin::du_serveur(&format!("fermée par le serveur, {code}"));
+                        }
                         Ok(_) => {}
                         Err(e) if attente(&e) => {
                             // Pong en attente (réponse automatique aux pings) : vidé ici.
                             let _ = ws.flush();
                         }
-                        Err(e) => {
-                            debug!("WebSocket : {e}");
-                            break;
-                        }
+                        Err(e) => break Fin::de_lecture(&e),
                     }
-                }
+                };
                 o.store(false, Ordering::Relaxed);
-                let _ = tx_recus.send(NetEvent::Closed);
+                let _ = tx_recus.send(NetEvent::Closed(Fin { duree: Some(ouverte.elapsed()), ..fin }));
             })
             .map_err(|e| e.to_string())?;
         Ok(Connection { recus, envois, ouverte })
@@ -639,6 +669,41 @@ pub(crate) mod tests {
         }
         assert!(matches!(requete(SERVEUR, None, 1000), Err(Echec::Autre(_))));
         assert!(ouvrir("wss://srv.labatailledefrance.fr/ws").is_err());
+    }
+
+    /// Comment finit la connexion à un serveur qui accueille le client, puis fait `adieu`.
+    fn fin(adieu: impl FnOnce(WebSocket<TcpStream>) + Send + 'static) -> Fin {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let serveur = std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            assert_eq!(ws.read().unwrap(), Message::Binary(vec![1, 2].into()));
+            adieu(ws);
+        });
+        let c = Connection::open(&url, vec![1, 2]).unwrap();
+        let e = c.recus.recv_timeout(Duration::from_secs(20)).unwrap();
+        serveur.join().unwrap();
+        match e {
+            NetEvent::Closed(f) => f,
+            NetEvent::Message(m) => panic!("message inattendu : {m:?}"),
+        }
+    }
+
+    #[test]
+    fn le_serveur_ferme_ou_le_reseau_coupe() {
+        let f = fin(|mut ws| {
+            ws.close(None).unwrap();
+            // Jusqu'à la réponse du client.
+            while ws.read().is_ok() {}
+        });
+        assert!(f.rupture == Rupture::Serveur && f.duree.is_some(), "{}", f.cause);
+        let f = fin(drop);
+        assert!(f.rupture == Rupture::Coupure && f.duree.is_some(), "{}", f.cause);
+        // Personne n'écoute.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let c = Connection::open(&format!("ws://{port}/ws"), Vec::new()).unwrap();
+        let e = c.recus.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(e, NetEvent::Closed(Fin { rupture: Rupture::Coupure, duree: None, .. })));
     }
 
     #[test]

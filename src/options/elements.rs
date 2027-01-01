@@ -33,6 +33,8 @@ pub enum Element {
     Minicarte,
     /// Curseur d'échelon, au bord de l'écran.
     Echelons,
+    /// Boussole de la vue directe.
+    Boussole,
     Selection,
     Ordres,
     /// Listes qu'ouvre un ordre ou un clic : fret, chargement, contenu d'un véhicule.
@@ -85,11 +87,12 @@ pub enum Masquage {
 
 impl Element {
     /// Tous, dans l'ordre de l'onglet : le numéro de chacun est sa place ici.
-    pub const TOUS: [Element; 27] = [
+    pub const TOUS: [Element; 28] = [
         Element::Bandeau,
         Element::Barre,
         Element::Minicarte,
         Element::Echelons,
+        Element::Boussole,
         Element::Selection,
         Element::Ordres,
         Element::Listes,
@@ -122,6 +125,7 @@ impl Element {
             Element::Barre => "barre",
             Element::Minicarte => "minicarte",
             Element::Echelons => "echelons",
+            Element::Boussole => "boussole",
             Element::Selection => "selection",
             Element::Ordres => "ordres",
             Element::Listes => "listes",
@@ -155,6 +159,7 @@ impl Element {
             Element::Barre => "Barre du bas",
             Element::Minicarte => "Minicarte",
             Element::Echelons => "Curseur d'échelon",
+            Element::Boussole => "Boussole",
             Element::Selection => "Sélection",
             Element::Ordres => "Ordres",
             Element::Listes => "Listes de chargement",
@@ -187,6 +192,7 @@ impl Element {
             Element::Bandeau
             | Element::Barre
             | Element::Echelons
+            | Element::Boussole
             | Element::Selection
             | Element::Ordres
             | Element::Armement
@@ -377,7 +383,7 @@ mod tests {
     #[test]
     fn un_fichier_abime_ne_casse_rien() {
         let lu = Elements::lire(
-            "\u{0}\nrien\n = \nechelle- = 80\nechelle-boussole = 80\nechelle-barre = grand\nechelle-ordres = 100000000000\n\
+            "\u{0}\nrien\n = \nechelle- = 80\nechelle-inconnu = 80\nechelle-barre = grand\nechelle-ordres = 100000000000\n\
              echelle-selection = 9999\n echelle-aide=-3 \nechelle-minicarte = 128\nmontrer-aide = non\nmontrer-alertes = peut-être",
         );
         let mut attendu = Elements::default();

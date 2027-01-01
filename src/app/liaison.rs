@@ -111,7 +111,12 @@ pub(super) fn poll_network(
     for e in connection.drain() {
         match e {
             NetEvent::Message(b) => state.0.receive(&b),
-            NetEvent::Closed => state.0.close(),
+            NetEvent::Closed(fin) => {
+                let duree = fin.duree.map_or_else(|| "jamais ouverte".to_owned(), |d| format!("{} s", d.as_secs()));
+                let tick = state.0.tick.map_or_else(|| "aucun".to_owned(), |t| t.to_string());
+                warn!("WebSocket {} ; durée : {duree} ; dernier tick reçu : {tick}", fin.cause);
+                state.0.close(fin.rupture);
+            }
         }
     }
     crate::reseau::menager(chargement.0.ferme && state.0.liaison >= NiveauLiaison::TilesUneAUne);
@@ -171,31 +176,6 @@ pub(super) fn choisir_cache(
     ouv.poignees = Some(h);
     info!("publications : {} et {}", p.tiles, p.assets);
     ouv.attente = Some(p);
-}
-
-/// En partie, le serveur coupe la connexion ou la refuse (mise à jour, arrêt, panne, autre
-/// version) : retour au menu, avec la raison (H-01). Pas pour l'éditeur, ni pour un essai
-/// qui capture puis quitte.
-pub(super) fn deconnexion(
-    state: Res<StateRes>,
-    serveur: Res<ServeurRes>,
-    mode: Res<Mode>,
-    mut sortie: MessageWriter<AppExit>,
-    mut fait: Local<bool>,
-) {
-    if *fait || *mode != Mode::Jeu || !serveur.partie || std::env::var_os("LBDF_CAPTURE").is_some() {
-        return;
-    }
-    if !matches!(state.0.status, ConnectionStatus::Closed | ConnectionStatus::Rejected(_)) {
-        return;
-    }
-    *fait = true;
-    let raison = match state.0.status {
-        ConnectionStatus::Closed => "Le serveur a fermé la connexion (mise à jour, arrêt ou panne).".to_owned(),
-        _ => state.0.status_line(),
-    };
-    info!("retour au menu : {raison}");
-    relancer(&Relance::vers_menu(Some(&raison)), &mut sortie);
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -14,6 +14,7 @@ mod chrono;
 mod effets;
 mod nuit;
 pub(crate) mod partie;
+mod rupture;
 mod scene;
 
 use std::path::PathBuf;

@@ -21,6 +21,7 @@ use crate::edifice::Edifice;
 use crate::lancement::Lancement;
 use crate::selection::tests::nh90;
 
+mod boussole;
 mod discussion;
 mod donnees;
 mod echelons;

@@ -61,6 +61,7 @@ use crate::relief::Sol;
 use crate::rendu::{MatArbre, MatBatiment, MatDetail, MatRoute, MatSol};
 use crate::reseau::Requetes;
 use crate::routes::Routes;
+use crate::routes::dessus::Dessus;
 use crate::state::ClientState;
 
 mod bati;
@@ -151,6 +152,8 @@ enum Tuile {
         constructibles: Option<Box<Bitmap>>,
         /// Cases de 2 m d'une route ou d'une voie ferrée au sol.
         voies: Box<Bitmap>,
+        /// Tabliers des ponts de la carte.
+        dessus: Vec<Dessus>,
         /// Pistes en dur rangées dans la tile, dans l'ordre de leur rang (`piste::pistes`).
         pistes: Vec<Piste>,
         /// Cases de 2 m où pousse l'herbe ([`crate::herbes`]) ; leur classe se relit dans `occupation`.
@@ -208,6 +211,7 @@ impl Tuile {
             communes: d.communes.map(Box::new),
             occupation: d.occupation.map(std::sync::Arc::new),
             mobilier: d.routes.as_mut().map(|r| std::mem::take(&mut r.mobilier)).unwrap_or_default(),
+            dessus: d.routes.as_mut().map(|r| std::mem::take(&mut r.dessus)).unwrap_or_default(),
             routes: d.routes.map(Box::new),
             routes_maillees: None,
             tarmac: Box::default(),
@@ -595,6 +599,16 @@ impl Terrain {
     pub fn altitude(&self, p: Pos) -> Option<f32> {
         let sol = if self.en_mer(p)? { self.niveau_mer } else { self.fond(p)? };
         Some(self.tabliers.dessus(p, sol))
+    }
+
+    /// De combien (m) un pont de la carte porte ce qui est en `p`, tourné vers `cap`, au-dessus de [`altitude`](Self::altitude) :
+    /// 0 sans pont, ou dessous. À part de l'altitude : un navire, un arbre, une construction sont sous le pont.
+    pub fn tablier(&self, p: Pos, cap: Option<f32>) -> f32 {
+        let Some(Tuile::Prete { dessus, voies, .. }) = self.tiles.get(&p.tile) else { return 0.0 };
+        let case = |x: f32| ((x + 500.0) / 2.0) as usize;
+        let voie = || voies.get(case(p.local[0]), case(p.local[1]));
+        let z = crate::routes::dessus::porte(dessus, p.local, cap, voie);
+        z.and_then(|z| Some((z - self.altitude(p)?).max(0.0))).unwrap_or(0.0)
     }
 
     /// Altitude du sol (m) en `p`, cratères, fossés et talus compris, sous l'eau comme à l'air ; en pleine mer, celle du fond

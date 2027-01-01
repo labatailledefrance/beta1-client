@@ -13,6 +13,7 @@
 pub mod acces;
 pub mod alertes;
 pub mod barre;
+mod boussole;
 mod cargaison;
 pub(crate) mod chargement;
 mod construction;
@@ -326,6 +327,8 @@ impl Plugin for InterfacePlugin {
                 .before(crate::positions::calculer)
                 .run_if(jeu_ouvert),
         );
+        let boussole = (boussole::montrer.run_if(options::menu_ferme), boussole::ranger).chain();
+        app.add_systems(Update, boussole.run_if(jeu_ouvert));
         app.init_resource::<dissuasion::Ciblage>().add_systems(
             Update,
             (
@@ -615,6 +618,7 @@ fn poser(mut commands: Commands) {
     contenu::poser(&mut commands);
     dissuasion::poser(&mut commands);
     echelons::poser(&mut commands);
+    boussole::poser(&mut commands);
     alertes::poser(&mut commands);
     barre::poser(&mut commands);
     encyclopedie::poser(&mut commands);

@@ -237,7 +237,7 @@ impl Plugin for MenuPlugin {
         let (sortie, recus) = channel();
         let message = match &app.world().resource::<ServeurRes>().lancement {
             crate::lancement::Lancement::Menu { message, .. } => message.clone(),
-            crate::lancement::Lancement::Direct => None,
+            _ => None,
         };
         app.insert_resource(MenuPrincipal { liste: serveurs::charger(), message, ..default() })
             .init_resource::<Scene>()

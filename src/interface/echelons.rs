@@ -188,8 +188,24 @@ fn libre(pris: &[Rect], (gauche, droite): (f32, f32), bas: f32, haut: f32, plafo
     y.max(plafond + haut)
 }
 
+/// À combien du bas de l'écran poser un cadre de la colonne de droite, large de `largeur` : au-dessus de ceux de `bas` qui
+/// s'y voient. Mesuré sur la mise en page de l'image d'avant, en px de son élément, quelle que soit l'échelle des autres.
+pub(super) fn au_dessus<'a>(
+    g: &Gabarit,
+    e: Element,
+    (cadre, largeur): (&ComputedNode, f32),
+    bas: impl Iterator<Item = (&'a ComputedNode, &'a UiGlobalTransform, &'a InheritedVisibility)>,
+) -> Val {
+    let (k, ecran) = (cadre.inverse_scale_factor(), g.ecran(e));
+    let vus = bas.filter(|(n, _, v)| v.get() && !n.is_empty());
+    let pris: Vec<Rect> = vus.map(|(n, t, _)| Rect::from_center_size(t.translation * k, n.size() * k)).collect();
+    let colonne = (ecran.x - MARGE - largeur, ecran.x - MARGE);
+    let y = libre(&pris, colonne, ecran.y - g.bas(e), cadre.size().y * k, g.haut(e));
+    px((ecran.y - y).round())
+}
+
 /// Pose le curseur au-dessus de ce qui monte du bas de l'écran dans sa colonne : la minicarte, les panneaux, l'aide.
-/// Mesuré sur la mise en page de l'image d'avant. Un menu ouvert, comme pour la minicarte, passe par-dessus.
+/// Un menu ouvert, comme pour la minicarte, passe par-dessus.
 #[allow(clippy::type_complexity)]
 pub(super) fn ranger(
     g: Res<Gabarit>,
@@ -203,14 +219,7 @@ pub(super) fn ranger(
     if n.display == Display::None {
         return;
     }
-    // Tout en px du curseur, quelle que soit l'échelle des autres.
-    let (e, k) = (Element::Echelons, c.inverse_scale_factor());
-    let ecran = g.ecran(e);
-    let vus = bas.iter().filter(|(n, _, v)| v.get() && !n.is_empty());
-    let pris: Vec<Rect> = vus.map(|(n, t, _)| Rect::from_center_size(t.translation * k, n.size() * k)).collect();
-    let colonne = (ecran.x - MARGE - MINICARTE, ecran.x - MARGE);
-    let y = libre(&pris, colonne, ecran.y - g.bas(e), c.size().y * k, g.haut(e));
-    let bottom = px((ecran.y - y).round());
+    let bottom = au_dessus(&g, Element::Echelons, (c, MINICARTE), bas.iter());
     if n.bottom != bottom {
         n.bottom = bottom;
     }

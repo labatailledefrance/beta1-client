@@ -51,7 +51,8 @@ impl Zombies<'_> {
         let (rouge, orange) = (crate::charte::ZOMBIE, crate::charte::CHASSE);
         if self.relief.is_some() && self.foule.prete() {
             let corps = self.foule.tombes(maintenant);
-            let corps = corps.map(|(id, p, h)| PoseCorps { id, pieds: pied(self.v, self.relief, p) + Vec3::Z * h });
+            let corps =
+                corps.map(|(id, p, h)| PoseCorps { id, pieds: pied_porte(self.v, self.relief, p, None) + Vec3::Z * h });
             poses.corps.extend(corps);
             poses.tas.montrer(maintenant, self.v.origine, || self.tas());
             let pose = |&(n, p, e): &(u16, Pos, &Estime)| self.pose(n, p, e);
@@ -66,19 +67,19 @@ impl Zombies<'_> {
         let rayon = RAYON.max(PIXELS * self.v.echelle);
         for (_, p, e) in suivis {
             let couleur = if e.etat() == ETAT_CHASSE { orange } else { rouge };
-            gizmos.circle(Isometry3d::from_translation(self.pieds(p)), rayon, couleur).resolution(8);
+            gizmos.circle(Isometry3d::from_translation(self.pieds(p, e)), rayon, couleur).resolution(8);
         }
     }
 
-    /// Ses pieds : sur le relief, ou en haut de la construction qu'il escalade.
-    fn pieds(&self, p: Pos) -> Vec3 {
+    /// Ses pieds : sur le relief ou un pont, ou en haut de la construction qu'il escalade.
+    fn pieds(&self, p: Pos, e: &Estime) -> Vec3 {
         let dessus = self.relief.map_or(0.0, |t| self.sommets.hauteur(p, |q| t.altitude(q)));
-        pied(self.v, self.relief, p) + Vec3::Z * dessus
+        pied_porte(self.v, self.relief, p, Some(cap_radians(e.cap))) + Vec3::Z * dessus
     }
 
     /// Sa pose, s'il est dans le champ ou tout près : ils sont des milliers autour, une centaine à l'écran.
     fn pose(&self, n: u16, p: Pos, e: &Estime) -> Option<PoseZombie> {
-        let pieds = self.pieds(p);
+        let pieds = self.pieds(p, e);
         if !self.champ.intersects_sphere(&Sphere { center: pieds.into(), radius: MARGE }, false) {
             return None;
         }
@@ -121,7 +122,7 @@ impl Zombies<'_> {
         let corps = cases.into_iter().flat_map(|(_, tile, case, n)| tas::generer(tile, case, n));
         let corps: Vec<tas::CorpsTas> = corps.take(tas::MAX_CORPS).collect();
         a_plusieurs(&corps, |c| {
-            let pieds = pied(self.v, self.relief, c.pos) + Vec3::Z * c.hauteur;
+            let pieds = pied_porte(self.v, self.relief, c.pos, None) + Vec3::Z * c.hauteur;
             PoseTas { pieds, cap: c.cap, graine: c.graine }
         })
     }

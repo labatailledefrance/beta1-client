@@ -162,7 +162,7 @@ pub(super) fn chargement(
         ch.noter(Etape::CarteDepart, f, t);
     }
     ch.erreur = d.erreur.clone().or_else(|| {
-        matches!(state.0.status, ConnectionStatus::Rejected(_) | ConnectionStatus::Closed)
+        matches!(state.0.status, ConnectionStatus::Rejected(_) | ConnectionStatus::Closed(_))
             .then(|| state.0.status_line())
     });
     let mut texte = ch.lignes().join("\n");
@@ -189,7 +189,9 @@ pub(super) fn chargement(
     if ouv.fini && serveur.partie && ch.fini() && intro.debut.is_none() {
         info!("chargement terminé");
         intro.debut = Some(temps.elapsed_secs());
-        let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0") || *mode == Mode::Editeur;
+        let sans = std::env::var("LBDF_INTRO").is_ok_and(|v| v == "0")
+            || *mode == Mode::Editeur
+            || matches!(serveur.lancement, Lancement::Reprise(_));
         let textes = state.0.catalogue.as_ref().map(crate::textes::Textes::new);
         // Les textes du scénario du serveur, sinon ceux du mod (G-06).
         intro.textes = match textes {
@@ -342,7 +344,7 @@ pub(super) fn ouverture(
     }
     let maintenant = temps.elapsed_secs();
     let erreur = donnees.0.erreur.is_some()
-        || matches!(state.0.status, ConnectionStatus::Rejected(_) | ConnectionStatus::Closed);
+        || matches!(state.0.status, ConnectionStatus::Rejected(_) | ConnectionStatus::Closed(_));
     let fermer = |commands: &mut Commands, ouv: &mut OuvertureRes| {
         ouv.fini = true;
         for e in &racine {
@@ -350,8 +352,9 @@ pub(super) fn ouverture(
         }
     };
     let Some(debut) = ouv.debut else {
-        // L'éditeur, et le retour au menu d'une partie, passent l'écran dès les polices reçues.
-        let sans = *mode == Mode::Editeur || matches!(serveur.lancement, Lancement::Menu { ouverture: false, .. });
+        // L'éditeur, le retour au menu d'une partie et sa reprise passent l'écran dès les polices reçues.
+        let sans = *mode == Mode::Editeur
+            || matches!(serveur.lancement, Lancement::Menu { ouverture: false, .. } | Lancement::Reprise(_));
         if erreur || (ouv.avis.is_none() && maintenant > ATTENTE_MAX) || (sans && ouv.pret()) {
             fermer(&mut commands, &mut ouv);
         } else if ouv.pret()
