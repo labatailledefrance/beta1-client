@@ -311,7 +311,7 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
     if e.f == Famille::Moulin {
         ailes_de_moulin(m, b, noir(couleur(bois(0x6f5f4c), true)));
     }
-    if let Famille::Lieu(v) = e.f {
+    if let Some(v) = e.f.vocation() {
         m.joindre(dessus(e, v, noir));
     }
 }

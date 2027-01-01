@@ -355,7 +355,7 @@ fn ecrire(p: &mut ChildSpawnerCommands, t: &str, touches: &Touches) {
 /// « Précédent », une case par étape, où l'on en est, pause et « Suivant ».
 fn naviguer(p: &mut ChildSpawnerCommands, lecture: &Lecture, etapes: &[usize]) {
     let n = etapes.get(lecture.tutoriel).copied().unwrap_or(0);
-    bouton(p, Clic::Precedent, "Précédent", Some("←"), lecture.avant(etapes).is_some());
+    bouton(p, Clic::Precedent, "Précédent", Some("Fl. gauche"), lecture.avant(etapes).is_some());
     p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|c| {
         for e in 0..n {
             let noeud = Node { width: px(18), height: px(18), border: UiRect::all(px(1)), ..default() };
@@ -366,7 +366,7 @@ fn naviguer(p: &mut ChildSpawnerCommands, lecture: &Lecture, etapes: &[usize]) {
     p.spawn(texte(format!("Étape {} sur {n}", lecture.etape + 1), 20.0, DOUX));
     p.spawn(Node { flex_grow: 1.0, ..default() });
     bouton(p, Clic::Pause, if lecture.pause { "Reprendre" } else { "Pause" }, Some("Espace"), true);
-    bouton(p, Clic::Suivant, "Suivant", Some("→"), lecture.apres(etapes).is_some());
+    bouton(p, Clic::Suivant, "Suivant", Some("Fl. droite"), lecture.apres(etapes).is_some());
 }
 
 /// La liste défile jusqu'au tutoriel qu'on lit, quand il change.

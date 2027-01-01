@@ -4,6 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use super::corps::Cote;
 use super::famille::{Projet, uni};
 use super::lettres;
 use super::matiere::{Fini, Mat, fini};
@@ -342,19 +343,18 @@ pub fn horloge(m: &mut Trousse, [x, z]: P2, r: f32) {
     }
 }
 
-/// Grande enseigne au-dessus de la façade : un panneau sur ses montants, lu des deux côtés. Un bâtiment trop étroit pour
-/// des lettres lisibles n'en a pas.
-pub fn titre(m: &mut Trousse, q: &Projet<'_>, mot: &str, [fond, encre]: [u32; 2]) {
-    let Some(f) = q.b.facade() else { return };
+/// Grande enseigne au-dessus de la façade `f`, entre deux distances de son début : un panneau sur ses montants, lu des
+/// deux côtés. Une place trop étroite pour des lettres lisibles n'en a pas.
+pub fn titre(m: &mut Trousse, q: &Projet<'_>, f: &Cote, [de, a]: P2, (mot, [fond, encre]): (&str, [u32; 2])) {
     let long = lettres::longueur(mot) + 1.0;
-    let h = (0.94 * f.l / long).min(2.2);
+    let h = (0.94 * (a - de) / long).min(2.2);
     if h < 0.5 {
         return;
     }
     // Au bas de la pente, sur un long pan ; au ras de l'acrotère, sur une terrasse.
     let haut = q.t.profil(f.a, f.b);
     let z = haut.iter().map(|p| p[1]).fold(f32::MAX, f32::min) + if q.t.est_plate() { 0.55 } else { 0.35 };
-    let (x, l, y) = (f.l / 2.0, long * h / 2.0, if q.t.est_plate() { -0.05 } else { -0.75 });
+    let (x, l, y) = ((de + a) / 2.0, long * h / 2.0, if q.t.est_plate() { -0.05 } else { -0.75 });
     let (fond, encre, fer) = (uni(fond), uni(encre), uni(0x4a5052));
     m.sur(f.a, f.b, |m, _| {
         m.boite([x - l, x + l], [y - 0.16, y], [z, z + h * 1.75], fond, "");

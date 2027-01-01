@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mod d'essai « ecran » : un exemplaire de chaque unité, de chaque aéronef à voilure tournante et de chaque construction
 du mod `base`, posés dans les terrains dégagés du jeu d'essai de Brest, une compagnie à la lisière de la ville et une rue
-en ruine ; un combat dans Brest (« combat ») ; et le scénario officiel sans l'outre-mer (« metropole »), dont le jeu
+en ruine, avec les tutoriels de la partie officielle ; un combat dans Brest (« combat ») ; et le scénario officiel sans l'outre-mer (« metropole »), dont le jeu
 d'essai n'a pas les tiles.
 
     scene.py <mods/base du serveur> <dossier du mod à écrire>
@@ -136,6 +136,11 @@ def main():
     (mod / "scenarios/ecran.toml").write_text("\n".join(lignes) + "\n")
     (mod / "scenarios/combat.toml").write_text(combat())
     (mod / "scenarios/metropole.toml").write_text(metropole(base))
+    # Un client ne montre que les tutoriels du scénario joué : ceux de la partie officielle passent à la scène.
+    (mod / "tutoriels").mkdir(exist_ok=True)
+    for f in sorted((base / "tutoriels").glob("*.toml")):
+        texte = f.read_text().replace('scenario = "officiel"', 'scenario = "ecran"')
+        (mod / "tutoriels" / f.name).write_text(texte)
     titres = {"ecran": "Brest", "combat": "combat dans Brest", "metropole": "partie officielle"}
     noms = "".join(f"scenario-{s} = Essai à l'écran, {t}\n" for s, t in titres.items())
     (mod / "locales/fr/ecran.ftl").write_text(noms)

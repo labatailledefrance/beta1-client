@@ -100,7 +100,7 @@ impl<'a> Lieu<'a> {
                 graine,
             };
             let mut c = Corps::new(&r, voisins, self.sol, self.style)?;
-            let sert = vocation.filter(|v| *v == Vocation::Mairie || taille(anneaux) >= grande);
+            let sert = vocation.filter(|_| taille(anneaux) >= grande);
             let f = Famille::new(b, &c, bas || materiaux.1 == 4, sert);
             // Un hangar ou une usine aux matériaux inconnus n'est pas de la pierre des maisons de la tile.
             if f.activite() {

@@ -37,10 +37,11 @@ DEPART=$(date -u -d '2030-06-21 11:00' +%s)000
 echo "$DEPART" > "$D/depart"
 "$ICI/meteo.py" calme "$D/meteo/meteo.bin" "$DEPART"
 
-# Un serveur du jeu : <nom> <port> <mods> <scénario>. Le client y lit aussi /etat et /catalogue.
+# Un serveur du jeu : <nom> <port> <mods> <scénario>. Le client y lit aussi /etat et /catalogue. Sans panneau
+# d'administration : les trois serveurs partagent le réseau de la machine, donc son port.
 servir() {
   docker run -d --name "$1" --network host -v "$D/ecran:/mods/ecran:ro" -v "$D/tiles/essai-ci/publication:/tiles:ro" \
-    -v "$D/meteo:/meteo:ro" \
+    -v "$D/meteo:/meteo:ro" -e LBDF_ADMIN=off \
     "$IMAGE" --listen "127.0.0.1:$2" --threads 1 --tiles /tiles --mod "$3" --scenario "$4" \
     --meteo /meteo/meteo.bin --depart "$DEPART"
   for _ in $(seq 60); do

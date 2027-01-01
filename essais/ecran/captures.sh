@@ -53,13 +53,14 @@ while IFS='|' read -r nom attente touche variables; do
   # Avec une touche : une première image, la touche, puis la capture gardée.
   image="$SORTIE/$nom.png,$attente"
   [ "$touche" = - ] || image="$image,2,10"
-  retirees=() vars=() arguments=() voulu=calme combat=
+  retirees=() vars=() arguments=() voulu=calme combat= tour= delai=1200
   for mot in $variables; do
     case $mot in
       -LBDF_*) retirees+=(-u "${mot#-}") ;;
       LBDF_*=*) vars+=("$mot") ;;
       METEO=*) voulu=${mot#METEO=} ;;
       COMBAT=*) combat=${mot#COMBAT=} ;;
+      TOUR=*) tour=${mot#TOUR=} delai=3000 ;;
       *) arguments+=("$mot") ;;
     esac
   done
@@ -75,12 +76,18 @@ while IFS='|' read -r nom attente touche variables; do
     vars+=(LBDF_WS=ws://127.0.0.1:7427)
     image="$SORTIE/$nom.png,$attente,$combat,3"
   fi
+  [ -z "$tour" ] || image="$SORTIE/$nom.png,$attente,$((tour + 1)),8"
   env "${retirees[@]}" XDG_CONFIG_HOME="$SORTIE/reglages" LBDF_HEURE=11 LBDF_CAPTURE="$image" "${vars[@]}" \
-    timeout 900 "$CLIENT" "${arguments[@]}" > "$SORTIE/$nom.log" 2>&1 < /dev/null &
+    timeout "$delai" "$CLIENT" "${arguments[@]}" > "$SORTIE/$nom.log" 2>&1 < /dev/null &
   client=$!
   if [ "$touche" != - ]; then
     while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-01.png" ]; do sleep 1; done
     appuyer "$touche"
+    # Une page de plus après chaque image ; un appui bref, que le clavier ne répète pas.
+    for k in $(seq 2 "${tour:-1}"); do
+      while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-$(printf %02d "$k").png" ]; do sleep 1; done
+      xdotool key Down
+    done
   fi
   wait $client
   code=$?
@@ -88,6 +95,9 @@ while IFS='|' read -r nom attente touche variables; do
   if [ -n "$combat" ]; then
     docker stop -t 5 combat > /dev/null
     faite="$SORTIE/$nom-02.png"
+  elif [ -n "$tour" ]; then
+    rm -f "$SORTIE/$nom-01.png"
+    faite="$SORTIE/$nom-$(printf %02d $((tour + 1))).png"
   elif [ -e "$SORTIE/$nom-02.png" ]; then
     mv "$SORTIE/$nom-02.png" "$faite"
     rm -f "$SORTIE/$nom-01.png"
