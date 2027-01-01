@@ -278,6 +278,11 @@ pub fn echelle_ui() -> f32 {
     ECHELLE_UI.load(Ordering::Relaxed).clamp(10, 1000) as f32 / 100.0
 }
 
+/// Échelle à laquelle se dessine un élément de l'interface : la générale, et la sienne.
+pub fn echelle_de(e: crate::options::elements::Element) -> f32 {
+    echelle_ui() * crate::options::elements::facteur(e)
+}
+
 /// Palette d'Okabe et Ito (sRGB), distincte pour les trois formes de daltonisme.
 pub mod okabe_ito {
     pub const ORANGE: [u8; 3] = [230, 159, 0];

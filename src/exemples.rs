@@ -2,8 +2,9 @@
 //! mêmes maillages que ceux du monde (B-02). Emprises relevées sur de vrais bâtiments de la BD
 //! TOPO, tournées pour que leur façade regarde la caméra des aperçus au repos.
 
-use beta1_common::tile::codes::PLACE_KINDS;
-use beta1_common::tile::sections::{Building, Geometry, Place};
+use beta1_common::tile::sections::Building;
+
+use crate::batiments::Vocation;
 
 /// Un bâtiment type, dans les termes de la BD TOPO.
 pub struct Exemple {
@@ -53,29 +54,17 @@ impl Exemple {
             polygons: vec![vec![self.contour()]],
         }
     }
-
-    /// Lieux de sa tile : une mairie se reconnaît à celui qui la désigne, pas à son seul usage.
-    fn lieux(&self) -> Vec<Place> {
-        let mairie = PLACE_KINDS.iter().position(|k| *k == "Mairie").filter(|_| self.id == "mairie");
-        let lieu = |kind| Place {
-            kind: kind as u8,
-            id: 0,
-            name: String::new(),
-            detail: String::new(),
-            geometry: Geometry::Point([0.0, 0.0]),
-        };
-        mairie.map(lieu).into_iter().collect()
-    }
 }
 
-/// Le bâtiment type `id`, les lieux de sa tile, et le département de son style.
-pub fn batiment(id: &str) -> Option<(Building, Vec<Place>, &'static str)> {
+/// Le bâtiment type `id`, ce qu'on y occupe si c'est un lieu à tenir, et le département de son style. Ce lieu, la carte
+/// le désigne : ni l'usage ni la forme d'un bâtiment ne le disent.
+pub fn batiment(id: &str) -> Option<(Building, Option<Vocation>, &'static str)> {
     let k = BATIMENTS.iter().position(|e| e.id == id)?;
     let e = &BATIMENTS[k];
-    Some((e.batiment(k as u64), e.lieux(), e.departement))
+    Some((e.batiment(k as u64), Vocation::du_type(id), e.departement))
 }
 
-/// Bâtiments types : publics et remarquables, habitations, puis activités.
+/// Bâtiments types : lieux à occuper, édifices remarquables, habitations, puis activités.
 pub static BATIMENTS: &[Exemple] = &[
     Exemple {
         id: "mairie",
@@ -91,6 +80,263 @@ pub static BATIMENTS: &[Exemple] = &[
         materiaux: Some((40, 10)),
         porte: (0, 75),
         emprise: &[[313, -817], [573, 660], [-313, 817], [-573, -660]],
+    },
+    Exemple {
+        id: "gare",
+        nom: "Gare",
+        departement: "D045",
+        nature: 0,
+        usages: [4, 254],
+        leger: false,
+        hauteur_dm: 72,
+        toit_dm: Some(35),
+        etages: Some(2),
+        logements: Some(0),
+        materiaux: Some((40, 10)),
+        porte: (0, 198),
+        emprise: &[
+            [90, -1946],
+            [774, 1946],
+            [-147, 1840],
+            [-434, 238],
+            [-531, 257],
+            [-614, -181],
+            [-708, -167],
+            [-738, -364],
+            [-644, -378],
+            [-732, -866],
+            [-618, -877],
+            [-774, -1776],
+        ],
+    },
+    Exemple {
+        id: "port",
+        nom: "Capitainerie",
+        departement: "D029",
+        nature: 0,
+        usages: [3, 254],
+        leger: false,
+        hauteur_dm: 48,
+        toit_dm: None,
+        etages: Some(2),
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 135),
+        emprise: &[
+            [351, -1153],
+            [817, 1503],
+            [-479, 1694],
+            [-758, 85],
+            [-527, 59],
+            [-817, -1541],
+            [77, -1694],
+            [185, -1122],
+        ],
+    },
+    Exemple {
+        id: "hopital",
+        nom: "Hôpital",
+        departement: "D029",
+        nature: 0,
+        usages: [3, 254],
+        leger: false,
+        hauteur_dm: 151,
+        toit_dm: None,
+        etages: Some(5),
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 252),
+        emprise: &[
+            [794, -2711],
+            [1665, 2251],
+            [-890, 2711],
+            [-971, 2249],
+            [64, 2065],
+            [-454, -992],
+            [-1313, -884],
+            [-1379, -1330],
+            [-1530, -1299],
+            [-1665, -2296],
+        ],
+    },
+    Exemple {
+        id: "base-militaire",
+        nom: "Base militaire",
+        departement: "D029",
+        nature: 0,
+        usages: [3, 254],
+        leger: false,
+        hauteur_dm: 92,
+        toit_dm: None,
+        etages: Some(3),
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 231),
+        emprise: &[
+            [264, -2395],
+            [1062, 2149],
+            [-333, 2395],
+            [-1062, -1842],
+            [-544, -1937],
+            [-446, -1394],
+            [-168, -1441],
+            [-329, -2298],
+        ],
+    },
+    Exemple {
+        id: "aerodrome",
+        nom: "Aérodrome",
+        departement: "D045",
+        nature: 0,
+        usages: [3, 254],
+        leger: false,
+        hauteur_dm: 59,
+        toit_dm: None,
+        etages: Some(2),
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 258),
+        emprise: &[
+            [298, -2687],
+            [1189, 2388],
+            [-345, 2687],
+            [-562, 1545],
+            [-664, 1565],
+            [-766, 1114],
+            [-622, 1061],
+            [-782, 207],
+            [-879, 178],
+            [-1010, -471],
+            [-827, -533],
+            [-1189, -2420],
+        ],
+    },
+    Exemple {
+        id: "centrale",
+        nom: "Centrale nucléaire",
+        departement: "D045",
+        nature: 1,
+        usages: [4, 254],
+        leger: false,
+        hauteur_dm: 80,
+        toit_dm: None,
+        etages: None,
+        logements: Some(0),
+        materiaux: None,
+        porte: (0, 221),
+        emprise: &[[954, -2356], [1718, 1996], [119, 2356], [-318, -386], [-1434, -154], [-1718, -1862]],
+    },
+    Exemple {
+        id: "barrage",
+        nom: "Usine de barrage",
+        departement: "D074",
+        nature: 1,
+        usages: [4, 254],
+        leger: false,
+        hauteur_dm: 94,
+        toit_dm: None,
+        etages: None,
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 309),
+        emprise: &[[459, -3219], [1529, 2874], [-432, 3219], [-1529, -2868]],
+    },
+    Exemple {
+        id: "raffinerie",
+        nom: "Raffinerie",
+        departement: "D013",
+        nature: 1,
+        usages: [4, 254],
+        leger: false,
+        hauteur_dm: 83,
+        toit_dm: None,
+        etages: None,
+        logements: Some(0),
+        materiaux: None,
+        porte: (0, 149),
+        emprise: &[
+            [1095, -1436],
+            [1612, 1503],
+            [-514, 1868],
+            [-564, 1611],
+            [-1183, 1720],
+            [-1612, -696],
+            [-980, -800],
+            [-1003, -1005],
+            [22, -1211],
+            [0, -1666],
+            [868, -1868],
+            [928, -1391],
+        ],
+    },
+    Exemple {
+        id: "usine-d-armement",
+        nom: "Usine d’armement",
+        departement: "D059",
+        nature: 1,
+        usages: [4, 254],
+        leger: false,
+        hauteur_dm: 87,
+        toit_dm: None,
+        etages: None,
+        logements: Some(0),
+        materiaux: Some((40, 10)),
+        porte: (0, 362),
+        emprise: &[
+            [835, -3901],
+            [2086, 3223],
+            [1925, 3247],
+            [1980, 3574],
+            [87, 3901],
+            [27, 3607],
+            [-471, 3701],
+            [-755, 2112],
+            [-435, 2052],
+            [-520, 1565],
+            [-347, 1539],
+            [-584, 42],
+            [-1447, 218],
+            [-2086, -3360],
+        ],
+    },
+    Exemple {
+        id: "usine-d-eau",
+        nom: "Usine d’eau potable",
+        departement: "D029",
+        nature: 1,
+        usages: [4, 254],
+        leger: false,
+        hauteur_dm: 51,
+        toit_dm: None,
+        etages: None,
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 201),
+        emprise: &[
+            [624, -2388],
+            [1321, 1579],
+            [285, 1759],
+            [370, 2224],
+            [-629, 2388],
+            [-1321, -1526],
+            [-306, -1699],
+            [-390, -2215],
+        ],
+    },
+    Exemple {
+        id: "centre-de-transmissions",
+        nom: "Centre de transmissions",
+        departement: "D029",
+        nature: 0,
+        usages: [3, 254],
+        leger: false,
+        hauteur_dm: 64,
+        toit_dm: None,
+        etages: Some(2),
+        logements: Some(0),
+        materiaux: Some((30, 40)),
+        porte: (0, 207),
+        emprise: &[[866, -2327], [1583, 1751], [-270, 2327], [-716, -204], [-1253, -113], [-1583, -1917]],
     },
     Exemple {
         id: "eglise",
@@ -605,5 +851,17 @@ mod tests {
             assert_eq!(batiment(e.id).map(|b| b.0.id), Some(k as u64));
         }
         assert!(batiment("inconnu").is_none());
+    }
+
+    /// Chaque sorte de lieu à occuper se montre dans l'encyclopédie, sous le nom que porte son bâtiment dans le monde.
+    #[test]
+    fn chaque_lieu_a_occuper_a_son_batiment_type() {
+        for v in Vocation::TOUTES {
+            let (nom, id) = v.fiche();
+            let e = BATIMENTS.iter().find(|e| e.id == id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(e.nom.replace('’', "'"), nom);
+            assert_eq!(batiment(id).unwrap().1, Some(v));
+        }
+        assert_eq!(batiment("usine").unwrap().1, None);
     }
 }

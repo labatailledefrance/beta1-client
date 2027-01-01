@@ -65,9 +65,9 @@ fn annonce(nom: &str, n: usize, batie: bool, annuler: bool, batisseurs: usize) -
     match (annuler, batisseurs) {
         (false, _) if !batie => format!("Chantier supprimé : {quoi}"),
         (true, _) => format!("Démontage annulé : {quoi}"),
-        (false, 0) => format!("À démonter : {quoi} — sans bâtisseur"),
-        (false, 1) => format!("À démonter : {quoi} — 1 bâtisseur"),
-        (false, b) => format!("À démonter : {quoi} — {b} bâtisseurs"),
+        (false, 0) => format!("À démonter : {quoi}, sans bâtisseur"),
+        (false, 1) => format!("À démonter : {quoi}, 1 bâtisseur"),
+        (false, b) => format!("À démonter : {quoi}, {b} bâtisseurs"),
     }
 }
 
@@ -179,8 +179,8 @@ pub(crate) mod tests {
 
     #[test]
     fn annonces_du_demontage() {
-        assert_eq!(annonce("HESCO", 2, true, false, 0), "À démonter : 2 × HESCO — sans bâtisseur");
-        assert_eq!(annonce("HESCO", 1, true, false, 1), "À démonter : HESCO — 1 bâtisseur");
+        assert_eq!(annonce("HESCO", 2, true, false, 0), "À démonter : 2 × HESCO, sans bâtisseur");
+        assert_eq!(annonce("HESCO", 1, true, false, 1), "À démonter : HESCO, 1 bâtisseur");
         assert_eq!(annonce("HESCO", 1, true, true, 0), "Démontage annulé : HESCO");
         assert_eq!(annonce("HESCO", 1, false, false, 0), "Chantier supprimé : HESCO");
     }

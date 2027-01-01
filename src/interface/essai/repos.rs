@@ -46,7 +46,7 @@ fn ecrite<R: Resource>(m: &mut World, depuis: Tick, v: &mut Vec<Ecrit>) {
 }
 
 /// Ce qu'est l'élément `e` pour le jeu : ses composants à lui, sinon ceux du premier de ses parents qui en a.
-fn qui(m: &World, e: Entity) -> String {
+pub(super) fn qui(m: &World, e: Entity) -> String {
     let siens = |e: Entity| -> Vec<String> {
         let composants = m.inspect_entity(e).into_iter().flatten().map(|(_, c)| c.name().to_string());
         composants.filter(|n| n.starts_with("beta1_client::") && !n.ends_with("charte::Style")).collect()

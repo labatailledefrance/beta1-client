@@ -1,6 +1,7 @@
 //! Transport aérien (D-05) : quels véhicules prend un aéronef posé, dans sa soute ou à l'élingue, et ce que les avions
 //! choisis ont à larguer, du fret ou des parachutistes. Le serveur en juge ; ici, on dit d'avance pourquoi ce serait non.
 
+use beta1_common::catalogue::{Catalogue, Motorisation};
 use beta1_common::protocol::{AeronefVue, Attelage, Consigne, PhaseVol, UniteVue};
 
 use crate::app::SelectionRes;
@@ -8,13 +9,13 @@ use crate::commandement::PORTEE_EMBARQUER;
 use crate::selection::{self, Selection};
 use crate::state::ClientState;
 
-const SANS_SOUTE: &str = "Cet aéronef ne prend pas de véhicule : il faut une soute ou une élingue";
+const SANS_SOUTE: &str = "Cet aéronef ne prend pas de véhicule";
 const TROP_GRAND: &str = "Trop lourd ou trop grand pour la soute de cet avion";
 const TROP_LOURD: &str = "Trop lourd pour l'élingue de cet hélicoptère";
 const DEJA_CHARGE: &str = "Cet hélicoptère a déjà un véhicule sous élingue";
 const PLEINE: &str = "Plus de place dans la soute avec les véhicules qui y sont";
-const CHARGE: &str = "Cet avion porte du fret, ou va en charger : c'est du fret ou des véhicules";
-const EAU: &str = "Sa soute est à l'eau ou au retardant : choisir d'abord le transport dans son armement";
+const CHARGE: &str = "Cet avion porte déjà du fret";
+const EAU: &str = "Soute pleine d'eau ou de retardant : choisissez d'abord le transport dans son armement";
 const ATTELE: &str = "Il faut d'abord dételer ce véhicule";
 
 /// Le véhicule `u` monte-t-il dans l'aéronef posé `a` ? Sinon, pourquoi.
@@ -40,11 +41,30 @@ pub fn monte(s: &ClientState, a: &AeronefVue, u: &UniteVue) -> Result<(), &'stat
     if a.fret.is_some() || a_du_fret(s, a) {
         return Err(CHARGE);
     }
-    let Some(soute) = &t.soute else { return Ok(()) };
-    // Ceux qui y sont, si le serveur nous les a dits.
-    let a_bord = s.passagers.get(&a.numero).filter(|_| a.passagers > 0);
-    let dedans = a_bord.into_iter().flatten().filter_map(|p| motorisation(p.genre));
-    if soute.accueille(dedans, v) { Ok(()) } else { Err(PLEINE) }
+    let (a_pied, dedans) = a_bord(s, c, a);
+    if t.embarque(a_pied, &dedans, Some(v)) { Ok(()) } else { Err(PLEINE) }
+}
+
+/// Ceux qui sont à bord de `a`, si le serveur nous les a dits : combien à pied, et leurs véhicules.
+fn a_bord<'a>(s: &ClientState, c: &'a Catalogue, a: &AeronefVue) -> (usize, Vec<&'a Motorisation>) {
+    let tous: Vec<Option<&Motorisation>> = match s.passagers.get(&a.numero).filter(|_| a.passagers > 0) {
+        Some(p) => p.iter().map(|p| c.unites().get(usize::from(p.genre))?.vehicule.as_ref()).collect(),
+        None => Vec::new(),
+    };
+    let vehicules: Vec<&Motorisation> = tous.iter().copied().flatten().collect();
+    (tous.len() - vehicules.len(), vehicules)
+}
+
+/// Places à pied libres de `a`, comptées comme le serveur : un véhicule en soute en prend. Ceux qui sont à bord pas encore
+/// connus, chacun compte pour une place.
+pub fn places_libres(s: &ClientState, c: &Catalogue, a: &AeronefVue) -> Option<u16> {
+    let t = c.aeronefs().get(usize::from(a.genre))?;
+    let (a_pied, dedans) = a_bord(s, c, a);
+    if a_pied + dedans.len() != usize::from(a.passagers) {
+        return Some(t.places.saturating_sub(a.passagers.into()));
+    }
+    let prise = dedans.iter().map(|v| v.longueur).fold(0.0, |x, y| x + y);
+    Some(t.places_a_pied(prise).saturating_sub(a_pied) as u16)
 }
 
 /// Clic droit sur l'aéronef posé `a` : ceux de ces véhicules qu'il prend y montent, avec les soldats choisis.

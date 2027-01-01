@@ -16,6 +16,7 @@ use beta1_common::catalogue::{
 };
 
 use crate::apercus::Sujet;
+use crate::batiments::Vocation;
 use crate::commandement::{Ordre, distance};
 use crate::constructions::face_aux_zombies;
 use crate::exemples::BATIMENTS;
@@ -502,7 +503,10 @@ impl Livre<'_> {
             }
             Rubrique::Batiments => {
                 let b = BATIMENTS.get(k)?;
-                (modele(Some(Sujet::Batiment(b.id))), self.description("batiment", b.id), batiment(k)?)
+                // Le bâtiment d'un lieu à occuper se décrit comme ce lieu, si le mod n'en dit rien de plus.
+                let du_lieu = || self.description("lieu", Vocation::du_type(b.id)?.categorie());
+                let description = self.description("batiment", b.id).or_else(du_lieu);
+                (modele(Some(Sujet::Batiment(b.id))), description, batiment(k)?)
             }
             Rubrique::Lieux => {
                 let id = c.categories_lieux().nth(k)?;
@@ -1475,16 +1479,13 @@ impl Livre<'_> {
         s
     }
 
-    /// Image d'une catégorie de lieux : le bâtiment type qui lui ressemble, sinon son icône.
+    /// Image d'une catégorie de lieux : le bâtiment qu'on y occupe, sinon son icône.
     fn image_lieu(&self, id: &str) -> Image {
-        match id {
-            "mairies" => Image::Modele(Sujet::Batiment("mairie")),
-            "armement" => Image::Modele(Sujet::Batiment("usine")),
-            _ => {
-                let decrite = self.affichage.and_then(|a| a.categorie_lieux(id));
-                Image::Icone("lieux", decrite.map_or(id, |x| &x.icone).to_owned())
-            }
+        if let Some(v) = Vocation::TOUTES.into_iter().find(|v| v.categorie() == id) {
+            return Image::Modele(Sujet::Batiment(v.fiche().1));
         }
+        let decrite = self.affichage.and_then(|a| a.categorie_lieux(id));
+        Image::Icone("lieux", decrite.map_or(id, |x| &x.icone).to_owned())
     }
 }
 
@@ -1540,62 +1541,40 @@ fn train(x: &TypeTrain) -> Section {
 pub fn aide_ordre(o: Ordre, largage: bool) -> &'static str {
     match o {
         Ordre::Rejoindre => {
-            "clic droit sur le sol, ou ce bouton puis un clic sur le sol. Le bouton ouvre le choix de la disposition à l'arrivée (groupée, en ligne, en colonne, en cercle, étendue), gardée ensuite, clic droit compris. Un navire va aussi sur un autre territoire, par la haute mer : le viser sur le globe ; s'il n'a pas de quoi traverser, il attend un plein, dans un port tenu ou d'un ravitailleur à sa portée, et part seul. Un train va d'une gare à l'autre : clic droit sur la gare ; il lui faut quelqu'un à bord, du courant et une voie sans coupure, sinon il attend et part seul."
+            "clic droit au sol. Le bouton sert à choisir la formation à l'arrivée : groupée, en ligne, en colonne, en cercle, étendue. Pour un autre territoire, visez sur le globe."
         }
-        Ordre::Tenir => {
-            "les unités s'arrêtent où elles sont, tiennent leur position et se défendent. Jusqu'où et sur quoi elles tirent se règle à part, à la suite des ordres : feu libre, riposte (seulement sur ce qui charge), cessez-le-feu (seulement au contact), et la portée au plus."
-        }
+        Ordre::Tenir => "les unités s'arrêtent, gardent leur position et se défendent.",
         Ordre::Embarquer => {
-            "clic droit sur un véhicule ou un aéronef à l'arrêt (la soute d'un avion de transport prend aussi des véhicules, par la rampe, et certains hélicoptères en accrochent un léger sous eux), ou sur un navire arrêté dans un port tenu ou un train arrêté dans une gare tenue, où les véhicules montent aussi ; loin de tout port, clic droit sur un navire au mouillage puis un clic sur la grève : ses engins de débarquement, ou ceux choisis avec les unités, viennent les y prendre par formations entières, de même que des hélicoptères de transport choisis avec elles s'il a un pont d'envol ; un hélicoptère se pose sur le pont d'un PHA d'un clic droit sur lui. Au-dessus d'un toit ou sans place où se poser, un hélicoptère fait monter au treuil, un par un : clic droit sur un bâtiment pour l'y envoyer."
+            "clic droit sur un véhicule, un avion, un train ou un navire à l'arrêt. Au mouillage, cliquez ensuite sur la plage où venir les chercher."
         }
-        Ordre::Monter => {
-            "les hommes à pied vont chacun à une place libre d'un véhicule de leur formation, qui s'arrête et les attend : celui de leur groupe d'abord, puis de leur section, puis de leur compagnie. Choisir la formation entière (E) les fait tous monter d'un coup."
-        }
-        Ordre::Debarquer => {
-            "les passagers descendent à l'arrêt ; un navire arrêté dans un port tenu les y met à terre ; ailleurs, il met ses engins à l'eau, ou demande la grève où les faire débarquer ; d'un train arrêté hors d'une gare tenue, seuls ceux à pied descendent. D'un hélicoptère au treuil, ils descendent à la corde, un par un, dans le bâtiment s'il est au-dessus d'un toit."
-        }
+        Ordre::Monter => "chacun rejoint un véhicule de son groupe, de sa section ou de sa compagnie.",
+        Ordre::Debarquer => "les passagers descendent. Loin d'un port, un navire demande sur quelle plage les déposer.",
         Ordre::Decoller => {
-            "les avions posés décollent et tournent en cercle, jusqu'à la réserve de carburant ou un autre ordre : ce bouton, puis un clic sur la piste autour de laquelle tourner, en surbrillance dans le monde, sur la carte et sur le globe ; ou ce bouton deux fois, et chacun tourne autour de la sienne. Sans assez de carburant, un avion reste à terre et le jeu le dit. Un hélicoptère décolle de lui-même au premier ordre de vol."
+            "cliquez sur la piste autour de laquelle tourner, ou de nouveau sur le bouton pour tourner chacun au-dessus de la sienne."
         }
         Ordre::SePoser => {
-            "ce bouton montre toutes les pistes en service, dans le monde, sur la carte et sur le globe : d'un trait plein celles où les avions choisis peuvent se poser, en pointillés les autres, et le curseur dit pourquoi (trop courte ou entamée par un cratère, base sans garnison, aucun emplacement libre à leur gabarit). Un clic sur l'une les y envoie ; un clic droit près d'elle aussi. Un avion embarqué se pose sur un porte-avions, un hélicoptère sur tout pont d'envol, ou au sol, là où l'on clique."
+            "cliquez sur une piste. Celles en trait plein conviennent ; sur les autres, le curseur dit pourquoi."
         }
         Ordre::Charger => {
-            "choisir un lot dans un dépôt : les véhicules et les avions choisis vont en faire le plein et le gardent à bord, jusqu'à l'ordre Décharger, ou Larguer pour un avion. En navette, un clic de plus dit où livrer, et ils recommencent sans fin. La même liste met un lot en caisses ou sur palettes, bien plus rapides à charger, le déballe, et passe une cargaison à un autre véhicule. Un navire qui a des cales demande un port où charger, un port où décharger, et s'il fait la navette ; un train qui a des wagons, de même, de gare en gare. Ce qui est emballé le reste, et va plus vite ; les conteneurs pleins ne se lèvent qu'aux grues d'un port ou d'une gare : là où il n'y en a pas, ils restent à quai, et ceux qui sont à bord sont ouverts."
+            "choisissez un lot dans un dépôt : il reste à bord jusqu'à Décharger. En navette, choisissez aussi où livrer."
         }
-        Ordre::Decharger => {
-            "ce bouton, puis un clic : dans un dépôt, ou au sol, où un dépôt naît. Toute la cargaison y passe ; un avion va s'y poser d'abord. Pour la donner à des unités, la laisser à bord : elles se servent d'elles-mêmes dans un véhicule logistique tout proche."
-        }
-        Ordre::Ravitailler => {
-            "choisir un dépôt, puis un clic sur une unité : les véhicules à fret tiennent son groupe ravitaillé, sans fin."
-        }
-        Ordre::Approvisionner => {
-            "clic droit sur un chantier (ou ce bouton, puis un clic) : les véhicules à fret y portent ce qui manque aux chantiers de la zone, depuis le dépôt le plus proche qui l'a, jusqu'à ce que plus rien n'y manque."
-        }
-        Ordre::Frapper => {
-            "clic sur le premier point visé et glisser jusqu'au dernier : toutes les bombes, réparties sur l'axe ; puis l'avion rentre. Un hélicoptère tire ses roquettes ou ses missiles de loin, sans survoler l'axe, puis rentre se réarmer. Un bombardier d'eau arrose l'axe ; un avion qui écope refait son plein et recommence jusqu'à ce que la ligne soit faite et que plus rien ne brûle à côté."
-        }
-        Ordre::MissionDeFeu => {
-            "clic au centre de la zone et glisser jusqu'à son rayon ; molette : coups par pièce ; R : obus explosifs ou éclairants. Les pièces à portée se mettent en batterie et tirent, puis tiennent. Une frégate appuie de même la côte, au canon."
-        }
-        Ordre::Larguer => {
-            "clic sur le début de l'axe et glisser dans son sens : toute la cargaison en plateformes sous voile, une tous les 60 m, ou les passagers en parachute, un par un ; R passe de l'un à l'autre ; puis l'avion rentre. Un axe trop court pour tous se fait en plusieurs passages."
-        }
+        Ordre::Decharger => "cliquez sur un dépôt, ou au sol pour en créer un.",
+        Ordre::Ravitailler => "choisissez un dépôt, puis une unité : son groupe est ravitaillé sans fin.",
+        Ordre::Approvisionner => "clic droit sur un chantier : les camions y portent ce qui manque.",
+        Ordre::Frapper => "glissez du premier au dernier point visé. L'avion largue tout le long, puis rentre.",
+        Ordre::MissionDeFeu => "glissez du centre au bord de la zone. Molette : coups par pièce. R : obus éclairants.",
+        Ordre::Larguer => "glissez dans le sens du largage. R : fret ou parachutistes.",
         Ordre::Decontaminer => {
-            "clic au centre de la zone : les fantassins y ramassent les corps et les mettent en tas au centre, à charger ensuite. Pèse sur le moral ; hors des équipes sanitaires, rend malade."
+            "cliquez sur une zone : les soldats y mettent les corps en tas, au risque de tomber malades."
         }
-        Ordre::Securiser => {
-            "clic dans une commune : la formation choisie y cherche les zombies jusqu'au dernier et la garde ensuite. Chaque groupe choisit seul les siens, laisse les hordes trop nombreuses pour lui (une alerte le dit) et attend près de la mairie quand il n'a plus personne à chercher, ou plus de munitions. Des unités isolées forment d'abord un groupe."
-        }
+        Ordre::Securiser => "cliquez dans une commune : la formation y élimine les zombies, puis la garde.",
         Ordre::Transborder if largage => {
-            "choisir un dépôt, tout son stock ou quelques ressources, puis tracer l'axe : l'avion charge, largue, rentre et recommence jusqu'à épuisement ou un autre ordre."
+            "choisissez un dépôt et quoi prendre, puis tracez l'axe : l'avion recommence jusqu'à épuisement."
         }
         Ordre::Transborder => {
-            "un navire choisi : ce bouton, puis un clic sur la grève ; ses engins se mettent à l'eau, y débarquent ses formations entières, dans l'ordre de l'organigramme, puis ses stocks, et reviennent jusqu'à l'avoir vidé. Des engins choisis : clic droit sur le navire à vider, puis un clic sur la grève. Des hélicoptères de transport choisis : ce bouton, puis le navire s'ils ne sont pas déjà sur son pont, puis un point à terre ; ils y déposent ses formations à pied, par rotations ; celles qui ont un véhicule à bord débarquent par la mer. Dans l'autre sens, un navire qui a des cales, ou des engins, choisis : clic droit sur un dépôt laissé sur une grève ; ils en portent les stocks à bord, palettes comprises, sauf les conteneurs pleins."
+            "cliquez sur une plage : les engins y débarquent les troupes du navire, puis ses stocks. Engins ou hélicoptères choisis : d'abord un clic droit sur le navire."
         }
-        Ordre::Patrouiller => {
-            "clic au centre et glisser : rayon et axe ; R : cercle ou huit ; jusqu'à la réserve de carburant."
-        }
+        Ordre::Patrouiller => "glissez du centre au bord du circuit. R : cercle ou huit.",
     }
 }
 
@@ -1755,6 +1734,19 @@ mod tests {
         let image = |k| livre.fiche(entree(Rubrique::Armes, k)).unwrap().image;
         assert_eq!(image(0), Some(Image::Modele(Sujet::Vehicule("canon".into()))));
         assert_eq!(image(1), None, "ni modèle, ni porteur");
+    }
+
+    /// Ce qu'on tient sur la carte se montre par son bâtiment, et le bâtiment se décrit comme le lieu.
+    #[test]
+    fn un_lieu_a_occuper_montre_son_batiment() {
+        let c = crate::state::tests::catalogue_artillerie();
+        let textes = Textes::new(&c);
+        let livre = Livre { c: &c, affichage: None, textes: &textes };
+        let vu = Image::Modele(Sujet::Batiment("gare"));
+        assert_eq!(livre.image_lieu("gares"), vu);
+        assert!(matches!(livre.image_lieu("survivants"), Image::Icone("lieux", _)));
+        let k = BATIMENTS.iter().position(|b| b.id == "gare").unwrap() as u16;
+        assert_eq!(livre.fiche(entree(Rubrique::Batiments, k)).unwrap().image, Some(vu));
     }
 
     #[test]

@@ -247,6 +247,7 @@ pub(crate) fn souris_unites(
             || saisie.installer
             || saisie.mobiliser.is_some()
             || saisie.contenu.is_some()
+            || saisie.choisir_depot
             || saisie.transborder != Transbordement::Non
         {
             saisir.write(Saisir::QuitterCommandement);
@@ -708,7 +709,7 @@ pub(super) fn textes_selection(state: Res<StateRes>, mut sel: ResMut<SelectionRe
 
 /// Cadre du rectangle de sélection, à l'écran.
 #[derive(Component)]
-pub(super) struct CadreSelection;
+pub(crate) struct CadreSelection;
 
 /// Cadre du rectangle de sélection : un nœud d'interface, dans le plan de l'écran.
 pub(super) fn cadre_selection(

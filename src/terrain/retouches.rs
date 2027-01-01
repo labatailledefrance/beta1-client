@@ -2,7 +2,7 @@
 //! les applique en décodant une tile, comme le serveur ([`beta1_common::surcharges`]). Le rang d'un bâtiment, par
 //! lequel le serveur en dit les dégâts, est celui de la liste retouchée.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beta1_common::affichage::monuments::Monument;
@@ -11,6 +11,10 @@ use beta1_common::surcharges::Retouches;
 use bevy::prelude::*;
 
 use super::{Terrain, Tuile};
+use crate::batiments::LieuDit;
+
+/// Lieux à occuper que la carte connaît, par tile : leur bâtiment en prend le modèle.
+pub(crate) type LieuxDits = Arc<BTreeMap<TileId, Vec<LieuDit>>>;
 
 /// D'autres retouches à montrer : celles du scénario que l'éditeur a ouvert (G-06).
 #[derive(Message, Debug, Clone)]
@@ -19,6 +23,22 @@ pub(crate) struct Retoucher(pub(crate) Retouches);
 /// Les monuments à montrer au lieu de ceux du serveur : l'éditeur y met ceux du mod qu'il écrit (B-02).
 #[derive(Message, Debug, Clone)]
 pub(crate) struct MontrerMonuments(pub(crate) Vec<Monument>);
+
+/// Les lieux à occuper, une fois ceux de la carte reçus ([`crate::carte_lieux`]).
+#[derive(Message, Debug, Clone)]
+pub(crate) struct SituerLieux(pub(crate) LieuxDits);
+
+/// Donne leur modèle aux bâtiments des lieux à occuper : les tiles déjà lues, ou en train de l'être, où ils changent
+/// sont à relire.
+pub(super) fn situer_lieux(mut lus: MessageReader<SituerLieux>, mut terrain: ResMut<Terrain>) {
+    let Some(SituerLieux(v)) = lus.read().last() else { return };
+    let t = &mut *terrain;
+    let change = |id: &TileId| t.lieux.get(id) != v.get(id);
+    let posees = t.tiles.iter().filter(|(_, x)| matches!(x, Tuile::Prete { bati: Some(_), .. })).map(|(id, _)| *id);
+    let a_relire: Vec<TileId> = posees.chain(t.decodages.iter().map(|d| d.0)).filter(change).collect();
+    t.retouches.perimees.extend(a_relire);
+    t.lieux = v.clone();
+}
 
 /// Cache les bâtiments que ces monuments habillent et rend les autres : les tiles posées qui en portent sont à relire.
 pub(super) fn montrer_monuments(mut lus: MessageReader<MontrerMonuments>, mut terrain: ResMut<Terrain>) {
@@ -156,6 +176,33 @@ pub(super) mod tests {
             k.apprendre(nom, || panic!("déjà lu"));
         }
         assert!(connues(&k) == Some([true, true]) && k.perimees.is_empty());
+    }
+
+    /// Les lieux de la carte arrivent après les tiles : celles où il y en a se relisent, les autres non.
+    #[test]
+    fn les_lieux_a_occuper_font_relire_leurs_tiles() {
+        use super::super::decodage::tests::decodee;
+        use crate::batiments::tests::{bat, rect};
+        use crate::batiments::{Bati, Vocation};
+        let (avec, sans, mer) = (tile_en(146), tile_en(147), tile_en(150));
+        let mut t = Terrain::default();
+        for id in [avec, sans] {
+            let mut d = decodee(id);
+            d.bati = Some(Bati::new(vec![bat(1, rect(0.0, 0.0, 12.0, 12.0))]));
+            t.tiles.insert(id, Tuile::prete(d, 0));
+        }
+        t.tiles.insert(mer, Tuile::Absente);
+        let un = |pos| vec![LieuDit { vocation: Vocation::Gare, pos }];
+        let mut app = App::new();
+        app.insert_resource(t).add_message::<SituerLieux>().add_systems(Update, situer_lieux);
+        let mut dire = |lieux: [(TileId, Vec<LieuDit>); 2]| {
+            app.world_mut().write_message(SituerLieux(Arc::new(lieux.into())));
+            app.update();
+            std::mem::take(&mut app.world_mut().resource_mut::<Terrain>().retouches.perimees)
+        };
+        assert_eq!(dire([(avec, un([0.0; 2])), (mer, un([0.0; 2]))]), [avec].into());
+        assert!(dire([(avec, un([0.0; 2])), (mer, un([5.0; 2]))]).is_empty(), "rien n'y change");
+        assert_eq!(dire([(avec, un([9.0, 0.0])), (sans, un([0.0; 2]))]), [avec, sans].into());
     }
 
     #[test]

@@ -72,6 +72,11 @@ impl Unites<'_> {
         self.sel.selection.0.contains(&u.numero)
     }
 
+    /// Couleur du joueur qui la commande seul (H-03).
+    fn joueur(&self, u: &UniteVue) -> Option<Color> {
+        self.state.verrous.couleur(u.numero).map(crate::joueurs::couleur)
+    }
+
     fn cap(&self, u: &UniteVue) -> f32 {
         self.extrapolation.cap(u.numero).unwrap_or(cap_radians(u.cap))
     }
@@ -109,13 +114,15 @@ impl Unites<'_> {
         }
         let r = rayon_vehicule(state.catalogue.as_ref(), u.genre) * k;
         let sol = Isometry3d::new(c, penche);
+        let joueur = self.joueur(u);
+        if self.cercles && (joueur.is_some() || !self.choisie(u)) {
+            gizmos.circle(sol, r * 1.15, joueur.unwrap_or(AMI)).resolution(20);
+        }
         if self.choisie(u) {
             gizmos.circle(sol, r * 1.3, PAPIER).resolution(20);
             if let Some(b) = self.vers_le_but(u, c, gizmos) {
                 gizmos.rect(Isometry3d::from_translation(b), Vec2::splat(r), PAPIER);
             }
-        } else if self.cercles {
-            gizmos.circle(sol, r * 1.15, AMI).resolution(20);
         }
         penche
     }
@@ -144,7 +151,8 @@ impl Unites<'_> {
         let c = pieds + Vec3::Z * TRACES;
         let rayon = RAYON_UNITE.max(PIXELS_UNITE * self.v.echelle);
         let mordue = u.drapeaux & U_MORDUE != 0;
-        let couleur = if mordue { CUIVRE } else { AMI };
+        let joueur = self.joueur(u);
+        let couleur = if mordue { CUIVRE } else { joueur.unwrap_or(AMI) };
         let cap = self.cap(u);
         let personnage = modele_unite(self.state, u.genre).unwrap_or(DEFAUT);
         if modeles.fantassins.a_modele(personnage) {
@@ -160,7 +168,10 @@ impl Unites<'_> {
                 // Le personnage seul.
             } else if mordue {
                 gizmos.circle(Isometry3d::from_translation(c), 0.7, couleur).resolution(12);
-            } else if !self.choisie(u) {
+                if let Some(j) = joueur {
+                    gizmos.circle(Isometry3d::from_translation(c), ANNEAU_PIEDS - 0.1, j).resolution(12);
+                }
+            } else if joueur.is_some() || !self.choisie(u) {
                 // Comme l'anneau d'un zombie qui chasse, en bleu.
                 gizmos.circle(Isometry3d::from_translation(c), ANNEAU_PIEDS, couleur).resolution(12);
             }

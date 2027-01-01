@@ -46,12 +46,14 @@ use beta1_common::protocol::{
 };
 
 use super::*;
+use crate::batiments::Bati;
 use crate::calques::{Calques, Couche};
 use crate::cinema::Cinema;
 use crate::cinema::realisateur::Realisateur;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
 use crate::interface::menu::essai::voile;
 use crate::options::{Action, Touches};
+use crate::pavillons::Pavillons;
 use crate::selection::tests::{EN_ETAT, nh90};
 use crate::state::sans_feu;
 use crate::vehicules::VehiculesRes;
@@ -730,8 +732,8 @@ fn une_partie_tourne_et_toutes_ses_touches_repondent() {
                     if b.monde().resource::<Cinema>().actif {
                         b.touche(k, quand);
                     }
-                    // Le champ qu'elle ouvre garderait les suivantes.
-                    if a == Action::Signaler {
+                    // Le champ ou l'écran qu'elle ouvre garderait les suivantes.
+                    if matches!(a, Action::Signaler | Action::Tutoriels) {
                         b.touche(KeyCode::Escape, quand);
                     }
                 }
@@ -857,6 +859,11 @@ fn une_partie_dans_brest() {
         b.envoyer(&ServerMessage::Meteo { tick: 1002, meteo: MeteoLocale { nuages: 60, ..MeteoLocale::CALME } });
         b.regarder(BREST, 0.5, "au départ");
         b.attendre("matières des bâtiments", |m| m.resource::<Terrain>().mats_detail().is_some());
+        b.attendre("lieux à occuper", |m| {
+            let sert = |b: &Bati, i| b.lieu(i).is_some() && !b.est_mairie(i);
+            let bati = m.resource::<Terrain>().bati(BREST.tile);
+            bati.is_some_and(|b| (0..b.bats.len() as u32).any(|i| sert(b, i))) && m.resource::<Pavillons>().nombre() > 1
+        });
         b.regarder(BREST, 0.03, "au ras du sol");
         sous_leurs_modeles(&mut b);
         sous_voile(&mut b);

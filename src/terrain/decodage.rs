@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use super::epaves::Semees;
+use super::retouches::LieuxDits;
 use super::{Communes10m, Terrain, Tuile, attendue};
 use crate::app::{Mode, ServeurRes, StateRes};
 use crate::arbres::{Foret, Vegetation};
@@ -73,6 +74,8 @@ struct Contenu {
     retouches: Arc<Retouches>,
     /// Bâtiments habillés par un monument.
     habilles: Arc<BTreeSet<u64>>,
+    /// Lieux à occuper.
+    lieux: LieuxDits,
 }
 
 /// Prend dans le catalogue, une fois reçu, ce dont le décodage a besoin : les surcharges des marées, pour
@@ -152,6 +155,7 @@ pub(super) fn lancer(t: &mut Terrain) {
             epaves: t.regles_epaves.clone(),
             retouches: t.retouches.connues.clone().unwrap_or_default(),
             habilles: t.habilles.clone(),
+            lieux: t.lieux.clone(),
         };
         let tache = AsyncComputeTaskPool::get().spawn(async move { decoder(id, &b, region, plus_haute_mer, &contenu) });
         t.decodages.push((id, k, tache));
@@ -253,7 +257,9 @@ fn decoder(
     let occ = occupation.as_deref();
     let Some(mut sol) = Sol::new(&r, occ) else { return Ok(None) };
     let lieux = section(&t, SectionId::Places, sections::places).unwrap_or_default();
-    let bati = (!bats.is_empty()).then(|| Bati::new(bats).avec_mairies(&lieux).avec_monuments(&contenu.habilles));
+    let a_occuper = contenu.lieux.get(&id).map_or(&[][..], |l| &l[..]);
+    let bati =
+        (!bats.is_empty()).then(|| Bati::new(bats).avec_monuments(&contenu.habilles).avec_lieux(&lieux, a_occuper));
     let classes = sol::classes(occ, bati.as_ref().map_or(&[][..], |b| &b.bats[..]), reseau.as_ref());
     // Routes en rubans et ponts, relief aplani sous les chaussées (C-09).
     let mut routes =

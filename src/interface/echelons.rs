@@ -8,9 +8,11 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::barre::PanneauMenu;
 use super::defilement::MARGE;
-use super::{BANDEAU, BARRE, Bandeau, Encombre, MINICARTE, PanneauDe, dessous, panneau};
+use super::gabarit::Gabarit;
+use super::{BARRE, Encombre, MINICARTE, PanneauDe, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
+use crate::options::elements::Element;
 use crate::positions::IconesCarte;
 use crate::positions::echelons::{Echelons, nom_du_cran};
 
@@ -46,7 +48,7 @@ pub(super) fn poser(commands: &mut Commands) {
         display: Display::None,
         ..default()
     };
-    let e = panneau(commands, noeud, (PanneauEchelons, Encombre));
+    let e = panneau(commands, noeud, (PanneauEchelons, Element::Echelons, Encombre));
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::axes(px(8), px(5)), FlexDirection::Column, 3.0)).with_children(|i| {
             i.spawn((NomDuCran, texte("", 17.0, PAPIER)));
@@ -80,8 +82,8 @@ fn bouton(l: &mut ChildSpawnerCommands, sens: i8, signe: &'static str) {
     ));
 }
 
-/// Le rail, un repère par cran, et la poignée sur le cran `ici`.
-fn graduer(p: &mut ChildSpawnerCommands, ici: u8, haut: u8) {
+/// Le rail, un repère à chacun de ces crans, et la poignée sur le cran `ici`, de `haut` au plus.
+pub(super) fn graduer(p: &mut ChildSpawnerCommands, ici: u8, haut: u8, reperes: impl IntoIterator<Item = u8>) {
     let repere = |k: u8, largeur: f32, hauteur: f32| Node {
         position_type: PositionType::Absolute,
         left: percent(100.0 * f32::from(k) / f32::from(haut.max(1))),
@@ -100,14 +102,14 @@ fn graduer(p: &mut ChildSpawnerCommands, ici: u8, haut: u8) {
         ..default()
     };
     p.spawn((rail, BackgroundColor(TRAIT_CLAIR)));
-    for k in 0..=haut {
+    for k in reperes {
         p.spawn((repere(k, 2.0, 12.0), BackgroundColor(TRAIT_CLAIR)));
     }
     p.spawn((repere(ici, POIGNEE, 22.0), BackgroundColor(PAPIER)));
 }
 
 /// Cran le plus proche de la part `x` de la piste.
-fn vise(x: f32, haut: u8) -> u8 {
+pub(super) fn vise(x: f32, haut: u8) -> u8 {
     (x.clamp(0.0, 1.0) * f32::from(haut)).round() as u8
 }
 
@@ -168,7 +170,7 @@ pub(super) fn montrer(
         t.0 = format!("Une icône par : {nom}");
     }
     for e in &pistes {
-        commands.entity(e).despawn_children().with_children(|p| graduer(p, voulu.0, haut));
+        commands.entity(e).despawn_children().with_children(|p| graduer(p, voulu.0, haut, 0..=haut));
     }
 }
 
@@ -190,29 +192,24 @@ fn libre(pris: &[Rect], (gauche, droite): (f32, f32), bas: f32, haut: f32, plafo
 /// Mesuré sur la mise en page de l'image d'avant. Un menu ouvert, comme pour la minicarte, passe par-dessus.
 #[allow(clippy::type_complexity)]
 pub(super) fn ranger(
-    fenetres: Query<&Window>,
-    bandeau: Query<&ComputedNode, With<Bandeau>>,
+    g: Res<Gabarit>,
     bas: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
         (Or<(With<PanneauDe>, With<Encombre>)>, Without<PanneauMenu>, Without<PanneauEchelons>),
     >,
     mut curseur: Query<(&ComputedNode, &mut Node), With<PanneauEchelons>>,
 ) {
-    let (Ok(f), Ok((c, mut n))) = (fenetres.single(), curseur.single_mut()) else { return };
+    let Ok((c, mut n)) = curseur.single_mut() else { return };
     if n.display == Display::None {
         return;
     }
-    let ecran = Vec2::new(f.width(), f.height()) / crate::accessibilite::echelle_ui();
+    // Tout en px du curseur, quelle que soit l'échelle des autres.
+    let (e, k) = (Element::Echelons, c.inverse_scale_factor());
+    let ecran = g.ecran(e);
     let vus = bas.iter().filter(|(n, _, v)| v.get() && !n.is_empty());
-    let pris: Vec<Rect> = vus
-        .map(|(n, t, _)| {
-            let k = n.inverse_scale_factor();
-            Rect::from_center_size(t.translation * k, n.size() * k)
-        })
-        .collect();
-    let plafond = bandeau.single().map_or(BANDEAU + MARGE, dessous);
+    let pris: Vec<Rect> = vus.map(|(n, t, _)| Rect::from_center_size(t.translation * k, n.size() * k)).collect();
     let colonne = (ecran.x - MARGE - MINICARTE, ecran.x - MARGE);
-    let y = libre(&pris, colonne, ecran.y - BARRE - MARGE, c.size().y * c.inverse_scale_factor(), plafond);
+    let y = libre(&pris, colonne, ecran.y - g.bas(e), c.size().y * k, g.haut(e));
     let bottom = px((ecran.y - y).round());
     if n.bottom != bottom {
         n.bottom = bottom;

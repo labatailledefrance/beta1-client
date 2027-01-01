@@ -393,8 +393,8 @@ fn envoyer(
         n => format!(" ({n} impossibles, laissés)"),
     };
     Some(match batisseurs {
-        0 => format!("{quoi}{ecartes} — sans bâtisseur"),
-        1 => format!("{quoi}{ecartes} — 1 bâtisseur"),
-        n => format!("{quoi}{ecartes} — {n} bâtisseurs"),
+        0 => format!("{quoi}{ecartes}, sans bâtisseur"),
+        1 => format!("{quoi}{ecartes}, 1 bâtisseur"),
+        n => format!("{quoi}{ecartes}, {n} bâtisseurs"),
     })
 }

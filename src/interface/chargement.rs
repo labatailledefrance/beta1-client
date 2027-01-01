@@ -27,9 +27,10 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{Consigne, DepotVue, Destination};
 
 use super::defilement::{self, MARGE};
+use super::gabarit::Gabarit;
 use super::patrouille::Patrouillage;
 use super::renvois::mener;
-use super::{Affichage, BARRE, GAUCHE, PanneauDe, Toast, panneau};
+use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::apercus::{Sujet, tournante};
 use crate::app::{SelectionRes, StateRes};
@@ -38,6 +39,7 @@ use crate::commandement::{self, Ordre};
 use crate::emballage::{self, Travail};
 use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::arrondi;
+use crate::options::elements::Element;
 use crate::reseau::Connection;
 use crate::textes::Textes;
 
@@ -138,7 +140,7 @@ pub(super) fn poser(commands: &mut Commands) {
             ..default()
         },
         // Au-dessus des panneaux qu'elle croise sur un petit écran (alertes, ordres).
-        (PanneauDe(Affichage::Commandement), PanneauLots, GlobalZIndex(5)),
+        (PanneauDe(Affichage::Commandement), PanneauLots, Element::Listes, SurBarre, ACote, GlobalZIndex(5)),
     );
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
@@ -327,16 +329,12 @@ fn titre_et_aide(saisie: &super::saisie::SaisieOrdre) -> (&'static str, &'static
         return ("Navette de largage", "Clic sur un lot : le cocher · sur un dépôt : l'ouvrir · Échap : annuler");
     }
     let aide = match saisie.travail {
-        Travail::Emballer(Colis::Conteneur) => {
-            "Clic sur un lot : ses palettes vont en conteneurs, sans vrac ni caisses · Échap : annuler"
-        }
+        Travail::Emballer(Colis::Conteneur) => "Clic sur un lot : ses palettes vont en conteneurs · Échap : annuler",
         Travail::Charger if saisie.navette => {
             "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler"
         }
-        Travail::Charger => {
-            "Clic sur un lot : en faire le plein et le garder à bord · sur un dépôt : l'ouvrir · Échap : annuler"
-        }
-        _ => "Clic sur un lot : le traiter en entier, sur place · sur un dépôt : l'ouvrir · Échap : annuler",
+        Travail::Charger => "Clic sur un lot : le charger · sur un dépôt : l'ouvrir · Échap : annuler",
+        _ => "Clic sur un lot : le traiter en entier · sur un dépôt : l'ouvrir · Échap : annuler",
     };
     ("Charger", aide)
 }
@@ -357,7 +355,7 @@ pub(super) fn choisir(
     liste: Query<Entity, With<ListeLots>>,
     mut libelles: Query<(&mut Text, Has<TitreLots>), Or<(With<TitreLots>, With<AideLots>)>>,
     lieux: Res<crate::carte_lieux::CarteLieux>,
-    fenetres: Query<&Window>,
+    g: Res<Gabarit>,
     mut faite: Local<(Vec<Ligne>, bool)>,
 ) {
     let s = &state.0;
@@ -437,8 +435,7 @@ pub(super) fn choisir(
             t.0 = v.to_owned();
         }
     }
-    let ecran = fenetres.single().map_or(0.0, |f| f.width() / crate::accessibilite::echelle_ui());
-    let double = deux_colonnes(&voulues, ecran);
+    let double = deux_colonnes(&voulues, g.ecran(Element::Listes).x - g.a_cote(Element::Listes));
     if faite.0 == voulues && faite.1 == double {
         return;
     }
@@ -448,11 +445,11 @@ pub(super) fn choisir(
     *faite = (voulues, double);
 }
 
-/// Les lots se rangent sur deux colonnes : ils sont nombreux, et l'écran (`ecran` px
-/// d'interface) est assez large.
-fn deux_colonnes(lignes: &[Ligne], ecran: f32) -> bool {
+/// Les lots se rangent sur deux colonnes : ils sont nombreux, et la place (`place` px, du bord gauche du panneau à celui de
+/// l'écran) y est.
+fn deux_colonnes(lignes: &[Ligne], place: f32) -> bool {
     let lots = lignes.iter().filter(|l| !pleine_largeur(l) && travail_de(l.ressource).is_none()).count();
-    lots > UNE_COLONNE && GAUCHE + LARGEUR_DOUBLE + MARGE <= ecran
+    lots > UNE_COLONNE && LARGEUR_DOUBLE + MARGE <= place
 }
 
 /// Refait les lignes de la liste `e`, le `modele` de chaque lot devant son nom.
@@ -560,9 +557,9 @@ mod tests {
         let liste = |lots: u16| -> Vec<Ligne> {
             [TRAVAUX, NAVETTE, TRANSVASER, DEPOT].into_iter().chain(0..lots).map(ligne).collect()
         };
-        assert!(!deux_colonnes(&liste(12), 1920.0));
-        assert!(deux_colonnes(&liste(13), 1920.0));
-        assert!(!deux_colonnes(&liste(13), 1280.0));
+        assert!(!deux_colonnes(&liste(12), 1920.0 - GAUCHE));
+        assert!(deux_colonnes(&liste(13), 1920.0 - GAUCHE));
+        assert!(!deux_colonnes(&liste(13), 1280.0 - GAUCHE));
     }
 
     #[test]

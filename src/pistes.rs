@@ -193,7 +193,7 @@ pub fn dire_refus(refus: &[(u32, RefusVol)], nom: impl Fn(u32) -> String) -> Opt
         format!("{} : {}", noms.iter().map(combien).collect::<Vec<_>>().join(", "), en_clair(*r))
     };
     let phrases: Vec<String> = par.iter().map(phrase).collect();
-    (!phrases.is_empty()).then(|| format!("Ordre refusé — {}", phrases.join(" · ")))
+    (!phrases.is_empty()).then(|| format!("Ordre refusé. {}", phrases.join(" · ")))
 }
 
 #[cfg(test)]
@@ -380,12 +380,12 @@ pub(crate) mod tests {
         let nom = |n: u32| if n < 10 { "Rafale M".to_owned() } else { "A400M".to_owned() };
         assert_eq!(dire_refus(&[], nom), None);
         let refus = [(1, RefusVol::Emplacement), (12, RefusVol::Emplacement), (2, RefusVol::Emplacement)];
-        let attendu = "Ordre refusé — A400M, 2 × Rafale M : aucun emplacement libre à son gabarit sur cette piste";
+        let attendu = "Ordre refusé. A400M, 2 × Rafale M : aucun emplacement libre à son gabarit sur cette piste";
         assert_eq!(dire_refus(&refus, nom).as_deref(), Some(attendu));
         // Dit deux fois du même, il ne compte qu'une fois ; chaque raison à part.
         let deux = dire_refus(&[(1, RefusVol::Carburant), (1, RefusVol::Carburant), (12, RefusVol::Garnison)], nom);
         let attendu =
-            "Ordre refusé — A400M : la base n'a pas sa garnison · Rafale M : pas assez de carburant pour partir";
+            "Ordre refusé. A400M : la base n'a pas sa garnison · Rafale M : pas assez de carburant pour partir";
         assert_eq!(deux.as_deref(), Some(attendu));
     }
 

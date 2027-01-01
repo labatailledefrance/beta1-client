@@ -47,13 +47,12 @@ impl Discussion {
     }
 }
 
-/// Une parole en une ligne.
-pub fn ligne(p: &Parole) -> String {
-    let auteur = &p.auteur;
+/// Ce qui suit le pseudo, sur la ligne d'une parole.
+pub fn suite(p: &Parole) -> String {
     match (p.lieu, p.texte.is_empty()) {
-        (None, _) => format!("{auteur} : {}", p.texte),
-        (Some(_), true) => format!("{auteur} signale un lieu"),
-        (Some(_), false) => format!("{auteur} signale : {}", p.texte),
+        (None, _) => format!(" : {}", p.texte),
+        (Some(_), true) => " signale un lieu".to_owned(),
+        (Some(_), false) => format!(" signale : {}", p.texte),
     }
 }
 
@@ -118,7 +117,7 @@ mod tests {
     const ICI: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0; 2] };
 
     fn parole(numero: u32, tick: u64, lieu: Option<Pos>) -> Parole {
-        Parole { numero, tick, auteur: "Marin".into(), texte: numero.to_string(), lieu }
+        Parole { numero, tick, auteur: "Marin".into(), couleur: 1, texte: numero.to_string(), lieu }
     }
 
     #[test]
@@ -143,7 +142,7 @@ mod tests {
     #[test]
     fn une_parole_se_lit_en_une_ligne() {
         let muette = Parole { texte: String::new(), ..parole(1, 0, Some(ICI)) };
-        let lignes = [parole(1, 0, None), parole(2, 0, Some(ICI)), muette].map(|p| ligne(&p));
+        let lignes = [parole(1, 0, None), parole(2, 0, Some(ICI)), muette].map(|p| p.auteur.clone() + &suite(&p));
         assert_eq!(lignes, ["Marin : 1", "Marin signale : 2", "Marin signale un lieu"]);
     }
 

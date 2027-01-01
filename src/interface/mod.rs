@@ -2,7 +2,7 @@
 //! barre des affichages en bas, dans l'ordre de leurs touches (Commandement F1,
 //! Construction F2, Logistique F3, Dissuasion F4 ; à droite, le journal des
 //! alertes F5 et les menus Filtres F6, Encyclopédie F7, Prévisions F8,
-//! Organigramme F9 et Territoires F10 : [`barre`]),
+//! Organigramme F9 et Territoires F10 : [`barre`] ; enfin les tutoriels F11, qui couvrent tout l'écran : [`tutoriels`]),
 //! panneaux de l'affichage courant, confirmation des ordres,
 //! retours dans le monde ([`monde`]). La logique pure est dans
 //! [`crate::commandement`].
@@ -25,6 +25,7 @@ pub(crate) mod dissuasion;
 pub(crate) mod echelons;
 mod encyclopedie;
 mod fret;
+mod gabarit;
 mod logistique;
 pub mod menu;
 mod monde;
@@ -41,19 +42,20 @@ mod recherche;
 mod renvois;
 pub(crate) mod saisie;
 mod selection;
+mod symboles;
 mod telechargement;
 mod tir;
 mod transports;
 mod traversees;
+mod tutoriels;
+mod verrou;
+pub use gabarit::SurBarre;
+use gabarit::{ACote, SousBandeau};
 use selection::*;
 
-use std::collections::BTreeMap;
-
-use bevy::asset::RenderAssetUsages;
-use bevy::image::ImageSampler;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::InputSystems;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
 use beta1_common::protocol::{Consigne, ConsigneTir, Largage, ModeTir, NavireVue, NiveauLiaison, TICKS_PER_SECOND};
@@ -64,10 +66,10 @@ use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours};
 use crate::encyclopedie::{Rubrique, entree};
+use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::{ConnectionStatus, ordre};
-use crate::symboles::Symbole;
 
 /// Hauteur de la barre des affichages (px).
 pub const BARRE: f32 = 52.0;
@@ -96,6 +98,16 @@ impl Affichage {
         (Affichage::Logistique, "Logistique", "F3", Action::Logistique),
         (Affichage::Dissuasion, "Dissuasion", "F4", Action::Dissuasion),
     ];
+
+    /// L'élément dont la case garde ou ôte son bouton ; aucun pour le Commandement, auquel on revient toujours.
+    fn element(self) -> Option<Element> {
+        match self {
+            Affichage::Commandement => None,
+            Affichage::Construction => Some(Element::Construction),
+            Affichage::Logistique => Some(Element::Logistique),
+            Affichage::Dissuasion => Some(Element::Dissuasion),
+        }
+    }
 }
 
 /// À droite de la barre, dans l'ordre des touches : ce qui s'ouvre par-dessus le reste, un menu ou le journal des alertes
@@ -198,10 +210,6 @@ fn annoncer(mut annonces: MessageReader<Annonce>, mut toast: ResMut<Toast>) {
     }
 }
 
-/// Symboles APP-6 en images, par type.
-#[derive(Resource, Default)]
-pub struct Symboles(pub BTreeMap<Symbole, Handle<Image>>);
-
 #[derive(Component)]
 struct Horloge;
 #[derive(Component)]
@@ -218,9 +226,6 @@ struct PanneauDe(Affichage);
 /// Bandeau du haut : une rangée, deux quand ses textes n'y tiennent pas (police, échelle).
 #[derive(Component)]
 struct Bandeau;
-/// Rangé sous le bandeau (colonnes du haut à droite, confirmation des ordres) : suit sa hauteur.
-#[derive(Component)]
-pub(super) struct SousBandeau;
 /// Monte du bas de l'écran hors des panneaux d'un affichage (la minicarte, un menu) : les listes de la
 /// colonne des alertes s'arrêtent au-dessus.
 #[derive(Component)]
@@ -302,39 +307,18 @@ impl Plugin for InterfacePlugin {
             .insert_resource(crate::discussion::Pseudo::charger())
             .init_resource::<transports::Volet>()
             .init_resource::<cargaison::Deplies>()
-            .init_resource::<Symboles>()
+            .add_plugins(symboles::SymbolesPlugin)
             .add_systems(PreUpdate, couvrir.after(UiSystems::Focus));
         if !self.jeu {
             app.add_systems(Update, souris_sur_interface);
             return;
         }
+        brancher_gabarit(app);
+        brancher_tutoriels(app);
         // Alt + clic consulte : avant tout bouton, une fois le curseur ôté à ce que couvre un panneau.
         let consulter = renvois::consulter.after(couvrir).run_if(jeu_ouvert).run_if(options::menu_ferme);
         app.add_systems(PreUpdate, consulter);
-        // Avant toute touche du jeu, Échap compris.
-        let claviers = (recherche::clavier, discussion::clavier).chain();
-        app.add_systems(PreUpdate, claviers.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
-            .add_systems(
-                Update,
-                (
-                    discussion::cliquer.run_if(options::menu_ferme),
-                    discussion::montrer,
-                    discussion::dessiner.after(crate::app::placer_camera),
-                )
-                    .chain()
-                    .run_if(jeu_ouvert),
-            )
-            .add_systems(
-                Update,
-                (
-                    (recherche::cliquer.run_if(options::menu_ferme), recherche::demander, recherche::montrer).chain(),
-                    (transports::cliquer.run_if(options::menu_ferme), transports::demander, transports::montrer)
-                        .chain(),
-                )
-                    .chain()
-                    .before(logistique::liste)
-                    .run_if(jeu_ouvert),
-            );
+        brancher_saisies(app);
         app.add_systems(
             Update,
             (echelons::regler.run_if(options::menu_ferme), echelons::montrer, echelons::ranger)
@@ -355,7 +339,7 @@ impl Plugin for InterfacePlugin {
             )
                 .run_if(jeu_ouvert),
         );
-        app.add_systems(Startup, (symboles, poser)).add_systems(
+        app.add_systems(Startup, poser).add_systems(
             Update,
             (
                 souris_sur_interface,
@@ -369,8 +353,11 @@ impl Plugin for InterfacePlugin {
                     previsions::montrer,
                     organigramme::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     organigramme::montrer,
+                    verrou::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                    verrou::prevenir.run_if(jeu_ouvert),
                     onglets,
                     bascules,
+                    gabarit::boutons,
                 )
                     .chain(),
                 bandeau,
@@ -397,7 +384,8 @@ impl Plugin for InterfacePlugin {
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
                 (
-                    sous_bandeau,
+                    gabarit::placer,
+                    dissuasion::ranger,
                     defilement::ranger.run_if(jeu_ouvert.or_eager(options::menu_ouvert)),
                     alertes::ranger.run_if(jeu_ouvert),
                     alertes::liste.run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -416,6 +404,73 @@ impl Plugin for InterfacePlugin {
                 .chain(),
         );
     }
+}
+
+/// Ce qui se tape au clavier : la discussion et la recherche ; et le volet des transports.
+fn brancher_saisies(app: &mut App) {
+    // Avant toute touche du jeu, Échap compris.
+    let claviers = (recherche::clavier, discussion::clavier).chain();
+    app.add_systems(PreUpdate, claviers.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
+        .add_systems(
+            Update,
+            (
+                discussion::cliquer.run_if(options::menu_ferme),
+                discussion::montrer,
+                discussion::dessiner.after(crate::app::placer_camera),
+            )
+                .chain()
+                .run_if(jeu_ouvert),
+        )
+        .add_systems(
+            Update,
+            (
+                (recherche::cliquer.run_if(options::menu_ferme), recherche::demander, recherche::montrer).chain(),
+                (transports::cliquer.run_if(options::menu_ferme), transports::demander, transports::montrer).chain(),
+            )
+                .chain()
+                .before(logistique::liste)
+                .run_if(jeu_ouvert),
+        );
+}
+
+/// Échelle et présence des éléments (réglages du joueur) : mesurées avant toute l'image, appliquées à la fin, entre les
+/// étapes de Bevy qui les portent aux enfants.
+fn brancher_gabarit(app: &mut App) {
+    app.init_resource::<gabarit::Gabarit>()
+        .add_systems(PreUpdate, gabarit::mesurer.after(crate::options::reglages::Application))
+        .add_systems(
+            PostUpdate,
+            (
+                gabarit::echelonner.after(UiSystems::Prepare).before(UiSystems::Propagate),
+                gabarit::masquer.after(VisibilitySystems::VisibilityPropagate),
+            ),
+        );
+}
+
+/// L'écran des tutoriels : il prend le clavier avant tout le monde, et se pose par-dessus le jeu.
+fn brancher_tutoriels(app: &mut App) {
+    let clavier = tutoriels::clavier
+        .after(InputSystems)
+        .before(crate::options::reglages::Application)
+        .before(recherche::clavier)
+        .before(options::echap);
+    app.init_resource::<tutoriels::lecture::Lecture>()
+        .init_resource::<tutoriels::scene::Dessins>()
+        .add_systems(PreUpdate, clavier)
+        .add_systems(
+            Update,
+            (
+                tutoriels::ouvrir.run_if(jeu_ouvert).run_if(options::menu_ferme),
+                tutoriels::quitter.run_if(not(jeu_ouvert)),
+                tutoriels::cliquer,
+                tutoriels::montrer,
+                tutoriels::remplir,
+                tutoriels::suivre_la_liste,
+                tutoriels::scene::poser,
+                tutoriels::scene::animer,
+            )
+                .chain(),
+        );
 }
 
 /// Ordre Décontaminer : attend un clic au centre de la zone.
@@ -517,7 +572,7 @@ pub fn envoyer(
     {
         if connection.send(&crate::state::ordre_formation(f, c0.clone())) {
             crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            toast.montrer(format!("Ordre : {} — {nom_f}", nom_consigne(c0)));
+            toast.montrer(format!("Ordre : {} ({nom_f})", nom_consigne(c0)));
         } else {
             warn!("ordre non envoyé");
         }
@@ -538,36 +593,9 @@ pub fn envoyer(
         crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         toast.montrer(match n {
             0 => format!("Ordre : {nom}"),
-            1 => format!("Ordre : {nom} — 1 unité"),
-            _ => format!("Ordre : {nom} — {n} unités"),
+            1 => format!("Ordre : {nom} (1 unité)"),
+            _ => format!("Ordre : {nom} ({n} unités)"),
         });
-    }
-}
-
-fn symboles(mut images: ResMut<Assets<Image>>, mut s: ResMut<Symboles>) {
-    for sym in [
-        Symbole::Infanterie,
-        Symbole::Chef,
-        Symbole::Mitrailleur,
-        Symbole::Chenilles,
-        Symbole::Roues,
-        Symbole::Helicoptere,
-        Symbole::Avion,
-        Symbole::Drone,
-        Symbole::Munition,
-        Symbole::Navire,
-        Symbole::Train,
-    ] {
-        let (l, h) = (40, 28);
-        let mut img = Image::new(
-            Extent3d { width: l, height: h, depth_or_array_layers: 1 },
-            TextureDimension::D2,
-            commandement::pixels(sym, l, h),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        img.sampler = ImageSampler::nearest();
-        s.0.insert(sym, images.add(img));
     }
 }
 
@@ -596,7 +624,8 @@ fn poser(mut commands: Commands) {
     commands
         .spawn((
             ToastNode,
-            SousBandeau,
+            Element::Annonces,
+            SousBandeau(0.0),
             Node {
                 position_type: PositionType::Absolute,
                 top: px(BANDEAU + 12.0),
@@ -621,6 +650,7 @@ fn poser_bandeau(commands: &mut Commands) {
     commands
         .spawn((
             Bandeau,
+            Element::Bandeau,
             Node {
                 position_type: PositionType::Absolute,
                 top: px(0),
@@ -660,6 +690,7 @@ fn poser_bandeau(commands: &mut Commands) {
 fn poser_barre(commands: &mut Commands) {
     commands
         .spawn((
+            Element::Barre,
             Node {
                 position_type: PositionType::Absolute,
                 bottom: px(0),
@@ -689,7 +720,48 @@ fn poser_barre(commands: &mut Commands) {
                     None => b.spawn((alertes::BoutonJournal, bouton)),
                 };
             }
+            b.spawn((tutoriels::BoutonTutoriels, bouton_barre("Tutoriels", Action::Tutoriels, "F11")));
         });
+}
+
+/// Hauteur gardée au-dessus des ordres pour leur bulle d'aide (px) : deux lignes.
+const BULLE: f32 = 52.0;
+
+/// Bouton de l'ordre `o`, le `k`-ième : sa touche, son icône, son nom.
+fn bouton_ordre(g: &mut ChildSpawnerCommands, k: u16, o: Ordre) {
+    g.spawn((
+        BoutonOrdre(o),
+        renvois::Renvoi(entree(Rubrique::Ordres, k)),
+        Node {
+            width: px(LARGEUR_ORDRE),
+            height: px(60),
+            border: UiRect::all(px(1)),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+    ))
+    .with_children(|b| {
+        b.spawn(Node { position_type: PositionType::Absolute, top: px(3), left: px(3), ..default() }).with_children(
+            |k| match options::action_ordre(o) {
+                Some(a) => {
+                    k.spawn(options::touche_action(a, o.touche()));
+                }
+                None => {
+                    k.spawn(touche(o.touche()));
+                }
+            },
+        );
+        b.spawn(Node { position_type: PositionType::Absolute, top: px(3), right: px(3), ..default() })
+            .with_child(crate::icones::noeud("ordres", o.icone(), 22.0));
+        b.spawn((
+            Node { margin: UiRect::top(px(14)), ..default() },
+            children![(TexteOrdre(o), texte(o.nom(), 19.0, PAPIER))],
+        ));
+    });
 }
 
 /// Affichage Commandement : panneaux de la sélection et des ordres, bulle d'aide des ordres, aide.
@@ -703,7 +775,7 @@ fn poser_commandement(commands: &mut Commands) {
             width: px(600),
             ..default()
         },
-        (PanneauSelection, PanneauDe(Affichage::Commandement)),
+        (PanneauSelection, Element::Selection, SurBarre, PanneauDe(Affichage::Commandement)),
     );
     commands.entity(sel).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
@@ -722,62 +794,24 @@ fn poser_commandement(commands: &mut Commands) {
             max_width: px(ordres::largeur(ordres::COLONNES)),
             ..default()
         },
-        (PanneauOrdres, PanneauDe(Affichage::Commandement)),
+        (PanneauOrdres, Element::Ordres, SurBarre, ACote, PanneauDe(Affichage::Commandement)),
     );
     commands.entity(ord).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {
             i.spawn(titre("Ordres", 22.0));
             dispositions::poser(i);
-            i.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
-                |g| {
-                    for (k, o) in Ordre::TOUS.into_iter().enumerate() {
-                        g.spawn((
-                            BoutonOrdre(o),
-                            renvois::Renvoi(entree(Rubrique::Ordres, k as u16)),
-                            Node {
-                                width: px(LARGEUR_ORDRE),
-                                height: px(60),
-                                border: UiRect::all(px(1)),
-                                flex_direction: FlexDirection::Column,
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            BackgroundColor(CADRE),
-                            BorderColor::all(TRAIT),
-                        ))
-                        .with_children(|b| {
-                            b.spawn(Node {
-                                position_type: PositionType::Absolute,
-                                top: px(3),
-                                left: px(3),
-                                ..default()
-                            })
-                            .with_children(|k| match options::action_ordre(o) {
-                                Some(a) => {
-                                    k.spawn(options::touche_action(a, o.touche()));
-                                }
-                                None => {
-                                    k.spawn(touche(o.touche()));
-                                }
-                            });
-                            b.spawn(Node {
-                                position_type: PositionType::Absolute,
-                                top: px(3),
-                                right: px(3),
-                                ..default()
-                            })
-                            .with_child(crate::icones::noeud("ordres", o.icone(), 22.0));
-                            b.spawn((
-                                Node { margin: UiRect::top(px(14)), ..default() },
-                                children![(TexteOrdre(o), texte(o.nom(), 19.0, PAPIER))],
-                            ));
-                        });
-                    }
-                    // Deux cases, à la suite des ordres.
-                    tir::poser(g, 2.0 * LARGEUR_ORDRE + 8.0);
-                },
-            );
+            let ecart = px(ordres::ECART);
+            let grille = Node { flex_wrap: FlexWrap::Wrap, column_gap: ecart, row_gap: ecart, ..default() };
+            // Agrandis ou sur un petit écran, ils défilent ; la bulle d'aide garde sa place au-dessus.
+            let borne = defilement::Borne { cadre: ord, reserve: BULLE };
+            let liste = defilement::poser_dans(i, ord, borne, grille, ());
+            i.commands().entity(liste).with_children(|g| {
+                for (k, o) in Ordre::TOUS.into_iter().enumerate() {
+                    bouton_ordre(g, k as u16, o);
+                }
+                // Deux cases, à la suite des ordres.
+                tir::poser(g, 2.0 * LARGEUR_ORDRE + ordres::ECART);
+            });
         });
         // Au-dessus du panneau, quelle que soit sa hauteur : elle ne couvre aucun bouton.
         p.spawn((
@@ -800,6 +834,8 @@ fn poser_commandement(commands: &mut Commands) {
     });
     commands.spawn((
         Aide,
+        Element::Aide,
+        SurBarre,
         PanneauDe(Affichage::Commandement),
         Node {
             position_type: PositionType::Absolute,
@@ -810,30 +846,14 @@ fn poser_commandement(commands: &mut Commands) {
         },
         // Lisible sur l'herbe comme de nuit.
         BackgroundColor(PANNEAU),
-        children![texte("Clic : choisir, ouvrir un bâtiment · Maj + glisser : plusieurs · clic droit : y aller · Maj + clic droit : points de passage · Alt + clic : encyclopédie", 18.0, DOUX)],
+        children![texte("Clic : choisir · Maj + glisser : plusieurs · clic droit : y aller · Maj + clic droit : points de passage · Alt + clic : encyclopédie", 18.0, DOUX)],
     ));
-}
-
-/// Où commence ce qui se range sous le bandeau `b` (px d'interface).
-fn dessous(b: &ComputedNode) -> f32 {
-    ((b.size().y * b.inverse_scale_factor()).max(BANDEAU) * 2.0).round() / 2.0 + 12.0
-}
-
-/// Range sous le bandeau ce qui doit l'être, à sa hauteur mesurée (image d'avant) : une
-/// rangée, ou deux quand la police ou l'échelle de l'interface élargit ses textes.
-fn sous_bandeau(bandeau: Query<&ComputedNode, With<Bandeau>>, mut sous: Query<&mut Node, With<SousBandeau>>) {
-    let Ok(b) = bandeau.single() else { return };
-    let top = px(dessous(b));
-    for mut n in &mut sous {
-        if n.top != top {
-            n.top = top;
-        }
-    }
 }
 
 /// Un clic ne va qu'au panneau du dessus : le curseur n'est plus sur ce que ce panneau couvre
 /// (boutons et panneaux dessinés avant lui, hors de sa propre arborescence). Bevy dit seulement
-/// si le curseur est dans le cadre d'un nœud, pas si un autre le cache.
+/// si le curseur est dans le cadre d'un nœud, pas si un autre le cache. D'un nœud qui ne se voit plus, il garde la réponse
+/// d'avant : le curseur n'y est pas.
 #[allow(clippy::type_complexity)]
 fn couvrir(
     mut noeuds: Query<(
@@ -846,6 +866,11 @@ fn couvrir(
     )>,
     parents: Query<&ChildOf>,
 ) {
+    for (_, _, v, _, _, mut r) in &mut noeuds {
+        if r.cursor_over && !v.get() {
+            r.cursor_over = false;
+        }
+    }
     let dessus = noeuds
         .iter()
         .filter(|(_, _, v, n, bloque, r)| *bloque && r.cursor_over && v.get() && n.display != Display::None)
@@ -1051,8 +1076,8 @@ fn liaison_en_clair(niveau: NiveauLiaison) -> Option<&'static str> {
         NiveauLiaison::Libre => return None,
         NiveauLiaison::LointainRalenti => "liaison lente : la carte se met à jour moins souvent",
         NiveauLiaison::TilesUneAUne => "liaison lente : la carte et le terrain arrivent moins vite",
-        NiveauLiaison::ProcheRalenti => "liaison saturée : tout arrive moins souvent, sauf vos ordres et les alertes",
-        NiveauLiaison::Engorgee => "liaison engorgée : un état par seconde, vos ordres et les alertes d'abord",
+        NiveauLiaison::ProcheRalenti => "liaison saturée : l'affichage ralentit, vos ordres passent",
+        NiveauLiaison::Engorgee => "liaison engorgée : une mise à jour par seconde, vos ordres passent",
     })
 }
 
@@ -1207,8 +1232,7 @@ pub(crate) fn transborder(
         toast.montrer(if sans_pont {
             "Héliportage : ce navire n'a pas de pont d'envol.".to_owned()
         } else {
-            "Navette : aucun engin de débarquement libre près de ce navire. Choisissez des engins, puis clic droit sur lui."
-                .to_owned()
+            "Aucun engin de débarquement libre près de ce navire.".to_owned()
         });
         return;
     }

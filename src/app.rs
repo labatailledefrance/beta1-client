@@ -48,6 +48,7 @@ use crate::lancement::{Etat, Lancement, Relance};
 use crate::maillage;
 use crate::mobilier::MobilierPlugin;
 use crate::monuments::MonumentsPlugin;
+use crate::pavillons::PavillonsPlugin;
 use crate::plages;
 use crate::population::Population;
 use crate::rendu::{self, MatPlat, RenduPlugin};
@@ -302,7 +303,7 @@ pub fn application(mode: Mode) -> App {
 fn moteur(mode: Mode) -> PluginGroupBuilder {
     let titre = match mode {
         Mode::Jeu => "La Bataille de France",
-        Mode::Editeur => "La Bataille de France — éditeur de scénario",
+        Mode::Editeur => "La Bataille de France : éditeur de scénario",
     };
     // Fenêtre agrandie à l'ouverture : l'interface est faite pour 1920 × 1080 (en
     // 1280 × 720, taille par défaut, ses panneaux se recouvrent).
@@ -338,7 +339,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     app.add_plugins((
         moteur,
         (crate::effets::EffetsPlugin, crate::bloom::BloomPlugin, crate::reflets::RefletsPlugin, RenduPlugin),
-        (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin),
+        (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin, PavillonsPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
         (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin, jets::JetsPlugin),
         crate::constructions::ConstructionsPlugin,

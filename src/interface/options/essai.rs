@@ -1,9 +1,13 @@
 //! Les options comme un joueur s'en sert : chaque réglage se change et le jeu se dessine avec, « Par défaut » les rend
 //! tous, et les touches s'échangent.
 
+use super::elements::Piste;
 use super::*;
 use crate::app::essai::{Banc, catalogue, dans_un_fil};
+use crate::calques::Calques;
+use crate::interface::gabarit::couche;
 use crate::lancement::Lancement;
+use crate::options::elements::{ECHELLE, Masquage};
 
 fn menu(b: &Banc) -> &Menu {
     b.monde().resource()
@@ -24,8 +28,12 @@ fn changer(b: &mut Banc, l: Ligne, plus: bool, quand: &str) {
 }
 
 /// Tous les réglages à curseur.
-fn reglages(b: &Banc) -> (Graphismes, Volumes, Accessibilite) {
-    (*b.monde().resource(), *b.monde().resource(), *b.monde().resource())
+fn reglages(b: &Banc) -> (Graphismes, Volumes, Elements, Accessibilite) {
+    (*b.monde().resource(), *b.monde().resource(), elements(b).clone(), *b.monde().resource())
+}
+
+fn elements(b: &Banc) -> &Elements {
+    b.monde().resource()
 }
 
 /// Les touches de chaque action.
@@ -51,6 +59,7 @@ fn chaque_reglage_se_change_et_se_rend() {
             (Onglet::Graphismes, "graphismes", Reglage::TOUS.map(Ligne::Graphisme).to_vec()),
             (Onglet::Effets, "effets", Effet::TOUS.map(Ligne::Effet).to_vec()),
             (Onglet::Son, "son", Curseur::TOUS.map(Ligne::Son).to_vec()),
+            (Onglet::Interface, "interface", Element::TOUS.map(Ligne::Element).to_vec()),
             (Onglet::Accessibilite, "accessibilité", ReglageAcces::TOUS.map(Ligne::Acces).to_vec()),
         ];
         for (voulu, quand, lignes) in onglets {
@@ -73,6 +82,43 @@ fn chaque_reglage_se_change_et_se_rend() {
             assert_eq!(reglages(&b), defaut, "{quand}, par défaut");
         }
         b.dessiner(2, "par défaut");
+    });
+}
+
+/// Chaque case cache son élément, le curseur se tire d'un bout à l'autre, et « Rétablir » rend tout.
+#[test]
+fn les_elements_se_cachent_se_tirent_et_se_retablissent() {
+    dans_un_fil(|| {
+        let mut b = en_partie();
+        let quand = "interface";
+        onglet(&mut b, Onglet::Interface, quand);
+        let coches = |b: &Banc| {
+            let calques = *b.monde().resource::<Calques>();
+            let coche = |e: &Element| couche(*e).map_or(elements(b).coche(*e), |c| calques.allumee(c));
+            Element::TOUS.into_iter().filter(coche).collect::<Vec<_>>()
+        };
+        assert_eq!(coches(&b), Element::TOUS, "tout est montré par défaut");
+        let sans_case = |e: &Element| e.masquage() == Masquage::Jamais;
+        for e in Element::TOUS.into_iter().filter(|e| !sans_case(e)) {
+            b.presser(|c: &Clic| matches!(c, Clic::Montrer(x) if *x == e), quand);
+        }
+        assert_eq!(coches(&b), Element::TOUS.into_iter().filter(sans_case).collect::<Vec<_>>());
+        b.dessiner(2, "tout est caché derrière le menu");
+
+        let e = Element::Selection;
+        for (cote, voulue) in [(-1.0, ECHELLE.0), (1.0, ECHELLE.1)] {
+            let w = b.app.world_mut();
+            let mut pistes = w.query::<(&Piste, &UiGlobalTransform, &ComputedNode)>();
+            let (_, t, n) = pistes.iter(w).find(|(p, ..)| p.0 == e).unwrap();
+            // Lâchée hors de la piste, la poignée est au bout.
+            let (milieu, bout) = (t.translation, Vec2::new(cote * n.size().x, 0.0));
+            b.glisser(MouseButton::Left, [milieu, milieu + bout], quand);
+            assert_eq!(elements(&b).echelle(e), voulue);
+        }
+        b.presser(|c: &Clic| matches!(c, Clic::ParDefaut), quand);
+        assert_eq!(*elements(&b), Elements::default());
+        assert_eq!(coches(&b), Element::TOUS, "les calques aussi");
+        assert!(menu(&b).ouvert);
     });
 }
 

@@ -10,6 +10,7 @@
 //! joueur y imprime, appris quand il les presse ([`Touches::etiquette`]).
 
 pub mod effets;
+pub mod elements;
 pub(crate) mod reglages;
 
 use std::collections::BTreeMap;
@@ -55,6 +56,7 @@ pub enum Action {
     Previsions,
     Organigramme,
     Territoires,
+    Tutoriels,
     Cinema,
     Capture,
     SuivreUnite,
@@ -73,7 +75,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 42] = [
+    pub const TOUTES: [Action; 43] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -109,6 +111,7 @@ impl Action {
         Action::Previsions,
         Action::Organigramme,
         Action::Territoires,
+        Action::Tutoriels,
         Action::Cinema,
         Action::CameraDeCombat,
         Action::Capture,
@@ -154,6 +157,7 @@ impl Action {
             Action::Previsions => "previsions",
             Action::Organigramme => "organigramme",
             Action::Territoires => "territoires",
+            Action::Tutoriels => "tutoriels",
             Action::Cinema => "cinema",
             Action::Capture => "capture",
             Action::SuivreUnite => "suivre-unite",
@@ -202,6 +206,7 @@ impl Action {
             Action::Previsions => "Prévisions (météo, marées, lune)",
             Action::Organigramme => "Organigramme (formations)",
             Action::Territoires => "Menu Territoires",
+            Action::Tutoriels => "Tutoriels",
             Action::Cinema => "Mode cinéma (masquer l'interface)",
             Action::Capture => "Capture d'écran",
             Action::SuivreUnite => "Caméra : suivre l'unité choisie",
@@ -251,6 +256,7 @@ impl Action {
             Action::Previsions => (F8, None),
             Action::Organigramme => (F9, None),
             Action::Territoires => (F10, None),
+            Action::Tutoriels => (F11, None),
             Action::Cinema => (KeyH, None),
             Action::Capture => (F12, None),
             Action::SuivreUnite => (KeyJ, None),
@@ -479,7 +485,7 @@ impl Touches {
     /// Touches d'une action à l'écran : « ↑ ou Z », « — » sans touche.
     pub fn texte(&self, a: Action) -> String {
         let v: Vec<String> = self.de(a).iter().flatten().map(|k| self.etiquette(*k)).collect();
-        if v.is_empty() { "—".to_owned() } else { v.join(" ou ") }
+        if v.is_empty() { "aucune".to_owned() } else { v.join(" ou ") }
     }
 
     /// Fichier de préférences : son format, une ligne par action dont le joueur a changé les touches (`id = Code Code` ;
@@ -1008,7 +1014,7 @@ mod tests {
         assert_eq!(t.donner(Action::Tenir, 0, KeyCode::KeyB), Some(Action::Debarquer));
         assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyB), None]);
         assert_eq!(t.de(Action::Debarquer), [None, None]);
-        assert_eq!(t.texte(Action::Debarquer), "—");
+        assert_eq!(t.texte(Action::Debarquer), "aucune");
         // Dans la même action, d'une case à l'autre : pas de conflit à signaler.
         assert_eq!(t.donner(Action::CameraAvant, 0, KeyCode::KeyW), None);
         assert_eq!(t.de(Action::CameraAvant), [Some(KeyCode::KeyW), None]);
@@ -1044,7 +1050,7 @@ mod tests {
             format!("{} = {}\n", a.id(), codes.join(" "))
         };
         // Venues après lui, il ne les a pas.
-        let recentes = [Action::Territoires, Action::Monter, Action::Decharger];
+        let recentes = [Action::Territoires, Action::Tutoriels, Action::Monter, Action::Decharger];
         let garde = |a: &Action| !recentes.contains(a) && !changees.lines().any(|l| l.starts_with(a.id()));
         Action::TOUTES.into_iter().filter(garde).map(ligne).chain([changees.to_owned()]).collect()
     }

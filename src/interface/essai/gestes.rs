@@ -306,7 +306,7 @@ fn un_clic_donne_a_l_ordre_sa_cible() {
         // Personne n'est armé pour chercher des zombies : la touche dit pourquoi elle ne fait rien.
         situer(&mut b, Affichage::Commandement, &[1, 2, 3], "sécuriser");
         presser_touche(&mut b, Action::Securiser, "sécuriser");
-        assert!(!saisie(&b).en_saisie() && annonce(&b).starts_with("Aucune unité choisie n'est armée"));
+        assert!(!saisie(&b).en_saisie() && annonce(&b).starts_with("Il faut des unités armées"));
         let parti = donner(&mut b, &[1, 2, 3, 4], |b| armer(b, Saisir::Securiser), sol(), "sécuriser");
         verifier(&parti, &[1, 2, 3, 4], |c| matches!(c, Consigne::Securiser { zone } if ici(sol())(zone)));
 
@@ -562,7 +562,7 @@ fn les_vols_refuses_se_disent() {
         b.attendre("vols refusés", |w| noms.iter().all(|n| w.resource::<Toast>().texte.contains(n)));
         let raison = pistes::en_clair(RefusVol::Emplacement);
         let dit = annonce(&b);
-        assert!(dit.starts_with("Ordre refusé — ") && dit.matches(raison).count() == 1, "{dit}");
+        assert!(dit.starts_with("Ordre refusé. ") && dit.matches(raison).count() == 1, "{dit}");
         b.images(2, "vols refusés");
     });
 }

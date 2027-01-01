@@ -29,6 +29,7 @@ use crate::cinema::Cinema;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
 use crate::options::effets::Effet;
+use crate::options::elements::{Element, Elements};
 use crate::options::reglages::{self, Regler, ReglerTouche};
 use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, PAS_ECHELLE, PAS_NUIT, RELIEF, Touches, VOLUME_PAS, Volumes,
@@ -36,6 +37,8 @@ use crate::options::{
 };
 use crate::prechargement::{Prechargement, PrechargementPlugin};
 use crate::reseau::Requetes;
+
+mod elements;
 
 /// Œuvres par page de l'onglet Crédits.
 const PAR_PAGE: usize = 12;
@@ -78,6 +81,8 @@ enum Onglet {
     Graphismes,
     Effets,
     Son,
+    /// Échelle et présence de chaque élément de l'écran de jeu ([`elements`]).
+    Interface,
     Accessibilite,
     Touches,
     /// En partie seulement ([`super::telechargement`]).
@@ -211,12 +216,14 @@ impl ReglageAcces {
     }
 }
 
-/// Une ligne à curseur du menu : un réglage graphique, un effet, un volume, un réglage d'accessibilité.
+/// Une ligne à curseur du menu : un réglage graphique, un effet, un volume, l'échelle d'un élément de l'interface, un
+/// réglage d'accessibilité.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ligne {
     Graphisme(Reglage),
     Effet(Effet),
     Son(Curseur),
+    Element(Element),
     Acces(ReglageAcces),
 }
 
@@ -400,6 +407,8 @@ enum Clic {
     Case(Action, usize),
     Moins(Ligne),
     Plus(Ligne),
+    /// Case d'un élément de l'interface : le montre ou le cache.
+    Montrer(Element),
     /// Page précédente (`false`) ou suivante (`true`) des crédits.
     Page(bool),
     ParDefaut,
@@ -449,6 +458,7 @@ impl Plugin for OptionsPlugin {
             .add_systems(Update, (appliquer, super::acces::appliquer))
             .add_systems(PostUpdate, super::acces::contraster.before(bevy::ui::UiSystems::Prepare));
         if self.jeu {
+            reglages::brancher::<Elements>(app);
             // Les clics du menu après ceux du jeu (qui ne tournent pas menu ouvert) : un clic
             // qui ferme le menu ne retombe pas sur un bouton du jeu dessous. Avant les polices.
             app.add_plugins(PrechargementPlugin)
@@ -465,7 +475,7 @@ impl Plugin for OptionsPlugin {
                 .add_systems(Update, charger_credits)
                 .add_systems(
                     PostUpdate,
-                    (cliquer, super::telechargement::cliquer, capturer, dessiner, etiquettes)
+                    (cliquer, elements::tirer, super::telechargement::cliquer, capturer, dessiner, etiquettes)
                         .chain()
                         .before(crate::app::apply_font),
                 );
@@ -473,10 +483,10 @@ impl Plugin for OptionsPlugin {
     }
 }
 
-/// Condition des clics du jeu : le menu est fermé (`cursor_over` ne voit pas ce qui recouvre
+/// Condition des clics du jeu : ni le menu ni l'écran des tutoriels ne le couvre (`cursor_over` ne voit pas ce qui recouvre
 /// un nœud : sans elle, un clic dans le menu irait aussi au bouton du jeu dessous).
-pub fn menu_ferme(m: Res<Menu>) -> bool {
-    !m.ouvert
+pub fn menu_ferme(m: Res<Menu>, tutoriels: Option<Res<super::tutoriels::lecture::Lecture>>) -> bool {
+    !m.ouvert && !tutoriels.is_some_and(|t| t.ouvert)
 }
 
 /// Le menu est ouvert.
@@ -583,7 +593,8 @@ pub(super) fn echap(
     pose: Res<crate::constructions::Pose>,
     (patrouillage, trace): (Res<Patrouillage>, Res<super::parcours::Trace>),
     (suivi, cinema): (Res<Suivi>, Res<Cinema>),
-    barre: Res<super::barre::MenuOuvert>,
+    (barre, affichage): (Res<super::barre::MenuOuvert>, Res<super::Affichage>),
+    ciblage: Option<Res<super::dissuasion::Ciblage>>,
     serveur: Res<ServeurRes>,
 ) {
     if !clavier.just_pressed(KeyCode::Escape) {
@@ -604,7 +615,9 @@ pub(super) fn echap(
             || saisie.fret.is_some()
             || saisie.contenu.is_some()
             || saisie.choisir_depot
-            || pose.outil != crate::constructions::Outil::Aucun
+            // Gardé en main sous un autre affichage, un outil ne fait rien, et Échap ne l'ôte pas.
+            || (*affichage == super::Affichage::Construction && pose.outil != crate::constructions::Outil::Aucun)
+            || ciblage.is_some_and(|c| c.actif())
             || patrouillage.actif
             || trace.en_cours()
             || suivi.0.is_some()
@@ -649,6 +662,7 @@ struct Reglages<'w> {
     graphismes: Res<'w, Graphismes>,
     volumes: Res<'w, Volumes>,
     acces: Res<'w, Accessibilite>,
+    elements: elements::ReglagesElements<'w>,
     regler_graphismes: MessageWriter<'w, Regler<Graphismes>>,
     regler_volumes: MessageWriter<'w, Regler<Volumes>>,
     regler_acces: MessageWriter<'w, Regler<Accessibilite>>,
@@ -674,6 +688,7 @@ impl Reglages<'_> {
                 c.changer(&mut v, sens);
                 self.regler_volumes.write(Regler(v));
             }
+            Ligne::Element(e) => self.elements.changer(e, sens),
             Ligne::Acces(r) => {
                 let mut a = *self.acces;
                 r.changer(&mut a, sens);
@@ -696,6 +711,7 @@ impl Reglages<'_> {
             Onglet::Son => {
                 self.regler_volumes.write(Regler(Volumes::default()));
             }
+            Onglet::Interface => self.elements.retablir(),
             Onglet::Accessibilite => {
                 self.regler_acces.write(Regler(Accessibilite::default()));
             }
@@ -743,13 +759,14 @@ fn cliquer(
         Clic::Case(a, case) => {
             menu.capture = Some((a, case));
             menu.message = format!(
-                "« {} », touche {} : appuyez sur la touche voulue (Retour arrière : vider la case, Échap : annuler).",
+                "« {} », touche {} : appuyez sur une touche (Retour arrière : vider, Échap : annuler).",
                 a.nom(),
                 case + 1
             );
         }
         Clic::Moins(l) => reglages.changer(l, -1),
         Clic::Plus(l) => reglages.changer(l, 1),
+        Clic::Montrer(e) => reglages.elements.basculer(e),
         Clic::ParDefaut if matches!(menu.onglet, Onglet::Donnees | Onglet::Credits) => {}
         Clic::ParDefaut => {
             reglages.par_defaut(menu.onglet);
@@ -793,8 +810,7 @@ fn capturer(
             None => format!("« {nom} » va à « {} ».", a.nom()),
         };
     } else {
-        menu.message =
-            "Cette touche est réservée (Échap, Entrée, Maj, Ctrl, Alt…) : choisissez-en une autre.".to_owned();
+        menu.message = "Cette touche est réservée : choisissez-en une autre.".to_owned();
         return;
     }
     menu.capture = None;
@@ -820,13 +836,14 @@ pub(super) fn bouton(clic: impl Component, libelle: String, largeur: f32, actif:
     )
 }
 
-/// Essai (`LBDF_OPTIONS=graphismes`, `effets`, `son`, `accessibilite`, `touches`, `donnees` ou `credits`) : le menu
-/// ouvert dès le lancement, sur cet onglet.
+/// Essai (`LBDF_OPTIONS=graphismes`, `effets`, `son`, `interface`, `accessibilite`, `touches`, `donnees` ou `credits`) :
+/// le menu ouvert dès le lancement, sur cet onglet.
 fn essai(mut menu: ResMut<Menu>, mut touches: MessageWriter<ReglerTouche>) {
     let onglet = match std::env::var("LBDF_OPTIONS").as_deref() {
         Ok("graphismes") => Onglet::Graphismes,
         Ok("effets") => Onglet::Effets,
         Ok("son") => Onglet::Son,
+        Ok("interface") => Onglet::Interface,
         Ok("accessibilite") => Onglet::Accessibilite,
         Ok("touches") => Onglet::Touches,
         Ok("donnees") => Onglet::Donnees,
@@ -879,7 +896,9 @@ fn poser(mut commands: Commands) {
                     ))
                     .with_children(|i| {
                         i.spawn((TitreMenu, titre("Options", 32.0)));
-                        i.spawn((OngletsMenu, Node { column_gap: px(8), flex_shrink: 0.0, ..default() }));
+                        // Larges comme leur nom ; en OpenDyslexic, sur deux rangées.
+                        let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(6), ..default() };
+                        i.spawn((OngletsMenu, Node { flex_shrink: 0.0, ..rangee }));
                         let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(7), ..default() };
                         super::defilement::poser_options(i, lignes, ContenuMenu);
                         i.spawn((MessageMenu, texte("", 18.0, AMI)));
@@ -908,7 +927,7 @@ fn dessiner(
     mut montre: Local<Option<(Onglet, usize)>>,
     mut textes: Query<(&mut Text, Has<TitreMenu>), TexteMenu>,
     serveur: Res<ServeurRes>,
-    (prechargement, ici): (Res<Prechargement>, super::telechargement::Ici),
+    (prechargement, ici, elements): (Res<Prechargement>, super::telechargement::Ici, elements::Etat),
 ) {
     let polices_changees = polices.as_ref().is_some_and(|p| p.is_changed());
     if !(menu.is_changed()
@@ -918,6 +937,7 @@ fn dessiner(
         || volumes.is_changed()
         || acces.is_changed()
         || (menu.onglet == Onglet::Donnees && prechargement.is_changed())
+        || (menu.onglet == Onglet::Interface && elements.change())
         || polices_changees)
     {
         return;
@@ -948,41 +968,13 @@ fn dessiner(
     }
     // Boutons du bas : selon qu'on est en partie, au menu principal, ou dans les crédits.
     if let Ok(b) = boutons.single() {
-        commands.entity(b).with_children(|b| {
-            if !matches!(menu.onglet, Onglet::Donnees | Onglet::Credits) {
-                b.spawn(bouton(Clic::ParDefaut, "Par défaut".to_owned(), 0.0, false));
-            }
-            b.spawn(bouton(Clic::Fermer, "Fermer (Échap)".to_owned(), 0.0, false));
-            b.spawn(Node { flex_grow: 1.0, ..default() });
-            if serveur.au_menu() {
-                if !credits_seuls {
-                    b.spawn(bouton(Clic::ViderCache, "Vider le cache".to_owned(), 0.0, false));
-                }
-            } else {
-                b.spawn(bouton(Clic::QuitterVersMenu, "Quitter vers le menu".to_owned(), 0.0, false));
-                b.spawn(bouton(Clic::Quitter, "Quitter le jeu".to_owned(), 0.0, false));
-            }
-        });
+        commands.entity(b).with_children(|b| boutons_du_bas(b, menu.onglet, serveur.au_menu()));
     }
     // Les crédits n'ont pas d'onglets (ils ne s'ouvrent que du menu principal).
     if let Ok(o) = onglets.single()
         && !credits_seuls
     {
-        commands.entity(o).with_children(|o| {
-            for (onglet, nom) in [
-                (Onglet::Graphismes, "Graphismes"),
-                (Onglet::Effets, "Effets"),
-                (Onglet::Son, "Son"),
-                (Onglet::Accessibilite, "Accessibilité"),
-                (Onglet::Touches, "Touches"),
-                (Onglet::Donnees, "Données"),
-            ] {
-                if onglet == Onglet::Donnees && serveur.au_menu() {
-                    continue;
-                }
-                o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 160.0, menu.onglet == onglet));
-            }
-        });
+        commands.entity(o).with_children(|o| choix_de_l_onglet(o, menu.onglet, serveur.au_menu()));
     }
     let Ok((c, mut defilement)) = contenu.single_mut() else { return };
     // Une autre page se lit du haut.
@@ -993,6 +985,7 @@ fn dessiner(
         Onglet::Graphismes => graphismes_(c, &graphismes),
         Onglet::Effets => effets_(c, &graphismes, acces.epilepsie),
         Onglet::Son => son_(c, &volumes),
+        Onglet::Interface => elements::onglet(c, &elements),
         Onglet::Accessibilite => {
             acces_(c, &acces, polices.as_ref().is_some_and(|p| p.dyslexie_absente));
         }
@@ -1000,6 +993,42 @@ fn dessiner(
         Onglet::Donnees => super::telechargement::onglet(c, &prechargement, &ici),
         Onglet::Credits => credits_(c, &credits, menu.page),
     });
+}
+
+/// Boutons du bas, l'onglet `actuel` ouvert ; `au_menu` : pas encore en partie.
+fn boutons_du_bas(b: &mut ChildSpawnerCommands, actuel: Onglet, au_menu: bool) {
+    if !matches!(actuel, Onglet::Donnees | Onglet::Credits) {
+        let mot = if actuel == Onglet::Interface { "Rétablir" } else { "Par défaut" };
+        b.spawn(bouton(Clic::ParDefaut, mot.to_owned(), 0.0, false));
+    }
+    b.spawn(bouton(Clic::Fermer, "Fermer (Échap)".to_owned(), 0.0, false));
+    b.spawn(Node { flex_grow: 1.0, ..default() });
+    if au_menu {
+        if actuel != Onglet::Credits {
+            b.spawn(bouton(Clic::ViderCache, "Vider le cache".to_owned(), 0.0, false));
+        }
+    } else {
+        b.spawn(bouton(Clic::QuitterVersMenu, "Quitter vers le menu".to_owned(), 0.0, false));
+        b.spawn(bouton(Clic::Quitter, "Quitter le jeu".to_owned(), 0.0, false));
+    }
+}
+
+/// Les onglets, `actuel` en évidence.
+fn choix_de_l_onglet(o: &mut ChildSpawnerCommands, actuel: Onglet, au_menu: bool) {
+    for (onglet, nom) in [
+        (Onglet::Graphismes, "Graphismes"),
+        (Onglet::Effets, "Effets"),
+        (Onglet::Son, "Son"),
+        (Onglet::Interface, "Interface utilisateur"),
+        (Onglet::Accessibilite, "Accessibilité"),
+        (Onglet::Touches, "Touches"),
+        (Onglet::Donnees, "Données"),
+    ] {
+        if onglet == Onglet::Donnees && au_menu {
+            continue;
+        }
+        o.spawn(bouton(Clic::Onglet(onglet), nom.to_owned(), 0.0, actuel == onglet));
+    }
 }
 
 /// Demande `ATTRIBUTIONS.md` à la première ouverture de l'onglet Crédits.
@@ -1075,7 +1104,7 @@ fn ligne(c: &mut ChildSpawnerCommands, nom: &str, valeur: String, note: &str, l:
 
 /// Onglet Graphismes : un réglage par ligne, appliqué tout de suite.
 fn graphismes_(c: &mut ChildSpawnerCommands, g: &Graphismes) {
-    c.spawn(texte("Chaque réglage s'applique tout de suite et reste d'une partie à l'autre.", 18.0, DOUX));
+    c.spawn(texte("Chaque réglage s'applique tout de suite.", 18.0, DOUX));
     for r in Reglage::TOUS {
         ligne(c, r.nom(), r.valeur(g), r.note(g), Ligne::Graphisme(r));
     }
@@ -1083,7 +1112,7 @@ fn graphismes_(c: &mut ChildSpawnerCommands, g: &Graphismes) {
 
 /// Onglet Effets : un effet du rendu par ligne, allumé ou éteint.
 fn effets_(c: &mut ChildSpawnerCommands, g: &Graphismes, epilepsie: bool) {
-    c.spawn(texte("Chaque effet s'éteint à part : si le jeu ralentit, commencez par ceux qui coûtent.", 18.0, DOUX));
+    c.spawn(texte("Si le jeu ralentit, éteignez d'abord les effets qui coûtent le plus.", 18.0, DOUX));
     for e in Effet::TOUS {
         let valeur = if g.effets.a(e) { "Oui" } else { "Non" }.to_owned();
         ligne(c, e.nom(), valeur, e.note(g.ombres, epilepsie), Ligne::Effet(e));
@@ -1110,11 +1139,7 @@ fn acces_(c: &mut ChildSpawnerCommands, a: &Accessibilite, dyslexie_absente: boo
 
 /// Onglet Touches : deux colonnes d'actions, deux cases chacune.
 fn touches_(c: &mut ChildSpawnerCommands, t: &Touches, capture: Option<(Action, usize)>) {
-    c.spawn(texte(
-        "Clic sur une case, puis la touche voulue. Échap, Entrée, Maj, Alt et la souris ne se changent pas.",
-        18.0,
-        DOUX,
-    ));
+    c.spawn(texte("Cliquez sur une case, puis appuyez sur une touche.", 18.0, DOUX));
     let moitie = Action::TOUTES.len().div_ceil(2);
     c.spawn(Node { column_gap: px(28), ..default() }).with_children(|cols| {
         for colonne in Action::TOUTES.chunks(moitie) {
@@ -1132,7 +1157,7 @@ fn touches_(c: &mut ChildSpawnerCommands, t: &Touches, capture: Option<(Action, 
                                     let libelle = match (attendue, k) {
                                         (true, _) => "…".to_owned(),
                                         (false, Some(k)) => t.etiquette(k),
-                                        (false, None) => "—".to_owned(),
+                                        (false, None) => String::new(),
                                     };
                                     l.spawn(bouton(Clic::Case(a, case), libelle, 112.0, attendue));
                                 }

@@ -330,7 +330,7 @@ fn batir(
             continue;
         }
         let pieces = exemples::batiment(id)
-            .and_then(|(b, lieux, departement)| crate::terrain::modele(b, &lieux, affichage.style(departement)))
+            .and_then(|(b, vocation, departement)| crate::terrain::modele(b, vocation, affichage.style(departement)))
             .map(|pieces| {
                 let boites = pieces.iter().flatten().map(|m| match m.attribute(Mesh::ATTRIBUTE_POSITION) {
                     Some(VertexAttributeValues::Float32x3(p)) => boite(p.iter()),

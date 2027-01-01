@@ -182,7 +182,7 @@ pub(crate) fn fiche_de(
 
 /// Rang du lieu de la carte qu'est ce bâtiment.
 fn lieu(lieux: &CarteLieux, b: &Connu) -> Option<usize> {
-    lieux.du_batiment(b.centre, b.mairie, |p| b.contient(p))
+    lieux.du_batiment(b.centre, b.mairie, |p| b.est_le_lieu(p))
 }
 
 /// La fiche d'un bâtiment, ou celle du lieu qu'il est, par sa `categorie`.
@@ -377,7 +377,8 @@ impl Accueil {
         match self {
             Accueil::Abri => u.vehicule.is_none() && arret,
             Accueil::Hopital => u.sante.is_some_and(|x| x.etat & (S_GRAVE | S_OPERE) != 0),
-            Accueil::Atelier => u.vehicule.is_some_and(|v| v.perte > 0) && arret,
+            // Une épave ne se répare plus.
+            Accueil::Atelier => u.vehicule.is_some_and(|v| (1..u8::MAX).contains(&v.perte)) && arret,
         }
     }
 }
@@ -438,10 +439,12 @@ fn accueillis(m: Monde, c: &Catalogue, v: &Vue, t: &TypeConstruction) -> Option<
 }
 
 /// Ceux que prend la construction `v`, comme les compte le serveur : chacun, par numéro, au site de la même sorte le plus
-/// proche où il reste une place.
+/// proche où il reste une place. Un hôpital opère d'abord le plus mal en point, ce que nous ne savons pas : tous ceux qui
+/// l'attendent comptent, lits pris ou non.
 fn repartis<'a>(s: &'a ClientState, c: &Catalogue, a: Accueil, v: &Vue) -> Vec<&'a UniteVue> {
     let sites = vues(s, v.pos, VOISINAGE).into_iter().filter(Vue::batie).filter_map(|x| {
         let (sorte, places, rayon) = accueil(c.constructions().get(usize::from(x.genre))?)?;
+        let places = if a == Accueil::Hopital { u16::MAX } else { places };
         (sorte == a).then_some((x.numero, x.pos, places, rayon))
     });
     let mut sites: Vec<(u32, Pos, u16, f32)> = sites.collect();

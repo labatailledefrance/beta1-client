@@ -6,10 +6,12 @@ use beta1_common::affichage::{HABITATS, Style};
 use beta1_common::tile::sections::Building;
 
 use super::corps::{Corps, Cote, PARTI, Parti, Sens};
+use super::lieux;
 use super::matiere::{Fini, Mat, fini};
 use super::ouvertures::{Etat, Fen, Ouv, Pan, etat, hauteur, marches, pan, socle, travees};
 use super::toits::{Aile, Plan, Rect, Toiture};
 use super::trousse::{P2, Trousse, aretes};
+use super::vocation::Vocation;
 use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, facade, hacher, teinte, varier};
 
 /// Modèle d'un bâtiment.
@@ -37,6 +39,8 @@ pub enum Famille {
     Tribune,
     /// Mairie.
     Mairie,
+    /// Autre lieu à occuper : gare, port, hôpital, base…
+    Lieu(Vocation),
     /// Église.
     Eglise,
     /// Chapelle.
@@ -97,11 +101,15 @@ const NATURES: [Famille; 13] = [
 ];
 
 impl Famille {
-    /// Famille d'un bâtiment ; `plat` : la BD TOPO lui donne un toit-terrasse ; `mairie` : la tile y
-    /// place une mairie.
-    pub fn new(b: &Building, c: &Corps<'_>, plat: bool, mairie: bool) -> Famille {
+    /// Famille d'un bâtiment ; `plat` : la BD TOPO lui donne un toit-terrasse ; `vocation` : le lieu à occuper qu'il
+    /// sert, dont il a le modèle quoi qu'en dise la BD TOPO.
+    pub fn new(b: &Building, c: &Corps<'_>, plat: bool, vocation: Option<Vocation>) -> Famille {
         if let Some(f) = Famille::de_nature(b.nature) {
             return f;
+        }
+        let mairie = vocation == Some(Vocation::Mairie);
+        if let Some(v) = vocation.filter(|_| !mairie) {
+            return Famille::Lieu(v);
         }
         let s = c.surface();
         if b.light && !(b.usage1 == AGRICOLE && s >= ETABLE) {
@@ -151,6 +159,7 @@ impl Famille {
             Famille::Silo => ("Silo", "silo"),
             Famille::Tribune => ("Tribune", "gymnase"),
             Famille::Mairie => ("Mairie", "mairie"),
+            Famille::Lieu(v) => v.fiche(),
             Famille::Eglise => ("Église", "eglise"),
             Famille::Chapelle => ("Chapelle", "chapelle"),
             Famille::Monument => ("Monument", "arc-de-triomphe"),
@@ -232,6 +241,7 @@ impl Teintes {
             Famille::Serre => [fini(Mat::Verre, VERRE); 2],
             Famille::Phare => [taille(0xdedcd4), uni(0xa83c34)],
             Famille::Moulin => [fini(Mat::Enduit, 0xdcd6c8), fini(Mat::Ardoise, 0x77695a)],
+            Famille::Lieu(v) => lieux::teintes(v),
             _ => return None,
         })
     }
@@ -350,7 +360,10 @@ fn parti(f: Famille, c: &Corps<'_>) -> Parti {
             Parti { pente: 0.6, bornes: [0.35, 0.9], croupe: croupe(0.0, 0.75), deb: 0.42, debp: 0.42, ..base }
         }
         Famille::Habitat(ATLANTIQUE) => Parti { pente: 0.7, deb: 0.3, debp: 0.25, ..base },
-        Famille::Mairie => Parti { pente: 0.75, bornes: [0.5, 1.3], croupe: croupe(0.0, 0.85), deb: 0.45, ..base },
+        Famille::Mairie | Famille::Lieu(Vocation::Gare) => {
+            Parti { pente: 0.75, bornes: [0.5, 1.3], croupe: croupe(0.0, 0.85), deb: 0.45, ..base }
+        }
+        Famille::Lieu(_) => Parti { pente: 0.22, bornes: [0.1, 0.8], deb: 0.3, ..base },
         Famille::Commerce | Famille::Sportif => Parti { pente: 0.14, bornes: [0.08, 0.4], deb: 0.35, ..base },
         Famille::Industriel => Parti { pente: 0.22, bornes: [0.1, 0.8], deb: 0.3, ..base },
         Famille::Agricole => Parti { pente: 0.36, bornes: [0.2, 0.9], deb: 0.6, debp: 0.45, ..base },
@@ -365,6 +378,9 @@ fn parti(f: Famille, c: &Corps<'_>) -> Parti {
         _ => base,
     }
 }
+
+/// Profondeur (m) au-delà de laquelle une gare est moderne, sous une terrasse : ses combles feraient une montagne.
+const COMBLES_MAX: f32 = 18.0;
 
 /// Toit d'un bâtiment, le même de près et de loin ; `plat` : toit-terrasse.
 pub fn toiture(f: Famille, c: &Corps<'_>, plat: bool) -> Toiture {
@@ -382,11 +398,13 @@ pub fn toiture(f: Famille, c: &Corps<'_>, plat: bool) -> Toiture {
         Famille::Annexe if !plat && (c.surface() < 34.0 || c.dz.is_none_or(|d| d < 0.9)) => {
             return appentis(c);
         }
-        Famille::Industriel if !plat => {
+        Famille::Lieu(Vocation::Gare) if c.largeur().min(c.profondeur()) <= COMBLES_MAX => {}
+        Famille::Industriel | Famille::Lieu(Vocation::Armement) if !plat => {
             if let Some(t) = sheds(c) {
                 return t;
             }
         }
+        Famille::Lieu(_) => return Toiture::plate(h),
         _ => {}
     }
     let terrasse = plat && !matches!(f, Famille::Agricole | Famille::Legere | Famille::Eglise | Famille::Chapelle);
@@ -703,7 +721,8 @@ pub(super) mod tests {
         use Famille::{Agricole, Annexe, Commerce, Habitat, Industriel, Legere, Mairie, Sportif};
         let activites = [Commerce, Industriel, Agricole, Sportif, Annexe, Legere, Mairie];
         let habitats = (0..HABITATS.len() as u8).map(Habitat);
-        for f in NATURES.into_iter().chain(activites).chain(habitats) {
+        let lieux = Vocation::TOUTES.into_iter().map(Famille::Lieu);
+        for f in NATURES.into_iter().chain(activites).chain(habitats).chain(lieux) {
             let (nom, id) = f.fiche();
             assert!(!nom.is_empty() && crate::exemples::BATIMENTS.iter().any(|b| b.id == id), "{f:?} : « {id} »");
         }

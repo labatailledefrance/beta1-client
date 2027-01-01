@@ -42,6 +42,7 @@ use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, StateRes, VueRes}
 use crate::charte::{AMI, PAPIER, ZOMBIE};
 use crate::interface::Affichage;
 use crate::modeles_vehicules::{self, Modeles};
+use crate::options::elements::Element;
 use crate::rendu::{MATIERE_PEINTE, MATIERE_TERRE, MATIERE_TOILE, MatModele, mat_modele};
 use crate::reseau::Requetes;
 use crate::terrain::Terrain;
@@ -499,7 +500,7 @@ impl<'a> APoser<'a> {
         };
         self.voisins
             .iter()
-            .filter(|v| v.genre == self.genre && v.niveau + 1 < self.t.niveaux)
+            .filter(|v| v.genre == self.genre && v.niveau + 1 < self.t.niveaux && !v.a_demonter())
             .filter(|v| self.type_de(v).is_some_and(|tv| Emprise::de(tv, v.pos, v.cap).contient(p, 0.0)))
             .filter(|v| !couvert(v))
             .max_by_key(|v| (v.niveau, v.numero))
@@ -620,6 +621,7 @@ pub(crate) fn valider_ligne(
             let dessous = faits
                 .iter()
                 .filter(|w| w.genre == premier.genre && w.cap == premier.cap && w.niveau + 1 == premier.niveau)
+                .filter(|w| !w.a_demonter())
                 .filter(|w| w.pos.distance(c) < 0.5)
                 .min_by(|a, b| a.pos.distance(c).total_cmp(&b.pos.distance(c)));
             let pos = dessous.map_or(c, |w| w.pos);
@@ -1201,6 +1203,7 @@ pub(crate) fn pictogrammes(
     for rang in noeuds.iter().count()..bloques.len().min(PICTOGRAMMES) {
         commands.spawn((
             Pictogramme(rang),
+            Element::Icones,
             Node { position_type: PositionType::Absolute, display: Display::None, ..default() },
             GlobalZIndex(-2),
             children![crate::icones::noeud("chantiers", "materiaux", COTE_PICTOGRAMME)],
@@ -1213,7 +1216,7 @@ pub(crate) fn pictogrammes(
         });
         match place {
             Some((ecran, cause)) => {
-                let place = ecran / crate::accessibilite::echelle_ui();
+                let place = ecran / crate::accessibilite::echelle_de(Element::Icones);
                 crate::charte::placer(&mut n, place - Vec2::new(COTE_PICTOGRAMME / 2.0, COTE_PICTOGRAMME));
                 let voulue = crate::icones::Icone::de("chantiers", cause);
                 if let Some(&e) = enfants.first().filter(|e| icones.get(**e).is_ok_and(|i| *i != voulue)) {

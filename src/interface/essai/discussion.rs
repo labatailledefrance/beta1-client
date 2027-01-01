@@ -31,7 +31,7 @@ fn entree_(b: &mut Banc, quand: &str) {
 
 fn recevoir(b: &mut Banc, numero: u32, texte: &str, lieu: Option<Pos>) {
     let tick = b.monde().resource::<StateRes>().0.tick.unwrap();
-    let parole = Parole { numero, tick, auteur: "Marin".into(), texte: texte.into(), lieu };
+    let parole = Parole { numero, tick, auteur: "Marin".into(), couleur: 2, texte: texte.into(), lieu };
     b.envoyer(&ServerMessage::Paroles { paroles: vec![parole] });
     b.images(3, texte);
 }

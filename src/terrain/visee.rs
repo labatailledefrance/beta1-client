@@ -14,6 +14,8 @@ use crate::state::ClientState;
 const PLUS_HAUT: f32 = 120.0;
 /// Hauteur des gravats d'un bâtiment effondré (m).
 const GRAVATS: f32 = 2.0;
+/// Deux places à moins de cela (m) sont celles du même lieu : l'arrondi des tiles et de la carte.
+const MEME_PLACE: f32 = 2.0;
 
 /// Un bâtiment d'une tile chargée.
 pub(crate) struct Connu<'a> {
@@ -26,6 +28,8 @@ pub(crate) struct Connu<'a> {
     /// Sa hauteur, connue ou supposée (m).
     pub hauteur: f32,
     pub centre: Pos,
+    /// Place du lieu à occuper qu'il sert.
+    lieu: Option<Pos>,
     tile: TileId,
 }
 
@@ -33,6 +37,11 @@ impl Connu<'_> {
     /// `p` est dans son emprise.
     pub fn contient(&self, p: Pos) -> bool {
         contient(self.b, Pos { tile: self.tile, local: [0.0; 2] }.vector_to(p))
+    }
+
+    /// Le lieu placé en `p` est le sien : celui qu'il sert, sinon un lieu de son emprise.
+    pub fn est_le_lieu(&self, p: Pos) -> bool {
+        self.lieu.map_or_else(|| self.contient(p), |l| l.distance(p) <= MEME_PLACE)
     }
 }
 
@@ -151,6 +160,7 @@ impl Terrain {
             mairie: bati.est_mairie(rang as u32),
             hauteur: bati.repli.hauteur(b),
             centre: Pos { tile: t, local: bati.portees[rang].centre }.normalized(),
+            lieu: bati.lieu(rang as u32).map(|local| Pos { tile: t, local }),
             tile: t,
         })
     }
@@ -182,6 +192,27 @@ mod tests {
         assert_eq!(regard([25.0, -74.0], [25.0, 26.0]).touche(&MAISON, 8.0), None);
         // Devant elle, le sol est devant elle.
         assert_eq!(regard([15.0, -92.0], [15.0, 8.0]).touche(&MAISON, 8.0), None);
+    }
+
+    /// Cliquer le bâtiment d'un lieu, c'est cliquer le lieu, même si sa place est à côté (D-04).
+    #[test]
+    fn un_batiment_connait_le_lieu_qu_il_sert() {
+        use super::super::essais::tile_en;
+        use crate::batiments::tests::{bat, rect};
+        use crate::batiments::{Bati, LieuDit, Vocation};
+        let id = tile_en(146);
+        let place = |local| Pos { tile: id, local };
+        // Commerce et services : un lieu ne prend pas une maison voisine.
+        let hangar = |n, x| Building { usage1: 3, ..bat(n, rect(x, 0.0, 20.0, 12.0)) };
+        let mut d = super::super::decodage::tests::decodee(id);
+        let port = LieuDit { vocation: Vocation::Port, pos: [45.0, 40.0] };
+        d.bati = Some(Bati::new(vec![hangar(1, 40.0), hangar(2, 200.0)]).avec_lieux(&[], &[port]));
+        let mut t = Terrain::default();
+        t.tiles.insert(id, Tuile::prete(d, 0));
+        let [capitainerie, autre] = [1, 2].map(|n| t.batiment_connu(id, n, None).unwrap());
+        assert!(capitainerie.est_le_lieu(place([45.0, 40.0])) && !capitainerie.contient(place([45.0, 40.0])));
+        assert!(!capitainerie.est_le_lieu(place([50.0, 6.0])), "un autre lieu, dans son emprise");
+        assert!(autre.est_le_lieu(place([210.0, 6.0])) && !autre.est_le_lieu(place([45.0, 40.0])));
     }
 
     #[test]

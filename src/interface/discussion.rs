@@ -15,12 +15,14 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{MAX_TEXTE, Parole};
 
 use super::alertes::{Aller, Vers};
+use super::gabarit::Gabarit;
 use super::{Affichage, BANDEAU, Bloque, SourisSurInterface, SousBandeau, options};
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{GlobeRes, StateRes, VueRes, point_sous};
 use crate::charte::*;
-use crate::discussion::{Debit, LUE, Pseudo, ligne, message};
+use crate::discussion::{Debit, LUE, Pseudo, message, suite};
 use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, SorteEtiquettes};
+use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::terrain::Terrain;
@@ -56,6 +58,11 @@ pub(super) struct Saisie {
 }
 
 impl Saisie {
+    /// Le joueur écrit.
+    pub(super) fn ouverte(&self) -> bool {
+        self.ouverte
+    }
+
     /// Ouvre le champ, pour signaler `lieu` ou pour discuter.
     fn ouvrir(&mut self, lieu: Option<Pos>) {
         if lieu.is_some() || self.lieu.is_some() {
@@ -121,31 +128,33 @@ pub(super) fn poser(commands: &mut Commands) {
         width: px(LARGEUR),
         ..colonne()
     };
-    commands.spawn((Causerie, SousBandeau, racine, GlobalZIndex(DESSOUS))).with_children(|c| {
-        c.spawn((ListeParoles, colonne()));
-        c.spawn((
-            ChampParole,
-            Bloque,
-            RelativeCursorPosition::default(),
-            Node {
-                width: percent(100),
-                padding: UiRect::axes(px(8), px(4)),
-                border: UiRect::all(px(1)),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(ENCRE),
-            BorderColor::all(AMI),
-            children![(TexteParole, texte("", 18.0, PAPIER))],
-        ));
-        let aide = Node { padding: UiRect::axes(px(6), px(2)), column_gap: px(6), ..default() };
-        c.spawn((aide, BackgroundColor(PANNEAU))).with_children(|a| {
-            a.spawn(touche("Entrée"));
-            a.spawn(texte("discuter", 16.0, DOUX));
-            a.spawn(options::touche_action(Action::Signaler, "Q"));
-            a.spawn(texte("signaler un lieu", 16.0, DOUX));
-        });
-    });
+    commands.spawn((Causerie, Element::Discussion, SousBandeau(0.0), racine, GlobalZIndex(DESSOUS))).with_children(
+        |c| {
+            c.spawn((ListeParoles, colonne()));
+            c.spawn((
+                ChampParole,
+                Bloque,
+                RelativeCursorPosition::default(),
+                Node {
+                    width: percent(100),
+                    padding: UiRect::axes(px(8), px(4)),
+                    border: UiRect::all(px(1)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(ENCRE),
+                BorderColor::all(AMI),
+                children![(TexteParole, texte("", 18.0, PAPIER))],
+            ));
+            let aide = Node { padding: UiRect::axes(px(6), px(2)), column_gap: px(6), ..default() };
+            c.spawn((aide, BackgroundColor(PANNEAU))).with_children(|a| {
+                a.spawn(touche("Entrée"));
+                a.spawn(texte("discuter", 16.0, DOUX));
+                a.spawn(options::touche_action(Action::Signaler, "Q"));
+                a.spawn(texte("signaler un lieu", 16.0, DOUX));
+            });
+        },
+    );
 }
 
 /// Ce que vise le curseur.
@@ -241,30 +250,53 @@ pub(super) fn cliquer(
     }
 }
 
+/// Une ligne de la discussion.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Dite {
+    numero: u32,
+    auteur: String,
+    couleur: Color,
+    /// Ce qui suit le pseudo.
+    suite: String,
+    lieu: Option<Pos>,
+}
+
+impl From<&Parole> for Dite {
+    fn from(p: &Parole) -> Dite {
+        Dite { numero: p.numero, auteur: p.auteur.clone(), couleur: couleur(p), suite: suite(p), lieu: p.lieu }
+    }
+}
+
+/// Couleur du pseudo de qui parle : la sienne ; l'administrateur n'en a pas.
+fn couleur(p: &Parole) -> Color {
+    if p.couleur == 0 { PAPIER } else { crate::joueurs::couleur(p.couleur) }
+}
+
 /// Les lignes à montrer : les dernières, ou celles qu'on vient de dire si le champ est fermé.
-fn lignes(d: &crate::discussion::Discussion, tick: u64, ouverte: bool) -> Vec<(u32, String, Option<Pos>)> {
+fn lignes(d: &crate::discussion::Discussion, tick: u64, ouverte: bool) -> Vec<Dite> {
     let (secondes, combien) = if ouverte { (u64::MAX / 1_000, OUVERTE) } else { (LUE, FERMEE) };
     let dites: Vec<&Parole> = d.recentes(tick, secondes).collect();
-    dites[dites.len().saturating_sub(combien)..].iter().map(|p| (p.numero, ligne(p), p.lieu)).collect()
+    dites[dites.len().saturating_sub(combien)..].iter().map(|p| Dite::from(*p)).collect()
 }
 
 /// Montre les paroles et le champ ; la liste est refaite quand elle change.
 #[allow(clippy::type_complexity)]
 pub(super) fn montrer(
-    (state, saisie, a): (Res<StateRes>, Res<Saisie>, Res<Affichage>),
+    (state, saisie, a, g): (Res<StateRes>, Res<Saisie>, Res<Affichage>, Res<Gabarit>),
     mut commands: Commands,
     mut racine: Query<(&mut Node, &mut GlobalZIndex), With<Causerie>>,
     mut champ: Query<&mut Node, (With<ChampParole>, Without<Causerie>)>,
     mut ecrit: Query<&mut Text, With<TexteParole>>,
     liste: Query<Entity, With<ListeParoles>>,
-    mut faites: Local<Vec<(u32, String, Option<Pos>)>>,
+    mut faites: Local<Vec<Dite>>,
 ) {
     let (Ok((mut n, mut z)), Ok(mut champ), Ok(mut ecrit), Ok(e)) =
         (racine.single_mut(), champ.single_mut(), ecrit.single_mut(), liste.single())
     else {
         return;
     };
-    let gauche = px(if *a == Affichage::Dissuasion { GAUCHE_DISSUASION } else { GAUCHE });
+    let dissuasion = g.rapport(Element::Dissuasion, Element::Discussion);
+    let gauche = px(if *a == Affichage::Dissuasion { (GAUCHE_DISSUASION * dissuasion).round() } else { GAUCHE });
     if n.left != gauche {
         n.left = gauche;
     }
@@ -281,12 +313,16 @@ pub(super) fn montrer(
     }
     commands.entity(e).despawn_children();
     commands.entity(e).with_children(|l| {
-        for (_, dit, lieu) in &voulues {
+        for d in &voulues {
             let cadre = Node { max_width: px(LARGEUR), padding: UiRect::axes(px(6), px(1)), ..default() };
-            let couleur = if lieu.is_some() { alerte() } else { PAPIER };
-            let mut x = l.spawn((cadre, BackgroundColor(PANNEAU), children![texte(dit.clone(), 18.0, couleur)]));
-            if let Some(p) = lieu {
-                x.insert((LigneSignal(*p), Bloque, RelativeCursorPosition::default()));
+            let couleur = if d.lieu.is_some() { alerte() } else { PAPIER };
+            let suite = (TextSpan::new(d.suite.clone()), Style::Texte(18.0), TextColor(couleur));
+            let mut x = l.spawn((cadre, BackgroundColor(PANNEAU)));
+            x.with_children(|c| {
+                c.spawn(texte(d.auteur.clone(), 18.0, d.couleur)).with_child(suite);
+            });
+            if let Some(p) = d.lieu {
+                x.insert((LigneSignal(p), Bloque, RelativeCursorPosition::default()));
             }
         }
     });
@@ -319,16 +355,17 @@ pub(super) fn dessiner(
     mut noeuds: Noeuds<Signaux>,
     mut gizmos: Gizmos,
 ) {
-    let (Some(v), Some(taille)) = (&vue.0, regard.taille()) else { return };
+    let (Some(v), Some(taille)) = (&vue.0, regard.taille(Element::Etiquettes)) else { return };
     let s = &state.0;
-    let mut signaux: Vec<(Pos, String)> =
-        s.discussion.signaux(s.tick.unwrap_or_default()).map(|(p, lieu)| (lieu, abrege(p))).collect();
+    let recus = s.discussion.signaux(s.tick.unwrap_or_default());
+    let mut signaux: Vec<(Pos, (String, Color))> = recus.map(|(p, lieu)| (lieu, (abrege(p), couleur(p)))).collect();
     signaux.drain(..signaux.len().saturating_sub(ETIQUETTES - 1));
-    signaux.extend(saisie.lieu.filter(|_| saisie.ouverte).map(|p| (p, "Signaler ce lieu".to_owned())));
+    signaux.extend(saisie.lieu.filter(|_| saisie.ouverte).map(|p| (p, ("Signaler ce lieu".to_owned(), PAPIER))));
     let onde = (temps.elapsed_secs() / PERIODE).fract();
     let mut etiquettes = Vec::new();
     for (lieu, dit) in signaux {
-        let Some((p, place)) = regard.point(lieu).and_then(|p| Some((p, regard.place(p)?))) else { continue };
+        let ou = regard.point(lieu).and_then(|p| Some((p, regard.place(p, Element::Etiquettes)?)));
+        let Some((p, place)) = ou else { continue };
         if place.cmplt(Vec2::ZERO).any() || place.cmpgt(taille).any() {
             continue;
         }
@@ -342,7 +379,7 @@ pub(super) fn dessiner(
             }
         }
     }
-    noeuds.poser(&etiquettes, |dit| (dit.clone(), PAPIER));
+    noeuds.poser(&etiquettes, Clone::clone);
 }
 
 #[cfg(test)]
@@ -355,14 +392,14 @@ mod tests {
     const ICI: Pos = Pos { tile: TileId { ix: 146, iy: 6837 }, local: [0.0; 2] };
 
     fn parole(numero: u32, tick: u64, texte: &str) -> Parole {
-        Parole { numero, tick, auteur: "Marin".into(), texte: texte.into(), lieu: None }
+        Parole { numero, tick, auteur: "Marin".into(), couleur: 1, texte: texte.into(), lieu: None }
     }
 
     #[test]
     fn fermee_les_dernieres_passent_ouverte_elles_restent() {
         let mut d = Discussion::default();
         d.recevoir((0..20).map(|n| parole(n, u64::from(n) * 20, "bonjour")).collect());
-        let numeros = |tick, ouverte| lignes(&d, tick, ouverte).iter().map(|l| l.0).collect::<Vec<_>>();
+        let numeros = |tick, ouverte| lignes(&d, tick, ouverte).iter().map(|l| l.numero).collect::<Vec<_>>();
         assert_eq!(numeros(380, false), (14..20).collect::<Vec<_>>());
         assert_eq!(numeros(380 + 17 * 20, false), [17, 18, 19]);
         assert_eq!(numeros(1_000_000, false), [] as [u32; 0]);

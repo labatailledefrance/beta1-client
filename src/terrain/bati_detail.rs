@@ -11,7 +11,7 @@ use std::sync::Arc;
 use beta1_common::affichage::Style;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::tile::relief::Nodes;
-use beta1_common::tile::sections::{Building, Place};
+use beta1_common::tile::sections::Building;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::mesh::{AttributeQuantization, MeshAttributeCompressionFlags, MeshCompressionArgs};
 use bevy::prelude::*;
@@ -21,7 +21,7 @@ use super::bati::NIVEAU_BATI;
 use super::maillage::mesh;
 use super::{Terrain, Tuile, distance};
 use crate::app::{CameraPrincipale, GlobeRes, Signaler, VueRes};
-use crate::batiments::{self, Bati, MORCEAUX, detail};
+use crate::batiments::{self, Bati, MORCEAUX, Vocation, detail};
 use crate::chargement::Etape;
 use crate::point_zero::Traces;
 use crate::relief::{self, Maillage, Sol};
@@ -167,12 +167,12 @@ fn compresser(m: Maillage) -> Option<Mesh> {
 }
 
 /// Maillages d'un bâtiment type, hors de toute tile (encyclopédie), sur un sol plat à l'altitude
-/// zéro : pièces pleines, pièces ajourées. `lieux` : ceux de sa tile, s'il en est un.
-pub(crate) fn modele(b: Building, lieux: &[Place], style: &Style) -> Option<[Option<Mesh>; 2]> {
+/// zéro : pièces pleines, pièces ajourées. `vocation` : celle du lieu qu'il sert, s'il en sert un.
+pub(crate) fn modele(b: Building, vocation: Option<Vocation>, style: &Style) -> Option<[Option<Mesh>; 2]> {
     let mut plat = Nodes::new(2);
     plat.cm.fill(0);
     let sol = Sol::new(&plat, None)?;
-    let d = Bati::new(vec![b]).avec_mairies(lieux).detailler(0, &sol, style, 0);
+    let d = Bati::new(vec![b]).avec_vocation(vocation).detailler(0, &sol, style, 0);
     Some([compresser(d.plein), compresser(d.ajoure)])
 }
 

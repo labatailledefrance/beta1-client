@@ -7,8 +7,10 @@ use super::etude::Etude;
 use super::famille::{Famille, bois, etages, taille};
 use super::matiere::{Fini, Mat, fini};
 use super::natures::{Clocher, POSE_DES_AILES, ailes, fut_de_moulin};
-use super::trousse::{P2, P3, aretes, dist};
-use super::{BRULE, ENFOUI, ETAGE, facade};
+use super::trousse::{P2, P3, Trousse, aretes, dist};
+use super::vocation::Vocation;
+use super::{BRULE, ENFOUI, ETAGE, facade, lieux};
+use crate::matieres::ECHELLES;
 use crate::relief::Maillage;
 use std::f32::consts::TAU;
 
@@ -141,8 +143,13 @@ pub fn suie(c: Couleur, k: f32) -> Couleur {
 /// Matière d'un sommet, portée par l'alpha de sa couleur : sa couche, et 64 pour un toit. Le shader la relit
 /// (`floor(alpha × 128)`) puis remet l'alpha à 1. Une pièce ajourée ou vitrée se voit de loin comme une peinture unie.
 pub fn alpha(mat: Mat, toit: bool) -> f32 {
-    let mat = if mat as u8 >= Mat::Vitre as u8 { Mat::Uni } else { mat };
-    (f32::from(mat as u8) + if toit { 64.0 } else { 0.0 } + 0.5) / 128.0
+    alpha_de(mat as u8, toit)
+}
+
+/// [`alpha`], de la couche d'une matière.
+fn alpha_de(couche: u8, toit: bool) -> f32 {
+    let couche = if couche >= Mat::Vitre as u8 { Mat::Uni as u8 } else { couche };
+    (f32::from(couche) + if toit { 64.0 } else { 0.0 } + 0.5) / 128.0
 }
 
 /// Teinte moyenne d'un toit vieilli, telle que `detail.wesl` la donne de près : terre cuite
@@ -165,16 +172,27 @@ fn vieilli(f: Fini) -> [f32; 3] {
 
 /// Couleur d'une matière, de loin ; `toit` : son dessin se lit en mètres, dans le plan de la face.
 pub fn couleur(f: Fini, toit: bool) -> Couleur {
-    let c = if toit { vieilli(f) } else { f.c };
-    // Comme `passer` dans `detail.wesl`.
-    let vif = c[0].max(c[1]).max(c[2]);
-    let c = c.map(|x| vif + (x - vif) * 0.86);
+    let c = passer(if toit { vieilli(f) } else { f.c });
     [c[0], c[1], c[2], alpha(f.mat, toit)]
+}
+
+/// Couleur passée au soleil, comme `passer` dans `detail.wesl`.
+fn passer(c: [f32; 3]) -> [f32; 3] {
+    let vif = c[0].max(c[1]).max(c[2]);
+    c.map(|x| vif + (x - vif) * 0.86)
 }
 
 /// Ce que le shader dessine sur les murs : fenêtres, vitrines, vitres soufflées.
 pub fn drapeaux(e: &Etude<'_>, etat: u8) -> u32 {
-    if !matches!(e.f, Famille::Habitat(_) | Famille::Mairie | Famille::Commerce | Famille::Chateau) || etat & 3 == 3 {
+    let perce = match e.f {
+        Famille::Habitat(_) | Famille::Mairie | Famille::Commerce | Famille::Chateau => true,
+        Famille::Lieu(v) => !matches!(
+            v,
+            Vocation::Centrale | Vocation::Barrage | Vocation::Petrole | Vocation::Armement | Vocation::Transmissions
+        ),
+        _ => false,
+    };
+    if !perce || etat & 3 == 3 {
         return 0;
     }
     let vitrines = if e.boutique || e.f == Famille::Commerce { facade::COMMERCE } else { 0 };
@@ -278,7 +296,8 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
         let uv: Vec<P2> =
             pts.iter().map(|p| [p[0] * d[1] - p[1] * d[0], -(p[0] * d[0] + p[1] * d[1]) * long]).collect();
         let q: Vec<P3> = pts.iter().map(|p| poser(b, *p, plan.z(*p))).collect();
-        m.face(&q, &uv, if plan.raide && e.f == Famille::Industriel { verriere } else { toit });
+        let atelier = matches!(e.f, Famille::Industriel | Famille::Lieu(Vocation::Armement));
+        m.face(&q, &uv, if plan.raide && atelier { verriere } else { toit });
     }
     let rdc = b.origine[2];
     for r in e.t.refends() {
@@ -292,6 +311,28 @@ pub fn masse(m: &mut Maillage, e: &Etude<'_>, etat: u8) {
     if e.f == Famille::Moulin {
         ailes_de_moulin(m, b, noir(couleur(bois(0x6f5f4c), true)));
     }
+    if let Famille::Lieu(v) = e.f {
+        m.joindre(dessus(e, v, noir));
+    }
+}
+
+/// Ce qui dépasse du toit d'un lieu à occuper : les pièces de près ([`lieux::dessus`]), à la matière lue comme celle d'un
+/// toit, en mètres.
+fn dessus(e: &Etude<'_>, v: Vocation, noir: impl Fn(Couleur) -> Couleur) -> Maillage {
+    let mut t = Trousse::new(e.b.graine);
+    t.loin = true;
+    lieux::dessus(&mut t, &e.projet(), v);
+    t.finir(e.b.origine, e.b.ang);
+    let mut m = t.plein;
+    for ((c, uv), uv_b) in m.couleurs.iter_mut().zip(&mut m.uv).zip(&mut m.uv_b) {
+        let couche = uv_b[0] as u32 % 64;
+        let echelle = ECHELLES.get(couche as usize).copied().unwrap_or(1.0);
+        let [r, v, b] = passer([c[0], c[1], c[2]]);
+        *c = noir([r, v, b, alpha_de(couche as u8, true)]);
+        *uv = uv.map(|x| x * echelle);
+        *uv_b = [0.0; 2];
+    }
+    m
 }
 
 /// Phare : soubassement, tour blanche du côté de la façade, galerie, lanterne et coupole.

@@ -65,7 +65,7 @@ fn detail(r: &Recette, c: &Catalogue, t: &Textes) -> String {
 fn attente(v: &ProductionVue, c: &Catalogue) -> String {
     let Some(e) = c.recette(IdRecette(v.recette)).and_then(|r| r.engin) else { return "fini".to_owned() };
     if v.etat == EtatProduction::SansEquipage {
-        return format!("fini, attend un équipage : {} personnes de plus que la garnison exigée", e.equipage);
+        return format!("fini, attend un équipage de {} personnes", e.equipage);
     }
     let place = match e.quoi {
         Engin::Unite(_) => "de la place pour sortir",
@@ -312,7 +312,7 @@ pub(crate) mod tests {
         assert_eq!(detail(&c.recettes()[0], &c, &t), attendu);
         assert_eq!(
             phrase(&vue(EtatProduction::SansEquipage, 255, 1), &c, &t),
-            "recette-char : fini, attend un équipage : 3 personnes de plus que la garnison exigée · 1 lot fait"
+            "recette-char : fini, attend un équipage de 3 personnes · 1 lot fait"
         );
         assert_eq!(
             phrase(&vue(EtatProduction::SansPlace, 255, 0), &c, &t),

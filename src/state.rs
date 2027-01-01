@@ -243,6 +243,8 @@ pub struct ClientState {
     pub pistes: Vec<PisteVue>,
     /// Ce que les joueurs se disent (H-03).
     pub discussion: crate::discussion::Discussion,
+    /// Régiments sous contrôle exclusif (H-03).
+    pub verrous: crate::verrous::Verrous,
     /// Consignes de tir (D-02) autres que celle par défaut, partout.
     pub consignes_tir: Vec<ConsigneTirVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
@@ -362,6 +364,7 @@ impl Default for ClientState {
             epaves: Vec::new(),
             pistes: Vec::new(),
             discussion: crate::discussion::Discussion::default(),
+            verrous: crate::verrous::Verrous::default(),
             consignes_tir: Vec::new(),
             trouvailles: None,
             transports: None,
@@ -825,7 +828,8 @@ impl ClientState {
             }
             (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
             (Ok(ServerMessage::Organigramme { formations, .. }), ConnectionStatus::Connected) => {
-                self.organigramme.recevoir(formations)
+                self.organigramme.recevoir(formations);
+                self.verrous.colorier(&self.organigramme);
             }
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
@@ -860,6 +864,13 @@ impl ClientState {
                 self.vols_refuses.push((aeronef, refus))
             }
             (Ok(ServerMessage::Paroles { paroles }), ConnectionStatus::Connected) => self.discussion.recevoir(paroles),
+            (Ok(ServerMessage::Verrous { verrous }), ConnectionStatus::Connected) => {
+                self.verrous.recevoir(verrous, self.tick.unwrap_or(0), &self.organigramme);
+            }
+            // L'administrateur exclut ce joueur en pleine partie.
+            (Ok(ServerMessage::Rejected { reason: RejectReason::Exclu }), ConnectionStatus::Connected) => {
+                self.status = ConnectionStatus::Rejected(RejectReason::Exclu);
+            }
             (Ok(ServerMessage::Degats { tiles, .. }), ConnectionStatus::Connected) => {
                 tiles.into_iter().for_each(|t| self.recevoir_degats(t));
             }
@@ -969,11 +980,11 @@ impl ClientState {
                     };
                     let unites = match self.unites.len() {
                         0 => String::new(),
-                        1 => " — 1 unité".to_owned(),
-                        n => format!(" — {n} unités"),
+                        1 => ", 1 unité".to_owned(),
+                        n => format!(", {n} unités"),
                     };
                     format!(
-                        "Connecté — tick {t} ({:.1} s de jeu) — {vus}{unites}",
+                        "Connecté, tick {t} ({:.1} s de jeu) : {vus}{unites}",
                         t as f64 / f64::from(TICKS_PER_SECOND)
                     )
                 }
@@ -984,6 +995,9 @@ impl ClientState {
             }
             ConnectionStatus::Rejected(RejectReason::Full) => "Serveur plein.".to_owned(),
             ConnectionStatus::Rejected(RejectReason::Invalid) => "Refusé par le serveur.".to_owned(),
+            ConnectionStatus::Rejected(RejectReason::Exclu) => {
+                "Exclusion décidée par l'administrateur. Réessayez plus tard.".to_owned()
+            }
             ConnectionStatus::Closed => "Connexion perdue.".to_owned(),
         }
     }

@@ -14,6 +14,9 @@
 //!   [`edifices`]) : baies percées, menuiseries, couverture, abandon ;
 //! - soufflé ou effondré ([`ruine`]), avec ses gravats au sol ([`gravats`]).
 //!
+//! Le bâtiment d'un lieu à occuper ([`vocation`] : gare, port, hôpital, base…) a son propre modèle ([`lieux`]), de près
+//! comme de loin : on le reconnaît sans lire la carte.
+//!
 //! Teintes : style régional du département de la tile (B-02), reçu du serveur dans l'affichage
 //! (`beta1_common::affichage`), une teinte tirée par bâtiment et par matériau.
 //!
@@ -28,15 +31,19 @@ mod etude;
 mod famille;
 pub mod gravats;
 mod habitat;
+mod lettres;
+mod lieux;
 mod masse;
 pub mod matiere;
 mod natures;
 mod ouvertures;
 mod ruine;
+mod silhouettes;
 mod toits;
 mod trousse;
 mod usages;
 mod vegetation;
+mod vocation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,15 +51,15 @@ use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
 use beta1_common::batiment::emprise;
 use beta1_common::geo::TileId;
 use beta1_common::protocol::BATIMENT_EFFONDRE;
-use beta1_common::tile::codes::PLACE_KINDS;
-use beta1_common::tile::sections::{Building, Geometry, Place};
+use beta1_common::tile::sections::{Building, Place};
 
 use crate::relief::{Maillage, Sol, lineaire};
 use detail::Detail;
 use etude::{Etude, Lieu};
 use famille::Famille;
 use gravats::{Eboulis, Gravats};
-use trousse::dedans;
+use vocation::{Choix, Sieges};
+pub use vocation::{LieuDit, Vocation};
 
 /// Côté d'un morceau (m) : la tile de 1 km en 4 × 4 (B-02, rendu en morceaux fusionnés).
 pub const MORCEAU: f32 = 250.0;
@@ -250,7 +257,7 @@ const HAUTEUR_LOIN: f32 = 12.0;
 /// Bâtiment gardé au loin : ni construction légère, et assez grand ou assez
 /// haut pour compter dans le paysage (immeubles, fermes, églises, hangars) ;
 /// les annexes et les abris disparaissent.
-pub fn lointain(b: &Building, repli: &Repli) -> bool {
+fn lointain(b: &Building, repli: &Repli) -> bool {
     !b.light && (emprise(b) >= EMPRISE_LOIN || repli.hauteur(b) >= HAUTEUR_LOIN)
 }
 
@@ -306,13 +313,18 @@ pub struct Portee {
 const PORTEE: f32 = 300.0;
 const PORTEE_EDIFICE: f32 = 1200.0;
 
+/// Portée d'un édifice haut de `h` m.
+fn portee_d_edifice(h: f32) -> f32 {
+    PORTEE_EDIFICE * (h / 15.0).clamp(0.7, 2.0)
+}
+
 fn portee(b: &Building, repli: &Repli) -> Portee {
     let r = b.polygons.iter().filter_map(|p| p.first()).flatten();
     let n = r.clone().count().max(1) as f32;
     let centre = r.clone().fold([0.0, 0.0], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n]);
     let rayon = r.map(|p| (p[0] - centre[0]).hypot(p[1] - centre[1])).fold(0.0, f32::max);
     let portee = if Famille::de_nature(b.nature).is_some_and(Famille::remarquable) {
-        PORTEE_EDIFICE * (repli.hauteur(b) / 15.0).clamp(0.7, 2.0)
+        portee_d_edifice(repli.hauteur(b))
     } else {
         PORTEE * (emprise(b).sqrt() / 12.0).clamp(0.6, 1.6)
     };
@@ -334,8 +346,8 @@ pub struct Bati {
     pub portee_max: f32,
     /// Paires de voisins, triées.
     voisins: Vec<(u32, u32)>,
-    /// Mairies de la tile.
-    mairies: Vec<u32>,
+    /// Bâtiments des lieux à occuper.
+    sieges: Sieges,
     /// Bâtiments habillés par un monument, croissants : son modèle les remplace tant qu'ils sont debout.
     habilles: Vec<u32>,
 }
@@ -363,8 +375,8 @@ impl Bati {
         }
         let portees: Vec<Portee> = bats.iter().map(|b| portee(b, &repli)).collect();
         let portee_max = portees.iter().map(|p| p.portee).fold(0.0, f32::max);
-        let (voisins, mairies, habilles) = (voisinage(&bats), Vec::new(), Vec::new());
-        Bati { bats, repli, morceaux, portees, portee_max, voisins, mairies, habilles }
+        let (voisins, sieges, habilles) = (voisinage(&bats), Sieges::default(), Vec::new());
+        Bati { bats, repli, morceaux, portees, portee_max, voisins, sieges, habilles }
     }
 
     /// Reconnaît les bâtiments qu'un monument habille (B-02), d'après leurs identifiants.
@@ -383,28 +395,24 @@ impl Bati {
         etat & 3 != BATIMENT_EFFONDRE && self.habilles.binary_search(&i).is_ok()
     }
 
-    /// Reconnaît les mairies parmi les bâtiments, d'après les lieux de la tile.
-    pub fn avec_mairies(mut self, lieux: &[Place]) -> Bati {
-        let mairie = |l: &&Place| PLACE_KINDS.get(usize::from(l.kind)) == Some(&"Mairie");
-        self.mairies = lieux.iter().filter(mairie).filter_map(|l| self.mairie(&l.geometry)).collect();
+    /// Reconnaît les bâtiments des lieux à occuper : ses mairies parmi les emprises `places` de la tile, les autres
+    /// d'après les `lieux` de la carte qui y sont. Un monument garde son modèle : les reconnaître d'abord
+    /// ([`Bati::avec_monuments`]).
+    pub fn avec_lieux(mut self, places: &[Place], lieux: &[LieuDit]) -> Bati {
+        let choix = Choix { bats: &self.bats, portees: &self.portees, habilles: &self.habilles, places };
+        self.sieges = Sieges::choisir(&choix, lieux);
+        for i in self.sieges.rangs().filter(|i| self.sieges.vocation(*i) != Some(Vocation::Mairie)) {
+            let h = self.repli.hauteur(&self.bats[i as usize]);
+            let p = &mut self.portees[i as usize].portee;
+            *p = p.max(portee_d_edifice(h));
+            self.portee_max = self.portee_max.max(*p);
+        }
         self
     }
 
-    /// Bâtiment d'une mairie : le plus grand de sa zone, ou celui sous son point.
-    fn mairie(&self, zone: &Geometry) -> Option<u32> {
-        let dans = |k: usize| {
-            let (b, c) = (&self.bats[k], self.portees[k].centre);
-            !b.light
-                && b.usage1 != ANNEXE
-                && Famille::de_nature(b.nature).is_none()
-                && match zone {
-                    Geometry::Polygons(p) => p.iter().filter_map(|p| p.first()).any(|r| dedans(c, r)),
-                    Geometry::Point(q) => b.polygons.iter().filter_map(|p| p.first()).any(|r| dedans(*q, r)),
-                    _ => false,
-                }
-        };
-        let taille = |k: &usize| emprise(&self.bats[*k]);
-        (0..self.bats.len()).filter(|k| dans(*k)).max_by(|a, b| taille(a).total_cmp(&taille(b))).map(|k| k as u32)
+    /// Un bâtiment seul qui sert un lieu : celui de l'encyclopédie.
+    pub fn avec_vocation(self, v: Option<Vocation>) -> Bati {
+        Bati { sieges: v.map(Sieges::seul).unwrap_or_default(), ..self }
     }
 
     /// Ce qu'est le bâtiment `i` : son nom, et le bâtiment type de l'encyclopédie qui lui ressemble ([`Famille::fiche`]).
@@ -414,7 +422,29 @@ impl Bati {
 
     /// Le bâtiment `i` est une mairie.
     pub fn est_mairie(&self, i: u32) -> bool {
-        self.mairies.contains(&i)
+        self.sieges.vocation(i) == Some(Vocation::Mairie)
+    }
+
+    /// Place, dans la tile, du lieu à occuper que sert le bâtiment `i`.
+    pub fn lieu(&self, i: u32) -> Option<[f32; 2]> {
+        self.sieges.lieu(i)
+    }
+
+    /// Le bâtiment qui sert le lieu placé en `pos`.
+    pub fn du_lieu(&self, pos: [f32; 2]) -> Option<u32> {
+        self.sieges.de(pos)
+    }
+
+    /// Où se plante le mât d'un lieu sur le toit de son bâtiment `i`, debout (m, repère de la tile).
+    pub fn pied_du_mat(&self, i: u32, sol: &Sol, style: &Style) -> Option<[f32; 3]> {
+        let etudes = self.etudier(i, sol, style);
+        let e = etudes.iter().max_by(|a, b| a.b.surface().total_cmp(&b.b.surface()))?;
+        Some(lieux::pied_du_mat(&e.b, &e.t))
+    }
+
+    /// Bâtiment gardé au loin : assez grand ([`lointain`]), ou un lieu à occuper.
+    pub fn lointain(&self, i: u32) -> bool {
+        self.sieges.vocation(i).is_some() || lointain(&self.bats[i as usize], &self.repli)
     }
 
     /// Étude du bâtiment `i`, une par emprise.
@@ -422,14 +452,14 @@ impl Bati {
         let lieu = Lieu { repli: &self.repli, sol, style };
         let debut = self.voisins.partition_point(|v| v.0 < i);
         let autres = self.voisins[debut..].iter().take_while(|v| v.0 == i).map(|v| &self.bats[v.1 as usize]);
-        lieu.etudier(&self.bats[i as usize], &lieu.voisins(autres), self.mairies.contains(&i))
+        lieu.etudier(&self.bats[i as usize], &lieu.voisins(autres), self.sieges.vocation(i))
     }
 
     /// Maillage du morceau `k`, aux teintes de `style`.
     pub fn mailler(&self, k: usize, sol: &Sol, style: &Style, montre: &Montre<'_>) -> Maillage {
         let liste = self.morceaux.get(k).map_or(&[][..], |v| &v[..]);
         let visibles = liste.iter().filter(|i| montre.sauf.binary_search(i).is_err());
-        let visibles = visibles.filter(|i| !montre.loin || lointain(&self.bats[**i as usize], &self.repli));
+        let visibles = visibles.filter(|i| !montre.loin || self.lointain(**i));
         let etat = |i: u32| montre.etats.get(i as usize).copied().unwrap_or(0);
         let visibles = visibles.filter(|i| !self.habille(**i, etat(**i)));
         let au_sol = |i: &u32| montre.gravats.is_some_and(|g| g.contains_key(i));
@@ -515,6 +545,7 @@ pub(crate) mod tests {
             bruits: Vec::new(),
             saisons: Vec::new(),
             signes: Vec::new(),
+            tutoriels: crate::tutoriels::tests::exemples(),
         }
     }
 
@@ -565,11 +596,17 @@ pub(crate) mod tests {
     fn batiments_types_de_l_encyclopedie() {
         let (sol, style) = (plat_a(0), style());
         for e in crate::exemples::BATIMENTS {
-            let (b, lieux, _) = crate::exemples::batiment(e.id).unwrap_or_else(|| panic!("{}", e.id));
-            let bati = Bati::new(vec![b]).avec_mairies(&lieux);
-            let etudes = bati.etudier(0, &sol, &style);
-            let mairie = etudes.iter().any(|x| x.f == famille::Famille::Mairie);
-            assert_eq!(mairie, e.id == "mairie", "{}", e.id);
+            let (b, vocation, _) = crate::exemples::batiment(e.id).unwrap_or_else(|| panic!("{}", e.id));
+            let bati = Bati::new(vec![b]).avec_vocation(vocation);
+            let famille = bati.etudier(0, &sol, &style)[0].f;
+            assert_eq!(famille == Famille::Mairie, e.id == "mairie", "{}", e.id);
+            assert_eq!(
+                matches!(famille, Famille::Lieu(_)),
+                vocation.is_some_and(|v| v != Vocation::Mairie),
+                "{}",
+                e.id
+            );
+            assert!(vocation.is_none() || famille.fiche().1 == e.id, "{}", e.id);
             assert!(!bati.detailler(0, &sol, &style, 0).plein.positions.is_empty(), "{} : sans maillage", e.id);
         }
     }
@@ -746,25 +783,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mairies_de_la_tile() {
-        let mut bats: Vec<Building> =
-            (0..4).map(|k| bat(k, rect(k as f32 * 30.0, 0.0, 12.0 + k as f32, 9.0))).collect();
-        bats[2].usage1 = ANNEXE;
-        let lieu = |kind: u8, geometry| Place { kind, id: 1, name: String::new(), detail: String::new(), geometry };
-        // Une parcelle sur les trois premiers : le plus grand, hors annexe. Le quatrième est une gare.
-        let zone = lieu(0, Geometry::Polygons(vec![vec![rect(-5.0, -5.0, 85.0, 20.0)]]));
-        let gare = lieu(4, Geometry::Polygons(vec![vec![rect(85.0, -5.0, 40.0, 20.0)]]));
-        let bati = Bati::new(bats.clone()).avec_mairies(&[zone, gare]);
-        assert_eq!(bati.mairies, [1]);
-        let (sol, st) = (plat_a(0), affichage().style("D029").clone());
-        assert_eq!(bati.etudier(1, &sol, &st)[0].f, Famille::Mairie);
-        assert_ne!(bati.etudier(0, &sol, &st)[0].f, Famille::Mairie);
-        // Un point sur un bâtiment, un autre dans un pré.
-        let points = [[95.0, 4.0], [300.0, 300.0]].map(|p| lieu(0, Geometry::Point(p)));
-        assert_eq!(Bati::new(bats).avec_mairies(&points).mairies, [3]);
-    }
-
-    #[test]
     fn repli_et_morceaux() {
         let mut bats: Vec<Building> = (0..6).map(|k| bat(k, rect(k as f32 * 30.0, 0.0, 10.0, 8.0))).collect();
         for (k, b) in bats.iter_mut().enumerate() {
@@ -844,6 +862,30 @@ pub(crate) mod tests {
             // Souches et faîtières dépassent seules du toit vu de loin.
             let ecart = zmax(&pres.plein) - zmax(&loin);
             assert!((-0.05..2.5).contains(&ecart), "{l} × {w} : {ecart}");
+        }
+    }
+
+    /// Un lieu à occuper a la même silhouette de près et de loin, et son mât est planté sur son toit.
+    #[test]
+    fn lieux_de_pres_et_de_loin() {
+        let (sol, st) = (plat_a(1000), style());
+        for v in Vocation::TOUTES.into_iter().filter(|v| *v != Vocation::Mairie) {
+            for (l, w) in [(9.0, 7.0), (34.0, 20.0)] {
+                let bati = Bati::new(vec![bat(5, rect(0.0, 0.0, l, w))]).avec_vocation(Some(v));
+                let loin = bati.mailler_ces([(0, 0)].into_iter(), &sol, &st);
+                let pres = bati.detailler(0, &sol, &st, 0);
+                let (zl, zp) = (zmax(&loin), zmax(&pres.plein));
+                assert!((zl - zp).abs() < 1.5 && zl > 10.0 + 9.0 + 3.0, "{v:?} {l} × {w} : {zl} de loin, {zp} de près");
+                assert!(loin.indices.len() < pres.plein.indices.len() && loin.indices.len() / 3 < 12_000, "{v:?}");
+                let n = loin.positions.len();
+                assert_eq!([loin.normales.len(), loin.couleurs.len(), loin.uv.len(), loin.uv_b.len()], [n; 4]);
+                // La matière se relit en couche de toit.
+                assert!(loin.couleurs.iter().all(|c| (0.0..1.0).contains(&c[3])), "{v:?}");
+                let [x, y, z] = bati.pied_du_mat(0, &sol, &st).unwrap();
+                assert!(x > 0.0 && x < l && y > 0.0 && y < w && (18.9..32.0).contains(&z), "{v:?} : {x} {y} {z}");
+                // Effondré, il n'en reste qu'un tas.
+                assert!(zmax(&bati.mailler_ces([(0, 3)].into_iter(), &sol, &st)) < zl - 5.0, "{v:?}");
+            }
         }
     }
 

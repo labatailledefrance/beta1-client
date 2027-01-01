@@ -11,6 +11,7 @@ use crate::charte::{CUIVRE, PAPIER};
 use crate::commandement::Ordre;
 use crate::etiquettes::{ETIQUETTES, Etiquette, Noeuds, Regard, SorteEtiquettes};
 use crate::interface::saisie::SaisieOrdre;
+use crate::options::elements::Element;
 use crate::selection;
 use crate::state::ClientState;
 
@@ -18,7 +19,7 @@ use crate::state::ClientState;
 const PORTEE: f32 = 3_000.0;
 /// Au-dessus du véhicule (m).
 const AU_DESSUS: f32 = 4.0;
-/// Écart au moins entre deux étiquettes à l'écran (px d'interface) : plus près, celle du plus loin du curseur se cache.
+/// Écart au moins entre deux étiquettes à l'écran (px des étiquettes) : plus près, celle du plus loin du curseur se cache.
 const ECART: Vec2 = Vec2::new(74.0, 24.0);
 
 /// Étiquettes des places.
@@ -53,10 +54,11 @@ fn libres(s: &ClientState) -> Vec<(u32, Pos, u16)> {
         let v = c.unites().get(usize::from(u.genre))?.vehicule.as_ref().filter(|v| v.places > 0)?;
         Some((u.numero, u.pos, v.places.saturating_sub(u.vehicule?.passagers.into())))
     });
-    let aeronefs = s.aeronefs.iter().filter(|a| selection::on_y_monte(Some(c), a)).filter_map(|a| {
-        let places = c.aeronefs().get(usize::from(a.genre))?.places;
-        Some((a.numero, a.pos, places.saturating_sub(a.passagers.into())))
-    });
+    let aeronefs = s
+        .aeronefs
+        .iter()
+        .filter(|a| selection::on_y_monte(Some(c), a))
+        .filter_map(|a| Some((a.numero, a.pos, crate::transport::places_libres(s, c, a)?)));
     // Hommes et véhicules y ont chacun leurs places ; on n'en connaît que le total.
     let navires = s.navires.iter().filter(|n| n.but.is_none()).filter_map(|n| {
         let t = c.navires().get(usize::from(n.genre)).filter(|t| t.passagers > 0)?;
@@ -90,17 +92,18 @@ fn etiqueter(
     mut noeuds: Noeuds<Places>,
 ) {
     let vue = regard.de_pres(PORTEE).filter(|_| saisie.viser == Some(Ordre::Embarquer));
-    let (Some(v), Some(taille)) = (vue, regard.taille()) else {
+    let (Some(v), Some(taille)) = (vue, regard.taille(Element::Etiquettes)) else {
         noeuds.poser(&[], |n: &u16| (en_mots(*n), PAPIER));
         return;
     };
     let ici = libres(&state.0).into_iter().filter(|(_, p, _)| p.tile.zone() == v.zone());
     let a_l_ecran = ici.filter_map(|(n, p, places)| {
         let haut = ex.hauteur(n).unwrap_or(0.0) + AU_DESSUS;
-        let e = regard.place(sol(v, Some(&*regard.terrain), ex.position(n).unwrap_or(p)) + Vec3::Z * haut)?;
+        let pied = sol(v, Some(&*regard.terrain), ex.position(n).unwrap_or(p));
+        let e = regard.place(pied + Vec3::Z * haut, Element::Etiquettes)?;
         (e.cmpge(Vec2::ZERO).all() && e.cmple(taille).all()).then_some((e, places))
     });
-    let etiquettes = espacer(a_l_ecran.collect(), regard.curseur().unwrap_or(taille / 2.0));
+    let etiquettes = espacer(a_l_ecran.collect(), regard.curseur(Element::Etiquettes).unwrap_or(taille / 2.0));
     noeuds.poser(&etiquettes, |n| (en_mots(*n), if *n == 0 { CUIVRE } else { PAPIER }));
 }
 

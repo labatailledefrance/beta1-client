@@ -3,7 +3,7 @@
 //! sur un nom choisit la formation entière, même encore à bord : l'ordre qu'elle reçoit alors, elle l'exécute une fois à terre. En tête, la sélection se détache, ou se
 //! rattache à la formation qu'on désigne ensuite. L'arbre lui-même est dans [`crate::organigramme::arbre`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::Commandement;
 use beta1_common::geo::Pos;
@@ -13,6 +13,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::barre::{Contenu, MenuBarre, MenuOuvert};
 use super::renvois::mener;
+use super::verrou::{self, Controle};
 use super::{Suivi, Toast};
 use crate::app::{Choisir, SelectionRes, StateRes, Viser};
 use crate::charte::*;
@@ -59,10 +60,17 @@ pub(super) struct Tete {
     detacher: Option<&'static str>,
     /// Elle attend où se rattacher.
     rattacher: bool,
+    /// Qui commande son régiment (H-03).
+    controle: Option<Controle>,
 }
 
-/// Ce que montre le menu.
-pub(super) type Montre = (Option<Tete>, Vec<Rangee>);
+/// Ce que montre le menu : la sélection, l'arbre, et à qui est chaque régiment pris, avec sa couleur.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Montre {
+    tete: Option<Tete>,
+    rangees: Vec<Rangee>,
+    pris: BTreeMap<u32, (String, u16)>,
+}
 
 /// Où est la formation `f` : sa première unité à terre, sinon le navire qui la porte. `None` : en haute mer, ou à bord
 /// d'un véhicule.
@@ -181,10 +189,11 @@ fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu) -> Montre {
         nom,
         detacher: o.detachement(&choix).map(|_| if o.sans_formation(&choix) { "Grouper" } else { "Détacher" }),
         rattacher: vu.rattacher,
+        controle: verrou::controle(s, sel),
     });
     let commandement = |c: &Commandement| nom_du_commandement(&textes, c);
     let noms = Noms { formation: &formation, navire: &navire, commandement: &commandement };
-    (tete, o.rangees(vu, &choix, s.catalogue.as_ref(), &noms))
+    Montre { tete, rangees: o.rangees(vu, &choix, s.catalogue.as_ref(), &noms), pris: verrou::pris(s) }
 }
 
 /// Ce que l'arbre déplie à l'ouverture du menu : l'état-major, et jusqu'à la sélection.
@@ -225,10 +234,10 @@ pub(super) fn montrer(
     if fait.as_ref().is_none_or(|(_, m)| *m != voulu) {
         let Some((e, _)) = contenus.iter().find(|(_, c)| c.0 == MenuBarre::Organigramme) else { return };
         commands.entity(e).despawn_children().with_children(|p| {
-            tete(p, voulu.0.as_ref());
+            tete(p, voulu.tete.as_ref());
             rangements(p, arbre.0.rangement);
-            for r in &voulu.1 {
-                rangee(p, r, arbre.0.rattacher);
+            for r in &voulu.rangees {
+                rangee(p, r, arbre.0.rattacher, &voulu.pris);
             }
         });
     }
@@ -238,11 +247,7 @@ pub(super) fn montrer(
 /// La sélection et ses deux ordres, ou à quoi sert le menu.
 fn tete(p: &mut ChildSpawnerCommands, t: Option<&Tete>) {
     let Some(t) = t else {
-        p.spawn(texte(
-            "Un clic sur un nom choisit la formation ; encore à bord, elle fera son ordre à terre.",
-            17.0,
-            DOUX,
-        ));
+        p.spawn(texte("Un clic sur un nom choisit la formation.", 17.0, DOUX));
         return;
     };
     p.spawn(Node { column_gap: px(8), align_items: AlignItems::Center, ..default() }).with_children(|l| {
@@ -253,6 +258,9 @@ fn tete(p: &mut ChildSpawnerCommands, t: Option<&Tete>) {
         let nom = if t.rattacher { "Annuler" } else { "Rattacher à…" };
         bouton(l, BoutonArbre::Rattacher, nom, 17.0, (Node::default(), CADRE, PAPIER));
     });
+    if let Some(c) = &t.controle {
+        verrou::ligne(p, c);
+    }
     if t.rattacher {
         p.spawn(texte("Choisir où la rattacher : un clic sur une formation marquée « ici ».", 17.0, PAPIER));
     }
@@ -295,8 +303,9 @@ fn grade(p: &mut ChildSpawnerCommands, g: &Grade) {
     });
 }
 
-/// Un lieu, un commandement, ou une formation et ses boutons. `rattacher` : on cherche où rattacher la sélection.
-fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool) {
+/// Un lieu, un commandement, ou une formation et ses boutons. `rattacher` : on cherche où rattacher la sélection ; `pris` :
+/// à qui sont les régiments pris, dit à la place de leur ordre.
+fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool, pris: &BTreeMap<u32, (String, u16)>) {
     let l = match r {
         Rangee::Lieu(lieu) => {
             p.spawn(titre(lieu, 19.0));
@@ -318,9 +327,13 @@ fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool) {
         let a_bord = if l.a_bord.is_empty() { String::new() } else { format!(" · à bord : {}", l.a_bord) };
         let nom = format!("{} · {}{a_bord}", l.nom, crate::nombres::milliers(u64::from(l.effectif)));
         bouton(n, BoutonArbre::Formation(l.formation), &nom, 18.0, (place_du_nom(), fond, couleur));
-        let dit = if l.accueille { "ici" } else { l.ordre };
+        let (dit, couleur) = match pris.get(&l.formation) {
+            _ if l.accueille => ("ici", AMI),
+            Some((qui, joueur)) => (qui.as_str(), crate::joueurs::couleur(*joueur)),
+            None => (l.ordre, DOUX),
+        };
         let place = Node { width: px(ORDRE), flex_shrink: 0.0, ..default() };
-        n.spawn(place).with_child(texte(dit, 17.0, if l.accueille { AMI } else { DOUX }));
+        n.spawn(place).with_child(texte(dit.to_owned(), 17.0, couleur));
         bouton(n, BoutonArbre::Voir(l.formation), "Voir", 17.0, (Node::default(), CADRE, PAPIER));
     });
 }
@@ -414,7 +427,7 @@ mod tests {
         };
         let la = |n, sorte| PositionVue::new(n, 0, sorte, BREST);
         s.positions = vec![la(90, Sorte::Navire), la(91, Sorte::Navire), la(95, Sorte::Aeronef), la(99, Sorte::Train)];
-        let tete = |n: &[u32]| modele(&s, &sel(n), &Vu::default()).0.map(|t| (t.nom, t.detacher));
+        let tete = |n: &[u32]| modele(&s, &sel(n), &Vu::default()).tete.map(|t| (t.nom, t.detacher));
         let dit = |nom: &str, detacher| Some((nom.to_owned(), detacher));
         assert_eq!(tete(&[]), None);
         // Un train : hors de l'organigramme.

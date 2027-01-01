@@ -94,16 +94,16 @@ pub fn restant(depart: Pos, points: &[PointItineraire], pos: Pos) -> Option<Rest
     Some(Restant { trace, distance, secondes })
 }
 
-/// Unités à suivre pour la sélection : les unités au sol, les navires et les trains choisis, et les
-/// aéronefs choisis qui ont des passagers (leur liste) ou vont quelque part (la suite de leur
-/// parcours ; ils volent droit vers leur but), par numéro croissant, [`MAX_SUIVIES`] au plus.
+/// Unités à suivre pour la sélection : les unités au sol, les aéronefs, les navires et les trains choisis, par numéro
+/// croissant, [`MAX_SUIVIES`] au plus. Un aéronef posé sans passagers aussi : il a peut-être du fret, que le serveur ne dit
+/// que de ceux qu'on suit.
 pub fn a_suivre(
     sel: &Selection,
     (unites, aeronefs): (&[UniteVue], &[AeronefVue]),
     (navires, trains): (&[NavireVue], &[u32]),
 ) -> Vec<u32> {
-    let volent = aeronefs.iter().filter(|a| a.passagers > 0 || a.but.is_some()).map(|a| a.numero);
-    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero)).chain(volent);
+    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero));
+    let numeros = numeros.chain(aeronefs.iter().map(|a| a.numero));
     let numeros = numeros.chain(trains.iter().copied());
     let mut n: Vec<u32> = numeros.filter(|n| sel.0.contains(n)).collect();
     n.sort_unstable();
@@ -256,15 +256,9 @@ mod tests {
         let unites: Vec<UniteVue> = (0..40).map(|n| unite(n, BREST)).collect();
         // 40 n'est pas une unité au sol vue (aéronef, chantier) : pas suivie.
         assert_eq!(a_suivre(&sel, (&unites, &[]), (&[], &[])), vec![1, 2, 3]);
-        // Un aéronef : seulement s'il a des passagers, ou s'il va quelque part.
-        let vol = |numero, passagers, but| AeronefVue {
-            passagers,
-            but,
-            ..crate::selection::tests::nh90(numero, [0.0, 0.0], beta1_common::protocol::PhaseVol::Croisiere)
-        };
-        let volent = [vol(3, 0, None), vol(40, 0, Some(BREST)), vol(41, 0, Some(BREST))];
-        assert_eq!(a_suivre(&sel, (&[], &volent), (&[], &[])), vec![40]);
-        assert_eq!(a_suivre(&sel, (&[], &[vol(3, 2, None)]), (&[], &[])), vec![3]);
+        // Un aéronef posé, vide : il a peut-être du fret.
+        let pose = |n| crate::selection::tests::nh90(n, [0.0, 0.0], beta1_common::protocol::PhaseVol::Pose);
+        assert_eq!(a_suivre(&sel, (&[], &[pose(3), pose(40), pose(41)]), (&[], &[])), vec![3, 40]);
         let tout = Selection((0..100).collect());
         assert_eq!(a_suivre(&tout, (&unites, &[]), (&[], &[])).len(), MAX_SUIVIES);
         let mut a = Abonnement::default();

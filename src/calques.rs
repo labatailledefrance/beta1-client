@@ -32,7 +32,8 @@ use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol
 use crate::charte::{AMI, DOUX, PAPIER, TRAIT, alerte, case, interrupteur, ligne, texte};
 use crate::cinema::Cinema;
 use crate::interface::barre::{Contenu, MenuBarre};
-use crate::interface::{BARRE, Bloque, ChangerSuivi, MINICARTE};
+use crate::interface::{BARRE, Bloque, ChangerSuivi, MINICARTE, SurBarre};
+use crate::options::elements::Element;
 use crate::population::Etendue;
 use crate::terrain::Terrain;
 
@@ -135,6 +136,11 @@ impl Calques {
         self.allumees[c as usize] && !(self.film && c.repere())
     }
 
+    /// Le joueur l'a allumée, qu'elle se montre ou non en mode cinéma.
+    pub fn allumee(self, c: Couche) -> bool {
+        self.allumees[c as usize]
+    }
+
     /// L'image du monde seule : ni anneau ni itinéraire, même de ce qui est choisi.
     pub fn film(self) -> bool {
         self.film
@@ -200,6 +206,10 @@ struct Mini {
     tache: Option<(u8, Task<Vec<u8>>)>,
 }
 
+/// Allume ou éteint une couche d'ailleurs que de son bouton (options de l'interface) : elle est gardée de même.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allumer(pub Couche, pub bool);
+
 /// Calques : boutons et minicarte au jeu ; l'éditeur n'en garde que les couches peintes.
 pub struct CalquesPlugin {
     pub jeu: bool,
@@ -209,7 +219,8 @@ impl Plugin for CalquesPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(crate::dossiers::lire_pref(CLE).map_or_else(Calques::default, |s| Calques::lire(&s)))
             .init_resource::<Mini>()
-            .add_systems(PreUpdate, filmer);
+            .add_message::<Allumer>()
+            .add_systems(PreUpdate, (filmer, allumer.in_set(crate::options::reglages::Application)));
         if !self.jeu {
             app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
             return;
@@ -229,6 +240,8 @@ fn poser(mut commands: Commands, menus: Query<(Entity, &Contenu)>) {
     commands
         .spawn((
             MiniCarte,
+            Element::Minicarte,
+            SurBarre,
             Bloque,
             crate::interface::Encombre,
             RelativeCursorPosition::default(),
@@ -289,6 +302,20 @@ fn filmer(cinema: Option<Res<Cinema>>, mut c: ResMut<Calques>) {
     let film = cinema.is_some_and(|x| x.actif);
     if c.film != film {
         c.film = film;
+    }
+}
+
+/// Couches allumées ou éteintes d'ailleurs ([`Allumer`]).
+fn allumer(mut lus: MessageReader<Allumer>, mut c: ResMut<Calques>) {
+    let mut change = false;
+    for &Allumer(couche, voulu) in lus.read() {
+        if c.allumee(couche) != voulu {
+            c.basculer(couche);
+            change = true;
+        }
+    }
+    if change {
+        crate::dossiers::ecrire_pref(CLE, &c.ecrire());
     }
 }
 
@@ -573,6 +600,20 @@ pub(crate) mod tests {
         assert!(!ancienne.montre(Couche::Electricite) && !ancienne.montre(Couche::Meteo));
         assert!(Calques::lire("11111").montre(Couche::Controle));
         assert!(!Calques::lire("111100").montre(Couche::Cercles));
+    }
+
+    #[test]
+    fn une_couche_s_allume_d_ailleurs() {
+        let mut w = World::new();
+        w.init_resource::<Messages<Allumer>>();
+        w.insert_resource(Calques::default());
+        // Déjà allumée : rien ne change ; l'autre s'éteint.
+        w.write_message(Allumer(Couche::Avancement, true));
+        w.write_message(Allumer(Couche::Minicarte, false));
+        w.run_system_once(allumer).unwrap();
+        let c = *w.resource::<Calques>();
+        assert!(c.allumee(Couche::Avancement) && !c.allumee(Couche::Minicarte));
+        assert_eq!(c, regles(Couche::Minicarte, false));
     }
 
     #[test]

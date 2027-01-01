@@ -7,16 +7,19 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::protocol::{AeronefVue, Consigne, NavireVue, UniteVue};
 
+use super::defilement::MARGE;
+use super::gabarit::Gabarit;
 use super::patrouille::{Patrouillage, Pose};
 use super::saisie::{SaisieOrdre, Transbordement};
 use super::{
-    Affichage, BoutonOrdre, Bulle, GAUCHE, LARGEUR_ORDRE, MINICARTE, PanneauOrdres, TexteOrdre, Toast, chargement,
-    debarquer_navire, decontaminer, envoyer, formation_choisie, fret, navette, viser,
+    Affichage, BoutonOrdre, Bulle, LARGEUR_ORDRE, MINICARTE, PanneauOrdres, TexteOrdre, Toast, chargement,
+    debarquer_navire, decontaminer, defilement, envoyer, formation_choisie, fret, navette, viser,
 };
 use crate::accostages::Accostages;
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
+use crate::options::elements::Element;
 use crate::pistes::{self, Choisi};
 use crate::reseau::Connection;
 use crate::state::{ClientState, ConnectionStatus};
@@ -30,23 +33,29 @@ const VIDES: &str = "Rien à décharger : aucun des porteurs choisis n'a de carg
 /// Colonnes du panneau des ordres sur un écran large : trois rangées, les commandes de tir comprises.
 pub(super) const COLONNES: u8 = 7;
 
-/// Largeur du panneau des ordres (px) pour `colonnes` boutons : eux, leurs écarts, ses marges et ses filets.
+/// Écart entre deux boutons, et entre ce panneau et la minicarte (px).
+pub(super) const ECART: f32 = 8.0;
+
+/// Largeur du panneau des ordres (px) pour `colonnes` boutons : eux, leurs écarts, l'ascenseur, ses marges et ses filets.
 pub(super) fn largeur(colonnes: u8) -> f32 {
     let n = f32::from(colonnes);
-    n * LARGEUR_ORDRE + (n - 1.0) * 8.0 + 32.0
+    n * LARGEUR_ORDRE + (n - 1.0) * ECART + defilement::PRISE + 32.0
 }
 
-/// Ce que le panneau des ordres laisse à sa droite sur un écran large de `ecran` px d'interface : la minicarte, si quatre
-/// colonnes tiennent à côté d'elle ; sinon la seule marge, et il passe dessous.
-fn a_droite(ecran: f32) -> f32 {
-    let minicarte = 12.0 + MINICARTE + 8.0;
-    if ecran - GAUCHE - minicarte >= largeur(4) { minicarte } else { 12.0 }
+/// Ce que le panneau des ordres laisse à sa droite sur un écran large de `ecran` px, s'il commence à `gauche` : la
+/// minicarte (`minicarte` px, sa marge comprise ; 0 : cachée), si quatre colonnes tiennent à côté d'elle ; sinon la seule
+/// marge, et il passe dessous.
+fn a_droite(ecran: f32, gauche: f32, minicarte: f32) -> f32 {
+    let laisse = minicarte + ECART;
+    if minicarte > 0.0 && ecran - gauche - laisse >= largeur(4) { laisse } else { MARGE }
 }
 
 /// Range le panneau des ordres à côté de la minicarte.
-pub(super) fn ranger(fenetres: Query<&Window>, mut panneau: Query<&mut Node, With<PanneauOrdres>>) {
-    let (Ok(f), Ok(mut n)) = (fenetres.single(), panneau.single_mut()) else { return };
-    let right = px(a_droite(f.width() / crate::accessibilite::echelle_ui()));
+pub(super) fn ranger(g: Res<Gabarit>, mut panneau: Query<&mut Node, With<PanneauOrdres>>) {
+    let Ok(mut n) = panneau.single_mut() else { return };
+    let (e, m) = (Element::Ordres, Element::Minicarte);
+    let minicarte = if g.montre(m) { (MARGE + MINICARTE) * g.rapport(m, e) } else { 0.0 };
+    let right = px(a_droite(g.ecran(e).x, g.a_cote(e), minicarte).round());
     if n.right != right {
         n.right = right;
     }
@@ -192,7 +201,7 @@ fn bulle_ordre(o: Ordre, ok: Result<(), &str>, largage: bool) -> String {
     let texte = ok.err().unwrap_or_else(|| crate::encyclopedie::aide_ordre(o, largage));
     // La navette de largage a son nom (sa barre d'ordres dit « Navette »).
     let nom = if largage && o == Ordre::Transborder { "Navette de largage" } else { o.nom() };
-    format!("{nom} — {texte}")
+    format!("{nom} : {texte}")
 }
 
 /// Montre `voulu` dans la bulle, ou la cache.
@@ -316,15 +325,20 @@ fn commander(
 
 #[cfg(test)]
 mod tests {
+    use super::super::GAUCHE;
     use super::*;
 
     #[test]
     fn les_ordres_laissent_sa_place_a_la_minicarte() {
+        let minicarte = MARGE + MINICARTE;
         for ecran in [1536.0, 1920.0, 3440.0] {
-            let droite = (GAUCHE + largeur(COLONNES)).min(ecran - a_droite(ecran));
-            assert!(droite <= ecran - 12.0 - MINICARTE && droite - GAUCHE >= largeur(4), "{ecran} : {droite}");
+            let droite = (GAUCHE + largeur(COLONNES)).min(ecran - a_droite(ecran, GAUCHE, minicarte));
+            assert!(droite <= ecran - minicarte && droite - GAUCHE >= largeur(4), "{ecran} : {droite}");
         }
         // Trop étroit pour les deux : les ordres d'abord.
-        assert_eq!(a_droite(1366.0), 12.0);
+        assert_eq!(a_droite(1366.0, GAUCHE, minicarte), 12.0);
+        // Cachée, elle ne prend rien ; deux fois plus grande, deux fois plus.
+        assert_eq!(a_droite(1920.0, GAUCHE, 0.0), 12.0);
+        assert_eq!(a_droite(1920.0, GAUCHE, 2.0 * minicarte), 2.0 * minicarte + ECART);
     }
 }

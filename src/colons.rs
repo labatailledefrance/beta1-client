@@ -67,8 +67,7 @@ impl DesChoisis {
     pub fn invite(self) -> &'static str {
         match self.nombre {
             0 => {
-                "Chercher des colons : cliquez à terre en métropole, là où les installer à chaque retour, ou outre-mer, là \
-                 où en embarquer une fois (Échap : annuler)"
+                "Chercher des colons : cliquez là où les installer en métropole, ou là où en embarquer (Échap : annuler)"
             }
             _ => "Installer les colons : cliquez à terre, là où les loger (Échap : annuler)",
         }

@@ -173,7 +173,7 @@ impl Etat {
         let (n, reste) = self.a_reparer?;
         Some(match n {
             1 => format!("Barre de vie : {reste} % · se répare en atelier ou dans une base militaire tenue"),
-            _ => format!("{n} véhicules à réparer, en atelier ou dans une base militaire tenue ; le pire à {reste} %"),
+            _ => format!("{n} véhicules à réparer en atelier ou dans une base. Le pire : {reste} %"),
         })
     }
 }
