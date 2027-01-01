@@ -31,9 +31,11 @@ impl Dose {
         (max > 0.0).then(|| Dose { depot, ressource, porteurs, max, pas: pas(max), quantite: max })
     }
 
-    /// Met le curseur à la place `x`, de 0 à 1.
+    /// Met le curseur à la place `x`, de 0 à 1 : au compte rond le plus proche, ou au plein s'il l'est davantage.
     pub fn placer(&mut self, x: f32) {
-        self.regler((x * self.max / self.pas).round() * self.pas);
+        let q = x * self.max;
+        let rond = (q / self.pas).round() * self.pas;
+        self.regler(if self.max - q < (q - rond).abs() { self.max } else { rond });
     }
 
     /// Avance ou recule d'un pas, sur un compte rond.
@@ -165,7 +167,9 @@ mod tests {
         d.avancer(-1.0);
         assert_eq!(d.voulue(), 50.0);
         d.placer(1.0);
-        assert_eq!(d.voulue(), 0.0);
+        assert_eq!(d.voulue(), 0.0, "au bout, le plein, même s'il n'est pas un compte rond");
+        d.placer(0.995);
+        assert_eq!(d.voulue(), 4_300.0);
         // À la pièce : jamais une moitié ; rien qui tienne, pas de réglage.
         let mut d = dose(2, 2.7, UniteCompte::Piece).unwrap();
         d.placer(0.5);
