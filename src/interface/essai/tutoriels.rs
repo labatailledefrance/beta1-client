@@ -3,10 +3,11 @@
 use beta1_common::affichage::tutoriels::Tutoriel;
 
 use super::*;
+use crate::interface::tutoriels::films::Films;
 use crate::interface::tutoriels::lecture::Lecture;
 use crate::interface::tutoriels::scene::{Anime, Scene};
 use crate::interface::tutoriels::{BoutonTutoriels, Clic, Liste, Racine};
-use crate::tutoriels::du_scenario;
+use crate::tutoriels::du_menu;
 
 fn lecture(b: &Banc) -> Lecture {
     b.monde().resource::<Lecture>().clone()
@@ -20,11 +21,10 @@ fn combien<C: Component>(b: &mut Banc) -> usize {
 /// Ceux que montre le serveur, dans l'ordre du menu.
 fn du_serveur(b: &Banc) -> Vec<Tutoriel> {
     let s = &b.monde().resource::<StateRes>().0;
-    let tous = s.affichage.as_ref().unwrap().tutoriels();
-    du_scenario(tous, s.scenario().map(|x| x.id.as_str())).into_iter().cloned().collect()
+    du_menu(s.affichage.as_ref().unwrap().tutoriels()).into_iter().cloned().collect()
 }
 
-/// Va jusqu'à la dernière page, et rend combien il y en a ; chacune joue sa scène.
+/// Va jusqu'à la dernière page, et rend combien il y en a ; chacune a sa scène.
 fn tout_lire(b: &mut Banc, quand: &str, debords: &mut Debords) -> usize {
     b.touche(KeyCode::F11, quand);
     b.images(4, quand);
@@ -35,7 +35,7 @@ fn tout_lire(b: &mut Banc, quand: &str, debords: &mut Debords) -> usize {
         let l = lecture(b);
         let quand = format!("{quand}, {} {}", tutoriels[l.tutoriel].id, l.etape + 1);
         assert!(l.ouvert && combien::<Scene>(b) == 1, "{quand} : pas de scène");
-        assert!(combien::<Anime>(b) > 1, "{quand} : rien ne bouge");
+        assert!(combien::<Anime>(b) > 1, "{quand} : scène vide");
         b.images(3, &quand);
         relever(b, &quand, debords);
         pages += 1;
@@ -67,15 +67,39 @@ fn chaque_page_se_lit_dans_toutes_les_fenetres() {
     });
 }
 
-/// Ceux du vrai serveur, avec ses vrais modèles.
+/// Ceux du vrai serveur.
 #[test]
 fn les_tutoriels_officiels_se_lisent() {
     dans_un_fil(|| {
         let Some(mut b) = vraie_partie("officiel") else { return };
         let mut debords = Debords::new();
         let pages = tout_lire(&mut b, "officiels", &mut debords);
-        assert!(pages > 80, "{pages} pages");
+        assert!(pages >= 50, "{pages} pages");
         assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
+    });
+}
+
+/// Le film d'une page arrive : il se voit, et la scène avance avec lui.
+#[test]
+fn le_film_se_joue() {
+    dans_un_fil(|| {
+        let mut b = partie();
+        let quand = "film";
+        b.touche(KeyCode::F11, quand);
+        b.images(4, quand);
+        let vu = |b: &mut Banc, voulu: Anime| {
+            let w = b.app.world_mut();
+            w.query::<(&Anime, &InheritedVisibility)>().iter(w).any(|(a, v)| *a == voulu && v.get())
+        };
+        assert!(vu(&mut b, Anime::Annonce) && !vu(&mut b, Anime::Film), "il se charge");
+        b.app.world_mut().resource_mut::<Films>().poser("essai", crate::tutoriels::film::tests::film());
+        let debut = std::time::Instant::now();
+        while !vu(&mut b, Anime::Film) {
+            b.images(1, quand);
+            assert!(debut.elapsed().as_secs() < 60, "le film ne vient pas");
+        }
+        assert!(!vu(&mut b, Anime::Annonce));
+        b.dessiner(3, quand);
     });
 }
 

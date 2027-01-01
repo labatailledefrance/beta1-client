@@ -46,7 +46,7 @@
 //!   qu'en dit le panneau de sélection et leur place à l'écran (logique pure) ;
 //! - [`ambiance`] : vent sans fin et bruits de fond sans raccord ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
-//! - [`tutoriels`] : où en est le joueur dans les tutoriels, et leurs scènes à un instant donné (logique pure) ;
+//! - [`tutoriels`] : les films des tutoriels, et ce qui se voit dessus à un instant donné (logique pure) ;
 //! - [`editeur`] : éditeur de scénario (`--editeur`, ou l'entrée du menu principal), qui écrit
 //!   le TOML du scénario d'un mod ;
 //! - `reseau`, `disque`, `dossiers` et `app` : réseau, cache sur disque, dossiers de l'utilisateur

@@ -458,7 +458,8 @@ fn brancher_tutoriels(app: &mut App) {
         .before(recherche::clavier)
         .before(options::echap);
     app.init_resource::<tutoriels::lecture::Lecture>()
-        .init_resource::<tutoriels::scene::Dessins>()
+        .init_resource::<tutoriels::films::Films>()
+        .insert_non_send(crate::reseau::Requetes::<tutoriels::films::ReqFilm>::new())
         .add_systems(PreUpdate, clavier)
         .add_systems(
             Update,
@@ -469,6 +470,7 @@ fn brancher_tutoriels(app: &mut App) {
                 tutoriels::montrer,
                 tutoriels::remplir,
                 tutoriels::suivre_la_liste,
+                tutoriels::films::charger,
                 tutoriels::scene::poser,
                 tutoriels::scene::animer,
             )
