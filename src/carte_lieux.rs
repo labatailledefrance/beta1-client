@@ -1,7 +1,7 @@
 //! Lieux d'intérêt sur la carte et le globe : `lieux.bin` de la publication, où le scénario pose ses bases
 //! avancées, ses poches de survivants et d'autres lieux, un symbole par lieu (disque face à la caméra), le nom de ceux
 //! dont le mod le demande (FOB, CTM, poches), un bouton par catégorie dans le menu Filtres, gardé dans les
-//! préférences du joueur ; de loin, les plus importants seuls ([`crate::importance`]). Un lieu à garder (LOCATIONS) est cerné d'un anneau, entier s'il est tenu, entamé
+//! préférences du joueur, et un pour toutes les usines ; de loin, les plus importants seuls ([`crate::importance`]). Un lieu à garder (LOCATIONS) est cerné d'un anneau, entier s'il est tenu, entamé
 //! tant que sa garnison n'est pas au complet ; une centrale en a un second, la part de son redémarrage (G-04) ;
 //! sous le curseur, une bulle dit son nom, ce qu'il est, ce qui lui manque et ce qu'il produit (A-09).
 //! Couleurs pour daltoniens : une paire (couleur, forme) par catégorie ; contraste élevé : symboles cernés de
@@ -33,7 +33,7 @@ use crate::importance::{Habitants, ecarts};
 use crate::interface::SourisSurInterface;
 use crate::lieux::{Boutons, Categories, ECHELLE_NOMS, Forme};
 use crate::options::elements::Element;
-use crate::production::Site;
+use crate::production::{Cle, Site};
 use crate::reseau::Requetes;
 use crate::state::ClientState;
 use crate::terrain::{LieuxDits, SituerLieux, Terrain};
@@ -203,7 +203,7 @@ impl CarteLieux {
         let produit = (g.tenu() && !g.genre.recettes.is_empty()).then_some(());
         let produit = produit.and_then(|()| self.lieux.as_ref()?.rang(k)).map(|cle| {
             s.productions.get(&cle).map_or_else(
-                || "ne produit rien : à choisir dans l'affichage Logistique".to_owned(),
+                || "ne produit rien : à choisir dans le menu Production".to_owned(),
                 |v| crate::production::phrase(v, c, t),
             )
         });
@@ -213,13 +213,34 @@ impl CarteLieux {
 
     /// Usines et raffineries tenues (A-09).
     pub(crate) fn sites(&self, s: &ClientState, t: &Textes) -> Vec<Site> {
-        let (Some(l), Some(c)) = (&self.lieux, &s.catalogue) else { return Vec::new() };
-        let site = |&k: &usize| {
-            let garde = self.garde(s, k).filter(Garde::tenu)?;
-            let cle = l.rang(k)?;
-            Some(Site::new(cle, l.lieux().get(k)?, garde.genre, s.productions.get(&cle), c, t))
+        self.sites.iter().filter_map(|k| self.site_en(s, t, *k)).collect()
+    }
+
+    /// Le site qu'est le lieu `k`, tenu.
+    fn site_en(&self, s: &ClientState, t: &Textes, k: usize) -> Option<Site> {
+        let (l, garde) = (self.lieux.as_ref()?, self.garde(s, k).filter(Garde::tenu)?);
+        let cle = l.rang(k)?;
+        Some(Site::new(cle, l.lieux().get(k)?, garde.genre, s.productions.get(&cle), s.catalogue.as_ref()?, t))
+    }
+
+    /// Le site `cle`, s'il est tenu.
+    pub(crate) fn site(&self, s: &ClientState, t: &Textes, (categorie, rang): Cle) -> Option<Site> {
+        self.site_en(s, t, self.lieux.as_ref()?.indice(categorie, rang)?)
+    }
+
+    /// La clé du lieu `k`, si c'est une usine ou une raffinerie tenue.
+    pub(crate) fn site_du_lieu(&self, s: &ClientState, k: usize) -> Option<Cle> {
+        self.sites.binary_search(&k).ok()?;
+        self.garde(s, k).filter(Garde::tenu)?;
+        self.lieux.as_ref()?.rang(k)
+    }
+
+    /// Les dépôts reçus du site `cle`.
+    pub(crate) fn depots_du_site<'a>(&self, s: &'a ClientState, (categorie, rang): Cle) -> Vec<&'a DepotVue> {
+        let Some((l, k)) = self.lieux.as_ref().and_then(|l| Some((l, l.indice(categorie, rang)?))) else {
+            return Vec::new();
         };
-        self.sites.iter().filter_map(site).collect()
+        s.depots.iter().filter(|d| crate::lieux::lieu_du_depot(l, d) == Some(k)).collect()
     }
 
     /// Ports et gares tenus, où un navire ou un train peut charger et décharger (D-03).
@@ -303,12 +324,18 @@ impl CarteLieux {
     }
 
     /// Lieux qu'on voit à `echelle` mètres par pixel : ceux des catégories que montre le joueur, les plus importants seuls
-    /// quand on s'éloigne.
-    fn montres(&self, echelle: f32) -> impl Fn(usize, &Lieu) -> bool + '_ {
+    /// quand on s'éloigne ; les usines, selon leur filtre : tenues, elles se voient de partout.
+    fn montres<'a>(&'a self, s: &'a ClientState, echelle: f32) -> impl Fn(usize, &Lieu) -> bool + 'a {
+        let usines = self.boutons.usines();
         let montrees = self.categories.as_ref().map(|c| c.montrees(&self.boutons, echelle)).unwrap_or_default();
         move |k, l| {
+            let usine = self.sites.binary_search(&k).is_ok();
+            if usine && !usines {
+                return false;
+            }
+            let tenue = usine && self.garde(s, k).is_some_and(|g| g.tenu());
             let ecart = montrees.get(usize::from(l.categorie)).copied().flatten();
-            ecart.is_some_and(|voulu| self.ecarts.get(k).is_none_or(|e| *e >= voulu))
+            tenue || ecart.is_some_and(|voulu| self.ecarts.get(k).is_none_or(|e| *e >= voulu))
         }
     }
 
@@ -435,6 +462,10 @@ struct Bulle;
 #[derive(Component)]
 struct BoutonCategorie(u8);
 
+/// Bouton du filtre des usines et des raffineries, tous types ensemble (A-09).
+#[derive(Component)]
+pub(crate) struct BoutonUsines;
+
 /// Texte à la couleur d'une catégorie (nom d'un lieu, bouton) : suit les couleurs pour daltoniens.
 #[derive(Component)]
 struct EtiquetteLieu(u8);
@@ -459,7 +490,7 @@ impl Plugin for CarteLieuxPlugin {
                     panneau,
                     dire_poches,
                     recolorer,
-                    cliquer.run_if(crate::app::jeu_ouvert),
+                    (cliquer, filtrer_usines).run_if(crate::app::jeu_ouvert),
                     dessiner,
                     dire_survole,
                 )
@@ -690,6 +721,15 @@ fn panneau(
             });
             lignes.push(ligne.id());
         }
+        if !c.sites.is_empty() {
+            let mut ligne = p.spawn((crate::charte::ligne(crate::calques::COLONNE), BoutonUsines));
+            ligne.with_children(|b| {
+                b.spawn(crate::charte::case());
+                b.spawn(crate::icones::noeud("lieux", "usine-armement", 16.0));
+                b.spawn((Text::new("Usines"), TextColor(crate::charte::PAPIER)));
+            });
+            lignes.push(ligne.id());
+        }
     });
     let mut etiquettes = Vec::new();
     let nomme = |l: &Lieu| !l.nom.is_empty() && categories.get(l.categorie).is_some_and(|x| x.nommee);
@@ -750,6 +790,22 @@ fn cliquer(
     }
 }
 
+/// Clic sur le filtre des usines : gardé, comme celui d'une catégorie.
+fn filtrer_usines(
+    souris: Res<ButtonInput<MouseButton>>,
+    mut c: ResMut<CarteLieux>,
+    boutons: Query<(&RelativeCursorPosition, Entity, &Children), With<BoutonUsines>>,
+    mut fonds: Query<&mut BackgroundColor>,
+) {
+    for (curseur, ligne, enfants) in &boutons {
+        if souris.just_pressed(MouseButton::Left) && curseur.cursor_over() {
+            c.boutons.basculer_usines();
+            crate::dossiers::ecrire_pref(CLE, &c.boutons.ecrire());
+        }
+        crate::calques::peindre_interrupteur(c.boutons.usines(), ligne, enfants, &mut fonds);
+    }
+}
+
 /// Coin du nom d'un lieu qui est en `s` à l'écran, de `taille` (px d'interface) : à sa droite, ou au-dessus des icônes
 /// d'unités et des noms qui y sont déjà, sans trop s'en éloigner. Sa place est prise à son tour.
 fn placer_nom(pris: &mut Vec<Rect>, s: Vec2, taille: Vec2) -> Vec2 {
@@ -787,7 +843,7 @@ fn dessiner(
     // denses comptent des milliers de lieux sur le territoire.
     let largeur = fenetres.single().map_or(1280.0, |f| f.width().max(f.height()));
     let portee = largeur * v.echelle * 2.0;
-    let montre = c.montres(v.echelle);
+    let montre = c.montres(&state.0, v.echelle);
     let ou = |k: usize| -> Option<Vec3> {
         let lieu = &l.lieux()[k];
         if !montre(k, lieu) {

@@ -246,7 +246,6 @@ pub(crate) fn souris_unites(
             || saisie.transvaser
             || saisie.installer
             || saisie.mobiliser.is_some()
-            || saisie.contenu.is_some()
             || saisie.choisir_depot
             || saisie.transborder != Transbordement::Non
         {

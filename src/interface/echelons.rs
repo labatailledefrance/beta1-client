@@ -1,5 +1,6 @@
 //! Curseur d'échelon (C-02, D-01), à droite de l'écran, sur la carte et le globe seulement : ce que réunit une icône, de
-//! l'unité au plus haut commandement ([`crate::positions::echelons`]). Il se tire, ou va d'un cran à l'autre par ses deux
+//! l'unité au plus haut commandement ([`crate::positions::echelons`]). Au-dessus de lui, une bascule : par l'organigramme, ou
+//! par les groupements tactiques des joueurs. Il se tire, ou va d'un cran à l'autre par ses deux
 //! boutons. Il se pose au-dessus de la minicarte, des ordres ou de l'aide, là où il ne couvre rien ; la liste des alertes
 //! s'arrête au-dessus de lui.
 
@@ -14,7 +15,7 @@ use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::options::elements::Element;
 use crate::positions::IconesCarte;
-use crate::positions::echelons::{Echelons, nom_du_cran};
+use crate::positions::echelons::{Echelons, Par, nom_du_cran};
 
 /// Écart avec ce qui est dessous (px).
 const ECART: f32 = 8.0;
@@ -25,6 +26,10 @@ const POIGNEE: f32 = 10.0;
 /// Cran choisi : 0, chaque unité a son icône ; au plus, le plus haut qui existe.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cran(pub(crate) u8);
+
+/// Moitié choisie de la bascule.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reunion(pub(crate) Par);
 
 #[derive(Component)]
 pub(super) struct PanneauEchelons;
@@ -37,6 +42,10 @@ pub(super) struct Piste;
 /// Bouton qui va au cran d'à côté : un de moins, ou un de plus.
 #[derive(Component)]
 pub(super) struct Pas(pub(super) i8);
+
+/// Moitié de la bascule : ce que réunissent les icônes.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BoutonPar(pub(super) Par);
 
 /// Pose le curseur, caché (à la création de l'interface).
 pub(super) fn poser(commands: &mut Commands) {
@@ -51,6 +60,10 @@ pub(super) fn poser(commands: &mut Commands) {
     let e = panneau(commands, noeud, (PanneauEchelons, Element::Echelons, Encombre));
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::axes(px(8), px(5)), FlexDirection::Column, 3.0)).with_children(|i| {
+            i.spawn(Node::default()).with_children(|l| {
+                moitie(l, Par::Organigramme, "Organigramme");
+                moitie(l, Par::Groupements, "Groupements");
+            });
             i.spawn((NomDuCran, texte("", 17.0, PAPIER)));
             i.spawn(Node { align_items: AlignItems::Center, ..default() }).with_children(|l| {
                 bouton(l, -1, "–");
@@ -61,6 +74,25 @@ pub(super) fn poser(commands: &mut Commands) {
             });
         });
     });
+}
+
+fn moitie(l: &mut ChildSpawnerCommands, par: Par, nom: &'static str) {
+    l.spawn((
+        BoutonPar(par),
+        RelativeCursorPosition::default(),
+        Node {
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            height: px(HAUTEUR),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(CADRE),
+        BorderColor::all(TRAIT),
+        children![texte(nom, 17.0, PAPIER)],
+    ));
 }
 
 fn bouton(l: &mut ChildSpawnerCommands, sens: i8, signe: &'static str) {
@@ -141,7 +173,23 @@ pub(super) fn regler(
     }
 }
 
-/// Montre le curseur sur la carte et le globe, dès qu'il y a de quoi réunir ; refait la piste quand elle change.
+/// Un clic sur la bascule : les icônes réunissent par l'organigramme ou par groupement ; la moitié choisie ressort.
+pub(super) fn basculer(
+    souris: Res<ButtonInput<MouseButton>>,
+    mut reunion: ResMut<Reunion>,
+    mut boutons: Query<(&BoutonPar, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
+) {
+    for (b, r, mut fond, mut bord) in &mut boutons {
+        if r.cursor_over() && souris.just_pressed(MouseButton::Left) {
+            reunion.set_if_neq(Reunion(b.0));
+        }
+        fond.set_if_neq(BackgroundColor(if reunion.0 == b.0 { AMI_FOND } else { CADRE }));
+        let bord_voulu = if reunion.0 == b.0 || r.cursor_over() { PAPIER } else { TRAIT };
+        bord.set_if_neq(BorderColor::all(bord_voulu));
+    }
+}
+
+/// Montre le curseur sur la carte et le globe, dès qu'il y a de quoi réunir, des échelons ou des groupements ; refait la piste quand elle change.
 pub(super) fn montrer(
     mut commands: Commands,
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
@@ -152,7 +200,7 @@ pub(super) fn montrer(
     mut fait: Local<Option<(u8, u8)>>,
 ) {
     let haut = echelons.haut;
-    let visible = icones.actives && haut > 0;
+    let visible = icones.actives && (haut > 0 || !state.0.groupements.tous().is_empty());
     for mut n in &mut panneaux {
         if !visible {
             cacher(&mut n);

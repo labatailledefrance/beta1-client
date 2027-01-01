@@ -2,7 +2,7 @@
 //! barre des affichages en bas, dans l'ordre de leurs touches (Commandement F1,
 //! Construction F2, Logistique F3, Dissuasion F4 ; à droite, le journal des
 //! alertes F5 et les menus Filtres F6, Encyclopédie F7, Prévisions F8,
-//! Organigramme F9 et Territoires F10 : [`barre`] ; enfin les tutoriels F11, qui couvrent tout l'écran : [`tutoriels`]),
+//! Organigramme F9, Territoires F10 et Production M : [`barre`] ; enfin les tutoriels F11, qui couvrent tout l'écran : [`tutoriels`]),
 //! panneaux de l'affichage courant, confirmation des ordres,
 //! retours dans le monde ([`monde`]). La logique pure est dans
 //! [`crate::commandement`].
@@ -17,7 +17,6 @@ mod boussole;
 mod cargaison;
 pub(crate) mod chargement;
 mod construction;
-mod contenu;
 mod coupe;
 mod defilement;
 mod discussion;
@@ -25,8 +24,10 @@ pub(crate) mod dispositions;
 pub(crate) mod dissuasion;
 pub(crate) mod echelons;
 mod encyclopedie;
+mod fenetre;
 mod fret;
 mod gabarit;
+mod groupements;
 mod logistique;
 pub mod menu;
 mod monde;
@@ -59,7 +60,9 @@ use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy::ui::{ComputedStackIndex, RelativeCursorPosition, UiSystems};
 
-use beta1_common::protocol::{Consigne, ConsigneTir, Largage, ModeTir, NavireVue, NiveauLiaison, TICKS_PER_SECOND};
+use beta1_common::protocol::{
+    Consigne, ConsigneTir, GesteFile, Largage, ModeTir, NavireVue, NiveauLiaison, Regroupement, TICKS_PER_SECOND,
+};
 
 use crate::accostages::Accostages;
 use crate::annonces::{Annonce, Annoncer};
@@ -113,13 +116,14 @@ impl Affichage {
 
 /// À droite de la barre, dans l'ordre des touches : ce qui s'ouvre par-dessus le reste, un menu ou le journal des alertes
 /// (`None`).
-const A_DROITE: [(Option<barre::MenuBarre>, &str, &str, Action); 6] = [
+const A_DROITE: [(Option<barre::MenuBarre>, &str, &str, Action); 7] = [
     (None, "Journal", "F5", Action::JournalAlertes),
     (Some(barre::MenuBarre::Filtres), "Filtres", "F6", Action::Filtres),
     (Some(barre::MenuBarre::Encyclopedie), "Encyclopédie", "F7", Action::Encyclopedie),
     (Some(barre::MenuBarre::Previsions), "Prévisions", "F8", Action::Previsions),
     (Some(barre::MenuBarre::Organigramme), "Organigramme", "F9", Action::Organigramme),
     (Some(barre::MenuBarre::Territoires), "Territoires", "F10", Action::Territoires),
+    (Some(barre::MenuBarre::Production), "Production", "M", Action::Production),
 ];
 
 /// Bouton de la barre des affichages : son nom et sa touche ; un onglet, ou une bascule à droite
@@ -300,10 +304,12 @@ impl Plugin for InterfacePlugin {
             .init_resource::<alertes::Place>()
             .init_resource::<barre::MenuOuvert>()
             .init_resource::<encyclopedie::Page>()
-            .init_resource::<production::Deplie>()
+            .init_resource::<fenetre::Fenetre>()
+            .init_resource::<groupements::Saisie>()
             .init_resource::<organigramme::Arbre>()
             .init_resource::<recherche::Recherche>()
             .init_resource::<echelons::Cran>()
+            .init_resource::<echelons::Reunion>()
             .init_resource::<discussion::Saisie>()
             .insert_resource(crate::discussion::Pseudo::charger())
             .init_resource::<transports::Volet>()
@@ -320,9 +326,10 @@ impl Plugin for InterfacePlugin {
         let consulter = renvois::consulter.after(couvrir).run_if(jeu_ouvert).run_if(options::menu_ferme);
         app.add_systems(PreUpdate, consulter);
         brancher_saisies(app);
+        brancher_fenetre(app);
         app.add_systems(
             Update,
-            (echelons::regler.run_if(options::menu_ferme), echelons::montrer, echelons::ranger)
+            ((echelons::regler, echelons::basculer).run_if(options::menu_ferme), echelons::montrer, echelons::ranger)
                 .chain()
                 .before(crate::positions::calculer)
                 .run_if(jeu_ouvert),
@@ -348,6 +355,8 @@ impl Plugin for InterfacePlugin {
                 souris_sur_interface,
                 changer_affichage.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
+                    // Échap ferme un menu de la barre avant la fenêtre.
+                    fenetre::tirer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     barre::basculer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     barre::montrer,
                     encyclopedie::consulter.run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -378,11 +387,8 @@ impl Plugin for InterfacePlugin {
                 construction::fiche,
                 construction::etiquette,
                 construction::liste_chantiers,
-                (logistique::reconstruire, logistique::liste, production::cliquer, production::liste)
-                    .chain()
-                    .run_if(jeu_ouvert)
-                    .run_if(options::menu_ferme),
-                (chargement::choisir, fret::cliquer, fret::montrer, contenu::cliquer, contenu::montrer)
+                (logistique::reconstruire, logistique::liste).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
+                (chargement::choisir, fret::cliquer, fret::montrer)
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),
@@ -412,7 +418,7 @@ impl Plugin for InterfacePlugin {
 /// Ce qui se tape au clavier : la discussion et la recherche ; et le volet des transports.
 fn brancher_saisies(app: &mut App) {
     // Avant toute touche du jeu, Échap compris.
-    let claviers = (recherche::clavier, discussion::clavier).chain();
+    let claviers = (recherche::clavier, groupements::clavier, discussion::clavier).chain();
     app.add_systems(PreUpdate, claviers.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
         .add_systems(
             Update,
@@ -434,6 +440,19 @@ fn brancher_saisies(app: &mut App) {
                 .before(logistique::liste)
                 .run_if(jeu_ouvert),
         );
+}
+
+/// La fenêtre du contenu, la production et les groupements : les clics d'abord, puis ce qu'ils montrent.
+fn brancher_fenetre(app: &mut App) {
+    let cliquer = (production::cliquer, groupements::cliquer, fenetre::suivre).run_if(options::menu_ferme);
+    app.add_systems(Startup, fenetre::retrouver).add_systems(
+        Update,
+        (cliquer, production::liste, fenetre::montrer, production::avancer)
+            .chain()
+            .after(fiche_cliquee)
+            .before(gabarit::placer)
+            .run_if(jeu_ouvert),
+    );
 }
 
 /// Échelle et présence des éléments (réglages du joueur) : mesurées avant toute l'image, appliquées à la fin, entre les
@@ -546,8 +565,18 @@ fn nom_consigne(c: &Consigne) -> &'static str {
         Consigne::Installer { .. } => "Installer les colons",
         Consigne::ChercherColons { .. } => "Chercher des colons",
         Consigne::Mobiliser { .. } => "Mobiliser des colons",
-        Consigne::Produire { recette: Some(_), .. } => "Produire",
-        Consigne::Produire { recette: None, .. } => "Arrêter la production",
+        Consigne::Produire { geste, .. } => match geste {
+            GesteFile::Ajouter { .. } => "Produire",
+            GesteFile::Retirer { .. } => "Retirer de la file",
+            GesteFile::Deplacer { .. } => "Ranger la file",
+            GesteFile::Vider => "Arrêter la production",
+        },
+        Consigne::Grouper(g) => match g {
+            Regroupement::Rejoindre { .. } => "Groupement tactique",
+            Regroupement::Quitter => "Quitter le groupement",
+            Regroupement::Dissoudre { .. } => "Dissoudre le groupement",
+            Regroupement::Renommer { .. } => "Renommer le groupement",
+        },
         Consigne::Instruire { .. } => "S'instruire",
         Consigne::Securiser { .. } => "Sécuriser",
         Consigne::Tirer(ConsigneTir { portee: Some(_), mode: ModeTir::Libre }) => "Portée de tir",
@@ -617,7 +646,7 @@ fn poser(mut commands: Commands) {
     logistique::poser(&mut commands);
     chargement::poser(&mut commands);
     fret::poser(&mut commands);
-    contenu::poser(&mut commands);
+    fenetre::poser(&mut commands);
     dissuasion::poser(&mut commands);
     echelons::poser(&mut commands);
     boussole::poser(&mut commands);

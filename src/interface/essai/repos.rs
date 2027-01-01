@@ -8,6 +8,7 @@ use super::alertes::Journal;
 use super::barre::MenuOuvert;
 use super::cargaison::Deplies;
 use super::encyclopedie::Page;
+use super::fenetre::Fenetre;
 use super::saisie::SaisieOrdre;
 use super::*;
 use crate::accessibilite::Accessibilite;
@@ -87,6 +88,8 @@ fn suivre(b: &mut Banc, quand: &str, v: &mut BTreeMap<String, String>) {
         ecrite::<MenuOuvert>(m, depuis, &mut l);
         ecrite::<Deplies>(m, depuis, &mut l);
         ecrite::<Page>(m, depuis, &mut l);
+        ecrite::<Fenetre>(m, depuis, &mut l);
+        ecrite::<super::groupements::Saisie>(m, depuis, &mut l);
         ecrite::<Touches>(m, depuis, &mut l);
         ecrite::<Accessibilite>(m, depuis, &mut l);
         ecrite::<Graphismes>(m, depuis, &mut l);

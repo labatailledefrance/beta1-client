@@ -150,7 +150,8 @@ struct Suivi {
 pub fn etat(s: &ClientState, choisis: &BTreeSet<u32>, t: &Textes, nom: impl Fn(Port) -> String) -> Option<Etat> {
     let (numeros, c) = (cargos(s, choisis), s.catalogue.as_ref()?);
     let place: f32 = numeros.iter().filter_map(|n| charge(s, c, *n)).sum();
-    let a_bord = Contenu::des_cales(&numeros, &s.cales);
+    let mut a_bord = Contenu::default();
+    a_bord.des_cales(&numeros, &s.cales);
     let masse = |r: u16, q: f32| c.ressource(IdRessource(r)).map_or(0.0, |t| t.masse * q);
     let mut lots: Vec<(f32, u16, f32)> = a_bord.totaux().into_iter().map(|(r, q)| (masse(r, q), r, q)).collect();
     lots.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));

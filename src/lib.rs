@@ -97,6 +97,7 @@ pub mod garnisons;
 pub mod globe;
 pub mod grain;
 pub mod grands_ouvrages;
+mod groupements;
 pub mod haute_mer;
 pub mod herbes;
 pub mod instruction;

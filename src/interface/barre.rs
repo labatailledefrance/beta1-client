@@ -1,6 +1,7 @@
 //! Menus de la barre des affichages (D-04) : **Filtres** (couches et catégories de lieux, C-02), **Encyclopédie**
 //! ([`super::encyclopedie`]), **Prévisions** (météo, marées et lune, [`super::previsions`]), **Organigramme**
-//! ([`super::organigramme`]) et **Territoires** (métropole et outre-mer : la caméra y vole). Un menu s'ouvre au-dessus de
+//! ([`super::organigramme`]), **Territoires** (métropole et outre-mer : la caméra y vole) et **Production**
+//! ([`super::production`]). Un menu s'ouvre au-dessus de
 //! son bouton, un seul à la fois ; il se ferme par le même bouton, Échap ou un clic ailleurs.
 //!
 //! Le contenu de Filtres et de Territoires vient des autres modules, qui le posent dans [`Contenu`] : les
@@ -23,16 +24,18 @@ pub enum MenuBarre {
     Previsions,
     Territoires,
     Filtres,
+    Production,
 }
 
 impl MenuBarre {
     /// Tous.
-    pub(super) const TOUS: [MenuBarre; 5] = [
+    pub(super) const TOUS: [MenuBarre; 6] = [
         MenuBarre::Organigramme,
         MenuBarre::Encyclopedie,
         MenuBarre::Previsions,
         MenuBarre::Territoires,
         MenuBarre::Filtres,
+        MenuBarre::Production,
     ];
 
     /// L'élément dont le joueur règle l'échelle, et garde ou ôte le bouton.
@@ -43,6 +46,7 @@ impl MenuBarre {
             MenuBarre::Previsions => Element::Previsions,
             MenuBarre::Territoires => Element::Territoires,
             MenuBarre::Filtres => Element::Filtres,
+            MenuBarre::Production => Element::Production,
         }
     }
 
@@ -59,6 +63,7 @@ impl MenuBarre {
             MenuBarre::Previsions => ("Prévisions", super::previsions::LARGEUR),
             MenuBarre::Territoires => ("Territoires", 280.0),
             MenuBarre::Filtres => ("Filtres", 440.0),
+            MenuBarre::Production => ("Production", super::production::LARGEUR),
         }
     }
 }
@@ -80,9 +85,9 @@ pub(super) struct BoutonMenu(pub(super) MenuBarre);
 #[derive(Component)]
 pub(super) struct PanneauMenu(pub(super) MenuBarre);
 
-/// Panneaux des menus Organigramme, Prévisions, Territoires et Filtres (à la création de l'interface), fermés et vides.
+/// Panneaux des menus, sauf l'Encyclopédie (à la création de l'interface), fermés et vides.
 pub(super) fn poser(commands: &mut Commands) {
-    for m in [MenuBarre::Organigramme, MenuBarre::Previsions, MenuBarre::Territoires, MenuBarre::Filtres] {
+    for m in MenuBarre::TOUS.into_iter().filter(|m| *m != MenuBarre::Encyclopedie) {
         let (nom, largeur) = m.cadre();
         let noeud = Node {
             position_type: PositionType::Absolute,
@@ -120,7 +125,7 @@ fn apres(ouvert: Option<MenuBarre>, geste: Geste) -> Option<MenuBarre> {
     }
 }
 
-/// Bouton d'un menu, sa touche (F6 à F10), Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
+/// Bouton d'un menu, sa touche, Échap, clic ailleurs ou choix fait : ouvre ou ferme un menu.
 pub(super) fn basculer(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
@@ -252,7 +257,7 @@ mod tests {
             lus += 1;
         }
         assert_eq!(lus, 10);
-        // Au bout de la barre, les tutoriels.
+        // Au bout de la barre, la production et les tutoriels.
         assert_eq!(crate::options::Action::Tutoriels.defaut(), [Some(KeyCode::F11), None]);
         for (menu, nom, _, action) in A_DROITE {
             assert_eq!(action.defaut()[0].and_then(touche), menu, "{nom}");

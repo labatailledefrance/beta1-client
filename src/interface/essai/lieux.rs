@@ -2,10 +2,12 @@
 //! est et ce qui lui manque ; tenus, les usines se commandent et les navires y font escale.
 
 use beta1_common::lieux::Lieu;
-use beta1_common::protocol::{EtatProduction, GarnisonVue, InstallationVue, ProductionVue};
+use beta1_common::protocol::{EtatProduction, GarnisonVue, GesteFile, InstallationVue, ProductionVue, TacheVue};
 
 use super::*;
 use crate::carte_lieux::CarteLieux;
+use crate::interface::barre::{BoutonMenu, MenuBarre};
+use crate::interface::production::BoutonSite;
 
 /// Écart entre deux lieux posés (m), et combien par rangée.
 const PAS: f32 = 200.0;
@@ -87,25 +89,62 @@ fn chaque_lieu_dit_ce_qu_il_est() {
     });
 }
 
-/// Les usines tenues (A-09) : chacune se met à produire ce qu'on y choisit, et dit où elle en est, quel que soit son état.
+/// Les usines tenues (A-09) : le menu Production mène à chacune, dont la fenêtre dit la file, qu'on remplit d'un clic ; elle
+/// dit où elle en est, quel que soit son état.
 #[test]
 fn les_usines_tenues_se_commandent() {
     dans_un_fil(|| {
         let Some(mut b) = vraie_partie("officiel") else { return };
         garnir(&mut b);
         let mut debords = Debords::new();
-        situer(&mut b, Affichage::Logistique, &[], "usines");
-        assert!(cliquer(&mut b, "Choisir la production", "usines").is_empty());
+        let quand = "usines";
+        situer(&mut b, Affichage::Commandement, &[], quand);
+        b.presser(|x: &BoutonMenu| x.0 == MenuBarre::Production, quand);
+        b.presser(|x: &BoutonSite| matches!(x, BoutonSite::Ouvrir(..)), quand);
+        // L'icône de l'usine est sous le menu ; fermé, sa fenêtre reste.
+        b.touche(KeyCode::Escape, quand);
+        b.images(3, quand);
+        let fenetre = |b: &mut Banc| vus::<With<fenetre::PanneauFenetre>>(b).pop().map(|x| x.0);
+        assert!(fenetre(&mut b).is_some_and(|x| x.to_lowercase().contains("file de production")));
+        // Assez grande pour que toutes ses recettes s'y voient.
+        let coin = vus::<With<fenetre::CoinFenetre>>(&mut b)[0].1.center();
+        b.glisser(MouseButton::Left, [coin, coin + Vec2::splat(300.0)], quand);
+        b.images(3, quand);
         let c = b.monde().resource::<StateRes>().0.catalogue.clone().unwrap();
-        let textes = b.monde().resource::<SelectionRes>().textes.clone().unwrap();
-        let recettes: Vec<String> =
-            (0..c.recettes().len()).map(|k| crate::production::nom(&c, &textes, k as u16)).collect();
-        let vus = boutons(&mut b);
-        let Some((nom, _)) = vus.iter().find(|x| recettes.contains(&x.0)) else { panic!("pas de recette : {vus:?}") };
-        let nom = nom.clone();
-        let ordres = cliquer(&mut b, &nom, "usines");
-        let [(unites, Consigne::Produire { recette: Some(recette), .. })] = &ordres[..] else { panic!("{ordres:?}") };
-        assert!(unites.is_empty() && recettes[usize::from(*recette)] == nom, "{ordres:?}");
+        b.ordres();
+        let ajoute = |x: &BoutonSite| matches!(x, BoutonSite::File(_, GesteFile::Ajouter { lots: 5, .. }));
+        b.presser(ajoute, quand);
+        let ordres = donnes(&b);
+        let [(unites, Consigne::Produire { categorie, rang, geste: GesteFile::Ajouter { recette, lots: 5 } })] =
+            &ordres[..]
+        else {
+            panic!("{ordres:?}")
+        };
+        assert!(unites.is_empty() && usize::from(*recette) < c.recettes().len(), "{ordres:?}");
+        // Le serveur l'a mise en file, avec deux autres : elles s'avancent et se retirent.
+        let tache = |lots| TacheVue { recette: *recette, lots, avancement: 90 };
+        let vue = |file| ProductionVue {
+            categorie: *categorie,
+            rang: *rang,
+            etat: EtatProduction::Marche,
+            file,
+            lots: 3,
+            ouvriers: 40,
+            qualifies: 12,
+        };
+        let tick = b.monde().resource::<StateRes>().0.tick.unwrap();
+        b.envoyer(&ServerMessage::Production { tick, sites: vec![vue(vec![tache(5), tache(2), tache(0)])] });
+        b.images(3, quand);
+        b.ordres();
+        for voulu in [
+            GesteFile::Deplacer { place: 1, recette: *recette, vers: 0 },
+            GesteFile::Retirer { place: 2, recette: *recette },
+            GesteFile::Vider,
+        ] {
+            b.presser(|x: &BoutonSite| matches!(x, BoutonSite::File(_, g) if *g == voulu), quand);
+            let ordres = donnes(&b);
+            assert!(matches!(&ordres[..], [(_, Consigne::Produire { geste, .. })] if *geste == voulu), "{ordres:?}");
+        }
 
         // Chacune dans un état différent.
         let etats = [
@@ -124,16 +163,17 @@ fn les_usines_tenues_se_commandent() {
         sites.sort_unstable();
         assert!(sites.len() >= etats.len(), "{sites:?}");
         let sites = sites.into_iter().zip(etats.into_iter().cycle()).map(|((categorie, rang, recette), etat)| {
-            ProductionVue { categorie, rang, recette, etat, avancement: 90, lots: 3, ouvriers: 40, qualifies: 12 }
+            let file = vec![TacheVue { recette, lots: 0, avancement: 90 }];
+            ProductionVue { categorie, rang, etat, file, lots: 3, ouvriers: 40, qualifies: 12 }
         });
         let tick = b.monde().resource::<StateRes>().0.tick.unwrap();
         b.envoyer(&ServerMessage::Production { tick, sites: sites.collect() });
         for taille in [Vec2::new(1280.0, 720.0), ECRAN] {
             b.redimensionner(taille, "fenêtre");
-            situer(&mut b, Affichage::Logistique, &[], "usines en marche");
+            situer(&mut b, Affichage::Commandement, &[], "usines en marche");
+            b.presser(|x: &BoutonMenu| x.0 == MenuBarre::Production, "usines en marche");
             relever(&mut b, &format!("{taille}, usines en marche"), &mut debords);
         }
-        tout_cliquer(&mut b, Affichage::Logistique, ("usines en marche", &[]), &mut debords);
         assert_eq!(b.monde().resource::<StateRes>().0.invalid, 0);
         assert!(debords.is_empty(), "hors de l'écran : {debords:#?}");
     });

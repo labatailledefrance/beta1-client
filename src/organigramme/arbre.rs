@@ -53,6 +53,8 @@ pub enum Rangement {
     #[default]
     ParCommandement,
     ParLieu,
+    /// Les groupements tactiques des joueurs, que l'organigramme ne connaît pas ([`crate::groupements`]).
+    ParGroupement,
 }
 
 /// Ce qui se déplie dans l'arbre.

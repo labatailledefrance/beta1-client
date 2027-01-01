@@ -61,7 +61,7 @@ pub fn cartes_trains(trains: &[TrainVue], c: Option<&Catalogue>, textes: &Textes
         }
     }
     let finie = |(mut k, _, tonnes): (Carte, u8, u32)| {
-        k.cargaison = (tonnes > 0).then(|| vec![Ligne::stocks("Fret", format!("{} t", milliers(u64::from(tonnes))))]);
+        k.cargaison = (tonnes > 0).then(|| vec![Ligne::simple("Fret", format!("{} t", milliers(u64::from(tonnes))))]);
         k
     };
     par.into_values().map(finie).collect()

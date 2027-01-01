@@ -44,13 +44,19 @@ pub(crate) fn de_la_chose(c: Chose) -> Entree {
     match c {
         Chose::Ressource(r) => entree(Rubrique::Ressources, r),
         Chose::Type(sorte, genre) => du_type((sorte, genre)),
+        Chose::Arme(k) => entree(Rubrique::Armes, k),
     }
 }
 
-/// La fiche de l'arme que les panneaux nomment `nom`.
-pub(crate) fn de_l_arme(c: &Catalogue, textes: &Textes, nom: &str) -> Option<Entree> {
+/// L'arme que les panneaux nomment `nom`.
+pub(crate) fn arme(c: &Catalogue, textes: &Textes, nom: &str) -> Option<Chose> {
     let k = c.armes().iter().position(|a| textes.texte(&format!("arme-{}", a.id)) == nom)?;
-    Some(entree(Rubrique::Armes, k as u16))
+    Some(Chose::Arme(k as u16))
+}
+
+/// Sa fiche.
+pub(crate) fn de_l_arme(c: &Catalogue, textes: &Textes, nom: &str) -> Option<Entree> {
+    arme(c, textes, nom).map(de_la_chose)
 }
 
 /// La fiche de ce qui porte le numéro `n` : unité, aéronef, navire, train, en vue ou au loin, ou munition en vol.

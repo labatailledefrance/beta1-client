@@ -1,27 +1,24 @@
 //! Affichage Logistique (F3, G-03) : les dépôts reçus du serveur (`Depots`),
-//! les plus proches du point visé d'abord, avec leurs stocks aux noms exacts de
-//! RESOURCES.md (textes `ressource-<id>`), leurs colis (D-05) et à l'unité de compte du catalogue.
-//! Un clic sur un dépôt y porte la caméra ; son rayon de service est tracé au
+//! les plus proches du point visé d'abord, et ce qu'ils gardent en gros.
+//! Un clic sur un dépôt y porte la caméra et ouvre son contenu ([`super::fenetre`]) ; son rayon de service est tracé au
 //! sol (en Logistique et en Construction, où il dit ce qui est à portée).
 //! Comme un inventaire d'entrepôts : la liste dit ce qu'il y a où. Une mairie en ruine y est dite telle, avec
 //! un bouton qui met en main le chantier de sa reconstruction (B-02) ; un lieu sans sa garnison, fermé, avec ce
-//! qui lui manque (LOCATIONS). Au-dessus des dépôts, les usines et les raffineries tenues ([`super::production`]) ; en
+//! qui lui manque (LOCATIONS). En
 //! tête, la recherche d'une ressource dans le monde entier ([`super::recherche`]) et les transports
 //! ([`super::transports`]).
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, IdRessource, Remise};
+use beta1_common::catalogue::Remise;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::DepotVue;
 
-use super::cargaison::{Deplies, Noeuds, arbre, bouton, signe};
 use super::defilement::{self, MARGE};
 use super::{Affichage, BARRE, PanneauDe, Suivi, SurBarre, panneau};
-use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
-use crate::cargaison::{Contenu, Ligne, Mots, Porteur, Ressource};
+use crate::cargaison::{Contenu, Mots};
 use crate::charte::*;
 use crate::constructions::{Onglet, Outil, Pose, Prendre};
 use crate::nombres::arrondi;
@@ -37,14 +34,13 @@ pub(super) struct ListeDepots;
 
 /// Un dépôt de la liste : clic, la caméra y va.
 #[derive(Component)]
-pub(super) struct BoutonDepot(Pos);
+pub(super) struct BoutonDepot(u32, Pos);
 
 /// Bouton « Reconstruire » d'une mairie en ruine : là où se pose le chantier.
 #[derive(Component)]
 pub(super) struct BoutonReconstruire(Pos);
 
-/// Une ligne de la liste : un dépôt, sa distance, ce que contient une fosse commune, ses stocks puis ses
-/// conteneurs, qui se déplient (D-05) ; `ruine` : là où se pose le chantier d'une mairie en ruine ; `ferme` :
+/// Une ligne de la liste : un dépôt, sa distance, ce qu'il garde en gros (`dit`) ; `ruine` : là où se pose le chantier d'une mairie en ruine ; `ferme` :
 /// pourquoi rien n'y entre ni n'en sort.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LigneDepot {
@@ -52,27 +48,41 @@ pub(super) struct LigneDepot {
     pub pos: Pos,
     pub titre: String,
     pub ferme: Option<String>,
-    pub fosse: Option<String>,
+    pub dit: String,
     pub ruine: Option<Pos>,
-    pub stocks: Vec<Ressource>,
-    pub conteneurs: Vec<Ligne>,
 }
 
-/// Largeur du modèle d'un stock (px).
-const VIGNETTE: f32 = 64.0;
+/// Ressources nommées d'un dépôt, les plus lourdes d'abord.
+const NOMMEES: usize = 3;
 
 /// Distance en mots : « ici », « à 350 m », « à 1,2 km », « à 5 842 km ».
 pub(super) fn distance(d: f32) -> String {
     if d < 50.0 { "ici".to_owned() } else { format!("à {}", crate::commandement::distance(d)) }
 }
 
-/// Lignes de la liste : les dépôts les plus proches de `centre` d'abord, stocks
-/// dans l'ordre du catalogue, vides omis, conteneurs compris. `decrire` : le nom d'un dépôt, et pourquoi il est fermé.
+/// Ce que garde un dépôt, en gros : « 42 t · gazole, rations de combat, eau potable et 12 autres ».
+fn en_gros(d: &DepotVue, m: Mots) -> String {
+    if let Some(f) = d.fosse {
+        return crate::edifice::remplissage(f);
+    }
+    let contenu = Contenu::du_depot(d);
+    let mut noms: Vec<(f32, String)> =
+        contenu.totaux().into_iter().map(|(r, q)| (m.masse(&[(r, q)]), m.tuile(r, q).nom)).collect();
+    if noms.is_empty() {
+        return "vide".to_owned();
+    }
+    noms.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let autres = noms.len().saturating_sub(NOMMEES);
+    let noms: Vec<String> = noms.into_iter().take(NOMMEES).map(|x| crate::textes::minuscule(&x.1)).collect();
+    let autres = if autres > 0 { format!(" et {autres} autres") } else { String::new() };
+    format!("{} kg · {}{autres}", arrondi(contenu.masse(m)), noms.join(", "))
+}
+
+/// Lignes de la liste : les dépôts les plus proches de `centre` d'abord. `decrire` : le nom d'un dépôt, et pourquoi il est fermé.
 pub(super) fn lignes(
     depots: &[DepotVue],
     centre: Pos,
     m: Mots,
-    deplies: &Deplies,
     decrire: impl Fn(&DepotVue) -> (String, Option<String>),
 ) -> Vec<LigneDepot> {
     let mut proches: Vec<(f32, &DepotVue)> = depots.iter().map(|d| (d.pos.distance(centre), d)).collect();
@@ -82,16 +92,13 @@ pub(super) fn lignes(
         .take(MAX_DEPOTS)
         .map(|(d, depot)| {
             let (nom, ferme) = decrire(depot);
-            let (contenu, ouvert) = (Contenu::du_depot(depot), deplies.de(Porteur::Depot(depot.numero)));
             LigneDepot {
                 numero: depot.numero,
                 pos: depot.pos,
                 titre: format!("{nom} · {} · rayon {} m", distance(d), arrondi(depot.rayon)),
                 ferme,
-                fosse: depot.fosse.map(crate::edifice::remplissage),
+                dit: en_gros(depot, m),
                 ruine: depot.ruine,
-                stocks: contenu.ressources(m, &ouvert),
-                conteneurs: contenu.pleins(m, &ouvert),
             }
         })
         .collect()
@@ -118,15 +125,10 @@ pub(super) fn poser(commands: &mut Commands) {
             let listes = children![
                 (super::recherche::ListeRecherche, colonne.clone()),
                 (super::transports::ListeTransports, colonne.clone()),
-                (super::production::ListeSites, colonne.clone()),
                 (ListeDepots, colonne.clone())
             ];
             defilement::poser(i, e, colonne, listes);
-            i.spawn(texte(
-                "Clic sur un transport, un flux, un dépôt ou un endroit : y aller · « + » : le détail",
-                17.0,
-                DOUX,
-            ));
+            i.spawn(texte("Clic sur un transport, un flux, un dépôt ou un endroit : y aller", 17.0, DOUX));
         });
     });
 }
@@ -185,10 +187,9 @@ pub(super) fn liste(
     sel: Res<SelectionRes>,
     souris: Res<ButtonInput<MouseButton>>,
     (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
-    mut suivi: ResMut<Suivi>,
+    (mut suivi, mut fenetre): (ResMut<Suivi>, ResMut<super::fenetre::Fenetre>),
     boutons: Query<(&BoutonDepot, &RelativeCursorPosition)>,
     contenu: Query<Entity, With<ListeDepots>>,
-    (deplies, noeuds): (Res<Deplies>, Noeuds),
     lieux: Res<crate::carte_lieux::CarteLieux>,
     mut faite: Local<Vec<LigneDepot>>,
 ) {
@@ -196,19 +197,19 @@ pub(super) fn liste(
         return;
     }
     if souris.just_pressed(MouseButton::Left)
-        && !noeuds.survoles()
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
         && vue.0.is_some()
     {
         suivi.0 = None;
-        viser.write(crate::app::Viser::centre(b.0));
+        viser.write(crate::app::Viser::centre(b.1));
+        fenetre.ouverte = Some(crate::contenu::Quoi::Depot(b.0));
     }
     let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &sel.textes, &vue.0, contenu.single()) else {
         return;
     };
     let mots = Mots { catalogue: Some(c), textes };
     let decrire = |d: &DepotVue| (lieux.nom_depot(d), lieux.ferme(&state.0, textes, d));
-    let voulues = lignes(&state.0.depots, v.centre, mots, &deplies, decrire);
+    let voulues = lignes(&state.0.depots, v.centre, mots, decrire);
     if *faite == voulues {
         return;
     }
@@ -218,10 +219,9 @@ pub(super) fn liste(
             l.spawn(texte("Aucun dépôt connu.", 18.0, DOUX));
         }
         for d in &voulues {
-            let porteur = Porteur::Depot(d.numero);
             // Les deux boutons d'une mairie en ruine mènent au même endroit.
             l.spawn((
-                BoutonDepot(d.ruine.unwrap_or(d.pos)),
+                BoutonDepot(d.numero, d.ruine.unwrap_or(d.pos)),
                 RelativeCursorPosition::default(),
                 Node {
                     width: percent(100),
@@ -242,54 +242,13 @@ pub(super) fn liste(
                 if let Some(porte) = d.ruine {
                     en_ruine(b, porte);
                 }
-                if let Some(f) = &d.fosse {
-                    b.spawn(texte(f.clone(), 17.0, PAPIER));
-                } else if d.stocks.is_empty() && d.conteneurs.is_empty() {
-                    b.spawn(texte("vide", 17.0, DOUX));
+                if !d.dit.is_empty() {
+                    b.spawn(texte(d.dit.clone(), 17.0, DOUX));
                 }
-                b.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: percent(2), row_gap: px(4), ..default() })
-                    .with_children(|g| {
-                        for s in &d.stocks {
-                            stock(g, c, state.0.affichage.as_ref(), porteur, s);
-                        }
-                    });
-                arbre(b, porteur, &d.conteneurs);
             });
         }
     });
     *faite = voulues;
-}
-
-/// Un stock d'un dépôt, sur une demi-largeur : ce à quoi il ressemble, son nom, sa quantité ; déplié, ce qu'il y en a
-/// sous chaque forme.
-fn stock(
-    g: &mut ChildSpawnerCommands,
-    c: &Catalogue,
-    affichage: Option<&beta1_common::affichage::Affichage>,
-    porteur: Porteur,
-    (ressource, lignes): &Ressource,
-) {
-    let (id, Some((tete, formes))) = (IdRessource(*ressource), lignes.split_first()) else { return };
-    // Le modèle tourne quand le curseur est sur le stock.
-    let rangee = Node { width: percent(49), column_gap: px(8), align_items: AlignItems::Center, ..default() };
-    let mut e = g.spawn((rangee, RelativeCursorPosition::default()));
-    if let Some(b) = bouton(porteur, tete) {
-        e.insert(b);
-    }
-    super::renvois::mener(&mut e, tete.chose.map(crate::renvois::de_la_chose));
-    e.with_children(|r| {
-        if let Some(s) = Sujet::ressource(c, affichage, id) {
-            r.spawn(vignette(s, VIGNETTE));
-        } else if let Some(t) = c.ressource(id) {
-            r.spawn(crate::icones::noeud("ressources", &t.id, 32.0));
-        }
-        r.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|t| {
-            let nom = if tete.noeud.is_some() { format!("{} {}", signe(tete), tete.nom) } else { tete.nom.clone() };
-            t.spawn(texte(nom, 17.0, DOUX));
-            t.spawn(texte(tete.quantite.clone(), 17.0, PAPIER));
-            arbre(t, porteur, formes);
-        });
-    });
 }
 
 /// Rayon de service des dépôts, tracé au sol, et leur centre : en Logistique et

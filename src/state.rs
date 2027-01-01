@@ -276,6 +276,8 @@ pub struct ClientState {
     pub discussion: crate::discussion::Discussion,
     /// Régiments sous contrôle exclusif (H-03).
     pub verrous: crate::verrous::Verrous,
+    /// Groupements tactiques des joueurs (D-01).
+    pub groupements: crate::groupements::Groupements,
     /// Consignes de tir (D-02) autres que celle par défaut, partout.
     pub consignes_tir: Vec<ConsigneTirVue>,
     /// Ce qu'il reste de la ressource cherchée ([`crate::recherche`]), derniers reçus.
@@ -397,6 +399,7 @@ impl Default for ClientState {
             pistes: Vec::new(),
             discussion: crate::discussion::Discussion::default(),
             verrous: crate::verrous::Verrous::default(),
+            groupements: Default::default(),
             consignes_tir: Vec::new(),
             trouvailles: None,
             transports: None,
@@ -861,7 +864,7 @@ impl ClientState {
             (Ok(ServerMessage::Alertes { alertes, .. }), ConnectionStatus::Connected) => self.alertes = alertes,
             (Ok(ServerMessage::Organigramme { formations, .. }), ConnectionStatus::Connected) => {
                 self.organigramme.recevoir(formations);
-                self.verrous.colorier(&self.organigramme);
+                self.verrous.colorier(&self.organigramme, &self.groupements);
             }
             (Ok(ServerMessage::Actives(v)), ConnectionStatus::Connected) => self.actives = Some(v),
             (Ok(ServerMessage::Meteo { meteo, .. }), ConnectionStatus::Connected) => self.meteo = meteo,
@@ -897,7 +900,11 @@ impl ClientState {
             }
             (Ok(ServerMessage::Paroles { paroles }), ConnectionStatus::Connected) => self.discussion.recevoir(paroles),
             (Ok(ServerMessage::Verrous { verrous }), ConnectionStatus::Connected) => {
-                self.verrous.recevoir(verrous, self.tick.unwrap_or(0), &self.organigramme);
+                self.verrous.recevoir(verrous, self.tick.unwrap_or(0), &self.organigramme, &self.groupements);
+            }
+            (Ok(ServerMessage::Groupements { groupements }), ConnectionStatus::Connected) => {
+                self.groupements.recevoir(groupements);
+                self.verrous.colorier(&self.organigramme, &self.groupements);
             }
             // L'administrateur exclut ce joueur en pleine partie.
             (Ok(ServerMessage::Rejected { reason: RejectReason::Exclu }), ConnectionStatus::Connected) => {
@@ -1220,20 +1227,19 @@ pub(crate) mod tests {
 
     #[test]
     fn production_recue() {
-        use beta1_common::protocol::{EtatProduction, ProductionVue};
+        use beta1_common::protocol::{EtatProduction, ProductionVue, TacheVue};
         let mut s = ClientState::default();
         s.receive(&welcome(1));
         let v = ProductionVue {
             categorie: 11,
             rang: 3,
-            recette: 0,
             etat: EtatProduction::Marche,
-            avancement: 9,
+            file: vec![TacheVue { recette: 0, lots: 4, avancement: 9 }],
             lots: 2,
             ouvriers: 0,
             qualifies: 0,
         };
-        s.receive(&ServerMessage::Production { tick: 10, sites: vec![v] }.encode());
+        s.receive(&ServerMessage::Production { tick: 10, sites: vec![v.clone()] }.encode());
         assert_eq!(s.productions, [((11, 3), v)].into());
         s.receive(&ServerMessage::Production { tick: 20, sites: vec![] }.encode());
         assert!(s.productions.is_empty(), "un site qu'on arrête n'y est plus");

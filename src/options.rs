@@ -56,6 +56,7 @@ pub enum Action {
     Previsions,
     Organigramme,
     Territoires,
+    Production,
     Tutoriels,
     Cinema,
     Capture,
@@ -75,7 +76,7 @@ pub const PAR_ACTION: usize = 2;
 
 impl Action {
     /// Toutes, dans l'ordre du menu.
-    pub const TOUTES: [Action; 43] = [
+    pub const TOUTES: [Action; 44] = [
         Action::CameraAvant,
         Action::CameraArriere,
         Action::CameraGauche,
@@ -111,6 +112,7 @@ impl Action {
         Action::Previsions,
         Action::Organigramme,
         Action::Territoires,
+        Action::Production,
         Action::Tutoriels,
         Action::Cinema,
         Action::CameraDeCombat,
@@ -157,6 +159,7 @@ impl Action {
             Action::Previsions => "previsions",
             Action::Organigramme => "organigramme",
             Action::Territoires => "territoires",
+            Action::Production => "production",
             Action::Tutoriels => "tutoriels",
             Action::Cinema => "cinema",
             Action::Capture => "capture",
@@ -206,6 +209,7 @@ impl Action {
             Action::Previsions => "Prévisions (météo, marées, lune)",
             Action::Organigramme => "Organigramme (formations)",
             Action::Territoires => "Menu Territoires",
+            Action::Production => "Menu Production",
             Action::Tutoriels => "Tutoriels",
             Action::Cinema => "Mode cinéma (masquer l'interface)",
             Action::Capture => "Capture d'écran",
@@ -256,6 +260,7 @@ impl Action {
             Action::Previsions => (F8, None),
             Action::Organigramme => (F9, None),
             Action::Territoires => (F10, None),
+            Action::Production => (KeyM, None),
             Action::Tutoriels => (F11, None),
             Action::Cinema => (KeyH, None),
             Action::Capture => (F12, None),
@@ -1050,7 +1055,7 @@ mod tests {
             format!("{} = {}\n", a.id(), codes.join(" "))
         };
         // Venues après lui, il ne les a pas.
-        let recentes = [Action::Territoires, Action::Tutoriels, Action::Monter, Action::Decharger];
+        let recentes = [Action::Territoires, Action::Production, Action::Tutoriels, Action::Monter, Action::Decharger];
         let garde = |a: &Action| !recentes.contains(a) && !changees.lines().any(|l| l.starts_with(a.id()));
         Action::TOUTES.into_iter().filter(garde).map(ligne).chain([changees.to_owned()]).collect()
     }
@@ -1095,9 +1100,10 @@ mod tests {
         assert_eq!(t.de(Action::Cinema), [Some(KeyCode::KeyT), None]);
         assert_eq!(t.de(Action::Tenir), [None, None]);
         assert_eq!(Touches::lire(""), Touches::default());
-        // L'ancienne action « son » (M, coupure du son, retirée) : ignorée, M reste libre.
+        // L'ancienne action « son » (M, coupure du son, retirée) : ignorée, M reste au menu Production.
         let t = Touches::lire("son = KeyM\ntenir = KeyT\n");
-        assert!(Action::TOUTES.into_iter().all(|a| !t.de(a).contains(&Some(KeyCode::KeyM))));
+        let a_m = |a: &Action| t.de(*a).contains(&Some(KeyCode::KeyM));
+        assert_eq!(Action::TOUTES.into_iter().filter(a_m).collect::<Vec<_>>(), [Action::Production]);
         assert_eq!(t.de(Action::Tenir), [Some(KeyCode::KeyT), None]);
         assert_eq!(Touches::lire("son = KeyT"), Touches::default());
     }

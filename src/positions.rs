@@ -9,7 +9,7 @@
 //! Des icônes qui se chevauchent à l'écran sont **réunies** en une seule ([`Amas`]) :
 //! celle de l'unité la plus marquante (navire, puis avion, hélicoptère, blindé…), avec
 //! le nombre d'unités réunies ; un clic les choisit toutes. Avant cela, le curseur d'échelon
-//! ([`echelons`]) peut n'en montrer qu'une par formation ou par commandement, avec son nom.
+//! ([`echelons`]) peut n'en montrer qu'une par formation, par commandement ou par groupement tactique, avec son nom.
 //! Rien sur le relief, où les unités proches ont leurs modèles. Logique pure ([`regrouper`],
 //! [`sous`]) testée en natif.
 
@@ -26,7 +26,7 @@ use beta1_common::protocol::{PositionVue, Sorte, U_MORDUE};
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes};
 use crate::charte::{CUIVRE, PAPIER, texte};
 use crate::globe::Globe;
-use crate::interface::echelons::Cran;
+use crate::interface::echelons::{Cran, Reunion};
 use crate::options::elements::{Element, facteur};
 use crate::symboles::{Symbole, Symboles};
 use crate::vue::Vue;
@@ -59,7 +59,7 @@ pub struct Amas {
     pub symbole: Symbole,
     /// Au moins une unité mordue.
     pub mordue: bool,
-    /// Nom de la formation ou du commandement qu'elle montre ([`echelons`]) ; vide : des unités.
+    /// Nom de la formation, du commandement ou du groupement qu'elle montre ([`echelons`]) ; vide : des unités.
     pub nom: String,
 }
 
@@ -222,7 +222,7 @@ pub fn calculer(
     ex: Res<Extrapolees>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
-    (sel, cran, temps): (Res<SelectionRes>, Res<Cran>, Res<Time>),
+    (sel, cran, par, temps): (Res<SelectionRes>, Res<Cran>, Res<Reunion>, Res<Time>),
     mut echelons: ResMut<echelons::Echelons>,
     mut icones: ResMut<IconesCarte>,
 ) {
@@ -248,7 +248,7 @@ pub fn calculer(
     };
     let tick = s.tick.unwrap_or_default();
     let reunion = REUNION * crate::accessibilite::echelle_de(Element::Icones);
-    echelons.tenir(s, sel.textes.as_ref(), cran.0, temps.elapsed_secs());
+    echelons.tenir(s, sel.textes.as_ref(), (cran.0, par.0), temps.elapsed_secs());
     if echelons.reunissent() {
         let ou = |a: &echelons::Ancre| {
             a_l_ecran(match *a {
