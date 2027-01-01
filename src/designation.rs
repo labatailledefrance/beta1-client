@@ -1531,7 +1531,7 @@ mod tests {
         let liste = (&camion, &SaisieOrdre { choisir_lot: true, ..default() });
         assert_eq!(possibles(liste), vec![Objet::Depot(0)]);
         assert_eq!(geste(&s, liste, 3.0, 200.0), (Geste::Puiser, false));
-        let lot = (&camion, &SaisieOrdre { lot: Some((0, 0)), ..default() });
+        let lot = (&camion, &SaisieOrdre { lot: Some((0, 0, 0.0)), ..default() });
         assert_eq!(possibles(lot).len(), 5);
         assert!(!possibles(lot).contains(&Objet::Numero(5)));
         assert_eq!(geste(&s, lot, 30.0, 30.0), (Geste::Livrer, false));

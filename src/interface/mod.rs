@@ -22,6 +22,7 @@ mod defilement;
 mod discussion;
 pub(crate) mod dispositions;
 pub(crate) mod dissuasion;
+mod dose;
 pub(crate) mod echelons;
 mod encyclopedie;
 mod fenetre;
@@ -388,7 +389,7 @@ impl Plugin for InterfacePlugin {
                 construction::etiquette,
                 construction::liste_chantiers,
                 (logistique::reconstruire, logistique::liste).chain().run_if(jeu_ouvert).run_if(options::menu_ferme),
-                (chargement::choisir, fret::cliquer, fret::montrer)
+                (dose::regler, chargement::choisir, fret::cliquer, fret::montrer)
                     .chain()
                     .run_if(jeu_ouvert)
                     .run_if(options::menu_ferme),

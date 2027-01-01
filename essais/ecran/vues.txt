@@ -47,6 +47,9 @@ logistique       | 30 | -  | LBDF_DEPART=147.250,6840.895,0.09,45,0 LBDF_AFFICHA
 dissuasion       | 30 | -  | LBDF_DEPART=147.250,6840.895,0.09,45,0 LBDF_AFFICHAGE=dissuasion
 vehicule-choisi  | 30 | -  | LBDF_DEPART=148.600,6840.860,0.03,25,30 LBDF_SELECTION=1
 helico-choisi    | 30 | clic | LBDF_DEPART=144.215,6840.015,0.04,40,0
+fenetre-depot    | 45 | clic | LBDF_DEPART=105.052,6848.813,0.08,55,0 LBDF_WS=ws://127.0.0.1:7426
+fenetre-hopital  | 45 | clic | LBDF_DEPART=104.208,6848.571,0.1,55,0 LBDF_WS=ws://127.0.0.1:7426
+production       | 30 | m  | LBDF_DEPART=103.850,6848.110,0.15,40,20 LBDF_WS=ws://127.0.0.1:7426
 previsions       | 30 | F8 | LBDF_DEPART=147.450,6840.650,0.08,35,0
 filtres          | 30 | F6 | LBDF_DEPART=146.500,6838.500,14,90,0
 encyclopedie     | 30 | F7 | LBDF_DEPART=148.610,6840.880,0.13,50,0

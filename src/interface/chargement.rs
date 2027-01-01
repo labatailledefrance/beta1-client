@@ -1,7 +1,7 @@
 //! Ordre Charger (G-03, D-03) : les porteurs choisis, véhicules à fret et avions de transport, vont prendre un lot dans un
 //! dépôt et le gardent à bord ; Décharger et Larguer sont d'autres ordres. Le bouton Charger (ou C) ouvre la liste des
 //! dépôts proches de la sélection, le plus proche déplié sur ses lots, leur modèle devant chacun (un clic sur un autre
-//! dépôt l'ouvre à sa place ; dans le monde aussi) ; un clic sur un lot donne l'ordre. Toujours le plein (quantité 0).
+//! dépôt l'ouvre à sa place ; dans le monde aussi) ; un clic sur un lot ouvre son réglage, au plein ([`super::dose`]).
 //! « Navette » seule demande où livrer, d'un clic dans le monde (`app::souris_unites`) : une unité à ravitailler, un
 //! dépôt, ou le sol (un dépôt y naît) ; c'est un ordre permanent, qui recommence sans fin. Échap annule.
 //!
@@ -24,18 +24,19 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{Consigne, DepotVue, Destination};
+use beta1_common::protocol::{Consigne, DepotVue};
 
 use super::defilement::{self, MARGE};
 use super::gabarit::Gabarit;
 use super::patrouille::Patrouillage;
 use super::renvois::mener;
-use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, Toast, panneau};
+use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, Toast, dose, panneau};
 use crate::annonces::Annoncer;
 use crate::apercus::{Sujet, tournante};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
+use crate::dose::Dose;
 use crate::emballage::{self, Travail};
 use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::arrondi;
@@ -81,6 +82,8 @@ const TRACER: u16 = u16::MAX - 3;
 const TRANSVASER: u16 = u16::MAX - 4;
 /// Premier des travaux de [`Travail::TOUS`], un par pseudo-ressource.
 const TRAVAUX: u16 = TRANSVASER - Travail::TOUS.len() as u16;
+/// Réglage du lot au-dessus (pseudo-ressource, la plus petite).
+const DOSE: u16 = TRAVAUX - 1;
 
 /// Travail d'une pseudo-ressource.
 fn travail_de(r: u16) -> Option<Travail> {
@@ -110,6 +113,7 @@ pub(crate) fn designer(saisie: &mut super::saisie::SaisieOrdre, depot: u32, toas
             saisie.a_larguer.clear();
         }
         saisie.depot_ouvert = Some(depot);
+        saisie.dose = None;
     }
 }
 
@@ -173,6 +177,8 @@ pub(super) struct Contenu<'a> {
     /// Navette de largage : lots cochés ; sinon, Charger en navette ou non.
     pub(super) largage: Option<&'a std::collections::BTreeSet<u16>>,
     pub(super) navette: bool,
+    /// Lot qu'on règle (dépôt, ressource).
+    pub(super) regle: Option<(u32, u16)>,
     /// Travail choisi ; `None` : aucun véhicule à fret choisi, qui seul emballe.
     pub(super) travail: Option<Travail>,
     /// Un véhicule choisi porte des conteneurs : ce qu'ils contiennent se charge aussi.
@@ -233,12 +239,16 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
             }
         }
         for (r, q) in stocks {
-            let coche = x.largage.is_some_and(|l| l.contains(&r));
+            let regle = x.regle == Some((n, r));
+            let coche = regle || x.largage.is_some_and(|l| l.contains(&r));
             let (mut nom, q) = emballage::lot(Some(c), textes, &depot.emballes, (r, q));
             if travail == Travail::Charger && x.leve {
                 nom += &emballage::dans_conteneurs(&depot.conteneurs, r);
             }
             v.push(ligne(n, r, nom, q, coche));
+            if regle {
+                v.push(ligne(n, DOSE, String::new(), String::new(), x.navette));
+            }
         }
     }
     v
@@ -246,7 +256,7 @@ pub(super) fn lignes(x: &Contenu, c: &Catalogue, textes: &Textes) -> Vec<Ligne> 
 
 /// Une ligne qui n'est pas un lot prend toute la largeur.
 fn pleine_largeur(l: &Ligne) -> bool {
-    l.ressource >= TRANSVASER
+    l.ressource >= TRANSVASER || l.ressource == DOSE
 }
 
 /// Largeur d'une ligne (%) : les travaux trois par rang, les lots sur deux colonnes s'il y en a
@@ -261,13 +271,13 @@ fn largeur(l: &Ligne, double: bool) -> f32 {
     }
 }
 
-/// Clic sur une ligne de la liste ; rend l'ordre qu'il donne tout de suite (charger, emballer, déballer), les autres
-/// attendent leur cible.
+/// Clic sur une ligne de la liste ; rend l'ordre qu'il donne tout de suite (emballer, déballer) : les autres attendent leur
+/// cible, ou leur quantité, que `doser` propose.
 fn cliquer(
     &BoutonLot(depot, ressource): &BoutonLot,
     saisie: &mut super::saisie::SaisieOrdre,
     patrouillage: &mut Patrouillage,
-    nom: impl Fn(u16) -> String,
+    doser: impl Fn(u32, u16) -> Option<Dose>,
     toast: &mut impl Annoncer,
 ) -> Option<Consigne> {
     match ressource {
@@ -289,20 +299,21 @@ fn cliquer(
                 saisie.a_larguer.insert(r);
             }
         }
-        r if let Some(t) = travail_de(r) => saisie.travail = t,
+        r if let Some(t) = travail_de(r) => (saisie.travail, saisie.dose) = (t, None),
         r => {
-            saisie.choisir_lot = false;
             let consigne = saisie.travail.consigne(depot, r);
             if consigne.is_some() {
+                saisie.choisir_lot = false;
                 return consigne;
             }
-            if !saisie.navette {
-                let vers = Destination::ABord;
-                return Some(Consigne::Charger { depot, ressource: r, quantite: 0.0, vers, navette: false });
+            // Un second clic referme le réglage.
+            let ouverte = saisie.dose.take().is_some_and(|d| (d.depot, d.ressource) == (depot, r));
+            if !ouverte {
+                saisie.dose = doser(depot, r);
+                if saisie.dose.is_none() {
+                    toast.montrer("Plus de place à bord pour ce lot".to_owned());
+                }
             }
-            saisie.lot = Some((depot, r));
-            let nom = nom(r);
-            toast.montrer(format!("Navette : {nom} au dépôt {depot} ; clic sur la destination (unité, dépôt ou sol)"));
         }
     }
     None
@@ -330,10 +341,8 @@ fn titre_et_aide(saisie: &super::saisie::SaisieOrdre) -> (&'static str, &'static
     }
     let aide = match saisie.travail {
         Travail::Emballer(Colis::Conteneur) => "Clic sur un lot : ses palettes vont en conteneurs · Échap : annuler",
-        Travail::Charger if saisie.navette => {
-            "Clic sur un lot, puis sur la destination · sur un dépôt : l'ouvrir · Échap : annuler"
-        }
-        Travail::Charger => "Clic sur un lot : le charger · sur un dépôt : l'ouvrir · Échap : annuler",
+        Travail::Charger if saisie.navette => "Clic sur un lot : régler la quantité, puis où livrer · Échap : annuler",
+        Travail::Charger => "Clic sur un lot : régler la quantité. Il s'ajoute à ce qui est à bord · Échap : annuler",
         _ => "Clic sur un lot : le traiter en entier · sur un dépôt : l'ouvrir · Échap : annuler",
     };
     ("Charger", aide)
@@ -392,16 +401,15 @@ pub(super) fn choisir(
         && souris.just_pressed(MouseButton::Left)
         && let Some((b, _)) = boutons.iter().find(|(_, r)| r.cursor_over())
     {
-        let nom = |r| match (c, sel.textes.as_ref()) {
-            (Some(c), Some(t)) => t.nom_ressource(c, IdRessource(r)),
-            _ => format!("ressource {r}"),
+        let doser = |depot, r| {
+            let (c, d) = (c?, s.depots.iter().find(|d| d.numero == depot)?);
+            let leve = unites.iter().any(|u| sel.selection.0.contains(&u.numero) && emballage::leve(c, u.genre));
+            let reste = Travail::Charger.lots(c, d, leve).into_iter().find(|x| x.0 == r)?.1;
+            dose::ouvrir(s, &sel, (depot, r, reste))
         };
-        let consigne = cliquer(b, &mut saisie, &mut patrouillage, nom, &mut *toast);
+        let consigne = cliquer(b, &mut saisie, &mut patrouillage, doser, &mut *toast);
         if let (Some(consigne), Some(connection)) = (consigne, &connection) {
-            let fret = match consigne {
-                Consigne::Charger { .. } => commandement::porteurs_fret(&sel.selection, &unites, &aeronefs, c),
-                _ => commandement::vehicules_fret(&sel.selection, &unites, c),
-            };
+            let fret = commandement::vehicules_fret(&sel.selection, &unites, c);
             super::envoyer(connection, vec![(fret, consigne)], None, &mut *toast);
         }
     }
@@ -425,6 +433,7 @@ pub(super) fn choisir(
         travail: (!commandement::vehicules_fret(&sel.selection, &unites, Some(c)).is_empty()).then_some(saisie.travail),
         largage: saisie.largage.then_some(&saisie.a_larguer),
         navette: saisie.navette,
+        regle: saisie.dose.as_ref().map(|d| (d.depot, d.ressource)),
         ouvert: saisie.depot_ouvert,
     };
     let voulues = lignes(&contenu, c, textes);
@@ -465,6 +474,10 @@ fn remplir(
             l.spawn(texte("Aucun dépôt connu n'a de stock.", 18.0, DOUX));
         }
         for x in lignes {
+            if x.ressource == DOSE {
+                dose::poser(l, x.choisie);
+                continue;
+            }
             let (fond, bord) = if x.choisie { (AMI_FOND, AMI) } else { (CADRE, TRAIT) };
             let mut lot = l.spawn((
                 BoutonLot(x.depot, x.ressource),
@@ -579,6 +592,7 @@ mod tests {
                 depots_seuls: false,
                 largage: coches,
                 navette: false,
+                regle: None,
                 travail: None,
                 leve: false,
                 ouvert,
@@ -596,6 +610,11 @@ mod tests {
         assert_eq!((l[2].ressource, l[2].quantite.as_str()), (TOUT, "6 t"));
         let v = vues(contenu(Some(1), Some(&un)));
         assert_eq!(v[2..5], [(1, TRACER, true), (1, 0, false), (1, 1, true)]);
+        // Le lot qu'on règle : coché, son réglage dessous, sur toute la largeur.
+        let l = lignes(&Contenu { regle: Some((1, 0)), navette: true, ..contenu(None, None) }, &c, &t);
+        let regle: Vec<_> = l[3..6].iter().map(|x| (x.ressource, x.choisie)).collect();
+        assert_eq!(regle, [(0, true), (DOSE, true), (1, false)]);
+        assert!(pleine_largeur(&l[4]) && travail_de(DOSE).is_none());
         // Un véhicule à fret : les travaux en tête ; emballer ne propose pas la navette. Ce contenu
         // n'emballe rien : aucun lot.
         let v = vues(Contenu { travail: Some(Travail::Charger), ..contenu(None, None) });

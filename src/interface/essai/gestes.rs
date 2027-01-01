@@ -12,6 +12,7 @@ use super::*;
 use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::interface::barre::{MenuBarre, MenuOuvert};
 use crate::interface::dispositions::BoutonDisposition;
+use crate::interface::dose::BoutonDose;
 use crate::interface::encyclopedie::Page;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::interface::tir::BoutonTir;
@@ -337,19 +338,43 @@ fn un_lot_se_charge_puis_se_decharge() {
         b.ordres();
         ouvrir(&mut b);
         ligne(&mut b, |_| true, "le lot");
-        let a_bord = |c: &Consigne| {
-            matches!(c, Consigne::Charger { depot: DEPOT, ressource: 0, vers: Destination::ABord, navette: false, .. })
+        assert!(donnes(&b).is_empty(), "sa quantité d'abord");
+        let charger = |b: &mut Banc| b.presser(|x: &BoutonDose| *x == BoutonDose::Charger, "charger");
+        charger(&mut b);
+        let a_bord = |c: &Consigne| match *c {
+            Consigne::Charger { depot: DEPOT, ressource: 0, quantite, vers: Destination::ABord, navette: false } => {
+                Some(quantite)
+            }
+            _ => None,
         };
-        verifier(&donnes(&b), &[6], a_bord);
+        verifier(&donnes(&b), &[6], |c| a_bord(c) == Some(0.0));
         assert!(!saisie(&b).en_saisie() && !saisie(&b).choisir_lot, "rien d'autre à dire");
+
+        // À moitié, puis un pas de moins : il reste de la place pour un autre lot.
+        let moitie = |b: &mut Banc| {
+            ligne(b, |_| true, "le lot");
+            b.presser(|x: &BoutonDose| *x == BoutonDose::Piste, "le milieu du curseur");
+        };
+        ouvrir(&mut b);
+        moitie(&mut b);
+        let place = saisie(&b).dose.as_ref().unwrap().place();
+        assert!((place - 0.5).abs() < 0.05, "{place}");
+        b.presser(|x: &BoutonDose| *x == BoutonDose::Pas(-1.0), "un pas de moins");
+        let voulue = saisie(&b).dose.as_ref().unwrap().voulue();
+        assert!(voulue > 0.0 && saisie(&b).dose.as_ref().unwrap().place() < place);
+        charger(&mut b);
+        verifier(&donnes(&b), &[6], |c| a_bord(c) == Some(voulue));
 
         let navette = |b: &mut Banc| {
             ouvrir(b);
             ligne(b, |dit| dit.contains("Navette"), "en navette");
-            ligne(b, |_| true, "le lot");
+            moitie(b);
+            charger(b);
         };
         let livre = |c: &Consigne| match *c {
-            Consigne::Charger { depot: DEPOT, ressource: 0, vers, navette: true, .. } => Some(vers),
+            Consigne::Charger { depot: DEPOT, ressource: 0, quantite, vers, navette: true } if quantite > 0.0 => {
+                Some(vers)
+            }
             _ => None,
         };
         let parti = donner(&mut b, &[6], navette, unite(1), "livrer à une unité");

@@ -84,6 +84,7 @@ pub mod departements;
 pub mod designation;
 pub mod discussion;
 pub mod donnees;
+pub mod dose;
 pub mod editeur;
 pub mod emballage;
 pub mod energie;

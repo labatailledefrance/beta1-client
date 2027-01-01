@@ -119,11 +119,12 @@ fn la_carte_montre_les_groupements() {
     dans_un_fil(|| {
         let quand = "carte des groupements";
         let mut b = partie();
-        let places = [(1, [0.0, 0.0]), (2, [3000.0, 0.0]), (3, [0.0, 3000.0])];
+        // Au loin : ni elles ni leur place ne sont dans l'état proche.
+        let places = [(101, [0.0, 0.0]), (102, [3000.0, 0.0]), (103, [0.0, 3000.0])];
         let mut positions = places.map(|(n, d)| PositionVue::new(n, 0, Sorte::Unite, BREST.offset(d))).to_vec();
         positions.sort_by_key(|p| (p.tile, p.numero));
         b.envoyer(&ServerMessage::Positions { tick: 1004, positions });
-        recevoir(&mut b, vec![groupement("Armada", &[1, 2])], quand);
+        recevoir(&mut b, vec![groupement("Armada", &[101, 102])], quand);
         b.regarder(BREST, 10.0, quand);
         situer(&mut b, Affichage::Commandement, &[], quand);
         let icones = |b: &Banc| {
@@ -136,7 +137,7 @@ fn la_carte_montre_les_groupements() {
         b.presser(|x: &BoutonPar| x.0 == crate::positions::echelons::Par::Groupements, quand);
         b.images(4, quand);
         let vues = icones(&b);
-        assert!(vues.len() == 2 && vues[0].0 == [1, 2] && vues[0].1.contains("Armada"), "{vues:?}");
+        assert!(vues.len() == 2 && vues[0].0 == [101, 102] && vues[0].1.contains("Armada"), "{vues:?}");
         b.presser(|x: &BoutonPar| x.0 == crate::positions::echelons::Par::Organigramme, quand);
         b.images(4, quand);
         assert_eq!(icones(&b).len(), 3);

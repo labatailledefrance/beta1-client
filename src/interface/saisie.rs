@@ -38,8 +38,11 @@ pub(crate) struct SaisieOrdre {
     pub(crate) mobiliser: Option<u16>,
     /// Ordre Charger : la liste des lots des dépôts est ouverte.
     pub(crate) choisir_lot: bool,
-    /// Navette de fret : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
-    pub(crate) lot: Option<(u32, u16)>,
+    /// Lot qu'on règle dans cette liste ([`super::dose`]).
+    pub(crate) dose: Option<crate::dose::Dose>,
+    /// Navette de fret : lot choisi (dépôt, ressource, quantité à chaque tour ; 0 : le plein), qui attend un clic sur la
+    /// destination.
+    pub(crate) lot: Option<(u32, u16, f32)>,
     /// Ce que le choix d'un lot en fait : le charger, l'emballer, le déballer (D-05).
     pub(crate) travail: crate::emballage::Travail,
     /// Ordre Transvaser : un clic désigne le véhicule qui reçoit la cargaison (D-05).
@@ -84,6 +87,7 @@ impl SaisieOrdre {
         (self.installer, self.mobiliser) = (false, None);
         (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
         (self.lot, self.ravitailler, self.transvaser, self.fret) = (None, None, false, None);
+        self.dose = None;
     }
 
     /// Une liste ou un panneau couvre la barre d'ordres : ni survol ni clic au travers.
@@ -97,6 +101,7 @@ impl SaisieOrdre {
 pub(super) fn fermer_les_lots(mut s: Mut<SaisieOrdre>) {
     if s.choisir_lot || s.lot.is_some() || s.ravitailler.is_some() || s.largage {
         (s.choisir_lot, s.lot, s.ravitailler, s.largage) = (false, None, None, false);
+        s.dose = None;
     }
 }
 
