@@ -115,9 +115,10 @@ impl Famille {
         if b.light && !(b.usage1 == AGRICOLE && s >= ETABLE) {
             return Famille::Legere;
         }
-        // Une mairie récente, de béton ou à terrasse, reste un immeuble ordinaire.
-        if mairie && !plat && !matches!(c.materiaux.0, 3 | 5) {
-            return Famille::Mairie;
+        // Une mairie récente, de béton ou à terrasse, est un hôtel de ville sous son beffroi ; une ancienne a son fronton.
+        if mairie {
+            let recente = plat || matches!(c.materiaux.0, 3 | 5);
+            return if recente { Famille::Lieu(Vocation::Mairie) } else { Famille::Mairie };
         }
         match b.usage1 {
             ANNEXE => Famille::Annexe,

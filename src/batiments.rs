@@ -869,9 +869,15 @@ pub(crate) mod tests {
     #[test]
     fn lieux_de_pres_et_de_loin() {
         let (sol, st) = (plat_a(1000), style());
-        for v in Vocation::TOUTES.into_iter().filter(|v| *v != Vocation::Mairie) {
+        for v in Vocation::TOUTES {
             for (l, w) in [(9.0, 7.0), (34.0, 20.0)] {
-                let bati = Bati::new(vec![bat(5, rect(0.0, 0.0, l, w))]).avec_vocation(Some(v));
+                let mut b = bat(5, rect(0.0, 0.0, l, w));
+                // Une mairie de béton : une ancienne n'a que sa façade.
+                if v == Vocation::Mairie {
+                    b.materials = Some((3, 4));
+                }
+                let bati = Bati::new(vec![b]).avec_vocation(Some(v));
+                assert_eq!(bati.etudier(0, &sol, &st)[0].f, Famille::Lieu(v));
                 let loin = bati.mailler_ces([(0, 0)].into_iter(), &sol, &st);
                 let pres = bati.detailler(0, &sol, &st, 0);
                 let (zl, zp) = (zmax(&loin), zmax(&pres.plein));

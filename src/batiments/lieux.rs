@@ -118,7 +118,8 @@ pub fn pied_du_mat(b: &Corps<'_>, t: &Toiture) -> P3 {
 /// Un lieu vu de près : sa façade, puis ce qui dépasse de son toit.
 pub fn dessiner(m: &mut Trousse, q: &Projet<'_>, v: Vocation) {
     match v {
-        Vocation::Mairie | Vocation::Gare => gare(m, q),
+        Vocation::Mairie => hotel_de_ville(m, q),
+        Vocation::Gare => gare(m, q),
         Vocation::Port => port(m, q),
         Vocation::Hopital => hopital(m, q),
         Vocation::Militaire => caserne(m, q),
@@ -143,7 +144,7 @@ pub fn dessus(m: &mut Trousse, q: &Projet<'_>, v: Vocation) {
         m.moulure(&q.b.p, &bandeau, peint, true);
     }
     match v {
-        Vocation::Mairie => {}
+        Vocation::Mairie => beffroi(m, q, &a, l.mur),
         Vocation::Gare => tour_a_horloge(m, q, &a, l.mur),
         Vocation::Port => vigie_du_port(m, q, &a, [l.mur, peint]),
         Vocation::Hopital => toit_d_hopital(m, q, &a),
@@ -303,7 +304,21 @@ fn gare(m: &mut Trousse, q: &Projet<'_>) {
     });
 }
 
-/// Tour carrée à quatre horloges sous un toit pointu, marquise sur la cour, auvent sur les quais.
+/// Mairie récente : hautes fenêtres rectangulaires cernées de pierre, double porte vitrée.
+fn hotel_de_ville(m: &mut Trousse, q: &Projet<'_>) {
+    let baies = Baies {
+        zs: 0.6,
+        pas: [3.2, 1.2],
+        f: [0.8, 0.7, 2.5],
+        porte: Porte { double: true, vitree: true, ..Porte::new(0x3e5348) },
+        p: [1.0, 3.2, 0.5],
+        vides: 0.15,
+        ..BAIES
+    };
+    immeuble(m, q, &Facade { baies, cadre: Some(taille(0xb0a894)), barreaux: false });
+}
+
+/// Marquise de la gare sur la cour, auvent sur les quais, et sa tour.
 fn tour_a_horloge(m: &mut Trousse, q: &Projet<'_>, a: &Ancres, mur: Fini) {
     let (verre, fer) = (fini(Mat::Verre, 0x8fa39c), uni(0x3a5648));
     let z = (q.b.h - 0.4).min(4.4);
@@ -313,6 +328,11 @@ fn tour_a_horloge(m: &mut Trousse, q: &Projet<'_>, a: &Ancres, mur: Fini) {
     if let Some(c) = arriere(q.b).filter(|c| c.l > 6.0) {
         auvent(m, q.b, &c, c.l / 2.0, [60.0, 5.0, z], [fini(Mat::Bac, 0x8a8f8c), fer]);
     }
+    beffroi(m, q, a, mur);
+}
+
+/// Tour carrée à quatre horloges sous un toit pointu.
+fn beffroi(m: &mut Trousse, q: &Projet<'_>, a: &Ancres, mur: Fini) {
     let ([x, y], s) = (a.tour, (a.r * 0.55).clamp(1.2, 2.4));
     let (pierre, ardoise) = (taille(0xc9bfa6), fini(Mat::Ardoise, 0x565b66));
     let (bas, haut) = (q.t.z0 - PRISE, q.t.sommet() + 2.8 + 2.4 * s);
