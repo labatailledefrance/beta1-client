@@ -89,7 +89,7 @@ pub fn place(c: &Catalogue, f: &Fret, cargaison: Option<&CargaisonVue>, r: u16) 
     let Some(t) = c.ressource(IdRessource(r)) else { return 0.0 };
     let vide = c.emballages().and_then(|e| e.conteneur).and_then(|x| c.ressource(x.vide));
     let (mut masse, mut volume, mut liquides) = (0.0, 0.0, 0.0);
-    for x in cargaison {
+    if let Some(x) = cargaison {
         for &(k, q) in &x.lots {
             let Some(t) = c.ressource(IdRessource(k)) else { continue };
             masse += t.masse * q;
