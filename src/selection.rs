@@ -557,8 +557,11 @@ impl Connues {
         }
         let vue_u: BTreeSet<u32> = unites.iter().map(|u| u.numero).collect();
         let vue_a: BTreeSet<u32> = aeronefs.iter().map(|a| a.numero).collect();
-        self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE));
-        self.aeronefs.retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE));
+        // Hors de vue, la liste du monde entier dit qui vit encore ; pas encore reçue, on ne sait pas.
+        let vit = |n: &u32| recu.de_loin.is_empty() || recu.de_loin.contains(n);
+        self.unites.retain(|n, u| sel.0.contains(n) && (vue_u.contains(n) || u.pos.distance(vue) > VUE_SURE && vit(n)));
+        self.aeronefs
+            .retain(|n, a| sel.0.contains(n) && (vue_a.contains(n) || a.pos.distance(vue) > VUE_SURE && vit(n)));
         self.trains.retain(|n, t| {
             sel.0.contains(n) && (trains.iter().any(|x| x.numero == *n) || t.pos().distance(vue) > VUE_SURE)
         });

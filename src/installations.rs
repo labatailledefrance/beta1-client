@@ -12,6 +12,7 @@ use crate::carte_lieux::Survole;
 use crate::charte::{AMI, PANNEAU, PAPIER};
 use crate::interface::SourisSurInterface;
 use crate::lieux::Forme;
+use crate::options::elements::Element;
 
 /// Symboles des constructions.
 pub struct InstallationsPlugin;
@@ -53,6 +54,7 @@ struct Bulle;
 fn poser_bulle(mut commands: Commands) {
     commands.spawn((
         Bulle,
+        Element::Bulles,
         Text::default(),
         TextColor(PAPIER),
         Node { position_type: PositionType::Absolute, padding: UiRect::axes(px(8), px(4)), ..default() },
@@ -112,7 +114,7 @@ fn dessiner(
     if texte.0 != voulu {
         texte.0 = voulu;
     }
-    let echelle = crate::accessibilite::echelle_ui();
+    let echelle = crate::accessibilite::echelle_de(Element::Bulles);
     crate::charte::placer(&mut noeud, ecran / echelle + Vec2::new(14.0, 10.0));
     vis.set_if_neq(Visibility::Inherited);
 }

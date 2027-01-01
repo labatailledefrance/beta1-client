@@ -4,13 +4,14 @@
 
 use bevy::prelude::*;
 
-use super::{Affichage, Symboles};
+use super::Affichage;
 use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style, cacher};
 use crate::commandement::{self, OrdreEnCours};
 use crate::itineraires::Route;
 use crate::liseres;
-use crate::symboles::Symbole;
+use crate::options::elements::{Element, facteur};
+use crate::symboles::{Symbole, Symboles};
 use crate::terrain::Terrain;
 
 #[derive(Component)]
@@ -101,18 +102,21 @@ pub fn dessiner(
     .into_iter()
     .max_by_key(|k| k.nombre)
     .map_or(Symbole::Infanterie, |k| k.symbole);
+    let choisies: Vec<u32> = sel.selection.0.iter().copied().collect();
+    let joueur = s.verrous.couleur_commune(&choisies);
     let c3 = sol(v, relief, centre);
     let barres = barres.read().last().map_or(&[][..], |b| &b.0[..]);
     for (mut n, mut img) in &mut symbole {
         match cam.world_to_viewport(gt, c3) {
             Ok(e) => {
-                // Écran (pixels de la fenêtre) vers l'interface, à son échelle.
-                let k = crate::accessibilite::echelle_ui();
+                // Écran (pixels de la fenêtre) vers l'interface, à l'échelle générale, comme les barres.
+                let (k, f) = (crate::accessibilite::echelle_ui(), facteur(Element::Icones));
+                let taille = SYMBOLE * f;
                 let dessus = e.y - ((haut.y - bas.y) / px_m / 2.0).min(200.0);
-                let coin = Vec2::new(e.x / k - SYMBOLE.x / 2.0, dessus / k - 18.0 - SYMBOLE.y);
-                let coin = crate::actions::degager(barres, coin, SYMBOLE);
-                crate::charte::placer(&mut n, coin);
-                if let Some(h) = symboles.0.get(&principal)
+                let coin = Vec2::new(e.x / k - taille.x / 2.0, dessus / k - 18.0 - taille.y);
+                let coin = crate::actions::degager(barres, coin, taille);
+                crate::charte::placer(&mut n, coin / f);
+                if let Some(h) = symboles.de(principal, joueur)
                     && img.image != *h
                 {
                     img.image = h.clone();
@@ -140,7 +144,7 @@ pub fn dessiner(
     for (mut n, enfants) in &mut etiquette {
         match cam.world_to_viewport(gt, b + mat) {
             Ok(e) => {
-                let k = crate::accessibilite::echelle_ui();
+                let k = crate::accessibilite::echelle_de(Element::Etiquettes);
                 crate::charte::placer(&mut n, e / k + Vec2::new(22.0, -12.0));
                 let t = format!("Arrivée · {}", commandement::trajet(distance, secondes, &route));
                 if let Some(&e) = enfants.first()
@@ -160,6 +164,7 @@ pub fn dessiner(
 fn poser_noeuds(commands: &mut Commands) {
     commands.spawn((
         EtiquetteArrivee,
+        Element::Etiquettes,
         Node {
             position_type: PositionType::Absolute,
             padding: UiRect::axes(px(8), px(2)),
@@ -175,6 +180,7 @@ fn poser_noeuds(commands: &mut Commands) {
     ));
     commands.spawn((
         SymboleGroupe,
+        Element::Icones,
         ImageNode::default(),
         GlobalZIndex(-1),
         Node {

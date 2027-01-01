@@ -148,7 +148,7 @@ fn ecrire_marees(p: &mut ChildSpawnerCommands, a: Option<&Option<Annuaire>>) {
     for (k, j) in a.jours.iter().enumerate() {
         ecrire_jour(p, a.tile.zone(), j, vive == Some(k));
     }
-    p.spawn(texte("Hauteurs au-dessus des plus basses mers ; vive-eau : le plus grand marnage.", 15.0, DOUX));
+    p.spawn(texte("Hauteurs au-dessus des plus basses mers. Vive-eau : les plus grandes marées.", 15.0, DOUX));
 }
 
 /// Un jour de l'annuaire : ses pleines et basses mers, son marnage, la lune.

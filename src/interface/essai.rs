@@ -24,9 +24,12 @@ use crate::selection::tests::nh90;
 mod discussion;
 mod donnees;
 mod echelons;
+mod elements;
 mod gestes;
 mod lieux;
 mod repos;
+mod tutoriels;
+mod verrou;
 
 /// Clics au plus dans une même situation : une liste qui se renouvelle n'en finirait pas.
 const CLICS: usize = 120;
@@ -115,8 +118,12 @@ fn ecran(b: &mut Banc) -> Rect {
     Rect::from_corners(Vec2::ZERO, Vec2::new(f.width(), f.height())).inflate(BORD)
 }
 
-/// Relève les panneaux qui dépassent, et les boutons montrés qu'on n'atteint pas.
+/// Relève les panneaux qui dépassent, les boutons montrés qu'on n'atteint pas, et les blocs que le joueur ne peut ni régler
+/// ni cacher.
 fn relever(b: &mut Banc, quand: &str, debords: &mut Debords) {
+    for bloc in elements::sans_element(b) {
+        debords.entry(format!("bloc sans Element : {bloc}")).or_insert_with(|| quand.to_owned());
+    }
     let ecran = ecran(b);
     for (dit, r) in vus::<With<Bloque>>(b) {
         if !(ecran.contains(r.min) && ecran.contains(r.max)) {

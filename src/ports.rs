@@ -17,6 +17,7 @@ use crate::carte_lieux::CarteLieux;
 use crate::charte::{DOUX, PAPIER};
 use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, SorteEtiquettes};
 use crate::nombres::{arrondi, milliers, nombre};
+use crate::options::elements::Element;
 
 /// Deux ports plus proches que cela à l'écran (px d'interface) : le moins utile des deux n'a pas d'étiquette.
 const ECART: Vec2 = Vec2::new(300.0, 46.0);
@@ -99,13 +100,13 @@ fn etiqueter(
     mut noeuds: Noeuds<Ports>,
 ) {
     let vue = regard.de_pres(f32::INFINITY).filter(|_| calques.montre(Couche::Ports));
-    let (Some(v), Some(taille)) = (vue, regard.taille()) else {
+    let (Some(v), Some(taille)) = (vue, regard.taille(Element::Etiquettes)) else {
         noeuds.poser(&[], |x: &(String, Color)| x.clone());
         return;
     };
     let s = &state.0;
     let a_l_ecran = lieux.escales(s).into_iter().filter(|e| e.pos.tile.zone() == v.zone()).filter_map(|e| {
-        let place = regard.place(sol(v, Some(&*regard.terrain), e.pos))?;
+        let place = regard.place(sol(v, Some(&*regard.terrain), e.pos), Element::Etiquettes)?;
         (place.cmpge(Vec2::ZERO).all() && place.cmple(taille).all()).then_some((place, e))
     });
     let mer = Mer { marees: regard.terrain.marees(), heure: s.heure(0.0) };

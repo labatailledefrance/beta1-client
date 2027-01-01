@@ -1183,11 +1183,7 @@ fn saisie_(c: &mut ChildSpawnerCommands, s: &Saisie) {
             champ(f, Champ::Nom, "Nom du serveur", &s.nom);
         }
         champ(f, Champ::Adresse, "Adresse", &s.adresse);
-        f.spawn(texte(
-            "Le nom de l'hôte du serveur, joint en HTTPS, comme srv.labatailledefrance.fr (un port s'écrit après « : »).",
-            18.0,
-            DOUX,
-        ));
+        f.spawn(texte("Par exemple srv.labatailledefrance.fr. Un port s'écrit après « : ».", 18.0, DOUX));
         f.spawn((texte(s.erreur.clone().unwrap_or_default(), 20.0, KO), Node { min_height: px(24), ..default() }));
         let ok = if s.mode == ModeSaisie::Direct { "Rejoindre" } else { "Terminé" };
         f.spawn(Node { column_gap: px(12), justify_content: JustifyContent::Center, ..default() }).with_children(|b| {
@@ -1211,11 +1207,7 @@ fn pseudo_(c: &mut ChildSpawnerCommands, p: &ChoixPseudo) {
             BorderColor::all(AMI),
             children![texte(format!("{}_", p.texte), 26.0, if p.propose { DOUX } else { PAPIER })],
         ));
-        f.spawn(texte(
-            "C'est lui que les autres joueurs voient dans la discussion. Il n'est pas réservé : un autre peut avoir le même.",
-            18.0,
-            DOUX,
-        ));
+        f.spawn(texte("Les autres joueurs le voient dans la discussion. Il n'est pas réservé.", 18.0, DOUX));
         f.spawn(Node { column_gap: px(12), justify_content: JustifyContent::Center, ..default() }).with_children(|b| {
             b.spawn(bouton(Clic::PseudoOk, "Rejoindre", (280.0, 48.0, 26.0), true, false));
             b.spawn(bouton(Clic::PseudoAnnuler, "Annuler", (280.0, 48.0, 26.0), true, false));

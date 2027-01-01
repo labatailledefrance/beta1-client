@@ -105,10 +105,7 @@ impl Patrouillage {
     /// Commence la pose d'un axe de frappe (bouton ou touche F).
     pub fn commencer_frappe(&mut self, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Frappe);
-        toast.montrer(
-            "Frappe ou arrosage : clic sur le premier point visé et glisser jusqu'au dernier · Échap : annuler"
-                .to_owned(),
-        );
+        toast.montrer("Frappe : glissez du premier au dernier point visé · Échap : annuler".to_owned());
     }
 
     /// Commence la pose d'un axe de largage (bouton ou touche L) : des passagers s'il n'y a qu'eux à bord, sinon du
@@ -135,18 +132,14 @@ impl Patrouillage {
             Largage::Passagers => ("des parachutistes", "fret"),
         };
         let autre = if a_bord.sauteurs.is_empty() { String::new() } else { format!(" · R : {autre}") };
-        toast.montrer(format!(
-            "Largage {quoi} : clic sur le début de l'axe et glisser dans son sens{autre} · Échap : annuler"
-        ));
+        toast.montrer(format!("Largage {quoi} : glissez dans le sens voulu{autre} · Échap : annuler"));
     }
 
     /// Commence la pose de l'axe d'une navette de largage, depuis le dépôt `depot`.
     pub fn commencer_navette(&mut self, depot: u32, ressources: Vec<u16>, toast: &mut impl Annoncer) {
         self.commencer_pose(Pose::Navette);
         self.navette = (depot, ressources);
-        toast.montrer(
-            "Navette de largage : clic sur le début de l'axe et glisser dans son sens · Échap : annuler".to_owned(),
-        );
+        toast.montrer("Navette de largage : glissez dans le sens voulu · Échap : annuler".to_owned());
     }
 
     /// Commence la pose d'une mission de feu (bouton ou touche G).
@@ -155,7 +148,7 @@ impl Patrouillage {
         // Toujours explosifs d'abord : on ne tire pas à blanc sur une horde par mégarde.
         self.obus = Obus::Explosif;
         toast.montrer(format!(
-            "Mission de feu : clic au centre et glisser jusqu'au rayon · molette : coups par pièce ({}) · R : obus éclairants · Échap : annuler",
+            "Mission de feu : glissez du centre au bord · molette : coups par pièce ({}) · R : obus éclairants · Échap : annuler",
             self.coups
         ));
     }

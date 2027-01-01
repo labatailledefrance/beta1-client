@@ -149,7 +149,7 @@ pub(crate) fn appliquer(
             Saisir::QuitterCommandement => {
                 (saisie.viser, saisie.decontaminer, saisie.transborder) = (None, false, Transbordement::Non);
                 (saisie.transvaser, saisie.installer, saisie.mobiliser) = (false, false, None);
-                (saisie.fret, saisie.contenu) = (None, None);
+                (saisie.fret, saisie.contenu, saisie.choisir_depot) = (None, None, false);
             }
             Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
             Saisir::Securiser => super::viser(&mut saisie, crate::commandement::Ordre::Securiser, &mut toast),

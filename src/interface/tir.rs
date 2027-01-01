@@ -80,18 +80,14 @@ pub(super) fn nom(m: ModeTir) -> &'static str {
 fn aide(b: BoutonTir) -> &'static str {
     match b {
         BoutonTir::Mode(ModeTir::Libre) => {
-            "Feu libre — les unités choisies tirent d'elles-mêmes sur les zombies à portée ; sur ceux qui errent, de près seulement."
+            "Feu libre : elles tirent sur tout zombie à portée. Sur ceux qui errent, de près seulement."
         }
-        BoutonTir::Mode(ModeTir::Riposte) => {
-            "Riposte — elles ne tirent que sur les zombies qui chargent, et laissent passer ceux qui errent."
-        }
+        BoutonTir::Mode(ModeTir::Riposte) => "Riposte : elles ne tirent que sur les zombies qui chargent.",
         BoutonTir::Mode(ModeTir::CessezLeFeu) => {
-            "Cessez-le-feu — elles ne tirent plus, sauf au contact, à 15 m. Une alerte prévient si elles sont attaquées. Les missions de feu et les frappes ordonnées partent quand même."
+            "Cessez-le-feu : elles ne tirent qu'à moins de 15 m. Les missions de feu et les frappes partent quand même."
         }
-        BoutonTir::Piste => {
-            "Portée au plus — glisser pour choisir jusqu'où elles tirent ; tout à droite, chaque arme tire à sa portée."
-        }
-        BoutonTir::Auto => "Portée automatique — chaque arme tire jusqu'à sa propre portée.",
+        BoutonTir::Piste => "Portée au plus : glissez pour choisir jusqu'où elles tirent.",
+        BoutonTir::Auto => "Portée automatique : chaque arme tire aussi loin qu'elle peut.",
     }
 }
 

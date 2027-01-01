@@ -17,6 +17,7 @@ use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::fumee::Foyers;
 use crate::organigramme::arbre::Noeud;
 use crate::renvois;
+use crate::symboles::{Symbole, Symboles};
 use crate::terrain::Terrain;
 use beta1_common::catalogue::IdCommandement;
 use beta1_common::geo::Pos;
@@ -46,6 +47,10 @@ pub(super) struct ModeleSelection {
     pub(super) formation: Option<String>,
     /// Ce qui commande les choisies, du plus proche au sommet (D-01).
     pub(super) hierarchie: Vec<Superieur>,
+    /// Qui commande leur régiment (H-03).
+    pub(super) controle: Option<verrou::Controle>,
+    /// Couleur de qui commande seul toutes les choisies (H-03).
+    pub(super) joueur: Option<u16>,
     /// Formations à bord des navires choisis (G-06).
     pub(super) a_bord: Option<String>,
     /// Colons des navires choisis (A-15).
@@ -200,6 +205,9 @@ pub(super) fn selection(
         let des_armes = |nom: &str| renvois::de_l_arme(s.catalogue.as_ref()?, sel.textes.as_ref()?, nom);
         en_tete(p, &m, &symboles, &des_armes);
         hierarchie(p, &m.hierarchie);
+        if let Some(c) = &m.controle {
+            verrou::ligne(p, c);
+        }
         etat(p, &m);
         if let Some((nom, detail)) = ordre {
             en_cours(p, nom, detail);
@@ -208,7 +216,7 @@ pub(super) fn selection(
         p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() }).with_children(
             |g| {
                 for k in &m.cartes {
-                    carte(g, k, &symboles, (sujet(k, s), &des_armes));
+                    carte(g, k, (&symboles, m.joueur), (sujet(k, s), &des_armes));
                 }
             },
         );
@@ -241,7 +249,7 @@ fn en_tete(p: &mut ChildSpawnerCommands, m: &ModeleSelection, symboles: &Symbole
         sous.push_str(&format!(" · {mordues} mordue{}", if mordues > 1 { "s" } else { "" }));
     }
     p.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|e| {
-        if let Some(h) = symboles.0.get(&principal) {
+        if let Some(h) = symboles.de(principal, m.joueur) {
             e.spawn((ImageNode::new(h.clone()), Node { width: px(40), height: px(28), ..default() }));
         }
         e.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|n| {
@@ -513,6 +521,8 @@ fn modele(
         ordre: ordre.as_ref().map(|o| o.0),
         formation,
         hierarchie: superieurs(s, sel, &textes, choisie),
+        controle: verrou::controle(s, sel),
+        joueur: s.verrous.couleur_commune(&sel.selection.0.iter().copied().collect::<Vec<_>>()),
         a_bord: commandement::navires::formations_a_bord(
             &sel.selection,
             &s.organigramme,
@@ -593,7 +603,12 @@ fn fiche_de_carte(k: &Carte) -> Option<Entree> {
 type DesArmes<'a> = &'a dyn Fn(&str) -> Option<Entree>;
 
 /// Carte d'un type d'unité choisi : modèle, symbole, nombre, nom, état, armes, cargaison, membres.
-fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, (modele, des_armes): (Option<Sujet>, DesArmes)) {
+fn carte(
+    g: &mut ChildSpawnerCommands,
+    k: &Carte,
+    (symboles, joueur): (&Symboles, Option<u16>),
+    (modele, des_armes): (Option<Sujet>, DesArmes),
+) {
     let alerte = k.mordues > 0;
     let mut e = g.spawn((
         CarteSel(k.numeros.clone()),
@@ -616,7 +631,7 @@ fn carte(g: &mut ChildSpawnerCommands, k: &Carte, symboles: &Symboles, (modele, 
                 l.spawn(vignette(m, VIGNETTE));
             }
             l.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() }).with_children(|n| {
-                if let Some(h) = symboles.0.get(&k.symbole) {
+                if let Some(h) = symboles.de(k.symbole, joueur) {
                     n.spawn((ImageNode::new(h.clone()), Node { width: px(30), height: px(21), ..default() }));
                 }
                 if k.nombre > 1 {
@@ -927,8 +942,8 @@ pub(super) fn fiche_cliquee(
             envoyer(c, ordres, None, &mut toast);
             toast.montrer(match n {
                 0 => nom.to_owned(),
-                1 => format!("{nom} — 1 unité"),
-                _ => format!("{nom} — {n} unités"),
+                1 => format!("{nom} (1 unité)"),
+                _ => format!("{nom} ({n} unités)"),
             });
         }
         None => {}

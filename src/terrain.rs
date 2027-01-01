@@ -85,12 +85,13 @@ mod tarmac;
 mod visee;
 
 use bati::BatiPose;
+pub(crate) use bati::Debout;
 pub(crate) use bati_detail::modele;
 use crateres::{Creuse, Tranchees};
 use decodage::{Decodage, Decodee};
 pub(crate) use eaux::{Cotiere, Etendue, PleineMer};
 pub(crate) use maillage::mesh;
-pub(crate) use retouches::{MontrerMonuments, Retoucher};
+pub(crate) use retouches::{LieuxDits, MontrerMonuments, Retoucher, SituerLieux};
 pub(crate) use visee::Connu;
 
 /// Tiles d'une plage : (tile, décalage, taille).
@@ -307,6 +308,8 @@ pub struct Terrain {
     reglages_routes: Arc<crate::routes::Reglages>,
     /// Bâtiments que les monuments de l'affichage habillent, pour les tiles à décoder (B-02).
     habilles: Arc<BTreeSet<u64>>,
+    /// Lieux à occuper de la carte, pour les tiles à décoder : leur bâtiment a son modèle.
+    lieux: LieuxDits,
     /// Affichage (hash) dont ils viennent, et celui que montre le matériau des routes.
     affichage_appris: Option<[u8; 32]>,
     affichage_montre: Option<[u8; 32]>,
@@ -636,6 +639,7 @@ impl Plugin for TerrainPlugin {
             .add_message::<tabliers::TabliersReleves>()
             .add_message::<Retoucher>()
             .add_message::<MontrerMonuments>()
+            .add_message::<SituerLieux>()
             .add_message::<Effondrement>()
             .insert_non_send(Requetes::<reception::Req>::new())
             .add_systems(
@@ -643,7 +647,8 @@ impl Plugin for TerrainPlugin {
                 (
                     // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
                     (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
-                    (decodage::apprendre, retouches::retoucher, retouches::montrer_monuments).chain(),
+                    (decodage::apprendre, retouches::retoucher, retouches::montrer_monuments, retouches::situer_lieux)
+                        .chain(),
                     epaves::suivre,
                     tabliers::prendre,
                     bati::degats_bati,

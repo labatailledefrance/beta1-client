@@ -24,13 +24,15 @@ use beta1_common::protocol::{
 };
 
 use super::defilement::{self, Borne, MARGE};
+use super::gabarit::Gabarit;
 use super::renvois::mener;
-use super::{Affichage, BARRE, PanneauDe, SousBandeau, Toast, panneau};
+use super::{ACote, Affichage, BANDEAU, BARRE, PanneauDe, PanneauOrdres, SousBandeau, Toast, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::encyclopedie::{Entree, Rubrique, entree};
+use crate::options::elements::Element;
 use crate::reseau::Connection;
 use crate::terrain::Terrain;
 use crate::textes::Textes;
@@ -93,16 +95,19 @@ pub(super) enum Bouton {
     Voter(u32, bool),
 }
 
-/// Bas du panneau d'armement, au-dessus de celui des ordres (px).
-const BAS_ARMEMENT: f32 = BARRE + 360.0;
+/// Hauteur que le panneau d'armement laisse aux ordres, sous lui (px) : trois rangées, et leur bulle.
+const ORDRES: f32 = 348.0;
+/// Hauteur que ce panneau garde, même si les ordres en prennent plus (px).
+const ARMEMENT_MIN: f32 = 200.0;
+/// Écart entre le bandeau et les votes, en plus de la marge (px).
+const SOUS_LE_BANDEAU: f32 = 22.0;
 
-/// Pose dans le panneau `e`, dont le bas est à `bas` px de celui de l'écran, une liste de lignes
-/// qui défile.
-fn poser_liste(commands: &mut Commands, e: Entity, bas: f32, ecart: f32, liste: impl Bundle) {
+/// Pose dans le panneau `e` une liste de lignes qui défile, `reserve` px restant libres autour de lui.
+fn poser_liste(commands: &mut Commands, e: Entity, reserve: f32, ecart: f32, liste: impl Bundle) {
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
             let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(ecart), ..default() };
-            defilement::poser_dans(i, e, Borne { cadre: e, bas }, lignes, liste);
+            defilement::poser_dans(i, e, Borne { cadre: e, reserve }, lignes, liste);
         });
     });
 }
@@ -114,35 +119,59 @@ pub(super) fn poser(commands: &mut Commands) {
         Node {
             position_type: PositionType::Absolute,
             left: px(628),
-            bottom: px(BAS_ARMEMENT),
+            bottom: px(BARRE + MARGE + ORDRES),
             width: px(520),
             display: Display::None,
             ..default()
         },
-        (PanneauDe(Affichage::Commandement), PanneauArmement),
+        (PanneauDe(Affichage::Commandement), PanneauArmement, Element::Armement, ACote),
     );
-    poser_liste(commands, e, BAS_ARMEMENT, 6.0, ListeArmement);
+    poser_liste(commands, e, 0.0, 6.0, ListeArmement);
     let e = panneau(
         commands,
         Node { position_type: PositionType::Absolute, left: px(12), top: px(48), width: px(400), ..default() },
-        (PanneauDe(Affichage::Dissuasion), PanneauDissuasion, SousBandeau),
+        (PanneauDe(Affichage::Dissuasion), PanneauDissuasion, Element::Dissuasion, SousBandeau(0.0)),
     );
-    poser_liste(commands, e, BARRE + MARGE, 5.0, ListeDissuasion);
+    poser_liste(commands, e, 0.0, 5.0, ListeDissuasion);
     let e = panneau(
         commands,
         Node {
             position_type: PositionType::Absolute,
-            top: px(70),
+            top: px(BANDEAU + MARGE + SOUS_LE_BANDEAU),
             left: percent(50),
             margin: UiRect::left(px(-260)),
             width: px(520),
             display: Display::None,
             ..default()
         },
-        PanneauVotes,
+        // Au-dessus des listes et des panneaux : un vote ne se cache ni ne se couvre.
+        (PanneauVotes, Element::Votes, SousBandeau(SOUS_LE_BANDEAU), GlobalZIndex(6)),
     );
     // Plus bas que le bandeau : autant de moins pour la liste.
-    poser_liste(commands, e, BARRE + 3.0 * MARGE, 8.0, ListeVotes);
+    poser_liste(commands, e, 2.0 * MARGE, 8.0, ListeVotes);
+}
+
+/// Pose le panneau d'armement au-dessus de celui des ordres, mesuré sur la mise en page de l'image d'avant.
+pub(super) fn ranger(
+    g: Res<Gabarit>,
+    ordres: Query<&ComputedNode, With<PanneauOrdres>>,
+    mut panneau: Query<&mut Node, With<PanneauArmement>>,
+) {
+    let (Ok(o), Ok(mut n)) = (ordres.single(), panneau.single_mut()) else { return };
+    let bottom = px(bas_armement(&g, o.size().y * o.inverse_scale_factor()));
+    if n.bottom != bottom {
+        n.bottom = bottom;
+    }
+}
+
+/// Bas du panneau d'armement (ses px) au-dessus d'ordres hauts de `ordres` (les leurs) ; sur la barre, s'ils sont cachés.
+fn bas_armement(g: &Gabarit, ordres: f32) -> f32 {
+    let (e, barre) = (Element::Armement, g.bas(Element::Armement));
+    if !g.montre(Element::Ordres) {
+        return barre;
+    }
+    let dessus = (g.bas(Element::Ordres) + ORDRES.max(ordres + MARGE)) * g.rapport(Element::Ordres, e);
+    dessus.min(g.ecran(e).y - g.haut(e) - ARMEMENT_MIN).max(barre).round()
 }
 
 /// Largeur du modèle au début d'une ligne (px).
@@ -184,7 +213,7 @@ fn ligne_transport(a: &AeronefVue, k: u8, nom: &str) -> Ligne {
         (false, _) if pose => ("des passagers ou du fret, sans eau ni retardant", PAPIER),
         (false, _) => ("en vol : choisi pour le prochain poser", DOUX),
     };
-    let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
+    let mut l = ligne(format!("{nom} : {etat}"), 18.0, couleur);
     if k != a.chargement {
         l.boutons.push(("Prendre".into(), Bouton::Armer(a.numero, k), true));
     }
@@ -226,7 +255,7 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
                 ("en vol : choisi pour le prochain poser".into(), true, DOUX)
             }
         };
-        let mut l = ligne(format!("{nom} — {etat}"), 18.0, couleur);
+        let mut l = ligne(format!("{nom} : {etat}"), 18.0, couleur);
         l.apercu = Sujet::bombe(c, bombe);
         l.fiche = Some(entree(Rubrique::Munitions, bombe.0));
         if actif {
@@ -240,7 +269,7 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
         l.boutons.push(("Frappe nucléaire…".into(), Bouton::Frapper(a.numero), true));
         v.push(l);
     } else if pose {
-        v.push(ligne("Posé : il change d'armement auprès d'un dépôt ou de la soute de son navire.", 16.0, DOUX));
+        v.push(ligne("Posé, il change d'armement près d'un dépôt ou sur son navire.", 16.0, DOUX));
     }
     v
 }
@@ -266,7 +295,7 @@ fn lignes_dissuasion(
         let pret = d.garnison >= garnison && d.courant;
         v.push(ligne(
             format!(
-                "{ctm} : {} — garnison du génie {}/{garnison}, {}",
+                "{ctm} : {}, garnison du génie {}/{garnison}, {}",
                 if pret { "en état d'émettre" } else { "ne peut pas émettre" },
                 d.garnison,
                 if d.courant { "alimenté" } else { "sans courant" },
@@ -338,13 +367,13 @@ fn lignes_votes(
         match x.etat {
             EtatVote::EnCours => {
                 let reste = x.fin.saturating_sub(tick) / u64::from(TICKS_PER_SECOND);
-                v.push(ligne(format!("Vote n° {} — {quoi}", x.numero), 19.0, PAPIER));
+                v.push(ligne(format!("Vote n° {} : {quoi}", x.numero), 19.0, PAPIER));
                 let ma_voix = match x.voix {
                     Some(true) => "vous avez voté pour",
                     Some(false) => "vous avez voté contre",
                     None => "vous n'avez pas voté",
                 };
-                let mut l = ligne(format!("{compte} — {} — {ma_voix}", duree(reste)), 17.0, DOUX);
+                let mut l = ligne(format!("{compte} · {} · {ma_voix}", duree(reste)), 17.0, DOUX);
                 l.boutons.push(("Pour".into(), Bouton::Voter(x.numero, true), x.voix != Some(true)));
                 l.boutons.push(("Contre".into(), Bouton::Voter(x.numero, false), x.voix != Some(false)));
                 v.push(l);
@@ -355,7 +384,7 @@ fn lignes_votes(
                     EtatVote::Refuse => ("refusé", DOUX),
                     _ => ("sans suite : l'arme ou le CTM n'est plus disponible", DOUX),
                 };
-                v.push(ligne(format!("Vote n° {} {issue} — {quoi} ({compte})", x.numero), 17.0, couleur));
+                v.push(ligne(format!("Vote n° {} ({quoi}) {issue}. {compte}", x.numero), 17.0, couleur));
             }
         }
     }
@@ -492,7 +521,7 @@ pub(super) fn cliquer(
     match clic {
         Some(Bouton::Armer(avion, k)) => {
             if envoyer(ClientMessage::Ordre { unites: vec![avion], consigne: Consigne::Armer { chargement: k } }) {
-                toast.montrer("Armement : il le prend posé, auprès d'un dépôt ou de la soute de son navire".into());
+                toast.montrer("Armement : à prendre posé, près d'un dépôt ou sur son navire".into());
             }
         }
         Some(Bouton::Frapper(avion)) => {
@@ -501,9 +530,7 @@ pub(super) fn cliquer(
         }
         Some(Bouton::Tirer(snle, tetes)) => {
             *ciblage = Ciblage::Missile { snle, tetes, cibles: Vec::new() };
-            toast.montrer(format!(
-                "Tir de missile : {tetes} cibles, une par clic (retour arrière : ôter la dernière, Échap : annuler)"
-            ));
+            toast.montrer(format!("{tetes} cibles, une par clic (Retour arrière : ôter la dernière, Échap : annuler)"));
         }
         Some(Bouton::Voter(vote, pour)) if envoyer(ClientMessage::Voter { vote, pour }) => {
             toast.montrer(format!("Vote n° {vote} : voix {} envoyée", if pour { "pour" } else { "contre" }));
@@ -511,6 +538,9 @@ pub(super) fn cliquer(
         Some(Bouton::Voter(..)) | None => {}
     }
 }
+
+/// Glissé de plus que cela (px), un clic déplace la caméra : il ne vise rien.
+const GLISSE: f32 = 4.0;
 
 /// Saisie des cibles : clic gauche dans le monde, retour arrière ou clic droit, Échap ; la
 /// demande part quand les cibles sont toutes posées. Réponses du serveur en message.
@@ -525,6 +555,7 @@ pub(super) fn cibler(
     mut reponses: MessageReader<crate::app::ReponseDemande>,
     mut ciblage: ResMut<Ciblage>,
     mut toast: ResMut<Toast>,
+    mut appui: Local<Option<Vec2>>,
 ) {
     for crate::app::ReponseDemande(r) in reponses.read() {
         toast.montrer(match *r {
@@ -533,6 +564,7 @@ pub(super) fn cibler(
         });
     }
     if !ciblage.actif() {
+        *appui = None;
         return;
     }
     if clavier.just_pressed(KeyCode::Escape) {
@@ -545,11 +577,15 @@ pub(super) fn cibler(
     {
         cibles.pop();
     }
-    if !souris.just_pressed(MouseButton::Left) || interface.0 {
-        return;
-    }
     let (Some(v), Ok(f)) = (&vue.0, fenetres.single()) else { return };
     let Some(c) = f.cursor_position() else { return };
+    // La cible se pose au relâché : on déplace la caméra entre deux sans rien viser.
+    if souris.just_pressed(MouseButton::Left) && !interface.0 {
+        *appui = Some(c);
+    }
+    if !souris.just_released(MouseButton::Left) || !appui.take().is_some_and(|a| a.distance(c) <= GLISSE) {
+        return;
+    }
     let Some(p) = crate::app::point_sous(c, v, &globe, &terrain, &cameras) else { return };
     let envoyer = |d: Demande| connection.as_ref().is_some_and(|c| c.send(&ClientMessage::Demander(d).encode()));
     match &mut *ciblage {
@@ -585,9 +621,7 @@ fn refus(r: RefusDemande) -> &'static str {
         RefusDemande::Cibles => "Refusé : il faut une cible par tête",
         RefusDemande::SansCtm => "Refusé : pas de CTM sur ce serveur",
         RefusDemande::CtmSansGarnison => "Refusé : le CTM n'a pas sa garnison du génie",
-        RefusDemande::CtmSansCourant => {
-            "Refusé : le CTM n'a pas de courant, ni du réseau ni de ses groupes électrogènes"
-        }
+        RefusDemande::CtmSansCourant => "Refusé : le CTM n'a pas de courant",
     }
 }
 
@@ -649,7 +683,7 @@ mod tests {
         // Texte de chaque chargement, et s'il se prend.
         let lignes = |a: AeronefVue| -> Vec<(String, bool)> {
             let v = lignes_armement(&s, &a, c, &t);
-            v[1..3].iter().map(|l| (l.texte.split(" — ").nth(1).unwrap().to_owned(), !l.boutons.is_empty())).collect()
+            v[1..3].iter().map(|l| (l.texte.split(" : ").nth(1).unwrap().to_owned(), !l.boutons.is_empty())).collect()
         };
         let plein = s.aeronefs[0];
         assert_eq!(

@@ -46,6 +46,7 @@
 //!   qu'en dit le panneau de sélection et leur place à l'écran (logique pure) ;
 //! - [`ambiance`] : vent sans fin et bruits de fond sans raccord ;
 //! - [`globe`] : repère du globe, bascule carte ↔ globe, vols entre territoires (logique pure) ;
+//! - [`tutoriels`] : où en est le joueur dans les tutoriels, et leurs scènes à un instant donné (logique pure) ;
 //! - [`editeur`] : éditeur de scénario (`--editeur`, ou l'entrée du menu principal), qui écrit
 //!   le TOML du scénario d'un mod ;
 //! - `reseau`, `disque`, `dossiers` et `app` : réseau, cache sur disque, dossiers de l'utilisateur
@@ -102,6 +103,7 @@ pub mod instruction;
 pub mod introduction;
 pub mod inventaire;
 pub mod itineraires;
+pub mod joueurs;
 pub mod lancement;
 pub mod lieux;
 mod liseres;
@@ -149,6 +151,7 @@ pub mod terrassements;
 pub mod territoires;
 pub mod textes;
 pub mod transports;
+pub mod tutoriels;
 pub mod vol;
 pub mod vue;
 
@@ -224,6 +227,8 @@ pub mod nucleaire;
 mod occupes;
 /// Foudre et tonnerre.
 mod orages;
+/// Mâts et pavillons des lieux à occuper.
+mod pavillons;
 /// Pistes en service, et ce que les aéronefs choisis peuvent en faire.
 mod pistes;
 mod pixel;
@@ -255,6 +260,8 @@ mod terrain;
 mod trains;
 mod transport;
 mod vehicules;
+/// Contrôle exclusif des régiments (H-03).
+mod verrous;
 mod volumes;
 
 /// Usage de la ligne de commande.

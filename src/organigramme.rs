@@ -225,7 +225,7 @@ pub(crate) mod tests {
     use beta1_common::catalogue::{Commandement, Contenu, IdCommandement, Regiment};
     use beta1_common::protocol::{CONSIGNE_TENIR, Plages};
 
-    pub(super) fn f(
+    pub(crate) fn f(
         numero: u32,
         echelon: Echelon,
         parent: Option<u32>,

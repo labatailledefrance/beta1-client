@@ -20,6 +20,7 @@ use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol}
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
 use crate::constructions::{EN_TRAVAUX, barre};
+use crate::options::elements::Element;
 use crate::state::ClientState;
 
 /// Barres à l'écran au plus.
@@ -196,6 +197,7 @@ pub(crate) struct Jauge;
 fn noeud(rang: usize) -> impl Bundle {
     (
         NoeudBarre(rang),
+        Element::Avancement,
         Node {
             position_type: PositionType::Absolute,
             flex_direction: FlexDirection::Column,
@@ -245,7 +247,7 @@ pub(crate) fn afficher(
 ) {
     let (Some(v), Ok((cam, gt)), Ok(f)) = (&vue.0, cameras.single(), fenetres.single()) else { return };
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
-    let k = crate::accessibilite::echelle_ui();
+    let k = crate::accessibilite::echelle_de(Element::Avancement);
     let taille = Vec2::new(f.width(), f.height()) / k;
     let mut barres = Vec::new();
     if calques.montre(crate::calques::Couche::Avancement) && !globe.actif() {
@@ -265,7 +267,10 @@ pub(crate) fn afficher(
         }
     }
     let barres = reunir(barres, taille / 2.0);
-    placees.write(BarresPlacees(barres.iter().map(Barre::cadre).collect()));
+    // Aux autres, en px d'interface, à l'échelle générale.
+    let f = crate::options::elements::facteur(Element::Avancement);
+    let cadres = barres.iter().map(Barre::cadre).map(|c| Rect::from_corners(c.min * f, c.max * f));
+    placees.write(BarresPlacees(cadres.collect()));
     let avec_texte = barres.len() <= AVEC_TEXTE;
     for rang in noeuds.iter().count()..barres.len() {
         commands.spawn(noeud(rang));

@@ -6,8 +6,9 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use super::{BARRE, Bandeau};
+use super::gabarit::Gabarit;
 use crate::charte::{TOUCHE, TRAIT};
+use crate::options::elements::Element;
 
 /// Marge entre un panneau et la barre du bas (px).
 pub(super) const MARGE: f32 = 12.0;
@@ -16,18 +17,22 @@ const CRAN: f32 = 84.0;
 /// Largeur de l'ascenseur, et hauteur minimale de son curseur (px).
 const ASCENSEUR: f32 = 8.0;
 const CURSEUR: f32 = 16.0;
+/// Écart entre la liste et l'ascenseur, et largeur qu'une liste laisse ainsi à sa droite (px).
+const ECART: f32 = 4.0;
+pub(super) const PRISE: f32 = ASCENSEUR + ECART;
 
-/// Ce qui borne une liste : la hauteur du nœud `cadre`, posé à `bas` px du bas de l'écran.
+/// Ce qui borne une liste : la hauteur du nœud `cadre`, posé où le dit sa racine (son `bottom`, sinon la barre du bas) ;
+/// `reserve` px restent libres au-dessus ou au-dessous de lui.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Borne {
     pub cadre: Entity,
-    pub bas: f32,
+    pub reserve: f32,
 }
 
 impl Borne {
-    /// Panneau posé sur la barre du bas.
-    pub fn barre(cadre: Entity) -> Borne {
-        Borne { cadre, bas: BARRE + MARGE }
+    /// Rien d'autre que le panneau.
+    pub fn seul(cadre: Entity) -> Borne {
+        Borne { cadre, reserve: 0.0 }
     }
 }
 
@@ -46,12 +51,18 @@ pub(super) struct Defile {
 /// Pose dans `p`, à l'intérieur de `panneau`, posé sur la barre du bas, une liste qui défile
 /// (`noeud` : sa disposition).
 pub(super) fn poser(p: &mut ChildSpawnerCommands, panneau: Entity, noeud: Node, extra: impl Bundle) {
-    poser_dans(p, panneau, Borne::barre(panneau), noeud, extra);
+    poser_dans(p, panneau, Borne::seul(panneau), noeud, extra);
 }
 
-/// La même, dans un panneau que borne autre chose : une colonne de panneaux, un bas plus haut.
-pub(super) fn poser_dans(p: &mut ChildSpawnerCommands, souris: Entity, borne: Borne, noeud: Node, extra: impl Bundle) {
-    enveloppe(p, (Some(souris), Some(borne), false), Node::default(), noeud, extra);
+/// La même, dans un panneau que borne autre chose (une colonne de panneaux, de quoi garder libre) ; rend la liste.
+pub(super) fn poser_dans(
+    p: &mut ChildSpawnerCommands,
+    souris: Entity,
+    borne: Borne,
+    noeud: Node,
+    extra: impl Bundle,
+) -> Entity {
+    enveloppe(p, (Some(souris), Some(borne), false), Node::default(), noeud, extra)
 }
 
 /// Une liste qui prend la hauteur que son parent, une colonne, lui laisse.
@@ -73,15 +84,16 @@ fn enveloppe(
     cadre: Node,
     mut noeud: Node,
     extra: impl Bundle,
-) {
+) -> Entity {
     noeud.overflow = Overflow::scroll_y();
     noeud.flex_grow = 1.0;
     noeud.flex_basis = px(0);
     noeud.min_width = px(0);
-    let mut e = p.spawn((RelativeCursorPosition::default(), Node { column_gap: px(4), ..cadre }));
+    let mut e = p.spawn((RelativeCursorPosition::default(), Node { column_gap: px(ECART), ..cadre }));
     let souris = souris.unwrap_or(e.id());
+    let mut liste = Entity::PLACEHOLDER;
     e.with_children(|c| {
-        let liste = c.spawn((noeud, extra)).id();
+        liste = c.spawn((noeud, extra)).id();
         let curseur = Node { position_type: PositionType::Absolute, width: percent(100), ..default() };
         let curseur = c.commands().spawn((curseur, BackgroundColor(TOUCHE))).id();
         let rail = c
@@ -95,6 +107,7 @@ fn enveloppe(
             .id();
         c.commands().entity(liste).insert(Defile { souris, borne, rail, curseur, options });
     });
+    liste
 }
 
 /// Hauteur laissée à une liste (px d'interface) : de `haut`, sous le bandeau, au `bas` de son
@@ -126,10 +139,10 @@ fn tirer(vu: f32, contenu: f32, ou: f32) -> f32 {
 /// à l'ascenseur, quand elle est plus longue. Mesuré sur la mise en page de l'image d'avant.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ranger(
-    fenetres: Query<&Window>,
+    g: Res<Gabarit>,
     molette: Res<AccumulatedMouseScroll>,
     (bouton, menu): (Res<ButtonInput<MouseButton>>, Res<super::options::Menu>),
-    bandeau: Query<&ComputedNode, With<Bandeau>>,
+    (parents, elements): (Query<&ChildOf>, Query<&Element>),
     cadres: Query<&ComputedNode>,
     curseurs: Query<&RelativeCursorPosition>,
     mut listes: Query<(Entity, &Defile, &ComputedNode, &mut Node, &mut ScrollPosition)>,
@@ -137,7 +150,6 @@ pub(super) fn ranger(
     mut noeuds: Query<&mut Node, Without<Defile>>,
     mut tire: Local<Option<Entity>>,
 ) {
-    let Ok(f) = fenetres.single() else { return };
     let k = crate::accessibilite::echelle_ui();
     let delta = match molette.unit {
         MouseScrollUnit::Line => molette.delta.y * CRAN,
@@ -151,11 +163,15 @@ pub(super) fn ranger(
             continue;
         }
         let inv = l.inverse_scale_factor();
-        if let Some((b0, c)) = d.borne.and_then(|x| Some((x, cadres.get(x.cadre).ok()?)))
-            && let Ok(b) = bandeau.single()
+        if let Some((b, c)) = d.borne.and_then(|x| Some((x, cadres.get(x.cadre).ok()?)))
+            && let Ok(&x) = elements.get(parents.root_ancestor(b.cadre))
         {
+            let bas = match noeuds.get(parents.root_ancestor(b.cadre)).map(|n| n.bottom) {
+                Ok(Val::Px(y)) => y,
+                _ => g.bas(x),
+            };
             let reste = (c.size().y - l.size().y) * inv;
-            let haut = px(hauteur_permise(f.height() / k, super::dessous(b), b0.bas, reste));
+            let haut = px(hauteur_permise(g.ecran(x).y, g.haut(x), bas + b.reserve, reste));
             if noeud.max_height != haut {
                 noeud.max_height = haut;
             }
@@ -199,8 +215,8 @@ mod tests {
     #[test]
     fn une_liste_tient_sous_le_bandeau_et_defile() {
         // 1280 × 720, bandeau d'une rangée, 80 px de titre et d'aide : du bandeau à la barre.
-        let bas = BARRE + MARGE;
-        assert_eq!(hauteur_permise(720.0, 48.0, bas, 80.0), 720.0 - 48.0 - 80.0 - BARRE - MARGE);
+        let bas = 64.0;
+        assert_eq!(hauteur_permise(720.0, 48.0, bas, 80.0), 528.0);
         // Écran trop petit pour quoi que ce soit : rien, jamais une hauteur négative.
         assert_eq!(hauteur_permise(100.0, 48.0, bas, 80.0), 0.0);
         // Vers le bas (molette négative), jusqu'à la fin ; vers le haut, jusqu'au début.

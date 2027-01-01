@@ -306,7 +306,7 @@ pub(super) fn dessiner(
         &state.0,
         (&aeronefs.0.extrapolation, &unites.extrapolation),
         &ex,
-        sel,
+        (sel, calques.montre(crate::calques::Couche::Cercles)),
         maintenant,
         modeles,
         &mut gizmos,
@@ -685,7 +685,7 @@ pub(super) fn dessiner_aeronefs(
     state: &ClientState,
     (extrapolation, navires): (&crate::extrapolation::Extrapolation, &crate::extrapolation::Extrapolation),
     ex: &Extrapolees,
-    sel: &SelectionRes,
+    (sel, cercles): (&SelectionRes, bool),
     temps: f32,
     mut modeles: Modeles,
     gizmos: &mut Gizmos,
@@ -713,6 +713,11 @@ pub(super) fn dessiner_aeronefs(
         let cap = extrapolation.cap(a.numero).unwrap_or(cap_radians(a.cap));
         let (avant, cote) = (Vec3::new(cap.cos(), cap.sin(), 0.0), Vec3::new(-cap.sin(), cap.cos(), 0.0));
         let r = crate::selection::rayon_aeronef(state.catalogue.as_ref(), a.genre) * k;
+        // Un aéronef n'a d'anneau que s'il est à un seul joueur (H-03).
+        let joueur = state.verrous.couleur(a.numero).map(crate::joueurs::couleur);
+        if let Some(j) = joueur.filter(|_| cercles) {
+            gizmos.circle(Isometry3d::new(c, penche), r * 1.1, j).resolution(24);
+        }
         let type_ = state.catalogue.as_ref().and_then(|cat| cat.aeronefs().get(usize::from(a.genre)));
         let modele = modele_de(state, beta1_common::affichage::GenreModele::Aeronef, type_.map(|t| t.id.as_str()))
             .filter(|m| modeles.vehicules.a_modele(m));
@@ -725,7 +730,7 @@ pub(super) fn dessiner_aeronefs(
             });
         } else {
             let en_panne = a.phase == PhaseVol::Panne || crate::cellules::avarie(a);
-            let couleur = if en_panne { crate::charte::CUIVRE } else { crate::charte::AMI };
+            let couleur = if en_panne { crate::charte::CUIVRE } else { joueur.unwrap_or(crate::charte::AMI) };
             let silhouette = Silhouette { centre: c, avant, cote, k, couleur };
             if type_.is_some_and(|t| t.voilure_fixe.is_some()) {
                 silhouette.avion(gizmos);

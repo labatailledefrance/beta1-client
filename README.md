@@ -69,6 +69,8 @@ effet-secousses = non
 effet-sang = non
 ```
 
+L'onglet **Interface utilisateur** des options règle chaque élément de l'écran de jeu : son échelle (50 à 200 %, en plus de l'échelle générale) et sa présence. Un panneau dont le bouton est ôté s'ouvre encore à sa touche ; les votes et l'état d'une connexion perdue se montrent toujours.
+
 L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police OpenDyslexic dans tous les textes, daltonisme (protanopie, deutéranopie ou tritanopie : un filtre plein écran reporte les couleurs mal perçues sur celles qui le sont, interface et éditeur compris ; en plus, vue contrôle, alertes, densités et lieux en palette d'Okabe et Ito, avec hachures et formes), échelle de l'interface (80 à 150 %), contraste élevé (panneaux opaques, texte sur fond uni, contours), vitesse de la caméra au plus (clavier, molette, vols vers un territoire) et mode épilepsie (départs de coups, explosions, feux et traceurs sans éclair). Le fond du menu principal reste sous trois éclairs par seconde, mode pris ou non. Pas de lecteur d'écran.
 
 | Commande | Effet |
@@ -108,6 +110,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F8 | Prévisions : la météo des deux prochains jours au centre de la vue, les marées de la côte la plus proche et la lune sur deux semaines |
 | F9 | Organigramme : les formations, à terre et à bord de chaque navire ; un clic sur un nom choisit la formation entière (encore à bord, elle fera son ordre à terre), « Voir » y porte la caméra ; la sélection s'y détache ou s'y rattache |
 | F10 | Menu Territoires : la caméra vole vers celui qu'on y choisit |
+| F11 | Tutoriels, sur tout l'écran : chaque aspect du jeu en quelques étapes animées ; flèches pour tourner les pages, Espace pour arrêter la scène, Échap ferme. Ils viennent du serveur, et le jeu continue derrière |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | W (Z en QWERTY) | Filmer le combat le plus vif : la caméra le trouve et enchaîne les plans, sans l'interface ; la même touche, Échap ou un déplacement rendent la main |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |
@@ -218,10 +221,10 @@ Une seule option en ligne de commande, `--editeur [scenario.toml]` (voir [Édite
 | `LBDF_SHADERS` | Dossier (par exemple `src/shaders`) : remplace les shaders du jeu par ses fichiers du même nom, relus dès qu'ils changent, pour les régler sans recompiler | ceux du programme |
 | `LBDF_FENETRE` | `LxH` : fenêtre de cette taille (pixels), pas agrandie, pour comparer des mesures | agrandie |
 | `LBDF_AFFICHAGE` | `construction` ou `logistique` : ouvre cet affichage | Commandement |
-| `LBDF_OPTIONS` | `graphismes`, `effets`, `son`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
+| `LBDF_OPTIONS` | `graphismes`, `effets`, `son`, `interface`, `accessibilite` ou `touches` : ouvre le menu d'options sur cet onglet dès le lancement ; `credits` : les crédits (captures) | fermé |
 | `LBDF_SELECTION`, `LBDF_REJOINDRE`, `LBDF_CHARGER`, `LBDF_RAVITAILLER` | Essais automatisés : choisir des unités en arrivant en partie et leur donner un ordre (formats dans `src/interface/mod.rs`) | aucun |
 | `LBDF_ASSETS` | Dossier : lit les assets dans une sortie locale de `assets convertir` ([beta1-assets](https://github.com/labatailledefrance/beta1-assets)), sans réseau ni cache | publication du serveur |
-| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `accessibilite` et `touches` du menu d'options, `pseudo`, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` | `~/.cache`, `~/.config` |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` | Linux : cache, si le dossier de l'exécutable n'est pas inscriptible ; préférences (boutons des lieux et des calques, fichiers `graphismes`, `sons`, `interface`, `accessibilite` et `touches` du menu d'options, `pseudo`, liste `serveurs.json` du menu) ; tous deux sous `labatailledefrance/`. Sous Windows : `%LOCALAPPDATA%` et `%APPDATA%` | `~/.cache`, `~/.config` |
 | `WGPU_ADAPTER_NAME` | Lue par Bevy : carte graphique à utiliser, par une partie de son nom (`"RTX 3060"`), utile avec deux cartes | choix de wgpu |
 | `RUST_LOG` | Lue par Bevy : filtre du journal (`debug`, `beta1_client=debug`…) | `info` |
 

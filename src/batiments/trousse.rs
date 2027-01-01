@@ -109,6 +109,8 @@ pub struct Trousse {
     pub sale: Option<f32>,
     /// Vitres soufflées par une explosion.
     pub soufflees: bool,
+    /// Pour l'aspect lointain : la silhouette seule, sans les petites pièces.
+    pub loin: bool,
     repere: Repere,
 }
 
@@ -122,6 +124,7 @@ impl Trousse {
             egout: SANS_EGOUT,
             sale: None,
             soufflees: false,
+            loin: false,
             repere: Repere { o: [0.0; 3], c: 1.0, s: 0.0 },
         }
     }
@@ -434,6 +437,38 @@ impl Trousse {
         }
     }
 
+    /// Solide de révolution au galbe lisse, autour de `c` : profil (rayon, z) de bas en haut. [`Trousse::tour`] garde
+    /// ses arêtes, celui-ci les arrondit : dômes, sphères, châteaux d'eau.
+    pub fn galbe(&mut self, profil: &[P2], c: P2, fi: Fini, n: usize) {
+        let e = fi.mat.echelle();
+        let tours = (TAU * profil.iter().map(|p| p[0]).fold(0.0, f32::max) / e).round().max(1.0);
+        let dir = |i: usize| (i as f32 * TAU / n as f32).sin_cos();
+        // Normale du profil en un point, entre ses voisins : (vers l'extérieur, vers le haut).
+        let penche = |k: usize| {
+            let (a, b) = (profil[k.saturating_sub(1)], profil[(k + 1).min(profil.len() - 1)]);
+            [b[1] - a[1], a[0] - b[0]]
+        };
+        let mut v = 0.0;
+        for (k, w) in profil.windows(2).enumerate() {
+            let (na, nb, v1) = (penche(k), penche(k + 1), v + dist(w[0], w[1]) / e);
+            let point = |i: usize, [r, z]: P2| {
+                let (s, x) = dir(i);
+                [c[0] + r * x, c[1] + r * s, z]
+            };
+            let nor = |i: usize, [r, z]: P2| {
+                let (s, x) = dir(i);
+                unite([r * x, r * s, z])
+            };
+            for i in 0..n {
+                let (u0, u1) = (i as f32 / n as f32 * tours, (i + 1) as f32 / n as f32 * tours);
+                let pts = [point(i, w[0]), point(i + 1, w[0]), point(i + 1, w[1]), point(i, w[1])];
+                let normales = [nor(i, na), nor(i + 1, na), nor(i + 1, nb), nor(i, nb)];
+                self.emettre(&pts, Some(&[[u0, v], [u1, v], [u1, v1], [u0, v1]]), Some(&normales), fi);
+            }
+            v = v1;
+        }
+    }
+
     /// Emprise (sens direct) extrudée de `z[0]` à `z[1]`, couverte de `haut` s'il est donné.
     pub fn prisme(&mut self, p: &[P2], z: P2, fi: Fini, haut: Option<Fini>) {
         for (a, b) in aretes(p) {
@@ -721,6 +756,24 @@ pub(super) mod tests {
         assert!((surface(&m.plein) - attendu).abs() < 0.15);
         for n in &m.plein.normales {
             assert!((norme(*n) - 1.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn galbe_lisse() {
+        // Une boule de 2 m : son aire, des normales qui s'écartent toutes du centre.
+        let mut m = Trousse::new(1);
+        let profil: Vec<P2> = (0..=16)
+            .map(|k| {
+                let (s, c) = (PI * k as f32 / 16.0).sin_cos();
+                [2.0 * s, 5.0 - 2.0 * c]
+            })
+            .collect();
+        m.galbe(&profil, [1.0, 1.0], fini(Mat::Uni, 0xffffff), 32);
+        assert!((surface(&m.plein) / (16.0 * PI) - 1.0).abs() < 0.03);
+        for (p, n) in m.plein.positions.iter().zip(&m.plein.normales) {
+            let rayon = mul(sub(*p, [1.0, 1.0, 5.0]), 0.5);
+            assert!((norme(*n) - 1.0).abs() < 1e-3 && dot(rayon, *n) > 0.95, "{p:?} {n:?}");
         }
     }
 

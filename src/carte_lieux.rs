@@ -7,6 +7,9 @@
 //! Couleurs pour daltoniens : une paire (couleur, forme) par catégorie ; contraste élevé : symboles cernés de
 //! noir. Logique pure dans [`crate::lieux`].
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -18,6 +21,7 @@ use beta1_common::protocol::{DepotVue, EndroitVu, Garde as GardeStocks, Port, Pr
 
 use crate::accostages::Escale;
 use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
+use crate::batiments::{LieuDit, Vocation};
 use crate::calques::SectionLieux;
 use crate::chargement::Etape;
 use crate::communes::CommunesRes;
@@ -28,10 +32,11 @@ use crate::garnisons::{Garde, Types};
 use crate::importance::{Habitants, ecarts};
 use crate::interface::SourisSurInterface;
 use crate::lieux::{Boutons, Categories, ECHELLE_NOMS, Forme};
+use crate::options::elements::Element;
 use crate::production::Site;
 use crate::reseau::Requetes;
 use crate::state::ClientState;
-use crate::terrain::Terrain;
+use crate::terrain::{LieuxDits, SituerLieux, Terrain};
 use crate::textes::Textes;
 
 /// Nom du fichier de préférence.
@@ -66,6 +71,8 @@ pub(crate) struct CarteLieux {
     ecarts: Vec<f32>,
     /// Le type de chacun, d'après le catalogue.
     types: Types,
+    /// Le terrain ne sait pas encore lesquels sont à occuper.
+    a_situer: bool,
     /// Ceux où l'on s'instruit (G-06).
     camps: Vec<usize>,
     /// Ceux qui produisent : usines, raffineries (A-09).
@@ -252,7 +259,40 @@ impl CarteLieux {
         let (camps, sites) = (ceux(|t| t.instruction), ceux(|t| !t.recettes.is_empty()));
         let ports = ceux(|t| t.escale.is_some());
         (self.camps, self.sites, self.ports, self.types) = (camps, sites, ports, types);
-        (self.ecarts, self.reseaux) = (Vec::new(), None);
+        (self.ecarts, self.reseaux, self.a_situer) = (Vec::new(), None, true);
+    }
+
+    /// Ce pour quoi on tient le lieu `k`, `l` ; `None` : il ne s'occupe pas. Une base d'hélicoptères est un aérodrome.
+    fn vocation(&self, c: &Catalogue, k: usize, l: &Lieu) -> Option<Vocation> {
+        match Vocation::de_categorie(l.categorie)? {
+            Vocation::Militaire if self.types.genre(c, k).is_some_and(|t| t.entretien) => Some(Vocation::Aerien),
+            v => Some(v),
+        }
+    }
+
+    /// Lieux dont un bâtiment prend le modèle, par tile ; les mairies, les tiles les disent elles-mêmes.
+    fn a_batir(&self, c: &Catalogue) -> LieuxDits {
+        let mut par_tile: BTreeMap<TileId, Vec<LieuDit>> = BTreeMap::new();
+        for (k, l) in self.lieux.iter().flat_map(Lieux::lieux).enumerate() {
+            if let Some(vocation) = self.vocation(c, k, l).filter(|v| *v != Vocation::Mairie) {
+                par_tile.entry(l.pos.tile).or_default().push(LieuDit { vocation, pos: l.pos.local });
+            }
+        }
+        Arc::new(par_tile)
+    }
+
+    /// Lieux à occuper à moins de `portee` m de `centre`.
+    pub(crate) fn a_tenir(&self, s: &ClientState, centre: Pos, portee: f32) -> Vec<ATenir> {
+        let (Some(c), Some(l)) = (&s.catalogue, &self.lieux) else { return Vec::new() };
+        let ici = l.lieux().iter().enumerate().filter(|(_, l)| l.pos.distance(centre) <= portee);
+        let un = |(k, l): (usize, &Lieu)| {
+            let mairie = self.vocation(c, k, l)? == Vocation::Mairie;
+            // Avant le premier tick reçu, on ne sait pas qui garde quoi.
+            let garde = self.garde(s, k).filter(|g| g.il_faut == 0 || s.tick.is_some());
+            let tenu = garde.map(|g| g.tenu()).or_else(|| l.d_office().then_some(true));
+            Some(ATenir { rang: k, pos: l.pos, mairie, tenu })
+        };
+        ici.filter_map(un).collect()
     }
 
     /// Couleur de la catégorie `code`.
@@ -360,6 +400,18 @@ pub(crate) struct Dit {
     pub dessous: Vec<String>,
 }
 
+/// Un lieu à occuper ([`CarteLieux::a_tenir`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ATenir {
+    /// Son rang parmi les lieux.
+    pub rang: usize,
+    pub pos: Pos,
+    /// C'est une mairie : elle se reprend avec sa commune, sans garnison.
+    pub mairie: bool,
+    /// Il est tenu ; `None` : ce n'est pas à sa garnison de le dire.
+    pub tenu: Option<bool>,
+}
+
 /// Lieu sous le curseur (son rang), et où il est à l'écran (pixels).
 #[derive(Resource, Default)]
 pub(crate) struct Survole(Option<(usize, Vec2)>);
@@ -401,6 +453,7 @@ impl Plugin for CarteLieuxPlugin {
                 (
                     charger.before(crate::app::noter_chargement),
                     poser_ceux_du_scenario,
+                    situer,
                     peser,
                     relier,
                     panneau,
@@ -480,6 +533,14 @@ fn poser_ceux_du_scenario(mut c: ResMut<CarteLieux>, state: Res<StateRes>) {
     }
     c.typer(catalogue);
     c.du_scenario = true;
+}
+
+/// Dit au terrain où sont les lieux à occuper : leur bâtiment y prend son modèle.
+fn situer(mut c: ResMut<CarteLieux>, state: Res<StateRes>, mut situes: MessageWriter<SituerLieux>) {
+    if let Some(catalogue) = state.0.catalogue.as_ref().filter(|_| c.a_situer) {
+        situes.write(SituerLieux(c.a_batir(catalogue)));
+        c.a_situer = false;
+    }
 }
 
 /// Dit de combien chaque lieu est loin d'un plus important : une fois, quand on connaît les types et les habitants.
@@ -566,6 +627,7 @@ fn anneau(gizmos: &mut Gizmos, p: Vec3, q: Quat, r: f32, part: f32, c: Color) {
 fn poser_bulle(mut commands: Commands) {
     commands.spawn((
         Bulle,
+        Element::Bulles,
         Text::default(),
         TextColor(crate::charte::PAPIER),
         Node { position_type: PositionType::Absolute, padding: UiRect::axes(px(8), px(4)), ..default() },
@@ -593,7 +655,7 @@ fn dire_survole(
     if texte.0 != voulu {
         texte.0 = voulu;
     }
-    let echelle = crate::accessibilite::echelle_ui();
+    let echelle = crate::accessibilite::echelle_de(Element::Bulles);
     crate::charte::placer(&mut noeud, ecran / echelle + Vec2::new(14.0, 10.0));
     vis.set_if_neq(Visibility::Inherited);
 }
@@ -642,6 +704,7 @@ fn panneau(
                 BackgroundColor(Color::NONE),
                 crate::interface::acces::EtiquetteCarte,
                 EtiquetteLieu(lieu.categorie),
+                Element::Noms,
             ))
             .id();
         let poche = state.0.scenario().and_then(|s| crate::poches::rang(s, lieu));
@@ -767,15 +830,17 @@ fn dessiner(
     }
     survole.0 = dessous.map(|(_, k, e)| (k, e));
     let mut pris: Vec<Rect> = icones.iter().flat_map(|i| &i.amas).map(crate::positions::Amas::cadre).collect();
+    let f = crate::options::elements::facteur(Element::Noms);
     for &Etiquette { entite, lieu: k, .. } in &c.etiquettes {
         let Ok((mut n, mut vis, pose)) = textes.get_mut(entite) else { continue };
         // Pas de nom sur le globe entier : ils s'y recouvrent tous.
         let ecran = ou(k).filter(|_| v.echelle <= ECHELLE_NOMS).and_then(|p| cam.world_to_viewport(gt, p).ok());
         match ecran {
             Some(s) => {
-                let taille = pose.size() * pose.inverse_scale_factor();
+                // Ses px, puis ceux de l'interface, où sont les icônes.
+                let taille = pose.size() * pose.inverse_scale_factor() * f;
                 let coin = placer_nom(&mut pris, s / crate::accessibilite::echelle_ui(), taille);
-                crate::charte::placer(&mut n, coin);
+                crate::charte::placer(&mut n, coin / f);
                 if *vis != Visibility::Inherited {
                     *vis = Visibility::Inherited;
                 }
@@ -852,5 +917,56 @@ pub(crate) mod tests {
         w.run_system_once(poser_ceux_du_scenario).unwrap();
         assert_eq!(escales(&w), 1);
         assert!(!w.resource::<CarteLieux>().du_scenario, "le scénario peut encore venir");
+    }
+
+    /// Le terrain apprend une fois où sont les lieux à occuper, puis les mâts disent lesquels sont tenus.
+    #[test]
+    fn les_lieux_a_occuper_se_situent_et_se_tiennent() {
+        use crate::commandement::tests::{BREST, contenu};
+        use bevy::ecs::system::RunSystemOnce;
+        let port = BREST.offset([200.0, 0.0]);
+        let alat = genre("base-alat", "militaire", &["rhc"], 2);
+        let types = vec![
+            genre("base", "militaire", &[], 2),
+            TypeLieu { entretien: true, ..alat },
+            genre("port", "ports", &[], 2),
+        ];
+        let c = Catalogue::new(Contenu { lieux: types, ..contenu() }).unwrap();
+        let places = [
+            ("ports", port, "Brest"),
+            ("militaire", BREST, "3e RHC"),
+            ("militaire", BREST, "Caserne"),
+            ("mairies", BREST, "Brest"),
+            ("survivants", BREST, "Poche"),
+        ];
+        let lieux = Lieux::new(places.map(|(categorie, pos, nom)| lieu(categorie, pos, nom)).to_vec()).unwrap();
+        let mut carte = CarteLieux { lieux: Some(lieux), ..Default::default() };
+        carte.typer(&c);
+        let mut ici: Vec<Vocation> = carte.a_batir(&c).values().flatten().map(|l| l.vocation).collect();
+        ici.sort_unstable();
+        assert_eq!(ici, [Vocation::Port, Vocation::Militaire, Vocation::Aerien], "ni la mairie, ni la poche");
+
+        let mut s = ClientState { catalogue: Some(c), ..ClientState::default() };
+        let tenus = |s: &ClientState, portee| {
+            let mut v: Vec<_> = carte.a_tenir(s, BREST, portee).iter().map(|x| (x.mairie, x.tenu)).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(tenus(&s, 300.0), [(false, None), (false, None), (false, None), (true, None)]);
+        s.tick = Some(1);
+        let k = carte.lieux.as_ref().unwrap().lieux().iter().position(|l| l.pos == port).unwrap();
+        s.garnisons.insert(carte.lieux.as_ref().unwrap().rang(k).unwrap(), 2);
+        let perdu = (false, Some(false));
+        assert_eq!(tenus(&s, 300.0), [perdu, perdu, (false, Some(true)), (true, None)]);
+        assert_eq!(tenus(&s, 100.0), [perdu, perdu, (true, None)], "le port est trop loin");
+
+        let mut w = World::new();
+        w.init_resource::<Messages<SituerLieux>>();
+        w.insert_resource(carte);
+        w.insert_resource(StateRes(s));
+        for _ in 0..2 {
+            w.run_system_once(situer).unwrap();
+        }
+        assert_eq!(w.resource::<Messages<SituerLieux>>().len(), 1, "dit une fois");
     }
 }

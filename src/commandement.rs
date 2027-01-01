@@ -918,68 +918,41 @@ pub fn possible(
     match o {
         Ordre::Rejoindre | Ordre::Tenir => Ok(()),
         Ordre::Embarquer => embarquement_possible(sel, unites, aeronefs, c),
-        Ordre::Monter => exiger(
-            choisies().any(|u| u.vehicule.is_none()),
-            "Personne à pied dans la sélection : seuls des hommes à pied montent dans leurs véhicules.",
-        ),
-        Ordre::SePoser => {
-            exiger(choisis().next().is_some(), "Aucun aéronef choisi : seuls des avions et des hélicoptères se posent.")
-        }
+        Ordre::Monter => exiger(choisies().any(|u| u.vehicule.is_none()), "Personne à pied dans la sélection."),
+        Ordre::SePoser => exiger(choisis().next().is_some(), "Aucun avion ni hélicoptère choisi."),
         Ordre::Decoller => {
             let avions = || choisis().filter(|a| crate::selection::avion(c, a.genre));
-            exiger(
-                avions().next().is_some(),
-                "Aucun avion choisi : un hélicoptère décolle de lui-même au premier ordre de vol.",
-            )?;
+            exiger(avions().next().is_some(), "Aucun avion choisi. Un hélicoptère décolle tout seul.")?;
             exiger(avions().any(|a| a.phase == PhaseVol::Pose), "Les avions choisis volent déjà.")
         }
         Ordre::Patrouiller => exiger(
             choisis().next().is_some(),
-            "Un circuit, pour les aéronefs. Au sol et en mer : Maj + clic droit à chaque point, puis sur le premier.",
+            "Réservé aux aéronefs. Sinon : Maj + clic droit à chaque point, puis sur le premier.",
         ),
-        Ordre::Charger => exiger(
-            !porteurs_fret(sel, unites, aeronefs, c).is_empty(),
-            "Aucun véhicule logistique ni avion de transport choisi : seuls eux chargent du fret.",
-        ),
-        Ordre::Decharger => exiger(
-            !porteurs_fret(sel, unites, aeronefs, c).is_empty(),
-            "Aucun véhicule logistique ni avion de transport choisi : seuls eux portent du fret.",
-        ),
-        Ordre::Decontaminer => exiger(
-            choisies().any(|u| u.vehicule.is_none()),
-            "Seuls des fantassins décontaminent : ils ramassent les corps et les mettent en tas.",
-        ),
+        Ordre::Charger => {
+            exiger(!porteurs_fret(sel, unites, aeronefs, c).is_empty(), "Aucun camion ni avion de transport choisi.")
+        }
+        Ordre::Decharger => {
+            exiger(!porteurs_fret(sel, unites, aeronefs, c).is_empty(), "Aucun camion ni avion de transport choisi.")
+        }
+        Ordre::Decontaminer => exiger(choisies().any(|u| u.vehicule.is_none()), "Réservé aux fantassins."),
         // Comme le serveur : une lance à eau ou une pièce d'artillerie ne va pas chercher des zombies.
         Ordre::Securiser => exiger(
             choisies().any(|u| a_une_arme(c, u.genre, |a| a.indirect.is_none() && a.portee_errants > 0.0)),
-            "Aucune unité choisie n'est armée pour chercher des zombies : ni l'artillerie ni les aéronefs.",
+            "Il faut des unités armées, hors artillerie et aéronefs.",
         ),
-        Ordre::Approvisionner => exiger(
-            !vehicules_fret(sel, unites, c).is_empty(),
-            "Aucun véhicule logistique choisi : seul un véhicule à fret approvisionne des chantiers.",
-        ),
-        Ordre::Ravitailler => exiger(
-            !vehicules_fret(sel, unites, c).is_empty(),
-            "Aucun véhicule logistique choisi : seul un véhicule à fret ravitaille un groupe.",
-        ),
+        Ordre::Approvisionner => exiger(!vehicules_fret(sel, unites, c).is_empty(), "Aucun camion logistique choisi."),
+        Ordre::Ravitailler => exiger(!vehicules_fret(sel, unites, c).is_empty(), "Aucun camion logistique choisi."),
         Ordre::Frapper => {
             let armes = || choisis().filter(|a| bombardier(c, a));
-            exiger(
-                armes().next().is_some(),
-                "Aucun aéronef choisi n'a de bombes, de roquettes, de missiles ni d'eau à bord.",
-            )?;
-            exiger(
-                !armes().all(|a| arme_nucleaire(c, a)),
-                "Arme nucléaire : « Frappe nucléaire » dans son panneau d'armement (vote des joueurs).",
-            )
+            exiger(armes().next().is_some(), "Aucun aéronef choisi n'a de munitions ni d'eau à bord.")?;
+            exiger(!armes().all(|a| arme_nucleaire(c, a)), "Arme nucléaire : passez par son panneau d'armement.")
         }
         Ordre::MissionDeFeu => exiger(
             choisies().any(|u| a_une_arme(c, u.genre, |a| a.indirect.is_some())),
-            "Ni pièce d'artillerie ni frégate choisie : seules elles tirent une mission de feu.",
+            "Aucune artillerie ni frégate choisie.",
         ),
-        Ordre::Larguer => {
-            exiger(choisis().any(|a| largueur(c, a.genre)), "Aucun avion choisi ne largue de fret ni de parachutistes.")
-        }
+        Ordre::Larguer => exiger(choisis().any(|a| largueur(c, a.genre)), "Aucun avion choisi ne peut larguer."),
         Ordre::Debarquer => exiger(
             choisies().any(|u| u.vehicule.is_some_and(|e| e.passagers > 0)) || choisis().any(|a| a.passagers > 0),
             "Aucun véhicule ni aéronef choisi n'a de passagers.",
@@ -989,7 +962,7 @@ pub fn possible(
         // Un avion qui largue du fret, lui, en fait une navette de largage ; un hélicoptère de transport vide un navire.
         Ordre::Transborder => exiger(
             choisis().any(|a| largueur(c, a.genre)) || !navires::heliporteurs(sel, aeronefs, c).is_empty(),
-            "Ni engin de débarquement, ni avion ou hélicoptère de transport choisi : seuls eux font la navette.",
+            "Aucun engin de débarquement ni aéronef de transport choisi.",
         ),
     }
 }
@@ -1008,7 +981,7 @@ fn embarquement_possible(
 ) -> Result<(), &'static str> {
     exiger(
         unites.iter().any(|u| sel.0.contains(&u.numero) && u.vehicule.is_none()),
-        "Un véhicule ne monte à bord que d'un navire à quai, dans un port tenu, ou au mouillage avec des engins de débarquement, d'un train en gare ou d'un aéronef posé dont la soute ou l'élingue le prend.",
+        "Un véhicule monte dans un navire à quai, un train en gare ou un avion posé assez grand.",
     )?;
     let centre = centre(sel, unites, aeronefs).ok_or("Aucune unité choisie.")?;
     let a_portee = |p: Pos| p.distance(centre) <= PORTEE_EMBARQUER;
@@ -1017,16 +990,23 @@ fn embarquement_possible(
     };
     exiger(
         unites.iter().any(vehicule) || aeronefs.iter().any(|a| crate::selection::on_y_monte(c, a) && a_portee(a.pos)),
-        "Aucun véhicule ni aéronef à l'arrêt, avec des places, à portée de la sélection, ni navire à quai.",
+        "Rien où monter à proximité.",
     )
 }
 
-/// Couleurs du symbole : fond (ami), trait (papier).
-pub const FOND_AMI: [u8; 4] = [0x6f, 0x8d, 0xb5, 0xff];
-pub const TRAIT: [u8; 4] = [0xec, 0xe4, 0xd0, 0xff];
+/// Couleurs d'un symbole : son fond, puis son cadre et son signe.
+pub type Teintes = [[u8; 4]; 2];
+/// Celles d'une unité amie que tous commandent.
+pub const AMIE: Teintes = [[0x6f, 0x8d, 0xb5, 0xff], [0xec, 0xe4, 0xd0, 0xff]];
+
+/// Celles d'une unité qu'un seul joueur commande : sa couleur, et un signe sombre, qui la distingue aussi sans elle.
+pub fn teintes_de(joueur: u16) -> Teintes {
+    let [r, v, b] = crate::joueurs::octets(joueur);
+    [[r, v, b, 0xff], [0x0f, 0x14, 0x1a, 0xff]]
+}
 
 /// Symbole en pixels RGBA (`l` × `h`), fond transparent autour du cadre.
-pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
+pub fn pixels(s: Symbole, (l, h): (u32, u32), [fond, trait_]: Teintes) -> Vec<u8> {
     let mut px = vec![0u8; (l * h * 4) as usize];
     let mut poser = |x: i32, y: i32, c: [u8; 4]| {
         if (0..l as i32).contains(&x) && (0..h as i32).contains(&y) {
@@ -1039,7 +1019,7 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
     for y in 0..=y1 {
         for x in 0..=x1 {
             let bord = x < 2 || y < 2 || x > x1 - 2 || y > y1 - 2;
-            poser(x, y, if bord { TRAIT } else { FOND_AMI });
+            poser(x, y, if bord { trait_ } else { fond });
         }
     }
     let mut ligne = |a: (i32, i32), b: (i32, i32)| {
@@ -1048,8 +1028,8 @@ pub fn pixels(s: Symbole, l: u32, h: u32) -> Vec<u8> {
         let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
         let (mut x, mut y, mut err) = (a.0, a.1, dx + dy);
         loop {
-            poser(x, y, TRAIT);
-            poser(x + 1, y, TRAIT);
+            poser(x, y, trait_);
+            poser(x + 1, y, trait_);
             if x == b.0 && y == b.1 {
                 break;
             }
@@ -1759,22 +1739,16 @@ pub(crate) mod tests {
 
     #[test]
     fn symboles_en_pixels() {
-        for s in [
-            Symbole::Infanterie,
-            Symbole::Chef,
-            Symbole::Mitrailleur,
-            Symbole::Chenilles,
-            Symbole::Roues,
-            Symbole::Helicoptere,
-            Symbole::Avion,
-            Symbole::Drone,
-        ] {
-            let px = pixels(s, 40, 28);
-            assert_eq!(px.len(), 40 * 28 * 4);
-            // Coin : cadre ; centre du fond : couleur amie ou trait du signe.
-            assert_eq!(px[0..4], TRAIT);
-            let traits = px.chunks(4).filter(|p| *p == TRAIT).count();
-            assert!(traits > 2 * (40 + 28) * 2, "{s:?} sans signe");
+        for s in Symbole::TOUS {
+            for teintes in [AMIE, teintes_de(3)] {
+                let px = pixels(s, (40, 28), teintes);
+                assert_eq!(px.len(), 40 * 28 * 4);
+                // Coin : cadre ; centre du fond : sa couleur ou le trait du signe.
+                assert_eq!(px[0..4], teintes[1]);
+                let traits = px.chunks(4).filter(|p| *p == teintes[1]).count();
+                assert!(traits > 2 * (40 + 28) * 2, "{s:?} sans signe");
+                assert!(px.chunks(4).filter(|p| *p == teintes[0]).count() > 200, "{s:?} sans fond");
+            }
         }
     }
 

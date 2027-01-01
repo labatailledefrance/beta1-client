@@ -94,8 +94,6 @@ pub struct CarteFeux {
 /// Côté (mailles) et demi-côté (m) de la carte des feux recalculée par le client.
 const MAILLES_FEUX: usize = 256;
 const DEMI_FEUX: f32 = 16_000.0;
-/// Écart type (log) du seuil d'allumage d'une case à l'autre (comme le serveur).
-const SIGMA_FEUX: f32 = 0.4;
 /// Niveau de la carte de fond lu (pixel de 128 m, préchargé partout).
 const NIVEAU_CARTE: u32 = 5;
 
@@ -109,13 +107,13 @@ impl CarteFeux {
         meteo: &beta1_common::protocol::MeteoLocale,
         tuile: impl Fn(TileId) -> Option<std::sync::Arc<beta1_common::carte::Tuile>>,
     ) -> Option<CarteFeux> {
+        use beta1_common::allumage::{SIGMA, humide, phi, seuil};
         use beta1_common::carte::{BOIS, H, N, PRE};
         let (n, demi) = (MAILLES_FEUX, DEMI_FEUX);
         let visibilite = meteo.visibilite();
-        let humide = 1.0 + 1.5 * (f32::from(meteo.humidite) / 100.0 - 0.4).max(0.0);
+        let humide = humide(f32::from(meteo.humidite));
         // Seuils (cal/cm²) à 100 et 300 kt (G&D table 7.40) : forêt mélangée, lande.
-        let seuil = |s100: f32, s300: f32| s100 * (lois.kt / 100.0).powf((s300 / s100).ln() / 3f32.ln()) * humide;
-        let (s_bois, s_lande) = (seuil(7.5, 8.6), seuil(6.7, 7.6));
+        let (s_bois, s_lande) = (seuil([7.5, 8.6], lois.kt) * humide, seuil([6.7, 7.6], lois.kt) * humide);
         let cote = (1i32 << NIVEAU_CARTE) as f32 * 1000.0;
         let px = cote / N as f32;
         let mut tuiles: std::collections::BTreeMap<TileId, Option<std::sync::Arc<beta1_common::carte::Tuile>>> =
@@ -154,7 +152,7 @@ impl CarteFeux {
                 let mut feu = 0.0;
                 if part > 0.0 {
                     let q = lois.fluence(lois.oblique(dx.hypot(dy)), visibilite) / beta1_common::nucleaire::CAL_CM2;
-                    feu = part * normale((q.max(1e-6).ln() - s.ln()) / SIGMA_FEUX);
+                    feu = part * phi((q.max(1e-6).ln() - s.ln()) / SIGMA);
                 }
                 mailles.push([feu, alt]);
             }
@@ -183,16 +181,6 @@ impl CarteFeux {
         let mailles = (0..n * n).map(|k| [f32_(28 + 8 * k), f32_(32 + 8 * k)]).collect();
         Some(CarteFeux { n, demi, x, y, mailles })
     }
-}
-
-/// Loi normale centrée réduite (fonction de répartition).
-fn normale(x: f32) -> f32 {
-    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs() / std::f32::consts::SQRT_2);
-    let y = 1.0
-        - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_8) * t - 0.284_496_74) * t + 0.254_829_6)
-            * t
-            * (-(x * x) / 2.0).exp();
-    if x >= 0.0 { 0.5 * (1.0 + y) } else { 0.5 * (1.0 - y) }
 }
 
 /// Une explosion à dessiner.

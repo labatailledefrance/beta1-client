@@ -18,13 +18,14 @@ use beta1_common::protocol::DepotVue;
 
 use super::cargaison::{Deplies, Noeuds, arbre, bouton, signe};
 use super::defilement::{self, MARGE};
-use super::{Affichage, BARRE, PanneauDe, Suivi, panneau};
+use super::{Affichage, BARRE, PanneauDe, Suivi, SurBarre, panneau};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::cargaison::{Contenu, Ligne, Mots, Porteur, Ressource};
 use crate::charte::*;
 use crate::constructions::{Onglet, Outil, Pose, Prendre};
 use crate::nombres::arrondi;
+use crate::options::elements::Element;
 use crate::terrain::Terrain;
 
 /// Dépôts listés au plus.
@@ -107,7 +108,7 @@ pub(super) fn poser(commands: &mut Commands) {
             width: px(600),
             ..default()
         },
-        PanneauDe(Affichage::Logistique),
+        (PanneauDe(Affichage::Logistique), Element::Logistique, SurBarre),
     );
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {

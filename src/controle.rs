@@ -39,6 +39,7 @@ use crate::carte_lieux::CarteLieux;
 use crate::communes::CommunesRes;
 use crate::energie::{Etape, Region};
 use crate::nombres::milliers;
+use crate::options::elements::Element;
 use crate::state::ClientState;
 use crate::terrain::Terrain;
 
@@ -330,6 +331,7 @@ fn noeud() -> impl Bundle {
         // Fond uni en contraste élevé (transparent sinon).
         BackgroundColor(Color::NONE),
         crate::interface::acces::EtiquetteCarte,
+        Element::Noms,
         TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
         // Sans largeur imposée : la taille du texte ; centrée sur son point.
         Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(MARGE)), ..default() },
@@ -401,7 +403,7 @@ fn etiqueter(
     }
     // Textes, puis seulement celles qui ne chevauchent pas une plus proche du centre ; en
     // pixels de l'interface (l'écran divisé par son échelle), comme leurs nœuds.
-    let echelle = crate::accessibilite::echelle_ui();
+    let echelle = crate::accessibilite::echelle_de(Element::Noms);
     let avec_texte: Vec<(usize, Vec2, String)> = voulues
         .iter()
         .map(|&(d, k, s)| (d, k, s / echelle))

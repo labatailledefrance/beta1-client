@@ -9,7 +9,7 @@ use super::famille::{
     Murs, Projet, VERRE, bois, cours, croisee, elevage, etages, facades, facades_de, percer, perron, taille, uni,
 };
 use super::habitat::{Baies, faitage, reguliere, toit};
-use super::matiere::{Fini, Mat, fini, textes};
+use super::matiere::{Fini, Mat, Texte, fini, textes};
 use super::ouvertures::{
     Claveaux, FEN, Fen, Garde, Garniture, HARPE, Harpe, Ouv, Pan, Porte, appui, cadre, chainage, claveaux, fond, harpe,
     hauteur, linteau, marches, noir, pan, socle, travees, vitre,
@@ -161,14 +161,7 @@ pub fn mairie(m: &mut Trousse, q: &Projet<'_>) {
 }
 
 /// Avant-corps d'une mairie, dans le repère de sa façade, centré sur la porte.
-fn avant_corps(
-    m: &mut Trousse,
-    q: &Projet<'_>,
-    c: &Cote,
-    x: f32,
-    (zs, e, n): (f32, f32, usize),
-    nom: super::matiere::Texte,
-) {
+fn avant_corps(m: &mut Trousse, q: &Projet<'_>, c: &Cote, x: f32, (zs, e, n): (f32, f32, usize), nom: Texte) {
     let (h, xa) = (q.b.h, 1.95);
     if x < xa + 0.5 || x > c.l - xa - 0.5 || e < 3.0 {
         return;
@@ -368,10 +361,15 @@ fn toit_technique(m: &mut Trousse, q: &Projet<'_>) {
 /// Bâtiment d'activité : brique et sheds d'une filature, sinon halle de bardage.
 pub fn industriel(m: &mut Trousse, q: &Projet<'_>) {
     let filature = q.t.ailes.iter().any(|a| a.plans.iter().any(|p| p.raide)) || q.p.mur.mat == Mat::Brique;
-    if !filature {
+    if filature {
+        atelier(m, q, Some(textes::FILATURE));
+    } else {
         halle(m, q, true);
-        return;
     }
+}
+
+/// Atelier de brique, sheds ou terrasse ; `nom` : l'inscription au-dessus de la porte.
+pub(super) fn atelier(m: &mut Trousse, q: &Projet<'_>, nom: Option<Texte>) {
     let (b, h) = (q.b, q.b.h);
     let (c, fonce, pi) = (q.p.mur, q.p.mur.fonce(0.8), taille(0xa8a294));
     let bas = h < 4.2;
@@ -430,7 +428,8 @@ pub fn industriel(m: &mut Trousse, q: &Projet<'_>) {
             for w in q.t.profil(k.a, k.b).windows(2).filter(|w| w[1][0] - w[0][0] > 0.1) {
                 m.poutre([w[0][0], 0.1, w[0][1] + 0.06], [w[1][0], 0.1, w[1][1] + 0.06], [0.5, 0.12], pi, HAUT);
             }
-            if let Some(o) = ouvs.iter().find(|o| o.genre == 'p').filter(|_| h > 5.6 && k.l > 14.0) {
+            let place = ouvs.iter().find(|o| o.genre == 'p').filter(|_| h > 5.6 && k.l > 14.0);
+            if let Some((o, nom)) = place.zip(nom) {
                 m.boite(
                     [o.centre() - 3.0, o.centre() + 3.0],
                     [-0.06, 0.0],
@@ -438,7 +437,7 @@ pub fn industriel(m: &mut Trousse, q: &Projet<'_>) {
                     fini(Mat::Enduit, 0xcfc4aa),
                     "Y",
                 );
-                m.enseigne(o.centre(), -0.07, [h - 0.88, 0.42], textes::FILATURE, 0x4a2a20);
+                m.enseigne(o.centre(), -0.07, [h - 0.88, 0.42], nom, 0x4a2a20);
             }
         },
     );
@@ -501,10 +500,28 @@ fn cour_d_usine(m: &mut Trousse, q: &Projet<'_>) {
     });
 }
 
+/// Poteaux d'une halle.
+const POTEAU: u32 = 0xd0cdc4;
+
 /// Halle de bardage : poteaux, portes sectionnelles, bandeau translucide.
 fn halle(m: &mut Trousse, q: &Projet<'_>, usine: bool) {
+    murs_de_halle(m, q, usine);
+    let poteau = uni(POTEAU);
+    if q.t.est_plate() {
+        terrasse(m, q.b, q.b.h, 0.4, poteau.fonce(0.8), fini(Mat::Gravier, 0x97948c));
+        toit_technique(m, q);
+    } else {
+        let metal = if matches!(q.p.toit.mat, Mat::Bac | Mat::Tole) { q.p.toit } else { fini(Mat::Bac, 0x9a9e9c) };
+        toit(m, q, &Couverture::new(metal).ep(0.12).faitage(faitage(metal)).rive(poteau).gouttiere(0xb8b8b2));
+        plaques_translucides(m, q, fini(Mat::Panneau, 0xccd6d2), 7.5);
+    }
+    herbes(m, q.b, 0.8, 0.6, [1.0; 3]);
+}
+
+/// Murs d'une halle : soubassement, bardage, poteaux, bandeau.
+pub(super) fn murs_de_halle(m: &mut Trousse, q: &Projet<'_>, usine: bool) {
     let (b, h) = (q.b, q.b.h);
-    let (bac, poteau) = (if q.p.mur.mat == Mat::Bac { q.p.mur } else { fini(Mat::Bac, 0x9aa2a4) }, uni(0xd0cdc4));
+    let (bac, poteau) = (if q.p.mur.mat == Mat::Bac { q.p.mur } else { fini(Mat::Bac, 0x9aa2a4) }, uni(POTEAU));
     let bas = if q.p.mur.mat == Mat::Bac { fini(Mat::BetonLisse, 0xb4aea2) } else { q.p.mur };
     let zb = if usine { 1.1f32.min(h * 0.3) } else { 2.9f32.min(h * 0.45) };
     let bandeau = [h - 1.9, h - 0.7];
@@ -551,15 +568,6 @@ fn halle(m: &mut Trousse, q: &Projet<'_>, usine: bool) {
             }
         },
     );
-    if q.t.est_plate() {
-        terrasse(m, b, h, 0.4, poteau.fonce(0.8), fini(Mat::Gravier, 0x97948c));
-        toit_technique(m, q);
-    } else {
-        let metal = if matches!(q.p.toit.mat, Mat::Bac | Mat::Tole) { q.p.toit } else { fini(Mat::Bac, 0x9a9e9c) };
-        toit(m, q, &Couverture::new(metal).ep(0.12).faitage(faitage(metal)).rive(poteau).gouttiere(0xb8b8b2));
-        plaques_translucides(m, q, fini(Mat::Panneau, 0xccd6d2), 7.5);
-    }
-    herbes(m, b, 0.8, 0.6, [1.0; 3]);
 }
 
 /// Plaques éclairantes sur les longs pans, tous les `pas` mètres.

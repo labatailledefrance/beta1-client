@@ -2,9 +2,9 @@
 //! pleines et ajourées.
 
 use super::etude::Etude;
-use super::famille::{Famille, Projet};
+use super::famille::Famille;
 use super::trousse::Trousse;
-use super::{BRULE, edifices, habitat, natures, usages};
+use super::{BRULE, edifices, habitat, lieux, natures, usages};
 use crate::relief::Maillage;
 
 /// Part de la lumière que rend une façade noircie par le feu.
@@ -54,7 +54,7 @@ pub fn detailler(etudes: &[Etude<'_>], etat: u8) -> Detail {
 
 /// Le modèle de la famille.
 fn dessiner(m: &mut Trousse, e: &Etude<'_>) {
-    let q = &Projet { b: &e.b, t: &e.t, p: e.p, boutique: e.boutique };
+    let q = &e.projet();
     match e.f {
         Famille::Habitat(k) => habitat::dessiner(m, q, k),
         Famille::Commerce => usages::commerce(m, q),
@@ -67,6 +67,7 @@ fn dessiner(m: &mut Trousse, e: &Etude<'_>) {
         Famille::Silo => usages::silo(m, q),
         Famille::Tribune => usages::tribune(m, q),
         Famille::Mairie => usages::mairie(m, q),
+        Famille::Lieu(v) => lieux::dessiner(m, q, v),
         Famille::Eglise => natures::eglise(m, q, e.clocher.as_ref()),
         Famille::Chapelle => natures::chapelle(m, q),
         Famille::Monument => natures::monument(m, q),
@@ -87,18 +88,19 @@ mod tests {
     use crate::batiments::corps::tests::{sol_plat, style};
     use crate::batiments::etude::Lieu;
     use crate::batiments::tests::{bat, rect};
+    use crate::batiments::vocation::Vocation;
     use beta1_common::affichage::{HABITATS, Style};
     use beta1_common::tile::codes::{BUILDING_NATURES, USAGES};
     use beta1_common::tile::sections::Building;
 
     fn detail(b: &Building, st: &Style, etat: u8) -> Detail {
-        detail_de(b, st, etat, false)
+        detail_de(b, st, etat, None)
     }
 
-    fn detail_de(b: &Building, st: &Style, etat: u8, mairie: bool) -> Detail {
+    fn detail_de(b: &Building, st: &Style, etat: u8, vocation: Option<Vocation>) -> Detail {
         let (sol, repli) = (sol_plat(), Repli::new(std::slice::from_ref(b)));
         let lieu = Lieu { repli: &repli, sol: &sol, style: st };
-        detailler(&lieu.etudier(b, &[], mairie), etat)
+        detailler(&lieu.etudier(b, &[], vocation), etat)
     }
 
     /// Ce qui cloche dans un maillage : vide, trop lourd, tableaux de longueurs différentes, valeurs
@@ -183,8 +185,36 @@ mod tests {
             for h in [45, 104, 160] {
                 let mut b = bat(k as u64, f.clone());
                 (b.height_dm, b.door) = (Some(h), Some((0, 40)));
-                let d = detail_de(&b, &st, 0, true);
+                let d = detail_de(&b, &st, 0, Some(Vocation::Mairie));
                 fautes.extend(defauts(&d, 90.0).into_iter().map(|x| format!("mairie, forme {k}, {h} dm : {x}")));
+            }
+        }
+        aucune(&fautes);
+    }
+
+    /// Un lieu à occuper tient sur toute emprise, du transformateur à la halle de 120 m, cour comprise.
+    #[test]
+    fn tous_les_lieux_se_dessinent() {
+        let st = style();
+        let mut avec_cour = bat(6, rect(-20.0, -20.0, 40.0, 40.0));
+        avec_cour.polygons[0].push(rect(-10.0, -10.0, 20.0, 20.0).into_iter().rev().collect());
+        let formes = [
+            rect(0.0, 0.0, 12.0, 9.0),
+            rect(0.0, 0.0, 4.0, 5.5),
+            rect(-60.0, -15.0, 120.0, 30.0),
+            vec![[0.0, 0.0], [22.0, 0.0], [22.0, 9.0], [10.0, 9.0], [10.0, 21.0], [0.0, 21.0]],
+            vec![[0.0, 0.0], [14.0, 2.0], [17.0, 9.0], [6.0, 13.0], [2.0, 7.0]],
+            vec![[0.0, 0.0], [30.0, 0.0], [0.0, 3.0]],
+        ];
+        let bats = formes.into_iter().zip(10..).map(|(f, id)| bat(id, f)).chain([avec_cour]);
+        let mut fautes = Vec::new();
+        for (k, mut b) in bats.enumerate() {
+            for (h, toit, etat) in [(24, None, 0), (62, Some(0), 1), (130, Some(32), 1 | BRULE), (260, None, 0)] {
+                (b.height_dm, b.roof_dm, b.door) = (Some(h), toit, (k % 2 == 0).then_some((0, 40)));
+                for v in Vocation::TOUTES {
+                    let d = detail_de(&b, &st, etat, Some(v));
+                    fautes.extend(defauts(&d, 90.0).into_iter().map(|f| format!("{v:?}, forme {k}, {h} dm : {f}")));
+                }
             }
         }
         aucune(&fautes);

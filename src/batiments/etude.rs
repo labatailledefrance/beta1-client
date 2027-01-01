@@ -7,10 +7,11 @@ use beta1_common::batiment::point_de_porte;
 use beta1_common::tile::sections::Building;
 
 use super::corps::{Corps, Releve, Voisin, distance};
-use super::famille::{Famille, Teintes, toiture};
+use super::famille::{Famille, Projet, Teintes, toiture};
 use super::natures::Clocher;
 use super::toits::Toiture;
-use super::trousse::{P2, aretes};
+use super::trousse::{P2, aire, aretes};
+use super::vocation::Vocation;
 use super::{COMMERCE, Repli, SOCLE_MAX, TOIT_PLAT, hacher, materiaux_connus};
 use crate::relief::Sol;
 
@@ -41,6 +42,13 @@ pub struct Etude<'a> {
     pub clocher: Option<Clocher>,
 }
 
+impl Etude<'_> {
+    /// Ce qu'en lisent les modèles des familles.
+    pub fn projet(&self) -> Projet<'_> {
+        Projet { b: &self.b, t: &self.t, p: self.p, boutique: self.boutique }
+    }
+}
+
 /// Altitudes du sol sous une emprise : la plus basse, et celle du rez-de-chaussée, au plus
 /// [`SOCLE_MAX`] au-dessus (au-delà, le bâtiment s'enfonce dans la pente).
 pub fn assise(sol: &Sol, contour: &[P2]) -> P2 {
@@ -66,8 +74,11 @@ impl<'a> Lieu<'a> {
         .collect()
     }
 
-    /// Étudie chaque emprise d'un bâtiment, entouré de `voisins` ; `mairie` : c'en est une.
-    pub fn etudier(&self, b: &Building, voisins: &[Voisin], mairie: bool) -> Vec<Etude<'a>> {
+    /// Étudie chaque emprise d'un bâtiment, entouré de `voisins` ; `vocation` : le lieu à occuper qu'il sert, montré sur
+    /// sa plus grande emprise.
+    pub fn etudier(&self, b: &Building, voisins: &[Voisin], vocation: Option<Vocation>) -> Vec<Etude<'a>> {
+        let taille = |a: &[Vec<P2>]| a.first().map_or(0.0, |r| aire(r).abs());
+        let grande = b.polygons.iter().map(|a| taille(a)).fold(0.0, f32::max);
         let graine = hacher(b.id);
         let materiaux = self.repli.materiaux(b, graine);
         let bas = b.roof_dm.is_some_and(|h| (h as f32) / 10.0 < TOIT_PLAT);
@@ -89,11 +100,16 @@ impl<'a> Lieu<'a> {
                 graine,
             };
             let mut c = Corps::new(&r, voisins, self.sol, self.style)?;
-            let f = Famille::new(b, &c, bas || materiaux.1 == 4, mairie);
+            let sert = vocation.filter(|v| *v == Vocation::Mairie || taille(anneaux) >= grande);
+            let f = Famille::new(b, &c, bas || materiaux.1 == 4, sert);
             // Un hangar ou une usine aux matériaux inconnus n'est pas de la pierre des maisons de la tile.
             if f.activite() {
                 let (murs, toit) = materiaux_connus(b);
                 c.materiaux = (murs.unwrap_or(0), toit.unwrap_or(0));
+            }
+            // Un atelier d'armement est de brique, sous des sheds.
+            if f == Famille::Lieu(Vocation::Armement) {
+                c.materiaux = (4, 1);
             }
             let plat = bas || c.materiaux.1 == 4;
             let t = toiture(f, &c, plat);
@@ -123,7 +139,7 @@ mod tests {
         let bats = [b, v];
         let repli = Repli::new(&bats);
         let lieu = Lieu { repli: &repli, sol: &sol, style: &st };
-        let e = lieu.etudier(&bats[0], &lieu.voisins(bats[1..].iter()), false);
+        let e = lieu.etudier(&bats[0], &lieu.voisins(bats[1..].iter()), None);
         assert_eq!(e.len(), 1);
         assert_eq!((e[0].b.materiaux.0, e[0].b.second), (1, 4));
         assert!(e[0].b.porte.is_some());
@@ -148,7 +164,7 @@ mod tests {
         let repli = Repli::new(&bats);
         let lieu = Lieu { repli: &repli, sol: &sol, style: &st };
         let vu: Vec<_> =
-            bats.iter().map(|b| lieu.etudier(b, &[], false).remove(0)).map(|e| (e.f, e.b.materiaux)).collect();
+            bats.iter().map(|b| lieu.etudier(b, &[], None).remove(0)).map(|e| (e.f, e.b.materiaux)).collect();
         let habitat = vu[0].0;
         assert!(matches!(habitat, Famille::Habitat(_)));
         assert_eq!(vu[1], (habitat, (1, 2)), "une maison prend les matériaux de la tile");

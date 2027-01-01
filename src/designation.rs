@@ -27,6 +27,7 @@ use crate::commandement::{self, Ordre};
 use crate::constructions::Ouvrage;
 use crate::edifice;
 use crate::interface::saisie::{SaisieOrdre, Transbordement};
+use crate::options::elements::Element;
 use crate::selection;
 use crate::state::ClientState;
 use crate::terrain::Terrain;
@@ -767,7 +768,7 @@ impl<'a> Contexte<'a> {
                         Prevision::refus("On n'entre pas dans un bâtiment en feu, brûlé ou effondré")
                     }
                     _ => Prevision::refus(
-                        "Choisir un véhicule à l'arrêt, un aéronef posé ou au treuil, un navire à quai, un train en gare ou un bâtiment",
+                        "Choisissez un véhicule, un aéronef, un navire ou un train à l'arrêt, ou un bâtiment",
                     ),
                 };
             }
@@ -1114,6 +1115,7 @@ pub fn poser_noeuds(mut commands: Commands) {
     use crate::charte::{PANNEAU, Style, TRAIT_CLAIR};
     commands.spawn((
         Bulle,
+        Element::Bulles,
         Node {
             position_type: PositionType::Absolute,
             padding: UiRect::axes(px(6), px(1)),
@@ -1128,6 +1130,7 @@ pub fn poser_noeuds(mut commands: Commands) {
     ));
     commands.spawn((
         AnneauIcone,
+        Element::Icones,
         Node {
             position_type: PositionType::Absolute,
             border: UiRect::all(px(2)),
@@ -1164,7 +1167,7 @@ pub fn cerner_icone(
         crate::charte::cacher(&mut n);
         return;
     };
-    let k = crate::accessibilite::echelle_ui();
+    let k = crate::accessibilite::echelle_de(Element::Icones);
     let cote = Vec2::new(crate::positions::LARGEUR + 10.0, crate::positions::HAUTEUR + 10.0) * marge;
     crate::charte::placer(&mut n, c / k - cote / 2.0);
     if (n.width, n.height) != (px(cote.x), px(cote.y)) {
@@ -1197,7 +1200,7 @@ pub fn suivre_curseur(
         crate::charte::cacher(&mut n);
         return;
     };
-    let k = crate::accessibilite::echelle_ui();
+    let k = crate::accessibilite::echelle_de(Element::Bulles);
     crate::charte::placer(&mut n, c / k + Vec2::new(24.0, 26.0));
     if let Some((mut t, mut couleur)) = enfants.first().and_then(|e| textes.get_mut(*e).ok()) {
         if t.0 != texte {

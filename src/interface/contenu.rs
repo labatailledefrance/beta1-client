@@ -8,11 +8,12 @@ use bevy::ui::RelativeCursorPosition;
 use super::cargaison::{Deplies, arbre};
 use super::defilement::{self, MARGE};
 use super::saisie::SaisieOrdre;
-use super::{Affichage, BARRE, GAUCHE, PanneauDe, panneau};
+use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::cargaison::Porteur;
 use crate::charte::*;
 use crate::contenu::{self, Page};
+use crate::options::elements::Element;
 
 /// Largeur du panneau (px).
 const LARGEUR: f32 = 520.0;
@@ -42,7 +43,11 @@ pub(super) fn poser(commands: &mut Commands) {
         display: Display::None,
         ..default()
     };
-    let e = panneau(commands, noeud, (PanneauDe(Affichage::Commandement), PanneauContenu, GlobalZIndex(5)));
+    let e = panneau(
+        commands,
+        noeud,
+        (PanneauDe(Affichage::Commandement), PanneauContenu, Element::Listes, SurBarre, ACote, GlobalZIndex(5)),
+    );
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
             let tete = Node { justify_content: JustifyContent::SpaceBetween, column_gap: px(12), ..default() };

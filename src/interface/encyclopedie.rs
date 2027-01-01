@@ -10,7 +10,7 @@ use bevy::ui::RelativeCursorPosition;
 use super::barre::{MenuBarre, MenuOuvert, PanneauMenu};
 use super::defilement::{self, MARGE};
 use super::renvois::Renvoi;
-use super::{BARRE, SousBandeau, Toast, panneau};
+use super::{BARRE, SousBandeau, SurBarre, Toast, panneau};
 use crate::apercus::grande_vue;
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
@@ -88,7 +88,8 @@ pub(super) fn poser(commands: &mut Commands) {
         display: Display::None,
         ..default()
     };
-    let e = panneau(commands, noeud, (PanneauMenu(MenuBarre::Encyclopedie), SousBandeau, GlobalZIndex(8)));
+    let menu = MenuBarre::Encyclopedie;
+    let e = panneau(commands, noeud, (PanneauMenu(menu), menu.element(), SousBandeau(0.0), SurBarre, GlobalZIndex(8)));
     // Longue à lire : opaque, rien du jeu ne passe sous le texte.
     commands.entity(e).insert(BackgroundColor(ENCRE)).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {

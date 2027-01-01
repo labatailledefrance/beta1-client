@@ -88,16 +88,8 @@ fn avancement(nom: &str, etat: &Etat) -> String {
 /// Contenu de l'onglet.
 pub(super) fn onglet(c: &mut ChildSpawnerCommands, p: &Prechargement, ici: &Ici) {
     let nom = |d: &str| departements::nom(d).map_or_else(|| d.to_owned(), str::to_owned);
-    c.spawn(texte(
-        "Un département téléchargé d'avance s'affiche ensuite sans attendre : relief, routes, bâtiments, végétation.",
-        18.0,
-        DOUX,
-    ));
-    c.spawn(texte(
-        "Il pèse souvent plus d'un gigaoctet, gardé dans le cache jusqu'à la prochaine publication des données.",
-        18.0,
-        DOUX,
-    ));
+    c.spawn(texte("Un département téléchargé d'avance s'affiche ensuite sans attendre.", 18.0, DOUX));
+    c.spawn(texte("Il pèse souvent plus d'un gigaoctet.", 18.0, DOUX));
     let en_cours = p.etat().filter(|(_, e)| e.en_cours());
     c.spawn(Node { column_gap: px(12), align_items: AlignItems::Center, ..default() }).with_children(|l| {
         let Some(d) = ici.departement() else {

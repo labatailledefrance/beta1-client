@@ -6,9 +6,10 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::defilement::{self, MARGE};
+use super::gabarit::Gabarit;
 use super::renvois::mener;
 use super::saisie::SaisieOrdre;
-use super::{Affichage, BARRE, GAUCHE, PanneauDe, Toast, panneau};
+use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, Toast, panneau};
 use crate::annonces::Annoncer;
 use crate::app::{SelectionRes, StateRes};
 use crate::bassins::{self, Mer};
@@ -16,6 +17,7 @@ use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::encyclopedie::{Rubrique, entree};
 use crate::fret::{Choix, Ligne, Projet, Quai, cargos, listes, sur_rail, types};
+use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::state::ClientState;
@@ -74,7 +76,11 @@ pub(super) fn poser(commands: &mut Commands) {
         display: Display::None,
         ..default()
     };
-    let e = panneau(commands, noeud, (PanneauDe(Affichage::Commandement), PanneauFret, GlobalZIndex(5)));
+    let e = panneau(
+        commands,
+        noeud,
+        (PanneauDe(Affichage::Commandement), PanneauFret, Element::Listes, SurBarre, ACote, GlobalZIndex(5)),
+    );
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
             i.spawn(titre("Fret", 24.0));
@@ -91,12 +97,21 @@ pub(super) fn cliquer(
     (clavier, souris, touches): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Res<Touches>),
     (mut saisie, mut toast): (ResMut<SaisieOrdre>, ResMut<Toast>),
     mut boutons: Query<(&BoutonFret, &RelativeCursorPosition, &mut BorderColor)>,
+    mut pour: Local<Vec<u32>>,
 ) {
     let cargos = cargos(&state.0, &sel.selection.0);
     if *a == Affichage::Commandement && touches.juste(Action::Charger, &clavier) && !cargos.is_empty() {
         ouvrir(&mut saisie, &state.0, &sel, &mut *toast);
     }
     if saisie.fret.is_none() {
+        pour.clear();
+        return;
+    }
+    // L'ordre est pour ceux devant qui le panneau s'est ouvert : d'autres choisis, il se ferme.
+    if pour.is_empty() {
+        pour.clone_from(&cargos);
+    } else if *pour != cargos {
+        saisie.fret = None;
         return;
     }
     let mut clic = None;
@@ -130,8 +145,7 @@ pub(super) fn cliquer(
 pub(super) fn montrer(
     mut commands: Commands,
     (saisie, state, sel): (Res<SaisieOrdre>, Res<StateRes>, Res<SelectionRes>),
-    (lieux, terrain): (Res<CarteLieux>, Res<Terrain>),
-    fenetres: Query<&Window>,
+    (lieux, terrain, g): (Res<CarteLieux>, Res<Terrain>, Res<Gabarit>),
     mut panneau: Query<&mut Node, With<PanneauFret>>,
     liste: Query<Entity, With<ListeFret>>,
     mut faite: Local<Option<Contenu>>,
@@ -143,8 +157,7 @@ pub(super) fn montrer(
     }
     let s = &state.0;
     let (Some(p), Some(c), Some(t), Ok(e)) = (&saisie.fret, &s.catalogue, &sel.textes, liste.single()) else { return };
-    let ecran = fenetres.single().map_or(0.0, |f| f.width() / crate::accessibilite::echelle_ui());
-    let large = GAUCHE + LARGEUR + MARGE <= ecran;
+    let large = g.a_cote(Element::Listes) + LARGEUR + MARGE <= g.ecran(Element::Listes).x;
     let cargos = cargos(s, &sel.selection.0);
     let rail = cargos.first().is_some_and(|n| sur_rail(s, *n));
     let mut quais = lieux.quais(s);

@@ -562,7 +562,7 @@ fn les_vols_refuses_se_disent() {
         b.attendre("vols refusés", |w| noms.iter().all(|n| w.resource::<Toast>().texte.contains(n)));
         let raison = pistes::en_clair(RefusVol::Emplacement);
         let dit = annonce(&b);
-        assert!(dit.starts_with("Ordre refusé — ") && dit.matches(raison).count() == 1, "{dit}");
+        assert!(dit.starts_with("Ordre refusé. ") && dit.matches(raison).count() == 1, "{dit}");
         b.images(2, "vols refusés");
     });
 }

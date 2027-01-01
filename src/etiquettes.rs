@@ -11,13 +11,14 @@ use beta1_common::geo::{Pos, TileId};
 
 use crate::app::{CameraPrincipale, GlobeRes, VueRes, sol};
 use crate::charte::{PANNEAU, PAPIER, Style, cacher, placer};
+use crate::options::elements::Element;
 use crate::positions::Planche;
 use crate::terrain::Terrain;
 use crate::vue::Vue;
 
 /// Étiquettes d'une sorte à l'écran, au plus.
 pub const ETIQUETTES: usize = 32;
-/// Toits plus proches que cela à l'écran (px d'interface) : une seule étiquette.
+/// Toits plus proches que cela à l'écran (px des étiquettes) : une seule étiquette.
 const ECART: Vec2 = Vec2::new(110.0, 30.0);
 /// Au-delà de cette distance de l'œil (m), pas d'étiquette : la vue contrôle compte par commune.
 const PORTEE: f32 = 3_000.0;
@@ -26,7 +27,7 @@ const AU_DESSUS: f32 = 2.0;
 
 /// Un toit : son point au sol, sa hauteur (m), et ce qu'on en dit.
 pub type Toit<T> = (Pos, f32, T);
-/// Une étiquette : sa place à l'écran (px d'interface), et ce qu'elle dit.
+/// Une étiquette : sa place à l'écran (px des étiquettes), et ce qu'elle dit.
 pub type Etiquette<T> = (Vec2, T);
 /// Ce qu'on dit des bâtiments de chaque tile, identifiants croissants.
 pub type Valeurs<T> = BTreeMap<TileId, Vec<(u64, T)>>;
@@ -57,6 +58,7 @@ pub struct Noeuds<'w, 's, S: SorteEtiquettes> {
 fn noeud<S: SorteEtiquettes>(rang: usize) -> impl Bundle {
     (
         Noeud(S::default(), rang),
+        Element::Etiquettes,
         Text::new(""),
         Style::Texte(16.0),
         TextColor(PAPIER),
@@ -119,33 +121,34 @@ impl Regard<'_, '_> {
         Planche::new(v, &self.globe, oeil).pos(p, f.width().max(f.height()) * v.echelle * 2.0)
     }
 
-    /// Où ce point du rendu se voit à l'écran (px d'interface).
-    pub fn place(&self, p: Vec3) -> Option<Vec2> {
+    /// Où ce point du rendu se voit à l'écran (px de l'élément `e`, étiquettes ou bulles).
+    pub fn place(&self, p: Vec3, e: Element) -> Option<Vec2> {
         let (cam, gt) = self.cameras.single().ok()?;
-        Some(cam.world_to_viewport(gt, p).ok()? / crate::accessibilite::echelle_ui())
+        Some(cam.world_to_viewport(gt, p).ok()? / crate::accessibilite::echelle_de(e))
     }
 
-    /// Le curseur (px d'interface).
-    pub fn curseur(&self) -> Option<Vec2> {
-        Some(self.fenetres.single().ok()?.cursor_position()? / crate::accessibilite::echelle_ui())
+    /// Le curseur (px de l'élément `e`).
+    pub fn curseur(&self, e: Element) -> Option<Vec2> {
+        Some(self.fenetres.single().ok()?.cursor_position()? / crate::accessibilite::echelle_de(e))
     }
 
-    /// Taille de l'écran (px d'interface).
-    pub fn taille(&self) -> Option<Vec2> {
+    /// Taille de l'écran (px de l'élément `e`).
+    pub fn taille(&self, e: Element) -> Option<Vec2> {
         let f = self.fenetres.single().ok()?;
-        Some(Vec2::new(f.width(), f.height()) / crate::accessibilite::echelle_ui())
+        Some(Vec2::new(f.width(), f.height()) / crate::accessibilite::echelle_de(e))
     }
 
     /// Étiquettes de ces toits ; aucune sur le globe, ni de trop loin ; `None` : rien n'est encore dessiné.
     pub fn etiquettes<T: Copy + AddAssign>(&self, toits: &[Toit<T>]) -> Option<Vec<Etiquette<T>>> {
-        let (Some(_), Ok(_), Some(taille)) = (&self.vue.0, self.cameras.single(), self.taille()) else {
+        let (Some(_), Ok(_), Some(taille)) = (&self.vue.0, self.cameras.single(), self.taille(Element::Etiquettes))
+        else {
             return None;
         };
         let Some(v) = self.de_pres(PORTEE) else { return Some(Vec::new()) };
         let ici = toits.iter().filter(|(p, ..)| p.tile.zone() == v.zone());
         let places = ici.filter_map(|&(p, hauteur, x)| {
             let toit = sol(v, Some(&*self.terrain), p) + Vec3::Z * (hauteur + AU_DESSUS);
-            let place = self.place(toit)?;
+            let place = self.place(toit, Element::Etiquettes)?;
             (place.cmpge(Vec2::ZERO).all() && place.cmple(taille).all()).then_some((place, x))
         });
         Some(reunir(places.collect(), taille / 2.0))

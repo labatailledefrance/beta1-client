@@ -25,11 +25,13 @@ use beta1_common::communes::Communes;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{AlerteVue, EpaveVue, GenreAlerte, Priorite, RaisonPerdu, RefusVol, TICKS_PER_SECOND};
 
-use super::{BANDEAU, BARRE, Suivi, Toast, panneau};
+use super::gabarit::Gabarit;
+use super::{BANDEAU, Suivi, Toast, panneau};
 use crate::app::{SelectionRes, StateRes};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::communes::CommunesRes;
+use crate::options::elements::Element;
 use crate::state::ClientState;
 use crate::textes::Textes;
 
@@ -331,8 +333,9 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
 pub(super) fn dire_perdu(mut lus: MessageReader<crate::app::OrdrePerdu>, mut toast: ResMut<Toast>) {
     let Some(crate::app::OrdrePerdu(raison)) = lus.read().last() else { return };
     let texte = match raison {
-        RaisonPerdu::Debit => "Ordre refusé : trop d'ordres à la fois, réessayez dans quelques secondes",
-        RaisonPerdu::Charge => "Ordre refusé : le serveur en reçoit trop, réessayez dans quelques secondes",
+        RaisonPerdu::Debit => "Trop d'ordres à la fois : réessayez dans quelques secondes",
+        RaisonPerdu::Charge => "Serveur surchargé : réessayez dans quelques secondes",
+        RaisonPerdu::Verrou => "Refusé : ce régiment est sous le contrôle d'un autre joueur",
     };
     toast.montrer(texte.to_owned());
 }
@@ -419,33 +422,25 @@ fn aller_aux_epaves(lignes: &mut [Ligne], epaves: &[EpaveVue]) {
     }
 }
 
-/// Colonne du haut à droite, sous le bandeau : panneau des alertes,
-/// caché sans alerte, et journal (à la création de l'interface).
+/// En haut à droite, sous le bandeau : panneau des alertes, caché sans alerte, et le journal, qui prend sa place (à la
+/// création de l'interface).
 pub(super) fn poser(commands: &mut Commands) {
-    let colonne = commands
-        .spawn((
-            super::SousBandeau,
-            Node {
-                position_type: PositionType::Absolute,
-                right: px(MARGE),
-                top: px(BANDEAU + MARGE),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::FlexEnd,
-                row_gap: px(10),
-                ..default()
-            },
-        ))
-        .id();
-    let e = panneau(commands, Node { width: px(380), display: Display::None, ..default() }, PanneauAlertes);
-    commands.entity(colonne).add_child(e);
+    let noeud = |width: f32| Node {
+        position_type: PositionType::Absolute,
+        right: px(MARGE),
+        top: px(BANDEAU + MARGE),
+        width: px(width),
+        display: Display::None,
+        ..default()
+    };
+    let e = panneau(commands, noeud(380.0), (PanneauAlertes, Element::Alertes, super::SousBandeau(0.0)));
     commands.entity(e).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(8)), FlexDirection::Column, 4.0)).with_children(|i| {
             i.spawn(titre("Alertes", 20.0));
             i.spawn((ListeAlertes, Node { flex_direction: FlexDirection::Column, row_gap: px(ECART), ..default() }));
         });
     });
-    let j = panneau(commands, Node { width: px(460), display: Display::None, ..default() }, PanneauJournal);
-    commands.entity(colonne).add_child(j);
+    let j = panneau(commands, noeud(460.0), (PanneauJournal, Element::Journal, super::SousBandeau(0.0)));
     commands.entity(j).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(8)), FlexDirection::Column, 4.0)).with_children(|i| {
             i.spawn(titre("Journal des alertes", 20.0));
@@ -467,7 +462,7 @@ pub fn tiennent(haut: f32, bas: f32, pas: f32, reste: f32) -> usize {
 /// le croise. Mesuré sur la mise en page de l'image d'avant (pixels physiques).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn ranger(
-    mut place: ResMut<Place>,
+    (mut place, g): (ResMut<Place>, Res<Gabarit>),
     fenetres: Query<&Window>,
     bas: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
@@ -490,13 +485,14 @@ pub(super) fn ranger(
             continue;
         }
         // Haut de ce qui monte du bas et croise le panneau ; sinon, la barre des onglets.
+        let e = if journal { Element::Journal } else { Element::Alertes };
         let fond = bas
             .iter()
             .filter(|(n, _, v)| v.get() && n.size().y > 0.0)
             .map(|(n, t, _)| rect(n, t))
             .filter(|r| r.min.x < p.max.x && r.max.x > p.min.x)
             .map(|r| r.min.y)
-            .fold(f.physical_height() as f32 - BARRE / inv, f32::min)
+            .fold(f.physical_height() as f32 - (g.bas(e) - MARGE) / inv, f32::min)
             - MARGE / inv;
         let ecart = ECART / inv;
         let apres = p.max.y - l.max.y;

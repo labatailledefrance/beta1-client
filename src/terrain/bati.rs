@@ -207,7 +207,7 @@ impl BatiPose {
         let mut chutes = std::mem::take(&mut m.chutes);
         // Un bâtiment en détail tombe avec ses propres entités ; loin, les petits ne se voyaient pas.
         let detaille = |i: &u32| m.montre.as_ref().is_some_and(|c| c.caches.binary_search(i).is_ok());
-        let visible = |i: u32| !contenu.loin || batiments::lointain(&bati.bats[i as usize], &bati.repli);
+        let visible = |i: u32| !contenu.loin || bati.lointain(i);
         // Un monument tombe de son côté ([`crate::monuments`]).
         chutes.retain(|(i, avant)| !detaille(i) && visible(*i) && !bati.habille(*i, *avant));
         let (bati, sol, style, etats, c) =
@@ -326,6 +326,36 @@ impl Terrain {
             let i = b.habilles().iter().find(|&&i| b.bats[i as usize].id == id)?;
             Some(degre(pose.etat(*i)) == BATIMENT_EFFONDRE)
         })
+    }
+
+    /// Le bâtiment du lieu à occuper placé en `lieu`, s'il en a un et qu'il est debout.
+    pub(crate) fn batiment_du_lieu(&self, lieu: Pos) -> Option<Debout> {
+        let Tuile::Prete { bati: Some(bati), pose, .. } = self.tiles.get(&lieu.tile)? else { return None };
+        let rang = bati.du_lieu(lieu.local).filter(|i| degre(pose.etat(*i)) != BATIMENT_EFFONDRE)?;
+        Some(Debout { bati: bati.clone(), rang })
+    }
+
+    /// Où se plante le mât du lieu placé en `lieu`, et son altitude (m) : sur le toit de son bâtiment `b`, sinon au sol, à
+    /// sa place. `None` : sa tile n'est pas chargée.
+    pub(crate) fn pied_du_mat(&self, lieu: Pos, b: Option<&Debout>, a: &Affichage) -> Option<(Pos, f32)> {
+        let Tuile::Prete { sol, departement, .. } = self.tiles.get(&lieu.tile)? else { return None };
+        let style = a.style(nom(self.paquets.as_ref(), *departement));
+        match b.and_then(|b| b.bati.pied_du_mat(b.rang, sol, style)) {
+            Some([x, y, z]) => Some((Pos { tile: lieu.tile, local: [x, y] }, z)),
+            None => Some((lieu, self.altitude(lieu)?)),
+        }
+    }
+}
+
+/// Un bâtiment debout d'une tile chargée. Un autre dès que la tile est relue : sa forme a pu changer.
+pub(crate) struct Debout {
+    bati: Arc<Bati>,
+    rang: u32,
+}
+
+impl PartialEq for Debout {
+    fn eq(&self, o: &Debout) -> bool {
+        self.rang == o.rang && Arc::ptr_eq(&self.bati, &o.bati)
     }
 }
 
@@ -639,6 +669,33 @@ mod tests {
         let Some(Tuile::Prete { pose, .. }) = t.tiles.get_mut(&voisine) else { panic!() };
         pose.montrer([0, BATIMENT_EFFONDRE].into_iter(), |_| 0);
         assert_eq!(t.monument_effondre(ici, 7), Some(true));
+    }
+
+    /// Le mât d'un lieu est sur le toit de son bâtiment ; par terre, à sa place, s'il n'en a pas ou s'il est tombé.
+    #[test]
+    fn le_mat_se_plante_sur_le_batiment_du_lieu() {
+        use crate::batiments::{LieuDit, Vocation};
+        let id = tile_en(146);
+        let affichage = crate::batiments::tests::affichage();
+        let place = |local| Pos { tile: id, local };
+        let pied_du_mat = |t: &Terrain, lieu| t.pied_du_mat(lieu, t.batiment_du_lieu(lieu).as_ref(), &affichage);
+        let mut t = Terrain::default();
+        assert_eq!(pied_du_mat(&t, place([60.0, 9.0])), None, "sa tile n'est pas chargée");
+        let mut d = super::super::decodage::tests::decodee(id);
+        let gare = LieuDit { vocation: Vocation::Gare, pos: [60.0, 9.0] };
+        d.bati = Some(Bati::new(vec![bat(7, rect(50.0, 0.0, 30.0, 12.0))]).avec_lieux(&[], &[gare]));
+        t.tiles.insert(id, Tuile::prete(d, 0));
+        let sol = t.altitude(place([60.0, 9.0])).unwrap();
+        let (pied, z) = pied_du_mat(&t, place([60.0, 9.0])).unwrap();
+        assert!((50.0..80.0).contains(&pied.local[0]) && (0.0..12.0).contains(&pied.local[1]), "{pied:?}");
+        assert!(z > sol + 4.0, "sur le toit : {z} m, le sol à {sol}");
+        let ailleurs = place([-200.0, 150.0]);
+        assert_eq!(pied_du_mat(&t, ailleurs).unwrap().0, ailleurs, "aucun bâtiment ne le sert");
+        let debout = |t: &Terrain| t.batiment_du_lieu(place([60.0, 9.0]));
+        assert!(debout(&t).is_some() && debout(&t) == debout(&t), "rien de neuf : son mât ne bouge pas");
+        let Some(Tuile::Prete { pose, .. }) = t.tiles.get_mut(&id) else { panic!() };
+        pose.montrer([BATIMENT_EFFONDRE].into_iter(), |_| 0);
+        assert_eq!(pied_du_mat(&t, place([60.0, 9.0])), Some((place([60.0, 9.0]), sol)));
     }
 
     #[test]

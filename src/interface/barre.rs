@@ -10,8 +10,10 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::defilement::{self, MARGE};
+use super::gabarit::{Gabarit, SurBarre};
 use super::{A_DROITE, Affichage, BARRE, Encombre, panneau};
 use crate::charte::{interieur, titre};
+use crate::options::elements::Element;
 
 /// Un menu de la barre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,31 @@ pub enum MenuBarre {
 }
 
 impl MenuBarre {
+    /// Tous.
+    pub(super) const TOUS: [MenuBarre; 5] = [
+        MenuBarre::Organigramme,
+        MenuBarre::Encyclopedie,
+        MenuBarre::Previsions,
+        MenuBarre::Territoires,
+        MenuBarre::Filtres,
+    ];
+
+    /// L'élément dont le joueur règle l'échelle, et garde ou ôte le bouton.
+    pub(super) fn element(self) -> Element {
+        match self {
+            MenuBarre::Organigramme => Element::Organigramme,
+            MenuBarre::Encyclopedie => Element::Encyclopedie,
+            MenuBarre::Previsions => Element::Previsions,
+            MenuBarre::Territoires => Element::Territoires,
+            MenuBarre::Filtres => Element::Filtres,
+        }
+    }
+
+    /// Sa largeur (px).
+    pub(super) fn largeur(self) -> f32 {
+        self.cadre().1
+    }
+
     /// Son titre et sa largeur (px).
     fn cadre(self) -> (&'static str, f32) {
         match self {
@@ -66,7 +93,7 @@ pub(super) fn poser(commands: &mut Commands) {
             ..default()
         };
         // Par-dessus les panneaux et la minicarte ; la liste des alertes s'arrête au-dessus.
-        let e = panneau(commands, noeud, (PanneauMenu(m), Encombre, GlobalZIndex(8)));
+        let e = panneau(commands, noeud, (PanneauMenu(m), m.element(), SurBarre, Encombre, GlobalZIndex(8)));
         commands.entity(e).with_children(|p| {
             p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 6.0)).with_children(|i| {
                 i.spawn(titre(nom, 22.0));
@@ -131,10 +158,10 @@ fn place(ecran: f32, bord: f32, largeur: f32) -> (f32, f32) {
 }
 
 /// Montre le menu ouvert au-dessus de son bouton ; l'aide des clics, qui se lisait au travers, s'efface, comme sous
-/// un autre affichage que le sien, qui a la sienne.
+/// un autre affichage que le sien, qui a la sienne. Un bouton ôté de la barre y revient à l'image suivante : d'ici là, le
+/// menu reste où il était.
 pub(super) fn montrer(
-    (ouvert, affichage): (Res<MenuOuvert>, Res<Affichage>),
-    fenetres: Query<&Window>,
+    (ouvert, affichage, g): (Res<MenuOuvert>, Res<Affichage>, Res<Gabarit>),
     boutons: Query<(&BoutonMenu, &ComputedNode, &UiGlobalTransform)>,
     mut panneaux: Query<(&PanneauMenu, &mut Node)>,
     mut aide: Query<&mut Visibility, With<super::Aide>>,
@@ -143,16 +170,15 @@ pub(super) fn montrer(
     for mut v in &mut aide {
         v.set_if_neq(if aider { Visibility::Inherited } else { Visibility::Hidden });
     }
-    let Ok(f) = fenetres.single() else { return };
-    let ecran = f.width() / crate::accessibilite::echelle_ui();
     for (p, mut n) in &mut panneaux {
         let d = if ouvert.0 == Some(p.0) { Display::Flex } else { Display::None };
         if n.display != d {
             n.display = d;
         }
-        let Some((_, b, t)) = boutons.iter().find(|(b, _, _)| b.0 == p.0) else { continue };
-        let bord = (t.translation.x + b.size().x / 2.0) * b.inverse_scale_factor();
-        let (largeur, droite) = place(ecran, bord, p.0.cadre().1);
+        let Some((_, b, t)) = boutons.iter().find(|(x, b, _)| x.0 == p.0 && !b.is_empty()) else { continue };
+        let e = p.0.element();
+        let bord = (t.translation.x + b.size().x / 2.0) * b.inverse_scale_factor() * g.rapport(Element::Barre, e);
+        let (largeur, droite) = place(g.ecran(e).x, bord, p.0.largeur());
         if (n.width, n.right) != (px(largeur), px(droite)) {
             (n.width, n.right) = (px(largeur), px(droite));
         }
@@ -226,6 +252,8 @@ mod tests {
             lus += 1;
         }
         assert_eq!(lus, 10);
+        // Au bout de la barre, les tutoriels.
+        assert_eq!(crate::options::Action::Tutoriels.defaut(), [Some(KeyCode::F11), None]);
         for (menu, nom, _, action) in A_DROITE {
             assert_eq!(action.defaut()[0].and_then(touche), menu, "{nom}");
         }
@@ -234,6 +262,7 @@ mod tests {
     #[test]
     fn l_aide_s_efface_sous_un_menu_et_hors_du_commandement() {
         let mut w = World::new();
+        w.init_resource::<Gabarit>();
         let aide = w.spawn((super::super::Aide, Visibility::Inherited)).id();
         let cas = [
             (Some(Filtres), Affichage::Commandement, Visibility::Hidden),

@@ -26,9 +26,9 @@ use beta1_common::protocol::{PositionVue, Sorte, U_MORDUE};
 use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes};
 use crate::charte::{CUIVRE, PAPIER, texte};
 use crate::globe::Globe;
-use crate::interface::Symboles;
 use crate::interface::echelons::Cran;
-use crate::symboles::Symbole;
+use crate::options::elements::{Element, facteur};
+use crate::symboles::{Symbole, Symboles};
 use crate::vue::Vue;
 
 pub mod echelons;
@@ -74,15 +74,16 @@ impl Amas {
         }
     }
 
-    /// Ce que l'icône et son étiquette prennent à l'écran (px d'interface).
+    /// Ce que l'icône et son étiquette prennent à l'écran (px d'interface, à l'échelle générale).
     pub fn cadre(&self) -> Rect {
-        let coin = self.centre / crate::accessibilite::echelle_ui() - Vec2::new(LARGEUR, HAUTEUR) / 2.0;
+        let taille = Vec2::new(LARGEUR, HAUTEUR);
+        let coin = self.centre / crate::accessibilite::echelle_ui() - taille * facteur(Element::Icones) / 2.0;
         let nombre = match self.numeros.len() {
             _ if !self.nom.is_empty() => ECART_NOMBRE + LETTRE * self.etiquette().chars().count() as f32,
             0 | 1 => 0.0,
             n => ECART_NOMBRE + CHIFFRE * (n.ilog10() + 1) as f32,
         };
-        Rect::from_corners(coin, coin + Vec2::new(LARGEUR + nombre, HAUTEUR))
+        Rect::from_corners(coin, coin + (taille + Vec2::X * nombre) * facteur(Element::Icones))
     }
 }
 
@@ -160,7 +161,7 @@ pub fn regrouper(points: &mut [(u32, Vec2, Symbole, bool)], reunion: f32) -> Vec
 /// L'amas dont l'icône est sous le point `p` de l'écran (le plus proche de son centre) ;
 /// les icônes suivent l'échelle de l'interface.
 pub fn sous(amas: &[Amas], p: Vec2) -> Option<&Amas> {
-    let k = crate::accessibilite::echelle_ui();
+    let k = crate::accessibilite::echelle_de(Element::Icones);
     amas.iter()
         .filter(|a| (a.centre.x - p.x).abs() <= LARGEUR * k / 2.0 && (a.centre.y - p.y).abs() <= HAUTEUR * k / 2.0)
         .min_by(|a, b| a.centre.distance_squared(p).total_cmp(&b.centre.distance_squared(p)))
@@ -232,7 +233,8 @@ pub fn calculer(
     icones.actives = globe.actif() || v.distance(f.height()) > crate::relief::VISIBLE;
     icones.amas.clear();
     let s = &state.0;
-    if !icones.actives {
+    // Cachées par le joueur : rien à viser non plus.
+    if !icones.actives || !crate::options::elements::montre(Element::Icones) {
         return;
     }
     let planche = Planche::new(v, &globe, gt.translation());
@@ -245,7 +247,7 @@ pub fn calculer(
         dedans.then_some(e)
     };
     let tick = s.tick.unwrap_or_default();
-    let reunion = REUNION * crate::accessibilite::echelle_ui();
+    let reunion = REUNION * crate::accessibilite::echelle_de(Element::Icones);
     echelons.tenir(s, sel.textes.as_ref(), cran.0, temps.elapsed_secs());
     if echelons.reunissent() {
         let ou = |a: &echelons::Ancre| {
@@ -277,7 +279,10 @@ pub fn calculer(
                 .is_ok_and(|i| s.unites[i].drapeaux & U_MORDUE != 0);
         points.push((p.numero, ecran, symbole(s.catalogue.as_ref(), s.affichage.as_ref(), p), mordue));
     }
-    icones.amas = regrouper(&mut points, reunion);
+    // Les unités qu'un joueur commande seul ne se réunissent qu'entre elles : leur icône garde sa couleur.
+    points.sort_by_key(|p| s.verrous.couleur(p.0));
+    let par_joueur = points.chunk_by_mut(|a, b| s.verrous.couleur(a.0) == s.verrous.couleur(b.0));
+    icones.amas = par_joueur.flat_map(|p| regrouper(p, reunion)).collect();
 }
 
 /// Une icône posée à l'écran (rang dans la réserve) et son compte.
@@ -297,8 +302,7 @@ struct Reserve(Vec<(Entity, Entity)>);
 fn afficher(
     mut commands: Commands,
     icones: Res<IconesCarte>,
-    symboles: Res<Symboles>,
-    sel: Res<SelectionRes>,
+    (symboles, sel, state): (Res<Symboles>, Res<SelectionRes>, Res<StateRes>),
     mut reserve: Local<Reserve>,
     mut noeuds: Query<(&mut Node, &mut ImageNode, &mut BorderColor), (With<Icone>, Without<Compte>)>,
     mut textes: Query<(&mut Text, &mut Node), (With<Compte>, Without<Icone>)>,
@@ -324,6 +328,7 @@ fn afficher(
         let icone = commands
             .spawn((
                 Icone,
+                Element::Icones,
                 Node {
                     position_type: PositionType::Absolute,
                     width: px(LARGEUR),
@@ -350,12 +355,12 @@ fn afficher(
         let choisie = a.numeros.iter().any(|x| sel.selection.0.contains(x));
         let epaisseur = if choisie { 2.0 } else { 1.0 };
         let taille = Vec2::new(LARGEUR, HAUTEUR) + 2.0 * epaisseur;
-        crate::charte::placer(&mut node, a.centre / crate::accessibilite::echelle_ui() - taille / 2.0);
+        crate::charte::placer(&mut node, a.centre / crate::accessibilite::echelle_de(Element::Icones) - taille / 2.0);
         let voulu = (px(taille.x), px(taille.y), UiRect::all(px(epaisseur)));
         if (node.width, node.height, node.border) != voulu {
             (node.width, node.height, node.border) = voulu;
         }
-        if let Some(h) = symboles.0.get(&a.symbole)
+        if let Some(h) = symboles.de(a.symbole, state.0.verrous.couleur_commune(&a.numeros))
             && image.image != *h
         {
             image.image = h.clone();

@@ -18,6 +18,7 @@ use crate::etiquettes::Regard;
 use crate::extrapolation::secondes;
 use crate::fantassins::{FantassinsRes, Geste, PoseFantassin, PosesFantassins};
 use crate::interface::SourisSurInterface;
+use crate::options::elements::Element;
 use crate::state::ClientState;
 use crate::textes::Textes;
 
@@ -57,6 +58,7 @@ impl Plugin for PassantsPlugin {
 fn preparer(mut commands: Commands) {
     commands.spawn((
         Bulle,
+        Element::Bulles,
         Text::default(),
         Style::Texte(16.0),
         TextColor(PAPIER),
@@ -127,7 +129,8 @@ fn montrer(
     if let (Some(civils), Some(marche), Some(v), Some(t)) =
         (civils, marche, regard.de_pres(OEIL), ex.heure_serveur(jeu.0))
     {
-        let curseur = regard.curseur().filter(|_| !interface.0);
+        let curseur = regard.curseur(Element::Bulles).filter(|_| !interface.0);
+        let survol = SURVOL / crate::options::elements::facteur(Element::Bulles);
         let ici = s.dehors.values().flatten().filter_map(|p| {
             let (pos, cap) = place(p, (t - secondes(p.depart)) as f32 * marche)?;
             (pos.tile.zone() == v.zone() && pos.distance(v.centre) < PORTEE).then_some((p, pos, cap))
@@ -149,9 +152,9 @@ fn montrer(
                 penche: Quat::IDENTITY,
                 geste: Geste::Marche,
             });
-            let ecart = curseur.zip(regard.place(pieds + Vec3::Z * CORPS)).map(|(c, e)| c.distance(e));
-            if let Some(d) = ecart.filter(|d| *d < SURVOL && dessous.is_none_or(|x| *d < x.0))
-                && let Some(e) = regard.place(pieds + Vec3::Z * BULLE)
+            let ecart = curseur.zip(regard.place(pieds + Vec3::Z * CORPS, Element::Bulles)).map(|(c, e)| c.distance(e));
+            if let Some(d) = ecart.filter(|d| *d < survol && dessous.is_none_or(|x| *d < x.0))
+                && let Some(e) = regard.place(pieds + Vec3::Z * BULLE, Element::Bulles)
             {
                 dessous = Some((d, e, p));
             }

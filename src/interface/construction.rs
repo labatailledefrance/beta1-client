@@ -15,13 +15,14 @@ use beta1_common::protocol::DepotVue;
 
 use super::defilement::{self, Borne, MARGE};
 use super::renvois::mener;
-use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, coupe, panneau, plans};
+use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, SurBarre, coupe, panneau, plans};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::charte::*;
 use crate::constructions::{Accroche, Onglet, Outil, Pose, Prendre, face_aux_zombies};
 use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::nombre;
+use crate::options::elements::Element;
 use crate::textes::{Textes, minuscule};
 
 #[derive(Component)]
@@ -101,7 +102,7 @@ pub(super) fn poser(commands: &mut Commands) {
             width: px(600),
             ..default()
         },
-        PanneauDe(Affichage::Construction),
+        (PanneauDe(Affichage::Construction), Element::Construction, SurBarre),
     );
     commands.entity(gauche).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 8.0)).with_children(|i| {
@@ -137,7 +138,7 @@ pub(super) fn poser(commands: &mut Commands) {
             let rangee = Node { flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8), ..default() };
             defilement::poser(i, gauche, rangee, RangeeElements);
             i.spawn(texte(
-                "Clic : poser le chantier · glisser : une ligne (un plan : la carte) · Maj : au niveau du dessus · R : pivoter · Alt : pose libre · Échap : lâcher",
+                "Clic : poser · glisser : une ligne · Maj : au-dessus · R : pivoter · Alt : pose libre · Échap : lâcher",
                 17.0,
                 DOUX,
             ));
@@ -146,21 +147,25 @@ pub(super) fn poser(commands: &mut Commands) {
     // À droite du catalogue, une colonne : les chantiers proches, puis la fiche de l'élément
     // choisi, en bas (assez étroit pour laisser la place à la minicarte en 1600 de large).
     let colonne = commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            left: px(628),
-            bottom: px(BARRE + MARGE),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(12),
-            ..default()
-        })
+        .spawn((
+            Element::Construction,
+            SurBarre,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(628),
+                bottom: px(BARRE + MARGE),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(12),
+                ..default()
+            },
+        ))
         .id();
     let chantiers = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
     commands.entity(chantiers).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
             // La fiche passe d'abord : la liste défile dans ce qu'elle lui laisse de la colonne.
             let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(3), ..default() };
-            defilement::poser_dans(i, chantiers, Borne::barre(colonne), lignes, ListeChantiers);
+            defilement::poser_dans(i, chantiers, Borne::seul(colonne), lignes, ListeChantiers);
         });
     });
     let droite = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
@@ -173,6 +178,7 @@ pub(super) fn poser(commands: &mut Commands) {
     commands.entity(colonne).add_children(&[chantiers, droite]);
     commands.spawn((
         EtiquetteFantome,
+        Element::Bulles,
         Node {
             position_type: PositionType::Absolute,
             padding: UiRect::axes(px(8), px(3)),
@@ -700,7 +706,7 @@ pub(super) fn etiquette(
         crate::charte::cacher(&mut n);
         return;
     };
-    crate::charte::placer(&mut n, curseur / crate::accessibilite::echelle_ui() + Vec2::new(24.0, -64.0));
+    crate::charte::placer(&mut n, curseur / crate::accessibilite::echelle_de(Element::Bulles) + Vec2::new(24.0, -64.0));
     if faite.as_ref() == Some(&voulue) {
         return;
     }
