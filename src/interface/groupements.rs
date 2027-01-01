@@ -137,7 +137,7 @@ pub(super) fn lignes(s: &ClientState, sel: &SelectionRes, saisie: &Saisie) -> Ve
     let commun = s.groupements.commun(&unites).map(|g| g.numero);
     let ligne = |g: &beta1_common::protocol::GroupementVue| {
         let dedans = commun == Some(g.numero);
-        let effectif = g.unites.len() as u32;
+        let effectif = g.unites.len();
         Ligne {
             numero: g.numero,
             nom: g.nom.clone(),
