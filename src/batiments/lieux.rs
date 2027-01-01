@@ -161,7 +161,16 @@ pub fn dessus(m: &mut Trousse, q: &Projet<'_>, v: Vocation) {
         }
         Vocation::Transmissions => pylone(m, q, &a),
     }
-    titre(m, q, l.nom, PANNEAU);
+    let Some(f) = q.b.facade() else { return };
+    let place = if v == Vocation::Mairie && !q.t.est_plate() { a_cote_du_fronton(q.b, &f) } else { [0.0, f.l] };
+    titre(m, q, &f, place, (l.nom, PANNEAU));
+}
+
+/// La plus longue part d'une façade de mairie que son fronton, au-dessus de la porte, laisse libre (m).
+fn a_cote_du_fronton(b: &Corps<'_>, f: &Cote) -> P2 {
+    const DEMI_FRONTON: f32 = 2.6;
+    let porte = b.porte_sur(f).unwrap_or(f.l / 2.0);
+    if porte > f.l / 2.0 { [0.0, porte - DEMI_FRONTON] } else { [porte + DEMI_FRONTON, f.l] }
 }
 
 // --- Pièces communes aux façades.

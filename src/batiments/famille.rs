@@ -115,7 +115,7 @@ impl Famille {
         if b.light && !(b.usage1 == AGRICOLE && s >= ETABLE) {
             return Famille::Legere;
         }
-        // Une mairie récente, de béton ou à terrasse, est un hôtel de ville sous son beffroi ; une ancienne a son fronton.
+        // Une mairie récente, de béton ou à terrasse, est un hôtel de ville sans fronton.
         if mairie {
             let recente = plat || matches!(c.materiaux.0, 3 | 5);
             return if recente { Famille::Lieu(Vocation::Mairie) } else { Famille::Mairie };
@@ -129,6 +129,15 @@ impl Famille {
             _ if b.nature == ACTIVITE && s > 250.0 => Famille::Industriel,
             _ if s < 24.0 && c.h < 3.6 => Famille::Annexe,
             _ => Famille::Habitat(habitat(c, plat)),
+        }
+    }
+
+    /// Le lieu à occuper dont elle est le modèle.
+    pub fn vocation(self) -> Option<Vocation> {
+        match self {
+            Famille::Mairie => Some(Vocation::Mairie),
+            Famille::Lieu(v) => Some(v),
+            _ => None,
         }
     }
 

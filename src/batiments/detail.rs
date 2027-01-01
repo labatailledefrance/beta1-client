@@ -4,6 +4,7 @@
 use super::etude::Etude;
 use super::famille::Famille;
 use super::trousse::Trousse;
+use super::vocation::Vocation;
 use super::{BRULE, edifices, habitat, lieux, natures, usages};
 use crate::relief::Maillage;
 
@@ -66,7 +67,10 @@ fn dessiner(m: &mut Trousse, e: &Etude<'_>) {
         Famille::Serre => usages::serre(m, q),
         Famille::Silo => usages::silo(m, q),
         Famille::Tribune => usages::tribune(m, q),
-        Famille::Mairie => usages::mairie(m, q),
+        Famille::Mairie => {
+            usages::mairie(m, q);
+            lieux::dessus(m, q, Vocation::Mairie);
+        }
         Famille::Lieu(v) => lieux::dessiner(m, q, v),
         Famille::Eglise => natures::eglise(m, q, e.clocher.as_ref()),
         Famille::Chapelle => natures::chapelle(m, q),
@@ -88,7 +92,6 @@ mod tests {
     use crate::batiments::corps::tests::{sol_plat, style};
     use crate::batiments::etude::Lieu;
     use crate::batiments::tests::{bat, rect};
-    use crate::batiments::vocation::Vocation;
     use beta1_common::affichage::{HABITATS, Style};
     use beta1_common::tile::codes::{BUILDING_NATURES, USAGES};
     use beta1_common::tile::sections::Building;
