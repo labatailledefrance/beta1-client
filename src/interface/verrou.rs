@@ -1,9 +1,9 @@
-//! Contrôle exclusif d'un régiment (H-03), au panneau de sélection et au menu Organigramme : qui commande celui de la
-//! sélection, et de quoi le prendre, le garder encore ou le rendre.
+//! Contrôle exclusif d'un régiment ou d'un groupement tactique (H-03), au panneau de sélection et au menu Organigramme : qui
+//! commande ceux de la sélection, et de quoi le prendre, le garder encore ou le rendre.
 
 use std::collections::BTreeMap;
 
-use beta1_common::protocol::{ClientMessage, VerrouVue};
+use beta1_common::protocol::{CibleVerrou, ClientMessage, VerrouVue};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -20,15 +20,15 @@ use crate::verrous::{BIENTOT, regiment, reste};
 /// Ce que fait un clic.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BoutonVerrou {
-    /// Prendre ce régiment, ou le garder encore.
-    Prendre(u32),
-    Rendre(u32),
+    /// En prendre le contrôle, ou le garder encore.
+    Prendre(CibleVerrou),
+    Rendre(CibleVerrou),
 }
 
-/// Le régiment de la sélection, et qui le commande.
+/// Un régiment ou un groupement de la sélection, et qui le commande.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Controle {
-    regiment: u32,
+    cible: CibleVerrou,
     nom: String,
     qui: Qui,
 }
@@ -49,22 +49,34 @@ impl From<VerrouVue> for Qui {
     }
 }
 
-fn nom(s: &ClientState, sel: &SelectionRes, regiment: u32) -> String {
-    s.nom_de_formation(&sel.textes.clone().unwrap_or_default(), regiment, false)
+fn nom(s: &ClientState, sel: &SelectionRes, cible: CibleVerrou) -> String {
+    match cible {
+        CibleVerrou::Regiment(f) => s.nom_de_formation(&sel.textes.clone().unwrap_or_default(), f, false),
+        CibleVerrou::Groupement(n) => {
+            s.groupements.get(n).map_or_else(|| "Groupement".to_owned(), |g| format!("« {} »", g.nom))
+        }
+    }
 }
 
-/// Qui commande le régiment de la sélection ; `None` : elle n'est pas toute d'un même régiment.
-pub(super) fn controle(s: &ClientState, sel: &SelectionRes) -> Option<Controle> {
-    let regiment = regiment(&s.organigramme, &sel.selection.0)?;
-    let qui = s.verrous.de(regiment, s.tick?).map_or(Qui::Tous, Qui::from);
-    Some(Controle { regiment, nom: nom(s, sel, regiment), qui })
+/// Qui commande cette cible.
+pub(super) fn controle(s: &ClientState, sel: &SelectionRes, cible: CibleVerrou) -> Option<Controle> {
+    let qui = s.verrous.de(cible, s.tick?).map_or(Qui::Tous, Qui::from);
+    Some(Controle { cible, nom: nom(s, sel, cible), qui })
 }
 
-/// Qui commande chaque régiment pris, en deux mots, et sa couleur, par le numéro de sa formation.
-pub(super) fn pris(s: &ClientState) -> BTreeMap<u32, (String, u16)> {
+/// Qui commande le régiment et le groupement de la sélection, quand elle est toute de l'un ou de l'autre.
+pub(super) fn controles(s: &ClientState, sel: &SelectionRes) -> Vec<Controle> {
+    let choisies = &sel.selection.0;
+    let regiment = regiment(&s.organigramme, choisies).map(CibleVerrou::Regiment);
+    let groupement = s.groupements.commun(choisies).map(|g| CibleVerrou::Groupement(g.numero));
+    groupement.into_iter().chain(regiment).filter_map(|c| controle(s, sel, c)).collect()
+}
+
+/// Qui commande ce qui est pris, en deux mots, et sa couleur.
+pub(super) fn pris(s: &ClientState) -> BTreeMap<CibleVerrou, (String, u16)> {
     let dit = |v: VerrouVue| {
         let qui = if v.a_moi { "à vous".to_owned() } else { format!("à {}", v.auteur) };
-        (v.regiment, (qui, v.couleur))
+        (v.cible, (qui, v.couleur))
     };
     s.verrous.en_cours(s.tick.unwrap_or(0)).map(dit).collect()
 }
@@ -86,10 +98,10 @@ pub(super) fn ligne(p: &mut ChildSpawnerCommands, c: &Controle) {
     p.spawn(place).with_children(|l| {
         l.spawn(texte(dit, 17.0, couleur));
         match c.qui {
-            Qui::Tous => bouton(l, BoutonVerrou::Prendre(c.regiment), "Contrôle exclusif"),
+            Qui::Tous => bouton(l, BoutonVerrou::Prendre(c.cible), "Contrôle exclusif"),
             Qui::Moi(..) => {
-                bouton(l, BoutonVerrou::Prendre(c.regiment), "Renouveler");
-                bouton(l, BoutonVerrou::Rendre(c.regiment), "Rendre");
+                bouton(l, BoutonVerrou::Prendre(c.cible), "Renouveler");
+                bouton(l, BoutonVerrou::Rendre(c.cible), "Rendre");
             }
             Qui::Autre(..) => {}
         }
@@ -120,8 +132,8 @@ pub(super) fn cliquer(
             continue;
         }
         let demande = match *b {
-            BoutonVerrou::Prendre(regiment) => ClientMessage::Verrouiller { regiment, auteur: pseudo.0.clone() },
-            BoutonVerrou::Rendre(regiment) => ClientMessage::Liberer { regiment },
+            BoutonVerrou::Prendre(cible) => ClientMessage::Verrouiller { cible, auteur: pseudo.0.clone() },
+            BoutonVerrou::Rendre(cible) => ClientMessage::Liberer { cible },
         };
         if !connection.as_ref().is_some_and(|c| c.send(&demande.encode())) {
             warn!("contrôle exclusif : demande non envoyée");
@@ -129,17 +141,17 @@ pub(super) fn cliquer(
     }
 }
 
-/// Dit au joueur qu'un régiment est à lui, qu'il ne l'est plus pour longtemps, puis qu'il ne l'est plus.
+/// Dit au joueur qu'un régiment ou un groupement est à lui, qu'il ne l'est plus pour longtemps, puis qu'il ne l'est plus.
 pub(super) fn prevenir(
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
     mut toast: ResMut<Toast>,
-    mut miens: Local<BTreeMap<u32, bool>>,
+    mut miens: Local<BTreeMap<CibleVerrou, bool>>,
 ) {
     let s = &state.0;
     let Some(tick) = s.tick.filter(|_| state.is_changed()) else { return };
     // Vrai : il finit bientôt.
-    let a_moi: BTreeMap<u32, bool> =
-        s.verrous.en_cours(tick).filter(|v| v.a_moi).map(|v| (v.regiment, v.reste <= BIENTOT)).collect();
+    let a_moi: BTreeMap<CibleVerrou, bool> =
+        s.verrous.en_cours(tick).filter(|v| v.a_moi).map(|v| (v.cible, v.reste <= BIENTOT)).collect();
     if *miens == a_moi {
         return;
     }

@@ -2,7 +2,8 @@
 //! commandement, n'ont qu'une icône, posée sur l'une d'elles, avec leur nom et leur effectif ; comme un tableau de
 //! supervision qu'on replie du serveur à la baie, puis au centre de données. Une unité sans formation à ce cran garde la
 //! plus haute qu'elle a en dessous, et l'icône de chacune si elle n'en a pas. Logique pure, testée en natif ; le curseur
-//! est dans [`crate::interface::echelons`].
+//! est dans [`crate::interface::echelons`]. Par groupement tactique ([`Par`]), celles d'un même groupement n'ont qu'une
+//! icône, à son nom ; les autres suivent le curseur.
 //!
 //! Des milliers de positions arrivent toutes les deux secondes : les groupes ne se refont qu'avec elles, l'organigramme ou
 //! le curseur ([`Echelons::tenir`]) ; à chaque image, seule la place des icônes se calcule ([`Echelons::amas`]).
@@ -33,6 +34,23 @@ const AU_LARGE: u8 = u8::MAX;
 /// Noms montrés au plus ; au-delà, l'effectif seul.
 const NOMS_MAX: usize = 200;
 
+/// Ce que réunit une icône, au choix du joueur.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Par {
+    /// L'organigramme, au cran choisi.
+    #[default]
+    Organigramme,
+    /// Les groupements tactiques (D-01) ; le reste, au cran choisi.
+    Groupements,
+}
+
+/// Ce qui réunit les unités d'une icône.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Lien {
+    Groupement(u32),
+    Noeud(Noeud),
+}
+
 /// Où se lit la place d'une icône : celle d'un de ses membres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ancre {
@@ -59,10 +77,10 @@ struct Membre {
     ancre: Ancre,
 }
 
-/// Ce que montre une icône : une formation, un commandement, ou une unité qui n'en a pas à ce cran.
+/// Ce que montre une icône : un groupement, une formation, un commandement, ou une unité qui n'en a pas à ce cran.
 #[derive(Debug, Clone, PartialEq)]
 struct Groupe {
-    noeud: Option<Noeud>,
+    lien: Option<Lien>,
     /// Vide : une unité seule.
     nom: String,
     /// Toutes ses unités, celles qu'on ne voit pas comprises (à bord, dans un véhicule), croissantes : le clic les choisit.
@@ -76,7 +94,9 @@ struct Groupe {
 struct Etat {
     positions: u64,
     organigramme: u64,
+    groupements: u64,
     cran: u8,
+    par: Par,
 }
 
 /// Les groupes du cran choisi.
@@ -84,17 +104,23 @@ struct Etat {
 pub struct Echelons {
     /// Le plus haut cran qui existe : le curseur ne va pas au-delà.
     pub haut: u8,
-    /// Cran des groupes ; 0 : une icône par unité, sans groupe.
-    cran: u8,
     groupes: Vec<Groupe>,
     /// De quoi ils sont faits, et quand.
     fait: Option<(Etat, f32)>,
+    /// Il y a des groupes à montrer.
+    reunis: bool,
 }
 
 impl Echelons {
-    /// Refait les groupes du cran `voulu` si le curseur ou une liste reçue a changé ; `maintenant` : l'heure (s).
-    pub fn tenir(&mut self, s: &ClientState, textes: Option<&Textes>, voulu: u8, maintenant: f32) {
-        let etat = Etat { positions: s.version_positions, organigramme: s.organigramme.version(), cran: voulu };
+    /// Refait les groupes du cran `voulu` si le curseur, le choix ou une liste reçue a changé ; `maintenant` : l'heure (s).
+    pub fn tenir(&mut self, s: &ClientState, textes: Option<&Textes>, (voulu, par): (u8, Par), maintenant: f32) {
+        let etat = Etat {
+            positions: s.version_positions,
+            organigramme: s.organigramme.version(),
+            groupements: s.groupements.version(),
+            cran: voulu,
+            par,
+        };
         if let Some((fait, quand)) = self.fait {
             let organigramme_seul = Etat { organigramme: etat.organigramme, ..fait } == etat;
             if fait == etat || (organigramme_seul && maintenant - quand < PERIODE) {
@@ -104,14 +130,15 @@ impl Echelons {
         let c = s.catalogue.as_ref();
         let crans = c.map_or(Vec::new(), crans);
         self.haut = plus_haut(&s.organigramme, c, &crans);
-        self.cran = voulu.min(self.haut);
-        self.groupes = if self.cran == 0 { Vec::new() } else { reunir(s, textes, &crans, self.cran) };
+        let cran = voulu.min(self.haut);
+        self.reunis = cran > 0 || (par == Par::Groupements && !s.groupements.tous().is_empty());
+        self.groupes = if self.reunis { reunir(s, textes, &crans, (cran, par)) } else { Vec::new() };
         self.fait = Some((etat, maintenant));
     }
 
     /// Des unités sont réunies : [`Self::amas`] dit les icônes, au lieu d'une par unité.
     pub fn reunissent(&self) -> bool {
-        self.cran > 0
+        self.reunis
     }
 
     /// Icônes de l'écran : `ou` y place un membre (`None` : hors de l'écran), `mordue` dit si l'une de ces unités l'est ;
@@ -140,26 +167,32 @@ impl Echelons {
     }
 }
 
-/// Les groupes du cran `cran`, les plus grands d'abord : un par nœud de l'organigramme et par territoire, chacun ayant sa
-/// carte ; `crans` : ceux des commandements.
-fn reunir(s: &ClientState, textes: Option<&Textes>, crans: &[u8], cran: u8) -> Vec<Groupe> {
+/// Les groupes du cran `cran`, les plus grands d'abord : un par groupement s'ils se montrent, puis par nœud de l'organigramme,
+/// et par territoire, chacun ayant sa carte ; `crans` : ceux des commandements.
+fn reunir(s: &ClientState, textes: Option<&Textes>, crans: &[u8], (cran, par): (u8, Par)) -> Vec<Groupe> {
     let (o, c) = (&s.organigramme, s.catalogue.as_ref());
     let mut noeuds: BTreeMap<u32, Noeud> = BTreeMap::new();
-    let mut unites: BTreeMap<Noeud, Vec<u32>> = BTreeMap::new();
+    let mut unites: BTreeMap<Lien, Vec<u32>> = BTreeMap::new();
+    let groupement = |u: u32| s.groupements.de(u).filter(|_| par == Par::Groupements);
     for (f, x) in &o.formations {
         if let Some(n) = reunion(o, c.map(|c| (c, crans)), *f, cran) {
             noeuds.insert(*f, n);
-            unites.entry(n).or_default().extend(x.membres.cases());
+            let siennes = x.membres.cases().filter(|u| groupement(*u).is_none());
+            unites.entry(Lien::Noeud(n)).or_default().extend(siennes);
         }
     }
-    let mut membres: BTreeMap<(Noeud, u8), Vec<Membre>> = BTreeMap::new();
+    if par == Par::Groupements {
+        unites.extend(s.groupements.tous().iter().map(|g| (Lien::Groupement(g.numero), g.unites.cases().collect())));
+    }
+    let mut membres: BTreeMap<(Lien, u8), Vec<Membre>> = BTreeMap::new();
     let mut groupes = Vec::new();
     for (territoire, m) in vus(s) {
         let numero = m.ancre.numero();
-        match o.formation_de(numero).and_then(|f| noeuds.get(&f)) {
-            Some(n) => membres.entry((*n, territoire)).or_default().push(m),
+        let noeud = || o.formation_de(numero).and_then(|f| noeuds.get(&f)).map(|n| Lien::Noeud(*n));
+        match groupement(numero).map(Lien::Groupement).or_else(noeud) {
+            Some(n) => membres.entry((n, territoire)).or_default().push(m),
             None => groupes.push(Groupe {
-                noeud: None,
+                lien: None,
                 nom: String::new(),
                 numeros: Arc::from([numero]),
                 symbole: m.symbole,
@@ -171,18 +204,21 @@ fn reunir(s: &ClientState, textes: Option<&Textes>, crans: &[u8], cran: u8) -> V
         v.sort_unstable();
         (n, Arc::<[u32]>::from(v))
     });
-    let unites: BTreeMap<Noeud, Arc<[u32]>> = rangees.collect();
+    let unites: BTreeMap<Lien, Arc<[u32]>> = rangees.collect();
     for ((n, _), v) in membres {
         let Some((numeros, m)) = unites.get(&n).zip(au_centre(&v)) else { continue };
         groupes.push(Groupe {
-            noeud: Some(n),
-            nom: textes.map_or_else(String::new, |t| nom(s, t, n)),
+            lien: Some(n),
+            nom: match n {
+                Lien::Groupement(g) => s.groupements.get(g).map_or_else(String::new, |g| g.nom.clone()),
+                Lien::Noeud(n) => textes.map_or_else(String::new, |t| nom(s, t, n)),
+            },
             numeros: Arc::clone(numeros),
             symbole: dominant(&v),
             ancre: m.ancre,
         });
     }
-    groupes.sort_by_key(|g| (Reverse(g.numeros.len()), g.noeud, g.ancre.numero()));
+    groupes.sort_by_key(|g| (Reverse(g.numeros.len()), g.lien, g.ancre.numero()));
     groupes
 }
 
@@ -302,7 +338,7 @@ fn nom(s: &ClientState, textes: &Textes, n: Noeud) -> String {
 /// des unités seules.
 fn nom_commun(reunis: &[&Groupe]) -> String {
     let mut nommes: Vec<&Groupe> = reunis.iter().copied().filter(|g| !g.nom.is_empty()).collect();
-    nommes.dedup_by_key(|g| g.noeud);
+    nommes.dedup_by_key(|g| g.lien);
     match nommes[..] {
         [] => String::new(),
         [seul] => seul.nom.clone(),
@@ -370,8 +406,12 @@ mod tests {
 
     /// Icônes au cran `cran`, dix pixels par mètre : le nom et les unités de chacune.
     fn icones(s: &ClientState, cran: u8) -> Vec<(String, Vec<u32>)> {
+        icones_par(s, cran, Par::Organigramme)
+    }
+
+    fn icones_par(s: &ClientState, cran: u8, par: Par) -> Vec<(String, Vec<u32>)> {
         let mut e = Echelons::default();
-        e.tenir(s, Some(&Textes::default()), cran, 0.0);
+        e.tenir(s, Some(&Textes::default()), (cran, par), 0.0);
         let ou = |a: &Ancre| match a {
             Ancre::Position(p) => Some(Vec2::from(BREST.vector_to(p.pos())) * 10.0),
             Ancre::AuLarge(_) => None,
@@ -427,6 +467,20 @@ mod tests {
     }
 
     #[test]
+    fn un_groupement_n_a_qu_une_icone_et_le_reste_suit_le_curseur() {
+        let mut s = partie();
+        // D'un groupe de la compagnie, d'une unité seule et d'un navire.
+        s.groupements.recevoir(vec![crate::groupements::tests::groupement(1, "Armada", [20, 21, 40, 90])]);
+        let par = |cran| icones_par(&s, cran, Par::Groupements);
+        let armada = ("Armada".to_owned(), vec![20, 21, 40, 90]);
+        assert!(par(0).contains(&armada) && par(0).len() == 9, "{:?}", par(0));
+        let v = par(3);
+        assert!(v.contains(&armada));
+        assert!(v.iter().any(|x| x.1 == [10, 11, 12, 22, 100, 101]), "la compagnie, sans ceux du groupement : {v:?}");
+        assert_eq!(icones(&s, 3)[0].1.len(), 8, "l'organigramme ne change pas");
+    }
+
+    #[test]
     fn l_icone_est_sur_un_membre_au_milieu_des_siens() {
         let la = |x: f64, symbole| {
             let p = PositionVue::new(x as u32, 0, Sorte::Unite, BREST);
@@ -447,19 +501,19 @@ mod tests {
         let mut s = partie();
         let mut e = Echelons::default();
         let fait = |e: &Echelons| e.fait.unwrap().1;
-        e.tenir(&s, None, 3, 0.0);
-        e.tenir(&s, None, 3, 50.0);
+        e.tenir(&s, None, (3, Par::Organigramme), 0.0);
+        e.tenir(&s, None, (3, Par::Organigramme), 50.0);
         assert_eq!(fait(&e), 0.0, "rien n'a changé");
-        e.tenir(&s, None, 2, 50.0);
+        e.tenir(&s, None, (2, Par::Organigramme), 50.0);
         assert_eq!(fait(&e), 50.0, "le curseur");
         s.version_positions += 1;
-        e.tenir(&s, None, 2, 50.1);
+        e.tenir(&s, None, (2, Par::Organigramme), 50.1);
         assert_eq!(fait(&e), 50.1, "les positions");
         // L'organigramme seul : pas à chaque image.
         s.organigramme.recevoir(Vec::new());
-        e.tenir(&s, None, 2, 50.5);
+        e.tenir(&s, None, (2, Par::Organigramme), 50.5);
         assert_eq!(fait(&e), 50.1);
-        e.tenir(&s, None, 2, 51.5);
+        e.tenir(&s, None, (2, Par::Organigramme), 51.5);
         assert_eq!(fait(&e), 51.5);
     }
 
@@ -511,8 +565,9 @@ mod tests {
             *p = PositionVue::new(p.numero, 0, Sorte::Unite, la);
         }
         let mut e = Echelons::default();
-        e.tenir(&s, None, 3, 0.0);
-        let compagnies: Vec<&Groupe> = e.groupes.iter().filter(|g| g.noeud == Some(Noeud::Formation(0))).collect();
+        e.tenir(&s, None, (3, Par::Organigramme), 0.0);
+        let compagnies: Vec<&Groupe> =
+            e.groupes.iter().filter(|g| g.lien == Some(Lien::Noeud(Noeud::Formation(0)))).collect();
         assert_eq!(compagnies.len(), 2);
         assert!(compagnies.iter().all(|g| g.numeros.len() == 8), "un clic sur l'une ou l'autre la choisit entière");
         // L'une sur l'autre à l'écran, elle n'y est qu'une fois.

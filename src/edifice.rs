@@ -15,13 +15,13 @@ use beta1_common::tile::codes::{USAGES, label};
 
 use crate::apercus::Sujet;
 use crate::batiments::materiaux_connus;
-use crate::cargaison::{self, Contenu, Mots, Noeud, Porteur};
 use crate::carte_lieux::CarteLieux;
 use crate::commandement::{self, Contenant, Occupant, etat_sante};
 use crate::constructions::{self, Ouvrage, Vue, etat_ouvrage, face_aux_zombies, vues};
 use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::exemples::BATIMENTS;
 use crate::nombres::{arrondi, nombre};
+use crate::production::Cle;
 use crate::state::ClientState;
 use crate::terrain::{Connu, Terrain};
 use crate::textes::{Textes, minuscule};
@@ -69,22 +69,8 @@ pub(crate) struct Description {
     pub etat: Vec<(String, bool)>,
     /// Ce qu'il est : (quoi, combien).
     pub lignes: Vec<(&'static str, String)>,
-    pub stocks: Vec<Stocks>,
     /// Son numéro, si c'est un chantier : il se supprime.
     pub chantier: Option<u32>,
-}
-
-/// Ce qu'il y a dans un dépôt de l'édifice.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Stocks {
-    pub depot: u32,
-    /// Son nom, s'il n'est pas celui de l'édifice.
-    pub nom: Option<String>,
-    /// Pourquoi rien n'y entre ni n'en sort.
-    pub ferme: Option<String>,
-    /// Remplissage d'une fosse commune.
-    pub fosse: Option<String>,
-    pub lignes: Vec<cargaison::Ligne>,
 }
 
 /// Remplissage d'une fosse commune : « 312 corps sur 500 », « 500 corps : pleine ».
@@ -148,19 +134,19 @@ pub(crate) fn contour(s: &ClientState, terrain: &Terrain, e: Edifice) -> Option<
     }
 }
 
-/// Ce qu'on en dit ; `None` : la construction n'est plus là. `ouvert` : ce que le joueur a déplié des stocks.
-pub(crate) fn decrire(m: Monde, e: Edifice, ouvert: impl Fn(Porteur, Noeud) -> bool) -> Option<Description> {
+/// Ce qu'on en dit ; `None` : la construction n'est plus là.
+pub(crate) fn decrire(m: Monde, e: Edifice) -> Option<Description> {
     match e {
         Edifice::Batiment(t, id) => {
             let connu = m.terrain.batiment_connu(t, id, m.s.affichage.as_ref());
             let sans_tile = || Description { nom: "Bâtiment".to_owned(), ..Description::default() };
-            Some(connu.map_or_else(sans_tile, |b| du_batiment(m, t, &b, ouvert)))
+            Some(connu.map_or_else(sans_tile, |b| du_batiment(m, t, &b)))
         }
         Edifice::Construction(t, n) => {
             let c = m.s.catalogue.as_ref()?;
             let v = trouver(m.s, t, n)?;
             let genre = c.constructions().get(usize::from(v.genre))?;
-            Some(de_la_construction(m, c, (t, v, genre), ouvert))
+            Some(de_la_construction(m, c, (t, v, genre)))
         }
     }
 }
@@ -196,7 +182,7 @@ fn du_batiment_type(id: &str) -> Option<Entree> {
     BATIMENTS.iter().position(|b| b.id == id).map(|k| entree(Rubrique::Batiments, k as u16))
 }
 
-fn du_batiment(m: Monde, t: TileId, x: &Connu, ouvert: impl Fn(Porteur, Noeud) -> bool) -> Description {
+fn du_batiment(m: Monde, t: TileId, x: &Connu) -> Description {
     let place = lieu(m.lieux, x);
     let genre = x.genre.map_or("Bâtiment", |g| g.0);
     let mut d = Description {
@@ -214,8 +200,6 @@ fn du_batiment(m: Monde, t: TileId, x: &Connu, ouvert: impl Fn(Porteur, Noeud) -
     let (maux, ferme) = maux(m.s, t, x.rang);
     d.etat.extend(maux.into_iter().map(|x| (x.to_owned(), true)));
     d.lignes.extend(traits(x, ferme));
-    let siens = depots_du_batiment(m.s, x);
-    d.stocks = siens.into_iter().map(|x| stocks(m, x, &d.nom, &ouvert)).collect();
     d
 }
 
@@ -282,23 +266,31 @@ fn materiau(id: &'static str) -> Option<&'static str> {
     }
 }
 
-/// Ce qu'il y a dans le dépôt `d` de l'édifice `nom`.
-fn stocks(m: Monde, d: &DepotVue, nom: &str, ouvert: &impl Fn(Porteur, Noeud) -> bool) -> Stocks {
-    let mots = Mots { catalogue: m.s.catalogue.as_ref(), textes: m.textes };
-    Stocks {
-        depot: d.numero,
-        nom: Some(m.lieux.nom_depot(d)).filter(|x| x != nom),
-        ferme: m.lieux.ferme(m.s, m.textes, d),
-        fosse: d.fosse.map(remplissage),
-        lignes: Contenu::du_depot(d).arbre(mots, &|noeud| ouvert(Porteur::Depot(d.numero), noeud)),
+/// Ses dépôts.
+pub(crate) fn depots<'a>(m: Monde<'a>, e: Edifice) -> Vec<&'a DepotVue> {
+    match e {
+        Edifice::Batiment(t, id) => {
+            let connu = m.terrain.batiment_connu(t, id, m.s.affichage.as_ref());
+            connu.map_or_else(Vec::new, |b| depots_du_batiment(m.s, &b))
+        }
+        Edifice::Construction(t, n) => {
+            let Some(pos) = trouver(m.s, t, n).map(|v| Vue::de(t, v).pos) else { return Vec::new() };
+            m.s.depots.iter().filter(|d| d.pos.distance(pos) < PORTEE_DEPOT).collect()
+        }
     }
+}
+
+/// L'usine ou la raffinerie tenue qu'est ce bâtiment (A-09).
+pub(crate) fn site(m: Monde, e: Edifice) -> Option<Cle> {
+    let Edifice::Batiment(t, id) = e else { return None };
+    let b = m.terrain.batiment_connu(t, id, m.s.affichage.as_ref())?;
+    m.lieux.site_du_lieu(m.s, lieu(m.lieux, &b)?)
 }
 
 fn de_la_construction(
     m: Monde,
     c: &Catalogue,
     (tile, v, t): (TileId, &ConstructionVue, &TypeConstruction),
-    ouvert: impl Fn(Porteur, Noeud) -> bool,
 ) -> Description {
     let (s, vue) = (m.s, Vue::de(tile, v));
     let mut d = Description {
@@ -335,8 +327,6 @@ fn de_la_construction(
     if let Some((_, _, rayon)) = accueil(t) {
         d.lignes.push(("Rayon", format!("{} m", nombre(rayon))));
     }
-    let siens = s.depots.iter().filter(|d| d.pos.distance(vue.pos) < PORTEE_DEPOT);
-    d.stocks = siens.map(|x| stocks(m, x, &d.nom, &ouvert)).collect();
     d
 }
 
@@ -547,15 +537,16 @@ mod tests {
         }];
         let (terrain, lieux, textes) = (Terrain::default(), CarteLieux::default(), Textes::default());
         let m = Monde { s: &s, terrain: &terrain, lieux: &lieux, textes: &textes };
-        let fiche = |n: u32| decrire(m, construction(n), |_, _| false);
+        let fiche = |n: u32| decrire(m, construction(n));
         let tente = fiche(1).unwrap();
         assert_eq!(tente.entree, Some(entree(Rubrique::Constructions, TENTE)));
-        assert_eq!(tente.stocks.iter().map(|x| (x.depot, x.lignes.len())).collect::<Vec<_>>(), [(9, 1)]);
+        let siens = |n: u32| depots(m, construction(n)).iter().map(|x| x.numero).collect::<Vec<_>>();
+        assert_eq!(siens(1), [9]);
         assert!(tente.etat.is_empty(), "{:?}", tente.etat);
-        assert!(fiche(2).unwrap().stocks.is_empty());
+        assert!(siens(2).is_empty());
         assert_eq!(fiche(4).unwrap().etat.len(), 1, "où en est le chantier");
         assert_eq!(fiche(5), None, "elle n'est plus là");
-        let batiment = decrire(m, Edifice::Batiment(BREST.tile, 7), |_, _| false).unwrap();
+        let batiment = decrire(m, Edifice::Batiment(BREST.tile, 7)).unwrap();
         assert_eq!((batiment.nom.as_str(), batiment.entree), ("Bâtiment", None), "sa tile n'est pas encore là");
     }
 

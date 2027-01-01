@@ -582,7 +582,7 @@ fn appliquer(
 }
 
 /// Échap : annule la touche attendue, ferme le menu, ou l'ouvre quand rien n'est en cours
-/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, combat filmé, menu de la barre : Échap les annule
+/// (ordre en saisie, élément à poser, patrouille, parcours, suivi, combat filmé, menu de la barre, fenêtre du contenu : Échap les annule
 /// d'abord).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn echap(
@@ -593,7 +593,7 @@ pub(super) fn echap(
     pose: Res<crate::constructions::Pose>,
     (patrouillage, trace): (Res<Patrouillage>, Res<super::parcours::Trace>),
     (suivi, cinema): (Res<Suivi>, Res<Cinema>),
-    (barre, affichage): (Res<super::barre::MenuOuvert>, Res<super::Affichage>),
+    (barre, fenetre, affichage): (Res<super::barre::MenuOuvert>, Res<super::fenetre::Fenetre>, Res<super::Affichage>),
     ciblage: Option<Res<super::dissuasion::Ciblage>>,
     serveur: Res<ServeurRes>,
 ) {
@@ -613,7 +613,7 @@ pub(super) fn echap(
         let en_cours = saisie.en_saisie()
             || saisie.choisir_lot
             || saisie.fret.is_some()
-            || saisie.contenu.is_some()
+            || fenetre.ouverte.is_some()
             || saisie.choisir_depot
             // Gardé en main sous un autre affichage, un outil ne fait rien, et Échap ne l'ôte pas.
             || (*affichage == super::Affichage::Construction && pose.outil != crate::constructions::Outil::Aucun)

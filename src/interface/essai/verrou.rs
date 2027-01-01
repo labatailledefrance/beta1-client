@@ -2,7 +2,9 @@
 //! autre se voit, et ne se prend pas.
 
 use beta1_common::catalogue::Echelon;
-use beta1_common::protocol::{CONSIGNE_TENIR, DUREE_VERROU, FormationVue, Plages, RejectReason, VerrouVue};
+use beta1_common::protocol::{
+    CONSIGNE_TENIR, CibleVerrou, DUREE_VERROU, FormationVue, Plages, RejectReason, VerrouVue,
+};
 
 use super::*;
 use crate::discussion::Pseudo;
@@ -10,6 +12,7 @@ use crate::interface::verrou::BoutonVerrou;
 use crate::state::ConnectionStatus;
 
 const REGIMENT: u32 = 10;
+const CIBLE: CibleVerrou = CibleVerrou::Regiment(REGIMENT);
 
 /// Un régiment, dont le groupe devant Brest est toute la troupe.
 fn regiment() -> Banc {
@@ -40,13 +43,8 @@ fn regiment() -> Banc {
 
 /// Le serveur dit à qui il est, et le temps qu'il lui reste ; `None` : à personne.
 fn pris(b: &mut Banc, par: Option<(&str, bool)>, reste: u16) {
-    let un = |(auteur, a_moi): (&str, bool)| VerrouVue {
-        regiment: REGIMENT,
-        auteur: auteur.into(),
-        couleur: 5,
-        reste,
-        a_moi,
-    };
+    let un =
+        |(auteur, a_moi): (&str, bool)| VerrouVue { cible: CIBLE, auteur: auteur.into(), couleur: 5, reste, a_moi };
     b.envoyer(&ServerMessage::Verrous { verrous: par.map(un).into_iter().collect() });
     b.images(4, "contrôle exclusif");
 }
@@ -66,8 +64,8 @@ fn un_regiment_se_prend_se_garde_et_se_rend() {
         let mut b = regiment();
         b.ordres();
         assert_eq!(offerts(&mut b), ["Contrôle exclusif"]);
-        b.presser(|x: &BoutonVerrou| *x == BoutonVerrou::Prendre(REGIMENT), quand);
-        let demande = ClientMessage::Verrouiller { regiment: REGIMENT, auteur: Pseudo::default().0 };
+        b.presser(|x: &BoutonVerrou| *x == BoutonVerrou::Prendre(CIBLE), quand);
+        let demande = ClientMessage::Verrouiller { cible: CIBLE, auteur: Pseudo::default().0 };
         assert!(b.ordres().contains(&demande));
 
         pris(&mut b, Some(("Joueur", true)), DUREE_VERROU);
@@ -76,7 +74,7 @@ fn un_regiment_se_prend_se_garde_et_se_rend() {
         pris(&mut b, Some(("Joueur", true)), 50);
         assert!(annonce(&b).contains("à renouveler"), "{}", annonce(&b));
         b.presser(|x: &BoutonVerrou| matches!(x, BoutonVerrou::Rendre(_)), quand);
-        assert!(b.ordres().contains(&ClientMessage::Liberer { regiment: REGIMENT }));
+        assert!(b.ordres().contains(&ClientMessage::Liberer { cible: CIBLE }));
         pris(&mut b, None, 0);
         assert_eq!(offerts(&mut b), ["Contrôle exclusif"]);
         assert!(annonce(&b).contains("ouvert à tous"), "{}", annonce(&b));

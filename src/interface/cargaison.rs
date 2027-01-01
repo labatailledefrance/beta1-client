@@ -1,9 +1,8 @@
-//! Cargaison en arbre repliable (D-05), dans les cartes de la sélection et la liste des dépôts : ses lignes, et le clic
-//! qui en déplie une. La logique pure est dans [`crate::cargaison`].
+//! Ce qui se déplie dans la fenêtre du contenu (D-05) : conteneurs pleins, formations à bord ; ses lignes, et le clic qui en
+//! déplie une. La logique pure est dans [`crate::cargaison`].
 
 use std::collections::BTreeSet;
 
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -31,28 +30,11 @@ impl Deplies {
     pub(super) fn ouvert(&self, porteur: Porteur, noeud: Noeud) -> bool {
         self.0.contains(&(porteur, noeud))
     }
-
-    /// Les nœuds dépliés de ce porteur.
-    pub(super) fn de(&self, porteur: Porteur) -> impl Fn(Noeud) -> bool + '_ {
-        move |noeud| self.ouvert(porteur, noeud)
-    }
 }
 
 /// Une ligne qui se déplie : à qui elle est, laquelle.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub(super) struct BoutonNoeud(Porteur, Noeud);
-
-/// Lignes qui se déplient, à l'écran. Elles sont dans une carte ou un dépôt qui se cliquent aussi : sur l'une d'elles,
-/// le clic n'est pas pour lui.
-#[derive(SystemParam)]
-pub(super) struct Noeuds<'w, 's>(Query<'w, 's, &'static RelativeCursorPosition, With<BoutonNoeud>>);
-
-impl Noeuds<'_, '_> {
-    /// Le curseur est sur l'une d'elles.
-    pub(super) fn survoles(&self) -> bool {
-        self.0.iter().any(RelativeCursorPosition::cursor_over)
-    }
-}
 
 /// Un clic déplie une ligne, ou la replie.
 pub(super) fn deplier(
@@ -74,13 +56,13 @@ pub(super) fn deplier(
 }
 
 /// Ce qui fait d'une ligne un bouton, si elle a quelque chose dessous.
-pub(super) fn bouton(porteur: Porteur, l: &Ligne) -> Option<impl Bundle> {
+fn bouton(porteur: Porteur, l: &Ligne) -> Option<impl Bundle> {
     let (noeud, _) = l.noeud?;
     Some((BoutonNoeud(porteur, noeud), RelativeCursorPosition::default(), BackgroundColor(Color::NONE)))
 }
 
 /// Le signe d'une ligne : « + » elle se déplie, « – » elle l'est ; jamais par la seule couleur (C-08).
-pub(super) fn signe(l: &Ligne) -> &'static str {
+fn signe(l: &Ligne) -> &'static str {
     match l.noeud {
         Some((_, true)) => "–",
         Some((_, false)) => "+",
@@ -123,10 +105,10 @@ mod tests {
     #[test]
     fn chaque_depot_a_ses_lignes_depliees() {
         let mut d = Deplies::default();
-        let (ici, la, n) = (Porteur::Depot(3), Porteur::Depot(4), Noeud::Ressource(2));
+        let (ici, la, n) = (Porteur::Depot(3), Porteur::Depot(4), Noeud::Conteneur(2));
         d.basculer(ici, n);
-        assert!(d.de(ici)(n) && !d.de(ici)(Noeud::Conteneurs) && !d.de(la)(n));
+        assert!(d.ouvert(ici, n) && !d.ouvert(ici, Noeud::Conteneurs) && !d.ouvert(la, n));
         d.basculer(ici, n);
-        assert!(!d.de(ici)(n), "un second clic replie");
+        assert!(!d.ouvert(ici, n), "un second clic replie");
     }
 }

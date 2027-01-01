@@ -1,6 +1,6 @@
 //! Recherche d'une ressource, en tête de l'affichage Logistique (G-03, D-05) : un champ où taper quelques lettres, les
 //! ressources qui y répondent, puis ce qu'il reste de celle qu'on choisit et où, dans le monde entier. Tant qu'elle
-//! est cherchée, ce résultat prend la place des transports, des usines et des dépôts ; un clic sur un endroit y mène. La logique pure
+//! est cherchée, ce résultat prend la place des transports et des dépôts ; un clic sur un endroit y mène. La logique pure
 //! est dans [`crate::recherche`].
 //!
 //! Le champ prend le clavier : ce qu'on y tape ne donne ni ordre ni mouvement de caméra. Entrée choisit la première
@@ -17,7 +17,6 @@ use beta1_common::protocol::{EndroitVu, Garde, TICKS_PER_SECOND, Trouvailles};
 use super::Affichage;
 use super::alertes::{Aller, Vers};
 use super::logistique::ListeDepots;
-use super::production::ListeSites;
 use super::renvois::Renvoi;
 use super::transports::ListeTransports;
 use crate::app::{SelectionRes, StateRes, VueRes};
@@ -97,21 +96,30 @@ pub(super) fn clavier(
                     *recherche = Recherche { saisie: None, ressource: Some(r) };
                 }
             }
-            Key::Backspace => {
-                tape.pop();
+            k => {
+                if !taper(tape, k, MAX_LETTRES) {
+                    continue;
+                }
             }
-            Key::Space => tape.push(' '),
-            Key::Character(c) => tape.extend(c.chars().filter(|x| !x.is_control())),
-            // Les autres (F1 à F12, flèches) gardent leur rôle.
-            _ => continue,
-        }
-        if let Some(tape) = recherche.saisie.as_mut()
-            && let Some((fin, _)) = tape.char_indices().nth(MAX_LETTRES)
-        {
-            tape.truncate(fin);
         }
         touches.reset(e.key_code);
     }
+}
+
+/// Tape `k` dans un champ de `max` lettres au plus. Faux : cette touche (F1 à F12, flèches) garde son rôle.
+pub(super) fn taper(tape: &mut String, k: &Key, max: usize) -> bool {
+    match k {
+        Key::Backspace => {
+            tape.pop();
+        }
+        Key::Space => tape.push(' '),
+        Key::Character(c) => tape.extend(c.chars().filter(|x| !x.is_control())),
+        _ => return false,
+    }
+    if let Some((fin, _)) = tape.char_indices().nth(max) {
+        tape.truncate(fin);
+    }
+    true
 }
 
 /// Clic sur le champ, une proposition, un endroit ; ailleurs, le champ rend le clavier.
@@ -215,7 +223,7 @@ pub(super) fn montrer(
     (vue, lieux): (Res<VueRes>, Res<crate::carte_lieux::CarteLieux>),
     mut commands: Commands,
     (mut champ, liste): (Query<(&mut Text, &mut TextColor), With<TexteRecherche>>, Query<Entity, With<ListeRecherche>>),
-    mut autres: Query<&mut Node, Or<(With<ListeTransports>, With<ListeSites>, With<ListeDepots>)>>,
+    mut autres: Query<&mut Node, Or<(With<ListeTransports>, With<ListeDepots>)>>,
     (mut faite, mut noms): (Local<Contenu>, Local<Noms>),
 ) {
     if *a != Affichage::Logistique {

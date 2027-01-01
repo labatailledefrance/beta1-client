@@ -53,6 +53,7 @@ pub enum Element {
     Previsions,
     Organigramme,
     Territoires,
+    Production,
     Discussion,
     /// Confirmation des ordres et annonces, sous le bandeau.
     Annonces,
@@ -87,7 +88,7 @@ pub enum Masquage {
 
 impl Element {
     /// Tous, dans l'ordre de l'onglet : le numéro de chacun est sa place ici.
-    pub const TOUS: [Element; 28] = [
+    pub const TOUS: [Element; 29] = [
         Element::Bandeau,
         Element::Barre,
         Element::Minicarte,
@@ -108,6 +109,7 @@ impl Element {
         Element::Previsions,
         Element::Organigramme,
         Element::Territoires,
+        Element::Production,
         Element::Discussion,
         Element::Annonces,
         Element::Aide,
@@ -141,6 +143,7 @@ impl Element {
             Element::Previsions => "previsions",
             Element::Organigramme => "organigramme",
             Element::Territoires => "territoires",
+            Element::Production => "production",
             Element::Discussion => "discussion",
             Element::Annonces => "annonces",
             Element::Aide => "aide",
@@ -175,6 +178,7 @@ impl Element {
             Element::Previsions => "Prévisions",
             Element::Organigramme => "Organigramme",
             Element::Territoires => "Territoires",
+            Element::Production => "Production",
             Element::Discussion => "Discussion",
             Element::Annonces => "Annonces",
             Element::Aide => "Aide des clics",
@@ -212,7 +216,8 @@ impl Element {
             | Element::Encyclopedie
             | Element::Previsions
             | Element::Organigramme
-            | Element::Territoires => Masquage::Bouton,
+            | Element::Territoires
+            | Element::Production => Masquage::Bouton,
             Element::Minicarte | Element::Avancement => Masquage::Calque,
             Element::Listes | Element::Votes => Masquage::Jamais,
         }

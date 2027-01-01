@@ -1,7 +1,7 @@
 //! Production des usines et des raffineries (A-09), arrivages des ports d'outre-mer (G-03), en logique pure : ce
 //! que fait chaque site d'après le serveur, ce qu'il pourrait faire d'après le catalogue, et ce qu'on en dit.
 //!
-//! Un site tenu travaille lot après lot : il prend ses matières aux dépôts de son emprise et y laisse ses
+//! Un site tenu suit sa file, une tâche après l'autre, un nombre de lots chacune ou sans fin. Lot après lot, il prend ses matières aux dépôts de son emprise et y laisse ses
 //! produits. Un engin neuf en sort avec un équipage pris dans la garnison, là où il y a une place pour lui.
 //! Les colons des environs y travaillent d'eux-mêmes et le font aller plus vite (A-15). Le serveur en juge ; l'ordre de
 //! produire ne s'adresse à aucune unité.
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use beta1_common::catalogue::{Catalogue, Engin, EnginNeuf, IdMetier, IdRecette, IdRessource, Recette, TypeLieu};
 use beta1_common::geo::Pos;
 use beta1_common::lieux::Lieu;
-use beta1_common::protocol::{Consigne, EtatProduction, ProductionVue, Sorte, TICKS_PER_SECOND};
+use beta1_common::protocol::{Consigne, EtatProduction, GesteFile, ProductionVue, Sorte, TICKS_PER_SECOND, TacheVue};
 
 use crate::cargaison::Chose;
 use crate::nombres::duree;
@@ -63,7 +63,7 @@ fn detail(r: &Recette, c: &Catalogue, t: &Textes) -> String {
 
 /// Ce qu'attend l'engin fini de ce site : un équipage, ou une place à sa taille.
 fn attente(v: &ProductionVue, c: &Catalogue) -> String {
-    let Some(e) = c.recette(IdRecette(v.recette)).and_then(|r| r.engin) else { return "fini".to_owned() };
+    let Some(e) = en_cours(v).and_then(|x| c.recette(IdRecette(x.recette))?.engin) else { return "fini".to_owned() };
     if v.etat == EtatProduction::SansEquipage {
         return format!("fini, attend un équipage de {} personnes", e.equipage);
     }
@@ -78,9 +78,14 @@ fn attente(v: &ProductionVue, c: &Catalogue) -> String {
     format!("fini, attend {place}")
 }
 
+/// La tâche en tête de la file : celle qu'il fait.
+fn en_cours(v: &ProductionVue) -> Option<TacheVue> {
+    v.file.first().copied()
+}
+
 /// Part faite du lot en cours, dans [0, 1].
 pub fn part(v: &ProductionVue) -> f32 {
-    f32::from(v.avancement) / f32::from(u8::MAX)
+    f32::from(en_cours(v).map_or(0, |x| x.avancement)) / f32::from(u8::MAX)
 }
 
 /// Ce qui arrête un lot en cours, en deux mots ; `None` : il avance, ou le site n'est pas tenu.
@@ -112,7 +117,11 @@ pub fn phrase(v: &ProductionVue, c: &Catalogue, t: &Textes) -> String {
         1 => " · 1 lot fait".to_owned(),
         n => format!(" · {n} lots faits"),
     };
-    format!("{} : {etat}{faits}", nom(c, t, v.recette))
+    let apres = match v.file.len() {
+        0 | 1 => String::new(),
+        n => format!(" · {} à suivre", n - 1),
+    };
+    format!("{} : {etat}{faits}{apres}", en_cours(v).map_or_else(String::new, |x| nom(c, t, x.recette)))
 }
 
 /// Un métier, en minuscules, pour une phrase : « soudeur ».
@@ -152,7 +161,28 @@ pub struct Choix {
     pub produit: Option<Chose>,
 }
 
-/// Un site tenu, tel que le panneau Logistique le montre.
+/// Une tâche de la file, en mots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tache {
+    pub recette: u16,
+    pub nom: String,
+    /// Ce qu'il en reste : « 12 lots », « sans fin ».
+    pub lots: String,
+    /// Elle n'a pas de fin : rien ne passe après elle.
+    pub sans_fin: bool,
+    pub produit: Option<Chose>,
+}
+
+/// Ce qui reste d'une tâche, en mots.
+fn restants(lots: u16) -> String {
+    match lots {
+        0 => "sans fin".to_owned(),
+        1 => "1 lot".to_owned(),
+        n => format!("{n} lots"),
+    }
+}
+
+/// Un site tenu, tel que le montrent le menu Production et sa fenêtre.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {
     pub cle: Cle,
@@ -165,6 +195,8 @@ pub struct Site {
     pub etat: String,
     /// Les colons qui y travaillent, en mots ; vide : il ne produit rien, ou n'en emploie pas.
     pub equipe: String,
+    /// Sa file, la tâche en cours d'abord.
+    pub file: Vec<Tache>,
     /// Ce qu'il sait faire, par ordre alphabétique.
     pub choix: Vec<Choix>,
 }
@@ -178,6 +210,13 @@ impl Site {
         });
         let mut choix: Vec<Choix> = choix.collect();
         choix.sort_by(|a, b| a.nom.cmp(&b.nom));
+        let tache = |x: &TacheVue| Tache {
+            recette: x.recette,
+            nom: nom(c, t, x.recette),
+            lots: restants(x.lots),
+            sans_fin: x.lots == 0,
+            produit: c.recette(IdRecette(x.recette)).and_then(produit),
+        };
         let sorte = t.texte(&format!("lieu-{}", genre.id));
         Site {
             cle,
@@ -188,22 +227,18 @@ impl Site {
                 nom if nom.starts_with(&sorte) => nom.to_owned(),
                 nom => format!("{nom} · {sorte}"),
             },
-            vue: vue.copied(),
+            vue: vue.cloned(),
             etat: vue.map_or_else(|| "Ne produit rien".to_owned(), |v| phrase(v, c, t)),
             equipe: vue.map_or_else(String::new, |v| equipe(v, genre, c, t)),
+            file: vue.map_or_else(Vec::new, |v| v.file.iter().map(tache).collect()),
             choix,
         }
     }
-
-    /// Elle ne fait pas encore tout ce qu'elle pourrait : le joueur a de quoi choisir.
-    pub fn a_choisir(&self) -> bool {
-        self.choix.iter().any(|x| self.vue.is_none_or(|v| v.recette != x.recette))
-    }
 }
 
-/// L'ordre : le site `cle` fait `recette`, ou s'arrête.
-pub fn ordre((categorie, rang): Cle, recette: Option<u16>) -> (Vec<u32>, Consigne) {
-    (Vec::new(), Consigne::Produire { categorie, rang, recette })
+/// L'ordre : la file du site `cle` change ainsi.
+pub fn ordre((categorie, rang): Cle, geste: GesteFile) -> (Vec<u32>, Consigne) {
+    (Vec::new(), Consigne::Produire { categorie, rang, geste })
 }
 
 #[cfg(test)]
@@ -235,7 +270,8 @@ pub(crate) mod tests {
     }
 
     fn vue(etat: EtatProduction, avancement: u8, lots: u32) -> ProductionVue {
-        ProductionVue { categorie: 11, rang: 0, recette: 0, etat, avancement, lots, ouvriers: 0, qualifies: 0 }
+        let file = vec![TacheVue { recette: 0, lots: 0, avancement }];
+        ProductionVue { categorie: 11, rang: 0, etat, file, lots, ouvriers: 0, qualifies: 0 }
     }
 
     #[test]
@@ -264,12 +300,13 @@ pub(crate) mod tests {
         assert_eq!(noms, ["recette-aller", "recette-retour"]);
         let (brut, fini) = (t.compte(&c, IdRessource(0), 60.0), t.compte(&c, IdRessource(1), 30.0));
         assert_eq!(s.choix[0].detail, format!("{brut} donnent {fini} · ≈ 1 h 00"));
-        assert!(s.a_choisir());
-        // Une seule recette, déjà en cours : rien à choisir.
-        let seule = TypeLieu { recettes: vec![IdRecette(0)], ..genre.clone() };
-        let v = vue(EtatProduction::Marche, 0, 0);
-        let s = Site::new((11, 0), &l, &seule, Some(&v), &c, &t);
-        assert!(!s.a_choisir() && s.equipe.is_empty(), "ni choix, ni emploi");
+        assert!(s.file.is_empty() && s.equipe.is_empty(), "rien en file, ni emploi");
+        let mut v = vue(EtatProduction::Marche, 51, 0);
+        v.file.extend([(1, 12), (0, 1)].map(|(recette, lots)| TacheVue { recette, lots, avancement: 0 }));
+        let s = Site::new((11, 0), &l, genre, Some(&v), &c, &t);
+        let file: Vec<(&str, &str)> = s.file.iter().map(|x| (x.nom.as_str(), x.lots.as_str())).collect();
+        assert_eq!(file, [("recette-aller", "sans fin"), ("recette-retour", "12 lots"), ("recette-aller", "1 lot")]);
+        assert_eq!(s.etat, "recette-aller : 20 % · 2 à suivre");
     }
 
     #[test]
@@ -334,8 +371,8 @@ pub(crate) mod tests {
 
     #[test]
     fn l_ordre_ne_va_a_aucune_unite() {
-        let (unites, consigne) = ordre((11, 4), None);
-        assert_eq!(consigne, Consigne::Produire { categorie: 11, rang: 4, recette: None });
+        let (unites, consigne) = ordre((11, 4), GesteFile::Vider);
+        assert_eq!(consigne, Consigne::Produire { categorie: 11, rang: 4, geste: GesteFile::Vider });
         assert!(unites.is_empty() && crate::state::ordre(unites, consigne).is_some());
     }
 }

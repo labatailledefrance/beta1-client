@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::Commandement;
 use beta1_common::geo::Pos;
-use beta1_common::protocol::Consigne;
+use beta1_common::protocol::{CibleVerrou, Consigne};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::barre::{Contenu, MenuBarre, MenuOuvert};
 use super::renvois::mener;
 use super::verrou::{self, Controle};
-use super::{Suivi, Toast};
+use super::{Suivi, Toast, groupements};
 use crate::app::{Choisir, SelectionRes, StateRes, Viser};
 use crate::charte::*;
 use crate::encyclopedie::{Rubrique, entree};
@@ -60,8 +60,8 @@ pub(super) struct Tete {
     detacher: Option<&'static str>,
     /// Elle attend où se rattacher.
     rattacher: bool,
-    /// Qui commande son régiment (H-03).
-    controle: Option<Controle>,
+    /// Qui commande son régiment et son groupement (H-03).
+    controles: Vec<Controle>,
 }
 
 /// Ce que montre le menu : la sélection, l'arbre, et à qui est chaque régiment pris, avec sa couleur.
@@ -69,7 +69,9 @@ pub(super) struct Tete {
 pub(super) struct Montre {
     tete: Option<Tete>,
     rangees: Vec<Rangee>,
-    pris: BTreeMap<u32, (String, u16)>,
+    /// Les groupements tactiques, à la place de l'arbre.
+    groupements: Option<Vec<groupements::Ligne>>,
+    pris: BTreeMap<CibleVerrou, (String, u16)>,
 }
 
 /// Où est la formation `f` : sa première unité à terre, sinon le navire qui la porte. `None` : en haute mer, ou à bord
@@ -179,7 +181,7 @@ pub(super) fn nom_du_commandement(textes: &Textes, c: &Commandement) -> String {
 }
 
 /// Ce que doit montrer le menu.
-fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu) -> Montre {
+fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu, saisie: &groupements::Saisie) -> Montre {
     let (o, choisies) = (&s.organigramme, &sel.selection.0);
     let textes = sel.textes.clone().unwrap_or_default();
     let choix = s.choix(choisies);
@@ -189,11 +191,13 @@ fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu) -> Montre {
         nom,
         detacher: o.detachement(&choix).map(|_| if o.sans_formation(&choix) { "Grouper" } else { "Détacher" }),
         rattacher: vu.rattacher,
-        controle: verrou::controle(s, sel),
+        controles: verrou::controles(s, sel),
     });
     let commandement = |c: &Commandement| nom_du_commandement(&textes, c);
     let noms = Noms { formation: &formation, navire: &navire, commandement: &commandement };
-    Montre { tete, rangees: o.rangees(vu, &choix, s.catalogue.as_ref(), &noms), pris: verrou::pris(s) }
+    let groupements = (vu.rangement == Rangement::ParGroupement).then(|| groupements::lignes(s, sel, saisie));
+    let rangees = if groupements.is_some() { Vec::new() } else { o.rangees(vu, &choix, s.catalogue.as_ref(), &noms) };
+    Montre { tete, rangees, groupements, pris: verrou::pris(s) }
 }
 
 /// Ce que l'arbre déplie à l'ouverture du menu : l'état-major, et jusqu'à la sélection.
@@ -212,7 +216,7 @@ pub(super) fn montrer(
     mut commands: Commands,
     (ouvert, temps): (Res<MenuOuvert>, Res<Time>),
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
-    mut arbre: ResMut<Arbre>,
+    (mut arbre, saisie): (ResMut<Arbre>, Res<groupements::Saisie>),
     contenus: Query<(Entity, &Contenu)>,
     mut fait: Local<Option<(f32, Montre)>>,
 ) {
@@ -223,19 +227,22 @@ pub(super) fn montrer(
         return;
     }
     let maintenant = temps.elapsed_secs();
-    if fait.as_ref().is_some_and(|(t, _)| maintenant - t < PERIODE) && !arbre.is_changed() {
+    if fait.as_ref().is_some_and(|(t, _)| maintenant - t < PERIODE) && !arbre.is_changed() && !saisie.is_changed() {
         return;
     }
     let s = &state.0;
     if fait.is_none() {
         arbre.0.deplies.extend(deplier(s, &sel));
     }
-    let voulu = modele(s, &sel, &arbre.0);
+    let voulu = modele(s, &sel, &arbre.0, &saisie);
     if fait.as_ref().is_none_or(|(_, m)| *m != voulu) {
         let Some((e, _)) = contenus.iter().find(|(_, c)| c.0 == MenuBarre::Organigramme) else { return };
         commands.entity(e).despawn_children().with_children(|p| {
             tete(p, voulu.tete.as_ref());
             rangements(p, arbre.0.rangement);
+            if let Some(g) = &voulu.groupements {
+                groupements::liste(p, g, &voulu.pris);
+            }
             for r in &voulu.rangees {
                 rangee(p, r, arbre.0.rattacher, &voulu.pris);
             }
@@ -258,18 +265,21 @@ fn tete(p: &mut ChildSpawnerCommands, t: Option<&Tete>) {
         let nom = if t.rattacher { "Annuler" } else { "Rattacher à…" };
         bouton(l, BoutonArbre::Rattacher, nom, 17.0, (Node::default(), CADRE, PAPIER));
     });
-    if let Some(c) = &t.controle {
-        verrou::ligne(p, c);
-    }
+    t.controles.iter().for_each(|c| verrou::ligne(p, c));
     if t.rattacher {
         p.spawn(texte("Choisir où la rattacher : un clic sur une formation marquée « ici ».", 17.0, PAPIER));
     }
 }
 
-/// Les deux façons de ranger l'arbre ; celle en vigueur ressort.
+/// Les façons de ranger l'arbre, et les groupements tactiques ; celle en vigueur ressort.
 fn rangements(p: &mut ChildSpawnerCommands, actuel: Rangement) {
     p.spawn(Node { column_gap: px(8), ..default() }).with_children(|l| {
-        for (r, nom) in [(Rangement::ParCommandement, "Par commandement"), (Rangement::ParLieu, "Par lieu")] {
+        let choix = [
+            (Rangement::ParCommandement, "Par commandement"),
+            (Rangement::ParLieu, "Par lieu"),
+            (Rangement::ParGroupement, "Groupements tactiques"),
+        ];
+        for (r, nom) in choix {
             let fond = if r == actuel { AMI_FOND } else { CADRE };
             bouton(l, BoutonArbre::Ranger(r), nom, 17.0, (Node::default(), fond, PAPIER));
         }
@@ -305,7 +315,7 @@ fn grade(p: &mut ChildSpawnerCommands, g: &Grade) {
 
 /// Un lieu, un commandement, ou une formation et ses boutons. `rattacher` : on cherche où rattacher la sélection ; `pris` :
 /// à qui sont les régiments pris, dit à la place de leur ordre.
-fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool, pris: &BTreeMap<u32, (String, u16)>) {
+fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool, pris: &BTreeMap<CibleVerrou, (String, u16)>) {
     let l = match r {
         Rangee::Lieu(lieu) => {
             p.spawn(titre(lieu, 19.0));
@@ -327,7 +337,7 @@ fn rangee(p: &mut ChildSpawnerCommands, r: &Rangee, rattacher: bool, pris: &BTre
         let a_bord = if l.a_bord.is_empty() { String::new() } else { format!(" · à bord : {}", l.a_bord) };
         let nom = format!("{} · {}{a_bord}", l.nom, crate::nombres::milliers(u64::from(l.effectif)));
         bouton(n, BoutonArbre::Formation(l.formation), &nom, 18.0, (place_du_nom(), fond, couleur));
-        let (dit, couleur) = match pris.get(&l.formation) {
+        let (dit, couleur) = match pris.get(&CibleVerrou::Regiment(l.formation)) {
             _ if l.accueille => ("ici", AMI),
             Some((qui, joueur)) => (qui.as_str(), crate::joueurs::couleur(*joueur)),
             None => (l.ordre, DOUX),
@@ -427,7 +437,9 @@ mod tests {
         };
         let la = |n, sorte| PositionVue::new(n, 0, sorte, BREST);
         s.positions = vec![la(90, Sorte::Navire), la(91, Sorte::Navire), la(95, Sorte::Aeronef), la(99, Sorte::Train)];
-        let tete = |n: &[u32]| modele(&s, &sel(n), &Vu::default()).tete.map(|t| (t.nom, t.detacher));
+        let tete = |n: &[u32]| {
+            modele(&s, &sel(n), &Vu::default(), &groupements::Saisie::default()).tete.map(|t| (t.nom, t.detacher))
+        };
         let dit = |nom: &str, detacher| Some((nom.to_owned(), detacher));
         assert_eq!(tete(&[]), None);
         // Un train : hors de l'organigramme.

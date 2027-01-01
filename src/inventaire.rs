@@ -17,11 +17,10 @@ pub struct Resume {
     pub epuise: bool,
 }
 
-/// Résumé des provisions des soldats de la sélection ; `None` si aucun n'en emporte.
-pub fn resume(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>, textes: &Textes) -> Option<Resume> {
-    let c = c?;
-    let regles = c.sante()?;
-    // Ce qui reste, ce qu'ils emportent au complet, par ressource : un civil ne mange pas de rations (A-18).
+/// Provisions des soldats de la sélection, par ressource : ce qui leur reste, ce qu'ils emportent au complet.
+pub fn totaux(sel: &Selection, unites: &[UniteVue], c: &Catalogue) -> Vec<(IdRessource, [f32; 2])> {
+    let Some(regles) = c.sante() else { return Vec::new() };
+    // Un civil ne mange pas de rations (A-18).
     let mut totaux: Vec<(IdRessource, [f32; 2])> = Vec::new();
     for u in unites.iter().filter(|u| sel.0.contains(&u.numero)) {
         let Some(t) = c.unites().get(usize::from(u.genre)) else { continue };
@@ -34,14 +33,22 @@ pub fn resume(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>, texte
             }
         }
     }
-    let emportees = || totaux.iter().filter(|(_, t)| t[1] > 0.0);
-    let mots: Vec<String> = emportees()
+    totaux.retain(|(_, t)| t[1] > 0.0);
+    totaux
+}
+
+/// Résumé des provisions des soldats de la sélection ; `None` si aucun n'en emporte.
+pub fn resume(sel: &Selection, unites: &[UniteVue], c: Option<&Catalogue>, textes: &Textes) -> Option<Resume> {
+    let c = c?;
+    let totaux = totaux(sel, unites, c);
+    let mots: Vec<String> = totaux
+        .iter()
         .map(|&(r, [reste, plein])| {
             let unite = c.ressource(r).map(|t| t.unite);
             format!("{} {} / {}", textes.nom_ressource(c, r), precise(reste, unite), precise(plein, unite))
         })
         .collect();
-    (!mots.is_empty()).then(|| Resume { texte: mots.join(" · "), epuise: emportees().any(|(_, t)| t[0] <= 0.0) })
+    (!mots.is_empty()).then(|| Resume { texte: mots.join(" · "), epuise: totaux.iter().any(|(_, t)| t[0] <= 0.0) })
 }
 
 #[cfg(test)]

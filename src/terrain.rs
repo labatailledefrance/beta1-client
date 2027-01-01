@@ -222,7 +222,7 @@ impl Tuile {
 }
 
 /// Commune de chaque case de 10 m d'une tile, celle de son centre, comme le serveur y rattache
-/// un incinérateur (un par commune, A-16).
+/// un incinérateur ou une fosse commune (A-16).
 pub struct Communes10m {
     /// Codes des communes de la tile.
     codes: Vec<u32>,

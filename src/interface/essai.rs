@@ -26,6 +26,7 @@ mod discussion;
 mod donnees;
 mod echelons;
 mod elements;
+mod fenetres;
 mod gestes;
 mod lieux;
 mod repos;
@@ -171,7 +172,14 @@ fn tout_cliquer(b: &mut Banc, affichage: Affichage, (nom, choix): (&str, &[u32])
 
 /// Ouvre l'un après l'autre les panneaux qui ont leur touche, et relève ce qui sort de l'écran.
 fn tout_ouvrir(b: &mut Banc, ou: &str, debords: &mut Debords) {
-    for a in [Action::JournalAlertes, Action::Filtres, Action::Encyclopedie, Action::Previsions, Action::Organigramme] {
+    for a in [
+        Action::JournalAlertes,
+        Action::Filtres,
+        Action::Encyclopedie,
+        Action::Previsions,
+        Action::Organigramme,
+        Action::Production,
+    ] {
         let k = b.monde().resource::<Touches>().de(a)[0].unwrap();
         let quand = format!("{ou}, {}", a.nom());
         b.touche(k, &quand);
@@ -425,7 +433,7 @@ fn un_circuit_se_trace_d_un_glisser() {
     });
 }
 
-/// La fiche d'un contenant dit qui est dedans et les fait sortir, un par un ou tous : un hélicoptère posé, puis un bâtiment.
+/// La fenêtre d'un contenant dit qui est dedans et les fait sortir, un par un ou tous : un hélicoptère posé, puis un bâtiment.
 #[test]
 fn on_fait_sortir_les_occupants() {
     dans_un_fil(|| {
@@ -447,28 +455,30 @@ fn on_fait_sortir_les_occupants() {
         let vehicules = vec![PassagersVue { numero: 20, unites: vec![passager(41), passager(42)] }];
         b.envoyer(&ServerMessage::Passagers { tick: 1004, vehicules });
         situer(&mut b, Affichage::Commandement, &[20], "un hélicoptère posé");
-        let debarquer = |n| vec![(vec![n], Consigne::Debarquer)];
-        assert_eq!(cliquer(&mut b, "Débarquer", "un hélicoptère posé"), debarquer(41));
-        assert_eq!(cliquer(&mut b, "Tout débarquer", "un hélicoptère posé"), debarquer(20));
-        // Tout son contenu, dans un panneau qui se ferme avec la sélection.
-        let contenu = |b: &mut Banc| vus::<With<contenu::PanneauContenu>>(b).pop().map(|x| x.0);
+        // Tout son contenu, dans une fenêtre qui suit la sélection jusqu'à ce qu'on la ferme.
+        let contenu = |b: &mut Banc| vus::<With<fenetre::PanneauFenetre>>(b).pop().map(|x| x.0);
         assert_eq!(contenu(&mut b), None);
         assert_eq!(cliquer(&mut b, "Contenu", "un hélicoptère posé"), []);
         let dit = contenu(&mut b).unwrap();
-        assert!(["2 personnes à bord pour 20 places", "Sans formation", "×2"].iter().all(|x| dit.contains(x)), "{dit}");
-        situer(&mut b, Affichage::Commandement, &[1], "un autre choix");
-        assert_eq!(contenu(&mut b), None);
-        situer(&mut b, Affichage::Commandement, &[20], "un hélicoptère posé");
+        assert!(["2 personnes à bord pour 20 places", "À BORD", "×2"].iter().all(|x| dit.contains(x)), "{dit}");
+        let debarquer = |n| vec![(vec![n], Consigne::Debarquer)];
+        assert_eq!(cliquer(&mut b, "Débarquer", "un hélicoptère posé"), debarquer(41));
+        assert_eq!(cliquer(&mut b, "Tout débarquer", "un hélicoptère posé"), debarquer(20));
+        remettre(&mut b, Affichage::Commandement, &[1], "un autre choix");
+        b.images(3, "un autre choix");
+        assert!(contenu(&mut b).is_some_and(|x| !x.contains("personnes à bord")));
+        remettre(&mut b, Affichage::Commandement, &[20], "un hélicoptère posé");
         // En vol, personne ne descend.
         b.envoyer(&etat(PhaseVol::Croisiere, None));
         b.images(3, "en vol");
         let descendre = |x: &Vu| x.0 == "Débarquer" || x.0 == "Tout débarquer";
-        assert!(!boutons(&mut b).iter().any(descendre));
+        assert!(contenu(&mut b).is_some() && !boutons(&mut b).iter().any(descendre));
 
         // Le groupe 1, 2 est dans un bâtiment où des zombies sont entrés.
         let batiment = BatimentVue { tile: BREST.tile, batiment: 7, occupants: vec![1, 2], zombies: 3 };
         b.envoyer(&etat(PhaseVol::Pose, Some(vec![batiment])));
         situer(&mut b, Affichage::Commandement, &[], "un bâtiment");
+        assert_eq!(contenu(&mut b), None, "Échap la ferme");
         b.app.world_mut().resource_mut::<SelectionRes>().edifice = Some(Edifice::Batiment(BREST.tile, 7));
         b.images(3, "un bâtiment");
         let dit = vus::<With<Bloque>>(&mut b).into_iter().any(|x| x.0.contains("3 zombies entrés"));

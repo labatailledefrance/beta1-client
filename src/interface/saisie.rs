@@ -38,8 +38,11 @@ pub(crate) struct SaisieOrdre {
     pub(crate) mobiliser: Option<u16>,
     /// Ordre Charger : la liste des lots des dépôts est ouverte.
     pub(crate) choisir_lot: bool,
-    /// Navette de fret : lot choisi (dépôt, ressource), qui attend un clic sur la destination.
-    pub(crate) lot: Option<(u32, u16)>,
+    /// Lot qu'on règle dans cette liste ([`super::dose`]).
+    pub(crate) dose: Option<crate::dose::Dose>,
+    /// Navette de fret : lot choisi (dépôt, ressource, quantité à chaque tour ; 0 : le plein), qui attend un clic sur la
+    /// destination.
+    pub(crate) lot: Option<(u32, u16, f32)>,
     /// Ce que le choix d'un lot en fait : le charger, l'emballer, le déballer (D-05).
     pub(crate) travail: crate::emballage::Travail,
     /// Ordre Transvaser : un clic désigne le véhicule qui reçoit la cargaison (D-05).
@@ -63,8 +66,6 @@ pub(crate) struct SaisieOrdre {
     pub(crate) depot_ouvert: Option<u32>,
     /// Ordre de fret d'un navire en préparation (D-03) : son panneau est ouvert.
     pub(crate) fret: Option<crate::fret::Projet>,
-    /// Véhicule, aéronef, navire ou train dont on regarde le contenu : son panneau est ouvert, un ordre le ferme.
-    pub(crate) contenu: Option<u32>,
 }
 
 impl SaisieOrdre {
@@ -86,12 +87,12 @@ impl SaisieOrdre {
         (self.installer, self.mobiliser) = (false, None);
         (self.choisir_lot, self.choisir_depot, self.largage) = (false, false, false);
         (self.lot, self.ravitailler, self.transvaser, self.fret) = (None, None, false, None);
-        self.contenu = None;
+        self.dose = None;
     }
 
     /// Une liste ou un panneau couvre la barre d'ordres : ni survol ni clic au travers.
     pub(crate) fn couvre_les_ordres(&self) -> bool {
-        self.choisir_lot || self.fret.is_some() || self.contenu.is_some()
+        self.choisir_lot || self.fret.is_some()
     }
 }
 
@@ -100,6 +101,7 @@ impl SaisieOrdre {
 pub(super) fn fermer_les_lots(mut s: Mut<SaisieOrdre>) {
     if s.choisir_lot || s.lot.is_some() || s.ravitailler.is_some() || s.largage {
         (s.choisir_lot, s.lot, s.ravitailler, s.largage) = (false, None, None, false);
+        s.dose = None;
     }
 }
 
@@ -117,8 +119,6 @@ pub(crate) enum Saisir {
     Securiser,
     /// Touche Décharger : un clic dira où.
     Decharger,
-    /// Bouton Contenu de la sélection : ce que ce porteur a à bord.
-    Contenu(u32),
     /// Bouton Fret du panneau d'un navire : ses ports et ce qu'il porte sont à choisir.
     Fret,
     /// Bouton des colons de la fiche d'un navire : un clic à terre dira où loger les siens, ou où en embarquer.
@@ -149,15 +149,11 @@ pub(crate) fn appliquer(
             Saisir::QuitterCommandement => {
                 (saisie.viser, saisie.decontaminer, saisie.transborder) = (None, false, Transbordement::Non);
                 (saisie.transvaser, saisie.installer, saisie.mobiliser) = (false, false, None);
-                (saisie.fret, saisie.contenu, saisie.choisir_depot) = (None, None, false);
+                (saisie.fret, saisie.choisir_depot) = (None, false);
             }
             Saisir::Decontaminer => super::decontaminer(&mut saisie, &mut toast),
             Saisir::Securiser => super::viser(&mut saisie, crate::commandement::Ordre::Securiser, &mut toast),
             Saisir::Decharger => super::viser(&mut saisie, crate::commandement::Ordre::Decharger, &mut toast),
-            Saisir::Contenu(n) => {
-                saisie.abandonner();
-                saisie.contenu = Some(n);
-            }
             Saisir::Fret => super::fret::ouvrir(&mut saisie, &state.0, &sel, &mut *toast),
             Saisir::Installer => {
                 saisie.abandonner();

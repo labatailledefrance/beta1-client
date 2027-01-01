@@ -246,7 +246,6 @@ pub(crate) fn souris_unites(
             || saisie.transvaser
             || saisie.installer
             || saisie.mobiliser.is_some()
-            || saisie.contenu.is_some()
             || saisie.choisir_depot
             || saisie.transborder != Transbordement::Non
         {
@@ -586,10 +585,10 @@ fn a_la_cible(r: &Regard, sel: &SelectionRes, ctx: &Contexte, p: Pos) -> (crate:
     let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
     let c = r.state.catalogue.as_ref();
     let mut navette = None;
-    let ordres = if let Some((depot, ressource)) = r.saisie.lot {
+    let ordres = if let Some((depot, ressource, quantite)) = r.saisie.lot {
         let fret = crate::commandement::porteurs_fret(&sel.selection, &ctx.unites, &ctx.aeronefs, c);
         let vers = crate::commandement::destination(p, &r.state.depots, &ctx.ravitaillables(&fret), rayon);
-        vec![(fret, Consigne::Charger { depot, ressource, quantite: 0.0, vers, navette: r.saisie.navette })]
+        vec![(fret, Consigne::Charger { depot, ressource, quantite, vers, navette: r.saisie.navette })]
     } else if let Some(depot) = r.saisie.ravitailler {
         let fret = crate::commandement::vehicules_fret(&sel.selection, &ctx.unites, c);
         match crate::commandement::destination(p, &[], &ctx.ravitaillables(&fret), rayon) {

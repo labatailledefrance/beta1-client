@@ -202,6 +202,9 @@ pub fn bulle(nom: &str, genre: &str, garnison: Option<String>, dessous: &[String
     lignes.into_iter().chain(dessous.iter().map(String::as_str)).collect::<Vec<&str>>().join("\n")
 }
 
+/// Clé du filtre des usines dans les préférences : aucune catégorie n'a d'identifiant qui commence ainsi.
+const USINES: &str = "+usines";
+
 /// Ce que le joueur montre ou masque, par identifiant de catégorie : ce qu'il n'a pas changé suit le mod.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Boutons(BTreeMap<String, bool>);
@@ -232,6 +235,19 @@ impl Boutons {
     /// La catégorie `c` se voit.
     pub fn visible(&self, c: &CategorieLieux) -> bool {
         self.0.get(&c.id).copied().unwrap_or(c.visible)
+    }
+
+    /// Les usines et les raffineries se voient (A-09) : celles que tient l'armée à toute distance, même si leur catégorie est
+    /// masquée.
+    pub fn usines(&self) -> bool {
+        self.0.get(USINES).copied().unwrap_or(true)
+    }
+
+    /// Montre ou masque les usines et les raffineries.
+    pub fn basculer_usines(&mut self) {
+        if self.0.remove(USINES).is_none() {
+            self.0.insert(USINES.to_owned(), false);
+        }
     }
 
     /// Montre ou masque la catégorie `c`.

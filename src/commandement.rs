@@ -97,8 +97,8 @@ pub struct Carte {
     pub numeros: Vec<u32>,
     /// Munitions moyennes (%) par arme : (nom de l'arme, pourcentage).
     pub armes: Vec<(String, u8)>,
-    /// Cargaison des véhicules à fret de la carte, en arbre (D-05) ; `None` : pas de véhicule à fret (ou
-    /// cargaison pas encore reçue) ; vide : rien à bord.
+    /// Ce que portent ceux de la carte, en gros : sa masse, ses embarcations ; le détail est dans la fenêtre du contenu
+    /// ([`crate::contenu`]). `None` : rien à en dire.
     pub cargaison: Option<Vec<Ligne>>,
     /// Membres entrés dans un bâtiment et zombies entrés avec eux (B-02) ; `None` : aucun dedans.
     pub abri: Option<(usize, u32)>,

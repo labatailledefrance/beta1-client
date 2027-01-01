@@ -28,8 +28,6 @@ use crate::terrain::Terrain;
 
 /// Voisins examinés pour l'accroche, à moins de cette distance du curseur (m).
 const RAYON_VOISINS: f32 = 40.0;
-/// Rayon où l'on cherche, parmi les constructions vues, un incinérateur de la même commune (m).
-const RAYON_INCINERATEURS: f32 = 3000.0;
 /// Rayon où l'on cherche les tronçons des pistes sommaires qui serviraient un emplacement d'avion (m).
 const RAYON_PISTES: f32 = 2000.0;
 /// Le chantier d'une mairie en ruine se place seul devant sa porte, la réparation d'une voie ferrée sur sa coupure, à
@@ -55,11 +53,6 @@ pub(crate) fn accuses(state: Res<StateRes>, mut toast: MessageWriter<Annonce>, m
     }
 }
 
-/// Un incinérateur : un seul par commune ; des fosses communes, autant qu'on veut (A-16).
-fn incinerateur(t: &TypeConstruction) -> bool {
-    t.traitement.is_some_and(|x| !x.fosse())
-}
-
 /// Ce que le client sait du monde, pour juger une pose comme le ferait le serveur.
 struct Monde<'a> {
     state: &'a ClientState,
@@ -77,8 +70,7 @@ impl Monde<'_> {
         emprise_refusee(self.catalogue, x, sous, |t, k| self.terrain.constructible(t, k))
     }
 
-    /// Le placement, avec le refus que les cratères, les épaves, les pistes, la pente et les incinérateurs de la
-    /// commune lui opposeraient.
+    /// Le placement, avec le refus que les cratères, les épaves, les pistes et la pente lui opposeraient.
     fn controler(&self, x: Placement) -> Placement {
         let lieu = || {
             let t = self.catalogue.constructions().get(usize::from(x.genre))?;
@@ -87,8 +79,6 @@ impl Monde<'_> {
                 self.refus_emplacement(&emprise, e)
             } else if t.piste.is_some_and(|q| self.en_pente(&emprise, q.denivele)) {
                 Some("Terrain trop en pente")
-            } else if incinerateur(t) && self.commune_servie(x.pos) {
-                Some("Un incinérateur est déjà dans cette commune")
             } else {
                 match t.remise {
                     Some(Remise::Mairie) => {
@@ -125,17 +115,6 @@ impl Monde<'_> {
     /// Le relief monte de plus de `max` m sous un tronçon de piste.
     fn en_pente(&self, e: &Emprise, max: f32) -> bool {
         sommaire::denivele(e, |q| self.terrain.altitude_d_avant(q.normalized())).is_some_and(|d| d > max)
-    }
-
-    /// Un incinérateur, en chantier ou bâti, est déjà dans la commune de `p` (A-16) ; le serveur le dit
-    /// par commune, les constructions vues le disent pour celles qu'il n'a pas encore comptées.
-    fn commune_servie(&self, p: Pos) -> bool {
-        let Some(Some(code)) = self.terrain.commune(p) else { return false };
-        let vu = vues(self.state, p, RAYON_INCINERATEURS).iter().any(|v| {
-            let t = self.catalogue.constructions().get(usize::from(v.genre));
-            t.is_some_and(incinerateur) && self.terrain.commune(v.pos) == Some(Some(code))
-        });
-        vu || self.state.communes.get(&code).is_some_and(|e| e.incinerateur)
     }
 
     /// Une épave est sur une des cases de l'élément.
