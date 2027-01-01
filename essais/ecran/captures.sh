@@ -20,13 +20,15 @@ ecran=$!
 trap 'kill $ecran' EXIT
 sleep 2
 
-# Un appui ou un clic au centre de l'image.
+# Un appui, un clic au centre de l'image, ou en un point : clic:<x>:<y>.
 appuyer() {
   local fenetre
   fenetre=$(xdotool search --onlyvisible --name . | head -n 1)
   xdotool windowfocus "$fenetre"
-  if [ "$1" = clic ]; then
-    xdotool mousemove 960 540
+  if [[ $1 = clic* ]]; then
+    local x=960 y=540
+    [ "$1" = clic ] || IFS=: read -r _ x y <<< "$1"
+    xdotool mousemove "$x" "$y"
     sleep 2
     xdotool mousedown 1
     sleep 1
@@ -49,10 +51,11 @@ while IFS='|' read -r nom attente touche variables; do
   [ $((n % LOTS)) = "$LOT" ] || continue
   attente=$(xargs <<< "$attente")
   touche=$(xargs <<< "$touche")
+  read -ra gestes <<< "$touche"
   debut=$SECONDS
   # Avec une touche : une première image, la touche, puis la capture gardée.
   image="$SORTIE/$nom.png,$attente"
-  [ "$touche" = - ] || image="$image,2,10"
+  [ "$touche" = - ] || image="$image,$((${#gestes[@]} + 1)),10"
   retirees=() vars=() arguments=() voulu=calme combat= tour= delai=1200
   for mot in $variables; do
     case $mot in
@@ -82,7 +85,12 @@ while IFS='|' read -r nom attente touche variables; do
   client=$!
   if [ "$touche" != - ]; then
     while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-01.png" ]; do sleep 1; done
-    appuyer "$touche"
+    appuyer "${gestes[0]}"
+    # Les gestes suivants, chacun après l'image du précédent.
+    for k in $(seq 2 "${#gestes[@]}"); do
+      while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-$(printf %02d "$k").png" ]; do sleep 1; done
+      appuyer "${gestes[k - 1]}"
+    done
     # Une page de plus après chaque image ; un appui bref, que le clavier ne répète pas.
     for k in $(seq 2 "${tour:-1}"); do
       while kill -0 $client 2> /dev/null && [ ! -e "$SORTIE/$nom-$(printf %02d "$k").png" ]; do sleep 1; done
@@ -98,6 +106,8 @@ while IFS='|' read -r nom attente touche variables; do
   elif [ -n "$tour" ]; then
     rm -f "$SORTIE/$nom-01.png"
     faite="$SORTIE/$nom-$(printf %02d $((tour + 1))).png"
+  elif [ ${#gestes[@]} -gt 1 ]; then
+    faite="$SORTIE/$nom-$(printf %02d $((${#gestes[@]} + 1))).png"
   elif [ -e "$SORTIE/$nom-02.png" ]; then
     mv "$SORTIE/$nom-02.png" "$faite"
     rm -f "$SORTIE/$nom-01.png"
