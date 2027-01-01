@@ -341,7 +341,7 @@ mod tests {
         let cles: BTreeSet<_> = Element::TOUS.into_iter().map(Element::id).collect();
         let noms: BTreeSet<_> = Element::TOUS.into_iter().map(Element::nom).collect();
         assert_eq!((cles.len(), noms.len()), (COMPTE, COMPTE), "deux éléments se confondent");
-        assert!(COMPTE <= 32, "un bit chacun");
+        const { assert!(COMPTE <= 32, "un bit chacun") };
     }
 
     #[test]
