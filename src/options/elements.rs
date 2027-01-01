@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn un_fichier_abime_ne_casse_rien() {
         let lu = Elements::lire(
-            "\u{0}\nrien\n = \nechelle- = 80\nechelle-boussole = 80\nechelle-barre = grand\nechelle-ordres = 100000000000\n\
+            "\u{0}\nrien\n = \nechelle- = 80\nechelle-inconnu = 80\nechelle-barre = grand\nechelle-ordres = 100000000000\n\
              echelle-selection = 9999\n echelle-aide=-3 \nechelle-minicarte = 128\nmontrer-aide = non\nmontrer-alertes = peut-être",
         );
         let mut attendu = Elements::default();
