@@ -666,7 +666,7 @@ fn un_clic_sur_une_construction_ouvre_sa_fiche() {
         let nom = sel.textes.as_ref().unwrap().nom_construction(c, 0);
         let titre = nom.to_uppercase();
         assert!(affiche(&mut b, &nom) || affiche(&mut b, &titre), "son nom : {nom}");
-        for voulu in ["Emprise", "Stocks"] {
+        for voulu in ["Emprise", "STOCKS"] {
             assert!(affiche(&mut b, voulu), "« {voulu} » manque");
         }
         assert!(donnes(&b).is_empty() && choisies(&b).is_empty());

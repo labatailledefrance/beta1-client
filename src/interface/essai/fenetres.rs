@@ -120,7 +120,8 @@ fn la_carte_montre_les_groupements() {
         let quand = "carte des groupements";
         let mut b = partie();
         let places = [(1, [0.0, 0.0]), (2, [3000.0, 0.0]), (3, [0.0, 3000.0])];
-        let positions = places.map(|(n, d)| PositionVue::new(n, 0, Sorte::Unite, BREST.offset(d))).to_vec();
+        let mut positions = places.map(|(n, d)| PositionVue::new(n, 0, Sorte::Unite, BREST.offset(d))).to_vec();
+        positions.sort_by_key(|p| (p.tile, p.numero));
         b.envoyer(&ServerMessage::Positions { tick: 1004, positions });
         recevoir(&mut b, vec![groupement("Armada", &[1, 2])], quand);
         b.regarder(BREST, 10.0, quand);
