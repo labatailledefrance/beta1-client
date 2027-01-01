@@ -111,7 +111,7 @@ L'onglet **Accessibilité** des options vaut aussi dans l'éditeur : police Open
 | F8 | Prévisions : la météo des deux prochains jours au centre de la vue, les marées de la côte la plus proche et la lune sur deux semaines |
 | F9 | Organigramme : les formations, à terre et à bord de chaque navire ; un clic sur un nom choisit la formation entière (encore à bord, elle fera son ordre à terre), « Voir » y porte la caméra ; la sélection s'y détache ou s'y rattache |
 | F10 | Menu Territoires : la caméra vole vers celui qu'on y choisit |
-| F11 | Tutoriels, sur tout l'écran : chaque aspect du jeu en quelques étapes animées ; flèches pour tourner les pages, Espace pour arrêter la scène, Échap ferme. Ils viennent du serveur, et le jeu continue derrière |
+| F11 | Tutoriels, sur tout l'écran : un par ordre et par grand sujet, en quelques étapes filmées dans le jeu ; flèches pour tourner les pages, Espace pour arrêter le film, Échap ferme. Ils viennent du serveur, et le jeu continue derrière |
 | H · F12 | Mode cinéma (interface masquée, suivi doux) · capture d'écran dans `captures/` du cache |
 | W (Z en QWERTY) | Filmer le combat le plus vif : la caméra le trouve et enchaîne les plans, sans l'interface ; la même touche, Échap ou un déplacement rendent la main |
 | J · K · Y · N | Caméra : suivre les unités ou le navire choisis · ajouter la vue comme point clé · jouer la trajectoire des points clés (ou l'arrêter) · l'effacer |

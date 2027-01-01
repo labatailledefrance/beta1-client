@@ -1,6 +1,6 @@
 //! L'écran des tutoriels, ouvert par son bouton de la barre ou sa touche (F11) : il couvre tout, sans rien laisser voir du
-//! jeu, qui continue derrière. À gauche, les chapitres et leurs tutoriels ; à droite, l'étape qu'on lit : sa scène animée
-//! ([`scene`]), son texte, et de quoi aller à la suivante. Tant qu'il est là, ni le clavier ni la souris ne vont au jeu.
+//! jeu, qui continue derrière. À gauche, les chapitres et leurs tutoriels ; à droite, l'étape qu'on lit : son film
+//! ([`scene`], [`films`]), son texte, et de quoi aller à la suivante. Tant qu'il est là, ni le clavier ni la souris ne vont au jeu.
 //! Où l'on en est : [`lecture::Lecture`].
 
 use beta1_common::affichage::tutoriels::{Morceau, Tutoriel};
@@ -18,8 +18,9 @@ use crate::cinema::Cinema;
 use crate::options::reglages::ReglerTouche;
 use crate::options::{Action, Touches};
 use crate::state::ClientState;
-use crate::tutoriels::{colle, du_scenario, mots, nom_touche};
+use crate::tutoriels::{colle, du_menu, mots, nom_touche};
 
+pub(super) mod films;
 pub(super) mod lecture;
 pub(super) mod scene;
 
@@ -63,10 +64,9 @@ pub(super) enum Clic {
     Etape(usize),
 }
 
-/// Les tutoriels du scénario que joue le serveur.
+/// Les tutoriels du serveur.
 fn tutoriels(s: &ClientState) -> Vec<&Tutoriel> {
-    let tous = s.affichage.as_ref().map_or(&[][..], |a| a.tutoriels());
-    du_scenario(tous, s.scenario().map(|x| x.id.as_str()))
+    du_menu(s.affichage.as_ref().map_or(&[][..], |a| a.tutoriels()))
 }
 
 /// Combien d'étapes a chacun.

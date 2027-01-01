@@ -10,6 +10,8 @@ ignore = [
   # ttf-parser non maintenu, sans faille connue : tiré par winit (décorations
   # de fenêtre Wayland), pas de version de remplacement.
   { id = "RUSTSEC-2026-0192", reason = "non maintenu, pas de faille connue ; requis par winit" },
+  # paste non maintenu, sans faille connue : une macro de compilation, tirée par re_rav1d (films des tutoriels).
+  { id = "RUSTSEC-2024-0436", reason = "non maintenu, pas de faille connue ; requis par re_rav1d" },
 ]
 
 [licenses]
