@@ -111,7 +111,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// Deux tutoriels qui montrent tout ce qui se pose sur un film.
+    /// Deux tutoriels qui montrent tout ce qui se pose sur un film, triés comme le serveur les envoie ; le second ouvre le menu.
     pub(crate) fn exemples() -> Vec<Tutoriel> {
         let geste = |t, x, geste| Geste { t, place: [x, 500], geste };
         let bulle = |k: u8| Bulle {
@@ -143,7 +143,7 @@ pub(crate) mod tests {
             etapes,
         };
         let suite = (0..6).map(|_| seule("Une étape de plus.")).collect();
-        vec![tutoriel("b", 2, suite), tutoriel("a", 1, vec![premiere, seule("Une autre étape.")])]
+        vec![tutoriel("a", 2, suite), tutoriel("b", 1, vec![premiere, seule("Une autre étape.")])]
     }
 
     #[test]
@@ -154,7 +154,7 @@ pub(crate) mod tests {
     #[test]
     fn dans_l_ordre_du_menu() {
         let tous = exemples();
-        assert_eq!(du_menu(&tous).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(du_menu(&tous).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
     }
 
     #[test]
