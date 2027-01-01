@@ -64,7 +64,7 @@ chrono = ["bevy/trace", "bevy/debug"]
 # Validation des shaders dans les essais : le compilateur de wgpu, à la version qu'en prend Bevy.
 naga = { version = "=30.0.2", features = ["wgsl-in"] }
 # L'application entière sans carte graphique : le périphérique de wgpu qui valide tout et ne dessine rien.
-wgpu = { version = "=30.0.2", default-features = false, features = ["noop"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["noop"] }
 
 # libwayland chargée à l'exécution : pas besoin de ses en-têtes pour compiler (P-06).
 [target.'cfg(target_os = "linux")'.dependencies]
