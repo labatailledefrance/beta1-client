@@ -5,7 +5,7 @@ use beta1_common::protocol::{Demande, EtatVote, VoteVue};
 
 use super::repos::qui;
 use super::*;
-use crate::app::CadreSelection;
+use crate::app::{CadreSelection, DonneesRes};
 use crate::interface::barre::{BoutonMenu, MenuBarre};
 use crate::interface::menu::AuMenu;
 use crate::options::elements::{Elements, Masquage};
@@ -161,7 +161,7 @@ fn un_panneau_sans_bouton_s_ouvre_a_sa_touche() {
         let mut b = partie();
         situer(&mut b, Affichage::Commandement, &[], "rien");
         cacher_si(&mut b, "sans boutons", |e| e.masquage() == Masquage::Bouton);
-        let vu = |b: &mut Banc, nom: &str| vus::<Boutons>(b).iter().any(|x| x.0.contains(nom));
+        let vu = |b: &mut Banc, nom: &str| vus::<Boutons>(b).iter().any(|x| x.0.contains(&nom.to_uppercase()));
         let presser = |b: &mut Banc, a: Action, quand: &str| {
             let k = b.monde().resource::<Touches>().de(a)[0].unwrap();
             b.touche(k, quand);
@@ -196,6 +196,9 @@ fn tout_cacher_n_enferme_personne() {
         cacher_si(&mut b, quand, |_| true);
         // Échap ouvre le menu des options, et le referme.
         situer(&mut b, Affichage::Commandement, &[1, 2, 3], quand);
+        // Aucun serveur ne donne ses données à cet essai : le bandeau dirait l'erreur, coché ou non.
+        b.app.world_mut().resource_mut::<DonneesRes>().0.erreur = None;
+        b.images(3, quand);
         for e in [Element::Bandeau, Element::Barre, Element::Selection, Element::Ordres, Element::Discussion] {
             assert_eq!(cadre(&mut b, e), None, "{e:?}");
         }

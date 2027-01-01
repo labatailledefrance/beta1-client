@@ -934,7 +934,7 @@ fn usine_des_eaux(m: &mut Trousse, q: &Projet<'_>) {
         zs: 0.15,
         pas: [3.2, 1.2],
         f: [0.7, 0.9, 2.2],
-        arc: 0.4,
+        arc: 0.3,
         porte: Porte { double: true, ..Porte::new(0x3a7ca5) },
         p: [0.9, 2.6, 0.0],
         vides: 0.25,

@@ -148,6 +148,7 @@ pub(super) fn poser(commands: &mut Commands) {
     // choisi, en bas (assez étroit pour laisser la place à la minicarte en 1600 de large).
     let colonne = commands
         .spawn((
+            PanneauDe(Affichage::Construction),
             Element::Construction,
             SurBarre,
             Node {
@@ -160,7 +161,7 @@ pub(super) fn poser(commands: &mut Commands) {
             },
         ))
         .id();
-    let chantiers = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
+    let chantiers = panneau(commands, Node { width: px(380), ..default() }, ());
     commands.entity(chantiers).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
             // La fiche passe d'abord : la liste défile dans ce qu'elle lui laisse de la colonne.
@@ -168,7 +169,7 @@ pub(super) fn poser(commands: &mut Commands) {
             defilement::poser_dans(i, chantiers, Borne::seul(colonne), lignes, ListeChantiers);
         });
     });
-    let droite = panneau(commands, Node { width: px(380), ..default() }, PanneauDe(Affichage::Construction));
+    let droite = panneau(commands, Node { width: px(380), ..default() }, ());
     commands.entity(droite).with_children(|p| {
         p.spawn(interieur(UiRect::all(px(10)), FlexDirection::Column, 0.0)).with_children(|i| {
             let lignes = Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() };

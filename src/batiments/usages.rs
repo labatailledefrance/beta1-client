@@ -94,6 +94,8 @@ pub fn mairie(m: &mut Trousse, q: &Projet<'_>) {
     let b = q.b;
     let zs = 0.8;
     let (n, e) = etages(b, zs);
+    // Une grande mairie garde ses pierres harpées aux étages nobles : à toutes ses fenêtres, elles pèseraient trop.
+    let nobles = if n > 4 { 2 } else { n as i32 };
     let pi = uni(0xd8ccb2);
     let pt = taille(0xd8ccb2);
     let r = Baies {
@@ -120,7 +122,7 @@ pub fn mairie(m: &mut Trousse, q: &Projet<'_>) {
             for o in ouvs {
                 let k = if o.fleche > 0.3 { 13 } else { 7 };
                 claveaux(m, o, &Claveaux { c: [pi, pi.fonce(0.93)], clef: Some(pi), l: 0.3, s: 0.04, n: k });
-                for (x, s) in [(o.s0, -1.0), (o.s1, 1.0)] {
+                for (x, s) in [(o.s0, -1.0), (o.s1, 1.0)].into_iter().filter(|_| o.rang < nobles) {
                     harpe(m, x, [o.z0, o.z1 - o.fleche], pi, s, &Harpe { s: 0.03, h: 0.4, a: 0.32, b: 0.18 });
                 }
                 if o.genre == 'f' {

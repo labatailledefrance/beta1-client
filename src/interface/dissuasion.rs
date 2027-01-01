@@ -683,7 +683,7 @@ mod tests {
         // Texte de chaque chargement, et s'il se prend.
         let lignes = |a: AeronefVue| -> Vec<(String, bool)> {
             let v = lignes_armement(&s, &a, c, &t);
-            v[1..3].iter().map(|l| (l.texte.split(" : ").nth(1).unwrap().to_owned(), !l.boutons.is_empty())).collect()
+            v[1..3].iter().map(|l| (l.texte.split_once(" : ").unwrap().1.to_owned(), !l.boutons.is_empty())).collect()
         };
         let plein = s.aeronefs[0];
         assert_eq!(
