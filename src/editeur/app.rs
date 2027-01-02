@@ -21,13 +21,14 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 
-use crate::app::{DonneesRes, EtapeImage, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
+use crate::app::{DonneesRes, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
 use crate::charte;
 use crate::ciel_rendu::{HeureImposee, ImposerHeure};
 use crate::constructions::{
     Accroche, Placement, PoseConstruction, PosesConstructions, Teinte, Vue as VueConstruction, pistes, placer, ponts,
     terrain_refuse,
 };
+use crate::etapes::EtapeImage;
 use crate::interface::{InterfaceExterne, Occuper};
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;

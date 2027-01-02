@@ -207,7 +207,7 @@ impl Plugin for PositionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<IconesCarte>().init_resource::<echelons::Echelons>().add_systems(
             Update,
-            (calculer, afficher).chain().after(crate::app::placer_camera).run_if(crate::app::jeu_ouvert),
+            (calculer, afficher).chain().in_set(crate::etapes::EtapeImage::Scene).run_if(crate::app::jeu_ouvert),
         );
     }
 }

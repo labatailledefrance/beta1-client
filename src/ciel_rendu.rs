@@ -245,7 +245,7 @@ impl Plugin for CielPlugin {
                 Update,
                 (
                     appliquer
-                        .after(crate::app::placer_camera)
+                        .in_set(crate::etapes::EtapeImage::Scene)
                         .after(crate::nuages::suivre)
                         .after(crate::orages::suivre),
                     peindre.after(appliquer),

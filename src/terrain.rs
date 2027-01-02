@@ -679,7 +679,7 @@ impl Plugin for TerrainPlugin {
                     bati::animer_chutes,
                 )
                     .chain()
-                    .after(crate::app::placer_camera),
+                    .in_set(crate::etapes::EtapeImage::Scene),
             );
     }
 }

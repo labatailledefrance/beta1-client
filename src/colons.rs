@@ -144,7 +144,7 @@ impl SorteEtiquettes for Colons {
 
 impl Plugin for ColonsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, etiqueter.after(crate::app::placer_camera));
+        app.add_systems(Update, etiqueter.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

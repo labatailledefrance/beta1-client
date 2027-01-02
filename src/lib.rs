@@ -28,6 +28,7 @@
 //! - [`modeles_arbres`] : modèles d'arbres faits par le projet, trois niveaux de détail, version brûlée et silhouette (`arbres.p24a` v3, textures `arbres.p24t` ; logique pure) ;
 //! - [`saisons`] : feuillage des arbres selon le jour de l'année et les saisons du mod : couleurs d'automne, chute, repousse (logique pure) ;
 //! - [`ombres`] : ombres du soleil, les cascades lointaines gardées d'une image à l'autre ;
+//! - [`etapes`] : les étapes d'une image, ce qui vient avant quoi ;
 //! - [`essayage`] : shaders relus pendant que le jeu tourne (`LBDF_SHADERS`) ;
 //! - [`batiments`] : bâtiments des tiles, hauteur, toit, maillage par morceaux de 250 m (logique pure) ;
 //! - [`sol`] : sol des tiles, une classe par case de 2 m (occupation, routes, bâti, pentes ; logique pure) ;
@@ -90,6 +91,7 @@ pub mod emballage;
 pub mod energie;
 pub mod entretien;
 pub mod essayage;
+pub mod etapes;
 pub mod extrapolation;
 pub mod fond;
 pub mod fret;

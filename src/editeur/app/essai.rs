@@ -10,7 +10,7 @@ use bevy_egui::egui::{WidgetRect, WidgetType};
 
 use super::*;
 use crate::accessibilite::Accessibilite;
-use crate::app::essai::{Banc, brest, catalogue, dans_un_fil, un_endroit};
+use crate::app::essai::{Banc, brest, catalogue, dans_un_fil, ordre, un_endroit};
 use crate::app::{ChargementRes, Mode};
 use crate::commandement::tests::BREST;
 use crate::editeur::batiments::DEGATS;
@@ -532,6 +532,7 @@ fn l_editeur_montre_et_retouche_tout() {
         let mut e = Essai::ouvrir("tout", SCENARIO);
         e.b.ouvrir(&contenu());
         e.b.images(10, "éditeur");
+        ordre::verifier("éditeur", e.b.monde());
         e.b.dessiner(5, "éditeur");
         montrer_chacun(&mut e);
         retoucher(&mut e);

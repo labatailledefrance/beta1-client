@@ -222,14 +222,14 @@ impl Plugin for CalquesPlugin {
             .add_message::<Allumer>()
             .add_systems(PreUpdate, (filmer, allumer.in_set(crate::options::reglages::Application)));
         if !self.jeu {
-            app.add_systems(Update, (alertes, peindre).after(crate::app::placer_camera));
+            app.add_systems(Update, (alertes, peindre).in_set(crate::etapes::EtapeImage::Scene));
             return;
         }
         // Après l'interface, qui pose les menus à la création.
         app.add_systems(PostStartup, poser).add_systems(
             Update,
             (cliquer.run_if(crate::app::jeu_ouvert), alertes, peindre, minicarte.run_if(crate::app::jeu_ouvert))
-                .after(crate::app::placer_camera),
+                .in_set(crate::etapes::EtapeImage::Scene),
         );
     }
 }

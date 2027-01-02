@@ -12,8 +12,9 @@ use beta1_common::affichage::civils::Civils;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Passant, Sortie};
 
-use crate::app::{EtapeImage, Extrapolees, SelectionRes, StateRes, TempsDuJeu, pied};
+use crate::app::{Extrapolees, SelectionRes, StateRes, TempsDuJeu, pied};
 use crate::charte::{PANNEAU, PAPIER, Style};
+use crate::etapes::EtapeImage;
 use crate::etiquettes::Regard;
 use crate::extrapolation::secondes;
 use crate::fantassins::{FantassinsRes, Geste, PoseFantassin, PosesFantassins};

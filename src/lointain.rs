@@ -376,7 +376,7 @@ pub(crate) struct LointainPlugin;
 
 impl Plugin for LointainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Lointain>().add_systems(Update, poser.after(crate::app::placer_camera));
+        app.init_resource::<Lointain>().add_systems(Update, poser.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

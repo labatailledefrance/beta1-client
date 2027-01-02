@@ -35,7 +35,7 @@ impl SorteEtiquettes for Ports {
 
 impl Plugin for PortsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, etiqueter.after(crate::app::placer_camera));
+        app.add_systems(Update, etiqueter.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

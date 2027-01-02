@@ -98,7 +98,7 @@ impl Plugin for OragesPlugin {
         app.add_audio_source::<Tonnerre>();
         app.init_gizmo_group::<TraitFoudre>().init_resource::<Foudre>().add_systems(Startup, epaissir).add_systems(
             Update,
-            (suivre, dessiner).chain().after(crate::app::placer_camera).after(crate::nuages::suivre),
+            (suivre, dessiner).chain().in_set(crate::etapes::EtapeImage::Scene).after(crate::nuages::suivre),
         );
     }
 }

@@ -986,7 +986,12 @@ impl ClientState {
     }
     /// Oublie les densités des tiles à plus de `distance` mètres de `centre`.
     pub fn oublier_densites(&mut self, centre: Pos, distance: f32) {
-        self.densites.retain(|t, _| centre.distance(Pos { tile: *t, local: [0.0, 0.0] }) <= distance);
+        self.densites.retain(|t, _| proche(*t, centre, distance));
+    }
+
+    /// Les densités des tiles à moins de `distance` m de `centre` : celles que garde [`oublier_densites`](Self::oublier_densites).
+    pub fn densites_proches(&self, centre: Pos, distance: f32) -> BTreeMap<TileId, &Vec<u8>> {
+        self.densites.iter().filter(|(t, _)| proche(**t, centre, distance)).map(|(t, n)| (*t, n)).collect()
     }
 
     /// Rayon dans lequel les zombies sont dessinés un par un (m depuis `centre`) :
@@ -1091,6 +1096,11 @@ pub fn artillerie(c: &Catalogue, genre: u16) -> bool {
 /// Plus grand rayon d'effet des munitions d'une arme : un canon, s'il est positif.
 pub fn rayon_max(a: &beta1_common::catalogue::TypeArme) -> f32 {
     a.munitions.iter().map(|m| m.rayon_effet).fold(0.0, f32::max)
+}
+
+/// Le centre de la tile est à `distance` m de `centre` au plus.
+fn proche(tile: TileId, centre: Pos, distance: f32) -> bool {
+    centre.distance(Pos { tile, local: [0.0, 0.0] }) <= distance
 }
 
 #[cfg(test)]
@@ -1715,6 +1725,8 @@ pub(crate) mod tests {
         let tiles = [BREST.tile, loin].map(|tile| DensiteTile { tile, niveaux: vec![3; 400] }).to_vec();
         s.receive(&ServerMessage::Densites { tick: 40, tiles }.encode());
         assert_eq!((s.densites.len(), s.version_densites), (2, 1));
+        // Ce qu'on en peint est déjà ce qui en restera.
+        assert_eq!(s.densites_proches(BREST, 10_000.0).into_keys().collect::<Vec<_>>(), [BREST.tile]);
         s.oublier_densites(BREST, 10_000.0);
         assert_eq!(s.densites.keys().copied().collect::<Vec<_>>(), [BREST.tile]);
         // Budget suffisant : tout le kilomètre ; sinon, jusqu'au plus lointain reçu.

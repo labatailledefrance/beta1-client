@@ -63,7 +63,7 @@ fn relever(milieu: [i32; 2], mers: [PleineMer; TILES * TILES]) -> Agitation {
     Agitation::new(&mer.collect::<Vec<_>>())
 }
 
-/// Fait avancer les vagues, et suit la caméra (après `placer_camera`).
+/// Fait avancer les vagues, et suit la caméra (juste après elle).
 pub(crate) fn agiter(
     (vue, state, terrain, temps): (Res<VueRes>, Res<StateRes>, Res<Terrain>, Res<Time>),
     (graphismes, acces): (Res<Graphismes>, Res<Accessibilite>),

@@ -69,7 +69,8 @@ pub struct MonumentsPlugin;
 
 impl Plugin for MonumentsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Poses>().add_systems(Update, (retenir, poser).chain().after(crate::app::placer_camera));
+        app.init_resource::<Poses>()
+            .add_systems(Update, (retenir, poser).chain().in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

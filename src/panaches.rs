@@ -340,7 +340,7 @@ pub struct PanachesPlugin;
 impl Plugin for PanachesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Panaches>()
-            .add_systems(Update, suivre.after(crate::app::placer_camera).after(crate::fumee::suivre));
+            .add_systems(Update, suivre.in_set(crate::etapes::EtapeImage::Scene).after(crate::fumee::suivre));
     }
 }
 

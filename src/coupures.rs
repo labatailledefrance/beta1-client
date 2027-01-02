@@ -19,7 +19,7 @@ pub struct CoupuresPlugin;
 
 impl Plugin for CoupuresPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, dessiner.after(crate::app::placer_camera));
+        app.add_systems(Update, dessiner.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

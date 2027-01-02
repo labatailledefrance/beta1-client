@@ -33,7 +33,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
 
-use crate::app::{CameraPrincipale, DonneesRes, EtapeImage, StateRes, VueRes};
+use crate::app::{CameraPrincipale, DonneesRes, StateRes, VueRes};
+use crate::etapes::EtapeImage;
 use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;
 
@@ -434,7 +435,8 @@ impl Plugin for FoulePlugin {
         app.init_resource::<FouleRes>()
             .init_resource::<PosesZombies>()
             .insert_non_send(Requetes::<ReqFoule>::new())
-            .add_systems(Update, (charger, abattus.before(EtapeImage::Dessin)));
+            // Avant la caméra : la vue et les poses de l'image d'avant ont encore la même origine.
+            .add_systems(Update, (charger, abattus.before(EtapeImage::Camera)));
     }
 }
 
@@ -698,7 +700,13 @@ impl FouleRes {
 pub(crate) mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
+    use beta1_common::protocol::{Ecarts, ExplosionVue, ServerMessage};
+
     use super::*;
+    use crate::app::essai::{Banc, catalogue, dans_un_fil};
+    use crate::app::{Mode, Viser};
+    use crate::commandement::tests::BREST;
+    use crate::lancement::Lancement;
 
     /// Fichier `.vat` minimal : un triangle, `nf` images, deux animations.
     pub(crate) fn fichier(nf: u32) -> Vec<u8> {
@@ -796,14 +804,51 @@ pub(crate) mod tests {
         assert_ne!(etiquette(3, 1) >> 24, 0);
     }
 
+    fn variante() -> Variante {
+        let niveau = || (Handle::default(), Handle::default(), Vat::lire(&fichier(6)).unwrap());
+        Variante { niveaux: [niveau(), niveau()] }
+    }
+
+    /// La caméra saute au loin à l'image même où arrive l'explosion : l'origine du rendu se recale, et celui qu'elle tue
+    /// tombe pourtant où il était.
+    #[test]
+    fn un_saut_de_camera_ne_perd_pas_les_morts() {
+        dans_un_fil(|| {
+            let mut b = Banc::new(Mode::Jeu, Lancement::Direct, |_| {});
+            b.ouvrir(&catalogue());
+            let (ou, tick) = (BREST.offset([30.0, 0.0]), 1002);
+            let w = b.app.world_mut();
+            w.resource_mut::<FouleRes>().variantes = vec![variante()];
+            let pieds = Vec2::from(w.resource::<VueRes>().0.as_ref().unwrap().monde(ou)).extend(0.0);
+            let debout = PoseZombie { n: 3, pieds, cap: 0.0, vitesse: 0.0, chasse: false, mur: false, feu: false };
+            w.resource_mut::<PosesZombies>().zombies = vec![debout];
+            w.write_message(Viser::centre(BREST.offset([12_000.0, 0.0])));
+            b.envoyer(&ServerMessage::Unites {
+                tick,
+                unites: Ecarts::default(),
+                aeronefs: Ecarts::default(),
+                navires: Ecarts::default(),
+                trains: Ecarts::default(),
+                tirs: vec![],
+                explosions: vec![ExplosionVue { pos: ou, rayon: 10, incendiaire: false }],
+                munitions: vec![],
+                plateformes: vec![],
+                batiments: None,
+            });
+            b.images(1, "une explosion, et la caméra saute");
+            let origine = b.monde().resource::<VueRes>().0.as_ref().unwrap().origine;
+            assert_ne!(origine, BREST.tile, "l'origine s'est recalée");
+            let morts: Vec<Pos> = b.monde().resource::<FouleRes>().corps().map(|(_, p)| p).collect();
+            assert!(matches!(morts[..], [p] if p.distance(ou) < 0.1), "{morts:?}");
+        });
+    }
+
     #[test]
     fn une_horde_passee_rend_ses_entites() {
         let mut w = World::new();
         w.init_resource::<Time>();
         w.init_resource::<PosesZombies>();
-        let niveau = || (Handle::default(), Handle::default(), Vat::lire(&fichier(6)).unwrap());
-        let variantes = vec![Variante { niveaux: [niveau(), niveau()] }];
-        w.insert_resource(FouleRes { variantes, ..default() });
+        w.insert_resource(FouleRes { variantes: vec![variante()], ..default() });
         // Entités posées, une image après en avoir montré `n`.
         let mut montrer = |n: usize| {
             let zombie =

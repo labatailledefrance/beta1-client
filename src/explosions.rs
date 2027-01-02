@@ -167,7 +167,10 @@ impl Plugin for ExplosionsPlugin {
         app.add_plugins(MaterialPlugin::<MatExplosion>::default())
             .init_resource::<Explosions>()
             // Après les véhicules : la bouche des canons est celle de cette image.
-            .add_systems(Update, poser.after(crate::app::placer_camera).after(crate::app::EtapeImage::Modeles));
+            .add_systems(
+                Update,
+                poser.in_set(crate::etapes::EtapeImage::Scene).after(crate::etapes::EtapeImage::Modeles),
+            );
     }
 }
 

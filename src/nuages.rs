@@ -182,7 +182,7 @@ pub struct NuagesPlugin;
 
 impl Plugin for NuagesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Nuages>().add_systems(Update, suivre.after(crate::app::placer_camera));
+        app.init_resource::<Nuages>().add_systems(Update, suivre.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

@@ -51,7 +51,7 @@ impl Plugin for EpavesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Posees>().add_systems(
             Update,
-            (reprendre.run_if(on_timer(PERIODE)), placer, poser).chain().after(crate::app::placer_camera),
+            (reprendre.run_if(on_timer(PERIODE)), placer, poser).chain().in_set(crate::etapes::EtapeImage::Scene),
         );
     }
 }

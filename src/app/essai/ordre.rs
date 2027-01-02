@@ -1,19 +1,48 @@
 //! Systèmes que rien n'ordonne et qui touchent la même donnée, l'un au moins pour l'écrire : lequel passe d'abord dépend
 //! de la machine et de l'image. Bevy les relève en montant chaque planification ; leurs noms demandent la fonction
-//! `chrono` de Cargo.
+//! `chrono` de Cargo. C'est un relevé, sauf pour l'état reçu et la vue, que chaque image écrit avant que les autres les
+//! lisent ([`crate::etapes`]) : là, aucune paire ne passe.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 use bevy::ecs::component::ComponentId;
 use bevy::ecs::schedule::{Schedules, SystemKey};
-use bevy::prelude::World;
+use bevy::prelude::{Resource, World};
+
+use crate::app::{StateRes, VueRes};
 
 /// Une paire de systèmes, et ce qu'ils se disputent ; rien : le monde entier.
 struct Paire {
     planification: String,
     systemes: [String; 2],
     donnees: Vec<String>,
+}
+
+/// Rien n'écrit l'état reçu ni la vue sans ordre avec ceux qui les lisent.
+pub(crate) fn verifier(titre: &str, monde: &World) {
+    let v = [disputes::<StateRes>(monde), disputes::<VueRes>(monde)].concat();
+    assert!(
+        v.is_empty(),
+        "{titre} : {} paires de systèmes se disputent l'état reçu ou la vue sans ordre entre eux ; leur étape est dans \
+         `etapes`, et leurs noms dans l'`ordre.md` du workflow `banc`\n{}",
+        v.len(),
+        v.join("\n")
+    );
+}
+
+/// Les paires sans ordre qui se disputent `T`.
+fn disputes<T: Resource>(monde: &World) -> Vec<String> {
+    let id = monde.component_id::<T>().expect("une ressource du client");
+    let mut v = Vec::new();
+    for (label, planification) in monde.resource::<Schedules>().iter() {
+        let Ok(systemes) = planification.systems() else { continue };
+        let noms: HashMap<SystemKey, String> = systemes.map(|(k, s)| (k, s.name().to_string())).collect();
+        let nom = |k| noms.get(k).map_or("?", String::as_str);
+        let paires = planification.graph().conflicting_systems().iter().filter(|(.., donnees)| donnees.contains(&id));
+        v.extend(paires.map(|(a, b, _)| format!("{label:?} : {} et {}", nom(a), nom(b))));
+    }
+    v
 }
 
 /// Les paires sans ordre de `monde` dont un système au moins est du client : celles de Bevy sont à Bevy.

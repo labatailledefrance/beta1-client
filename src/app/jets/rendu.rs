@@ -95,7 +95,7 @@ impl Plugin for JetsPlugin {
                 (poussiere::lever, coups::lever, (poser, coups::eclairer))
                     .chain()
                     .after(EtapeImage::Dessin)
-                    .after(placer_camera),
+                    .in_set(EtapeImage::Scene),
             );
     }
 }

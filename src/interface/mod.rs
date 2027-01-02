@@ -56,6 +56,8 @@ pub use gabarit::SurBarre;
 use gabarit::{ACote, SousBandeau};
 use selection::*;
 
+use std::collections::BTreeSet;
+
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::InputSystems;
 use bevy::prelude::*;
@@ -71,6 +73,7 @@ use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
 use crate::charte::*;
 use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours};
 use crate::encyclopedie::{Rubrique, entree};
+use crate::etapes::EtapeImage;
 use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
@@ -209,10 +212,12 @@ impl Annoncer for ResMut<'_, Toast> {
 #[derive(Message)]
 pub struct ChangerSuivi(pub Option<Vec<u32>>);
 
-/// Annonces reçues : au toast.
+/// Annonces reçues : au toast. Rien n'ordonne les modules qui les envoient : celles d'une même image se montrent toutes,
+/// une par ligne, dans un ordre qui ne dépend que d'elles.
 fn annoncer(mut annonces: MessageReader<Annonce>, mut toast: ResMut<Toast>) {
-    for a in annonces.read() {
-        toast.montrer(a.0.clone());
+    let textes: BTreeSet<&str> = annonces.read().map(|a| a.0.as_str()).collect();
+    if !textes.is_empty() {
+        toast.montrer(Vec::from_iter(textes).join("\n"));
     }
 }
 
@@ -336,24 +341,26 @@ impl Plugin for InterfacePlugin {
                 .run_if(jeu_ouvert),
         );
         let boussole = (boussole::montrer.run_if(options::menu_ferme), boussole::ranger).chain();
-        app.add_systems(Update, boussole.run_if(jeu_ouvert));
+        app.add_systems(Update, boussole.run_if(jeu_ouvert).in_set(EtapeImage::Scene));
         app.init_resource::<dissuasion::Ciblage>().add_systems(
             Update,
             (
                 // Après le clic ordinaire, qui ignore un clic de ciblage : la saisie le consomme.
-                (dissuasion::cliquer, dissuasion::cibler)
+                (dissuasion::cliquer, dissuasion::cibler.in_set(EtapeImage::Scene))
                     .chain()
                     .after(crate::app::souris_unites)
+                    .before(annoncer)
                     .run_if(options::menu_ferme),
                 dissuasion::panneaux.after(selection),
-                dissuasion::dessiner,
+                dissuasion::dessiner.in_set(EtapeImage::Scene),
             )
                 .run_if(jeu_ouvert),
         );
         app.add_systems(Startup, poser).add_systems(
             Update,
             (
-                souris_sur_interface,
+                // La caméra et la souris du monde veulent savoir à qui est le curseur.
+                souris_sur_interface.before(EtapeImage::Camera),
                 changer_affichage.run_if(jeu_ouvert).run_if(options::menu_ferme),
                 (
                     // Échap ferme un menu de la barre avant la fenêtre.
@@ -363,7 +370,8 @@ impl Plugin for InterfacePlugin {
                     encyclopedie::consulter.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     encyclopedie::montrer,
-                    previsions::montrer,
+                    // À partir d'ici, l'interface lit la vue de cette image.
+                    previsions::montrer.in_set(EtapeImage::Scene),
                     organigramme::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
                     organigramme::montrer,
                     verrou::cliquer.run_if(jeu_ouvert).run_if(options::menu_ferme),
@@ -406,7 +414,7 @@ impl Plugin for InterfacePlugin {
                     .chain(),
                 logistique::dessiner,
                 (annoncer, toast).chain(),
-                monde::dessiner.after(crate::app::EtapeImage::Barres),
+                monde::dessiner.after(EtapeImage::Barres),
                 (monde::apercu_patrouille, tir::dessiner, parcours::dessiner, traversees::dessiner, pistes::dessiner)
                     .chain(),
                 essai,
@@ -423,12 +431,9 @@ fn brancher_saisies(app: &mut App) {
     app.add_systems(PreUpdate, claviers.after(InputSystems).before(options::echap).run_if(jeu_ouvert))
         .add_systems(
             Update,
-            (
-                discussion::cliquer.run_if(options::menu_ferme),
-                discussion::montrer,
-                discussion::dessiner.after(crate::app::placer_camera),
-            )
+            (discussion::cliquer.run_if(options::menu_ferme), discussion::montrer, discussion::dessiner)
                 .chain()
+                .in_set(EtapeImage::Scene)
                 .run_if(jeu_ouvert),
         )
         .add_systems(
@@ -439,6 +444,7 @@ fn brancher_saisies(app: &mut App) {
             )
                 .chain()
                 .before(logistique::liste)
+                .in_set(EtapeImage::Scene)
                 .run_if(jeu_ouvert),
         );
 }
@@ -1485,6 +1491,25 @@ mod tests {
     fn noeud(rang: u32) -> impl Bundle {
         let r = RelativeCursorPosition { cursor_over: true, normalized: None };
         (Node::default(), InheritedVisibility::VISIBLE, ComputedStackIndex(rang), r)
+    }
+
+    #[test]
+    fn deux_annonces_a_la_meme_image_se_lisent_toutes_deux() {
+        // Ce que le toast montre quand ces annonces arrivent dans cet ordre.
+        let montre = |textes: &[&str]| {
+            let mut w = World::new();
+            w.init_resource::<Toast>();
+            w.init_resource::<Messages<Annonce>>();
+            for t in textes {
+                w.write_message(Annonce((*t).to_owned()));
+            }
+            w.run_system_once(annoncer).unwrap();
+            w.resource::<Toast>().texte.clone()
+        };
+        let (refus, vote) = ("Refusé : trop de votes ouverts", "Vote n° 3 : voix pour envoyée");
+        assert_eq!(montre(&[refus, vote]), format!("{refus}\n{vote}"));
+        assert_eq!(montre(&[vote, refus]), montre(&[refus, vote]), "qui écrit le premier n'y change rien");
+        assert_eq!(montre(&[vote, vote]), vote);
     }
 
     #[test]

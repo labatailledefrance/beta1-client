@@ -20,7 +20,7 @@ pub struct MeteoCartePlugin;
 
 impl Plugin for MeteoCartePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, dessiner.after(crate::app::placer_camera).run_if(crate::app::jeu_ouvert));
+        app.add_systems(Update, dessiner.in_set(crate::etapes::EtapeImage::Scene).run_if(crate::app::jeu_ouvert));
     }
 }
 
