@@ -2,13 +2,14 @@
 # par seconde, vu de quatre hauteurs. Le résumé du job donne la durée d'une image et les systèmes les plus coûteux, monde et
 # rendu. Sans carte graphique : seul le travail du processeur se mesure. Les machines de GitHub ne se valent pas, et leurs
 # relevés ne se comparent pas : `main` se mesure à la suite sur la même, et le résumé commence par ce qui change.
+# L'artefact contient aussi `ordre.md` : les systèmes qui touchent la même donnée sans que rien ne les ordonne.
 name: banc
 
 on:
   workflow_dispatch:
   # Une PR qui le change le fait tourner.
   pull_request:
-    paths: [.github/workflows/banc.yml, essais/banc/**, src/app/essai/chrono.rs]
+    paths: [.github/workflows/banc.yml, essais/banc/**, src/app/essai/chrono.rs, src/app/essai/ordre.rs]
 
 permissions: {}
 
@@ -51,6 +52,12 @@ jobs:
           lscpu | sed -n 's/^Model name: *//p' > "$LBDF_BANC"
           echo >> "$LBDF_BANC"
           cargo test --profile banc --features chrono --locked le_combat_dans_brest_se_mesure -- --ignored --nocapture
+      - name: Systèmes sans ordre
+        env:
+          LBDF_ORDRE: ${{ runner.temp }}/ordre.md
+        run: |
+          cargo test --profile banc --features chrono --locked les_systemes_sans_ordre_se_relevent -- --ignored
+          grep '^## ' "$LBDF_ORDRE" >> "$GITHUB_STEP_SUMMARY"
       - if: github.ref != 'refs/heads/main'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,4 +89,5 @@ jobs:
             ${{ runner.temp }}/banc.md
             ${{ runner.temp }}/banc-main.md
             ${{ runner.temp }}/comparaison.md
+            ${{ runner.temp }}/ordre.md
           retention-days: 30
