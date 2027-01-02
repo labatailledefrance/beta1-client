@@ -245,6 +245,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::bassins::tests::{COURTS, escale};
     use crate::commandement::tests::{BREST, avec_navires, n, u};
+    use beta1_common::catalogue::Escale as TypeEscale;
     use beta1_common::geo::{Pos, TileId, ZONE_STRIDE};
     use beta1_common::protocol::{Attelage, EtatVehicule};
 

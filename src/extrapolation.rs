@@ -591,7 +591,7 @@ mod tests {
         let tick = 1014;
         let depart = 10.0 + 0.7;
         for t in [0.0f32, 0.02, 0.05] {
-            let age = h.age(depart + 0.03 + t, tick);
+            let age = (h.maintenant(depart + 0.03 + t).unwrap() - secondes(tick)) as f32;
             assert!((age - t).abs() < 0.005, "{age} au lieu de {t}");
         }
     }

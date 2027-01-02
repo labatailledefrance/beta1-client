@@ -364,7 +364,7 @@ mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_navires, n};
     use beta1_common::catalogue::{Arrivages, Contenu, TypeRessource};
-    use beta1_common::protocol::{ConteneurVue, EmballeVue, PositionVue, Sorte, TrainVue};
+    use beta1_common::protocol::{CaleVue, ConteneurVue, EmballeVue, PositionVue, Sorte, TrainVue};
 
     const A: Port = Port { categorie: 6, rang: 0 };
     const B: Port = Port { categorie: 6, rang: 3 };

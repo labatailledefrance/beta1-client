@@ -35,9 +35,4 @@ impl HorlogeServeur {
     pub fn maintenant(&self, local: f32) -> Option<f64> {
         self.decalage.map(|x| f64::from(local) - x)
     }
-
-    /// Âge (s) de l'état du `tick` à l'heure locale `local`.
-    pub fn age(&self, local: f32, tick: u64) -> f32 {
-        self.maintenant(local).map_or(0.0, |m| (m - secondes(tick)) as f32)
-    }
 }

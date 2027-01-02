@@ -87,9 +87,9 @@ mod voiles;
 mod zombies;
 
 pub(crate) use camera::*;
-pub(crate) use couches::*;
+use couches::*;
 pub use dessin::*;
-pub(crate) use ecrans::*;
+use ecrans::*;
 pub(crate) use roulages::pose_au_sol;
 pub(crate) use souris::*;
 
