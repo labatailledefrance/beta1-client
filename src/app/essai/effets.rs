@@ -2,6 +2,7 @@
 //! eux, et se rallument. Un pipeline refusé dans une seule de ces images arrêterait l'essai.
 
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use bevy::pbr::SsaoBindGroups;
 
 use super::*;
 use crate::effets::Miroir;
@@ -21,6 +22,12 @@ fn dessiner(b: &mut Banc, quand: &str, changer: impl Fn(&mut Graphismes)) {
 fn poses(b: &Banc) -> (bool, bool) {
     let mut q = b.monde().try_query_filtered::<(), (With<CameraPrincipale>, With<NormalPrepass>)>().unwrap();
     (b.monde().resource::<Miroir>().0, q.iter(b.monde()).count() == 1)
+}
+
+/// Les calculs de l'occlusion ambiante ont ce qu'il leur faut pour avoir lieu : sinon, Bevy les saute.
+fn occlusion(b: &Banc) -> bool {
+    let rendu = b.app.sub_app(RenderApp).world();
+    rendu.try_query::<&SsaoBindGroups>().is_some_and(|mut q| q.iter(rendu).count() > 0)
 }
 
 #[test]
@@ -46,9 +53,12 @@ fn chaque_effet_s_eteint_a_part_devant_le_port() {
         dessiner(&mut b, "ni effet ni passe pixel art", |g| g.pixel = false);
         dessiner(&mut b, "tout rallumé", |g| *g = Graphismes::default());
         assert_eq!(poses(&b), (true, true), "tout rallumé");
-        // Sur la carte, plus rien à refléter.
+        assert!(occlusion(&b), "le port");
+        // Sur la carte, plus rien à refléter ni à assombrir ; les normales restent, et les pipelines avec elles.
         b.regarder(PORT, 20.0, "la carte");
-        assert!(!b.monde().resource::<Miroir>().0, "la carte");
+        assert_eq!((poses(&b), occlusion(&b)), ((false, true), false), "la carte");
+        b.regarder(PORT, 0.2, "le port, au retour");
+        assert!(occlusion(&b), "le port, au retour");
         assert_eq!(donnees.absents(), Vec::<String>::new(), "fichiers demandés que la publication n'a pas");
     });
 }

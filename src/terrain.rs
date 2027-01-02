@@ -77,6 +77,7 @@ mod fin;
 mod herbage;
 mod maillage;
 mod maree;
+mod masque;
 mod reception;
 mod retouches;
 mod roussi;
@@ -92,6 +93,7 @@ use crateres::{Creuse, Tranchees};
 use decodage::{Decodage, Decodee};
 pub(crate) use eaux::{Cotiere, Etendue, PleineMer};
 pub(crate) use maillage::mesh;
+pub(crate) use masque::Regard;
 pub(crate) use retouches::{LieuxDits, MontrerMonuments, Retoucher, SituerLieux};
 pub(crate) use visee::Connu;
 
@@ -163,6 +165,8 @@ enum Tuile {
         /// Où la tile porte de la mer ([`eaux`]) : ses blocs de 100 m, et ses carreaux, si elle y vient.
         eaux: eaux::Eaux,
         etendue: Option<Arc<Etendue>>,
+        /// Ce que son relief cache de la mer ([`masque`]).
+        masque: masque::Masque,
         /// Commune de chaque case de 10 m (absente : la tile n'a pas de carte des communes).
         communes: Option<Box<Communes10m>>,
         /// Occupation du sol à 2 m (P-27 : la prévision de l'allumage nucléaire en tire le
@@ -189,7 +193,8 @@ impl Tuile {
     fn prete(mut d: Decodee, departement: usize) -> Tuile {
         Tuile::Prete {
             eaux: eaux::Eaux::new(d.occupation.as_deref(), &d.estran),
-            etendue: eaux::etendue(d.occupation.as_deref(), &d.estran),
+            etendue: d.etendue,
+            masque: d.masque,
             herbeuses: herbage::herbeuses(&d.classes),
             sol: Arc::new(d.sol),
             niveau: None,

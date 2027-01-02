@@ -4,6 +4,11 @@
 //! Le miroir est au niveau de la marée ([`Terrain::niveau_mer`]), sans la houle. Il
 //! coûte presque un second rendu du monde, d'où ses limites : 1024 × 576, des objets à moins de [`PORTEE`] m, ni ombre portée,
 //! ni prépasse, ni nuages volumétriques, rien de très haut, et la seule partie de l'écran où se voit la mer.
+//!
+//! Il s'éteint sans mer dans le champ, et quand le relief la cache toute, c'est sûr ([`Terrain::mer_cachee`]) ; au moindre
+//! doute il reste allumé, et se rallume à l'image même où elle peut se voir.
+
+use std::f32::consts::PI;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraProjection, CameraUpdateSystems, RenderTarget, SubCameraView, Viewport};
@@ -16,9 +21,10 @@ use bevy::render::render_resource::TextureFormat;
 
 use crate::app::{CALQUE_MONDE, CameraPrincipale, VueRes};
 use crate::effets::{self, Refleter};
+use crate::houle::Houle;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
-use crate::terrain::Terrain;
+use crate::terrain::{Regard, Terrain};
 
 /// Taille du reflet (pixels) : les vagues en brouillent les détails.
 const TAILLE: UVec2 = UVec2::new(1024, 576);
@@ -32,6 +38,12 @@ const DESSUS: f32 = 0.05;
 const MARGE: f32 = 0.06;
 /// Le cadre du reflet s'arrondit à ce nombre de pixels.
 const PAS: f32 = 32.0;
+/// Une fois la mer vue, le miroir reste allumé au moins ce temps (s), sans rien chercher : il ne clignote pas.
+const GARDE: f32 = 1.0;
+/// Temps (s) où il se dessine quoi qu'il arrive, la première fois : ses pipelines se compilent avant qu'on l'attende.
+const CHAUFFE: f32 = 10.0;
+/// Marge (rad) autour de ce que voit la caméra, quand on y cherche la mer.
+const ECART: f32 = 0.02;
 
 /// La caméra du reflet.
 #[derive(Component)]
@@ -119,6 +131,47 @@ fn cadrer(r: Rect) -> (Viewport, Mat4) {
     (vue, cadrage)
 }
 
+/// Azimuts (rad, depuis l'est, sens direct) entre lesquels voit une caméra : tout le tour si elle voit d'aplomb.
+fn azimuts(camera: &Transform, p: &PerspectiveProjection) -> [f32; 2] {
+    let haut = (p.fov / 2.0).tan();
+    let large = haut * p.aspect_ratio;
+    let voit = |d: Vec3| {
+        let d = camera.rotation.inverse() * d;
+        d.z < 0.0 && d.x.abs() <= -1.05 * large * d.z && d.y.abs() <= -1.05 * haut * d.z
+    };
+    if voit(Vec3::Z) || voit(Vec3::NEG_Z) {
+        return [-PI, PI];
+    }
+    // Sans la verticale, ce qu'elle voit tient dans moins d'un demi-tour, entre deux coins de l'image.
+    let au_sol = |x: f32, y: f32| (camera.rotation * Vec3::new(x * large, y * haut, -1.0)).xy();
+    let devant = au_sol(0.0, 0.0);
+    let coins = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| devant.angle_to(au_sol(x, y)));
+    let (droite, gauche) = coins.iter().fold((0.0_f32, 0.0_f32), |(a, b), c| (a.min(*c), b.max(*c)));
+    [droite - ECART, gauche + ECART].map(|a| devant.to_angle() + a)
+}
+
+/// Temps (s) avant de chercher si le relief cache la mer.
+struct Guet(f32);
+
+impl Default for Guet {
+    fn default() -> Guet {
+        Guet(CHAUFFE)
+    }
+}
+
+impl Guet {
+    /// La mer est dans le champ, `dt` s après la dernière image : le miroir peut s'éteindre, `cachee` en est sûr.
+    fn eteindre(&mut self, dt: f32, cachee: impl FnOnce() -> bool) -> bool {
+        self.0 -= dt;
+        if self.0 > 0.0 {
+            return false;
+        }
+        let cachee = cachee();
+        self.0 = if cachee { 0.0 } else { GARDE };
+        cachee
+    }
+}
+
 fn creer(mut commands: Commands) {
     commands.spawn((
         CameraMiroir,
@@ -150,7 +203,8 @@ type Reflet<'w, 's> = Query<
 
 /// Place le miroir sous la caméra du joueur, ou l'éteint.
 fn suivre(
-    (g, vue, terrain): (Res<Graphismes>, Res<VueRes>, Res<Terrain>),
+    (g, vue, terrain, houle): (Res<Graphismes>, Res<VueRes>, Res<Terrain>, Res<Houle>),
+    (temps, mut guet): (Res<Time>, Local<Guet>),
     fenetres: Query<&Window>,
     principale: Principale,
     mut reflet: Reflet,
@@ -168,7 +222,16 @@ fn suivre(
             (Vec3::new(x, y, terrain.niveau_mer()), demi)
         });
         let eau = cadre(p.get_clip_from_view() * oeil.to_matrix().inverse(), nappes)?;
-        Some((oeil, p, brouillard, eau))
+        let [x, y, z] = oeil.translation.into();
+        let regard = || Regard {
+            oeil: v.position([x, y]),
+            z,
+            proche: p.near,
+            azimuts: azimuts(oeil, p),
+            mer: houle.sommet().max(terrain.niveau_mer()),
+        };
+        let cachee = guet.eteindre(temps.delta_secs(), || terrain.mer_cachee(&regard()));
+        (!cachee).then_some((oeil, p, brouillard, eau))
     });
     if camera.is_active != vu.is_some() {
         camera.is_active = vu.is_some();
@@ -244,6 +307,47 @@ mod tests {
             assert!((0.0..=1.0).contains(&vu(&sous, &coupee, haut).z), "{}", vu(&sous, &coupee, haut));
             assert!(vu(&sous, &coupee, bas).z > 1.0, "{}", vu(&sous, &coupee, bas));
         }
+    }
+
+    #[test]
+    fn la_mer_se_cherche_dans_tout_le_champ() {
+        let p = PerspectiveProjection { aspect_ratio: 16.0 / 9.0, ..default() };
+        let vers = |but: Vec3| azimuts(&Transform::from_xyz(0.0, 0.0, 100.0).looking_at(but, Vec3::Z), &p);
+        // À l'horizon : le champ en largeur, de part et d'autre du nord.
+        let demi = ((p.fov / 2.0).tan() * p.aspect_ratio).atan() + ECART;
+        let [a, b] = vers(Vec3::new(0.0, 500.0, 100.0));
+        assert!((a - (PI / 2.0 - demi)).abs() < 1e-3 && (b - (PI / 2.0 + demi)).abs() < 1e-3, "{a} {b}");
+        // Plus bas, le bas de l'image voit plus large ; d'aplomb, tout le tour.
+        let [c, d] = vers(Vec3::new(0.0, 100.0, 0.0));
+        assert!(c < a && d > b && d - c < PI, "{c} {d}");
+        assert_eq!(vers(Vec3::new(0.0, 20.0, 0.0)), [-PI, PI]);
+        // Vers l'ouest, où l'azimut passe de π à −π : d'un seul tenant.
+        let [a, b] = vers(Vec3::new(-500.0, 0.0, 100.0));
+        assert!((b - a - 2.0 * demi).abs() < 1e-3, "{a} {b}");
+        // Chaque point que voit la caméra est entre les deux.
+        let camera = Transform::from_xyz(0.0, 0.0, 100.0).looking_at(Vec3::new(80.0, 30.0, 20.0), Vec3::Z);
+        let ([a, b], clip) = (azimuts(&camera, &p), p.get_clip_from_view() * camera.to_matrix().inverse());
+        let mut vus = 0;
+        for k in 0..10_000 {
+            let sol = Vec2::new((k % 100) as f32 * 8.0 - 400.0, (k / 100) as f32 * 8.0 - 400.0);
+            let q = clip * sol.extend(0.0).extend(1.0);
+            if q.w > 0.0 && q.x.abs() <= q.w && q.y.abs() <= q.w {
+                let tour = (sol.to_angle() - a).rem_euclid(2.0 * PI);
+                assert!(tour <= b - a, "{sol} hors de {a} à {b}");
+                vus += 1;
+            }
+        }
+        assert!(vus > 100, "{vus}");
+    }
+
+    #[test]
+    fn le_miroir_ne_s_eteint_que_sur_une_certitude() {
+        let mut g = Guet::default();
+        assert!(!g.eteindre(CHAUFFE / 2.0, || unreachable!("ses pipelines se compilent")));
+        assert!(g.eteindre(CHAUFFE, || true), "cachée");
+        assert!(!g.eteindre(0.01, || false), "à l'image où elle se montre");
+        assert!(!g.eteindre(GARDE / 2.0, || unreachable!("il reste allumé")));
+        assert!(g.eteindre(GARDE, || true));
     }
 
     #[test]

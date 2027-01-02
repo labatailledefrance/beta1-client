@@ -331,7 +331,13 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     });
     app.add_plugins((
         (moteur, EtapesPlugin),
-        (crate::effets::EffetsPlugin, crate::bloom::BloomPlugin, crate::reflets::RefletsPlugin, RenduPlugin),
+        (
+            crate::effets::EffetsPlugin,
+            crate::occlusion::OcclusionPlugin,
+            crate::bloom::BloomPlugin,
+            crate::reflets::RefletsPlugin,
+            RenduPlugin,
+        ),
         (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin, PavillonsPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
         (crate::vehicules::VehiculesPlugin, trains::TrainsPlugin, jets::JetsPlugin),

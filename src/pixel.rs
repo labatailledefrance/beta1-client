@@ -24,6 +24,19 @@ use crate::houle::Houle;
 use crate::options::Graphismes;
 use crate::plein_ecran::{self, PasseUnique};
 
+/// Couleurs d'une palette au plus : un bit chacune dans une case de la grille.
+const COULEURS: usize = 64;
+/// Poids de chaque axe (L, a, b) dans l'écart de deux couleurs, comme `ecart` du shader.
+const POIDS: Vec3 = Vec3::new(1.0, 1.7, 1.7);
+/// Grille de l'espace OKLab, mis à l'échelle de [`POIDS`] : son premier coin, le dernier, et ses cases par axe. Toutes les
+/// couleurs d'un écran y tiennent ; une autre, on la compare à toute la palette.
+const COINS: [Vec3; 2] = [Vec3::new(-0.01, -0.42, -0.54), Vec3::new(1.01, 0.48, 0.35)];
+const CASES: UVec3 = UVec3::new(16, 12, 12);
+/// Vecteurs qui en portent les candidates : deux cases chacun.
+const VECTEURS: usize = (CASES.x * CASES.y * CASES.z) as usize / 2;
+/// Marge autour d'une case, et sur un écart au carré : plus que les arrondis du shader.
+const MARGE: f32 = 1e-4;
+
 /// Réglages de la passe, en uniformes.
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
 #[extract_app(RenderApp)]
@@ -32,8 +45,9 @@ pub struct Pixel {
     pub r: Vec4,
     /// Plan proche de la caméra (profondeur → distance), nombre de couleurs, force de la palette, niveau de la mer (m).
     pub s: Vec4,
-    /// Palette en OKLab.
-    pub lab: [Vec4; 64],
+    /// Palette en OKLab, et le tri de ses couleurs ([`trier`]) : l'un ne change pas sans l'autre ([`Pixel::peindre`]).
+    lab: [Vec4; COULEURS],
+    candidates: [UVec4; VECTEURS],
     /// Matrice clip → monde (repère du rendu).
     pub monde_de_clip: Mat4,
     /// Brouillard de guerre : coin sud-ouest de ses tiles (m, repère du rendu), force (0..1). Puis de combien la houle
@@ -94,23 +108,58 @@ fn oklab(h: u32) -> Vec4 {
     )
 }
 
+/// Pour chaque case de la grille, un bit par couleur de la palette `lab` qui peut être la plus proche d'un point de la case :
+/// la passe n'essaie que celles-là, environ cinq au lieu de cinquante-sept.
+///
+/// Une couleur est écartée si une autre, la même pour toute la case, est plus proche de chacun de ses points. C'est exact,
+/// sans rien échantillonner : la différence des deux écarts au carré est affine, son minimum sur la case est à un coin.
+fn trier(lab: &[Vec4]) -> [UVec4; VECTEURS] {
+    let couleurs: Vec<Vec3> = lab.iter().map(|c| c.truncate() * POIDS).collect();
+    let cote = (COINS[1] - COINS[0]) / CASES.as_vec3();
+    let case = |k: u32| {
+        let (i, j, l) = (k % CASES.x, k / CASES.x % CASES.y, k / (CASES.x * CASES.y));
+        let bas = COINS[0] + UVec3::new(i, j, l).as_vec3() * cote - MARGE;
+        let haut = bas + cote + 2.0 * MARGE;
+        // De combien `q` est plus proche que `p`, au moins, en tout point de la case.
+        let avance = |p: Vec3, q: Vec3| {
+            let pente = 2.0 * (q - p);
+            p.length_squared() - q.length_squared() + (pente * bas).min(pente * haut).element_sum()
+        };
+        let gagne = |p: Vec3| couleurs.iter().all(|q| avance(p, *q) <= MARGE);
+        couleurs.iter().enumerate().filter(|(_, p)| gagne(**p)).fold(0u64, |bits, (n, _)| bits | 1 << n)
+    };
+    // Deux cases par vecteur : les 32 premières couleurs, puis les autres.
+    std::array::from_fn(|k| {
+        let [a, b] = [2 * k as u32, 2 * k as u32 + 1].map(case);
+        UVec4::new(a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32)
+    })
+}
+
 impl Pixel {
+    /// Prend cette palette (sRGB), et trie ses couleurs.
+    fn peindre(&mut self, palette: &[u32]) {
+        assert!(palette.len() <= COULEURS, "{} couleurs", palette.len());
+        for (lab, c) in self.lab.iter_mut().zip(palette) {
+            *lab = oklab(*c);
+        }
+        self.s.y = palette.len() as f32;
+        self.candidates = trier(&self.lab[..palette.len()]);
+    }
+
     /// Réglages retenus (E-01) : palette, pixel de 1, contours à moitié, sans tramage.
     pub fn retenu(proche: f32) -> Pixel {
-        let mut lab = [Vec4::ZERO; 64];
-        for (k, c) in PALETTE.iter().enumerate() {
-            lab[k] = oklab(*c);
-        }
         let mut p = Pixel {
             r: Vec4::X,
-            s: Vec4::new(proche, PALETTE.len() as f32, FORCE, 0.0),
-            lab,
+            s: Vec4::new(proche, 0.0, FORCE, 0.0),
+            lab: [Vec4::ZERO; COULEURS],
+            candidates: [UVec4::ZERO; VECTEURS],
             monde_de_clip: Mat4::IDENTITY,
             voile: Vec4::ZERO,
             grisees: [UVec4::ZERO; 8],
             brume: Vec4::ZERO,
             echelle: Vec4::X * 100.0,
         };
+        p.peindre(PALETTE);
         p.embrumer(None, &Mat4::IDENTITY);
         p.choisir(true, 1);
         p
@@ -199,6 +248,104 @@ mod tests {
         let reglages = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Reglages")).unwrap().1;
         let naga::TypeInner::Struct { span, .. } = reglages.inner else { panic!("{reglages:?}") };
         assert_eq!(u64::from(span), Pixel::min_size().get());
+    }
+
+    /// `ecart` du shader.
+    fn ecart(p: &Pixel, c: Vec3, i: usize) -> f32 {
+        let e = (c - p.lab[i].truncate()) * POIDS;
+        e.dot(e)
+    }
+
+    /// La couleur la plus proche parmi toutes : la première de la palette, à égalité (`proches` du shader).
+    fn de_toutes(p: &Pixel, c: Vec3) -> usize {
+        (1..p.s.y as usize).fold(0, |b, i| if ecart(p, c, i) < ecart(p, c, b) { i } else { b })
+    }
+
+    /// Place de la couleur `c` (OKLab) dans la grille, en cases.
+    fn place(c: Vec3) -> Vec3 {
+        (c * POIDS - COINS[0]) / (COINS[1] - COINS[0]) * CASES.as_vec3()
+    }
+
+    /// Parmi les candidates de sa case (`proche` du shader) ; `None` hors de la grille. Puis leur nombre.
+    fn des_candidates(p: &Pixel, c: Vec3) -> Option<(usize, u32)> {
+        let q = place(c);
+        if q.min_element() < 0.0 || q.cmpge(CASES.as_vec3()).any() {
+            return None;
+        }
+        let q = q.as_uvec3();
+        let k = (q.z * CASES.y + q.y) * CASES.x + q.x;
+        let v = p.candidates[k as usize / 2];
+        let [a, b] = if k.is_multiple_of(2) { [v.x, v.y] } else { [v.z, v.w] };
+        let bits = u64::from(a) | u64::from(b) << 32;
+        let mut essayees = (0..COULEURS).filter(|i| bits >> i & 1 == 1);
+        let premiere = essayees.next().unwrap_or_else(|| panic!("case {q} vide"));
+        let proche = essayees.fold(premiere, |b, i| if ecart(p, c, i) < ecart(p, c, b) { i } else { b });
+        Some((proche, bits.count_ones()))
+    }
+
+    /// La même couleur que la recherche complète, sur toute la grille, aux bords et aux coins de ses cases, à un arrondi près
+    /// de part et d'autre, et sur un échantillon serré des couleurs de l'écran.
+    #[test]
+    fn les_candidates_donnent_la_couleur_de_la_recherche_complete() {
+        let mut p = Pixel::retenu(0.5);
+        let mut graine = 1u32;
+        let mut tirer = || {
+            graine = graine.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (graine >> 8) as f32 / (1 << 24) as f32
+        };
+        let point = |q: Vec3| (COINS[0] + q / CASES.as_vec3() * (COINS[1] - COINS[0])) / POIDS;
+        let verifier = |p: &Pixel, c: Vec3| {
+            let essayee = des_candidates(p, c);
+            assert!(essayee.is_none_or(|(i, _)| i == de_toutes(p, c)), "{c} : {essayee:?}, {}", de_toutes(p, c));
+            essayee.map(|(_, n)| n)
+        };
+        // Les couleurs de l'écran, une sur quatre par canal : toutes dans la grille.
+        let (mut essais, mut n) = (0, 0);
+        for k in 0..64u32.pow(3) {
+            let h = [k % 64, k / 64 % 64, k / 4096].map(|x| x * 255 / 63);
+            let c = oklab(h[0] << 16 | h[1] << 8 | h[2]).truncate();
+            essais += verifier(&p, c).unwrap_or_else(|| panic!("{h:?} hors de la grille"));
+            n += 1;
+        }
+        assert!(essais < 6 * n, "{} candidates par couleur", essais as f32 / n as f32);
+        // Partout dans la grille, puis à ses bords : un axe, deux ou trois sur la limite de deux cases.
+        for _ in 0..200_000 {
+            verifier(&p, point(Vec3::new(tirer(), tirer(), tirer()) * CASES.as_vec3()));
+        }
+        for k in 0..100_000 {
+            let q = Vec3::new(tirer(), tirer(), tirer()) * CASES.as_vec3();
+            let bord = |axe: u32, x: f32| if (k % 7 + 1) >> axe & 1 == 1 { x.round() } else { x };
+            let c = point(Vec3::new(bord(0, q.x), bord(1, q.y), bord(2, q.z)));
+            for c in [c, c.map(f32::next_up), c.map(f32::next_down)] {
+                verifier(&p, c);
+            }
+        }
+        // Une couleur à égale distance de deux autres garde le même départage.
+        for k in 0..PALETTE.len() * PALETTE.len() {
+            let (a, b) = (p.lab[k % PALETTE.len()], p.lab[k / PALETTE.len()]);
+            verifier(&p, ((a + b) / 2.0).truncate());
+        }
+        // Une autre palette : ses candidates la suivent.
+        p.peindre(&[0x000000, 0xffffff, 0xff0000, 0xff0000, 0x00ff00]);
+        for _ in 0..20_000 {
+            verifier(&p, point(Vec3::new(tirer(), tirer(), tirer()) * CASES.as_vec3()));
+        }
+    }
+
+    /// Les nombres de la grille, écrits aussi dans le shader.
+    #[test]
+    fn le_shader_lit_la_meme_grille() {
+        let source = include_str!("shaders/pixel.wesl");
+        let v = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        for x in [
+            format!("const POIDS = {};", v(POIDS)),
+            format!("const COIN = {};", v(COINS[0])),
+            format!("const BOUT = {};", v(COINS[1])),
+            format!("const CASES = {};", v(CASES.as_vec3())),
+            format!("candidates: array<vec4<u32>, {VECTEURS}>,"),
+        ] {
+            assert!(source.contains(&x), "{x}");
+        }
     }
 
     #[test]

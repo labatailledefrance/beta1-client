@@ -15,7 +15,9 @@ use beta1_common::tile::{self, SectionId, Tile, passage, relief as rel};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
+use super::eaux::{self, Etendue};
 use super::epaves::Semees;
+use super::masque::Masque;
 use super::retouches::LieuxDits;
 use super::{Communes10m, Terrain, Tuile, attendue};
 use crate::app::{Mode, ServeurRes, StateRes};
@@ -52,6 +54,9 @@ pub(super) struct Decodee {
     pub revetements: Vec<Revetement>,
     /// Estran : (case, altitude en cm), par altitude.
     pub estran: Vec<(u32, i32)>,
+    /// Où la mer vient dans la tile, et ce que le relief en cache.
+    pub etendue: Option<Arc<Etendue>>,
+    pub masque: Masque,
     pub communes: Option<Communes10m>,
     /// Occupation du sol à 2 m.
     pub occupation: Option<Vec<u8>>,
@@ -277,6 +282,8 @@ fn decoder(
         (Some(o), Some(p), Some(h)) => passage::estran(o, p, &r, h),
         _ => Vec::new(),
     };
+    let etendue = eaux::etendue(occ, &estran);
+    let masque = Masque::new(&sol, etendue.as_deref());
     let (pistes, revetements) = (piste::pistes(&lieux), tarmac::des_lieux(&lieux));
     let communes = section(&t, SectionId::Communes, sections::communes).map(|c| Communes10m::new(&c));
     Ok(Some(Decodee {
@@ -289,6 +296,8 @@ fn decoder(
         pistes,
         revetements,
         estran,
+        etendue,
+        masque,
         communes,
         occupation,
         routes,
