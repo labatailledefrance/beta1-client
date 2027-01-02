@@ -12,6 +12,8 @@ struct Reglages {
     // proche, nombre de couleurs, force de la palette, niveau de la mer (m)
     s: vec4<f32>,
     lab: array<vec4<f32>, 64>,
+    // par case de la grille, un bit par couleur qui peut être la plus proche (`pixel::trier`) ; deux cases par vecteur
+    candidates: array<vec4<u32>, 1152>,
     // clip → monde (repère du rendu)
     monde_de_clip: mat4x4<f32>,
     // brouillard de guerre : coin sud-ouest de ses tiles (m), force (0..1) ; hauteur de la houle (m), 0 si la mer est plate
@@ -34,15 +36,46 @@ fn rgb(c: vec3<f32>) -> vec3<f32> {
     let l = l0 * l0 * l0;
     return vec3(dot(l, vec3(4.0767416621, -3.3077115913, 0.2309699292)), dot(l, vec3(-1.2684380046, 2.6097574011, -0.3413193965)), dot(l, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
 }
+// Poids de chaque axe (L, a, b) dans l'écart de deux couleurs ; grille de cet espace mis à l'échelle (`pixel.rs`).
+const POIDS = vec3<f32>(1.0, 1.7, 1.7);
+const COIN = vec3<f32>(-0.01, -0.42, -0.54);
+const BOUT = vec3<f32>(1.01, 0.48, 0.35);
+const CASES = vec3<f32>(16.0, 12.0, 12.0);
+
+// Écart au carré de la couleur `c` à celle de rang `i` dans la palette.
+fn ecart(c: vec3<f32>, i: i32) -> f32 {
+    let e = (c - u.lab[i].xyz) * POIDS;
+    return dot(e, e);
+}
 // Les deux couleurs de palette les plus proches.
 fn proches(c: vec3<f32>) -> vec4<f32> {
     var b1 = 0; var b2 = 0; var d1 = 1e9; var d2 = 1e9;
     for (var i = 0; i < i32(u.s.y); i++) {
-        let e = (c - u.lab[i].xyz) * vec3(1.0, 1.7, 1.7);
-        let d = dot(e, e);
+        let d = ecart(c, i);
         if d < d1 { d2 = d1; b2 = b1; d1 = d; b1 = i; } else if d < d2 { d2 = d; b2 = i; }
     }
     return vec4(f32(b1), f32(b2), sqrt(d1), sqrt(d2));
+}
+// La couleur de palette la plus proche, la même que `proches` : seules celles qui peuvent l'être dans la case de `c` sont
+// essayées, dans l'ordre de la palette.
+fn proche(c: vec3<f32>) -> i32 {
+    let q = (c * POIDS - COIN) / (BOUT - COIN) * CASES;
+    if !(all(q >= vec3(0.0)) && all(q < CASES)) { return i32(proches(c).x); }
+    let n = vec3<u32>(q);
+    let k = (n.z * u32(CASES.y) + n.y) * u32(CASES.x) + n.x;
+    let deux = u.candidates[k / 2u];
+    let bits = select(deux.zw, deux.xy, (k & 1u) == 0u);
+    var b = 0; var d = 1e9;
+    for (var moitie = 0; moitie < 2; moitie++) {
+        var reste = bits[moitie];
+        while reste != 0u {
+            let i = moitie * 32 + i32(firstTrailingBit(reste));
+            reste &= reste - 1u;
+            let e = ecart(c, i);
+            if e < d { d = e; b = i; }
+        }
+    }
+    return b;
 }
 // Taille (px) du monde dans l'image.
 fn monde() -> vec2<i32> {
@@ -144,7 +177,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             c = u.lab[select(i32(p.x), i32(p.y), seuil < u.r.w * p.z / max(p.z + p.w, 1e-5))].xyz;
         } else {
             var id: array<i32, 4>;
-            for (var i = 0; i < m; i++) { id[i] = i32(proches(e[i]).x); }
+            for (var i = 0; i < m; i++) { id[i] = proche(e[i]); }
             var best = id[0]; var score = 0;
             for (var i = 0; i < m; i++) {
                 var k = 0;

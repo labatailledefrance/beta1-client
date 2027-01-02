@@ -229,6 +229,8 @@ mod mesure;
 /// Couche de la météo du territoire, sur la carte.
 mod meteo_carte;
 pub mod nucleaire;
+/// Repos de l'occlusion ambiante, sur la carte.
+mod occlusion;
 /// Étiquettes des bâtiments occupés.
 mod occupes;
 /// Foudre et tonnerre.

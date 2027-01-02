@@ -242,6 +242,13 @@ impl Houle {
         [self.niveau, if self.agitee() { self.hauteur } else { 0.0 }]
     }
 
+    /// Altitude (m) que la mer ne dépasse nulle part. Les crêtes de seize vagues ensemble font au plus √2 fois leur hauteur
+    /// significative (Cauchy-Schwarz), et leur pointe ([`CRETE`]) moins de 0,6 fois ; puis le ressac (`mer_sommets.wesl`).
+    pub(crate) fn sommet(&self) -> f32 {
+        let [niveau, hauteur] = self.tranche();
+        niveau + 2.0 * hauteur + 0.05
+    }
+
     /// La surface bouge-t-elle ?
     pub(crate) fn agitee(&self) -> bool {
         !self.ondes.is_empty()
@@ -332,6 +339,7 @@ mod tests {
             assert!((4.0 * ecart / vagues - 1.0).abs() < 0.25, "{vagues} m : {}", 4.0 * ecart);
             assert!(moyenne.abs() < 0.1 * vagues, "{moyenne}");
             let (creux, crete) = (z.iter().copied().fold(0.0, f32::min), z.iter().copied().fold(0.0, f32::max));
+            assert!(crete <= h.sommet(), "{crete} dépasse {}", h.sommet());
             assert!(crete > -creux, "des crêtes plus hautes que les creux ne sont profonds : {crete} {creux}");
         }
         assert!(!mer(0.05).agitee());
