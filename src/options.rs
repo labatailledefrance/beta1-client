@@ -686,6 +686,11 @@ fn oui(b: bool) -> &'static str {
 }
 
 impl Graphismes {
+    /// Bâtiments proches en détail : part de leur portée, triangles au plus.
+    pub fn detail_batiments(&self) -> (f32, usize) {
+        DETAILS[usize::from(self.detail.min(3))]
+    }
+
     /// Ramené dans ses bornes.
     pub fn borne(mut self) -> Graphismes {
         let pas = |v: f32, (min, max, p): (f32, f32, f32)| ((v.clamp(min, max) / p).round() * p).clamp(min, max);
@@ -799,7 +804,7 @@ impl Graphismes {
 
     /// Distance où une maison se montre en détail (m), pour le menu ; 0 : jamais.
     pub fn detail_m(&self) -> u32 {
-        (DETAILS[usize::from(self.detail.min(3))].0 * 300.0).round() as u32
+        (self.detail_batiments().0 * 300.0).round() as u32
     }
 
     /// Distance où le mobilier et les panneaux des rues se montrent (m) ; 0 : jamais.
@@ -895,7 +900,8 @@ impl Volumes {
     }
 }
 
-/// Distances de rendu en cours, lues par le relief, le bâti et les arbres à chaque image.
+/// Réglages que lisent aussi la logique pure (relief, arbres, modèles) et les tâches de fond (maillage, textures), qui n'ont
+/// pas la ressource [`Graphismes`] ; ce que seuls des systèmes lisent reste dans elle. Distances de rendu en cours.
 static RELIEF_M: AtomicU32 = AtomicU32::new(0);
 /// Un si le relief lointain est coupé.
 static SANS_LOINTAIN: AtomicU32 = AtomicU32::new(0);
@@ -905,8 +911,6 @@ static FINESSE: AtomicU32 = AtomicU32::new(0);
 static MATIERES: OnceLock<bool> = OnceLock::new();
 static ARBRES_M: AtomicU32 = AtomicU32::new(0);
 static BATIMENTS: AtomicU32 = AtomicU32::new(0);
-/// Réglage du détail plus un ; 0 : pas encore publié.
-static DETAIL: AtomicU32 = AtomicU32::new(0);
 /// Détail des modèles plus un ; 0 : pas encore publié.
 static MODELES: AtomicU32 = AtomicU32::new(0);
 /// Niveaux de mipmaps retirés aux textures des modèles.
@@ -920,7 +924,6 @@ pub fn publier(g: &Graphismes) {
     SANS_LOINTAIN.store(u32::from(!g.lointain), Ordering::Relaxed);
     ARBRES_M.store((g.arbres * 1000.0).to_bits(), Ordering::Relaxed);
     BATIMENTS.store(u32::from(g.batiments), Ordering::Relaxed);
-    DETAIL.store(u32::from(g.detail) + 1, Ordering::Relaxed);
     MODELES.store(u32::from(g.modeles) + 1, Ordering::Relaxed);
     REDUCTION.store(2 - u32::from(g.textures.min(2)), Ordering::Relaxed);
 }
@@ -967,12 +970,6 @@ pub fn niveau_batiments() -> u8 {
         0 => Graphismes::default().batiments,
         n => n.clamp(1, 3) as u8,
     }
-}
-
-/// Bâtiments proches en détail : part de leur portée, triangles au plus.
-pub fn detail_batiments() -> (f32, usize) {
-    let n = DETAIL.load(Ordering::Relaxed).checked_sub(1).unwrap_or(u32::from(Graphismes::default().detail));
-    DETAILS[n.min(3) as usize]
 }
 
 /// Compile les shaders d'un matériau pour des surfaces unies, si le joueur en veut.

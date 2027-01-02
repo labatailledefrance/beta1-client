@@ -14,6 +14,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
 
+use crate::extrapolation::PESANTEUR;
 use crate::vue::lisse;
 
 mod abri;
@@ -27,7 +28,7 @@ const DIRECTIONS: usize = 12;
 /// Vagues dessinées ensemble au plus : quatre directions autour du vent, par longueur.
 const ONDES: usize = 16;
 /// La mer se répète tous les tant de mètres : le côté d'une tile.
-const MOTIF: f32 = 1000.0;
+const MOTIF: f32 = beta1_common::geo::TILE_SIZE;
 /// Demi-ouverture (rad) de l'éventail des vagues autour du vent.
 const EVENTAIL: f32 = PI / 3.0;
 /// Longueur (m) des vagues les plus fortes d'une mer de 1 m ; elle grandit comme la racine de leur hauteur.
@@ -44,8 +45,6 @@ const INERTIE: f32 = 8.0;
 const FOND: Vec2 = Vec2::new(1.0, 0.0);
 /// Part de la vitesse des vagues que garde le mode épilepsie, comme celles d'`eau.wesl`.
 const LENTEUR: f32 = 0.4;
-/// Pesanteur (m/s²).
-const G: f32 = 9.81;
 
 /// Pas (m) de la carte de l'agitation, une division du côté d'une tile, et nœuds par côté.
 pub(crate) const PAS: f32 = 20.0;
@@ -99,7 +98,7 @@ fn ondes(hauteur: f32, vent: Vec2, t: f64) -> Vec<Onde> {
             let part = (1.5 * ecart).cos().powi(2) / 2.0;
             let n = (Vec2::from_angle(angle) * MOTIF / longueur).round() * TAU / MOTIF;
             // Vitesse d'une vague en eau profonde.
-            let tours = f64::from((G * n.length()).sqrt()) * t / std::f64::consts::TAU;
+            let tours = f64::from((PESANTEUR * n.length()).sqrt()) * t / std::f64::consts::TAU;
             let phase = (tours.fract() as f32 + tirage(DIRECTIONS * i + d)) * TAU;
             v.push(Onde { n, a: (2.0 * energie * force / total * part).sqrt(), phase });
         }
@@ -406,6 +405,12 @@ mod tests {
         assert!(((p - milieu - Vec3::Z).length() - (avion - milieu).length()).abs() < 1e-3);
         let (p, penche) = f.emporter(milieu, avion, 0.0);
         assert!(p.distance(avion) < 1e-4 && penche.angle_between(Quat::IDENTITY) < 1e-3, "il a décollé : {p}");
+    }
+
+    /// Les petites vagues du shader vont à la vitesse de celles d'ici : il écrit la pesanteur en toutes lettres.
+    #[test]
+    fn le_shader_de_l_eau_a_la_meme_pesanteur() {
+        assert!(include_str!("shaders/eau.wesl").contains(&format!("sqrt({PESANTEUR} * l)")));
     }
 
     #[test]

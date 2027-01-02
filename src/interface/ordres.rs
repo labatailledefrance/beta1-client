@@ -22,6 +22,7 @@ use crate::commandement::{self, Ordre};
 use crate::options::elements::Element;
 use crate::pistes::{self, Choisi};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::transport::ALarguer;
 
@@ -225,7 +226,7 @@ pub(super) fn ordres(
     (state, accostages): (Res<StateRes>, Res<Accostages>),
     (sel, mut saisie, tir): (Res<SelectionRes>, ResMut<SaisieOrdre>, Res<super::tir::ReglageTir>),
     souris: Res<ButtonInput<MouseButton>>,
-    mut toast: ResMut<Toast>,
+    (mut toast, mut retours): (ResMut<Toast>, MessageWriter<Retour>),
     mut patrouillage: ResMut<Patrouillage>,
     mut boutons: Query<(&BoutonOrdre, &RelativeCursorPosition, &mut BackgroundColor, &mut BorderColor)>,
     mut bulle: Query<(&mut Node, &Children), With<Bulle>>,
@@ -268,7 +269,14 @@ pub(super) fn ordres(
         return;
     }
     let Some((o, Ok(()))) = survol else { return };
-    commander(o, &choix, &accostages, connection.as_deref(), (&mut saisie, &mut patrouillage), &mut toast);
+    commander(
+        o,
+        &choix,
+        &accostages,
+        connection.as_deref(),
+        (&mut saisie, &mut patrouillage),
+        (&mut toast, &mut retours),
+    );
 }
 
 /// Clic sur le bouton de l'ordre `o` : il part, ou attend ce qu'il lui faut encore.
@@ -278,7 +286,7 @@ fn commander(
     accostages: &Accostages,
     connection: Option<&Connection>,
     (saisie, patrouillage): (&mut SaisieOrdre, &mut Patrouillage),
-    toast: &mut Toast,
+    (toast, retours): (&mut Toast, &mut MessageWriter<Retour>),
 ) {
     let (s, sel) = (choix.s, choix.sel);
     match o {
@@ -290,7 +298,7 @@ fn commander(
             let tous = avions.len() == sel.selection.0.len();
             let formation = if tous { formation_choisie(s, sel) } else { None };
             saisie.abandonner();
-            envoyer(connection, pistes::decoller(&avions, &s.pistes, None), formation, toast);
+            envoyer(connection, pistes::decoller(&avions, &s.pistes, None), formation, toast, retours);
         }
         Ordre::Rejoindre
         | Ordre::Embarquer
@@ -318,7 +326,7 @@ fn commander(
                 Ordre::Monter => (sel.selection.numeros(), Consigne::Monter),
                 _ => (choix.contenants(), Consigne::Debarquer),
             };
-            envoyer(connection, vec![ordre], formation_choisie(s, sel), toast);
+            envoyer(connection, vec![ordre], formation_choisie(s, sel), toast, retours);
         }
     }
 }

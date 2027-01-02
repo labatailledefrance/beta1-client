@@ -2,10 +2,10 @@
 //! choisis ont à larguer, du fret ou des parachutistes. Le serveur en juge ; ici, on dit d'avance pourquoi ce serait non.
 
 use beta1_common::catalogue::{Catalogue, Motorisation};
-use beta1_common::protocol::{AeronefVue, Attelage, Consigne, PhaseVol, UniteVue};
+use beta1_common::protocol::{AeronefVue, Attelage, Consigne, PhaseVol, U_EN_MARCHE, UniteVue};
 
 use crate::app::SelectionRes;
-use crate::commandement::PORTEE_EMBARQUER;
+use crate::commandement::{PORTEE_EMBARQUER, a_fret};
 use crate::selection::{self, Selection};
 use crate::state::ClientState;
 
@@ -104,6 +104,30 @@ pub fn occupe(s: &ClientState, a: &AeronefVue) -> bool {
     a.passagers > 0 || a.fret.is_some() || a_du_fret(s, a)
 }
 
+/// Un véhicule logistique à l'arrêt ravitaille et arme ce qui est à moins de cela de lui (m), comme le serveur
+/// (`RAYON_MOBILE` de sa logistique).
+const RAYON_MOBILE: f32 = 25.0;
+
+/// Véhicules logistiques où l'aéronef `a`, posé à terre, prend son armement : à l'arrêt, près de lui.
+pub fn armuriers<'a>(s: &'a ClientState, a: &'a AeronefVue) -> impl Iterator<Item = &'a UniteVue> {
+    let pose = a.phase == PhaseVol::Pose && a.pont.is_none();
+    let c = s.catalogue.as_ref();
+    let sert = move |u: &&UniteVue| {
+        u.drapeaux & U_EN_MARCHE == 0 && u.pos.distance(a.pos) <= RAYON_MOBILE && a_fret(c, u.genre)
+    };
+    s.unites.iter().filter(move |_| pose).filter(sert)
+}
+
+/// Leurs numéros, pour les `aeronefs` choisis qui ont un armement : le serveur ne dit la cargaison que de ceux qu'on suit.
+pub fn armuriers_a_suivre(s: &ClientState, sel: &Selection, aeronefs: &[AeronefVue]) -> Vec<u32> {
+    let types = s.catalogue.as_ref().map_or(&[][..], |c| c.aeronefs());
+    let arme = |a: &&AeronefVue| {
+        types.get(usize::from(a.genre)).is_some_and(|t| t.chargements.iter().any(|x| x.bombe.is_some()))
+    };
+    let choisis = aeronefs.iter().filter(|a| sel.0.contains(&a.numero)).filter(arme);
+    choisis.flat_map(|a| armuriers(s, a)).map(|u| u.numero).collect()
+}
+
 /// Cet aéronef a du fret à bord, d'après la dernière cargaison reçue.
 fn a_du_fret(s: &ClientState, a: &AeronefVue) -> bool {
     s.cargaisons.get(&a.numero).is_some_and(|c| c.lots.iter().any(|(_, q)| *q > 0.0))
@@ -195,7 +219,12 @@ pub(crate) mod tests {
             Chargement { id: "eau-20".into(), bombe: Some(IdBombe(0)), nombre: 20 },
             Chargement { id: "transport".into(), bombe: None, nombre: 0 },
         ];
-        x.aeronefs[0].fret = Some(Fret { masse: 9000.0, volume: 60_000.0, citerne: 0.0, debit: 25.0, levage: 0.0 });
+        let fret = Fret { masse: 9000.0, volume: 60_000.0, citerne: 0.0, debit: 25.0, levage: 0.0 };
+        x.aeronefs[0].fret = Some(fret);
+        // Le véhicule 4 est un camion logistique.
+        if let Some(v) = x.unites[4].vehicule.as_mut() {
+            v.fret = Some(fret);
+        }
         let plein = AeronefVue { emport: 20, ..avion() };
         ClientState { catalogue: Some(Catalogue::new(x).unwrap()), aeronefs: vec![plein], ..ClientState::default() }
     }
@@ -218,6 +247,23 @@ pub(crate) mod tests {
         assert_eq!(crate::commandement::porteurs_fret(&sel, &[], &[vide], c), [20]);
         assert_eq!(refus(&s, &vide, true, &[]), None);
         assert!(!occupe(&s, &vide) && occupe(&s, &AeronefVue { passagers: 8, ..vide }));
+    }
+
+    /// Comme au serveur (`logistique::servir`) : un camion logistique à l'arrêt, à 25 m au plus de l'avion posé à terre.
+    #[test]
+    fn un_avion_s_arme_au_camion_arrete_pres_de_lui() {
+        let mut s = bombardier_d_eau();
+        let a = s.aeronefs[0];
+        let camion = |numero, d: f32| UniteVue { pos: a.pos.offset([d, 0.0]), ..vbci(numero) };
+        let roule = UniteVue { drapeaux: U_EN_MARCHE, ..camion(3, 5.0) };
+        s.unites = vec![camion(1, 24.0), camion(2, 26.0), roule, UniteVue { genre: 0, ..camion(4, 5.0) }];
+        let numeros = |a: &AeronefVue| armuriers(&s, a).map(|u| u.numero).collect::<Vec<_>>();
+        assert_eq!(numeros(&a), [1]);
+        assert!(numeros(&AeronefVue { phase: PhaseVol::Croisiere, ..a }).is_empty());
+        assert!(numeros(&AeronefVue { pont: Some(30), ..a }).is_empty());
+        // Sa cargaison ne se sait que s'il est suivi : il l'est dès que l'avion est choisi.
+        assert_eq!(armuriers_a_suivre(&s, &Selection([20].into()), &s.aeronefs), [1]);
+        assert!(armuriers_a_suivre(&s, &Selection::default(), &s.aeronefs).is_empty());
     }
 
     #[test]

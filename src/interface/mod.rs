@@ -77,6 +77,7 @@ use crate::etapes::EtapeImage;
 use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::{ConnectionStatus, ordre};
 
 /// Hauteur de la barre des affichages (px).
@@ -289,6 +290,8 @@ impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Annonce>()
             .add_message::<ChangerSuivi>()
+            // Le son les lit au jeu ; l'éditeur, sans lui, les laisse tomber.
+            .add_message::<Retour>()
             .init_resource::<saisie::SaisieOrdre>()
             .add_message::<saisie::Saisir>()
             // Les commandes du jeu des autres modules ne passent que menu fermé.
@@ -598,7 +601,7 @@ pub(crate) fn formation_choisie(s: &crate::state::ClientState, sel: &SelectionRe
     Some((f, s.nom_de_formation(&textes, f, true)))
 }
 
-/// Envoie des ordres et confirme le premier en haut de l'écran. Si la sélection est toute
+/// Envoie des ordres et confirme le premier en haut de l'écran, et par un son (`retours`). Si la sélection est toute
 /// une formation (`formation`) et que les ordres n'ont qu'une consigne pour tous, un seul
 /// ordre part, à la formation : son chef le décompose sur le serveur (D-01).
 pub fn envoyer(
@@ -606,13 +609,14 @@ pub fn envoyer(
     ordres: Vec<(Vec<u32>, Consigne)>,
     formation: Option<(u32, String)>,
     toast: &mut impl Annoncer,
+    retours: &mut MessageWriter<Retour>,
 ) {
     let ordres: Vec<_> = ordres.into_iter().filter(|(n, c)| !n.is_empty() || c.sans_unite()).collect();
     if let (Some((f, nom_f)), Some((_, c0))) = (formation, ordres.first())
         && ordres.iter().all(|(n, c)| c == c0 && !n.is_empty())
     {
         if connection.send(&crate::state::ordre_formation(f, c0.clone())) {
-            crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            retours.write(Retour::Ordre);
             toast.montrer(format!("Ordre : {} ({nom_f})", nom_consigne(c0)));
         } else {
             warn!("ordre non envoyé");
@@ -631,7 +635,7 @@ pub fn envoyer(
         }
     }
     if let Some((nom, n)) = premier {
-        crate::sons::ORDRES_ENVOYES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        retours.write(Retour::Ordre);
         toast.montrer(match n {
             0 => format!("Ordre : {nom}"),
             1 => format!("Ordre : {nom} (1 unité)"),
@@ -1377,7 +1381,7 @@ fn essai_charger(
     connection: Option<&Connection>,
     state: &StateRes,
     sel: &SelectionRes,
-    toast: &mut impl Annoncer,
+    (toast, retours): (&mut impl Annoncer, &mut MessageWriter<Retour>),
     fait: &mut bool,
 ) {
     let d: Vec<f32> =
@@ -1412,7 +1416,7 @@ fn essai_charger(
             navette: d.get(2).is_some_and(|n| *n > 0.0),
         }
     };
-    envoyer(connection, vec![(fret, consigne)], None, toast);
+    envoyer(connection, vec![(fret, consigne)], None, toast, retours);
 }
 
 /// Essais : `LBDF_AFFICHAGE=construction|logistique` ouvre cet affichage ;
@@ -1426,11 +1430,11 @@ fn essai(
     vue: Res<VueRes>,
     (sel, mut choisir): (Res<SelectionRes>, MessageWriter<crate::app::Choisir>),
     mut a: ResMut<Affichage>,
-    mut toast: ResMut<Toast>,
+    (mut toast, mut retours): (ResMut<Toast>, MessageWriter<Retour>),
     mut fait: Local<(bool, bool, bool)>,
 ) {
     if fait.1 && !fait.2 {
-        essai_charger(connection.as_deref(), &state, &sel, &mut toast, &mut fait.2);
+        essai_charger(connection.as_deref(), &state, &sel, (&mut toast, &mut retours), &mut fait.2);
     }
     if !fait.0 {
         fait.0 = true;
@@ -1475,6 +1479,7 @@ fn essai(
             vec![(choisie.selection.numeros(), Consigne::Rejoindre { but: c.offset([*dx, *dy]) })],
             formation,
             &mut toast,
+            &mut retours,
         );
     }
 }

@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use beta1_common::catalogue::{Catalogue, Colis, IdRessource};
-use beta1_common::protocol::{Consigne, ConteneurVue, DepotVue, EmballeVue};
+use beta1_common::protocol::{CargaisonVue, Consigne, ConteneurVue, DepotVue, EmballeVue};
 
 use crate::textes::Textes;
 
@@ -129,8 +129,18 @@ pub fn en_conteneurs(conteneurs: &[ConteneurVue], r: u16) -> (u32, f32) {
 
 /// Quantité de `r` qu'un dépôt distribue sans déballer ; `None` : il n'en a pas la ligne.
 pub fn disponible(d: &DepotVue, r: u16) -> Option<f32> {
-    let total = d.stocks.iter().find(|x| x.0 == r)?.1;
-    Some((total - emballe(&d.emballes, r).palettes).max(0.0))
+    sans_palettes(&d.stocks, &d.emballes, r)
+}
+
+/// Quantité de `r` qu'un véhicule distribue sans déballer, ses conteneurs pleins à part.
+pub fn disponible_a_bord(c: &CargaisonVue, r: u16) -> f32 {
+    sans_palettes(&c.lots, &c.emballes, r).unwrap_or(0.0)
+}
+
+/// Quantité de `r` en vrac ou en caisses ; `None` : pas de ligne pour elle.
+fn sans_palettes(lots: &[(u16, f32)], emballes: &[EmballeVue], r: u16) -> Option<f32> {
+    let total = lots.iter().find(|x| x.0 == r)?.1;
+    Some((total - emballe(emballes, r).palettes).max(0.0))
 }
 
 /// Nombre de colis de ce genre qu'il faut pour `q` de `r`, en mots : « 3 palettes » ; `None` : aucun.

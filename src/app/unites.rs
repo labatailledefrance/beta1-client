@@ -32,6 +32,8 @@ pub(super) struct Unites<'a> {
     pub roulages: &'a Roulages,
     /// Anneaux sous celles qui ne sont pas choisies (calque).
     pub cercles: bool,
+    /// Mode épilepsie : des tirs sans éclat.
+    pub calme: bool,
 }
 
 impl Unites<'_> {
@@ -68,7 +70,7 @@ impl Unites<'_> {
             }
         }
         let d_ou = (&pt, &tours, &*canons);
-        chronometrer!("app::dessin : tirs", dessiner_tirs(state, serveur, d_ou, modeles.jets, gizmos));
+        chronometrer!("app::dessin : tirs", dessiner_tirs(state, serveur, d_ou, (modeles.jets, self.calme), gizmos));
     }
 
     fn choisie(&self, u: &UniteVue) -> bool {

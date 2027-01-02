@@ -20,6 +20,7 @@ use crate::charte::*;
 use crate::encyclopedie::{Rubrique, entree};
 use crate::organigramme::arbre::{Cible, Grade, Ligne, Noeud, Noms, Rangee, Rangement, Vu};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::ClientState;
 use crate::textes::Textes;
 
@@ -84,13 +85,19 @@ pub(super) fn ou_est(s: &ClientState, f: u32) -> Option<Pos> {
 }
 
 /// Donne `consigne` à `cible`, choisie sous le nom `nom`.
-fn envoyer(connection: &Connection, cible: Cible, consigne: Consigne, nom: String, toast: &mut Toast) {
+fn envoyer(
+    connection: &Connection,
+    cible: Cible,
+    consigne: Consigne,
+    nom: String,
+    (toast, retours): (&mut Toast, &mut MessageWriter<Retour>),
+) {
     let (unites, formation) = match cible {
         // Un ordre à une formation ne nomme pas d'unités ; l'envoi veut savoir qu'il y en a.
         Cible::Formation(f) => (vec![f], Some((f, nom))),
         Cible::Unites(v) => (v, None),
     };
-    super::envoyer(connection, vec![(unites, consigne)], formation, toast);
+    super::envoyer(connection, vec![(unites, consigne)], formation, toast, retours);
 }
 
 /// Clic dans le menu : déplier, choisir, aller voir, détacher, rattacher.
@@ -99,7 +106,7 @@ pub(super) fn cliquer(
     (souris, ouvert): (Res<ButtonInput<MouseButton>>, Res<MenuOuvert>),
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
     (mut arbre, mut suivi, mut toast): (ResMut<Arbre>, ResMut<Suivi>, ResMut<Toast>),
-    (mut choisir, mut viser): (MessageWriter<Choisir>, MessageWriter<Viser>),
+    (mut choisir, mut viser, mut retours): (MessageWriter<Choisir>, MessageWriter<Viser>, MessageWriter<Retour>),
     mut boutons: Query<(&BoutonArbre, &RelativeCursorPosition, &mut BorderColor)>,
 ) {
     if ouvert.0 != Some(MenuBarre::Organigramme) {
@@ -127,7 +134,7 @@ pub(super) fn cliquer(
             arbre.0.rattacher = false;
             match (o.rattachement(&s.choix(choisies), f), &connection) {
                 (Some(c), Some(vers)) => {
-                    envoyer(vers, c, Consigne::Rattacher { formation: f }, nom(), &mut toast);
+                    envoyer(vers, c, Consigne::Rattacher { formation: f }, nom(), (&mut toast, &mut retours));
                     arbre.0.deplies.insert(Noeud::Formation(f));
                 }
                 (None, _) => toast.montrer("Cette formation ne peut pas prendre la sélection".to_owned()),
@@ -137,7 +144,7 @@ pub(super) fn cliquer(
         Some(BoutonArbre::Formation(f)) => {
             suivi.0 = None;
             choisir.write(Choisir { unites: o.unites(f), oublier_edifice: true });
-            crate::designation::choix_fait();
+            retours.write(Retour::Choix);
         }
         Some(BoutonArbre::Voir(f)) => match ou_est(s, f) {
             Some(p) => {
@@ -148,7 +155,7 @@ pub(super) fn cliquer(
         },
         Some(BoutonArbre::Detacher) => {
             if let (Some(c), Some(vers)) = (o.detachement(&s.choix(choisies)), &connection) {
-                envoyer(vers, c, Consigne::Detacher, nom(), &mut toast);
+                envoyer(vers, c, Consigne::Detacher, nom(), (&mut toast, &mut retours));
             }
         }
         Some(BoutonArbre::Rattacher) => arbre.0.rattacher = !arbre.0.rattacher,

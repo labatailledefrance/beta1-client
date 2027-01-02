@@ -23,6 +23,7 @@ use crate::charte::{AMI, PAPIER};
 use crate::commandement::OrdreEnCours;
 use crate::designation::{Contexte, Designation, Geste, Objet, Prevision};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::terrain::Terrain;
 
@@ -99,7 +100,7 @@ pub(crate) fn poser(
         Res<CarteLieux>,
     ),
     mut trace: ResMut<Trace>,
-    mut toast: MessageWriter<Annonce>,
+    (mut toast, mut retours): (MessageWriter<Annonce>, MessageWriter<Retour>),
 ) {
     let maj = clavier.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let clic = maj && boutons.just_pressed(MouseButton::Right) && !interface.0;
@@ -139,7 +140,7 @@ pub(crate) fn poser(
         if let Some(x) = au_sol.or(crate::coques::filtrer(&mut ordres, &state.0.navires)) {
             toast.montrer(x.to_owned());
         }
-        envoyer(&connection, ordres, formation_choisie(&state.0, &sel), &mut toast);
+        envoyer(&connection, ordres, formation_choisie(&state.0, &sel), &mut toast, &mut retours);
     }
 }
 

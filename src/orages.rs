@@ -13,7 +13,7 @@ use bevy::prelude::*;
 
 use beta1_common::geo::{Pos, TileId};
 
-use crate::accessibilite;
+use crate::accessibilite::{self, Accessibilite};
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
 use crate::batiments::hacher;
 use crate::grondement::Tonnerre;
@@ -193,7 +193,7 @@ pub(crate) fn suivre(
     mut commands: Commands,
     mut f: ResMut<Foudre>,
     (state, vue, globe, terrain): (Res<StateRes>, Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
-    (temps, nuages): (Res<Time>, Res<crate::nuages::Nuages>),
+    (temps, nuages, acces): (Res<Time>, Res<crate::nuages::Nuages>, Res<Accessibilite>),
     cameras: Query<&Transform, With<CameraPrincipale>>,
     mut sons: ResMut<Assets<Tonnerre>>,
     volumes: Option<Res<Volumes>>,
@@ -231,14 +231,14 @@ pub(crate) fn suivre(
             }
         }
     }
-    f.eclat = f.dernier.filter(|_| !accessibilite::epilepsie()).map_or(0.0, |c| {
+    f.eclat = f.dernier.filter(|_| !acces.epilepsie).map_or(0.0, |c| {
         let d = v.centre.distance(c.ou) / PORTEE_LUMIERE;
         eclat((maintenant - c.instant) as f32) / (1.0 + d * d)
     });
     // En mode épilepsie, une lueur qui monte et s'éteint lentement.
     f.dans_le_nuage = f.au_loin.or(f.dernier).map_or(0.0, |c| {
         let age = ((maintenant - c.instant) as f32).max(0.0);
-        match accessibilite::epilepsie() {
+        match acces.epilepsie {
             true => 0.4 * trait_visible(age, true),
             false if f.au_loin.is_some() => (-age / 0.15).exp(),
             false => eclat(age),
@@ -275,13 +275,13 @@ fn trace(haut: Vec3, bas: Vec3, graine: u64, pas: u32) -> Vec<Vec3> {
 
 /// Trace l'éclair en cours, du nuage au sol, et ses branches, qui s'éteignent en l'air.
 fn dessiner(
-    f: Res<Foudre>,
+    (f, acces): (Res<Foudre>, Res<Accessibilite>),
     (state, vue, terrain): (Res<StateRes>, Res<VueRes>, Res<Terrain>),
     mut tronc: Gizmos<TraitFoudre>,
     mut branches: Gizmos,
 ) {
     let (Some(v), Some(c), Some(maintenant)) = (&vue.0, f.dernier, f.horloge) else { return };
-    let alpha = trait_visible((maintenant - c.instant) as f32, accessibilite::epilepsie());
+    let alpha = trait_visible((maintenant - c.instant) as f32, acces.epilepsie);
     let m = &state.0.meteo;
     if alpha <= 0.0 || v.centre.distance(c.ou) > PERCE * m.visibilite() {
         return;

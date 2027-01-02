@@ -410,7 +410,8 @@ pub(super) fn envoyer_suivies(
     let aeronefs = sel.connues.aeronefs(&state.0.aeronefs);
     // Les trains choisis aussi : qui est à leur bord.
     let trains = state.0.trains_parmi(&sel.selection.0);
-    let voulue = crate::itineraires::a_suivre(&sel.selection, (&unites, &aeronefs), (&navires, &trains));
+    let armuriers = crate::transport::armuriers_a_suivre(&state.0, &sel.selection, &aeronefs);
+    let voulue = crate::itineraires::a_suivre(&sel.selection, (&unites, &aeronefs), (&navires, &trains), &armuriers);
     let Some(m) = abonnement.message(voulue) else { return };
     if !connection.send(&m.encode()) {
         warn!("unités suivies non envoyées");

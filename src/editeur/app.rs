@@ -57,6 +57,7 @@ use super::plan;
 use super::proprietes::{designe, proprietes, snle};
 use super::types::{Types, connaitre_types};
 use crate::constructions::chaine;
+use crate::constructions::{PAS_ROTATION, QUART, RAYON_VOISINS};
 
 /// Rayon de clic sur un objet (pixels).
 const PIXELS_CLIC: f32 = 12.0;
@@ -68,14 +69,8 @@ const GLISSER: f32 = 5.0;
 const DECALAGE_DOUBLE: f32 = 15.0;
 /// Échelle (m par pixel) sous laquelle les noms des objets s'écrivent à côté d'eux.
 const ECHELLE_NOMS: f32 = 3.0;
-/// Pas de R : un seizième de tour (1/256 de tour), comme au jeu.
-const PAS_ROTATION: u8 = 16;
-/// Pas de R pour un élément accroché sur le côté d'une voisine : un quart de tour.
-const QUART: u8 = 64;
 /// Entre deux passages de l'aperçu des bâtiments : il les montre au second sans changement.
 const APERCU: Duration = Duration::from_millis(250);
-/// Voisines examinées pour l'accroche, à moins de cette distance du curseur (m).
-const RAYON_VOISINS: f32 = 40.0;
 
 /// L'éditeur, avec le document du fichier ouvert ([`Edition::ouvrir`]).
 pub struct EditeurPlugin;

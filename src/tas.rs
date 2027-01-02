@@ -18,8 +18,8 @@ pub const MAX_CORPS: usize = 3_000;
 /// Distance au point visé (m) au-delà de laquelle les tas ne sont pas dessinés.
 pub const PORTEE: f32 = 600.0;
 /// Côté d'une case (m) et cases par côté de tile.
-const CASE: f32 = 10.0;
-const CASES: u16 = 100;
+const CASE: f32 = beta1_common::protocol::CASE_CORPS;
+const CASES: u16 = beta1_common::protocol::CASES_CORPS as u16;
 
 /// Un corps d'un tas : où, hauteur au-dessus du sol (m), cap (rad), graine (variante, teinte).
 #[derive(Debug, Clone, Copy, PartialEq)]

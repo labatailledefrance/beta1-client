@@ -830,7 +830,7 @@ pub(super) fn bouton_fiche(p: &mut ChildSpawnerCommands, nom: &str, action: Bout
 pub(super) fn fiche_cliquee(
     connection: Option<NonSend<Connection>>,
     (souris, state): (Res<ButtonInput<MouseButton>>, Res<StateRes>),
-    mut choisir: MessageWriter<crate::app::Choisir>,
+    (mut choisir, mut retours): (MessageWriter<crate::app::Choisir>, MessageWriter<Retour>),
     mut saisir: MessageWriter<saisie::Saisir>,
     (mut toast, mut suivi, mut fenetre): (ResMut<Toast>, ResMut<Suivi>, ResMut<fenetre::Fenetre>),
     mut boutons: Query<(&BoutonFiche, &RelativeCursorPosition, &mut BackgroundColor)>,
@@ -854,7 +854,7 @@ pub(super) fn fiche_cliquee(
         Some(BoutonFiche::Formation(f)) => {
             suivi.0 = None;
             choisir.write(crate::app::Choisir { unites: state.0.organigramme.unites(f), oublier_edifice: true });
-            crate::designation::choix_fait();
+            retours.write(Retour::Choix);
         }
         Some(BoutonFiche::Fret) => {
             saisir.write(saisie::Saisir::Fret);
@@ -869,7 +869,7 @@ pub(super) fn fiche_cliquee(
         Some(BoutonFiche::Ordres(ordres, nom)) => {
             let Some(c) = &connection else { return };
             let n: usize = ordres.iter().map(|(u, _)| u.len()).sum();
-            envoyer(c, ordres, None, &mut toast);
+            envoyer(c, ordres, None, &mut toast, &mut retours);
             toast.montrer(match n {
                 0 => nom.to_owned(),
                 1 => format!("{nom} (1 unité)"),

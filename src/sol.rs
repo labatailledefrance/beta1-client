@@ -17,9 +17,9 @@ use crate::batiments::matiere::Mat;
 use crate::matieres::sols;
 
 /// Cases par côté (2 m).
-pub const COTE: usize = 500;
+pub const COTE: usize = beta1_common::tile::sections::GRID;
 /// Pas d'une case (m).
-pub const PAS: f32 = 2.0;
+pub const PAS: f32 = beta1_common::emprise::CASE;
 /// Sol urbain (pavés) jusqu'à cette distance des bâtiments (cases).
 const URBAIN: usize = 2;
 

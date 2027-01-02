@@ -193,7 +193,7 @@ fn poser(
     fenetres: Query<&Window>,
     soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
     planches: Res<PlanchesEffets>,
-    vehicules: Res<crate::vehicules::VehiculesRes>,
+    (vehicules, acces): (Res<crate::vehicules::VehiculesRes>, Res<crate::accessibilite::Accessibilite>),
     mut x: ResMut<Explosions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<MatExplosion>>,
@@ -266,7 +266,7 @@ fn poser(
     }
     let base_feu = COUCHES as f32;
     let base_fumee = (COUCHES + IMAGES_EXPLOSION) as f32;
-    let epilepsie = crate::accessibilite::epilepsie();
+    let epilepsie = acces.epilepsie;
     for Voulu { cle: k, pied, bouche: bouche_dessinee, cote, duree, vie, incendiaire, age } in voulus {
         let effet = x.effets.entry(k).or_insert_with(|| {
             let mut panneau = |additif: bool| {

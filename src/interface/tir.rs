@@ -19,6 +19,7 @@ use super::{Affichage, Toast, envoyer, formation_choisie};
 use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::charte::*;
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::terrain::Terrain;
 
@@ -313,7 +314,7 @@ pub(super) fn regler(
     (a, temps): (Res<Affichage>, Res<Time<Real>>),
     souris: Res<ButtonInput<MouseButton>>,
     mut reglage: ResMut<ReglageTir>,
-    mut toast: ResMut<Toast>,
+    (mut toast, mut retours): (ResMut<Toast>, MessageWriter<Retour>),
     mut noeuds: Noeuds,
 ) {
     let r = &mut *reglage;
@@ -354,7 +355,13 @@ pub(super) fn regler(
             c.mode = mode.unwrap_or(c.mode);
             c.portee = portee.unwrap_or(c.portee);
         };
-        envoyer(c, reglages(s, sel.selection.0.iter().copied(), changer), formation_choisie(s, &sel), &mut *toast);
+        envoyer(
+            c,
+            reglages(s, sel.selection.0.iter().copied(), changer),
+            formation_choisie(s, &sel),
+            &mut *toast,
+            &mut retours,
+        );
     }
     let mut c = commune(armes.keys().map(|n| s.consigne_tir(*n)));
     r.parti = r.parti.filter(|(p, fin)| maintenant < *fin && c.portee != Some(*p));

@@ -12,11 +12,11 @@
 
 use bevy::prelude::*;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{
-    AeronefVue, Consigne, DepotVue, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, Sorte, U_EN_MARCHE, UniteVue,
+    AeronefVue, Consigne, DepotVue, Destination, NavireVue, PhaseVol, RAYON_INCENDIE, RAYON_ZONE, Sorte, U_EN_MARCHE,
+    UniteVue,
 };
 
 use crate::accostages::Accostages;
@@ -35,9 +35,6 @@ use crate::textes::minuscule;
 use crate::vue::Vue;
 
 mod vols;
-
-/// Clics qui ont choisi quelque chose dans le monde, sans donner d'ordre : chacun a son son.
-pub static CHOIX: AtomicU64 = AtomicU64::new(0);
 
 /// Durée d'un éclat (s).
 const ECLAT: f32 = 0.5;
@@ -307,11 +304,6 @@ impl Eclats {
         }
         self.0.push((objet, maintenant));
     }
-}
-
-/// Un clic a choisi quelque chose dans le monde : un son.
-pub fn choix_fait() {
-    CHOIX.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Ce qu'il faut savoir pour dire ce que fait un clic.
@@ -723,7 +715,7 @@ impl<'a> Contexte<'a> {
             Transbordement::Greve(_) => return Prevision::gauche(Geste::Attendre, Objet::Sol(p)),
         }
         if saisie.decontaminer {
-            return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, crate::commandement::RAYON_ZONE));
+            return Prevision::gauche(Geste::Decontaminer, Objet::Zone(p, f32::from(RAYON_ZONE)));
         }
         let securiser = saisie.viser == Some(Ordre::Securiser);
         if saisie.installer || securiser {
@@ -1093,7 +1085,7 @@ pub(crate) fn dessiner(
     s: &Scene,
     d: &Designation,
     eclats: &mut Eclats,
-    maintenant: f32,
+    (maintenant, calme): (f32, bool),
     designes: &mut Gizmos<TraitsDesignes>,
     possibles: &mut Gizmos<TraitsPossibles>,
 ) {
@@ -1107,7 +1099,7 @@ pub(crate) fn dessiner(
     }
     eclats.0.retain(|(_, t)| maintenant - t < ECLAT);
     for (o, t) in &eclats.0 {
-        let (marge, alpha) = eclat((maintenant - t) / ECLAT, crate::accessibilite::epilepsie());
+        let (marge, alpha) = eclat((maintenant - t) / ECLAT, calme);
         cerner(designes, s, o, marge, PAPIER.with_alpha(alpha));
     }
 }
@@ -1162,13 +1154,14 @@ pub fn cerner_icone(
     d: Res<Designation>,
     eclats: Res<Eclats>,
     temps: Res<Time>,
+    acces: Res<crate::accessibilite::Accessibilite>,
     mut anneau: Query<(&mut Node, &mut BorderColor), With<AnneauIcone>>,
 ) {
     let Ok((mut n, mut bord)) = anneau.single_mut() else { return };
     let maintenant = temps.elapsed_secs();
     let recent = eclats.0.iter().rev().find_map(|(o, t)| match o {
         Objet::Icone(c) if maintenant - t < ECLAT => {
-            let (marge, alpha) = eclat((maintenant - t) / ECLAT, crate::accessibilite::epilepsie());
+            let (marge, alpha) = eclat((maintenant - t) / ECLAT, acces.epilepsie);
             Some((*c, marge, alpha))
         }
         _ => None,

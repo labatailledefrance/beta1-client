@@ -15,6 +15,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::extrapolation::PESANTEUR;
 use crate::grands_ouvrages::lieu;
 use crate::relief;
 use crate::terrain::{MontrerMonuments, Terrain};
@@ -24,8 +25,6 @@ use crate::vehicules::VehiculesRes;
 const PRES: f32 = 1500.0;
 /// Marge avant de changer de niveau, ou de ne plus garder un monument (part de la distance).
 const MARGES: (f32, f32) = (1.12, 1.5);
-/// Accélération de la chute (m/s²) : le sommet arrive au sol comme un corps qui tombe.
-const PESANTEUR: f32 = 9.81;
 
 /// Un monument posé.
 struct Pose {

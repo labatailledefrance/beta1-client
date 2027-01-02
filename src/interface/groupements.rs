@@ -21,6 +21,7 @@ use crate::app::{Choisir, SelectionRes, StateRes, Viser};
 use crate::charte::*;
 use crate::groupements::{quitter, rejoindre};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::ClientState;
 
 /// À quoi sert le nom qu'on tape.
@@ -317,7 +318,7 @@ pub(super) fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
     (mut saisie, mut suivi, mut annonces): (ResMut<Saisie>, ResMut<Suivi>, MessageWriter<Annonce>),
-    (mut choisir, mut viser): (MessageWriter<Choisir>, MessageWriter<Viser>),
+    (mut choisir, mut viser, mut retours): (MessageWriter<Choisir>, MessageWriter<Viser>, MessageWriter<Retour>),
     mut boutons: Query<Bouton>,
     champs: Query<&RelativeCursorPosition, With<ChampNom>>,
 ) {
@@ -333,9 +334,9 @@ pub(super) fn cliquer(
     let s = &state.0;
     let unites = groupables(s, &sel);
     let avant = std::mem::take(&mut *saisie);
-    let envoyer = |ordres, annonces: &mut MessageWriter<Annonce>| {
+    let mut envoyer = |ordres, annonces: &mut MessageWriter<Annonce>| {
         if let Some(c) = &connection {
-            super::envoyer(c, ordres, None, annonces);
+            super::envoyer(c, ordres, None, annonces, &mut retours);
         }
     };
     match geste {
@@ -363,7 +364,7 @@ pub(super) fn cliquer(
         Some(BoutonGroupement::Choisir(n)) => {
             suivi.0 = None;
             choisir.write(Choisir { unites: s.groupements.unites(n), oublier_edifice: true });
-            crate::designation::choix_fait();
+            retours.write(Retour::Choix);
         }
         Some(BoutonGroupement::Voir(n)) => match ou_est(s, n) {
             Some(p) => {

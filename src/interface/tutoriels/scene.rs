@@ -12,7 +12,7 @@ use bevy::ui::widget::NodeImageMode;
 use super::films::{Etat, Films};
 use super::lecture::Lecture;
 use super::tutoriels as du_serveur;
-use crate::accessibilite;
+use crate::accessibilite::Accessibilite;
 use crate::app::StateRes;
 use crate::charte::*;
 use crate::interface::acces::SansContraste;
@@ -408,7 +408,7 @@ pub(in crate::interface) fn poser(
 #[allow(clippy::type_complexity)]
 pub(in crate::interface) fn animer(
     temps: Res<Time<Real>>,
-    (lecture, films): (Res<Lecture>, Res<Films>),
+    (lecture, films, acces): (Res<Lecture>, Res<Films>, Res<Accessibilite>),
     mut images: ResMut<Assets<Image>>,
     mut scenes: Query<&mut Scene>,
     mut annonces: Query<&mut Text, With<Annonce>>,
@@ -424,7 +424,7 @@ pub(in crate::interface) fn animer(
     let Ok(mut s) = scenes.single_mut() else { return };
     s.pause = lecture.pause;
     // Une image très longue ne saute pas la scène.
-    let vitesse = if accessibilite::epilepsie() { LENTE } else { 1.0 };
+    let vitesse = if acces.epilepsie { LENTE } else { 1.0 };
     let dt = if s.pause { 0.0 } else { temps.delta_secs().min(0.1) * 100.0 * vitesse };
     let recu = films.etat(&s.etape.film);
     if let Some(photo) = s.avancer(dt, recu) {

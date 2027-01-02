@@ -34,7 +34,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use beta1_common::affichage::bruits::Occasion;
 use beta1_common::affichage::signes::Signe;
@@ -101,8 +100,15 @@ const ROTOR: usize = 21;
 
 /// Une parole plus vieille ne sonne pas (s) : le joueur vient d'arriver.
 const FRAICHE: u64 = 3;
-/// Ordres envoyés (`interface::envoyer`) : chaque nouvel ordre s'entend à la radio ([`radio`]).
-pub static ORDRES_ENVOYES: AtomicU64 = AtomicU64::new(0);
+/// Un geste du joueur a pris : il s'entend, une fois par image et par sorte.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retour {
+    /// Un clic a choisi quelque chose dans le monde, sans donner d'ordre.
+    Choix,
+    /// Un ordre est parti (`interface::envoyer`) : il passe à la radio ([`radio`]).
+    Ordre,
+}
+
 /// Distance (m) au-delà de laquelle un tir s'entend lointain, puis une explosion.
 const LOINTAIN_TIR: f32 = 300.0;
 const LOINTAIN_EXPLOSION: f32 = 1500.0;
@@ -191,6 +197,7 @@ impl Plugin for SonsPlugin {
         app.add_audio_source::<Vent>()
             .add_audio_source::<Nappe>()
             .init_resource::<SonsRes>()
+            .add_message::<Retour>()
             .insert_non_send(Requetes::<ReqSon>::new())
             .insert_non_send(Requetes::<ReqNomme>::new())
             // D'où l'on écoute : la vue et la caméra de la même image, dans le même repère. Aucun n'attend les entités
@@ -310,12 +317,10 @@ struct SonsRes {
     /// Prochain cri de zombie (s) et tirage pseudo-aléatoire (pas de déterminisme ici).
     prochain_cri: f32,
     alea: u64,
-    /// Munitions en vol à l'image d'avant ; obus qui ont déjà sifflé ; ordres envoyés, choix faits et alertes déjà annoncés.
+    /// Munitions en vol à l'image d'avant ; obus qui ont déjà sifflé ; dernière alerte annoncée.
     lancees: HashSet<u32>,
     siffles: HashSet<u32>,
-    ordres: u64,
     radio: radio::Radio,
-    choix: u64,
     alerte: Option<u64>,
     /// Dernier vote ouvert annoncé.
     vote: Option<u32>,
@@ -448,23 +453,19 @@ pub fn son_explosion(rayon: u16, incendiaire: bool, loin: bool) -> Vec<String> {
     if loin { vec![format!("{proche}-lointaine"), proche] } else { vec![proche] }
 }
 
-/// Sons de l'interface depuis l'image d'avant : `clic` sur un panneau ou un bouton, choix dans le monde, ordre donné ou sa
-/// réponse, parole d'un joueur, nouvelle alerte, vote ouvert, signal ; mis en attente à l'instant `maintenant` (s).
-fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, clic: bool, maintenant: f32) {
+/// Sons de l'interface depuis l'image d'avant : `clic` sur un panneau ou un bouton, `retours` des gestes dans le monde
+/// (choix, ordre donné) ou réponse à un ordre, parole d'un joueur, nouvelle alerte, vote ouvert, signal ; mis en attente à
+/// l'instant `maintenant` (s).
+fn interface(s: &mut SonsRes, etat: &crate::state::ClientState, (clic, retours): (bool, &[Retour]), maintenant: f32) {
     let mut sons = Vec::new();
-    let choix = crate::designation::CHOIX.load(Ordering::Relaxed);
     if clic {
         sons.push(("interface-clic", Canal::Interface));
     }
-    if choix != s.choix {
-        s.choix = choix;
+    if retours.contains(&Retour::Choix) {
         sons.push(("interface-clic", Canal::Interface));
     }
-    let ordres = ORDRES_ENVOYES.load(Ordering::Relaxed);
-    let ordre = ordres != s.ordres;
-    s.ordres = ordres;
     let tirage = s.tirer();
-    let radio = s.radio.dire(maintenant, ordre, tirage);
+    let radio = s.radio.dire(maintenant, retours.contains(&Retour::Ordre), tirage);
     let derniere = etat.alertes.iter().map(|a| a.depuis).max();
     if derniere > s.alerte && s.alerte.is_some() {
         sons.push(("interface-alerte", Canal::Alertes));
@@ -510,7 +511,7 @@ fn ponctuels(
     survols: Query<&RelativeCursorPosition>,
     cameras: Cameras,
     volumes: Res<Volumes>,
-    mut effondrements: MessageReader<Effondrement>,
+    (mut effondrements, mut retours): (MessageReader<Effondrement>, MessageReader<Retour>),
 ) {
     let s = &mut *s;
     let maintenant = temps.elapsed_secs();
@@ -519,7 +520,8 @@ fn ponctuels(
     let affichage = etat.affichage.as_ref();
     s.lances.fermer(maintenant);
     let clic = souris.just_pressed(MouseButton::Left) && survols.iter().any(|r| r.cursor_over());
-    interface(s, etat, clic, maintenant);
+    let retours: Vec<Retour> = retours.read().copied().collect();
+    interface(s, etat, (clic, &retours), maintenant);
     let (Some(v), Some((camera, oeil))) = (&vue.0, oreille(&cameras, &globe)) else {
         s.vu = etat.tick_unites;
         s.attente.retain(|a| a.rang.is_none());
@@ -920,6 +922,20 @@ fn boucles(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Ce que des gestes font entendre à cette image, une fois chacun, quel que soit leur nombre.
+    #[test]
+    fn un_geste_s_entend_une_fois_par_image() {
+        let entendus = |retours: &[Retour]| -> Vec<String> {
+            let mut s = SonsRes::default();
+            interface(&mut s, &crate::state::ClientState::default(), (false, retours), 1.0);
+            s.attente.iter().map(|a| a.noms.last().cloned().unwrap_or_default()).collect()
+        };
+        assert!(entendus(&[]).is_empty());
+        assert_eq!(entendus(&[Retour::Choix, Retour::Choix]), ["interface-clic"]);
+        assert_eq!(entendus(&[Retour::Ordre, Retour::Ordre]), ["interface-ordre"]);
+        assert_eq!(entendus(&[Retour::Ordre, Retour::Choix]), ["interface-clic", "interface-ordre"]);
+    }
 
     #[test]
     fn volume_en_un_sur_d() {

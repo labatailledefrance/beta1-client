@@ -173,8 +173,6 @@ impl Carte {
     }
 }
 
-/// Rayon d'une zone à bâtir, à approvisionner ou à décontaminer (m) : celui du serveur.
-pub const RAYON_ZONE: f32 = 60.0;
 /// Cartes des unités choisies de loin (`lointaines`, sur la carte ou le globe), connues
 /// par leur seule position : par sorte et par type, « hors de vue ».
 pub fn cartes_lointaines(
