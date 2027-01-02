@@ -271,7 +271,7 @@ pub(super) fn peindre_controle(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn peindre_densites(
     mut commands: Commands,
-    mut state: ResMut<StateRes>,
+    state: Res<StateRes>,
     vue: Res<VueRes>,
     quad: Res<Quad>,
     mut couches: ResMut<Couches>,
@@ -289,16 +289,15 @@ pub(super) fn peindre_densites(
     {
         return;
     }
-    // `bypass_change_detection` : oublier les tiles lointaines ne doit pas repeindre la ligne d'état.
-    state.bypass_change_detection().0.oublier_densites(v.centre, OUBLI_DENSITES);
-    let parties: Vec<TileId> = couches.tiles.keys().filter(|t| !state.0.densites.contains_key(t)).copied().collect();
+    let proches = state.0.densites_proches(v.centre, OUBLI_DENSITES);
+    let parties: Vec<TileId> = couches.tiles.keys().filter(|t| !proches.contains_key(t)).copied().collect();
     for t in parties {
         if let Some(c) = couches.tiles.remove(&t) {
             oublier(&mut commands, &mut images, &mut meshes, c);
         }
     }
     let cote = CASES_DENSITE as u32;
-    for (t, niveaux) in &state.0.densites {
+    for (t, niveaux) in &proches {
         let px = densite::pixels(*t, niveaux, v.centre, masque);
         match couches.tiles.get(t) {
             Some(c) => {

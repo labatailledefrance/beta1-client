@@ -369,13 +369,13 @@ impl Plugin for NucleairePlugin {
         app.init_resource::<Nucleaire>().add_systems(
             Update,
             (
-                camera_essai.after(crate::app::placer_camera).before(crate::ciel_rendu::appliquer),
+                camera_essai.in_set(crate::etapes::EtapeImage::Scene).before(crate::ciel_rendu::appliquer),
                 (declencher, animer)
                     .chain()
                     .before(crate::volumes::Reception)
                     .after(camera_essai)
-                    .after(crate::app::placer_camera)
-                    .after(crate::app::EtapeImage::Modeles),
+                    .in_set(crate::etapes::EtapeImage::Scene)
+                    .after(crate::etapes::EtapeImage::Modeles),
             ),
         );
     }

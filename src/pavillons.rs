@@ -119,8 +119,10 @@ pub struct PavillonsPlugin;
 
 impl Plugin for PavillonsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Pavillons>()
-            .add_systems(Update, (dresser.run_if(on_timer(PERIODE)), placer).chain().after(crate::app::placer_camera));
+        app.init_resource::<Pavillons>().add_systems(
+            Update,
+            (dresser.run_if(on_timer(PERIODE)), placer).chain().in_set(crate::etapes::EtapeImage::Scene),
+        );
     }
 }
 

@@ -10,7 +10,7 @@ use super::defilement::MARGE;
 use super::echelons::au_dessus;
 use super::gabarit::Gabarit;
 use super::{BARRE, Encombre, PanneauDe, panneau};
-use crate::app::{GlobeRes, VueRes};
+use crate::app::{GlobeRes, Viser, VueRes};
 use crate::charte::*;
 use crate::options::elements::Element;
 use crate::vue::{CAP_NORD, NORD_EN_HAUT};
@@ -60,10 +60,10 @@ fn tourne(cap: f32) -> f32 {
     cap - CAP_NORD
 }
 
-/// Montre la boussole en vue directe, tourne son aiguille ; un clic remet le nord en haut.
+/// Montre la boussole en vue directe, tourne son aiguille ; un clic demande à la caméra de remettre le nord en haut.
 #[allow(clippy::type_complexity)]
 pub(super) fn montrer(
-    (mut vue, globe): (ResMut<VueRes>, Res<GlobeRes>),
+    (vue, globe, mut viser): (Res<VueRes>, Res<GlobeRes>, MessageWriter<Viser>),
     (fenetres, souris): (Query<&Window>, Res<ButtonInput<MouseButton>>),
     mut panneaux: Query<(&mut Node, &RelativeCursorPosition, &mut BorderColor), With<PanneauBoussole>>,
     mut roses: Query<&mut UiTransform, With<Rose>>,
@@ -81,8 +81,8 @@ pub(super) fn montrer(
         bord.set_if_neq(BorderColor::all(if survol { TOUCHE } else { TRAIT }));
         clic |= survol && souris.just_pressed(MouseButton::Left);
     }
-    if clic && let Some(v) = &mut vue.0 {
-        v.cap = CAP_NORD;
+    if clic && let Some(v) = &vue.0 {
+        viser.write(Viser { cap: Some(CAP_NORD), ..Viser::centre(v.centre) });
     }
     let (Some(d), Some(v)) = (distance, &vue.0) else { return };
     let rotation = Rot2::radians(tourne(v.angles(d).0));

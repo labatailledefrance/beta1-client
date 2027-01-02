@@ -49,6 +49,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use crate::ambiance::{Nappe, Vent};
 use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes, StateRes, VueRes};
+use crate::etapes::EtapeImage;
 use crate::options::{Canal, Volumes};
 use crate::reseau::Requetes;
 use crate::terrain::{Effondrement, Terrain};
@@ -192,7 +193,9 @@ impl Plugin for SonsPlugin {
             .init_resource::<SonsRes>()
             .insert_non_send(Requetes::<ReqSon>::new())
             .insert_non_send(Requetes::<ReqNomme>::new())
-            .add_systems(Update, (charger, ponctuels, boucles));
+            // D'où l'on écoute : la vue et la caméra de la même image, dans le même repère. Aucun n'attend les entités
+            // de l'autre : pas de point de synchronisation entre eux.
+            .add_systems(Update, (charger, ponctuels, boucles).chain_ignore_deferred().in_set(EtapeImage::Scene));
     }
 }
 

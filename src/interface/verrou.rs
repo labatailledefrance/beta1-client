@@ -7,8 +7,7 @@ use beta1_common::protocol::{CibleVerrou, ClientMessage, VerrouVue};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use super::Toast;
-use crate::annonces::Annoncer;
+use crate::annonces::{Annonce, Annoncer};
 use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::discussion::Pseudo;
@@ -144,7 +143,7 @@ pub(super) fn cliquer(
 /// Dit au joueur qu'un régiment ou un groupement est à lui, qu'il ne l'est plus pour longtemps, puis qu'il ne l'est plus.
 pub(super) fn prevenir(
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
-    mut toast: ResMut<Toast>,
+    mut annonces: MessageWriter<Annonce>,
     mut miens: Local<BTreeMap<CibleVerrou, bool>>,
 ) {
     let s = &state.0;
@@ -157,13 +156,13 @@ pub(super) fn prevenir(
     }
     for (n, bientot) in &a_moi {
         match (miens.get(n), bientot) {
-            (None, _) => toast.montrer(format!("{} : à vous pour 5 minutes", nom(s, &sel, *n))),
-            (Some(false), true) => toast.montrer(format!("{} : à renouveler, il reste 1 minute", nom(s, &sel, *n))),
+            (None, _) => annonces.montrer(format!("{} : à vous pour 5 minutes", nom(s, &sel, *n))),
+            (Some(false), true) => annonces.montrer(format!("{} : à renouveler, il reste 1 minute", nom(s, &sel, *n))),
             _ => {}
         }
     }
     for n in miens.keys().filter(|n| !a_moi.contains_key(n)) {
-        toast.montrer(format!("{} : de nouveau ouvert à tous", nom(s, &sel, *n)));
+        annonces.montrer(format!("{} : de nouveau ouvert à tous", nom(s, &sel, *n)));
     }
     *miens = a_moi;
 }

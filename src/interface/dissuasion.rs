@@ -26,7 +26,8 @@ use beta1_common::protocol::{
 use super::defilement::{self, Borne, MARGE};
 use super::gabarit::Gabarit;
 use super::renvois::mener;
-use super::{ACote, Affichage, BANDEAU, BARRE, PanneauDe, PanneauOrdres, SousBandeau, Toast, panneau};
+use super::{ACote, Affichage, BANDEAU, BARRE, PanneauDe, PanneauOrdres, SousBandeau, panneau};
+use crate::annonces::{Annonce, Annoncer};
 use crate::apercus::{Sujet, vignette};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
@@ -504,7 +505,7 @@ pub(super) fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
     mut boutons: Query<(&Bouton, &RelativeCursorPosition, &mut BackgroundColor)>,
     mut ciblage: ResMut<Ciblage>,
-    mut toast: ResMut<Toast>,
+    mut annonces: MessageWriter<Annonce>,
 ) {
     let mut clic = None;
     for (b, r, mut fond) in &mut boutons {
@@ -521,19 +522,20 @@ pub(super) fn cliquer(
     match clic {
         Some(Bouton::Armer(avion, k)) => {
             if envoyer(ClientMessage::Ordre { unites: vec![avion], consigne: Consigne::Armer { chargement: k } }) {
-                toast.montrer("Armement : à prendre posé, près d'un dépôt ou sur son navire".into());
+                annonces.montrer("Armement : à prendre posé, près d'un dépôt ou sur son navire".into());
             }
         }
         Some(Bouton::Frapper(avion)) => {
             *ciblage = Ciblage::Avion(avion);
-            toast.montrer("Frappe nucléaire : clic sur la cible (Échap : annuler)".into());
+            annonces.montrer("Frappe nucléaire : clic sur la cible (Échap : annuler)".into());
         }
         Some(Bouton::Tirer(snle, tetes)) => {
             *ciblage = Ciblage::Missile { snle, tetes, cibles: Vec::new() };
-            toast.montrer(format!("{tetes} cibles, une par clic (Retour arrière : ôter la dernière, Échap : annuler)"));
+            annonces
+                .montrer(format!("{tetes} cibles, une par clic (Retour arrière : ôter la dernière, Échap : annuler)"));
         }
         Some(Bouton::Voter(vote, pour)) if envoyer(ClientMessage::Voter { vote, pour }) => {
-            toast.montrer(format!("Vote n° {vote} : voix {} envoyée", if pour { "pour" } else { "contre" }));
+            annonces.montrer(format!("Vote n° {vote} : voix {} envoyée", if pour { "pour" } else { "contre" }));
         }
         Some(Bouton::Voter(..)) | None => {}
     }
@@ -554,11 +556,11 @@ pub(super) fn cibler(
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut reponses: MessageReader<crate::app::ReponseDemande>,
     mut ciblage: ResMut<Ciblage>,
-    mut toast: ResMut<Toast>,
+    mut annonces: MessageWriter<Annonce>,
     mut appui: Local<Option<Vec2>>,
 ) {
     for crate::app::ReponseDemande(r) in reponses.read() {
-        toast.montrer(match *r {
+        annonces.montrer(match *r {
             Ok(n) => format!("Vote n° {n} ouvert : les joueurs connectés décident (2 min au plus)"),
             Err(x) => refus(x).to_owned(),
         });
@@ -569,7 +571,7 @@ pub(super) fn cibler(
     }
     if clavier.just_pressed(KeyCode::Escape) {
         *ciblage = Ciblage::Aucun;
-        toast.montrer("Ciblage abandonné".into());
+        annonces.montrer("Ciblage abandonné".into());
         return;
     }
     if let Ciblage::Missile { cibles, .. } = &mut *ciblage
@@ -592,7 +594,7 @@ pub(super) fn cibler(
         Ciblage::Aucun => {}
         Ciblage::Avion(avion) => {
             if envoyer(Demande::FrappeNucleaire { avion: *avion, cible: p.normalized() }) {
-                toast.montrer("Frappe nucléaire demandée : vote des joueurs".into());
+                annonces.montrer("Frappe nucléaire demandée : vote des joueurs".into());
             }
             *ciblage = Ciblage::Aucun;
         }
@@ -600,11 +602,11 @@ pub(super) fn cibler(
             cibles.push(p.normalized());
             if cibles.len() >= usize::from(*tetes) {
                 if envoyer(Demande::TirBalistique { snle: *snle, cibles: cibles.clone() }) {
-                    toast.montrer("Tir de missile demandé : vote des joueurs".into());
+                    annonces.montrer("Tir de missile demandé : vote des joueurs".into());
                 }
                 *ciblage = Ciblage::Aucun;
             } else {
-                toast.montrer(format!("Cible {} sur {tetes} posée", cibles.len()));
+                annonces.montrer(format!("Cible {} sur {tetes} posée", cibles.len()));
             }
         }
     }

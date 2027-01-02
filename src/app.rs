@@ -43,6 +43,7 @@ use crate::densite;
 use crate::designation::{self, Contexte, Designation, Eclats, Geste, Objet, Prevision};
 use crate::donnees::{self, EtatDonnees, Publications};
 use crate::epaves::EpavesPlugin;
+use crate::etapes::{EtapeImage, EtapesPlugin, EtatRecu};
 use crate::globe::{Globe, Vol};
 use crate::grands_ouvrages::GrandsOuvragesPlugin;
 use crate::lancement::{Etat, Lancement, Relance};
@@ -108,18 +109,6 @@ pub enum Mode {
 /// Condition des systèmes du jeu seul (ordres, sélection, vue envoyée au serveur).
 pub(crate) fn en_jeu(m: Res<Mode>) -> bool {
     *m == Mode::Jeu
-}
-
-/// Étapes de l'image où l'éditeur de scénario s'insère.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum EtapeImage {
-    /// Traits au sol et poses des modèles d'après l'état du serveur : [`crate::vehicules::PosesVehicules`]
-    /// est rempli à la fin de cette étape ; l'éditeur y ajoute les siennes juste après.
-    Dessin,
-    /// Modèles posés d'après les poses.
-    Modeles,
-    /// Barres des actions en cours placées : ce qui s'en écarte se dessine après.
-    Barres,
 }
 
 #[derive(Resource, Default)]
@@ -341,7 +330,7 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
         sonde: Mutex::new(sonde),
     });
     app.add_plugins((
-        moteur,
+        (moteur, EtapesPlugin),
         (crate::effets::EffetsPlugin, crate::bloom::BloomPlugin, crate::reflets::RefletsPlugin, RenduPlugin),
         (TerrainPlugin, GrandsOuvragesPlugin, MonumentsPlugin, MobilierPlugin, EpavesPlugin, PavillonsPlugin),
         (crate::feux::FeuxPlugin, crate::explosions::ExplosionsPlugin, crate::lumieres::LumieresPlugin),
@@ -390,18 +379,16 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     .add_systems(
         Update,
         (
-            poll_network,
             poll_requetes,
             (
-                (camera_de_depart, poser_monde).chain(),
+                (camera_de_depart.in_set(EtapeImage::Camera), poser_monde).chain(),
                 // Pas de commandes du joueur derrière l'écran de chargement :
                 // la caméra reste au départ, là où tout est préchargé.
-                commandes.run_if(jeu_ouvert),
+                commandes.run_if(jeu_ouvert).in_set(EtapeImage::Camera),
                 (avancer_temps_du_jeu, extrapoler, roulages::suivre).chain(),
                 // Les visées et les vols demandés par les autres modules : la caméra seule écrit la vue.
-                (crate::interface::suivre, viser, demander_vol).chain(),
-                voler.run_if(hors_menu),
-                passer_globe.run_if(hors_menu),
+                (crate::interface::suivre, viser.in_set(EtapeImage::Camera), demander_vol).chain(),
+                (voler, passer_globe).chain().run_if(hors_menu).in_set(EtapeImage::Camera),
                 // Les choix de l'interface, puis la souris ; la saisie des ordres suit ce qu'elle y a changé.
                 (
                     choisir,
@@ -412,11 +399,10 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 )
                     .chain(),
                 cadre_selection.run_if(en_jeu),
-                (textes_selection, trouver_scenario).chain(),
+                textes_selection,
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
-                envoyer_vue.run_if(en_jeu),
-                envoyer_suivies.run_if(en_jeu),
-                (secousse::ressentir, placer_camera, crate::houle::agiter).chain(),
+                envoyer_vue.run_if(en_jeu).in_set(EtapeImage::Camera),
+                (secousse::ressentir, placer_camera.in_set(EtapeImage::Camera), crate::houle::agiter).chain(),
                 peindre_densites,
                 peindre_population,
                 carte_demander,
@@ -428,13 +414,9 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 (dessiner, designer_dessin.run_if(jeu_ouvert).run_if(en_jeu)).chain().in_set(EtapeImage::Dessin),
             )
                 .chain()
-                .after(poll_network)
                 .after(poll_requetes),
-            // L'état reçu, changé par la scène du menu et les réglages, puis ses réponses transmises.
-            (modifier_etat, transmettre_reponses).chain().after(poll_network).before(camera_de_depart),
             choisir_cache.after(poll_requetes),
             ouverture.after(choisir_cache),
-            reconnexion::deconnexion.after(poll_network),
             (noter_chargement, chargement).chain().after(dessiner).after(ouverture),
             introduction.after(chargement),
             crate::vehicules::poser.in_set(EtapeImage::Modeles),
@@ -467,9 +449,27 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
             mesurer_unites.after(extrapoler),
         ),
     );
-    app.configure_sets(Update, EtapeImage::Dessin.before(EtapeImage::Modeles));
+    recevoir_l_etat(&mut app);
     connecter(&mut app, jeu, partie);
     app
+}
+
+/// Tout ce qui écrit l'état reçu : ce qu'envoie le serveur, ce qu'y changent la scène du menu et les réglages, les réponses
+/// qu'on en transmet, puis ce qui s'en déduit.
+fn recevoir_l_etat(app: &mut App) {
+    app.add_systems(
+        EtatRecu,
+        (
+            poll_network,
+            modifier_etat,
+            transmettre_reponses,
+            trouver_scenario,
+            envoyer_suivies.run_if(en_jeu),
+            oublier_densites,
+            reconnexion::deconnexion,
+        )
+            .chain(),
+    );
 }
 
 /// Plugins du jeu seul (sons, positions, sillages, contrôle, menu), connexion au serveur de

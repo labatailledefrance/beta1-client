@@ -379,6 +379,17 @@ pub(super) fn trouver_scenario(serveur: Res<ServeurRes>, mut state: ResMut<State
     }
 }
 
+/// Oublie les densités des tiles loin du point visé, quand il en arrive.
+pub(super) fn oublier_densites(mut state: ResMut<StateRes>, vue: Res<VueRes>, mut faite: Local<u64>) {
+    let Some(v) = &vue.0 else { return };
+    let version = state.0.version_densites;
+    if version != *faite {
+        *faite = version;
+        // Oublier les tiles lointaines ne doit pas repeindre la ligne d'état.
+        state.bypass_change_detection().0.oublier_densites(v.centre, OUBLI_DENSITES);
+    }
+}
+
 /// Demande au serveur les itinéraires des unités au sol choisies quand la sélection
 /// change ; oublie ceux des unités qui ne sont plus suivies.
 pub(super) fn envoyer_suivies(

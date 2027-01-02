@@ -39,7 +39,7 @@ pub struct BrouillardPlugin;
 
 impl Plugin for BrouillardPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Brouillard>().add_systems(Update, voiler.after(crate::app::placer_camera));
+        app.init_resource::<Brouillard>().add_systems(Update, voiler.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

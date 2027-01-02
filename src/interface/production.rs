@@ -7,10 +7,11 @@ use beta1_common::protocol::{GesteFile, MAX_FILE};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
+use super::Suivi;
 use super::barre::{Contenu, MenuBarre, MenuOuvert};
 use super::fenetre::{DuJeu, Fenetre, cadre_de_tuile, grille, image};
 use super::renvois::mener;
-use super::{Suivi, Toast};
+use crate::annonces::Annonce;
 use crate::app::{SelectionRes, StateRes, VueRes};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
@@ -44,8 +45,8 @@ type Ligne = (Site, String);
 pub(super) fn cliquer(
     connection: Option<NonSend<Connection>>,
     souris: Res<ButtonInput<MouseButton>>,
-    (mut fenetre, mut suivi, mut toast): (ResMut<Fenetre>, ResMut<Suivi>, ResMut<Toast>),
-    mut viser: MessageWriter<crate::app::Viser>,
+    (mut fenetre, mut suivi): (ResMut<Fenetre>, ResMut<Suivi>),
+    (mut viser, mut annonces): (MessageWriter<crate::app::Viser>, MessageWriter<Annonce>),
     mut boutons: Query<(&BoutonSite, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
     let mut clic = None;
@@ -64,7 +65,7 @@ pub(super) fn cliquer(
         }
         Some(BoutonSite::File(cle, geste)) => {
             let Some(c) = &connection else { return };
-            super::envoyer(c, vec![ordre(cle, geste)], None, &mut toast);
+            super::envoyer(c, vec![ordre(cle, geste)], None, &mut annonces);
         }
         None => {}
     }

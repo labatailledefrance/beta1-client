@@ -13,7 +13,7 @@ pub(crate) mod brest;
 mod chrono;
 mod effets;
 mod nuit;
-mod ordre;
+pub(crate) mod ordre;
 pub(crate) mod partie;
 mod rupture;
 mod scene;
@@ -1009,21 +1009,34 @@ fn le_combat_dans_brest_se_mesure() {
     });
 }
 
+/// Fait `quoi` du menu, puis de la partie, une fois leurs planifications montées.
+fn mondes_montes(quoi: impl Fn(&str, &World)) {
+    let mondes = [("Menu", Lancement::Menu { ouverture: true, message: None }), ("Partie", Lancement::Direct)];
+    for (titre, lancement) in mondes {
+        let mut b = Banc::new(Mode::Jeu, lancement, |_| {});
+        b.images(5, titre);
+        quoi(titre, b.monde());
+    }
+}
+
+/// Ce qui se lit de l'état reçu et de la vue ne dépend pas du hasard des threads. L'éditeur le vérifie dans le sien.
+#[test]
+fn rien_ne_se_dispute_l_etat_recu_ni_la_vue() {
+    dans_un_fil(|| mondes_montes(ordre::verifier));
+}
+
 /// Les systèmes que rien n'ordonne, au menu et en partie. Le relevé va au bout du fichier `LBDF_ORDRE`.
 #[test]
 #[ignore = "à la demande : workflow banc"]
 fn les_systemes_sans_ordre_se_relevent() {
     dans_un_fil(|| {
-        let mondes = [("Menu", Lancement::Menu { ouverture: true, message: None }), ("Partie", Lancement::Direct)];
-        for (titre, lancement) in mondes {
-            let mut b = Banc::new(Mode::Jeu, lancement, |_| {});
-            b.images(5, titre);
-            let bilan = ordre::bilan(titre, b.monde());
+        mondes_montes(|titre, monde| {
+            let bilan = ordre::bilan(titre, monde);
             println!("{bilan}");
             if let Some(f) = std::env::var_os("LBDF_ORDRE") {
                 let mut f = std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap();
                 std::io::Write::write_all(&mut f, format!("{bilan}\n").as_bytes()).unwrap();
             }
-        }
+        });
     });
 }

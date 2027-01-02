@@ -15,7 +15,8 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{CibleVerrou, Consigne, MAX_NOM_GROUPEMENT, Regroupement, nom_valide};
 
-use super::{Suivi, Toast};
+use super::Suivi;
+use crate::annonces::{Annonce, Annoncer};
 use crate::app::{Choisir, SelectionRes, StateRes, Viser};
 use crate::charte::*;
 use crate::groupements::{quitter, rejoindre};
@@ -315,7 +316,7 @@ pub(super) fn cliquer(
     connection: Option<NonSend<Connection>>,
     souris: Res<ButtonInput<MouseButton>>,
     (state, sel): (Res<StateRes>, Res<SelectionRes>),
-    (mut saisie, mut suivi, mut toast): (ResMut<Saisie>, ResMut<Suivi>, ResMut<Toast>),
+    (mut saisie, mut suivi, mut annonces): (ResMut<Saisie>, ResMut<Suivi>, MessageWriter<Annonce>),
     (mut choisir, mut viser): (MessageWriter<Choisir>, MessageWriter<Viser>),
     mut boutons: Query<Bouton>,
     champs: Query<&RelativeCursorPosition, With<ChampNom>>,
@@ -332,9 +333,9 @@ pub(super) fn cliquer(
     let s = &state.0;
     let unites = groupables(s, &sel);
     let avant = std::mem::take(&mut *saisie);
-    let envoyer = |ordres, toast: &mut Toast| {
+    let envoyer = |ordres, annonces: &mut MessageWriter<Annonce>| {
         if let Some(c) = &connection {
-            super::envoyer(c, ordres, None, toast);
+            super::envoyer(c, ordres, None, annonces);
         }
     };
     match geste {
@@ -348,15 +349,15 @@ pub(super) fn cliquer(
         Some(BoutonGroupement::Valider) => {
             let Some((but, nom)) = avant.nom else { return };
             match ordres(s, &unites, but, &nom) {
-                Some(v) => envoyer(v, &mut toast),
+                Some(v) => envoyer(v, &mut annonces),
                 // Il se corrige : ce qui ne va pas est écrit dessous.
                 None => saisie.nom = Some((but, nom)),
             }
         }
-        Some(BoutonGroupement::Quitter) => envoyer(quitter(&unites), &mut toast),
+        Some(BoutonGroupement::Quitter) => envoyer(quitter(&unites), &mut annonces),
         Some(BoutonGroupement::Ajouter(n)) => {
             if let Some(g) = s.groupements.get(n) {
-                envoyer(rejoindre(&unites, &g.nom), &mut toast);
+                envoyer(rejoindre(&unites, &g.nom), &mut annonces);
             }
         }
         Some(BoutonGroupement::Choisir(n)) => {
@@ -369,11 +370,11 @@ pub(super) fn cliquer(
                 suivi.0 = None;
                 viser.write(Viser::centre(p));
             }
-            None => toast.montrer("Pas de position : en haute mer, ou à bord d'un véhicule".to_owned()),
+            None => annonces.montrer("Pas de position : en haute mer, ou à bord d'un véhicule".to_owned()),
         },
         Some(BoutonGroupement::Dissoudre(n)) if avant.a_dissoudre == Some(n) => {
             let quoi = Consigne::Grouper(Regroupement::Dissoudre { groupement: n });
-            envoyer(vec![(Vec::new(), quoi)], &mut toast);
+            envoyer(vec![(Vec::new(), quoi)], &mut annonces);
         }
         Some(BoutonGroupement::Dissoudre(n)) => saisie.a_dissoudre = Some(n),
         Some(BoutonGroupement::Annuler) | None => {}

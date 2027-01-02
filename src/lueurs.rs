@@ -75,7 +75,7 @@ pub struct LueursPlugin;
 
 impl Plugin for LueursPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Posees>().add_systems(Update, eclairer.after(crate::app::placer_camera));
+        app.init_resource::<Posees>().add_systems(Update, eclairer.in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 

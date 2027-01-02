@@ -57,7 +57,8 @@ pub struct LumieresPlugin;
 
 impl Plugin for LumieresPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Lumieres>().add_systems(Update, (allumer, poser_halos).after(crate::app::placer_camera));
+        app.init_resource::<Lumieres>()
+            .add_systems(Update, (allumer, poser_halos).in_set(crate::etapes::EtapeImage::Scene));
     }
 }
 
