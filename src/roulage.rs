@@ -6,7 +6,7 @@ use bevy::math::Quat;
 
 use beta1_common::geo::Pos;
 
-use crate::extrapolation::{Mouvement, VITESSE_MAX};
+use crate::extrapolation::{Mouvement, PESANTEUR, VITESSE_MAX};
 
 /// Part de la longueur et de la largeur d'un véhicule qu'il y a entre ses roues.
 const EMPATTEMENT: f32 = 0.62;
@@ -34,8 +34,6 @@ const COURBURE_MAX: f32 = 0.2;
 const LENT: f32 = 0.4;
 /// Au plus d'une image à l'autre (m) : une chenille dont les maillons défilent plus vite semblerait reculer.
 const DEFILE_MAX: f64 = 0.05;
-/// Pesanteur (m/s²).
-const G: f32 = 9.81;
 
 /// Longueur et largeur (m) d'un véhicule.
 pub type Gabarit = [f32; 2];
@@ -194,7 +192,7 @@ impl Suivi {
         self.vitesse += (m.vitesse * self.sens - avant) * part(dt, LISSAGE_VITESSE);
         let (accelere, tourne) = ((self.vitesse - avant) / dt, self.vitesse * m.virage);
         let roulis = if g[1] < DEUX_ROUES {
-            (tourne / G).atan().clamp(-COUCHE_MAX, COUCHE_MAX)
+            (tourne / PESANTEUR).atan().clamp(-COUCHE_MAX, COUCHE_MAX)
         } else {
             (-tourne * PENCHE).clamp(-PENCHE_MAX, PENCHE_MAX)
         };
@@ -331,7 +329,7 @@ mod tests {
         let moto = [2.2, 0.9];
         let mut s = Suivi::new(moto, &e(0.0, 0.0));
         let [_, roulis] = pendant(&mut s, moto, e(12.0, 0.3), 4.0);
-        assert!((roulis - (12.0f32 * 0.3 / G).atan()).abs() < 0.02, "{roulis}");
+        assert!((roulis - (12.0f32 * 0.3 / PESANTEUR).atan()).abs() < 0.02, "{roulis}");
     }
 
     #[test]

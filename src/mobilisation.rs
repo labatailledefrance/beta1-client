@@ -19,7 +19,7 @@ use crate::textes::Textes;
 /// serveur jugera.
 const MARGE: f32 = 30.0;
 /// Demi-côté d'une tile (m).
-const DEMI: f32 = 500.0;
+const DEMI: f32 = beta1_common::geo::TILE_SIZE / 2.0;
 
 /// Une formation qu'on lève parmi les colons.
 #[derive(Debug, Clone, PartialEq, Eq)]

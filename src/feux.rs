@@ -917,7 +917,7 @@ fn poser(
     temps: Res<Time>,
     fenetres: Query<&Window>,
     soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
-    feux: Res<Feux>,
+    (feux, acces): (Res<Feux>, Res<crate::accessibilite::Accessibilite>),
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,
     mut poses: Query<(&mut Transform, &mut Visibility)>,
@@ -929,7 +929,7 @@ fn poser(
     let f = &*feux;
     // Temps borné (C-01) : les cycles du shader tiennent dans l'heure.
     let t = temps.elapsed_secs_wrapped() % 3600.0;
-    let epilepsie = crate::accessibilite::epilepsie();
+    let epilepsie = acces.epilepsie;
     if let Some(c) = &f.communs {
         // Au bord des feux reçus du serveur (autour du centre de la vue), tout s'estompe.
         let bord = (v.monde(v.centre), beta1_common::protocol::RAYON_FEUX);

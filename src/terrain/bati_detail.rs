@@ -91,8 +91,8 @@ fn retenir(mut candidats: Vec<Candidat>, budget: usize) -> BTreeMap<TileId, BTre
 
 /// Choisit les bâtiments à montrer en détail autour de la caméra.
 pub(super) fn choisir(
-    vue: Res<VueRes>,
-    globe: Res<GlobeRes>,
+    (vue, globe): (Res<VueRes>, Res<GlobeRes>),
+    graphismes: Res<crate::options::Graphismes>,
     fenetres: Query<&Window>,
     cameras: Query<&Transform, With<CameraPrincipale>>,
     mut terrain: ResMut<Terrain>,
@@ -104,7 +104,7 @@ pub(super) fn choisir(
     if !visible || !image.is_multiple_of(CADENCE) {
         return;
     }
-    let (portee, budget) = crate::options::detail_batiments();
+    let (portee, budget) = graphismes.detail_batiments();
     let t = &mut *terrain;
     let mut candidats = Vec::new();
     if t.mats_detail.is_some() && budget > 0 {

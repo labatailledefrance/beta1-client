@@ -19,6 +19,7 @@ use crate::contenu::Quoi;
 use crate::production::{Cle, Site, arret, ordre, part};
 use crate::renvois::de_la_chose;
 use crate::reseau::Connection;
+use crate::sons::Retour;
 
 /// Largeur du menu (px).
 pub(super) const LARGEUR: f32 = 560.0;
@@ -46,7 +47,11 @@ pub(super) fn cliquer(
     connection: Option<NonSend<Connection>>,
     souris: Res<ButtonInput<MouseButton>>,
     (mut fenetre, mut suivi): (ResMut<Fenetre>, ResMut<Suivi>),
-    (mut viser, mut annonces): (MessageWriter<crate::app::Viser>, MessageWriter<Annonce>),
+    (mut viser, mut annonces, mut retours): (
+        MessageWriter<crate::app::Viser>,
+        MessageWriter<Annonce>,
+        MessageWriter<Retour>,
+    ),
     mut boutons: Query<(&BoutonSite, &RelativeCursorPosition, &mut BackgroundColor)>,
 ) {
     let mut clic = None;
@@ -65,7 +70,7 @@ pub(super) fn cliquer(
         }
         Some(BoutonSite::File(cle, geste)) => {
             let Some(c) = &connection else { return };
-            super::envoyer(c, vec![ordre(cle, geste)], None, &mut annonces);
+            super::envoyer(c, vec![ordre(cle, geste)], None, &mut annonces, &mut retours);
         }
         None => {}
     }

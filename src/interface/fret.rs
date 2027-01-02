@@ -20,6 +20,7 @@ use crate::fret::{Choix, Ligne, Projet, Quai, cargos, listes, sur_rail, types};
 use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::ClientState;
 use crate::terrain::Terrain;
 
@@ -95,7 +96,7 @@ pub(super) fn cliquer(
     a: Res<Affichage>,
     (state, sel, connection): (Res<StateRes>, Res<SelectionRes>, Option<NonSend<Connection>>),
     (clavier, souris, touches): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Res<Touches>),
-    (mut saisie, mut toast): (ResMut<SaisieOrdre>, ResMut<Toast>),
+    (mut saisie, mut toast, mut retours): (ResMut<SaisieOrdre>, ResMut<Toast>, MessageWriter<Retour>),
     mut boutons: Query<(&BoutonFret, &RelativeCursorPosition, &mut BorderColor)>,
     mut pour: Local<Vec<u32>>,
 ) {
@@ -132,7 +133,7 @@ pub(super) fn cliquer(
         }
         Some(BoutonFret::Ordonner) => {
             if let (Some(c), Some(consigne)) = (&connection, ordre) {
-                super::envoyer(c, vec![(cargos, consigne)], None, &mut *toast);
+                super::envoyer(c, vec![(cargos, consigne)], None, &mut *toast, &mut retours);
                 saisie.fret = None;
             }
         }

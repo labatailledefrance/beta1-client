@@ -217,7 +217,7 @@ struct Pose {
 /// Refait le maillage des morceaux de l'image ; caché quand il n'y en a pas (Bevy refuse un maillage vide).
 fn poser(
     mut commands: Commands,
-    jets: Res<Jets>,
+    (jets, acces): (Res<Jets>, Res<crate::accessibilite::Accessibilite>),
     cameras: Query<(&Transform, Option<&DistanceFog>), With<CameraPrincipale>>,
     soleil: Query<&DirectionalLight, With<Soleil>>,
     mut pose: Local<Option<Pose>>,
@@ -235,7 +235,7 @@ fn poser(
     let sommets = Sommets::de(&jets.pieces, &oeil, crate::rendu::clarte(&soleil));
     let place = Transform::from_translation(sommets.centre);
     let (debut, fin) = crate::lumieres::brume(brouillard);
-    let eclat = if crate::accessibilite::epilepsie() { ECLAT_DOUX } else { ECLAT };
+    let eclat = if acces.epilepsie { ECLAT_DOUX } else { ECLAT };
     let reglage = Vec4::new(eclat, 0.0, debut, fin);
     let Some(p) = &*pose else {
         let (mesh, materiau) = (meshes.add(sommets.maillage()), mats.add(MatJet { reglage }));

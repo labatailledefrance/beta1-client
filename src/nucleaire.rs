@@ -49,6 +49,7 @@ use crate::annonces::Annoncer;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
+use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::nucleaire::{self, Explosion};
 
@@ -100,20 +101,26 @@ const NIVEAU_CARTE: u32 = 5;
 impl CarteFeux {
     /// Allumage recalculé par le client (C-07) depuis la carte de fond préchargée (une classe par
     /// pixel de 128 m) : par maille, la part de végétation allumée attendue selon la fluence, le
-    /// seuil du couvert (bois, lande), l'humidité et la visibilité ; et l'altitude.
+    /// seuil du couvert (bois, lande ; ceux du `catalogue`), le facteur d'humidité et la visibilité (m) que donne le
+    /// serveur avec l'explosion ; et l'altitude.
     pub fn recalculer(
         lois: &Explosion,
         pied: Pos,
-        meteo: &beta1_common::protocol::MeteoLocale,
+        catalogue: &Catalogue,
+        (humide, visibilite): (f32, f32),
         tuile: impl Fn(TileId) -> Option<std::sync::Arc<beta1_common::carte::Tuile>>,
     ) -> Option<CarteFeux> {
-        use beta1_common::allumage::{SIGMA, humide, phi, seuil};
+        use beta1_common::allumage::{SIGMA, phi, seuil};
         use beta1_common::carte::{BOIS, H, N, PRE};
+        use beta1_common::tile::codes::{VEGETATION, code};
         let (n, demi) = (MAILLES_FEUX, DEMI_FEUX);
-        let visibilite = meteo.visibilite();
-        let humide = humide(f32::from(meteo.humidite));
-        // Seuils (cal/cm²) à 100 et 300 kt (G&D table 7.40) : forêt mélangée, lande.
-        let (s_bois, s_lande) = (seuil([7.5, 8.6], lois.kt) * humide, seuil([6.7, 7.6], lois.kt) * humide);
+        // Médiane (cal/cm²) et part de la maille que couvre sa végétation ; rien ne brûle sans combustible au catalogue.
+        let couvert = |vegetation: &str, part: f32| {
+            let combustible =
+                catalogue.combustible_de(code(VEGETATION, vegetation)).and_then(|c| catalogue.combustible(c));
+            combustible.map_or((1.0, 0.0), |c| (seuil(c.seuils_allumage, lois.kt) * humide, part))
+        };
+        let (bois, lande) = (couvert("Forêt fermée mixte", 0.85), couvert("Lande ligneuse", 0.3));
         let cote = (1i32 << NIVEAU_CARTE) as f32 * 1000.0;
         let px = cote / N as f32;
         let mut tuiles: std::collections::BTreeMap<TileId, Option<std::sync::Arc<beta1_common::carte::Tuile>>> =
@@ -145,8 +152,8 @@ impl CarteFeux {
                 let alt = (a(ai, aj) * (1.0 - fx) + a(ai + 1, aj) * fx) * (1.0 - fy)
                     + (a(ai, aj + 1) * (1.0 - fx) + a(ai + 1, aj + 1) * fx) * fy;
                 let (s, part) = match classe {
-                    BOIS => (s_bois, 0.85),
-                    PRE => (s_lande, 0.3),
+                    BOIS => bois,
+                    PRE => lande,
                     _ => (1.0, 0.0),
                 };
                 let mut feu = 0.0;
@@ -407,8 +414,8 @@ fn declencher(
     mut n: ResMut<Nucleaire>,
 ) {
     // Carte des feux recalculée par le client, sauf si `LBDF_P27_FEUX` en donne une.
-    let carte_feux = |d: &mut Detonation| {
-        if d.feux.is_none() {
+    let carte_feux = |d: &mut Detonation, air: (f32, f32)| {
+        if let (None, Some(catalogue)) = (&d.feux, &state.0.catalogue) {
             let decodees = std::cell::RefCell::new(std::collections::BTreeMap::new());
             let tuile = |t: TileId| {
                 let (x, y) = beta1_common::carte::coin(t.ix, t.iy, NIVEAU_CARTE);
@@ -420,7 +427,7 @@ fn declencher(
                     })
                     .clone()
             };
-            d.feux = CarteFeux::recalculer(&d.lois, d.pied, &state.0.meteo, tuile).map(std::sync::Arc::new);
+            d.feux = CarteFeux::recalculer(&d.lois, d.pied, catalogue, air, tuile).map(std::sync::Arc::new);
             info!(
                 "P-27 : carte des feux recalculée : {}",
                 if d.feux.is_some() { "oui" } else { "carte de fond absente" }
@@ -452,7 +459,8 @@ fn declencher(
             let debut = n.horloge + dans * f64::from(n.facteur);
             let mut d = Detonation::new(Explosion::new(e.kt, e.hauteur), e.pos, debut);
             d.tick = Some(e.tick);
-            carte_feux(&mut d);
+            // L'air de l'explosion, pas celui d'où l'on regarde : les mêmes feux que le serveur.
+            carte_feux(&mut d, (e.humide, e.visibilite));
             n.detonations.push(d);
         }
         n.recues = state.0.nucleaires.len();
@@ -734,8 +742,8 @@ fn eblouir(
     terrain: &Terrain,
     (camera, clip): (Vec3, Mat4),
     lux_soleil: f32,
+    epilepsie: bool,
 ) -> Eblouissement {
-    let epilepsie = crate::accessibilite::epilepsie();
     let rapport = b.eclairement / lux_soleil.max(50.0);
     // Part de la boule que voit la caméra : dans le cadre (marge comprise) et non cachée
     // par le relief (centre, haut et bas de la boule).
@@ -784,7 +792,7 @@ type DuCiel<'w> = (
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animer(
     mut commands: Commands,
-    temps: Res<Time>,
+    (temps, acces): (Res<Time>, Res<crate::accessibilite::Accessibilite>),
     state: Res<StateRes>,
     vue: Res<VueRes>,
     terrain: Res<Terrain>,
@@ -831,7 +839,7 @@ fn animer(
     for (d, q) in dets.iter().zip(&mut u.nuees) {
         let age = n.age(d);
         let pied = Vec2::from(v.monde(d.pied)).extend(terrain.altitude(d.pied).unwrap_or(0.0));
-        let eclat = crate::accessibilite::eclat(age, crate::accessibilite::epilepsie());
+        let eclat = crate::accessibilite::eclat(age, acces.epilepsie);
         *q = former(d, age, pied, f32::from(m.humidite) / 100.0, eclat);
         q.vent.z = montree(q, camera, u.foyer);
         let b = Boule::new(&d.lois, q, camera);
@@ -854,7 +862,7 @@ fn animer(
         u.vent_haut = d.vent.extend(0.0).extend(0.0);
         souffle = souffle_sur_les_arbres(l, pied.truncate(), pied.w);
     }
-    let vue_de = boule.map(|b| eblouir(&b, v, &terrain, (camera, clip_de_monde), lux_soleil));
+    let vue_de = boule.map(|b| eblouir(&b, v, &terrain, (camera, clip_de_monde), lux_soleil, acces.epilepsie));
     let (exposition_voulue, halo) = vue_de.as_ref().map_or((1.0, Vec3::ZERO), |x| (x.exposition, x.halo));
     let lumiere = vue_de.and_then(|x| x.lumiere);
     // Adaptation : l'exposition tombe d'un coup, remonte en quelques secondes.
@@ -984,6 +992,51 @@ fn souffle_sur_les_arbres(l: &Explosion, pied: Vec3, age: f32) -> Souffle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Les feux de la carte suivent les seuils du catalogue et l'air que donne le serveur avec l'explosion, par les lois
+    /// du commun.
+    #[test]
+    fn les_feux_suivent_le_catalogue_et_l_air_de_l_explosion() {
+        use beta1_common::allumage::{SIGMA, phi, seuil};
+        use beta1_common::carte::{BOIS, PRE, Tuile};
+        use beta1_common::catalogue::TypeCombustible;
+        use beta1_common::tile::codes::{VEGETATION, code};
+        let pied = Pos { tile: TileId { ix: 150, iy: 6840 }, local: [0.0; 2] };
+        let lois = Explosion::new(1.0, 220.0);
+        let combustible = |vegetation: &str, seuils_allumage| TypeCombustible {
+            id: vegetation.into(),
+            vegetation: code(VEGETATION, vegetation),
+            vitesse: 1.0,
+            duree: 60.0,
+            facteur_vent: 0.3,
+            humidite_extinction: 90.0,
+            seuils_allumage,
+        };
+        // Part allumée au point zéro, couvert de la classe `classe`.
+        let feu = |combustibles: Vec<TypeCombustible>, classe: u8, air: (f32, f32)| {
+            let contenu = crate::commandement::tests::contenu();
+            let c = Catalogue::new(beta1_common::catalogue::Contenu { combustibles, ..contenu }).unwrap();
+            let mut t = Tuile::vide();
+            t.classe.fill(classe);
+            let t = std::sync::Arc::new(t);
+            let x = CarteFeux::recalculer(&lois, pied, &c, air, |_| Some(t.clone())).unwrap();
+            // La maille au nord-est du point zéro.
+            x.mailles[x.n / 2 * x.n + x.n / 2][0]
+        };
+        let d = DEMI_FEUX / MAILLES_FEUX as f32;
+        let attendu = |seuils, (humide, visibilite): (f32, f32), part: f32| {
+            let q = lois.fluence(lois.oblique(d.hypot(d)), visibilite) / nucleaire::CAL_CM2;
+            part * phi((q.ln() - (seuil(seuils, lois.kt) * humide).ln()) / SIGMA)
+        };
+        let (foret, lande) = ([60.0, 70.0], [90.0, 95.0]);
+        let tous = || vec![combustible("Forêt fermée mixte", foret), combustible("Lande ligneuse", lande)];
+        for air in [(1.0, 20_000.0), (1.8, 2_000.0)] {
+            assert!((feu(tous(), BOIS, air) - attendu(foret, air, 0.85)).abs() < 1e-4, "{air:?}");
+            assert!((feu(tous(), PRE, air) - attendu(lande, air, 0.3)).abs() < 1e-4, "{air:?}");
+        }
+        assert!(feu(tous(), BOIS, (1.0, 20_000.0)) > feu(tous(), BOIS, (1.8, 2_000.0)));
+        assert_eq!(feu(Vec::new(), BOIS, (1.0, 20_000.0)), 0.0, "pas de combustible : rien ne brûle");
+    }
 
     #[test]
     fn table_du_souffle_des_arbres() {

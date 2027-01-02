@@ -14,6 +14,7 @@ use crate::charte::*;
 use crate::commandement;
 use crate::dose::{self, Dose};
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::ClientState;
 
 /// Hauteur de la piste et des boutons (px).
@@ -111,7 +112,7 @@ fn bouton(b: &mut ChildSpawnerCommands, quoi: BoutonDose, nom: &str) {
 pub(super) fn regler(
     (state, sel, connection): (Res<StateRes>, Res<SelectionRes>, Option<NonSend<Connection>>),
     souris: Res<ButtonInput<MouseButton>>,
-    (mut saisie, mut toast): (ResMut<SaisieOrdre>, ResMut<Toast>),
+    (mut saisie, mut toast, mut retours): (ResMut<SaisieOrdre>, ResMut<Toast>, MessageWriter<Retour>),
     mut boutons: Query<(&BoutonDose, &RelativeCursorPosition, &mut BorderColor)>,
     mut rempli: Query<&mut Node, With<RempliDose>>,
     mut textes: Query<&mut Text, With<TexteDose>>,
@@ -151,7 +152,7 @@ pub(super) fn regler(
         saisie.dose = Some(d.clone());
     }
     if clic == Some(BoutonDose::Charger) {
-        donner(&d, &mut saisie, connection.as_deref(), &mut *toast);
+        donner(&d, &mut saisie, connection.as_deref(), (&mut *toast, &mut retours));
         return;
     }
     let large = percent(100.0 * d.place());
@@ -169,7 +170,12 @@ pub(super) fn regler(
 }
 
 /// L'ordre part ; en navette, il attend encore sa destination.
-fn donner(d: &Dose, saisie: &mut SaisieOrdre, connection: Option<&Connection>, toast: &mut impl Annoncer) {
+fn donner(
+    d: &Dose,
+    saisie: &mut SaisieOrdre,
+    connection: Option<&Connection>,
+    (toast, retours): (&mut impl Annoncer, &mut MessageWriter<Retour>),
+) {
     (saisie.choisir_lot, saisie.dose) = (false, None);
     let (depot, ressource, quantite) = (d.depot, d.ressource, d.voulue());
     if saisie.navette {
@@ -177,6 +183,6 @@ fn donner(d: &Dose, saisie: &mut SaisieOrdre, connection: Option<&Connection>, t
         toast.montrer("Navette : clic sur la destination (unité, dépôt ou sol)".to_owned());
     } else if let Some(connection) = connection {
         let consigne = Consigne::Charger { depot, ressource, quantite, vers: Destination::ABord, navette: false };
-        super::envoyer(connection, vec![(d.porteurs.clone(), consigne)], None, toast);
+        super::envoyer(connection, vec![(d.porteurs.clone(), consigne)], None, toast, retours);
     }
 }

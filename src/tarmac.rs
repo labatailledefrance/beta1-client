@@ -21,7 +21,7 @@ type Point = [f32; 2];
 /// Au-dessus du relief (m) : moins qu'une route, qui passe dessus.
 const DESSUS: f32 = 0.03;
 /// Demi-côté d'une tile (m).
-const DEMI_TILE: f32 = 500.0;
+const DEMI_TILE: f32 = beta1_common::geo::TILE_SIZE / 2.0;
 /// Une piste plus courte (m) ne porte pas de marquages : voies de circulation et aires sont rangées avec les pistes.
 const MARQUEE: f32 = 500.0;
 

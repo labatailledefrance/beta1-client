@@ -25,6 +25,7 @@ use crate::annonces::Annoncer;
 use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
 use crate::options::Action;
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::state::ConnectionStatus;
 use crate::terrain::Terrain;
 use crate::transport::ALarguer;
@@ -354,7 +355,7 @@ pub fn poser(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut p: ResMut<Patrouillage>,
-    mut toast: ResMut<Toast>,
+    (mut toast, mut retours): (ResMut<Toast>, MessageWriter<Retour>),
     affichage: Res<super::Affichage>,
     touches: Res<crate::options::Touches>,
     mut molette: MessageReader<bevy::input::mouse::MouseWheel>,
@@ -413,7 +414,7 @@ pub fn poser(
         {
             // Seule la mission de feu se donne à une formation entière : son chef la répartit.
             let formation = super::formation_choisie(&state.0, &sel).filter(|_| p.pose == Pose::Feu);
-            envoyer(&connection, vec![ordre], formation, &mut toast);
+            envoyer(&connection, vec![ordre], formation, &mut toast, &mut retours);
         }
         p.arreter();
     }

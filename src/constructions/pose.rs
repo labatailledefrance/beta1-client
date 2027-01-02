@@ -15,8 +15,8 @@ use beta1_common::protocol::{Consigne, ElementPose, UniteVue};
 use super::deplacement;
 use super::plan::{self, PlanPose};
 use super::{
-    Accroche, EPAVE, GLISSER, Ligne, Outil, Placement, Pose, QUART, TERRAIN, Vue, accuse, chaine, emprise_refusee,
-    pistes, placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
+    Accroche, EPAVE, GLISSER, Ligne, Outil, PAS_ROTATION, Placement, Pose, QUART, RAYON_VOISINS, TERRAIN, Vue, accuse,
+    chaine, emprise_refusee, pistes, placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
 };
 use crate::annonces::{Annonce, Annoncer};
 use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
@@ -26,8 +26,6 @@ use crate::reseau::Connection;
 use crate::state::{ClientState, ConnectionStatus};
 use crate::terrain::Terrain;
 
-/// Voisins examinés pour l'accroche, à moins de cette distance du curseur (m).
-const RAYON_VOISINS: f32 = 40.0;
 /// Rayon où l'on cherche les tronçons des pistes sommaires qui serviraient un emplacement d'avion (m).
 const RAYON_PISTES: f32 = 2000.0;
 /// Le chantier d'une mairie en ruine se place seul devant sa porte, la réparation d'une voie ferrée sur sa coupure, à
@@ -35,8 +33,6 @@ const RAYON_PISTES: f32 = 2000.0;
 const AIMANT: f32 = 40.0;
 /// Le déblaiement d'une épave, sur elle : elles sont nombreuses, il faut viser la bonne (m).
 const AIMANT_EPAVE: f32 = 8.0;
-/// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
-const PAS_ROTATION: u8 = 16;
 /// Un plan est jugé à nouveau quand son pivot bouge de plus que cela (m)…
 const PAS_PLAN: f32 = 0.05;
 /// … ou au bout de ce temps (s) : zombies, chantiers et relief changent sous lui.

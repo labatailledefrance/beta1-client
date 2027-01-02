@@ -322,7 +322,7 @@ pub(super) fn lever(
     (etat, ex, jeu): (Res<StateRes>, Res<Extrapolees>, Res<TempsDuJeu>),
     (vue, globe, terrain): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
     (fenetres, cameras): (Query<&Window>, Query<&Transform, With<CameraPrincipale>>),
-    graphismes: Res<Graphismes>,
+    (graphismes, acces): (Res<Graphismes>, Res<crate::accessibilite::Accessibilite>),
     mut jets: ResMut<Jets>,
 ) {
     let Jets { coups, pieces, .. } = &mut *jets;
@@ -346,7 +346,7 @@ pub(super) fn lever(
         vent: Vec3::new(x, y, 0.0).clamp_length_max(8.0),
         pt: &|p| sol(v, Some(&terrain), p),
         sang: graphismes.effets.a(Effet::Sang),
-        doux: crate::accessibilite::epilepsie(),
+        doux: acces.epilepsie,
     };
     // Les flaques d'abord : tout le reste passe devant.
     pieces.extend(coups.flaques.iter().filter_map(|f| image.flaque(f)));

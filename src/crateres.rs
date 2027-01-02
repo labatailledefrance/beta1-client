@@ -30,7 +30,7 @@ use crate::terrassements::{self, Constructions};
 pub type Coupures = BTreeMap<TileId, CoupuresTile>;
 
 /// Demi-côté d'une tile (m).
-const DEMI: f32 = 500.0;
+const DEMI: f32 = beta1_common::geo::TILE_SIZE / 2.0;
 /// Dénivelé (m) d'un terrassement, ou de ce qu'on a retiré sous une plaque, au-delà duquel il ne reste que de la terre nue.
 const NU: f32 = 0.25;
 

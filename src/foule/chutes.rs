@@ -10,6 +10,7 @@ use beta1_common::catalogue::TypeArme;
 use beta1_common::geo::Pos;
 
 use super::{COURSE, FouleRes, PoseZombie};
+use crate::extrapolation::PESANTEUR;
 use crate::state::ClientState;
 use crate::vue::Vue;
 
@@ -35,7 +36,6 @@ const VOL: f32 = 2.6;
 const RAYON: f32 = 10.0;
 /// Il tourne autour de ce point de son corps, au-dessus de ses pieds (m).
 const PIVOT: f32 = 0.8;
-const PESANTEUR: f32 = 9.81;
 
 /// La chute d'un corps.
 #[derive(Debug, Clone, Copy, PartialEq)]

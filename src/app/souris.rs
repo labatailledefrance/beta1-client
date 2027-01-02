@@ -8,6 +8,7 @@ use crate::carte_lieux::CarteLieux;
 use crate::edifice;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::renvois::{self, Consulter};
+use crate::sons::Retour;
 
 /// Rayon de clic sur une unité (pixels).
 pub(crate) const PIXELS_CLIC: f32 = 10.0;
@@ -165,7 +166,7 @@ pub(super) fn designer_dessin(
     fenetres: Query<&Window>,
     terrain: Res<Terrain>,
     ex: Res<Extrapolees>,
-    temps: Res<Time>,
+    (temps, acces): (Res<Time>, Res<crate::accessibilite::Accessibilite>),
     d: Res<Designation>,
     mut eclats: ResMut<Eclats>,
     mut designes: Gizmos<designation::TraitsDesignes>,
@@ -179,7 +180,14 @@ pub(super) fn designer_dessin(
     let relief = (v.distance(f.height()) <= crate::relief::VISIBLE).then_some(&*terrain);
     let tours = crate::postes::Tours::vues(relief, &state.0);
     let scene = designation::Scene { vue: v, relief, state: &state.0, ex: &ex, tours };
-    designation::dessiner(&scene, &d, &mut eclats, temps.elapsed_secs(), &mut designes, &mut possibles);
+    designation::dessiner(
+        &scene,
+        &d,
+        &mut eclats,
+        (temps.elapsed_secs(), acces.epilepsie),
+        &mut designes,
+        &mut possibles,
+    );
     // Le bâtiment ou la construction dont la fiche est ouverte, tant que rien n'est choisi.
     let ouvert = sel.edifice.filter(|_| sel.selection.0.is_empty());
     if let Some(contour) = ouvert.and_then(|e| edifice::contour(&state.0, &terrain, e)) {
@@ -224,7 +232,7 @@ pub(crate) fn souris_unites(
     mut appui: Local<Option<(Vec2, bool)>>,
     interface: Res<crate::interface::SourisSurInterface>,
     affichage: Res<crate::interface::Affichage>,
-    mut toast: MessageWriter<crate::annonces::Annonce>,
+    (mut toast, mut retours): (MessageWriter<crate::annonces::Annonce>, MessageWriter<Retour>),
     patrouillage: Res<crate::interface::patrouille::Patrouillage>,
     (ex, icones, oeil, ciblage): (
         Res<Extrapolees>,
@@ -302,7 +310,7 @@ pub(crate) fn souris_unites(
     if boutons.just_released(MouseButton::Left)
         && let Some((debut, bouge)) = appui.take()
     {
-        cible = relacher(&r, &mut sel, (debut, bouge), maj, en_saisie, &mut saisir);
+        cible = relacher(&r, &mut sel, (debut, bouge), maj, en_saisie, (&mut saisir, &mut retours));
         sel.rectangle = None;
     }
     let Some(connection) = connection else { return };
@@ -321,7 +329,7 @@ pub(crate) fn souris_unites(
         toast.montrer(m);
     }
     if let Some(suite) = navette {
-        designation::choix_fait();
+        retours.write(Retour::Choix);
         saisir.write(suite);
     }
     // Un navire choisi seul, sans embarcations, hors d'un port : son ordre Débarquer est une navette d'engins.
@@ -332,7 +340,7 @@ pub(crate) fn souris_unites(
         return;
     }
     let (ordres, refus) = juger(ordres, (&state.0, &sel), &lieux, disposition.0);
-    transmettre(&connection, (&state.0, &sel), ordres, &mut toast);
+    transmettre(&connection, (&state.0, &sel), ordres, (&mut toast, &mut retours));
     // Après la confirmation de ce qui part, qui la cacherait.
     if let Some(pourquoi) = refus {
         toast.montrer(pourquoi);
@@ -381,7 +389,7 @@ fn transmettre(
     connection: &Connection,
     (state, sel): (&crate::state::ClientState, &SelectionRes),
     ordres: Vec<(Vec<u32>, beta1_common::protocol::Consigne)>,
-    toast: &mut impl Annoncer,
+    (toast, retours): (&mut impl Annoncer, &mut MessageWriter<Retour>),
 ) {
     use beta1_common::protocol::Consigne;
     let appeles = |n: &[u32]| !n.iter().any(|n| sel.selection.0.contains(n));
@@ -390,13 +398,13 @@ fn transmettre(
         _ => false,
     });
     if !engins.is_empty() {
-        crate::interface::envoyer(connection, engins, None, toast);
+        crate::interface::envoyer(connection, engins, None, toast, retours);
     }
     if !ordres.is_empty() {
         // Décoller ne va qu'aux avions posés : à leur formation seulement si ce sont tous les siens.
         let partiel = matches!(&ordres[..], [(n, Consigne::Patrouiller(_)), ..] if n.len() < sel.selection.0.len());
         let formation = if partiel { None } else { crate::interface::formation_choisie(state, sel) };
-        crate::interface::envoyer(connection, ordres, formation, toast);
+        crate::interface::envoyer(connection, ordres, formation, toast, retours);
     }
 }
 
@@ -509,7 +517,7 @@ fn relacher(
     (debut, bouge): (Vec2, bool),
     maj: bool,
     saisie: bool,
-    saisir: &mut MessageWriter<Saisir>,
+    (saisir, retours): (&mut MessageWriter<Saisir>, &mut MessageWriter<Retour>),
 ) -> Option<Pos> {
     let rayon = (PIXELS_CLIC * r.v.echelle).max(1.5);
     let (unites, depot) = {
@@ -521,14 +529,14 @@ fn relacher(
         (false, _, Some(c)) if saisie => return r.monde(c),
         // Liste des lots ouverte : un clic sur un dépôt l'y ouvre, ou le choisit.
         (false, _, Some(_)) if depot.is_some() => {
-            designation::choix_fait();
+            retours.write(Retour::Choix);
             saisir.write(Saisir::Depot(depot.unwrap_or_default()));
         }
         (false, _, Some(c)) => match crate::positions::sous(&r.icones.amas, c).filter(|_| r.icones.actives) {
             // Une icône de la carte ou du globe : toutes les unités qu'elle réunit.
             Some(a) => {
                 sel.selection.choisir(&a.numeros, maj);
-                designation::choix_fait();
+                retours.write(Retour::Choix);
             }
             None => match r.monde(c) {
                 Some(p) => {
@@ -541,7 +549,7 @@ fn relacher(
                         sel.edifice = edifice;
                     }
                     if unite.is_some() || edifice.is_some() {
-                        designation::choix_fait();
+                        retours.write(Retour::Choix);
                     }
                 }
                 None if !maj => sel.selection.0.clear(),

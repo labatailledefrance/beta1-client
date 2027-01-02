@@ -12,6 +12,7 @@
 use std::sync::OnceLock;
 
 use beta1_common::catalogue::{Catalogue, cap_scenario};
+use beta1_common::emprise::CASE;
 use beta1_common::formation::{deploiement, espacees, groupes};
 use beta1_common::geo::Pos;
 
@@ -20,10 +21,8 @@ use super::flotte::appontages;
 use super::places::{Place, vues_de};
 use super::types::Types;
 
-/// Côté d'une case du terrain (m).
-pub const CASE: f32 = 2.0;
 /// Cases d'une tile, par côté.
-const GRID: i32 = 500;
+const GRID: i32 = beta1_common::tile::sections::GRID as i32;
 /// Anneaux parcourus au plus autour du point.
 const RAYON_DEPLOIEMENT: i32 = 50;
 /// Écart d'un soldat en formation (m), sans motorisation.
@@ -168,6 +167,7 @@ pub fn plus_proche<T: Copy>(points: impl IntoIterator<Item = (T, Pos)>, p: Pos, 
 pub(in crate::editeur) mod tests {
     use super::*;
     use beta1_common::catalogue::{Contenu, ElementFormation, IdFormation, IdUnite, TypeFormation};
+    use beta1_common::emprise::CASE;
     use beta1_common::formation::NORD;
     use beta1_common::geo::TileId;
     use beta1_common::protocol::Echelon;

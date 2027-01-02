@@ -48,7 +48,7 @@ mod vocation;
 use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::affichage::{MURS, Style, TOITS, Teinte};
-use beta1_common::batiment::emprise;
+use beta1_common::batiment::{ETAGE, emprise};
 use beta1_common::geo::TileId;
 use beta1_common::protocol::BATIMENT_EFFONDRE;
 use beta1_common::tile::sections::{Building, Place};
@@ -65,8 +65,6 @@ pub use vocation::{LieuDit, Vocation};
 pub const MORCEAU: f32 = 250.0;
 /// Morceaux par tile.
 pub const MORCEAUX: usize = 16;
-/// Hauteur d'un niveau (m), pour les étages.
-const ETAGE: f32 = 3.0;
 /// Hauteur maximale du soubassement (m) : au-delà, le bâtiment s'enfonce dans la pente.
 const SOCLE_MAX: f32 = 3.0;
 /// Enfouissement des murs sous le sol le plus bas (m).

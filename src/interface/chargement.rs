@@ -42,6 +42,7 @@ use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::arrondi;
 use crate::options::elements::Element;
 use crate::reseau::Connection;
+use crate::sons::Retour;
 use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
@@ -357,7 +358,7 @@ pub(super) fn choisir(
     (clavier, souris): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     touches: Res<crate::options::Touches>,
     (sel, mut saisie): (Res<SelectionRes>, ResMut<super::saisie::SaisieOrdre>),
-    mut toast: ResMut<Toast>,
+    (mut toast, mut retours): (ResMut<Toast>, MessageWriter<Retour>),
     mut patrouillage: ResMut<Patrouillage>,
     boutons: Query<(&BoutonLot, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauLots>>,
@@ -410,7 +411,7 @@ pub(super) fn choisir(
         let consigne = cliquer(b, &mut saisie, &mut patrouillage, doser, &mut *toast);
         if let (Some(consigne), Some(connection)) = (consigne, &connection) {
             let fret = commandement::vehicules_fret(&sel.selection, &unites, c);
-            super::envoyer(connection, vec![(fret, consigne)], None, &mut *toast);
+            super::envoyer(connection, vec![(fret, consigne)], None, &mut *toast, &mut retours);
         }
     }
     let Ok(mut noeud) = panneau.single_mut() else { return };

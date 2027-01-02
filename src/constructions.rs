@@ -72,7 +72,11 @@ pub(crate) use piles::{CoursPosees, afficher_depots};
 /// Constructions dessinées à moins de cette distance du centre de la vue (m).
 const RAYON_DESSIN: f32 = 2500.0;
 /// Un quart de tour : le pas de R quand l'élément est accroché sur le côté d'un voisin.
-const QUART: u8 = 64;
+pub(crate) const QUART: u8 = 64;
+/// Un seizième de tour, en 1/256 de tour : le pas de R en pose libre.
+pub(crate) const PAS_ROTATION: u8 = 16;
+/// Voisins examinés pour l'accroche, à moins de cette distance du curseur (m).
+pub(crate) const RAYON_VOISINS: f32 = 40.0;
 /// Remblai dessiné au-delà de cet écart entre la base et le sol (m).
 const REMBLAI_MIN: f32 = 0.05;
 /// Marge autour de l'emprise où un zombie la prend (m).

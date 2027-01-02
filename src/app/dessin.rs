@@ -9,6 +9,7 @@ use super::*;
 use crate::houle::{Flottement, Houle};
 use crate::liseres;
 use crate::mesure::chronometrer;
+use crate::vehicules::VITESSE_ROTOR;
 use crate::vol::{self, Plafond};
 use crate::vue::lisse;
 
@@ -21,9 +22,6 @@ pub(super) const ECHELLE_FOULE: f32 = 5.0;
 /// Mitrailleuse de sabord d'un hélicoptère : à cette distance de son axe et à cette hauteur
 /// au-dessus de ses roues (m), celles du NH90.
 pub(super) const PORTE: Vec2 = Vec2::new(2.2, 1.9);
-
-/// Rotation du rotor (rad/s) : assez lente pour se voir.
-pub(super) const VITESSE_ROTOR: f32 = 9.0;
 
 /// Essais : avec `LBDF_MESURE=1`, toutes les 5 s, la part des unités interpolées,
 /// prolongées et figées (états en retard), et la régularité du mouvement des
@@ -223,7 +221,7 @@ pub(super) fn dessiner(
     state: Res<StateRes>,
     sel: Res<SelectionRes>,
     (fenetres, cameras): (Query<&Window>, Regard),
-    (temps, jeu): (Res<Time>, Res<TempsDuJeu>),
+    (temps, jeu, acces): (Res<Time>, Res<TempsDuJeu>, Res<crate::accessibilite::Accessibilite>),
     (terrain, houle): (Res<Terrain>, Res<Houle>),
     mut horloge: Local<HorlogeZombies>,
     ex: Res<Extrapolees>,
@@ -294,6 +292,7 @@ pub(super) fn dessiner(
         sel,
         roulages: &roulages,
         cercles: calques.montre(crate::calques::Couche::Cercles),
+        calme: acces.epilepsie,
     };
     chronometrer!("app::dessin : unités", a_terre.dessiner(serveur, &mut modeles, &mut gizmos));
     dessiner_navires((v, relief, &houle), &state.0, &unites.extrapolation, sel, &mut modeles, &mut gizmos);
@@ -342,15 +341,15 @@ pub(super) fn dessiner(
 /// carburant d'un lance-flammes coulent en jets ([`jets`]). Le tir indirect n'en a pas : ses obus en vol sont dessinés
 /// (`dessiner_munitions`). `pt` : un point au sol dans le repère du rendu ; `tours` : on tire aussi d'en haut ;
 /// `canons` : d'où l'on tire baissé ou d'un véhicule, et le canon au-dessus des pieds ou des roues (m) ; `serveur` :
-/// l'heure du serveur (s).
+/// l'heure du serveur (s) ; `calme` : le mode épilepsie.
 pub(super) fn dessiner_tirs(
     state: &ClientState,
     serveur: f64,
     (pt, tours, canons): (&impl Fn(Pos) -> Vec3, &crate::postes::Tours, &[(Pos, Vec3)]),
-    jets: &mut jets::Jets,
+    (jets, calme): (&mut jets::Jets, bool),
     gizmos: &mut Gizmos,
 ) {
-    let doux = if crate::accessibilite::epilepsie() { 0.4 } else { 1.0 };
+    let doux = if calme { 0.4 } else { 1.0 };
     // La bouche de l'arme qui tire `t` vers `vers` ; `haute` : sur un véhicule, ou à l'épaule.
     let bouche = |t: &beta1_common::protocol::TirVue, vers: Vec3, haute: bool| {
         let de = pt(t.de);

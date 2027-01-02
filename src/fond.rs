@@ -10,6 +10,7 @@
 //! coup au plus dans toute seconde. Avec le mode, les coups s'espacent ([`ECART_DOUX`]) et
 //! les départs perdent leur éclair (`explosions`).
 
+use beta1_common::allumage::CASE;
 use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{Attelage, Ecarts, EtatVehicule, FeuTile, Plages, ServerMessage, TirVue, UniteVue};
@@ -35,8 +36,6 @@ pub const ETENDUE_FEU: (f32, f32) = (18.0, 10.0);
 const PREMIER: u32 = 1;
 /// Distance du point visé, au cap de la pièce (m), comme le serveur pour un départ de coup.
 const VISE: f32 = 100.0;
-/// Côté d'une case du feu (m).
-const CASE: f32 = 2.0;
 
 /// Position d'un point Lambert-93 (m), dans la zone de la métropole.
 pub fn pos(x: f64, y: f64) -> Pos {

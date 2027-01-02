@@ -420,6 +420,7 @@ fn catalogue_du_fond(mut scene: ResMut<Scene>, mut etat: MessageWriter<crate::ap
 /// tirent par salves, le feu brûle.
 fn jouer_la_scene(
     temps: Res<Time>,
+    acces: Res<crate::accessibilite::Accessibilite>,
     mut scene: ResMut<Scene>,
     state: Res<crate::app::StateRes>,
     mut etat: MessageWriter<crate::app::ModifierEtat>,
@@ -432,7 +433,7 @@ fn jouer_la_scene(
     let tick = 1 + (t * beta1_common::protocol::TICKS_PER_SECOND as f32) as u64;
     let tirs = match &state.0.catalogue {
         Some(c) => {
-            let ecart = if crate::accessibilite::epilepsie() { crate::fond::ECART_DOUX } else { crate::fond::ECART };
+            let ecart = if acces.epilepsie { crate::fond::ECART_DOUX } else { crate::fond::ECART };
             crate::fond::coups(t0, t, ecart).into_iter().filter_map(|k| crate::fond::tir(c, k)).collect()
         }
         None => Vec::new(),

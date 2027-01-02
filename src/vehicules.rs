@@ -29,7 +29,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use beta1_common::protocol::PhaseVol;
 
 use crate::app::{CameraPrincipale, DonneesRes};
-use crate::extrapolation::Mouvement;
+use crate::extrapolation::{Mouvement, PESANTEUR};
 use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMaillage, Texture};
 use crate::rendu::{MATIERE_PEINTE, MatModele, mat_modele};
 use crate::reseau::Requetes;
@@ -40,8 +40,8 @@ use crate::roulage::Roulage;
 pub(crate) const LOIN: f32 = 350.0;
 /// … ou de ce nombre de fois sa longueur : à 350 m, un porte-avions remplit encore l'écran.
 const LONGUEURS: f32 = 8.0;
-/// Vitesse du rotor principal (rad/s) ; rotor de queue et hélices, plus vite.
-const VITESSE_ROTOR: f32 = 9.0;
+/// Vitesse du rotor principal (rad/s), assez lente pour se voir ; rotor de queue et hélices, plus vite.
+pub(crate) const VITESSE_ROTOR: f32 = 9.0;
 const VITESSE_QUEUE: f32 = 27.0;
 /// Montée en régime des rotors (s, de l'arrêt au plein régime) et ralenti (s).
 const MISE_EN_REGIME: f32 = 4.0;
@@ -63,8 +63,6 @@ const POSTCOMBUSTION: f32 = 20.0;
 /// Train : sorti sous cette hauteur au-dessus du sol ou de la mer (m), et durée de la manœuvre (s).
 const HAUTEUR_TRAIN: f32 = 250.0;
 const MANOEUVRE_TRAIN: f32 = 3.0;
-/// Pesanteur (m/s²).
-const G: f32 = 9.81;
 
 pub struct VehiculesPlugin;
 
@@ -214,7 +212,7 @@ impl Anim {
             (0.0, 0.0)
         } else {
             // Virage coordonné : tan φ = v ω / g.
-            let incline = (m.vitesse * m.virage / G).atan();
+            let incline = (m.vitesse * m.virage / PESANTEUR).atan();
             match genre {
                 Genre::Avion => (
                     incline.clamp(-ROULIS_AVION, ROULIS_AVION),
@@ -222,7 +220,7 @@ impl Anim {
                 ),
                 _ => {
                     // En palier, le rotor pousse de g : l'accélération est la pente de son disque.
-                    let elan = (m.pousse / G).atan().clamp(-CABRE_MAX, CABRE_MAX);
+                    let elan = (m.pousse / PESANTEUR).atan().clamp(-CABRE_MAX, CABRE_MAX);
                     let pique = (m.vitesse * PIQUE_PAR_MS).min(PIQUE_MAX) + elan;
                     (incline.clamp(-ROULIS_HELICO, ROULIS_HELICO), -pique)
                 }

@@ -229,10 +229,10 @@ impl Accessibilite {
     }
 }
 
-/// Réglages en cours, lus par la logique pure et les tâches de fond.
+/// Réglages en cours que lisent aussi la logique pure (couleurs des traits, places à l'écran) et les tâches de fond (cartes
+/// peintes), qui n'ont pas la ressource. Ce que seuls des systèmes lisent (mode épilepsie, caméra, police) reste dans elle.
 static DALTONISME: AtomicBool = AtomicBool::new(false);
 static CONTRASTE: AtomicBool = AtomicBool::new(false);
-static EPILEPSIE: AtomicBool = AtomicBool::new(false);
 static ECHELLE_UI: AtomicU32 = AtomicU32::new(100);
 
 impl Preference for Accessibilite {
@@ -249,7 +249,6 @@ impl Preference for Accessibilite {
 pub fn publier(a: &Accessibilite) {
     DALTONISME.store(a.daltonisme != Daltonisme::Aucun, Ordering::Relaxed);
     CONTRASTE.store(a.contraste, Ordering::Relaxed);
-    EPILEPSIE.store(a.epilepsie, Ordering::Relaxed);
 }
 
 /// Publie l'échelle de l'interface appliquée ([`echelle_effective`]).
@@ -265,11 +264,6 @@ pub fn daltonisme() -> bool {
 /// Contraste élevé.
 pub fn contraste() -> bool {
     CONTRASTE.load(Ordering::Relaxed)
-}
-
-/// Mode épilepsie.
-pub fn epilepsie() -> bool {
-    EPILEPSIE.load(Ordering::Relaxed)
 }
 
 /// Échelle de l'interface appliquée (facteur) : une position à l'écran (pixels de la fenêtre)

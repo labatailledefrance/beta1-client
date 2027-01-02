@@ -195,12 +195,16 @@ fn ligne(texte: impl Into<String>, taille: f32, couleur: Color) -> Ligne {
 }
 
 /// Stock de la munition `r` à portée de l'avion : la soute du navire qui le porte, ou les dépôts
-/// au sol dont il est dans le rayon.
+/// au sol dont il est dans le rayon et les camions logistiques arrêtés près de lui.
 fn a_portee(s: &crate::state::ClientState, a: &AeronefVue, r: u16) -> f32 {
     let q = |d: &beta1_common::protocol::DepotVue| crate::emballage::disponible(d, r).unwrap_or(0.0);
     match a.pont {
         Some(n) => s.soutes.iter().filter(|d| d.navire == Some(n)).map(q).sum(),
-        None => s.depots.iter().filter(|d| !d.mairie && !d.ferme && d.pos.distance(a.pos) <= d.rayon).map(q).sum(),
+        None => {
+            let depots = s.depots.iter().filter(|d| !d.mairie && !d.ferme && d.pos.distance(a.pos) <= d.rayon).map(q);
+            let camions = crate::transport::armuriers(s, a).filter_map(|u| s.cargaisons.get(&u.numero));
+            depots.chain(camions.map(|x| crate::emballage::disponible_a_bord(x, r))).sum()
+        }
     }
 }
 
@@ -270,7 +274,11 @@ fn lignes_armement(s: &crate::state::ClientState, a: &AeronefVue, c: &Catalogue,
         l.boutons.push(("Frappe nucléaire…".into(), Bouton::Frapper(a.numero), true));
         v.push(l);
     } else if pose {
-        v.push(ligne("Posé, il change d'armement près d'un dépôt ou sur son navire.", 16.0, DOUX));
+        v.push(ligne(
+            "Posé, il change d'armement près d'un dépôt ou d'un camion logistique, ou sur son navire.",
+            16.0,
+            DOUX,
+        ));
     }
     v
 }
@@ -522,7 +530,9 @@ pub(super) fn cliquer(
     match clic {
         Some(Bouton::Armer(avion, k)) => {
             if envoyer(ClientMessage::Ordre { unites: vec![avion], consigne: Consigne::Armer { chargement: k } }) {
-                annonces.montrer("Armement : à prendre posé, près d'un dépôt ou sur son navire".into());
+                annonces.montrer(
+                    "Armement : à prendre posé, près d'un dépôt ou d'un camion logistique, ou sur son navire".into(),
+                );
             }
         }
         Some(Bouton::Frapper(avion)) => {
@@ -674,8 +684,31 @@ pub(super) fn dessiner(
 
 #[cfg(test)]
 mod tests {
+    use beta1_common::protocol::{Attelage, CargaisonVue, EmballeVue, EtatVehicule, UniteVue};
+
     use super::*;
     use crate::transport::tests::bombardier_d_eau;
+
+    /// Loin de tout dépôt, le camion arrêté près de lui arme l'avion : le bouton « Prendre » s'allume.
+    #[test]
+    fn un_camion_logistique_arme_l_avion() {
+        let mut s = bombardier_d_eau();
+        let a = AeronefVue { emport: 0, chargement: 1, ..s.aeronefs[0] };
+        let etat =
+            EtatVehicule { carburant: 255, passagers: 0, perte: 0, attelage: Attelage::Libre, sans_conducteur: false };
+        let camion = crate::commandement::tests::u(9, 4, [0.0, 0.0]);
+        s.unites = vec![UniteVue { vehicule: Some(etat), pos: a.pos.offset([20.0, 0.0]), ..camion }];
+        let premiere = |s: &crate::state::ClientState| {
+            let c = s.catalogue.as_ref().unwrap();
+            let l = lignes_armement(s, &a, c, &Textes::new(c)).swap_remove(1);
+            (l.texte.split_once(" : ").unwrap().1.to_owned(), !l.boutons.is_empty())
+        };
+        assert_eq!(premiere(&s), ("aucun à portée".to_owned(), false), "cargaison pas encore reçue");
+        // Ce qui est sur palettes ne se distribue pas.
+        let emballes = vec![EmballeVue { ressource: 0, caisses: 5.0, palettes: 40.0 }];
+        s.cargaisons.insert(9, CargaisonVue { numero: 9, lots: vec![(0, 60.0)], emballes, conteneurs: vec![] });
+        assert_eq!(premiere(&s), ("20 à portée".to_owned(), true));
+    }
 
     #[test]
     fn l_armement_d_un_bombardier_d_eau_dit_quand_il_transporte() {

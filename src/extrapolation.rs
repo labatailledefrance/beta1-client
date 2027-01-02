@@ -23,6 +23,8 @@ use crate::vol::Suiveur;
 pub const RETARD: f32 = 0.15;
 /// Prolongement au plus du dernier mouvement quand un état tarde (s).
 pub const ESTIME_MAX: f32 = 0.25;
+/// Pesanteur (m/s²), pour tout ce que le client fait bouger ; `eau.wesl` l'écrit en toutes lettres.
+pub const PESANTEUR: f32 = 9.81;
 /// Vitesse au-delà de laquelle l'écart n'est pas un déplacement (téléportation, déploiement) (m/s).
 pub const VITESSE_MAX: f32 = 30.0;
 /// Vitesse au-delà de laquelle l'écart d'un aéronef n'est pas un vol (m/s) :

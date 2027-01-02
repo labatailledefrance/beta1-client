@@ -103,7 +103,7 @@ const DEBORD: f32 = 4.5;
 /// Longueur d'une tranche de tablier (m) : il suit la pente de la chaussée.
 const TRANCHE: f32 = 8.0;
 /// Demi-côté d'une tile (m).
-const DEMI_TILE: f32 = 500.0;
+const DEMI_TILE: f32 = beta1_common::geo::TILE_SIZE / 2.0;
 
 /// Routes d'une tile, en maillages locaux à son centre.
 #[derive(Debug, Default, Clone)]
