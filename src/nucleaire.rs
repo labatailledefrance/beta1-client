@@ -1004,7 +1004,7 @@ mod tests {
         let pied = Pos { tile: TileId { ix: 150, iy: 6840 }, local: [0.0; 2] };
         let lois = Explosion::new(1.0, 220.0);
         let combustible = |vegetation: &str, seuils_allumage| TypeCombustible {
-            id: vegetation.into(),
+            id: format!("vegetation-{}", code(VEGETATION, vegetation)),
             vegetation: code(VEGETATION, vegetation),
             vitesse: 1.0,
             duree: 60.0,
