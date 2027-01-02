@@ -14,12 +14,13 @@ use beta1_common::protocol::{
 };
 
 use super::*;
+use crate::app::Choisir;
 use crate::app::essai::{self, Banc, ECRAN, catalogue, dans_un_fil, groupe, quartier, zombies};
-use crate::app::{Choisir, Mode};
 use crate::commandement::tests::BREST;
 use crate::edifice::Edifice;
-use crate::lancement::Lancement;
+use crate::lancement::{Lancement, Mode};
 use crate::selection::tests::nh90;
+use crate::state::StateRes;
 
 mod boussole;
 mod discussion;

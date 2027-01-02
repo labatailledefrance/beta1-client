@@ -1,16 +1,12 @@
 //! Garnisons des lieux (LOCATIONS, règles communes), en logique pure : qui doit tenir un lieu, combien y sont
 //! d'après le serveur, et ce qu'on en dit. Le serveur en juge ; le client lit le même type au catalogue.
 
-use std::collections::BTreeMap;
-
 use beta1_common::catalogue::{Catalogue, TypeLieu};
 use beta1_common::geo::Pos;
 use beta1_common::lieux::{CATEGORIES, Lieux};
 
+use crate::state::Presents;
 use crate::textes::Textes;
-
-/// Gardes par lieu : (catégorie, rang dans sa catégorie) → personnes, d'après le serveur.
-pub type Presents = BTreeMap<(u8, u32), u16>;
 
 /// Types des lieux d'une carte, trouvés une fois pour toutes.
 #[derive(Debug, Clone, Default, PartialEq)]

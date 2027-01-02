@@ -10,7 +10,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
 
-use crate::app::DonneesRes;
+use crate::donnees::DonneesRes;
 use crate::reseau::Requetes;
 
 /// Taille maximale d'une icône reçue (octets) et de son côté (px).

@@ -11,10 +11,11 @@ use bevy::prelude::*;
 
 use super::barre::{Contenu, MenuBarre, MenuOuvert};
 use crate::annuaire::{Annuaire, Jour, phase};
-use crate::app::{StateRes, VueRes};
+use crate::app::VueRes;
 use crate::charte::*;
 use crate::ciel::{self, date_locale};
 use crate::nombres::nombre;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Largeur du menu, et de ses colonnes : date, heure, chaque pleine ou basse mer, marnage, lune (px).

@@ -9,16 +9,8 @@ use bevy::prelude::*;
 
 use crate::accessibilite::Accessibilite;
 use crate::charte::*;
+use crate::charte::{EtiquetteCarte, SansContraste};
 use crate::icones::Icone;
-
-/// Texte posé sur la carte, le monde ou la scène du menu (lieu, commune, état du serveur) :
-/// sur fond uni en contraste élevé. Il porte un `BackgroundColor`, transparent sinon.
-#[derive(Component)]
-pub struct EtiquetteCarte;
-
-/// Nœud que le contraste élevé laisse tel quel (cadre de sélection : le monde se voit au travers).
-#[derive(Component)]
-pub struct SansContraste;
 
 /// Couleur d'origine d'un nœud repeint par le contraste élevé : son fond, son texte ou ses traits.
 #[derive(Component)]
@@ -37,7 +29,7 @@ pub fn appliquer(
     acces: Res<Accessibilite>,
     mut echelle: ResMut<UiScale>,
     fenetres: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    mut etat: MessageWriter<crate::app::ModifierEtat>,
+    mut etat: MessageWriter<crate::state::liaison::ModifierEtat>,
     mut avant: Local<Option<Accessibilite>>,
 ) {
     let fenetre = fenetres.single().map_or((1920.0, 1080.0), |f| (f.width(), f.height()));
@@ -51,7 +43,7 @@ pub fn appliquer(
     }
     crate::accessibilite::publier(&acces);
     if avant.is_some_and(|a| a.daltonisme != acces.daltonisme) {
-        etat.write(crate::app::ModifierEtat::Repeindre);
+        etat.write(crate::state::liaison::ModifierEtat::Repeindre);
     }
     *avant = Some(*acces);
 }

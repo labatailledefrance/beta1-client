@@ -10,29 +10,17 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
-use beta1_common::catalogue::{Catalogue, Escale as TypeEscale, TypeNavire, TypeTrain};
-use beta1_common::geo::Pos;
+use beta1_common::catalogue::{Catalogue, TypeNavire, TypeTrain};
 use beta1_common::protocol::{AeronefVue, Consigne, EtatFret, EtatTrain, NavireVue, TrainVue, UniteVue};
 
-use crate::app::StateRes;
 use crate::bassins::{Mer, Place, Places};
-use crate::carte_lieux::CarteLieux;
+use crate::carte_lieux::{CarteLieux, Escale};
 use crate::commandement;
 use crate::nombres::arrondi;
 use crate::ordres::{Ordres, detourner};
 use crate::selection::Selection;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
-
-/// Un port où un navire fait escale, une gare où un train s'arrête.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Escale<'a> {
-    pub pos: Pos,
-    pub nom: &'a str,
-    /// Sa portée, son débit, ses quais.
-    pub genre: TypeEscale,
-    /// Il a sa garnison.
-    pub tenu: bool,
-}
 
 /// Ce qui prend du monde à bord, et où : les mots changent, pas la règle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,7 +245,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::bassins::tests::{COURTS, escale};
     use crate::commandement::tests::{BREST, avec_navires, n, u};
-    use beta1_common::geo::{TileId, ZONE_STRIDE};
+    use beta1_common::catalogue::Escale as TypeEscale;
+    use beta1_common::geo::{Pos, TileId, ZONE_STRIDE};
     use beta1_common::protocol::{Attelage, EtatVehicule};
 
     /// Le navire `navire` est à quai, avec de la place.

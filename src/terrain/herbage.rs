@@ -13,12 +13,13 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 
 use super::maillage::{mesh, placer};
 use super::{Terrain, Tuile, distance};
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::herbes::{self, CARRE, CARRES, CASES, NUE, Niveau};
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
 use crate::relief::Maillage;
 use crate::rendu::{HerbeExt, MatHerbe};
+use crate::state::StateRes;
 use crate::vue::Vue;
 
 /// Distance (m) de l'œil où la dernière touffe disparaît.

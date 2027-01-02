@@ -29,12 +29,13 @@ use super::renvois::mener;
 use super::{ACote, Affichage, BANDEAU, BARRE, PanneauDe, PanneauOrdres, SousBandeau, panneau};
 use crate::annonces::{Annonce, Annoncer};
 use crate::apercus::{Sujet, vignette};
-use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::app::{GlobeRes, SelectionRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::options::elements::Element;
 use crate::reseau::Connection;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 use crate::textes::Textes;
 
@@ -462,7 +463,7 @@ pub(super) fn panneaux(
     let change = a.is_changed() || state.is_changed() || sel.is_changed() || saisie.is_changed() || lieux.is_changed();
     let s = &state.0;
     let Some(c) = s.catalogue.as_ref().filter(|_| change) else { return };
-    let t = sel.textes.clone().unwrap_or_default();
+    let t = s.textes.clone().unwrap_or_default();
     let scenario = s.scenario();
     // Armement : un seul avion choisi, qui a des chargements ; pas pendant la liste des lots.
     let aeronefs = sel.connues.aeronefs(&s.aeronefs);
@@ -564,12 +565,12 @@ pub(super) fn cibler(
     (vue, globe, terrain): (Res<VueRes>, Res<GlobeRes>, Res<Terrain>),
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
-    mut reponses: MessageReader<crate::app::ReponseDemande>,
+    mut reponses: MessageReader<crate::state::liaison::ReponseDemande>,
     mut ciblage: ResMut<Ciblage>,
     mut annonces: MessageWriter<Annonce>,
     mut appui: Local<Option<Vec2>>,
 ) {
-    for crate::app::ReponseDemande(r) in reponses.read() {
+    for crate::state::liaison::ReponseDemande(r) in reponses.read() {
         annonces.montrer(match *r {
             Ok(n) => format!("Vote n° {n} ouvert : les joueurs connectés décident (2 min au plus)"),
             Err(x) => refus(x).to_owned(),

@@ -19,12 +19,12 @@ use super::alertes::{Aller, Vers};
 use super::logistique::ListeDepots;
 use super::renvois::Renvoi;
 use super::transports::ListeTransports;
-use crate::app::{SelectionRes, StateRes, VueRes};
+use crate::app::VueRes;
 use crate::charte::*;
 use crate::encyclopedie::{Rubrique, entree};
 use crate::recherche::{Abonnement, Ligne, MAX_LETTRES, Resultat, proposees, resultat};
 use crate::reseau::Connection;
-use crate::state::ConnectionStatus;
+use crate::state::{ConnectionStatus, StateRes};
 
 /// Recherche en cours.
 #[derive(Resource, Default)]
@@ -74,7 +74,7 @@ pub(super) fn clavier(
     mut lues: MessageReader<KeyboardInput>,
     mut touches: ResMut<ButtonInput<KeyCode>>,
     (a, menu): (Res<Affichage>, Res<super::options::Menu>),
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     mut recherche: ResMut<Recherche>,
 ) {
     if recherche.saisie.is_none() {
@@ -91,7 +91,7 @@ pub(super) fn clavier(
         match &e.logical_key {
             Key::Escape => recherche.saisie = None,
             Key::Enter => {
-                let noms = state.0.catalogue.as_ref().zip(sel.textes.as_ref());
+                let noms = state.0.catalogue.as_ref().zip(state.0.textes.as_ref());
                 if let Some(r) = noms.and_then(|(c, t)| proposees(c, t, tape).first().copied()) {
                     *recherche = Recherche { saisie: None, ressource: Some(r) };
                 }
@@ -219,7 +219,7 @@ fn vers(l: &Ligne) -> Option<Vers> {
 #[allow(clippy::type_complexity)]
 pub(super) fn montrer(
     (a, recherche): (Res<Affichage>, Res<Recherche>),
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     (vue, lieux): (Res<VueRes>, Res<crate::carte_lieux::CarteLieux>),
     mut commands: Commands,
     (mut champ, liste): (Query<(&mut Text, &mut TextColor), With<TexteRecherche>>, Query<Entity, With<ListeRecherche>>),
@@ -230,7 +230,7 @@ pub(super) fn montrer(
         return;
     }
     let s = &state.0;
-    let (Some(c), Some(textes), Some(v), Ok(e)) = (&s.catalogue, &sel.textes, &vue.0, liste.single()) else { return };
+    let (Some(c), Some(textes), Some(v), Ok(e)) = (&s.catalogue, &s.textes, &vue.0, liste.single()) else { return };
     let (mot, couleur) = match &recherche.saisie {
         Some(tape) => (format!("{tape}_"), PAPIER),
         None => ("Chercher une ressource : F-34, eau, obus…".to_owned(), DOUX),
@@ -333,7 +333,6 @@ mod tests {
         w.init_resource::<ButtonInput<KeyCode>>();
         w.init_resource::<super::super::options::Menu>();
         w.init_resource::<StateRes>();
-        w.init_resource::<SelectionRes>();
         w.insert_resource(affichage);
         w.insert_resource(Recherche { saisie: Some(String::new()), ressource: None });
         w

@@ -18,7 +18,7 @@ use super::renvois::mener;
 use super::selection::{BoutonFiche, bouton_fiche};
 use super::{Affichage, BANDEAU, BARRE, defilement, panneau, production};
 use crate::apercus::{Sujet, vignette};
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::cargaison::{Chose, Geste, Tuile};
 use crate::carte_lieux::{CarteLieux, Survole};
 use crate::charte::*;
@@ -26,6 +26,7 @@ use crate::contenu::{self, Page, Partie, Quoi};
 use crate::edifice::{Edifice, Monde};
 use crate::options::elements::Element;
 use crate::renvois::de_la_chose;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Préférence qui garde sa place et sa taille.
@@ -195,7 +196,7 @@ pub(super) fn suivre(
         return;
     }
     *avant = edifice;
-    let (Some(e), Some(textes)) = (edifice, &sel.textes) else { return };
+    let (Some(e), Some(textes)) = (edifice, &state.0.textes) else { return };
     let m = Monde { s: &state.0, terrain: &terrain, lieux: &lieux, textes };
     // Le même site, ouvert par son icône : il y reste.
     let deja = contenu_du_site(m, e).is_some_and(|q| f.ouverte == Some(q));
@@ -282,7 +283,7 @@ pub(super) fn montrer(
     mut faite: Local<Option<(Quoi, Page)>>,
 ) {
     let (Ok(mut noeud), Ok(e)) = (panneau.single_mut(), corps.single()) else { return };
-    let page = f.ouverte.zip(sel.textes.as_ref()).and_then(|(quoi, t)| {
+    let page = f.ouverte.zip(state.0.textes.as_ref()).and_then(|(quoi, t)| {
         let m = Monde { s: &state.0, terrain: &terrain, lieux: &lieux, textes: t };
         let mut p = contenu::page(m, &sel, quoi, &|porteur, n| deplies.ouvert(porteur, n))?;
         p.site = p.site.map(production::sans_avancement);

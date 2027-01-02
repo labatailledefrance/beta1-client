@@ -16,8 +16,10 @@ use crate::interface::dose::BoutonDose;
 use crate::interface::encyclopedie::Page;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::interface::tir::BoutonTir;
+use crate::lancement::Mode;
 use crate::pistes::{self, tests::avion};
 use crate::positions::{Amas, IconesCarte};
+use crate::state::StateRes;
 
 /// Écart toléré entre le point voulu et celui de l'ordre (m).
 const PRES: f32 = 1.5;
@@ -686,9 +688,9 @@ fn un_clic_sur_une_construction_ouvre_sa_fiche() {
         cliquer_en(&mut b, MouseButton::Left, pos, quand);
         let ouverte = Some(Edifice::Construction(BREST.tile, 1));
         assert_eq!(b.monde().resource::<SelectionRes>().edifice, ouverte);
-        let sel = b.monde().resource::<SelectionRes>();
-        let c = b.monde().resource::<StateRes>().0.catalogue.as_ref().unwrap();
-        let nom = sel.textes.as_ref().unwrap().nom_construction(c, 0);
+        let s = &b.monde().resource::<StateRes>().0;
+        let c = s.catalogue.as_ref().unwrap();
+        let nom = s.textes.as_ref().unwrap().nom_construction(c, 0);
         let titre = nom.to_uppercase();
         assert!(affiche(&mut b, &nom) || affiche(&mut b, &titre), "son nom : {nom}");
         for voulu in ["Emprise", "STOCKS"] {

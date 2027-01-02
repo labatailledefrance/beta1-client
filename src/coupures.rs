@@ -9,9 +9,10 @@ use bevy::prelude::*;
 use beta1_common::geo::{Pos, TILE_SIZE};
 use beta1_common::protocol::PONT_DETRUIT;
 
-use crate::app::{GlobeRes, StateRes, VueRes, sol};
+use crate::app::{GlobeRes, VueRes, sol};
 use crate::calques::{Calques, Couche};
 use crate::crateres::Coupures;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Marques des coupures.

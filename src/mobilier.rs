@@ -10,12 +10,13 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::CratereVue;
 use bevy::prelude::*;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::arbres::{MORCEAUX, centre_morceau, morceau};
 use crate::constructions::ModelesConstructions;
 use crate::options::Graphismes;
 use crate::relief;
 use crate::routes::mobilier::Pose;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Un morceau posé ne s'en va qu'un peu plus loin qu'il n'est venu (m).

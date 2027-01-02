@@ -11,7 +11,7 @@ use super::renvois::mener;
 use super::saisie::SaisieOrdre;
 use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, Toast, panneau};
 use crate::annonces::Annoncer;
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::bassins::{self, Mer};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
@@ -21,7 +21,7 @@ use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
 
 /// Largeur du panneau, les ports en deux colonnes ou en une seule (px).
@@ -157,7 +157,7 @@ pub(super) fn montrer(
         noeud.display = voulu;
     }
     let s = &state.0;
-    let (Some(p), Some(c), Some(t), Ok(e)) = (&saisie.fret, &s.catalogue, &sel.textes, liste.single()) else { return };
+    let (Some(p), Some(c), Some(t), Ok(e)) = (&saisie.fret, &s.catalogue, &s.textes, liste.single()) else { return };
     let large = g.a_cote(Element::Listes) + LARGEUR + MARGE <= g.ecran(Element::Listes).x;
     let cargos = cargos(s, &sel.selection.0);
     let rail = cargos.first().is_some_and(|n| sur_rail(s, *n));

@@ -7,9 +7,11 @@
 
 use super::*;
 use crate::app::dessin::FUMEE_SOUS;
+use crate::nombres::lisse;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
-use crate::vue::lisse;
+use crate::rendu::Soleil;
+use crate::state::{StateRes, TempsDuJeu};
 
 /// Coups et flaques à la fois, les plus proches.
 const COUPS_MAX: usize = 96;
@@ -331,7 +333,7 @@ pub(super) fn lever(
         return;
     }
     let (Some(v), Ok(camera)) = (&vue.0, cameras.single()) else { return };
-    let s = ex.heure_serveur(jeu.0).unwrap_or(crate::extrapolation::secondes(etat.0.tick_unites));
+    let s = ex.heure_serveur(jeu.0).unwrap_or(crate::horloge::secondes(etat.0.tick_unites));
     let oeil = camera.translation;
     let ici = v.position([oeil.x, oeil.y]);
     coups.trier(s, |p| ici.distance(p));

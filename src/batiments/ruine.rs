@@ -1,12 +1,13 @@
 //! Ruines (P-27, B-02) : un bâtiment éventré garde ses murs, noircis, sans toit ; effondré, il n'en
 //! reste que des pans déchiquetés autour d'un tas de gravats, qui déborde ([`super::gravats`]).
 
+use super::BRULE;
 use super::corps::{Corps, PARTI, Parti};
 use super::etude::Etude;
 use super::masse::{Couleur, alpha, couleur, drapeaux, emprise, murs, poser, suie};
 use super::matiere::Mat;
 use super::trousse::{P2, P3, dist};
-use super::{BRULE, hacher};
+use crate::nombres::hacher;
 use crate::relief::Maillage;
 
 /// Tirage dans [0, 1[ pour un bâtiment et un point : le même pour deux murs qui partagent un coin.

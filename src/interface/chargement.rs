@@ -33,7 +33,7 @@ use super::renvois::mener;
 use super::{ACote, Affichage, BARRE, GAUCHE, PanneauDe, SurBarre, Toast, dose, panneau};
 use crate::annonces::Annoncer;
 use crate::apercus::{Sujet, tournante};
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
 use crate::dose::Dose;
@@ -43,6 +43,7 @@ use crate::nombres::arrondi;
 use crate::options::elements::Element;
 use crate::reseau::Connection;
 use crate::sons::Retour;
+use crate::state::StateRes;
 use crate::textes::Textes;
 
 /// Dépôts proposés au plus, les plus proches de la sélection d'abord.
@@ -422,7 +423,7 @@ pub(super) fn choisir(
     if !saisie.choisir_lot {
         return;
     }
-    let (Some(c), Some(textes), Ok(e)) = (c, sel.textes.as_ref(), liste.single()) else { return };
+    let (Some(c), Some(textes), Ok(e)) = (c, s.textes.as_ref(), liste.single()) else { return };
     let Some(centre) = commandement::centre(&sel.selection, &unites, &aeronefs) else { return };
     let depots = retenus(&s.depots, centre, saisie.depot_ouvert);
     let depots = depots.into_iter().map(|(m, d)| (m, d, lieux.nom_depot(d))).collect();

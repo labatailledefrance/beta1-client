@@ -14,10 +14,11 @@ use beta1_common::geo::Pos;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::extrapolation::PESANTEUR;
 use crate::grands_ouvrages::lieu;
 use crate::relief;
+use crate::state::StateRes;
 use crate::terrain::{MontrerMonuments, Terrain};
 use crate::vehicules::VehiculesRes;
 

@@ -19,11 +19,12 @@ use bevy::pbr::DistanceFog;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
-use crate::app::{CALQUE_MONDE, CameraPrincipale, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
 use crate::effets::{self, Refleter};
 use crate::houle::Houle;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
+use crate::rendu::CALQUE_MONDE;
 use crate::terrain::{Regard, Terrain};
 
 /// Taille du reflet (pixels) : les vagues en brouillent les détails.

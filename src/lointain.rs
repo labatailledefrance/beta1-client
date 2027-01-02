@@ -20,7 +20,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::app::{CameraPrincipale, CarteRes, GlobeRes, PaquetVoulu, VueRes, paquet_connu, tuile_prechargee};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
+use crate::carte::tuiles::{CarteRes, PaquetVoulu, paquet_connu, tuile_prechargee};
 use crate::carte::{Cle, centre};
 use crate::relief::{VISIBLE, niveaux};
 use crate::sol::{CLASSES, classe};

@@ -8,10 +8,11 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::tile::codes::commune_insee;
 
 use super::options::{Menu, bouton};
-use crate::app::{DonneesRes, VueRes};
+use crate::app::VueRes;
 use crate::charte::*;
 use crate::communes::CommunesRes;
 use crate::departements;
+use crate::donnees::DonneesRes;
 use crate::prechargement::{Commande, Etat, Prechargement, taille};
 use crate::terrain::Terrain;
 

@@ -14,9 +14,9 @@ use beta1_common::tile;
 use bevy::prelude::*;
 
 use super::{Index, Morceaux, Terrain, Tuile, attendue, decodage, distance, fin};
-use crate::app::{ChargementRes, DonneesRes, GlobeRes, Signaler, VueRes};
-use crate::chargement::Etape;
-use crate::donnees::{self, Publications};
+use crate::app::{GlobeRes, VueRes};
+use crate::chargement::{ChargementRes, Etape, Signaler};
+use crate::donnees::{self, DonneesRes, Publications};
 use crate::matieres::{self, Matieres};
 use crate::modeles_arbres::{self, Modeles};
 use crate::plages::{self, Plage};

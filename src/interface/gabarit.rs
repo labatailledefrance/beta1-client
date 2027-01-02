@@ -25,10 +25,10 @@ use bevy::ui::ComputedUiRenderTargetInfo;
 use super::barre::{BoutonMenu, MenuBarre, MenuOuvert};
 use super::defilement::MARGE;
 use super::{Affichage, BANDEAU, BARRE, Bandeau, GAUCHE, MINICARTE, Onglet, alertes, discussion, ordres};
-use crate::app::{DonneesRes, StateRes};
 use crate::calques::{Calques, Couche};
+use crate::donnees::DonneesRes;
 use crate::options::elements::{COMPTE, Element, Elements, Masquage};
-use crate::state::ConnectionStatus;
+use crate::state::{ConnectionStatus, StateRes};
 
 /// Rangé sous le bandeau, plus bas encore de tant (px) : suit sa hauteur.
 #[derive(Component)]

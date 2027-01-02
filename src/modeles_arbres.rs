@@ -459,7 +459,7 @@ impl Modeles {
     /// un modèle de l'essence, puis un feuillu, puis le premier.
     pub fn choisir(&self, essence: Essence, graine: u32, region: Region) -> u16 {
         // Tirage décorrélé des autres usages de la graine (largeur, phase).
-        let t = (crate::batiments::hacher(u64::from(graine) ^ 0x5EED_A4B4) >> 32) as u32;
+        let t = (crate::nombres::hacher(u64::from(graine) ^ 0x5EED_A4B4) >> 32) as u32;
         let ponderes: Vec<(u16, u32)> = region
             .poids(essence)
             .iter()

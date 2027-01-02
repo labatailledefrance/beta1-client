@@ -8,9 +8,9 @@ use bevy::prelude::*;
 
 use super::lecture::Lecture;
 use super::{etapes, tutoriels};
-use crate::app::{DonneesRes, StateRes};
+use crate::donnees::DonneesRes;
 use crate::reseau::Requetes;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::tutoriels::film::Film;
 
 /// Où en est un film.

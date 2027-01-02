@@ -208,7 +208,7 @@ impl Ciel {
     /// Le ciel sous un soleil de hauteur de sinus `soleil`. L'œil s'habitue à la lumière qui baisse, puis la nuit tombe.
     pub fn new(soleil: f32) -> Ciel {
         let moyenne = luminance(regarder(soleil, 1.0, 1.0)) + 0.25 * luminance(tour(|e| regarder(soleil, HORIZON, e)));
-        let nuit = crate::vue::lisse(-0.21, -0.05, soleil);
+        let nuit = crate::nombres::lisse(-0.21, -0.05, soleil);
         Ciel { soleil, gain: GAIN * (MIDI / moyenne.max(1e-9)).powf(HABITUDE) * nuit }
     }
 
@@ -216,7 +216,7 @@ impl Ciel {
     pub fn vers(&self, h: f32, ecart: f32) -> Rgb {
         let h = h.clamp(0.0, 1.0);
         let c = if self.gain > 0.0 { regarder(self.soleil, h.max(0.005), ecart) } else { [0.0; 3] };
-        let (l, k, soir) = (luminance(c), h.powf(0.45), 1.0 - crate::vue::lisse(0.03, 0.4, self.soleil));
+        let (l, k, soir) = (luminance(c), h.powf(0.45), 1.0 - crate::nombres::lisse(0.03, 0.4, self.soleil));
         rgb(|i| {
             let vive = (l + (c[i] - l) * VIVACITE).max(0.0) * (1.0 + (SOIR[i] - 1.0) * soir);
             1.0 - (-vive * self.gain).exp() * (1.0 - NUIT[1][i] - (NUIT[0][i] - NUIT[1][i]) * k)

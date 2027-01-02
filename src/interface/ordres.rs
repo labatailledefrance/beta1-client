@@ -16,14 +16,14 @@ use super::{
     debarquer_navire, decontaminer, defilement, envoyer, formation_choisie, fret, navette, viser,
 };
 use crate::accostages::Accostages;
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::charte::*;
 use crate::commandement::{self, Ordre};
 use crate::options::elements::Element;
 use crate::pistes::{self, Choisi};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::{ClientState, ConnectionStatus};
+use crate::state::{ClientState, ConnectionStatus, StateRes};
 use crate::transport::ALarguer;
 
 /// Pourquoi des hommes à bord ne suivent pas cet ordre.

@@ -5,10 +5,12 @@ use beta1_common::protocol::{Demande, EtatVote, VoteVue};
 
 use super::repos::qui;
 use super::*;
-use crate::app::{CadreSelection, DonneesRes};
+use crate::app::CadreSelection;
+use crate::donnees::DonneesRes;
 use crate::interface::barre::{BoutonMenu, MenuBarre};
 use crate::interface::menu::AuMenu;
 use crate::options::elements::{Elements, Masquage};
+use crate::state::StateRes;
 
 /// Blocs qui se partagent l'écran : aucun n'en couvre un autre. La minicarte n'en est pas : elle passe sous les ordres
 /// quand la place leur manque.
@@ -226,7 +228,7 @@ fn tout_cacher_n_enferme_personne() {
         assert!(cadre(&mut b, Element::Votes).is_some(), "un vote engage toute la partie");
 
         // Plus de serveur : le bandeau le dit.
-        b.app.world_mut().resource_mut::<StateRes>().0.close(crate::state::Rupture::Coupure);
+        b.app.world_mut().resource_mut::<StateRes>().0.close(crate::reseau::Rupture::Coupure);
         b.images(3, "sans connexion");
         assert!(cadre(&mut b, Element::Bandeau).is_some(), "la connexion est perdue, et rien ne le dit");
     });

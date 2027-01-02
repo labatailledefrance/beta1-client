@@ -12,6 +12,11 @@ use bevy::app::MainScheduleOrder;
 use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
 
+/// Commandes du joueur au clavier et à la souris, dans le jeu : l'interface ne les laisse
+/// passer que menu des options fermé. Un module y range ses systèmes sans connaître le menu.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CommandesDuJeu;
+
 /// Ce que le serveur a envoyé entre dans l'état reçu, avant `Update` : seule planification qui l'écrit.
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EtatRecu;

@@ -9,11 +9,10 @@
 //! niveaux : la donnée reste, le maillage se refait au besoin. Au niveau fin, les carreaux que touche un
 //! cratère en sont ôtés ([`crate::crateres`] les refait, B-05).
 
+use crate::nombres::lisse;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::tile::codes::{OCC_FOREIGN, OCC_FORESHORE, OCC_SALT, OCC_SEA, OCC_WATER};
 use beta1_common::tile::relief::{NONE, Nodes};
-
-use crate::vue::lisse;
 
 /// Pas de la grille gardée (m) et nœuds par côté.
 pub const PAS: f32 = 4.0;

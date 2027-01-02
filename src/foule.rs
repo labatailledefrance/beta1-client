@@ -33,13 +33,15 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
 
-use crate::app::{CameraPrincipale, DonneesRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
 use crate::etapes::EtapeImage;
 use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;
 
 mod chutes;
 
+use crate::donnees::DonneesRes;
+use crate::state::StateRes;
 use chutes::{Chute, Pris};
 
 /// Variantes de zombie (tenues), dans l'ordre des fichiers.
@@ -703,10 +705,10 @@ pub(crate) mod tests {
     use beta1_common::protocol::{Ecarts, ExplosionVue, ServerMessage};
 
     use super::*;
+    use crate::app::Viser;
     use crate::app::essai::{Banc, catalogue, dans_un_fil};
-    use crate::app::{Mode, Viser};
     use crate::commandement::tests::BREST;
-    use crate::lancement::Lancement;
+    use crate::lancement::{Lancement, Mode};
 
     /// Fichier `.vat` minimal : un triangle, `nf` images, deux animations.
     pub(crate) fn fichier(nf: u32) -> Vec<u8> {

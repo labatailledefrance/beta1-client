@@ -28,7 +28,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use beta1_common::protocol::PhaseVol;
 
-use crate::app::{CameraPrincipale, DonneesRes};
+use crate::app::CameraPrincipale;
+use crate::donnees::DonneesRes;
 use crate::extrapolation::{Mouvement, PESANTEUR};
 use crate::modeles_vehicules::{self, Genre, Modele, Modeles, Piece, Role, SousMaillage, Texture};
 use crate::rendu::{MATIERE_PEINTE, MatModele, mat_modele};

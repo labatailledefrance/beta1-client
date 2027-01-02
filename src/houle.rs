@@ -15,10 +15,10 @@ use std::f32::consts::{PI, TAU};
 use bevy::prelude::*;
 
 use crate::extrapolation::PESANTEUR;
-use crate::vue::lisse;
 
 mod abri;
 
+use crate::nombres::lisse;
 pub(crate) use abri::{HoulePlugin, agiter};
 
 /// Longueurs (m) des vagues, des plus longues aux plus courtes.

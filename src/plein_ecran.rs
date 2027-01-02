@@ -232,10 +232,10 @@ pub(crate) fn effacer(v: &TextureView) -> Option<RenderPassColorAttachment<'_>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::CameraPrincipale;
     use crate::app::essai::{Banc, dans_un_fil};
-    use crate::app::{CameraPrincipale, Mode};
     use crate::daltonisme::{CameraFiltree, FiltreDaltonisme};
-    use crate::lancement::Lancement;
+    use crate::lancement::{Lancement, Mode};
     use crate::pixel::Pixel;
 
     /// Vues où la passe `R` se dessinerait à la prochaine image.

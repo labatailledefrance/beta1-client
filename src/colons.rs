@@ -17,14 +17,11 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{Consigne, EtapeConvoi, Hygiene, NavireVue};
 
-use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::PAPIER;
 use crate::etiquettes::{Noeuds, Regard, SorteEtiquettes, Toits};
 use crate::ordres::{Ordres, detourner};
-
-/// Colons présents dans les logements d'une tile : (bâtiment, colons), bâtiments croissants.
-pub type Logements = Vec<(u64, u32)>;
+use crate::state::{Logements, StateRes};
 
 /// Un nombre de colons, en mots.
 pub fn en_mots(n: u32) -> String {

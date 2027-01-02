@@ -2,6 +2,7 @@
 //! retombent.
 
 use super::*;
+use crate::state::TempsDuJeu;
 use crate::terrain::Effondrement;
 
 /// Effondrements dans la poussière à la fois, les plus proches : un souffle nucléaire en abat des centaines d'un coup.

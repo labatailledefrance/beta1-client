@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::app::reconnexion::Reconnexion;
-use crate::lancement::{REPRISE, RETOUR_MENU, Relance};
-use crate::reseau::Fin;
-use crate::state::Rupture;
+use crate::lancement::{Etat, Mode, REPRISE, RETOUR_MENU, Relance};
+use crate::reseau::{Fin, Rupture};
+use crate::state::StateRes;
 
 /// Images de trente secondes et un peu plus.
 const PATIENCE_PASSEE: u32 = 31_000 / 50;
@@ -16,7 +16,7 @@ fn partie() -> Banc {
 }
 
 /// Le réseau coupe la connexion.
-fn couper(b: &mut Banc) {
+pub(super) fn couper(b: &mut Banc) {
     let fin = Fin { rupture: Rupture::Coupure, cause: "essai".into(), duree: Some(Duration::from_secs(60)) };
     b.serveur.send(NetEvent::Closed(fin)).unwrap();
     b.images(3, "coupure");
@@ -27,12 +27,12 @@ fn issue(b: &Banc) -> Option<Relance> {
 }
 
 /// Ce que la relance demandée dit au client suivant par la variable `nom`.
-fn dit(b: &Banc, nom: &str) -> Option<String> {
+pub(super) fn dit(b: &Banc, nom: &str) -> Option<String> {
     issue(b)?.poser.into_iter().find(|(k, _)| *k == nom).map(|(_, v)| v)
 }
 
-/// Le bandeau montre `texte`.
-fn a_l_ecran(b: &mut Banc, texte: &str) -> bool {
+/// Un texte de l'écran contient `texte`.
+pub(super) fn a_l_ecran(b: &mut Banc, texte: &str) -> bool {
     let mut q = b.app.world_mut().query::<(&Text, &InheritedVisibility)>();
     q.iter(b.app.world()).any(|(t, v)| v.get() && t.0.contains(texte))
 }
@@ -49,7 +49,7 @@ fn une_coupure_puis_la_partie_reprend_a_la_meme_vue() {
         assert_eq!(issue(&b), None, "il reste du temps");
 
         let etat = format!(r#"{{"format": 1, "empreinte": "{}"}}"#, crate::lancement::empreinte_locale());
-        let etat = crate::lancement::Etat::lire(etat.as_bytes()).unwrap();
+        let etat = Etat::lire(etat.as_bytes()).unwrap();
         b.monde().resource::<Reconnexion>().sortie.send(((), Ok((etat, 1)))).unwrap();
         b.images(2, "le serveur répond");
         let vue = dit(&b, REPRISE).expect("le client ne rejoint pas la partie");

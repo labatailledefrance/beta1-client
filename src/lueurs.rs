@@ -7,13 +7,19 @@ use std::collections::HashMap;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 
-use beta1_common::geo::Pos;
+use beta1_common::catalogue::Electrique;
+use beta1_common::geo::{Pos, cap_radians};
+use beta1_common::protocol::C_EN_SERVICE;
 
-use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
+use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, VueRes, sol};
 use crate::lumieres::{brume, carres};
 use crate::rendu::MatHalo;
-use crate::state::ClientState;
+use crate::soutien::installations;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
+
+/// Tête du mât, d'après son modèle (m) : devant le pied, et au-dessus du sol.
+pub(crate) const TETE: Vec3 = Vec3::new(0.7, 0.0, 6.6);
 
 /// Sorte de lumière.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,7 +119,7 @@ fn eclairer(
     let (Some(v), Ok(brouillard)) = (&vue.0, cameras.single()) else { return };
     let visible =
         !globe.actif() && v.distance(fenetres.single().map_or(720.0, |f| f.height())) <= crate::relief::VISIBLE;
-    let toutes = crate::soutien::projecteurs(&etat.0).chain(fusees(&etat.0, &ex));
+    let toutes = projecteurs(&etat.0).chain(fusees(&etat.0, &ex));
     let ici = toutes.filter(|l| visible && l.pos.tile.zone() == v.zone());
     let allumees: HashMap<(Sorte, u32), Lueur> = ici.map(|l| ((l.sorte, l.numero), l)).collect();
     let Posees { lueurs, halos } = &mut *p;
@@ -157,6 +163,21 @@ fn eclairer(
             m.reglage = reglage;
         }
     }
+}
+
+/// Projecteurs allumés : le serveur les dit en service.
+pub(crate) fn projecteurs(s: &ClientState) -> impl Iterator<Item = Lueur> + '_ {
+    installations(s).filter_map(|i| {
+        let Electrique::Eclairage(e) = i.genre else { return None };
+        let cap = Quat::from_rotation_z(cap_radians(i.cap));
+        (i.drapeaux & C_EN_SERVICE != 0).then(|| Lueur {
+            sorte: Sorte::Projecteur,
+            numero: i.numero,
+            pos: i.pos,
+            source: cap * TETE,
+            rayon: e.rayon,
+        })
+    })
 }
 
 #[cfg(test)]

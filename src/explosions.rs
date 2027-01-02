@@ -29,9 +29,9 @@ use bevy::shader::ShaderRef;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::TICKS_PER_SECOND;
 
-use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
 use crate::feux::{COUCHES, IMAGES_EXPLOSION, PlanchesEffets};
-use crate::state::DUREE_EXPLOSIONS;
+use crate::state::{DUREE_EXPLOSIONS, StateRes};
 use crate::terrain::Terrain;
 
 /// Durée de la planche pour une explosion (s) ; le reste de sa vie, la fumée s'efface.
@@ -191,7 +191,7 @@ fn poser(
     globe: Res<GlobeRes>,
     terrain: Res<Terrain>,
     fenetres: Query<&Window>,
-    soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
+    soleil: Query<&DirectionalLight, With<crate::rendu::Soleil>>,
     planches: Res<PlanchesEffets>,
     (vehicules, acces): (Res<crate::vehicules::VehiculesRes>, Res<crate::accessibilite::Accessibilite>),
     mut x: ResMut<Explosions>,

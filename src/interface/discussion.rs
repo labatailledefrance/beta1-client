@@ -18,13 +18,14 @@ use super::alertes::{Aller, Vers};
 use super::gabarit::Gabarit;
 use super::{Affichage, BANDEAU, Bloque, SourisSurInterface, SousBandeau, options};
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{GlobeRes, StateRes, VueRes, point_sous};
+use crate::app::{GlobeRes, VueRes, point_sous};
 use crate::charte::*;
 use crate::discussion::{Debit, LUE, Pseudo, message, suite};
 use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, SorteEtiquettes};
 use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Largeur du champ, et des lignes au plus (px).

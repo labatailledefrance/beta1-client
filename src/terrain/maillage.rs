@@ -10,9 +10,10 @@ use super::bati::{batir, faire_bati};
 use super::crateres::{creuser, percer};
 use super::routes::{RoutesMaillees, poser_ponts};
 use super::{Terrain, Tuile, boisement, distance};
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::arbres::Palier;
 use crate::rendu::{MatArbre, MatBatiment, MatRoute, MatSol, SolExt};
+use crate::state::StateRes;
 use crate::vue::Vue;
 use crate::{grain, relief, sol};
 

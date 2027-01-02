@@ -8,6 +8,7 @@ use super::*;
 use crate::discussion::Pseudo;
 use crate::etiquettes::Noeud;
 use crate::interface::discussion::{ChampParole, LigneSignal, Signaux};
+use crate::state::StateRes;
 
 /// Ce que le joueur a dit : le texte, et le lieu si c'est un signal.
 fn dites(b: &Banc) -> Vec<(String, Option<Pos>)> {

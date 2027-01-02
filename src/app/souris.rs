@@ -5,13 +5,12 @@ use super::*;
 use crate::accostages::Accostages;
 use crate::annonces::Annoncer;
 use crate::carte_lieux::CarteLieux;
+use crate::designation::PIXELS_CLIC;
 use crate::edifice;
 use crate::interface::saisie::{SaisieOrdre, Saisir, Transbordement};
 use crate::renvois::{self, Consulter};
 use crate::sons::Retour;
-
-/// Rayon de clic sur une unité (pixels).
-pub(crate) const PIXELS_CLIC: f32 = 10.0;
+use crate::state::{ClientState, StateRes};
 
 /// Rayon affiché d'une unité : au moins 0,5 m, au moins 3 pixels.
 pub(super) const RAYON_UNITE: f32 = 0.5;
@@ -351,7 +350,7 @@ pub(crate) fn souris_unites(
 /// au même point s'y rangent en `disposition` (D-01). Rend aussi pourquoi certains ne partent pas.
 fn juger(
     mut ordres: crate::ordres::Ordres,
-    (s, sel): (&crate::state::ClientState, &SelectionRes),
+    (s, sel): (&ClientState, &SelectionRes),
     lieux: &CarteLieux,
     disposition: beta1_common::protocol::Disposition,
 ) -> (crate::ordres::Ordres, Option<String>) {
@@ -373,7 +372,7 @@ fn juger(
 }
 
 /// Ce qui vole, flotte ou roule sur des rails, parmi ce qui est choisi et connu : cela ne se range pas à terre.
-fn hors_sol(s: &crate::state::ClientState, sel: &SelectionRes) -> BTreeSet<u32> {
+fn hors_sol(s: &ClientState, sel: &SelectionRes) -> BTreeSet<u32> {
     use beta1_common::protocol::Sorte;
     let loin = s.positions.iter().filter(|p| p.sorte != Sorte::Unite).map(|p| p.numero);
     let mut v: BTreeSet<u32> = loin.chain(s.haute_mer.numeros()).collect();
@@ -387,7 +386,7 @@ fn hors_sol(s: &crate::state::ClientState, sel: &SelectionRes) -> BTreeSet<u32> 
 /// navire choisi envoie prendre des stocks (G-06), n'en sont pas, et reçoivent le leur.
 fn transmettre(
     connection: &Connection,
-    (state, sel): (&crate::state::ClientState, &SelectionRes),
+    (state, sel): (&ClientState, &SelectionRes),
     ordres: Vec<(Vec<u32>, beta1_common::protocol::Consigne)>,
     (toast, retours): (&mut impl Annoncer, &mut MessageWriter<Retour>),
 ) {
@@ -409,7 +408,7 @@ fn transmettre(
 }
 
 /// Après un état reçu, vu de `vue` : ce qui reste choisi, et ce qu'on en sait.
-fn retenir(sel: &mut SelectionRes, s: &crate::state::ClientState, vue: Pos) {
+fn retenir(sel: &mut SelectionRes, s: &ClientState, vue: Pos) {
     let recu = crate::selection::Recu {
         unites: &s.unites,
         aeronefs: &s.aeronefs,
@@ -435,7 +434,7 @@ struct Regard<'a, 'w, 's> {
     globe: &'a GlobeRes,
     terrain: &'a Terrain,
     cameras: &'a Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
-    state: &'a crate::state::ClientState,
+    state: &'a ClientState,
     ex: &'a Extrapolees,
     oeil: Option<(Pos, f32)>,
     icones: &'a crate::positions::IconesCarte,
@@ -464,7 +463,7 @@ impl Regard<'_, '_, '_> {
 fn raccourcis(
     sel: &SelectionRes,
     saisir: &mut MessageWriter<Saisir>,
-    s: &crate::state::ClientState,
+    s: &ClientState,
     (clavier, touches): (&ButtonInput<KeyCode>, &crate::options::Touches),
     toast: &mut impl Annoncer,
 ) -> Option<BTreeSet<u32>> {
@@ -489,7 +488,7 @@ fn raccourcis(
         return None;
     }
     let o = &s.organigramme;
-    let textes = sel.textes.clone().unwrap_or_default();
+    let textes = s.textes.clone().unwrap_or_default();
     // D'abord ceux qui commandent, sans leurs subordonnés.
     if let Some((f, eux)) = o.commandement_autour(&sel.selection.0) {
         toast.montrer(format!("Choisi : groupe de commandement, {}", o.nom(f, s.catalogue.as_ref(), &textes)));
@@ -711,15 +710,6 @@ fn ordres_du_clic(
     (ordres, navette, message)
 }
 
-/// Textes du catalogue, une fois reçu (noms des unités de la sélection).
-pub(super) fn textes_selection(state: Res<StateRes>, mut sel: ResMut<SelectionRes>) {
-    if sel.textes.is_none()
-        && let Some(c) = &state.0.catalogue
-    {
-        sel.textes = Some(Textes::new(c));
-    }
-}
-
 /// Cadre du rectangle de sélection, à l'écran.
 #[derive(Component)]
 pub(crate) struct CadreSelection;
@@ -743,7 +733,7 @@ pub(super) fn cadre_selection(
             BackgroundColor(Color::srgba(0.93, 0.89, 0.82, 0.08)),
             GlobalZIndex(10),
             // Le monde se voit au travers, même en contraste élevé.
-            crate::interface::acces::SansContraste,
+            crate::charte::SansContraste,
         ));
         return;
     };

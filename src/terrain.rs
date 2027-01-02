@@ -665,7 +665,7 @@ impl Plugin for TerrainPlugin {
                 Update,
                 (
                     // Ce qui a été signalé est noté dans l'image, avant l'écran de chargement.
-                    (reception::demander, reception::recevoir).chain().before(crate::app::noter_chargement),
+                    (reception::demander, reception::recevoir).chain().before(crate::chargement::noter_chargement),
                     (decodage::apprendre, retouches::retoucher, retouches::montrer_monuments, retouches::situer_lieux)
                         .chain(),
                     epaves::suivre,

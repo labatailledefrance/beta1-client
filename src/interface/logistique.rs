@@ -17,12 +17,13 @@ use beta1_common::protocol::DepotVue;
 
 use super::defilement::{self, MARGE};
 use super::{Affichage, BARRE, PanneauDe, Suivi, SurBarre, panneau};
-use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::app::{GlobeRes, VueRes, sol};
 use crate::cargaison::{Contenu, Mots};
 use crate::charte::*;
 use crate::constructions::{Onglet, Outil, Pose, Prendre};
 use crate::nombres::arrondi;
 use crate::options::elements::Element;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Dépôts listés au plus.
@@ -184,7 +185,6 @@ pub(super) fn liste(
     mut commands: Commands,
     a: Res<Affichage>,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
     souris: Res<ButtonInput<MouseButton>>,
     (vue, mut viser): (Res<VueRes>, MessageWriter<crate::app::Viser>),
     (mut suivi, mut fenetre): (ResMut<Suivi>, ResMut<super::fenetre::Fenetre>),
@@ -204,7 +204,8 @@ pub(super) fn liste(
         viser.write(crate::app::Viser::centre(b.1));
         fenetre.ouverte = Some(crate::contenu::Quoi::Depot(b.0));
     }
-    let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &sel.textes, &vue.0, contenu.single()) else {
+    let (Some(c), Some(textes), Some(v), Ok(e)) = (&state.0.catalogue, &state.0.textes, &vue.0, contenu.single())
+    else {
         return;
     };
     let mots = Mots { catalogue: Some(c), textes };

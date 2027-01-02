@@ -23,8 +23,9 @@ use beta1_common::nucleaire::Explosion;
 use beta1_common::protocol::{FeuTile, Plages, TICKS_PER_SECOND};
 use beta1_common::tile::sections::CELLS;
 
-use crate::app::{StateRes, VueRes};
+use crate::app::VueRes;
 use crate::nucleaire::Nucleaire;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Marge au-dessus du relief le plus haut des tiles chargées (m) : la ligne de vue est suivie

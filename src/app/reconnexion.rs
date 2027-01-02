@@ -5,12 +5,16 @@
 //! monde ne survit à l'accueil du serveur, et rien d'ancien ne s'y mêle. Un refus ne se discute pas : il ne se réessaie
 //! pas.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use beta1_common::protocol::RejectReason;
 
 use super::*;
-use crate::state::{Rupture, refus};
+use crate::lancement::{Etat, Mode, ReponseSonde, ServeurRes};
+use crate::reseau::Rupture;
+use crate::state::liaison::ModifierEtat;
+use crate::state::{StateRes, refus};
 
 /// Temps laissé au serveur pour répondre (s).
 const PATIENCE: f32 = 30.0;
@@ -94,7 +98,8 @@ impl Reconnexion {
 /// En partie, la connexion se perd ou le serveur la refuse : suit [`Reconnexion`]. Pas pour l'éditeur, ni pour un essai
 /// qui capture puis quitte.
 pub(super) fn deconnexion(
-    mut state: ResMut<StateRes>,
+    state: Res<StateRes>,
+    mut modifier: MessageWriter<ModifierEtat>,
     serveur: Res<ServeurRes>,
     vue: Res<VueRes>,
     (mode, temps): (Res<Mode>, Res<Time<Real>>),
@@ -121,12 +126,12 @@ pub(super) fn deconnexion(
         Suite::Attendre | Suite::Sonder => {
             if !state.0.reconnexion {
                 info!("connexion perdue : {PATIENCE} s pour la rétablir");
-                state.0.reconnexion = true;
+                modifier.write(ModifierEtat::Reconnexion);
             }
             if suite == Suite::Sonder
                 && let Some(u) = crate::lancement::url_etat(&server_url())
             {
-                crate::reseau::sonder((), u, r.sortie.clone());
+                crate::lancement::sonder((), u, r.sortie.clone());
             }
             return;
         }
@@ -139,7 +144,7 @@ pub(super) fn deconnexion(
             Relance::vers_menu(Some(raison))
         }
     };
-    relancer(&relance, &mut sortie);
+    relancer_et_fermer(&relance, &mut sortie);
     r.issue = Some(relance);
 }
 

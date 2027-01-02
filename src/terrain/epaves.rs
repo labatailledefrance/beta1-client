@@ -13,9 +13,8 @@ use beta1_common::protocol::Depart;
 use bevy::prelude::*;
 
 use super::{Terrain, Tuile};
-use crate::app::StateRes;
 use crate::arbres::case;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 
 /// Épaves semées dans une tile, dégagées ou non.
 #[derive(Debug, Clone, Default, PartialEq)]

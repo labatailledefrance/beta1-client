@@ -53,6 +53,7 @@ use beta1_common::geo::TileId;
 use beta1_common::protocol::BATIMENT_EFFONDRE;
 use beta1_common::tile::sections::{Building, Place};
 
+use crate::nombres::hacher;
 use crate::relief::{Maillage, Sol, lineaire};
 use detail::Detail;
 use etude::{Etude, Lieu};
@@ -141,14 +142,6 @@ pub const BRULE: u8 = 4;
 pub fn principal(code: u8) -> Option<u8> {
     let c = if code >= 10 { code / 10 } else { code };
     (1..=8).contains(&c).then_some(c)
-}
-
-/// Hachage d'un identifiant (splitmix64) : la graine d'un bâtiment.
-pub fn hacher(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
 }
 
 /// Classe d'emprise (P-08) : < 20, < 100, < 500, < 2 000 m², au-delà.

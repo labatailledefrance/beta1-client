@@ -2,12 +2,14 @@
 //! coup, sans fondu ; puis les organismes dont le jeu
 //! utilise les données, par leur nom, en fondu (apparition, tenue, disparition) ;
 //! sous chaque groupe, les données qu'il fournit. Une touche ou un clic le
-//! passe. Logique pure, testée en natif ; l'écran est posé par `app`.
+//! passe. Logique pure, testée en natif ; l'écran est dans `ecran`.
 //!
 //! Il ne s'ouvre qu'une fois les polices de l'interface là : elles passent
 //! avant tout le reste du chargement (le reste attend la publication, que
-//! `app` ne rend qu'avec elles), et ni lui ni l'écran de chargement ne
+//! `donnees` ne rend qu'avec elles), et ni lui ni l'écran de chargement ne
 //! s'affichent jamais dans une autre police.
+
+pub(crate) mod ecran;
 
 /// Avis du lancement : son titre, puis ses paragraphes.
 pub const TITRE_AVIS: &str = "Version BETA";

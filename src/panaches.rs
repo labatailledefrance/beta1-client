@@ -20,13 +20,15 @@ use beta1_common::geodesie::geo_de;
 use beta1_common::protocol::{CASES_TILE, RAYON_FEUX};
 use beta1_common::tempete::{Comptes, MAILLES};
 
-use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
 use crate::fumee::Foyers;
+use crate::nombres::lisse;
 use crate::options::Graphismes;
 use crate::relief::{VISIBLE, part_de_carte};
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 use crate::volumes::{FeuxVolumes, Volumes, demi_flottant};
-use crate::vue::{Vue, lisse};
+use crate::vue::Vue;
 
 /// Côté de la carte des feux (mailles, puis tiles) : elle déborde de la portée des feux reçus.
 const COTE: usize = crate::volumes::FEUX as usize;

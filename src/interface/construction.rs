@@ -17,12 +17,13 @@ use super::defilement::{self, Borne, MARGE};
 use super::renvois::mener;
 use super::{Affichage, BARRE, PanneauDe, SourisSurInterface, SurBarre, coupe, panneau, plans};
 use crate::apercus::{Sujet, vignette};
-use crate::app::{SelectionRes, StateRes, VueRes};
+use crate::app::{SelectionRes, VueRes};
 use crate::charte::*;
 use crate::constructions::{Accroche, Onglet, Outil, Pose, Prendre, face_aux_zombies};
 use crate::encyclopedie::{Rubrique, entree};
 use crate::nombres::nombre;
 use crate::options::elements::Element;
+use crate::state::StateRes;
 use crate::textes::{Textes, minuscule};
 
 #[derive(Component)]
@@ -211,7 +212,6 @@ fn premier(c: &Catalogue, o: Onglet) -> Outil {
 pub(super) fn choisir(
     mut commands: Commands,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
     souris: Res<ButtonInput<MouseButton>>,
     a: Res<Affichage>,
     (pose, mut prendre): (Res<Pose>, MessageWriter<Prendre>),
@@ -253,7 +253,7 @@ pub(super) fn choisir(
     // Rangée, au premier regard sur ce panneau : refaite quand l'onglet ou le catalogue change, ou que l'affichage (les
     // modèles) arrive.
     let voulue = (pose.onglet, c.constructions().len(), c.plans().len(), state.0.affichage.is_some());
-    let (Some(textes), Ok(r)) = (&sel.textes, rangee.single()) else { return };
+    let (Some(textes), Ok(r)) = (&state.0.textes, rangee.single()) else { return };
     if *a != Affichage::Construction || *faite == Some(voulue) {
         return;
     }
@@ -503,7 +503,7 @@ pub(super) fn fiche(
     fiche: Query<Entity, With<Fiche>>,
     mut faite: Local<(Vec<Ligne>, Option<coupe::Coupe>)>,
 ) {
-    let (Some(c), Some(textes), Some(v)) = (&state.0.catalogue, &sel.textes, &vue.0) else { return };
+    let (Some(c), Some(textes), Some(v)) = (&state.0.catalogue, &state.0.textes, &vue.0) else { return };
     let Ok(f) = fiche.single() else { return };
     let mut en_coupe = None;
     let choisies = || state.0.unites.iter().filter(|u| sel.selection.0.contains(&u.numero));
@@ -620,14 +620,13 @@ fn lignes_chantiers(state: &crate::state::ClientState, c: &Catalogue, textes: &T
 pub(super) fn liste_chantiers(
     mut commands: Commands,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
     vue: Res<VueRes>,
     a: Res<Affichage>,
     liste: Query<Entity, With<ListeChantiers>>,
     mut faite: Local<Vec<Ligne>>,
 ) {
     let (Some(c), Some(textes), Some(v), true) =
-        (&state.0.catalogue, &sel.textes, &vue.0, *a == Affichage::Construction)
+        (&state.0.catalogue, &state.0.textes, &vue.0, *a == Affichage::Construction)
     else {
         return;
     };
@@ -690,7 +689,6 @@ pub(super) fn etiquette(
     a: Res<Affichage>,
     pose: Res<Pose>,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
     interface: Res<SourisSurInterface>,
     fenetres: Query<&Window>,
     mut etiquette: Query<(Entity, &mut Node, &mut BorderColor), With<EtiquetteFantome>>,
@@ -698,7 +696,7 @@ pub(super) fn etiquette(
 ) {
     let Ok((e, mut n, mut bord)) = etiquette.single_mut() else { return };
     let curseur = fenetres.single().ok().and_then(|f| f.cursor_position());
-    let nom = |g: u16| match (&sel.textes, &state.0.catalogue) {
+    let nom = |g: u16| match (&state.0.textes, &state.0.catalogue) {
         (Some(t), Some(c)) => t.nom_construction(c, g),
         _ => format!("{g}"),
     };

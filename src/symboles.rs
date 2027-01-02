@@ -9,6 +9,7 @@ use bevy::prelude::{Handle, Image, Message, MessageReader, ResMut, Resource};
 use beta1_common::affichage::signes::Signe;
 use beta1_common::affichage::{Affichage, GenreModele};
 use beta1_common::catalogue::Catalogue;
+use beta1_common::protocol::{PositionVue, Sorte};
 
 /// Symbole APP-6 simplifié : cadre ami, signe de l'arme ou du type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,4 +111,14 @@ pub struct Peint {
 /// Retient les images peintes.
 pub fn ranger(mut peints: MessageReader<Peint>, mut symboles: ResMut<Symboles>) {
     symboles.0.extend(peints.read().map(|p| ((p.symbole, p.joueur), p.image.clone())));
+}
+
+/// Symbole d'une position, d'après le catalogue et l'affichage du serveur.
+pub fn symbole(catalogue: Option<&Catalogue>, affichage: Option<&Affichage>, p: &PositionVue) -> Symbole {
+    match p.sorte {
+        Sorte::Navire => Symbole::Navire,
+        Sorte::Train => Symbole::Train,
+        Sorte::Aeronef => Symbole::aeronef(catalogue, affichage, p.genre),
+        Sorte::Unite => Symbole::unite(catalogue, affichage, p.genre),
+    }
 }

@@ -11,16 +11,20 @@ use beta1_common::geo::{Pos, TILE_SIZE, TileId};
 use beta1_common::geodesie::geo_de;
 use beta1_common::protocol::{CarteMeteo, MeteoLocale, NEIGE_FORTE, PLUIE_FORTE};
 
-use crate::app::{GlobeRes, StateRes, VueRes, sol};
+use crate::app::{GlobeRes, VueRes, sol};
 use crate::calques::{Calques, Couche};
 use crate::charte::PAPIER;
+use crate::state::StateRes;
 
 /// Signes de la météo.
 pub struct MeteoCartePlugin;
 
 impl Plugin for MeteoCartePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, dessiner.in_set(crate::etapes::EtapeImage::Scene).run_if(crate::app::jeu_ouvert));
+        app.add_systems(
+            Update,
+            dessiner.in_set(crate::etapes::EtapeImage::Scene).run_if(crate::chargement::jeu_ouvert),
+        );
     }
 }
 

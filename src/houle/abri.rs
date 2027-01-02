@@ -7,10 +7,11 @@ use bevy::render::storage::ShaderBuffer;
 
 use super::{Agitation, COTE, Houle, PAS};
 use crate::accessibilite::Accessibilite;
-use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
 use crate::effets;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
+use crate::state::StateRes;
 use crate::terrain::{PleineMer, Terrain};
 
 /// Nœuds de la carte par côté d'une tile, et nœuds du relief entre deux.

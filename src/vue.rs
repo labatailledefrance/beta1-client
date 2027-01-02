@@ -14,6 +14,7 @@
 //! il déborde. Repère du rendu : x vers l'est, y vers le nord de la grille,
 //! z vers le haut.
 
+use crate::nombres::lisse;
 use beta1_common::geo::{Pos, TILE_SIZE, TileId};
 use beta1_common::protocol::{ClientMessage, RAYON_MAX};
 
@@ -55,12 +56,6 @@ const HORIZON: f32 = 20_000.0;
 const VUE_DE_HAUT: f32 = 12_000.0;
 const PAS_DU_RAYON: usize = 1000;
 
-/// Interpolation douce de 0 (x ≤ a) à 1 (x ≥ b).
-pub fn lisse(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Caméra.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vue {
@@ -75,20 +70,12 @@ pub struct Vue {
     /// Inclinaison voulue de près (radians au-dessus de l'horizon) ; sous [`ORBITE_MIN`], de
     /// combien le regard se lève (voir [`Vue::regard`]).
     pub inclinaison: f32,
-    envoyee: Option<Pos>,
 }
 
 impl Vue {
     /// Caméra centrée sur `centre`.
     pub fn new(centre: Pos) -> Vue {
-        Vue {
-            centre,
-            echelle: ECHELLE_DEPART,
-            origine: centre.tile,
-            cap: CAP_NORD,
-            inclinaison: INCLINAISON_DEPART,
-            envoyee: None,
-        }
+        Vue { centre, echelle: ECHELLE_DEPART, origine: centre.tile, cap: CAP_NORD, inclinaison: INCLINAISON_DEPART }
     }
 
     /// Coordonnées de rendu (m depuis le centre de la tile d'origine).
@@ -174,11 +161,10 @@ impl Vue {
         }
     }
 
-    /// Saute à `centre` (autre territoire), à l'échelle `echelle` bornée ; la vue sera renvoyée.
+    /// Saute à `centre` (autre territoire), à l'échelle `echelle` bornée.
     pub fn aller(&mut self, centre: Pos, echelle: f32) {
         self.centre = centre;
         self.origine = centre.tile;
-        self.envoyee = None;
         self.echelle = ECHELLE_DEPART;
         self.zoomer(echelle / ECHELLE_DEPART);
     }
@@ -249,14 +235,25 @@ impl Vue {
         }
         false
     }
+}
 
+/// Dernière vue envoyée au serveur : son centre.
+#[derive(Debug, Default)]
+pub struct VueEnvoyee(Option<Pos>);
+
+impl VueEnvoyee {
     /// Vue à envoyer au serveur, si la caméra a assez bougé depuis la dernière.
-    pub fn message(&mut self) -> Option<ClientMessage> {
-        if self.envoyee.is_some_and(|e| e.distance(self.centre) < RENVOI) {
+    pub fn message(&mut self, v: &Vue) -> Option<ClientMessage> {
+        if self.0.is_some_and(|e| e.distance(v.centre) < RENVOI) {
             return None;
         }
-        self.envoyee = Some(self.centre);
-        Some(ClientMessage::vue(self.centre, RAYON_MAX))
+        self.0 = Some(v.centre);
+        Some(ClientMessage::vue(v.centre, RAYON_MAX))
+    }
+
+    /// Connexion perdue : la vue est à renvoyer.
+    pub fn oublier(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -342,24 +339,27 @@ mod tests {
 
     #[test]
     fn vue_renvoyee_seulement_quand_elle_bouge() {
-        let mut v = Vue::new(BREST);
-        assert_eq!(v.message(), Some(ClientMessage::Vue { centre: BREST, rayon: RAYON_MAX }));
-        assert_eq!(v.message(), None);
+        let (mut v, mut envoyee) = (Vue::new(BREST), VueEnvoyee::default());
+        assert_eq!(envoyee.message(&v), Some(ClientMessage::Vue { centre: BREST, rayon: RAYON_MAX }));
+        assert_eq!(envoyee.message(&v), None);
         v.deplacer([10.0, 0.0], 1e5);
-        assert_eq!(v.message(), None, "5 m : pas de renvoi");
+        assert_eq!(envoyee.message(&v), None, "5 m : pas de renvoi");
         v.deplacer([50.0, 0.0], 1e5);
-        assert!(v.message().is_some(), "30 m : renvoi");
+        assert!(envoyee.message(&v).is_some(), "30 m : renvoi");
+        assert_eq!(envoyee.message(&v), None);
+        envoyee.oublier();
+        assert!(envoyee.message(&v).is_some(), "nouvelle connexion : renvoi");
     }
 
     #[test]
     fn saut_vers_un_autre_territoire() {
-        let mut v = Vue::new(BREST);
-        let _ = v.message();
+        let (mut v, mut envoyee) = (Vue::new(BREST), VueEnvoyee::default());
+        let _ = envoyee.message(&v);
         let reunion = Pos { tile: TileId::from_zone(3, 340, 7660).unwrap_or(BREST.tile), local: [0.0, 0.0] };
         v.aller(reunion, 1e9);
         assert_eq!((v.zone(), v.origine, v.echelle), (3, reunion.tile, ECHELLE_MAX));
         assert_eq!(v.monde(v.centre), [0.0, 0.0]);
-        assert!(v.message().is_some(), "vue renvoyée après le saut");
+        assert!(envoyee.message(&v).is_some(), "vue renvoyée après le saut");
     }
 
     #[test]

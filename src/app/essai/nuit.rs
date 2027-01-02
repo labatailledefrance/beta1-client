@@ -14,6 +14,7 @@ use crate::communes::CommunesRes;
 use crate::fantassins::PosesFantassins;
 use crate::grondement::Tonnerre;
 use crate::mobilier::Lampe;
+use crate::state::StateRes;
 use crate::{calques, lueurs, lumieres, orages, passants, sillage};
 
 /// Numéro du passant dont on lit la bulle.

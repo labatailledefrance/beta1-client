@@ -19,6 +19,9 @@ use bevy::reflect::TypePath;
 
 use beta1_common::nucleaire::Explosion;
 
+/// Vitesse du son (m/s).
+pub(crate) const SON: f32 = 340.0;
+
 /// Échantillons par seconde.
 const CADENCE: SampleRate = NonZero::new(44_100).unwrap();
 /// Durée du grondement d'une explosion nucléaire (s).

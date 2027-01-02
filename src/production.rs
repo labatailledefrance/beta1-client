@@ -6,8 +6,6 @@
 //! Les colons des environs y travaillent d'eux-mêmes et le font aller plus vite (A-15). Le serveur en juge ; l'ordre de
 //! produire ne s'adresse à aucune unité.
 
-use std::collections::BTreeMap;
-
 use beta1_common::catalogue::{Catalogue, Engin, EnginNeuf, IdMetier, IdRecette, IdRessource, Recette, TypeLieu};
 use beta1_common::geo::Pos;
 use beta1_common::lieux::Lieu;
@@ -15,13 +13,8 @@ use beta1_common::protocol::{Consigne, EtatProduction, GesteFile, ProductionVue,
 
 use crate::cargaison::Chose;
 use crate::nombres::duree;
+use crate::state::Cle;
 use crate::textes::Textes;
-
-/// Un site : sa catégorie de lieux, son rang dans celle-ci.
-pub type Cle = (u8, u32);
-
-/// Ce que fait chaque site, d'après le serveur.
-pub type Productions = BTreeMap<Cle, ProductionVue>;
 
 /// Nom de ce que fait une recette : « Obus explosifs de 155 mm ».
 pub fn nom(c: &Catalogue, t: &Textes, recette: u16) -> String {

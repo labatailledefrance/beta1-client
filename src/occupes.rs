@@ -8,10 +8,10 @@ use bevy::prelude::*;
 
 use beta1_common::protocol::BatimentVue;
 
-use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::{AMI, KO};
 use crate::etiquettes::{Noeuds, Regard, SorteEtiquettes, Toits, Valeurs};
+use crate::state::StateRes;
 
 /// Qui est dans un bâtiment.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

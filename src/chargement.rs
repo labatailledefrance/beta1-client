@@ -8,6 +8,18 @@
 //! Chaque module note l'avancement de son étape ; ce module en tire la
 //! décision et les lignes affichées (logique pure, testée en natif).
 
+use bevy::prelude::*;
+
+/// Écran de chargement du démarrage ; chaque module signale l'avancement de son étape
+/// ([`Signaler`]).
+#[derive(Resource, Default)]
+pub struct ChargementRes(pub(crate) Chargement);
+
+/// Condition des commandes du joueur : l'écran de chargement est fermé.
+pub fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
+    c.0.ferme
+}
+
 /// Une étape du chargement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Etape {
@@ -159,6 +171,41 @@ pub fn ascii(t: &str) -> String {
         }
     }
     s
+}
+
+/// Ce que les autres modules signalent des données qu'ils chargent : ce module seul écrit l'écran
+/// de chargement, et `donnees` l'état des données.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub(crate) enum Signaler {
+    /// Avancement d'une étape de l'écran de chargement : (faits, total) ; total nul : rien à charger.
+    Etape(Etape, u32, u32),
+    /// Un fichier indispensable manque ou est refusé : montré au joueur.
+    Erreur(String),
+    /// Ce qui empêche de finir à cet instant (données, connexion), s'il y a lieu.
+    Obstacle(Option<String>),
+}
+
+/// Tout est chargé, l'introduction finie : l'écran se ferme, une fois pour toutes.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct Fermer;
+
+/// Note ce que les modules signalent du chargement.
+pub(crate) fn noter_chargement(mut lus: MessageReader<Signaler>, mut c: ResMut<ChargementRes>) {
+    for s in lus.read() {
+        match s {
+            Signaler::Etape(e, faits, total) => c.0.noter(*e, *faits, *total),
+            Signaler::Obstacle(e) => c.0.erreur.clone_from(e),
+            // À l'état des données, qui le rend en obstacle.
+            Signaler::Erreur(_) => {}
+        }
+    }
+}
+
+/// Ferme l'écran quand l'introduction le demande.
+pub(crate) fn fermer(mut lus: MessageReader<Fermer>, mut c: ResMut<ChargementRes>) {
+    if lus.read().next().is_some() {
+        c.0.fermer();
+    }
 }
 
 #[cfg(test)]

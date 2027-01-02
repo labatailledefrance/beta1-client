@@ -17,8 +17,9 @@ use bevy::prelude::*;
 
 use beta1_common::geo::Pos;
 
-use crate::app::{Extrapolees, GlobeRes, StateRes, VueRes};
+use crate::app::{Extrapolees, GlobeRes, VueRes};
 use crate::houle::Houle;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Distance entre deux points gardés du chemin (m).
@@ -150,7 +151,7 @@ fn poser(
     vue: Res<VueRes>,
     globe: Res<GlobeRes>,
     (terrain, houle): (Res<Terrain>, Res<Houle>),
-    jeu: Res<crate::app::TempsDuJeu>,
+    jeu: Res<crate::state::TempsDuJeu>,
     fenetres: Query<&Window>,
     mut sillages: ResMut<Sillages>,
     mut meshes: ResMut<Assets<Mesh>>,

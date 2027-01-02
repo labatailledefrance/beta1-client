@@ -76,8 +76,8 @@ impl Plugin for CinemaPlugin {
                 .chain()
                 .after(crate::interface::suivre)
                 .before(crate::app::viser)
-                .run_if(crate::app::jeu_ouvert)
-                .in_set(crate::app::CommandesDuJeu),
+                .run_if(crate::chargement::jeu_ouvert)
+                .in_set(crate::etapes::CommandesDuJeu),
         );
     }
 }

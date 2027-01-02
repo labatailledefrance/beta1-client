@@ -8,9 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::globe::Etendue;
 use beta1_common::geo::Pos;
-
-use crate::population::Etendue;
 
 /// Nom affiché de chaque zone (ordre de `beta1_common::geo::ZONES`).
 pub const NOMS: [&str; 6] = ["Métropole", "Antilles", "Guyane", "La Réunion", "Mayotte", "Saint-Pierre-et-Miquelon"];

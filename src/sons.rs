@@ -47,7 +47,7 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use crate::ambiance::{Nappe, Vent};
-use crate::app::{CameraPrincipale, DonneesRes, Extrapolees, GlobeRes, ServeurRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, VueRes};
 use crate::etapes::EtapeImage;
 use crate::options::{Canal, Volumes};
 use crate::reseau::Requetes;
@@ -58,6 +58,10 @@ mod cote;
 mod radio;
 mod rivage;
 
+use crate::donnees::DonneesRes;
+use crate::grondement::SON;
+use crate::lancement::ServeurRes;
+use crate::state::StateRes;
 use alentours::Lances;
 use cote::{Ecoute, ecouter};
 
@@ -123,8 +127,6 @@ pub const SEUIL: f32 = 0.02;
 const VOIX: usize = 16;
 /// Nouveaux sons ponctuels par image au plus.
 const PAR_IMAGE: usize = 6;
-/// Vitesse du son (m/s).
-pub(crate) const SON: f32 = 340.0;
 /// Taille maximale d'un fichier son (octets) : bien au-delà des sons du jeu.
 const TAILLE_MAX: usize = 8 << 20;
 

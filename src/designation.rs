@@ -36,6 +36,9 @@ use crate::vue::Vue;
 
 mod vols;
 
+/// Rayon de clic sur une unité (pixels).
+pub(crate) const PIXELS_CLIC: f32 = 10.0;
+
 /// Durée d'un éclat (s).
 const ECLAT: f32 = 0.5;
 /// Éclats à la fois, au plus.

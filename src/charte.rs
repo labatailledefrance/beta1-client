@@ -6,11 +6,19 @@
 //! des nœuds passent par [`fond_contraste`], [`texte_contraste`] et [`trait_contraste`]
 //! (`interface::acces`).
 
+use crate::polices::{Police, Polices};
 use bevy::prelude::*;
 use bevy::text::{FontFeatureTag, FontFeatures, FontSize, FontSmoothing};
 use bevy::ui::RelativeCursorPosition;
 
-use crate::app::Polices;
+/// Texte posé sur la carte, le monde ou la scène du menu (lieu, commune, état du serveur) :
+/// sur fond uni en contraste élevé. Il porte un `BackgroundColor`, transparent sinon.
+#[derive(Component)]
+pub struct EtiquetteCarte;
+
+/// Nœud que le contraste élevé laisse tel quel (cadre de sélection : le monde se voit au travers).
+#[derive(Component)]
+pub struct SansContraste;
 
 pub const fn rgb(c: u32) -> Color {
     Color::srgb(((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0)
@@ -216,4 +224,40 @@ pub fn touche(t: &str) -> impl Bundle {
         BackgroundColor(TOUCHE),
         children![(Text::new(t), Style::Texte(16.0), TextColor(ENCRE))],
     )
+}
+
+/// Polices de l'interface, sans lissage : celles de la charte (VT323, Jersey 10)
+/// dès qu'elles sont chargées, DotGothic16 en attendant ou si la publication
+/// d'assets ne les a pas. Un texte sans style de la charte prend le texte courant.
+pub(crate) fn apply_font(
+    police: Option<Res<Police>>,
+    polices: Option<Res<Polices>>,
+    fonts: Res<Assets<Font>>,
+    acces: Res<crate::accessibilite::Accessibilite>,
+    mut textes: Query<(&mut TextFont, Option<&crate::charte::Style>)>,
+    mut pretes: Local<(bool, bool, bool, bool, bool)>,
+) {
+    use crate::charte::{Style, police as choisir};
+    let Some(police) = police else { return };
+    let charge = |h: &Handle<Font>| fonts.contains(h);
+    let etat = (
+        charge(&police.0),
+        polices.as_ref().is_some_and(|p| charge(&p.texte)),
+        polices.as_ref().is_some_and(|p| charge(&p.titre)),
+        polices.as_ref().is_some_and(|p| charge(&p.dyslexie)),
+        acces.dyslexie,
+    );
+    if !etat.0 {
+        return;
+    }
+    // Une police de plus est prête, ou l'option a changé : tous les textes ; sinon, ceux
+    // apparus depuis.
+    let tous = etat != *pretes;
+    *pretes = etat;
+    for (mut f, style) in &mut textes {
+        if !tous && !f.is_added() {
+            continue;
+        }
+        *f = choisir(*style.unwrap_or(&Style::Texte(20.0)), polices.as_deref(), charge, &police.0, acces.dyslexie);
+    }
 }

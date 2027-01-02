@@ -5,10 +5,11 @@ use bevy::prelude::*;
 
 use beta1_common::catalogue::IMMOBILISE;
 
-use super::{Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use super::{Extrapolees, GlobeRes, SelectionRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, CUIVRE, PAPIER};
 use crate::etapes::EtapeImage;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 use crate::trains::{bouts, contour, voiture};
 use crate::vehicules::{PoseVehicule, PosesVehicules, VehiculesRes};

@@ -12,10 +12,10 @@ use super::defilement::{self, MARGE};
 use super::renvois::Renvoi;
 use super::{BARRE, SousBandeau, SurBarre, Toast, panneau};
 use crate::apercus::grande_vue;
-use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::encyclopedie::{Entree, Fiche, Image, Livre, Rubrique, Section};
 use crate::renvois::Consulter;
+use crate::state::StateRes;
 
 /// Largeurs de la fenêtre, de la liste des entrées et de la grande vue (px).
 pub(super) const LARGEUR: f32 = 1040.0;
@@ -132,12 +132,12 @@ fn bouton(a: Aller, nom: &str, taille: f32) -> impl Bundle {
 /// Alt + clic : ouvre la fenêtre à la fiche demandée ; déjà ouverte, « Retour » revient à celle qu'on lisait.
 pub(super) fn consulter(
     mut demandes: MessageReader<Consulter>,
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     (mut page, mut ouvert): (ResMut<Page>, ResMut<MenuOuvert>),
     mut toast: ResMut<Toast>,
 ) {
     let Some(Consulter(demandee)) = demandes.read().last().copied() else { return };
-    let (Some(c), Some(textes)) = (&state.0.catalogue, &sel.textes) else { return };
+    let (Some(c), Some(textes)) = (&state.0.catalogue, &state.0.textes) else { return };
     let livre = Livre { c, affichage: state.0.affichage.as_ref(), textes };
     let Some(e) = demandee.filter(|e| livre.fiche(*e).is_some()) else {
         toast.montrer("Pas de fiche dans l'encyclopédie.".to_owned());
@@ -193,7 +193,6 @@ pub(super) fn montrer(
     mut commands: Commands,
     ouvert: Res<MenuOuvert>,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
     mut page: ResMut<Page>,
     mut listes: ParamSet<(
         Query<(Entity, &mut ScrollPosition), With<ListeEntrees>>,
@@ -201,7 +200,7 @@ pub(super) fn montrer(
     )>,
     (mut liste, mut fiche): (Local<Option<Vec<(Entree, String)>>>, Local<Option<Fiche>>),
 ) {
-    let (Some(MenuBarre::Encyclopedie), Some(c), Some(textes)) = (ouvert.0, &state.0.catalogue, &sel.textes) else {
+    let (Some(MenuBarre::Encyclopedie), Some(c), Some(textes)) = (ouvert.0, &state.0.catalogue, &state.0.textes) else {
         return;
     };
     if !(page.is_changed() || ouvert.is_changed() || state.is_changed()) {
@@ -348,8 +347,8 @@ mod tests {
     fn chaque_page_du_vrai_jeu_s_ouvre() {
         dans_un_fil(|| {
             let Some(mut b) = vraie_partie("officiel") else { return };
-            let (etat, choix) = (&b.monde().resource::<StateRes>().0, b.monde().resource::<SelectionRes>());
-            let (c, textes) = (etat.catalogue.as_ref().unwrap(), choix.textes.as_ref().unwrap());
+            let etat = &b.monde().resource::<StateRes>().0;
+            let (c, textes) = (etat.catalogue.as_ref().unwrap(), etat.textes.as_ref().unwrap());
             let livre = Livre { c, affichage: etat.affichage.as_ref(), textes };
             let entrees: Vec<_> = Rubrique::TOUTES.into_iter().flat_map(|r| livre.entrees(r)).collect();
             let rubriques: BTreeSet<_> = entrees.iter().map(|(e, _)| e.rubrique.nom()).collect();

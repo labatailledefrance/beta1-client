@@ -7,6 +7,8 @@
 //! tuiles cartographiques choisit son niveau de zoom ; il sait quels paquets
 //! existent grâce à l'index national, sans liste à télécharger.
 
+pub(crate) mod tuiles;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::carte::{self as c, N, NIVEAUX, Tuile};
@@ -160,15 +162,15 @@ impl<V> Default for Cache<V> {
 }
 
 impl<V> Cache<V> {
-    /// Garde `v` pour la tuile `k` ; rend les valeurs oubliées pour tenir dans `max`.
-    pub fn garder(&mut self, k: Cle, v: V, max: usize) -> Vec<V> {
+    /// Garde `v` pour la tuile `k` ; rend les tuiles oubliées pour tenir dans `max`.
+    pub fn garder(&mut self, k: Cle, v: V, max: usize) -> Vec<(Cle, V)> {
         self.horloge += 1;
         self.entrees.insert(k, (self.horloge, v));
         let mut oublies = Vec::new();
         while self.entrees.len() > max {
             let Some(vieille) = self.entrees.iter().min_by_key(|e| e.1.0).map(|e| *e.0) else { break };
             if let Some((_, v)) = self.entrees.remove(&vieille) {
-                oublies.push(v);
+                oublies.push((vieille, v));
             }
         }
         oublies
@@ -267,7 +269,7 @@ mod tests {
         assert!(cache.garder((0, 1, 1), "a", 2).is_empty());
         cache.garder((0, 2, 2), "b", 2);
         assert!(cache.toucher(&(0, 1, 1)));
-        assert_eq!(cache.garder((0, 3, 3), "c", 2), ["b"]);
+        assert_eq!(cache.garder((0, 3, 3), "c", 2), [((0, 2, 2), "b")]);
         assert_eq!(cache.len(), 2);
     }
 }

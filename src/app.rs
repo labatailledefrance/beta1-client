@@ -11,55 +11,58 @@
 //! pour ajouter, Maj + glisser pour un rectangle ; clic droit pour y envoyer la
 //! sélection, T pour qu'elle tienne.
 //!
-//! Ici, l'assemblage de l'application et l'état qu'elle partage (état reçu du serveur, vue,
-//! sélection, chargement) ; le reste par fonction : `ecrans` (ouverture, chargement,
-//! introduction), `liaison` (serveur et serveur de données), `camera` (commandes, vols,
-//! globe), `souris` (désignation et ordres au clic), `dessin` (unités, navires, aéronefs,
-//! munitions), `couches` (carte de fond, contrôle, densités, population, territoires).
+//! Ici, l'assemblage de l'application (l'ordre de ses systèmes) et l'état qu'elle partage encore (vue, sélection) ; le
+//! reste par fonction : `ecrans` (chargement, introduction), `camera` (commandes, vols, globe), `souris` (désignation et
+//! ordres au clic), `dessin` (unités, navires, aéronefs, munitions), `couches` (carte de fond, contrôle, densités,
+//! population, territoires).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
 
 use bevy::app::PluginGroupBuilder;
 use bevy::asset::{AssetMetaCheck, RenderAssetUsages};
-use bevy::image::ImageSampler;
 use bevy::log::LogPlugin;
 use bevy::math::DVec3;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie;
 use beta1_common::protocol::{CASES_DENSITE, TICKS_PER_SECOND};
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::WindowPlugin;
 
 use crate::carte;
-use crate::chargement::{Chargement, Etape};
+use crate::carte::tuiles::{CarteRes, PaquetVoulu, TuileOubliee, carte_demander, carte_recevoir, demander_paquets};
+use crate::chargement::{ChargementRes, Fermer, Signaler, fermer, jeu_ouvert, noter_chargement};
+use crate::charte::apply_font;
 use crate::constructions::{demontage, deplacement, fantomes, pose};
 use crate::densite;
 use crate::designation::{self, Contexte, Designation, Eclats, Geste, Objet, Prevision};
-use crate::donnees::{self, EtatDonnees, Publications};
+use crate::donnees::reception::{PublicationsRecues, Requete, choisir_cache, noter_erreurs, poll_requetes};
+use crate::donnees::{self, DonneesRes, MondeRecu};
 use crate::epaves::EpavesPlugin;
-use crate::etapes::{EtapeImage, EtapesPlugin, EtatRecu};
+use crate::etapes::{CommandesDuJeu, EtapeImage, EtapesPlugin, EtatRecu};
 use crate::globe::{Globe, Vol};
 use crate::grands_ouvrages::GrandsOuvragesPlugin;
-use crate::lancement::{Etat, Lancement, Relance};
+use crate::lancement::{Lancement, Mode, Relance, ServeurRes, en_jeu, hors_menu, recevoir_etat};
 use crate::maillage;
 use crate::mobilier::MobilierPlugin;
 use crate::monuments::MonumentsPlugin;
+use crate::ouverture::ecran::{Ouverture, OuvertureRes, ouverture};
 use crate::pavillons::PavillonsPlugin;
-use crate::plages;
-use crate::population::Population;
-use crate::rendu::{self, MatPlat, RenduPlugin};
-use crate::reseau::{Connection, Echec, NetEvent, Reponse, Requetes, server_url};
+use crate::polices::{self, Demander, PoliceRefusee, PolicesRecues};
+use crate::population::couche::{CouchesPopulation, peindre_population};
+use crate::rendu::couche::Quad;
+use crate::rendu::{self, CALQUE_MONDE, CALQUE_SANS_REFLET, MatPlat, RenduPlugin, Soleil};
+use crate::reseau::{Connection, Requetes, server_url};
 use crate::selection::{self, Selection};
-use crate::state::{ClientState, ConnectionStatus, hello};
+use crate::state::liaison::{
+    ModifierEtat, OrdrePerdu, ReponseDemande, VolsRefuses, envoyer_vue, lire_textes, modifier_etat, oublier_densites,
+    poll_network, transmettre_reponses, trouver_scenario,
+};
+use crate::state::{ConnectionStatus, StateRes, TempsDuJeu, avancer_temps_du_jeu, hello};
+use crate::suivi::envoyer_suivies;
 use crate::terrain::{Terrain, TerrainPlugin};
 use crate::territoires::{self, Territoire};
-use crate::textes::Textes;
 use crate::vue::Vue;
 
 mod camera;
@@ -72,7 +75,6 @@ pub(crate) mod essai;
 mod fondu;
 mod gestes;
 mod jets;
-mod liaison;
 mod occupants;
 mod reconnexion;
 mod roulages;
@@ -85,77 +87,11 @@ mod voiles;
 mod zombies;
 
 pub(crate) use camera::*;
-pub(crate) use couches::*;
+use couches::*;
 pub use dessin::*;
-pub(crate) use ecrans::*;
-use liaison::*;
-pub(crate) use liaison::{ModifierEtat, OrdrePerdu, Polices, ReponseDemande, VolsRefuses};
+use ecrans::*;
 pub(crate) use roulages::pose_au_sol;
 pub(crate) use souris::*;
-
-/// Ce que lance l'application : le jeu, ou l'éditeur de scénario ([`crate::editeur`]).
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-    /// Le jeu : interface, ordres, unités et zombies du serveur.
-    #[default]
-    Jeu,
-    /// L'éditeur de scénario : le monde (relief, bâtiments, arbres, carte, globe) et la
-    /// caméra, sans l'interface du jeu ni ce que le serveur simule (zombies, unités,
-    /// sons) ; ni écran d'ouverture ni introduction. L'éditeur pose ses propres modèles
-    /// entre [`EtapeImage::Dessin`] et [`EtapeImage::Modeles`].
-    Editeur,
-}
-
-/// Condition des systèmes du jeu seul (ordres, sélection, vue envoyée au serveur).
-pub(crate) fn en_jeu(m: Res<Mode>) -> bool {
-    *m == Mode::Jeu
-}
-
-#[derive(Resource, Default)]
-pub struct StateRes(pub ClientState);
-
-#[derive(Resource, Default)]
-pub(crate) struct DonneesRes(pub(crate) EtatDonnees);
-
-/// Le serveur de ce processus (F-04, H-01, H-06) : un seul pour toute sa vie ; en changer
-/// relance le client.
-#[derive(Resource)]
-pub(crate) struct ServeurRes {
-    /// Menu principal ou partie rejointe directement.
-    pub(crate) lancement: Lancement,
-    /// Adresse du serveur de données (`hôte[:port]`).
-    pub(crate) adresse: String,
-    /// État lu par `GET /etat`, et latence (ms) ; `None` tant qu'il n'est pas revenu.
-    pub(crate) etat: Option<Result<(Etat, u32), String>>,
-    /// Partie ouverte (WebSocket) : dès le lancement direct, ou sur Jouer au menu.
-    pub(crate) partie: bool,
-    /// `publications.json` reçue, et quand : elle attend l'état (le scénario) pour choisir
-    /// le dossier du cache.
-    publications: Option<(Publications, f32)>,
-    sonde: Mutex<Receiver<ReponseSonde>>,
-}
-
-impl ServeurRes {
-    /// Le menu principal est affiché : aucune partie ouverte.
-    pub(crate) fn au_menu(&self) -> bool {
-        self.lancement.menu() && !self.partie
-    }
-
-    /// Scénario du serveur, d'après son état (vide s'il n'est pas connu).
-    pub(crate) fn scenario(&self) -> &str {
-        self.etat.as_ref().and_then(|e| e.as_ref().ok()).map_or("", |(e, _)| e.scenario.as_str())
-    }
-}
-
-/// Condition : le menu principal est affiché.
-pub(crate) fn au_menu(s: Res<ServeurRes>) -> bool {
-    s.au_menu()
-}
-
-/// Condition : une partie est ouverte (ou en ouverture), pas le menu.
-pub(crate) fn hors_menu(s: Res<ServeurRes>) -> bool {
-    !s.au_menu()
-}
 
 /// Ouvre la partie sur le serveur de ce processus (Jouer, au menu) : WebSocket, poignée de
 /// main ; l'écran de chargement, puis l'introduction, prennent la suite.
@@ -171,7 +107,7 @@ pub(crate) fn ouvrir_partie(world: &mut World) {
 }
 
 /// Relance le client (autre serveur, retour au menu), puis ferme celui-ci.
-pub(crate) fn relancer(r: &Relance, sortie: &mut MessageWriter<AppExit>) {
+pub(crate) fn relancer_et_fermer(r: &Relance, sortie: &mut MessageWriter<AppExit>) {
     match crate::lancement::relancer(r) {
         Ok(()) => {
             sortie.write(AppExit::Success);
@@ -180,31 +116,11 @@ pub(crate) fn relancer(r: &Relance, sortie: &mut MessageWriter<AppExit>) {
     }
 }
 
-/// Écran de chargement du démarrage ; chaque module signale l'avancement de son étape
-/// ([`Signaler`]).
-#[derive(Resource, Default)]
-pub struct ChargementRes(pub(crate) Chargement);
-
-/// Condition des commandes du joueur : l'écran de chargement est fermé.
-pub fn jeu_ouvert(c: Res<ChargementRes>) -> bool {
-    c.0.ferme
-}
-
-/// Commandes du joueur au clavier et à la souris, dans le jeu : l'interface ne les laisse
-/// passer que menu des options fermé. Un module y range ses systèmes sans connaître le menu.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CommandesDuJeu;
-
-/// Police de l'interface, une fois sa publication connue.
-#[derive(Resource)]
-pub(crate) struct Police(pub(crate) Handle<Font>);
-
-/// Unités sélectionnées, textes du catalogue, rectangle de sélection en cours, bâtiment dont la
+/// Unités sélectionnées, rectangle de sélection en cours, bâtiment dont la
 /// fiche est ouverte. La saisie des ordres est à part ([`crate::interface::saisie::SaisieOrdre`]).
 #[derive(Resource, Default)]
 pub(crate) struct SelectionRes {
     pub(crate) selection: Selection,
-    pub(crate) textes: Option<Textes>,
     /// Dernier état connu des unités choisies, vues ou non.
     pub(crate) connues: crate::selection::Connues,
     /// Coins (pixels de l'écran) du rectangle de sélection en cours.
@@ -254,17 +170,25 @@ fn ressources(app: &mut App) {
         .add_message::<VolsRefuses>()
         .add_message::<Choisir>()
         .add_message::<Signaler>()
+        .add_message::<Fermer>()
+        .add_message::<Demander>()
+        .add_message::<PoliceRefusee>()
         .add_message::<PaquetVoulu>()
+        .add_message::<TuileOubliee>()
         .add_message::<crate::actions::BarresPlacees>()
         .init_resource::<StateRes>()
         .init_resource::<reconnexion::Reconnexion>()
         .init_resource::<DonneesRes>()
+        .init_resource::<PublicationsRecues>()
+        .init_resource::<PolicesRecues>()
         .init_resource::<VueRes>()
         .init_resource::<Oeil>()
         .init_resource::<Coupe>()
         .init_resource::<secousse::Secousse>()
         .init_resource::<GlobeRes>()
         .init_resource::<Couches>()
+        .init_resource::<Controles>()
+        .init_resource::<fondu::Fondus>()
         .init_resource::<CouchesPopulation>()
         .init_resource::<CarteRes>()
         .init_resource::<SelectionRes>()
@@ -318,17 +242,11 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     app.insert_resource(mode);
     let (sortie_sonde, sonde) = std::sync::mpsc::channel();
     if let Some(u) = crate::lancement::url_etat(&server_url()) {
-        crate::reseau::sonder((), u, sortie_sonde);
+        crate::lancement::sonder((), u, sortie_sonde);
     }
     let partie = !lancement.menu();
-    app.insert_resource(ServeurRes {
-        lancement,
-        adresse: crate::lancement::adresse_de(crate::reseau::base()).unwrap_or_default(),
-        etat: None,
-        partie,
-        publications: None,
-        sonde: Mutex::new(sonde),
-    });
+    let adresse = crate::lancement::adresse_de(crate::reseau::base()).unwrap_or_default();
+    app.insert_resource(ServeurRes::new(lancement, adresse, sonde));
     app.add_plugins((
         (moteur, EtapesPlugin),
         (
@@ -385,7 +303,8 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
     .add_systems(
         Update,
         (
-            poll_requetes,
+            // Les polices d'abord : la dernière reçue, tout le reste se demande.
+            (polices::recevoir, poll_requetes, carte::tuiles::recevoir).chain(),
             (
                 (camera_de_depart.in_set(EtapeImage::Camera), poser_monde).chain(),
                 // Pas de commandes du joueur derrière l'écran de chargement :
@@ -405,7 +324,6 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 )
                     .chain(),
                 cadre_selection.run_if(en_jeu),
-                textes_selection,
                 // L'éditeur n'envoie pas de vue : le serveur ne lui envoie ni zombies ni unités.
                 envoyer_vue.run_if(en_jeu).in_set(EtapeImage::Camera),
                 (secousse::ressentir, placer_camera.in_set(EtapeImage::Camera), crate::houle::agiter).chain(),
@@ -420,11 +338,13 @@ fn assembler(mode: Mode, lancement: Lancement, moteur: PluginGroupBuilder) -> Ap
                 (dessiner, designer_dessin.run_if(jeu_ouvert).run_if(en_jeu)).chain().in_set(EtapeImage::Dessin),
             )
                 .chain()
-                .after(poll_requetes),
-            choisir_cache.after(poll_requetes),
-            ouverture.after(choisir_cache),
-            (noter_chargement, chargement).chain().after(dessiner).after(ouverture),
-            introduction.after(chargement),
+                .after(carte::tuiles::recevoir),
+            (recevoir_etat, choisir_cache, polices::demander, ouverture).chain().after(poll_requetes),
+            // Ce que signalent les modules dans l'image, puis l'écran de chargement, puis ce qui le ferme.
+            (noter_erreurs, relever, noter_chargement, chargement, introduction, fermer)
+                .chain()
+                .after(dessiner)
+                .after(ouverture),
             crate::vehicules::poser.in_set(EtapeImage::Modeles),
             (
                 crate::constructions::charger,
@@ -467,12 +387,14 @@ fn recevoir_l_etat(app: &mut App) {
         EtatRecu,
         (
             poll_network,
+            // Ils demandent des changements, appliqués aussitôt.
+            reconnexion::deconnexion,
+            envoyer_suivies.run_if(en_jeu),
             modifier_etat,
+            lire_textes,
             transmettre_reponses,
             trouver_scenario,
-            envoyer_suivies.run_if(en_jeu),
             oublier_densites,
-            reconnexion::deconnexion,
         )
             .chain(),
     );
@@ -510,23 +432,16 @@ fn connecter(app: &mut App, jeu: bool, partie: bool) {
     let requetes = Requetes::<Requete>::new();
     requetes.get_essentiel(Requete::Publications, donnees::URL_PUBLICATIONS);
     app.insert_non_send(requetes);
+    app.insert_non_send(Requetes::<carte::tuiles::Requete>::new());
+    app.insert_non_send(Requetes::<polices::Rang>::new());
 }
 
 /// Calque des traits (zombies, unités), dessinés par la caméra des traits.
 const CALQUE_TRAITS: usize = 1;
-/// Calque du monde, celui de tout ce qui n'en demande pas d'autre.
-pub(crate) const CALQUE_MONDE: usize = 0;
-/// Calque de ce que la caméra du monde montre et que la mer ne reflète pas ([`crate::reflets`]).
-pub(crate) const CALQUE_SANS_REFLET: usize = 8;
-
 /// Caméra du monde (relief, modèles, couches plates, passe pixel art) ; l'interface est
 /// dessinée par la caméra des traits, qui passe après elle.
 #[derive(Component)]
 pub struct CameraPrincipale;
-
-/// Lumière du monde, soleil ou lune (les aperçus de l'interface ont la leur).
-#[derive(Component)]
-pub struct Soleil;
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: ResMut<GizmoConfigStore>) {
     let projection =
@@ -624,42 +539,6 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut gizmos: R
         });
 }
 
-/// Polices de l'interface, sans lissage : celles de la charte (VT323, Jersey 10)
-/// dès qu'elles sont chargées, DotGothic16 en attendant ou si la publication
-/// d'assets ne les a pas. Un texte sans style de la charte prend le texte courant.
-pub(crate) fn apply_font(
-    police: Option<Res<Police>>,
-    polices: Option<Res<crate::app::Polices>>,
-    fonts: Res<Assets<Font>>,
-    acces: Res<crate::accessibilite::Accessibilite>,
-    mut textes: Query<(&mut TextFont, Option<&crate::charte::Style>)>,
-    mut pretes: Local<(bool, bool, bool, bool, bool)>,
-) {
-    use crate::charte::{Style, police as choisir};
-    let Some(police) = police else { return };
-    let charge = |h: &Handle<Font>| fonts.contains(h);
-    let etat = (
-        charge(&police.0),
-        polices.as_ref().is_some_and(|p| charge(&p.texte)),
-        polices.as_ref().is_some_and(|p| charge(&p.titre)),
-        polices.as_ref().is_some_and(|p| charge(&p.dyslexie)),
-        acces.dyslexie,
-    );
-    if !etat.0 {
-        return;
-    }
-    // Une police de plus est prête, ou l'option a changé : tous les textes ; sinon, ceux
-    // apparus depuis.
-    let tous = etat != *pretes;
-    *pretes = etat;
-    for (mut f, style) in &mut textes {
-        if !tous && !f.is_added() {
-            continue;
-        }
-        *f = choisir(*style.unwrap_or(&Style::Texte(20.0)), polices.as_deref(), charge, &police.0, acces.dyslexie);
-    }
-}
-
 /// Point visé par la caméra sous le curseur : au sol (carte du territoire) ou sur le globe.
 pub enum Sous {
     /// Point du sol, sur la carte ou le relief du territoire.
@@ -704,15 +583,4 @@ pub fn sol(v: &Vue, terrain: Option<&Terrain>, p: Pos) -> Vec3 {
     let m = v.monde(p);
     let z = terrain.and_then(|t| t.altitude(p)).map_or(0.0, |h| h + TRACES);
     Vec3::new(m[0], m[1], z)
-}
-
-/// Temps du jeu (s) depuis le lancement : le temps réel, à la vitesse du serveur (accéléré en
-/// essai local, ralenti quand le serveur ne suit plus, A-02). Cumulé image par image : un
-/// changement de cadence infléchit l'horloge sans la faire sauter.
-#[derive(Resource, Default, Debug, Clone, Copy)]
-pub struct TempsDuJeu(pub f32);
-
-/// Avance le temps du jeu de l'image, à la vitesse du temps en vigueur.
-pub(crate) fn avancer_temps_du_jeu(state: Res<StateRes>, temps: Res<Time>, mut jeu: ResMut<TempsDuJeu>) {
-    jeu.0 += temps.delta_secs() * state.0.vitesse_du_temps();
 }

@@ -6,14 +6,14 @@ use bevy::prelude::*;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::U_EN_MARCHE;
 
-use crate::app::{Extrapolees, StateRes, sol};
+use crate::app::{Extrapolees, sol};
 use crate::charte::{CUIVRE, PAPIER};
 use crate::commandement::Ordre;
 use crate::etiquettes::{ETIQUETTES, Etiquette, Noeuds, Regard, SorteEtiquettes};
 use crate::interface::saisie::SaisieOrdre;
 use crate::options::elements::Element;
 use crate::selection;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 
 /// Au-delà de cette distance de l'œil (m), pas d'étiquette.
 const PORTEE: f32 = 3_000.0;

@@ -12,7 +12,8 @@ use super::natures::Clocher;
 use super::toits::Toiture;
 use super::trousse::{P2, aire, aretes};
 use super::vocation::Vocation;
-use super::{COMMERCE, Repli, SOCLE_MAX, TOIT_PLAT, hacher, materiaux_connus};
+use super::{COMMERCE, Repli, SOCLE_MAX, TOIT_PLAT, materiaux_connus};
+use crate::nombres::hacher;
 use crate::relief::Sol;
 
 /// Ce qu'il faut savoir de la tile pour étudier ses bâtiments.

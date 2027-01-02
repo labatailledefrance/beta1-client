@@ -18,9 +18,10 @@ use beta1_common::protocol::MeteoLocale;
 
 use champ::Champ;
 
-use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
 use crate::options::Graphismes;
 use crate::relief::{VISIBLE, part_de_carte};
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 use crate::volumes::{NuagesVolumes, Volumes};
 use crate::vue::Vue;

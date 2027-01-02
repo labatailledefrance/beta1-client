@@ -13,19 +13,18 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-use beta1_common::catalogue::{Catalogue, TypeLieu};
+use beta1_common::catalogue::{Catalogue, Escale as TypeEscale, TypeLieu};
 use beta1_common::communes::Commune;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::lieux::{Lieu, Lieux};
 use beta1_common::protocol::{DepotVue, EndroitVu, Garde as GardeStocks, Port, ProductionVue};
 
-use crate::accostages::Escale;
-use crate::app::{CameraPrincipale, ChargementRes, DonneesRes, GlobeRes, SelectionRes, Signaler, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::batiments::{LieuDit, Vocation};
 use crate::calques::SectionLieux;
-use crate::chargement::Etape;
+use crate::chargement::{ChargementRes, Etape, Signaler};
 use crate::communes::CommunesRes;
-use crate::donnees;
+use crate::donnees::{self, DonneesRes};
 use crate::energie::{Courant, Etape as EtapeCentrale, Reseaux};
 use crate::fret::Quai;
 use crate::garnisons::{Garde, Types};
@@ -33,11 +32,22 @@ use crate::importance::{Habitants, ecarts};
 use crate::interface::SourisSurInterface;
 use crate::lieux::{Boutons, Categories, ECHELLE_NOMS, Forme};
 use crate::options::elements::Element;
-use crate::production::{Cle, Site};
+use crate::production::Site;
 use crate::reseau::Requetes;
-use crate::state::ClientState;
+use crate::state::{Cle, ClientState, StateRes};
 use crate::terrain::{LieuxDits, SituerLieux, Terrain};
 use crate::textes::Textes;
+
+/// Un port où un navire fait escale, une gare où un train s'arrête.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Escale<'a> {
+    pub pos: Pos,
+    pub nom: &'a str,
+    /// Sa portée, son débit, ses quais.
+    pub genre: TypeEscale,
+    /// Il a sa garnison.
+    pub tenu: bool,
+}
 
 /// Nom du fichier de préférence.
 const CLE: &str = "lieux.boutons";
@@ -482,7 +492,7 @@ impl Plugin for CarteLieuxPlugin {
             .add_systems(
                 Update,
                 (
-                    charger.before(crate::app::noter_chargement),
+                    charger.before(crate::chargement::noter_chargement),
                     poser_ceux_du_scenario,
                     situer,
                     peser,
@@ -490,7 +500,7 @@ impl Plugin for CarteLieuxPlugin {
                     panneau,
                     dire_poches,
                     recolorer,
-                    (cliquer, filtrer_usines).run_if(crate::app::jeu_ouvert),
+                    (cliquer, filtrer_usines).run_if(crate::chargement::jeu_ouvert),
                     dessiner,
                     dire_survole,
                 )
@@ -664,7 +674,7 @@ fn poser_bulle(mut commands: Commands) {
         Node { position_type: PositionType::Absolute, padding: UiRect::axes(px(8), px(4)), ..default() },
         BackgroundColor(crate::charte::PANNEAU),
         Visibility::Hidden,
-        crate::interface::acces::EtiquetteCarte,
+        crate::charte::EtiquetteCarte,
     ));
 }
 
@@ -672,12 +682,11 @@ fn poser_bulle(mut commands: Commands) {
 fn dire_survole(
     c: Res<CarteLieux>,
     state: Res<StateRes>,
-    sel: Res<SelectionRes>,
     survole: Res<Survole>,
     mut bulles: Query<(&mut Text, &mut Node, &mut Visibility), With<Bulle>>,
 ) {
     let Ok((mut texte, mut noeud, mut vis)) = bulles.single_mut() else { return };
-    let dit = survole.0.and_then(|(k, ecran)| Some((c.decrire(&state.0, sel.textes.as_ref(), k)?, ecran)));
+    let dit = survole.0.and_then(|(k, ecran)| Some((c.decrire(&state.0, state.0.textes.as_ref(), k)?, ecran)));
     let Some((dit, ecran)) = dit else {
         vis.set_if_neq(Visibility::Hidden);
         return;
@@ -696,10 +705,10 @@ fn dire_survole(
 fn panneau(
     mut commands: Commands,
     mut c: ResMut<CarteLieux>,
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     section: Query<Entity, With<SectionLieux>>,
 ) {
-    let (Some(l), Some(categories), Some(textes)) = (&c.lieux, &c.categories, &sel.textes) else { return };
+    let (Some(l), Some(categories), Some(textes)) = (&c.lieux, &c.categories, &state.0.textes) else { return };
     let Ok(section) = section.single() else { return };
     if !c.a_refaire {
         return;
@@ -742,7 +751,7 @@ fn panneau(
                 Visibility::Hidden,
                 // Fond uni en contraste élevé (transparent sinon).
                 BackgroundColor(Color::NONE),
-                crate::interface::acces::EtiquetteCarte,
+                crate::charte::EtiquetteCarte,
                 EtiquetteLieu(lieu.categorie),
                 Element::Noms,
             ))

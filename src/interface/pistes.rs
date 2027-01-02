@@ -11,7 +11,7 @@ use beta1_common::geo::Pos;
 use super::Affichage;
 use super::monde::pointilles;
 use super::saisie::SaisieOrdre;
-use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, VueRes, sol};
 use crate::charte::{DOUX, ENCRE, PAPIER, alerte};
 use crate::commandement::Ordre;
 use crate::designation::{Designation, Objet};
@@ -19,6 +19,7 @@ use crate::liseres;
 use crate::pistes;
 use crate::positions::Planche;
 use crate::selection::rayon_navire;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 use crate::vue::Vue;
 

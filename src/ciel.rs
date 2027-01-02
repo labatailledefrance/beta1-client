@@ -18,7 +18,7 @@ use beta1_common::protocol::{MeteoLocale, VISIBILITE_CLAIRE};
 use beta1_common::vue::Conditions;
 
 use crate::atmosphere::Ciel;
-use crate::vue::lisse;
+use crate::nombres::lisse;
 
 /// Éclairement du soleil haut, sans nuage (lux, réglage de P-24).
 pub const LUX_SOLEIL: f32 = 11_000.0;

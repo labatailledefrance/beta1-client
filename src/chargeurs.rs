@@ -55,7 +55,7 @@ impl Chargeur {
         if self.tires != Some(arme.chargeur) {
             return None;
         }
-        let depuis = (t - crate::extrapolation::secondes(self.dernier)) as f32 - DERNIER_COUP;
+        let depuis = (t - crate::horloge::secondes(self.dernier)) as f32 - DERNIER_COUP;
         let duree = (arme.rechargement * AU_MOINS - DERNIER_COUP).clamp(DUREE[0], DUREE[1]);
         (0.0..duree).contains(&depuis).then(|| (depuis / duree * 256.0) as u8)
     }
@@ -210,7 +210,7 @@ pub(crate) mod tests {
     }
 
     fn a(tick: u64, plus: f64) -> f64 {
-        crate::extrapolation::secondes(tick) + plus
+        crate::horloge::secondes(tick) + plus
     }
 
     #[test]

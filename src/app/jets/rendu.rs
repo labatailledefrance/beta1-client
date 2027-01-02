@@ -11,6 +11,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 
 use super::*;
+use crate::rendu::Soleil;
 
 /// Segments d'un ruban.
 const SEGMENTS: usize = 24;

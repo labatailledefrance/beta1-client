@@ -17,9 +17,10 @@ use beta1_common::protocol::{
 };
 
 use crate::cargaison::Ligne;
-use crate::itineraires::{ItineraireRecu, Route};
+use crate::itineraires::Route;
 use crate::nombres::{duree, milliers};
 use crate::selection::{Selection, phase};
+use crate::state::ItineraireRecu;
 use crate::symboles::Symbole;
 use crate::textes::Textes;
 
@@ -192,7 +193,7 @@ pub fn cartes_lointaines(
             (_, None) => format!("unité {}", p.genre),
         };
         let etat = Etat::Vol("hors de vue");
-        let carte = par.entry(cle).or_insert_with(|| Carte::new(cle, nom, crate::positions::symbole(c, a, p), etat));
+        let carte = par.entry(cle).or_insert_with(|| Carte::new(cle, nom, crate::symboles::symbole(c, a, p), etat));
         carte.compter(p.numero, false);
     }
     par.into_values()

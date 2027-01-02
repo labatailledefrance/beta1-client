@@ -10,7 +10,8 @@ use bevy::ecs::component::ComponentId;
 use bevy::ecs::schedule::{Schedules, SystemKey};
 use bevy::prelude::{Resource, World};
 
-use crate::app::{StateRes, VueRes};
+use crate::app::VueRes;
+use crate::state::StateRes;
 
 /// Une paire de systèmes, et ce qu'ils se disputent ; rien : le monde entier.
 struct Paire {

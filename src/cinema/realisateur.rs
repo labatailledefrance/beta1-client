@@ -22,10 +22,10 @@ use beta1_common::protocol::{GenreAlerte, TirVue, UniteVue};
 
 use super::{Cinema, glisser};
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{Extrapolees, StateRes, Viser, VueRes};
+use crate::app::{Extrapolees, Viser, VueRes};
 use crate::interface::ChangerSuivi;
 use crate::options::{Action, Touches};
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
 use crate::vue::{ORBITE_MIN, Vue};
 

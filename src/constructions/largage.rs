@@ -13,7 +13,9 @@ use beta1_common::geo::{Pos, cap_radians};
 use beta1_common::protocol::{AeronefVue, PhaseVol, SousVoile};
 
 use super::{ModelesConstructions, Prets};
-use crate::app::{GlobeRes, Mode, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
+use crate::lancement::Mode;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Modèles d'une plateforme de largage, de ses élingues et de ses voiles, ouverte et affalée.

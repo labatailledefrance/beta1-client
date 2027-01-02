@@ -24,7 +24,8 @@ use bevy::prelude::*;
 use beta1_common::asset::{IdAsset, Place};
 use beta1_common::geo::cap_radians;
 
-use crate::app::{CameraPrincipale, DonneesRes};
+use crate::app::CameraPrincipale;
+use crate::donnees::DonneesRes;
 use crate::foule::{LOIN, Vat};
 use crate::rendu::{MatFoule, mat_foule};
 use crate::reseau::Requetes;

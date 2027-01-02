@@ -289,7 +289,7 @@ fn vus(s: &ClientState) -> Vec<(u8, Membre)> {
         let pos = p.pos();
         let metres = |tile: i32, local: f32| f64::from(tile) * f64::from(TILE_SIZE) + f64::from(local);
         let place = [metres(pos.tile.ix, pos.local[0]), metres(pos.tile.iy, pos.local[1])];
-        (p.tile.zone(), Membre { place, symbole: super::symbole(c, a, p), ancre: Ancre::Position(*p) })
+        (p.tile.zone(), Membre { place, symbole: crate::symboles::symbole(c, a, p), ancre: Ancre::Position(*p) })
     });
     au_large.chain(proches).collect()
 }

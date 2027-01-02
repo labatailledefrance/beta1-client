@@ -22,12 +22,12 @@ use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 use super::patrouille::Patrouillage;
 use super::{Bloque, Suivi};
 use crate::accessibilite::{Accessibilite, CAMERA, ECHELLE};
-use crate::app::Polices;
-use crate::app::{Mode, ServeurRes, jeu_ouvert};
+use crate::chargement::jeu_ouvert;
 use crate::charte::*;
 use crate::cinema::Cinema;
 use crate::commandement::Ordre;
 use crate::credits::{self, Oeuvre};
+use crate::lancement::{Mode, ServeurRes};
 use crate::options::effets::Effet;
 use crate::options::elements::{Element, Elements};
 use crate::options::reglages::{self, Regler, ReglerTouche};
@@ -35,6 +35,7 @@ use crate::options::{
     ARBRES, Action, CARTES_OMBRES, Graphismes, PAR_ACTION, PAS_ECHELLE, PAS_NUIT, RELIEF, Touches, VOLUME_PAS, Volumes,
     attribuable,
 };
+use crate::polices::Polices;
 use crate::prechargement::{Prechargement, PrechargementPlugin};
 use crate::reseau::Requetes;
 
@@ -470,14 +471,14 @@ impl Plugin for OptionsPlugin {
                     echap
                         .after(InputSystems)
                         .before(reglages::Application)
-                        .run_if(jeu_ouvert.or_eager(crate::app::au_menu)),
+                        .run_if(jeu_ouvert.or_eager(crate::lancement::au_menu)),
                 )
                 .add_systems(Update, charger_credits)
                 .add_systems(
                     PostUpdate,
                     (cliquer, elements::tirer, super::telechargement::cliquer, capturer, dessiner, etiquettes)
                         .chain()
-                        .before(crate::app::apply_font),
+                        .before(crate::charte::apply_font),
                 );
         }
     }
@@ -727,7 +728,7 @@ impl Reglages<'_> {
 #[allow(clippy::too_many_arguments)]
 fn cliquer(
     souris: Res<ButtonInput<MouseButton>>,
-    chargement: Res<crate::app::ChargementRes>,
+    chargement: Res<crate::chargement::ChargementRes>,
     bouton: Query<&RelativeCursorPosition, With<BoutonOptions>>,
     clics: Query<(&Clic, &RelativeCursorPosition, &InheritedVisibility)>,
     mut menu: ResMut<Menu>,
@@ -779,7 +780,7 @@ fn cliquer(
         }
         Clic::QuitterVersMenu => {
             info!("quitter vers le menu");
-            crate::app::relancer(&crate::lancement::Relance::vers_menu(None), &mut sortie);
+            crate::app::relancer_et_fermer(&crate::lancement::Relance::vers_menu(None), &mut sortie);
         }
         Clic::ViderCache => {
             let libere = crate::disque::vider();
@@ -1034,7 +1035,7 @@ fn choix_de_l_onglet(o: &mut ChildSpawnerCommands, actuel: Onglet, au_menu: bool
 /// Demande `ATTRIBUTIONS.md` à la première ouverture de l'onglet Crédits.
 fn charger_credits(
     menu: Res<Menu>,
-    donnees: Res<crate::app::DonneesRes>,
+    donnees: Res<crate::donnees::DonneesRes>,
     requetes: NonSend<Requetes<ReqCredits>>,
     mut credits: ResMut<Credits>,
 ) {

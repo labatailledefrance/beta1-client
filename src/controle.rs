@@ -28,19 +28,18 @@
 
 use bevy::prelude::*;
 
-use beta1_common::carte::{N, SANS_COMMUNE, Tuile};
+use beta1_common::carte::N;
 use beta1_common::communes::{Commune, Communes};
 use beta1_common::protocol::EtatCommune;
 use beta1_common::tile::codes::outre_mer;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
-use crate::calques::ParCommune;
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::carte_lieux::CarteLieux;
-use crate::communes::CommunesRes;
+use crate::communes::{CommunesRes, CommunesTuile, ParCommune};
 use crate::energie::{Etape, Region};
 use crate::nombres::milliers;
 use crate::options::elements::Element;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
 
 /// Couleurs des états (sRGB) : rouge, jaune, vert.
@@ -213,31 +212,6 @@ pub(crate) fn teinte_de(couche: ParCommune, s: &ClientState, communes: Option<&C
     }
 }
 
-/// Communes d'une tuile de la carte, en palette : ce qu'il en faut garder pour repeindre la
-/// vue contrôle sans garder la tuile (60 ko au lieu de 300).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommunesTuile {
-    /// Codes présents.
-    pub palette: Vec<u32>,
-    /// Indice dans la palette de chaque pixel, ligne 0 au nord ; `u16::MAX` : aucune commune.
-    pub indices: Vec<u16>,
-}
-
-impl CommunesTuile {
-    /// Depuis une tuile décodée.
-    pub fn de(t: &Tuile) -> CommunesTuile {
-        let mut palette: Vec<u32> = t.commune.iter().copied().filter(|&c| c != SANS_COMMUNE).collect();
-        palette.sort_unstable();
-        palette.dedup();
-        let indices = t
-            .commune
-            .iter()
-            .map(|c| palette.binary_search(c).map_or(u16::MAX, |k| k.min(usize::from(u16::MAX - 1)) as u16))
-            .collect();
-        CommunesTuile { palette, indices }
-    }
-}
-
 /// Pixels RGBA (sRGB) d'une tuile de la carte découpée par commune : chacune opaque de sa teinte
 /// (`teinte(code)`), ses limites plus sombres ; transparent hors des communes ou pour une
 /// commune dont l'état n'est pas encore connu.
@@ -331,7 +305,7 @@ fn noeud() -> impl Bundle {
         TextColor(crate::charte::PAPIER),
         // Fond uni en contraste élevé (transparent sinon).
         BackgroundColor(Color::NONE),
-        crate::interface::acces::EtiquetteCarte,
+        crate::charte::EtiquetteCarte,
         Element::Noms,
         TextLayout { justify: bevy::text::Justify::Center, linebreak: bevy::text::LineBreak::NoWrap },
         // Sans largeur imposée : la taille du texte ; centrée sur son point.
@@ -358,7 +332,7 @@ fn etiqueter(
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
     mut textes: Query<(&mut Text, &mut Node, &mut Visibility, &ComputedNode)>,
-    (acces, polices): (Res<crate::accessibilite::Accessibilite>, Option<Res<crate::app::Polices>>),
+    (acces, polices): (Res<crate::accessibilite::Accessibilite>, Option<Res<crate::polices::Polices>>),
 ) {
     // Autre police (option pour la dyslexie, polices de la charte arrivées) : autres tailles.
     if acces.is_changed() || polices.is_some_and(|p| p.is_changed()) {
@@ -455,6 +429,7 @@ fn bandeau(state: Res<StateRes>, mut textes: Query<&mut Text, With<BilanTexte>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beta1_common::carte::{SANS_COMMUNE, Tuile};
 
     fn e(zombies: u32, corps: u32, mairie: bool) -> EtatCommune {
         let hygiene = beta1_common::protocol::Hygiene::default();

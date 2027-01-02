@@ -8,9 +8,11 @@
 //! relief, opaque, cache les couches plates (posées à z = 0) là où il est,
 //! sauf la carte qui paraît par-dessus lui quand on s'éloigne (C-02).
 
+pub(crate) mod couche;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef, VertexAttributeDescriptor};
+use bevy::mesh::{Indices, MeshTag, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeDescriptor};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPipeline,
     MaterialPipelineKey, MeshPipelineKey,
@@ -27,10 +29,21 @@ use beta1_common::geo::TileId;
 
 use crate::batiments::ALLUMEES;
 use crate::effets;
+use crate::maillage::Brut;
 use crate::matieres::{self, Matieres};
 use crate::modeles_arbres::COUCHES_MAX;
 use crate::options::unir;
 use crate::relief_fin;
+
+/// Lumière du monde, soleil ou lune (les aperçus de l'interface ont la leur).
+#[derive(Component)]
+pub struct Soleil;
+
+/// Calque de ce que la caméra du monde montre et que la mer ne reflète pas ([`crate::reflets`]).
+pub(crate) const CALQUE_SANS_REFLET: usize = 8;
+
+/// Calque du monde, celui de tout ce qui n'en demande pas d'autre.
+pub(crate) const CALQUE_MONDE: usize = 0;
 
 /// Échantillonnage d'une texture répétée, anisotrope : le grain reste net en vue rasante.
 pub fn repete() -> ImageSamplerDescriptor {
@@ -181,7 +194,7 @@ fn deja_decoupe(d: &mut RenderPipelineDescriptor, cle: MeshPipelineKey) {
 }
 
 /// Part de la lumière du plein jour que reçoit un effet sans éclairage propre (fumée, eau) ; la nuit, il en reste un peu.
-pub(crate) fn clarte(soleil: &Query<&DirectionalLight, With<crate::app::Soleil>>) -> f32 {
+pub(crate) fn clarte(soleil: &Query<&DirectionalLight, With<Soleil>>) -> f32 {
     let jour = soleil.iter().map(|l| l.illuminance).fold(0.0, f32::max);
     (jour / 25_000.0).clamp(0.12, 1.0)
 }
@@ -1053,6 +1066,15 @@ impl Plugin for RenduPlugin {
             MaterialPlugin::<MatHalo>::default(),
         ));
     }
+}
+
+/// Maillage Bevy d'un maillage brut.
+pub(crate) fn mesh(b: Brut) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.normales)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, b.uv)
+        .with_inserted_indices(Indices::U32(b.indices))
 }
 
 #[cfg(test)]

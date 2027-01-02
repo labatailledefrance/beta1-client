@@ -8,17 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use beta1_common::catalogue::{Cargaison, Catalogue, Escale, IdRessource, TypeLieu, TypeNavire, UniteCompte};
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{CaleVue, Consigne, DepotVue, EtatFret, Liaison, LiaisonVue, MAX_LOTS, Port};
+use beta1_common::protocol::{Consigne, DepotVue, EtatFret, Liaison, LiaisonVue, MAX_LOTS, Port};
 
 use crate::cargaison::Contenu;
 use crate::nombres::{milliers, quantite};
 use crate::state::ClientState;
 use crate::territoires::NOMS;
 use crate::textes::Textes;
-
-/// Cales et liaisons des navires, wagons et liaisons des trains, par numéro, d'après le serveur ; un absent n'a ni fret
-/// à bord, ni liaison.
-pub type Cales = BTreeMap<u32, CaleVue>;
 
 /// Ressources nommées dans le panneau ; les autres sont comptées.
 const NOMMEES: usize = 4;
@@ -368,7 +364,7 @@ mod tests {
     use super::*;
     use crate::commandement::tests::{BREST, avec_navires, n};
     use beta1_common::catalogue::{Arrivages, Contenu, TypeRessource};
-    use beta1_common::protocol::{ConteneurVue, EmballeVue, PositionVue, Sorte, TrainVue};
+    use beta1_common::protocol::{CaleVue, ConteneurVue, EmballeVue, PositionVue, Sorte, TrainVue};
 
     const A: Port = Port { categorie: 6, rang: 0 };
     const B: Port = Port { categorie: 6, rang: 3 };

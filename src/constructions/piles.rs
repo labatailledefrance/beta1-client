@@ -19,7 +19,9 @@ use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::DepotVue;
 
 use super::{DEPOT_PORTE, ModelesConstructions, Prets, Vue, montre_son_stock, vues};
-use crate::app::{GlobeRes, Mode, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
+use crate::lancement::Mode;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Dépôts dessinés à moins de cette distance du centre de la vue (m).

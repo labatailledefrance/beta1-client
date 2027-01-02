@@ -6,7 +6,8 @@
 use bevy::prelude::*;
 
 use super::Toast;
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
+use crate::state::StateRes;
 
 /// Saisie d'une navette de débarquement, d'un héliportage ou d'un rembarquement (G-06) : un navire, puis une grève ou un
 /// point à terre.

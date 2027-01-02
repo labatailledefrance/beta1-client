@@ -9,14 +9,15 @@ use beta1_common::protocol::{
 };
 
 use super::*;
+use crate::app::Choisir;
 use crate::app::essai::{Banc, brest, catalogue, dans_un_fil, groupe, un_endroit};
-use crate::app::{ChargementRes, Choisir, Mode};
+use crate::chargement::ChargementRes;
 use crate::commandement::tests::BREST;
 use crate::edifice::Edifice;
 use crate::encyclopedie::Rubrique;
 use crate::interface::barre::{MenuBarre, MenuOuvert};
 use crate::interface::encyclopedie::Page;
-use crate::lancement::Lancement;
+use crate::lancement::{Lancement, Mode};
 use crate::terrain::Terrain;
 
 /// Rangs de deux types du catalogue des essais.

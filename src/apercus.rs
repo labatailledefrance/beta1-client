@@ -30,7 +30,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::ui::RelativeCursorPosition;
 
-use crate::app::StateRes;
 use crate::charte::TRAIT;
 use crate::constructions::ModelesConstructions;
 use crate::exemples;
@@ -40,6 +39,7 @@ use crate::terrain::Terrain;
 use crate::vehicules::VehiculesRes;
 
 mod manege;
+use crate::state::StateRes;
 pub(crate) use manege::tournante;
 
 /// Largeur d'un aperçu, rapportée à sa hauteur.

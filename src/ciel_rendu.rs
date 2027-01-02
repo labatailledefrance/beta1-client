@@ -30,11 +30,13 @@ use beta1_common::geo::Pos;
 use beta1_common::geodesie::geo_de;
 use beta1_common::heure::a_l_heure;
 
-use crate::app::{CALQUE_SANS_REFLET, CameraPrincipale, GlobeRes, Soleil, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::atmosphere;
 use crate::ciel::{self, Eclairage};
 use crate::options::effets::{Effet, Effets};
 use crate::orages::Foudre;
+use crate::rendu::{CALQUE_SANS_REFLET, Soleil};
+use crate::state::StateRes;
 
 /// Particules de pluie ou de neige au plus.
 const PARTICULES: u32 = 6000;
@@ -286,7 +288,7 @@ fn particules() -> Mesh {
     let n = PARTICULES as usize;
     let (mut coins, mut a, mut b, mut idx) =
         (Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(6 * n));
-    let hasard = |k: u64| (crate::batiments::hacher(k) >> 40) as f32 / (1u64 << 24) as f32;
+    let hasard = |k: u64| (crate::nombres::hacher(k) >> 40) as f32 / (1u64 << 24) as f32;
     for k in 0..n as u64 {
         let g = [hasard(4 * k), hasard(4 * k + 1), hasard(4 * k + 2), hasard(4 * k + 3)];
         let base = (4 * k) as u32;

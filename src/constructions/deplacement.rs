@@ -10,9 +10,9 @@ use beta1_common::protocol::MAX_ELEMENTS_POSE;
 use bevy::prelude::*;
 
 use super::{GLISSER, Outil, Placement, Pose, Vue, demontage, vues};
-use crate::app::{GlobeRes, StateRes, VueRes, point_sous};
+use crate::app::{GlobeRes, VueRes, point_sous};
 use crate::interface::{Affichage, SourisSurInterface};
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
 
 /// Écart (m) sous lequel deux éléments du même type se touchent, en plus de la longueur de l'un.
