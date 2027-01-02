@@ -13,6 +13,7 @@ pub(crate) mod brest;
 mod chrono;
 mod effets;
 mod nuit;
+mod ordre;
 pub(crate) mod partie;
 mod rupture;
 mod scene;
@@ -1001,6 +1002,25 @@ fn le_combat_dans_brest_se_mesure() {
             let bilan = format!("{}\n{}", chrono::bilan(&titre, &b.durees), scene::bilan(&b));
             println!("{bilan}");
             if let Some(f) = std::env::var_os("LBDF_BANC") {
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap();
+                std::io::Write::write_all(&mut f, format!("{bilan}\n").as_bytes()).unwrap();
+            }
+        }
+    });
+}
+
+/// Les systèmes que rien n'ordonne, au menu et en partie. Le relevé va au bout du fichier `LBDF_ORDRE`.
+#[test]
+#[ignore = "à la demande : workflow banc"]
+fn les_systemes_sans_ordre_se_relevent() {
+    dans_un_fil(|| {
+        let mondes = [("Menu", Lancement::Menu { ouverture: true, message: None }), ("Partie", Lancement::Direct)];
+        for (titre, lancement) in mondes {
+            let mut b = Banc::new(Mode::Jeu, lancement, |_| {});
+            b.images(5, titre);
+            let bilan = ordre::bilan(titre, b.monde());
+            println!("{bilan}");
+            if let Some(f) = std::env::var_os("LBDF_ORDRE") {
                 let mut f = std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap();
                 std::io::Write::write_all(&mut f, format!("{bilan}\n").as_bytes()).unwrap();
             }
