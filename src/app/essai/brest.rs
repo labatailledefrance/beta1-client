@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageFormat};
@@ -17,7 +18,7 @@ use crate::{feux, fond, foule, grain, matieres, modeles_arbres, modeles_vehicule
 
 /// Identifiant de la publication de tiles (hexadécimal, comme les vrais), que le serveur de jeu annonce aussi.
 pub const PUBLICATION: &str = "b2e57";
-const TILES: &str = "/tiles/b2e57/";
+pub const TILES: &str = "/tiles/b2e57/";
 const ASSETS: &str = "/assets/essai/";
 
 /// Dossier de la publication d'essai de Brest. Sans elle l'essai se saute ; il échoue là où elle est promise.
@@ -30,6 +31,9 @@ pub fn publication() -> Option<PathBuf> {
     eprintln!("pas de jeu d'essai de Brest : essai sauté");
     None
 }
+
+/// Ce que le serveur fait d'une requête d'après son chemin : y répondre, après ce délai, ou la refuser.
+pub type Humeur = fn(&str) -> Option<Duration>;
 
 /// Le serveur, jusqu'à la fin de l'essai.
 pub struct Donnees {
@@ -44,8 +48,17 @@ impl Donnees {
         Donnees::servir_au_menu(tiles, None)
     }
 
+    /// Les mêmes, servis selon `humeur`.
+    pub fn servir_selon(tiles: PathBuf, humeur: Humeur) -> Donnees {
+        Donnees::lancer(tiles, None, humeur)
+    }
+
     /// Les mêmes, et ce catalogue et cet affichage au menu qui les demande (`GET /catalogue`).
     pub fn servir_au_menu(tiles: PathBuf, contenu: Option<[Vec<u8>; 2]>) -> Donnees {
+        Donnees::lancer(tiles, contenu, |_| Some(Duration::ZERO))
+    }
+
+    fn lancer(tiles: PathBuf, contenu: Option<[Vec<u8>; 2]>, humeur: Humeur) -> Donnees {
         let contenu = contenu.map(|c| {
             let morceaux = c.iter().flat_map(|x| [&(x.len() as u32).to_le_bytes()[..], x.as_slice()].concat());
             fond::MAGIQUE.iter().copied().chain(morceaux).collect::<Vec<u8>>()
@@ -62,6 +75,11 @@ impl Donnees {
                 std::thread::spawn(move || {
                     let requete = recue(&mut s);
                     compte.fetch_add(usize::from(requete.contains("/paquets/")), Ordering::Relaxed);
+                    let Some(delai) = humeur(chemin_de(&requete)) else {
+                        let _ = s.write_all(&reponse("404 Not Found", "", b""));
+                        return;
+                    };
+                    std::thread::sleep(delai);
                     let _ = s.write_all(&repondre(&requete, (&tiles, contenu), &note));
                 });
             }
@@ -80,8 +98,13 @@ impl Donnees {
     }
 }
 
+/// Le chemin que demande une requête.
+fn chemin_de(requete: &str) -> &str {
+    requete.split_whitespace().nth(1).unwrap_or_default()
+}
+
 fn repondre(requete: &str, (tiles, contenu): (&Path, Option<Vec<u8>>), absents: &Mutex<Vec<String>>) -> Vec<u8> {
-    let chemin = requete.split_whitespace().nth(1).unwrap_or_default();
+    let chemin = chemin_de(requete);
     let octets = if chemin == "/catalogue" { contenu } else { fichier(chemin, tiles) };
     let Some(octets) = octets else {
         absents.lock().unwrap().push(chemin.to_owned());

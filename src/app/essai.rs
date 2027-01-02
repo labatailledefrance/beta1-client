@@ -10,11 +10,13 @@
 //! partie, enregistrée au serveur, s'y rejoue ([`partie`]).
 
 pub(crate) mod brest;
+mod chargement;
 mod chrono;
 mod effets;
 mod nuit;
 pub(crate) mod ordre;
 pub(crate) mod partie;
+mod recu;
 mod rupture;
 mod scene;
 
@@ -182,6 +184,13 @@ impl Banc {
         let mut banc = Banc { app, durees: Vec::new(), serveur, recus };
         banc.fenetre().resolution.set(ECRAN.x, ECRAN.y);
         banc
+    }
+
+    /// Une connexion neuve, que tient l'essai, à la place de celle que le client vient d'ouvrir.
+    fn reconnecter(&mut self) {
+        let (connexion, serveur, recus) = Connection::d_essai();
+        self.app.insert_non_send(connexion);
+        (self.serveur, self.recus) = (serveur, recus);
     }
 
     pub(crate) fn fenetre(&mut self) -> Mut<'_, Window> {
