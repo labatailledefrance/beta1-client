@@ -9,7 +9,95 @@
 //! `GET /etat` sans rejoindre la partie, nom du dossier de cache d'un serveur. Logique
 //! pure, testée en natif ; les requêtes sont dans `reseau`, le disque dans `disque`.
 
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
+
+use bevy::prelude::*;
 use serde::Deserialize;
+
+/// Argument de la ligne de commande qui ouvre l'éditeur.
+pub const ARGUMENT: &str = "--editeur";
+
+/// Ce que lance l'application : le jeu, ou l'éditeur de scénario ([`crate::editeur`]).
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Le jeu : interface, ordres, unités et zombies du serveur.
+    #[default]
+    Jeu,
+    /// L'éditeur de scénario : le monde (relief, bâtiments, arbres, carte, globe) et la
+    /// caméra, sans l'interface du jeu ni ce que le serveur simule (zombies, unités,
+    /// sons) ; ni écran d'ouverture ni introduction. L'éditeur pose ses propres modèles
+    /// entre [`EtapeImage::Dessin`] et [`EtapeImage::Modeles`].
+    Editeur,
+}
+
+/// Condition des systèmes du jeu seul (ordres, sélection, vue envoyée au serveur).
+pub(crate) fn en_jeu(m: Res<Mode>) -> bool {
+    *m == Mode::Jeu
+}
+
+/// Le serveur de ce processus (F-04, H-01, H-06) : un seul pour toute sa vie ; en changer
+/// relance le client.
+#[derive(Resource)]
+pub(crate) struct ServeurRes {
+    /// Menu principal ou partie rejointe directement.
+    pub(crate) lancement: Lancement,
+    /// Adresse du serveur de données (`hôte[:port]`).
+    pub(crate) adresse: String,
+    /// État lu par `GET /etat`, et latence (ms) ; `None` tant qu'il n'est pas revenu.
+    pub(crate) etat: Option<Result<(Etat, u32), String>>,
+    /// Partie ouverte (WebSocket) : dès le lancement direct, ou sur Jouer au menu.
+    pub(crate) partie: bool,
+    sonde: Mutex<Receiver<ReponseSonde>>,
+}
+
+impl ServeurRes {
+    /// Le serveur de données à cette `adresse`, dont l'état arrivera par `sonde`.
+    pub(crate) fn new(lancement: Lancement, adresse: String, sonde: Receiver<ReponseSonde>) -> Self {
+        let partie = !lancement.menu();
+        ServeurRes { lancement, adresse, etat: None, partie, sonde: Mutex::new(sonde) }
+    }
+
+    /// Le menu principal est affiché : aucune partie ouverte.
+    pub(crate) fn au_menu(&self) -> bool {
+        self.lancement.menu() && !self.partie
+    }
+
+    /// Scénario du serveur, d'après son état (vide s'il n'est pas connu).
+    pub(crate) fn scenario(&self) -> &str {
+        self.etat.as_ref().and_then(|e| e.as_ref().ok()).map_or("", |(e, _)| e.scenario.as_str())
+    }
+}
+
+/// L'état du serveur (`GET /etat`) revient : le scénario qu'il joue, ses joueurs, sa latence.
+pub(crate) fn recevoir_etat(mut serveur: ResMut<ServeurRes>) {
+    let recu = serveur.sonde.lock().ok().and_then(|r| r.try_recv().ok());
+    let Some((_, r)) = recu else { return };
+    match &r {
+        Ok((e, ms)) => {
+            info!("serveur {} : scénario « {} », {} joueurs, {ms} ms", serveur.adresse, e.scenario, e.joueurs)
+        }
+        Err(e) => warn!("serveur {} : état illisible ({e})", serveur.adresse),
+    }
+    serveur.etat = Some(r);
+}
+
+/// Condition : le menu principal est affiché.
+pub(crate) fn au_menu(s: Res<ServeurRes>) -> bool {
+    s.au_menu()
+}
+
+/// Condition : une partie est ouverte (ou en ouverture), pas le menu.
+pub(crate) fn hors_menu(s: Res<ServeurRes>) -> bool {
+    !s.au_menu()
+}
+
+/// Réponse de la sonde de `GET /etat` : l'état et la latence (ms).
+pub(crate) type ReponseSonde = ((), Sonde);
+
+/// Délai au plus d'une sonde de l'état d'un serveur.
+const DELAI_SONDE: Duration = Duration::from_secs(6);
 
 /// Hôte de la partie officielle (H-01).
 pub const OFFICIEL: &str = "srv.labatailledefrance.fr";
@@ -114,7 +202,7 @@ pub fn relancer(r: &Relance) -> std::io::Result<()> {
     }
     let mut c = std::process::Command::new(std::env::current_exe()?);
     if r.editeur {
-        c.arg(crate::editeur::ARGUMENT);
+        c.arg(ARGUMENT);
     }
     for v in &r.retirer {
         c.env_remove(v);
@@ -291,6 +379,35 @@ pub fn textes_introduction<'a>(scenario: &str, texte: impl Fn(&str) -> Option<&'
         return propres;
     }
     crate::introduction::textes(texte)
+}
+
+/// Résultat d'une sonde : l'état du serveur et la latence (ms).
+pub type Sonde = Result<(Etat, u32), String>;
+
+/// Sonde l'état d'un serveur (`GET /etat`, H-01), dans un thread : l'état et la latence
+/// (ms) arrivent dans `sortie`, sous la clé `cle`.
+pub fn sonder<K: Send + 'static>(cle: K, url: String, sortie: Sender<(K, Sonde)>) {
+    let _ = std::thread::Builder::new().name("sonde".into()).spawn(move || {
+        let debut = std::time::Instant::now();
+        let r = (|| {
+            let mut rep = crate::reseau::agent(&url)?
+                .get(&url)
+                .config()
+                .timeout_global(Some(DELAI_SONDE))
+                .build()
+                .call()
+                .map_err(|e| format!("injoignable : {e}"))?;
+            let statut = rep.status().as_u16();
+            if statut != 200 {
+                return Err(format!("HTTP {statut}"));
+            }
+            let octets =
+                rep.body_mut().with_config().limit(MAX_ETAT as u64).read_to_vec().map_err(|e| e.to_string())?;
+            let latence = debut.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+            Etat::lire(&octets).map(|e| (e, latence))
+        })();
+        let _ = sortie.send((cle, r));
+    });
 }
 
 #[cfg(test)]

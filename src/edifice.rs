@@ -21,8 +21,7 @@ use crate::constructions::{self, Ouvrage, Vue, etat_ouvrage, face_aux_zombies, v
 use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::exemples::BATIMENTS;
 use crate::nombres::{arrondi, nombre};
-use crate::production::Cle;
-use crate::state::ClientState;
+use crate::state::{Cle, ClientState};
 use crate::terrain::{Connu, Terrain};
 use crate::textes::{Textes, minuscule};
 

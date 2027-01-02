@@ -1,8 +1,9 @@
 //! Le téléchargement d'un département, de l'onglet « Données » des options jusqu'au cache du disque (C-04, H-06).
 
 use super::*;
-use crate::app::ChargementRes;
 use crate::app::essai::brest;
+use crate::chargement::ChargementRes;
+use crate::lancement::Mode;
 use crate::prechargement::{Commande, Etat, Prechargement};
 
 /// Où en est le téléchargement demandé en dernier.

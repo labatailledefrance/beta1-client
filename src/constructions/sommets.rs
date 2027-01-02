@@ -11,7 +11,8 @@ use beta1_common::emprise::Emprise;
 use beta1_common::geo::{Pos, TileId};
 
 use super::{Vue, vues};
-use crate::app::{StateRes, VueRes};
+use crate::app::VueRes;
+use crate::state::StateRes;
 
 /// Constructions retenues autour du centre de la vue (m) : les zombies sont montrés à moins de 1 km.
 const RAYON: f32 = 1300.0;

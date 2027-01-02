@@ -12,11 +12,12 @@ use beta1_common::geo::{Pos, TileId, cap_radians};
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::carte_lieux::CarteLieux;
 use crate::constructions::ModelesConstructions;
 use crate::naufrages::{self, Echoue};
 use crate::relief;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Du centre d'une tile à la caméra, au plus, pour que ses épaves se posent (m) : elles se voient jusqu'à

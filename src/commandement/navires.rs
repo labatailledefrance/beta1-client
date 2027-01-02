@@ -8,9 +8,10 @@ use beta1_common::protocol::{AeronefVue, EtapeConvoi, NavireVue, PhaseVol, Trave
 
 use super::{Carte, Etat, OrdreEnCours};
 use crate::cargaison::Ligne;
-use crate::itineraires::{ItineraireRecu, Route};
+use crate::itineraires::Route;
 use crate::nombres::milliers;
 use crate::selection::Selection;
+use crate::state::ItineraireRecu;
 use crate::symboles::Symbole;
 use crate::textes::Textes;
 

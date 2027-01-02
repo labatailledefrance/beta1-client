@@ -6,16 +6,21 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::math::DVec3;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 #[allow(unused_imports)]
 use super::*;
+use crate::chargement::ChargementRes;
+use crate::donnees::MondeRecu;
 use crate::globe::{self, G0, Globe, Passage, Vol};
-use crate::maillage::{self, Brut};
-use crate::rendu::MatGlobe;
+use crate::lancement::ServeurRes;
+use crate::maillage;
+use crate::nombres::lisse;
+use crate::population::couche::CouchesPopulation;
+use crate::rendu::{MatGlobe, mesh};
+use crate::state::StateRes;
 use crate::terrain::Terrain;
-use crate::vue::{Vue, lisse};
+use crate::vue::Vue;
 
 /// Caméra, une fois la position de départ reçue du serveur.
 #[derive(Resource, Default)]
@@ -84,10 +89,6 @@ impl Viser {
 #[derive(Message, Debug, Clone)]
 pub struct Voler(pub Option<Vol>);
 
-/// Masque des terres reçu du serveur de données : la caméra en pose le globe.
-#[derive(Message, Debug, Clone)]
-pub struct MondeRecu(pub beta1_common::monde::Monde);
-
 /// Applique les visées demandées, dans l'ordre : la dernière l'emporte.
 pub(crate) fn viser(mut lus: MessageReader<Viser>, mut vue: ResMut<VueRes>, mut coupe: ResMut<Coupe>) {
     if lus.is_empty() {
@@ -147,20 +148,8 @@ pub(crate) const CRANS_MAX: f32 = 3.0;
 /// réduits avec le réglage ; sans borne, les crans s'appliquent d'un coup.
 pub(crate) const CRANS_PAR_SECONDE: f32 = 16.0;
 
-/// Tuiles de la carte au plus par territoire sur le globe.
-pub(crate) const TUILES_GLOBE: usize = 96;
-
 /// Sous cette distance (m), le globe n'est pas dessiné (la carte le couvre).
 pub(crate) const GLOBE_MIN: f32 = 30_000.0;
-
-/// Maillage Bevy d'un maillage brut.
-pub(crate) fn mesh(b: Brut) -> Mesh {
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.normales)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, b.uv)
-        .with_inserted_indices(Indices::U32(b.indices))
-}
 
 /// Pose les morceaux du globe, avec le masque des terres en texture.
 fn poser_globe(
@@ -585,22 +574,5 @@ pub(crate) fn placer_camera(
     let voulu = Color::srgb(m(0.07, 0.01), m(0.08, 0.012), m(0.07, 0.02));
     if fond.0 != voulu {
         fond.0 = voulu;
-    }
-}
-
-/// Envoie la vue au serveur quand la caméra a bougé.
-pub(crate) fn envoyer_vue(
-    connection: Option<NonSend<crate::reseau::Connection>>,
-    state: Res<StateRes>,
-    mut vue: ResMut<VueRes>,
-) {
-    let (Some(connection), Some(v)) = (connection, &mut vue.0) else { return };
-    if state.0.status != crate::state::ConnectionStatus::Connected {
-        return;
-    }
-    if let Some(m) = v.message()
-        && !connection.send(&m.encode())
-    {
-        warn!("vue non envoyée");
     }
 }

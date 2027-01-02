@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   couverture:
-    uses: labatailledefrance/.github/.github/workflows/couverture.yml@4b6219caae9de603065b5dfcd09025cccfbe7a7b # v3.0.0
+    uses: labatailledefrance/.github/.github/workflows/couverture.yml@a350408356256aeeae10276fe1507f2724b19fe0 # v3.1.0
     with:
       # En-têtes d'ALSA, comme pour la CI.
       paquets: libasound2-dev

@@ -12,14 +12,15 @@ use super::barre::{Contenu, MenuBarre, MenuOuvert};
 use super::fenetre::{DuJeu, Fenetre, cadre_de_tuile, grille, image};
 use super::renvois::mener;
 use crate::annonces::Annonce;
-use crate::app::{SelectionRes, StateRes, VueRes};
+use crate::app::VueRes;
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::contenu::Quoi;
-use crate::production::{Cle, Site, arret, ordre, part};
+use crate::production::{Site, arret, ordre, part};
 use crate::renvois::de_la_chose;
 use crate::reseau::Connection;
 use crate::sons::Retour;
+use crate::state::{Cle, StateRes};
 
 /// Largeur du menu (px).
 pub(super) const LARGEUR: f32 = 560.0;
@@ -80,7 +81,7 @@ pub(super) fn cliquer(
 pub(super) fn liste(
     mut commands: Commands,
     ouvert: Res<MenuOuvert>,
-    (state, sel, vue): (Res<StateRes>, Res<SelectionRes>, Res<VueRes>),
+    (state, vue): (Res<StateRes>, Res<VueRes>),
     lieux: Res<CarteLieux>,
     contenus: Query<(Entity, &Contenu)>,
     mut faite: Local<Option<Vec<Ligne>>>,
@@ -88,7 +89,7 @@ pub(super) fn liste(
     if ouvert.0 != Some(MenuBarre::Production) {
         return;
     }
-    let (Some(textes), Some(v)) = (&sel.textes, &vue.0) else { return };
+    let (Some(textes), Some(v)) = (&state.0.textes, &vue.0) else { return };
     let Some((e, _)) = contenus.iter().find(|(_, c)| c.0 == MenuBarre::Production) else { return };
     let mut sites: Vec<(f32, Site)> =
         lieux.sites(&state.0, textes).into_iter().map(|s| (s.pos.distance(v.centre), s)).collect();
@@ -161,11 +162,11 @@ pub(super) fn sans_avancement(mut s: Site) -> Site {
 
 /// Tient à jour où en est le site de la fenêtre, et sa barre.
 pub(super) fn avancer(
-    (state, sel, lieux): (Res<StateRes>, Res<SelectionRes>, Res<CarteLieux>),
+    (state, lieux): (Res<StateRes>, Res<CarteLieux>),
     mut etats: Query<(&EtatSite, &mut Text)>,
     mut barres: Query<(&BarreSite, &mut Node)>,
 ) {
-    let Some(textes) = &sel.textes else { return };
+    let Some(textes) = &state.0.textes else { return };
     for (e, mut t) in &mut etats {
         if let Some(s) = lieux.site(&state.0, textes, e.0)
             && t.0 != s.etat

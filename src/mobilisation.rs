@@ -10,8 +10,7 @@ use beta1_common::catalogue::{Catalogue, IdFormation};
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::Consigne;
 
-use crate::colons::Logements;
-use crate::state::ClientState;
+use crate::state::{ClientState, Logements};
 use crate::terrain::Terrain;
 use crate::textes::Textes;
 

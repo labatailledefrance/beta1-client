@@ -14,10 +14,11 @@ use bevy::prelude::*;
 use beta1_common::geo::{Pos, TileId};
 
 use crate::accessibilite::{self, Accessibilite};
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
-use crate::batiments::hacher;
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::grondement::Tonnerre;
+use crate::nombres::hacher;
 use crate::options::{Canal, Volumes};
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Côté des mailles où la foudre se tire (tiles), et mailles tirées de part et d'autre de celle du point visé.
@@ -221,7 +222,7 @@ pub(crate) fn suivre(
             (f.dernier, f.au_loin) = (Some(c), None);
             let distance = oeil.translation.distance(crate::app::sol(v, Some(&terrain), c.ou));
             if distance < AUDIBLE {
-                let arrivee = c.instant + f64::from(distance / crate::sons::SON);
+                let arrivee = c.instant + f64::from(distance / crate::grondement::SON);
                 f.tonnerres.push(EnRoute { arrivee, distance, graine: c.graine });
             }
         }
@@ -248,7 +249,7 @@ pub(crate) fn suivre(
     f.tonnerres.retain(|t| {
         if t.arrivee > maintenant {
             // L'heure a reculé : celui-là ne viendra plus.
-            return t.arrivee - maintenant < f64::from(AUDIBLE / crate::sons::SON);
+            return t.arrivee - maintenant < f64::from(AUDIBLE / crate::grondement::SON);
         }
         let son = Tonnerre { distance: t.distance, graine: t.graine };
         let volume = Volume::Linear(son.gain() * gain);

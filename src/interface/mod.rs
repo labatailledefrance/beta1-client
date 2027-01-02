@@ -69,7 +69,8 @@ use beta1_common::protocol::{
 
 use crate::accostages::Accostages;
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{SelectionRes, StateRes, VueRes, jeu_ouvert};
+use crate::app::{SelectionRes, VueRes};
+use crate::chargement::jeu_ouvert;
 use crate::charte::*;
 use crate::commandement::{self, Carte, Etat, Ordre, OrdreEnCours};
 use crate::encyclopedie::{Rubrique, entree};
@@ -78,7 +79,7 @@ use crate::options::elements::Element;
 use crate::options::{Action, Touches};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::{ConnectionStatus, ordre};
+use crate::state::{ConnectionStatus, StateRes, ordre};
 
 /// Hauteur de la barre des affichages (px).
 pub const BARRE: f32 = 52.0;
@@ -295,7 +296,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<saisie::SaisieOrdre>()
             .add_message::<saisie::Saisir>()
             // Les commandes du jeu des autres modules ne passent que menu fermé.
-            .configure_sets(Update, crate::app::CommandesDuJeu.run_if(options::menu_ferme))
+            .configure_sets(Update, crate::etapes::CommandesDuJeu.run_if(options::menu_ferme))
             .init_resource::<Affichage>()
             .init_resource::<SourisSurInterface>()
             .init_resource::<InterfaceExterne>()
@@ -597,7 +598,7 @@ fn nom_consigne(c: &Consigne) -> &'static str {
 /// Formation dont la sélection est exactement l'ensemble des unités (D-01), et son nom.
 pub(crate) fn formation_choisie(s: &crate::state::ClientState, sel: &SelectionRes) -> Option<(u32, String)> {
     let f = s.organigramme.choisie(&sel.selection.0)?;
-    let textes = sel.textes.clone().unwrap_or_default();
+    let textes = s.textes.clone().unwrap_or_default();
     Some((f, s.nom_de_formation(&textes, f, true)))
 }
 
@@ -1016,7 +1017,7 @@ fn bandeau(
     vue: Res<VueRes>,
     terrain: Res<crate::terrain::Terrain>,
     mut annuaire: Local<Annuaire>,
-    donnees: Res<crate::app::DonneesRes>,
+    donnees: Res<crate::donnees::DonneesRes>,
     temps: Res<Time<Real>>,
     mut cadence: Local<Cadence>,
     mut horloge: Query<&mut Text, (With<Horloge>, Without<MeteoTexte>, Without<EtatServeur>, Without<MareeTexte>)>,
@@ -1457,7 +1458,7 @@ fn essai(
     proches.sort_by(|x, y| x.0.total_cmp(&y.0));
     let combien = n.parse().unwrap_or(proches.len());
     // Choisies ici, puis envoyées à la sélection : l'ordre d'essai part avec elles.
-    let mut choisie = SelectionRes { textes: sel.textes.clone(), ..default() };
+    let mut choisie = SelectionRes::default();
     choisie.selection.0 = proches.into_iter().take(combien).map(|(_, k)| k).collect();
     // `LBDF_ECHELON=k` : puis k échelons au-dessus (D-01), comme k appuis sur E.
     let echelons: usize = std::env::var("LBDF_ECHELON").ok().and_then(|k| k.parse().ok()).unwrap_or(0);

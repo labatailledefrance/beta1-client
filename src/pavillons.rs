@@ -13,11 +13,11 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 
-use crate::app::{GlobeRes, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
 use crate::carte_lieux::{ATenir, CarteLieux};
 use crate::relief::{self, Maillage, lineaire};
 use crate::rendu::{MATIERE_PEINTE, MATIERE_TOILE, MatModele, mat_modele};
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::{Debout, Terrain, mesh};
 
 /// Jusqu'où du point visé les mâts se dressent (m) : au-delà, un pavillon ne fait plus que quelques pixels.

@@ -16,9 +16,10 @@ use beta1_common::affichage::grands_ouvrages::{Arc, Barre, GrandOuvrage, Haubans
 use beta1_common::geo::{Pos, TILE_SIZE, TileId};
 use bevy::prelude::*;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::relief::{self, Maillage, lineaire};
 use crate::routes::{facette, profil};
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Le dessus d'une poutre sous la chaussée (part de l'épaisseur du tablier des tiles) : dans le

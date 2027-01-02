@@ -28,13 +28,16 @@ use bevy::ui::RelativeCursorPosition;
 
 use beta1_common::geo::Pos;
 
-use crate::app::{CouchesPopulation, Extrapolees, GlobeRes, StateRes, VueRes, sol};
+use crate::app::{Extrapolees, GlobeRes, VueRes, sol};
 use crate::charte::{AMI, DOUX, PAPIER, TRAIT, alerte, case, interrupteur, ligne, texte};
 use crate::cinema::Cinema;
+use crate::communes::ParCommune;
+use crate::globe::Etendue;
 use crate::interface::barre::{Contenu, MenuBarre};
 use crate::interface::{BARRE, Bloque, ChangerSuivi, MINICARTE, SurBarre};
 use crate::options::elements::Element;
-use crate::population::Etendue;
+use crate::population::couche::CouchesPopulation;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 
 /// Nom du fichier de préférence.
@@ -113,15 +116,6 @@ pub struct Calques {
     allumees: [bool; BOUTONS.len()],
     /// Mode cinéma : l'image du monde seule, sans ses repères.
     film: bool,
-}
-
-/// Couche qui peint la carte commune par commune.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParCommune {
-    /// Qui tient la commune : la vue contrôle.
-    Controle,
-    /// Le courant de sa région.
-    Electricite,
 }
 
 impl Default for Calques {
@@ -228,7 +222,12 @@ impl Plugin for CalquesPlugin {
         // Après l'interface, qui pose les menus à la création.
         app.add_systems(PostStartup, poser).add_systems(
             Update,
-            (cliquer.run_if(crate::app::jeu_ouvert), alertes, peindre, minicarte.run_if(crate::app::jeu_ouvert))
+            (
+                cliquer.run_if(crate::chargement::jeu_ouvert),
+                alertes,
+                peindre,
+                minicarte.run_if(crate::chargement::jeu_ouvert),
+            )
                 .in_set(crate::etapes::EtapeImage::Scene),
         );
     }

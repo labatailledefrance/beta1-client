@@ -8,6 +8,9 @@
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{CASE_DENSITE, CASES_DENSITE};
 
+/// Au-delà de cette échelle (m par pixel), plus de zombies individuels : la densité partout.
+pub(crate) const ECHELLE_FOULE: f32 = 5.0;
+
 /// Niveau du haut de la rampe (≈ 4 000 zombies par case de 50 m : 8 niveaux par doublement).
 const NIVEAU_PLEIN: f32 = 96.0;
 /// Couleur au premier zombie (rouge sombre), et au haut de la rampe (orange vif).

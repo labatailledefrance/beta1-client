@@ -8,6 +8,7 @@ use super::*;
 use crate::carte_lieux::CarteLieux;
 use crate::interface::barre::{BoutonMenu, MenuBarre};
 use crate::interface::production::BoutonSite;
+use crate::state::StateRes;
 
 /// Écart entre deux lieux posés (m), et combien par rangée.
 const PAS: f32 = 200.0;
@@ -63,12 +64,12 @@ fn chaque_lieu_dit_ce_qu_il_est() {
         assert!(poses.len() > 15, "{poses:?}");
         situer(&mut b, Affichage::Commandement, &[], "lieux");
         b.regarder(centre, 2.0, "lieux");
-        let textes = b.monde().resource::<SelectionRes>().textes.clone().unwrap();
+        let textes = b.monde().resource::<StateRes>().0.textes.clone().unwrap();
         let bulles = |b: &mut Banc, quand: &str| -> Vec<String> {
             let lire = |b: &mut Banc, (l, id): &(Lieu, String)| {
                 let ou = b.a_l_ecran(l.pos);
                 b.pointer(ou, quand);
-                let vus = vus::<With<acces::EtiquetteCarte>>(b);
+                let vus = vus::<With<crate::charte::EtiquetteCarte>>(b);
                 let genre = textes.texte(&format!("lieu-{id}"));
                 let bulle = vus.iter().find(|x| x.0.contains(&l.nom) && x.0.contains(&genre));
                 bulle
@@ -200,11 +201,11 @@ fn sur_la_carte_une_installation_se_nomme() {
         b.envoyer(&ServerMessage::Installations { tick, installations: posees.iter().map(|x| x.0).collect() });
         situer(&mut b, Affichage::Commandement, &[], "installations");
         b.regarder(centre, 12.0, "installations");
-        let textes = b.monde().resource::<SelectionRes>().textes.clone().unwrap();
+        let textes = b.monde().resource::<StateRes>().0.textes.clone().unwrap();
         for (x, cle) in &posees {
             let (ou, nom) = (b.a_l_ecran(x.pos), textes.texte(cle));
             b.pointer(ou, &nom);
-            let vus = vus::<With<acces::EtiquetteCarte>>(&mut b);
+            let vus = vus::<With<crate::charte::EtiquetteCarte>>(&mut b);
             assert!(vus.iter().any(|v| v.0 == nom), "pas de bulle « {nom} » en {ou}, mais {vus:?}");
         }
         // De près, la construction elle-même se voit : plus de signe.
@@ -212,7 +213,7 @@ fn sur_la_carte_une_installation_se_nomme() {
         b.regarder(x.pos, 0.5, "de près");
         let (ou, nom) = (b.a_l_ecran(x.pos), textes.texte(cle));
         b.pointer(ou, "de près");
-        let vus = vus::<With<acces::EtiquetteCarte>>(&mut b);
+        let vus = vus::<With<crate::charte::EtiquetteCarte>>(&mut b);
         assert!(vus.iter().all(|v| v.0 != nom), "{vus:?}");
     });
 }

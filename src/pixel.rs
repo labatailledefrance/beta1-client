@@ -213,7 +213,13 @@ impl Plugin for PixelPlugin {
             .add_systems(PostUpdate, suivre);
         plein_ecran::brancher::<Pixel>(app);
         let Some(r) = app.get_sub_app_mut(RenderApp) else { return };
-        r.add_systems(Core3d, plein_ecran::passe::<Pixel>.in_set(Core3dSystems::PostProcess).after(tonemapping));
+        r.add_systems(
+            Core3d,
+            plein_ecran::passe::<Pixel>
+                .in_set(Core3dSystems::PostProcess)
+                .after(tonemapping)
+                .after(crate::volumes::passe),
+        );
     }
 }
 

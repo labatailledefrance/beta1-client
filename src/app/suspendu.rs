@@ -6,6 +6,7 @@ use beta1_common::protocol::PhaseVol;
 
 use super::dessin::{Modeles, modele_de};
 use super::*;
+use crate::state::ClientState;
 
 const CABLE: Color = crate::charte::ENCRE;
 /// Hauteur (m) des points d'accroche d'un véhicule.

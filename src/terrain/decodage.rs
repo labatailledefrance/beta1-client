@@ -20,13 +20,14 @@ use super::epaves::Semees;
 use super::masque::Masque;
 use super::retouches::LieuxDits;
 use super::{Communes10m, Terrain, Tuile, attendue};
-use crate::app::{Mode, ServeurRes, StateRes};
 use crate::arbres::{Foret, Vegetation};
 use crate::batiments::Bati;
+use crate::lancement::{Mode, ServeurRes};
 use crate::modeles_arbres::Region;
 use crate::relief::Sol;
 use crate::routes::{self, Reglages, Routes};
 use crate::sol;
+use crate::state::StateRes;
 use crate::tarmac::{self, Revetement};
 
 /// Tiles décodées en même temps, en tâches de fond.

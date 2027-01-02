@@ -18,11 +18,26 @@ use std::collections::BTreeMap;
 
 use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
+use crate::nombres::lisse;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie::{self, A, F, Geo};
 
-use crate::population::Etendue;
-use crate::vue::lisse;
+/// Rectangle des tiles d'une zone : coins sud-ouest et nord-est compris.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Etendue {
+    /// Tile du coin sud-ouest.
+    pub sud_ouest: TileId,
+    /// Largeur et hauteur, en tiles.
+    pub taille: [u32; 2],
+}
+
+impl Etendue {
+    /// Centre du rectangle (à mettre au centre de l'image).
+    pub fn centre(&self) -> Pos {
+        let demi = |n: u32| (n as f32 - 1.0) * 500.0;
+        Pos { tile: self.sud_ouest, local: [0.0, 0.0] }.offset([demi(self.taille[0]), demi(self.taille[1])])
+    }
+}
 
 /// Distance de bascule vers le globe (m), comme P-26.
 pub const G0: f32 = 240_000.0;

@@ -14,8 +14,7 @@ use beta1_common::protocol::{BATIMENT_EN_FEU, FeuTile};
 use beta1_common::tempete::{Comptes, MAILLES, Tempete, compter};
 use beta1_common::tile::sections::GRID;
 
-use crate::app::StateRes;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
 
 /// Côté d'une maille (m).

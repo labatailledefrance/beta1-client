@@ -13,6 +13,75 @@ transversaux = ["app", "main", "lib", "racine"]
 doublon_min = 0.8
 doublon_lignes = 15
 
+# Les couches, du bas vers le haut : un domaine (premier segment du chemin d'un module) ne prend rien à une couche
+# au-dessus de la sienne. Tout nouveau domaine se range ici. `verifiee = false` est provisoire : des liens remontent
+# encore de cette couche ; il ne s'ajoute plus à aucune, et se retire dès que `analyse regles` n'en compte plus.
+
+# Briques : nombres, matières, modèles, polices, réseau, options. Rien du jeu.
+[[couches]]
+nom = "socle"
+verifiee = true
+domaines = [
+    "accessibilite", "actions", "ambiance", "annonces", "annuaire", "arbres", "atmosphere", "bassins",
+    "batiments", "cache", "cellules", "chargeurs", "charte", "ciel", "coques", "credits", "daltonisme",
+    "departements", "disque", "dose", "dossiers", "essayage", "etapes", "exemples", "fond", "fusees", "globe",
+    "grain", "grondement", "haute_mer", "herbes", "horloge", "importance", "introduction", "journal",
+    "maillage", "matieres", "memoire_graphique", "modeles_arbres", "modeles_vehicules", "nombres", "options",
+    "ordres", "plages", "plein_ecran", "polices", "prechargement", "relief", "relief_fin", "repli", "reseau",
+    "routes", "sol", "symboles", "tabliers", "tarmac", "tas", "textes", "tutoriels", "vol",
+]
+
+# Ce que le client sait : données de la publication, état reçu du serveur, et ce qui s'en déduit.
+[[couches]]
+nom = "etat"
+verifiee = false
+domaines = [
+    "calques", "carte", "chargement", "communes", "crateres", "densite", "discussion", "donnees", "effets",
+    "emballage", "energie", "entretien", "groupements", "icones", "joueurs", "lancement", "lieux", "liseres",
+    "mesure", "naufrages", "ombres", "organigramme", "ouverture", "poches", "point_zero", "population",
+    "rendu", "saisons", "serveurs", "state", "terrassements", "territoires", "verrous", "volumes", "vue",
+]
+
+# Le jeu, sans l'écran : unités, ordres, logistique, terrain.
+[[couches]]
+nom = "monde"
+verifiee = false
+domaines = [
+    "cargaison", "colons", "commandement", "depannage", "extrapolation", "fret", "garnisons", "instruction",
+    "inventaire", "itineraires", "mobilisation", "pistes", "prevision", "production", "recherche", "remises",
+    "roulage", "securite", "selection", "soutes", "soutien", "suivi", "terrain", "transport", "transports",
+]
+
+# Ce qui se dessine ou s'entend.
+[[couches]]
+nom = "scene"
+verifiee = false
+domaines = [
+    "accostages", "allegement", "apercus", "avancement", "bloom", "brouillard", "carte_lieux", "ciel_rendu",
+    "constructions", "controle", "coupures", "epaves", "etiquettes", "explosions", "fantassins", "feux",
+    "foule", "fumee", "grands_ouvrages", "houle", "installations", "lointain", "lueurs", "lumieres", "mer",
+    "meteo_carte", "mobilier", "monuments", "nuages", "nucleaire", "occlusion", "occupes", "orages",
+    "panaches", "passants", "pavillons", "pixel", "pompiers", "ports", "positions", "postes", "reflets",
+    "roues", "sillage", "sons", "trains", "vehicules",
+]
+
+# Ce que le joueur touche, et l'éditeur.
+[[couches]]
+nom = "interface"
+verifiee = false
+domaines = [
+    "cinema", "contenu", "curseurs", "designation", "edifice", "editeur", "encyclopedie", "interface",
+    "places", "renvois",
+]
+
+# L'assemblage.
+[[couches]]
+nom = "composition"
+verifiee = true
+domaines = [
+    "app",
+]
+
 # La cadence du tick ne s'écrit qu'une fois : TICKS_PER_SECOND (beta1-common). Le motif du 20
 # littéral est réservé au serveur : ici, 20 est le plus souvent une taille ou une couleur.
 [[motifs]]

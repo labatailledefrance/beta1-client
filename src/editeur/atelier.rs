@@ -18,7 +18,7 @@ use super::monuments::{
     basculer, centimetres, chemin, dixiemes, du_mod, lieu, montres, neuf, promouvoir, refus, texte,
 };
 use super::proprietes::ALERTE;
-use crate::app::StateRes;
+use crate::state::StateRes;
 use crate::terrain::{MontrerMonuments, Terrain};
 
 /// Modèles proposés à la fois.

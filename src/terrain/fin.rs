@@ -8,7 +8,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 
 use super::reception::{EN_VOL_MAX, Recu, Req};
 use super::{Index, Terrain, Tuile, distance};
-use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
+use crate::donnees::DonneesRes;
 use crate::relief;
 use crate::relief_fin::{self, Pentes};
 use crate::rendu::{FIN, MatSol, image_pentes};

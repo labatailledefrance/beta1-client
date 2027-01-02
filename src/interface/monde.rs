@@ -5,12 +5,13 @@
 use bevy::prelude::*;
 
 use super::Affichage;
-use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, VueRes, sol};
 use crate::charte::{AMI, CUIVRE, KO, PANNEAU, PAPIER, Style, cacher};
 use crate::commandement::{self, OrdreEnCours};
 use crate::itineraires::Route;
 use crate::liseres;
 use crate::options::elements::{Element, facteur};
+use crate::state::StateRes;
 use crate::symboles::{Symbole, Symboles};
 use crate::terrain::Terrain;
 
@@ -97,7 +98,7 @@ pub fn dessiner(
         &unites,
         &aeronefs,
         (s.catalogue.as_ref(), s.affichage.as_ref()),
-        &sel.textes.clone().unwrap_or_default(),
+        &s.textes.clone().unwrap_or_default(),
     )
     .into_iter()
     .max_by_key(|k| k.nombre)
@@ -348,7 +349,7 @@ pub fn apercu_patrouille(
     p: Res<super::patrouille::Patrouillage>,
     vue: Res<VueRes>,
     terrain: Res<Terrain>,
-    state: Res<crate::app::StateRes>,
+    state: Res<crate::state::StateRes>,
     sel: Res<crate::app::SelectionRes>,
     fenetres: Query<&Window>,
     mut gizmos: Gizmos,

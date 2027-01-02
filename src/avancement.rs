@@ -16,12 +16,12 @@ use beta1_common::geo::Pos;
 use beta1_common::protocol::{BATIE, EtatProduction};
 
 use crate::actions::{BarresPlacees, nom, nom_aeronef};
-use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, StateRes, VueRes, sol};
+use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, VueRes, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, PANNEAU, PAPIER, Style, TRAIT_CLAIR};
 use crate::constructions::{EN_TRAVAUX, barre};
 use crate::options::elements::Element;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 
 /// Barres à l'écran au plus.
 const BARRES: usize = 48;

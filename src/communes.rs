@@ -3,11 +3,46 @@
 
 use bevy::prelude::*;
 
+use beta1_common::carte::{SANS_COMMUNE, Tuile};
 use beta1_common::communes::Communes;
 
-use crate::app::{DonneesRes, Signaler};
-use crate::donnees;
+use crate::chargement::Signaler;
+use crate::donnees::{self, DonneesRes};
 use crate::reseau::Requetes;
+
+/// Couche qui peint la carte commune par commune.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParCommune {
+    /// Qui tient la commune : la vue contrôle.
+    Controle,
+    /// Le courant de sa région.
+    Electricite,
+}
+
+/// Communes d'une tuile de la carte, en palette : ce qu'il en faut garder pour repeindre la
+/// vue contrôle sans garder la tuile (60 ko au lieu de 300).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunesTuile {
+    /// Codes présents.
+    pub palette: Vec<u32>,
+    /// Indice dans la palette de chaque pixel, ligne 0 au nord ; `u16::MAX` : aucune commune.
+    pub indices: Vec<u16>,
+}
+
+impl CommunesTuile {
+    /// Depuis une tuile décodée.
+    pub fn de(t: &Tuile) -> CommunesTuile {
+        let mut palette: Vec<u32> = t.commune.iter().copied().filter(|&c| c != SANS_COMMUNE).collect();
+        palette.sort_unstable();
+        palette.dedup();
+        let indices = t
+            .commune
+            .iter()
+            .map(|c| palette.binary_search(c).map_or(u16::MAX, |k| k.min(usize::from(u16::MAX - 1)) as u16))
+            .collect();
+        CommunesTuile { palette, indices }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Req;

@@ -235,13 +235,7 @@ impl Plugin for VolumesPlugin {
         r.add_systems(RenderStartup, pipeline)
             .add_systems(Render, preparer.in_set(RenderSystems::Prepare))
             .add_systems(Render, textures.in_set(RenderSystems::PrepareResources))
-            .add_systems(
-                Core3d,
-                passe
-                    .in_set(Core3dSystems::PostProcess)
-                    .after(tonemapping)
-                    .before(plein_ecran::passe::<crate::pixel::Pixel>),
-            );
+            .add_systems(Core3d, passe.in_set(Core3dSystems::PostProcess).after(tonemapping));
     }
 }
 

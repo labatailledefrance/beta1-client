@@ -12,10 +12,10 @@ use beta1_common::protocol::{ClientMessage, Consigne, MAX_UNITES_ORDRE};
 
 use super::{EMPILE, GLISSER, Outil, Ouvrage, Pose, Vue, vues};
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
+use crate::app::{GlobeRes, SelectionRes, VueRes, point_sous};
 use crate::interface::{Affichage, SourisSurInterface};
 use crate::reseau::Connection;
-use crate::state::{ClientState, ConnectionStatus};
+use crate::state::{ClientState, ConnectionStatus, StateRes};
 use crate::terrain::Terrain;
 
 /// Marge autour de l'emprise où un clic désigne une construction (m).
@@ -128,7 +128,7 @@ pub(crate) fn demonter(
     let batisseurs = unites.len();
     let consigne = Consigne::Demonter { constructions: vec![x.numero], annuler };
     if connexion.send(&ClientMessage::Ordre { unites, consigne }.encode()) {
-        let nom = sel.textes.as_ref().map_or_else(|| t.id.clone(), |s| s.nom_construction(catalogue, x.genre));
+        let nom = state.0.textes.as_ref().map_or_else(|| t.id.clone(), |s| s.nom_construction(catalogue, x.genre));
         toast.montrer(annonce(&nom, n, x.batie(), annuler, batisseurs));
     }
 }

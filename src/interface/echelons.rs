@@ -11,11 +11,11 @@ use super::barre::PanneauMenu;
 use super::defilement::MARGE;
 use super::gabarit::Gabarit;
 use super::{BARRE, Encombre, MINICARTE, PanneauDe, panneau};
-use crate::app::{SelectionRes, StateRes};
 use crate::charte::*;
 use crate::options::elements::Element;
 use crate::positions::IconesCarte;
 use crate::positions::echelons::{Echelons, Par, nom_du_cran};
+use crate::state::StateRes;
 
 /// Écart avec ce qui est dessous (px).
 const ECART: f32 = 8.0;
@@ -192,7 +192,7 @@ pub(super) fn basculer(
 /// Montre le curseur sur la carte et le globe, dès qu'il y a de quoi réunir, des échelons ou des groupements ; refait la piste quand elle change.
 pub(super) fn montrer(
     mut commands: Commands,
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     (icones, echelons, cran): (Res<IconesCarte>, Res<Echelons>, Res<Cran>),
     mut panneaux: Query<&mut Node, With<PanneauEchelons>>,
     mut noms: Query<&mut Text, With<NomDuCran>>,
@@ -213,7 +213,7 @@ pub(super) fn montrer(
         return;
     }
     *fait = Some(voulu);
-    let nom = nom_du_cran(voulu.0, state.0.catalogue.as_ref(), sel.textes.as_ref());
+    let nom = nom_du_cran(voulu.0, state.0.catalogue.as_ref(), state.0.textes.as_ref());
     for mut t in &mut noms {
         t.0 = format!("Une icône par : {nom}");
     }

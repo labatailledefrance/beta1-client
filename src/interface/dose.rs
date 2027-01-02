@@ -9,13 +9,13 @@ use beta1_common::protocol::{Consigne, Destination};
 use super::Toast;
 use super::saisie::SaisieOrdre;
 use crate::annonces::Annoncer;
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::charte::*;
 use crate::commandement;
 use crate::dose::{self, Dose};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 
 /// Hauteur de la piste et des boutons (px).
 const HAUTEUR: f32 = 26.0;

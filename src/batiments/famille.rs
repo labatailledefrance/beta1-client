@@ -12,7 +12,8 @@ use super::ouvertures::{Etat, Fen, Ouv, Pan, etat, hauteur, marches, pan, socle,
 use super::toits::{Aile, Plan, Rect, Toiture};
 use super::trousse::{P2, Trousse, aretes};
 use super::vocation::Vocation;
-use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, facade, hacher, teinte, varier};
+use super::{AGRICOLE, ANNEXE, COMMERCE, INDUSTRIEL, SPORTIF, facade, teinte, varier};
+use crate::nombres::hacher;
 
 /// Modèle d'un bâtiment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

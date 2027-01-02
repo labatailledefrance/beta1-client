@@ -16,11 +16,11 @@ use beta1_common::protocol::{Consigne, ConsigneTir, ModeTir, PORTEE_CONTACT, POR
 
 use super::saisie::SaisieOrdre;
 use super::{Affichage, Toast, envoyer, formation_choisie};
-use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes, sol};
+use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, VueRes, sol};
 use crate::charte::*;
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::{ClientState, ConnectionStatus};
+use crate::state::{ClientState, ConnectionStatus, StateRes};
 use crate::terrain::Terrain;
 
 /// Place du curseur (de 0 à 1) à partir de laquelle il ne limite plus rien.

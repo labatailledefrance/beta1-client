@@ -8,9 +8,12 @@
 //! le territoire repris), puis, opaques, du rouge sombre (quelques zombies) à
 //! l'orange vif (une ville), par-dessus la carte de fond.
 
+pub(crate) mod couche;
+
 use std::collections::BTreeMap;
 
-use beta1_common::geo::{Pos, TileId};
+use crate::globe::Etendue;
+use beta1_common::geo::TileId;
 use beta1_common::index::{NationalIndex, TileInfo};
 use beta1_common::protocol::{Depart, niveau};
 
@@ -31,23 +34,6 @@ pub fn couleur(info: &TileInfo, v: u8) -> [u8; 4] {
     let m = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
     let [a, b] = if crate::accessibilite::daltonisme() { crate::densite::COULEUR_DALTONIEN } else { COULEUR };
     [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
-}
-
-/// Rectangle des tiles d'une zone : coins sud-ouest et nord-est compris.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Etendue {
-    /// Tile du coin sud-ouest.
-    pub sud_ouest: TileId,
-    /// Largeur et hauteur, en tiles.
-    pub taille: [u32; 2],
-}
-
-impl Etendue {
-    /// Centre du rectangle (à mettre au centre de l'image).
-    pub fn centre(&self) -> Pos {
-        let demi = |n: u32| (n as f32 - 1.0) * 500.0;
-        Pos { tile: self.sud_ouest, local: [0.0, 0.0] }.offset([demi(self.taille[0]), demi(self.taille[1])])
-    }
 }
 
 /// Étendue des tiles de chaque zone de l'index.

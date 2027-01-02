@@ -22,14 +22,14 @@ use beta1_common::communes::Communes;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::CratereVue;
 
-use crate::app::{CameraPrincipale, GlobeRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::ciel_rendu::Nuit;
 use crate::communes::CommunesRes;
 use crate::mobilier::{Lampe, emporte};
 use crate::options::Graphismes;
 use crate::rendu::{Eclairable, FORCE_MAX, MatHalo};
 use crate::routes::mobilier::Pose;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::terrain::Terrain;
 
 /// Part de nuit où les lumières s'allument, et où elles sont à pleine force : autour du coucher du soleil.

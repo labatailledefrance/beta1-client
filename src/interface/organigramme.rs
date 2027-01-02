@@ -15,13 +15,13 @@ use super::barre::{Contenu, MenuBarre, MenuOuvert};
 use super::renvois::mener;
 use super::verrou::{self, Controle};
 use super::{Suivi, Toast, groupements};
-use crate::app::{Choisir, SelectionRes, StateRes, Viser};
+use crate::app::{Choisir, SelectionRes, Viser};
 use crate::charte::*;
 use crate::encyclopedie::{Rubrique, entree};
 use crate::organigramme::arbre::{Cible, Grade, Ligne, Noeud, Noms, Rangee, Rangement, Vu};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::textes::Textes;
 
 /// Largeur du menu, retrait d'un échelon, place du signe qui déplie et de l'ordre en cours (px).
@@ -190,7 +190,7 @@ pub(super) fn nom_du_commandement(textes: &Textes, c: &Commandement) -> String {
 /// Ce que doit montrer le menu.
 fn modele(s: &ClientState, sel: &SelectionRes, vu: &Vu, saisie: &groupements::Saisie) -> Montre {
     let (o, choisies) = (&s.organigramme, &sel.selection.0);
-    let textes = sel.textes.clone().unwrap_or_default();
+    let textes = s.textes.clone().unwrap_or_default();
     let choix = s.choix(choisies);
     let formation = |f: u32, complet: bool| s.nom_de_formation(&textes, f, complet);
     let navire = |n: u32| s.nom_de(&textes, n).unwrap_or_else(|| "un navire".to_owned());

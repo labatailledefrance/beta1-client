@@ -9,7 +9,7 @@ use beta1_common::protocol::{
 use super::*;
 use crate::discussion::Pseudo;
 use crate::interface::verrou::BoutonVerrou;
-use crate::state::ConnectionStatus;
+use crate::state::{ConnectionStatus, StateRes};
 
 const REGIMENT: u32 = 10;
 const CIBLE: CibleVerrou = CibleVerrou::Regiment(REGIMENT);

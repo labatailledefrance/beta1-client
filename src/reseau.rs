@@ -28,7 +28,25 @@ use tungstenite::{Message, WebSocket};
 use crate::cache;
 use crate::disque;
 use crate::repli::{self, Repli};
-use crate::state::Rupture;
+
+/// Qui a mis fin à une connexion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rupture {
+    /// Le serveur l'a fermée, en le disant.
+    Serveur,
+    /// Le réseau l'a coupée, ou l'un des deux bouts s'est tu : le client n'en sait pas plus.
+    Coupure,
+}
+
+impl Rupture {
+    /// En clair, pour le joueur.
+    pub fn texte(self) -> &'static str {
+        match self {
+            Rupture::Serveur => "Le serveur a fermé la connexion (mise à jour, arrêt ou panne).",
+            Rupture::Coupure => "Connexion perdue.",
+        }
+    }
+}
 
 /// Serveur par défaut.
 const SERVEUR: &str = "https://srv.labatailledefrance.fr";
@@ -255,7 +273,7 @@ fn maintenant() -> f64 {
 /// Aléa du repli (pas besoin de qualité cryptographique).
 fn alea() -> f64 {
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    (crate::batiments::hacher(u64::from(n)) >> 11) as f64 / (1u64 << 53) as f64
+    (crate::nombres::hacher(u64::from(n)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Pas de requête nouvelle pendant une pause du repli.
@@ -350,7 +368,7 @@ fn joignable(url: &str) -> Result<(), String> {
 }
 
 /// Client HTTP, commun à toutes les requêtes, pour joindre `url`.
-fn agent(url: &str) -> Result<&'static ureq::Agent, String> {
+pub(crate) fn agent(url: &str) -> Result<&'static ureq::Agent, String> {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     joignable(url)?;
     Ok(A.get_or_init(|| {
@@ -371,42 +389,6 @@ fn agent(url: &str) -> Result<&'static ureq::Agent, String> {
 /// Taille au plus d'une réponse (octets) : la plus grosse publication (planches d'effets)
 /// fait moins de 64 Mio.
 const MAX_REPONSE: u64 = 256 << 20;
-
-/// Délai au plus d'une sonde de l'état d'un serveur.
-const DELAI_SONDE: Duration = Duration::from_secs(6);
-
-/// Résultat d'une sonde : l'état du serveur et la latence (ms).
-pub type Sonde = Result<(crate::lancement::Etat, u32), String>;
-
-/// Sonde l'état d'un serveur (`GET /etat`, H-01), dans un thread : l'état et la latence
-/// (ms) arrivent dans `sortie`, sous la clé `cle`.
-pub fn sonder<K: Send + 'static>(cle: K, url: String, sortie: Sender<(K, Sonde)>) {
-    let _ = std::thread::Builder::new().name("sonde".into()).spawn(move || {
-        let debut = std::time::Instant::now();
-        let r = (|| {
-            let mut rep = agent(&url)?
-                .get(&url)
-                .config()
-                .timeout_global(Some(DELAI_SONDE))
-                .build()
-                .call()
-                .map_err(|e| format!("injoignable : {e}"))?;
-            let statut = rep.status().as_u16();
-            if statut != 200 {
-                return Err(format!("HTTP {statut}"));
-            }
-            let octets = rep
-                .body_mut()
-                .with_config()
-                .limit(crate::lancement::MAX_ETAT as u64)
-                .read_to_vec()
-                .map_err(|e| e.to_string())?;
-            let latence = debut.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-            crate::lancement::Etat::lire(&octets).map(|e| (e, latence))
-        })();
-        let _ = sortie.send((cle, r));
-    });
-}
 
 /// Lit une URL d'un autre serveur que celui des données (`GET /catalogue` du menu), dans un
 /// thread, bornée à `max` octets : la réponse arrive dans `sortie`.

@@ -17,12 +17,12 @@ use beta1_common::protocol::{CibleVerrou, Consigne, MAX_NOM_GROUPEMENT, Regroupe
 
 use super::Suivi;
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{Choisir, SelectionRes, StateRes, Viser};
+use crate::app::{Choisir, SelectionRes, Viser};
 use crate::charte::*;
 use crate::groupements::{quitter, rejoindre};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 
 /// À quoi sert le nom qu'on tape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

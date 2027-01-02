@@ -12,6 +12,7 @@ use beta1_common::catalogue::{Extinction, LargageEau, MunitionArme, TypeArme};
 use beta1_common::protocol::{MunitionVue, TirVue};
 
 use super::*;
+use crate::state::ClientState;
 
 mod coups;
 mod poussiere;
@@ -119,7 +120,7 @@ struct Jet {
 impl Jet {
     /// Où tombe le jet à l'heure `s`.
     fn bout(&self, s: f64) -> Pos {
-        let x = crate::vue::lisse(0.0, BALAYAGE, (s - self.recu) as f32);
+        let x = crate::nombres::lisse(0.0, BALAYAGE, (s - self.recu) as f32);
         let v = self.avant.vector_to(self.tir.vers());
         self.avant.offset([v[0] * x, v[1] * x]).normalized()
     }
@@ -185,7 +186,7 @@ impl Jets {
         for (t, recu) in &etat.tirs {
             let arme = c.armes().get(usize::from(t.arme)).zip(crate::state::munition_tir(c, t));
             let Some((a, m, matiere)) = arme.and_then(|(a, m)| Some((a, m, matiere(a, m)?))) else { continue };
-            let recu = crate::extrapolation::secondes(*recu);
+            let recu = crate::horloge::secondes(*recu);
             let fin = recu + crate::pompiers::giclee(a);
             let neuf = Jet { tir: *t, recu, avant: t.vers(), debut: recu, fin, vitesse: m.vitesse, matiere };
             let lance = (t.de.tile, t.de.local.map(f32::to_bits), t.arme, t.munition);
@@ -358,7 +359,7 @@ mod tests {
         assert!((jet.parcours(jet.fin + f64::from(vol) / 2.0, 30.0)[0] - 0.5).abs() < 1e-3, "sa queue finit sa course");
         // La giclée suivante, ailleurs : le même jet, dont le bout balaie.
         let suivante = (jet.fin * f64::from(TICKS_PER_SECOND)) as u64;
-        let quand = crate::extrapolation::secondes(suivante);
+        let quand = crate::horloge::secondes(suivante);
         e.tirs.push(etat(&[(LANCE, [0.0, 30.0], suivante)]).tirs[0]);
         j.suivre(&e, quand);
         let jet = *j.coulent.values().next().unwrap();

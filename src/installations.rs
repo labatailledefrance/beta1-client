@@ -6,21 +6,24 @@ use bevy::prelude::*;
 
 use beta1_common::catalogue::{Catalogue, IdConstruction, RoleConstruction};
 
-use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::calques::{Calques, Couche};
 use crate::carte_lieux::Survole;
 use crate::charte::{AMI, PANNEAU, PAPIER};
 use crate::interface::SourisSurInterface;
 use crate::lieux::Forme;
 use crate::options::elements::Element;
+use crate::state::StateRes;
 
 /// Symboles des constructions.
 pub struct InstallationsPlugin;
 
 impl Plugin for InstallationsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, poser_bulle)
-            .add_systems(Update, dessiner.in_set(crate::etapes::EtapeImage::Scene).run_if(crate::app::jeu_ouvert));
+        app.add_systems(PostStartup, poser_bulle).add_systems(
+            Update,
+            dessiner.in_set(crate::etapes::EtapeImage::Scene).run_if(crate::chargement::jeu_ouvert),
+        );
     }
 }
 
@@ -60,13 +63,13 @@ fn poser_bulle(mut commands: Commands) {
         Node { position_type: PositionType::Absolute, padding: UiRect::axes(px(8), px(4)), ..default() },
         BackgroundColor(PANNEAU),
         Visibility::Hidden,
-        crate::interface::acces::EtiquetteCarte,
+        crate::charte::EtiquetteCarte,
     ));
 }
 
 /// Dessine les constructions, et dit celle que le curseur montre.
 fn dessiner(
-    (c, state, sel): (Res<Calques>, Res<StateRes>, Res<SelectionRes>),
+    (c, state): (Res<Calques>, Res<StateRes>),
     (interface, lieu): (Res<SourisSurInterface>, Res<Survole>),
     (vue, globe): (Res<VueRes>, Res<GlobeRes>),
     fenetres: Query<&Window>,
@@ -109,7 +112,7 @@ fn dessiner(
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    let t = catalogue.construction(IdConstruction(genre)).zip(sel.textes.as_ref());
+    let t = catalogue.construction(IdConstruction(genre)).zip(state.0.textes.as_ref());
     let voulu = t.map(|(t, textes)| textes.texte(&format!("construction-{}", t.id))).unwrap_or_default();
     if texte.0 != voulu {
         texte.0 = voulu;

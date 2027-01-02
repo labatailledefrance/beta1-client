@@ -15,7 +15,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 
 use beta1_common::geo::TileId;
 
-use crate::app::{CameraPrincipale, Soleil, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
+use crate::rendu::Soleil;
 
 /// Marge autour de ce que voit la caméra dans une cascade, en part de sa largeur : elle peut bouger un peu sans en sortir.
 const MARGE: f32 = 0.08;

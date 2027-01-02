@@ -22,12 +22,12 @@ use bevy::ui::RelativeCursorPosition;
 use beta1_common::protocol::MAX_PSEUDO;
 
 use super::options;
-use crate::app::{OuvertureRes, ServeurRes, au_menu};
 use crate::chargement::Etape;
 use crate::charte::*;
 use crate::discussion::Pseudo;
-use crate::lancement::{Etat, OFFICIEL, Relance};
+use crate::lancement::{Etat, OFFICIEL, Relance, ServeurRes, au_menu};
 use crate::options::reglages::ReglerTouche;
+use crate::ouverture::ecran::OuvertureRes;
 use crate::serveurs::{self, NOM_PAR_DEFAUT, Serveur};
 
 /// Reste visible au menu : les autres racines de l'interface y sont cachées.
@@ -254,7 +254,7 @@ impl Plugin for MenuPlugin {
                     (clavier, cliquer).chain().run_if(au_menu).run_if(options::menu_ferme),
                 ),
             )
-            .add_systems(PostUpdate, (masquer_le_jeu, dessiner).chain().before(crate::app::apply_font));
+            .add_systems(PostUpdate, (masquer_le_jeu, dessiner).chain().before(crate::charte::apply_font));
     }
 }
 
@@ -305,7 +305,7 @@ const LEVEE: f32 = 1.5;
 /// Un voile opaque cache la scène tant que son relief ou ses matières manquent (au premier lancement, des dizaines de
 /// secondes) ; il se lève ensuite, une fois pour toutes.
 fn lever_le_voile(
-    chargement: Res<crate::app::ChargementRes>,
+    chargement: Res<crate::chargement::ChargementRes>,
     temps: Res<Time>,
     mut leve: Local<f32>,
     mut racine: Query<&mut BackgroundColor, With<RacineMenuPrincipal>>,
@@ -352,8 +352,8 @@ const HEURE_DU_FOND: i64 = 14;
 /// à une heure fixe du jour (ciel, lumière), comme une scène fixe.
 fn heure_du_fond(
     serveur: Res<ServeurRes>,
-    state: Res<crate::app::StateRes>,
-    mut etat: MessageWriter<crate::app::ModifierEtat>,
+    state: Res<crate::state::StateRes>,
+    mut etat: MessageWriter<crate::state::liaison::ModifierEtat>,
 ) {
     if !serveur.au_menu() || state.0.horloge.is_some() {
         return;
@@ -361,7 +361,7 @@ fn heure_du_fond(
     let maintenant =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let jour = maintenant - maintenant.rem_euclid(86_400_000);
-    etat.write(crate::app::ModifierEtat::Horloge(0, jour + HEURE_DU_FOND * 3_600_000));
+    etat.write(crate::state::liaison::ModifierEtat::Horloge(0, jour + HEURE_DU_FOND * 3_600_000));
 }
 
 /// Taille au plus de la réponse de `GET /catalogue` (octets).
@@ -386,7 +386,7 @@ pub(crate) struct Scene {
 /// Demande le catalogue et l'affichage du serveur du menu (`GET /catalogue`), sans
 /// rejoindre la partie, puis les donne à l'état du client : la scène du fond a ses types
 /// et ses modèles. Sans eux (serveur ancien, injoignable), le fond reste le relief seul.
-fn catalogue_du_fond(mut scene: ResMut<Scene>, mut etat: MessageWriter<crate::app::ModifierEtat>) {
+fn catalogue_du_fond(mut scene: ResMut<Scene>, mut etat: MessageWriter<crate::state::liaison::ModifierEtat>) {
     if scene.prete {
         return;
     }
@@ -412,7 +412,7 @@ fn catalogue_du_fond(mut scene: ResMut<Scene>, mut etat: MessageWriter<crate::ap
     scene.pieces = crate::fond::pieces(&catalogue);
     info!("fond du menu : {} pièces", scene.pieces.len());
     // Les messages de la scène passent par la réception, comme ceux d'une partie.
-    etat.write(crate::app::ModifierEtat::Scene(Box::new((catalogue, affichage))));
+    etat.write(crate::state::liaison::ModifierEtat::Scene(Box::new((catalogue, affichage))));
     scene.prete = true;
 }
 
@@ -422,8 +422,8 @@ fn jouer_la_scene(
     temps: Res<Time>,
     acces: Res<crate::accessibilite::Accessibilite>,
     mut scene: ResMut<Scene>,
-    state: Res<crate::app::StateRes>,
-    mut etat: MessageWriter<crate::app::ModifierEtat>,
+    state: Res<crate::state::StateRes>,
+    mut etat: MessageWriter<crate::state::liaison::ModifierEtat>,
 ) {
     if !scene.prete || scene.pieces.is_empty() {
         return;
@@ -443,14 +443,14 @@ fn jouer_la_scene(
         messages.push(crate::fond::feu(tick, false).encode());
         scene.feu = true;
     }
-    etat.write(crate::app::ModifierEtat::Recevoir(tick, messages));
+    etat.write(crate::state::liaison::ModifierEtat::Recevoir(tick, messages));
 }
 
 /// En quittant le menu : le feu de la scène s'éteint, puis l'état du client repart de
 /// zéro pour la partie (sa poignée de main n'est acceptée qu'en connexion).
 pub(crate) fn effacer_la_scene(world: &mut World) {
     let joue = world.get_resource::<Scene>().is_some_and(|s| s.prete && !s.pieces.is_empty());
-    let mut state = world.resource_mut::<crate::app::StateRes>();
+    let mut state = world.resource_mut::<crate::state::StateRes>();
     let s = &mut state.0;
     if joue {
         let tick = s.tick.unwrap_or(1) + 1;
@@ -492,7 +492,7 @@ fn rafraichir(menu: &mut MenuPrincipal, s: &Sondes, serveur: &ServeurRes) {
         };
         let Some(url) = url else { continue };
         menu.etats.insert(x.adresse.clone(), Sonde::Attente);
-        crate::reseau::sonder(x.adresse, url, s.sortie.clone());
+        crate::lancement::sonder(x.adresse, url, s.sortie.clone());
     }
 }
 
@@ -515,7 +515,7 @@ fn rejoindre(
     if menu.but == But::Editer {
         info!("éditeur sur le contenu de {adresse} : relance du client");
         let r = Relance::vers_editeur((adresse != serveur.adresse).then_some(adresse));
-        crate::app::relancer(&r, sortie);
+        crate::app::relancer_et_fermer(&r, sortie);
     } else {
         let texte = Pseudo::charger().0;
         menu.pseudo = Some(ChoixPseudo { texte, propose: true, adresse: adresse.to_owned() });
@@ -538,7 +538,7 @@ fn partir(
         commands.queue(crate::app::ouvrir_partie);
     } else {
         info!("serveur {adresse} : relance du client");
-        crate::app::relancer(&Relance::vers_serveur(&adresse), sortie);
+        crate::app::relancer_et_fermer(&Relance::vers_serveur(&adresse), sortie);
     }
 }
 
@@ -584,7 +584,7 @@ fn valider(menu: &mut MenuPrincipal, s: &Sondes, serveur: &ServeurRes, sortie: &
     }
     garder(menu);
     menu.etats.insert(x.adresse.clone(), Sonde::Attente);
-    crate::reseau::sonder(x.adresse.clone(), format!("https://{}/etat", x.adresse), s.sortie.clone());
+    crate::lancement::sonder(x.adresse.clone(), format!("https://{}/etat", x.adresse), s.sortie.clone());
 }
 
 /// Supprime la rangée choisie (et son cache).
@@ -971,7 +971,7 @@ fn accueil_(c: &mut ChildSpawnerCommands, menu: &MenuPrincipal, serveur: &Serveu
 
 /// Texte posé sur la scène du fond : sur fond uni en contraste élevé (transparent sinon).
 fn sur_la_scene() -> impl Bundle {
-    (BackgroundColor(Color::NONE), super::acces::EtiquetteCarte)
+    (BackgroundColor(Color::NONE), crate::charte::EtiquetteCarte)
 }
 
 /// Ligne d'état du serveur sous Jouer.

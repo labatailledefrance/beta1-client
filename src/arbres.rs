@@ -40,8 +40,8 @@ use bevy::math::Vec2;
 use bevy::platform::collections::HashSet;
 
 use crate::batiments::gravats::{CaseTile, Eboulis};
-use crate::batiments::hacher;
 use crate::modeles_arbres::{Modeles, Region, Silhouette};
+use crate::nombres::hacher;
 use crate::relief::{Maillage, Sol};
 
 /// Côté d'un morceau (m).

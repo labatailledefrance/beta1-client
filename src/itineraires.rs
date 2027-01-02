@@ -1,5 +1,5 @@
 //! Itinéraires réels de la sélection : le client demande au serveur ceux des unités au
-//! sol choisies ([`ClientMessage::Suivre`]), le serveur les renvoie quand ils changent
+//! sol choisies ([`crate::suivi`]), le serveur les renvoie quand ils changent
 //! (nouveau trajet, détour, échec, arrivée) et le client retire lui-même les pas franchis
 //! en plaçant l'unité sur la polyligne.
 //!
@@ -10,141 +10,9 @@
 use std::collections::BTreeMap;
 
 use beta1_common::geo::Pos;
-use beta1_common::protocol::{
-    AeronefVue, ClientMessage, EtatItineraire, ItineraireVue, MAX_SUIVIES, NavireVue, Parcours, PointItineraire,
-    UniteVue,
-};
+use beta1_common::protocol::{EtatItineraire, NavireVue, UniteVue};
 
-use crate::selection::Selection;
-
-/// Itinéraire reçu d'une unité suivie.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ItineraireRecu {
-    /// État.
-    pub etat: EtatItineraire,
-    /// Position de l'unité à la réception : départ du premier segment.
-    pub depart: Pos,
-    /// Points restants à la réception, l'arrivée en dernier.
-    pub points: Vec<PointItineraire>,
-    /// Suite de son parcours : les points de passage après celui-ci (D-02).
-    pub suite: Parcours,
-}
-
-impl ItineraireRecu {
-    /// Itinéraire `i` reçu quand l'unité était en `depart` (le premier point s'il n'est pas connu).
-    pub fn new(i: ItineraireVue, depart: Option<Pos>) -> ItineraireRecu {
-        // Sans point ni position (aucun itinéraire, unité hors de vue), le départ ne sert pas.
-        let nulle = Pos { tile: beta1_common::geo::TileId { ix: 0, iy: 0 }, local: [0.0, 0.0] };
-        let depart = depart.or_else(|| i.points.first().map(|p| p.pos)).unwrap_or(nulle);
-        ItineraireRecu { etat: i.etat, depart, points: i.points, suite: i.suite }
-    }
-
-    /// Ce qui reste depuis `pos` ; `None` sans itinéraire prêt.
-    pub fn restant(&self, pos: Pos) -> Option<Restant> {
-        (self.etat == EtatItineraire::Pret).then(|| restant(self.depart, &self.points, pos)).flatten()
-    }
-}
-
-/// Reste d'un itinéraire depuis la position courante de l'unité.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Restant {
-    /// Polyligne de la position de l'unité à l'arrivée.
-    pub trace: Vec<Pos>,
-    /// Longueur (m).
-    pub distance: f32,
-    /// Durée (s) aux vitesses des segments ; `None` si l'un d'eux est à vitesse nulle.
-    pub secondes: Option<f32>,
-}
-
-/// Distance de `p` au segment `a`–`b`, et la fraction de `a` à `b` du point le plus proche.
-fn au_segment(a: Pos, b: Pos, p: Pos) -> (f32, f32) {
-    let (ab, ap) = (a.vector_to(b), a.vector_to(p));
-    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if l2 > 0.0 { ((ap[0] * ab[0] + ap[1] * ab[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    let (dx, dy) = (ap[0] - ab[0] * t, ap[1] - ab[1] * t);
-    ((dx * dx + dy * dy).sqrt(), t)
-}
-
-/// Reste de l'itinéraire `depart` → `points` pour une unité en `pos` : elle est sur le
-/// segment le plus proche (le premier en cas d'égalité), le reste commence au bout de
-/// celui-ci. `None` sans point.
-pub fn restant(depart: Pos, points: &[PointItineraire], pos: Pos) -> Option<Restant> {
-    let fin = points.last()?.pos;
-    let sommet = |i: usize| if i == 0 { depart } else { points[i - 1].pos };
-    // Segment i : du sommet i au point i, parcouru à la vitesse du point i.
-    let (mut meilleur, mut d_min) = (0, f32::INFINITY);
-    for (i, p) in points.iter().enumerate() {
-        let (d, _) = au_segment(sommet(i), p.pos, pos);
-        if d < d_min {
-            (meilleur, d_min) = (i, d);
-        }
-    }
-    let mut trace = Vec::with_capacity(points.len() - meilleur + 1);
-    trace.push(pos);
-    let (mut distance, mut secondes, mut de) = (0.0, Some(0.0), pos);
-    for p in &points[meilleur..] {
-        let l = de.distance(p.pos);
-        distance += l;
-        let v = p.vitesse_ms();
-        secondes = secondes.and_then(|s| (v > 0.0).then(|| s + l / v));
-        trace.push(p.pos);
-        de = p.pos;
-    }
-    debug_assert_eq!(trace.last().copied(), Some(fin));
-    Some(Restant { trace, distance, secondes })
-}
-
-/// Unités à suivre pour la sélection : les unités au sol, les aéronefs, les navires et les trains choisis, par numéro
-/// croissant, [`MAX_SUIVIES`] au plus. Un aéronef posé sans passagers aussi : il a peut-être du fret, que le serveur ne dit
-/// que de ceux qu'on suit. Puis, s'il reste de la place, les `autres` dont on veut la cargaison sans les avoir choisis.
-pub fn a_suivre(
-    sel: &Selection,
-    (unites, aeronefs): (&[UniteVue], &[AeronefVue]),
-    (navires, trains): (&[NavireVue], &[u32]),
-    autres: &[u32],
-) -> Vec<u32> {
-    let numeros = unites.iter().map(|u| u.numero).chain(navires.iter().map(|n| n.numero));
-    let numeros = numeros.chain(aeronefs.iter().map(|a| a.numero));
-    let numeros = numeros.chain(trains.iter().copied());
-    let mut n: Vec<u32> = numeros.filter(|n| sel.0.contains(n)).collect();
-    n.sort_unstable();
-    n.dedup();
-    n.truncate(MAX_SUIVIES);
-    for x in autres {
-        if n.len() < MAX_SUIVIES && !n.contains(x) {
-            n.push(*x);
-        }
-    }
-    n.sort_unstable();
-    n
-}
-
-/// Abonnement en cours : la liste envoyée au serveur.
-#[derive(Debug, Default)]
-pub struct Abonnement {
-    envoye: Option<Vec<u32>>,
-}
-
-impl Abonnement {
-    /// Message à envoyer si la liste `voulue` diffère de la dernière envoyée.
-    pub fn message(&mut self, voulue: Vec<u32>) -> Option<ClientMessage> {
-        if self.envoye.as_ref() == Some(&voulue) {
-            return None;
-        }
-        self.envoye = Some(voulue.clone());
-        Some(ClientMessage::Suivre { unites: voulue })
-    }
-
-    /// Liste envoyée (vide avant le premier envoi).
-    pub fn suivies(&self) -> &[u32] {
-        self.envoye.as_deref().unwrap_or_default()
-    }
-
-    /// Connexion perdue : tout est à renvoyer.
-    pub fn oublier(&mut self) {
-        self.envoye = None;
-    }
-}
+use crate::state::{ItineraireRecu, Restant};
 
 /// Où en est l'itinéraire d'une sélection qui rejoint un but.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,9 +72,11 @@ fn la_plus_longue(unites: impl Iterator<Item = (u32, Pos)>, itineraires: &BTreeM
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::state::restant;
     use beta1_common::geo::TileId;
+    use beta1_common::protocol::PointItineraire;
 
     const BREST: Pos = Pos { tile: TileId { ix: 145, iy: 6838 }, local: [0.0, 0.0] };
 
@@ -240,7 +110,7 @@ mod tests {
         assert!((r.distance - 20.0).abs() < 0.01);
     }
 
-    fn unite(numero: u32, pos: Pos) -> UniteVue {
+    pub(crate) fn unite(numero: u32, pos: Pos) -> UniteVue {
         UniteVue {
             numero,
             genre: 0,
@@ -255,28 +125,6 @@ mod tests {
             sante: None,
             tache: Default::default(),
         }
-    }
-
-    #[test]
-    fn suivies_et_abonnement() {
-        let sel = Selection([3, 1, 40, 2].into_iter().collect());
-        let unites: Vec<UniteVue> = (0..40).map(|n| unite(n, BREST)).collect();
-        // 40 n'est pas une unité au sol vue (aéronef, chantier) : pas suivie.
-        assert_eq!(a_suivre(&sel, (&unites, &[]), (&[], &[]), &[]), vec![1, 2, 3]);
-        // Un aéronef posé, vide : il a peut-être du fret.
-        let pose = |n| crate::selection::tests::nh90(n, [0.0, 0.0], beta1_common::protocol::PhaseVol::Pose);
-        assert_eq!(a_suivre(&sel, (&[], &[pose(3), pose(40), pose(41)]), (&[], &[]), &[]), vec![3, 40]);
-        // Un camion près de lui, qu'on n'a pas choisi : une fois, et jamais à la place d'un choisi.
-        assert_eq!(a_suivre(&sel, (&[], &[pose(3)]), (&[], &[]), &[7, 3, 1, 7]), vec![1, 3, 7]);
-        let tout = Selection((0..100).collect());
-        assert_eq!(a_suivre(&tout, (&unites, &[]), (&[], &[]), &[200]), (0..MAX_SUIVIES as u32).collect::<Vec<_>>());
-        let mut a = Abonnement::default();
-        assert_eq!(a.message(vec![1, 2]), Some(ClientMessage::Suivre { unites: vec![1, 2] }));
-        assert_eq!(a.message(vec![1, 2]), None);
-        assert_eq!(a.suivies(), &[1, 2]);
-        a.oublier();
-        assert!(a.message(vec![1, 2]).is_some());
-        assert_eq!(a.message(vec![]), Some(ClientMessage::Suivre { unites: vec![] }));
     }
 
     #[test]

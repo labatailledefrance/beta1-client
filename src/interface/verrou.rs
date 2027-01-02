@@ -8,12 +8,12 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::charte::*;
 use crate::discussion::Pseudo;
 use crate::joueurs;
 use crate::reseau::Connection;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::verrous::{BIENTOT, regiment, reste};
 
 /// Ce que fait un clic.
@@ -48,9 +48,9 @@ impl From<VerrouVue> for Qui {
     }
 }
 
-fn nom(s: &ClientState, sel: &SelectionRes, cible: CibleVerrou) -> String {
+fn nom(s: &ClientState, cible: CibleVerrou) -> String {
     match cible {
-        CibleVerrou::Regiment(f) => s.nom_de_formation(&sel.textes.clone().unwrap_or_default(), f, false),
+        CibleVerrou::Regiment(f) => s.nom_de_formation(&s.textes.clone().unwrap_or_default(), f, false),
         CibleVerrou::Groupement(n) => {
             s.groupements.get(n).map_or_else(|| "Groupement".to_owned(), |g| format!("« {} »", g.nom))
         }
@@ -58,9 +58,9 @@ fn nom(s: &ClientState, sel: &SelectionRes, cible: CibleVerrou) -> String {
 }
 
 /// Qui commande cette cible.
-pub(super) fn controle(s: &ClientState, sel: &SelectionRes, cible: CibleVerrou) -> Option<Controle> {
+pub(super) fn controle(s: &ClientState, cible: CibleVerrou) -> Option<Controle> {
     let qui = s.verrous.de(cible, s.tick?).map_or(Qui::Tous, Qui::from);
-    Some(Controle { cible, nom: nom(s, sel, cible), qui })
+    Some(Controle { cible, nom: nom(s, cible), qui })
 }
 
 /// Qui commande le régiment et le groupement de la sélection, quand elle est toute de l'un ou de l'autre.
@@ -68,7 +68,7 @@ pub(super) fn controles(s: &ClientState, sel: &SelectionRes) -> Vec<Controle> {
     let choisies = &sel.selection.0;
     let regiment = regiment(&s.organigramme, choisies).map(CibleVerrou::Regiment);
     let groupement = s.groupements.commun(choisies).map(|g| CibleVerrou::Groupement(g.numero));
-    groupement.into_iter().chain(regiment).filter_map(|c| controle(s, sel, c)).collect()
+    groupement.into_iter().chain(regiment).filter_map(|c| controle(s, c)).collect()
 }
 
 /// Qui commande ce qui est pris, en deux mots, et sa couleur.
@@ -142,7 +142,7 @@ pub(super) fn cliquer(
 
 /// Dit au joueur qu'un régiment ou un groupement est à lui, qu'il ne l'est plus pour longtemps, puis qu'il ne l'est plus.
 pub(super) fn prevenir(
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     mut annonces: MessageWriter<Annonce>,
     mut miens: Local<BTreeMap<CibleVerrou, bool>>,
 ) {
@@ -156,13 +156,13 @@ pub(super) fn prevenir(
     }
     for (n, bientot) in &a_moi {
         match (miens.get(n), bientot) {
-            (None, _) => annonces.montrer(format!("{} : à vous pour 5 minutes", nom(s, &sel, *n))),
-            (Some(false), true) => annonces.montrer(format!("{} : à renouveler, il reste 1 minute", nom(s, &sel, *n))),
+            (None, _) => annonces.montrer(format!("{} : à vous pour 5 minutes", nom(s, *n))),
+            (Some(false), true) => annonces.montrer(format!("{} : à renouveler, il reste 1 minute", nom(s, *n))),
             _ => {}
         }
     }
     for n in miens.keys().filter(|n| !a_moi.contains_key(n)) {
-        annonces.montrer(format!("{} : de nouveau ouvert à tous", nom(s, &sel, *n)));
+        annonces.montrer(format!("{} : de nouveau ouvert à tous", nom(s, *n)));
     }
     *miens = a_moi;
 }

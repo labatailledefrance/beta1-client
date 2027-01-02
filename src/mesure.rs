@@ -290,7 +290,7 @@ impl Materiaux<'_, '_> {
 }
 
 /// La lumière du monde, soleil ou lune.
-type LumiereDuMonde<'w, 's> = Query<'w, 's, &'static DirectionalLight, With<crate::app::Soleil>>;
+type LumiereDuMonde<'w, 's> = Query<'w, 's, &'static DirectionalLight, With<crate::rendu::Soleil>>;
 
 /// Cumule l'image du monde ; à la fin de la période, écrit le relevé dans le journal.
 fn journal(

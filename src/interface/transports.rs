@@ -13,13 +13,13 @@ use super::Affichage;
 use super::alertes::{Aller, Vers};
 use super::recherche::rangee;
 use super::renvois::Renvoi;
-use crate::app::{SelectionRes, StateRes, VueRes};
+use crate::app::VueRes;
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::recherche::ou;
 use crate::renvois::du_type;
 use crate::reseau::Connection;
-use crate::state::{ClientState, ConnectionStatus};
+use crate::state::{ClientState, ConnectionStatus, StateRes};
 use crate::textes::Textes;
 use crate::transports::{Abonnement, Flux, Parc, Visites, en_tete, flux, parcs};
 
@@ -169,7 +169,7 @@ fn detail(
 /// lieu d'après sa place est long, et il y a jusqu'à soixante-quatre flux.
 pub(super) fn montrer(
     (a, volet): (Res<Affichage>, Res<Volet>),
-    (state, sel): (Res<StateRes>, Res<SelectionRes>),
+    state: Res<StateRes>,
     (vue, lieux): (Res<VueRes>, Res<CarteLieux>),
     mut commands: Commands,
     liste: Query<Entity, With<ListeTransports>>,
@@ -179,7 +179,7 @@ pub(super) fn montrer(
         return;
     }
     let s = &state.0;
-    let (Some(c), Some(textes), Some(v), Ok(e)) = (&s.catalogue, &sel.textes, &vue.0, liste.single()) else { return };
+    let (Some(c), Some(textes), Some(v), Ok(e)) = (&s.catalogue, &s.textes, &vue.0, liste.single()) else { return };
     let seconde = s.tick.unwrap_or_default() / u64::from(TICKS_PER_SECOND);
     let quand = (seconde, volet.ouvert, s.transports.is_some());
     if fait.quand == Some(quand) {

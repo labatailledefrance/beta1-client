@@ -9,15 +9,15 @@ use bevy::prelude::*;
 
 use beta1_common::protocol::NavireVue;
 
-use crate::accostages::Escale;
-use crate::app::{StateRes, sol};
+use crate::app::sol;
 use crate::bassins::{Eau, Mer, eau};
 use crate::calques::{Calques, Couche};
-use crate::carte_lieux::CarteLieux;
+use crate::carte_lieux::{CarteLieux, Escale};
 use crate::charte::{DOUX, PAPIER};
 use crate::etiquettes::{ETIQUETTES, Noeuds, Regard, SorteEtiquettes};
 use crate::nombres::{arrondi, milliers, nombre};
 use crate::options::elements::Element;
+use crate::state::StateRes;
 
 /// Deux ports plus proches que cela à l'écran (px d'interface) : le moins utile des deux n'a pas d'étiquette.
 const ECART: Vec2 = Vec2::new(300.0, 46.0);

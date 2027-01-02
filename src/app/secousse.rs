@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::accessibilite::Accessibilite;
+use crate::grondement::SON;
 use crate::options::Graphismes;
 use crate::options::effets::Effet;
-use crate::sons::SON;
+use crate::state::StateRes;
 
 /// La secousse s'éteint (par s) ; elle tourne la caméra de tant au plus (rad).
 const RETOMBE: f32 = 1.5;

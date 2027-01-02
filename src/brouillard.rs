@@ -15,10 +15,13 @@ use bevy::prelude::*;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{ActivesVues, COTE_ACTIVES};
 
-use crate::app::{CouchesPopulation, GlobeRes, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
 use crate::calques::{Calques, Couche};
+use crate::nombres::lisse;
+use crate::population::couche::CouchesPopulation;
 use crate::relief::VISIBLE;
-use crate::vue::{Vue, lisse};
+use crate::state::StateRes;
+use crate::vue::Vue;
 
 /// Distance (m) de la caméra au point visé où le voile commence à s'effacer ; il n'en reste rien à
 /// [`VISIBLE`].

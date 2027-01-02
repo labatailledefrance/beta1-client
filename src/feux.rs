@@ -46,15 +46,17 @@ use bevy::shader::ShaderRef;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::protocol::{BATIMENT_EFFONDRE, BATIMENT_EN_FEU, FeuTile, GenreAction, TICKS_PER_SECOND, ZoneActive};
 
-use crate::app::{DonneesRes, GlobeRes, StateRes, VueRes};
+use crate::app::{GlobeRes, VueRes};
 use crate::arbres::Foret;
 use crate::batiments::Bati;
+use crate::donnees::DonneesRes;
 use crate::grain::{self, Tableau};
+use crate::nombres::lisse;
 use crate::relief::Sol;
 use crate::reseau::Requetes;
-use crate::state::{DUREE_EXPLOSIONS, sans_feu};
+use crate::state::{DUREE_EXPLOSIONS, StateRes, sans_feu};
 use crate::terrain::Terrain;
-use crate::vue::{Vue, lisse};
+use crate::vue::Vue;
 
 /// Planches d'effets de la publication d'assets.
 pub const CHEMIN: &str = "modeles/effets.p24t";
@@ -916,7 +918,7 @@ fn poser(
     globe: Res<GlobeRes>,
     temps: Res<Time>,
     fenetres: Query<&Window>,
-    soleil: Query<&DirectionalLight, With<crate::app::Soleil>>,
+    soleil: Query<&DirectionalLight, With<crate::rendu::Soleil>>,
     (feux, acces): (Res<Feux>, Res<crate::accessibilite::Accessibilite>),
     mut mats_feu: ResMut<Assets<MatFeu>>,
     mut mats_lueur: ResMut<Assets<MatLueur>>,

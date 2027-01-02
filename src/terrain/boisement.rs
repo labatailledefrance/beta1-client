@@ -13,7 +13,7 @@ use bevy::prelude::*;
 
 use super::maillage::{Cadre, Travail, Travaux, image_grain, mesh, placer};
 use super::{ModelesArbres, Terrain, Tuile};
-use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
 use crate::arbres::{self, Instance, Palier, Tenue};
 use crate::batiments::gravats::Eboulis;
 use crate::grain::Tableau;
@@ -21,6 +21,7 @@ use crate::modeles_arbres::{self, Modeles};
 use crate::relief;
 use crate::rendu::{MatArbre, Saison, Saisons, Vent};
 use crate::saisons;
+use crate::state::StateRes;
 use crate::vue::Vue;
 
 /// Arbres en instances des modèles complets sous cette distance de la caméra au centre

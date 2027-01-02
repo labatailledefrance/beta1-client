@@ -15,8 +15,9 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use beta1_common::geo::{Pos, cap_radians};
-use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, PlateformeVue, TICKS_PER_SECOND, TrainVue, UniteVue};
+use beta1_common::protocol::{AeronefVue, MunitionVue, NavireVue, PlateformeVue, TrainVue, UniteVue};
 
+use crate::horloge::secondes;
 use crate::vol::Suiveur;
 
 /// Retard de l'affichage sur l'horloge du serveur (s) : un état et demi.
@@ -41,46 +42,6 @@ const DANS_L_AXE: (f32, f32) = (15.0, 0.035);
 /// Vivacité du cap et de l'allure dessinés de ce qui vole (rad/s).
 const VIVACITE_CAP: f32 = 6.0;
 const VIVACITE_ALLURE: f32 = 3.0;
-
-/// Horloge du serveur vue du client : décalage entre l'heure locale et celle des
-/// ticks. Comme NTP, on retient le plus petit décalage observé (le paquet le moins
-/// retardé) et on le laisse remonter lentement (dérive des horloges, route plus
-/// longue) : la gigue du réseau ne fait pas bouger l'instant affiché.
-///
-/// En `f64` : la partie dure des mois, et en `f32` une date n'est plus juste qu'au dixième de seconde en deux semaines.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct HorlogeServeur {
-    decalage: Option<f64>,
-}
-
-/// Remontée du décalage vers une réception plus tardive, par état reçu.
-const REMONTEE: f64 = 0.02;
-
-impl HorlogeServeur {
-    /// Un état du `tick` reçu à l'heure locale `local` (s).
-    pub fn recevoir(&mut self, local: f32, tick: u64) {
-        let d = f64::from(local) - secondes(tick);
-        self.decalage = Some(match self.decalage {
-            Some(x) if d >= x => x + (d - x) * REMONTEE,
-            _ => d,
-        });
-    }
-
-    /// Heure du serveur (s, celle des ticks) à l'heure locale `local`.
-    pub fn maintenant(&self, local: f32) -> Option<f64> {
-        self.decalage.map(|x| f64::from(local) - x)
-    }
-
-    /// Âge (s) de l'état du `tick` à l'heure locale `local`.
-    pub fn age(&self, local: f32, tick: u64) -> f32 {
-        self.maintenant(local).map_or(0.0, |m| (m - secondes(tick)) as f32)
-    }
-}
-
-/// Heure du serveur (s) à ce tick.
-pub fn secondes(tick: u64) -> f64 {
-    tick as f64 / TICKS_PER_SECOND as f64
-}
 
 /// Un état reçu : instant (s du serveur), position, cap (rad), hauteur (m).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -400,6 +361,7 @@ impl<K: Ord + Copy> Extrapolation<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::horloge::HorlogeServeur;
     use beta1_common::geo::TileId;
     use beta1_common::protocol::SousVoile;
 

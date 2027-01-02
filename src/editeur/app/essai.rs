@@ -11,12 +11,12 @@ use bevy_egui::egui::{WidgetRect, WidgetType};
 use super::*;
 use crate::accessibilite::Accessibilite;
 use crate::app::essai::{Banc, brest, catalogue, dans_un_fil, ordre, un_endroit};
-use crate::app::{ChargementRes, Mode};
+use crate::chargement::ChargementRes;
 use crate::commandement::tests::BREST;
 use crate::editeur::batiments::DEGATS;
 use crate::editeur::document::SCENARIO_VIDE;
 use crate::editeur::placement;
-use crate::lancement::Lancement;
+use crate::lancement::{Lancement, Mode};
 
 const CTRL: (KeyCode, Key) = (KeyCode::ControlLeft, Key::Control);
 const MAJ: (KeyCode, Key) = (KeyCode::ShiftLeft, Key::Shift);

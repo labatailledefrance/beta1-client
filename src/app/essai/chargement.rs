@@ -3,8 +3,12 @@
 
 use super::rupture::{a_l_ecran, couper, dit};
 use super::*;
-use crate::donnees::{POLICE, POLICE_DYSLEXIE, POLICE_TEXTE, POLICE_TITRE};
-use crate::lancement::RETOUR_MENU;
+use crate::carte::tuiles::CarteRes;
+use crate::chargement::ChargementRes;
+use crate::donnees::{DonneesRes, POLICE, POLICE_DYSLEXIE, POLICE_TEXTE, POLICE_TITRE};
+use crate::lancement::{Mode, RETOUR_MENU, ServeurRes};
+use crate::ouverture::ecran::OuvertureRes;
+use crate::polices::{Police, Polices};
 
 /// Une partie dans Brest, sur des données que le serveur sert selon `humeur`, accueillie par le serveur de jeu. Rien sans
 /// le jeu d'essai.

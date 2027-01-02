@@ -22,11 +22,11 @@ use beta1_common::protocol::{Consigne, Forme, Largage, Obus, Patrouille, RAYON_M
 
 use super::{SourisSurInterface, Toast, envoyer};
 use crate::annonces::Annoncer;
-use crate::app::{GlobeRes, SelectionRes, Sous, StateRes, VueRes, sous};
+use crate::app::{GlobeRes, SelectionRes, Sous, VueRes, sous};
 use crate::options::Action;
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::ConnectionStatus;
+use crate::state::{ConnectionStatus, StateRes};
 use crate::terrain::Terrain;
 use crate::transport::ALarguer;
 

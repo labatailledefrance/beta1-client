@@ -61,6 +61,20 @@ pub fn duree(s: f32) -> String {
     }
 }
 
+/// Interpolation douce de 0 (x ≤ a) à 1 (x ≥ b).
+pub fn lisse(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Hachage d'un identifiant (splitmix64) : la graine d'un bâtiment.
+pub fn hacher(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

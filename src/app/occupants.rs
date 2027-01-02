@@ -12,6 +12,7 @@ use beta1_common::affichage::sieges::Siege;
 use super::dessin::modele_unite;
 use super::*;
 use crate::fantassins::{FantassinsRes, Geste, PoseFantassin, PosesFantassins};
+use crate::state::StateRes;
 use crate::vehicules::{LOIN, PoseVehicule, PosesVehicules};
 
 /// Les places occupées, chacune avec le rang de son passager : celles de l'équipage (`None`), s'il en a encore un, puis

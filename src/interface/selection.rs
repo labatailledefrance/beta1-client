@@ -18,6 +18,7 @@ use crate::encyclopedie::{Entree, Rubrique, entree};
 use crate::fumee::Foyers;
 use crate::organigramme::arbre::Noeud;
 use crate::renvois;
+use crate::state::StateRes;
 use crate::symboles::{Symbole, Symboles};
 use crate::terrain::Terrain;
 use beta1_common::catalogue::IdCommandement;
@@ -204,7 +205,7 @@ pub(super) fn selection(
             }
             return;
         }
-        let des_armes = |nom: &str| renvois::de_l_arme(s.catalogue.as_ref()?, sel.textes.as_ref()?, nom);
+        let des_armes = |nom: &str| renvois::de_l_arme(s.catalogue.as_ref()?, s.textes.as_ref()?, nom);
         en_tete(p, &m, &symboles, &des_armes);
         hierarchie(p, &m.hierarchie);
         m.controles.iter().for_each(|c| verrou::ligne(p, c));
@@ -437,7 +438,7 @@ fn modele(
     terrain: &Terrain,
     commune: impl FnOnce(Pos) -> Option<String>,
 ) -> (ModeleSelection, Option<(&'static str, String)>) {
-    let textes = sel.textes.clone().unwrap_or_default();
+    let textes = s.textes.clone().unwrap_or_default();
     let c = s.catalogue.as_ref();
     let mots = Mots { catalogue: c, textes: &textes };
     let (unites, aeronefs) = (sel.connues.unites(&s.unites), sel.connues.aeronefs(&s.aeronefs));

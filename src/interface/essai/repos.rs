@@ -15,6 +15,7 @@ use crate::accessibilite::Accessibilite;
 use crate::accostages::Accostages;
 use crate::carte_lieux::CarteLieux;
 use crate::options::Graphismes;
+use crate::state::StateRes;
 
 /// Images suivies dans une situation : ce que le temps seul change (l'heure, un compte à rebours) ne change pas à la
 /// plupart d'entre elles.

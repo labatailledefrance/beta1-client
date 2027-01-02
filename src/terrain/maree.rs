@@ -6,8 +6,9 @@ use beta1_common::marees::{Arguments, Marees};
 use bevy::prelude::*;
 
 use super::Terrain;
-use crate::app::{StateRes, VueRes};
+use crate::app::VueRes;
 use crate::relief::MER;
+use crate::state::StateRes;
 
 /// La mer dessinée ne descend pas plus près (m) du fond des tiles qui n'ont pas de relief : il se découvrirait.
 const MARGE: f32 = 0.1;

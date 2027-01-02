@@ -19,6 +19,7 @@ use crate::fantassins::{DEFAUT, Geste, PoseFantassin};
 use crate::liseres;
 use crate::mesure::chronometrer;
 use crate::selection::{RAYON_VEHICULE, rayon_vehicule};
+use crate::state::ClientState;
 use crate::vehicules::{PoseVehicule, SITE_TIR};
 
 /// Ce qu'il faut savoir pour dessiner les unités, le même pour toutes.

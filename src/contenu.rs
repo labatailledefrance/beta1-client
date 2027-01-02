@@ -15,9 +15,9 @@ use crate::commandement::{self, Contenant, Fiche, Occupant, etat_sante};
 use crate::edifice::{self, Edifice, Monde};
 use crate::nombres::{milliers, precise};
 use crate::organigramme::Organigramme;
-use crate::production::{Cle, Site};
+use crate::production::Site;
 use crate::renvois;
-use crate::state::ClientState;
+use crate::state::{Cle, ClientState};
 
 /// Au plus tant d'unités à bord : leurs formations se montrent dépliées.
 const DEPLIEES: usize = 40;
@@ -361,7 +361,7 @@ struct Bord {
 /// Le porteur `n`, s'il peut avoir quelqu'un ou quelque chose à bord.
 fn porteur(s: &ClientState, sel: &SelectionRes, n: u32) -> Option<Bord> {
     let c = s.catalogue.as_ref()?;
-    let textes = sel.textes.as_ref()?;
+    let textes = s.textes.as_ref()?;
     if let Some(u) = sel.connues.unites(&s.unites).iter().find(|u| u.numero == n) {
         let v = c.unites().get(usize::from(u.genre))?.vehicule.as_ref()?;
         let nom = textes.nom_unite(c, u.genre);

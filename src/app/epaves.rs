@@ -7,6 +7,7 @@ use beta1_common::protocol::EpaveVue;
 
 use super::dessin::{Modeles, modele_de};
 use super::*;
+use crate::state::ClientState;
 use crate::vehicules::{EPAVE, PoseVehicule};
 
 /// Au-delà de cette distance (m) du point visé, une épave ne se dessine pas.

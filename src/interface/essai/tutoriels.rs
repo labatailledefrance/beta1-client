@@ -7,6 +7,7 @@ use crate::interface::tutoriels::films::Films;
 use crate::interface::tutoriels::lecture::Lecture;
 use crate::interface::tutoriels::scene::{Anime, Scene};
 use crate::interface::tutoriels::{BoutonTutoriels, Clic, Liste, Racine};
+use crate::state::StateRes;
 use crate::tutoriels::du_menu;
 
 fn lecture(b: &Banc) -> Lecture {

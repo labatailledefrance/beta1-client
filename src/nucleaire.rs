@@ -53,11 +53,12 @@ use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::nucleaire::{self, Explosion};
 
-use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
+use crate::nombres::lisse;
 use crate::rendu::Souffle;
+use crate::state::StateRes;
 use crate::terrain::Terrain;
 use crate::volumes::{NUEES, Nuee, Volumes, demi_flottant};
-use crate::vue::lisse;
 
 /// Âge (s) au-delà duquel une explosion n'est plus dessinée (le nuage s'est dissipé).
 const VIE: f32 = 3600.0;
@@ -406,11 +407,11 @@ fn dessinees(detonations: &[Detonation], horloge: f64, centre: Option<Pos>) -> V
 fn declencher(
     temps: Res<Time>,
     state: Res<StateRes>,
-    chargement: Res<crate::app::ChargementRes>,
+    chargement: Res<crate::chargement::ChargementRes>,
     vue: Res<VueRes>,
     mut toast: MessageWriter<crate::annonces::Annonce>,
-    carte_res: Res<crate::app::CarteRes>,
-    (ex, jeu): (Res<crate::app::Extrapolees>, Res<crate::app::TempsDuJeu>),
+    carte_res: Res<crate::carte::tuiles::CarteRes>,
+    (ex, jeu): (Res<crate::app::Extrapolees>, Res<crate::state::TempsDuJeu>),
     mut n: ResMut<Nucleaire>,
 ) {
     // Carte des feux recalculée par le client, sauf si `LBDF_P27_FEUX` en donne une.
@@ -423,7 +424,7 @@ fn declencher(
                     .borrow_mut()
                     .entry((x, y))
                     .or_insert_with(|| {
-                        crate::app::tuile_prechargee(&carte_res, NIVEAU_CARTE, t).map(std::sync::Arc::new)
+                        crate::carte::tuiles::tuile_prechargee(&carte_res, NIVEAU_CARTE, t).map(std::sync::Arc::new)
                     })
                     .clone()
             };
@@ -475,7 +476,7 @@ fn declencher(
         let mut cale = false;
         for d in &mut n.detonations {
             let Some(tick) = d.tick else { continue };
-            let voulu = h - (serveur - crate::extrapolation::secondes(tick));
+            let voulu = h - (serveur - crate::horloge::secondes(tick));
             if (d.debut - voulu).abs() > 0.25 {
                 info!("P-27 : explosion du tick {tick} recalée de {:.1} s sur l'heure du serveur", voulu - d.debut);
                 d.debut = voulu;

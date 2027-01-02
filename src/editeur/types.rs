@@ -14,7 +14,8 @@ use bevy::prelude::{Res, ResMut, Resource, info};
 use super::batiments::degats;
 use super::document::{Detail, Objet, Stocks};
 use super::placement::ECART_FORMATION;
-use crate::app::{StateRes, modele_de};
+use crate::app::modele_de;
+use crate::state::StateRes;
 use crate::textes::Textes;
 
 /// Ce que l'éditeur sait d'un type d'unité du catalogue.

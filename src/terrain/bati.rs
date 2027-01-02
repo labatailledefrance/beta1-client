@@ -21,13 +21,14 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use super::bati_detail::{self, Details, Entites};
 use super::maillage::{Cadre, Travail, Travaux, mesh};
 use super::{Effondrement, Terrain, Tuile};
-use crate::app::{CameraPrincipale, StateRes, VueRes};
+use crate::app::{CameraPrincipale, VueRes};
 use crate::batiments::gravats::{CaseTile, Eboulis};
 use crate::batiments::{self, Bati, MORCEAUX, Montre, detail};
 use crate::nucleaire::{Detonation, Nucleaire};
 use crate::point_zero::Traces;
 use crate::relief::{self, Sol};
 use crate::rendu::{Eclairable, Facade, MatBatiment};
+use crate::state::StateRes;
 use crate::vue::Vue;
 
 /// Niveau de relief le moins fin qui porte tous les bâtiments (jusqu'à 7 km) ; le bâti

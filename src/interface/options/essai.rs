@@ -6,7 +6,7 @@ use super::*;
 use crate::app::essai::{Banc, catalogue, dans_un_fil};
 use crate::calques::Calques;
 use crate::interface::gabarit::couche;
-use crate::lancement::Lancement;
+use crate::lancement::{Lancement, Mode};
 use crate::options::elements::{ECHELLE, Masquage};
 
 fn menu(b: &Banc) -> &Menu {

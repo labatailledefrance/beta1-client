@@ -7,7 +7,8 @@ use bevy::prelude::*;
 use super::{
     Cle, FANTOME_BLEU, FANTOME_ROUGE, ModelesConstructions, Pose, nom_modele, poser_element, remblaye, transform,
 };
-use crate::app::{StateRes, VueRes};
+use crate::app::VueRes;
+use crate::state::StateRes;
 
 /// Un fantôme montré.
 #[derive(Clone, Copy)]

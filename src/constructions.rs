@@ -38,7 +38,7 @@ use beta1_common::emprise::{Emprise, genent};
 use beta1_common::geo::{Pos, TileId, cap_radians};
 use beta1_common::protocol::{BATIE, ConstructionVue, RefusChantier};
 
-use crate::app::{CameraPrincipale, DonneesRes, GlobeRes, Mode, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, VueRes};
 use crate::charte::{AMI, PAPIER, ZOMBIE};
 use crate::interface::Affichage;
 use crate::modeles_vehicules::{self, Modeles};
@@ -64,6 +64,9 @@ pub(crate) mod pose;
 mod remblai;
 pub(crate) mod sommets;
 
+use crate::donnees::DonneesRes;
+use crate::lancement::Mode;
+use crate::state::StateRes;
 pub use etat::Ouvrage;
 pub(crate) use etat::{EN_TRAVAUX, avance, barre, cause_blocage, de_terre, etat_ouvrage};
 pub(crate) use largage::{PlateformesPosees, afficher_plateformes, voiles_en_vol};

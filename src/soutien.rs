@@ -9,18 +9,13 @@ use std::ops::AddAssign;
 use bevy::prelude::*;
 
 use beta1_common::catalogue::Electrique;
-use beta1_common::geo::{Pos, cap_radians};
+use beta1_common::geo::Pos;
 use beta1_common::protocol::{C_A_SEC, C_EN_SERVICE, C_INSTALLATION, C_SANS_COURANT};
 
-use crate::app::StateRes;
 use crate::calques::{Calques, Couche};
 use crate::charte::{AMI, KO};
 use crate::etiquettes::{Noeuds, Regard, SorteEtiquettes, Toit};
-use crate::lueurs::{Lueur, Sorte};
-use crate::state::ClientState;
-
-/// Tête du mât, d'après son modèle (m) : devant le pied, et au-dessus du sol.
-const TETE: Vec3 = Vec3::new(0.7, 0.0, 6.6);
+use crate::state::{ClientState, StateRes};
 
 /// Ce que fait une installation, en mots, et si quelque chose lui manque ; rien quand elle n'a rien à faire.
 pub(crate) fn dire(e: Electrique, drapeaux: u8) -> Option<(&'static str, bool)> {
@@ -57,17 +52,17 @@ impl Fait {
 }
 
 /// Une installation électrique reçue, qui fait quelque chose ou à qui il manque quelque chose.
-struct Installation {
-    numero: u32,
-    pos: Pos,
-    cap: u8,
-    drapeaux: u8,
-    genre: Electrique,
+pub(crate) struct Installation {
+    pub(crate) numero: u32,
+    pub(crate) pos: Pos,
+    pub(crate) cap: u8,
+    pub(crate) drapeaux: u8,
+    pub(crate) genre: Electrique,
     /// Hauteur de sa construction (m).
     hauteur: f32,
 }
 
-fn installations(s: &ClientState) -> impl Iterator<Item = Installation> + '_ {
+pub(crate) fn installations(s: &ClientState) -> impl Iterator<Item = Installation> + '_ {
     let toutes = s.constructions.iter().flat_map(|(tile, l)| l.iter().map(move |c| (*tile, c)));
     toutes.filter(|(_, c)| c.drapeaux & C_INSTALLATION != 0).filter_map(|(tile, c)| {
         let t = s.catalogue.as_ref()?.constructions().get(usize::from(c.genre))?;
@@ -116,21 +111,6 @@ fn etiqueter((state, calques, regard): (Res<StateRes>, Res<Calques>, Regard), mu
     }
 }
 
-/// Projecteurs allumés : le serveur les dit en service.
-pub(crate) fn projecteurs(s: &ClientState) -> impl Iterator<Item = Lueur> + '_ {
-    installations(s).filter_map(|i| {
-        let Electrique::Eclairage(e) = i.genre else { return None };
-        let cap = Quat::from_rotation_z(cap_radians(i.cap));
-        (i.drapeaux & C_EN_SERVICE != 0).then(|| Lueur {
-            sorte: Sorte::Projecteur,
-            numero: i.numero,
-            pos: i.pos,
-            source: cap * TETE,
-            rayon: e.rayon,
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use beta1_common::catalogue::{Eclairage, GroupeElectrogene, IdRessource, TraitementEau, TypeConstruction};
@@ -138,6 +118,7 @@ mod tests {
 
     use super::*;
     use crate::constructions::tests::{ICI, catalogue_de, types};
+    use crate::lueurs::{TETE, projecteurs};
 
     const GROUPE: Electrique =
         Electrique::Groupe(GroupeElectrogene { ressource: IdRessource(0), par_heure: 20.0, rayon: 300.0 });

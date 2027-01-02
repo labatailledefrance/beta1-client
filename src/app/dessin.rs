@@ -6,18 +6,18 @@ use beta1_common::protocol::Patrouille;
 
 #[allow(unused_imports)]
 use super::*;
+use crate::densite::ECHELLE_FOULE;
 use crate::houle::{Flottement, Houle};
+use crate::lancement::Mode;
 use crate::liseres;
 use crate::mesure::chronometrer;
+use crate::nombres::lisse;
+use crate::state::{ClientState, StateRes, TempsDuJeu};
 use crate::vehicules::VITESSE_ROTOR;
 use crate::vol::{self, Plafond};
-use crate::vue::lisse;
 
 /// Rayon de l'anneau aux pieds d'un zombie qui chasse, et d'un soldat qui n'est pas choisi (m).
 pub(super) const ANNEAU_PIEDS: f32 = 0.6;
-
-/// Au-delà de cette échelle (m par pixel), plus de zombies individuels : la densité partout.
-pub(super) const ECHELLE_FOULE: f32 = 5.0;
 
 /// Mitrailleuse de sabord d'un hélicoptère : à cette distance de son axe et à cette hauteur
 /// au-dessus de ses roues (m), celles du NH90.
@@ -119,7 +119,7 @@ pub(crate) fn extrapoler(
         horloge.recevoir(maintenant, tick);
     }
     // Heure du serveur, sans la gigue du réseau ; avant tout état, celle du dernier tick.
-    let serveur = horloge.maintenant(maintenant).unwrap_or(crate::extrapolation::secondes(tick));
+    let serveur = horloge.maintenant(maintenant).unwrap_or(crate::horloge::secondes(tick));
     unites.extrapolation.avancer(serveur);
     aeronefs.0.extrapolation.avancer(serveur);
     trains.0.avancer(serveur);
@@ -283,7 +283,7 @@ pub(super) fn dessiner(
     let vide = SelectionRes::default();
     let sel = if calques.film() { &vide } else { &*sel };
     // Heure du serveur (s), sans la gigue du réseau : les projectiles avancent image par image.
-    let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(crate::extrapolation::secondes(state.0.tick_unites));
+    let serveur = ex.horloge.maintenant(jeu.0).unwrap_or(crate::horloge::secondes(state.0.tick_unites));
     let a_terre = super::unites::Unites {
         v,
         relief,
@@ -388,7 +388,7 @@ pub(super) fn dessiner_tirs(
         }
         let dir = (vers - depart) / longueur;
         // Chemin parcouru depuis le départ du coup, à l'heure du serveur.
-        let age = ((serveur - crate::extrapolation::secondes(*recu)) as f32).max(0.0);
+        let age = ((serveur - crate::horloge::secondes(*recu)) as f32).max(0.0);
         let tete = age * m.vitesse;
         let trainee = (m.vitesse * TRAINEE).clamp(1.5, 40.0);
         if tete - trainee > longueur {
@@ -429,7 +429,7 @@ pub(crate) struct Extrapolees {
     pub(super) aeronefs: HorlogeAeronefs,
     pub(super) trains: Attelages,
     /// Horloge du serveur : l'âge des états sans la gigue du réseau.
-    pub(super) horloge: crate::extrapolation::HorlogeServeur,
+    pub(super) horloge: crate::horloge::HorlogeServeur,
     /// Écart dessiné des aéronefs, des munitions et des plateformes à leur hauteur au-dessus du
     /// sol (m) : ils volent au-dessus de leur plafond, pas du sol sous eux ([`crate::vol`]).
     pub(super) ecarts: BTreeMap<u32, f32>,

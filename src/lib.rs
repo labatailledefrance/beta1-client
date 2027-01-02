@@ -205,6 +205,8 @@ mod foule;
 /// Obus éclairants et leurs fusées ouvertes.
 mod fusees;
 pub mod grondement;
+/// Heure du serveur, estimée en continu entre deux ticks.
+mod horloge;
 /// Houle : la surface de la mer, au processeur et au shader.
 mod houle;
 /// Icônes de l'interface, depuis la publication d'assets.
@@ -243,6 +245,8 @@ mod pixel;
 /// Places libres au-dessus des véhicules, tant qu'on choisit où embarquer.
 mod places;
 mod plein_ecran;
+/// Polices de l'interface, demandées avant tout le reste.
+mod polices;
 /// Ce que chaque port peut recevoir, sur la carte.
 mod ports;
 /// Toutes les unités sur la carte et le globe (C-02).
@@ -264,6 +268,8 @@ mod securite;
 mod sillage;
 mod sons;
 mod soutien;
+/// Unités suivies par l'interface : leur itinéraire se demande au serveur.
+mod suivi;
 mod terrain;
 mod trains;
 mod transport;
@@ -281,7 +287,7 @@ const USAGE: &str = "usage : labatailledefrance [--editeur [scenario.toml]]";
 pub fn lancer() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let code = match args.next() {
-        Some(a) if a == editeur::ARGUMENT => editeur::lancer(args.next().map(std::path::PathBuf::from)),
+        Some(a) if a == crate::lancement::ARGUMENT => editeur::lancer(args.next().map(std::path::PathBuf::from)),
         Some(a) if a == "-h" || a == "--help" || a == "--aide" => {
             println!("{USAGE}");
             std::process::ExitCode::SUCCESS

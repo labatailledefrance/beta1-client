@@ -27,12 +27,12 @@ use beta1_common::protocol::{AlerteVue, EpaveVue, GenreAlerte, Priorite, RaisonP
 
 use super::gabarit::Gabarit;
 use super::{BANDEAU, Suivi, Toast, panneau};
-use crate::app::{SelectionRes, StateRes};
+use crate::app::SelectionRes;
 use crate::carte_lieux::CarteLieux;
 use crate::charte::*;
 use crate::communes::CommunesRes;
 use crate::options::elements::Element;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::textes::Textes;
 
 /// Alertes affichées au plus ; les autres sont comptées.
@@ -276,12 +276,8 @@ struct Noms<'a> {
 type Carte<'w> = (Option<Res<'w, CommunesRes>>, Option<Res<'w, CarteLieux>>);
 
 impl<'a> Noms<'a> {
-    fn new(sel: &'a SelectionRes, (communes, lieux): &'a Carte) -> Noms<'a> {
-        Noms {
-            textes: sel.textes.as_ref(),
-            communes: communes.as_ref().and_then(|c| c.lues()),
-            lieux: lieux.as_deref(),
-        }
+    fn new(s: &'a ClientState, (communes, lieux): &'a Carte) -> Noms<'a> {
+        Noms { textes: s.textes.as_ref(), communes: communes.as_ref().and_then(|c| c.lues()), lieux: lieux.as_deref() }
     }
 }
 
@@ -330,8 +326,8 @@ fn en_mots(s: &ClientState, Noms { textes, communes, lieux }: Noms, (g, n, pos):
 }
 
 /// Dit au joueur qu'un de ses ordres n'a pas été pris, et pourquoi (H-02).
-pub(super) fn dire_perdu(mut lus: MessageReader<crate::app::OrdrePerdu>, mut toast: ResMut<Toast>) {
-    let Some(crate::app::OrdrePerdu(raison)) = lus.read().last() else { return };
+pub(super) fn dire_perdu(mut lus: MessageReader<crate::state::liaison::OrdrePerdu>, mut toast: ResMut<Toast>) {
+    let Some(crate::state::liaison::OrdrePerdu(raison)) = lus.read().last() else { return };
     let texte = match raison {
         RaisonPerdu::Debit => "Trop d'ordres à la fois : réessayez dans quelques secondes",
         RaisonPerdu::Charge => "Serveur surchargé : réessayez dans quelques secondes",
@@ -345,7 +341,7 @@ const REUNION: f32 = 2.0;
 
 /// Dit au joueur quels aéronefs n'exécutent pas son ordre, et pourquoi (B-07).
 pub(super) fn dire_vols(
-    mut lus: MessageReader<crate::app::VolsRefuses>,
+    mut lus: MessageReader<crate::state::liaison::VolsRefuses>,
     (state, sel, temps): (Res<StateRes>, Res<SelectionRes>, Res<Time>),
     mut recents: Local<Vec<(f32, (u32, RefusVol))>>,
     mut toast: ResMut<Toast>,
@@ -357,7 +353,7 @@ pub(super) fn dire_vols(
     recents.retain(|x| maintenant - x.0 < REUNION);
     recents.extend(lus.read().flat_map(|m| m.0.iter().map(move |x| (maintenant, *x))));
     let s = &state.0;
-    let (textes, aeronefs) = (sel.textes.clone().unwrap_or_default(), sel.connues.aeronefs(&s.aeronefs));
+    let (textes, aeronefs) = (s.textes.clone().unwrap_or_default(), sel.connues.aeronefs(&s.aeronefs));
     let en_vue = |n: u32| aeronefs.iter().find(|a| a.numero == n).zip(s.catalogue.as_ref());
     let nom = |n: u32| {
         let de_pres = en_vue(n).map(|(a, c)| textes.nom_aeronef(c, a.genre));
@@ -535,7 +531,7 @@ pub(super) fn journal(
     clavier: Res<ButtonInput<KeyCode>>,
     touches: Res<crate::options::Touches>,
     mut j: ResMut<Journal>,
-    (sel, mut choisir, mut suivi): (Res<SelectionRes>, MessageWriter<crate::app::Choisir>, ResMut<Suivi>),
+    (mut choisir, mut suivi): (MessageWriter<crate::app::Choisir>, ResMut<Suivi>),
     (vue, mut viser): (Res<crate::app::VueRes>, MessageWriter<crate::app::Viser>),
     bouton: Query<&RelativeCursorPosition, With<BoutonJournal>>,
     clics: Query<(&ClicJournal, &RelativeCursorPosition)>,
@@ -546,7 +542,7 @@ pub(super) fn journal(
     mut fait: Local<Option<PageFaite>>,
 ) {
     let s = &state.0;
-    let noms = Noms::new(&sel, &carte);
+    let noms = Noms::new(&state.0, &carte);
     let tenu = j.bypass_change_detection();
     tenu.noter(&s.alertes, s.tick_unites);
     tenu.nommer(|e| nom_vise(s, noms.textes, (e.genre, e.unite)).map(|nom| format!("{} · {nom}", genre(e.genre))));
@@ -676,7 +672,6 @@ pub(super) fn liste(
     mut commands: Commands,
     state: Res<StateRes>,
     souris: Res<ButtonInput<MouseButton>>,
-    sel: Res<SelectionRes>,
     mut aller: Aller,
     boutons: Query<(&BoutonAlerte, &RelativeCursorPosition)>,
     mut panneau: Query<&mut Node, With<PanneauAlertes>>,
@@ -690,7 +685,7 @@ pub(super) fn liste(
     {
         aller.vers(b.0);
     }
-    let noms = Noms::new(&sel, &carte);
+    let noms = Noms::new(&state.0, &carte);
     let mots = |a: &AlerteVue| en_mots(s, noms, (a.genre, a.unite, a.pos));
     let mut voulues = lignes(&s.alertes, s.tick_unites, place.alertes, mots);
     aller_aux_epaves(&mut voulues.0, &s.epaves);

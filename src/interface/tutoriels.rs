@@ -12,12 +12,11 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::menu::AuMenu;
 use super::{Bloque, defilement};
-use crate::app::StateRes;
 use crate::charte::*;
 use crate::cinema::Cinema;
 use crate::options::reglages::ReglerTouche;
 use crate::options::{Action, Touches};
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::tutoriels::{colle, du_menu, mots, nom_touche};
 
 pub(super) mod films;

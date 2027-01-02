@@ -19,11 +19,11 @@ use super::{
     chaine, emprise_refusee, pistes, placer_avec, ponts, sous_voisins, valider_ligne_sur, vues,
 };
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{GlobeRes, SelectionRes, StateRes, VueRes, point_sous};
+use crate::app::{GlobeRes, SelectionRes, VueRes, point_sous};
 use crate::crateres;
 use crate::interface::{Affichage, SourisSurInterface};
 use crate::reseau::Connection;
-use crate::state::{ClientState, ConnectionStatus};
+use crate::state::{ClientState, ConnectionStatus, StateRes};
 use crate::terrain::Terrain;
 
 /// Rayon où l'on cherche les tronçons des pistes sommaires qui serviraient un emplacement d'avion (m).
@@ -349,7 +349,7 @@ fn envoyer(
     if !demontage.into_iter().chain(messages).all(|b| connexion.send(&b)) {
         return None;
     }
-    let textes = sel.textes.as_ref();
+    let textes = monde.state.textes.as_ref();
     let nom = || {
         let sans_texte = || format!("construction {}", premier.genre);
         textes.map_or_else(sans_texte, |x| x.nom_construction(monde.catalogue, premier.genre))

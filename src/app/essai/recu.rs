@@ -7,7 +7,10 @@ use beta1_common::protocol::{EtatItineraire, ItineraireVue, RaisonPerdu, RefusVo
 
 use super::rupture::{a_l_ecran, couper};
 use super::*;
-use crate::state::Rupture;
+use crate::lancement::Mode;
+use crate::reseau::Rupture;
+use crate::state::liaison::{OrdrePerdu, VolsRefuses};
+use crate::state::{ClientState, StateRes};
 
 /// Une partie ouverte, avec un groupe, un hélicoptère et deux navires.
 fn partie() -> Banc {

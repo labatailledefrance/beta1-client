@@ -32,7 +32,7 @@ use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::input::touch::TouchPhase;
 use bevy::log::LogPlugin;
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
+use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureFormat};
 use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue};
 use bevy::render::settings::RenderCreation;
 use bevy::render::{RenderApp, RenderPlugin};
@@ -52,15 +52,22 @@ use beta1_common::protocol::{
 use super::*;
 use crate::batiments::Bati;
 use crate::calques::{Calques, Couche};
+use crate::chargement::ChargementRes;
 use crate::cinema::Cinema;
 use crate::cinema::realisateur::Realisateur;
 use crate::commandement::tests::{BREST, avec_navires, n, u};
+use crate::donnees::DonneesRes;
 use crate::interface::menu::essai::voile;
+use crate::lancement::{Etat, Mode, ServeurRes};
 use crate::options::{Action, Touches};
+use crate::ouverture::ecran::{Ouverture, OuvertureRes};
 use crate::pavillons::Pavillons;
+use crate::polices::{Police, Polices};
+use crate::reseau::NetEvent;
 use crate::selection::tests::{EN_ETAT, nh90};
-use crate::state::sans_feu;
+use crate::state::{StateRes, TempsDuJeu, sans_feu};
 use crate::vehicules::VehiculesRes;
+use bevy::tasks::block_on;
 
 /// Images attendues au plus, de 10 ms chacune, pour qu'un pipeline soit fait.
 const PATIENCE: u32 = 1000;
@@ -512,7 +519,7 @@ impl Banc {
         self.commencer();
         let empreinte = crate::lancement::empreinte_locale();
         let etat = format!(r#"{{"format": 1, "empreinte": "{empreinte}", "scenario": "{scenario}"}}"#);
-        let etat = crate::lancement::Etat::lire(etat.as_bytes()).unwrap();
+        let etat = Etat::lire(etat.as_bytes()).unwrap();
         self.app.world_mut().resource_mut::<ServeurRes>().etat = Some(Ok((etat, 1)));
         self.derouler(messages, "une vraie partie");
         self.images(5, "une vraie partie");

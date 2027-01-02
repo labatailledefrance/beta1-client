@@ -13,7 +13,9 @@ use beta1_common::geo::{Pos, TileId};
 use beta1_common::pont::{self, Dessous};
 
 use super::{Placement, PoseConstruction, PosesConstructions, RAYON_DESSIN, Teinte, Vue, vues};
-use crate::app::{Mode, StateRes, VueRes};
+use crate::app::VueRes;
+use crate::lancement::Mode;
+use crate::state::StateRes;
 use crate::tabliers::Tablier;
 use crate::terrain::Terrain;
 use crate::terrain::tabliers::TabliersReleves;

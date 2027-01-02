@@ -4,13 +4,13 @@
 use bevy::prelude::*;
 
 use super::Affichage;
-use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, GlobeRes, SelectionRes, VueRes};
 use crate::charte::PAPIER;
 use crate::commandement::distance;
 use crate::nombres::duree;
 use crate::positions::Planche;
 use crate::selection::Selection;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes};
 use crate::territoires::NOMS;
 
 /// Rayon du cercle posé sur le but d'une traversée, en pixels.

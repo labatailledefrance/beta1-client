@@ -4,11 +4,22 @@
 //! reste se lit sous ces chemins et se garde en cache sans expiration.
 //!
 //! Logique pure (lecture, validation, ligne d'état), testée en natif ; les
-//! requêtes HTTP sont dans `reseau`.
+//! demandes et leur réception sont dans `reception`, les requêtes HTTP dans `reseau`.
+
+pub(crate) mod reception;
 
 use beta1_common::asset::{Place, modele_du_chemin};
 use beta1_common::index::NationalIndex;
+use bevy::prelude::{Message, Resource};
 use serde::Deserialize;
+
+/// Données reçues du serveur de données, et l'erreur qui empêche de finir.
+#[derive(Resource, Default)]
+pub(crate) struct DonneesRes(pub(crate) EtatDonnees);
+
+/// Masque des terres reçu du serveur de données : la caméra en pose le globe.
+#[derive(Message, Debug, Clone)]
+pub struct MondeRecu(pub beta1_common::monde::Monde);
 
 /// URL des publications courantes (sur le serveur de données).
 pub const URL_PUBLICATIONS: &str = "/publications.json";

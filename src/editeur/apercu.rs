@@ -12,7 +12,8 @@ use bevy::prelude::*;
 use super::app::Edition;
 use super::batiments::{changements, etats, objet_de};
 use super::document::{Document, Id};
-use crate::app::{ModifierEtat, StateRes};
+use crate::state::StateRes;
+use crate::state::liaison::ModifierEtat;
 use crate::terrain::{Retoucher, Terrain};
 
 /// Ce que montre le monde.

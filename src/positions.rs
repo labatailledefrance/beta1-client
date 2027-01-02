@@ -17,18 +17,17 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use beta1_common::affichage::Affichage;
-use beta1_common::catalogue::Catalogue;
 use beta1_common::geo::Pos;
 use beta1_common::geodesie::{self, Geo};
-use beta1_common::protocol::{PositionVue, Sorte, U_MORDUE};
+use beta1_common::protocol::{Sorte, U_MORDUE};
 
-use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, StateRes, VueRes};
+use crate::app::{CameraPrincipale, Extrapolees, GlobeRes, SelectionRes, VueRes};
 use crate::charte::{CUIVRE, PAPIER, texte};
 use crate::globe::Globe;
 use crate::interface::echelons::{Cran, Reunion};
 use crate::options::elements::{Element, facteur};
-use crate::symboles::{Symbole, Symboles};
+use crate::state::StateRes;
+use crate::symboles::{Symbole, Symboles, symbole};
 use crate::vue::Vue;
 
 pub mod echelons;
@@ -109,16 +108,6 @@ fn rang(s: Symbole) -> u8 {
         Symbole::Chef => 2,
         Symbole::Mitrailleur => 1,
         Symbole::Infanterie | Symbole::Munition => 0,
-    }
-}
-
-/// Symbole d'une position, d'après le catalogue et l'affichage du serveur.
-pub fn symbole(catalogue: Option<&Catalogue>, affichage: Option<&Affichage>, p: &PositionVue) -> Symbole {
-    match p.sorte {
-        Sorte::Navire => Symbole::Navire,
-        Sorte::Train => Symbole::Train,
-        Sorte::Aeronef => Symbole::aeronef(catalogue, affichage, p.genre),
-        Sorte::Unite => Symbole::unite(catalogue, affichage, p.genre),
     }
 }
 
@@ -207,7 +196,7 @@ impl Plugin for PositionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<IconesCarte>().init_resource::<echelons::Echelons>().add_systems(
             Update,
-            (calculer, afficher).chain().in_set(crate::etapes::EtapeImage::Scene).run_if(crate::app::jeu_ouvert),
+            (calculer, afficher).chain().in_set(crate::etapes::EtapeImage::Scene).run_if(crate::chargement::jeu_ouvert),
         );
     }
 }
@@ -222,7 +211,7 @@ pub fn calculer(
     ex: Res<Extrapolees>,
     fenetres: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<CameraPrincipale>>,
-    (sel, cran, par, temps): (Res<SelectionRes>, Res<Cran>, Res<Reunion>, Res<Time>),
+    (cran, par, temps): (Res<Cran>, Res<Reunion>, Res<Time>),
     mut echelons: ResMut<echelons::Echelons>,
     mut icones: ResMut<IconesCarte>,
 ) {
@@ -248,7 +237,7 @@ pub fn calculer(
     };
     let tick = s.tick.unwrap_or_default();
     let reunion = REUNION * crate::accessibilite::echelle_de(Element::Icones);
-    echelons.tenir(s, sel.textes.as_ref(), (cran.0, par.0), temps.elapsed_secs());
+    echelons.tenir(s, s.textes.as_ref(), (cran.0, par.0), temps.elapsed_secs());
     if echelons.reunissent() {
         let ou = |a: &echelons::Ancre| {
             a_l_ecran(match *a {
@@ -389,6 +378,7 @@ fn afficher(
 mod tests {
     use super::*;
     use beta1_common::geo::TileId;
+    use beta1_common::protocol::PositionVue;
 
     const BREST: Pos = Pos { tile: TileId { ix: 146, iy: 6839 }, local: [0.0, 0.0] };
 

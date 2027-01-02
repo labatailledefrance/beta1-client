@@ -17,14 +17,14 @@ use super::monde::pointilles;
 use super::saisie::SaisieOrdre;
 use super::{Affichage, SourisSurInterface, envoyer, formation_choisie};
 use crate::annonces::{Annonce, Annoncer};
-use crate::app::{Extrapolees, GlobeRes, PIXELS_CLIC, SelectionRes, StateRes, VueRes, point_sous, sol};
+use crate::app::{Extrapolees, GlobeRes, SelectionRes, VueRes, point_sous, sol};
 use crate::carte_lieux::CarteLieux;
 use crate::charte::{AMI, PAPIER};
 use crate::commandement::OrdreEnCours;
-use crate::designation::{Contexte, Designation, Geste, Objet, Prevision};
+use crate::designation::{Contexte, Designation, Geste, Objet, PIXELS_CLIC, Prevision};
 use crate::reseau::Connection;
 use crate::sons::Retour;
-use crate::state::{ClientState, ConnectionStatus};
+use crate::state::{ClientState, ConnectionStatus, StateRes};
 use crate::terrain::Terrain;
 
 /// Les touches d'un parcours, dites à chaque point posé.
@@ -240,7 +240,7 @@ pub(super) fn dessiner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::itineraires::ItineraireRecu;
+    use crate::state::ItineraireRecu;
     use beta1_common::geo::TileId;
     use beta1_common::protocol::{EtatItineraire, UniteVue};
 

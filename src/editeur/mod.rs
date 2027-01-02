@@ -55,14 +55,10 @@ use std::process::ExitCode;
 
 use bevy::prelude::App;
 
-use crate::app::Mode;
-use crate::lancement::{Relance, relancer};
+use crate::lancement::{Mode, Relance, relancer};
 use app::{EditeurPlugin, Edition};
 use atelier::Atelier;
 use document::{Document, SCENARIO_VIDE};
-
-/// Argument de la ligne de commande qui ouvre l'éditeur.
-pub const ARGUMENT: &str = "--editeur";
 
 /// Lance l'éditeur sur `chemin`, sinon sur le fichier choisi dans le sélecteur du système.
 /// Un fichier qui n'existe pas encore part d'un scénario vide ([`SCENARIO_VIDE`]), écrit au

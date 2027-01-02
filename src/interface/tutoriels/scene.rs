@@ -13,10 +13,10 @@ use super::films::{Etat, Films};
 use super::lecture::Lecture;
 use super::tutoriels as du_serveur;
 use crate::accessibilite::Accessibilite;
-use crate::app::StateRes;
+use crate::charte::SansContraste;
 use crate::charte::*;
-use crate::interface::acces::SansContraste;
 use crate::options::Touches;
+use crate::state::StateRes;
 use crate::tutoriels::film::{Lecteur, Photo};
 use crate::tutoriels::{bulle, dernier_geste, enfoncee, fondu, nom_touche, phrase};
 

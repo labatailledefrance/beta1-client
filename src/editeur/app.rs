@@ -9,6 +9,9 @@
 //! (Alt : sans accroche), et devient vermillon quand le serveur la refuserait (G-06).
 //! Un navire se pose sur l'eau ; ce qui est à son bord (groupes, embarcations) ne se
 //! dessine pas à part : on l'embarque, le choisit et le débarque dans les propriétés.
+use crate::chargement::jeu_ouvert;
+use crate::donnees::DonneesRes;
+use crate::state::StateRes;
 
 #[cfg(test)]
 mod essai;
@@ -21,7 +24,7 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 
-use crate::app::{DonneesRes, GlobeRes, Sous, StateRes, VueRes, jeu_ouvert, sol, sous};
+use crate::app::{GlobeRes, Sous, VueRes, sol, sous};
 use crate::charte;
 use crate::ciel_rendu::{HeureImposee, ImposerHeure};
 use crate::constructions::{
@@ -102,7 +105,7 @@ impl Plugin for EditeurPlugin {
 fn accessibilite(
     mut contexts: EguiContexts,
     acces: Res<crate::accessibilite::Accessibilite>,
-    polices: Option<Res<crate::app::Polices>>,
+    polices: Option<Res<crate::polices::Polices>>,
     fonts: Res<Assets<Font>>,
     mut fait: Local<Option<(crate::accessibilite::Accessibilite, bool, u32)>>,
     mut origine: Local<Option<egui::Visuals>>,
@@ -1093,7 +1096,7 @@ fn appliquer(
                 if (ed.modifie() || atelier.modifie()) && !forcer {
                     ed.quitter = true;
                 } else {
-                    crate::app::relancer(&crate::lancement::Relance::vers_menu(None), sortie);
+                    crate::app::relancer_et_fermer(&crate::lancement::Relance::vers_menu(None), sortie);
                 }
             }
             Action::FermerQuitter => ed.quitter = false,

@@ -12,15 +12,15 @@ use beta1_common::affichage::civils::Civils;
 use beta1_common::geo::Pos;
 use beta1_common::protocol::{Passant, Sortie};
 
-use crate::app::{Extrapolees, SelectionRes, StateRes, TempsDuJeu, pied};
+use crate::app::{Extrapolees, pied};
 use crate::charte::{PANNEAU, PAPIER, Style};
 use crate::etapes::EtapeImage;
 use crate::etiquettes::Regard;
-use crate::extrapolation::secondes;
 use crate::fantassins::{FantassinsRes, Geste, PoseFantassin, PosesFantassins};
+use crate::horloge::secondes;
 use crate::interface::SourisSurInterface;
 use crate::options::elements::Element;
-use crate::state::ClientState;
+use crate::state::{ClientState, StateRes, TempsDuJeu};
 use crate::textes::Textes;
 
 /// Plus loin que cela du point visé (m), on ne les pose pas ; et leur nombre au plus, les premiers partis d'abord.
@@ -71,7 +71,7 @@ fn preparer(mut commands: Commands) {
             ..default()
         },
         UiTransform::from_translation(Val2::percent(-50.0, -100.0)),
-        crate::interface::acces::EtiquetteCarte,
+        crate::charte::EtiquetteCarte,
     ));
 }
 
@@ -117,7 +117,7 @@ fn metier(p: &Passant, state: &ClientState, textes: Option<&Textes>) -> Option<S
 
 /// Pose ceux qui sont près du point visé, et dit qui est sous le curseur.
 fn montrer(
-    (state, sel, ex, jeu): (Res<StateRes>, Res<SelectionRes>, Res<Extrapolees>, Res<TempsDuJeu>),
+    (state, ex, jeu): (Res<StateRes>, Res<Extrapolees>, Res<TempsDuJeu>),
     (regard, interface): (Regard, Res<SourisSurInterface>),
     (fantassins, mut poses): (Res<FantassinsRes>, ResMut<PosesFantassins>),
     mut bulle: Query<(&mut Text, &mut Node), With<Bulle>>,
@@ -165,7 +165,7 @@ fn montrer(
         crate::charte::cacher(&mut noeud);
         return;
     };
-    let voulu = dire(p, civils, metier(p, s, sel.textes.as_ref()));
+    let voulu = dire(p, civils, metier(p, s, s.textes.as_ref()));
     if texte.0 != voulu {
         texte.0 = voulu;
     }

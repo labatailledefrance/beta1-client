@@ -20,6 +20,7 @@ use beta1_common::protocol::{ConstructionVue, GenreAction, S_GRAVE, S_OPERE, Tac
 
 use super::*;
 use crate::fantassins::Geste;
+use crate::state::ClientState;
 
 /// Un tir parti à moins de cela d'un soldat est le sien (m).
 const TIREUR: f32 = 2.0;
@@ -88,7 +89,7 @@ impl<'a> Scene<'a> {
                 Some((Emprise::de(t, Pos { tile: *tile, local: x.local }, x.cap), crate::constructions::de_terre(t)))
             })
         });
-        let age = |recu: u64| (serveur - crate::extrapolation::secondes(recu)) as f32;
+        let age = |recu: u64| (serveur - crate::horloge::secondes(recu)) as f32;
         let departs = state.tirs.iter().filter(|(t, recu)| (0.0..RECUL).contains(&age(*recu)) && tir(t) != Tir::Eau);
         let mut scene = Scene {
             departs: departs.map(|(t, recu)| (t.de, age(*recu))).collect(),

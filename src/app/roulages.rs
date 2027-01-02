@@ -8,6 +8,7 @@ use beta1_common::geo::cap_radians;
 
 use super::*;
 use crate::roulage::{Etape, Gabarit, Roulage, Suivi, appuis};
+use crate::state::StateRes;
 
 /// Au-delà de cette distance (m) du point visé, un véhicule se dessine à plat.
 const LOIN: f32 = 3_000.0;

@@ -2,9 +2,8 @@
 //! autre version se refuse, et Jouer ouvre la partie.
 
 use super::*;
-use crate::app::Mode;
 use crate::app::essai::{Banc, ECRAN, dans_un_fil};
-use crate::lancement::{Lancement, empreinte_locale};
+use crate::lancement::{Lancement, Mode, ServeurRes, empreinte_locale};
 
 /// Le menu, au retour d'une partie perdue.
 fn retour_au_menu() -> Banc {
